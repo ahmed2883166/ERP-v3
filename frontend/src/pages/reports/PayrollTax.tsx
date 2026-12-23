@@ -10,7 +10,7 @@ import {
   type Company,
 } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportEmpty } from "../../components/ReportEmpty";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
@@ -145,58 +145,50 @@ export function PayrollTaxPage() {
                 {report.tax_table.valid_from}
               </p>
             )}
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الموظف</th>
-                    <th>الدورة</th>
-                    <th>إجمالي الاستحقاقات</th>
-                    <th>الوعاء الضريبي الشهري</th>
-                    <th>الضريبة الشهرية</th>
-                    <th>صافي المستحق</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.rows.map((r) => (
-                    <tr key={`${r.cycle_id}-${r.employee_code}`}>
-                      <td>
-                        {r.employee_name} ({r.employee_code})
-                      </td>
-                      <td>
-                        {r.period_start} ← {r.period_end}
-                      </td>
-                      <td className="num">{fmtMoney(r.gross)}</td>
-                      <td className="num">{r.taxable_base == null ? "—" : fmtMoney(r.taxable_base)}</td>
-                      <td className="num">{fmtMoney(r.tax)}</td>
-                      <td className="num">{fmtMoney(r.net_pay)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr>
-                    <td colSpan={2}>
-                      <strong>
-                        الإجمالي ({report.totals.employee_count} موظف —{" "}
-                        {report.totals.cycle_count} دورة)
-                      </strong>
-                    </td>
-                    <td>
-                      <strong>{fmtMoney(report.totals.gross)}</strong>
-                    </td>
-                    <td>
-                      <strong>{fmtMoney(report.totals.taxable_base)}</strong>
-                    </td>
-                    <td>
-                      <strong>{fmtMoney(report.totals.tax)}</strong>
-                    </td>
-                    <td>
-                      <strong>{fmtMoney(report.totals.net_pay)}</strong>
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                {
+                  key: "employee",
+                  header: "الموظف",
+                  emphasis: "name",
+                  render: (r) => r.employee_name,
+                  secondary: (r) => r.employee_code,
+                },
+                {
+                  key: "period",
+                  header: "الدورة",
+                  className: "nowrap",
+                  width: "9rem",
+                  render: (r) => `${r.period_start} ← ${r.period_end}`,
+                },
+                { key: "gross", header: "إجمالي الاستحقاقات", numeric: true, render: (r) => fmtMoney(r.gross) },
+                {
+                  key: "taxable_base",
+                  header: "الوعاء الضريبي الشهري",
+                  numeric: true,
+                  render: (r) => (r.taxable_base == null ? "—" : fmtMoney(r.taxable_base)),
+                },
+                { key: "tax", header: "الضريبة الشهرية", numeric: true, render: (r) => fmtMoney(r.tax) },
+                {
+                  key: "net_pay",
+                  header: "صافي المستحق",
+                  numeric: true,
+                  emphasis: "total",
+                  render: (r) => fmtMoney(r.net_pay),
+                },
+              ]}
+              rows={report.rows}
+              rowKey={(r) => `${r.cycle_id}-${r.employee_code}`}
+              searchable={false}
+              footer={[
+                `الإجمالي (${report.totals.employee_count} موظف — ${report.totals.cycle_count} دورة)`,
+                null,
+                fmtMoney(report.totals.gross),
+                fmtMoney(report.totals.taxable_base),
+                fmtMoney(report.totals.tax),
+                fmtMoney(report.totals.net_pay),
+              ]}
+            />
             <p className="muted">{report.note_ar}</p>
           </>
         )}

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
@@ -94,6 +94,15 @@ export function ProjectProfitabilityPage() {
     [companyId, applied],
   );
   const report = rep.data;
+  // سطر تفاصيل تحت الصف للأعمدة الزايدة (بلا تمرير أفقي).
+  const [openRows, setOpenRows] = useState<Set<number>>(new Set());
+  const toggleRow = (id: number) =>
+    setOpenRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   return (
     <div>
@@ -160,64 +169,112 @@ export function ProjectProfitabilityPage() {
             {report.rows.length === 0 ? (
               <p className="muted">لا توجد بيانات بعد.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>المشروع</th>
-                      <th>العميل</th>
-                      <th>الحالة</th>
-                      <th className="num">قيمة العقد</th>
-                      <th className="num">الإيراد</th>
-                      <th className="num">التكاليف</th>
-                      <th className="num">مجمل الربح</th>
-                      <th className="num">الهامش %</th>
-                      <th className="num">غير محصّل</th>
-                      <th className="num">التكلفة عند الإتمام</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.rows.map((row) => (
-                      <tr key={row.project_id}>
-                        <td>{row.project_name}</td>
-                        <td>{row.client_name || "—"}</td>
-                        <td>
-                          <StatusBadge tone={statusTone(row.status)} dot>
-                            {statusLabel(row.status)}
-                          </StatusBadge>
-                        </td>
-                        <td className="num">{fmtMoney(row.contract_value)}</td>
-                        <td className="num">{fmtMoney(row.revenue)}</td>
-                        <td className="num">{fmtMoney(row.total_cost)}</td>
-                        <td className="num">{fmtMoney(row.gross_profit)}</td>
-                        <td className="num">
-                          {Number(row.margin_pct).toLocaleString("en-US", {
-                            minimumFractionDigits: 2,
-                            maximumFractionDigits: 2,
-                          })}
-                          %
-                        </td>
-                        <td className="num">{fmtMoney(row.outstanding)}</td>
-                        <td className="num">{fmtMoney(row.estimate_at_completion)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td>الإجمالي</td>
-                      <td />
-                      <td />
-                      <td className="num">{fmtMoney(report.totals.contract_value)}</td>
-                      <td className="num">{fmtMoney(report.totals.revenue)}</td>
-                      <td className="num">{fmtMoney(report.totals.total_cost)}</td>
-                      <td className="num">{fmtMoney(report.totals.gross_profit)}</td>
-                      <td className="num">{Number(report.total_margin_pct).toLocaleString("en-US")}%</td>
-                      <td className="num">{fmtMoney(report.totals.outstanding)}</td>
-                      <td className="num">{fmtMoney(report.totals.estimate_at_completion)}</td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
+              <DataTable
+                searchable={false}
+                columns={[
+                  {
+                    key: "project_name",
+                    header: "المشروع",
+                    emphasis: "name",
+                    render: (row) => row.project_name,
+                    secondary: (row) => row.client_name || undefined,
+                  },
+                  {
+                    key: "status",
+                    header: "الحالة",
+                    width: "8.5rem",
+                    render: (row) => (
+                      <StatusBadge tone={statusTone(row.status)} dot>
+                        {statusLabel(row.status)}
+                      </StatusBadge>
+                    ),
+                  },
+                  {
+                    key: "contract_value",
+                    header: "قيمة العقد",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.contract_value),
+                  },
+                  { key: "revenue", header: "الإيراد", numeric: true, render: (row) => fmtMoney(row.revenue) },
+                  {
+                    key: "total_cost",
+                    header: "التكاليف",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.total_cost),
+                  },
+                  {
+                    key: "gross_profit",
+                    header: "مجمل الربح",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.gross_profit),
+                  },
+                  {
+                    key: "margin_pct",
+                    header: "الهامش %",
+                    numeric: true,
+                    render: (row) =>
+                      `${Number(row.margin_pct).toLocaleString("en-US", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}%`,
+                  },
+                  {
+                    key: "outstanding",
+                    header: "غير محصّل",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.outstanding),
+                  },
+                  {
+                    key: "details",
+                    header: "",
+                    width: "3.5rem",
+                    render: (row) => (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        aria-expanded={openRows.has(row.project_id)}
+                        aria-label={openRows.has(row.project_id) ? "إخفاء التفاصيل" : "تفاصيل المشروع"}
+                        onClick={() => toggleRow(row.project_id)}
+                      >
+                        {openRows.has(row.project_id) ? "▾" : "▸"}
+                      </button>
+                    ),
+                  },
+                ]}
+                rows={report.rows}
+                rowKey={(row) => row.project_id}
+                renderDetailRow={(row) =>
+                  openRows.has(row.project_id) ? (
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))",
+                        gap: "0.35rem 1.5rem",
+                      }}
+                    >
+                      <span>
+                        <span className="muted">التكلفة عند الإتمام: </span>
+                        <strong className="num">{fmtMoney(row.estimate_at_completion)}</strong>
+                      </span>
+                      <span>
+                        <span className="muted">العميل: </span>
+                        <strong>{row.client_name || "—"}</strong>
+                      </span>
+                    </div>
+                  ) : null
+                }
+                footer={[
+                  "الإجمالي",
+                  null,
+                  fmtMoney(report.totals.contract_value),
+                  fmtMoney(report.totals.revenue),
+                  fmtMoney(report.totals.total_cost),
+                  fmtMoney(report.totals.gross_profit),
+                  `${Number(report.total_margin_pct).toLocaleString("en-US")}%`,
+                  fmtMoney(report.totals.outstanding),
+                  null,
+                ]}
+              />
             )}
           </>
         )}

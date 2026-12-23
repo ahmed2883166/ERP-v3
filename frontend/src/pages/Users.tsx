@@ -10,7 +10,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { Button } from "../components/Button";
 import { FloatingMenu } from "../components/FloatingMenu";
 
@@ -336,138 +336,172 @@ export default function UsersPage() {
               placeholder="ابحث بالاسم أو اسم الدخول أو البريد…"
             />
           </div>
-          <div className="table-wrap">
-            <table className="table users-table">
-            <thead>
-              <tr>
-                <th>المستخدم</th>
-                <th>الدور</th>
-                <th>الفرع</th>
-                <th>الحالة</th>
-                <th>إجراءات</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((u) => (
-                <tr key={u.id}>
-                  <td>
-                    <div className="user-cell">
-                      <span className="user-avatar">
-                        {(u.first_name || u.username).slice(0, 1)}
-                      </span>
-                      <span className="user-id">
-                        <strong>
-                          {[u.first_name, u.last_name].filter(Boolean).join(" ") || u.username}
-                        </strong>
-                        <small dir="ltr">{u.email || u.username}</small>
-                        {u.pending_email && (
-                          <small className="muted" dir="ltr">
-                            بانتظار التأكيد: {u.pending_email}
-                          </small>
-                        )}
-                      </span>
-                    </div>
-                  </td>
-                  <td>
-                    <span className="chip-soft">{roleNames(u)}</span>
-                  </td>
-                  <td>{branchName(u.branch)}</td>
-                  <td>
-                    <span
-                      className={
-                        u.is_active === false ? "status-dot is-off" : "status-dot"
-                      }
-                    >
-                      {u.is_active === false ? "موقوف" : "نشط"}
-                    </span>
-                  </td>
-                  <td className="actions-cell">
-                    <div className="row-menu-wrap">
-                      <Button plain type="button" aria-label="إجراءات" aria-haspopup="menu" aria-expanded={menuFor === u.id}
-                        ref={(element: HTMLButtonElement | null) => { menuAnchors.current[u.id] = element; }}
-                        onClick={() => setMenuFor(menuFor === u.id ? null : u.id)}
-                      >
-                        ⋯
-                      </Button>
-                      {menuFor === u.id && (
-                        <FloatingMenu anchor={menuAnchors.current[u.id]} onClose={() => setMenuFor(null)}>
-                          <Button plain type="button" onClick={() => {
-                              startEdit(u);
-                              setMenuFor(null);
-                            }}
-                          >
-                            تعديل
-                          </Button>
-                          <Button plain type="button" disabled={busyId === u.id} onClick={() => {
-                              void toggleActive(u);
-                              setMenuFor(null);
-                            }}
-                          >
-                            {u.is_active === false ? "تفعيل" : "إيقاف"}
-                          </Button>
-                          {u.pending_email && (
-                            <Button plain type="button" disabled={busyId === u.id} onClick={() => {
-                                setMenuFor(null);
-                                void onCancelEmailChange(u);
-                              }}
-                            >
-                              إلغاء البريد المعلّق
-                            </Button>
-                          )}
-                          <Button plain type="button" onClick={() => {
-                              setResetFor(u.id);
-                              setTempPassword("");
-                              setFormError(null);
-                            }}
-                          >
-                            كلمة مرور
-                          </Button>
-                          {resetFor === u.id && (
-                            <div className="menu-reset">
-                              <input
-                                type="password"
-                                placeholder="كلمة مؤقتة"
-                                value={tempPassword}
-                                onChange={(e) => setTempPassword(e.target.value)}
-                                autoComplete="new-password"
-                              />
-                              <div className="menu-reset-actions">
-                                <Button variant="primary" size="sm" type="button" disabled={busyId === u.id} onClick={() => void onResetPassword(u)}
-                                >
-                                  تأكيد
-                                </Button>
-                                <Button variant="primary" size="sm" type="button" onClick={() => setResetFor(null)}
-                                >
-                                  إلغاء
-                                </Button>
-                              </div>
-                            </div>
-                          )}
-                          {u.id !== user?.id && (
-                            <Button plain type="button" disabled={busyId === u.id} onClick={() => {
-                                setMenuFor(null);
-                                void onDelete(u);
-                              }}
-                            >
-                              حذف
-                            </Button>
-                          )}
-                        </FloatingMenu>
+          <DataTable
+            tableClassName="users-table"
+            searchable={false}
+            emptyMessage={
+              list.length === 0 ? "لا يوجد مستخدمون بعد." : "لا نتائج مطابقة للبحث."
+            }
+            columns={[
+              {
+                key: "user",
+                header: "المستخدم",
+                text: true,
+                render: (u) => (
+                  <div className="user-cell">
+                    <span className="user-avatar">{(u.first_name || u.username).slice(0, 1)}</span>
+                    <span className="user-id">
+                      <strong>{[u.first_name, u.last_name].filter(Boolean).join(" ") || u.username}</strong>
+                      <small dir="ltr">{u.email || u.username}</small>
+                      {u.pending_email && (
+                        <small className="muted" dir="ltr">
+                          بانتظار التأكيد: {u.pending_email}
+                        </small>
                       )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {shown.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="muted">
-                    {list.length === 0 ? "لا يوجد مستخدمون بعد." : "لا نتائج مطابقة للبحث."}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-            </table>
-          </div>
+                    </span>
+                  </div>
+                ),
+              },
+              {
+                key: "roles",
+                header: "الدور",
+                width: "9rem",
+                render: (u) => <span className="chip-soft">{roleNames(u)}</span>,
+              },
+              {
+                key: "branch",
+                header: "الفرع",
+                width: "9rem",
+                render: (u) => branchName(u.branch),
+              },
+              {
+                key: "status",
+                header: "الحالة",
+                width: "6.5rem",
+                render: (u) => (
+                  <span className={u.is_active === false ? "status-dot is-off" : "status-dot"}>
+                    {u.is_active === false ? "موقوف" : "نشط"}
+                  </span>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                className: "actions-cell",
+                render: (u) => (
+                  <div className="row-menu-wrap">
+                    <Button
+                      plain
+                      type="button"
+                      aria-label="إجراءات"
+                      aria-haspopup="menu"
+                      aria-expanded={menuFor === u.id}
+                      ref={(element: HTMLButtonElement | null) => {
+                        menuAnchors.current[u.id] = element;
+                      }}
+                      onClick={() => setMenuFor(menuFor === u.id ? null : u.id)}
+                    >
+                      ⋯
+                    </Button>
+                    {menuFor === u.id && (
+                      <FloatingMenu anchor={menuAnchors.current[u.id]} onClose={() => setMenuFor(null)}>
+                        <Button
+                          plain
+                          type="button"
+                          onClick={() => {
+                            startEdit(u);
+                            setMenuFor(null);
+                          }}
+                        >
+                          تعديل
+                        </Button>
+                        <Button
+                          plain
+                          type="button"
+                          disabled={busyId === u.id}
+                          onClick={() => {
+                            void toggleActive(u);
+                            setMenuFor(null);
+                          }}
+                        >
+                          {u.is_active === false ? "تفعيل" : "إيقاف"}
+                        </Button>
+                        {u.pending_email && (
+                          <Button
+                            plain
+                            type="button"
+                            disabled={busyId === u.id}
+                            onClick={() => {
+                              setMenuFor(null);
+                              void onCancelEmailChange(u);
+                            }}
+                          >
+                            إلغاء البريد المعلّق
+                          </Button>
+                        )}
+                        <Button
+                          plain
+                          type="button"
+                          onClick={() => {
+                            setResetFor(u.id);
+                            setTempPassword("");
+                            setFormError(null);
+                          }}
+                        >
+                          كلمة مرور
+                        </Button>
+                        {resetFor === u.id && (
+                          <div className="menu-reset">
+                            <input
+                              type="password"
+                              placeholder="كلمة مؤقتة"
+                              value={tempPassword}
+                              onChange={(e) => setTempPassword(e.target.value)}
+                              autoComplete="new-password"
+                            />
+                            <div className="menu-reset-actions">
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                type="button"
+                                disabled={busyId === u.id}
+                                onClick={() => void onResetPassword(u)}
+                              >
+                                تأكيد
+                              </Button>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                type="button"
+                                onClick={() => setResetFor(null)}
+                              >
+                                إلغاء
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                        {u.id !== user?.id && (
+                          <Button
+                            plain
+                            type="button"
+                            disabled={busyId === u.id}
+                            onClick={() => {
+                              setMenuFor(null);
+                              void onDelete(u);
+                            }}
+                          >
+                            حذف
+                          </Button>
+                        )}
+                      </FloatingMenu>
+                    )}
+                  </div>
+                ),
+              },
+            ]}
+            rows={shown}
+            rowKey={(u) => u.id}
+          />
         </Card>
 
         <aside className="side-panel">

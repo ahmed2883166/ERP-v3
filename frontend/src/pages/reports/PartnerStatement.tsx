@@ -9,13 +9,13 @@ import {
   type Partner,
 } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportEmpty } from "../../components/ReportEmpty";
 import { PrintPreview } from "../../components/PrintPreview";
 import { today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtDateDMY } from "../../dates";
-import { DOC_TYPE_AR, labelOf } from "../../labels";
+import { docTypeAr } from "../../labels";
 import { DateInput } from "../../components/DateInput";
 
 import { fmtPeriodArLong } from "../../datesAr";
@@ -38,7 +38,7 @@ function StatementTable({ lines }: { lines: StatementLine[] }) {
         {lines.map((line, i) => (
           <tr key={`${line.date}-${line.number}-${i}`}>
             <td className="nowrap">{fmtDateDMY(line.date)}</td>
-            <td>{labelOf(DOC_TYPE_AR, line.doc_type, line.doc_type)}</td>
+            <td>{docTypeAr(line.doc_type)}</td>
             <td>{line.number}</td>
             <td className="num">{fmtMoney(line.debit)}</td>
             <td className="num">{fmtMoney(line.credit)}</td>
@@ -250,53 +250,55 @@ export function PartnerStatementPage() {
                 </div>
               )}
               {(report.advance_lines ?? []).length > 0 && (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr><th>التاريخ</th><th>حركة الدفعة المقدمة</th><th>الرقم</th><th>المبلغ</th><th>رصيد المقدم</th></tr>
-                    </thead>
-                    <tbody>
-                      {(report.advance_lines ?? []).map((line, i) => (
-                        <tr key={`adv-${line.date}-${line.number}-${i}`}>
-                          <td className="nowrap">{fmtDateDMY(line.date)}</td><td>{labelOf(DOC_TYPE_AR, line.doc_type, line.doc_type)}</td><td>{line.number}</td>
-                          <td className="num">{fmtMoney(line.amount)}</td><td className="num"><strong>{fmtMoney(line.balance)}</strong></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={[
+                    { key: "date", header: "التاريخ", date: true, render: (line) => fmtDateDMY(line.date) },
+                    {
+                      key: "doc_type",
+                      header: "حركة الدفعة المقدمة",
+                      width: "10rem",
+                      render: (line) => docTypeAr(line.doc_type),
+                    },
+                    { key: "number", header: "الرقم", className: "nowrap", width: "9.5rem", render: (line) => line.number },
+                    { key: "amount", header: "المبلغ", numeric: true, render: (line) => fmtMoney(line.amount) },
+                    {
+                      key: "balance",
+                      header: "رصيد المقدم",
+                      numeric: true,
+                      render: (line) => <strong>{fmtMoney(line.balance)}</strong>,
+                    },
+                  ]}
+                  rows={report.advance_lines ?? []}
+                  rowKey={(line, i) => `adv-${line.date}-${line.number}-${i}`}
+                  searchable={false}
+                />
               )}
               {report.lines.length === 0 ? (
                 <ReportEmpty from={applied.from} to={applied.to} hint="لا حركات لهذا الشريك في الفترة — اختر شريكًا آخر أو وسّع الفترة." />
               ) : (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>التاريخ</th>
-                        <th>المستند</th>
-                        <th>الرقم</th>
-                        <th>مدين</th>
-                        <th>دائن</th>
-                        <th>الرصيد</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {report.lines.map((line, i) => (
-                        <tr key={`${line.date}-${line.number}-${i}`}>
-                          <td className="nowrap">{fmtDateDMY(line.date)}</td>
-                          <td>{labelOf(DOC_TYPE_AR, line.doc_type, line.doc_type)}</td>
-                          <td>{line.number}</td>
-                          <td className="num">{fmtMoney(line.debit)}</td>
-                          <td className="num">{fmtMoney(line.credit)}</td>
-                          <td>
-                            <strong>{fmtMoney(line.balance)}</strong>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={[
+                    { key: "date", header: "التاريخ", date: true, render: (line) => fmtDateDMY(line.date) },
+                    {
+                      key: "doc_type",
+                      header: "المستند",
+                      width: "9rem",
+                      render: (line) => docTypeAr(line.doc_type),
+                    },
+                    { key: "number", header: "الرقم", className: "nowrap", width: "9.5rem", render: (line) => line.number },
+                    { key: "debit", header: "مدين", numeric: true, render: (line) => fmtMoney(line.debit) },
+                    { key: "credit", header: "دائن", numeric: true, width: "7rem", render: (line) => fmtMoney(line.credit) },
+                    {
+                      key: "balance",
+                      header: "الرصيد",
+                      numeric: true,
+                      render: (line) => <strong>{fmtMoney(line.balance)}</strong>,
+                    },
+                  ]}
+                  rows={report.lines}
+                  rowKey={(line, i) => `${line.date}-${line.number}-${i}`}
+                  searchable={false}
+                />
               )}
             </>
           )}

@@ -5691,8 +5691,23 @@ def _validate_allocations(company, branch, customer, allocations, amount, receip
                 continue
             if remaining <= 0:
                 continue
-            take = min(remaining, left)
-            auto.append({"invoice": invoice.pk, "amount": take})
+            item = {"invoice": invoice.pk, "amount": min(remaining, left)}
+            if invoice.currency_id and invoice.currency_id != company.currency_id:
+                # فاتورة أجنبية: النقد الذي يقفلها هو قيمتها الدفترية
+                # (المتبقي الأصلي + فروق إعادة التقييم غير المحققة)، لا
+                # المتبقي بسعر الفاتورة. توزيع المتبقي الأصلي كان يترك
+                # فرق إعادة التقييم بلا تخصيص، فيُسقط الشرط «المجموع =
+                # مبلغ الإيصال» التوزيع كله، ويصير القبض دفعة مقدمة
+                # والفاتورة تبقى مفتوحة رغم تحصيلها كاملة.
+                from currency.services import sales_invoice_carrying
+
+                remaining_fc, carrying = sales_invoice_carrying(company, invoice, receipt_date)
+                if carrying > 0 and remaining_fc > 0:
+                    cash = min(carrying, left)
+                    fc_part = (remaining_fc * cash / carrying).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    item = {"invoice": invoice.pk, "amount": cash, "amount_fc": fc_part}
+            take = item["amount"]
+            auto.append(item)
             left -= take
         allocations = auto if auto and left == 0 else []
         if not allocations:
@@ -5729,6 +5744,12 @@ def _validate_allocations(company, branch, customer, allocations, amount, receip
             amount_fc=item.get("amount_fc"),
         )
         if fx is None and alloc_amount > remaining:
+            if invoice.currency_id and invoice.currency_id != company.currency_id:
+                raise ValueError(
+                    f"تخصيص {alloc_amount} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}). "
+                    "لو المبلغ يشمل فرق عملة، أرسل المبلغ الأجنبي المسدد (amount_fc) مع التخصيص "
+                    "أو سجّل التحصيل من شاشة الإيصال مع تحديد المبلغ الأجنبي."
+                )
             raise ValueError(f"تخصيص {alloc_amount} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}).")
         total += alloc_amount
         checked.append((invoice, alloc_amount, fx))
@@ -8480,6 +8501,42 @@ def _shipped_source_batch(transfer, line, item):
     return rows.filter(branch=transfer.from_branch, batch_number=item["batch_number"]).order_by("id").first()
 
 
+def _transfer_ship_source_base(transfer, line, product_line_counts):
+    """معرّف مصدر طبقات الشحن لبند التحويل في المخزن العابر.
+
+    الشحن يكتب source_type="stock_transfer" وsource_id=رقم التحويل؛ وعند
+    تكرار الصنف في نفس التحويل يُميَّز البند بمعرّفه حتى لا تشترك بنود
+    الصنف الواحد في طبقة واحدة فيخلط استلامُ بندٍ تكلفةَ بندٍ آخر.
+    """
+    if product_line_counts.get(line.product_id, 1) == 1:
+        return transfer.number
+    return f"{transfer.number}#L{line.pk}"
+
+
+def _transfer_ship_sources(transfer, line, base):
+    """مصادر طبقات هذا البند في المخزن العابر، وبها كمية متبقية، بالترتيب.
+
+    الاستلام يقيّد استهلاكه بطبقات شحنته هو — لا بأقدم طبقة في العابر —
+    فشحنتان لنفس الصنف في العابر تستلم كل واحدة بتكلفتها ولو استُلمت
+    الثانية أولًا. الترتيب يطابق ترتيب شرائح الشحن (source_id أو source_id#n)
+    حتى يجد استلامٌ جزئيٌّ لاحق الشريحة التي بقيت لها كمية.
+    """
+    rows = (
+        StockCostLayer.objects.filter(
+            company=transfer.company,
+            branch=transfer.to_branch,
+            warehouse=transfer.transit_warehouse,
+            product=line.product,
+            source_type="stock_transfer",
+            quantity__gt=0,
+        )
+        .filter(models_Q(source_id=base) | models_Q(source_id__startswith=f"{base}#"))
+        .order_by("received_date", "id")
+        .values_list("source_id", flat=True)
+    )
+    return list(dict.fromkeys(rows))
+
+
 def _validate_transfer_serials(line) -> list:
     """سيريالات بند تحويل: بلا تكرار وعددها يساوي الكمية تمامًا.
 
@@ -8529,6 +8586,9 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
     lines = list(transfer.lines.select_related("product").all())
     if not lines:
         raise ValueError("التحويل بلا بنود.")
+    product_line_counts = {}
+    for row in lines:
+        product_line_counts[row.product_id] = product_line_counts.get(row.product_id, 0) + 1
     from warehouses.services import resolve_warehouse
 
     from_warehouse = resolve_warehouse(transfer.company, transfer.from_branch, transfer.from_warehouse)
@@ -8579,6 +8639,9 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
                 )
         moves = consumed or [(None, line.quantity)]
         total = Decimal("0")
+        # هوية شحن البند في طبقات العابر: رقم التحويل، ويُميَّز بالبند عند
+        # تكرار الصنف في نفس التحويل حتى لا يشترك بندان في طبقة واحدة.
+        ship_source_base = _transfer_ship_source_base(transfer, line, product_line_counts)
         for index, (chunk_batch, chunk_quantity) in enumerate(moves, start=1):
             total += transfer_stock(
                 company=transfer.company,
@@ -8590,7 +8653,7 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
                 # مصدر مميّز لكل شريحة: تسوية قيمة طبقات الوجهة تُحسب لكل
                 # (source_type، source_id)، فمشاركة المصدر بين شريحتين
                 # كانت تُعيد ضبط مجموع الشريحة الأولى على قيمة الثانية.
-                source_id=(transfer.number if len(moves) == 1 else f"{transfer.number}#{index}"),
+                source_id=(ship_source_base if len(moves) == 1 else f"{ship_source_base}#{index}"),
                 created_by=created_by,
                 from_warehouse=from_warehouse,
                 to_warehouse=transit,
@@ -8750,6 +8813,9 @@ def receive_stock_transfer(
         .filter(transfer=transfer)
         .order_by("pk")
     }
+    product_line_counts = {}
+    for row in transfer_lines.values():
+        product_line_counts[row.product_id] = product_line_counts.get(row.product_id, 0) + 1
     seen = set()
     prepared = []
     for entry in lines_data:
@@ -8820,8 +8886,14 @@ def receive_stock_transfer(
                 moves.append((_shipped_source_batch(transfer, line, item), dest_batch, take))
             if remaining_qty > 0:
                 raise ValueError(f"تشغيلات {line.product.name} المشحونة لا تغطي الكمية المستلمة.")
+        # طبقات شحنة هذا البند في العابر: الاستلام يستهلكها هي لا أقدم
+        # طبقة في المخزن — شحنتان لنفس الصنف في العابر كانت الثانية تستلم
+        # بتكلفة الأولى (فرق ٤٠٠ في السيناريو).
+        ship_base = _transfer_ship_source_base(transfer, line, product_line_counts)
+        ship_sources = _transfer_ship_sources(transfer, line, ship_base)
         if moves:
             for index, (source_batch, dest_batch, take) in enumerate(moves, start=1):
+                ship_source = ship_sources[index - 1] if index <= len(ship_sources) else None
                 transfer_stock(
                     company=transfer.company,
                     from_branch=transfer.to_branch,
@@ -8835,6 +8907,9 @@ def receive_stock_transfer(
                     created_by=created_by,
                     from_warehouse=transfer.transit_warehouse,
                     to_warehouse=to_warehouse,
+                    from_source_type=("stock_transfer" if ship_source else None),
+                    from_source_id=ship_source,
+                    strict_layers=bool(ship_source),
                     batch=(
                         source_batch
                         if _batch_layers_present(
@@ -8849,6 +8924,7 @@ def receive_stock_transfer(
                     to_batch=dest_batch,
                 )
         else:
+            ship_source = ship_sources[0] if len(ship_sources) == 1 else None
             transfer_stock(
                 company=transfer.company,
                 from_branch=transfer.to_branch,
@@ -8860,6 +8936,9 @@ def receive_stock_transfer(
                 created_by=created_by,
                 from_warehouse=transfer.transit_warehouse,
                 to_warehouse=to_warehouse,
+                from_source_type=("stock_transfer" if ship_source else None),
+                from_source_id=ship_source,
+                strict_layers=bool(ship_source),
             )
         if tracking == Product.TrackingMode.BATCH:
             line.shipped_batches = shipped_batches

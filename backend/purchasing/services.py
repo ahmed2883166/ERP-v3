@@ -1807,6 +1807,31 @@ def _return_line_invoice(lines, resolved_invoice_lines):
     return None
 
 
+def _invoice_unrealized_fx_balance(company, invoice):
+    """صافي الفرق غير المحقق المسجَّل على 4720/5720 لهذه الفاتورة.
+
+    موجب = خسارة غير محققة (رصيد مدين على 5720)، سالب = ربح (دائن 4720).
+    صفر يعني أن إعادة التقييم لم تُرحَّل على حسابي غير المحقق (أو لم تحدث)،
+    فما يظهر عند الارتجاع فرق محقق لا يُردّ من رصيد غير موجود.
+    """
+    if invoice is None:
+        return Decimal("0")
+    from accounting.models import JournalLine
+    from currency.models import FxInvoiceRevaluation
+
+    entry_ids = [
+        row
+        for row in FxInvoiceRevaluation.objects.filter(company=company, purchase_invoice=invoice).values_list(
+            "journal_entry_id", flat=True
+        )
+        if row
+    ]
+    if not entry_ids:
+        return Decimal("0")
+    rows = JournalLine.objects.filter(entry_id__in=entry_ids, account__code__in=("4720", "5720"))
+    return sum((row.debit - row.credit for row in rows), Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 @transaction.atomic
 def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """ترحيل مرتجع مورّد: خصم المخزون وتخفيض الذمم بسعر الفاتورة.
@@ -2171,6 +2196,32 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             - std_diff
             - variance_diff
         ).quantize(CENT)
+        # نصيب إعادة التقييم من الفرق = ما خرجت به الذمة فوق/دون قيمتها
+        # بسعر الفاتورة الأصلي. هذا النصيب يقفل 4720/5720 (ربح/خسارة
+        # غير محققة سابقة على الذمة) — وتركه كله على 4710/5710 كان يُبقي
+        # نصيب الجزء المرتجع معلّقًا في 4720/5720 للأبد (٢٠٠ في السيناريو)
+        # ويحوّل ربحًا غير محقق إلى محقق.
+        return_owed_base = (return_owed_fc * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+        fx_reval_share = (ap_debit - return_owed_base).quantize(CENT, rounding=ROUND_HALF_UP)
+        # لا يُردّ من 4720/5720 إلا بقدر ما هو مسجَّل عليهما فعلًا لهذه
+        # الفاتورة: فرق نشأ عن قيد محقَّق (5710/4710) ليس رصيدًا غير محقق
+        # فيبقى محققًا.
+        unrealized_pool = _invoice_unrealized_fx_balance(pr.company, invoice)
+        if not unrealized_pool or (fx_reval_share > 0) != (unrealized_pool > 0):
+            fx_reval_share = Decimal("0")
+        elif abs(fx_reval_share) > abs(unrealized_pool):
+            fx_reval_share = unrealized_pool
+        if fx_reval_share:
+            # عكسُ ما سُجّل على الذمة: ربح غير محقق (4720 دائن) يُردّ مدينًا،
+            # وخسارة غير محققة (5720 مدين) تُردّ دائنة.
+            entry_lines.append(
+                {
+                    "account": get_or_create_account(pr.company, "4720" if fx_reval_share < 0 else "5720"),
+                    "debit": -fx_reval_share if fx_reval_share < 0 else Decimal("0"),
+                    "credit": fx_reval_share if fx_reval_share > 0 else Decimal("0"),
+                }
+            )
+        fx_diff = (fx_diff - fx_reval_share).quantize(CENT)
         if fx_diff > 0:
             entry_lines.append({"account": get_account(pr.company, "4710"), "debit": Decimal("0"), "credit": fx_diff})
         elif fx_diff < 0:

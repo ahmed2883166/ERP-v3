@@ -20,6 +20,7 @@ import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
+import { rowLinkProps } from "../components/DocumentView";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 
@@ -456,8 +457,10 @@ export default function SupplierPaymentsPage() {
               </thead>
               <tbody>
                 {(payments.data ?? []).map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.number ?? p.id}</td>
+                  <tr key={p.id} {...rowLinkProps(`/purchasing/payments/${p.id}`, navigate)}>
+                    <td>
+                      <Link to={`/purchasing/payments/${p.id}`}>{p.number ?? p.id}</Link>
+                    </td>
                     <td className="nowrap">{fmtDateDMY(p.payment_date)}</td>
                     <td>{p.supplier_name ?? "—"}</td>
                     <td>{p.treasury_name ?? "—"}</td>

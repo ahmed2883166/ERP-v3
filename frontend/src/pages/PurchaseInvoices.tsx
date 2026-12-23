@@ -5,6 +5,7 @@ import {
   apiDelete,
   apiGet,
   apiPost,
+  apiPut,
   companyIdOf,
   fmtMoney,
   type Product,
@@ -46,6 +47,7 @@ import { DateInput } from "../components/DateInput";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { Button } from "../components/Button";
 import { RowActions } from "../components/RowActions";
+import { rowLinkProps } from "../components/DocumentView";
 import { EmptyState } from "../components/EmptyState";
 
 // إذن استلام مرحّل يمكن ربط الفاتورة به (بلا استلام مخزون ثانٍ).
@@ -87,12 +89,17 @@ export default function PurchaseInvoicesPage() {
   const canCreate = hasPerm("purchasing:create");
   const canPost = hasPerm("purchasing:post");
   const canReverse = hasPerm("purchasing:reverse");
+  // تعديل مسودة فاتورة الشراء يحتاج purchasing:edit (لا create).
+  const canEdit = hasPerm("purchasing:edit");
   const canDelete = hasPerm("purchasing:delete");
   const canView = hasPerm("purchasing:view");
   const showActions = canView || canCreate || canPost || canReverse || canDelete;
   const companyId = companyIdOf(user);
-  // شاشتان: /purchasing/invoices القائمة، /purchasing/invoices/new الفورم.
-  const isNew = Boolean(useMatch("/purchasing/invoices/new"));
+  // ثلاث شاشات: القائمة، فورم جديد، وتعديل مسودة — نفس الفورم بقيم المستند.
+  const isNewRoute = Boolean(useMatch("/purchasing/invoices/new"));
+  const editId = useMatch("/purchasing/invoices/:id/edit")?.params.id;
+  const editing = Boolean(editId);
+  const isNew = isNewRoute || editing;
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
   // وحدات الأصناف: عمود «الوحدة» في سطر فاتورة الشراء (كرتونة/قطعة).
@@ -156,6 +163,63 @@ export default function PurchaseInvoicesPage() {
   // ملاحظات حرة على الفاتورة — المسلسل يقبلها والشاشة كانت بلا خانة لها.
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
+  // وضع التعديل: المسودة تُحمَّل في الفورم، والمرحّلة والمبنية على مستند آخر
+  // لا تُفتح للتعديل (بنودها لقطات من ذلك المستند).
+  const [editLoading, setEditLoading] = useState(false);
+  useEffect(() => {
+    if (!editId) return;
+    let cancelled = false;
+    setEditLoading(true);
+    apiGet<PurchaseInvoice>(`/purchasing/invoices/${editId}/?company=${companyId}`)
+      .then((doc) => {
+        if (cancelled) return;
+        if (doc.status && doc.status !== "DRAFT") {
+          setFormError("الفاتورة ليست مسودة — لا تُعدَّل. تُعكس بقيد ثم تُنشأ غيرها.");
+          return;
+        }
+        if (doc.purchase_order || doc.goods_receipt) {
+          setFormError(
+            "المسودة مبنية على أمر شراء أو إذن استلام — بنودها لقطات منه ولا تُعدَّل. احذفها وأنشئها من المستند.",
+          );
+          return;
+        }
+        setManualNumber(doc.number ?? "");
+        setInvoiceDate(doc.invoice_date);
+        setDueDate(doc.due_date ?? "");
+        setSupplier(doc.supplier ? String(doc.supplier) : "");
+        setBranch(doc.branch ? String(doc.branch) : "");
+        setWarehouse(doc.warehouse ? String(doc.warehouse) : "");
+        setCurrency(doc.currency ? String(doc.currency) : "");
+        setWhtRate(Number(doc.wht_rate ?? 0) ? String(Number(doc.wht_rate)) : "");
+        setPriceList(doc.price_list ? String(doc.price_list) : "");
+        setNotes(doc.notes ?? "");
+        setLines(
+          (doc.lines ?? []).map((line) => ({
+            product: String(line.product),
+            unit: line.unit ? String(line.unit) : "",
+            quantity: Number(line.quantity),
+            unit_price: Number(line.unit_cost ?? 0),
+            tax_rate: Number(line.tax_rate ?? 0),
+            discount_amount: 0,
+            link: null,
+            batch_number: line.batch_number ?? "",
+            expiry_date: line.expiry_date ?? "",
+            serial_numbers: (line.serial_numbers ?? []).join(" "),
+            price_manual: true,
+          })),
+        );
+      })
+      .catch((err) =>
+        setFormError(err instanceof Error ? err.message : "تعذّر تحميل المسودة للتعديل"),
+      )
+      .finally(() => {
+        if (!cancelled) setEditLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editId, companyId]);
   // اختصارات الكيبورد والباركود — نفس سلوك شاشة فاتورة البيع.
   const formRef = useRef<HTMLFormElement | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -455,8 +519,7 @@ export default function PurchaseInvoicesPage() {
     setFormError(null);
     setSaving(true);
     try {
-      const created = await apiPost<PurchaseInvoice>("/purchasing/invoices/", {
-        company: companyId,
+      const payload = {
         branch: branch ? Number(branch) : null,
         // فاتورة إذن استلام لا تستلم شيئًا: لا يُرسل مخزن معها.
         warehouse:
@@ -491,7 +554,14 @@ export default function PurchaseInvoicesPage() {
             .map((s) => s.trim())
             .filter(Boolean),
         })),
-      });
+      };
+      // التعديل يمرّ بنفس الحقول على المسودة القائمة (PUT)، والإنشاء كما كان.
+      const created = editing
+        ? await apiPut<PurchaseInvoice>(`/purchasing/invoices/${editId}/`, payload)
+        : await apiPost<PurchaseInvoice>("/purchasing/invoices/", {
+            company: companyId,
+            ...payload,
+          });
       // F9 = حفظ وترحيل: المسودة محفوظة أولًا، وفشل الترحيل لا يضيّعها.
       if (postAfterSave.current) {
         postAfterSave.current = false;
@@ -520,8 +590,8 @@ export default function PurchaseInvoicesPage() {
       setManualNumber("");
       setNotes("");
       await reload();
-      // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة فواتير الشراء.
-      navigate("/purchasing/invoices");
+      // بعد التعديل نرجع لصفحة عرض الفاتورة، وبعد الإنشاء للقائمة.
+      navigate(editing ? `/purchasing/invoices/${editId}` : "/purchasing/invoices");
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : "تعذّر حفظ فاتورة الشراء",
@@ -534,7 +604,7 @@ export default function PurchaseInvoicesPage() {
   return (
     <div>
       <PageHeader
-        title={isNew ? "فاتورة شراء جديدة" : "فواتير الشراء"}
+        title={editing ? "تعديل مسودة فاتورة شراء" : isNew ? "فاتورة شراء جديدة" : "فواتير الشراء"}
         subtitle={
           isNew
             ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا بعد الحفظ"
@@ -550,7 +620,7 @@ export default function PurchaseInvoicesPage() {
         </p>
       )}
 
-      {isNew && canCreate && (
+      {isNew && (editing ? canEdit : canCreate) && (
         <div className="invoice-create-header" aria-label="حالة الفاتورة">
           <div>
             <span className="invoice-create-caption">رقم المستند</span>
@@ -559,7 +629,7 @@ export default function PurchaseInvoicesPage() {
           <span className="invoice-create-status">مسودة</span>
         </div>
       )}
-      {isNew && canCreate && (
+      {isNew && (editing ? canEdit : canCreate) && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/purchasing/invoices">
             ← رجوع للقائمة
@@ -567,14 +637,15 @@ export default function PurchaseInvoicesPage() {
         </div>
       )}
       <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
-      {isNew && !canCreate && (
+      {isNew && !(editing ? canEdit : canCreate) && (
         <CreatePermissionNotice
           subject="فاتورة شراء"
-          permission="purchasing:create"
+          permission={editing ? "purchasing:edit" : "purchasing:create"}
           returnTo="/purchasing/invoices"
         />
       )}
-      {isNew && canCreate && (
+      {editing && editLoading && <Loading label="جارٍ تحميل المسودة…" />}
+      {isNew && !editLoading && (editing ? canEdit : canCreate) && (
         <Card title="بيانات الفاتورة">
           <form className="form-col" onSubmit={submit} ref={formRef}>
             <div className="form-grid invoice-fields-grid purchase-invoice-fields">
@@ -814,8 +885,8 @@ export default function PurchaseInvoicesPage() {
               >
                 ⌨ الاختصارات
               </button>
-              <Button variant="primary" type="submit" disabled={saving}>
-                {saving ? "جارٍ الحفظ…" : "حفظ فاتورة الشراء"}
+              <Button variant="primary" type="submit" disabled={saving || editLoading}>
+                {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ فاتورة الشراء"}
               </Button>
               <Link
                 className="btn btn-outline-secondary"
@@ -890,8 +961,10 @@ export default function PurchaseInvoicesPage() {
                 </thead>
                 <tbody>
                   {(invoices.data ?? []).map((inv) => (
-                    <tr key={inv.id}>
-                      <td className="nowrap">{inv.number ?? inv.id}</td>
+                    <tr key={inv.id} {...rowLinkProps(`/purchasing/invoices/${inv.id}`, navigate)}>
+                      <td className="nowrap">
+                        <Link to={`/purchasing/invoices/${inv.id}`}>{inv.number ?? inv.id}</Link>
+                      </td>
                       <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
                       <td>{inv.supplier_name ?? "—"}</td>
                       <td className="num">

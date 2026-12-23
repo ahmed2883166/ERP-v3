@@ -1567,13 +1567,22 @@ export interface StockRow {
 }
 
 export interface InvoiceLine {
+  id?: number;
   product?: number;
   product_name?: string;
+  /** الوحدة التي أُدخل بها البند (id) — تُعاد عند تحميل المسودة للتعديل. */
+  unit?: number | null;
+  unit_name?: string;
   quantity: number;
   /** سعر الوحدة كما يرجعه الخادم (unit_price). price للطلب فقط (write-only). */
   unit_price?: number;
   price: number;
   total?: number;
+  tax_rate?: number;
+  discount_amount?: number;
+  line_total?: number;
+  batch?: number | null;
+  serial_numbers?: string[];
 }
 
 export interface Invoice {
@@ -1627,6 +1636,11 @@ export interface Invoice {
   po_reference?: string;
   salesman?: number | null;
   salesman_name?: string | null;
+  /** حقول المستند كما يخزّنها الخادم — تُستخدم عند تحميل المسودة للتعديل. */
+  treasury_account?: number | null;
+  price_list?: number | null;
+  warehouse?: number | null;
+  cost_center?: number | null;
 }
 
 export interface AuditLogChange {
@@ -1868,6 +1882,10 @@ export interface SalesInvoiceLine {
   id?: number;
   product: number;
   product_name?: string;
+  /** الوحدة التي أُدخل بها البند — تُعرض في وضع العرض وتُعاد عند التعديل. */
+  unit?: number | null;
+  unit_name?: string;
+  description?: string;
   quantity: number;
   remaining_return_quantity?: string;
   unit_price: number;
@@ -1937,6 +1955,8 @@ export interface SalesInvoice {
   due_date?: string | null;
   /** قيد الترحيل — في صفحة التفاصيل فقط. */
   journal_number?: string | null;
+  journal_entry?: number | null;
+  reversal_journal_entry?: number | null;
   /** بماذا سُدِّدت الفاتورة (صفحة التفاصيل فقط). */
   allocations?: InvoiceSettlement[];
   notes?: string;
@@ -1989,6 +2009,9 @@ export interface PurchaseInvoiceLine {
   id?: number;
   product: number;
   product_name?: string;
+  /** الوحدة التي أُدخل بها البند — تُعاد عند التعديل. */
+  unit?: number | null;
+  unit_name?: string;
   purchase_order_line?: number | null;
   quantity: number;
   unit_cost: number;
@@ -2010,6 +2033,8 @@ export interface PurchaseInvoice {
   /** فرع الفاتورة — شاشة مرتجع الشراء تختاره تلقائيًا. */
   branch?: number | null;
   purchase_order?: number | null;
+  /** فاتورة مبنية على إذن استلام — بنودها لقطات منه ولا تُعدَّل. */
+  goods_receipt?: number | null;
   branch_name?: string;
   /** مخزن الاستلام (MH-007): فارغ = المخزن الافتراضي للفرع. */
   warehouse?: number | null;
@@ -2029,6 +2054,7 @@ export interface PurchaseInvoice {
   wht_amount_fc?: string | number;
   journal_number?: string | null;
   price_list?: number | null;
+  notes?: string;
   lines: PurchaseInvoiceLine[];
   /** حالة السداد للعرض فقط (مسدد/جزئي/غير مسدد/مرتجعة/معكوسة). */
   payment_status?: string | null;
@@ -2079,6 +2105,8 @@ export interface SupplierPayment {
   notes?: string;
   status?: "DRAFT" | "POSTED" | "REVERSED";
   reversal_entry?: number | null;
+  /** قيد حركة الخزينة التي أنشأتها الدفعة — للعرض والربط. */
+  journal_number?: string | null;
   allocations?: Allocation[];
 }
 
@@ -2179,6 +2207,10 @@ export interface SalesReturn {
   adjustments_detail?: { name: string; kind: string; return_policy: string; amount: string; tax: string }[];
   tax_total?: number;
   total?: number;
+  /** قيد الترحيل — صفحة العرض تربط به قيد اليومية. */
+  journal_entry?: number | null;
+  journal_number?: string | null;
+  notes?: string;
   lines: SalesReturnLine[];
 }
 
@@ -2195,6 +2227,10 @@ export interface CustomerReceipt {
   treasury_account_name?: string;
   branch_name?: string;
   notes?: string;
+  /** قيد حركة الخزينة التي أنشأها الإيصال — للعرض والربط. */
+  journal_number?: string | null;
+  reversal_entry?: number | null;
+  created_at?: string;
   allocations?: Allocation[];
 }
 

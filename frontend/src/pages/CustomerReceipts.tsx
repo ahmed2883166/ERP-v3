@@ -21,6 +21,7 @@ import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
+import { rowLinkProps } from "../components/DocumentView";
 
 /** مفتاح عدم تكرار لإيصال العميل (ضغطتان/إعادة إرسال = إيصال واحد). */
 function newReceiptKey(): string {
@@ -364,8 +365,10 @@ export default function CustomerReceiptsPage() {
               </thead>
               <tbody>
                 {(receipts.data ?? []).map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.number ?? r.id}</td>
+                  <tr key={r.id} {...rowLinkProps(`/retail/receipts/${r.id}`, navigate)}>
+                    <td>
+                      <Link to={`/retail/receipts/${r.id}`}>{r.number ?? r.id}</Link>
+                    </td>
                     <td className="nowrap">{fmtDateDMY(r.receipt_date)}</td>
                     <td>{r.customer_name ?? "—"}</td>
                     <td>{r.treasury_account_name ?? "—"}</td>

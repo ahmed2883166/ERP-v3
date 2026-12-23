@@ -878,6 +878,8 @@ class SupplierPaymentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
     # مسودة بلا حركة خزينة/قيد حتى يُعتمد طلب الاعتماد المالي عليها،
     # ثم تُرحَّل بإجراء post. غيابه = السلوك القائم (ترحيل فوري).
     draft = serializers.BooleanField(write_only=True, required=False, default=False)
+    # قيد الدفعة هو قيد حركة الخزينة التي أنشأتها؛ رقمه للعرض والربط فقط.
+    journal_number = serializers.SerializerMethodField()
 
     class Meta:
         model = SupplierPayment
@@ -893,6 +895,7 @@ class SupplierPaymentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "treasury_transaction",
             "status",
             "reversal_entry",
+            "journal_number",
             "number",
             "payment_date",
             "amount",
@@ -903,8 +906,20 @@ class SupplierPaymentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "manual_allocations",
             "draft",
         ]
-        read_only_fields = ["company", "number", "treasury_transaction", "status", "reversal_entry", "created_at"]
+        read_only_fields = [
+            "company",
+            "number",
+            "treasury_transaction",
+            "status",
+            "reversal_entry",
+            "journal_number",
+            "created_at",
+        ]
         extra_kwargs = {"branch": {"required": False}}
+
+    def get_journal_number(self, obj):
+        entry = getattr(getattr(obj, "treasury_transaction", None), "journal_entry", None)
+        return getattr(entry, "number", None)
 
     def validate(self, attrs):
         # عزل الفروع: تخصيص الدفعة لا يعبر إلى فاتورة فرع آخر،

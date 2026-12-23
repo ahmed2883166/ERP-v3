@@ -1689,7 +1689,9 @@ class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
         return response
 
     history_resource_type = "customer_receipt"
-    queryset = CustomerReceipt.objects.select_related("customer", "branch", "treasury_account").all()
+    queryset = CustomerReceipt.objects.select_related(
+        "customer", "branch", "treasury_account", "treasury_transaction__journal_entry"
+    ).all()
     serializer_class = CustomerReceiptSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "customer__name"]

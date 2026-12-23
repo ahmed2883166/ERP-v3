@@ -1750,10 +1750,19 @@ class SalesInvoiceDetailSerializer(SalesInvoiceSerializer):
     """
 
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+    # رقم قيد العكس: الفاتورة المعكوسة تُقرأ بقيدها الأصلي وقيد عكسها معًا.
+    reversal_journal_number = serializers.CharField(
+        source="reversal_journal_entry.number", read_only=True, default=None
+    )
     allocations = serializers.SerializerMethodField()
 
     class Meta(SalesInvoiceSerializer.Meta):
-        fields = [*SalesInvoiceSerializer.Meta.fields, "journal_number", "allocations"]
+        fields = [
+            *SalesInvoiceSerializer.Meta.fields,
+            "journal_number",
+            "reversal_journal_number",
+            "allocations",
+        ]
 
     def get_allocations(self, obj):
         from .services import sales_invoice_settlements
@@ -2178,6 +2187,8 @@ class SalesReturnSerializer(
     lines = SalesReturnLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    # رقم القيد كما يقرأه المحاسب — صفحة عرض المرتجع تفتح به قيد اليومية.
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
 
     class Meta:
         model = SalesReturn
@@ -2203,6 +2214,7 @@ class SalesReturnSerializer(
             "tax_total",
             "total",
             "journal_entry",
+            "journal_number",
             "notes",
             "lines",
             "created_at",
@@ -2219,6 +2231,7 @@ class SalesReturnSerializer(
             "tax_total",
             "total",
             "journal_entry",
+            "journal_number",
             "created_at",
         ]
         # المرتجع بلا تاريخ: يُؤخذ تاريخ اليوم بدل رفض المستند كله.
@@ -2386,6 +2399,8 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     idempotency_key = serializers.CharField(
         write_only=True, required=False, allow_blank=True, allow_null=True, max_length=64
     )
+    # قيد الإيصال هو قيد حركة الخزينة التي أنشأها؛ رقمه للعرض والربط فقط.
+    journal_number = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomerReceipt
@@ -2406,6 +2421,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "created_at",
             "status",
             "reversal_entry",
+            "journal_number",
             "allocations",
             "allocations_input",
             "manual_allocations",
@@ -2414,6 +2430,10 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         read_only_fields = ["company", "number", "treasury_transaction", "created_at", "status", "reversal_entry"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
         extra_kwargs = {"branch": {"required": False}}
+
+    def get_journal_number(self, obj):
+        entry = getattr(getattr(obj, "treasury_transaction", None), "journal_entry", None)
+        return getattr(entry, "number", None)
 
     def validate(self, attrs):
         # عزل الفروع: تخصيص التحصيل لا يعبر إلى فاتورة فرع آخر،

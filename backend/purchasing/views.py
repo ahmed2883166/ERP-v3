@@ -350,7 +350,9 @@ class SupplierPaymentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
         return response
 
     history_resource_type = "supplier_payment"
-    queryset = SupplierPayment.objects.select_related("supplier", "branch", "treasury_account").all()
+    queryset = SupplierPayment.objects.select_related(
+        "supplier", "branch", "treasury_account", "treasury_transaction__journal_entry"
+    ).all()
     serializer_class = SupplierPaymentSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "supplier__name"]

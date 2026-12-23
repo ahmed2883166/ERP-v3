@@ -7,6 +7,7 @@ import {
   apiGet,
   apiPost,
   apiPostNoBody,
+  apiPut,
   companyIdOf,
   costCentersApi,
   fmtMoney,
@@ -50,6 +51,7 @@ import { Button, IconButton } from "../components/Button";
 import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 import { DocumentTable } from "../components/DocumentTable";
+import { rowLinkProps } from "../components/DocumentView";
 import { previewSalesInvoiceTotals } from "../invoiceTotals";
 import { ProductCardLink, ProductThumb } from "../components/ProductCard";
 import { BarcodeLineInput } from "../components/BarcodeLineInput";
@@ -107,8 +109,12 @@ export default function InvoicesPage() {
   const canView = hasPerm("retail:view");
   const showActions = canView || canCreate || canPost || canReverse || canEdit || canApprove || canDelete;
   const companyId = companyIdOf(user);
-  // شاشتان مستقلتان: /retail/invoices القائمة، /retail/invoices/new الفورم.
-  const isNew = Boolean(useMatch("/retail/invoices/new"));
+  // ثلاث شاشات: /retail/invoices القائمة، /retail/invoices/new الفورم،
+  // و/retail/invoices/:id/edit تعديل مسودة — نفس الفورم بقيم المستند المحمّلة.
+  const isNewRoute = Boolean(useMatch("/retail/invoices/new"));
+  const editId = useMatch("/retail/invoices/:id/edit")?.params.id;
+  const editing = Boolean(editId);
+  const isNew = isNewRoute || editing;
   const navigate = useNavigate();
   const [formError, setFormError] = useState<string | null>(null);
   // بلوك «بنود إضافات وخصومات» يبدأ مطويًا: حسابات الدليل كلها كانت
@@ -209,6 +215,66 @@ export default function InvoicesPage() {
   const [lines, setLines] = useState<DraftLine[]>([
     { product: "", unit: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
   ]);
+  // وضع التعديل: المسودة تُحمَّل في الفورم نفسه، وغير المسودة لا تُفتح للتعديل.
+  const [editLoading, setEditLoading] = useState(false);
+  useEffect(() => {
+    if (!editId) return;
+    let cancelled = false;
+    setEditLoading(true);
+    apiGet<Invoice>(`/retail/invoices/${editId}/?company=${companyId}`)
+      .then((doc) => {
+        if (cancelled) return;
+        if (doc.status && !["DRAFT", "REJECTED"].includes(doc.status)) {
+          setFormError(
+            "هذه الفاتورة ليست مسودة — لا تُعدَّل. تصحيحها بعكس بقيد ثم فاتورة جديدة.",
+          );
+          return;
+        }
+        setManualNumber(doc.number ?? "");
+        setInvoiceDate(doc.invoice_date);
+        setDueDate(doc.due_date ?? "");
+        // تاريخ الاستحقاق المحفوظ لا يُعاد حسابه من شرط العميل.
+        setDueEdited(true);
+        discountFromDocument.current = true;
+        setCustomer(doc.customer ? String(doc.customer) : "");
+        setBranch(doc.branch ? String(doc.branch) : "");
+        setPaymentMethod(doc.payment_method ?? "CREDIT");
+        setTreasuryAccount(doc.treasury_account ? String(doc.treasury_account) : "");
+        setCurrency(doc.currency ? String(doc.currency) : "");
+        setWhtRate(Number(doc.wht_rate ?? 0) ? String(Number(doc.wht_rate)) : "");
+        setPriceList(doc.price_list ? String(doc.price_list) : "");
+        setWarehouse(doc.warehouse ? String(doc.warehouse) : "");
+        setSalesman(doc.salesman ? String(doc.salesman) : "");
+        setNotes(doc.notes ?? "");
+        setTerms(doc.terms ?? "");
+        setPoReference(doc.po_reference ?? "");
+        setCustomerDiscountPercent("0");
+        setCustomerDiscountFixed(String(Number(doc.discount_total ?? 0)));
+        setCustomerDiscountEdited(false);
+        setLines(
+          (doc.lines ?? []).map((line) => ({
+            product: String(line.product),
+            unit: line.unit ? String(line.unit) : "",
+            quantity: Number(line.quantity),
+            price: Number(line.unit_price ?? 0),
+            batch: line.batch ? String(line.batch) : "",
+            serial_numbers: (line.serial_numbers ?? []).join(" "),
+            price_manual: true,
+          })),
+        );
+      })
+      .catch((err) =>
+        setFormError(err instanceof Error ? err.message : "تعذّر تحميل الفاتورة للتعديل"),
+      )
+      .finally(() => {
+        if (!cancelled) setEditLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // يُحمَّل مرة واحدة لكل فاتورة/شركة.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editId, companyId]);
 
   // رابط القائمة مع فلاتر البحث/الحالة/التاريخ — في وضع «بانتظار اعتمادي» لا يُرسَل ?status=.
   const listUrl = () => {
@@ -347,7 +413,13 @@ export default function InvoicesPage() {
   const selectedTerm = (paymentTerms.data ?? []).find(
     (t) => t.id === selectedCustomer?.payment_term,
   );
+  // في وضع التعديل يأتي الخصم من المستند نفسه لا من بيانات العميل.
+  const discountFromDocument = useRef(false);
   useEffect(() => {
+    if (discountFromDocument.current) {
+      discountFromDocument.current = false;
+      return;
+    }
     setCustomerDiscountPercent(String(selectedCustomer?.discount_percent ?? 0));
     setCustomerDiscountFixed(String(selectedCustomer?.discount_fixed ?? 0));
     setCustomerDiscountEdited(false);
@@ -674,8 +746,7 @@ export default function InvoicesPage() {
     setFormError(null);
     setSaving(true);
     try {
-      const created = await apiPost<Invoice>("/retail/invoices/", {
-        company: companyId,
+      const payload = {
         invoice_date: invoiceDate,
         // رقم مكتوب بيد المستخدم؛ فراغه يعني الرقم التلقائي عند الترحيل.
         number: manualNumber.trim() || undefined,
@@ -709,7 +780,12 @@ export default function InvoicesPage() {
             .map((s) => s.trim())
             .filter(Boolean),
         })),
-      });
+      };
+      // التعديل يمرّ بنفس الفحص والحقول: PUT على المسودة القائمة، والإنشاء
+      // كما كان. الخادم نفسه يرفض تعديل غير المسودة.
+      const created = editing
+        ? await apiPut<Invoice>(`/retail/invoices/${editId}/`, payload)
+        : await apiPost<Invoice>("/retail/invoices/", { company: companyId, ...payload });
       // F9 = حفظ وترحيل: المسودة محفوظة أولًا، ثم الترحيل. فشل الترحيل
       // (حد ائتمان/مخزون) لا يضيّع الفاتورة: تبقى مسودة والرسالة تشرح.
       if (postAfterSave.current) {
@@ -744,8 +820,8 @@ export default function InvoicesPage() {
       setPoReference("");
       setDueEdited(false);
       await refresh();
-      // الشاشتان منفصلتان: بعد الحفظ نرجع لقائمة الفواتير.
-      navigate("/retail/invoices");
+      // بعد التعديل نرجع لصفحة عرض الفاتورة نفسها، وبعد الإنشاء للقائمة.
+      navigate(editing ? `/retail/invoices/${editId}` : "/retail/invoices");
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الفاتورة");
     } finally {
@@ -975,11 +1051,13 @@ export default function InvoicesPage() {
   return (
     <div>
       <PageHeader
-        title={isNew ? "فاتورة بيع جديدة" : "فواتير البيع"}
+        title={editing ? "تعديل مسودة فاتورة بيع" : isNew ? "فاتورة بيع جديدة" : "فواتير البيع"}
         subtitle={
-          isNew
-            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا بعد الحفظ"
-            : "قائمة الفواتير: ابحث، اعتمد، رحّل، أو اعكس"
+          editing
+            ? "عدّل بيانات المسودة وبنودها — الحفظ يرجع لصفحة عرض الفاتورة"
+            : isNew
+              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا بعد الحفظ"
+              : "قائمة الفواتير: ابحث، اعتمد، رحّل، أو اعكس — واضغط على الصف لفتح الفاتورة"
         }
       />
       {dueFilter && (
@@ -1014,9 +1092,11 @@ export default function InvoicesPage() {
               />
             </label>
             <div className="doc-hero-note">
-              {manualNumber.trim()
-                ? "رقم مكتوب يدويًا — يُفحص عند الترحيل ويرفض لو مستخدم"
-                : `الرقم التالي المتوقع: ${nextNumber.data?.next_number ?? "INV-…"} — يُثبَّت فعليًا عند الترحيل`}
+              {editing
+                ? "تعديل مسودة — لا يُرحَّل المستند من هنا، والرقم النهائي يُثبَّت عند الترحيل"
+                : manualNumber.trim()
+                  ? "رقم مكتوب يدويًا — يُفحص عند الترحيل ويرفض لو مستخدم"
+                  : `الرقم التالي المتوقع: ${nextNumber.data?.next_number ?? "INV-…"} — يُثبَّت فعليًا عند الترحيل`}
             </div>
           </div>
           <div className="doc-hero-actions">
@@ -1035,7 +1115,8 @@ export default function InvoicesPage() {
           </div>
         </div>
       )}
-      {isNew && canCreate && (
+      {editing && editLoading && <Loading label="جارٍ تحميل المسودة…" />}
+      {isNew && !editLoading && (editing ? canEdit : canCreate) && (
         <form className="form-col" onSubmit={submit} ref={formRef}>
           <div className="invoice-doc-layout">
             <div className="invoice-doc-main">
@@ -1593,12 +1674,14 @@ export default function InvoicesPage() {
             <div className="invoice-action-bar">
             <ErrorBox message={formError} />
             <div className="form-actions">
-              <Button variant="primary" type="submit" disabled={saving}>
-                {saving ? "جارٍ الحفظ…" : "حفظ الفاتورة"}
+              <Button variant="primary" type="submit" disabled={saving || editLoading}>
+                {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ الفاتورة"}
               </Button>
-              <Button variant="outline-secondary" type="submit" disabled={saving}>
-                حفظ مسودة
-              </Button>
+              {!editing && (
+                <Button variant="outline-secondary" type="submit" disabled={saving}>
+                  حفظ مسودة
+                </Button>
+              )}
             </div>
             <p className="muted small">
               الحفظ يُنشئ مسودة — الترحيل من قائمة الفواتير بعد المراجعة.
@@ -1673,8 +1756,8 @@ export default function InvoicesPage() {
       )}
 
       <ShortcutsHelp open={helpOpen} onClose={() => setHelpOpen(false)} />
-      {isNew && !canCreate && (
-        <Card title="لا يمكن إنشاء فاتورة">
+      {isNew && !(editing ? canEdit : canCreate) && (
+        <Card title={editing ? "لا يمكن تعديل الفاتورة" : "لا يمكن إنشاء فاتورة"}>
           <p className="muted" style={{ marginBottom: "0.75rem" }}>
             صلاحيتك الحالية تسمح بعرض الفواتير فقط (retail:view)، ولا تسمح
             بإنشاء فاتورة بيع. اطلب من مدير الشركة صلاحية إنشاء المبيعات
@@ -1685,7 +1768,7 @@ export default function InvoicesPage() {
           </Link>
         </Card>
       )}
-      {isNew && canCreate && (
+      {isNew && (editing ? canEdit : canCreate) && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Button variant="outline-secondary" type="button" aria-expanded={showAdjustments} onClick={() => setShowAdjustments((v) => !v)}
           >
@@ -1800,7 +1883,7 @@ export default function InvoicesPage() {
                   <tbody>
                     {(invoices.data ?? []).map((inv) => (
                       <Fragment key={inv.id}>
-                        <tr>
+                        <tr {...rowLinkProps(`/retail/invoices/${inv.id}`, navigate)}>
                           <td className="nowrap">
                             <Link to={`/retail/invoices/${inv.id}`}>{inv.number ?? inv.id}</Link>
                           </td>

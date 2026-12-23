@@ -324,6 +324,30 @@ try {
         $threw
     }
     Check "عدد الإصدارات الافتراضي 3" { (Get-ErpVersionKeep) -eq 3 }
+
+    Write-Host "4) مسار الحزمة كما يُدخله المالك"
+    Check "يقبل جذر الحزمة كما هو" {
+        $resolved = Resolve-ErpPackageSource -Source $install
+        ($resolved.Kind -eq "folder") -and ($resolved.Root -eq $install)
+    }
+    Check "اختيار مجلد backend يصعد للجذر الصح" {
+        $resolved = Resolve-ErpPackageSource -Source (Join-Path $install "backend")
+        ($resolved.Root -eq $install) -and ($resolved.Note -ne "")
+    }
+    Check "ينظّف علامات التنصيص والمسافات" {
+        $resolved = Resolve-ErpPackageSource -Source ('  "' + $install + '"  ')
+        $resolved.Root -eq $install
+    }
+    Check "رسالة عربية واضحة للمسار الغلط (لا «حدث خطأ غير متوقع»)" {
+        $threw = ""
+        try { $null = Resolve-ErpPackageSource -Source (Join-Path $tempRoot "missing-package") } catch { $threw = $_.Exception.Message }
+        ($threw -match "المسار غير موجود") -and ($threw -match "ZIP")
+    }
+    Check "فشل المسار يقع قبل إيقاف البرنامج وأي تغيير" {
+        $state = [pscustomobject]@{ Step = ""; Snapshot = ""; Backup = ""; Ok = $false; Error = ""; Restarted = $false }
+        try { $null = Update-ErpInstall -Target $install -Source (Join-Path $tempRoot "missing-package") -State ([ref]$state) -NoRestart } catch { }
+        ($state.Step -eq "") -and ($state.Snapshot -eq "")
+    }
 } finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $script:VersionRoot -Recurse -Force -ErrorAction SilentlyContinue

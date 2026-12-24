@@ -519,6 +519,20 @@ export interface NavGroup {
   bottom?: boolean;
 }
 
+/** كل بنود المجموعات، بما فيها بنود المجموعات الفرعية بأي عمق.
+ *
+ *  بحث Ctrl+K كان يقرأ `group.items` وحدها، وكل الأقسام الكبيرة صارت
+ *  مجموعات فرعية (بنودها في `children`)، فكانت قائمة الشاشات في البحث
+ *  العام تطلع فاضية لأي بند جوه مجموعة فرعية. */
+export function flattenNavItems(groups: NavGroup[]): MenuItem[] {
+  const out: MenuItem[] = [];
+  for (const group of groups) {
+    out.push(...group.items);
+    if (group.children && group.children.length > 0) out.push(...flattenNavItems(group.children));
+  }
+  return out;
+}
+
 /** يجمّع القوائم حسب NAV_GROUP_DEFS؛ لوحة التحكم ("/") خارج المجموعات
  *  لأنها رابط ثابت أعلى القائمة. أي عنصر لا يطابق تعريفًا يذهب لمجموعة "أخرى". */
 export function groupMenus(menus: MenuItem[]): NavGroup[] {

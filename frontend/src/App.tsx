@@ -26,6 +26,7 @@ import { GlobalSearch } from "./components/GlobalSearch";
 import { humanizeError } from "./errors";
 import {
   filterNavGroups,
+  flattenNavItems,
   groupMenus,
   isMenuVisible,
   KNOWN_ROUTES,
@@ -638,7 +639,8 @@ function Shell({ children }: { children: ReactNode }) {
   const groups = useMemo(() => groupMenus(visibleMenus), [visibleMenus]);
   // شاشات البحث العام: نفس القوائم المرئية للمستخدم، فلا نتيجة لشاشة ممنوعة.
   const globalSearchScreens = useMemo(
-    () => groups.flatMap((group) => group.items.map((item) => ({ label: item.label_ar, path: item.path }))),
+    () =>
+      flattenNavItems(groups).map((item) => ({ label: item.label_ar, path: item.path })),
     [groups],
   );
   const searchingNav = navSearch.trim().length > 0;

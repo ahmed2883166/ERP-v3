@@ -141,17 +141,30 @@ function MonthlyChart({ months }: { months: MonthPoint[] }) {
     (s, m) => ({ revenue: s.revenue + m.revenue, expenses: s.expenses + m.expenses }),
     { revenue: 0, expenses: 0 },
   );
-  const max = Math.max(1, ...months.flatMap((m) => [m.revenue, m.expenses]));
+  const rawMax = Math.max(1, ...months.flatMap((m) => [m.revenue, m.expenses]));
+  // سلم المحور: أربع خطوات «مستديرة» فوق أعلى قيمة، بدل ضرب الأعلى في
+  // 0.25/0.5/0.75 وتقريب الناتج — التقريب كان بيكرّر نفس الرقم على المحور
+  // لما القيم تبقى صغيرة، وبيطلع أرقام مكسورة زي 412,500.
+  const niceStep = (v: number) => {
+    const p = Math.pow(10, Math.floor(Math.log10(v)));
+    const n = v / p;
+    const m = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
+    return m * p;
+  };
+  const step = niceStep(rawMax / 4);
+  const max = step * 4;
   const W = 680;
   const H = 280;
   const PAD_T = 26;
   const PAD_B = 30;
   const plotH = H - PAD_T - PAD_B;
-  const plotW = W - 20;
+  // هامش يمين للأرقام على المحور: الأعمدة كانت بتوصل لحد الحافة فيتقص
+  // آخر رقم على المحور.
+  const plotW = W - 80;
   const groupW = plotW / months.length;
   const barW = 30;
   const axis = (f: number) =>
-    (max * f).toLocaleString("en-US", { maximumFractionDigits: 0 });
+    (max * f).toLocaleString("en-US", { maximumFractionDigits: max < 10 ? 1 : 0 });
   const compact = (v: number) =>
     v.toLocaleString("en-US", { maximumFractionDigits: 0 });
   const allZero = months.every((m) => m.revenue === 0 && m.expenses === 0);

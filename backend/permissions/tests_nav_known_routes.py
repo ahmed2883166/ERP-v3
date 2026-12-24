@@ -15,7 +15,30 @@ from django.test import SimpleTestCase
 
 from modules.registry import REGISTRY
 
-NAV_TS = Path(settings.BASE_DIR).parent / "frontend" / "src" / "nav.ts"
+FRONTEND = Path(settings.BASE_DIR).parent / "frontend" / "src"
+NAV_TS = FRONTEND / "nav.ts"
+APP_TSX = FRONTEND / "App.tsx"
+
+# مسارات مسجّلة في KNOWN_ROUTES ولها Route في App.tsx، لكنها عمدًا ليست بندًا
+# في القائمة: شاشة فرعية تُفتح من داخل شاشة أم، أو شاشة إنشاء/تفاصيل، أو صفحة
+# المستخدم. تُضاف هنا بعد مراجعة، لا لتسكيت الفحص.
+SUBPAGES = {
+    "/contracting/material-issue-returns",  # شاشة فرعية من صرفيات المواد
+    "/foreigntrade/lcs/new",  # شاشة إنشاء اعتماد
+    "/foreigntrade/shipments/new",  # شاشة إنشاء شحنة
+    "/logistics/waybills/from-shipment",  # إنشاء بوليصة من شحنة
+    "/me",  # صفحة المستخدم
+    "/prepaid/scenarios",  # سيناريوهات المصروف المقدم
+    # تقارير المقارنة خيار داخل القوائم المالية، لا بندًا مستقلًا.
+    "/reports/balance-sheet-comparison",
+    "/reports/income-statement-comparison",
+    "/reports/trial-balance-comparison",
+    # يبقى هنا حتى يدخل بند «سداد تأمينات الموظفين» في module_meta (PR #798).
+    "/hr/insurance-settlements",
+    # يدخلان كبنود مع فرع feat/foreigntrade-menu-items؛ يُحذفان من هنا بعده.
+    "/foreigntrade/lc-margins",
+    "/foreigntrade/cost-payments",
+}
 
 
 class NavKnownRoutesTests(SimpleTestCase):
@@ -36,4 +59,23 @@ class NavKnownRoutesTests(SimpleTestCase):
             hidden,
             [],
             "بند قائمة غير مسجّل في KNOWN_ROUTES يختفي من القائمة الجانبية: " + ", ".join(hidden),
+        )
+
+    def test_every_registered_screen_has_a_menu_item(self):
+        """الاتجاه الآخر: شاشة مسجّلة ولها Route — لازم يكون لها بند يوصلها."""
+        source = NAV_TS.read_text(encoding="utf-8")
+        body = source.split("export const KNOWN_ROUTES", 1)[1].split("]);", 1)[0]
+        known = set(re.findall(r'"(/[^"]*)"', body))
+        routes = set(re.findall(r'<Route\s+path="([^"]+)"', APP_TSX.read_text(encoding="utf-8")))
+        menu_paths = {
+            menu["path"]
+            for entry in REGISTRY
+            for menu in (entry.get("menus") or [])
+            if menu.get("path")
+        }
+        orphans = sorted(known & routes - menu_paths - SUBPAGES)
+        self.assertEqual(
+            orphans,
+            [],
+            "شاشة مسجّلة وموجودة بلا بند قائمة يوصلها: " + ", ".join(orphans),
         )

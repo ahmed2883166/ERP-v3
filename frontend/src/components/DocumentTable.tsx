@@ -10,11 +10,14 @@ export function DocumentTable({
   children,
   className = "",
   label,
+  footer,
 }: {
   columns: DocumentTableColumn[];
   children: ReactNode;
   className?: string;
   label: string;
+  /** صف إجماليات في <tfoot> — مش صف بيانات، فحسابات «عدد الصفوف» ما تاخدهوش. */
+  footer?: ReactNode;
 }) {
   return (
     <div className="erp-data-table-wrap">
@@ -38,6 +41,7 @@ export function DocumentTable({
           </tr>
         </thead>
         <tbody>{children}</tbody>
+        {footer ? <tfoot>{footer}</tfoot> : null}
       </table>
     </div>
   );

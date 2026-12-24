@@ -52,10 +52,10 @@
 .invoice-fields-grid:not(.purchase-invoice-fields) {
   /* نفس قالب shape.css: ٦ صفوف، ومرجع أمر الشراء/قائمة الأسعار في قسم مطوي. */
   grid-template-areas:
-    "branch customer date"
-    "payment currency due"
-    "salesman cost-center withholding"
-    "warehouse treasury treasury"
+    "number branch customer"
+    "date due payment"
+    "currency salesman cost-center"
+    "warehouse treasury withholding"
     "customer-discount-percent customer-discount-fixed customer-discount-note"
     "customer-meta customer-meta customer-meta";
 }

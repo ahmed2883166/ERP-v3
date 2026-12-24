@@ -7593,6 +7593,57 @@ def _ensure_statutory_insurance_assignments(employee, *, as_of, actor=None):
     return created
 
 
+def sync_insurance_assignments_on_flag_change(employee, *, was_insured, actor=None, as_of=None):
+    """تغيير علامة «خاضع للتأمينات» من شاشة الموظف يسند أو يوقف بنود التأمين.
+
+    التعليم: تُسند حصتا العامل والشركة فورًا بنفس دالة مسار الحدث التأميني
+    (idempotent — لا تكرر إسنادًا ساريًا، ولا تسند بندًا وحده إن غاب الآخر).
+    الإلغاء: تُقفل الإسنادات السارية بآخر يوم في شهر التغيير، فلا أثر رجعي
+    على دورة مرت أو معتمدة، ويتوقف الحساب من الشهر التالي (قرار أحمد).
+    """
+    from calendar import monthrange
+    from datetime import date as _date
+
+    from .models import EmployeeComponent
+
+    if employee.is_insured == was_insured:
+        return []
+    as_of = as_of or clock_today()
+    if employee.is_insured:
+        return _ensure_statutory_insurance_assignments(employee, as_of=as_of, actor=actor)
+    month_end = _date(as_of.year, as_of.month, monthrange(as_of.year, as_of.month)[1])
+    methods = [method for method, _label in _STATUTORY_INSURANCE_LABELS]
+    open_rows = EmployeeComponent.objects.filter(
+        employee=employee,
+        is_active=True,
+        component__method__in=methods,
+    ).filter(Q(effective_to__isnull=True) | Q(effective_to__gt=month_end))
+    closed = []
+    for row in open_rows:
+        if row.effective_from > month_end:
+            row.delete()
+            continue
+        row.effective_to = month_end
+        row.save(update_fields=("effective_to",))
+        closed.append(row.component.code)
+    if closed:
+        log_action(
+            user=actor,
+            company=employee.company,
+            action="update",
+            resource_type="employee",
+            object_id=employee.pk,
+            branch=employee.branch,
+            label=employee.full_name_ar,
+            details={
+                "event": "statutory_components_stopped",
+                "components": closed,
+                "effective_to": str(month_end),
+            },
+        )
+    return closed
+
+
 def _log_insurance_event(employee, event, actor, applied):
     """حدث تأميني: الإجراء وتاريخه وأجره، وهل غيّر الحالة الحالية."""
     log_action(

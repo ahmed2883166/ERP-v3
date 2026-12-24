@@ -302,17 +302,13 @@ export default function RequisitionsPage() {
                 render: (r) => fmtDateDMY(r.requisition_date),
               },
               {
-                key: "c2",
-                header: "القسم",
-                width: "7rem",
-                render: (r) => r.department,
-              },
-              {
+                // «القسم» نزل سطرًا ثانويًا تحت الغرض: عمود 7rem كان يخرج
+                // الجدول عن الحاوية عند 1024.
                 key: "c3",
                 header: "الغرض",
-                text: true,
-                width: "14rem",
+                emphasis: "name",
                 render: (r) => r.purpose,
+                secondary: (r) => r.department || "—",
               },
               {
                 key: "c4",

@@ -286,19 +286,14 @@ export default function CustomerRefundsPage() {
                 render: (r) => fmtDateDMY(r.refund_date),
               },
               {
+                // «الإيصال» و«الخزينة» نزلوا سطرًا ثانويًا تحت اسم العميل:
+                // عمودان كانا يخرجان الجدول عن الحاوية عند 1024.
                 key: "c2",
                 header: "العميل",
+                emphasis: "name",
                 render: (r) => r.customer_name ?? "—",
-              },
-              {
-                key: "c3",
-                header: "الإيصال",
-                render: (r) => r.receipt_number ?? r.receipt,
-              },
-              {
-                key: "c4",
-                header: "الخزينة",
-                render: (r) => r.treasury_name ?? "—",
+                secondary: (r) =>
+                  `إيصال ${r.receipt_number ?? r.receipt ?? "—"} · ${r.treasury_name ?? "—"}`,
               },
               {
                 key: "c5",

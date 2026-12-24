@@ -679,23 +679,16 @@ export default function TreasuryPage() {
             rowKey={(a) => a.id}
             columns={[
               {
+                // «النوع» و«حساب الدليل» نزلوا سطرًا ثانويًا تحت الاسم: عمودان
+                // كانا يخرجان الجدول عن الحاوية عند 1024.
                 key: "c0",
                 header: "الاسم",
+                emphasis: "name",
                 render: (a) => a.name,
-              },
-              {
-                key: "c1",
-                header: "النوع",
-                render: (a) => labelOf(TREASURY_KIND_AR, a.kind),
-              },
-              {
-                key: "c2",
-                header: "حساب الدليل",
-                render: (a) => (
-                  <>
-  {a.account_code ? `${a.account_code} — ${a.account_name ?? ""}` : "—"}
-                  </>
-                ),
+                secondary: (a) =>
+                  `${labelOf(TREASURY_KIND_AR, a.kind)} · ${
+                    a.account_code ? `${a.account_code} — ${a.account_name ?? ""}` : "—"
+                  }`,
               },
               {
                 key: "c3",
@@ -1038,14 +1031,13 @@ export default function TreasuryPage() {
                 render: (t) => fmtDateDMY(t.transfer_date),
               },
               {
+                // «إلى» نزل سطرًا ثانويًا تحت «من»: عمودان كانا يخرجان جدول
+                // التحويلات عن الحاوية عند 1024.
                 key: "c1",
                 header: "من",
+                emphasis: "name",
                 render: (t) => t.from_account_name ?? t.from_account,
-              },
-              {
-                key: "c2",
-                header: "إلى",
-                render: (t) => t.to_account_name ?? t.to_account,
+                secondary: (t) => `إلى ${t.to_account_name ?? t.to_account}`,
               },
               {
                 key: "c3",

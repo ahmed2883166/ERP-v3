@@ -5,7 +5,8 @@ import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { PrintPreview, useCompanyHeader } from "../../components/PrintPreview";
+import { useCompanyHeader } from "../../components/PrintPreview";
+import { ReportPrintHost, useReportPrint } from "../../components/reportPrintHost";
 import { StatementSheet } from "../../components/StatementSheet";
 import { cashFlowRows } from "../../components/statementRows";
 import { fmtDateArLong } from "../../datesAr";
@@ -78,8 +79,9 @@ export function CashFlowPage() {
     to: today(),
     year: thisYear - 1,
   });
-  const [showPrint, setShowPrint] = useState(false);
-  const printHeader = useCompanyHeader(showPrint);
+  const print = useReportPrint();
+  // ترويسة الورقة تُجلب مع فتح الشاشة لا وقت الطباعة.
+  const printHeader = useCompanyHeader(true);
   const rep = useLoad<CashFlowComparison>(
     () =>
       apiGet<CashFlowComparison>(
@@ -128,7 +130,7 @@ export function CashFlowPage() {
           path="/reports/cash-flow/"
           query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
           disabled={!rep.data}
-          onPrint={() => setShowPrint(true)}
+          onPrint={print.start}
         />
         {rep.loading ? (
           <Loading />
@@ -255,15 +257,8 @@ export function CashFlowPage() {
         )}
       </Card>
 
-      {showPrint && rep.data && (
-        <PrintPreview
-          docType="cash_flow"
-          paper="a4"
-          title="قائمة التدفقات النقدية"
-          bare
-          showTemplates={false}
-          onClose={() => setShowPrint(false)}
-        >
+      {print.printing && rep.data && (
+        <ReportPrintHost paper="a4" onDone={print.stop}>
           <StatementSheet
             title="قائمة التدفقات النقدية"
             header={{
@@ -285,7 +280,7 @@ export function CashFlowPage() {
             note={rep.data.current.method}
             footerNote="قائمة التدفقات النقدية"
           />
-        </PrintPreview>
+        </ReportPrintHost>
       )}
     </div>
   );

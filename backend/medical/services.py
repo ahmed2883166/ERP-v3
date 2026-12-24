@@ -2384,7 +2384,7 @@ def settle_insurance_claim(claim_id, *, company, actor=None, settlement_date=Non
 # مع دفتر سلف العملاء نظيفة.
 PATIENT_DEFERRED_REVENUE_CODE = "2145"
 CLAIMS_PROVISION_CODE = "2150"
-CLAIMS_PROVISION_EXPENSE_CODE = "6405"
+CLAIMS_PROVISION_EXPENSE_CODE = "6490"
 
 
 def _patient_deferred_account(company, chosen=None):
@@ -3105,7 +3105,7 @@ def claims_provision_balance(company) -> Decimal:
 
 @transaction.atomic
 def post_claims_provision(*, company, as_of_date=None, pct, notes="", actor=None) -> ClaimsProvision:
-    """تقدير مخصص مطالبات التأمين: مدين 6405 / دائن 2150 بالفرق وحده.
+    """تقدير مخصص مطالبات التأمين: مدين 6490 / دائن 2150 بالفرق وحده.
 
     إعادة التقدير ترحّل الفرق بين المخصص المستهدف والقائم، فيمكن زيادة
     المخصص أو تخفيضه بتشغيل ثانٍ بنسبة أقل، ولا يتضاعف المخصص أبدًا.

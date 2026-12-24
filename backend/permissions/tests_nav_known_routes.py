@@ -67,12 +67,7 @@ class NavKnownRoutesTests(SimpleTestCase):
         body = source.split("export const KNOWN_ROUTES", 1)[1].split("]);", 1)[0]
         known = set(re.findall(r'"(/[^"]*)"', body))
         routes = set(re.findall(r'<Route\s+path="([^"]+)"', APP_TSX.read_text(encoding="utf-8")))
-        menu_paths = {
-            menu["path"]
-            for entry in REGISTRY
-            for menu in (entry.get("menus") or [])
-            if menu.get("path")
-        }
+        menu_paths = {menu["path"] for entry in REGISTRY for menu in (entry.get("menus") or []) if menu.get("path")}
         orphans = sorted(known & routes - menu_paths - SUBPAGES)
         self.assertEqual(
             orphans,

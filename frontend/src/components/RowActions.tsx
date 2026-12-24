@@ -1,5 +1,31 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+
+/** نص الزر الظاهر — أساس مقارنة الإجراءات المتكررة بين `mobileActions` و`children`. */
+function actionLabel(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node).trim();
+  if (Array.isArray(node)) return node.map(actionLabel).join(" ").trim();
+  if (isValidElement(node)) {
+    const props = node.props as { children?: ReactNode; "aria-label"?: string; title?: string };
+    return actionLabel(props.children) || props["aria-label"] || props.title || "";
+  }
+  return "";
+}
+
+/** إجراءات `mobileActions` بعد إسقاط أي إجراء بنفس النص موجود أصلًا في `children`:
+ *  الشاشة اللي بتبعت نفس الزرّين في الاتنين كانت القائمة فيها بندان متطابقان. */
+function withoutDuplicates(mobileActions: ReactNode, children: ReactNode): ReactNode {
+  const taken = new Set(
+    (Array.isArray(children) ? children.flat() : [children])
+      .map(actionLabel)
+      .filter(Boolean),
+  );
+  if (!taken.size) return mobileActions;
+  return (Array.isArray(mobileActions) ? mobileActions.flat() : [mobileActions]).filter((node) => {
+    const label = actionLabel(node);
+    return !label || !taken.has(label);
+  });
+}
 
 /** إجراءات الصف: الأساسي ظاهر افتراضيًا، ويمكن جمع كل الأزرار في «…» عند ضيق مساحة الصف. */
 export function RowActions({
@@ -79,11 +105,9 @@ export function RowActions({
                   style={{ position: "fixed", top: pos.top, left: pos.left, right: "auto" }}
                   onClick={() => setOpen(false)}
                 >
-                  {/* بند واحد لكل إجراء: لو فيه children منعرضهم هم بس. الشاشة
-                      اللي بتبعت الاتنين كانت القائمة فيها بندين متطابقين. */}
-                  {compact && !children && (
+                  {compact && (
                     <div className="row-actions-mobile">
-                      {mobileActions}
+                      {withoutDuplicates(mobileActions, children)}
                       {primary}
                     </div>
                   )}

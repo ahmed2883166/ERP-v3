@@ -51,6 +51,7 @@ from .models import (
     EndOfServiceSettlement,
     LeaveRequest,
     LoanInstallment,
+    LoanRepayment,
     PayrollComponent,
     PayrollCycle,
     PayrollLiabilitySettlement,
@@ -1017,6 +1018,10 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
         LoanInstallment.objects.filter(
             loan__employee_id__in=employee_ids,
             loan__status=EmployeeLoan.Status.ACTIVE,
+            # سلفة مجمّدة: خصمها موقوف لأن الموظف يسددها خارج المرتب.
+            # الاستثناء هنا لا في العرض: لو دخلت الدورة لخصمت ولو ظهرت
+            # الشاشة كأنها موقوفة.
+            loan__is_frozen=False,
             due_date__lte=cycle.period_end,
             status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL),
         )
@@ -1704,7 +1709,8 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
         installments = installments_by_employee.get(employee.pk, [])
         deducted_by_loan = {}
         for installment in installments:
-            remaining = money(installment.amount - installment.paid_amount)
+            # المبلغ المستحق: تعديل الدورة الواحدة إن وُجد، وإلا القسط الأصلي.
+            remaining = money(installment.effective_amount - installment.paid_amount)
             # لا خصم يتجاوز الرصيد المستحق للسلفة أبدًا — ولو تجاوزته
             # الأقساط المستحقة مجتمعة في هذه الدورة.
             outstanding_left = money(
@@ -2182,7 +2188,7 @@ def _settle_loan_installments(cycle, results):
     }
     for line in loan_lines:
         installment = locked_installments[line.calculation_snapshot.get("installment_id")]
-        remaining = money(installment.amount - installment.paid_amount)
+        remaining = money(installment.effective_amount - installment.paid_amount)
         if line.amount > remaining:
             raise ValidationError("قيمة قسط السلفة المرحّل تتجاوز الرصيد المستحق.")
         loan = locked_loans[installment.loan_id]
@@ -2192,7 +2198,7 @@ def _settle_loan_installments(cycle, results):
         installment.paid_amount = money(installment.paid_amount + line.amount)
         installment.status = (
             LoanInstallment.Status.PAID
-            if installment.paid_amount >= installment.amount
+            if installment.paid_amount >= installment.effective_amount
             else LoanInstallment.Status.PARTIAL
         )
         installment.paid_date = cycle.payment_date if installment.status == LoanInstallment.Status.PAID else None
@@ -2215,7 +2221,7 @@ def _restore_loan_installments(results):
         installment.paid_amount = money(max(Decimal("0"), installment.paid_amount - line.amount))
         installment.status = (
             LoanInstallment.Status.PAID
-            if installment.paid_amount >= installment.amount
+            if installment.paid_amount >= installment.effective_amount
             else LoanInstallment.Status.DUE
             if installment.paid_amount == 0
             else LoanInstallment.Status.PARTIAL
@@ -5530,7 +5536,16 @@ def contract_type_matches(company, employee, code, manual):
 
 
 def _resolve_salary_increase_employees(
-    company, *, scope, department, listed, contract_type, excluded_ids=(), branch=None
+    company,
+    *,
+    scope,
+    department,
+    listed,
+    contract_type,
+    excluded_ids=(),
+    branch=None,
+    grade=None,
+    position=None,
 ):
     """موظفو قرار الزيادة: النطاق، ثم نوع العقد، ثم الفرع، ثم الاستبعادات.
 
@@ -5557,9 +5572,42 @@ def _resolve_salary_increase_employees(
             employees = [emp for emp in employees if contract_type_matches(company, emp, code, manual)]
     if branch is not None:
         employees = [emp for emp in employees if emp.branch_id == branch.pk]
+    if grade is not None:
+        # الدرجة من المسمى الوظيفي؛ الموظف بلا مسمى خارج نطاق الدرجة.
+        employees = [emp for emp in employees if emp.position_id and emp.position.grade_id == grade.pk]
+    if position is not None:
+        employees = [emp for emp in employees if emp.position_id == position.pk]
     excluded = set(excluded_ids or ())
     employees = [emp for emp in employees if emp.pk not in excluded]
     return employees
+
+
+def _standalone_allowance_component(decision):
+    """بند العلاوة المستقل: يُعاد استخدام بند بنفس الاسم إن وُجد."""
+    from .models import PayrollComponent
+
+    name = (decision.component_name or "").strip()
+    if not name:
+        raise ValidationError({"component_name": "اكتب اسم البند المستقل قبل التطبيق."})
+    existing = (
+        PayrollComponent.objects.filter(
+            company=decision.company,
+            name_ar=name,
+            kind=PayrollComponent.Kind.EARNING,
+        )
+        .order_by("pk")
+        .first()
+    )
+    if existing:
+        return existing
+    return PayrollComponent.objects.create(
+        company=decision.company,
+        code=f"INC-{decision.pk}",
+        name_ar=name,
+        kind=PayrollComponent.Kind.EARNING,
+        method=PayrollComponent.Method.FIXED,
+        default_value=Decimal("0"),
+    )
 
 
 def _increase_new_salary(previous, increase_type, value):
@@ -5716,7 +5764,9 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         listed=list(decision.employees.all()),
         contract_type=decision.contract_type,
         excluded_ids=decision.excluded_employees.values_list("pk", flat=True),
-        branch=branch,
+        branch=branch or decision.branch,
+        grade=decision.grade,
+        position=decision.position,
     )
     if not employees:
         raise ValidationError("لا موظفين في نطاق القرار بعد نوع العقد والاستبعادات؛ لم يُطبَّق شيء.")
@@ -5731,6 +5781,26 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             )
         previous = money(salary_for_date(employee, day_before))
         new_salary = _increase_new_salary(previous, decision.increase_type, decision.value)
+        if decision.apply_mode == SalaryIncreaseDecision.ApplyMode.STANDALONE:
+            # بند مستقل: الزيادة تُسند كبند باسمه ولا تلمس الأساسي، فلا تتأثر
+            # بها نسبة من الأساسي ولا نهاية الخدمة (قرار أحمد).
+            component = _standalone_allowance_component(decision)
+            EmployeeComponent.objects.create(
+                employee=employee,
+                component=component,
+                value=money(new_salary - previous),
+                effective_from=effective,
+                is_active=True,
+            )
+            SalaryIncreaseLine.objects.create(
+                decision=decision,
+                employee=employee,
+                contract_type=employee.contract_type,
+                previous_salary=previous,
+                new_salary=new_salary,
+                history=None,
+            )
+            continue
         history = EmployeeSalaryHistory.objects.create(
             employee=employee,
             effective_date=effective,
@@ -5853,6 +5923,437 @@ def cancel_loan_disbursement(loan, *, actor=None, confirm_negative_treasury=None
         },
     )
     return loan
+
+
+def _first_of_next_month(on_date):
+    if on_date.month == 12:
+        return date(on_date.year + 1, 1, 1)
+    return date(on_date.year, on_date.month + 1, 1)
+
+
+@transaction.atomic
+def change_installment_amount(loan, *, new_amount, effective_from=None, reason=None, actor=None):
+    """تعديل قيمة القسط الشهري — يسري من الشهر التالي لا بأثر رجعي.
+
+    الأقساط التي مضت تبقى كما حُسبت، والباقي (الرصيد المستحق كله) يُوزَّع
+    على الأقساط غير المسددة من تاريخ السريان بقيمته الجديدة، وآخر قسط
+    يأخذ الباقي بالضبط فلا ينزل قسط أكبر من الرصيد.
+    """
+    loan = _locked_loan(loan)
+    if loan.status == EmployeeLoan.Status.CANCELLED:
+        raise ValidationError("هذه السلفة ملغاة؛ لا يُعدَّل قسطها.")
+    if loan.status == EmployeeLoan.Status.SETTLED or money(loan.outstanding_balance) <= 0:
+        raise ValidationError("هذه السلفة مسددة بالكامل؛ لا أقساط تُعدَّل.")
+    if loan.disbursement_transaction_id is None:
+        raise ValidationError("هذه السلفة لم تُصرف بعد؛ لا أقساط بعد.")
+    new_amount = money(new_amount)
+    if new_amount <= 0:
+        raise ValidationError("قيمة القسط الجديدة يجب أن تكون أكبر من صفر.")
+    first_next = _first_of_next_month(clock_today())
+    if effective_from in (None, ""):
+        effective_from = first_next
+    else:
+        effective_from = _loan_date(effective_from, "تاريخ سريان التعديل")
+        if effective_from < first_next:
+            raise ValidationError(f"التعديل يسري من الشهر التالي ({first_next}) لا بأثر رجعي؛ لا يُعاد حساب أقساط مضت.")
+    unpaid = list(
+        loan.installments.select_for_update()
+        .filter(status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL))
+        .filter(due_date__gte=effective_from)
+        .order_by("due_date", "id")
+    )
+    if not unpaid:
+        raise ValidationError(
+            f"لا أقساط غير مسددة تستحق من {effective_from}؛ لا شيء يُعاد جدولته. سدّد السلفة مباشرة بدل تعديل القسط."
+        )
+    remaining = money(sum((money(item.effective_amount - item.paid_amount) for item in unpaid), Decimal("0")))
+    if remaining <= 0:
+        raise ValidationError("لا رصيد متبقٍ على الأقساط القادمة.")
+    if money(new_amount * (len(unpaid) - 1)) >= remaining:
+        raise ValidationError(
+            f"قيمة القسط الجديدة ({new_amount}) تُنهي السلفة قبل آخر قسط — الرصيد الباقي على {len(unpaid)} قسطًا {remaining}. "
+            "اخفض القسط أو سدّد الباقي بسداد مباشر."
+        )
+    changes = []
+    for index, installment in enumerate(unpaid):
+        target = remaining - money(new_amount * (len(unpaid) - 1)) if index == len(unpaid) - 1 else new_amount
+        if money(installment.amount) != target:
+            changes.append({"installment": installment.pk, "from": str(installment.amount), "to": str(target)})
+            installment.amount = target
+            # تعديل الجدول يلغي استثناء دورة قديم على نفس القسط.
+            installment.override_amount = None
+            installment.override_reason = ""
+            installment.override_by = None
+            installment.override_at = None
+            installment.save(
+                update_fields=("amount", "override_amount", "override_reason", "override_by", "override_at")
+            )
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="update",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"تعديل قسط سلفة {loan.reference}",
+        details={
+            "event": "loan_installment_amount_changed",
+            "new_amount": str(new_amount),
+            "effective_from": str(effective_from),
+            "reason": (reason or "").strip(),
+            "remaining_balance": str(remaining),
+            "changes": changes,
+        },
+    )
+    return loan
+
+
+@transaction.atomic
+def set_installment_override(loan, *, installment, amount, reason=None, actor=None):
+    """تعديل قسط **دورة واحدة** فقط («هدفع الشهر دا كذا»).
+
+    لا يغيّر جدول السلفة: القسط المستهدف يأخذ المبلغ لهذه الدورة وحدها،
+    والرصيد ينقص بالمدفوع فعلًا والباقي يبقى على الأقساط التالية. السقف هو
+    الرصيد الباقي — أي مبلغ أكبر يُرفض ويُعرض الباقي، فلا رصيد سالب ولا
+    مبلغ زيادة يُرحَّل.
+    """
+    loan = _locked_loan(loan)
+    if loan.status == EmployeeLoan.Status.CANCELLED:
+        raise ValidationError("هذه السلفة ملغاة؛ لا يُعدَّل قسطها.")
+    if loan.status == EmployeeLoan.Status.SETTLED or money(loan.outstanding_balance) <= 0:
+        raise ValidationError("هذه السلفة مسددة بالكامل؛ لا أقساط تُعدَّل.")
+    target = loan.installments.select_for_update().filter(pk=getattr(installment, "pk", installment)).first()
+    if target is None:
+        raise ValidationError("القسط غير موجود على هذه السلفة.")
+    if target.status == LoanInstallment.Status.PAID:
+        raise ValidationError("هذا القسط مسدد بالفعل؛ لا يُعدَّل.")
+    if target.status == LoanInstallment.Status.CANCELLED:
+        raise ValidationError("هذا القسط ملغى.")
+    amount = money(amount)
+    if amount <= 0:
+        raise ValidationError("مبلغ القسط لهذه الدورة يجب أن يكون أكبر من صفر.")
+    outstanding = money(loan.outstanding_balance)
+    if amount > outstanding:
+        raise ValidationError(
+            f"مبلغ القسط ({amount}) أكبر من الرصيد الباقي من السلفة ({outstanding}). أدخل مبلغًا لا يزيد عن الباقي."
+        )
+    previous = target.override_amount
+    target.override_amount = amount
+    target.override_reason = (reason or "").strip()[:255]
+    target.override_by = actor
+    target.override_at = timezone.now()
+    target.save(update_fields=("override_amount", "override_reason", "override_by", "override_at"))
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="update",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"تعديل قسط دورة واحدة — سلفة {loan.reference}",
+        details={
+            "event": "loan_installment_override",
+            "installment": target.pk,
+            "due_date": str(target.due_date),
+            "schedule_amount": str(target.amount),
+            "previous_override": str(previous) if previous is not None else None,
+            "override_amount": str(amount),
+            "remaining_balance": str(outstanding),
+            "reason": target.override_reason,
+        },
+    )
+    return target
+
+
+def _locked_loan(loan):
+    # of=("self",): القفل على صف السلفة وحده — select_for_update مع
+    # select_related على علاقة قابلة للفراغ (الموظف/الشركة) يرفضه
+    # PostgreSQL: «FOR UPDATE cannot be applied to the nullable side of an
+    # outer join».
+    return EmployeeLoan.objects.select_for_update(of=("self",)).select_related("company", "employee").get(pk=loan.pk)
+
+
+def _loan_date(value, label):
+    if value in (None, ""):
+        return clock_today()
+    if isinstance(value, str):
+        try:
+            value = date.fromisoformat(value)
+        except ValueError:
+            raise ValidationError(f"{label} غير صحيح.") from None
+    elif hasattr(value, "date") and not isinstance(value, date):
+        value = value.date()
+    if value > clock_today():
+        raise ValidationError(f"{label} ({value}) في المستقبل — لا يُسجَّل حدث لم يقع بعد.")
+    return value
+
+
+@transaction.atomic
+def freeze_loan(loan, *, reason=None, frozen_at=None, actor=None):
+    """تجميد خصم السلفة من المرتب.
+
+    السلفة تبقى نشطة ورصيدها قائمًا في الدفتر (1150) — المجمَّد هو
+    **الخصم من المرتب** وحده: الموظف قد يكون سدّدها خارج المرتب، فلا
+    يصح أن يظل المرتب يخصم قسطًا منها.
+    """
+    loan = _locked_loan(loan)
+    if loan.status == EmployeeLoan.Status.CANCELLED:
+        raise ValidationError("هذه السلفة ملغاة؛ لا تُجمَّد.")
+    if loan.status == EmployeeLoan.Status.SETTLED or money(loan.outstanding_balance) <= 0:
+        raise ValidationError("هذه السلفة مسددة بالكامل؛ لا شيء يُجمَّد.")
+    if loan.is_frozen:
+        raise ValidationError("هذه السلفة مجمّدة بالفعل.")
+    if loan.disbursement_transaction_id is None:
+        raise ValidationError("هذه السلفة لم تُصرف بعد؛ لا خصم من المرتب حتى تُصرف.")
+    frozen_at = _loan_date(frozen_at, "تاريخ التجميد")
+    loan.is_frozen = True
+    loan.frozen_at = frozen_at
+    loan.frozen_reason = (reason or "").strip()[:255]
+    loan.unfrozen_at = None
+    loan.save(update_fields=("is_frozen", "frozen_at", "frozen_reason", "unfrozen_at"))
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="update",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"تجميد خصم سلفة {loan.reference}",
+        details={
+            "event": "loan_frozen",
+            "frozen_at": str(frozen_at),
+            "reason": loan.frozen_reason,
+            "outstanding_balance": str(loan.outstanding_balance),
+        },
+    )
+    return loan
+
+
+@transaction.atomic
+def unfreeze_loan(loan, *, unfrozen_at=None, actor=None):
+    """فك تجميد الخصم: يعود من الشهر التالي بلا أثر رجعي.
+
+    أقساط فترة التجميد لم تُخصم، ولو رجعت الخصم في نفس شهر فك التجميد
+    لخصم المرتب أقساط شهور مضت كلها مرة واحدة (رجعي فعليًا). لذلك
+    تُعاد جدولة الأقساط غير المسددة: قسط واحد كل شهر يبدأ من أول الشهر
+    التالي، ولا يُقدَّم قسط عن تاريخه الأصلي — فيبقى المبلغ والعدد كما
+    هما ويمتد الجدول بقدر فترة التجميد.
+    """
+    loan = _locked_loan(loan)
+    if not loan.is_frozen:
+        raise ValidationError("هذه السلفة غير مجمّدة.")
+    unfrozen_at = _loan_date(unfrozen_at, "تاريخ فك التجميد")
+    if loan.frozen_at is not None and unfrozen_at < loan.frozen_at:
+        raise ValidationError(f"تاريخ فك التجميد ({unfrozen_at}) يسبق تاريخ التجميد ({loan.frozen_at}).")
+    resume_from = date(
+        unfrozen_at.year + (1 if unfrozen_at.month == 12 else 0),
+        1 if unfrozen_at.month == 12 else unfrozen_at.month + 1,
+        1,
+    )
+    rescheduled = []
+    installments = list(
+        loan.installments.select_for_update()
+        .filter(status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL))
+        .order_by("due_date", "id")
+    )
+    for index, installment in enumerate(installments):
+        target = _add_months_clamped(resume_from, index)
+        if target > installment.due_date:
+            rescheduled.append({"installment": installment.pk, "from": str(installment.due_date), "to": str(target)})
+            installment.due_date = target
+            installment.save(update_fields=("due_date",))
+    loan.is_frozen = False
+    loan.unfrozen_at = unfrozen_at
+    loan.save(update_fields=("is_frozen", "unfrozen_at"))
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="update",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"فك تجميد خصم سلفة {loan.reference}",
+        details={
+            "event": "loan_unfrozen",
+            "unfrozen_at": str(unfrozen_at),
+            "resume_from": str(resume_from),
+            "rescheduled": rescheduled,
+        },
+    )
+    return loan
+
+
+@transaction.atomic
+def record_loan_repayment(
+    loan,
+    *,
+    treasury_account,
+    amount,
+    payment_date=None,
+    notes=None,
+    actor=None,
+    branch=None,
+    confirm_negative_treasury=None,
+):
+    """سداد مباشر لسلفة من الخزينة/البنك خارج المرتب.
+
+    قبض يقفل جزءًا من رصيد السلفة (1150) لا إيرادًا: مدين الخزينة /
+    دائن حساب السلفة. يُوزَّع على الأقساط الأقدم فالأحدث، ويغلق السلفة
+    عند صفر الرصيد فلا يخصمها المرتب بعد ذلك.
+    """
+    loan = _locked_loan(loan)
+    if loan.status == EmployeeLoan.Status.CANCELLED:
+        raise ValidationError("هذه السلفة ملغاة؛ لا يُسجَّل لها سداد.")
+    if loan.disbursement_transaction_id is None:
+        raise ValidationError("هذه السلفة لم تُصرف بعد؛ لا رصيد يُسدَّد.")
+    outstanding = money(loan.outstanding_balance)
+    if outstanding <= 0:
+        raise ValidationError("هذه السلفة مسددة بالكامل.")
+    amount = money(amount)
+    if amount <= 0:
+        raise ValidationError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    if amount > outstanding:
+        raise ValidationError(
+            f"مبلغ السداد ({amount}) أكبر من الرصيد المستحق ({outstanding})؛ سجّل السداد بالرصيد المتبقي فقط."
+        )
+    payment_date = _loan_date(payment_date, "تاريخ السداد")
+    if payment_date < loan.issue_date:
+        raise ValidationError("تاريخ السداد يسبق تاريخ إصدار السلفة.")
+    _assert_branch_scope(branch, employee=loan.employee, treasury_account=treasury_account)
+    accounts = _payroll_accounts(loan.company)
+    receivable = loan.receivable_account or accounts["loan_receivable"]
+    txn = post_treasury_transaction(
+        company=loan.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=amount,
+        transaction_date=payment_date,
+        description=f"سداد سلفة {loan.reference} — {loan.employee.full_name_ar}",
+        counterpart_account=receivable,
+        created_by=actor,
+        confirm_negative_treasury=confirm_negative_treasury,
+        branch=loan.employee.branch_id and loan.employee.branch or treasury_account.branch,
+    )
+    remaining = amount
+    allocation = []
+    for installment in (
+        loan.installments.select_for_update()
+        .filter(status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL))
+        .order_by("due_date", "id")
+    ):
+        if remaining <= 0:
+            break
+        left = money(installment.effective_amount - installment.paid_amount)
+        if left <= 0:
+            continue
+        take = min(left, remaining)
+        installment.paid_amount = money(installment.paid_amount + take)
+        if installment.paid_amount >= installment.effective_amount:
+            installment.status = LoanInstallment.Status.PAID
+            installment.paid_date = payment_date
+        else:
+            installment.status = LoanInstallment.Status.PARTIAL
+        installment.save(update_fields=("paid_amount", "status", "paid_date"))
+        allocation.append({"installment_id": installment.pk, "amount": str(take)})
+        remaining = money(remaining - take)
+    repayment = LoanRepayment.objects.create(
+        loan=loan,
+        amount=amount,
+        payment_date=payment_date,
+        treasury_transaction=txn,
+        notes=(notes or "").strip()[:255],
+        allocation=allocation,
+        created_by=actor,
+    )
+    loan.outstanding_balance = money(max(Decimal("0"), outstanding - amount))
+    if loan.outstanding_balance == 0:
+        loan.status = EmployeeLoan.Status.SETTLED
+    loan.save(update_fields=("outstanding_balance", "status"))
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="update",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"سداد سلفة {loan.reference}",
+        details={
+            "event": "loan_repaid",
+            "amount": str(amount),
+            "payment_date": str(payment_date),
+            "treasury_transaction": txn.pk,
+            "outstanding_balance": str(loan.outstanding_balance),
+            "status": loan.status,
+            "allocation": allocation,
+        },
+    )
+    return repayment
+
+
+@transaction.atomic
+def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=None):
+    """عكس سداد مباشر: الحركة والقيد والأقساط والرصيد معًا."""
+    from treasury.services import reverse_treasury_transaction
+
+    repayment = (
+        LoanRepayment.objects.select_for_update(of=("self",))
+        .select_related("loan", "treasury_transaction")
+        .get(pk=repayment.pk)
+    )
+    if repayment.reversed_at is not None:
+        raise ValidationError("هذا السداد معكوس بالفعل.")
+    loan = _locked_loan(repayment.loan)
+    txn = repayment.treasury_transaction
+    reversal = None
+    if txn is not None and txn.journal_entry_id is not None:
+        entry = txn.journal_entry
+        already_reversed = (
+            entry.status != JournalEntry.Status.POSTED
+            or JournalEntry.objects.filter(
+                company=loan.company, source_type="treasury_reversal", source_id=str(txn.pk)
+            ).exists()
+        )
+        if not already_reversed:
+            reversal = reverse_treasury_transaction(
+                txn,
+                created_by=actor,
+                confirm_negative_treasury=confirm_negative_treasury,
+                from_document=True,
+            )
+    for item in repayment.allocation or []:
+        installment = loan.installments.select_for_update().filter(pk=item.get("installment_id")).first()
+        if installment is None:
+            continue
+        installment.paid_amount = money(
+            max(Decimal("0"), installment.paid_amount - Decimal(str(item.get("amount") or 0)))
+        )
+        if installment.paid_amount >= installment.effective_amount:
+            installment.status = LoanInstallment.Status.PAID
+        elif installment.paid_amount == 0:
+            installment.status = LoanInstallment.Status.DUE
+            installment.paid_date = None
+        else:
+            installment.status = LoanInstallment.Status.PARTIAL
+            installment.paid_date = None
+        installment.save(update_fields=("paid_amount", "status", "paid_date"))
+    loan.outstanding_balance = money(loan.outstanding_balance + repayment.amount)
+    if loan.status == EmployeeLoan.Status.SETTLED and loan.outstanding_balance > 0:
+        loan.status = EmployeeLoan.Status.ACTIVE
+    loan.save(update_fields=("outstanding_balance", "status"))
+    repayment.reversed_at = timezone.now()
+    repayment.reversal_transaction = reversal
+    repayment.save(update_fields=("reversed_at", "reversal_transaction"))
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="reverse",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"عكس سداد سلفة {loan.reference}",
+        details={
+            "event": "loan_repayment_reversed",
+            "repayment": repayment.pk,
+            "amount": str(repayment.amount),
+            "treasury_transaction": txn.pk if txn is not None else None,
+            "outstanding_balance": str(loan.outstanding_balance),
+        },
+    )
+    return repayment
 
 
 def _posted_unpaid_loan_cycle(employee):
@@ -7591,6 +8092,57 @@ def _ensure_statutory_insurance_assignments(employee, *, as_of, actor=None):
             details={"event": "statutory_components_assigned", "components": created, "as_of": str(as_of)},
         )
     return created
+
+
+def sync_insurance_assignments_on_flag_change(employee, *, was_insured, actor=None, as_of=None):
+    """تغيير علامة «خاضع للتأمينات» من شاشة الموظف يسند أو يوقف بنود التأمين.
+
+    التعليم: تُسند حصتا العامل والشركة فورًا بنفس دالة مسار الحدث التأميني
+    (idempotent — لا تكرر إسنادًا ساريًا، ولا تسند بندًا وحده إن غاب الآخر).
+    الإلغاء: تُقفل الإسنادات السارية بآخر يوم في شهر التغيير، فلا أثر رجعي
+    على دورة مرت أو معتمدة، ويتوقف الحساب من الشهر التالي (قرار أحمد).
+    """
+    from calendar import monthrange
+    from datetime import date as _date
+
+    from .models import EmployeeComponent
+
+    if employee.is_insured == was_insured:
+        return []
+    as_of = as_of or clock_today()
+    if employee.is_insured:
+        return _ensure_statutory_insurance_assignments(employee, as_of=as_of, actor=actor)
+    month_end = _date(as_of.year, as_of.month, monthrange(as_of.year, as_of.month)[1])
+    methods = [method for method, _label in _STATUTORY_INSURANCE_LABELS]
+    open_rows = EmployeeComponent.objects.filter(
+        employee=employee,
+        is_active=True,
+        component__method__in=methods,
+    ).filter(Q(effective_to__isnull=True) | Q(effective_to__gt=month_end))
+    closed = []
+    for row in open_rows:
+        if row.effective_from > month_end:
+            row.delete()
+            continue
+        row.effective_to = month_end
+        row.save(update_fields=("effective_to",))
+        closed.append(row.component.code)
+    if closed:
+        log_action(
+            user=actor,
+            company=employee.company,
+            action="update",
+            resource_type="employee",
+            object_id=employee.pk,
+            branch=employee.branch,
+            label=employee.full_name_ar,
+            details={
+                "event": "statutory_components_stopped",
+                "components": closed,
+                "effective_to": str(month_end),
+            },
+        )
+    return closed
 
 
 def _log_insurance_event(employee, event, actor, applied):

@@ -436,7 +436,7 @@ export default function RFQsPage() {
                               <EmptyState title="لا توجد عروض بعد — سجّل عرض كل مورد أدناه." />
                             ) : (
                               <DataTable
-                              tableClassName="table--mobile-cards"
+                              tableClassName="table--mobile-cards table--rfq-quotes"
                               rows={quotesByRfq[r.id] ?? []}
                               rowKey={(q) => q.id}
                               columns={[

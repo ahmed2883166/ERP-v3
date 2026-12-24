@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
+  apiPost,
   companyIdOf,
   fmtMoney,
   hrApi,
@@ -128,6 +129,21 @@ export default function PayrollPage() {
 
   const refreshDetail = async () => {
     if (selectedId) detail.setData(await hrApi.cycles.get(selectedId));
+  };
+
+  /** إلغاء خصم جزاء من الدورة: يُشال من المرتب ويبقى في سجل الجزاء. */
+  const dismissDisciplinaryLine = async (lineId: number) => {
+    if (!selectedId) return;
+    setActionError(null);
+    setActing(`line:${lineId}`);
+    try {
+      await apiPost(`/hr/payroll-cycles/${selectedId}/dismiss-disciplinary/`, { line: lineId });
+      await refreshDetail();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر إلغاء الخصم");
+    } finally {
+      setActing(null);
+    }
   };
 
   const submit = async (e: FormEvent) => {
@@ -489,11 +505,31 @@ export default function PayrollPage() {
                               { key: "c2", header: "النوع", render: (line) => KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot },
                               { key: "c3", header: "المبلغ", numeric: true, render: (line) => fmtMoney(line.amount) },
                               { key: "c4", header: "ملاحظة", render: (line) => (line.display_only ? "عرض فقط" : "—") },
+                              {
+                                key: "c5",
+                                header: "إجراء",
+                                render: (line) =>
+                                  line.disciplinary &&
+                                  cycle &&
+                                  !["posted", "paid"].includes(cycle.status) ? (
+                                    <Button
+                                      variant="outline-secondary"
+                                      type="button"
+                                      disabled={acting === `line:${line.id}`}
+                                      onClick={() => void dismissDisciplinaryLine(line.id)}
+                                    >
+                                      إلغاء الخصم
+                                    </Button>
+                                  ) : null,
+                              },
                             ]}
                             rows={r.lines ?? []}
                             rowKey={(line) => line.id}
                             tableClassName="table--mobile-cards"
                           />
+                          <p className="muted small" style={{ marginTop: "0.35rem" }}>
+                            «إلغاء الخصم» بيشيل الجزاء من مرتب الدورة دي بس، والجزاء نفسه بيفضل في سجله.
+                          </p>
                         </div>
                       )}
                     </div>

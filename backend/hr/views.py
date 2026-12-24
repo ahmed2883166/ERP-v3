@@ -477,6 +477,16 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         "export": HR_READ,
     }
 
+    def perform_update(self, serializer):
+        """علامة «خاضع للتأمينات» في شاشة الموظف تسند/توقف بنود التأمين."""
+        from .services import sync_insurance_assignments_on_flag_change
+
+        was_insured = serializer.instance.is_insured
+        employee = serializer.save()
+        sync_insurance_assignments_on_flag_change(
+            employee, was_insured=was_insured, actor=self.request.user
+        )
+
     def get_queryset(self):
         qs = super().get_queryset()
         status_param = self.request.query_params.get("status")
@@ -2627,6 +2637,19 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             confirm_carried_forward_insurance=confirm is True or str(confirm).lower() in ("1", "true", "yes"),
         )
         return Response(result)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="dismiss-disciplinary")
+    def dismiss_disciplinary(self, request, pk=None):
+        """إلغاء خصم جزاء من الدورة: يفضل في سجل الجزاء ويُشال من المرتب."""
+        from .services import dismiss_disciplinary_line
+
+        self._assert_company_wide_cycle("إلغاء خصم جزاء")
+        cycle = self.get_object()
+        line_id = request.data.get("line")
+        if not line_id:
+            raise DRFValidationError({"line": "حدد سطر خصم الجزاء."})
+        return Response(dismiss_disciplinary_line(cycle.pk, line_id, actor=request.user))
 
     @_service_error
     @action(detail=True, methods=["post"], url_path="preview")

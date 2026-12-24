@@ -3029,6 +3029,8 @@ export interface PayrollResultLine {
   kind_snapshot: string;
   amount: number;
   display_only?: boolean;
+  /** مصدر السطر جزاء (خصم) — يُلغى من الدورة ويبقى في سجل الجزاء. */
+  disciplinary?: number | null;
   calculation_snapshot?: Record<string, unknown>;
 }
 

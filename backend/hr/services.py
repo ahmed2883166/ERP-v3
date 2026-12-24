@@ -5626,6 +5626,43 @@ def _standalone_allowance_component(decision):
     )
 
 
+def dismiss_disciplinary_line(cycle_id, line_id, actor=None):
+    """إلغاء خصم جزاء من دورة: السطر يُشال والجزاء يفضل في سجله.
+
+    يُسجّل الإلغاء على الجزاء نفسه (dismissed_cycle) فلا يعود السطر في إعادة
+    الاحتساب، ثم تُعاد الدورة تُحتسب في نفس الخطوة ليصحّ الصافي والضريبة
+    بلا خطوة يدوية تانية.
+    """
+    cycle = PayrollCycle.objects.select_for_update(of=("self",)).get(pk=cycle_id)
+    cycle._assert_cycle_open()
+    line = (
+        PayrollResultLine.objects.select_related("result", "disciplinary")
+        .filter(pk=line_id, result__cycle=cycle, disciplinary__isnull=False)
+        .first()
+    )
+    if line is None:
+        raise ValidationError("سطر خصم الجزاء غير موجود في هذه الدورة.")
+    disciplinary = line.disciplinary
+    disciplinary.dismissed_cycle = cycle
+    disciplinary.save(update_fields=("dismissed_cycle",))
+    line.delete()
+    log_action(
+        user=actor,
+        company=cycle.company,
+        action="delete",
+        resource_type="payroll_cycle",
+        object_id=cycle.pk,
+        label=f"دورة {cycle.period_start} — {cycle.period_end}",
+        details={
+            "event": "disciplinary_deduction_dismissed",
+            "disciplinary": disciplinary.pk,
+            "employee": disciplinary.employee_id,
+            "amount": str(disciplinary.deduction_amount),
+        },
+    )
+    return calculate_payroll_cycle(cycle.pk, actor=actor)
+
+
 def _disciplinary_deduction_lines(cycle, employee):
     """جزاءات «خصم» المستحقة في فترة الدورة ولم تُلغَ ولم تُحتسب بعد.
 

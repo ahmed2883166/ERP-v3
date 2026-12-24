@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('hr', '0047_salaryincreasedecision_apply_mode_and_more'),
+        ('hr', '0049_deductionrule'),
     ]
 
     operations = [

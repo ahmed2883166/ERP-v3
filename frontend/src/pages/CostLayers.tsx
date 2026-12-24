@@ -182,13 +182,15 @@ export function CostLayersPage() {
               rowKey={(layer) => layer.id}
               columns={[
                 {
+                  // «المخزن» و«الفرع» نزلوا سطرًا ثانويًا تحت اسم المنتج:
+                  // عمودان كانا يخرجان الجدول عن الحاوية عند 1024.
                   key: "product",
                   header: "المنتج",
                   emphasis: "name",
                   render: (layer) => layer.product_name || "—",
+                  secondary: (layer) =>
+                    [layer.warehouse_name, layer.branch_name].filter(Boolean).join(" · ") || "—",
                 },
-                { key: "warehouse", header: "المخزن", render: (layer) => layer.warehouse_name || "—" },
-                { key: "branch", header: "الفرع", render: (layer) => layer.branch_name || "—" },
                 {
                   key: "quantity",
                   header: "الكمية المتبقية",

@@ -712,13 +712,7 @@ export default function ChartOfAccountsPage() {
                 width: "6.5rem",
                 render: ({ account: a }) => a.code,
               },
-              {
-                key: "path",
-                header: "المسار",
-                className: "tree-path",
-                width: "9rem",
-                render: ({ account: a }) => pathOf(a, tree.byId),
-              },
+
               {
                 key: "kind",
                 header: "النوع",
@@ -781,6 +775,11 @@ export default function ChartOfAccountsPage() {
               },
             ]}
             rows={rows}
+              renderDetailRow={(row) => (
+                <div className="report-detail-row">
+                  <span><span className="muted">المسار: </span>{pathOf(row.account, tree.byId)}</span>
+                </div>
+              )}
             rowKey={({ account: a }) => a.id}
             searchable={false}
           />

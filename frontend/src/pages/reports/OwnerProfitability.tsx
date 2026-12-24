@@ -178,7 +178,7 @@ export function OwnerProfitabilityPage() {
           disabled={!report}
           onPrint={() => setShowPrint(true)}
         />
-        {report && <div className="notice-box">{report.basis_ar}</div>}
+        {report?.basis_ar?.trim() ? <div className="notice-box">{report.basis_ar}</div> : null}
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (
@@ -225,15 +225,17 @@ export function OwnerProfitabilityPage() {
                     ? undefined
                     : (row) => (
                         <div className="report-detail-row">
-                          <span><span className="muted">بوالص: </span>{String(row.waybills)}</span>
                           <span><span className="muted">مستحق الصاحب: </span>{fmtMoney(row.owner_entitlement)}</span>
                           <span><span className="muted">ربح الشركة: </span>{fmtMoney(row.company_profit)}</span>
                           <span><span className="muted">الهامش: </span>{Number(row.margin_pct).toLocaleString("en-US")}%</span>
-                          <span><span className="muted">محتجَز: </span>{fmtMoney(row.withholding)}</span>
-                          <span><span className="muted">عهد: </span>{fmtMoney(row.custody)}</span>
-                          <span><span className="muted">مطالبات: </span>{fmtMoney(row.claims)}</span>
-                          <span><span className="muted">دفعات مقدمة: </span>{fmtMoney(row.advances)}</span>
-                          <span><span className="muted">غير مسوّى: </span>{String(row.unsettled_waybills)}</span>
+                          <span className="report-detail-row__sub">
+                            <span>بوالص: {String(row.waybills)}</span>
+                            <span>محتجَز: {fmtMoney(row.withholding)}</span>
+                            <span>عهد: {fmtMoney(row.custody)}</span>
+                            <span>مطالبات: {fmtMoney(row.claims)}</span>
+                            <span>دفعات مقدمة: {fmtMoney(row.advances)}</span>
+                            <span>غير مسوّى: {String(row.unsettled_waybills)}</span>
+                          </span>
                         </div>
                       )
                 }

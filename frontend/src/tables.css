@@ -1985,9 +1985,33 @@ table.table,
   color: var(--text);
 }
 
+/* سطر تفاصيل تاني: القيم الأقل أهمية بلون أفتح وحجم أصغر */
+.report-detail-row__sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 1rem;
+  width: 100%;
+  margin-top: 0.1rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
 /* عمود الهوية (اسم/كود): عرض أقصى ثابت ويلتف. بلا سقف، العمود المرن
    بياخد المساحة الفاضية كلها فيتوسّع الجدول ويخرج عن الحاوية عند 1024. */
 .table td.name,
 .table th.name { max-width: 12rem; }
 .table td.name .cell-name__primary,
 .table td.name .cell-name__secondary { max-width: 12rem; }
+
+/* سطر تاني صغير تحت اسم العميل/المورد جوه خلية الهوية */
+.table td .cell-sub {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: normal;
+}
+
+/* جداول التقارير الكثيفة (أعمار الذمم): خط أصغر شوية عشان عمود الاسم ياخد عرضه */
+.table--aging td,
+.table--aging th { font-size: 0.8rem; }
+.table--aging td.name { min-width: 6.5rem; }

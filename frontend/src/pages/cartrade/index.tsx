@@ -1071,6 +1071,8 @@ export function CartradeExpensesPage() {
 
 /** الحجوزات: حجز جديد + تحويل حجز فعّال لبيع + إلغاء. */
 export function CartradeReservationsPage() {
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("cartrade:create");
   const canEdit = hasPerm("cartrade:edit");
@@ -1304,7 +1306,8 @@ export function CartradeReservationsPage() {
                 key: "actions",
                 header: "إجراءات",
                 render: (r) => (
-                  canEdit && r.status === "ACTIVE" ? (
+                  <>
+                  {canEdit && r.status === "ACTIVE" ? (
                    <RowActions
                      primary={
                        <Button
@@ -1326,18 +1329,31 @@ export function CartradeReservationsPage() {
                        إلغاء
                      </Button>
                    </RowActions>
-                 ) : null
+                 ) : (
+                   "—"
+                 )}{" "}
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                  >
+                    {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                  </Button>
+                  </>
                 ),
               },
                      ]}
             rows={filtered}
-        renderDetailRow={(r) => (
+        renderDetailRow={(r) =>
+          expandedId === r.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>العربون: <strong>{fmtMoney(r.deposit_amount)}</strong></span>
             <span>حتى: <strong>{isoToDMYInput(r.reserved_until) || "—"}</strong></span>
             <span>فاتورة البيع: <strong>{r.sale_invoice_number || "—"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
             rowKey={(r) => r.id}
   tableClassName="table--mobile-cards"
 />

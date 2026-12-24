@@ -230,7 +230,13 @@ function statusTone(status: string): BadgeTone {
 }
 
 function ServiceStatus({ status, label }: { status: string; label?: string }) {
-  return <StatusBadge tone={statusTone(status)}>{label || status}</StatusBadge>;
+  // في وضع الكروت الخلية flex عمودي بيمدّ العناصر بعرض الكارت، فالشارة
+  // تتلفّ في span محاذي للبداية عشان تفضل بعرض المحتوى زي باقي الشاشات.
+  return (
+    <span style={{ alignSelf: "flex-start" }}>
+      <StatusBadge tone={statusTone(status)}>{label || status}</StatusBadge>
+    </span>
+  );
 }
 
 function useCompanyId(): number | null {
@@ -730,8 +736,13 @@ export function ServiceContractsPage() {
                          {
                   key: "c6",
                   header: "الفترة",
-                  className: "nowrap",
-                  render: (contract) => <>{fmtDateDMY(contract.start_date)} ← {contract.end_date ? fmtDateDMY(contract.end_date) : "مفتوح"}</>,
+                  text: true,
+                  render: (contract) => (
+                    <>
+                      <div>من {fmtDateDMY(contract.start_date)}</div>
+                      <div>إلى {contract.end_date ? fmtDateDMY(contract.end_date) : "مفتوح"}</div>
+                    </>
+                  ),
                 },
                          {
                   key: "c9",
@@ -776,14 +787,6 @@ export function ServiceContractsPage() {
                 },
                        ]}
               rows={contracts.data ?? []}
-        renderDetailRow={(contract) => (
-          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
-            <span>الفرع: <strong>{contract.branch_name || "—"}</strong></span>
-            <span>الفوترة: <strong>{contract.billing_mode_display}</strong></span>
-            <span>أوامر مفتوحة: <strong>{contract.open_orders_count}</strong></span>
-            <span>دورات: <strong>{contract.cycles_count}</strong></span>
-          </div>
-        )}
               rowKey={(contract) => contract.id}
   tableClassName="table--mobile-cards"
 />
@@ -822,8 +825,13 @@ export function ServiceContractsPage() {
                   {
                     key: "c1",
                     header: "الفترة",
-                    className: "nowrap",
-                    render: (cycle) => <>{fmtDateDMY(cycle.period_start)} ← {fmtDateDMY(cycle.period_end)}</>,
+                    text: true,
+                    render: (cycle) => (
+                      <>
+                        <div>من {fmtDateDMY(cycle.period_start)}</div>
+                        <div>إلى {fmtDateDMY(cycle.period_end)}</div>
+                      </>
+                    ),
                   },
                   {
                     key: "c2",
@@ -897,6 +905,8 @@ export function ServiceOrdersPage() {
   const [pending, setPending] = useState<string | null>(null);
   const [editing, setEditing] = useState<ServiceOrder | null>(null);
   const [selected, setSelected] = useState<ServiceOrder | null>(null);
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const [invoiceSelection, setInvoiceSelection] = useState<number[]>([]);
   const [assignTechnician, setAssignTechnician] = useState("");
   const [actualHours, setActualHours] = useState("0");
@@ -1411,20 +1421,30 @@ export function ServiceOrdersPage() {
                         حذف
                       </Button>
                     )}
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === order.id ? null : order.id)}
+                    >
+                      {expandedId === order.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
                   </div>
                 ),
               },
             ]}
             rows={orders.data ?? []}
             rowKey={(order) => order.id}
-            renderDetailRow={(order) => (
+            renderDetailRow={(order) =>
+              expandedId === order.id ? (
               <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
                 <span>الفني: <strong>{order.technician_name || "—"}</strong></span>
                 <span>الأولوية: <strong>{order.priority_display || "—"}</strong></span>
                 <span>ساعات فعلية: <strong>{fmtQty(order.actual_hours)}</strong></span>
                 <span>قابل للفوترة: <strong>{money(order.billable_amount)}</strong></span>
               </div>
-            )}
+              ) : null
+            }
             tableClassName="table--mobile-cards"
           />
         )}
@@ -1654,16 +1674,29 @@ export function ServiceOrdersPage() {
                     key: "actions",
                     header: "",
                     render: (material) => (
-                      canDelete && !material.consumed && (
+                      <>
+                      {canDelete && !material.consumed ? (
                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void removeMaterial(material)}>
                          حذف
                        </Button>
-                     )
+                     ) : (
+                       "—"
+                     )}{" "}
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        onClick={() => setExpandedId(expandedId === material.id ? null : material.id)}
+                      >
+                        {expandedId === material.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                      </Button>
+                      </>
                     ),
                   },
                          ]}
                 rows={selected.materials}
-        renderDetailRow={(material) => (
+        renderDetailRow={(material) =>
+          expandedId === material.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>التكلفة الفعلية: <strong>{money(material.total_cost)}</strong></span>
             <span>الصرف: <strong>{(
@@ -1672,7 +1705,8 @@ export function ServiceOrdersPage() {
                       </StatusBadge>
                     )}</strong></span>
           </div>
-        )}
+          ) : null
+        }
                 rowKey={(material) => material.id}
   tableClassName="table--mobile-cards"
 />

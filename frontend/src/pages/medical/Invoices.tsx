@@ -253,13 +253,6 @@ export default function InvoicesPage() {
                 },
                        ]}
               rows={invoices.data ?? []}
-        renderDetailRow={(inv) => (
-          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
-            <span>المريض: <strong>{inv.patient_name ?? "—"}</strong></span>
-            <span>حصة المريض: <strong>{fmtMoney(inv.patient_share)}</strong></span>
-            <span>حصة التأمين: <strong>{fmtMoney(inv.insurance_share)}</strong></span>
-          </div>
-        )}
               rowKey={(inv) => inv.id}
   tableClassName="table--mobile-cards"
 />

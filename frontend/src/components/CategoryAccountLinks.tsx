@@ -315,6 +315,7 @@ export function ProductCategoryAccounts({ companyId, canEdit }: { companyId: num
               key: "name",
               header: "التصنيف",
               emphasis: "name",
+              text: true,
               render: (row) => {
                 const missing = missingRoles(PRODUCT_ROLES, state.drafts[row.id], row as unknown as Record<string, unknown>);
                 return (
@@ -435,12 +436,12 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
           {
             key: "name",
             header: "الفئة",
-            emphasis: "name",
+            text: true,
             render: (row) => {
               const missing = missingRoles(ASSET_ROLES, state.drafts[row.id], row as unknown as Record<string, unknown>);
               return (
                 <>
-                  {row.name_ar}
+                  <strong>{row.name_ar}</strong>
                   {missing.length ? <MissingBadge what="أصل" /> : null}
                   <span className="cell-sub">{row.code}</span>
                 </>

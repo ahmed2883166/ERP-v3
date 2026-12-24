@@ -492,7 +492,12 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
         if kind_value == PayrollComponent.Kind.EARNING:
             if instance is None and "affects_taxable_base" not in attrs:
                 attrs["affects_taxable_base"] = True
-        elif "affects_taxable_base" in attrs or getattr(instance, "affects_taxable_base", False):
+        else:
+            # استقطاع أو حصة صاحب عمل — على الإنشاء والتعديل معًا: افتراضي
+            # العمود صار «خاضع» (للإعفاء بلا سند)، وإنشاء استقطاع بلا إرسال
+            # العلم كان يورّث «خاضع» فيدخل الوعاء الضريبي. الشرط القديم
+            # («المفتاح موجود أو القيمة الحالية True») لا يتحقق عند الإنشاء
+            # لأن attrs خالٍ وinstance = None.
             attrs["affects_taxable_base"] = False
         # إعفاء بلا سند مرفوض (قرار أحمد ٢٤/١٢/٢٠٢٦): المادة (٩) من قانون
         # ٩١/٢٠٠٥ تخضع كل المستحقات أيًا كانت مسمياتها، والمادة (١٣) هي

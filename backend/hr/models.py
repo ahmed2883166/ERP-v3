@@ -685,6 +685,12 @@ class PayrollComponent(CompanyScopedModel):
         وعاء ضريبة كسب العمل بصمت. الفحص هنا مقصور على قاعدة الإعفاء —
         لا full_clean، حتى لا تتحوّل كل عملية حفظ إلى تحقق كامل.
         """
+        # الاستقطاع وحصة صاحب العمل لا يدخلان وعاء ضريبة الموظف أبدًا: الوعاء
+        # كسب عمل، والاستقطاع يخصمه لا يضيف إليه. افتراضي العمود صار «خاضع»
+        # للاستحقاقات، فتُصفَّر هنا لكل بند غير استحقاق — أي إنشاء خارج
+        # السيريالايزر (بذور، سكربتات، تستات) لا يورّث العلم خطأً.
+        if self.kind != self.Kind.EARNING and self.affects_taxable_base:
+            self.affects_taxable_base = False
         if (
             self.kind == self.Kind.EARNING
             and not self.affects_taxable_base
@@ -713,6 +719,9 @@ class PayrollComponent(CompanyScopedModel):
         }
         if self.payout_mode == "separate" and self.kind != self.Kind.EARNING:
             raise ValidationError({"payout_mode": "الكشف المنفصل للاستحقاقات فقط؛ الاستقطاع يُخصم من المرتب."})
+        # نفس قاعدة save(): الاستقطاع وحصة صاحب العمل ليسا خاضعين للضريبة.
+        if self.kind != self.Kind.EARNING and self.affects_taxable_base:
+            self.affects_taxable_base = False
         # إعفاء بلا سند مرفوض: المادة (٩) تخضع كل المستحقات، والمادة (١٣)
         # هي الاستثناء — فلا إعفاء بلا مادة أو بند أو سبب مكتوب.
         if (

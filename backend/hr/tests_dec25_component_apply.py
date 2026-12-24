@@ -59,13 +59,15 @@ class ComponentApplyTests(TestCase):
     def setUp(self):
         from hr.services import assign_default_components
 
+        # قبل أول استخدام: `_employee` بينادي self._assign_defaults، وكان
+        # تعريفه بعد الموظفين الثلاثة فتقع كل تستات الملف في setUp.
+        self._assign_defaults = assign_default_components
         self.client = APIClient()
         self.client.force_authenticate(user=self.hr)
         self.component = make_component(self.company)
         self.first = self._employee("AP-1", "أحمد محمود السيد", "20000")
         self.second = self._employee("AP-2", "منى إبراهيم عبد الله", "12000")
         self.third = self._employee("AP-3", "طارق فتحي حسن", "8000")
-        self._assign_defaults = assign_default_components
         from accounting.services import get_account
         from treasury.models import TreasuryAccount
 

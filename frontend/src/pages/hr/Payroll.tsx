@@ -465,7 +465,10 @@ export default function PayrollPage() {
                       key: "actions",
                       header: "إجراءات",
                       render: (r) => (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpanded((prev) => ({ ...prev, [r.id]: !prev[r.id] }))}
+                        <Button variant="outline-secondary" size="sm" type="button"
+                          aria-expanded={!!expanded[r.id]}
+                          aria-controls={`payroll-detail-${r.id}`}
+                          onClick={() => setExpanded((prev) => ({ ...prev, [r.id]: !prev[r.id] }))}
                         >
                           {expanded[r.id] ? "إخفاء التفاصيل" : "التفاصيل"}
                         </Button>
@@ -476,7 +479,7 @@ export default function PayrollPage() {
                   rowKey={(r) => r.id}
                   renderDetailRow={(r) =>
                     expanded[r.id] ? (
-                    <div>
+                    <div id={`payroll-detail-${r.id}`}>
                       <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
                         <span>حصة صاحب العمل: <strong>{fmtMoney(r.employer_share_total)}</strong></span>
                         <span>تكلفة الشركة: <strong>{fmtMoney(r.company_cost)}</strong></span>

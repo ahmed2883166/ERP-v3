@@ -28,3 +28,4 @@ preview-dist/
 
 # معاينة شاشة الفاتورة (مولّدة محليًا)
 preview-invoice-dist/
+preview-invoice-shot.mjs

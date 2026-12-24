@@ -343,6 +343,8 @@ class ComponentApplyTests(TestCase):
 
     # 16
     def test_separate_sheet_payment_posts_expense_against_treasury(self):
+        from accounting.models import JournalLine
+        from accounting.services import get_account
         from treasury.models import TreasuryTransaction
 
         # وعاء ضريبة الكشف يُقرأ من دورة الشهر نفسها، فلا تطبيق بلا دورة.
@@ -364,10 +366,19 @@ class ComponentApplyTests(TestCase):
         self.assertEqual(paid.status, "paid")
         transaction = TreasuryTransaction.objects.get(pk=paid.payment_transaction_id)
         self.assertEqual(transaction.kind, TreasuryTransaction.Kind.PAYMENT)
-        self.assertEqual(transaction.amount, Decimal("3000.00"))
+        # الخزينة تدفع الصافي وحده (٣٠٠٠ إجمالي − ٦٠٠ ضريبة كشف)، والضريبة
+        # التزام على 2110 — البنك مش بيدفع الضريبة للموظف.
+        self.assertEqual(Decimal(paid.total_amount), Decimal("3000.00"))
+        self.assertEqual(Decimal(paid.tax_amount), Decimal("600.00"))
+        self.assertEqual(Decimal(paid.net_amount), Decimal("2400.00"))
+        self.assertEqual(transaction.amount, Decimal(paid.net_amount))
         self.assertEqual(transaction.counterpart_account_id, separate.expense_account_id)
         self.cash.refresh_from_db()
-        self.assertEqual(self.cash.current_balance, before - Decimal("3000.00"))
+        self.assertEqual(self.cash.current_balance, before - Decimal(paid.net_amount))
+        tax_credit = JournalLine.objects.filter(
+            entry=paid.tax_journal, account=get_account(self.company, "2110")
+        ).aggregate(total=Sum("credit"))["total"]
+        self.assertEqual(tax_credit, Decimal(paid.tax_amount))
         # لا إسناد حتى بعد الصرف: الصرف لم يقرّب الكشف من المرتب.
         self.assertFalse(EmployeeComponent.objects.filter(component=separate).exists())
 
@@ -603,7 +614,7 @@ class ComponentApplyTests(TestCase):
             application.pk,
             treasury_account=self.cash,
             actor=self.hr,
-            payment_date=datetime.date(PERIOD[0], PERIOD[1], 28),
+            payment_date=PAID_ON,
         )
 
         self.cash.refresh_from_db()
@@ -641,7 +652,7 @@ class ComponentApplyTests(TestCase):
             application.pk,
             treasury_account=self.cash,
             actor=self.hr,
-            payment_date=datetime.date(PERIOD[0], PERIOD[1], 28),
+            payment_date=PAID_ON,
         )
 
         reversed_sheet = cancel_component_application_payment(paid.pk, actor=self.hr)
@@ -697,7 +708,7 @@ class ComponentApplyTests(TestCase):
             application.pk,
             treasury_account=self.cash,
             actor=self.hr,
-            payment_date=datetime.date(PERIOD[0], PERIOD[1], 28),
+            payment_date=PAID_ON,
         )
 
         report = payroll_tax(
@@ -716,6 +727,8 @@ class ComponentApplyTests(TestCase):
         الكشف هو اللي بيتصرف منه فلوس، فلو اتحسب بطريقة تانية غير اللي
         المستخدم شافها في المعاينة، الصرف يطلع برقم غير المعتمد.
         """
+        # ضريبة الكشف المنفصل تُقرأ من دورة الشهر، فلا معاينة بلا دورة.
+        self._month_cycle()
         for payout_mode, method, value in (("payroll", "percent_basic", "10"), ("separate", "fixed", "1000")):
             with self.subTest(payout_mode=payout_mode):
                 component = make_component(

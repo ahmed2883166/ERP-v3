@@ -228,17 +228,15 @@ export function StockLedgerPage() {
                     render: (row) => fmtDateDMY(row.date),
                   },
                   {
+                    // «المخزن» نزل سطرًا ثانويًا تحت الصنف: عمود 8rem كان
+                    // يخرج جدول حركة المخزون عن الحاوية عند 1024.
                     key: "product_name",
                     header: "الصنف",
                     emphasis: "name",
                     render: (row) => row.product_name,
+                    secondary: (row) => row.warehouse_name || "—",
                   },
-                  {
-                    key: "warehouse_name",
-                    header: "المخزن",
-                    width: "8rem",
-                    render: (row) => row.warehouse_name || "—",
-                  },
+
                   {
                     key: "kind_label",
                     header: "نوع الحركة",

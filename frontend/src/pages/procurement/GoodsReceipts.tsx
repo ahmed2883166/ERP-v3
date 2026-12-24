@@ -469,10 +469,13 @@ export default function GoodsReceiptsPage() {
             rowKey={(r) => r.id}
             columns={[
               {
+                // «أمر الشراء» نزل سطرًا ثانويًا تحت رقم الإذن: عمود 9rem كان
+                // يخرج الجدول عن الحاوية عند 1024.
                 key: "c0",
                 header: "الرقم",
-                width: "8.5rem",
+                emphasis: "name",
                 render: (r) => r.number ?? r.id,
+                secondary: (r) => `أمر شراء ${r.purchase_order_number ?? "—"}`,
               },
               {
                 key: "c1",
@@ -480,16 +483,9 @@ export default function GoodsReceiptsPage() {
                 render: (r) => fmtDateDMY(r.receipt_date),
               },
               {
-                key: "c2",
-                header: "أمر الشراء",
-                width: "9rem",
-                render: (r) => r.purchase_order_number ?? "—",
-              },
-              {
                 key: "c3",
                 header: "المورّد",
                 text: true,
-                width: "13rem",
                 render: (r) => r.supplier_name ?? "—",
               },
               {

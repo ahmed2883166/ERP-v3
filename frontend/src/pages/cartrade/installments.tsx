@@ -358,7 +358,7 @@ export function CartradeInstallmentsPage() {
                 className: "nowrap",
                 render: (r) => isoToDMYInput(r.due_date) || "—",
               },
-              { key: "c9", header: "تأخير (يوم)", numeric: true, render: (r) => String(r.days_late ?? 0) },
+
               { key: "c6", header: "الإجمالي", numeric: true, render: (r) => fmtMoney(r.amount) },
               { key: "c7", header: "المدفوع", numeric: true, render: (r) => fmtMoney(r.paid_amount) },
               { key: "c8", header: "المتبقي", numeric: true, render: (r) => fmtMoney(r.remaining_amount) },
@@ -388,6 +388,11 @@ export function CartradeInstallmentsPage() {
               },
             ]}
             rows={rows}
+              renderDetailRow={(r) => (
+                <div className="report-detail-row">
+                  <span><span className="muted">تأخير: </span>{String(r.days_late ?? 0)} يوم</span>
+                </div>
+              )}
             rowKey={(r) => r.id}
             tableClassName="table--mobile-cards"
           />
@@ -437,9 +442,15 @@ export function CartradeInstallmentsPage() {
         ) : (
           <DataTable
             columns={[
-              { key: "c1", header: "الجدول", className: "nowrap", render: (p) => p.number || `#${p.id}` },
-              { key: "c2", header: "العميل", render: (p) => p.customer_name ?? "—" },
-              { key: "c3", header: "الفاتورة", className: "nowrap", render: (p) => p.invoice_number ?? "—" },
+              {
+                // «الجدول» و«الفاتورة» (nowrap) نزلوا سطرًا ثانويًا تحت اسم
+                // العميل: كانوا يخرجون جدول الجداول عن الحاوية عند 1024.
+                key: "c2",
+                header: "العميل",
+                emphasis: "name",
+                render: (p) => p.customer_name ?? "—",
+                secondary: (p) => `جدول ${p.number || `#${p.id}`} · فاتورة ${p.invoice_number ?? "—"}`,
+              },
               { key: "c4", header: "أصل التمويل", numeric: true, render: (p) => fmtMoney(p.principal_amount) },
               { key: "c5", header: "الفائدة", numeric: true, render: (p) => fmtMoney(p.finance_charge) },
               {

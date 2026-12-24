@@ -117,6 +117,4 @@ class ReopenBudgetOverrunTests(TestCase):
         # قيد العكس موجود ومربوط بالأصل، والتأكيد مسجّل في التدقيق.
         reversal = JournalEntry.objects.get(company=self.company, reversal_of=self.closing_entry)
         self.assertEqual(reversal.status, JournalEntry.Status.POSTED)
-        self.assertTrue(
-            AuditLog.objects.filter(company=self.company, action="confirm_budget_overrun").exists()
-        )
+        self.assertTrue(AuditLog.objects.filter(company=self.company, action="confirm_budget_overrun").exists())

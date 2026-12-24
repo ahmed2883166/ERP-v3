@@ -1913,3 +1913,9 @@ table.table,
   line-height: 1.35;
 }
 .cell-name { min-width: 9rem; }
+
+/* جدول العروض الواردة جوّه صف تفاصيل RFQs: عمود المورّد أضيق — عرضه الأدنى
+   (9rem) هو اللي كان بيحدد أقل عرض للجدول الداخلي، وبالتالي للخارجي. */
+.table--rfq-quotes td.text-cell,
+.table--rfq-quotes th.text-cell,
+.table--rfq-quotes .cell-text { min-width: 7rem; }

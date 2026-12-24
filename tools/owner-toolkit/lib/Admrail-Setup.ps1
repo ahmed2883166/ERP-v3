@@ -126,7 +126,7 @@ function Get-PrerequisiteReport {
     } elseif ($nodeStatus.Found) {
         $items += [pscustomobject]@{
             Name = "Node.js"; Status = $(if ($frontendBuilt) { "WARN" } else { "FAIL" })
-            Detail = ("Node قديم (" + $nodeStatus.Version + ") — محتاج 18 أو أحدث.")
+            Detail = ("Node قديم (" + $nodeStatus.Version + ") — محتاج " + $script:MinimumNodeVersion + " أو أحدث.")
             Hint = $(if ($frontendBuilt) { "الواجهة مبنية بالفعل — لا حاجة إليه الآن، يُحدَّث فقط لإعادة البناء." } else { "اضغط «تثبيت Node.js تلقائيًا»، أو ضع مجلد frontend\dist جاهزًا وتخطَّ البناء كله." })
             Link = ""
         }
@@ -145,7 +145,7 @@ function Get-PrerequisiteReport {
         $items += [pscustomobject]@{
             Name = "الواجهة المبنية"; Status = $(if ($frontendBuilt) { "OK" } else { "FAIL" })
             Detail = $(if ($frontendBuilt) { "الواجهة موجودة — تخطي البناء (frontend\dist\index.html)." } else { "frontend\dist غير موجود — البرنامج لا يفتح بلا بناء الواجهة." })
-            Hint = $(if ($frontendBuilt) { "" } else { "ضع مجلد frontend\dist جاهزًا (بلا Node إطلاقًا)، أو اضغط «بناء الواجهة» بعد تثبيت Node 18+." })
+            Hint = $(if ($frontendBuilt) { "" } else { "ضع مجلد frontend\dist جاهزًا (بلا Node إطلاقًا)، أو اضغط «بناء الواجهة» بعد تثبيت Node " + $script:MinimumNodeVersion + " أو أحدث." })
             Link = ""
         }
         $envPath = Get-EnvFilePath -AppRoot $appRoot

@@ -155,14 +155,16 @@ function Build-ErpFrontend {
         return
     }
     # قبل أي محاولة: لو Node قديم أو ناقص نقول السبب ونتوقف، بدل رسالة فشل عامة.
-    $nodeProblem = Get-NodeVersionProblem
+    # الحد من frontend\package.json نفسه (engines.node) لا من ثابت في الأداة.
+    $nodeStatus = Get-NodeRuntimeStatus
+    $nodeMinimum = Get-FrontendNodeMinimum -PackageRoot $appRoot
+    $nodeProblem = Get-NodeVersionProblem -Status $nodeStatus -Minimum $nodeMinimum
     if ($nodeProblem) { throw ($nodeProblem + " البناء لم يُحاول.") }
-    $npm = Get-Command "npm.cmd" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $npm) { $npm = Get-Command "npm" -ErrorAction SilentlyContinue | Select-Object -First 1 }
-    if (-not $npm) {
-        throw ("npm غير موجود على هذا الجهاز — ثبّت Node 18 أو أحدث، أو ضع مجلد frontend\dist جاهزًا.")
+    # npm من نسخة الأداة المحمولة أولًا ثم PATH — نفس اللي الفحص لاقاه
+    $npmPath = Get-ErpNpmPath -Status $nodeStatus
+    if ([string]::IsNullOrWhiteSpace($npmPath)) {
+        throw ("npm غير موجود على هذا الجهاز — ثبّت Node " + $nodeMinimum + " أو أحدث، أو استخدم حزمة فيها واجهة مبنية.")
     }
-    $npmPath = $npm.Source
     # عنوان الـ API يُبنى نسبيًا (/api) حتى يعمل من أي جهاز على الشبكة:
     # أي VITE_API_URL عالق في بيئة الأداة سيجعل الواجهة تنادي localhost:8000
     $staleApi = [Environment]::GetEnvironmentVariable("VITE_API_URL", "Process")

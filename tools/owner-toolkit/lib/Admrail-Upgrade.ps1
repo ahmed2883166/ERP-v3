@@ -125,6 +125,86 @@ function Get-ErpTargetLayout {
     throw ("المسار ليس تثبيت ERP-v3: لا backend\manage.py ولا system\client.json — " + $root)
 }
 
+function Get-ErpPackageFrontendInfo {
+    <#
+      ماذا تحمل الحزمة بخصوص الواجهة؟
+        HasPackageJson = فيها frontend\package.json (تثبيت بشكل المصدر)
+        HasBuiltDist   = فيها frontend\dist\index.html (واجهة مبنية جاهزة)
+        NodeRange      = engines.node من package.json لو موجود
+        Unknown        = تعذّرت قراءة الحزمة (ZIP تالف/مقفول) — ساعتها لا نحكم
+      يقبل مجلدًا أو ZIP بأي مجلد غلاف. الغرض: نعرف **قبل** أي نسخة قاعدة أو
+      تغيير إن كان التحديث محتاج بناء واجهة (وبالتالي Node) أم لا — الحزمة اللي
+      فيها واجهة مبنية مالهاش دعوة بـNode أصلًا.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $info = [pscustomobject]@{ HasPackageJson = $false; HasBuiltDist = $false; NodeRange = ""; Unknown = $false }
+    if (Test-Path -LiteralPath $Path -PathType Container) {
+        $roots = @($Path)
+        foreach ($child in @(Get-ChildItem -LiteralPath $Path -Directory -ErrorAction SilentlyContinue)) { $roots += $child.FullName }
+        foreach ($root in $roots) {
+            $packageJson = Join-Path (Join-Path $root "frontend") "package.json"
+            $index = Join-Path (Join-Path (Join-Path $root "frontend") "dist") "index.html"
+            if (-not $info.HasPackageJson -and (Test-Path -LiteralPath $packageJson -PathType Leaf)) {
+                $info.HasPackageJson = $true
+                try { $info.NodeRange = Get-FrontendNodeRangeFromJson -Json (Get-Content -LiteralPath $packageJson -Raw -Encoding UTF8) } catch { $info.NodeRange = "" }
+            }
+            if (Test-Path -LiteralPath $index -PathType Leaf) { $info.HasBuiltDist = $true }
+        }
+        return $info
+    }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $info }
+    if (-not $Path.ToLowerInvariant().EndsWith(".zip")) { return $info }
+    try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue } catch { }
+    $archive = $null
+    try {
+        $archive = [System.IO.Compression.ZipFile]::OpenRead($Path)
+        $packageEntry = $null
+        foreach ($entry in $archive.Entries) {
+            $name = ($entry.FullName -replace "\\", "/").ToLowerInvariant()
+            if ($name.EndsWith("frontend/dist/index.html")) { $info.HasBuiltDist = $true }
+            if ($name.EndsWith("frontend/package.json")) {
+                # الأقرب للجذر (أقل شرطات) هو package.json الحقيقي لا نسخة داخل node_modules
+                if ($null -eq $packageEntry -or $name.Split("/").Count -lt $packageEntry.FullName.Split("/").Count) { $packageEntry = $entry }
+            }
+        }
+        if ($packageEntry) {
+            $info.HasPackageJson = $true
+            try {
+                $stream = $packageEntry.Open()
+                $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8)
+                $text = $reader.ReadToEnd()
+                $reader.Dispose()
+                $stream.Dispose()
+                $info.NodeRange = Get-FrontendNodeRangeFromJson -Json $text
+            } catch { $info.NodeRange = "" }
+        }
+    } catch {
+        # مش قادرين نقرأ الأرشيف: لا نحكم، والفحص العادي في خطوة البناء يشتغل
+        $info.Unknown = $true
+    } finally {
+        if ($archive) { $archive.Dispose() }
+    }
+    return $info
+}
+
+function Restore-HeldFrontend {
+    <#
+      إرجاع الواجهة المبنية المحفوظة على جنب إلى مكانها بعد بناء فاشل.
+      تُرجع $true لو رجعت الواجهة (index.html موجود) وإلا $false.
+    #>
+    param([string]$Hold, [string]$DistPath)
+    if ([string]::IsNullOrWhiteSpace($Hold) -or [string]::IsNullOrWhiteSpace($DistPath)) { return $false }
+    try {
+        if (-not (Test-Path -LiteralPath $Hold -PathType Container)) { return $false }
+        if (Test-Path -LiteralPath $DistPath) { Remove-Item -LiteralPath $DistPath -Recurse -Force -ErrorAction SilentlyContinue }
+        Move-Item -LiteralPath $Hold -Destination $DistPath -Force
+        return (Test-Path -LiteralPath (Join-Path $DistPath "index.html") -PathType Leaf)
+    } catch {
+        Write-ToolkitLog ("تعذّر إرجاع الواجهة القديمة من الحفظ الجانبي: " + $_.Exception.Message) "WARN"
+        return $false
+    }
+}
+
 function Get-ErpTargetEnvironment {
     <# بيئة تشغيل أمر Django للتثبيت المستهدف (لا تعتمد على جذر الأداة) #>
     param($Layout)
@@ -624,6 +704,31 @@ function Update-ErpInstall {
     $versionsRoot = Get-ErpVersionRoot
     if (-not $Label) { $Label = "قبل التحديث" }
 
+    # 0) فحص مبكر قبل أي نسخة قاعدة أو تغيير: التحديث بيبني الواجهة فقط لو
+    #    الحزمة جاية بلا واجهة مبنية، والبناء محتاج Node/npm. الفحص هنا يوقف
+    #    التحديث برسالة واضحة قبل ما ناخد نسخة ونوقف البرنامج ونعمل migrate —
+    #    بدل ما نكتشف النقص في آخر خطوة ونرجّع كل حاجة.
+    $frontendInfo = Get-ErpPackageFrontendInfo -Path $sourceRoot
+    $needsFrontendBuild = ($layout.Shape -eq "source") -and $frontendInfo.HasPackageJson -and (-not $frontendInfo.HasBuiltDist) -and (-not $frontendInfo.Unknown)
+    if ($needsFrontendBuild) {
+        Set-Step "فحص Node قبل التحديث"
+        $nodeMinimum = Get-FrontendNodeMinimum -Range $frontendInfo.NodeRange
+        $nodeStatus = Get-NodeRuntimeStatus
+        $nodeProblem = Get-NodeVersionProblem -Status $nodeStatus -Minimum $nodeMinimum
+        if ($nodeProblem) {
+            throw ($nodeProblem + "`n" +
+                "التحديث لسه ما بدأش: مفيش نسخة قاعدة ولا أي تغيير في البرنامج.`n" +
+                "الحل: ثبّت Node " + $nodeMinimum + " أو أحدث من تبويب الإعداد («تثبيت Node.js تلقائيًا»)، أو استخدم حزمة فيها واجهة مبنية (frontend\dist).")
+        }
+        if ([string]::IsNullOrWhiteSpace((Get-ErpNpmPath -Status $nodeStatus))) {
+            throw ("npm غير موجود على هذا الجهاز — بناء الواجهة يحتاج Node " + $nodeMinimum + " أو أحدث مع npm.`n" +
+                "التحديث لسه ما بدأش: مفيش نسخة قاعدة ولا أي تغيير في البرنامج.")
+        }
+        Say ("فحص Node: " + ([string]$nodeStatus.Version).Trim() + " — الواجهة محتاجة " + $nodeMinimum + " أو أحدث. تمام.")
+    } elseif ($layout.Shape -eq "source" -and $frontendInfo.HasBuiltDist) {
+        Say "الحزمة فيها واجهة مبنية — التحديث مش محتاج Node ولا بناء."
+    }
+
     # 1) البرنامج لازم يكون واقفًا: لا نسخ ملفات تحت عملية تعمل
     Set-Step "إيقاف البرنامج"
     $state = Get-ErpProcessState -Name "backend"
@@ -681,6 +786,11 @@ function Update-ErpInstall {
     $updateLogPath = ""
     $balanceReport = $null
     $frontendBuilt = $false
+    # الواجهة المبنية الحالية: تُحفظ على جنب قبل نسخ الكود (apply بيحذف dist لأن
+    # ملفاته مش في حزمة المصدر)، وترجع مكانها لو البناء فشل — فما يبقاش التثبيت
+    # بلا واجهة. تُمسح بعد نجاح الواجهة الجديدة.
+    $distPath = Join-Path $layout.AppRoot "frontend\dist"
+    $distHold = ""
     try {
         # بصمة ميزان المراجعة قبل لمس الكود: بعد الترحيل تُقارن بها، فأي حركة
         # قيد واحدة في دفاتر العميل تظهر رقمًا لا انطباعًا.
@@ -693,6 +803,20 @@ function Update-ErpInstall {
         }
 
         Set-Step "نسخ الكود الجديد"
+        # الواجهة القديمة محفوظة على جنب قبل الحذف: من غير كده apply يحذف
+        # frontend\dist (ملفاته مش في حزمة المصدر) ولو البناء فشل بعدها يبقى
+        # التثبيت بلا واجهة خالص لحد ما الرولباك يخلص.
+        if (Test-Path -LiteralPath (Join-Path $distPath "index.html") -PathType Leaf) {
+            $distHold = Join-Path $snapshot.snapshot ".dist-hold"
+            try {
+                if (Test-Path -LiteralPath $distHold) { Remove-Item -LiteralPath $distHold -Recurse -Force }
+                Move-Item -LiteralPath $distPath -Destination $distHold -Force
+                Say "الواجهة المبنية الحالية محفوظة على جنب لحد ما البناء ينجح."
+            } catch {
+                $distHold = ""
+                Write-ToolkitLog ("تعذّر حفظ الواجهة القديمة على جنب: " + $_.Exception.Message) "WARN"
+            }
+        }
         # بند ١٠٢: اللقطة تُسجَّل في سجل التحديث، فانقطاع في منتصف النسخ
         # يُكتشف في المحاولة التالية ويُرجَع منه بدل إكمال كود مختلط.
         $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot, "--delete-stale", "--snapshot", [string]$snapshot.snapshot)
@@ -735,14 +859,36 @@ function Update-ErpInstall {
         # تبقى الواجهة القديمة أو تظهر صفحة فارغة. حزمة العميل المترجمة تحمل
         # `web` جاهزًا فلا تحتاج Node أصلًا.
         Set-Step "بناء الواجهة"
+        # بعد نسخ الكود، وجود frontend\dist\index.html معناه أن الحزمة نفسها
+        # جاية بواجهة مبنية — وساعتها مفيش أي سبب نطلب Node أو نبني.
         if ($SkipFrontendBuild) {
             Say "تخطّي بناء الواجهة (بطلب صريح)."
-        } elseif ($layout.Shape -eq "source" -and (Test-Path -LiteralPath (Join-Path $layout.AppRoot "frontend\package.json") -PathType Leaf)) {
+        } elseif ($layout.Shape -ne "source") {
+            Say "لا بناء واجهة: حزمة عميل مترجمة تحمل واجهتها المبنية."
+        } elseif (Test-FrontendBuilt -AppRoot $layout.AppRoot) {
+            Say "لا بناء واجهة: الحزمة فيها واجهة مبنية جاهزة (frontend\dist)."
+        } elseif (Test-Path -LiteralPath (Join-Path $layout.AppRoot "frontend\package.json") -PathType Leaf) {
             Say "بناء الواجهة (npm ci ثم npm run build) — قد يأخذ دقائق ..."
-            Build-ErpFrontend -AppRoot $layout.AppRoot -OnLine $OnLine -Force
+            # خرج npm/vite يمر على Say كمان: يتحفظ في update.log، والتشخيص ما يبقاش
+            # محتاج صورة من الشاشة.
+            Build-ErpFrontend -AppRoot $layout.AppRoot -OnLine { param($line) Say $line } -Force
             $frontendBuilt = $true
         } else {
-            Say "لا بناء واجهة: هذه الحزمة تحمل واجهة مبنية."
+            Say "تنبيه: مفيش واجهة مبنية في الحزمة ولا بناء — راجع الحزمة قبل التشغيل."
+        }
+
+        # الحفظ الجانبي انتهى: واجهة جديدة في مكانها => القديمة تُمسح. ومفيش
+        # واجهة (بناء متخطّى وحزمة بلا dist) => ترجع القديمة بدل تثبيت بلا واجهة.
+        if (Test-FrontendBuilt -AppRoot $layout.AppRoot) {
+            if ($distHold) {
+                try { Remove-Item -LiteralPath $distHold -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+                $distHold = ""
+            }
+        } elseif ($distHold) {
+            if (Restore-HeldFrontend -Hold $distHold -DistPath $distPath) {
+                $distHold = ""
+                Say "تنبيه: التثبيت ماشي بالواجهة القديمة المحفوظة — مفيش واجهة جديدة اتبنت."
+            }
         }
 
         # المقارنة بعد الترحيل وقبل اعتماد التحديث: فرق في الميزان = rollback
@@ -769,6 +915,11 @@ function Update-ErpInstall {
     if ($failure) {
         $progress.Ok = $false
         $progress.Error = $failure
+        # الواجهة القديمة ترجع مكانها قبل أي كلام عن الرولباك: لو الرولباك نفسه
+        # اتأخر أو فشل، التثبيت مش سايبه بلا واجهة.
+        if ($distHold) {
+            if (Restore-HeldFrontend -Hold $distHold -DistPath $distPath) { $distHold = "" }
+        }
         Say ("التحديث فشل في خطوة: " + $failedStep)
         Say "التحديث فشل — إرجاع الإصدار السابق تلقائيًا ..."
         $rolledBack = $false

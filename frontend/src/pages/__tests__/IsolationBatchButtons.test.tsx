@@ -189,6 +189,8 @@ describe("٥/٥ — طلب عرض السعر (RFQ)", () => {
     perms.add("purchasing:edit");
     renderAt("/purchasing/rfqs", <RFQsPage />);
     await screen.findByText("RFQ-1");
+    // الإجراءات الثانوية جوه منيو «⋯» (نمط الجداول).
+    fireEvent.click(screen.getByTitle("إجراءات أخرى"));
     expect(screen.getByRole("button", { name: "إرسال للموردين" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "إلغاء" })).toBeNull();
   });
@@ -198,6 +200,7 @@ describe("٥/٥ — طلب عرض السعر (RFQ)", () => {
     perms.add("purchasing:edit");
     vi.mocked(window.confirm).mockReturnValue(false);
     renderAt("/purchasing/rfqs", <RFQsPage />);
+    fireEvent.click(await screen.findByTitle("إجراءات أخرى"));
     fireEvent.click(await screen.findByRole("button", { name: "إرسال للموردين" }));
     expect(window.confirm).toHaveBeenCalled();
     expect(apiPostNoBody).not.toHaveBeenCalled();
@@ -208,6 +211,7 @@ describe("٥/٥ — طلب عرض السعر (RFQ)", () => {
     perms.add("purchasing:approve");
     renderAt("/purchasing/rfqs", <RFQsPage />);
     await screen.findByText("RFQ-1");
+    fireEvent.click(screen.getByTitle("إجراءات أخرى"));
     expect(screen.getByRole("button", { name: "إلغاء" })).toBeTruthy();
     // وبلا purchasing:edit لا يظهر الإرسال.
     expect(screen.queryByRole("button", { name: "إرسال للموردين" })).toBeNull();

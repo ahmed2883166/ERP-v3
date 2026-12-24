@@ -1034,7 +1034,7 @@ export default function RegisterPage() {
                   { key: "c4", header: "المجمع", numeric: true, render: (u) => fmtMoney(u.accumulated) },
                   {
                     key: "c5",
-                    header: "المتبقي القابل للإهلاك",
+                    header: "المتبقي للإهلاك",
                     numeric: true,
                     render: (u) => fmtMoney(u.remaining_depreciable),
                   },

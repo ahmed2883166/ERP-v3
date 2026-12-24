@@ -385,6 +385,8 @@ export default function InsurancePage() {
                       variant="outline-secondary"
                       size="sm"
                       type="button"
+                      aria-expanded={expandedId === period.id}
+                      aria-controls={`insurance-period-detail-${period.id}`}
                       onClick={() => setExpandedId(expandedId === period.id ? null : period.id)}
                     >
                       {expandedId === period.id ? "إخفاء التفاصيل" : "التفاصيل"}
@@ -395,7 +397,7 @@ export default function InsurancePage() {
               rows={settings?.periods ?? []}
         renderDetailRow={(period) =>
           expandedId === period.id ? (
-          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+          <div id={`insurance-period-detail-${period.id}`} className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>نسبة صاحب العمل: <strong>{<>{period.insurance.employer_rate ?? "—"}%</>}</strong></span>
             <span>دورات مرتبطة: <strong>{period.linked_cycles ?? "—"}</strong></span>
           </div>

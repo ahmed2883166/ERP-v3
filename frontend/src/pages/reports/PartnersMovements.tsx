@@ -98,25 +98,20 @@ export function PartnersMovementsPage() {
   // نفس الأعمدة الثمانية وبنفس الترتيب، عبر الجدول الموحّد DataTable.
   const columns: DataTableColumn<MovementRow>[] = [
     { key: "date", header: "التاريخ", date: true, render: (row) => fmtDateDMY(row.date) },
-    { key: "partner_name", header: "الطرف", text: true, render: (row) => row.partner_name },
     {
-      key: "partner_type",
-      header: "النوع",
-      width: "4.5rem",
-      render: (row) => (row.partner_type === "supplier" ? "مورّد" : "عميل"),
-    },
-    {
-      key: "doc_type",
-      header: "نوع الحركة",
-      width: "7rem",
-      render: (row) => docTypeAr(row.doc_type),
-    },
-    {
-      key: "number",
-      header: "المستند",
-      className: "nowrap",
-      width: "9rem",
-      render: (row) => row.number || "—",
+      // «النوع» و«نوع الحركة» و«المستند» كانوا ثلاثة أعمدة (20.5rem) تخرج
+      // الجدول عن الحاوية عند 1024؛ نزلوا سطرًا ثانويًا تحت اسم الطرف
+      // (نفس معيار صف التفاصيل المصغّر في الشيكات).
+      key: "partner_name",
+      header: "الطرف",
+      text: true,
+      render: (row) => row.partner_name,
+      secondary: (row) =>
+        [
+          row.partner_type === "supplier" ? "مورّد" : "عميل",
+          docTypeAr(row.doc_type),
+          row.number || "—",
+        ].join(" · "),
     },
     { key: "debit", header: "مدين", numeric: true, width: "6.5rem", render: (row) => fmtMoney(row.debit) },
     { key: "credit", header: "دائن", numeric: true, width: "6.5rem", render: (row) => fmtMoney(row.credit) },

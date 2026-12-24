@@ -1881,309 +1881,309 @@ export default function InvoicesPage() {
             ) : (invoices.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد فواتير مطابقة." />
             ) : (
-              <div className={expandedId ? "table-wrap table-wrap--expanded" : "table-wrap"}>
-                {/* تثبيت عمود الإجراءات وعمود الحالة معًا (sticky-actions). */}
-                <table className={`table table--mobile-cards${showActions ? " sticky-actions table-dense" : ""}`}>
-                  <thead>
-                    <tr>
-                      <th>الرقم</th>
-                      <th>التاريخ</th>
-                      <th>العميل</th>
-                      <th className="num">الإجمالي</th>
-                      <th>الحالة</th>
-                      {showActions && <th>إجراءات</th>}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(invoices.data ?? []).map((inv) => (
-                      <Fragment key={inv.id}>
-                        <tr {...rowLinkProps(`/retail/invoices/${inv.id}`, navigate)}>
-                          <td className="nowrap">
-                            <Link to={`/retail/invoices/${inv.id}`}>{inv.number ?? inv.id}</Link>
-                          </td>
-                          <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
-                          <td>{inv.customer_name ?? "—"}</td>
-                          <td className="num">{fmtMoney(inv.total)}</td>
-                          <td>
-                            <span
-                              className="badge"
-                              style={
-                                STATUS_BADGE[inv.status ?? ""] ?? undefined
-                              }
-                            >
-                              {STATUS_LABELS[inv.status ?? ""] ??
-                                inv.status ??
-                                "—"}
-                            </span>
-                            {inv.status !== "REVERSED" && (
-                              <PaymentStatusBadge status={inv.payment_status} />
-                            )}
-                          </td>
-                          {showActions && (
-                            <td className="row-actions">
-                              <RowActions
-                                compact
-                                primary={
-                                  <>
-                                    {(inv.status === "APPROVED" ||
-                                      (inv.status === "DRAFT" && !approvalRequired)) &&
-                                      canPost && (
-                                        <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "post")}
-                                        >
-                                          ترحيل
-                                        </Button>
-                                      )}
-                                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
-                                    >
-                                      {expandedId === inv.id
-                                        ? "إخفاء التفاصيل"
-                                        : "التفاصيل"}
-                                    </Button>
-                                  </>
-                                }
-                              >
-                              {approvalRequired &&
-                                (inv.status === "DRAFT" || inv.status === "REJECTED") &&
-                                canEdit && (
-                                  <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "submit")}
-                                  >
-                                    إرسال للاعتماد
-                                  </Button>
-                                )}
-                              {approvalRequired &&
-                                inv.status === "PENDING_APPROVAL" &&
-                                canApprove && (
-                                  <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "approve")}
-                                  >
-                                    اعتماد
-                                  </Button>
-                                )}
-                              {inv.status === "APPROVED" && canApprove && (
-                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void returnToDraft(inv)}
-                                  title="إلغاء الاعتماد وإعادة الفاتورة مسودة للتعديل — يلزم سبب مكتوب"
-                                >
-                                  إرجاع لمسودة
-                                </Button>
-                              )}
-                              {inv.status === "POSTED" && canReverse && (
-                                <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void reverseWithReason(inv)}
-                                >
-                                  عكس
-                                </Button>
-                              )}
-                              {inv.status === "POSTED" &&
-                                canReverse &&
-                                Number(inv.returned_amount ?? 0) > 0 && (
-                                  <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void reverseWithReturns(inv)}
-                                    title="يعكس المرتجعات المرحّلة أولًا ثم الفاتورة — مرتجع المسودة يبقى كما هو"
-                                  >
-                                    عكس مع المرتجعات
-                                  </Button>
-                                )}
-                              {inv.status === "DRAFT" && canDelete && (
-                                <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
-                                >
-                                  {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
-                                </Button>
-                              )}
-                              {canCreate && (
-                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void copyInvoice(inv)}
-                                  title="نسخ كل البنود والبيانات إلى مسودة جديدة برقم جديد وتاريخ اليوم"
-                                >
-                                  {busyId === inv.id ? "جارٍ النسخ…" : "نسخ Copy"}
-                                </Button>
-                              )}
-                              {canView && (
-                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => void openPrintSheet(inv)}
-                              >
-                                طباعة
-                              </Button>
-                              )}
-                              {overLimitId === inv.id && canPost && canApprove && (
-                                <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void actOverrideLimit(inv)}
-                                  title="تجاوز حد الائتمان صراحةً — يُسجَّل في سجل التدقيق"
-                                >
-                                  تجاوز الحد والترحيل
-                                </Button>
-                              )}
-                              {canPost &&
-                                (inv.status === "APPROVED" ||
-                                  (inv.status === "DRAFT" && !approvalRequired)) && (
-                                  <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => openPostFrom(inv)}
-                                    title="صرف المخزون من مخزن غير الافتراضي"
-                                  >
-                                    ترحيل من مخزن…
-                                  </Button>
-                                )}
-                              </RowActions>
-                            </td>
-                          )}
-                        </tr>
-                        {expandedId === inv.id && (
-                          <tr>
-                            <td colSpan={showActions ? 6 : 5} className="num">
-                              <div className="invoice-detail">
-                                <p className="muted">
-                                  أنشأها: {inv.created_by_name ?? "—"}
-                                  {inv.approved_by_name
-                                    ? ` — اعتمدها: ${inv.approved_by_name}${
-                                        inv.approved_at
-                                          ? ` (${fmtDateTimeDMY(inv.approved_at)})`
-                                          : ""
-                                      }`
-                                    : ""}
-                                  {inv.due_date
-                                    ? ` — تاريخ الاستحقاق: ${fmtDateDMY(inv.due_date)}`
-                                    : ""}
-                                  {` — طريقة الدفع: ${labelOf(PAYMENT_METHOD_AR, inv.payment_method)}`}
-                                  {inv.payment_status === "partial" &&
-                                  inv.remaining_amount != null
-                                    ? ` — المتبقي: ${fmtMoney(inv.remaining_amount)}`
-                                    : ""}
-                                  {inv.einvoice_status
-                                    ? ` — الفاتورة الإلكترونية: ${
-                                        {
-                                          not_submitted: "لم تُرسل",
-                                          pending: "بانتظار الإرسال",
-                                          accepted: "مقبولة",
-                                          rejected: "مرفوضة",
-                                        }[inv.einvoice_status] ??
-                                        inv.einvoice_status
-                                      }`
-                                    : ""}
-                                  {inv.discount_total != null &&
-                                  Number(inv.discount_total) > 0
-                                    ? ` — الخصم: ${fmtMoney(inv.discount_total)}`
-                                    : ""}
-                                  {inv.currency != null && inv.total_fc != null
-                                    ? ` — بعملة أجنبية: ${fmtMoney(inv.total_fc)} (سعر الصرف ${inv.exchange_rate})`
-                                    : ""}
-                                  {inv.wht_amount != null &&
-                                  Number(inv.wht_amount) > 0
-                                    ? ` — خصم المنبع (${inv.wht_rate}%): ${fmtMoney(inv.wht_amount)}`
-                                    : ""}
-                                </p>
-                                {inv.status === "REJECTED" &&
-                                  inv.rejection_reason && (
-                                    <p className="text-danger">
-                                      سبب الرفض: {inv.rejection_reason}
-                                    </p>
-                                  )}
-                                <DataTable<InvoiceLine>
-                                  rows={inv.lines ?? []}
-                                  searchable={false}
-                                  rowKey={(line, i) => line.id ?? i}
-                                  columns={[
-                                    {
-                                      key: "product",
-                                      header: "المنتج",
-                                      emphasis: "name",
-                                      render: (line) => line.product_name ?? line.product ?? "—",
-                                    },
-                                    {
-                                      key: "quantity",
-                                      header: "الكمية",
-                                      numeric: true,
-                                      render: (line) => line.quantity,
-                                    },
-                                    {
-                                      key: "unit_price",
-                                      header: "السعر",
-                                      numeric: true,
-                                      render: (line) => fmtMoney(line.unit_price ?? 0),
-                                    },
-                                    {
-                                      key: "line_total",
-                                      header: "الإجمالي",
-                                      numeric: true,
-                                      render: (line) =>
-                                        fmtMoney(line.quantity * (line.unit_price ?? 0)),
-                                    },
-                                  ]}
-                                />
-                                {inv.status === "PENDING_APPROVAL" &&
-                                  canApprove && (
-                                    <div
-                                      style={{
-                                        display: "flex",
-                                        gap: "0.5rem",
-                                        marginTop: "0.5rem",
-                                      }}
-                                    >
-                                      <input
-                                        type="text"
-                                        placeholder="سبب الرفض (إلزامي)"
-                                        value={rejectReason}
-                                        onChange={(e) =>
-                                          setRejectReason(e.target.value)
-                                        }
-                                        style={{ flex: 1 }}
-                                      />
-                                      <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void rejectInvoice(inv)}
-                                      >
-                                        رفض
-                                      </Button>
-                                    </div>
-                                  )}
-                                {(Number(inv.returned_amount ?? 0) > 0 || Number(inv.discount_amount ?? 0) > 0) && (
-                                  <div className="table-wrap">
-                                  <table className="table" style={{ maxWidth: "22rem" }}>
-                                    <tbody>
-                                      <tr>
-                                        <td>إجمالي الفاتورة</td>
-                                        <td className="num">{fmtMoney(inv.total)}</td>
-                                      </tr>
-                                      {Number(inv.returned_amount ?? 0) > 0 && (
-                                        <tr>
-                                          <td>مرتجع من الفاتورة</td>
-                                          <td className="text-danger num">{fmtMoney(inv.returned_amount ?? 0)}</td>
-                                        </tr>
-                                      )}
-                                      <tr>
-                                        <td>المدفوع على الفاتورة</td>
-                                        <td className="num">{fmtMoney(inv.paid_amount ?? 0)}</td>
-                                      </tr>
-                                      {Number(inv.discount_amount ?? 0) > 0 && (
-                                        <tr>
-                                          <td>مخصوم بمقاصة مطالبة (غير نقدي)</td>
-                                          <td className="num">{fmtMoney(inv.discount_amount ?? 0)}</td>
-                                        </tr>
-                                      )}
-                                      <tr>
-                                        <td>
-                                          <strong>المستحق الصافي</strong>
-                                        </td>
-                                        <td className="num">
-                                          <strong>{fmtMoney(inv.remaining_amount ?? 0)}</strong>
-                                        </td>
-                                      </tr>
-                                      {Number(inv.excess_amount ?? 0) > 0 && (
-                                        <tr>
-                                          <td>رصيد دائن للعميل (دُفع فوق المستحق بعد المرتجع)</td>
-                                          <td className="num">{fmtMoney(inv.excess_amount ?? 0)}</td>
-                                        </tr>
-                                      )}
-                                    </tbody>
-                                  </table>
-                                  </div>
-                                )}
-                                <DocumentChatter
-                                  endpoint={`/retail/invoices/${inv.id}/history/`}
-                                  title="سجل الفاتورة"
-                                />
-                                <AttachmentsCard
-                                  model="retail.salesinvoice"
-                                  objectId={inv.id}
-                                />
-                              </div>
-                            </td>
-                          </tr>
-                        )}
-                      </Fragment>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                tableClassName={`table--mobile-cards${showActions ? " sticky-actions table-dense" : ""}`}
+                wrapClassName={expandedId ? "table-wrap--expanded" : undefined}
+                rowKey={(inv) => inv.id}
+                rows={invoices.data ?? []}
+                rowProps={(inv) => rowLinkProps(`/retail/invoices/${inv.id}`, navigate)}
+                emptyMessage="لا توجد فواتير بعد."
+                columns={[
+                  {
+                    key: "number",
+                    header: "الرقم",
+                    width: "8.5rem",
+                    render: (inv) => <Link to={`/retail/invoices/${inv.id}`}>{inv.number ?? inv.id}</Link>,
+                  },
+                  { key: "date", header: "التاريخ", width: "7rem", render: (inv) => fmtDateDMY(inv.invoice_date) },
+                  { key: "customer", header: "العميل", text: true, render: (inv) => inv.customer_name ?? "—" },
+                  {
+                    key: "total",
+                    header: "الإجمالي",
+                    align: "end",
+                    width: "8.5rem",
+                    emphasis: "total",
+                    render: (inv) => fmtMoney(inv.total),
+                  },
+                  {
+                    key: "status",
+                    header: "الحالة",
+                    width: "9rem",
+                    render: (inv) => (
+                      <>
+                        <span className="badge" style={STATUS_BADGE[inv.status ?? ""] ?? undefined}>
+                          {STATUS_LABELS[inv.status ?? ""] ?? inv.status ?? "—"}
+                        </span>
+                        {inv.status !== "REVERSED" && <PaymentStatusBadge status={inv.payment_status} />}
+                      </>
+                    ),
+                  },
+                  ...(showActions
+                    ? [
+                        {
+                          key: "actions",
+                          header: "إجراءات",
+                          width: "12rem",
+                          render: (inv: (typeof invoices.data)[number]) => (
+                                            <RowActions
+                                              compact
+                                              primary={
+                                                <>
+                                                  {(inv.status === "APPROVED" ||
+                                                    (inv.status === "DRAFT" && !approvalRequired)) &&
+                                                    canPost && (
+                                                      <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "post")}
+                                                      >
+                                                        ترحيل
+                                                      </Button>
+                                                    )}
+                                                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
+                                                  >
+                                                    {expandedId === inv.id
+                                                      ? "إخفاء التفاصيل"
+                                                      : "التفاصيل"}
+                                                  </Button>
+                                                </>
+                                              }
+                                            >
+                                            {approvalRequired &&
+                                              (inv.status === "DRAFT" || inv.status === "REJECTED") &&
+                                              canEdit && (
+                                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "submit")}
+                                                >
+                                                  إرسال للاعتماد
+                                                </Button>
+                                              )}
+                                            {approvalRequired &&
+                                              inv.status === "PENDING_APPROVAL" &&
+                                              canApprove && (
+                                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "approve")}
+                                                >
+                                                  اعتماد
+                                                </Button>
+                                              )}
+                                            {inv.status === "APPROVED" && canApprove && (
+                                              <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void returnToDraft(inv)}
+                                                title="إلغاء الاعتماد وإعادة الفاتورة مسودة للتعديل — يلزم سبب مكتوب"
+                                              >
+                                                إرجاع لمسودة
+                                              </Button>
+                                            )}
+                                            {inv.status === "POSTED" && canReverse && (
+                                              <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void reverseWithReason(inv)}
+                                              >
+                                                عكس
+                                              </Button>
+                                            )}
+                                            {inv.status === "POSTED" &&
+                                              canReverse &&
+                                              Number(inv.returned_amount ?? 0) > 0 && (
+                                                <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void reverseWithReturns(inv)}
+                                                  title="يعكس المرتجعات المرحّلة أولًا ثم الفاتورة — مرتجع المسودة يبقى كما هو"
+                                                >
+                                                  عكس مع المرتجعات
+                                                </Button>
+                                              )}
+                                            {inv.status === "DRAFT" && canDelete && (
+                                              <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
+                                              >
+                                                {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
+                                              </Button>
+                                            )}
+                                            {canCreate && (
+                                              <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void copyInvoice(inv)}
+                                                title="نسخ كل البنود والبيانات إلى مسودة جديدة برقم جديد وتاريخ اليوم"
+                                              >
+                                                {busyId === inv.id ? "جارٍ النسخ…" : "نسخ Copy"}
+                                              </Button>
+                                            )}
+                                            {canView && (
+                                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => void openPrintSheet(inv)}
+                                            >
+                                              طباعة
+                                            </Button>
+                                            )}
+                                            {overLimitId === inv.id && canPost && canApprove && (
+                                              <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void actOverrideLimit(inv)}
+                                                title="تجاوز حد الائتمان صراحةً — يُسجَّل في سجل التدقيق"
+                                              >
+                                                تجاوز الحد والترحيل
+                                              </Button>
+                                            )}
+                                            {canPost &&
+                                              (inv.status === "APPROVED" ||
+                                                (inv.status === "DRAFT" && !approvalRequired)) && (
+                                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => openPostFrom(inv)}
+                                                  title="صرف المخزون من مخزن غير الافتراضي"
+                                                >
+                                                  ترحيل من مخزن…
+                                                </Button>
+                                              )}
+                                            </RowActions>
+                          ),
+                        },
+                      ]
+                    : []),
+                ]}
+                renderDetailRow={(inv) =>
+                  expandedId === inv.id ? (
+                                                  <div className="invoice-detail">
+                                                    <p className="muted">
+                                                      أنشأها: {inv.created_by_name ?? "—"}
+                                                      {inv.approved_by_name
+                                                        ? ` — اعتمدها: ${inv.approved_by_name}${
+                                                            inv.approved_at
+                                                              ? ` (${fmtDateTimeDMY(inv.approved_at)})`
+                                                              : ""
+                                                          }`
+                                                        : ""}
+                                                      {inv.due_date
+                                                        ? ` — تاريخ الاستحقاق: ${fmtDateDMY(inv.due_date)}`
+                                                        : ""}
+                                                      {` — طريقة الدفع: ${labelOf(PAYMENT_METHOD_AR, inv.payment_method)}`}
+                                                      {inv.payment_status === "partial" &&
+                                                      inv.remaining_amount != null
+                                                        ? ` — المتبقي: ${fmtMoney(inv.remaining_amount)}`
+                                                        : ""}
+                                                      {inv.einvoice_status
+                                                        ? ` — الفاتورة الإلكترونية: ${
+                                                            {
+                                                              not_submitted: "لم تُرسل",
+                                                              pending: "بانتظار الإرسال",
+                                                              accepted: "مقبولة",
+                                                              rejected: "مرفوضة",
+                                                            }[inv.einvoice_status] ??
+                                                            inv.einvoice_status
+                                                          }`
+                                                        : ""}
+                                                      {inv.discount_total != null &&
+                                                      Number(inv.discount_total) > 0
+                                                        ? ` — الخصم: ${fmtMoney(inv.discount_total)}`
+                                                        : ""}
+                                                      {inv.currency != null && inv.total_fc != null
+                                                        ? ` — بعملة أجنبية: ${fmtMoney(inv.total_fc)} (سعر الصرف ${inv.exchange_rate})`
+                                                        : ""}
+                                                      {inv.wht_amount != null &&
+                                                      Number(inv.wht_amount) > 0
+                                                        ? ` — خصم المنبع (${inv.wht_rate}%): ${fmtMoney(inv.wht_amount)}`
+                                                        : ""}
+                                                    </p>
+                                                    {inv.status === "REJECTED" &&
+                                                      inv.rejection_reason && (
+                                                        <p className="text-danger">
+                                                          سبب الرفض: {inv.rejection_reason}
+                                                        </p>
+                                                      )}
+                                                    <DataTable<InvoiceLine>
+                                                      rows={inv.lines ?? []}
+                                                      searchable={false}
+                                                      rowKey={(line, i) => line.id ?? i}
+                                                      columns={[
+                                                        {
+                                                          key: "product",
+                                                          header: "المنتج",
+                                                          emphasis: "name",
+                                                          render: (line) => line.product_name ?? line.product ?? "—",
+                                                        },
+                                                        {
+                                                          key: "quantity",
+                                                          header: "الكمية",
+                                                          numeric: true,
+                                                          render: (line) => line.quantity,
+                                                        },
+                                                        {
+                                                          key: "unit_price",
+                                                          header: "السعر",
+                                                          numeric: true,
+                                                          render: (line) => fmtMoney(line.unit_price ?? 0),
+                                                        },
+                                                        {
+                                                          key: "line_total",
+                                                          header: "الإجمالي",
+                                                          numeric: true,
+                                                          render: (line) =>
+                                                            fmtMoney(line.quantity * (line.unit_price ?? 0)),
+                                                        },
+                                                      ]}
+                                                    />
+                                                    {inv.status === "PENDING_APPROVAL" &&
+                                                      canApprove && (
+                                                        <div
+                                                          style={{
+                                                            display: "flex",
+                                                            gap: "0.5rem",
+                                                            marginTop: "0.5rem",
+                                                          }}
+                                                        >
+                                                          <input
+                                                            type="text"
+                                                            placeholder="سبب الرفض (إلزامي)"
+                                                            value={rejectReason}
+                                                            onChange={(e) =>
+                                                              setRejectReason(e.target.value)
+                                                            }
+                                                            style={{ flex: 1 }}
+                                                          />
+                                                          <Button variant="outline-danger" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void rejectInvoice(inv)}
+                                                          >
+                                                            رفض
+                                                          </Button>
+                                                        </div>
+                                                      )}
+                                                    {(Number(inv.returned_amount ?? 0) > 0 || Number(inv.discount_amount ?? 0) > 0) && (
+                                                      <div className="table-wrap">
+                                                      <table className="table" style={{ maxWidth: "22rem" }}>
+                                                        <tbody>
+                                                          <tr>
+                                                            <td>إجمالي الفاتورة</td>
+                                                            <td className="num">{fmtMoney(inv.total)}</td>
+                                                          </tr>
+                                                          {Number(inv.returned_amount ?? 0) > 0 && (
+                                                            <tr>
+                                                              <td>مرتجع من الفاتورة</td>
+                                                              <td className="text-danger num">{fmtMoney(inv.returned_amount ?? 0)}</td>
+                                                            </tr>
+                                                          )}
+                                                          <tr>
+                                                            <td>المدفوع على الفاتورة</td>
+                                                            <td className="num">{fmtMoney(inv.paid_amount ?? 0)}</td>
+                                                          </tr>
+                                                          {Number(inv.discount_amount ?? 0) > 0 && (
+                                                            <tr>
+                                                              <td>مخصوم بمقاصة مطالبة (غير نقدي)</td>
+                                                              <td className="num">{fmtMoney(inv.discount_amount ?? 0)}</td>
+                                                            </tr>
+                                                          )}
+                                                          <tr>
+                                                            <td>
+                                                              <strong>المستحق الصافي</strong>
+                                                            </td>
+                                                            <td className="num">
+                                                              <strong>{fmtMoney(inv.remaining_amount ?? 0)}</strong>
+                                                            </td>
+                                                          </tr>
+                                                          {Number(inv.excess_amount ?? 0) > 0 && (
+                                                            <tr>
+                                                              <td>رصيد دائن للعميل (دُفع فوق المستحق بعد المرتجع)</td>
+                                                              <td className="num">{fmtMoney(inv.excess_amount ?? 0)}</td>
+                                                            </tr>
+                                                          )}
+                                                        </tbody>
+                                                      </table>
+                                                      </div>
+                                                    )}
+                                                    <DocumentChatter
+                                                      endpoint={`/retail/invoices/${inv.id}/history/`}
+                                                      title="سجل الفاتورة"
+                                                    />
+                                                    <AttachmentsCard
+                                                      model="retail.salesinvoice"
+                                                      objectId={inv.id}
+                                                    />
+                                                  </div>
+                  ) : null
+                }
+              />
             )}
           </Card>
         </>

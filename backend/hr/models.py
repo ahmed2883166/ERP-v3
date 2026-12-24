@@ -1511,6 +1511,14 @@ class PayrollResultLine(models.Model):
     )
     amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=4)
     display_only = models.BooleanField("سطر عرض فقط", default=False)
+    disciplinary = models.ForeignKey(
+        "EmployeeDisciplinary",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="payroll_lines",
+        verbose_name="مصدره جزاء",
+    )
     calculation_snapshot = models.JSONField("لقطة الاحتساب", default=dict, blank=True)
 
     class Meta:
@@ -2018,6 +2026,17 @@ class EmployeeDisciplinary(models.Model):
     description = models.TextField("الوصف")
     deduction_amount = models.DecimalField(
         "مبلغ الخصم (إن وُجد)", max_digits=18, decimal_places=2, null=True, blank=True
+    )
+    # خصم الجزاء ينزل استقطاعًا في مرتب شهره تلقائيًا (قرار أحمد، ٢٤ ديسمبر
+    # ٢٠٢٦). لو المستخدم حذف السطر من شاشة المرتب، تُسجّل الدورة هنا فلا
+    # يعود السطر في إعادة الاحتساب — الحذف قرار محفوظ لا يتلاشى.
+    dismissed_cycle = models.ForeignKey(
+        "PayrollCycle",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="dismissed_disciplinary_actions",
+        verbose_name="أُلغيت من دورة",
     )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

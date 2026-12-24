@@ -1811,6 +1811,22 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
                     },
                 )
             )
+        # خصم الجزاء: كل جزاء نوعه «خصم» بمبلغ وتاريخ داخل فترة الدورة ينزل
+        # استقطاعًا في مرتب الشهر نفسه، بلا إدخال يدوي ثانٍ. الحذف من شاشة
+        # المرتب يُسجّل على الجزاء (dismissed_cycle) فلا يعود في إعادة الاحتساب.
+        for disciplinary, amount in _disciplinary_deduction_lines(cycle, employee):
+            deductions += amount
+            lines.append(
+                (
+                    None,
+                    f"DISC-{disciplinary.pk}",
+                    f"خصم جزاء — {disciplinary.action_date:%Y-%m-%d}",
+                    PayrollComponent.Kind.DEDUCTION,
+                    amount,
+                    False,
+                    {"disciplinary_id": disciplinary.pk, "action": disciplinary.action},
+                )
+            )
         result = PayrollResult.objects.create(
             cycle=cycle,
             employee=employee,
@@ -5602,6 +5618,35 @@ def _standalone_allowance_component(decision):
         method=PayrollComponent.Method.FIXED,
         default_value=Decimal("0"),
     )
+
+
+def _disciplinary_deduction_lines(cycle, employee):
+    """جزاءات «خصم» المستحقة في فترة الدورة ولم تُلغَ ولم تُحتسب بعد.
+
+    الاستحقاق بالتاريخ داخل الفترة، والمنع من التكرار بسطر قائم لنفس الجزاء
+    في نفس الدورة (إعادة الاحتساب تُحدّث النتيجة، فلا يُضاف مرتين).
+    """
+    from .models import EmployeeDisciplinary
+
+    candidates = (
+        EmployeeDisciplinary.objects.filter(
+            employee=employee,
+            action=EmployeeDisciplinary.Action.DEDUCTION,
+            action_date__gte=cycle.period_start,
+            action_date__lte=cycle.period_end,
+            deduction_amount__gt=0,
+        )
+        .exclude(dismissed_cycle=cycle)
+        .order_by("action_date", "pk")
+    )
+    already = set(
+        PayrollResultLine.objects.filter(
+            result__cycle=cycle,
+            result__employee=employee,
+            disciplinary__isnull=False,
+        ).values_list("disciplinary_id", flat=True)
+    )
+    return [(row, money(row.deduction_amount)) for row in candidates if row.pk not in already]
 
 
 def _increase_new_salary(previous, increase_type, value):

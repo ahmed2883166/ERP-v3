@@ -51,6 +51,12 @@ MODULE_META = {
         },
         {"key": "rules", "label_ar": "قواعد المرتبات والضرائب", "path": "/hr/rules", "icon": "rules"},
         {
+            "key": "deduction-rules",
+            "label_ar": "الاستقطاعات",
+            "path": "/hr/deduction-rules",
+            "icon": "rules",
+        },
+        {
             "key": "insurance",
             "label_ar": "التأمينات الاجتماعية",
             "path": "/hr/insurance",
@@ -72,7 +78,7 @@ MODULE_META = {
             "path": "/hr/bonus-types",
             "icon": "payroll",
         },
-        {"key": "bonus-runs", "label_ar": "دورات المكافآت", "path": "/hr/bonus-runs", "icon": "payroll"},
+        {"key": "bonus-runs", "label_ar": "احتساب المكافآت", "path": "/hr/bonus-runs", "icon": "payroll"},
         {"key": "business-trips", "label_ar": "مهمات العمل", "path": "/hr/business-trips", "icon": "truck"},
         {"key": "annual-ledger", "label_ar": "الكشف السنوي للموظف", "path": "/hr/annual-ledger", "icon": "history"},
     ],

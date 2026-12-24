@@ -71,6 +71,8 @@ export default function PayslipsPage() {
   const [cycleId, setCycleId] = useState<number | null>(null);
   // فلتر القسم: الطباعة على نفس الفلتر الظاهر على الشاشة (طلب أحمد).
   const [departmentId, setDepartmentId] = useState("");
+  // فلتر الموظف: تحويل/قسيمة لموظف واحد (طلب أحمد: شهر أو قسم أو موظف).
+  const [employeeId, setEmployeeId] = useState("");
   const departments = useLoad<{ id: number; name_ar: string }[]>(
     () => apiGet(`/hr/departments/?company=${companyId ?? 0}`),
     [companyId],
@@ -105,10 +107,11 @@ export default function PayslipsPage() {
     () =>
       cycleId
         ? apiGet<BankTransferPreview>(
-            `/hr/payroll-cycles/${cycleId}/bank-file/?file=json${departmentId ? `&department=${departmentId}` : ""}`,
+            `/hr/payroll-cycles/${cycleId}/bank-file/?file=json${departmentId ? `&department=${departmentId}` : ""}${employeeId ? `&employee=${employeeId}` : ""}`,
           )
         : Promise.resolve(null),
-    [cycleId],
+    // الفلترين في التبعيات: بدونهم المعاينة تفضل على نتيجة الفلتر القديم.
+    [cycleId, departmentId, employeeId],
   );
 
   const selected = (cycles.data ?? []).find((c) => c.id === cycleId) ?? null;
@@ -122,8 +125,11 @@ export default function PayslipsPage() {
       return;
     }
     let alive = true;
-    const dept = departmentId ? `?department=${departmentId}` : "";
-    apiBlobUrl(`/hr/payroll-cycles/${cycleId}/payslips/print/${dept}`)
+    const params = new URLSearchParams();
+    if (departmentId) params.set("department", departmentId);
+    if (employeeId) params.set("employee", employeeId);
+    const query = params.toString() ? `?${params.toString()}` : "";
+    apiBlobUrl(`/hr/payroll-cycles/${cycleId}/payslips/print/${query}`)
       .then((url) => {
         if (alive) setPrintUrl(url);
       })
@@ -133,7 +139,7 @@ export default function PayslipsPage() {
     return () => {
       alive = false;
     };
-  }, [cycleId, departmentId]);
+  }, [cycleId, departmentId, employeeId]);
 
   const openPayslip = async (employeeId: number) => {
     setError(null);
@@ -152,9 +158,9 @@ export default function PayslipsPage() {
     setError(null);
     try {
       await apiDownload(
-        // نفس فلتر القسم لازم يمشي على التنزيل كالمعاينة، وإلا نزّل ملف
-        // فيه أقسام تانية غير اللي على الشاشة.
-        `/hr/payroll-cycles/${cycleId}/bank-file/?file=${file}${departmentId ? `&department=${departmentId}` : ""}`,
+        // نفس فلتر القسم والموظف لازم يمشي على التنزيل كالمعاينة، وإلا نزّل
+        // ملف فيه ناس تانية غير اللي على الشاشة.
+        `/hr/payroll-cycles/${cycleId}/bank-file/?file=${file}${departmentId ? `&department=${departmentId}` : ""}${employeeId ? `&employee=${employeeId}` : ""}`,
         `bank-transfer-${cycleId}.${file}`,
       );
     } catch (err) {
@@ -274,6 +280,23 @@ export default function PayslipsPage() {
                 {(departments.data ?? []).map((d) => (
                   <option key={d.id} value={String(d.id)}>
                     {d.name_ar}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              الموظف (فلتر الطباعة)
+              <select
+                value={employeeId}
+                onChange={(e) => {
+                  setEmployeeId(e.target.value);
+                  setPreviewOpen(false);
+                }}
+              >
+                <option value="">كل الموظفين</option>
+                {(payslips.data?.payslips ?? []).map((slip) => (
+                  <option key={slip.employee.code} value={String(slip.employee.id ?? "")}>
+                    {slip.employee.name} ({slip.employee.code})
                   </option>
                 ))}
               </select>

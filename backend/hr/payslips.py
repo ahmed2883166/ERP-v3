@@ -414,7 +414,7 @@ def payslips_payload(
     }
 
 
-def bank_transfer_rows(cycle: PayrollCycle, *, branch=None, department_id=None) -> dict:
+def bank_transfer_rows(cycle: PayrollCycle, *, branch=None, department_id=None, employee_id=None) -> dict:
     """صفوف التحويل البنكي + المستبعدون وأسبابهم.
 
     المستبعد: من يصرف نقدًا (لا يمر على البنك)، ومن لا رقم حساب له، ومن
@@ -422,7 +422,13 @@ def bank_transfer_rows(cycle: PayrollCycle, *, branch=None, department_id=None) 
     كل مستبعد يظهر في ورقة «مراجعة» بسببه.
     """
     rows, problems = [], []
-    for payslip in payslip_rows(cycle, branch=branch, department_id=department_id, include_bank_reference=True):
+    for payslip in payslip_rows(
+        cycle,
+        branch=branch,
+        department_id=department_id,
+        employee_id=employee_id,
+        include_bank_reference=True,
+    ):
         employee = payslip["employee"]
         net = Decimal(payslip["net_value"])
         if employee["payment_method_code"] != "bank":

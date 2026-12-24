@@ -2602,10 +2602,12 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         if file_format not in ("xlsx", "csv", "json"):
             raise DRFValidationError({"file": "الصيغة المدعومة xlsx أو csv (أو json للمعاينة)."})
         department_id = request.query_params.get("department")
+        employee_id = request.query_params.get("employee")
         data = bank_transfer_rows(
             cycle,
             branch=self._payslip_scope(),
             department_id=int(department_id) if department_id else None,
+            employee_id=int(employee_id) if employee_id else None,
         )
         if file_format == "json":
             # معاينة الشاشة: صفوف وما استُبعد وأسبابه — لا ملف.

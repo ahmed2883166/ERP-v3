@@ -5,7 +5,8 @@ import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 import { ACCOUNT_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
-import { PrintPreview, useCompanyHeader } from "../components/PrintPreview";
+import { useCompanyHeader } from "../components/PrintPreview";
+import { ReportPrintHost, useReportPrint } from "../components/reportPrintHost";
 import { StatementSheet } from "../components/StatementSheet";
 import { trialBalanceRows } from "../components/statementRows";
 import { ReportToolbar } from "../components/ReportToolbar";
@@ -51,8 +52,9 @@ export default function TrialBalancePage() {
   const [data, setData] = useState<TrialBalance | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showPrint, setShowPrint] = useState(false);
-  const printHeader = useCompanyHeader(showPrint);
+  const print = useReportPrint();
+  // ترويسة الورقة تُجلب مع فتح الشاشة: لو انتظرت الطباعة لطُبعت «شركتي».
+  const printHeader = useCompanyHeader(true);
   const autoRan = useRef(false);
 
   const load = async (e?: FormEvent) => {
@@ -205,7 +207,7 @@ export default function TrialBalancePage() {
           <ReportToolbar
             path="/accounting/trial-balance/"
             query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
-            onPrint={() => setShowPrint(true)}
+            onPrint={print.start}
           />
           <div className="table-wrap" ref={wrapRef}>
             <table className="table table--dense trial-balance-table">
@@ -316,15 +318,8 @@ export default function TrialBalancePage() {
         <p className="muted">اختر الفترة ثم اضغط «عرض الميزان».</p>
       )}
 
-      {showPrint && data && (
-        <PrintPreview
-          docType="trial_balance"
-          paper="a4-landscape"
-          title="ميزان المراجعة"
-          bare
-          showTemplates={false}
-          onClose={() => setShowPrint(false)}
-        >
+      {print.printing && data && (
+        <ReportPrintHost paper="a4-landscape" onDone={print.stop}>
           <StatementSheet
             title="ميزان المراجعة"
             header={{
@@ -352,7 +347,7 @@ export default function TrialBalancePage() {
             rows={trialBalanceRows(rows, totals)}
             footerNote={`ميزان المراجعة — ${rows.length} حسابًا`}
           />
-        </PrintPreview>
+        </ReportPrintHost>
       )}
     </div>
   );

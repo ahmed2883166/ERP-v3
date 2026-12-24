@@ -5,6 +5,7 @@
 // الرسمي: أصول غير متداولة ثم متداولة، خصوم متداولة ثم طويلة الأجل، حقوق
 // الملكية وحدها، ثم سطر المطابقة.
 import { fmtMoney } from "../api";
+import { ACCOUNT_KIND_AR, labelOf } from "../labels";
 import type { StatementColumn, StatementRow } from "../components/StatementSheet";
 
 export interface StmtLine {
@@ -404,21 +405,15 @@ export interface StmtTrialTotals {
   closingCredit: string | number;
 }
 
-const KIND_AR: Record<string, string> = {
-  asset: "أصول",
-  liability: "خصوم",
-  equity: "حقوق ملكية",
-  revenue: "إيرادات",
-  expense: "مصروفات",
-};
-
+// اسم نوع الحساب من خريطة التسميات نفسها التي تستخدمها الشاشة: الورقة
+// والشاشة تقولان الشيء نفسه («التزامات» لا «خصوم» في إحداهما).
 /** سطور ميزان المراجعة: كود، حساب، نوع، ثم أرصدة أول/حركة/آخر. */
 export function trialBalanceRows(rows: StmtTrialRow[], totals: StmtTrialTotals): StatementRow[] {
   const out: StatementRow[] = rows.map((row) => ({
     cells: [
       row.code ?? "—",
       row.account,
-      row.kind ? (KIND_AR[row.kind] ?? row.kind) : "—",
+      labelOf(ACCOUNT_KIND_AR, row.kind),
       money(row.openingDebit),
       money(row.openingCredit),
       money(row.movementDebit),

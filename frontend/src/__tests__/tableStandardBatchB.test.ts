@@ -27,7 +27,6 @@ const componentSources = import.meta.glob("../components/*.tsx", {
 /** شاشات تحوّلت بالكامل: كل جداولها الآن DataTable. */
 const FULLY_CONVERTED = [
   "AnalyticalExpenses.tsx",
-  "ComparisonTable.tsx",
   "FxReclassReview.tsx",
   "PatientStatement.tsx",
   "PartnersMovements.tsx",

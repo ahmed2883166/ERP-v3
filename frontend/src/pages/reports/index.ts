@@ -1,5 +1,4 @@
 // صفحات القوائم المالية بسنة المقارنة + النسب المالية (المرحلة 7).
-export { ComparisonTable } from "./ComparisonTable";
 export { default as RatiosPage } from "./Ratios";
 export { CashFlowPage } from "./CashFlow";
 export { CashFlowIndirectPage } from "./CashFlowIndirect";

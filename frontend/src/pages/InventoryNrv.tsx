@@ -230,12 +230,6 @@ export function InventoryNrvPanel() {
             tableClassName="table--mobile-cards"
             rowKey={(a) => a.id}
             rows={assessments.data ?? []}
-              renderDetailRow={(a) => (
-                <div className="report-detail-row">
-                  <span><span className="muted">القيمة بعد: </span>{fmtMoney(Number(a.book_value_after))}</span>
-                  <span><span className="muted">الحالة: </span><DocStatusBadge status={a.status} label={statusAr(a.status)} /></span>
-                </div>
-              )}
             emptyMessage="لا توجد تقييمات NRV بعد."
             columns={[
               {
@@ -288,11 +282,14 @@ export function InventoryNrvPanel() {
             ]}
             renderDetailRow={(a) =>
               detailId === a.id ? (
-                                        <p className="muted small">
-                                          الفرع: {a.branch_name ?? "—"} · NRV/وحدة: {fmtMoney(Number(a.nrv_per_unit))} ·
-                                          القيمة قبل: {fmtMoney(Number(a.book_value_before))} · القيد:{" "}
-                                          {a.journal_number ?? "—"}
-                                        </p>
+                <div className="report-detail-row">
+                  <span><span className="muted">الحالة: </span><DocStatusBadge status={a.status} label={statusAr(a.status)} /></span>
+                  <span><span className="muted">القيمة بعد: </span>{fmtMoney(Number(a.book_value_after))}</span>
+                  <span><span className="muted">الفرع: </span>{a.branch_name ?? "—"}</span>
+                  <span><span className="muted">NRV/وحدة: </span>{fmtMoney(Number(a.nrv_per_unit))}</span>
+                  <span><span className="muted">القيمة قبل: </span>{fmtMoney(Number(a.book_value_before))}</span>
+                  <span><span className="muted">القيد: </span>{a.journal_number ?? "—"}</span>
+                </div>
               ) : null
             }
           />

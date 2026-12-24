@@ -1085,6 +1085,9 @@ class MaterialIssueSerializer(
                 "issue_date": "التاريخ",
                 "product": "الصنف",
                 "branch": "الفرع",
+                # M-023: المخزن هو مخزن الحركة الفعلية — تغييره بعد الترحيل
+                # يجعل المستند يقول مخزنًا والمخزون نقص في غيره.
+                "warehouse": "مخزن الصرف",
             }
             for field, label in locked.items():
                 if field in attrs:

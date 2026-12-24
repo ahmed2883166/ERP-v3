@@ -343,14 +343,16 @@
 
 /* شبكة حقول فاتورة البيع بعد إضافة PO/البائع/المخزن */
 .invoice-fields-grid:not(.purchase-invoice-fields) {
+  /* ٦ صفوف بدل ٧: مرجع أمر الشراء وقائمة الأسعار نزلوا قسم «بيانات اختيارية»
+     المطوي، فاتوفّر صف كامل. كل الحقول المحاسبية (العميل/الفرع/التاريخ/طريقة
+     الدفع/العملة/الاستحقاق/مركز التكلفة/المخزن/الخصم/الخزينة) لسه ظاهرة. */
   grid-template-areas:
-    "branch customer date"
-    "payment currency due"
-    "po salesman price-list"
-    "warehouse cost-center withholding"
+    "number branch customer"
+    "date due payment"
+    "currency salesman cost-center"
+    "warehouse treasury withholding"
     "customer-discount-percent customer-discount-fixed customer-discount-note"
-    "customer-meta customer-meta customer-meta"
-    "treasury treasury treasury";
+    "customer-meta customer-meta customer-meta";
 }
 /* مناطق حقول فاتورة البيع فقط — كانت تتسرب إلى شبكة فاتورة الشراء فتنهار */
 .invoice-fields-grid:not(.purchase-invoice-fields) .invoice-field-po { grid-area: po; }
@@ -360,3 +362,106 @@
 @media (max-width: 700px) {
   .invoice-fields-grid:not(.purchase-invoice-fields) { grid-template-areas: none; }
 }
+
+/* ---------- تقصير صفحة الفاتورة على الشاشات الضيقة ----------
+   شكوى أحمد: «شاشة الفواتير طويلة أوى». القواعد هنا لأن shape.css يُحمَّل
+   بعد invoice-layout.css، فقواعد الحشو فيه هي اللي كانت بتغلب. */
+@media (max-width: 1200px) {
+  .invoice-form > .card { padding: 0.8rem 0.9rem; margin-bottom: 0.7rem; }
+  .invoice-customer-strip { padding: 0.45rem 0.7rem; }
+  .invoice-fields-grid .field > small { font-size: 0.68rem; line-height: 1.2; }
+  .invoice-fields-grid { gap: 0.4rem 0.8rem; align-items: start; }
+}
+/* كل صف ياخد ارتفاع محتواه بدل ما يتمدّد لطول أطول صف في الشبكة. */
+.invoice-fields-grid { align-items: start; }
+
+/* ---------- الجولة الثانية: رأس رفيع وشريط عميل داخل الكارت وإجماليات أفقية ---------- */
+.invoice-page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.invoice-page-head .page-header { margin-bottom: 0.4rem; }
+.invoice-topbar { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.invoice-topbar .btn { white-space: nowrap; }
+
+.invoice-form .invoice-customer-strip {
+  padding: 0.3rem 0.5rem;
+  margin-bottom: 0.5rem;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  border-style: dashed;
+}
+.invoice-form .invoice-customer-strip strong { font-size: 0.92rem; }
+.invoice-form .invoice-customer-strip .doc-chip { font-size: 0.74rem; padding: 0.1rem 0.45rem; }
+
+.invoice-totals--inline { padding: 0.35rem 0.5rem; }
+.invoice-totals--inline > h3 { display: none; }
+.invoice-totals--inline .invoice-summary {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
+}
+.invoice-totals--inline .invoice-summary-row,
+.invoice-totals--inline .invoice-tax-breakdown {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  padding: 0.1rem 0.8rem;
+  border-bottom: 0;
+  border-inline-start: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+.invoice-totals--inline .invoice-summary-row:first-child { border-inline-start: 0; }
+.invoice-totals--inline .invoice-summary-label { padding-top: 0; font-size: 0.72rem; }
+.invoice-totals--inline .invoice-tax-row { border-inline-start: 0; padding: 0; }
+.invoice-totals--inline .invoice-summary-final {
+  margin: 0;
+  padding: 0.1rem 0.8rem;
+  border-radius: 0;
+  background: transparent;
+  color: var(--accent-strong);
+  font-size: 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.invoice-totals--inline .invoice-summary-final strong { font-size: 1.15rem; }
+.invoice-qty-row .invoice-qty-add { text-align: end; }
+.invoice-qty-row .invoice-qty-add .btn { white-space: nowrap; }
+/* حقول شبكة الفاتورة أقصر قليلًا على الشاشات الضيقة (٤px × ٦ صفوف). */
+@media (max-width: 1200px) {
+  .invoice-fields-grid .field > input,
+  .invoice-fields-grid .field > select,
+  .invoice-fields-grid .field > .date-input,
+  .invoice-fields-grid .field > div > input {
+    min-height: 34px;
+    padding-block: 0.2rem;
+  }
+  .invoice-form > .card { padding: 0.7rem 0.85rem; margin-bottom: 0.6rem; }
+  .invoice-action-bar { margin: 0.1rem 0 0.3rem; }
+}
+.invoice-action-bar .muted.small { font-size: 0.72rem; line-height: 1.2; }
+@media (max-width: 1200px) {
+  .invoice-page-head .page-header p { font-size: 0.78rem; margin-bottom: 0.2rem; }
+}
+@media (max-width: 1200px) {
+  .invoice-form .card-title { margin: 0 0 0.35rem; font-size: 0.95rem; }
+  .invoice-optional { margin-top: 0.35rem; padding: 0.25rem 0.5rem; }
+  .invoice-totals--inline { padding: 0.25rem 0.4rem; margin-top: 0.4rem; }
+}
+/* صف عنوان بطاقة البنود: العنوان وزر الإضافة في سطر واحد فوق الجدول،
+   والإجمالي في فوتر الجدول تحته. */
+.invoice-lines-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.invoice-qty-row .invoice-qty-label { text-align: start; }

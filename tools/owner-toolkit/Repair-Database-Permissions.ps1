@@ -68,6 +68,15 @@ function New-FixupSql {
       بيرفض «cannot change owner of sequence X» لو الـsequence مربوط بعمود
       جدول لسه مش مملوك للدور الجديد، وتغيير ملكية الجدول بينقل ملكية
       الـsequences المربوطة بأعمدته تلقائيًا.
+
+      حدود معروفة: الأمر ده بينقل ملكية الجداول والأعمدة المربوطة والـviews
+      والـsequences. أنواع الـdomains والأنواع المركّبة (CREATE TYPE/DOMAIN)
+      وكائنات الامتدادات (CREATE EXTENSION) مابتتغطاش بـALTER TABLE ... OWNER،
+      والـGRANT هنا مابيدّيش USAGE على الأنواع. البرنامج الحالي مابيعملش
+      domains ولا أنواع مركّبة (الامتداد الوحيد btree_gist ووظائفه بتاخد
+      EXECUTE من GRANT ALL ON ALL FUNCTIONS)، فمفيش أثر دلوقتي — لكن أي
+      domain/type جديد في هجرة مستقبلية لازم ياخد ALTER ... OWNER TO وGRANT
+      USAGE هنا، وإلا دور البرنامج يقع عليه permission denied على النوع.
     #>
     param([Parameter(Mandatory = $true)][string]$Database, [Parameter(Mandatory = $true)][string]$AppRole)
     $dbIdent = Quote-Identifier $Database

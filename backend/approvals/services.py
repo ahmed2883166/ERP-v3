@@ -608,6 +608,41 @@ def _branch_sources():
     )
 
 
+def assert_branch_scope_for_decision(req, user, doc=None):
+    """L-019: مستند بلا فرع لا يقرّره معتمِد مقيّد بفرع.
+
+    المستند بلا فرع مستند على مستوى الشركة كلها (حركة خزينة على حساب بلا
+    فرع مثلًا)، وكان معتمِد فرع واحد يعتمده أو يرفضه من داخل فرعه — فيُتخذ
+    قرار على مال الشركة كلها بصلاحية فرع. صاحب «كل الفروع» وحده يقرر فيه.
+
+    الحارس هنا في الخدمة لا في العرض وحده: كان في `approvals/views.py`
+    فقط، فأي مسار آخر ينادي الخدمة (أمر إداري، سكربت، إجراء جماعي جديد)
+    يتجاوزه — نفس قاعدة `assert_document_branch` في بقية الموديولات.
+
+    مستند غير موجود لا حكم له هنا: الدالة ترجع بلا اعتراض (كما كان حارس
+    العرض يفعل). مسار الاعتماد يرفضه بعدها بـ«المستند غير موجود» عند حلّ
+    المستند أصلًا، والرفض لا يعتمد مالًا ولا يمرّر شيئًا — فلا معنى لحجب
+    قرار بسبب مستند لا وجود له، وحجب `reject` هنا كان يمنع إغلاق طلب
+    معلّق على مستند محذوف.
+    """
+    from rest_framework.exceptions import PermissionDenied
+
+    from core.permissions import can_view_all_branches
+
+    if doc is None:
+        try:
+            doc, _snapshot, _total, _pct, _amount = resolve_document(req.company, req.doc_type, req.document_id)
+        except ValueError:
+            return
+    if document_branch(doc, req.doc_type) is not None:
+        return
+    if can_view_all_branches(user, req.company):
+        return
+    raise PermissionDenied(
+        "المستند بلا فرع (على مستوى الشركة) — اعتماده يحتاج صلاحية «كل الفروع»؛ اطلب من مدير الشركة قراره."
+    )
+
+
 def approval_branch_q(branch):
     """شرط نطاق الفرع لطلبات الاعتماد: مستند الطلب في الفرع أو بلا فرع.
 
@@ -1247,6 +1282,8 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     if req.status != FinancialApprovalRequest.Status.PENDING:
         raise ValueError("لا يمكن اعتماد طلب ليس بانتظار الاعتماد.")
     _require_approver(user, req.company)
+    # L-019: القرار على مستند بلا فرع (على مستوى الشركة) لصاحب «كل الفروع» وحده.
+    assert_branch_scope_for_decision(req, user)
     # نفس حارس بقية الموديولات (يقرأ إعداد الشركة prevent_self_approval):
     # كان هنا شرطًا مكتوبًا يدويًا يتجاهل الإعداد، فشركة أوقفت فصل الأدوار
     # تعتمد فواتيرها ولا تعتمد طلباتها.
@@ -1329,6 +1366,8 @@ def reject_approval_request(req: FinancialApprovalRequest, *, user=None, reason=
     if req.status != FinancialApprovalRequest.Status.PENDING:
         raise ValueError("لا يمكن رفض طلب ليس بانتظار الاعتماد.")
     _require_approver(user, req.company)
+    # L-019: الرفض قرار أيضًا — مستند بلا فرع لا يرفضه معتمِد مقيّد بفرع.
+    assert_branch_scope_for_decision(req, user)
     from core.services import assert_not_self_approval
 
     assert_not_self_approval(req.company_id, req.requested_by_id, user, "لا يجوز أن يرفض منشئ الطلب طلبه.")

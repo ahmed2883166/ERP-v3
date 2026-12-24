@@ -333,6 +333,15 @@ class BranchScopedMixin:
 
     branch_field = "branch"
 
+    # L-013: بعض الشاشات لا يصح فيها ظهور الصفوف بلا فرع في كل فرع.
+    # القاعدة العامة (branch_scope_q) أن الصف القديم بلا فرع يبقى ظاهرًا في
+    # كل الفروع، وهي مقصودة للمستندات. أما بيانات فرد (ملف موظف وراتبه)
+    # فليست مستندًا: الصف بلا فرع فيها لا يملكه مستخدم داخل فرع، بل صاحب
+    # نطاق الشركة (branch:all). الشاشات التي تضع هذا العلم False تُظهر
+    # صفوف الفرع النشط وحدها. (Employee.branch إلزامي اليوم، فالعلم حزام
+    # أمان لا إصلاح حالة قائمة.)
+    branch_scope_include_null = True
+
     def get_active_branch(self):
         return branch_from_request(self.request)
 
@@ -356,6 +365,8 @@ class BranchScopedMixin:
             from rest_framework.exceptions import PermissionDenied
 
             raise PermissionDenied(self.branchless_refusal_message)
+        if not self.branch_scope_include_null:
+            return qs.filter(**{self.branch_field: branch})
         return qs.filter(branch_scope_q(branch, self.branch_field))
 
     def perform_create(self, serializer):

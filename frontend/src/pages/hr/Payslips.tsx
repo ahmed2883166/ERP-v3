@@ -12,6 +12,7 @@ import {
   companyIdOf,
   fmtMoney,
   type BankTransferPreview,
+  type Employee,
   type PayrollCycle,
   type Payslip,
   type PayslipsPayload,
@@ -75,6 +76,12 @@ export default function PayslipsPage() {
   const [employeeId, setEmployeeId] = useState("");
   const departments = useLoad<{ id: number; name_ar: string }[]>(
     () => apiGet(`/hr/departments/?company=${companyId ?? 0}`),
+    [companyId],
+  );
+  // قائمة الموظفين من كل موظفي الشركة لا من القسائم المفلترة: قائمة بتقفل
+  // نفسها بعد أول اختيار تمنع تغيير الموظف إلا بالرجوع لـ«كل الموظفين».
+  const employees = useLoad<Employee[]>(
+    () => apiGet(`/hr/employees/?company=${companyId ?? 0}`),
     [companyId],
   );
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -294,11 +301,13 @@ export default function PayslipsPage() {
                 }}
               >
                 <option value="">كل الموظفين</option>
-                {(payslips.data?.payslips ?? []).map((slip) => (
-                  <option key={slip.employee.code} value={String(slip.employee.id ?? "")}>
-                    {slip.employee.name} ({slip.employee.code})
-                  </option>
-                ))}
+                {(employees.data ?? [])
+                  .filter((emp) => !departmentId || String(emp.department ?? "") === departmentId)
+                  .map((emp) => (
+                    <option key={emp.id} value={String(emp.id)}>
+                      {emp.full_name_ar} ({emp.code})
+                    </option>
+                  ))}
               </select>
             </label>
             {selected && (

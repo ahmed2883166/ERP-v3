@@ -1,9 +1,12 @@
-"""تقليم نسخ أداة المالك اليدوية — الأسماء الحقيقية اللي الأداة بتنتجها.
+"""نسخ أداة المالك اليدوية — تُذكر في تقرير وتحذير، ولا تُحذف تلقائيًا.
 
-بند تدقيق ١٨/١٢/٢٠٢٦ (أ): `_prune_dir` يطابق بادئات نسخ البرنامج وحدها
-(`erp-v3-auto-backup-*` و`erp-v3-scheduled-backup-*`)، أما الأداة فتكتب
-`erp-v3-<قاعدة>-<yyyyMMdd-HHmmss>.dump` (Admrail-Backup.ps1 سطر ٤٥٤) — فما
-كانش فيه أي تقليم لنسخها: ملف عمره ٤٠ يومًا يبقى مهما ضُبطت سياسة الاحتفاظ.
+تحذير بدل حذف (قرار تشغيلي من مساعد المالك، متسق مع اتجاه المالك في عدم
+الحذف التلقائي): نسخة عملها هو بيده من الأداة
+(`erp-v3-<قاعدة>-<yyyyMMdd-HHmmss>.dump` — Admrail-Backup.ps1) لا تُحذف
+تلقائيًا أبدًا. كان `prune_manual_backups` يحذف ما زاد عن الأحدث إذا
+تجاوز `BACKUP_RETENTION_DAYS`، فنسخة أخذها المالك قبل تحديث أو تصفير كانت
+تختفي في أول نسخة مجدولة تالية. الآن تُذكر بالاسم والحجم والعمر، والحذف
+من تاب قاعدة البيانات بضغطته — نفس منطق قواعد الرجوع القديمة.
 """
 
 import os
@@ -38,63 +41,73 @@ class ManualBackupNameTests(SimpleTestCase):
             self.assertFalse(services.is_manual_backup_filename(name), name)
 
 
-class ManualBackupPruneTests(SimpleTestCase):
+class ManualBackupReportTests(SimpleTestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
 
     @override_settings(BACKUP_RETENTION_DAYS=30)
-    def test_old_toolkit_backup_is_removed_and_the_newest_kept(self):
+    def test_old_toolkit_backups_are_reported_and_kept(self):
         old = _touch(self.dir, "erp-v3-erp_v3-20261101-090000.dump", 40)
         older = _touch(self.dir, "erp-v3-erp_v3-20261001-090000.dump", 70)
         newest = _touch(self.dir, "erp-v3-erp_v3-20261218-190000.dump", 0)
-        removed = services.prune_manual_backups(self.dir)
-        self.assertEqual(removed, 2)
-        self.assertFalse(old.exists())
-        self.assertFalse(older.exists())
+        stale = services.report_manual_backups(self.dir)
+        self.assertEqual([item["name"] for item in stale], [old.name, older.name])
+        self.assertTrue(old.exists())
+        self.assertTrue(older.exists())
         self.assertTrue(newest.exists())
+        for item in stale:
+            self.assertGreater(item["age_days"], 29)
+            self.assertEqual(item["size_bytes"], 4)
 
     @override_settings(BACKUP_RETENTION_DAYS=30)
-    def test_the_newest_backup_is_never_removed(self):
-        # كل النسخ أقدم من النافذة: الأحدث تبقى شبكة الأمان الأخيرة.
+    def test_newest_backup_is_not_reported(self):
         _touch(self.dir, "erp-v3-erp_v3-20260101-090000.dump", 400)
         _touch(self.dir, "erp-v3-erp_v3-20260102-090000.dump", 399)
-        removed = services.prune_manual_backups(self.dir)
-        remaining = sorted(p.name for p in self.dir.glob("*.dump"))
-        self.assertEqual(remaining, ["erp-v3-erp_v3-20260102-090000.dump"])
-        self.assertEqual(removed, 1)
+        stale = services.report_manual_backups(self.dir)
+        self.assertEqual([item["name"] for item in stale], ["erp-v3-erp_v3-20260101-090000.dump"])
+        self.assertEqual(len(list(self.dir.glob("*.dump"))), 2)
 
     @override_settings(BACKUP_RETENTION_DAYS=30)
-    def test_program_backups_are_left_alone(self):
-        auto = _touch(self.dir, "erp-v3-auto-backup-c3-20260101_090000_000000-abcd1234.dump", 400)
-        scheduled = _touch(self.dir, "erp-v3-scheduled-backup-c3-20260101_090000_000000-abcd1234.dump", 400)
+    def test_program_backups_are_not_reported_nor_touched(self):
+        _touch(self.dir, "erp-v3-auto-backup-c3-20260101_090000_000000-abcd1234.dump", 400)
+        _touch(self.dir, "erp-v3-scheduled-backup-c3-20260101_090000_000000-abcd1234.dump", 400)
         _touch(self.dir, "erp-v3-erp_v3-20261218-190000.dump", 0)
-        services.prune_manual_backups(self.dir)
-        self.assertTrue(auto.exists())
-        self.assertTrue(scheduled.exists())
+        stale = services.report_manual_backups(self.dir)
+        self.assertEqual(stale, [])
+        self.assertEqual(len(list(self.dir.glob("*.dump"))), 3)
 
     @override_settings(BACKUP_RETENTION_DAYS=30)
-    def test_checksum_sibling_goes_with_the_backup(self):
+    def test_checksum_sibling_is_left_in_place(self):
         old = _touch(self.dir, "erp-v3-erp_v3-20261001-090000.dump", 70)
         checksum = services.backup_checksum_path(old)
         checksum.write_text("deadbeef")
         _touch(self.dir, "erp-v3-erp_v3-20261218-190000.dump", 0)
-        services.prune_manual_backups(self.dir)
-        self.assertFalse(old.exists())
-        self.assertFalse(checksum.exists())
+        services.report_manual_backups(self.dir)
+        self.assertTrue(old.exists())
+        self.assertTrue(checksum.exists())
 
     @override_settings(BACKUP_RETENTION_DAYS=0)
-    def test_zero_retention_days_means_count_only(self):
-        """صفر = احتفظ بالعدد وحده بلا حد عمر (نفس معنى _prune_dir)."""
-        _touch(self.dir, "erp-v3-erp_v3-20260101-090000.dump", 400)
+    def test_zero_retention_days_reports_beyond_the_count(self):
+        older = _touch(self.dir, "erp-v3-erp_v3-20260101-090000.dump", 400)
         newest = _touch(self.dir, "erp-v3-erp_v3-20261218-190000.dump", 400)
-        removed = services.prune_manual_backups(self.dir, keep=1)
-        self.assertEqual(removed, 1)
-        self.assertEqual(sorted(p.name for p in self.dir.glob("*.dump")), [newest.name])
+        stale = services.report_manual_backups(self.dir, keep=1)
+        self.assertEqual([item["name"] for item in stale], [older.name])
+        self.assertEqual(sorted(p.name for p in self.dir.glob("*.dump")), sorted([older.name, newest.name]))
 
-    def test_none_retention_days_means_count_only(self):
-        _touch(self.dir, "erp-v3-erp_v3-20260101-090000.dump", 400)
+    def test_none_retention_days_reports_beyond_the_count(self):
+        older = _touch(self.dir, "erp-v3-erp_v3-20260101-090000.dump", 400)
         newest = _touch(self.dir, "erp-v3-erp_v3-20261218-190000.dump", 400)
-        services.prune_manual_backups(self.dir, keep=1, keep_days=None)
-        self.assertEqual(sorted(p.name for p in self.dir.glob("*.dump")), [newest.name])
+        stale = services.report_manual_backups(self.dir, keep=1, keep_days=None)
+        self.assertEqual([item["name"] for item in stale], [older.name])
+        self.assertTrue(older.exists())
+        self.assertTrue(newest.exists())
+
+    @override_settings(BACKUP_RETENTION_DAYS=30)
+    def test_legacy_prune_name_does_not_delete_anything(self):
+        old = _touch(self.dir, "erp-v3-erp_v3-20261001-090000.dump", 70)
+        _touch(self.dir, "erp-v3-erp_v3-20261218-190000.dump", 0)
+        result = services.prune_manual_backups(self.dir)
+        self.assertEqual([item["name"] for item in result], [old.name])
+        self.assertTrue(old.exists())

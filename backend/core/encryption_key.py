@@ -11,7 +11,14 @@
 2. لا مفتاح في البيئة وملف مفتاح موجود: يُقرأ الملف ولا يُولَّد غيره أبدًا،
    فإعادة التثبيت فوق قاعدة قائمة تستخدم نفس المفتاح.
 3. لا مفتاح ولا ملف: يُولَّد مفتاح جديد ويُكتب في ملف بصلاحية ٠٦٠٠ داخل
-   مجلد النسخ الاحتياطية نفسه (BACKUP_DIR)، فينتقل مع النسخ ويُستعاد معها.
+   مجلد المفاتيح `BASE_DIR/keys` — **خارج** مجلد النسخ الاحتياطية، بجوار
+   مفتاح النسخة نفسه (backup/crypto.py). كان الافتراضي سابقًا
+   `BACKUP_DIR/field_encryption.key`: مجلد النسخ هو ما يُنسخ إلى قرص آخر
+   أو سحابة، فمفتاح فك الرقم القومي والحساب البنكي يسافر مع النسخ المشفّرة
+   نفسها — وهو ما يمنعه assert_key_outside_backups على مفتاح النسخة.
+   المفتاح يبقى داخل الحزمة (داخل الأرشيف المشفّر) حتى تُستعاد على جهاز آخر.
+5. التثبيتات القائمة: المفتاح القديم داخل BACKUP_DIR يُنقل تلقائيًا مرة
+   واحدة إلى مكانه الجديد بنفس قيمته، فلا يفقد تثبيت قائم فك حقوله.
 4. مفتاح البيئة يخالف مفتاح الملف: في الإنتاج (DEBUG=false) يتوقف التشغيل
    بـImproperlyConfigured يسمّي المسارين — بيانات مشفرة بمفتاح آخر لا تُفك،
    والاستمرار بمفتاح مخالف فقدان صامت. في التطوير يُستخدم مفتاح البيئة
@@ -30,18 +37,114 @@ from django.core.exceptions import ImproperlyConfigured
 logger = logging.getLogger(__name__)
 
 KEY_FILENAME = "field_encryption.key"
+# نفس مجلد مفاتيح مفتاح النسخة (backup/crypto.py): مفاتيح خارج مجلد النسخ.
+KEY_DIR_NAME = "keys"
+
+
+def _backup_dir_key_path() -> Path:
+    """المسار القديم (حتى ٢٥/١٢/٢٠٢٦): داخل مجلد النسخ — للتوافق والنقل فقط."""
+    from django.conf import settings
+
+    backup_dir = getattr(settings, "BACKUP_DIR", "") or ""
+    base = Path(backup_dir) if backup_dir else Path(settings.BASE_DIR) / "backups"
+    return base / KEY_FILENAME
 
 
 def key_file_path(configured_path: str = "") -> Path:
-    """مسار ملف المفتاح: FIELD_ENCRYPTION_KEY_FILE أو BACKUP_DIR/field_encryption.key."""
+    """مسار ملف المفتاح: FIELD_ENCRYPTION_KEY_FILE أو BASE_DIR/keys/field_encryption.key."""
     from django.conf import settings
 
     explicit = (configured_path or getattr(settings, "FIELD_ENCRYPTION_KEY_FILE", "") or "").strip()
     if explicit:
         return Path(explicit)
-    backup_dir = getattr(settings, "BACKUP_DIR", "") or ""
-    base = Path(backup_dir) if backup_dir else Path(settings.BASE_DIR) / "backups"
-    return base / KEY_FILENAME
+    return Path(getattr(settings, "BASE_DIR", ".") or ".") / KEY_DIR_NAME / KEY_FILENAME
+
+
+def _chmod_private(path: Path) -> None:
+    try:
+        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
+    except OSError:  # pragma: no cover - منصة لا تدعم chmod
+        logger.warning("تعذّر ضبط صلاحية ملف مفتاح الحقول %s على 0600.", path)
+
+
+def _move_file(src: Path, dst: Path) -> None:
+    """نقل ملف عبر أقراص مختلفة أيضًا — os.replace وحده يفشل هناك.
+
+    EXDEV على لينكس و«خطأ ١٧» على ويندوز حين يكون مجلد النسخ على قرص آخر
+    (D: مثلًا) والبرنامج على C:. النقل هنا نسخ مُتحقَّق ثم حذف الأصل، فلا
+    يبقى المفتاح في مكانين ولا يضيع إن انقطع النسخ.
+    """
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(src, dst)
+        return
+    except OSError:
+        pass
+    data = src.read_bytes()
+    with open(dst, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    if dst.read_bytes() != data:
+        raise OSError("نسخة المفتاح المنقولة لا تطابق الأصل")
+    _chmod_private(dst)
+    src.unlink()
+
+
+def _adopt_legacy_key_file(key_path: Path) -> Path:
+    """يُخرج مفتاح الحقول من مجلد النسخ إلى مكانه الجديد بلا فقدان قيمته.
+
+    - مفتاح جديد موجود والقديم مفقود: لا شيء.
+    - القديم فقط: يُنقل كما هو (نفس المفتاح) فيبقى فك الحقول ممكنًا.
+    - الاثنان بنفس القيمة: القديم نسخة مكررة داخل مجلد النسخ → يُحذف.
+    - الاثنان بقيمتين مختلفتين: لا حذف ولا نقل على عمى؛ يُستخدم الجديد
+      ويُحذَّر بصراحة (المفتاح القديم قد يحتاج FIELD_ENCRYPTION_KEY_PREVIOUS).
+    - فشل النقل (صلاحية/قرص): يُقرأ من مكانه القديم مع تحذير.
+    """
+    legacy = _backup_dir_key_path()
+    try:
+        if legacy.resolve() == key_path.resolve():
+            return key_path
+    except OSError:
+        return key_path
+    if not legacy.is_file():
+        return key_path
+    legacy_key = _read_key_file(legacy)
+    current = _read_key_file(key_path)
+    if current and legacy_key and current != legacy_key:
+        logger.warning(
+            "مفتاحان مختلفان لتشفير الحقول: %s هو المستخدم، و%s مفتاح قديم داخل مجلد النسخ — "
+            "لم يُحذف أي منهما. راجع أيهما الصحيح ثم انقل القديم إلى FIELD_ENCRYPTION_KEY_PREVIOUS.",
+            key_path,
+            legacy,
+        )
+        return key_path
+    if current:
+        try:
+            legacy.unlink()
+            logger.warning("حُذفت نسخة مكررة من مفتاح الحقول كانت داخل مجلد النسخ: %s", legacy)
+        except OSError:
+            logger.warning("تعذّر حذف نسخة مكررة من مفتاح الحقول داخل مجلد النسخ: %s", legacy)
+        return key_path
+    try:
+        _move_file(legacy, key_path)
+        logger.warning(
+            "نُقل مفتاح تشفير الحقول من مجلد النسخ إلى %s — المفتاح لم يبقَ بجوار النسخ الاحتياطية.",
+            key_path,
+        )
+        return key_path
+    except OSError:
+        # عملية أخرى (خدمة تانية بتشتغل في نفس اللحظة) قد تكون نقلته قبلنا:
+        # لو المفتاح بقى موجود في المكان الجديد نستخدمه ولا نولّد مفتاحًا
+        # ثانيًا في المكان القديم — مفتاحان يعني حقولًا لا تُفك لاحقًا.
+        if _read_key_file(key_path):
+            return key_path
+        logger.warning(
+            "تعذّر نقل مفتاح تشفير الحقول من %s إلى %s — ما زال يُقرأ من مكانه القديم؛ انقله يدويًا.",
+            legacy,
+            key_path,
+        )
+        return legacy
 
 
 def _read_key_file(path: Path) -> str:
@@ -55,10 +158,7 @@ def _write_key_file(path: Path, key: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # يُكتب الملف ثم تُضبط صلاحيته: القراءة للمالك وحده.
     path.write_text(key + "\n", encoding="utf-8")
-    try:
-        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
-    except OSError:  # pragma: no cover - منصة لا تدعم chmod
-        logger.warning("تعذّر ضبط صلاحية ملف مفتاح الحقول %s على 0600.", path)
+    _chmod_private(path)
 
 
 def resolve_field_encryption_key(configured: str = "", *, path: Path | None = None) -> tuple[str, str]:
@@ -68,7 +168,28 @@ def resolve_field_encryption_key(configured: str = "", *, path: Path | None = No
     مع مفتاح الملف.
     """
     configured = (configured or "").strip()
+    from django.conf import settings
+
+    explicit_path = (getattr(settings, "FIELD_ENCRYPTION_KEY_FILE", "") or "").strip()
     key_path = path or key_file_path()
+    if path is None and not explicit_path:
+        # المسار الافتراضي: التثبيتات القائمة ما زالت تحمل المفتاح داخل مجلد
+        # النسخ — يُنقل الآن مرة واحدة، فلا يبقى مفتاح فك الحقول بجوار النسخ.
+        key_path = _adopt_legacy_key_file(key_path)
+    elif explicit_path:
+        from backup.crypto import backup_dirs
+
+        try:
+            resolved = key_path.resolve()
+            inside = any(resolved == d or d in resolved.parents for d in backup_dirs())
+        except OSError:
+            inside = False
+        if inside:
+            logger.warning(
+                "ملف مفتاح الحقول (%s) داخل مجلد النسخ: أي نسخة من المجلد تحمل المفتاح مع النسخ "
+                "المشفّرة. انقله خارج مجلد النسخ وحدّث FIELD_ENCRYPTION_KEY_FILE.",
+                key_path,
+            )
     file_key = _read_key_file(key_path)
 
     if configured:

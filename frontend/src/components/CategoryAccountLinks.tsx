@@ -5,6 +5,7 @@
 // البانر فوق القسم يكتشف حسابات الدليل التي أنشأها المستخدم ولا تصلها أي
 // فئة، فيربطها بضغطة بدل أن تبقى القيود على الحساب الافتراضي بلا أن يعلم.
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { apiGet, apiPatch, apiPost, type Account, type AssetCategory, type Category } from "../api";
 import { Button } from "./Button";
 import { DataTable, ErrorBox, Loading } from "./ui";
@@ -411,11 +412,15 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
   const accounts = useLoadAccounts(companyId);
   const state = useAccountRows<AssetCategory>(companyId, "/assets/categories/", assetRowDraft);
   const [openId, setOpenId] = useState<number | null>(null);
+  // نتيجة الحفظ تُعرض في صف الفئة نفسه لا فوق الكارت: رسالة النجاح أو سبب
+  // الرفض بعيدة عن الصف اللي المستخدم واقف عليه تُقرأ كأن الحفظ ضاع.
+  const [noticeRow, setNoticeRow] = useState<number | null>(null);
 
   const save = async (row: AssetCategory) => {
     const draft = state.drafts[row.id] ?? {};
     state.setBusy(true);
     state.setNotice("");
+    setNoticeRow(row.id);
     try {
       const result = await apiPatch<AssetCategory & { accounts_sync?: { updated: number; skipped: number } }>(
         `/assets/categories/${row.id}/?company=${companyId}`,
@@ -469,7 +474,6 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
         busy={state.busy}
       />
       <ErrorBox message={state.error} />
-      {state.notice ? <p className="muted">{state.notice}</p> : null}
       <DataTable<AssetCategory>
         columns={[
           {
@@ -517,7 +521,22 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
         ]}
         renderDetailRow={(row) =>
           openId === row.id ? (
-            <RoleGrid
+            <>
+              {noticeRow === row.id && state.notice ? (
+                <p
+                  className="muted"
+                  data-testid={`asset-category-notice-${row.id}`}
+                  style={{ margin: "0 0 0.5rem", whiteSpace: "normal" }}
+                >
+                  {state.notice}
+                </p>
+              ) : null}
+              <p className="cell-sub" style={{ margin: "0 0 0.5rem", whiteSpace: "normal" }}>
+                حسابات الأصل بتتحدد على الأصل <strong>قبل اقتنائه</strong>؛ بعد الاقتناء القيد مرحّل بالفعل،
+                فالتصحيح بقيد إعادة تصنيف من{" "}
+                <Link to="/accounting/journals/new">شاشة القيود</Link>.
+              </p>
+              <RoleGrid
               roles={ASSET_ROLES}
               draft={state.drafts[row.id]}
               accounts={accounts.data ?? []}
@@ -527,7 +546,8 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
                 ...current,
                 [row.id]: { ...(current[row.id] ?? {}), [field]: value },
               }))}
-            />
+              />
+            </>
           ) : null
         }
         rows={state.rows}

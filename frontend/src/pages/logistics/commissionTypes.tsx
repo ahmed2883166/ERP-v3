@@ -1,11 +1,11 @@
 // أنواع العمولات في نقل البضائع: نسبة أو مبلغ مقطوع، واتجاه من يتحملها
 // (العميل / صاحب العربية / المكتب)، وطبيعتها (إيراد ليّا أو التزام عليّا)،
 // وحسابها من دليل حسابات الشركة. الحساب إلزامي، والبرنامج لا ينشئ حسابات.
-import { useState, type CSSProperties, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf, fmtMoney, type Account } from "../../api";
 import { useAuth } from "../../auth";
 import { AccountPicker } from "../../components/AccountPicker";
-import { Card, ErrorBox, PageHeader, StatusBadge, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, PageHeader, StatusBadge, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { usePermissions } from "../../permissions";
 
@@ -45,8 +45,6 @@ const BLANK: Row = {
   is_active: true,
   notes: "",
 };
-
-const clipStyle: CSSProperties = { overflowWrap: "anywhere" };
 
 export function CommissionTypesPage() {
   const { user } = useAuth();
@@ -246,96 +244,88 @@ export function CommissionTypesPage() {
         {(types.data ?? []).length === 0 ? (
           <p>لا أنواع عمولات بعد — أضف أول نوع من النموذج بالأعلى.</p>
         ) : (
-          <div className="table-wrap">
-            {/* calc(100% - 2px): حدود الخلايا كانت بتزيد الجدول 2px عن الحاوية
-                فيظهر تمرير أفقي وهمي */}
-            <table className="table" style={{ tableLayout: "fixed", width: "calc(100% - 2px)" }}>
-              <colgroup>
-                {/* عمودان مرنان فقط (الاسم والحساب)؛ الباقي بعروض محسوبة
-                    عشان مجموعها يقل عن عرض الحاوية فلا عمود يتصفّر. */}
-                <col />
-                <col style={{ width: "6rem" }} />
-                <col style={{ width: "8rem" }} />
-                <col style={{ width: "5.5rem" }} />
-                <col style={{ width: "5.5rem" }} />
-                <col />
-                <col style={{ width: "5.5rem" }} />
-                <col style={{ width: "10rem" }} />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th className="nowrap">الاسم</th>
-                  <th className="nowrap">طريقة الحساب</th>
-                  <th className="num nowrap">القيمة</th>
-                  <th className="nowrap">الاتجاه</th>
-                  <th className="nowrap">الطبيعة</th>
-                  <th className="nowrap">الحساب</th>
-                  <th className="nowrap">الحالة</th>
-                  <th className="nowrap">إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(types.data ?? []).map((row) => (
-                  <tr key={row.id}>
-                    <td style={clipStyle} title={`${row.name}${row.notes ? ` — ${row.notes}` : ""}`}>
-                      <strong>{row.name}</strong>
-                    </td>
-                    <td className="nowrap">{row.calc_method_display ?? labelOf(CALC_METHODS, row.calc_method)}</td>
-                    <td className="num nowrap">{valueLabel(row)}</td>
-                    <td className="nowrap">{row.direction_display ?? labelOf(DIRECTIONS, row.direction)}</td>
-                    <td>
-                      <StatusBadge tone={row.nature === "REVENUE" ? "green" : "amber"}>
-                        {row.nature_display ?? labelOf(NATURES, row.nature)}
-                      </StatusBadge>
-                    </td>
-                    <td
-                      style={clipStyle}
-                      title={row.account_code ? `${row.account_code} — ${row.account_name}` : ""}
+          <DataTable
+            searchable={false}
+            rows={types.data ?? []}
+            rowKey={(row) => row.id}
+            columns={[
+              { key: "name", header: "الاسم", emphasis: "name", render: (row) => <strong>{row.name}</strong> },
+              { key: "value", header: "القيمة", numeric: true, render: (row) => valueLabel(row) },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (row) => (
+                  <StatusBadge tone={row.is_active ? "green" : "grey"}>{row.is_active ? "نشط" : "موقوف"}</StatusBadge>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (row) => (
+                  <div style={{ display: "flex", gap: "0.25rem", flexWrap: "nowrap" }}>
+                    <Button plain
+                      type="button"
+                      className="btn btn-sm btn-outline-primary"
+                      disabled={!canEdit}
+                      onClick={() => startEdit(row)}
                     >
-                      {row.account_code ? `${row.account_code} — ${row.account_name}` : "—"}
-                    </td>
-                    <td>
-                      <StatusBadge tone={row.is_active ? "green" : "grey"}>{row.is_active ? "نشط" : "موقوف"}</StatusBadge>
-                    </td>
-                    <td className="row-actions">
-                      <Button plain
-                        type="button"
-                        className="btn btn-sm btn-outline-primary"
-                        disabled={!canEdit}
-                        onClick={() => startEdit(row)}
-                      >
-                        تعديل
-                      </Button>{" "}
-                      <Button plain
-                        type="button"
-                        className="btn btn-sm btn-outline-secondary"
-                        disabled={!canEdit}
-                        onClick={() =>
-                          void run(
-                            () => apiPatch(`/logistics/commission-types/${row.id}/`, { is_active: !row.is_active }),
-                            row.is_active ? "تم إيقاف النوع" : "تم تفعيل النوع",
-                          )
-                        }
-                      >
-                        {row.is_active ? "إيقاف" : "تفعيل"}
-                      </Button>{" "}
-                      <Button plain
-                        type="button"
-                        className="btn btn-sm btn-outline-danger"
-                        disabled={!canEdit}
-                        onClick={() => {
-                          if (window.confirm(`حذف نوع العمولة «${row.name}»؟`))
-                            void run(() => apiDelete(`/logistics/commission-types/${row.id}/`), "تم حذف النوع");
-                        }}
-                      >
-                        حذف
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                      تعديل
+                    </Button>{" "}
+                    <Button plain
+                      type="button"
+                      className="btn btn-sm btn-outline-secondary"
+                      disabled={!canEdit}
+                      onClick={() =>
+                        void run(
+                          () => apiPatch(`/logistics/commission-types/${row.id}/`, { is_active: !row.is_active }),
+                          row.is_active ? "تم إيقاف النوع" : "تم تفعيل النوع",
+                        )
+                      }
+                    >
+                      {row.is_active ? "إيقاف" : "تفعيل"}
+                    </Button>{" "}
+                    <Button plain
+                      type="button"
+                      className="btn btn-sm btn-outline-danger"
+                      disabled={!canEdit}
+                      onClick={() => {
+                        if (window.confirm(`حذف نوع العمولة «${row.name}»؟`))
+                          void run(() => apiDelete(`/logistics/commission-types/${row.id}/`), "تم حذف النوع");
+                      }}
+                    >
+                      حذف
+                    </Button>
+                  </div>
+                ),
+              },
+            ]}
+            renderDetailRow={(row) => (
+              <div className="report-detail-row">
+                <span>
+                  <span className="muted">طريقة الحساب: </span>
+                  {row.calc_method_display ?? labelOf(CALC_METHODS, row.calc_method)}
+                </span>
+                <span>
+                  <span className="muted">الاتجاه: </span>
+                  {row.direction_display ?? labelOf(DIRECTIONS, row.direction)}
+                </span>
+                <span>
+                  <span className="muted">الطبيعة: </span>
+                  {row.nature_display ?? labelOf(NATURES, row.nature)}
+                </span>
+                <span>
+                  <span className="muted">الحساب: </span>
+                  {row.account_code ? `${row.account_code} — ${row.account_name}` : "—"}
+                </span>
+                {row.notes ? (
+                  <span>
+                    <span className="muted">ملاحظات: </span>
+                    {row.notes}
+                  </span>
+                ) : null}
+              </div>
+            )}
+          />
         )}
       </Card>
     </div>

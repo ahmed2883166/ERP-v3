@@ -2570,6 +2570,332 @@ def unified_aging(company, as_of_date, branch=None) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# أعمار العهد والنثريات — الحسابان الرقابيان 1160 / 1020
+# ---------------------------------------------------------------------------
+
+CUSTODY_PETTY_BUCKETS = (
+    ("current", "حتى تاريخه"),
+    ("1_30", "1-30 يوم"),
+    ("31_60", "31-60 يوم"),
+    ("61_90", "61-90 يوم"),
+    ("over_90", "أكثر من 90 يومًا"),
+)
+
+
+_BUCKET_LABELS = dict(CUSTODY_PETTY_BUCKETS)
+
+
+def _bucket_label(bucket):
+    return _BUCKET_LABELS.get(bucket, bucket)
+
+
+def _custody_petty_bucket(age_days):
+    """شريحة العمر — نفس حدود شرائح أعمار الذمم، دالة واحدة للعهد والصناديق."""
+    if age_days <= 0:
+        return "current"
+    if age_days <= 30:
+        return "1_30"
+    if age_days <= 60:
+        return "31_60"
+    if age_days <= 90:
+        return "61_90"
+    return "over_90"
+
+
+def _bucket_zero():
+    return {key: ZERO for key, _label in CUSTODY_PETTY_BUCKETS}
+
+
+def _tree_codes(company, roots):
+    """أكواد شجرة كل حساب: الجذر وكل فروعه — الانتماء بالأب لا بالكود.
+
+    العهدة تُرحَّل على الجذر أو على حساب فرعي داخل شجرتها (حساب اختياري
+    في المستند)، و1020 قد يفتح تحته المستخدم حسابًا فرعيًا؛ فقراءة الجذر
+    وحده تُظهر فرق تسوية وهميًا في التقرير.
+    """
+    rows = list(ChartOfAccount.objects.filter(company=company).values("id", "code", "parent_id"))
+    code_of = {row["id"]: row["code"] for row in rows}
+    parent_of = {row["id"]: row["parent_id"] for row in rows}
+    out = {root: set() for root in roots}
+    for row in rows:
+        node = row["id"]
+        seen = set()
+        while node is not None and node not in seen:
+            seen.add(node)
+            code = code_of.get(node)
+            if code in out:
+                out[code].add(row["code"])
+                break
+            node = parent_of.get(node)
+    return out
+
+
+def _custody_aging_rows(company, as_of_date, branch):
+    """صفوف العهد: المتبقي غير المسوَّى من كل عهدة قائمة حتى التاريخ.
+
+    الأعمار من خدمة العهد نفسها (`custody_aging`) — مصدر واحد للحكم على
+    المتبقي التاريخي والعكس، فلا يخالف هذا التقرير شاشة العهد.
+    """
+    from custody.models import Custody
+    from custody.services import custody_aging
+
+    data = custody_aging(company, as_of_date=as_of_date, branch=branch)
+    documents = {
+        custody.pk: custody
+        for custody in Custody.objects.filter(
+            company=company, pk__in=[row["custody"] for row in data["rows"]]
+        ).select_related("employee", "treasury_account")
+    }
+    rows = []
+    for row in data["rows"]:
+        custody = documents.get(row["custody"])
+        remaining = Decimal(row["remaining"])
+        bucket = _custody_petty_bucket(row["days"])
+        buckets = _bucket_zero()
+        buckets[bucket] = remaining
+        rows.append(
+            {
+                "side": "custody",
+                "document": row["custody"],
+                "employee_id": row["employee"],
+                "employee_code": custody.employee.code if custody is not None else "",
+                "employee_name": row["employee_name"],
+                "purpose": custody.purpose if custody is not None else "",
+                "treasury": (
+                    custody.treasury_account.name if custody is not None and custody.treasury_account_id else ""
+                ),
+                "document_date": row["issue_date"],
+                "days": row["days"],
+                "amount": _money(row["amount"]),
+                "settled": _money(Decimal(row["amount"]) - remaining),
+                "bucket": bucket,
+                "bucket_label": _bucket_label(bucket),
+                **{key: _money(value) for key, value in buckets.items()},
+                "total": _money(remaining),
+            }
+        )
+    return rows, data
+
+
+def _petty_cash_aging_rows(company, as_of_date, branch):
+    """صفوف صناديق النثريات: رصيد كل صندوق كما في التاريخ، وعمره.
+
+    الرصيد يُبنى من مستندات الصندوق نفسها (تمويل أولي + تعبئة − مصروفات
+    + فروق جرد وتسليم) بتاريخ حركتها لا بعدها — نفس تعريف
+    `PettyCashFund.balance_as_of` تمامًا، والاختبار يثبت التطابق.
+
+    العمر من **آخر تمويل أو إعادة تعبئة**: النقد القائم في الصندوق دخل
+    فيه بتاريخه، وصندوق لم يُعَد تعبئته منذ سنة مبلغه قائم منذ سنة ولو
+    صُرف منه أمس. الأقدم أولًا لا يُستهلك هنا لأن النقد لا يُعرف بالعين.
+    """
+    from django.db.models import Prefetch
+
+    from core.clock import local_date
+    from petty_cash.models import (
+        PettyCashCount,
+        PettyCashCustodianHandover,
+        PettyCashExpense,
+        PettyCashFund,
+        PettyCashSettlement,
+    )
+    from petty_cash.services import _fund_branch_id
+
+    funds = (
+        PettyCashFund.objects.filter(company=company)
+        .exclude(status=PettyCashFund.Status.CANCELLED)
+        .select_related("custodian", "funding_transaction", "branch")
+        .prefetch_related(
+            Prefetch(
+                "settlements",
+                queryset=PettyCashSettlement.objects.filter(
+                    status=PettyCashSettlement.Status.POSTED, settlement_date__lte=as_of_date
+                ),
+                to_attr="settlements_as_of",
+            ),
+            Prefetch(
+                "expenses",
+                queryset=PettyCashExpense.objects.filter(
+                    status=PettyCashExpense.Status.POSTED, expense_date__lte=as_of_date
+                ),
+                to_attr="expenses_as_of",
+            ),
+            Prefetch(
+                "counts",
+                queryset=PettyCashCount.objects.filter(count_date__lte=as_of_date),
+                to_attr="counts_as_of",
+            ),
+            Prefetch(
+                "handovers",
+                queryset=PettyCashCustodianHandover.objects.filter(handover_date__lte=as_of_date),
+                to_attr="handovers_as_of",
+            ),
+        )
+        .order_by("code", "pk")
+    )
+    rows = []
+    for fund in funds:
+        if branch is not None and _fund_branch_id(fund) != branch:
+            continue
+        funding_date = (
+            fund.funding_transaction.transaction_date
+            if fund.funding_transaction_id is not None
+            else local_date(fund.created_at)
+        )
+        balance = fund.initial_funding_amount if funding_date <= as_of_date else ZERO
+        balance += sum((row.replenishment_amount for row in fund.settlements_as_of), ZERO)
+        balance -= sum((row.amount for row in fund.expenses_as_of), ZERO)
+        balance += sum((row.difference for row in fund.counts_as_of), ZERO)
+        balance += sum((row.difference for row in fund.handovers_as_of), ZERO)
+        balance = Decimal(balance)
+        # صندوق بلا رصيد ليس رصيدًا قائمًا: لا يُعرض صف بعمر لصفر.
+        if balance <= 0:
+            continue
+        last_funding = funding_date
+        for settlement in fund.settlements_as_of:
+            if settlement.settlement_date > last_funding:
+                last_funding = settlement.settlement_date
+        days = (as_of_date - last_funding).days
+        bucket = _custody_petty_bucket(days)
+        buckets = _bucket_zero()
+        buckets[bucket] = balance
+        approved = Decimal(fund.approved_amount or 0)
+        rows.append(
+            {
+                "side": "petty_cash",
+                "document": fund.pk,
+                "code": fund.code,
+                "name": fund.name,
+                "custodian_id": fund.custodian_id,
+                "custodian_name": fund.custodian.full_name_ar,
+                "approved_amount": _money(approved),
+                "balance": _money(balance),
+                "consumed": _money(approved - balance),
+                "document_date": str(last_funding),
+                "days": days,
+                "bucket": bucket,
+                "bucket_label": _bucket_label(bucket),
+                **{key: _money(value) for key, value in buckets.items()},
+                "total": _money(balance),
+            }
+        )
+    return rows
+
+
+def custody_petty_cash_aging(company, as_of_date, branch=None) -> dict:
+    """أعمار العهد والنثريات: 1160 و1020 بسطر تسوية لكل حساب.
+
+    العهدة نقد خرج من الخزينة أمانةً في يد الموظف، وصندوق النثريات نقد
+    صغير في يد أمينه؛ كلاهما حساب رقابي له دفتر فرعي بالمستندات. التقرير
+    يعرض لكل جانب صفوفه بشرائح العمر، ثم سطر «غير مُوزَّع» يربط الدفتري
+    الفرعي برصيد الحساب في الدفتر، فمجموع الجانب = رصيد الحساب بالقرش.
+    الفرق يُعرض ولا يُسوّى (نفس قرار الأعمار الموحدة): رصيد افتتاحي بلا
+    مستند أو قيد مباشر على الحساب — والسبب مكتوب في `basis`.
+
+    العمر من **تاريخ الحركة** لا من تاريخ استحقاق: العهدة من تاريخ صرفها،
+    ورصيد الصندوق من تاريخ آخر تمويل أو إعادة تعبئة. الشريحة نفس حدود
+    أعمار الذمم (حتى تاريخه / 1-30 / 31-60 / 61-90 / أكثر من 90).
+
+    خارج نطاق هذا التقرير (حساباتهما مستقلة): عهد السائقين 1170 وسلف
+    الموظفين 1150 — لكل منهما مستنداته في موديول آخر.
+    """
+    if isinstance(as_of_date, str):
+        as_of_date = datetime.date.fromisoformat(as_of_date)
+    if branch is not None and not isinstance(branch, int):
+        branch = branch.pk
+
+    balances = _balance_map(company, date_to=as_of_date, branch=branch)
+    codes = _tree_codes(company, ("1160", "1020"))
+    custody_rows, custody_data = _custody_aging_rows(company, as_of_date, branch)
+    petty_rows = _petty_cash_aging_rows(company, as_of_date, branch)
+
+    def _side(key, title, account_code, account_name, rows, basis, reason):
+        ledger = _sum_codes(balances, sorted(codes.get(account_code, ())))
+        buckets = _bucket_zero()
+        counts = {bucket: 0 for bucket, _label in CUSTODY_PETTY_BUCKETS}
+        for row in rows:
+            buckets[row["bucket"]] += Decimal(row["total"])
+            counts[row["bucket"]] += 1
+        subledger = sum((Decimal(row["total"]) for row in rows), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+        unallocated = (ledger - subledger).quantize(CENT, rounding=ROUND_HALF_UP)
+        settlement = {
+            "account_code": account_code,
+            "account_name": account_name,
+            "direction": "مدين",
+            "direction_key": "debit",
+            "rows_total": _money(subledger),
+            "subledger_total": _money(subledger),
+            "ledger_balance": _money(ledger),
+            "unallocated": _money(unallocated),
+            "basis": basis,
+            "note": reason if unallocated == ZERO else f"غير مُوزَّع {_money(unallocated)} — {reason}",
+            "reconciled": unallocated == ZERO,
+        }
+        return {
+            "key": key,
+            "title": title,
+            "account_code": account_code,
+            "account_name": account_name,
+            "rows": rows,
+            "buckets": [
+                {"key": bucket, "label": label, "total": _money(buckets[bucket]), "count": counts[bucket]}
+                for bucket, label in CUSTODY_PETTY_BUCKETS
+            ],
+            "total": _money(subledger),
+            "count": len(rows),
+            "settlement": settlement,
+        }
+
+    custody_side = _side(
+        "custody",
+        "العهد (عهد الموظفين)",
+        "1160",
+        "عهد الموظفين",
+        custody_rows,
+        "المتبقي غير المسوَّى من كل عهدة قائمة حتى تاريخ التقرير",
+        "رصيد 1160 يزيد/ينقص عن العهد بقيد مباشر على الحساب أو رصيد افتتاحي بلا مستند",
+    )
+    petty_side = _side(
+        "petty_cash",
+        "النثريات (صناديق النثريات)",
+        "1020",
+        "صندوق النثريات",
+        petty_rows,
+        "رصيد كل صندوق من مستنداته (تمويل + تعبئة − مصروفات ± فروق جرد وتسليم) حتى تاريخ التقرير",
+        "رصيد 1020 يزيد/ينقص عن الصناديق بقيد مباشر أو رصيد افتتاحي بلا مستند",
+    )
+
+    all_rows = custody_rows + petty_rows
+    buckets = _bucket_zero()
+    counts = {bucket: 0 for bucket, _label in CUSTODY_PETTY_BUCKETS}
+    for row in all_rows:
+        buckets[row["bucket"]] += Decimal(row["total"])
+        counts[row["bucket"]] += 1
+    grand_total = sum((Decimal(row["total"]) for row in all_rows), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+    return {
+        "company": company.id,
+        "as_of": str(as_of_date),
+        "bucket_keys": [bucket for bucket, _label in CUSTODY_PETTY_BUCKETS],
+        "buckets": [
+            {"key": bucket, "label": label, "total": _money(buckets[bucket]), "count": counts[bucket]}
+            for bucket, label in CUSTODY_PETTY_BUCKETS
+        ],
+        "rows": all_rows,
+        "sides": [custody_side, petty_side],
+        "settlement": [custody_side["settlement"], petty_side["settlement"]],
+        "totals": {
+            "custody": custody_side["total"],
+            "petty_cash": petty_side["total"],
+            "all": _money(grand_total),
+        },
+        "count": len(all_rows),
+        "unallocated_total": _money(
+            Decimal(custody_side["settlement"]["unallocated"]) + Decimal(petty_side["settlement"]["unallocated"])
+        ),
+        "custody_open_count": custody_data.get("open_count"),
+    }
+
+
 def _medical_cheques_as_of(company, invoices, as_of_date, branch=None):
     """سداد شيكات المرضى/التأمين المرتبطة بفواتير الزيارة — {(نوع، فاتورة): مبلغ}.
 

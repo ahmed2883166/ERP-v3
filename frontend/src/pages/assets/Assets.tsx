@@ -6,6 +6,7 @@ import {
   assetsApi,
   companyIdOf,
   fmtMoney,
+  type Account,
   type Asset,
   type AssetCategory,
   type Branch,
@@ -40,6 +41,18 @@ const STATUS_LABELS: Record<string, string> = {
   ACTIVE: "نشط",
   DISPOSED: "مستبعد",
 };
+
+/** حسابات الأصل الخمسة: الفئة تحدد الافتراضي، والأصل يقدر يتجاوزه.
+ *  نفس أدوار السيرفر ونفس أسمائها — كل حقل يُرسل باسمه في الـpayload. */
+const ASSET_ACCOUNT_ROLES: { field: string; label: string; kind: string }[] = [
+  { field: "asset_account", label: "حساب الأصل", kind: "asset" },
+  { field: "accumulated_depreciation_account", label: "مجمع الإهلاك", kind: "asset" },
+  { field: "depreciation_expense_account", label: "مصروف الإهلاك", kind: "expense" },
+  { field: "disposal_gain_account", label: "أرباح الاستبعاد", kind: "revenue" },
+  { field: "disposal_loss_account", label: "خسائر الاستبعاد", kind: "expense" },
+];
+
+const ACCOUNT_KIND_LABEL: Record<string, string> = { asset: "أصل", expense: "مصروف", revenue: "إيراد" };
 
 export default function RegisterPage() {
   const { user } = useAuth();
@@ -81,6 +94,10 @@ export default function RegisterPage() {
   const [insurancePolicy, setInsurancePolicy] = useState("");
   const [insuranceExpiry, setInsuranceExpiry] = useState("");
   // فئة أصل جديدة: POST /assets/categories/ كان بلا أي مدخل في الشاشة.
+  // حسابات الأصل: ما يغيّره المستخدم فقط يُرسل، والباقي يرث الفئة على
+  // السيرفر — إرسال القيمة الموروثة كان يعلّمها «مخصصة» بلا داعٍ فيتوقف
+  // الأصل عن مزامنة الفئة لاحقًا.
+  const [accountOverrides, setAccountOverrides] = useState<Record<string, string>>({});
   const [newCatCode, setNewCatCode] = useState("");
   const [newCatName, setNewCatName] = useState("");
   const [savingCategory, setSavingCategory] = useState(false);
@@ -201,6 +218,25 @@ export default function RegisterPage() {
     () => (categories.data ?? []).find((c) => String(c.id) === category),
     [categories.data, category],
   );
+  // دليل حسابات الشركة وحدها: اختيار حساب من دليل شركة أخرى يرفضه
+  // السيرفر («تابع لشركة أخرى»)، فلا معنى لعرضه في المنتقي.
+  const accounts = useLoad<Account[]>(
+    () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
+    [companyId],
+  );
+  // حساب الفئة الفعلي للحقل: المباشر، أو الموروث من فئة أعلى.
+  const categoryAccountId = (field: string): number | null => {
+    const cat = selectedCategory;
+    if (!cat) return null;
+    const direct = (cat as unknown as Record<string, number | null | undefined>)[field];
+    if (direct) return direct;
+    return cat.inherited_accounts?.[field]?.account ?? null;
+  };
+  const accountName = (id: number | null | undefined): string => {
+    const found = (accounts.data ?? []).find((a) => a.id === id);
+    return found ? `${found.code} ${found.name_ar}` : "";
+  };
+
   const branches = useLoad<Branch[]>(
     () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),
     [companyId],
@@ -240,6 +276,7 @@ export default function RegisterPage() {
   // بلا أي واجهة، فلا سبيل لتصحيح اسم أو موقع بعد الإنشاء.
   const [editAsset, setEditAsset] = useState<Asset | null>(null);
   const [editForm, setEditForm] = useState({ name_ar: "", location: "", custodian: "", description: "" });
+  const [editAccounts, setEditAccounts] = useState<Record<string, string>>({});
   const [editError, setEditError] = useState<string | null>(null);
   const [editSaving, setEditSaving] = useState(false);
   const startEdit = (a: Asset) => {
@@ -250,6 +287,14 @@ export default function RegisterPage() {
       custodian: a.custodian ?? "",
       description: a.description ?? "",
     });
+    setEditAccounts(
+      Object.fromEntries(
+        ASSET_ACCOUNT_ROLES.map((role) => {
+          const value = (a as unknown as Record<string, number | null | undefined>)[role.field];
+          return [role.field, value ? String(value) : ""];
+        }),
+      ),
+    );
     setEditError(null);
   };
   const saveEdit = async (e: FormEvent) => {
@@ -261,12 +306,23 @@ export default function RegisterPage() {
     }
     setEditSaving(true);
     setEditError(null);
+    // الحسابات المقفولة بعد الاقتناء لا تُرسل أصلًا: السيرفر يرفضها،
+    // وتصحيحها بقيد تسوية لا بتعديل البطاقة.
+    const accountChanges = editAsset.is_acquired
+      ? {}
+      : Object.fromEntries(
+          ASSET_ACCOUNT_ROLES.filter((role) => {
+            const current = (editAsset as unknown as Record<string, number | null | undefined>)[role.field];
+            return (current ? String(current) : "") !== (editAccounts[role.field] ?? "");
+          }).map((role) => [role.field, editAccounts[role.field] ? Number(editAccounts[role.field]) : null]),
+        );
     try {
       await assetsApi.assets.update(editAsset.id, {
         name_ar: editForm.name_ar.trim(),
         location: editForm.location.trim(),
         custodian: editForm.custodian.trim(),
         description: editForm.description.trim(),
+        ...accountChanges,
       });
       setEditAsset(null);
       await refresh();
@@ -356,6 +412,13 @@ export default function RegisterPage() {
         insurance_expiry: insuranceExpiry || null,
         location,
         custodian,
+        // الحسابات المخصصة فقط: الباقي يرثه السيرفر من الفئة. إرسال
+        // الموروث كان يعلّم الأصل «حسابات مخصصة» فيتوقف عن مزامنة الفئة.
+        ...Object.fromEntries(
+          Object.entries(accountOverrides)
+            .filter(([, value]) => Boolean(value))
+            .map(([field, value]) => [field, Number(value)]),
+        ),
         // المكوّنات تُنشأ مع الأصل في الطلب نفسه (`components_data`)، لا
         // بطلبات تالية على معرّفه: الخادم يتحقق من مجموعها، يقتطعها من
         // الجزء الأساسي، ويكتبها في المعاملة نفسها — فأصل بمكوّنات ناقصة
@@ -377,6 +440,7 @@ export default function RegisterPage() {
           : `أُنشئ الأصل ${created.code} بـ${filled.length} مكوّنًا — سجّل اقتناءه من بطاقته أدناه.`,
       );
       setDistinguisher("");
+      setAccountOverrides({});
       setCost("");
       setLocation("");
       setCustodian("");
@@ -467,6 +531,58 @@ export default function RegisterPage() {
                 ))}
               </select>
             </label>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <h3>حسابات الأصل</h3>
+              <p className="muted" style={{ marginTop: 0 }}>
+                الفئة تحدد الحسابات والأصل يرثها. غيّر اللي تحبه هنا فيُسجَّل على الأصل نفسه ويصير «مخصص»؛
+                ولو تركته «من الفئة» بيتابع الفئة لو اتغيّرت بعد كده.
+              </p>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(13rem, 1fr))",
+                  gap: "0.5rem 0.75rem",
+                }}
+              >
+                {ASSET_ACCOUNT_ROLES.map((role) => {
+                  const inherited = categoryAccountId(role.field);
+                  const custom = Boolean(accountOverrides[role.field]);
+                  return (
+                    <label className="field" key={role.field} title={`${role.label} — ${ACCOUNT_KIND_LABEL[role.kind]}`}>
+                      <span>
+                        {role.label}{" "}
+                        <em className="cell-sub" data-account-source={custom ? "manual" : "category"}>
+                          {custom ? "مخصص" : inherited ? "من الفئة" : "غير مربوط في الفئة"}
+                        </em>
+                      </span>
+                      <select
+                        value={accountOverrides[role.field] ?? (inherited ? String(inherited) : "")}
+                        data-testid={`asset-account-${role.field}`}
+                        onChange={(event) =>
+                          setAccountOverrides((current) => {
+                            const next = { ...current };
+                            if (event.target.value) next[role.field] = event.target.value;
+                            else delete next[role.field];
+                            return next;
+                          })
+                        }
+                      >
+                        <option value="">
+                          {inherited ? `من الفئة — ${accountName(inherited)}` : "— غير مربوط —"}
+                        </option>
+                        {(accounts.data ?? [])
+                          .filter((account) => !role.kind || account.kind === role.kind)
+                          .map((account) => (
+                            <option key={account.id} value={String(account.id)}>
+                              {account.code} {account.name_ar}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
             <label>
               تاريخ الاقتناء
               <DateInput value={acqDate} onChange={setAcqDate} required />
@@ -730,6 +846,51 @@ export default function RegisterPage() {
               <span>الوصف</span>
               <input value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} />
             </label>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <h3>حسابات الأصل</h3>
+              <p className="muted" style={{ marginTop: 0 }}>
+                {editAsset.is_acquired
+                  ? "الحسابات مقفولة بعد الاقتناء — القيد مرحّل بالفعل؛ صحّح بقيد تسوية."
+                  : editAsset.accounts_source === "MANUAL"
+                    ? "حسابات مخصصة على الأصل: لا تتبع الفئة."
+                    : "حسابات موروثة من الفئة — أي تغيير هنا يجعلها مخصصة على الأصل."}
+              </p>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(13rem, 1fr))",
+                  gap: "0.5rem 0.75rem",
+                }}
+              >
+                {ASSET_ACCOUNT_ROLES.map((role) => (
+                  <label className="field" key={role.field} title={`${role.label} — ${ACCOUNT_KIND_LABEL[role.kind]}`}>
+                    <span>
+                      {role.label}{" "}
+                      <em className="cell-sub" data-account-source={editAsset.accounts_source === "MANUAL" ? "manual" : "category"}>
+                        {editAsset.accounts_source === "MANUAL" ? "مخصص" : "من الفئة"}
+                      </em>
+                    </span>
+                    <select
+                      value={editAccounts[role.field] ?? ""}
+                      disabled={editAsset.is_acquired}
+                      data-testid={`asset-edit-account-${role.field}`}
+                      onChange={(event) =>
+                        setEditAccounts((current) => ({ ...current, [role.field]: event.target.value }))
+                      }
+                    >
+                      <option value="">— غير مربوط —</option>
+                      {(accounts.data ?? [])
+                        .filter((account) => !role.kind || account.kind === role.kind)
+                        .map((account) => (
+                          <option key={account.id} value={String(account.id)}>
+                            {account.code} {account.name_ar}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </div>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={editSaving}>
                 {editSaving ? "جارٍ الحفظ…" : "حفظ التعديل"}

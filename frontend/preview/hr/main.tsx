@@ -117,6 +117,7 @@ const COMPONENTS = [
   { id: 4, code: "DED-LATE", name_ar: "استقطاع تأخير", kind: "deduction", method: "per_hour", base: "basic", default_value: "0", affects_taxable_base: false, affects_insurance_base: false, is_recurring: false, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2 },
   { id: 5, code: "DED-PEN", name_ar: "جزاء إداري", kind: "deduction", method: "fixed", base: "basic", default_value: "0", affects_taxable_base: false, affects_insurance_base: false, is_recurring: false, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2 },
   { id: 6, code: "SYS-INS", name_ar: "تأمينات الموظف", kind: "deduction", method: "employee_insurance", base: "insurance_wage", default_value: "0", affects_taxable_base: false, affects_insurance_base: false, is_recurring: false, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2 },
+  { id: 8, code: "INC-OLD", name_ar: "بدل سكن قديم", kind: "earning", method: "fixed", base: "basic", default_value: "1000", affects_taxable_base: false, affects_insurance_base: false, is_recurring: true, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2 },
   { id: 7, code: "INC-SEP", name_ar: "حافز إنتاج — كشف منفصل", kind: "earning", method: "fixed", base: "basic", default_value: "500", affects_taxable_base: false, affects_insurance_base: false, is_recurring: false, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2, payout_mode: "separate", affects_taxable_base: true },
 ];
 
@@ -396,7 +397,7 @@ function pick(url: string, init?: RequestInit): unknown {
   if (url.includes("/hr/payroll-components/tax-exempt-review")) {
     return {
       count: 1,
-      components: [{ id: 4, code: "INC-OLD", name_ar: "بدل سكن قديم", is_active: true }],
+      components: [{ id: 8, code: "INC-OLD", name_ar: "بدل سكن قديم", is_active: true }],
     };
   }
   if (url.includes("/hr/payroll-components/")) return COMPONENTS;

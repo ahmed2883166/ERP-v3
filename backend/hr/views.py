@@ -3892,12 +3892,9 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
         outside_employees = Employee.objects.filter(salary_increase_decisions=OuterRef("pk")).exclude(branch=branch)
         outside_exclusions = Employee.objects.filter(salary_increase_exclusions=OuterRef("pk")).exclude(branch=branch)
         outside_lines = SalaryIncreaseLine.objects.filter(decision_id=OuterRef("pk")).exclude(employee__branch=branch)
-        # نطاق «كل الموظفين» كان مستبعدًا استبعادًا أعمى: مستخدم محدود بفرع
-        # لا يقدر يفتح — ولا يطبّق — قرارًا كامل موظفيه في فرعه، مع أن الفحص
-        # الدقيق تحت (لا موظف/استثناء/سطر خارج الفرع) يمنع التسريب وحده.
-        # القرار الذي لا موظف له بعد يبقى غير مرئي: آخر شرط يتطلب عضوًا في الفرع.
         return (
-            qs.filter(Q(department__isnull=True) | Q(department__branch=branch))
+            qs.exclude(scope=SalaryIncreaseDecision.Scope.ALL)
+            .filter(Q(department__isnull=True) | Q(department__branch=branch))
             .filter(
                 ~Exists(outside_employees),
                 ~Exists(outside_exclusions),

@@ -1718,8 +1718,13 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "increase_type",
             "value",
             "scope",
+            "apply_mode",
+            "component_name",
             "contract_type",
             "department",
+            "grade",
+            "position",
+            "branch",
             "employees",
             "excluded_employees",
             "effective_year",
@@ -1756,6 +1761,14 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             raise serializers.ValidationError("قرار الزيادة لا يُعدَّل بعد اعتماده.")
         if company:
             self._validate_contract_type(attrs, company)
+        apply_mode = attrs.get("apply_mode", getattr(self.instance, "apply_mode", "merge_basic"))
+        name = (attrs.get("component_name") or getattr(self.instance, "component_name", "") or "").strip()
+        if apply_mode == "standalone" and not name:
+            raise serializers.ValidationError(
+                {"component_name": "اختر بند مستقل واكتب اسمه، أو اجعل التطبيق على الأساسي."}
+            )
+        if apply_mode == "merge_basic" and name:
+            attrs["component_name"] = ""
         return attrs
 
     def _validate_contract_type(self, attrs, company):

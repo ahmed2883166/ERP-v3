@@ -5530,7 +5530,16 @@ def contract_type_matches(company, employee, code, manual):
 
 
 def _resolve_salary_increase_employees(
-    company, *, scope, department, listed, contract_type, excluded_ids=(), branch=None
+    company,
+    *,
+    scope,
+    department,
+    listed,
+    contract_type,
+    excluded_ids=(),
+    branch=None,
+    grade=None,
+    position=None,
 ):
     """موظفو قرار الزيادة: النطاق، ثم نوع العقد، ثم الفرع، ثم الاستبعادات.
 
@@ -5557,9 +5566,42 @@ def _resolve_salary_increase_employees(
             employees = [emp for emp in employees if contract_type_matches(company, emp, code, manual)]
     if branch is not None:
         employees = [emp for emp in employees if emp.branch_id == branch.pk]
+    if grade is not None:
+        # الدرجة من المسمى الوظيفي؛ الموظف بلا مسمى خارج نطاق الدرجة.
+        employees = [emp for emp in employees if emp.position_id and emp.position.grade_id == grade.pk]
+    if position is not None:
+        employees = [emp for emp in employees if emp.position_id == position.pk]
     excluded = set(excluded_ids or ())
     employees = [emp for emp in employees if emp.pk not in excluded]
     return employees
+
+
+def _standalone_allowance_component(decision):
+    """بند العلاوة المستقل: يُعاد استخدام بند بنفس الاسم إن وُجد."""
+    from .models import PayrollComponent
+
+    name = (decision.component_name or "").strip()
+    if not name:
+        raise ValidationError({"component_name": "اكتب اسم البند المستقل قبل التطبيق."})
+    existing = (
+        PayrollComponent.objects.filter(
+            company=decision.company,
+            name_ar=name,
+            kind=PayrollComponent.Kind.EARNING,
+        )
+        .order_by("pk")
+        .first()
+    )
+    if existing:
+        return existing
+    return PayrollComponent.objects.create(
+        company=decision.company,
+        code=f"INC-{decision.pk}",
+        name_ar=name,
+        kind=PayrollComponent.Kind.EARNING,
+        method=PayrollComponent.Method.FIXED,
+        default_value=Decimal("0"),
+    )
 
 
 def _increase_new_salary(previous, increase_type, value):
@@ -5716,7 +5758,9 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         listed=list(decision.employees.all()),
         contract_type=decision.contract_type,
         excluded_ids=decision.excluded_employees.values_list("pk", flat=True),
-        branch=branch,
+        branch=branch or decision.branch,
+        grade=decision.grade,
+        position=decision.position,
     )
     if not employees:
         raise ValidationError("لا موظفين في نطاق القرار بعد نوع العقد والاستبعادات؛ لم يُطبَّق شيء.")
@@ -5731,6 +5775,26 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             )
         previous = money(salary_for_date(employee, day_before))
         new_salary = _increase_new_salary(previous, decision.increase_type, decision.value)
+        if decision.apply_mode == SalaryIncreaseDecision.ApplyMode.STANDALONE:
+            # بند مستقل: الزيادة تُسند كبند باسمه ولا تلمس الأساسي، فلا تتأثر
+            # بها نسبة من الأساسي ولا نهاية الخدمة (قرار أحمد).
+            component = _standalone_allowance_component(decision)
+            EmployeeComponent.objects.create(
+                employee=employee,
+                component=component,
+                value=money(new_salary - previous),
+                effective_from=effective,
+                is_active=True,
+            )
+            SalaryIncreaseLine.objects.create(
+                decision=decision,
+                employee=employee,
+                contract_type=employee.contract_type,
+                previous_salary=previous,
+                new_salary=new_salary,
+                history=None,
+            )
+            continue
         history = EmployeeSalaryHistory.objects.create(
             employee=employee,
             effective_date=effective,
@@ -7591,6 +7655,57 @@ def _ensure_statutory_insurance_assignments(employee, *, as_of, actor=None):
             details={"event": "statutory_components_assigned", "components": created, "as_of": str(as_of)},
         )
     return created
+
+
+def sync_insurance_assignments_on_flag_change(employee, *, was_insured, actor=None, as_of=None):
+    """تغيير علامة «خاضع للتأمينات» من شاشة الموظف يسند أو يوقف بنود التأمين.
+
+    التعليم: تُسند حصتا العامل والشركة فورًا بنفس دالة مسار الحدث التأميني
+    (idempotent — لا تكرر إسنادًا ساريًا، ولا تسند بندًا وحده إن غاب الآخر).
+    الإلغاء: تُقفل الإسنادات السارية بآخر يوم في شهر التغيير، فلا أثر رجعي
+    على دورة مرت أو معتمدة، ويتوقف الحساب من الشهر التالي (قرار أحمد).
+    """
+    from calendar import monthrange
+    from datetime import date as _date
+
+    from .models import EmployeeComponent
+
+    if employee.is_insured == was_insured:
+        return []
+    as_of = as_of or clock_today()
+    if employee.is_insured:
+        return _ensure_statutory_insurance_assignments(employee, as_of=as_of, actor=actor)
+    month_end = _date(as_of.year, as_of.month, monthrange(as_of.year, as_of.month)[1])
+    methods = [method for method, _label in _STATUTORY_INSURANCE_LABELS]
+    open_rows = EmployeeComponent.objects.filter(
+        employee=employee,
+        is_active=True,
+        component__method__in=methods,
+    ).filter(Q(effective_to__isnull=True) | Q(effective_to__gt=month_end))
+    closed = []
+    for row in open_rows:
+        if row.effective_from > month_end:
+            row.delete()
+            continue
+        row.effective_to = month_end
+        row.save(update_fields=("effective_to",))
+        closed.append(row.component.code)
+    if closed:
+        log_action(
+            user=actor,
+            company=employee.company,
+            action="update",
+            resource_type="employee",
+            object_id=employee.pk,
+            branch=employee.branch,
+            label=employee.full_name_ar,
+            details={
+                "event": "statutory_components_stopped",
+                "components": closed,
+                "effective_to": str(month_end),
+            },
+        )
+    return closed
 
 
 def _log_insurance_event(employee, event, actor, applied):

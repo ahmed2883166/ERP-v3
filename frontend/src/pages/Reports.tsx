@@ -922,7 +922,7 @@ export function ArAgingPage() {
               <table className="table sticky-first table--aging">
                 <thead>
                   <tr>
-                    <th>العميل</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>مقدم/فائض</th><th>الإجمالي</th><th className="col-pin-end">الصافي</th>
+                    <th>العميل</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1196,10 +1196,10 @@ export function ApAgingPage() {
             <EmptyState title="لا توجد مستحقات." />
           ) : (
             <div className="table-wrap">
-              <table className="table sticky-first">
+              <table className="table sticky-first table--aging">
                 <thead>
                   <tr>
-                    <th>المورد</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>مقدم/فائض</th><th>الإجمالي</th><th className="col-pin-end">الصافي</th>
+                    <th>المورد</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
                   </tr>
                 </thead>
                 <tbody>

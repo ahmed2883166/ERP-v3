@@ -2015,3 +2015,9 @@ table.table,
 .table--aging td,
 .table--aging th { font-size: 0.8rem; }
 .table--aging td.name { min-width: 6.5rem; }
+
+/* مدى أرقام في هيدر (1–30): اتجاه LTR معزول عشان ما يتقلبش في سياق RTL */
+.table__range {
+  direction: ltr;
+  unicode-bidi: isolate;
+}

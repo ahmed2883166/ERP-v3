@@ -122,7 +122,16 @@ class IntegrationSettings(models.Model):
             # لأنه أساس التوقيع (XAdES) ولا يُصدره أحد عنك.
             if not (self.certificate and self.client_secret and self.private_key):
                 return self.SetupState.INCOMPLETE
-            if self.environment == self.Environment.PRODUCTION and not self.csid_production_issued_at:
+            # «جاهز» تشترط كل خطوات التسجيل عند الجهة في أي بيئة — بيئة
+            # الاختبار لا تُرخّص الشارة: شارة «جاهز» وقائمة فيها خطوة فاضية
+            # هي الغلط اللي بيخلي المستخدم يبعت على شهادة امتثال ويستغرب
+            # الرفض. كل خطوة ناقصة ترجع بحالتها لا بحالة «جاهز».
+            if self.compliance_check_status not in (
+                self.ComplianceCheckStatus.PASSED,
+                self.ComplianceCheckStatus.WARNINGS,
+            ):
+                return self.SetupState.CSID_COMPLIANCE
+            if not self.csid_production_issued_at:
                 return self.SetupState.CSID_COMPLIANCE
             return self.SetupState.READY
         # ETA: معرّف العميل والسر للتوكن، والشهادة والمفتاح للختم.

@@ -285,7 +285,21 @@ class SetupStateTests(TaxSubmissionBase):
         )
         self.assertEqual(self._state().setup_state, IntegrationSettings.SetupState.CSID_COMPLIANCE)
         IntegrationSettings.objects.filter(pk=self.settings.pk).update(csid_production_issued_at=timezone.now())
+        # شهادة الإنتاج وحدها لا تكفي: «جاهز» تشترط فحص العيّنة كمان.
+        self.assertEqual(self._state().setup_state, IntegrationSettings.SetupState.CSID_COMPLIANCE)
+        IntegrationSettings.objects.filter(pk=self.settings.pk).update(
+            compliance_check_status=IntegrationSettings.ComplianceCheckStatus.PASSED
+        )
         self.assertEqual(self._state().setup_state, IntegrationSettings.SetupState.READY)
+
+    def test_sandbox_without_compliance_check_is_not_ready(self):
+        # بيئة الاختبار لا تُرخّص شارة «جاهز»: الشهادة موجودة والفحص لم يُجرَ.
+        IntegrationSettings.objects.filter(pk=self.settings.pk).update(
+            authority=IntegrationSettings.Authority.ZATCA,
+            environment=IntegrationSettings.Environment.SANDBOX,
+            csid_compliance_issued_at=timezone.now(),
+        )
+        self.assertEqual(self._state().setup_state, IntegrationSettings.SetupState.CSID_COMPLIANCE)
 
     def test_settings_endpoint_lists_setup_steps(self):
         response = self.client.get(f"/api/integrations/settings/?company={self.company.pk}")

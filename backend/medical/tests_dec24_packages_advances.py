@@ -269,7 +269,7 @@ class ClaimsProvisionTests(PackageBase):
         codes = {code for code, _name, _kind in DEFAULT_CHART}
         self.assertIn("2150", codes)
         self.assertIn("2145", codes)
-        self.assertIn("6405", codes)
+        self.assertIn("6490", codes)
         account = get_account(self.company, "2150")
         self.assertEqual(account.code, "2150")
 
@@ -294,7 +294,7 @@ class ClaimsProvisionTests(PackageBase):
         self.assertEqual(Decimal(resp.data["target_amount"]), Decimal("100.00"))
         provision = ClaimsProvision.objects.get(pk=resp.data["id"])
         totals = entry_totals(provision.journal_entry)
-        self.assertEqual(totals["6405"], (Decimal("100.00"), Decimal("0.00")))
+        self.assertEqual(totals["6490"], (Decimal("100.00"), Decimal("0.00")))
         self.assertEqual(totals["2150"], (Decimal("0.00"), Decimal("100.00")))
         self.assertEqual(claims_provision_balance(self.company), Decimal("100.00"))
 
@@ -320,7 +320,7 @@ class ClaimsProvisionTests(PackageBase):
         provision = ClaimsProvision.objects.get(pk=second.data["id"])
         totals = entry_totals(provision.journal_entry)
         self.assertEqual(totals["2150"], (Decimal("60.00"), Decimal("0.00")))
-        self.assertEqual(totals["6405"], (Decimal("0.00"), Decimal("60.00")))
+        self.assertEqual(totals["6490"], (Decimal("0.00"), Decimal("60.00")))
         self.assertEqual(JournalEntry.objects.filter(company=self.company, source_type="claims_provision").count(), 2)
 
     def test_settings_link_points_to_provision_account(self):

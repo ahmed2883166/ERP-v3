@@ -13,6 +13,7 @@ import {
   StatusBadge,
   useLoad,
   type BadgeTone,
+  type DataTableColumn,
 } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
@@ -91,7 +92,8 @@ export function SubcontractorPayablesPage() {
   const { wide, toggle } = useWideTable();
   // «مين / كام» على الشاشة (المقاول والمستحق)، والوسطاء في سطر تحت السجل.
   const keepKeys = ["contract_number", "project", "subcontractor", "outstanding"];
-  const allColumns = [                  {
+  const allColumns: DataTableColumn<SubcontractorPayableRow>[] = [
+                  {
                     key: "contract_number",
                     header: "العقد",
                     emphasis: "name",

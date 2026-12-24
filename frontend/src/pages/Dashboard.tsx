@@ -13,7 +13,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { Link } from "react-router-dom";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { EmptyState } from "../components/EmptyState";
 import { Button } from "../components/Button";
 
@@ -624,28 +624,36 @@ export default function DashboardPage() {
                 ) : data.topProducts.length === 0 ? (
                   <EmptyState title="لا توجد مبيعات مرحّلة في هذا الشهر." />
                 ) : (
-                  <div className="table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>المنتج</th>
-                          <th className="dash-num">الكمية</th>
-                          <th className="dash-num">الإيراد</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.topProducts.map((r) => (
-                          <tr key={r.product_name}>
-                            <td style={{ fontWeight: 600 }}>{r.product_name}</td>
-                            <td className="dash-num">
-                              {num(r.quantity).toLocaleString("en-US")}
-                            </td>
-                            <td className="dash-num">{fmtMoney(r.revenue)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <DataTable
+                    tableClassName="table--mobile-cards"
+                    searchable={false}
+                    rowKey={(r) => r.product_name}
+                    rows={data.topProducts}
+                    columns={[
+                      {
+                        key: "product",
+                        header: "المنتج",
+                        text: true,
+                        render: (r) => <strong>{r.product_name}</strong>,
+                      },
+                      {
+                        key: "quantity",
+                        header: "الكمية",
+                        align: "end",
+                        numeric: true,
+                        width: "7rem",
+                        render: (r) => num(r.quantity).toLocaleString("en-US"),
+                      },
+                      {
+                        key: "revenue",
+                        header: "الإيراد",
+                        align: "end",
+                        numeric: true,
+                        width: "9rem",
+                        render: (r) => fmtMoney(r.revenue),
+                      },
+                    ]}
+                  />
                 )}
               </Card>
             )}
@@ -725,46 +733,67 @@ export default function DashboardPage() {
                 <EmptyState title="لا توجد أصناف عند حد إعادة الطلب أو دونه." />
               ) : (
                 <>
-                  <div className="table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>المنتج</th>
-                          <th>الفرع</th>
-                          {showWarehouseColumn && <th>المخزن</th>}
-                          <th className="dash-num">كمية المخزن</th>
-                          <th className="dash-num">إجمالي الفرع</th>
-                          <th className="dash-num">حد إعادة الطلب</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.lowStock.slice(0, 10).map((r) => (
-                          <tr key={`${r.product_id ?? r.product_name}-${r.branch_id ?? ""}-${r.warehouse_id ?? "none"}`}>
-                            <td style={{ fontWeight: 600 }}>{r.product_name}</td>
-                            <td className="muted">{r.branch_name ?? "—"}</td>
-                            {showWarehouseColumn && (
-                              <td className="muted">
-                                {r.warehouse_name}
-                                {r.warehouse_name && r.warehouse_code ? ` (${r.warehouse_code})` : ""}
-                              </td>
-                            )}
-                            <td className="dash-num">
-                              {num(r.quantity).toLocaleString("en-US")}
-                            </td>
-                            <td
-                              className="dash-num"
-                              style={{ color: "#dc2626", fontWeight: 700 }}
-                            >
-                              {num(r.branch_quantity ?? r.quantity).toLocaleString("en-US")}
-                            </td>
-                            <td className="dash-num">
-                              {num(r.reorder_level).toLocaleString("en-US")}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <DataTable
+                    tableClassName="table--mobile-cards"
+                    searchable={false}
+                    rowKey={(r) => `${r.product_id ?? r.product_name}-${r.branch_id ?? ""}-${r.warehouse_id ?? "none"}`}
+                    rows={data.lowStock.slice(0, 10)}
+                    columns={[
+                      {
+                        key: "product",
+                        header: "المنتج",
+                        text: true,
+                        render: (r) => <strong>{r.product_name}</strong>,
+                      },
+                      {
+                        key: "branch",
+                        header: "الفرع",
+                        width: "9rem",
+                        render: (r) => r.branch_name ?? "—",
+                      },
+                      ...(showWarehouseColumn
+                        ? [
+                            {
+                              key: "warehouse",
+                              header: "المخزن",
+                              text: true,
+                              render: (r: StockReportRow) =>
+                                `${r.warehouse_name ?? ""}${
+                                  r.warehouse_name && r.warehouse_code ? ` (${r.warehouse_code})` : ""
+                                }`,
+                            },
+                          ]
+                        : []),
+                      {
+                        key: "quantity",
+                        header: "كمية المخزن",
+                        align: "end",
+                        numeric: true,
+                        width: "7.5rem",
+                        render: (r) => num(r.quantity).toLocaleString("en-US"),
+                      },
+                      {
+                        key: "branch_quantity",
+                        header: "إجمالي الفرع",
+                        align: "end",
+                        numeric: true,
+                        width: "8rem",
+                        render: (r) => (
+                          <span style={{ color: "#dc2626", fontWeight: 700 }}>
+                            {num(r.branch_quantity ?? r.quantity).toLocaleString("en-US")}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: "reorder_level",
+                        header: "حد إعادة الطلب",
+                        align: "end",
+                        numeric: true,
+                        width: "8.5rem",
+                        render: (r) => num(r.reorder_level).toLocaleString("en-US"),
+                      },
+                    ]}
+                  />
                   {data.lowStock.length > 10 && (
                     <p className="muted">
                       + {data.lowStock.length - 10} صنف آخر منخفض.

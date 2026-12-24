@@ -1939,9 +1939,7 @@ export default function InvoicesPage() {
                                                     )}
                                                   <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
                                                   >
-                                                    {expandedId === inv.id
-                                                      ? "إخفاء التفاصيل"
-                                                      : "التفاصيل"}
+                                                    {expandedId === inv.id ? "إخفاء" : "التفاصيل"}
                                                   </Button>
                                                 </>
                                               }

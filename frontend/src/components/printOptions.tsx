@@ -55,54 +55,86 @@ export function usePrintOptions(docType: string, userId?: number | string) {
   return { options, setOptions, saveDefault };
 }
 
+/** الخيارات التي تؤثر فعلًا في التقرير المعروض — تُخفى البقية فلا يظهر
+ *  للمستخدم مفتاح لا يغيّر شيئًا في شاشته ولا في ورقته. */
+export interface PrintControls {
+  detail?: boolean;
+  columns?: boolean;
+  zeros?: boolean;
+  signatures?: boolean;
+}
+
+const ALL_CONTROLS: Required<PrintControls> = {
+  detail: true,
+  columns: true,
+  zeros: true,
+  signatures: true,
+};
+
+/**
+ * شريط خيارات التقرير — يعيش على شاشة التقرير نفسها فوق النتيجة، فيرى
+ * المستخدم أثر كل اختيار فورًا، ويطبع زر «طباعة» ما يراه بلا نافذة إعدادات.
+ */
 export function PrintOptionsBar({
   options,
   onChange,
   onSaveDefault,
+  controls = ALL_CONTROLS,
 }: {
   options: PrintOptions;
   onChange: (next: PrintOptions) => void;
   onSaveDefault: () => void;
+  controls?: PrintControls;
 }) {
+  const show = { ...ALL_CONTROLS, ...controls };
+  if (!show.detail && !show.columns && !show.zeros && !show.signatures) return null;
   return (
-    <div className="print-options" role="group" aria-label="خيارات الورقة">
-      <label className="field">
-        <span>مستوى التفصيل</span>
-        <select
-          value={options.detail}
-          onChange={(e) => onChange({ ...options, detail: e.target.value as PrintDetail })}
-        >
-          <option value="totals">إجماليات المجموعات</option>
-          <option value="lines">بنود</option>
-          <option value="lines_codes">بنود + أكواد الحسابات</option>
-        </select>
-      </label>
-      <label className="field">
-        <span>الأعمدة</span>
-        <select
-          value={options.columns}
-          onChange={(e) => onChange({ ...options, columns: e.target.value as PrintColumns })}
-        >
-          <option value="debit_credit">مدين + دائن + رصيد</option>
-          <option value="balance">رصيد فقط</option>
-        </select>
-      </label>
-      <label className="field checkbox-field">
-        <input
-          type="checkbox"
-          checked={options.showZeros}
-          onChange={(e) => onChange({ ...options, showZeros: e.target.checked })}
-        />
-        <span>إظهار الحسابات الصفرية</span>
-      </label>
-      <label className="field checkbox-field">
-        <input
-          type="checkbox"
-          checked={options.signatures}
-          onChange={(e) => onChange({ ...options, signatures: e.target.checked })}
-        />
-        <span>التوقيعات</span>
-      </label>
+    <div className="print-options" role="group" aria-label="خيارات التقرير">
+      {show.detail && (
+        <label className="field">
+          <span>مستوى التفصيل</span>
+          <select
+            value={options.detail}
+            onChange={(e) => onChange({ ...options, detail: e.target.value as PrintDetail })}
+          >
+            <option value="totals">إجماليات المجموعات</option>
+            <option value="lines">بنود</option>
+            <option value="lines_codes">بنود + أكواد الحسابات</option>
+          </select>
+        </label>
+      )}
+      {show.columns && (
+        <label className="field">
+          <span>الأعمدة</span>
+          <select
+            value={options.columns}
+            onChange={(e) => onChange({ ...options, columns: e.target.value as PrintColumns })}
+          >
+            <option value="debit_credit">مدين + دائن + رصيد</option>
+            <option value="balance">رصيد فقط</option>
+          </select>
+        </label>
+      )}
+      {show.zeros && (
+        <label className="field checkbox-field">
+          <input
+            type="checkbox"
+            checked={options.showZeros}
+            onChange={(e) => onChange({ ...options, showZeros: e.target.checked })}
+          />
+          <span>إظهار الحسابات الصفرية</span>
+        </label>
+      )}
+      {show.signatures && (
+        <label className="field checkbox-field">
+          <input
+            type="checkbox"
+            checked={options.signatures}
+            onChange={(e) => onChange({ ...options, signatures: e.target.checked })}
+          />
+          <span>التوقيعات</span>
+        </label>
+      )}
       <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onSaveDefault}>
         احفظ كافتراضي
       </button>

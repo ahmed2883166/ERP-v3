@@ -226,7 +226,7 @@ interface PrintPreviewProps {
 }
 
 /** يضبط @page للمقاس المطلوب وقت الطباعة، ويُزيله عند الإغلاق. */
-function usePaperRule(paper: PrintPaper) {
+export function usePaperRule(paper: PrintPaper) {
   useEffect(() => {
     const style = document.createElement("style");
     style.id = "print-paper-rule";

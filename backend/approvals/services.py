@@ -618,13 +618,22 @@ def assert_branch_scope_for_decision(req, user, doc=None):
     الحارس هنا في الخدمة لا في العرض وحده: كان في `approvals/views.py`
     فقط، فأي مسار آخر ينادي الخدمة (أمر إداري، سكربت، إجراء جماعي جديد)
     يتجاوزه — نفس قاعدة `assert_document_branch` في بقية الموديولات.
+
+    مستند غير موجود لا حكم له هنا: الدالة ترجع بلا اعتراض (كما كان حارس
+    العرض يفعل). مسار الاعتماد يرفضه بعدها بـ«المستند غير موجود» عند حلّ
+    المستند أصلًا، والرفض لا يعتمد مالًا ولا يمرّر شيئًا — فلا معنى لحجب
+    قرار بسبب مستند لا وجود له، وحجب `reject` هنا كان يمنع إغلاق طلب
+    معلّق على مستند محذوف.
     """
     from rest_framework.exceptions import PermissionDenied
 
     from core.permissions import can_view_all_branches
 
     if doc is None:
-        doc, _snapshot, _total, _pct, _amount = resolve_document(req.company, req.doc_type, req.document_id)
+        try:
+            doc, _snapshot, _total, _pct, _amount = resolve_document(req.company, req.doc_type, req.document_id)
+        except ValueError:
+            return
     if document_branch(doc, req.doc_type) is not None:
         return
     if can_view_all_branches(user, req.company):

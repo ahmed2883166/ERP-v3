@@ -386,6 +386,80 @@ def _unified_aging(payload):
     return Document(title="أعمار موحدة (عملاء وموردون) — تسوية 1100/2000", sections=[settlement, table])
 
 
+def _aging_side_totals(side):
+    """إجماليات جدول جانب: شرائحه من `buckets` كما وردت، والإجمالي كما ورد."""
+    totals = {row.get("key"): row.get("total") for row in side.get("buckets") or []}
+    totals["total"] = side.get("total")
+    return totals
+
+
+def _custody_petty_cash_aging(payload):
+    """أعمار العهد والنثريات: تسوية 1160/1020 أولًا ثم جدول لكل جانب."""
+    settlement_rows = []
+    for side in payload.get("sides") or []:
+        block = side.get("settlement") or {}
+        settlement_rows.append(
+            {
+                "label": f"{side.get('title')} — حساب {block.get('account_code')} ({block.get('direction')})",
+                "value": block.get("ledger_balance"),
+            }
+        )
+        settlement_rows.append({"label": "  الدفتري الفرعي (المستندات)", "value": block.get("subledger_total")})
+        settlement_rows.append({"label": "  غير مُوزَّع", "value": block.get("unallocated")})
+    settlement = Section(
+        title="تسوية الحسابين الرقابيين 1160/1020",
+        columns=[_text("label", "البند"), Column("value", "القيمة", AUTO)],
+        rows=settlement_rows,
+    )
+    bucket_labels = (
+        ("current", "حتى تاريخه"),
+        ("1_30", "1-30 يوم"),
+        ("31_60", "31-60 يوم"),
+        ("61_90", "61-90 يوم"),
+        ("over_90", "أكثر من 90 يومًا"),
+    )
+    sides = {side.get("key"): side for side in payload.get("sides") or []}
+    custody = sides.get("custody") or {}
+    custody_columns = [
+        _text("employee_name", "الموظف"),
+        _int("document", "رقم العهدة"),
+        _date("document_date", "تاريخ الصرف"),
+        _int("days", "العمر (يوم)"),
+    ]
+    custody_columns += [_money(key, label) for key, label in bucket_labels]
+    custody_columns += [_money("amount", "مبلغ العهدة"), _money("settled", "المسوَّى"), _money("total", "المتبقي")]
+    custody_table = Section(
+        title="أعمار العهد (عهد الموظفين) — 1160",
+        columns=custody_columns,
+        rows=list(custody.get("rows") or []),
+        totals=_aging_side_totals(custody),
+    )
+    petty = sides.get("petty_cash") or {}
+    petty_columns = [
+        _text("name", "الصندوق"),
+        _text("code", "الكود"),
+        _text("custodian_name", "أمين الصندوق"),
+        _date("document_date", "آخر تمويل/تعبئة"),
+        _int("days", "العمر (يوم)"),
+    ]
+    petty_columns += [_money(key, label) for key, label in bucket_labels]
+    petty_columns += [
+        _money("approved_amount", "المبلغ المعتمد"),
+        _money("consumed", "المستهلك"),
+        _money("total", "الرصيد"),
+    ]
+    petty_table = Section(
+        title="أعمار صناديق النثريات — 1020",
+        columns=petty_columns,
+        rows=list(petty.get("rows") or []),
+        totals=_aging_side_totals(petty),
+    )
+    return Document(
+        title="أعمار العهد والنثريات — تسوية 1160/1020",
+        sections=[settlement, custody_table, petty_table],
+    )
+
+
 def _ap_aging(payload):
     return _aging(payload, "suppliers", "supplier_name", "المورّد", "أعمار الذمم الدائنة (الموردون)")
 
@@ -1764,6 +1838,7 @@ REPORT_SPECS = {
     "ar-aging": ("أعمار الذمم المدينة", _ar_aging),
     "ap-aging": ("أعمار الذمم الدائنة", _ap_aging),
     "unified-aging": ("أعمار موحدة (عملاء وموردون) — تسوية 1100/2000", _unified_aging),
+    "custody-petty-cash-aging": ("أعمار العهد والنثريات — تسوية 1160/1020", _custody_petty_cash_aging),
     "period-depreciation": ("إهلاك الفترة ومطابقة 1400/1410", _period_depreciation),
     "activity-profitability": ("ربحية النشاط الموحدة", _activity_profitability),
     "as-of-snapshot": ("لقطة بتاريخ", _as_of_snapshot),

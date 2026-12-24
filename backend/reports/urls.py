@@ -23,12 +23,14 @@ from .views import (
     PeriodComparisonView,
     PatientStatementView,
     PayrollTaxView,
+    PeriodDepreciationView,
     PurchaseByProductView,
     PurchaseBySupplierView,
     ProjectProfitabilityView,
     PurchaseOnTimeDeliveryView,
     PurchasePriceVarianceView,
     RatiosView,
+    ReorderSuggestionsView,
     SalesByCustomerView,
     SalesByInvoiceView,
     SalesByPeriodView,
@@ -40,6 +42,7 @@ from .views import (
     StockReportView,
     TopSuppliersView,
     TrialBalanceComparisonView,
+    UnifiedAgingView,
     WorkingCapitalView,
 )
 
@@ -51,6 +54,12 @@ urlpatterns = [
     path("equity-statement/", EquityStatementView.as_view(), name="equity-statement"),
     path("ar-aging/", ArAgingView.as_view(), name="ar-aging"),
     path("ap-aging/", ApAgingView.as_view(), name="ap-aging"),
+    path("unified-aging/", UnifiedAgingView.as_view(), name="unified-aging"),
+    path(
+        "period-depreciation/",
+        PeriodDepreciationView.as_view(),
+        name="period-depreciation",
+    ),
     path(
         "medical-receivables-aging/",
         MedicalReceivablesAgingView.as_view(),
@@ -62,6 +71,11 @@ urlpatterns = [
     path("sales-by-period/", SalesByPeriodView.as_view(), name="sales-by-period"),
     path("stock/", StockReportView.as_view(), name="stock-report"),
     path("dead-stock/", DeadStockView.as_view(), name="dead-stock"),
+    path(
+        "reorder-suggestions/",
+        ReorderSuggestionsView.as_view(),
+        name="reorder-suggestions",
+    ),
     path(
         "inventory-turnover/",
         InventoryTurnoverView.as_view(),

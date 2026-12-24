@@ -339,6 +339,39 @@ class ArAgingView(_ReportView):
         return self._respond(request, "ar-aging", payload)
 
 
+class UnifiedAgingView(_ReportView):
+    """أعمار موحدة — العملاء والموردون بسطر تسوية 1100/2000.
+
+    كل جانب يعرض شرائحه وصافيه كما في تقريره المستقل، ثم سطر «غير
+    مُوزَّع» يربط الدفتري الفرعي برصيد الحساب الرقابي في الدفتر، فمجموع
+    الجانب = رصيد الحساب بالقرش. الفرق يُعرض ولا يُسوّى (قرار معتمد).
+    """
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
+        if as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.unified_aging(company, as_of, branch=self._branch(request))
+        return self._respond(request, "unified-aging", payload)
+
+
+class PeriodDepreciationView(_ReportView):
+    """إهلاك الفترة ومطابقة 1400/1410 مع سجل الأصول — قراءة فقط."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.period_depreciation(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "period-depreciation", payload)
+
+
 class MedicalReceivablesAgingView(_ReportView):
     """أعمار ذمم المرضى وشركات التأمين — مكمّل لأعمار ذمم العملاء."""
 
@@ -424,7 +457,7 @@ class SalesByInvoiceView(_ReportView):
         if err:
             return err
         payload = services.sales_by_invoice(company, date_from, date_to, branch=self._branch(request))
-        return Response(payload)
+        return self._respond(request, "sales-by-invoice", payload)
 
 
 class SalesByPeriodView(_ReportView):
@@ -467,6 +500,32 @@ class StockReportView(_ReportView):
             company, branch_id=branch.pk if branch else None, with_cost=with_cost, as_of=as_of
         )
         return self._respond(request, "stock", payload)
+
+
+class ReorderSuggestionsView(_ReportView):
+    """كمية الطلب المقترحة — صف واحد لكل (صنف، فرع) تحت حد الطلب."""
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        branch = self._branch(request)
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = _parse_date(raw_as_of, None)
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        from permissions.services import user_has_permission_in_request
+
+        with_cost = user_has_permission_in_request(request, company, "retail", "view_cost")
+        payload = services.reorder_suggestions_report(
+            company,
+            branch_id=branch.pk if branch else None,
+            with_cost=with_cost,
+            as_of=as_of,
+        )
+        return self._respond(request, "reorder-suggestions", payload)
 
 
 class DeadStockView(_ReportView):

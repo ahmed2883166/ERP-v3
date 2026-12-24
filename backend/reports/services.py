@@ -2322,33 +2322,8 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
         """
         if "sub2000" in cache:
             return cache["sub2000"]
-        from contracting.models import SubcontractorCertificate, SubcontractorPayment
-
-        cert_ids = [
-            str(pk)
-            for pk in SubcontractorCertificate.objects.filter(contract__company=company).values_list("pk", flat=True)
-        ]
-        pay_ids = [
-            str(pk)
-            for pk in SubcontractorPayment.objects.filter(contract__company=company).values_list("pk", flat=True)
-        ]
-        total = Decimal("0")
-        if cert_ids or pay_ids:
-            lines = JournalLine.objects.filter(
-                entry__company=company,
-                entry__status__in=EFFECTIVE_STATUSES,
-                entry__entry_date__lte=as_of_date,
-                account__code="2000",
-            ).filter(
-                Q(entry__source_type="subcontractor_certificate", entry__source_id__in=cert_ids)
-                | Q(entry__source_type__startswith="subcontractor_payment", entry__source_id__in=pay_ids)
-            )
-            if branch is not None:
-                lines = lines.filter(entry__branch=branch)
-            agg = lines.aggregate(debit=Sum("debit"), credit=Sum("credit"))
-            total = (agg["credit"] or Decimal("0")) - (agg["debit"] or Decimal("0"))
-        cache["sub2000"] = total
-        return total
+        cache["sub2000"] = _subcontractor_2000_balance(company, as_of_date, branch=branch)
+        return cache["sub2000"]
 
     known = {
         "1100": (
@@ -2417,6 +2392,181 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
         "gap_count": len(gaps),
         "gap_total": str(_dec(sum((Decimal(r["difference"]) for r in gaps), Decimal("0")))),
         "unmapped_count": len([r for r in rows if r["status"] == "بلا دفتر فرعي"]),
+    }
+
+
+def _subcontractor_2000_balance(company, as_of_date, branch=None) -> Decimal:
+    """رصيد 2000 المنسوب لشهادات/دفعات مقاولي الباطن حتى التاريخ (دائن موجب).
+
+    مشترك بين «الأرصدة الرقابية بلا تفصيل» و«الأعمار الموحدة»: الأساس
+    واحد، فلا يظهر فرق في تقرير ويختفي في الآخر.
+    """
+    from contracting.models import SubcontractorCertificate, SubcontractorPayment
+
+    cert_ids = [
+        str(pk)
+        for pk in SubcontractorCertificate.objects.filter(contract__company=company).values_list("pk", flat=True)
+    ]
+    pay_ids = [
+        str(pk) for pk in SubcontractorPayment.objects.filter(contract__company=company).values_list("pk", flat=True)
+    ]
+    if not cert_ids and not pay_ids:
+        return Decimal("0")
+    lines = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        entry__entry_date__lte=as_of_date,
+        account__code="2000",
+    ).filter(
+        Q(entry__source_type="subcontractor_certificate", entry__source_id__in=cert_ids)
+        | Q(entry__source_type__startswith="subcontractor_payment", entry__source_id__in=pay_ids)
+    )
+    if branch is not None:
+        lines = lines.filter(entry__branch=branch)
+    agg = lines.aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    return (agg["credit"] or Decimal("0")) - (agg["debit"] or Decimal("0"))
+
+
+def unified_aging(company, as_of_date, branch=None) -> dict:
+    """أعمار موحدة: العملاء والموردون في تقرير واحد بسطر تسوية 1100/2000.
+
+    كل جانب يعرض أعماره كما يعرضها تقريره المستقل، ثم سطر «غير مُوزَّع»
+    يربط الدفتري الفرعي برصيد الحساب الرقابي في الدفتر، فمجموع الجانب =
+    رصيد الحساب **بالقرش**. الفرق يُعرض ولا يُسوّى (قرار معتمد): قد يكون
+    ذمة بلا مستند، أو ذمة نشاط آخر (مرضى/باطن)، والسبب مكتوب في `basis`.
+
+    الاتجاه صريح: جانب العملاء مدين وجانب الموردين دائن، ورصيد الدفتر
+    يُعرض أيضًا مدينًا/دائنًا كما في ميزان المراجعة.
+    """
+    from core.activity_scope import company_has_activity
+
+    def _dec(value):
+        return Decimal(str(value)).quantize(CENT)
+
+    ar = ar_aging(company, as_of_date, branch=branch)
+    ap = ap_aging(company, as_of_date, branch=branch)
+    # ذمم المرضى تدخل 1100 (حصة المريض) و1120 (حصة التأمين): إغفالها في
+    # شركة طبية يجعل فرق التسوية وهميًا والدفتر سليمًا.
+    medical = (
+        medical_receivables_aging(company, as_of_date, branch=branch)
+        if company_has_activity(company, "medical")
+        else None
+    )
+    subcontractor_2000 = _subcontractor_2000_balance(company, as_of_date, branch=branch)
+
+    ar_net = _dec(ar["net_total"])
+    ap_net = _dec(ap["net_total"])
+    patient_net = Decimal("0")
+    if medical is not None:
+        patient_net = _dec(medical["patient_total"]) - _dec(medical.get("patient_advances", "0"))
+
+    ledger = {}
+    for row in trial_balance(company, date_to=as_of_date, branch=branch)["rows"]:
+        if row["code"] in ("1100", "2000"):
+            ledger[row["code"]] = _dec(row["closing_balance"])
+
+    def _rows(rows, side, id_key, name_key):
+        return [
+            {
+                "side": side,
+                "partner_id": row[id_key],
+                "partner_name": row[name_key],
+                "current": row["current"],
+                "1_30": row["1_30"],
+                "31_60": row["31_60"],
+                "61_90": row["61_90"],
+                "over_90": row["over_90"],
+                "total": row["total"],
+                "advances": row["advances"],
+                "net_total": row["net_total"],
+                "overdue": row["overdue"],
+            }
+            for row in rows
+        ]
+
+    ar_rows = _rows(ar["customers"], "customer", "customer_id", "customer_name")
+    ap_rows = _rows(ap["suppliers"], "supplier", "supplier_id", "supplier_name")
+
+    def _settlement(code, direction, rows, aging_total, subledger, basis, reason):
+        """سطر تسوية حساب رقابي: الدفتري الفرعي + غير المُوزَّع = رصيد الدفتر."""
+        ledger_debit = ledger.get(code, Decimal("0"))
+        # رصيد الدفتر باتجاه الجانب: العملاء مدين موجب، الموردون دائن موجب.
+        ledger_side = ledger_debit if direction == "debit" else -ledger_debit
+        unallocated = _dec(ledger_side - subledger)
+        return {
+            "account_code": code,
+            "direction": "مدين" if direction == "debit" else "دائن",
+            "direction_key": direction,
+            "rows_total": str(_dec(sum((Decimal(r["net_total"]) for r in rows), Decimal("0")))),
+            "subledger_total": str(_dec(subledger)),
+            "unallocated": str(unallocated),
+            "ledger_balance": str(_dec(ledger_side)),
+            "ledger_debit_balance": str(ledger_debit),
+            "basis": basis,
+            "note": reason if unallocated == Decimal("0") else f"غير مُوزَّع {unallocated} — {reason}",
+            "reconciled": unallocated == Decimal("0"),
+        }
+
+    ar_basis = "أعمار الذمم المدينة (صافي بعد مقدمات العملاء)"
+    if medical is not None:
+        ar_basis += " + ذمم المرضى (صافي بعد فائض السداد)"
+    ar_settlement = _settlement(
+        "1100",
+        "debit",
+        ar_rows,
+        ar_net,
+        ar_net + patient_net,
+        ar_basis,
+        "رصيد 1100 في الدفتر يزيد/ينقص عن الأعمار بقيد مباشر على الحساب بلا مستند",
+    )
+    ap_settlement = _settlement(
+        "2000",
+        "credit",
+        ap_rows,
+        ap_net,
+        ap_net + _dec(subcontractor_2000),
+        "أعمار الموردين (صافي) + مستحق مقاولي الباطن الدفتري",
+        "رصيد 2000 في الدفتر يزيد/ينقص عن الأعمار بقيد مباشر على الحساب بلا مستند",
+    )
+
+    return {
+        "company": company.id,
+        "as_of": str(as_of_date),
+        "bucket_keys": ["current", "1_30", "31_60", "61_90", "over_90"],
+        "rows": ar_rows + ap_rows,
+        "customers": ar_rows,
+        "suppliers": ap_rows,
+        "sides": [
+            {
+                "key": "ar",
+                "title": "الذمم المدينة (العملاء)",
+                "account_code": "1100",
+                "rows": ar_rows,
+                "buckets": ar["buckets"],
+                "total": ar["total"],
+                "advances": ar["advances"],
+                "net_total": ar["net_total"],
+                "overdue": ar["overdue"],
+                "settlement": ar_settlement,
+            },
+            {
+                "key": "ap",
+                "title": "الذمم الدائنة (الموردون)",
+                "account_code": "2000",
+                "rows": ap_rows,
+                "buckets": ap["buckets"],
+                "total": ap["total"],
+                "advances": ap["advances"],
+                "net_total": ap["net_total"],
+                "overdue": ap["overdue"],
+                "settlement": ap_settlement,
+            },
+        ],
+        "settlement": [ar_settlement, ap_settlement],
+        "unallocated_total": str(_dec(Decimal(ar_settlement["unallocated"]) + Decimal(ap_settlement["unallocated"]))),
+        "patient_advances_used": (medical.get("patient_advances") if medical is not None else None),
+        "subcontractor_2000": str(_dec(subcontractor_2000)),
+        "branchless_opening_excluded": ar.get("branchless_opening_excluded"),
     }
 
 
@@ -2870,6 +3020,8 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     # تاريخ سريان الرصيد الافتتاحي وقيمة ما قبل التقرير — استعلامان
     # لكل المورّدين بدل استعلامين لكل مورّد (مرآة ar_aging).
     suppliers = list(Supplier.objects.filter(company=company, pk__in=partner_ids))
+    # قاموس بالكائنات المحمّلة: بحث لكل صف كان N+1 ينمو مع الموردين.
+    suppliers_by_id = {sup.pk: sup for sup in suppliers}
     opening_effective, opening_future_delta = (
         _opening_data_prefetch(
             company,
@@ -3085,7 +3237,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         else:
             bucket = "over_90"
         buckets[bucket] += bal
-        supplier = Supplier.objects.filter(company=company, pk=row["supplier_id"]).first()
+        supplier = suppliers_by_id.get(row["supplier_id"])
         entry = per_supplier.setdefault(
             row["supplier_id"],
             {
@@ -3144,7 +3296,7 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         effective = opening_dates.get(sup_id)
         opening_bucket = _opening_bucket((as_of_date - effective).days if effective is not None else 9999)
         buckets[opening_bucket] += opening
-        supplier = Supplier.objects.filter(company=company, pk=sup_id).first()
+        supplier = suppliers_by_id.get(sup_id)
         entry = per_supplier.setdefault(
             sup_id,
             {
@@ -3197,9 +3349,14 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         if opening < 0:
             per_supplier_advances[sup_id] = per_supplier_advances.get(sup_id, Decimal("0")) - opening
     advances_total = sum(per_supplier_advances.values(), Decimal("0"))
+    # مقدمات موردين قد لا يكونون في القائمة المحمّلة (مورّد بلا فاتورة):
+    # استعلام واحد للمفقودين بدل استعلام لكل مورّد.
+    missing_ids = [sup_id for sup_id in per_supplier_advances if sup_id not in suppliers_by_id]
+    if missing_ids:
+        suppliers_by_id.update({sup.pk: sup for sup in Supplier.objects.filter(company=company, pk__in=missing_ids)})
     for sup_id in per_supplier_advances:
         if sup_id not in per_supplier:
-            supplier = Supplier.objects.filter(company=company, pk=sup_id).first()
+            supplier = suppliers_by_id.get(sup_id)
             per_supplier[sup_id] = {
                 "supplier_id": sup_id,
                 "supplier_name": supplier.name if supplier else "",
@@ -3260,6 +3417,159 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
         "branchless_opening_excluded": (
             _branchless_opening_disclosure(company, "supplier", as_of_date) if branch is not None else None
         ),
+    }
+
+
+def period_depreciation(company, date_from, date_to, branch=None) -> dict:
+    """إهلاك الفترة ومطابقة 1400/1410 مع سجل الأصول.
+
+    صف لكل أصل: تكلفته في السجل، مجمعه الافتتاحي، إهلاك الفترة، مجمعه
+    الختامي، وصافي قيمته الدفترية — ثم مطابقة سجل الأصول مع الحسابين:
+    1400 (تكلفة) و1410 (مجمع). الفرق يُعرض ولا يُسوّى (قرار معتمد):
+    قد يكون أصلاً في الدفتر بلا سجل (أو العكس)، أو إهلاكًا مرحّلًا يدويًا.
+
+    الاستبعادات: الأصل/المكوّن المستبعد **حتى تاريخ التقرير** يخرج من
+    المجمع لأن قيد الاستبعاد أقفل مجمعه في الدفتر — وإلا ظهر فرق وهمي
+    في 1410. وإهلاك الفترة يشمل ما استُبعد داخل الفترة قبل استبعاده.
+    """
+    from assets.models import Asset, AssetDepreciation, AssetDisposal
+
+    def _dec(value):
+        return Decimal(str(value)).quantize(CENT)
+
+    scope = {"company": company}
+    if branch is not None:
+        scope["branch"] = branch
+    assets = list(
+        Asset.objects.filter(**scope).select_related("category").prefetch_related("components").order_by("code", "pk")
+    )
+    empty = {
+        "company": company.id,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "rows": [],
+        "totals": {
+            "cost": "0.00",
+            "opening_accumulated": "0.00",
+            "period_charge": "0.00",
+            "closing_accumulated": "0.00",
+            "net_book_value": "0.00",
+        },
+        "reconciliation": [],
+    }
+    if not assets:
+        return empty
+
+    asset_ids = [asset.pk for asset in assets]
+
+    # استعلام واحد لكل مجموعة: التجميع في القاعدة لا لكل أصل على حدة (N+1).
+    def _sum_by_unit(**filters):
+        rows = (
+            AssetDepreciation.objects.filter(asset_id__in=asset_ids, **filters)
+            .values("asset_id", "component_id")
+            .annotate(total=Sum("amount"))
+        )
+        return {(row["asset_id"], row["component_id"]): row["total"] or Decimal("0") for row in rows}
+
+    period_by_unit = _sum_by_unit(
+        period_date__gte=date_from,
+        period_date__lte=date_to,
+        journal_entry__status__in=EFFECTIVE_STATUSES,
+    )
+    accumulated_by_unit = _sum_by_unit(
+        period_date__lte=date_to,
+        journal_entry__status__in=EFFECTIVE_STATUSES,
+    )
+    # وحدات استُبعدت حتى التاريخ: مجمعها أُقفل في الدفتر بقيد الاستبعاد.
+    disposed_units = {
+        (row["asset_id"], row["component_id"])
+        for row in AssetDisposal.objects.filter(
+            asset_id__in=asset_ids,
+            disposal_date__lte=date_to,
+            reversal_journal__isnull=True,
+        ).values("asset_id", "component_id")
+    }
+    disposed_assets = {
+        asset.pk
+        for asset in assets
+        if asset.status == Asset.Status.DISPOSED and asset.disposed_at is not None and asset.disposed_at <= date_to
+    }
+
+    rows = []
+    for asset in assets:
+        if asset.pk in disposed_assets:
+            # أصل مستبعد قبل تاريخ التقرير: خارج السجل وخارج الدفتر معًا.
+            continue
+        period_charge = sum(
+            (amount for (asset_id, _unit), amount in period_by_unit.items() if asset_id == asset.pk),
+            Decimal("0"),
+        )
+        closing_accumulated = sum(
+            (
+                amount
+                for (asset_id, unit), amount in accumulated_by_unit.items()
+                if asset_id == asset.pk and (asset_id, unit) not in disposed_units
+            ),
+            Decimal("0"),
+        )
+        cost = _dec(asset.original_cost or Decimal("0"))
+        opening_accumulated = _dec(closing_accumulated - period_charge)
+        rows.append(
+            {
+                "asset_id": asset.pk,
+                "code": asset.code,
+                "name": asset.name_ar,
+                "category": asset.category.name_ar if asset.category_id else "",
+                "acquisition_date": str(asset.acquisition_date),
+                "depreciation_start_date": str(asset.depreciation_start_date),
+                "cost": str(cost),
+                "opening_accumulated": str(opening_accumulated),
+                "period_charge": str(_dec(period_charge)),
+                "closing_accumulated": str(_dec(closing_accumulated)),
+                "net_book_value": str(_dec(cost - closing_accumulated)),
+            }
+        )
+
+    totals = {
+        key: str(_dec(sum((Decimal(row[key]) for row in rows), Decimal("0"))))
+        for key in ("cost", "opening_accumulated", "period_charge", "closing_accumulated", "net_book_value")
+    }
+    ledger = {}
+    for row in trial_balance(company, date_to=date_to, branch=branch)["rows"]:
+        if row["code"] in ("1400", "1410"):
+            ledger[row["code"]] = _dec(row["closing_balance"])
+    cost_ledger = ledger.get("1400", Decimal("0"))
+    accum_ledger = -ledger.get("1410", Decimal("0"))
+    reconciliation = [
+        {
+            "account_code": "1400",
+            "label": "تكلفة الأصول الثابتة",
+            "register_total": totals["cost"],
+            "ledger_balance": str(cost_ledger),
+            "difference": str(_dec(cost_ledger - Decimal(totals["cost"]))),
+            "basis": "مجموع تكلفة الأصول في السجل (الأصل + مكوناته النشطة)",
+            "note": "الفرق يعني أصلاً في الدفتر بلا سجل (أو سجلًا بلا قيد اقتناء)",
+        },
+        {
+            "account_code": "1410",
+            "label": "مجمع إهلاك الأصول",
+            "register_total": totals["closing_accumulated"],
+            "ledger_balance": str(accum_ledger),
+            "difference": str(_dec(accum_ledger - Decimal(totals["closing_accumulated"]))),
+            "basis": "مجموع أقساط الإهلاك المرحّلة حتى تاريخ التقرير (بلا وحدات مستبعدة)",
+            "note": "الفرق يعني إهلاكًا مرحّلًا يدويًا أو قيدًا مباشرًا على 1410",
+        },
+    ]
+    for item in reconciliation:
+        item["reconciled"] = Decimal(item["difference"]) == Decimal("0")
+
+    return {
+        **empty,
+        "rows": rows,
+        "totals": totals,
+        "reconciliation": reconciliation,
+        "reconciled": all(item["reconciled"] for item in reconciliation),
+        "difference_total": str(_dec(sum((Decimal(item["difference"]) for item in reconciliation), Decimal("0")))),
     }
 
 
@@ -4885,6 +5195,56 @@ def stock_report(company, branch_id=None, *, with_cost=True, as_of=None, slow_da
         "slow_moving_count": sum(1 for row in rows if row.get("slow_moving")),
         "slow_moving_threshold_days": slow_days,
         "reorder_suggestions": reorder_suggestions,
+        "generated_at": timezone.localtime().isoformat(),
+    }
+
+
+def reorder_suggestions_report(company, *, branch_id=None, with_cost=True, as_of=None) -> dict:
+    """كمية الطلب المقترحة — صف واحد لكل (صنف، فرع) تحت حد الطلب.
+
+    الحساب نفسه في `stock_report` لا نسخة ثانية: هذا التقرير يعيد
+    `reorder_rows` كما هي مع إجمالياتها، فما يظهر هنا هو ما يظهر في
+    تقرير المخزون حرفيًا. الكمية المقترحة ترفع رصيد الفرع إلى حد الطلب،
+    والوارد من أوامر الشراء المعتمدة/الجزئية يُطرح في `net_suggested_quantity`
+    (المسودة والملغاة لا وارد لهما) حتى لا يُطلب صنف وهو في الطريق.
+
+    قيمة الشراء التقديرية = الصافي × سعر شراء الصنف — تُخفي بلا
+    صلاحية retail:view_cost مثل بقية أرقام التكلفة.
+    """
+    stock = stock_report(company, branch_id, with_cost=with_cost, as_of=as_of)
+    rows = [dict(row) for row in stock.get("reorder_rows") or []]
+    prices = (
+        dict(
+            Product.objects.filter(company=company, id__in=[row["product_id"] for row in rows]).values_list(
+                "id", "purchase_price"
+            )
+        )
+        if rows
+        else {}
+    )
+    total_suggested = Decimal("0")
+    total_net = Decimal("0")
+    total_value = Decimal("0")
+    for row in rows:
+        suggested = Decimal(str(row.get("suggested_quantity") or "0"))
+        # تاريخ ماضٍ: الوارد غير معروف (أوامر اليوم ليست تاريخًا)، فالصافي = المقترح.
+        net = suggested if row.get("net_suggested_quantity") is None else Decimal(str(row["net_suggested_quantity"]))
+        price = Decimal(str(prices.get(row["product_id"]) or "0"))
+        value = (net * price).quantize(CENT, rounding=ROUND_HALF_UP)
+        row["purchase_price"] = str(price) if with_cost else None
+        row["estimated_value"] = _money(value) if with_cost else None
+        total_suggested += suggested
+        total_net += net
+        total_value += value
+    return {
+        "company": company.id,
+        "branch_id": branch_id,
+        "as_of": str(as_of) if as_of is not None else None,
+        "rows": rows,
+        "count": len(rows),
+        "total_suggested_quantity": str(total_suggested),
+        "total_net_quantity": str(total_net),
+        "total_estimated_value": _money(total_value) if with_cost else None,
         "generated_at": timezone.localtime().isoformat(),
     }
 

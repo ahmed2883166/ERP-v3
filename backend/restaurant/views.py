@@ -342,7 +342,11 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             date_from=_query_date(request, "date_from"),
             date_to=_query_date(request, "date_to"),
         )
-        return Response(report)
+        # تصدير بنفس نتيجة الشاشة (نفس الفلاتر ونفس نطاق الفرع) — لا مسار موازٍ.
+        from reports.exporting import export_response
+
+        exported = export_response(request, report, "restaurant-activity", company=company, branch=branch)
+        return exported if exported is not None else Response(report)
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):

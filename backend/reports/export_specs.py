@@ -250,6 +250,81 @@ def _ar_aging(payload):
     return _aging(payload, "customers", "customer_name", "العميل", "أعمار الذمم المدينة (العملاء)")
 
 
+def _period_depreciation(payload):
+    """إهلاك الفترة: المطابقة أولًا ثم صف لكل أصل."""
+    reconciliation = Section(
+        title="مطابقة السجل مع 1400/1410",
+        columns=[
+            _text("label", "الحساب"),
+            _money("register_total", "السجل"),
+            _money("ledger_balance", "الدفتر"),
+            _money("difference", "الفرق"),
+            _text("note", "السبب المحتمل"),
+        ],
+        rows=list(payload.get("reconciliation") or []),
+    )
+    table = Section(
+        title="إهلاك الفترة",
+        columns=[
+            _text("code", "الكود"),
+            _text("name", "الأصل"),
+            _text("category", "الفئة"),
+            _money("cost", "التكلفة"),
+            _money("opening_accumulated", "مجمع أول الفترة"),
+            _money("period_charge", "إهلاك الفترة"),
+            _money("closing_accumulated", "مجمع آخر الفترة"),
+            _money("net_book_value", "صافي القيمة"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals=dict(payload.get("totals") or {}),
+    )
+    return Document(title="إهلاك الفترة ومطابقة 1400/1410", sections=[reconciliation, table])
+
+
+def _unified_aging(payload):
+    """أعمار موحدة: تسوية 1100/2000 أولًا ثم صفوف العملاء والموردين."""
+    settlement_rows = []
+    for side in payload.get("sides") or []:
+        block = side.get("settlement") or {}
+        settlement_rows.append(
+            {
+                "label": f"{side.get('title')} — حساب {block.get('account_code')} ({block.get('direction')})",
+                "value": block.get("ledger_balance"),
+            }
+        )
+        settlement_rows.append({"label": "  الدفتري الفرعي (الأعمار)", "value": block.get("subledger_total")})
+        settlement_rows.append({"label": "  غير مُوزَّع", "value": block.get("unallocated")})
+    settlement = Section(
+        title="تسوية الحسابين الرقابيين",
+        columns=[_text("label", "البند"), Column("value", "القيمة", AUTO)],
+        rows=settlement_rows,
+    )
+    bucket_labels = (
+        ("current", "حتى تاريخه"),
+        ("1_30", "1-30 يوم"),
+        ("31_60", "31-60 يوم"),
+        ("61_90", "61-90 يوم"),
+        ("over_90", "أكثر من 90 يومًا"),
+    )
+    columns = [_text("side_label", "الجانب"), _text("partner_name", "الاسم")]
+    columns += [_money(key, label) for key, label in bucket_labels]
+    columns += [
+        _money("total", "الإجمالي"),
+        _money("advances", "السلف"),
+        _money("net_total", "الصافي"),
+        _money("overdue", "المتأخر"),
+    ]
+    rows = []
+    for row in payload.get("rows") or []:
+        rows.append({**row, "side_label": "عميل" if row.get("side") == "customer" else "مورّد"})
+    table = Section(
+        title="أعمار العملاء والموردين",
+        columns=columns,
+        rows=rows,
+    )
+    return Document(title="أعمار موحدة (عملاء وموردون)", sections=[settlement, table])
+
+
 def _ap_aging(payload):
     return _aging(payload, "suppliers", "supplier_name", "المورّد", "أعمار الذمم الدائنة (الموردون)")
 
@@ -302,6 +377,147 @@ def _sales_by_period(payload):
         totals={"total": payload.get("total")},
     )
     return Document(title="المبيعات حسب الفترة", sections=[table])
+
+
+def _sales_by_invoice(payload):
+    """ربحية الفواتير: صافي قبل الضريبة ناقص تكلفة البنود، والهامش."""
+    table = Section(
+        title="ربحية الفواتير",
+        columns=[
+            _text("number", "رقم الفاتورة"),
+            _date("invoice_date", "التاريخ"),
+            _text("customer_name", "العميل"),
+            _money("net_sales", "صافي قبل الضريبة"),
+            _money("tax", "الضريبة"),
+            _money("cogs", "التكلفة"),
+            _money("gross_profit", "إجمالي الربح"),
+            _percent("gross_margin_pct", "هامش الربح %"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={
+            "net_sales": payload.get("total_net_sales"),
+            "cogs": payload.get("total_cogs"),
+            "gross_profit": payload.get("total_gross_profit"),
+        },
+    )
+    return Document(title="ربحية الفواتير", sections=[table])
+
+
+def _reorder_suggestions(payload):
+    """كمية الطلب المقترحة: ما يرفع رصيد الفرع لحد الطلب، والصافي بعد الوارد."""
+    summary = _kv(
+        _pairs(
+            ("عدد الأصناف تحت حد الطلب", payload.get("count")),
+            ("إجمالي الكمية المقترحة", payload.get("total_suggested_quantity")),
+            ("الصافي المطلوب بعد الوارد", payload.get("total_net_quantity")),
+            ("قيمة الشراء التقديرية", payload.get("total_estimated_value")),
+        )
+    )
+    table = Section(
+        title="الأصناف تحت حد الطلب",
+        columns=[
+            _text("product_name", "الصنف"),
+            _text("sku", "الكود"),
+            _text("branch_name", "الفرع"),
+            _number("branch_quantity", "رصيد الفرع"),
+            _number("reorder_level", "حد الطلب"),
+            _number("suggested_quantity", "الكمية المقترحة"),
+            _number("incoming_quantity", "وارد من أوامر شراء"),
+            _number("net_suggested_quantity", "الصافي المطلوب"),
+            _money("purchase_price", "سعر الشراء"),
+            _money("estimated_value", "قيمة الشراء التقديرية"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={
+            "suggested_quantity": payload.get("total_suggested_quantity"),
+            "net_suggested_quantity": payload.get("total_net_quantity"),
+            "estimated_value": payload.get("total_estimated_value"),
+        },
+    )
+    return Document(title="كمية الطلب المقترحة", sections=[summary, table])
+
+
+def _z_report(payload):
+    """إغلاق الوردية (Z): مبيعات اليوم وتحصيله ومرتجعه من نفس أرقام الإقفال."""
+    summary = _kv(
+        _pairs(
+            ("التاريخ", payload.get("date")),
+            ("الفرع", payload.get("branch_name")),
+            ("عدد الفواتير", payload.get("sales_count")),
+            ("إجمالي المبيعات", payload.get("sales_total")),
+            ("الخصم", payload.get("discount_total")),
+            ("الضريبة", payload.get("tax_total")),
+            ("تحصيل نقدي", payload.get("cash_total")),
+            ("تحصيل بنكي", payload.get("bank_total")),
+            ("عدد المرتجعات", payload.get("returns_count")),
+            ("إجمالي المرتجعات", payload.get("returns_total")),
+            ("مرتجع نقدي من الدرج", payload.get("cash_returns")),
+            ("صافي النقدية", payload.get("net_cash")),
+            ("الصافي بعد المرتجعات", payload.get("net_total")),
+        )
+    )
+    return Document(title="تقرير إغلاق الوردية (Z)", sections=[summary])
+
+
+def _restaurant_activity(payload):
+    """نشاط المطعم (إيراد فقط): يومًا بيوم، ومطابقة الأستاذ، ونصيب الأصناف."""
+    summary = _kv(
+        _pairs(
+            ("من تاريخ", payload.get("date_from")),
+            ("إلى تاريخ", payload.get("date_to")),
+            ("أساس التاريخ", "تاريخ الحركة في الدفتر" if payload.get("basis") == "ledger_dates" else None),
+            ("تكلفة البضاعة محتسبة", "نعم" if payload.get("cogs_computed") else "لا"),
+            ("إيراد الأستاذ", (payload.get("ledger") or {}).get("revenue")),
+            ("فرق الإيراد عن الأستاذ", (payload.get("ledger") or {}).get("revenue_difference")),
+            ("ضريبة الأستاذ", (payload.get("ledger") or {}).get("vat")),
+            ("فرق الضريبة عن الأستاذ", (payload.get("ledger") or {}).get("vat_difference")),
+        )
+    )
+    totals = payload.get("totals") or {}
+    days = Section(
+        title="الإيراد يومًا بيوم",
+        columns=[
+            _date("date", "التاريخ"),
+            _int("orders", "عدد الطلبات"),
+            _money("subtotal", "قبل الضريبة"),
+            _money("tax", "الضريبة"),
+            _money("total", "الإجمالي"),
+            _int("returns", "عدد المرتجعات"),
+            _money("returns_total", "المرتجعات"),
+            _int("cancelled", "عدد الملغى"),
+            _money("cancelled_total", "الملغى"),
+            _money("net_subtotal", "صافي قبل الضريبة"),
+            _money("net_tax", "صافي الضريبة"),
+            _money("net_total", "صافي الإيراد"),
+        ],
+        rows=list(payload.get("days") or []),
+        totals={
+            "subtotal": totals.get("subtotal"),
+            "tax": totals.get("tax"),
+            "total": totals.get("total"),
+            "returns_total": totals.get("returns_total"),
+            "cancelled_total": totals.get("cancelled_total"),
+            "net_subtotal": totals.get("net_subtotal"),
+            "net_tax": totals.get("net_tax"),
+            "net_total": totals.get("net_total"),
+        },
+    )
+    categories = Section(
+        title="نصيب التصنيفات",
+        columns=[
+            _text("category", "التصنيف"),
+            _number("quantity", "الكمية"),
+            _money("subtotal", "قبل الضريبة"),
+            _money("tax", "الضريبة"),
+            _text("reduced_by", "مخفَّض بـ"),
+        ],
+        rows=list(payload.get("by_category") or []),
+        totals={"subtotal": totals.get("net_subtotal"), "tax": totals.get("net_tax")},
+    )
+    note = payload.get("cost_note")
+    if note:
+        days.note = str(note)
+    return Document(title="تقرير نشاط المطعم (إيراد)", sections=[summary, days, categories])
 
 
 def _stock(payload):
@@ -1331,9 +1547,13 @@ REPORT_SPECS = {
     "equity-statement": ("قائمة التغيرات في حقوق الملكية", _equity_statement),
     "ar-aging": ("أعمار الذمم المدينة", _ar_aging),
     "ap-aging": ("أعمار الذمم الدائنة", _ap_aging),
+    "unified-aging": ("أعمار موحدة (عملاء وموردون) — تسوية 1100/2000", _unified_aging),
+    "period-depreciation": ("إهلاك الفترة ومطابقة 1400/1410", _period_depreciation),
     "sales-by-product": ("المبيعات حسب الصنف", _sales_by_product),
     "sales-by-customer": ("المبيعات حسب العميل", _sales_by_customer),
     "sales-by-period": ("المبيعات حسب الفترة", _sales_by_period),
+    "sales-by-invoice": ("ربحية الفواتير", _sales_by_invoice),
+    "reorder-suggestions": ("كمية الطلب المقترحة", _reorder_suggestions),
     "stock": ("تقرير المخزون", _stock),
     "dead-stock": ("المخزون الراكد", _dead_stock),
     "inventory-turnover": ("دوران المخزون", _inventory_turnover),
@@ -1359,7 +1579,8 @@ REPORT_SPECS = {
     # تقارير الموديولات — الشكل التلقائي لأنها ليست تقارير مالية موحّدة.
     "budget-report": ("تقرير الموازنة مقابل الفعلي", None),
     "asset-register": ("سجل الأصول الثابتة", None),
-    "z-report": ("تقرير إغلاق الوردية (Z)", None),
+    "z-report": ("تقرير إغلاق الوردية (Z)", _z_report),
+    "restaurant-activity": ("تقرير نشاط المطعم (إيراد)", _restaurant_activity),
     "logistics-reports": ("تقارير النقل", None),
     "logistics-unbilled": ("إيراد النقل غير المفوتر", None),
     "service-reports": ("تقارير الخدمات", None),

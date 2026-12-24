@@ -371,6 +371,9 @@ DEFAULT_CHART = [
     ("4000", "إيرادات المبيعات", ChartOfAccount.Kind.REVENUE),
     ("4100", "إيرادات الخدمات", ChartOfAccount.Kind.REVENUE),
     ("4200", "إيرادات أخرى", ChartOfAccount.Kind.REVENUE),
+    # فائدة تقسيط البيع (بند ٥٣): إيراد تمويل مستقل عن إيراد البيع — يُثبت
+    # عند تحصيل كل قسط، لا مع الفاتورة.
+    ("4230", "إيرادات فوائد التقسيط", ChartOfAccount.Kind.REVENUE),
     ("5000", "تكلفة البضاعة المباعة", ChartOfAccount.Kind.EXPENSE),
     ("5100", "فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     ("5200", "فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
@@ -641,6 +644,7 @@ _KNOWN_ACCOUNTS = {
     "1120": ("ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
     "1125": ("أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
+    "4230": ("إيرادات فوائد التقسيط", ChartOfAccount.Kind.REVENUE),
     "3200": ("أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
     "3210": ("احتياطي إعادة تقييم", ChartOfAccount.Kind.EQUITY),
     "1140": ("ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),

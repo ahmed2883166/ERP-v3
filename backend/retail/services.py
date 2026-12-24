@@ -1514,6 +1514,10 @@ def customer_outstanding(company, customer) -> Decimal:
     # العميل — يُخصم فيظهر المستحق دائنًا كما في ١١٠٠، لا صفرًا.
     pool_leftover = carrying.pop("_pool_leftover", Decimal("0"))
     remaining = sum((rem for _owed, rem, _orig in carrying.values()), Decimal("0"))
+    # مقاصة مبادلة عربية (بند ٥٤): مدين 2000 / دائن 1100 بلا إيصال، فلا
+    # يراها مساعد القيمة الدفترية — تُخصم هنا ليطابق المستحق رصيد 1100.
+    from cartrade.services import tradein_customer_offsets
+
     return (
         (customer.opening_balance or Decimal("0"))
         - opening_consumed
@@ -1521,6 +1525,7 @@ def customer_outstanding(company, customer) -> Decimal:
         - unlinked_returns
         + refund_leftover
         - pool_leftover
+        - tradein_customer_offsets(company, customer)
     ).quantize(CENT, rounding=ROUND_HALF_UP)
 
 

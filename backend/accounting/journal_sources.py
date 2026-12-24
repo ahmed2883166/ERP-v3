@@ -41,6 +41,9 @@ SOURCE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "cartrade_reservation",
             "cartrade_reservation_apply",
             "cartrade_reservation_cancel",
+            "cartrade_installment_charge",
+            "cartrade_installment_interest",
+            "cartrade_tradein_settle",
         ),
     ),
     (
@@ -238,6 +241,9 @@ SOURCE_LABELS: dict[str, str] = {
     "cartrade_reservation": "حجز عربية",
     "cartrade_reservation_apply": "تنفيذ حجز عربية",
     "cartrade_reservation_cancel": "إلغاء حجز عربية",
+    "cartrade_installment_charge": "فوائد تقسيط مستحقة",
+    "cartrade_installment_interest": "تحصيل فائدة قسط",
+    "cartrade_tradein_settle": "مقاصة مبادلة عربية",
     # المشتريات
     "purchase_invoice": "فاتورة شراء",
     "purchase_invoice_line": "بند فاتورة شراء",

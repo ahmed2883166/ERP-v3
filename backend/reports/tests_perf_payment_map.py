@@ -184,7 +184,8 @@ class PaymentMapPrefetchEquivalenceTests(TestCase):
         # 27 = 25 + استعلاما خطاف خصم المطالبة الثابتان (بانيان للخريطة)،
         # ولا يزيدان مع عدد العملاء أو الفواتير. +1 لاستعلام تطبيق عربون حجز
         # العربية (مصدر ذمة ثابت، لا يتبع عدد العملاء ولا الفواتير).
-        self.assertLessEqual(len(ctx.captured_queries), 28, len(ctx.captured_queries))
+        # 29 = 28 + استعلام ثابت واحد لصفوف مقاصة مبادلة العربيات (بند ٥٤).
+        self.assertLessEqual(len(ctx.captured_queries), 29, len(ctx.captured_queries))
         self.assertIn("buckets", report)
         self.assertEqual(len(report["customers"]), 3)
 

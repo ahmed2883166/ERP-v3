@@ -4,9 +4,28 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from core.permissions import CompanyScopedMixin, BranchScopedMixin, branch_from_request, write_branch_from_request
-from .models import Vehicle, VehicleExpense, VehicleReservation
+from decimal import Decimal
+
+from django.utils.dateparse import parse_date
+
+from core.clock import today as clock_today
+from .models import (
+    Vehicle,
+    VehicleExpense,
+    VehicleInstallment,
+    VehicleInstallmentPlan,
+    VehicleReservation,
+    VehicleTradeIn,
+)
 from .serializers import (
     ConvertReservationSerializer,
+    CreateInstallmentPlanSerializer,
+    CreateTradeInSerializer,
+    PayInstallmentSerializer,
+    ReverseTradeInSerializer,
+    VehicleInstallmentPlanSerializer,
+    VehicleInstallmentSerializer,
+    VehicleTradeInSerializer,
     ReceiveSerializer,
     ReserveSerializer,
     SellSerializer,
@@ -49,6 +68,11 @@ class Base(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
         "convert": POST,
         "expired": READ,
         "profitability": READ,
+        "pay": POST,
+        "aging": READ,
+        "due": READ,
+        "overdue": READ,
+        "trade_in_report": READ,
     }
 
     def get_queryset(self):
@@ -257,4 +281,187 @@ class VehicleReservationViewSet(Base):
             self.get_serializer(
                 services.expired_reservations(self.get_company(), branch_from_request(request)), many=True
             ).data
+        )
+
+
+class VehicleInstallmentPlanViewSet(Base):
+    """جداول أقساط بيع العربيات (بند ٥٣) — إنشاء على فاتورة مرحّلة وقراءة."""
+
+    queryset = VehicleInstallmentPlan.objects.select_related("invoice", "customer", "vehicle").all()
+    serializer_class = VehicleInstallmentPlanSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name", "invoice__number"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        status = (self.request.query_params.get("status") or "").strip()
+        if status:
+            if status not in VehicleInstallmentPlan.Status.values:
+                raise ValidationError({"status": "حالة جدول غير معروفة."})
+            qs = qs.filter(status=status)
+        customer = (self.request.query_params.get("customer") or "").strip()
+        if customer.isdigit():
+            qs = qs.filter(customer_id=int(customer))
+        return qs.prefetch_related("installments")
+
+    def create(self, request, *args, **kwargs):
+        s = CreateInstallmentPlanSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        d = dict(s.validated_data)
+        invoice = d.pop("invoice")
+        try:
+            plan = services.create_installment_plan(
+                invoice,
+                user=request.user,
+                branch_scope=write_branch_from_request(request),
+                **d,
+            )
+        except ValueError as e:
+            raise ValidationError({"detail": str(e)}) from e
+        return Response(self.get_serializer(plan).data, status=201)
+
+
+class VehicleInstallmentViewSet(Base):
+    """أقساط العربيات: القائمة والمستحق والمتأخر وسداد القسط (بند ٥٣)."""
+
+    queryset = VehicleInstallment.objects.select_related(
+        "plan__customer", "plan__invoice", "plan__company", "plan__branch"
+    ).all()
+    serializer_class = VehicleInstallmentSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    filter_backends = [SearchFilter]
+    search_fields = ["plan__customer__name", "plan__invoice__number", "plan__number"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        plan = (params.get("plan") or "").strip()
+        if plan.isdigit():
+            qs = qs.filter(plan_id=int(plan))
+        customer = (params.get("customer") or "").strip()
+        if customer.isdigit():
+            qs = qs.filter(plan__customer_id=int(customer))
+        status = (params.get("status") or "").strip()
+        if status:
+            if status not in VehicleInstallment.Status.values:
+                raise ValidationError({"status": "حالة قسط غير معروفة."})
+            qs = qs.filter(status=status)
+        if (params.get("overdue") or "").lower() in ("1", "true", "yes"):
+            qs = qs.filter(status__in=["PENDING", "PARTIAL"], due_date__lt=clock_today())
+        return qs
+
+    @action(detail=True, methods=["post"])
+    def pay(self, request, pk=None):
+        s = PayInstallmentSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        try:
+            payment = services.pay_installment(
+                self.get_object(),
+                user=request.user,
+                branch_scope=write_branch_from_request(request),
+                **s.validated_data,
+            )
+        except ValueError as e:
+            raise ValidationError({"detail": str(e)}) from e
+        installment = payment.installment
+        installment.refresh_from_db()
+        data = self.get_serializer(installment).data
+        data["receipt_number"] = payment.receipt.number if payment.receipt_id else None
+        data["interest_entry"] = (
+            payment.interest_txn.journal_entry.number
+            if payment.interest_txn_id and payment.interest_txn.journal_entry_id
+            else None
+        )
+        return Response(data, status=201)
+
+    @action(detail=False, methods=["get"])
+    @staticmethod
+    def _as_of(request):
+        """تاريخ التقرير من الطلب — نص ISO يُحوَّل تاريخًا، والافتراضي اليوم."""
+        raw = request.query_params.get("as_of")
+        if not raw:
+            return clock_today()
+        parsed = parse_date(raw)
+        if parsed is None:
+            raise ValidationError({"as_of": "تاريخ غير صحيح (YYYY-MM-DD)."})
+        return parsed
+
+    def aging(self, request):
+        return Response(
+            services.installment_aging(self.get_company(), self._as_of(request), branch=branch_from_request(request))
+        )
+
+    @action(detail=False, methods=["get"])
+    def due(self, request):
+        as_of = self._as_of(request)
+        days = request.query_params.get("days") or 30
+        try:
+            days = int(days)
+        except (TypeError, ValueError):
+            raise ValidationError({"days": "عدد الأيام رقم صحيح."}) from None
+        return Response(
+            services.due_installments(self.get_company(), as_of, days=days, branch=branch_from_request(request))
+        )
+
+    @action(detail=False, methods=["get"])
+    def overdue(self, request):
+        as_of = self._as_of(request)
+        rows = services.due_installments(self.get_company(), as_of, days=0, branch=branch_from_request(request))
+        rows["rows"] = [row for row in rows["rows"] if row["days_late"] > 0]
+        rows["total"] = str(sum((Decimal(row["remaining"]) for row in rows["rows"]), Decimal("0")))
+        return Response(rows)
+
+
+class VehicleTradeInViewSet(Base):
+    """مبادلات العربيات (بند ٥٤): إنشاء، عكس، وتقرير التقييم."""
+
+    queryset = VehicleTradeIn.objects.select_related(
+        "customer", "old_vehicle", "new_vehicle", "sale_invoice", "purchase_invoice"
+    ).all()
+    serializer_class = VehicleTradeInSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    filter_backends = [SearchFilter]
+    search_fields = ["old_vehicle__chassis_number", "customer__name", "sale_invoice__number"]
+
+    def create(self, request, *args, **kwargs):
+        s = CreateTradeInSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        d = dict(s.validated_data)
+        invoice = d.pop("sale_invoice")
+        try:
+            doc = services.create_trade_in(
+                invoice,
+                user=request.user,
+                branch_scope=write_branch_from_request(request),
+                **d,
+            )
+        except ValueError as e:
+            raise ValidationError({"detail": str(e)}) from e
+        return Response(self.get_serializer(doc).data, status=201)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        s = ReverseTradeInSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        try:
+            doc = services.reverse_trade_in(
+                self.get_object(),
+                user=request.user,
+                branch_scope=write_branch_from_request(request),
+                **s.validated_data,
+            )
+        except ValueError as e:
+            raise ValidationError({"detail": str(e)}) from e
+        return Response(self.get_serializer(doc).data)
+
+    @action(detail=False, methods=["get"], url_path="report")
+    def trade_in_report(self, request):
+        return Response(
+            services.trade_in_report(
+                self.get_company(),
+                date_from=request.query_params.get("date_from") or None,
+                date_to=request.query_params.get("date_to") or None,
+                branch=branch_from_request(request),
+            )
         )

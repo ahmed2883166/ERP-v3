@@ -244,3 +244,256 @@ class VehicleSupplier(models.Model):
 
     def __str__(self):
         return f"{self.supplier.name} (فرد)"
+
+
+class VehicleInstallmentPlan(NumberedDocumentMixin, models.Model):
+    """جدول أقساط بيع عربية — استحقاق كل قسط وتحصيله وتأخره.
+
+    بند ٥٣: البيع الآجل للعميل كان يمشي ذمة واحدة بلا جدول، فلا يُعرف قسط
+    مستحق ولا متأخر. الفاتورة تبقى كما هي (ذمة 1100 بكامل سعر البيع)، والجدول
+    يقسّمها على تواريخ استحقاق: كل قسط يُحصَّل بإيصال عميل مخصَّص على الفاتورة.
+
+    الفائدة (لو وجدت) ليست إيراد بيع: تُقيَّد عند تحصيل القسط مدين 1100 /
+    دائن 4230 ثم يُقفلها الإيصال نفسه، فلا يبقى في 1100 رصيد فوائد مؤجلة
+    يخالف تقرير الأعمار، ولا يُعجَّل الإيراد قبل استحقاقه.
+    """
+
+    class Status(models.TextChoices):
+        ACTIVE = "ACTIVE", "فعّال"
+        CLOSED = "CLOSED", "مسدد بالكامل"
+        CANCELLED = "CANCELLED", "ملغى"
+
+    class InterestMethod(models.TextChoices):
+        NONE = "NONE", "بدون فائدة"
+        FLAT = "FLAT", "فائدة ثابتة على أصل التمويل"
+        DECLINING = "DECLINING", "فائدة على الرصيد المتناقص"
+
+    company = models.ForeignKey("core.Company", on_delete=models.PROTECT, related_name="cartrade_installment_plans")
+    branch = models.ForeignKey("core.Branch", on_delete=models.PROTECT, related_name="cartrade_installment_plans")
+    invoice = models.OneToOneField(
+        "retail.SalesInvoice", on_delete=models.PROTECT, related_name="cartrade_installment_plan"
+    )
+    customer = models.ForeignKey(
+        "partners.Customer", on_delete=models.PROTECT, related_name="cartrade_installment_plans"
+    )
+    vehicle = models.ForeignKey(
+        Vehicle, on_delete=models.PROTECT, null=True, blank=True, related_name="installment_plans"
+    )
+    number = models.CharField(max_length=32, blank=True)
+    plan_date = models.DateField("تاريخ الجدول")
+    # المقدم المقبوض مع البيع: يُستبعد من أصل التمويل، ويُحصَّل بإيصال مستقل
+    # (أو يكون مقبوضًا مع الفاتورة) — فلا يُطالب به العميل مرتين.
+    down_payment = models.DecimalField(default=Decimal("0"), **MONEY)
+    principal_amount = models.DecimalField("أصل التمويل", **MONEY)
+    finance_charge = models.DecimalField("إجمالي الفائدة", default=Decimal("0"), **MONEY)
+    interest_rate = models.DecimalField("نسبة الفائدة السنوية %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    interest_method = models.CharField(max_length=16, choices=InterestMethod.choices, default=InterestMethod.NONE)
+    installments_count = models.PositiveIntegerField("عدد الأقساط")
+    frequency_months = models.PositiveSmallIntegerField("كل كم شهر", default=1)
+    first_due_date = models.DateField("استحقاق أول قسط")
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.ACTIVE)
+    # قيد إثبات الفائدة كاملة عند إنشاء الجدول: مدين 1100 / دائن 4230.
+    # التحصيل بعدها يقفل الأصل بالتخصيص والفائدة بحركة خزينة على 1100،
+    # فلا يبقى أي جزء من الفائدة دفعة مقدمة عند العميل.
+    charge_entry = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-plan_date", "-id"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(down_payment__gte=0), name="cartrade_plan_down_gte0"),
+            models.CheckConstraint(condition=models.Q(principal_amount__gt=0), name="cartrade_plan_principal_gt0"),
+            models.CheckConstraint(condition=models.Q(finance_charge__gte=0), name="cartrade_plan_charge_gte0"),
+            models.CheckConstraint(condition=models.Q(installments_count__gt=0), name="cartrade_plan_count_gt0"),
+            models.CheckConstraint(condition=models.Q(frequency_months__gt=0), name="cartrade_plan_freq_gt0"),
+        ]
+        indexes = [models.Index(fields=["company", "branch", "status"], name="cartrade_plan_company_idx")]
+
+    def __str__(self):
+        return f"جدول أقساط {self.display_number}"
+
+    @property
+    def total_amount(self):
+        return self.principal_amount + self.finance_charge
+
+    @property
+    def paid_amount(self):
+        return self.installments.aggregate(v=Sum("paid_principal") + Sum("paid_interest"))["v"] or Decimal("0")
+
+    @property
+    def remaining_amount(self):
+        return self.total_amount - self.paid_amount
+
+
+class VehicleInstallment(models.Model):
+    """قسط واحد في جدول أقساط عربية: أصل + فائدة + تاريخ استحقاق."""
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "غير مسدد"
+        PARTIAL = "PARTIAL", "مسدد جزئيًا"
+        PAID = "PAID", "مسدد"
+
+    plan = models.ForeignKey(VehicleInstallmentPlan, on_delete=models.CASCADE, related_name="installments")
+    sequence = models.PositiveIntegerField("تسلسل القسط")
+    due_date = models.DateField("تاريخ الاستحقاق")
+    principal_amount = models.DecimalField("قيمة القسط من الأصل", **MONEY)
+    interest_amount = models.DecimalField("فائدة القسط", default=Decimal("0"), **MONEY)
+    amount = models.DecimalField("إجمالي القسط", **MONEY)
+    paid_principal = models.DecimalField(default=Decimal("0"), **MONEY)
+    paid_interest = models.DecimalField(default=Decimal("0"), **MONEY)
+    paid_at = models.DateField("تاريخ آخر سداد", null=True, blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["plan", "sequence"]
+        constraints = [
+            models.UniqueConstraint(fields=["plan", "sequence"], name="cartrade_installment_seq_uniq"),
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="cartrade_installment_amount_gt0"),
+            models.CheckConstraint(
+                condition=models.Q(paid_principal__gte=0) & models.Q(paid_interest__gte=0),
+                name="cartrade_installment_paid_gte0",
+            ),
+        ]
+
+    def __str__(self):
+        return f"قسط {self.sequence}/{self.plan.installments_count}"
+
+    @property
+    def paid_amount(self):
+        return self.paid_principal + self.paid_interest
+
+    @property
+    def remaining_amount(self):
+        return self.amount - self.paid_amount
+
+    @property
+    def remaining_principal(self):
+        return self.principal_amount - self.paid_principal
+
+    @property
+    def remaining_interest(self):
+        return self.interest_amount - self.paid_interest
+
+    def days_late(self, as_of_date):
+        """أيام التأخير: من تاريخ الاستحقاق لتاريخ التقرير، وصفر قبل الاستحقاق."""
+        if self.remaining_amount <= 0:
+            return 0
+        return max(0, (as_of_date - self.due_date).days)
+
+
+class VehicleInstallmentPayment(models.Model):
+    """سداد قسط: الإيصال الذي حصّل النقد وقيد الفائدة الذي عُجل بالإيصال."""
+
+    installment = models.ForeignKey(VehicleInstallment, on_delete=models.CASCADE, related_name="payments")
+    receipt = models.ForeignKey(
+        "retail.CustomerReceipt", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    # حركة تحصيل فائدة القسط: مدين خزينة / دائن 1100 (الفائدة أُثبتت
+    # كاملة عند إنشاء الجدول، فتحصيلها يقفل حساب العميل فقط).
+    interest_txn = models.ForeignKey(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    treasury_account = models.ForeignKey("treasury.TreasuryAccount", on_delete=models.PROTECT, related_name="+")
+    payment_date = models.DateField("تاريخ السداد")
+    amount = models.DecimalField(**MONEY)
+    principal_amount = models.DecimalField(default=Decimal("0"), **MONEY)
+    interest_amount = models.DecimalField(default=Decimal("0"), **MONEY)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-payment_date", "-id"]
+        constraints = [models.CheckConstraint(condition=models.Q(amount__gt=0), name="cartrade_installment_pay_gt0")]
+
+    def __str__(self):
+        return f"سداد قسط {self.installment_id} — {self.amount}"
+
+
+class VehicleTradeIn(models.Model):
+    """مبادلة: استلام عربية العميل القديمة جزءًا من تمن الجديدة (بند ٥٤).
+
+    القديمة تُشترى بفاتورة شراء من العميل نفسه (مورّد فرد) فتدخل المخزون
+    بتكلفتها وتُصبح قابلة للبيع، وذمتها (2000) تُقاصّ ذمة فاتورة البيع (1100)
+    بقيمة المبادلة. المتبقي في التقييم يُدفع للمرتهن مباشرة (تمويل/رهن) أو
+    يُقيَّد على العميل لو التمويل أكبر من قيمة المبادلة (تمويل سالب).
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey("core.Company", on_delete=models.PROTECT, related_name="cartrade_trade_ins")
+    branch = models.ForeignKey("core.Branch", on_delete=models.PROTECT, related_name="cartrade_trade_ins")
+    sale_invoice = models.OneToOneField(
+        "retail.SalesInvoice", on_delete=models.PROTECT, related_name="cartrade_trade_in"
+    )
+    customer = models.ForeignKey("partners.Customer", on_delete=models.PROTECT, related_name="cartrade_trade_ins")
+    new_vehicle = models.ForeignKey(
+        Vehicle, on_delete=models.PROTECT, null=True, blank=True, related_name="trade_ins_given"
+    )
+    old_vehicle = models.OneToOneField(Vehicle, on_delete=models.PROTECT, related_name="trade_in")
+    appraisal_date = models.DateField("تاريخ التقييم")
+    appraised_value = models.DecimalField("قيمة التقييم", **MONEY)
+    appraiser = models.CharField("المقيّم", max_length=150, blank=True)
+    appraisal_notes = models.TextField("ملاحظات التقييم", blank=True)
+    trade_in_value = models.DecimalField("قيمة المبادلة", **MONEY)
+    # قبول قيمة أعلى من التقييم قرار مدير لا خطأ إدخال: يُسجَّل صراحةً ويُدقَّق.
+    above_appraisal_approved = models.BooleanField("اعتماد قيمة أعلى من التقييم", default=False)
+    # مورّد الفاتورة: العميل نفسه موسومًا كمورّد فرد (بائع العربية القديمة).
+    supplier = models.ForeignKey("partners.Supplier", on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    purchase_invoice = models.ForeignKey(
+        "purchasing.PurchaseInvoice", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    settlement_entry = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    lien_amount = models.DecimalField("تمويل/رهن على القديمة", default=Decimal("0"), **MONEY)
+    lien_holder = models.CharField("جهة التمويل/المرتهن", max_length=200, blank=True)
+    # حركة سداد المرتهن: حركة خزينة واحدة تقفل ذمة شراء القديمة كاملة
+    # وتخصم المطبَّق على فاتورة البيع، وفائض التمويل يُقيَّد على العميل.
+    lien_payment = models.ForeignKey(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.POSTED)
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-appraisal_date", "-id"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(appraised_value__gt=0), name="cartrade_tradein_appraisal_gt0"),
+            models.CheckConstraint(condition=models.Q(trade_in_value__gt=0), name="cartrade_tradein_value_gt0"),
+            models.CheckConstraint(condition=models.Q(lien_amount__gte=0), name="cartrade_tradein_lien_gte0"),
+        ]
+
+    def __str__(self):
+        return f"مبادلة {self.old_vehicle.chassis_number}"
+
+    @property
+    def net_applied(self):
+        """الصافي المخصوم من ذمة فاتورة البيع: قيمة المبادلة ناقص ما دُفع للمرتهن."""
+        return self.trade_in_value - min(self.lien_amount, self.trade_in_value)
+
+    @property
+    def negative_equity(self):
+        """تمويل أكبر من قيمة المبادلة — الفرق يُقيَّد على العميل."""
+        return max(Decimal("0"), self.lien_amount - self.trade_in_value)
+
+    @property
+    def appraisal_variance(self):
+        return self.trade_in_value - self.appraised_value

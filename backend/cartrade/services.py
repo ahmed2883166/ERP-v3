@@ -1445,3 +1445,722 @@ def restore_vehicles_on_return_reversal(sales_return):
             vehicle.save(update_fields=("status", "sale_invoice_line", "updated_at"))
             restored.append(vehicle.pk)
     return restored
+
+
+# ---------------------------------------------------------------------------
+# بند ٥٣: تقسيط بيع العربية للعميل — جدول أقساط على فاتورة البيع.
+#
+# القرار المحاسبي (المعيار المتعارف عليه، «الشركات بتعمله كده»):
+# 1) الإيراد يُثبت عند البيع بسعر البيع كاملًا (استحقاق)، لا عند التحصيل.
+# 2) فائدة التقسيط ليست إيراد بيع: تُثبت إيرادًا على مدة التمويل، وتُقيَّد
+#    عند تحصيل كل قسط (مدين 1100 / دائن 4230) ثم يقفلها الإيصال نفسه —
+#    فلا يبقى في 1100 رصيد فوائد مؤجلة يخالف تقرير الأعمار، ولا يُعجَّل
+#    الإيراد قبل استحقاقه.
+# 3) القسط = أصل + فائدة. الأصل يوزَّع بالتساوي (والباقي قرشيًا على آخر
+#    قسط)، والفائدة إما ثابتة على أصل التمويل (FLAT) أو على الرصيد
+#    المتناقص (DECLINING) — وكلتاهما شائعة في تقسيط السيارات.
+# ---------------------------------------------------------------------------
+INTEREST_INCOME_CODE = "4230"
+
+
+def _add_months(day, months):
+    """إضافة شهور لتاريخ مع ضبط آخر الشهر (٣١ يناير + شهر = آخر فبراير)."""
+    from calendar import monthrange
+
+    index = day.month - 1 + int(months)
+    year = day.year + index // 12
+    month = index % 12 + 1
+    return day.replace(year=year, month=month, day=min(day.day, monthrange(year, month)[1]))
+
+
+def build_installment_schedule(
+    *,
+    principal,
+    finance_charge=0,
+    count,
+    first_due_date,
+    frequency_months=1,
+    interest_rate=0,
+    method="NONE",
+):
+    """بناء جدول الأقساط: [(تاريخ الاستحقاق، أصل، فائدة)] — الباقي قرشيًا على الأخير.
+
+    DECLINING: قسط ثابت (annuity) على الرصيد المتناقص بسعر شهري = السنوي/12.
+    FLAT: إجمالي فائدة معلوم يوزَّع بالتساوي على عدد الأقساط.
+    NONE: أصل بلا فائدة.
+    """
+    principal = money(principal)
+    count = int(count)
+    if principal <= 0:
+        raise ValueError("أصل التمويل يجب أن يكون أكبر من صفر.")
+    if count <= 0:
+        raise ValueError("عدد الأقساط يجب أن يكون أكبر من صفر.")
+    if int(frequency_months or 1) <= 0:
+        raise ValueError("دورية القسط يجب أن تكون شهرًا أو أكثر.")
+    method = str(method or "NONE").upper()
+    rate = Decimal(str(interest_rate or 0))
+    if rate < 0:
+        raise ValueError("نسبة الفائدة لا تكون سالبة.")
+    if method == "DECLINING":
+        monthly = rate / Decimal("100") / Decimal("12")
+        if monthly > 0:
+            growth = (Decimal("1") + monthly) ** count
+            payment = principal * monthly * growth / (growth - Decimal("1"))
+        else:
+            payment = principal / Decimal(count)
+        rows = []
+        balance = principal
+        for index in range(count):
+            interest = money(balance * monthly)
+            if index == count - 1:
+                part = balance
+                interest = money(balance * monthly)
+            else:
+                part = money(payment - interest)
+                if part > balance:
+                    part = balance
+            rows.append([part, interest])
+            balance -= part
+        # تسوية القرش الأخير: أي فرق في الأصل يُحمَّل على آخر قسط.
+        diff = principal - sum((row[0] for row in rows), Decimal("0"))
+        rows[-1][0] += diff
+    else:
+        charge = money(finance_charge)
+        if charge < 0:
+            raise ValueError("إجمالي الفائدة لا يكون سالبًا.")
+        share = money(principal / Decimal(count))
+        parts = [share] * (count - 1)
+        parts.append(principal - sum(parts, Decimal("0")))
+        if charge:
+            each = money(charge / Decimal(count))
+            interests = [each] * (count - 1)
+            interests.append(charge - sum(interests, Decimal("0")))
+        else:
+            interests = [Decimal("0")] * count
+        rows = [[parts[i], interests[i]] for i in range(count)]
+    schedule = []
+    for index, (part, interest) in enumerate(rows):
+        due = _add_months(first_due_date, index * int(frequency_months or 1))
+        if part + interest <= 0:
+            raise ValueError("قسط بقيمة صفر — قلّل عدد الأقساط أو ارفع أصل التمويل.")
+        schedule.append((due, money(part), money(interest)))
+    return schedule
+
+
+@transaction.atomic
+def create_installment_plan(
+    invoice,
+    *,
+    installments_count,
+    first_due_date,
+    down_payment=0,
+    finance_charge=0,
+    interest_rate=0,
+    interest_method="NONE",
+    frequency_months=1,
+    vehicle=None,
+    notes="",
+    user=None,
+    branch_scope=None,
+):
+    """جدول أقساط على فاتورة بيع عربية مرحّلة (بند ٥٣)."""
+    from accounting.services import get_or_create_account
+    from retail.models import SalesInvoice
+    from .models import VehicleInstallment, VehicleInstallmentPlan
+
+    inv = (
+        SalesInvoice.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "customer")
+        .get(pk=invoice.pk)
+    )
+    if branch_scope and inv.branch_id != branch_scope.pk:
+        raise ValueError("خارج نطاق فرعك.")
+    if inv.status != SalesInvoice.Status.POSTED:
+        raise ValueError("جدول الأقساط يُبنى على فاتورة بيع مرحّلة فقط.")
+    if inv.payment_method != SalesInvoice.PaymentMethod.CREDIT:
+        raise ValueError("التقسيط للفاتورة الآجلة فقط — الفاتورة النقدية محصّلة بالفعل.")
+    if inv.customer_id is None:
+        raise ValueError("الفاتورة بلا عميل — لا جدول أقساط.")
+    if hasattr(inv, "cartrade_installment_plan"):
+        raise ValueError("للفاتورة جدول أقساط بالفعل — لا يُكرَّر.")
+    down = money(down_payment)
+    if down < 0:
+        raise ValueError("المقدم لا يكون سالبًا.")
+    if down >= inv.total:
+        raise ValueError("المقدم يساوي الفاتورة أو يزيد عنها — لا شيء يُقسَّط.")
+    principal = money(inv.total - down)
+    method = str(interest_method or "NONE").upper()
+    if method not in ("NONE", "FLAT", "DECLINING"):
+        raise ValueError("طريقة فائدة غير معروفة.")
+    if vehicle is not None:
+        check(vehicle, inv.company, "العربية")
+    schedule = build_installment_schedule(
+        principal=principal,
+        finance_charge=finance_charge,
+        count=installments_count,
+        first_due_date=first_due_date,
+        frequency_months=frequency_months,
+        interest_rate=interest_rate,
+        method=method,
+    )
+    plan = VehicleInstallmentPlan(
+        company=inv.company,
+        branch=inv.branch,
+        invoice=inv,
+        customer=inv.customer,
+        vehicle=vehicle,
+        plan_date=inv.invoice_date,
+        down_payment=down,
+        principal_amount=principal,
+        finance_charge=money(sum((row[2] for row in schedule), Decimal("0"))),
+        interest_rate=Decimal(str(interest_rate or 0)),
+        interest_method=method,
+        installments_count=int(installments_count),
+        frequency_months=int(frequency_months or 1),
+        first_due_date=first_due_date,
+        notes=notes,
+        created_by=user,
+    )
+    plan.full_clean()
+    assign_number(plan, "cartrade_installment_counter", "VINST")
+    plan.save()
+    for index, (due, part, interest) in enumerate(schedule, start=1):
+        VehicleInstallment.objects.create(
+            plan=plan,
+            sequence=index,
+            due_date=due,
+            principal_amount=part,
+            interest_amount=interest,
+            amount=money(part + interest),
+        )
+    if plan.finance_charge > 0:
+        # إثبات فائدة التقسيط كاملة عند إنشاء الجدول: مدين 1100 / دائن 4230.
+        # الذمة تحملها مع الأصل، وتُقفل عند تحصيل كل قسط بحركة خزينة.
+        plan.charge_entry = post_journal(
+            company=inv.company,
+            entry_date=plan.plan_date,
+            description=f"فوائد تقسيط مستحقة — جدول {plan.display_number}",
+            lines=[
+                {"account": get_account(inv.company, "1100"), "debit": plan.finance_charge, "credit": Decimal("0")},
+                {
+                    "account": get_or_create_account(inv.company, INTEREST_INCOME_CODE),
+                    "debit": Decimal("0"),
+                    "credit": plan.finance_charge,
+                },
+            ],
+            source_type="cartrade_installment_charge",
+            source_id=str(plan.pk),
+            created_by=user,
+            branch=plan.branch,
+        )
+        plan.save(update_fields=["charge_entry", "updated_at"])
+    audit(plan, user, "post", {"installments": int(installments_count), "principal": str(principal)})
+    return plan
+
+
+@transaction.atomic
+def pay_installment(installment, *, treasury_account, payment_date, amount=None, user=None, branch_scope=None):
+    """تحصيل قسط: إيصال عميل على أصل القسط + حركة خزينة تقفل فائدته.
+
+    الفائدة أُثبتت كاملة عند إنشاء الجدول (مدين 1100 / دائن 4230)، فتحصيل
+    القسط يقفل الجزءين معًا: الأصل بتخصيص الإيصال على الفاتورة، والفائدة
+    بحركة خزينة مدين خزينة / دائن 1100 — فلا يبقى أي جزء من الفائدة دفعة
+    مقدمة عند العميل، والنقد يدخل مرة واحدة بالقسط كاملًا.
+    """
+    from retail.services import create_customer_receipt
+    from .models import VehicleInstallment, VehicleInstallmentPayment
+
+    inst = (
+        VehicleInstallment.objects.select_for_update()
+        .select_related("plan__invoice", "plan__customer", "plan__company", "plan__branch")
+        .get(pk=installment.pk)
+    )
+    plan = inst.plan
+    if branch_scope and plan.branch_id != branch_scope.pk:
+        raise ValueError("خارج نطاق فرعك.")
+    if plan.status == plan.Status.CANCELLED:
+        raise ValueError("جدول الأقساط ملغى.")
+    check(treasury_account, plan.company, "حساب الخزينة")
+    remaining = money(inst.remaining_amount)
+    if remaining <= 0:
+        raise ValueError("القسط مسدد بالفعل.")
+    pay = money(amount if amount is not None else remaining)
+    if pay <= 0:
+        raise ValueError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    if pay > remaining:
+        raise ValueError(f"مبلغ السداد أكبر من متبقي القسط ({remaining}).")
+    # توزيع السداد: الفائدة المتبقية أولًا ثم الأصل — ترتيب السداد المتعارف
+    # عليه في عقود التقسيط (الفائدة عن المدة المنقضية تُستحق قبل الأصل).
+    interest_part = min(pay, money(inst.remaining_interest))
+    principal_part = money(pay - interest_part)
+    payment = VehicleInstallmentPayment.objects.create(
+        installment=inst,
+        treasury_account=treasury_account,
+        payment_date=payment_date,
+        amount=pay,
+        principal_amount=principal_part,
+        interest_amount=interest_part,
+        created_by=user,
+    )
+    if principal_part > 0:
+        payment.receipt = create_customer_receipt(
+            company=plan.company,
+            branch=plan.branch,
+            customer=plan.customer,
+            treasury_account=treasury_account,
+            amount=principal_part,
+            receipt_date=payment_date,
+            notes=f"قسط {inst.sequence} من {plan.installments_count} — جدول {plan.display_number}",
+            allocations=[{"invoice": plan.invoice_id, "amount": principal_part}],
+            created_by=user,
+        )
+    if interest_part > 0:
+        payment.interest_txn = post_treasury_transaction(
+            company=plan.company,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=interest_part,
+            transaction_date=payment_date,
+            description=f"فائدة قسط {inst.sequence} — جدول {plan.display_number}",
+            counterpart_account=get_account(plan.company, "1100"),
+            created_by=user,
+            branch=plan.branch,
+            journal_source_type="cartrade_installment_interest",
+            journal_source_id=str(payment.pk),
+        )
+    payment.save(update_fields=["receipt", "interest_txn"])
+    inst.paid_principal = money(inst.paid_principal + principal_part)
+    inst.paid_interest = money(inst.paid_interest + interest_part)
+    inst.paid_at = payment_date
+    inst.status = inst.Status.PAID if money(inst.remaining_amount) <= 0 else inst.Status.PARTIAL
+    inst.save(update_fields=["paid_principal", "paid_interest", "paid_at", "status", "updated_at"])
+    if not plan.installments.exclude(status=inst.Status.PAID).exists():
+        plan.status = plan.Status.CLOSED
+        plan.save(update_fields=["status", "updated_at"])
+    audit(plan, user, "post", {"installment": inst.sequence, "amount": str(pay)})
+    return payment
+
+
+def installment_aging(company, as_of_date, branch=None):
+    """أعمار الأقساط: أرصدة الأقساط غير المسددة في شرائح التأخير (بند ٥٣)."""
+    from django.db.models import F, Q
+    from .models import VehicleInstallment, VehicleInstallmentPlan
+
+    rows = (
+        VehicleInstallment.objects.filter(
+            plan__company=company,
+            plan__status=VehicleInstallmentPlan.Status.ACTIVE,
+            plan__plan_date__lte=as_of_date,
+            **({"plan__branch": branch} if branch is not None else {}),
+        )
+        .filter(Q(principal_amount__gt=F("paid_principal")) | Q(interest_amount__gt=F("paid_interest")))
+        .select_related("plan__customer", "plan__invoice")
+        .order_by("due_date", "plan_id", "sequence")
+    )
+    buckets = {
+        "current": Decimal("0"),
+        "1_30": Decimal("0"),
+        "31_60": Decimal("0"),
+        "61_90": Decimal("0"),
+        "over_90": Decimal("0"),
+    }
+    out_rows = []
+    per_customer = {}
+    for inst in rows:
+        remaining = money(inst.remaining_amount)
+        if remaining <= 0:
+            continue
+        late = max(0, (as_of_date - inst.due_date).days)
+        bucket = (
+            "current"
+            if late <= 0
+            else ("1_30" if late <= 30 else ("31_60" if late <= 60 else ("61_90" if late <= 90 else "over_90")))
+        )
+        buckets[bucket] += remaining
+        entry = per_customer.setdefault(
+            inst.plan.customer_id,
+            {
+                "customer_id": inst.plan.customer_id,
+                "customer_name": inst.plan.customer.name,
+                "current": Decimal("0"),
+                "1_30": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            },
+        )
+        entry[bucket] += remaining
+        entry["total"] += remaining
+        out_rows.append(
+            {
+                "plan_id": inst.plan_id,
+                "plan_number": inst.plan.display_number,
+                "invoice_id": inst.plan.invoice_id,
+                "invoice_number": inst.plan.invoice.number,
+                "customer_id": inst.plan.customer_id,
+                "customer_name": inst.plan.customer.name,
+                "sequence": inst.sequence,
+                "due_date": inst.due_date.isoformat(),
+                "amount": str(inst.amount),
+                "remaining": str(remaining),
+                "days_late": late,
+                "bucket": bucket,
+            }
+        )
+    return {
+        "as_of": as_of_date.isoformat(),
+        "buckets": {key: str(value) for key, value in buckets.items()},
+        "total": str(sum(buckets.values(), Decimal("0"))),
+        "rows": out_rows,
+        "per_customer": list(per_customer.values()),
+    }
+
+
+def due_installments(company, as_of_date, days=30, branch=None):
+    """الأقساط المستحقة خلال عدد أيام (بما فيها المتأخرة) — للتحصيل (بند ٥٣)."""
+    from django.db.models import F, Q
+    from datetime import timedelta
+    from .models import VehicleInstallment, VehicleInstallmentPlan
+
+    horizon = as_of_date + timedelta(days=int(days))
+    qs = (
+        VehicleInstallment.objects.filter(
+            plan__company=company,
+            plan__status=VehicleInstallmentPlan.Status.ACTIVE,
+            due_date__lte=horizon,
+            **({"plan__branch": branch} if branch is not None else {}),
+        )
+        .filter(Q(principal_amount__gt=F("paid_principal")) | Q(interest_amount__gt=F("paid_interest")))
+        .select_related("plan__customer", "plan__invoice")
+        .order_by("due_date", "plan_id", "sequence")
+    )
+    out = []
+    for inst in qs:
+        remaining = money(inst.remaining_amount)
+        if remaining <= 0:
+            continue
+        out.append(
+            {
+                "plan_id": inst.plan_id,
+                "plan_number": inst.plan.display_number,
+                "invoice_id": inst.plan.invoice_id,
+                "invoice_number": inst.plan.invoice.number,
+                "customer_id": inst.plan.customer_id,
+                "customer_name": inst.plan.customer.name,
+                "sequence": inst.sequence,
+                "due_date": inst.due_date.isoformat(),
+                "amount": str(inst.amount),
+                "remaining": str(remaining),
+                "days_late": max(0, (as_of_date - inst.due_date).days),
+            }
+        )
+    return {
+        "as_of": as_of_date.isoformat(),
+        "days": int(days),
+        "total": str(sum((Decimal(r["remaining"]) for r in out), Decimal("0"))),
+        "rows": out,
+    }
+
+
+# ---------------------------------------------------------------------------
+# بند ٥٤: مبادلة — استلام عربية العميل القديمة جزءًا من تمن الجديدة.
+#
+# القرار المحاسبي (المعيار المتعارف عليه): القديمة تُشترى من العميل بفاتورة
+# شراء (هو مورّد فرد) فتدخل المخزون بتكلفتها وتُصبح قابلة للبيع بسجل عربية
+# كامل؛ وذمتها على 2000 تُقاصّ ذمة فاتورة البيع على 1100 بقيمة المبادلة.
+# الفرق (التمن ناقص المبادلة) يبقى نقدًا أو آجلًا كما تحدده فاتورة البيع.
+# تمويل/رهن على القديمة يُسدَّد للمرتهن من قيمة المبادلة بدفعة مورّد موثقة؛
+# وفائض التمويل فوق قيمة المبادلة (تمويل سالب) يُقيَّد على العميل.
+# ---------------------------------------------------------------------------
+@transaction.atomic
+def create_trade_in(
+    sale_invoice,
+    *,
+    old_vehicle,
+    appraised_value,
+    trade_in_value,
+    appraisal_date,
+    appraiser="",
+    appraisal_notes="",
+    lien_amount=0,
+    lien_holder="",
+    treasury_account=None,
+    notes="",
+    allow_above_appraisal=False,
+    user=None,
+    branch_scope=None,
+):
+    from retail.models import SalesInvoice
+    from .models import VehicleTradeIn
+
+    inv = (
+        SalesInvoice.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "customer")
+        .get(pk=sale_invoice.pk)
+    )
+    if branch_scope and inv.branch_id != branch_scope.pk:
+        raise ValueError("خارج نطاق فرعك.")
+    if inv.status != SalesInvoice.Status.POSTED:
+        raise ValueError("المبادلة تُربط بفاتورة بيع مرحّلة.")
+    if inv.customer_id is None:
+        raise ValueError("فاتورة البيع بلا عميل — لا مبادلة.")
+    old = (
+        Vehicle.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "product")
+        .get(pk=old_vehicle.pk)
+    )
+    scope(old, branch_scope)
+    check(old, inv.company, "العربية القديمة")
+    if old.branch_id != inv.branch_id:
+        raise ValueError("العربية القديمة في فرع آخر — بِع الجديدة من فرعها حتى تبقى حسابات الفرع مطابقة.")
+    if old.status != Vehicle.Status.AVAILABLE:
+        raise ValueError(f"العربية القديمة غير متاحة للاستلام ({old.get_status_display()}).")
+    if old.purchase_invoice_line_id:
+        raise ValueError("العربية القديمة مستلمة بفاتورة شراء بالفعل.")
+    if VehicleTradeIn.objects.filter(old_vehicle=old).exists():
+        raise ValueError("العربية القديمة مسجلة في مبادلة بالفعل.")
+    if VehicleTradeIn.objects.filter(sale_invoice=inv).exists():
+        raise ValueError("لفاتورة البيع مبادلة مسجلة بالفعل — مبادلة واحدة لكل فاتورة.")
+    appraised = money(appraised_value)
+    value = money(trade_in_value)
+    if appraised <= 0:
+        raise ValueError("قيمة التقييم مطلوبة وأكبر من صفر.")
+    if value <= 0:
+        raise ValueError("قيمة المبادلة أكبر من صفر.")
+    if value > appraised and not allow_above_appraisal:
+        raise ValueError(f"قيمة المبادلة ({value}) أعلى من التقييم ({appraised}) — اعتماد القيمة الأعلى قرار مدير.")
+    lien = money(lien_amount)
+    if lien < 0:
+        raise ValueError("تمويل العربية القديمة لا يكون سالبًا.")
+    if lien > 0 and not lien_holder.strip():
+        raise ValueError("جهة التمويل/المرتهن مطلوبة عند وجود رهن على العربية القديمة.")
+    if lien > 0 and treasury_account is None:
+        raise ValueError("حساب الخزينة مطلوب لسداد تمويل العربية القديمة.")
+    check(treasury_account, inv.company, "حساب الخزينة")
+
+    supplier = get_or_create_individual_supplier(
+        company=inv.company,
+        name=inv.customer.name,
+        phone=inv.customer.phone or "",
+        user=user,
+    )
+    # 1) شراء القديمة: فاتورة شراء مرحّلة تُدخلها المخزون بتكلفتها وتفتح ذمة 2000.
+    receive_vehicle_purchase(
+        old,
+        supplier=supplier,
+        purchase_date=appraisal_date,
+        unit_cost=value,
+        user=user,
+    )
+    old.refresh_from_db()
+    doc = VehicleTradeIn.objects.create(
+        company=inv.company,
+        branch=inv.branch,
+        sale_invoice=inv,
+        customer=inv.customer,
+        old_vehicle=old,
+        supplier=supplier,
+        purchase_invoice=old.purchase_invoice_line.invoice if old.purchase_invoice_line_id else None,
+        appraisal_date=appraisal_date,
+        appraised_value=appraised,
+        appraiser=appraiser or "",
+        appraisal_notes=appraisal_notes or "",
+        trade_in_value=value,
+        above_appraisal_approved=bool(allow_above_appraisal and value > appraised),
+        lien_amount=lien,
+        lien_holder=lien_holder or "",
+        notes=notes or "",
+        created_by=user,
+    )
+    covered = min(lien, value)
+    excess = money(lien - covered)
+    applied = money(value - covered)
+    # 2) المقاصة وسداد المرتهن في قيد واحد: مدين 2000 بكامل مبلغ فاتورة
+    #    شراء القديمة (فلا تبقى ذمتها مفتوحة)، ودائن 1100 بالمطبَّق على
+    #    فاتورة البيع، والفرق (التمويل) نقدًا من الخزينة. ولو التمويل أكبر
+    #    من قيمة المبادلة (تمويل سالب) يُقيَّد الفائض مدينًا على العميل.
+    #    بلا رهن: قيد مقاصة بلا خزينة، نفس الأطراف.
+    if lien > 0:
+        lines = [{"account": get_account(inv.company, "2000"), "debit": value, "credit": Decimal("0")}]
+        if applied > 0:
+            lines.append({"account": get_account(inv.company, "1100"), "debit": Decimal("0"), "credit": applied})
+        if excess > 0:
+            lines.append({"account": get_account(inv.company, "1100"), "debit": excess, "credit": Decimal("0")})
+        doc.lien_payment = post_treasury_transaction(
+            company=inv.company,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=lien,
+            transaction_date=appraisal_date,
+            description=f"سداد تمويل مبادلة عربية {old.chassis_number} — {doc.lien_holder}",
+            counterpart_lines=lines,
+            created_by=user,
+            branch=inv.branch,
+            journal_source_type="cartrade_tradein_settle",
+            journal_source_id=str(doc.pk),
+        )
+        doc.settlement_entry = doc.lien_payment.journal_entry
+    elif applied > 0:
+        doc.settlement_entry = post_journal(
+            company=inv.company,
+            entry_date=appraisal_date,
+            description=f"مقاصة مبادلة عربية {old.chassis_number} على فاتورة {inv.number}",
+            lines=[
+                {"account": get_account(inv.company, "2000"), "debit": value, "credit": Decimal("0")},
+                {"account": get_account(inv.company, "1100"), "debit": Decimal("0"), "credit": applied},
+            ],
+            source_type="cartrade_tradein_settle",
+            source_id=str(doc.pk),
+            created_by=user,
+            branch=inv.branch,
+        )
+    doc.status = doc.Status.POSTED
+    doc.save(update_fields=["lien_payment", "settlement_entry", "status", "updated_at"])
+    audit(doc, user, "post", {"trade_in_value": str(value), "lien": str(lien), "net_applied": str(applied)})
+    return doc
+
+
+@transaction.atomic
+def reverse_trade_in(trade_in, *, reason="", user=None, branch_scope=None):
+    """عكس مبادلة: يُلغي المقاصة وسداد المرتهن وشراء القديمة، ويرجّعها للمخزون.
+
+    لا تُعكس قبل عكس بيع القديمة (لو بيعت): عكس الشراء وعربية مباعة يترك
+    مبيعات بلا مخزون.
+    """
+    from purchasing.services import reverse_purchase_invoice
+    from .models import VehicleTradeIn
+
+    doc = (
+        VehicleTradeIn.objects.select_for_update(of=("self",))
+        .select_related("old_vehicle", "sale_invoice", "purchase_invoice", "settlement_entry", "lien_payment")
+        .get(pk=trade_in.pk)
+    )
+    scope(doc, branch_scope)
+    if doc.status != doc.Status.POSTED:
+        raise ValueError("المبادلة معكوسة بالفعل.")
+    if doc.old_vehicle.status == Vehicle.Status.SOLD:
+        raise ValueError("العربية القديمة مباعة — اعكس بيعها أولًا ثم اعكس المبادلة.")
+    if doc.lien_payment_id:
+        from treasury.services import reverse_treasury_transaction
+
+        reverse_treasury_transaction(doc.lien_payment, created_by=user, from_document=True)
+    elif doc.settlement_entry_id:
+        reverse_journal(doc.settlement_entry, created_by=user)
+    if doc.purchase_invoice_id and doc.purchase_invoice.status == "POSTED":
+        reverse_purchase_invoice(doc.purchase_invoice, user=user)
+    old = doc.old_vehicle
+    old.purchase_invoice_line = None
+    old.status = Vehicle.Status.CANCELLED
+    old.save(update_fields=["purchase_invoice_line", "status", "updated_at"])
+    doc.status = doc.Status.REVERSED
+    doc.notes = (doc.notes + "\n" if doc.notes else "") + f"عكس: {reason}".strip()
+    doc.save(update_fields=["status", "notes", "updated_at"])
+    audit(doc, user, "reverse", {"reason": reason})
+    return doc
+
+
+def trade_in_report(company, *, date_from=None, date_to=None, branch=None):
+    """تقرير المبادلات: التقييم وقيمة المبادلة والفرق والصافي المخصوم (بند ٥٤)."""
+    from .models import VehicleTradeIn
+
+    qs = (
+        VehicleTradeIn.objects.filter(company=company, status=VehicleTradeIn.Status.POSTED)
+        .select_related("customer", "old_vehicle", "sale_invoice")
+        .order_by("appraisal_date", "id")
+    )
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    if date_from:
+        qs = qs.filter(appraisal_date__gte=date_from)
+    if date_to:
+        qs = qs.filter(appraisal_date__lte=date_to)
+    rows = []
+    for doc in qs:
+        rows.append(
+            {
+                "id": doc.pk,
+                "appraisal_date": doc.appraisal_date.isoformat(),
+                "customer_id": doc.customer_id,
+                "customer_name": doc.customer.name,
+                "old_vehicle": doc.old_vehicle.chassis_number,
+                "old_vehicle_id": doc.old_vehicle_id,
+                "sale_invoice_id": doc.sale_invoice_id,
+                "sale_invoice_number": doc.sale_invoice.number,
+                "appraised_value": str(doc.appraised_value),
+                "trade_in_value": str(doc.trade_in_value),
+                "variance": str(doc.appraisal_variance),
+                "lien_amount": str(doc.lien_amount),
+                "net_applied": str(doc.net_applied),
+                "negative_equity": str(doc.negative_equity),
+            }
+        )
+    return {
+        "rows": rows,
+        "total_appraised": str(sum((Decimal(r["appraised_value"]) for r in rows), Decimal("0"))),
+        "total_trade_in": str(sum((Decimal(r["trade_in_value"]) for r in rows), Decimal("0"))),
+        "total_net_applied": str(sum((Decimal(r["net_applied"]) for r in rows), Decimal("0"))),
+        "total_negative_equity": str(sum((Decimal(r["negative_equity"]) for r in rows), Decimal("0"))),
+    }
+
+
+def tradein_supplier_offsets(company, supplier):
+    """مقاصات مبادلة فعّالة على مورد: مدين 2000 بلا دفعة مورّد.
+
+    الرصيد المستحق للمورّد يُبنى من الفواتير ناقص المدفوعات، فمقاصة المبادلة
+    (مدين 2000 / دائن 1100) لا يراها إلا هذه الدالة — وبلا طرحها يبقى مستحق
+    المورّد أعلى من رصيد 2000 بمقدار المقاصة.
+    """
+    from accounting.models import JournalEntry
+    from .models import VehicleTradeIn
+
+    doc_ids = list(
+        VehicleTradeIn.objects.filter(
+            company=company, supplier=supplier, status=VehicleTradeIn.Status.POSTED
+        ).values_list("pk", flat=True)
+    )
+    if not doc_ids:
+        return Decimal("0")
+    entries = JournalEntry.objects.filter(
+        company=company,
+        source_type="cartrade_tradein_settle",
+        source_id__in=[str(pk) for pk in doc_ids],
+        status=JournalEntry.Status.POSTED,
+    ).prefetch_related("lines__account")
+    total = Decimal("0")
+    for entry in entries:
+        for line in entry.lines.all():
+            if line.account.code == "2000":
+                total += line.debit
+    return money(total)
+
+
+def tradein_customer_offsets(company, customer):
+    """مقاصات مبادلة فعّالة على عميل: دائن 1100 بلا إيصال (بند ٥٤).
+
+    `customer_outstanding` (وحارس حد الائتمان) يُبنى من الفواتير ناقص
+    الإيصالات، فلا يرى مقاصة المبادلة — وبلا طرحها يبقى المستحق أعلى من
+    رصيد 1100 ويرفض حارس الائتمان بيعًا مشروعًا.
+    """
+    from accounting.models import JournalEntry
+    from .models import VehicleTradeIn
+
+    doc_ids = list(
+        VehicleTradeIn.objects.filter(
+            company=company, customer=customer, status=VehicleTradeIn.Status.POSTED
+        ).values_list("pk", flat=True)
+    )
+    if not doc_ids:
+        return Decimal("0")
+    entries = JournalEntry.objects.filter(
+        company=company,
+        source_type="cartrade_tradein_settle",
+        source_id__in=[str(pk) for pk in doc_ids],
+        status=JournalEntry.Status.POSTED,
+    ).prefetch_related("lines__account")
+    total = Decimal("0")
+    for entry in entries:
+        for line in entry.lines.all():
+            if line.account.code == "1100":
+                total += line.credit
+    return money(total)

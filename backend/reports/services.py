@@ -67,6 +67,9 @@ REVENUE_CODES = {
     "4220",
     "4300",
     "4310",
+    # فوائد تقسيط البيع (بند ٥٣): إيراد تمويل من نشاط بيع العربيات، داخل
+    # مجمل الربح مثل إيرادات المقاولات (4300) — لا إيراد «آخر».
+    "4230",
     "4710",
     "4720",  # أرباح فروق عملة غير محققة
 }  # 4220 تعويضات تأمين الأصول
@@ -77,8 +80,8 @@ REVENUE_CODES = {
 # حساب إيراد مخصص تحت أحد هذه الجذور يرث صفة النشاط، وحساب مربوط بفئة/
 # صنف منتج كحساب إيراد كذلك؛ ما عداه إيراد آخر حتى يربطه المستخدم بنشاط.
 # البادئات (دفعة ٢) تشمل الحسابات الفرعية بأكوادها حتى لو لم تُربط بأب.
-ACTIVITY_REVENUE_CODES = {"4000", "4010", "4100", "4300", "4310"}
-ACTIVITY_REVENUE_PREFIXES = ("400", "401", "410", "430", "431")
+ACTIVITY_REVENUE_CODES = {"4000", "4010", "4100", "4230", "4300", "4310"}
+ACTIVITY_REVENUE_PREFIXES = ("400", "401", "410", "423", "430", "431")
 OTHER_REVENUE_CODES = REVENUE_CODES - ACTIVITY_REVENUE_CODES
 COGS_CODES = {"5000"}
 PROJECT_COST_CODES = {"6300"}
@@ -1549,6 +1552,59 @@ def _cartrade_deposit_credit_rows(company, as_of_date, branch=None, partner=None
     return rows
 
 
+def _cartrade_tradein_credit_rows(company, as_of_date, branch=None, partner=None):
+    """مقاصات مبادلة عربية الفعّالة حتى التاريخ — دائن 1100 بلا إيصال.
+
+    المبادلة تُرحّل مدين 2000 / دائن 1100 بقيمة المبادلة الصافية (بند ٥٤)،
+    وليست إيصال تحصيل ولا تخصيص دفعة مقدمة: تقرير الأعمار وكشف الحساب
+    يبقيان أعلى من 1100 بالمبلغ. القيد هو الحكم، والمبادلة تعطي العميل
+    وفاتورته، والقلبات تعطي فعّاليته في التاريخ المطلوب.
+    """
+    from accounting.services import entry_active_as_of, journal_reversal_flips
+    from cartrade.models import VehicleTradeIn
+
+    docs = list(
+        VehicleTradeIn.objects.filter(
+            company=company,
+            appraisal_date__lte=as_of_date,
+            status=VehicleTradeIn.Status.POSTED,
+            settlement_entry__isnull=False,
+            settlement_entry__status__in=EFFECTIVE_STATUSES,
+            **({"branch": branch} if branch is not None else {}),
+        )
+        .select_related("settlement_entry", "sale_invoice")
+        # سطور قيد المقاصة وحساباتها تُحمَّل مع المستندات: بلا هذا الـprefetch
+        # كل مبادلة تفتح استعلامين (سطور + حساب) — نفس نمط
+        # `_cartrade_deposit_credit_rows` المجاور.
+        .prefetch_related("settlement_entry__lines__account")
+    )
+    if not docs:
+        return []
+    flips = journal_reversal_flips([doc.settlement_entry_id for doc in docs])
+    rows = []
+    for doc in docs:
+        if partner is not None and doc.customer_id != partner.pk:
+            continue
+        entry = doc.settlement_entry
+        if not entry_active_as_of(entry.pk, flips, as_of_date, entry_status=entry.status):
+            continue
+        amount = _entry_credit_on(entry, "1100")
+        if not amount:
+            continue
+        rows.append(
+            {
+                "customer_id": doc.customer_id,
+                "invoice_id": doc.sale_invoice_id,
+                "invoice_number": doc.sale_invoice.number,
+                "number": doc.sale_invoice.number,
+                "entry_id": entry.pk,
+                "date": entry.entry_date,
+                "amount": amount.quantize(CENT, rounding=ROUND_HALF_UP),
+            }
+        )
+    return rows
+
+
 def _contract_penalty_credits(company, as_of_date, branch=None, partner=None):
     """تسويات غرامة تأخير المقاولات الفعّالة حتى التاريخ — دائن 1100 مستقل.
 
@@ -1948,6 +2004,11 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     # 1100 ناقص العربون. يُخصم من فاتورة الحجز نفسها أولًا ثم بالأقدم.
     for deposit_row in _cartrade_deposit_credit_rows(company, as_of_date, branch=branch):
         _allocate(deposit_row["customer_id"], deposit_row["amount"], preferred_invoice_id=deposit_row["invoice_id"])
+
+    # مقاصة مبادلة عربية (بند ٥٤): مدين 2000 / دائن 1100 بلا إيصال — تُخصم
+    # من فاتورة المبادلة نفسها أولًا ثم بالأقدم، كما يفعل العربون.
+    for tradein_row in _cartrade_tradein_credit_rows(company, as_of_date, branch=branch):
+        _allocate(tradein_row["customer_id"], tradein_row["amount"], preferred_invoice_id=tradein_row["invoice_id"])
 
     # بند ٣٢: سداد الشيك الوارد المؤجل يصل من مساعد القيمة الدفترية
     # (`retail.services._carrying_prefetch`) — مصدر واحد للأعمار والكشف
@@ -8758,6 +8819,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         # تأخير مقاولات (مدين 4300 / دائن 1100). بلا سطرها يزيد رصيد الكشف
         # عن رصيد 1100 بنفس المبلغ.
         deposit_applications = _cartrade_deposit_credit_rows(company, date_to, branch=branch, partner=partner)
+        tradein_credits = _cartrade_tradein_credit_rows(company, date_to, branch=branch, partner=partner)
         penalty_settlements = _contract_penalty_credits(company, date_to, branch=branch, partner=partner)
         doc_flips = journal_reversal_flips(
             [inv.journal_entry_id for inv in invoices]
@@ -8768,6 +8830,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             ]
             + [sett.journal_entry_id for sett in claim_settlements]
             + [row["entry_id"] for row in deposit_applications]
+            + [row["entry_id"] for row in tradein_credits]
             + [row["entry_id"] for row in penalty_settlements]
         )
         opening = opening_base if branch is None else Decimal("0")
@@ -8870,6 +8933,19 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             )
         for row, label, reverse_label in (
             (row, "تطبيق عربون حجز عربية", "عكس تطبيق عربون حجز عربية") for row in deposit_applications
+        ):
+            opening += sum(
+                (
+                    delta
+                    for move_date, delta, _label in _moves(
+                        doc_flips, row["entry_id"], row["date"], -row["amount"], label, reverse_label
+                    )
+                    if move_date < date_from
+                ),
+                Decimal("0"),
+            )
+        for row, label, reverse_label in (
+            (row, "مقاصة مبادلة عربية", "عكس مقاصة مبادلة عربية") for row in tradein_credits
         ):
             opening += sum(
                 (
@@ -9391,10 +9467,14 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta,
                         )
                     )
-        for row, number, label, reverse_label in [
-            (row, row["invoice_number"], "تطبيق عربون حجز عربية", "عكس تطبيق عربون حجز عربية")
-            for row in deposit_applications
-        ] + [(row, row["number"], "تسوية غرامة تأخير", "عكس تسوية غرامة تأخير") for row in penalty_settlements]:
+        for row, number, label, reverse_label in (
+            [
+                (row, row["invoice_number"], "تطبيق عربون حجز عربية", "عكس تطبيق عربون حجز عربية")
+                for row in deposit_applications
+            ]
+            + [(row, row["number"], "مقاصة مبادلة عربية", "عكس مقاصة مبادلة عربية") for row in tradein_credits]
+            + [(row, row["number"], "تسوية غرامة تأخير", "عكس تسوية غرامة تأخير") for row in penalty_settlements]
+        ):
             for move_date, delta, move_label in _moves(
                 doc_flips, row["entry_id"], row["date"], -row["amount"], label, reverse_label
             ):

@@ -3116,8 +3116,18 @@ def supplier_outstanding(company, supplier) -> Decimal:
         (row["remaining"] for row in shipment_supplier_liabilities(company) if row["supplier_id"] == supplier.pk),
         Decimal("0"),
     )
+    # مقاصة مبادلة عربية (بند ٥٤): مدين 2000 / دائن 1100 بلا دفعة مورّد،
+    # فلا يراها حساب الفواتير — تُخصم ليطابق مستحق المورّد رصيد 2000.
+    from cartrade.services import tradein_supplier_offsets
+
     return (
-        supplier.opening_balance - opening_consumed + remaining - unlinked_returns + refunds + shipments_remaining
+        supplier.opening_balance
+        - opening_consumed
+        + remaining
+        - unlinked_returns
+        + refunds
+        + shipments_remaining
+        - tradein_supplier_offsets(company, supplier)
     ).quantize(CENT, rounding=ROUND_HALF_UP)
 
 

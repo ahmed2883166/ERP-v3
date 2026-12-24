@@ -66,6 +66,9 @@ export type PrintDocType =
   | "dead_stock"
   | "inventory_turnover"
   | "cartrade_profitability"
+  | "cartrade_installment_aging"
+  | "cartrade_installment_due"
+  | "cartrade_trade_ins"
   | "working_capital"
   | "period_comparison"
   | "patient_statement"
@@ -105,6 +108,9 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   dead_stock: "المخزون الراكد",
   inventory_turnover: "دوران المخزون",
   cartrade_profitability: "ربحية العربيات",
+  cartrade_installment_aging: "أعمار أقساط العربيات",
+  cartrade_installment_due: "أقساط العربيات المستحقة",
+  cartrade_trade_ins: "مبادلات العربيات",
   patient_statement: "كشف حساب مريض",
   project_profitability: "ربحية المشاريع",
   working_capital: "رأس المال العامل",

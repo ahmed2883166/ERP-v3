@@ -40,16 +40,29 @@ function actionLabel(node: ReactNode): string {
  *  (نفس النص ونفس نوع العنصر ونفس المعالج). إجراء بنفس الاسم بمعالج مختلف
  *  ما بيتشالش — الشاشة صاحبة الاسم تغيّره. */
 function withoutDuplicates(mobileActions: ReactNode, children: ReactNode): ReactNode {
-  const taken = new Set(
-    (Array.isArray(children) ? children.flat() : [children])
-      .map(actionSignature)
-      .filter(Boolean),
-  );
+  const childSignatures = (Array.isArray(children) ? children.flat() : [children])
+    .map(actionSignature)
+    .filter(Boolean);
+  const taken = new Set(childSignatures);
   if (!taken.size) return mobileActions;
-  return (Array.isArray(mobileActions) ? mobileActions.flat() : [mobileActions]).filter((node) => {
+  const labels = new Set(
+    (Array.isArray(children) ? children.flat() : [children]).map(actionLabel).filter(Boolean),
+  );
+  const kept: ReactNode[] = [];
+  for (const node of Array.isArray(mobileActions) ? mobileActions.flat() : [mobileActions]) {
     const signature = actionSignature(node);
-    return !signature || !taken.has(signature);
-  });
+    if (signature && taken.has(signature)) continue;
+    // نفس الاسم بمعالج مختلف: الاتنين بيفضلوا، وبنحذّر المطوّر في التطوير بس —
+    // المستخدم بيشوف زرّين بنفس الاسم وواحد منهم بيعمل حاجة تانية.
+    const label = actionLabel(node);
+    if (import.meta.env.DEV && label && labels.has(label)) {
+      console.warn(
+        `RowActions: الإجراء «${label}» متكرر بمعالج مختلف في نفس القائمة — غيّر الاسم في الشاشة.`,
+      );
+    }
+    kept.push(node);
+  }
+  return kept;
 }
 
 /** إجراءات الصف: الأساسي ظاهر افتراضيًا، ويمكن جمع كل الأزرار في «…» عند ضيق مساحة الصف. */

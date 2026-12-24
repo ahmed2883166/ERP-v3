@@ -93,6 +93,10 @@ from . import crypto, package
 logger = logging.getLogger(__name__)
 
 BACKUP_MAGIC = b"PGDMP"
+
+# يُقرأ مرة واحدة حتى يمكن اختبار فرع ويندوز على لينكس (patch للثابت).
+_IS_WINDOWS = os.name == "nt"
+_IS_POSIX = os.name == "posix"
 # بصمة مخطط ERP-v3 داخل النسخة — جداول لا توجد إلا في هذا البرنامج.
 REQUIRED_TOC_TABLES = ("core_company", "audit_auditlog", "modules_module")
 RESET_TOKEN_TTL_MINUTES = 10
@@ -441,18 +445,51 @@ def _verify_after_create():
 
 
 def _harden_private_path(path, mode):
-    """صلاحية مالك فقط على POSIX (بند حزمة ٥٢) — بلا كسر ويندوز.
+    """صلاحية مالك فقط على POSIX، وACL مقيَّد على ويندوز (بند حزمة ٥٢).
 
-    على ويندوز chmod لا يضبط ACL (يقلب بت القراءة فقط)، فلا يُستدعى هناك:
-    حماية المجلدات هناك من ACL التثبيت. فشل الضبط لا يُفشل النسخة نفسها
-    (نسخة بصلاحية أوسع أرحم من لا نسخة) لكنه يُسجَّل تحذيرًا ظاهرًا.
+    على POSIX: chmod كما هو.
+
+    على ويندوز chmod لا يضبط ACL (يقلب بت القراءة فقط)، وكان الفرع السابق
+    يتوقف هنا بلا أي بديل، فورقة النسخة وبصمتها وملف مفتاح الحقول داخل
+    مجلد النسخ ترث ACL المجلد الأب: على جهاز فيه أكثر من مستخدم ويندوز
+    (أو مجلد برنامج مشترك) يستطيع مستخدم آخر قراءة النسخ المشفرة وبصمتها
+    ومفتاح الحقول. هنا يُضبط ACL صريح بـicacls: المالك الحالي وSYSTEM
+    وAdministrators فقط، مع توريث (OI)(CI) على المجلدات حتى ترثه النسخ
+    التي تُكتب بعده.
+
+    فشل الضبط لا يُفشل النسخة نفسها (نسخة بصلاحية أوسع أرحم من لا نسخة)
+    لكنه يُسجَّل تحذيرًا ظاهرًا.
     """
-    if os.name != "posix":
+    if _IS_POSIX:
+        try:
+            os.chmod(path, mode)
+        except OSError:
+            logger.warning("تعذّر تضييق صلاحيات مسار النسخ: %s", path, exc_info=True)
+        return
+    if not _IS_WINDOWS:
         return
     try:
-        os.chmod(path, mode)
-    except OSError:
-        logger.warning("تعذّر تضييق صلاحيات مسار النسخ: %s", path, exc_info=True)
+        icacls = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "System32" / "icacls.exe"
+        if not icacls.exists():
+            return
+        target = Path(path)
+        # SID الخاص بمجموعة Administrators بدل اسمها: يعمل على أي لغة ويندوز.
+        grants = ["SYSTEM:(F)", "*S-1-5-32-544:(F)"]
+        identity = (os.environ.get("USERNAME") or "").strip()
+        if identity:
+            grants.append(f"{identity}:(F)")
+        if target.is_dir():
+            grants = [grant.replace(":(F)", ":(OI)(CI)F") for grant in grants]
+        args = [str(icacls), str(target), "/inheritance:r", "/grant:r", *grants]
+        result = subprocess.run(args, capture_output=True, text=True, timeout=30, check=False)
+        if result.returncode != 0:
+            logger.warning(
+                "تعذّر تقييد صلاحيات مسار النسخ على ويندوز: %s (%s)",
+                target,
+                ((result.stderr or result.stdout) or "").strip()[:200],
+            )
+    except Exception:
+        logger.warning("تعذّر تقييد صلاحيات مسار النسخ على ويندوز: %s", path, exc_info=True)
 
 
 def backup_checksum_path(path):
@@ -1188,6 +1225,10 @@ def _write_encrypted_backup_locked(output_path):
     # ملخص الحزمة بجوار النسخة: شاشة النسخ تعرف من السطر الثاني في ملف
     # البصمة أن حزمة بعينها ناقصة — بلا فك تشفير ولا قراءة محتوى.
     write_backup_checksum(output_path, package.summary(manifest))
+    # على ويندوز الورقة ورقتها البصمة ترثان ACL المجلد؛ يُثبَّت عليهما
+    # صراحةً حتى لا يعتمد الأمر على صلاحية المجلد لحظة الإنشاء وحدها.
+    _harden_private_path(output_path, 0o600)
+    _harden_private_path(backup_checksum_path(output_path), 0o600)
     return output_path
 
 

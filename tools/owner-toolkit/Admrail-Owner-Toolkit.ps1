@@ -1214,6 +1214,25 @@ function Invoke-UndoInstallUi {
     }
 }
 
+function Invoke-RecoverInterruptedUi {
+    <#
+      استرجاع تحديث انقطع في منتصف النسخ. قبل كده كان الحل الوحيد سطر أوامر
+      بايثون يدوي (apply بيرفض ويطلب `erp_upgrade.py recover`) — طريق مسدود
+      للمالك. هنا زرار واحد: نقرأ السجل، نعرض اللقطة، ونرجّع الكود منها.
+    #>
+    Invoke-Ui {
+        $layout = Get-ErpTargetLayout -Target (Get-AppRoot)
+        $journal = Get-ErpUpdateJournal -Layout $layout
+        if (-not $journal) { Show-UiInfo "مفيش تحديث منقطع في هذا التثبيت — مفيش سجل تحديث محفوظ." "استرجاع تحديث انقطع"; return }
+        $state = [string]$journal.state
+        if ($state -eq "done" -or $state -eq "recovered") { Show-UiInfo ("آخر تحديث حالته «" + $state + "» — مفيش حاجة تسترجعها.") "استرجاع تحديث انقطع"; return }
+        if (-not (Confirm-Ui ("فيه تحديث انقطع في منتصف النسخ (الحالة: " + $state + ").`n`nهرجّع الكود من اللقطة:`n" + [string]$journal.snapshot + "`n`nبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "استرجاع تحديث انقطع")) { return }
+        $result = Repair-ErpInterruptedUpdate -Layout $layout -OnLine { param($line) Write-Ui $line }
+        if (-not $result) { Show-UiInfo "مفيش حاجة اتغيرت." "استرجاع تحديث انقطع"; return }
+        Show-UiInfo ("اترجّع الكود من اللقطة." + "`n`nملفات مستعادة: " + $result.restored + "`nملفات محذوفة: " + $result.removed_count + "`n`nالبرنامج مشتغلش لوحده — ابدأه من زرار «تشغيل».") "استرجاع تحديث انقطع"
+    }
+}
+
 function Update-VersionsText {
     <# عرض لقطات الإصدارات المتاحة للرجوع #>
     try {
@@ -2137,6 +2156,7 @@ function Build-ToolkitWindowCore {
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "تحديث البرنامج"))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "تحديث لإصدار جديد من حزمة" -X 800 -Y 60 -W 280 -H 44 -BackColor "#d8f0d8" -OnClick { Invoke-UpdateInstallUi }))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "الرجوع لآخر إصدار محفوظ" -X 800 -Y 110 -W 280 -H 44 -BackColor "#f6dcdc" -OnClick { Invoke-UndoInstallUi }))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "استرجاع تحديث انقطع" -X 500 -Y 110 -W 290 -H 44 -BackColor "#fdf3d8" -OnClick { Invoke-RecoverInterruptedUi }))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "الإصدارات المحفوظة"))
     $script:VersionsText = New-Object System.Windows.Forms.TextBox
     $script:VersionsText.Multiline = $true

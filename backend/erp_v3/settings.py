@@ -253,6 +253,12 @@ _database_config = dj_database_url.parse(_database_url, conn_max_age=600)
 _raw_db_password = os.environ.get("POSTGRES_PASSWORD") or os.environ.get("DB_PASSWORD") or ""
 if _raw_db_password:
     _database_config["PASSWORD"] = _raw_db_password
+# مهلة اتصال قصيرة (نفس قيمة PGCONNECT_TIMEOUT في النسخ الاحتياطي): قاعدة مش
+# متاحة تفشل برسالة واضحة في ثوانٍ بدل ما يعلّق الإقلاع/الفحص دقائق. لا يمس
+# مهلة تنفيذ الاستعلام — الاستعلام الطويل ليس خطأ في حد ذاته.
+_db_options = dict(_database_config.get("OPTIONS") or {})
+_db_options.setdefault("connect_timeout", 15)
+_database_config["OPTIONS"] = _db_options
 # كل طلب API في معاملة واحدة: العملية المالية/الإدارية وسجل تدقيقها
 # يثبتان معًا أو يتراجعان معًا، فلا تنجح عملية إذا فشل حفظ سجلها.
 # الاستثناءات المعلنة صراحة في backup/views (تنزيل/استعادة) لأنها

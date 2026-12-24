@@ -1071,7 +1071,7 @@ function New-ErpBackup {
         if ($OnLine) { & $OnLine $dbOnlyNote }
         if ($OnLine) { & $OnLine "أخذ نسخة من القاعدة $Database ..." }
         $dump = Invoke-Process -FilePath $tools.pg_dump -Arguments @(
-            "-Fc", "--no-owner", "--no-privileges",
+            "-w", "-Fc", "--no-owner", "--no-privileges",
             "-h", $script:PgHost, "-p", [string]$script:PgPort,
             "-U", $script:PgAdminUser, "-d", $Database,
             "-f", $plain
@@ -1174,15 +1174,29 @@ function Restore-ErpBackup {
         $check = Invoke-Process -FilePath $tools.pg_restore -Arguments @("-l", $plain) -Environment $env -TimeoutSec 600
         if ($check.ExitCode -ne 0) { throw "الملف ليس نسخة pg_dump صالحة." }
 
-        $owner = $null
+        # دور البرنامج من .env: القاعدة الجديدة تتعمل باسمه من الأول، وبعده
+        # نصلّح ملكية الجداول اللي pg_restore بيسيبها لدور المدير.
+        $appRole = ""
+        $appPassword = ""
+        try {
+            $appParts = Get-DatabaseUrlParts -Url (Get-EnvValue -Key "DATABASE_URL" -Path (Get-EnvFilePath))
+            $appRole = [string]$appParts.User
+            $appPassword = [string]$appParts.Password
+        } catch {
+            throw ("تعذّر قراءة دور البرنامج من .env — بلا معرفة الدور لا يمكن ضمان صلاحيات القاعدة المستعادة: " + $_.Exception.Message)
+        }
+        if ([string]::IsNullOrWhiteSpace($appRole)) {
+            throw "دور البرنامج (DATABASE_URL) غير مضبوط في .env — لا يمكن ضمان صلاحيات القاعدة المستعادة."
+        }
+
         if ($OnLine) { & $OnLine "إنشاء قاعدة الاستعادة $TargetDatabase ..." }
-        $owner = $script:PgAppRole
+        $owner = $appRole
         if ([string]::IsNullOrWhiteSpace($owner)) { $owner = $script:PgAdminUser }
         $null = New-PgDatabase -Name $TargetDatabase -Owner $owner
 
         if ($OnLine) { & $OnLine "استعادة البيانات ..." }
         $restore = Invoke-Process -FilePath $tools.pg_restore -Arguments @(
-            "--no-owner", "--no-privileges", "--exit-on-error",
+            "-w", "--no-owner", "--no-privileges", "--exit-on-error",
             "-h", $script:PgHost, "-p", [string]$script:PgPort,
             "-U", $script:PgAdminUser, "-d", $TargetDatabase, $plain
         ) -Environment $env -TimeoutSec 7200
@@ -1192,6 +1206,21 @@ function Restore-ErpBackup {
 
         $probe = Invoke-Psql -Sql "SELECT to_regclass('public.django_migrations') IS NOT NULL;" -Database $TargetDatabase -Quiet
         if ($probe.Trim() -ne 't') { throw "قاعدة الاستعادة لا تحتوي مخطط البرنامج — لم تُعتمد." }
+
+        # ملكية وصلاحيات دور البرنامج. pg_restore بيشتغل بدور المدير مع
+        # --no-owner --no-privileges، فالجداول بترجع ملك الدور الإداري وبلا ACL:
+        # دور البرنامج مالوش صلاحية عليها، والقاعدة تبقى مشلولة بعد كل استعادة
+        # أو رجوع («permission denied for table django_migrations»).
+        $null = Set-ErpDatabaseOwnership -Database $TargetDatabase -AppRole $appRole -OnLine $OnLine
+
+        # فحص إلزامي بدور البرنامج نفسه قبل ما تتقال «نجحت» — المدير بيعدّي
+        # دائمًا، والفحص اللي بيعدّي دائمًا هو اللي ساب القاعدة مشلولة في صمت.
+        $access = Test-ErpDatabaseAppAccess -Database $TargetDatabase -AppRole $appRole -AppPassword $appPassword
+        if (-not $access.Ok) {
+            throw ("القاعدة المستعادة " + $TargetDatabase + " مش قابلة للاستخدام بدور البرنامج " + $appRole + ": " + $access.Detail + " — لم تُعتمد الاستعادة.")
+        }
+        if ($OnLine) { & $OnLine ("فحص الوصول بدور البرنامج: " + $access.Detail) }
+
         Write-ToolkitLog "استعادة ناجحة إلى قاعدة جديدة: $TargetDatabase من $File"
         if ($OnLine) { & $OnLine ("تمت الاستعادة إلى قاعدة: " + $TargetDatabase) }
         return $TargetDatabase

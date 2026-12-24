@@ -136,17 +136,25 @@ function Invoke-Psql {
         [Parameter(Mandatory = $true)][string]$Sql,
         [string]$Database = "postgres",
         [switch]$Quiet,
-        [int]$TimeoutSec = 120
+        [int]$TimeoutSec = 120,
+        # اتصال بدور آخر غير المدير: لازم لفحص صلاحيات دور البرنامج على قاعدة
+        # مستعادة (الفحص بدور المدير بيعدّي دائمًا ويخفي المشكلة).
+        [string]$User = "",
+        [string]$Password = ""
     )
     $tools = Get-PgTools
     if (-not $tools -or -not $tools.psql) { throw "أدوات PostgreSQL (psql) غير مثبتة — ثبّت PostgreSQL 19 كاملًا (فيه Command Line Tools)." }
-    if ([string]::IsNullOrEmpty($script:PgAdminPassword)) { throw "كلمة سر مدير PostgreSQL مطلوبة لهذه العملية." }
-    $env = @{ PGPASSWORD = $script:PgAdminPassword; PGCLIENTENCODING = "UTF8" }
+    $dbUser = if ($User) { $User } else { $script:PgAdminUser }
+    $dbPassword = $script:PgAdminPassword
+    $explicitPassword = $PSBoundParameters.ContainsKey('Password')
+    if ($explicitPassword) { $dbPassword = $Password }
+    if (-not $explicitPassword -and [string]::IsNullOrEmpty($dbPassword)) { throw "كلمة سر PostgreSQL مطلوبة لهذه العملية." }
+    $env = @{ PGPASSWORD = $dbPassword; PGCLIENTENCODING = "UTF8" }
     $arguments = @(
-        "-X", "-q", "-v", "ON_ERROR_STOP=1",
+        "-X", "-q", "-w", "-v", "ON_ERROR_STOP=1",
         "-h", $script:PgHost,
         "-p", [string]$script:PgPort,
-        "-U", $script:PgAdminUser,
+        "-U", $dbUser,
         "-d", $Database,
         "-A", "-t",
         "-f", "-"
@@ -260,6 +268,166 @@ function Remove-PgDatabase {
     $null = Invoke-Psql -Sql ("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = " + (Quote-PgLiteral $Name) + " AND pid <> pg_backend_pid();")
     $null = Invoke-Psql -Sql ("DROP DATABASE " + (Quote-PgIdentifier $Name) + " WITH (FORCE);")
     Write-ToolkitLog "حُذفت قاعدة البيانات: $Name"
+}
+
+function Get-ErpForeignObjectCount {
+    <# كم كائنًا في public مش مملوك لدور البرنامج (جداول/sequences/views) #>
+    param([Parameter(Mandatory = $true)][string]$Database, [Parameter(Mandatory = $true)][string]$AppRole)
+    $roleLiteral = Quote-PgLiteral $AppRole
+    $sql = @"
+SELECT count(*)
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relkind IN ('r', 'p', 'S', 'v', 'm', 'f')
+  AND pg_get_userbyid(c.relowner) <> $roleLiteral;
+"@
+    $value = Invoke-Psql -Sql $sql -Database $Database -Quiet
+    $text = ([string]$value).Trim()
+    if ($text -match '^\d+$') { return [int]$text }
+    return 0
+}
+
+function Set-ErpDatabaseOwnership {
+    <#
+      ملكية وصلاحيات قاعدة بعد استعادة.
+
+      السبب: pg_restore بيتشغّل بدور المدير مع --no-owner --no-privileges، فكل
+      الجداول بترجع ملك الدور الإداري وبلا ACL — ودور البرنامج (اللي في .env)
+      مالوش صلاحية عليها. النتيجة عند العميل: «permission denied for table
+      django_migrations» بعد كل رجوع، وأي تحديث بعده مستحيل يعدّي، والتقارير
+      كمان بتقع.
+
+      هنا بننقل ملكية المخطط والجداول والـsequences والـviews لدور البرنامج،
+      وندّي GRANT صريح كضمان إضافي، ونضبط default privileges.
+
+      REASSIGN OWNED مش مستخدمة عمدًا: بتغيّر كمان ملكية كائنات مشتركة
+      (قواعد وtablespaces) مملوكة لنفس الدور — أثر خارج القاعدة المستعادة.
+
+      الترتيب إجباري: جداول الأول ← views ← sequences المستقلة بس. PostgreSQL
+      بيرفض تغيير ملكية sequence مربوط بعمود جدول («cannot change owner of
+      sequence X») لو الجدول لسه مش مملوك للدور الجديد، وتغيير ملكية الجدول
+      بينقل ملكية الـsequences المربوطة بأعمدته تلقائيًا. فالـsequences
+      المربوطة (اللي لها صف في pg_depend بـdeptype a/i) مابتتلمسش هنا خالص.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Database,
+        [Parameter(Mandatory = $true)][string]$AppRole,
+        [scriptblock]$OnLine
+    )
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    $db = Quote-PgIdentifier $Database
+    $role = Quote-PgIdentifier $AppRole
+    $roleLiteral = Quote-PgLiteral $AppRole
+    $before = Get-ErpForeignObjectCount -Database $Database -AppRole $AppRole
+    Say ("ضبط ملكية وصلاحيات القاعدة " + $Database + " لدور البرنامج " + $AppRole + " (كائنات مش مملوكة له: " + $before + ") ...")
+    $sql = @"
+ALTER SCHEMA public OWNER TO $role;
+GRANT ALL ON SCHEMA public TO $role;
+DO `$`$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT c.oid::regclass::text AS obj
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+  LOOP
+    EXECUTE format('ALTER TABLE %s OWNER TO %I', r.obj, $roleLiteral);
+  END LOOP;
+END
+`$`$;
+DO `$`$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT c.oid::regclass::text AS obj,
+           CASE c.relkind
+             WHEN 'v' THEN 'VIEW'
+             WHEN 'm' THEN 'MATERIALIZED VIEW'
+             ELSE 'FOREIGN TABLE'
+           END AS kind
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('v', 'm', 'f')
+  LOOP
+    EXECUTE format('ALTER %s %s OWNER TO %I', r.kind, r.obj, $roleLiteral);
+  END LOOP;
+END
+`$`$;
+DO `$`$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT c.oid::regclass::text AS obj
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relkind = 'S'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM pg_depend d
+        WHERE d.classid = 'pg_class'::regclass
+          AND d.objid = c.oid
+          AND d.deptype IN ('a', 'i')
+      )
+  LOOP
+    EXECUTE format('ALTER SEQUENCE %s OWNER TO %I', r.obj, $roleLiteral);
+  END LOOP;
+END
+`$`$;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO $role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO $role;
+GRANT ALL ON ALL FUNCTIONS IN SCHEMA public TO $role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO $role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO $role;
+ALTER DATABASE $db OWNER TO $role;
+GRANT CONNECT, CREATE, TEMP ON DATABASE $db TO $role;
+"@
+    $null = Invoke-Psql -Sql $sql -Database $Database -TimeoutSec 900
+    $after = Get-ErpForeignObjectCount -Database $Database -AppRole $AppRole
+    if ($after -ne 0) {
+        throw ("لسه " + $after + " كائنًا في القاعدة " + $Database + " مش مملوك لدور البرنامج " + $AppRole + " — الملكية لم تكتمل.")
+    }
+    Say ("ملكية القاعدة وصلاحياتها اتضبطت لدور " + $AppRole + " (كائنات محوّلة: " + $before + ").")
+    return $before
+}
+
+function Test-ErpDatabaseAppAccess {
+    <#
+      فحص إلزامي بعد أي استعادة: استعلام حقيقي بدور البرنامج نفسه (لا المدير).
+      المدير بيعدّي دائمًا، والفحص اللي بيعدّي دائمًا هو اللي ساب قاعدة العميل
+      مشلولة في صمت: «استعادة ناجحة» وبعدها permission denied على كل جدول.
+      فشل الصلاحيات = فشل الاستعادة، وبيقول السبب الحقيقي.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Database,
+        [Parameter(Mandatory = $true)][string]$AppRole,
+        [string]$AppPassword = ""
+    )
+    $checks = @(
+        [pscustomobject]@{ Label = "django_migrations"; Sql = "SELECT count(*) FROM django_migrations;" },
+        [pscustomobject]@{ Label = "accounting_journalline"; Sql = "SELECT count(*) FROM accounting_journalline;" }
+    )
+    $done = @()
+    foreach ($check in $checks) {
+        try {
+            $value = Invoke-Psql -Sql $check.Sql -Database $Database -User $AppRole -Password $AppPassword -Quiet
+            $done += ($check.Label + ": " + (([string]$value).Trim()))
+        } catch {
+            $message = $_.Exception.Message
+            if ($message -match "does not exist" -or $message -match "42P01") {
+                # الجدول مش موجود في هذا الإصدار — مش عيب صلاحيات.
+                Write-ToolkitLog ("فحص الوصول: " + $check.Label + " غير موجود في هذه القاعدة — تخطّي.") "WARN"
+                continue
+            }
+            return [pscustomobject]@{ Ok = $false; Detail = ($check.Label + " — " + $message); Checked = $done }
+        }
+    }
+    if ($done.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Detail = "مفيش جدول واحد اتفحص — القاعدة لا تحتوي مخطط البرنامج."; Checked = $done }
+    }
+    return [pscustomobject]@{ Ok = $true; Detail = ($done -join " · "); Checked = $done }
 }
 
 # ----------------------------------------------------------------------------

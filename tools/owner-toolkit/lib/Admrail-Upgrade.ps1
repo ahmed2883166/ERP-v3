@@ -125,6 +125,23 @@ function Get-ErpTargetLayout {
     throw ("المسار ليس تثبيت ERP-v3: لا backend\manage.py ولا system\client.json — " + $root)
 }
 
+function Get-ErpInstalledVersion {
+    <#
+      إصدار التثبيت الحالي من VERSION.txt — نفس قاعدة بايثون (_read_version):
+      أول سطر غير فاضي في VERSION.txt في الجذر أو system\. فاضي = مفيش ملف.
+    #>
+    param([Parameter(Mandatory = $true)]$Layout)
+    foreach ($candidate in @((Join-Path $Layout.Root "VERSION.txt"), (Join-Path $Layout.AppRoot "VERSION.txt"))) {
+        if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+        try {
+            foreach ($line in @(Get-Content -LiteralPath $candidate -Encoding UTF8 -TotalCount 4)) {
+                if (-not [string]::IsNullOrWhiteSpace($line)) { return $line.Trim() }
+            }
+        } catch { }
+    }
+    return ""
+}
+
 function Get-ErpPackageFrontendInfo {
     <#
       ماذا تحمل الحزمة بخصوص الواجهة؟
@@ -205,6 +222,105 @@ function Restore-HeldFrontend {
     }
 }
 
+function Get-ErpUpdateJournal {
+    <#
+      سجل التحديث الجاري — نفس مكانه في erp_upgrade.py: مجلد النسخ داخل
+      التثبيت (source: backend\backups، client: system\data\backups).
+      state: in-progress / failed / done / recovered.
+    #>
+    param([Parameter(Mandatory = $true)]$Layout)
+    $dir = if ($Layout.Shape -eq "client") { Join-Path $Layout.AppRoot "data\backups" } else { Join-Path $Layout.Root "backend\backups" }
+    $path = Join-Path $dir ".upgrade-journal.json"
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    try { return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch {
+        # الملف موجود ومش مقروء: الحالة مجهولة فعلًا — مش «مفيش تحديث».
+        return [pscustomobject]@{ state = "corrupt"; snapshot = ""; path = $path }
+    }
+}
+
+function Clear-ErpPythonCache {
+    <#
+      مسح __pycache__ و*.pyc تحت مجلد. بعد الرجوع بيفضل pyc اتعمل من الكود
+      الجديد (مجلد __pycache__ محفوظ ومش بيتمسح في الرجوع)؛ مسحه بيقصّر أول
+      إقلاع ويمنع أي التباس بين كودين. ملفات مولّدة بحتة: تُحذف بلا خسارة.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return 0 }
+    $removed = 0
+    foreach ($dir in @(Get-ChildItem -LiteralPath $Path -Recurse -Directory -Filter "__pycache__" -Force -ErrorAction SilentlyContinue)) {
+        try { Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction SilentlyContinue; $removed++ } catch { }
+    }
+    foreach ($file in @(Get-ChildItem -LiteralPath $Path -Recurse -File -Filter "*.pyc" -Force -ErrorAction SilentlyContinue)) {
+        try { Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue; $removed++ } catch { }
+    }
+    return $removed
+}
+
+function Repair-ErpInterruptedUpdate {
+    <#
+      تحديث انقطع في منتصف نسخ الملفات (كهرباء/قتل العملية) بيسيب التثبيت بكود
+      مختلط، وأي نسخ جديد فوقه بيخليه أسوأ — و`apply` بيرفض ويطلب أمر بايثون
+      يدويًا (كان طريقًا مسدودًا للمالك). هنا نرجّعه من اللقطة المسجّلة في السجل
+      نفسها. ترجع $null لو مفيش حاجة تسترجعها.
+    #>
+    param([Parameter(Mandatory = $true)]$Layout, [scriptblock]$OnLine)
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    $journal = Get-ErpUpdateJournal -Layout $Layout
+    if (-not $journal) { return $null }
+    $state = [string]$journal.state
+    if ($state -eq "done" -or $state -eq "recovered") { return $null }
+    if ([string]::IsNullOrWhiteSpace([string]$journal.snapshot)) {
+        throw "التحديث انقطع قبل تسجيل لقطة الإصدار — مفيش نسخة كود تُرجَع تلقائيًا. استخدم «الرجوع لآخر إصدار محفوظ» أو حدّد اللقطة صراحةً."
+    }
+    $running = Get-ErpProcessState -Name "backend"
+    if ($running) {
+        Say "إيقاف البرنامج قبل استرجاع التحديث المنقطع ..."
+        Stop-ErpServer -OnLine $OnLine
+    }
+    Say ("تحديث سابق انقطع (" + $state + ") — استرجاع الكود من اللقطة المسجّلة: " + [string]$journal.snapshot)
+    $result = Invoke-ErpUpgradeHelper -Arguments @("recover", "--install", $Layout.Root)
+    if ($result.nothing_to_do) {
+        Say "مفيش حاجة تسترجعها — التحديث مكتمل أصلًا."
+        return $null
+    }
+    Say ("اترجّع من اللقطة: ملفات مستعادة " + $result.restored + " — محذوفة " + $result.removed_count)
+    $cacheRemoved = Clear-ErpPythonCache -Path $Layout.Root
+    if ($cacheRemoved -gt 0) { Say ("مُسح " + $cacheRemoved + " من مخلّفات Python (__pycache__/*.pyc).") }
+    Set-ErpRestartWarmup -Reason "استرجاع تحديث منقطع"
+    return $result
+}
+
+function Show-ErpOldRollbackDatabases {
+    <#
+      قواعد الرجوع القديمة (<db>_before_<stamp> / <db>_rollback_<stamp>) بتتجمّع
+      بعد كل رجوع. الأداة كانت بتحذفها تلقائيًا، وده غلط: قاعدة الرجوع هي شبكة
+      أمان العميل، وحذفها قراره هو مش قرار الأداة — خصوصًا إن الرجوع نفسه هو
+      اللي بيحتاجها. هنا بنعرضها بالاسم والحجم، ونقول إزاي تتحذف يدويًا.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Database, [string]$Keep = "", [scriptblock]$OnLine)
+    function Say([string]$Text) { if ($OnLine) { & $OnLine $Text }; Write-ToolkitLog $Text }
+    $items = @()
+    try { $items = @(Get-PgDatabaseList -ActiveDatabase $Database) } catch {
+        Write-ToolkitLog ("تعذّر قراءة قائمة القواعد لعرض قواعد الرجوع القديمة: " + $_.Exception.Message) "WARN"
+        return @()
+    }
+    $prefixes = @(($Database + "_before_"), ($Database + "_rollback_"))
+    $old = @($items | Where-Object {
+            $name = [string]$_.Name
+            if ($name -eq $Database -or $name -eq $Keep) { return $false }
+            $match = @($prefixes | Where-Object { $name.StartsWith($_, [System.StringComparison]::OrdinalIgnoreCase) })
+            return ($match.Count -gt 0)
+        })
+    if ($old.Count -eq 0) { return @() }
+    $labels = @($old | ForEach-Object {
+            $name = [string]$_.Name
+            if ($_.Size) { $name + " (" + [string]$_.Size + ")" } else { $name }
+        })
+    Say ("تنبيه: فيه " + $old.Count + " قاعدة رجوع قديمة على القرص: " + ($labels -join "، ") + ".")
+    Say "مش هتتحذف تلقائيًا — قاعدة الرجوع شبكة أمان. لو مش محتاجها، امسحها بنفسك من تبويب قاعدة البيانات."
+    return @($old | ForEach-Object { [string]$_.Name })
+}
+
 function Get-ErpTargetEnvironment {
     <# بيئة تشغيل أمر Django للتثبيت المستهدف (لا تعتمد على جذر الأداة) #>
     param($Layout)
@@ -215,6 +331,9 @@ function Get-ErpTargetEnvironment {
     }
     $envMap["PYTHONUTF8"] = "1"
     $envMap["PYTHONIOENCODING"] = "utf-8"
+    # نفس سبب Get-ErpEnvironment: بلا ده خرج manage.py بيوصل متأخر أو متقطع،
+    # فيبان إن الترحيل واقف وهو شغال.
+    $envMap["PYTHONUNBUFFERED"] = "1"
     if ($Layout.Shape -eq "client") {
         $envMap["ENV_FILE"] = $Layout.EnvPath
         $envMap["FRONTEND_DIST"] = (Join-Path $Layout.AppRoot "web")
@@ -246,10 +365,12 @@ function Invoke-ErpTargetManage {
         $workdir = Join-Path $Layout.AppRoot "backend"
     }
     $environment = Get-ErpTargetEnvironment -Layout $Layout
+    # نفس عقد النتيجة في كل المسارات: ExitCode/Output/Error موجودين دائمًا —
+    # الرسالة اللي بتتبني على `$result.Output` مابقتش تقع على $null.
     if ($OnLine) {
-        return (Invoke-ProcessLive -FilePath $file -Arguments $all -WorkingDirectory $workdir -Environment $environment -OnLine $OnLine -TimeoutSec $TimeoutSec)
+        return (Complete-ErpProcessResult -Result (Invoke-ProcessLive -FilePath $file -Arguments $all -WorkingDirectory $workdir -Environment $environment -OnLine $OnLine -TimeoutSec $TimeoutSec))
     }
-    return (Invoke-Process -FilePath $file -Arguments $all -WorkingDirectory $workdir -Environment $environment -TimeoutSec $TimeoutSec)
+    return (Complete-ErpProcessResult -Result (Invoke-Process -FilePath $file -Arguments $all -WorkingDirectory $workdir -Environment $environment -TimeoutSec $TimeoutSec))
 }
 
 function Get-ErpFingerprintScript {
@@ -279,13 +400,21 @@ function Get-ErpTrialBalance {
         $result = Invoke-Process -FilePath $python -Arguments @($script, "--install", $Layout.Root) -Environment (Get-ErpTargetEnvironment -Layout $Layout) -TimeoutSec 600
         if ($null -eq $result -or $result.ExitCode -ne 0) {
             $detail = if ($result) { (($result.Error + " " + $result.Output).Trim()) } else { "لا نتيجة" }
+            if ([string]::IsNullOrWhiteSpace($detail)) { $detail = ("خرج بلا أي نص (كود الخروج " + [int]$result.ExitCode + ").") }
+            # السبب الحقيقي يتعرض ويتسجل: «ميزان المراجعة غير متاح» بلا سبب
+            # تنبيه ميت — المالك مش عارف هل المشكلة في بايثون ولا الاتصال ولا الكود.
+            Say ("تنبيه: تعذّر حساب ميزان المراجعة — " + $detail)
             Write-ToolkitLog ("تعذّر حساب ميزان المراجعة: " + $detail) "WARN"
             return $null
         }
         $text = [string]$result.Output
-        if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+        if ([string]::IsNullOrWhiteSpace($text)) {
+            Say "تنبيه: تعذّر حساب ميزان المراجعة — الأمر رجع بلا أي بيانات."
+            return $null
+        }
         return ($text | ConvertFrom-Json)
     } catch {
+        Say ("تنبيه: تعذّر حساب ميزان المراجعة — " + $_.Exception.Message)
         Write-ToolkitLog ("تعذّر حساب ميزان المراجعة: " + $_.Exception.Message) "WARN"
         return $null
     }
@@ -693,6 +822,10 @@ function Update-ErpInstall {
         Say ("— " + $Name)
     }
     $layout = Get-ErpTargetLayout -Target $Target
+    # الإصدار الحالي يُقرأ مرة واحدة قبل أي تغيير: تقرير التحديث كان بيكتب
+    # version="" لأن مفيش دالة بتقرا VERSION.txt أصلاً.
+    $versionBefore = Get-ErpInstalledVersion -Layout $layout
+    if ($versionBefore) { Say ("الإصدار الحالي: " + $versionBefore) }
     # مسار الحزمة يُفسَّر مرة واحدة هنا: علامات تنصيص، مسافات، مجلد `backend`
     # بدل الجذر، أو ملف `manage.py` — كله يوصل لنفس الجذر بدل «المجلد غير موجود».
     $package = Resolve-ErpPackageSource -Source $Source
@@ -728,6 +861,11 @@ function Update-ErpInstall {
     } elseif ($layout.Shape -eq "source" -and $frontendInfo.HasBuiltDist) {
         Say "الحزمة فيها واجهة مبنية — التحديث مش محتاج Node ولا بناء."
     }
+
+    # 0ب) تحديث سابق انقطع في منتصف النسخ؟ التثبيت دلوقتي بكود مختلط، وأي نسخ
+    #     جديد فوقه بيخليه أسوأ. نرجّعه من اللقطة المسجّلة في السجل قبل أي نسخة
+    #     أو تغيير — بدل ما المالك يتوقف عند أمر بايثون يدوي.
+    $null = Repair-ErpInterruptedUpdate -Layout $layout -OnLine $OnLine
 
     # 1) البرنامج لازم يكون واقفًا: لا نسخ ملفات تحت عملية تعمل
     Set-Step "إيقاف البرنامج"
@@ -799,7 +937,7 @@ function Update-ErpInstall {
         if ($balanceBefore) {
             Say ("ميزان المراجعة قبل التحديث: " + $balanceBefore.entries + " قيد، مدين " + $balanceBefore.debit_total + " / دائن " + $balanceBefore.credit_total + " — البصمة " + $balanceBefore.digest.Substring(0, 12))
         } else {
-            Say "تنبيه: تعذّر حساب ميزان المراجعة قبل التحديث — سيُعرض بعد التحديث فقط."
+            Say "تنبيه: تعذّر حساب ميزان المراجعة قبل التحديث — السبب مكتوب في السطر اللي فوق، والميزان هيتعرض بعد التحديث فقط."
         }
 
         Set-Step "نسخ الكود الجديد"
@@ -821,6 +959,10 @@ function Update-ErpInstall {
         # يُكتشف في المحاولة التالية ويُرجَع منه بدل إكمال كود مختلط.
         $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot, "--delete-stale", "--snapshot", [string]$snapshot.snapshot)
         Say ("ملفات تغيّرت: " + $applied.copied + " — بلا تغيير: " + $applied.unchanged + " — حُذف من الإصدار القديم: " + $applied.deleted_count)
+        # الشجرة كلها اتكتبت من جديد: أول إقلاع بعدها بياخد وقت أطول، فالعلامة
+        # بتدي Start-ErpBackend محاولة إضافية واحدة (حتى لو التشغيل اتعمل يدويًا
+        # من تاب الحالة بعد الرجوع).
+        Set-ErpRestartWarmup -Reason "تحديث"
 
         $verified = Invoke-ErpUpgradeHelper -Arguments @("verify", "--install", $layout.Root, "--env-sha256", [string]$snapshot.meta.env_sha256)
         if (-not $verified.ok) {
@@ -836,16 +978,17 @@ function Update-ErpInstall {
         Say "فحص إقلاع الكود الجديد ..."
         $boot = Invoke-ErpTargetManage -Layout $layout -Arguments @("check") -OnLine $OnLine
         if ($null -eq $boot -or $boot.ExitCode -ne 0) {
-            $bootDetail = if ($boot) { (($boot.Error + " " + $boot.Output).Trim()) } else { "لا نتيجة" }
-            throw ("فحص إقلاع الكود الجديد فشل: " + $bootDetail)
+            throw (Format-ErpStepFailure -Step "فحص إقلاع الكود الجديد فشل" -Result $boot)
         }
 
         Set-Step "ترحيل قاعدة البيانات (migrate)"
         Say "ترحيل قاعدة البيانات (migrate) ..."
         $migrate = Invoke-ErpTargetManage -Layout $layout -Arguments @("migrate", "--noinput") -OnLine $OnLine
         if ($null -eq $migrate -or $migrate.ExitCode -ne 0) {
-            $detail = if ($migrate) { (($migrate.Error + " " + $migrate.Output).Trim()) } else { "لا نتيجة" }
-            throw ("فشل ترحيل قاعدة البيانات: " + $detail)
+            # الخرج الكامل (stdout + stderr + كود الخروج) يدخل رسالة الخطأ،
+            # ورسالة الخطأ تتكتب في اللوج بالحرف تحت — فسبب فشل الترحيل
+            # مايتوهش تاني.
+            throw (Format-ErpStepFailure -Step "فشل ترحيل قاعدة البيانات (migrate)" -Result $migrate)
         }
 
         # دليل الترقية بالأرقام: كم ترحيلًا كان قبل، وكم صار بعد — من جدول
@@ -921,6 +1064,10 @@ function Update-ErpInstall {
             if (Restore-HeldFrontend -Hold $distHold -DistPath $distPath) { $distHold = "" }
         }
         Say ("التحديث فشل في خطوة: " + $failedStep)
+        # السبب الكامل (خرج الأمر + stderr + كود الخروج) يتكتب في اللوج بالحرف
+        # قبل أي كلام عن الرولباك: ده اللي بيوقف كل تشخيص بعد كده.
+        Say $failure
+        Write-ToolkitLog ("فشل التحديث في خطوة «" + $failedStep + "»: " + $failure) "ERROR"
         Say "التحديث فشل — إرجاع الإصدار السابق تلقائيًا ..."
         $rolledBack = $false
         $rollbackError = ""
@@ -935,7 +1082,7 @@ function Update-ErpInstall {
                 ok             = $false
                 finished_at    = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
                 install        = $layout.Root
-                version        = ""
+                version        = $versionBefore
                 source         = $sourceRoot
                 copied         = 0
                 migrations     = $migrationSummary
@@ -974,7 +1121,7 @@ function Update-ErpInstall {
     if (-not $NoRestart) {
         Set-Step "إعادة تشغيل البرنامج"
         try {
-            Start-ErpBackend -OnLine $OnLine
+            Start-ErpBackend -OnLine $OnLine -RetryOnce
             Start-ErpFrontend -OnLine $OnLine
             $progress.Restarted = $true
             Say "البرنامج اشتغل بعد التحديث."
@@ -992,7 +1139,7 @@ function Update-ErpInstall {
             ok              = $true
             finished_at     = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
             install         = $layout.Root
-            version         = $verified.version
+            version         = $(if ($verified.version) { [string]$verified.version } else { $versionBefore })
             source          = $sourceRoot
             copied          = $applied.copied
             migrations      = $migrationSummary
@@ -1158,6 +1305,12 @@ function Undo-ErpInstall {
         )
         Say ("ملفات أُعيدت: " + $restored.restored + " — حُذف من الإصدار الأحدث: " + $restored.removed_count)
         $null = Restore-ErpSnapshotSecrets -Version $Version -Layout $layout -OnLine $OnLine
+        # الرجوع كمان بيكتب الشجرة كلها من اللقطة: نفس علامة الإقلاع الأولى.
+        Set-ErpRestartWarmup -Reason "رجوع"
+        # __pycache__ محفوظ ومش بيتمسح في الرجوع، فبيبقى فيه pyc اتعمل من الكود
+        # الجديد: مسحه بيقصّر أول إقلاع ويمنع أي التباس.
+        $cacheRemoved = Clear-ErpPythonCache -Path $layout.Root
+        if ($cacheRemoved -gt 0) { Say ("مُسح " + $cacheRemoved + " من مخلّفات Python (__pycache__/*.pyc).") }
     } catch {
         $restoreError = $_.Exception.Message
         if ($dbRestored) {
@@ -1176,6 +1329,11 @@ function Undo-ErpInstall {
     }
 
     Say "الرجوع اكتمل."
+    # قواعد الرجوع القديمة بتتعرض للمالك مش بتتحذف: الحذف التلقائي بياكل شبكة
+    # الأمان بتاعته من غير ما يسأله.
+    if ($dbSetAside) {
+        $null = Show-ErpOldRollbackDatabases -Database $parts.Database -Keep $dbSetAside -OnLine $OnLine
+    }
     return [pscustomobject]@{
         Target     = $layout.Root
         Version    = $Version

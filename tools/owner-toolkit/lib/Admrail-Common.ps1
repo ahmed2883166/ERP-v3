@@ -473,7 +473,14 @@ function Invoke-Process {
 }
 
 function Invoke-ProcessLive {
-    <# يشغّل عملية ويبثّ سطورها أولًا بأول إلى الواجهة (لبناء الواجهة والترحيلات) #>
+    <#
+      يشغّل عملية ويبثّ سطورها أولًا بأول إلى الواجهة (لبناء الواجهة والترحيلات)،
+      ويرجّع الخرج الكامل (stdout + stderr) وكود الخروج كمان.
+
+      البثّ المباشر وحده مش كفاية: لما خطوة تفشل، اللي بيفشل بيسيب نص الخطأ،
+      وكان بيضيع — فشل migrate كان بيظهر في اللوج باسم الخطوة بس، بلا أي
+      traceback ولا سبب، والتشخيص كله بيقف على السطر ده.
+    #>
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
         [string[]]$Arguments = @(),
@@ -487,6 +494,13 @@ function Invoke-ProcessLive {
     if ($PSBoundParameters.ContainsKey('StandardInput')) { $psi.RedirectStandardInput = $true }
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo = $psi
+    $outLines = New-Object System.Collections.ArrayList
+    $errLines = New-Object System.Collections.ArrayList
+    function Add-ErpProcessLine([System.Collections.ArrayList]$Target, [string]$Line) {
+        if ([string]::IsNullOrWhiteSpace($Line)) { return }
+        $null = $Target.Add($Line)
+        if ($OnLine) { & $OnLine $Line }
+    }
     try {
         [void]$process.Start()
         if ($psi.RedirectStandardInput) {
@@ -504,7 +518,7 @@ function Invoke-ProcessLive {
                 try { $line = $outTask.Result } catch { $line = $null }
                 if ($null -eq $line) { $outTask = $null }
                 else {
-                    if ($OnLine -and -not [string]::IsNullOrWhiteSpace($line)) { & $OnLine $line }
+                    Add-ErpProcessLine $outLines $line
                     $outTask = $process.StandardOutput.ReadLineAsync()
                 }
                 $progress = $true
@@ -514,7 +528,7 @@ function Invoke-ProcessLive {
                 try { $line = $errTask.Result } catch { $line = $null }
                 if ($null -eq $line) { $errTask = $null }
                 else {
-                    if ($OnLine -and -not [string]::IsNullOrWhiteSpace($line)) { & $OnLine $line }
+                    Add-ErpProcessLine $errLines $line
                     $errTask = $process.StandardError.ReadLineAsync()
                 }
                 $progress = $true
@@ -522,18 +536,90 @@ function Invoke-ProcessLive {
             if ($null -eq $outTask -and $null -eq $errTask) { break }
             if ($deadline -and (Get-Date) -gt $deadline) {
                 try { $process.Kill() } catch { }
-                return [pscustomobject]@{ ExitCode = -2; Error = "انتهت المهلة ($TimeoutSec ثانية)." }
+                try { $null = $process.WaitForExit(2000) } catch { }
+                $null = $errLines.Add("انتهت المهلة ($TimeoutSec ثانية) قبل انتهاء الأمر.")
+                return [pscustomobject]@{ ExitCode = -2; Output = ($outLines -join "`n"); Error = ($errLines -join "`n") }
             }
             if (-not $progress) { Start-Sleep -Milliseconds 40 }
         }
         $process.WaitForExit()
-        return [pscustomobject]@{ ExitCode = $process.ExitCode; Error = "" }
+        # اللي فاضل من الخرج: سطر أخير بلا newline، أو نص اتحبس في المخزن ومساب
+        # من القراءة المتقطّعة (stderr في PS 5.1). يُقرأ كامل هنا فيُحفظ في اللوج.
+        try {
+            $tail = $process.StandardOutput.ReadToEnd()
+            if (-not [string]::IsNullOrEmpty($tail)) {
+                foreach ($line in ($tail -split "\r?\n")) { Add-ErpProcessLine $outLines $line }
+            }
+        } catch { }
+        try {
+            $tailError = $process.StandardError.ReadToEnd()
+            if (-not [string]::IsNullOrEmpty($tailError)) {
+                foreach ($line in ($tailError -split "\r?\n")) { Add-ErpProcessLine $errLines $line }
+            }
+        } catch { }
+        return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = ($outLines -join "`n"); Error = ($errLines -join "`n") }
     } finally {
         # الحماية هنا مقصودة: HasExited يرمي استثناءً لو العملية لم تبدأ أصلًا،
         # وكان ذلك يظهر كخطأ «null» غامض بدل رسالة واضحة.
         try { if ($process -and -not $process.HasExited) { $process.Kill() } } catch { }
         try { if ($process) { $process.Dispose() } } catch { }
     }
+}
+
+function Format-ErpStepFailure {
+    <#
+      نص فشل خطوة من نتيجة عملية: كود الخروج + آخر TailLines سطر من الخرج
+      (stderr ثم stdout). الخرج الكامل أصلًا بيتكتب في اللوج سطرًا سطرًا وقت
+      التشغيل، فالنص ده بيوري السبب فورًا بلا ما يغرق التقرير.
+      مابيرجعش فاضي أبدًا: خطوة فاشلة بلا سبب مكتوب = خطوة مش قابلة للتشخيص،
+      وده كان حال migrate بالظبط.
+    #>
+    param([string]$Step, $Result, [int]$TailLines = 40)
+    if ($null -eq $Result) { return ($Step + ": لا نتيجة من الأمر.") }
+    $lines = @()
+    if (-not [string]::IsNullOrWhiteSpace([string]$Result.Error)) {
+        $lines += "— stderr:"
+        $lines += @([string]$Result.Error -split "\r?\n")
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$Result.Output)) {
+        $lines += "— stdout:"
+        $lines += @([string]$Result.Output -split "\r?\n")
+    }
+    $lines = @($lines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $code = 0
+    try { $code = [int]$Result.ExitCode } catch { $code = -1 }
+    if ($lines.Count -eq 0) {
+        return ($Step + ": العملية خرجت بكود " + $code + " بدون أي مخرجات.")
+    }
+    $total = $lines.Count
+    $tail = $lines
+    if ($TailLines -gt 0 -and $total -gt $TailLines) { $tail = @($lines[($total - $TailLines)..($total - 1)]) }
+    $header = $Step + ": العملية خرجت بكود " + $code + "."
+    if ($tail.Count -lt $total) {
+        $header += (" (آخر " + $tail.Count + " سطر من " + $total + " — الخرج الكامل في اللوج فوق)")
+    }
+    return ($header + "`n" + ($tail -join "`n"))
+}
+
+function Complete-ErpProcessResult {
+    <#
+      عقد واحد لنتيجة أي عملية: ExitCode وOutput وError موجودين دائمًا.
+      الأداة كانت بترجع أشكالًا مختلفة حسب المسار (Invoke-Process /
+      Invoke-ProcessLive / Invoke-ErpManage)، فأي كود بيقرأ Output كان بياخد
+      $null ويطلّع رسالة فشل فاضية.
+    #>
+    param($Result)
+    if ($null -eq $Result) {
+        return [pscustomobject]@{
+            ExitCode = -3
+            Output   = ""
+            Error    = "لم يرجع الأمر أي نتيجة — تحقق من مسار بايثون ومن مجلد المشروع."
+        }
+    }
+    if ($null -eq $Result.PSObject.Properties["ExitCode"]) { $Result | Add-Member -NotePropertyName ExitCode -NotePropertyValue -3 -Force }
+    if ($null -eq $Result.PSObject.Properties["Output"]) { $Result | Add-Member -NotePropertyName Output -NotePropertyValue "" -Force }
+    if ($null -eq $Result.PSObject.Properties["Error"]) { $Result | Add-Member -NotePropertyName Error -NotePropertyValue "" -Force }
+    return $Result
 }
 
 function Get-PythonExe {

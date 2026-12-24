@@ -87,6 +87,17 @@ try {
         $lines = New-Object 'System.Collections.Generic.List[string]'
         $live = Invoke-ProcessLive -FilePath $python -Arguments @("-c", "print('a'); print('b')") -OnLine { param($l) $lines.Add($l) }
         Check "يبثّ سطور العملية مباشرة" { $live.ExitCode -eq 0 -and ($lines -join ",") -match "a" -and ($lines -join ",") -match "b" }
+        # البثّ وحده مش كفاية: خطوة تفشل لازم تسيب نصها الكامل في اللوج.
+        $liveFull = Invoke-ProcessLive -FilePath $python -Arguments @("-c", "print('one'); print('two')")
+        Check "الخرج الكامل يرجع كمان (stdout)" {
+            ([string]$liveFull.Output) -match "one" -and ([string]$liveFull.Output) -match "two"
+        }
+        $liveErr = Invoke-ProcessLive -FilePath $python -Arguments @("-c", "import sys; sys.stderr.write('boom-err'); raise SystemExit(7)")
+        Check "stderr وكود الخروج يرجعوا كمان" {
+            $liveErr.ExitCode -eq 7 -and ([string]$liveErr.Error) -match "boom-err"
+        }
+        $liveTail = Invoke-ProcessLive -FilePath $python -Arguments @("-c", "import sys; sys.stdout.write('tail-no-newline')")
+        Check "آخر سطر بلا newline مايتوهش" { ([string]$liveTail.Output) -match "tail-no-newline" }
     } else {
         Write-Host "  (تخطي: لا يوجد بايثون في PATH)" -ForegroundColor Yellow
     }

@@ -26,7 +26,12 @@ export function RowActions({
   useEffect(() => {
     if (!open) return;
     const close = (event: MouseEvent) => {
-      if (box.current && !box.current.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node | null;
+      if (box.current?.contains(target)) return;
+      // القائمة بتترسم في portal بره الصندوق: ضغطة على بند جوّاها لازم
+      // توصل للبند، مش تقفل القائمة قبل mouseup فيضيع الضغط.
+      if (target instanceof Element && target.closest(".row-actions-pop")) return;
+      setOpen(false);
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpen(false);

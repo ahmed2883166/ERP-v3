@@ -1937,13 +1937,13 @@ export default function InvoicesPage() {
                                                         ترحيل
                                                       </Button>
                                                     )}
-                                                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
-                                                  >
-                                                    {expandedId === inv.id ? "إخفاء" : "التفاصيل"}
-                                                  </Button>
                                                 </>
                                               }
                                             >
+                                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
+                                            >
+                                              {expandedId === inv.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                                            </Button>
                                             {approvalRequired &&
                                               (inv.status === "DRAFT" || inv.status === "REJECTED") &&
                                               canEdit && (

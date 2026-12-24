@@ -148,6 +148,8 @@ export function AdjustmentItemsCard({
   };
   const [form, setForm] = useState(empty);
   const [editingId, setEditingId] = useState<number | null>(null);
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   // بند ٦٦: بند الإضافة/الخصم كان يُضاف مرتين بضغطتين.
   const { busy, guard } = useBusyGuard();
@@ -242,13 +244,17 @@ export function AdjustmentItemsCard({
                     if (window.confirm(`حذف بند «${item.name}»؟`))
                       void run(() => apiDelete(`${endpoint}${item.id}/`));
                   }}>حذف</button>
+                  <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setExpandedId(expandedId === item.id ? null : item.id)}>
+                    {expandedId === item.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                  </button>
                 </RowActions>
               ),
             },
           ]}
           rows={items}
           rowKey={(item) => item.id}
-          renderDetailRow={(item) => (
+          renderDetailRow={(item) =>
+            expandedId === item.id ? (
             <div className="form-grid">
               <div className="field"><span>الحساب</span><div>{item.account_name ?? "—"}</div></div>
               <div className="field"><span>ضريبة %</span><div>{item.tax_rate}</div></div>
@@ -261,7 +267,8 @@ export function AdjustmentItemsCard({
               <div className="field"><span>افتراضي</span><div>{item.apply_by_default ? "نعم" : "لا"}</div></div>
               <div className="field"><span>نشط</span><div>{item.is_active ? "نعم" : "لا"}</div></div>
             </div>
-          )}
+            ) : null
+          }
           searchText={(item) => [
             item.customer_name ?? item.patient_name ?? "",
             item.name,

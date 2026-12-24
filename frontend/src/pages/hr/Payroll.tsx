@@ -474,7 +474,8 @@ export default function PayrollPage() {
                   ]}
                   rows={cycle.results ?? []}
                   rowKey={(r) => r.id}
-                  renderDetailRow={(r) => (
+                  renderDetailRow={(r) =>
+                    expanded[r.id] ? (
                     <div>
                       <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
                         <span>حصة صاحب العمل: <strong>{fmtMoney(r.employer_share_total)}</strong></span>
@@ -496,7 +497,8 @@ export default function PayrollPage() {
                         </div>
                       )}
                     </div>
-                  )}
+                    ) : null
+                  }
                   tableClassName="table--mobile-cards"
                 />
               )}

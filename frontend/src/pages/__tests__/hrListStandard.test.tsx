@@ -179,6 +179,9 @@ describe("قوائم الموارد البشرية على معيار التنا�
     await waitFor(() => expect(screen.getByText("زيادة سنوية يناير 2027")).toBeInTheDocument());
     expect(within(screen.getByRole("table")).getByText("مسودة")).toHaveClass("badge");
     fireEvent.click(screen.getByTitle("إجراءات أخرى"));
+    // صف التفاصيل عند الطلب: «التفاصيل» بتفتحه، وبعدها «الأسطر» بتعرض البنود.
+    fireEvent.click(await screen.findByRole("button", { name: "التفاصيل" }));
+    fireEvent.click(screen.getByTitle("إجراءات أخرى"));
     fireEvent.click(await screen.findByRole("button", { name: "الأسطر (1)" }));
     expect(screen.getByText(/18,000\.00/)).toBeInTheDocument();
   });

@@ -47,7 +47,20 @@ interface Preview {
 const STATUS: Record<string, string> = {
   draft: "مسودة", approved: "معتمد", applied: "مُطبَّق", cancelled: "ملغي",
 };
-const SCOPE: Record<string, string> = { all: "الكل", department: "إدارة", list: "قائمة" };
+const SCOPE: Record<string, string> = {
+  all: "كل الموظفين",
+  department: "قسم",
+  branch: "فرع",
+  employee: "موظف",
+  contract_type: "نوع العقد",
+  list: "قائمة",
+};
+
+/** نطاق القرار: القيمة تيجي من الخادم بحروف كبيرة أو صغيرة — تترجم دائمًا. */
+function scopeLabel(scope: string | null | undefined): string {
+  if (!scope) return "—";
+  return SCOPE[String(scope).toLowerCase()] ?? String(scope);
+}
 const CONTRACT_LABELS: Record<string, string> = {
   permanent: "دائم", fixed: "محدد المدة", temporary: "مؤقت", part_time: "دوام جزئي",
 };
@@ -86,6 +99,8 @@ export default function SalaryIncreasesPage() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [openLines, setOpenLines] = useState<number | null>(null);
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
 
   const decisions = useLoad<Decision[]>(() => apiGet(`/hr/salary-increase-decisions/?company=${companyId}`), [companyId, reloadKey]);
   const employees = useLoad<Employee[]>(() => apiGet(`/hr/employees/?company=${companyId}`), [companyId]);
@@ -378,15 +393,19 @@ export default function SalaryIncreasesPage() {
                       </Button>
                     )}
                     <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === d.id ? null : d)}>سجل</Button>
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === d.id ? null : d.id)}>
+                      {expandedId === d.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
                   </RowActions>
                 ),
               },
             ]}
             rows={rows}
             rowKey={(d) => d.id}
-            renderDetailRow={(d) => (
+            renderDetailRow={(d) =>
+              expandedId === d.id ? (
               <div>
-                <div className="muted small">النطاق: <strong>{SCOPE[d.scope] ?? d.scope}</strong></div>
+                <div className="muted small">النطاق: <strong>{scopeLabel(d.scope)}</strong></div>
                 {openLines === d.id && (d.lines ?? []).length > 0 && (
                   <div
                     className="small"
@@ -408,7 +427,8 @@ export default function SalaryIncreasesPage() {
                   </div>
                 )}
               </div>
-            )}
+              ) : null
+            }
             emptyMessage={
               rows.length === 0 && (decisions.data ?? []).length > 0
                 ? "لا توجد قرارات مطابقة للفلاتر."

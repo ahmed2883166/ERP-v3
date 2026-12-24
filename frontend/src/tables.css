@@ -1886,3 +1886,69 @@ table.table,
   line-height: 1.35;
 }
 .cell-name { min-width: 9rem; }
+
+/* ---------- ١٢٠٠px وأقل: كثافة أعلى تلقائيًا ----------
+   الشاشة 1024 مع القائمة الجانبية تترك ~666px للجدول. بلا تقليل الحشو
+   والخط يتجاوز مجموع الحدود الدنيا للحاوية فيظهر تمرير أفقي. القاعدة
+   عامة على كل الجداول، ولا تُخفي أي عمود (المعيار يمنع الإخفاء الآلي). */
+@media (max-width: 1200px) {
+  .table { font-size: 0.8rem; }
+  .table thead th {
+    padding: 0.45rem 0.35rem;
+    font-size: 0.72rem;
+  }
+  .table tbody td,
+  .table tfoot td {
+    padding-inline: 0.4rem;
+  }
+  .table td.num, .table th.num,
+  .table td.money, .table th.money,
+  .table td.qty, .table th.qty { padding-inline: 0.35rem; }
+}
+
+@media (max-width: 1100px) {
+  .table { font-size: 0.76rem; }
+  .table thead th { padding: 0.4rem 0.28rem; font-size: 0.7rem; }
+  .table tbody td, .table tfoot td { padding-inline: 0.32rem; }
+  .table td.num, .table th.num,
+  .table td.money, .table th.money,
+  .table td.qty, .table th.qty { padding-inline: 0.3rem; }
+  .table .badge { font-size: 0.68rem; padding: 0.15rem 0.35rem; }
+  .table td .btn-sm { padding: 0.12rem 0.3rem; font-size: 0.72rem; }
+}
+
+/* عمود نصي بلا تلميح صريح: نفس الحد الأدنى، بلا قصّ لثلاثة سطور
+   (النص العادي كان يُقصّ بالنقاط أصلًا عبر table-tooltips). */
+.cell-text--plain {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  min-width: 7rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1100px) {
+  /* عمود الإجراءات المثبت: 9rem تكفي أزراره وتوفّر 16px من عرض الجدول */
+  .table.sticky-actions th:last-child,
+  .table.sticky-actions td:last-child,
+  .table.sticky-actions-solo th:last-child,
+  .table.sticky-actions-solo td:last-child {
+    width: 9rem;
+    min-width: 9rem;
+    max-width: 9rem;
+  }
+}
+
+/* صف تفاصيل الشيك: البنك + تواريخ الشيك تحت السجل */
+.cheque-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1.75rem;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  padding: 0.35rem 0.15rem;
+}
+.cheque-detail__dates { display: flex; flex-wrap: wrap; gap: 0.15rem 1rem; }
+.cheque-detail__dates > div { white-space: nowrap; }

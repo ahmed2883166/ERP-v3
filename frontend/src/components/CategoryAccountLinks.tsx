@@ -80,6 +80,7 @@ function AccountSelect({
   disabled,
   onChange,
   inherited,
+  warnInline = true,
 }: {
   accounts: Account[];
   role: Role;
@@ -88,6 +89,8 @@ function AccountSelect({
   onChange: (value: string) => void;
   /** الحساب الموروث من فئة أعلى (لو الفرع مش مربوط). */
   inherited?: { code: string; name_ar: string; from_name: string } | null;
+  /** التحذير الأحمر داخل الخلية؛ يُطفأ حين يُعرض مرة واحدة بجانب اسم الفئة. */
+  warnInline?: boolean;
 }) {
   const options = accounts.filter((account) => account.kind === role.kind);
   const fallback = FALLBACK_CODE[role.field];
@@ -112,7 +115,7 @@ function AccountSelect({
           موروث من: {inherited.from_name}
         </span>
       ) : null}
-      {!value && !inherited && fallback ? (
+      {!value && !inherited && fallback && warnInline ? (
         <span
           className="cell-sub"
           style={{ flex: "1 1 100%", whiteSpace: "normal", color: "var(--danger, #b42318)" }}
@@ -189,6 +192,65 @@ function isDirty(draft: Record<string, string> | undefined, saved: Record<string
   return Object.keys(saved).some((field) => (draft[field] ?? "") !== (saved[field] ?? ""));
 }
 
+
+/** تحذير واحد لكل صف بدل تكراره في كل خانة. */
+function MissingBadge({ what }: { what: string }) {
+  return (
+    <span
+      className="cell-sub"
+      style={{ display: "block", whiteSpace: "normal", color: "var(--danger, #b42318)" }}
+      title={`حساب واحد أو أكثر غير مربوط — تسجيل ${what} تحت هذه الفئة هيترفض`}
+    >
+      ⚠ غير مربوط
+    </span>
+  );
+}
+
+/** هل الفئة ناقصة ربطًا في أي دور؟ يُعرض التحذير مرة واحدة بجانب اسم الفئة. */
+function missingRoles(roles: Role[], draft: Record<string, string> | undefined, row: Record<string, unknown>): Role[] {
+  return roles.filter((role) => {
+    const value = draft?.[role.field] ?? (row[role.field] == null ? "" : String(row[role.field]));
+    return !value;
+  });
+}
+
+/** بلوك حسابات الفئة: كل الأدوار في شبكة واحدة داخل صف واحد — بلا حقول
+ *  تتفرّش على صفوف الجدول، ومع تحذير واحد بدل تكراره في كل خانة. */
+function RoleGrid({
+  roles,
+  draft,
+  accounts,
+  disabled,
+  inheritedOf,
+  onChange,
+}: {
+  roles: Role[];
+  draft: Record<string, string> | undefined;
+  accounts: Account[];
+  disabled: boolean;
+  inheritedOf?: (field: string) => { code: string; name_ar: string; from_name: string } | null;
+  onChange: (field: string, value: string) => void;
+}) {
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(8.5rem, 1fr))", gap: "0.5rem 0.75rem", alignItems: "start" }}>
+      {roles.map((role) => (
+        <label className="field" key={role.field} style={{ minWidth: 0 }}>
+          <span>{role.label}</span>
+          <AccountSelect
+            accounts={accounts}
+            role={role}
+            value={Number(draft?.[role.field] ?? "") || null}
+            disabled={disabled}
+            warnInline={false}
+            inherited={inheritedOf ? inheritedOf(role.field) : null}
+            onChange={(value) => onChange(role.field, value)}
+          />
+        </label>
+      ))}
+    </div>
+  );
+}
+
 export function ProductCategoryAccounts({ companyId, canEdit }: { companyId: number | null; canEdit: boolean }) {
   const accounts = useLoadAccounts(companyId);
   const state = useAccountRows<Category>(companyId, "/retail/categories/", rowDraft);
@@ -249,19 +311,32 @@ export function ProductCategoryAccounts({ companyId, canEdit }: { companyId: num
       ) : (
         <DataTable<Category>
           columns={[
-            { key: "name", header: "التصنيف", emphasis: "name", render: (row) => row.name },
             {
-              key: "inventory_account",
-              header: "حساب المخزون",
+              key: "name",
+              header: "التصنيف",
+              emphasis: "name",
+              render: (row) => {
+                const missing = missingRoles(PRODUCT_ROLES, state.drafts[row.id], row as unknown as Record<string, unknown>);
+                return (
+                  <>
+                    {row.name}
+                    {missing.length ? <MissingBadge what="صنف" /> : null}
+                  </>
+                );
+              },
+            },
+            {
+              key: "accounts",
+              header: "حسابات التصنيف",
               render: (row) => (
-                <AccountSelect
+                <RoleGrid
+                  roles={PRODUCT_ROLES}
+                  draft={state.drafts[row.id]}
                   accounts={accounts.data ?? []}
-                  role={PRODUCT_ROLES[0]}
-                  value={Number(state.drafts[row.id]?.inventory_account ?? "") || row.inventory_account || null}
                   disabled={!canEdit || state.busy}
-                  onChange={(value) => state.setDrafts((current) => ({
+                  onChange={(field, value) => state.setDrafts((current) => ({
                     ...current,
-                    [row.id]: { ...(current[row.id] ?? {}), inventory_account: value },
+                    [row.id]: { ...(current[row.id] ?? {}), [field]: value },
                   }))}
                 />
               ),
@@ -285,25 +360,6 @@ export function ProductCategoryAccounts({ companyId, canEdit }: { companyId: num
           rows={state.rows}
           rowKey={(row) => row.id}
           rowClassName={(row) => isDirty(state.drafts[row.id], rowDraft(row)) ? "row-dirty" : undefined}
-          renderDetailRow={(row) => (
-            <div className="form-grid">
-              {PRODUCT_ROLES.slice(1).map((role) => (
-                <label className="field" key={role.field}>
-                  <span>{role.label}</span>
-                  <AccountSelect
-                    accounts={accounts.data ?? []}
-                    role={role}
-                    value={Number(state.drafts[row.id]?.[role.field] ?? "") || (row[role.field as keyof Category] as number | null) || null}
-                    disabled={!canEdit || state.busy}
-                    onChange={(value) => state.setDrafts((current) => ({
-                      ...current,
-                      [row.id]: { ...(current[row.id] ?? {}), [role.field]: value },
-                    }))}
-                  />
-                </label>
-              ))}
-            </div>
-          )}
           searchText={(row) => [row.name, ...PRODUCT_ROLES.map((role) => String(row[role.field as keyof Category] ?? ""))].join(" ")}
           tableClassName="table--mobile-cards"
         />
@@ -380,22 +436,30 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
             key: "name",
             header: "الفئة",
             emphasis: "name",
-            render: (row) => row.name_ar,
-            secondary: (row) => row.code,
+            render: (row) => {
+              const missing = missingRoles(ASSET_ROLES, state.drafts[row.id], row as unknown as Record<string, unknown>);
+              return (
+                <>
+                  {row.name_ar}
+                  {missing.length ? <MissingBadge what="أصل" /> : null}
+                  <span className="cell-sub">{row.code}</span>
+                </>
+              );
+            },
           },
           {
-            key: "asset_account",
-            header: "حساب الأصل",
+            key: "accounts",
+            header: "حسابات الفئة",
             render: (row) => (
-              <AccountSelect
+              <RoleGrid
+                roles={ASSET_ROLES}
+                draft={state.drafts[row.id]}
                 accounts={accounts.data ?? []}
-                role={ASSET_ROLES[0]}
-                value={Number(state.drafts[row.id]?.asset_account ?? "") || null}
                 disabled={!canEdit || state.busy}
-                inherited={(row as unknown as AssetCategory & { inherited_accounts?: Record<string, { code: string; name_ar: string; from_name: string }> }).inherited_accounts?.asset_account ?? null}
-                onChange={(value) => state.setDrafts((current) => ({
+                inheritedOf={(field) => (row as unknown as AssetCategory & { inherited_accounts?: Record<string, { code: string; name_ar: string; from_name: string }> }).inherited_accounts?.[field] ?? null}
+                onChange={(field, value) => state.setDrafts((current) => ({
                   ...current,
-                  [row.id]: { ...(current[row.id] ?? {}), asset_account: value },
+                  [row.id]: { ...(current[row.id] ?? {}), [field]: value },
                 }))}
               />
             ),
@@ -419,26 +483,6 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
         rows={state.rows}
         rowKey={(row) => row.id}
         rowClassName={(row) => isDirty(state.drafts[row.id], assetRowDraft(row)) ? "row-dirty" : undefined}
-        renderDetailRow={(row) => (
-          <div className="form-grid">
-            {ASSET_ROLES.slice(1).map((role) => (
-              <label className="field" key={role.field}>
-                <span>{role.label}</span>
-                <AccountSelect
-                  accounts={accounts.data ?? []}
-                  role={role}
-                  value={Number(state.drafts[row.id]?.[role.field] ?? "") || null}
-                  disabled={!canEdit || state.busy}
-                  inherited={(row as unknown as AssetCategory & { inherited_accounts?: Record<string, { code: string; name_ar: string; from_name: string }> }).inherited_accounts?.[role.field] ?? null}
-                  onChange={(value) => state.setDrafts((current) => ({
-                    ...current,
-                    [row.id]: { ...(current[row.id] ?? {}), [role.field]: value },
-                  }))}
-                />
-              </label>
-            ))}
-          </div>
-        )}
         searchText={(row) => [row.name_ar, row.code, ...ASSET_ROLES.map((role) => String(state.drafts[row.id]?.[role.field] ?? row[role.field as keyof AssetCategory] ?? ""))].join(" ")}
         tableClassName="table--mobile-cards"
       />

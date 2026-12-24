@@ -1445,13 +1445,33 @@ export default function InvoicesPage() {
               </Card>
             </div>
           </div>
-              <Card title="بنود الفاتورة">
+              <Card
+              title={
+                /* الزر فوق الجدول في متناول اليد، والإجمالي في فوتره. */
+                <span className="invoice-lines-head">
+                  <span>بنود الفاتورة</span>
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() =>
+                      setLines((prev) => [
+                        ...prev,
+                        { product: "", unit: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
+                      ])
+                    }
+                  >
+                    + إضافة سطر
+                  </Button>
+                </span>
+              }
+            >
             <DocumentTable
               className="invoice-lines-table"
               label="بنود فاتورة البيع"
               footer={
                 <tr className="invoice-qty-row">
-                  <td colSpan={5} className="invoice-qty-label">
+                  <td colSpan={8} className="invoice-qty-label">
                     إجمالي الكمية
                     <strong>
                       {lines
@@ -1459,21 +1479,6 @@ export default function InvoicesPage() {
                         .reduce((sum, l) => sum + (Number.isFinite(l.quantity) ? l.quantity : 0), 0)
                         .toLocaleString("en-US", { maximumFractionDigits: 3 })}
                     </strong>
-                  </td>
-                  <td colSpan={3} className="invoice-qty-add">
-                    <Button
-                      variant="outline-secondary"
-                      size="sm"
-                      type="button"
-                      onClick={() =>
-                        setLines((prev) => [
-                          ...prev,
-                          { product: "", unit: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
-                        ])
-                      }
-                    >
-                      + إضافة سطر
-                    </Button>
                   </td>
                 </tr>
               }

@@ -25,3 +25,6 @@ dist-ssr
 
 # مخرجات بناء معاينة الشاشات (preview/vite.config.ts) — لا تُرفع
 preview-dist/
+
+# معاينة شاشة الفاتورة (مولّدة محليًا)
+preview-invoice-dist/

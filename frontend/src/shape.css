@@ -456,3 +456,12 @@
   .invoice-optional { margin-top: 0.35rem; padding: 0.25rem 0.5rem; }
   .invoice-totals--inline { padding: 0.25rem 0.4rem; margin-top: 0.4rem; }
 }
+/* صف عنوان بطاقة البنود: العنوان وزر الإضافة في سطر واحد فوق الجدول،
+   والإجمالي في فوتر الجدول تحته. */
+.invoice-lines-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.invoice-qty-row .invoice-qty-label { text-align: start; }

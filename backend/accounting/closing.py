@@ -557,16 +557,23 @@ def pre_close_check(
     certificates = list(
         SubcontractorCertificate.objects.filter(
             company=company,
-            status=SubcontractorCertificate.Status.DRAFT,
             certificate_date__gte=start,
             certificate_date__lte=end,
+        )
+        .filter(
+            # M-027: مسودة، أو معتمدة بلا قيد مرحّل فعّال (بيانات قديمة/قيد
+            # عُكس مباشرة) — نفس حارس المستخلصات فوق: الشهادة المعتمدة
+            # بلا قيد تكلفة مشروع حقيقية، فالإقفال يمرّ وتكلفتها لا تصل
+            # للسنة أبدًا.
+            Q(status=SubcontractorCertificate.Status.DRAFT)
+            | Q(status=SubcontractorCertificate.Status.APPROVED) & ~Q(journal_entry__status=JournalEntry.Status.POSTED)
         )
         .select_related("contract__subcontractor")
         .order_by("certificate_date", "id")
     )
     _block(
         "subcontractor_certificates",
-        "شهادات مقاولي باطن مسودة غير معتمدة",
+        "شهادات مقاولي باطن مسودة أو معتمدة بلا قيد مرحّل",
         "/contracting/sub-certificates",
         certificates,
         lambda c: {
@@ -574,7 +581,10 @@ def pre_close_check(
             "date": str(c.certificate_date),
             "detail": f"{c.contract.subcontractor.name if c.contract_id else ''} — {c.amount}",
         },
-        hint="اعتمد الشهادة أو احذفها قبل الإقفال — الاعتماد بعد الإقفال يرحّل تكلفة في سنة مقفلة.",
+        hint=(
+            "اعتمد الشهادة أو احذفها قبل الإقفال — الاعتماد بعد الإقفال يرحّل تكلفة في سنة مقفلة. "
+            "والشهادة المعتمدة بلا قيد مرحّل: أعد ترحيل قيدها أو اعكسها قبل الإقفال."
+        ),
     )
 
     # صرفيات المواد المسودة: ترحيلها بعد الإقفال يخرج مخزونًا ويحمّل

@@ -16,7 +16,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 
 
-from .models import Product, ProductBatch, ProductSerial
+from .models import Product, ProductBatch, ProductSerial, StockCostLayer
 from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
@@ -200,9 +200,15 @@ def consume_batch(batch, quantity, *, product=None, branch=None, company=None):
     return locked
 
 
-def consume_batch_fifo(*, company, branch, product, quantity, skip_expired=False, on_date=None):
+def consume_batch_fifo(*, company, branch, product, quantity, skip_expired=False, on_date=None, warehouse=None):
     """خصم كمية من تشغيلات المنتج بأقدم صلاحية أولًا (لمرتجع شراء/
     تحويل بلا تشغيلة محددة) — يعيد [(batch, qty)] المستهلكة.
+
+    ``warehouse`` مخزن الصرف: رصيد التشغيلة محفوظ على مستوى الفرع، أما
+    الطبقات (الكمية المخزنية والتكلفة) فمقيَّدة بالمخزن. بلا هذا الفلتر
+    تختار الدالة تشغيلة من مخزن آخر ثم تُطلب طبقتها من مخزن الصرف فتُوقف
+    الصرفية — أو تُصرف من مخزن غير المحدد. التشغيلة القديمة بلا أي طبقة
+    (بيانات ما قبل الطبقات) تبقى مؤهلة، فحارس المخزن لا يعطّل بيانات قديمة.
 
     الصلاحية لا تُستبعد افتراضيًا: مرتجع المورد والتحويل الداخلي ليسا بيعًا،
     ولازم يقدروا يخرجوا بضاعة منتهية من المخزن (رد للمورد أو نقل بين
@@ -226,6 +232,11 @@ def consume_batch_fifo(*, company, branch, product, quantity, skip_expired=False
         )
         .order_by("expiry_date", "id")
     )
+    if warehouse is not None:
+        layers = StockCostLayer.objects.filter(company=company, branch=branch, product=product, batch__isnull=False)
+        in_warehouse = set(layers.filter(warehouse=warehouse, quantity__gt=0).values_list("batch_id", flat=True))
+        with_layers = set(layers.values_list("batch_id", flat=True))
+        batches = [b for b in batches if b.pk in in_warehouse or b.pk not in with_layers]
     # فحص الكفاية قبل أي خصم: الرفض لا يغيّر رصيد أي تشغيلة
     # حتى لو استُدعي خارج معاملة ذرية.
     if skip_expired:
@@ -452,7 +463,7 @@ def pick_batch_fefo(*, company, branch, product, quantity, on_date=None):
     )
 
 
-def consume_tracked_stock(*, company, branch, product, quantity, on_date=None):
+def consume_tracked_stock(*, company, branch, product, quantity, on_date=None, warehouse=None):
     """صرف داخلي لكمية من منتج متتبع (صرف دواء من روشتة، صرف مواد لمشروع).
 
     المنتج المتتبع بالتشغيلة يُصرف من تشغيلات الفرع بأقدم صلاحية أولًا
@@ -476,6 +487,7 @@ def consume_tracked_stock(*, company, branch, product, quantity, on_date=None):
             quantity=quantity,
             skip_expired=True,
             on_date=on_date,
+            warehouse=warehouse,
         )
         return []
     if mode == Product.TrackingMode.SERIAL:

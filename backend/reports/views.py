@@ -483,6 +483,25 @@ class UnifiedAgingView(_ReportView):
         return self._respond(request, "unified-aging", payload)
 
 
+class CustodyPettyCashAgingView(_ReportView):
+    """أعمار العهد والنثريات — 1160/1020 بسطر تسوية لكل حساب.
+
+    العهدة تُعمر من تاريخ صرفها، ورصيد الصندوق من تاريخ آخر تمويل أو
+    إعادة تعبئة. الفرق بين الدفتري الفرعي والحساب الرقابي يُعرض ولا
+    يُسوّى (نفس قرار الأعمار الموحدة).
+    """
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
+        if as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.custody_petty_cash_aging(company, as_of, branch=self._branch(request))
+        return self._respond(request, "custody-petty-cash-aging", payload)
+
+
 class ActivityProfitabilityView(_ReportView):
     """ربحية النشاط الموحدة — إيراد وتكلفة مباشرة لكل نشاط + غير مُوزَّع."""
 

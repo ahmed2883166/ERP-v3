@@ -309,6 +309,15 @@ function Set-ErpDatabaseOwnership {
       sequence X») لو الجدول لسه مش مملوك للدور الجديد، وتغيير ملكية الجدول
       بينقل ملكية الـsequences المربوطة بأعمدته تلقائيًا. فالـsequences
       المربوطة (اللي لها صف في pg_depend بـdeptype a/i) مابتتلمسش هنا خالص.
+
+      حدود معروفة: الأمر ده بينقل ملكية الجداول والأعمدة المربوطة والـviews
+      والـsequences. أنواع الـdomains والأنواع المركّبة (CREATE TYPE/DOMAIN)
+      وكائنات الامتدادات (CREATE EXTENSION) مابتتغطاش بـALTER TABLE ... OWNER،
+      والـGRANT هنا مابيدّيش USAGE على الأنواع. البرنامج الحالي مابيعملش
+      domains ولا أنواع مركّبة (الامتداد الوحيد btree_gist ووظائفه بتاخد
+      EXECUTE من GRANT ALL ON ALL FUNCTIONS)، فمفيش أثر دلوقتي — لكن أي
+      domain/type جديد في هجرة مستقبلية لازم ياخد ALTER ... OWNER TO وGRANT
+      USAGE هنا، وإلا دور البرنامج يقع عليه permission denied على النوع.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$Database,

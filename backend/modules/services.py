@@ -250,16 +250,44 @@ def _module_menus_visible(company, module, purchased) -> bool:
     return not (set(hidden_for) & purchased)
 
 
-def get_company_menus(company):
+def _view_modules_for_user(company, user):
+    """أكواد الموديلات التي يملك المستخدم صلاحية عرضها — استعلامان لا استعلام لكل موديول.
+
+    L-015: القائمة كانت تُبنى للشركة بلا المستخدم: أي مسجّل يقرأ أسماء
+    كل شاشات الشركة المفعّلة ولو لم يملك صلاحية واحدة فيها (التضييق كان
+    في الواجهة وحدها، وهي ليست حاجزًا).
+
+    يعيد (الموديلات المعروفة، المسموحة): الموديول الذي لا صلاحية عرض له
+    في جدول الصلاحيات لا يُخفى (وإلا اختفت شاشاته من الجميع بلا سبب)،
+    فالتصفية على ما يُعرَف وحده. والمشرف العام يرى الكل.
+    """
+    from permissions.models import Permission
+    from permissions.services import get_user_permissions
+
+    known = set(Permission.objects.filter(action="view").values_list("module__code", flat=True))
+    if user is None or getattr(user, "is_superuser", False):
+        return known, known
+    granted = get_user_permissions(user, company)
+    return known, {code for code in known if f"{code}:view" in granted}
+
+
+def get_company_menus(company, user=None):
     """قوائم التنقل للشركة — من الموديولات المفعّلة فقط، وببنود بلدها وحدها.
 
     تصفية البلد هنا وحدها: البند الذي يحمل ``feature`` ليس من بنود بلد
     الشركة لا يصل للواجهة إطلاقًا (ضريبة الزكاة لشركة مصر مثلًا).
+
+    وتمرير ``user`` يضيف تصفية الصلاحية (L-015): كل مستخدم يستلم قوائمه
+    هو، لا قوائم الشركة كلها. منادات بلا مستخدم تُبقي السلوك القديم
+    (أدوات داخلية وتستات تبني القائمة للشركة).
     """
     menus = []
+    known_view_modules, allowed_view_modules = _view_modules_for_user(company, user)
     purchased = {code for code in (getattr(company, "activities", None) or []) if code}
     for module in get_active_modules(company).order_by("is_core", "code"):
         if not _module_menus_visible(company, module, purchased):
+            continue
+        if module.code in known_view_modules and module.code not in allowed_view_modules:
             continue
         for menu in visible_menus_for_company(company, module.menus or []):
             menus.append(

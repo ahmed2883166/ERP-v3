@@ -611,12 +611,18 @@ def write_backup_progress(phase, **extra):
     }
     try:
         path = progress_path()
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        # المؤشر في مجلد النظام المؤقت ويحمل اسم ملف النسخة ونوعها:
-        # مالكه فقط يقرأه (بند حزمة ٥٢).
-        _harden_private_path(tmp, 0o600)
-        os.replace(tmp, path)
+        # اسم مؤقت عشوائي بـmkstemp (0600) بدل «<الاسم>.tmp» الثابت في مجلد
+        # النظام المؤقت: الاسم الثابت في مجلد يشاركه كل مستخدمي الجهاز كان
+        # يقبل أن يزرع أحدهم رابطًا رمزيًا عنده فيُكتب فوق ملف آخر بصلاحية
+        # حساب البرنامج.
+        descriptor, temp_name = tempfile.mkstemp(prefix=".erp-v3-progress-", dir=str(path.parent))
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(payload, ensure_ascii=False))
+            os.replace(temp_name, path)
+        except BaseException:
+            Path(temp_name).unlink(missing_ok=True)
+            raise
     except OSError:
         logger.warning("تعذّر كتابة مؤشر تقدم النسخة", exc_info=True)
     return payload
@@ -980,6 +986,16 @@ def copy_to_secondary(company, primary_path, *, prefix, keep):
         # إلى ملف مؤقت في المجلد نفسه، تُطابق بصمته، ثم يُستبدل ذريًا.
         digest = _copy_verified(primary_path, dest)
         result["sha256"] = digest
+        # البصمة (.sha256) تسافر مع الملف: الاستعادة من الوجهة الثانية كانت
+        # تفقد التحقق من البصمة لأن الملف الجانبي لم يكن يُنسخ، فنسخة ثانية
+        # تبدو سليمة ولا يمكن إثبات أنها لم تتغيّر بعد نسخها.
+        sidecar = backup_checksum_path(primary_path)
+        if sidecar.is_file():
+            try:
+                _copy_verified(sidecar, backup_checksum_path(dest))
+            except Exception as exc:  # noqa: BLE001 — الأساسية سليمة والملف نُسخ
+                result["checksum_error"] = str(exc)
+                logger.warning("تعذّر نسخ بصمة النسخة إلى الوجهة الثانية: %s", exc)
         # نفس بادئة الملفات الفعلية (بلا وسم شركة): الوسم يُطابق داخل
         # _prune_dir بحسب معرّف الشركة في اسم الملف — وبادئة موسومة كانت
         # لا تطابق ملفًا بلا وسم فلا يُقلَّم شيء في الوجهة الثانية أبدًا.
@@ -1221,14 +1237,15 @@ def prune_scheduled_backups(keep=7, company=None):
     يمحو احتياطي شركة أخرى مهما كان الاحتفاظ صغيرًا.
     """
     _prune_dir(backup_dir(), SCHEDULED_BACKUP_PREFIX, keep, company=company)
-    prune_manual_backups()
+    # نسخ الأداة اليدوية لا تُحذف — تُذكر في التقرير والتحذير فقط.
+    report_manual_backups()
 
 
 # نسخ أداة المالك اليدوية: `erp-v3-<قاعدة>-<yyyyMMdd-HHmmss>.dump`
 # (Admrail-Backup.ps1). نمط الاسم مختلف عن نسخ البرنامج (فاصلات سفلية
 # ورمز عشوائي)، فتقليم نسخ البرنامج ما كان يراها أبدًا.
 MANUAL_BACKUP_PATTERN = re.compile(r"^erp-v3-.+-\d{8}-\d{6}\.dump$")
-MANUAL_BACKUP_KEEP = 1
+MANUAL_BACKUP_KEEP = 1  # عتبة التقرير فقط — لا حذف لنسخ الأداة اليدوية
 
 
 def is_manual_backup_filename(filename):
@@ -1236,21 +1253,24 @@ def is_manual_backup_filename(filename):
     return bool(MANUAL_BACKUP_PATTERN.match(filename or ""))
 
 
-def prune_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None):
-    """تقليم نسخ أداة المالك اليدوية بالعمر — الأحدث لا تُمسّ أبدًا.
+def report_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None):
+    """تقرير بنسخ أداة المالك اليدوية القديمة — **بلا حذف أي ملف**.
 
-    `_prune_dir` يطابق بادئات نسخ البرنامج وحدها
-    (`erp-v3-auto-backup-*` و`erp-v3-scheduled-backup-*`)، فنسخ الأداة
-    (`erp-v3-<قاعدة>-<وقت>.dump`) كانت تتراكم إلى الأبد: ملف عمره ٤٠ يومًا
-    يبقى مهما ضُبطت BACKUP_RETENTION_DAYS.
+    تحذير بدل حذف — قرار تشغيلي من مساعد المالك، متسق مع اتجاه المالك في
+    عدم الحذف التلقائي: نسخة عملها هو بيده من الأداة تُذكر بالاسم والحجم
+    والعمر ويحذفها هو من تاب قاعدة البيانات بضغطة. نفس المنطق في قواعد
+    الرجوع القديمة: التقليم
+    التلقائي للنسخ المجدولة يبقى (القرص لازم يتنضف)، أما النسخة اليدوية
+    فلا. كان `prune_manual_backups` يحذف ما زاد عن الأحدث إذا تجاوز
+    `BACKUP_RETENTION_DAYS`، فنسخة أخذها المالك قبل تحديث أو قبل تصفير
+    كانت تختفي في أول نسخة مجدولة تالية.
 
-    السياسة: يُحذف ما تجاوز `keep_days`، ويُحتفظ بأحدث `keep` نسخة على
-    الأقل (آخر شبكة أمان)، وملفات البرنامج لا تُمسّ هنا. `keep_days` صفر
-    أو أقل (أو None) = احتفظ بالعدد وحده بلا حد عمر، مثل `_prune_dir`.
+    يعيد [{name, size_bytes, age_days}] لما زاد عن `keep` وتجاوز
+    `keep_days` — للعرض في شاشة النسخ والتنبيه، لا للحذف.
     """
     base = Path(directory) if directory else backup_dir()
     if not base.exists():
-        return 0
+        return []
     files = sorted(
         (path for path in base.glob("erp-v3-*.dump") if is_manual_backup_filename(path.name)),
         key=lambda p: p.stat().st_mtime,
@@ -1258,24 +1278,28 @@ def prune_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None
     )
     keep = max(1, int(keep or 0))
     days = keep_days if keep_days is not None else getattr(settings, "BACKUP_RETENTION_DAYS", BACKUP_RETENTION_DAYS)
-    # keep_days <= 0 (أو None) = احتفظ بالعدد وحده بلا حد عمر — نفس معنى
-    # `_prune_dir`. إيقاف التقليم تمامًا يكون بعدم نداء الدالة من الإعداد،
-    # لا بقيمة خاصة تمرَّر هنا.
-    cutoff = time.time() - (int(days) * 86400) if days and int(days) > 0 else None
-    removed = 0
+    now = time.time()
+    stale = []
     for old in files[keep:]:
         try:
-            if cutoff is not None and old.stat().st_mtime >= cutoff:
-                continue
-            old.unlink()
-            removed += 1
-            try:
-                backup_checksum_path(old).unlink()
-            except OSError:
-                pass
+            info = old.stat()
         except OSError:
-            logger.warning("تعذّر حذف نسخة أداة قديمة: %s", old)
-    return removed
+            continue
+        age_days = (now - info.st_mtime) / 86400
+        if days and int(days) > 0 and age_days < int(days):
+            continue
+        stale.append({"name": old.name, "size_bytes": info.st_size, "age_days": round(age_days, 1)})
+    if stale:
+        logger.warning(
+            "نسخ أداة المالك القديمة لم تُحذف (تحذير — لا حذف تلقائي) بالاسم والحجم والعمر: %s",
+            "، ".join(f"{item['name']} ({item['age_days']} يومًا، {item['size_bytes']} بايت)" for item in stale[:10]),
+        )
+    return stale
+
+
+def prune_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None):
+    """اسم قديم محفوظ للتوافق — صار تقريرًا بلا حذف (report_manual_backups)."""
+    return report_manual_backups(directory, keep=keep, keep_days=keep_days)
 
 
 SCHEDULED_BACKUP_MAX_ATTEMPTS = 3
@@ -1441,6 +1465,9 @@ def scheduler_status(company, now=None):
         "active_schedules": len(active),
         "setup_ok": bool(active) and not overdue and not failed and not secondary_failed,
         "secondary_failed": secondary_failed,
+        # نسخ عملها المالك بيده من الأداة ولم تُحذف (قراره): بالاسم
+        # والحجم والعمر — الحذف من تاب قاعدة البيانات بضغطته.
+        "manual_backups_not_pruned": report_manual_backups() if company else [],
         "last_restore_trial_at": last_trial["at"] if last_trial else None,
         "last_restore_trial_ok": last_trial["ok"] if last_trial else None,
         "last_restore_trial_file": last_trial["file"] if last_trial else "",
@@ -1828,9 +1855,10 @@ def retry_secondary_copy(schedule, run=None):
 
 def prune_auto_backups(keep=AUTO_BACKUP_KEEP, company=None):
     _prune_dir(backup_dir(), AUTO_BACKUP_PREFIX, keep, company=company)
-    # نسخ الأداة اليدوية تُقلم معها بالعمر: كل نسخة تلقائية أو مجدولة
-    # تنجح هي فرصة لتنظيف ما تجاوز نافذة الاحتفاظ.
-    prune_manual_backups()
+    # نسخ الأداة اليدوية لا تُحذف (تحذير فقط — لا حذف تلقائي): كل نسخة تلقائية أو
+    # مجدولة تنجح هي فرصة لتقرير ما تجاوز نافذة الاحتفاظ بالاسم والحجم
+    # والعمر — والحذف من تاب قاعدة البيانات بضغطة المالك.
+    report_manual_backups()
 
 
 def list_auto_backups(company=None, include_untagged=False):
@@ -2422,6 +2450,31 @@ def _prune_previous_databases(target, keep=PREV_DATABASE_KEEP, *, protect=None):
     return dropped
 
 
+def report_previous_databases(target, *, protect=None):
+    """أسماء قواعد الرجوع القديمة بلا حذف أي منها.
+
+    يحل محل الحذف التلقائي في مسار الاستعادة داخل البرنامج: القاعدة
+    الأخيرة تُترك دائمًا (شبكة الأمان)، والأقدم تُذكر بأسمائها ليقرر
+    المالك. لا يرفع استثناءً على فشل القراءة.
+    """
+    try:
+        existing = _previous_databases(target)
+    except Exception:  # noqa: BLE001 — تقرير لا عملية
+        logger.warning("تعذّرت قراءة قواعد الرجوع القديمة", exc_info=True)
+        return []
+    # ما يُذكر — وما يمكن أن يحذفه المالك بعدها — هو قواعد الرجوع التابعة
+    # لهذه القاعدة وحدها. **أي قاعدة خارج بادئة الهدف لا تُذكر ولا تُحذف
+    # مهما كان السبب**: قاعدة تنصيب آخر على نفس السيرفر ليست شبكة أمان
+    # لنا، وحذفها بالخطأ لا رجعة فيه.
+    # الفلترة بـ`_is_own_restore_db` لا ببادئة نصية `target_`: اسم القاعدة
+    # يُقتطع عند ٦٣ بايت (‏`_restore_db_name`)، فقاعدة رجوع لقاعدة طويلة
+    # الاسم أساسها بادئة من اسم الهدف لا الاسم كله — وبادئة نصية كانت
+    # تُسقطها من التقرير بصمت (نفس السبب الموثّق في `_is_own_restore_db`).
+    # الحماية من `protect` فوقها: قاعدة الرجوع التي أنشأتها الاستعادة
+    # الحالية لا تُذكر أيضًا.
+    return [name for name in existing if name != protect and _is_own_restore_db(name, target, "prev")]
+
+
 def _terminate_backends(conn, dbname):
     conn.execute(
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
@@ -2921,6 +2974,36 @@ def check_package_field_key(bundle):
     return {"present": True, "match": match, "message": message, "keys_dir": str(keys_dir)}
 
 
+def restored_package_root():
+    """مجلد حفظ مفاتيح الحزم المستعادة — خارج مجلدات النسخ.
+
+    كان `stage_bundle_extras` يكتب مفتاح الحقول (وملف الترخيص) داخل
+    `backup_dir()` نفسه، وهو المكان الذي تنسخه الأداة إلى الوجهة الثانية
+    ويُنسخ يدويًا إلى فلاشة/سحابة. النتيجة أن مفتاح فك الحقول المشفّرة
+    (الرقم القومي والحساب البنكي) يسافر مع النسخ المشفّرة نفسها — وهو
+    بالضبط ما يمنعه `crypto.assert_key_outside_backups` على المفتاح
+    المضبوط. الاختيار الأول مجلد المفاتيح بجوار البرنامج، والاحتياط مجلد
+    مؤقت خاص (0700) خارج أي مجلد نسخ.
+    """
+    base = Path(getattr(settings, "BASE_DIR", ".") or ".")
+    candidates = [
+        base / crypto.KEY_DIR_NAME / "restored-packages",
+        Path(tempfile.gettempdir()) / "erp-v3-restored-packages",
+    ]
+    for candidate in candidates:
+        try:
+            crypto.assert_key_outside_backups(candidate)
+        except crypto.BackupCryptoError:
+            continue
+        return candidate
+    # لا مسار خارج مجلدات النسخ (BACKUP_DIR يغطي كل المرشحين): لا نعيد
+    # كتابة المفتاح داخل مجلد النسخ صامتًا — يفشل الاستيراد برسالة صريحة.
+    raise BackupError(
+        "تعذّر إيجاد مجلد لحفظ مفاتيح الحزمة المستعادة خارج مجلدات النسخ — "
+        "اضبط BACKUP_DIR بحيث لا يغطي مجلد keys، ثم أعد الاستعادة."
+    )
+
+
 def stage_bundle_extras(bundle):
     """يحفظ مفاتيح الحزمة وترخيصها في مجلد مستقل (0700) ويعيد مساراته.
 
@@ -2936,7 +3019,13 @@ def stage_bundle_extras(bundle):
     stamp = timezone.now().strftime("%Y%m%d_%H%M%S")
     # عشوائي: استعادتان في الثانية نفسها كانتا تتشاركان المجلد وتخلطان
     # مفاتيح حزمتين. والتقليم أدناه يمنع تراكم مجلدات مفاتيح بلا حد.
-    root = backup_dir() / f"restored-package-{stamp}-{secrets.token_hex(4)}"
+    # المجلد خارج مجلدات النسخ: مفتاح داخل مجلد النسخ يعني أن أي نسخة من
+    # المجلد — أو أي مشترك على الشبكة — تأخذ النسخ المشفّرة ومفتاحها معًا،
+    # وهي نفس القاعدة التي يفرضها crypto.assert_key_outside_backups على
+    # المفتاح المضبوط. مفتاح الحقول في الحزمة كان يُكتب داخل مجلد النسخ.
+    base = restored_package_root()
+    _harden_private_path(base, 0o700)
+    root = base / f"restored-package-{stamp}-{secrets.token_hex(4)}"
     root.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(root, 0o700)
@@ -2955,7 +3044,7 @@ def stage_bundle_extras(bundle):
     # مجلد مفاتيح جديدًا للأبد. الحالي محمي صراحة من التقليم.
     try:
         siblings = sorted(
-            (d for d in backup_dir().glob("restored-package-*") if d.is_dir()),
+            (d for d in base.glob("restored-package-*") if d.is_dir()),
             key=lambda d: d.stat().st_mtime,
             reverse=True,
         )
@@ -3002,12 +3091,24 @@ def _perform_restore_plain(path, restored_from, *, company_id=None, allow_plaint
             session_error = str(exc)
         # قاعدة الرجوع لا تتراكم: يُحتفظ بالأحدث وحدها، والأقدم يُنظّف
         # بعد نجاح التبديل فقط — فشل التنظيف لا يُفشل استعادة تمت.
+        # تحذير بدل حذف — قرار تشغيلي من مساعد المالك، متسق مع اتجاه المالك
+        # في عدم الحذف التلقائي: القواعد القديمة تُذكر بأسمائها ويحذفها هو
+        # بعد التأكد. هذا المسار كان
+        # يُسقط ما زاد عن قاعدتين بينما أداة المالك (f96bb78d) بقت تحذّر
+        # فقط، فمساران لاستعادة واحدة يتبعان سياستين مختلفتين.
+        leftover_rollbacks = []
         try:
-            _prune_previous_databases(target, keep=PREV_DATABASE_KEEP, protect=prev_db)
+            leftover_rollbacks = report_previous_databases(target, protect=prev_db)
         except Exception:
-            logger.warning("تعذّر تنظيف قواعد الرجوع القديمة", exc_info=True)
+            logger.warning("تعذّر فحص قواعد الرجوع القديمة", exc_info=True)
         connection.close()
         warnings = []
+        if leftover_rollbacks:
+            warnings.append(
+                f"قواعد رجوع قديمة موجودة ({len(leftover_rollbacks)}) ولم يُحذف شيء: "
+                + "، ".join(leftover_rollbacks)
+                + " — احذفها يدويًا من شاشة قواعد الرجوع بعد التأكد من سلامة الاستعادة."
+            )
         if session_error:
             # فشل الإبطال يعني جلسات من وقت النسخة ما زالت صالحة — يقولها
             # صراحةً بدل أن يبقى في السجل وحده.

@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.core import checks
+from django.core.exceptions import PermissionDenied
 
 from .models import Branch, Company, CspReport, Currency, FiscalYear, Period, User
 
@@ -34,9 +35,45 @@ class CompanyAdmin(CompanyScopedAdmin):
     def has_delete_permission(self, request, obj=None):
         return bool(request.user.is_superuser)
 
+    def get_readonly_fields(self, request, obj=None):
+        """«الأنشطة» للقراءة فقط لغير المشرف العام في اللوحة.
+
+        تفعيل نشاط يمرّ من مسار التفعيل الذي يفحص الترخيص ويفعّل الموديولات
+        وقواعدها المحاسبية؛ كتابة القائمة مباشرة من `/admin/` كانت تفتح
+        نشاطًا خارج الترخيص بلا أي فحص.
+        """
+        fields = list(super().get_readonly_fields(request, obj))
+        if not request.user.is_superuser and "activities" not in fields:
+            fields.append("activities")
+        return fields
+
 
 class BranchAdmin(CompanyScopedAdmin):
     list_display = ("name", "company", "is_main")
+
+    def has_add_permission(self, request):
+        """إضافة فرع من اللوحة تمرّ بحدّ الترخيص كما يمرّ به الـAPI.
+
+        اللوحة مسار سيرفر ثانٍ لإنشاء فرع: `assert_can_add_branch` كان في
+        `BranchViewSet` وحده، فمن يملك `core.add_branch` كان ينشئ فرعًا فوق
+        حد الترخيص من `/admin/`. الزر يُخفى عند بلوغ الحد أو حين لا يكون
+        الترخيص سليمًا، والإضافة نفسها ممنوعة (Django يعيد فحص الإذن على
+        POST فلا يكفي إخفاء الزر).
+        """
+        if not super().has_add_permission(request):
+            return False
+        if request.user.is_superuser:
+            return True
+        from core import entitlements
+
+        company = getattr(request.user, "company", None)
+        if company is None:
+            return False
+        try:
+            entitlements.assert_can_add_branch(company, user=request.user)
+        except Exception:  # noqa: BLE001 — حد مكتمل أو ترخيص غير سليم: لا إضافة
+            return False
+        return True
 
 
 class UserAdmin(CompanyScopedAdmin):
@@ -69,6 +106,22 @@ class UserAdmin(CompanyScopedAdmin):
         "date_joined",
         "password",
     )
+
+    def save_model(self, request, obj, form, change):
+        """إعادة تفعيل حساب من اللوحة تستهلك مقعد ترخيص كما في الشاشة.
+
+        الإضافة من اللوحة للمشرف العام وحده (أعلاه)، فيبقى المسار المفتوح
+        لغير المشرف العام هو تعليم `is_active` على حساب موقوف — وهو نفس
+        تجاوز حد المستخدمين الذي يُغلق في `UserViewSet.perform_update`.
+        """
+        if change and obj.is_active and "is_active" in getattr(form, "changed_data", ()):
+            from core import entitlements
+
+            try:
+                entitlements.assert_can_activate_user(obj.company, user=request.user)
+            except entitlements.EntitlementError as exc:
+                raise PermissionDenied(str(exc)) from None
+        super().save_model(request, obj, form, change)
 
 
 class FiscalYearAdmin(CompanyScopedAdmin):

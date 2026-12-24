@@ -1321,7 +1321,19 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         if instance.is_active and not new_active:
             self._assert_admin_account_guard(instance, verb="إيقافه")
         old = audit_snapshot(instance, _USER_AUDIT_FIELDS)
-        user = serializer.save()
+        if not was_active and new_active:
+            # إعادة التفعيل تستهلك مقعد ترخيص كما يستهلكه الإنشاء: كان
+            # الحارس على الإنشاء وحده، فإيقاف حساب ثم ملء مقعده ثم إعادته
+            # كان يتجاوز حد المستخدمين بلا أي فحص. القفل والفحص والحفظ في
+            # معاملة واحدة، فلا يتجاوز طلبان متوازيان الحد نفسه.
+            with entitlements.limit_lock(self.get_company()):
+                try:
+                    entitlements.assert_can_activate_user(self.get_company(), user=self.request.user)
+                except entitlements.EntitlementError as exc:
+                    raise PermissionDenied(str(exc)) from None
+                user = serializer.save()
+        else:
+            user = serializer.save()
         revoked = None
         if was_active and not user.is_active:
             # الإلغاء نفسه يحدث في core.signals عند الحفظ (فيغطي كل

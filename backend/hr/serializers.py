@@ -27,6 +27,7 @@ from .models import (
     LeavePolicy,
     LeaveRequest,
     LoanInstallment,
+    LoanRepayment,
     PayrollComponent,
     PayrollCycle,
     InsuranceAuthority,
@@ -836,13 +837,45 @@ class LoanInstallmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "paid_date",
             "status",
             "payroll_cycle",
+            "override_amount",
+            "override_reason",
+            "override_at",
         ]
-        read_only_fields = ["paid_amount", "paid_date", "status", "payroll_cycle"]
+        # تعديل مبلغ القسط له مساراه (installment-plan / cycle-override)
+        # بتدقيق وسبب وسقف الرصيد — لا يُكتب من الحفظ العام.
+        read_only_fields = [
+            "paid_amount",
+            "paid_date",
+            "status",
+            "payroll_cycle",
+            "override_amount",
+            "override_reason",
+            "override_at",
+        ]
+
+
+class LoanRepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    class Meta:
+        model = LoanRepayment
+        fields = [
+            "id",
+            "loan",
+            "amount",
+            "payment_date",
+            "treasury_transaction",
+            "reversal_transaction",
+            "reversed_at",
+            "allocation",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = fields
 
 
 class EmployeeLoanSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     installments = LoanInstallmentSerializer(many=True, read_only=True)
+    repayments = LoanRepaymentSerializer(many=True, read_only=True)
     # HR-04: الأقساط تُبنى على قيم الصرف — لا تُعدَّل بعد الصرف.
     LOCKED_AFTER_DISBURSEMENT = (
         "employee",
@@ -871,8 +904,13 @@ class EmployeeLoanSerializer(ValidatedModelSerializer):
             "disbursed_by",
             "outstanding_balance",
             "status",
+            "is_frozen",
+            "frozen_at",
+            "frozen_reason",
+            "unfrozen_at",
             "notes",
             "installments",
+            "repayments",
         ]
         read_only_fields = [
             "company",
@@ -881,6 +919,12 @@ class EmployeeLoanSerializer(ValidatedModelSerializer):
             "disbursed_by",
             "outstanding_balance",
             "status",
+            # التجميد له مساراه الخاصان (freeze/unfreeze) بتدقيق وسبب؛
+            # تعديله من الحفظ العام يفتح تجميدًا بلا أثر.
+            "is_frozen",
+            "frozen_at",
+            "frozen_reason",
+            "unfrozen_at",
         ]
 
     # بعد الصرف لا تتغير حقول أساس القرض: الأقساط وقيد 1150 (أو الحساب
@@ -1718,8 +1762,13 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "increase_type",
             "value",
             "scope",
+            "apply_mode",
+            "component_name",
             "contract_type",
             "department",
+            "grade",
+            "position",
+            "branch",
             "employees",
             "excluded_employees",
             "effective_year",
@@ -1756,6 +1805,14 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             raise serializers.ValidationError("قرار الزيادة لا يُعدَّل بعد اعتماده.")
         if company:
             self._validate_contract_type(attrs, company)
+        apply_mode = attrs.get("apply_mode", getattr(self.instance, "apply_mode", "merge_basic"))
+        name = (attrs.get("component_name") or getattr(self.instance, "component_name", "") or "").strip()
+        if apply_mode == "standalone" and not name:
+            raise serializers.ValidationError(
+                {"component_name": "اختر بند مستقل واكتب اسمه، أو اجعل التطبيق على الأساسي."}
+            )
+        if apply_mode == "merge_basic" and name:
+            attrs["component_name"] = ""
         return attrs
 
     def _validate_contract_type(self, attrs, company):

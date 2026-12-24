@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee } from "../../api";
 import { useAuth } from "../../auth";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { usePermissions } from "../../permissions";
 import {
   Card,
@@ -105,6 +106,18 @@ export default function SalaryIncreasesPage() {
   const decisions = useLoad<Decision[]>(() => apiGet(`/hr/salary-increase-decisions/?company=${companyId}`), [companyId, reloadKey]);
   const employees = useLoad<Employee[]>(() => apiGet(`/hr/employees/?company=${companyId}`), [companyId]);
   const departments = useLoad<Department[]>(() => apiGet(`/hr/departments/?company=${companyId}`), [companyId]);
+  const grades = useLoad<{ id: number; name_ar: string }[]>(
+    () => apiGet(`/hr/job-grades/?company=${companyId}`),
+    [companyId],
+  );
+  const positions = useLoad<{ id: number; name_ar: string }[]>(
+    () => apiGet(`/hr/job-positions/?company=${companyId}`),
+    [companyId],
+  );
+  const branches = useLoad<{ id: number; name: string }[]>(
+    () => apiGet(`/core/branches/?company=${companyId}`),
+    [companyId],
+  );
   // أنواع العقود تأتي من الخادم حسب بلد الشركة: بلد بلا تعريف لا فلتر له.
   const contractTypes = useLoad<{ country: string; contract_types: ContractType[] }>(
     () => apiGet("/hr/salary-increase-decisions/contract-types/"), [],
@@ -115,6 +128,11 @@ export default function SalaryIncreasesPage() {
   const [increaseType, setIncreaseType] = useState("percent");
   const [value, setValue] = useState("");
   const [scope, setScope] = useState("all");
+  const [applyMode, setApplyMode] = useState("merge_basic");
+  const [componentName, setComponentName] = useState("");
+  const [grade, setGrade] = useState("");
+  const [position, setPosition] = useState("");
+  const [branch, setBranch, defaultBranch] = useDefaultBranch();
   const [contractType, setContractType] = useState("");
   const [department, setDepartment] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
@@ -168,8 +186,13 @@ export default function SalaryIncreasesPage() {
     increase_type: increaseType,
     value: Number(value),
     scope,
+    apply_mode: applyMode,
+    component_name: applyMode === "standalone" ? componentName : "",
     contract_type: contractType,
     department: scope === "department" ? Number(department) : null,
+    grade: grade ? Number(grade) : null,
+    position: position ? Number(position) : null,
+    branch: branch ? Number(branch) : null,
     employees: scope === "list" ? selected : [],
     excluded_employees: excluded,
     effective_year: Number(year),
@@ -184,14 +207,20 @@ export default function SalaryIncreasesPage() {
         increase_type: increaseType,
         value: Number(value),
         scope,
+        apply_mode: applyMode,
+        component_name: applyMode === "standalone" ? componentName : "",
         contract_type: contractType,
         department: scope === "department" ? Number(department) : null,
+        grade: grade ? Number(grade) : null,
+        position: position ? Number(position) : null,
+        branch: branch ? Number(branch) : null,
         employees: scope === "list" ? selected : [],
         excluded_employees: excluded,
         effective_year: Number(year),
         effective_month: Number(month),
       });
       setTitle(""); setValue(""); setSelected([]); setExcluded([]); setPreview(null);
+      setComponentName(""); setGrade(""); setPosition(""); setBranch(defaultBranch);
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/hr/salary-increases");
     });
@@ -277,6 +306,30 @@ export default function SalaryIncreasesPage() {
                   {(departments.data ?? []).map((d) => <option key={d.id} value={String(d.id)}>{d.name_ar}</option>)}
                 </select></label>
             )}
+            <label className="field"><span>طريقة التطبيق *</span>
+              <select value={applyMode} onChange={(e) => { setApplyMode(e.target.value); setPreview(null); }}>
+                <option value="merge_basic">تضم على الأساسي</option>
+                <option value="standalone">بند مستقل</option>
+              </select></label>
+            {applyMode === "standalone" && (
+              <label className="field"><span>اسم البند المستقل *</span>
+                <input value={componentName} onChange={(e) => { setComponentName(e.target.value); setPreview(null); }} required placeholder="مثال: علاوة غلاء معيشة" /></label>
+            )}
+            <label className="field"><span>الدرجة الوظيفية</span>
+              <select value={grade} onChange={(e) => { setGrade(e.target.value); setPreview(null); }}>
+                <option value="">كل الدرجات</option>
+                {(grades.data ?? []).map((g) => <option key={g.id} value={String(g.id)}>{g.name_ar}</option>)}
+              </select></label>
+            <label className="field"><span>المسمى الوظيفي</span>
+              <select value={position} onChange={(e) => { setPosition(e.target.value); setPreview(null); }}>
+                <option value="">كل المسميات</option>
+                {(positions.data ?? []).map((p) => <option key={p.id} value={String(p.id)}>{p.name_ar}</option>)}
+              </select></label>
+            <label className="field"><span>الفرع</span>
+              <select value={branch} onChange={(e) => { setBranch(e.target.value); setPreview(null); }}>
+                <option value="">كل الفروع</option>
+                {(branches.data ?? []).map((b) => <option key={b.id} value={String(b.id)}>{b.name}</option>)}
+              </select></label>
             <label className="field"><span>شهر السريان *</span><input type="number" min="1" max="12" value={month} onChange={(e) => { setMonth(e.target.value); setPreview(null); }} required /></label>
             <label className="field"><span>سنة السريان *</span><input type="number" value={year} onChange={(e) => { setYear(e.target.value); setPreview(null); }} required /></label>
             {(scope === "list" || manualType) && employeePicker("الموظفون المشمولون", selected, setSelected)}

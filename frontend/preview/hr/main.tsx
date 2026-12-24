@@ -1,7 +1,7 @@
 // معاينة محلية لشاشات «الموارد البشرية» — للقطات الشاشة فقط.
 // ليست جزءًا من التطبيق: لا تُستورد من App.tsx ولا تدخل حزمة العميل.
 // التشغيل: npx vite build --config preview/hr/vite.config.ts ثم خدمة preview-hr-dist.
-import { StrictMode } from "react";
+import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import "bootstrap/dist/css/bootstrap.rtl.min.css";
@@ -161,6 +161,16 @@ const GRADES = [
   { id: 13, code: "G-3", name_ar: "الدرجة الثالثة", min_salary: "6000.00", max_salary: "9000.00", is_active: false },
 ];
 
+const POSITIONS = [
+  { id: 1, code: "P1", name_ar: "محاسب" },
+  { id: 2, code: "P2", name_ar: "بائع" },
+];
+
+const BRANCHES = [
+  { id: 1, name: "الفرع الرئيسي" },
+  { id: 2, name: "فرع المحلة" },
+];
+
 const RULE_SETS = [
   { id: 71, name: "قواعد مرتبات مصر 2026", country: "EG", effective_from: "2026-01-01", effective_to: null, retirement_age: 60, is_active: true },
   { id: 72, name: "قواعد مرتبات مصر 2025", country: "EG", effective_from: "2025-01-01", effective_to: "2025-12-31", retirement_age: 60, is_active: false },
@@ -200,6 +210,8 @@ function pick(url: string): unknown {
   if (url.includes("/hr/tax-tables/")) return [];
   if (url.includes("/hr/departments/")) return DEPARTMENTS;
   if (url.includes("/hr/job-grades/")) return GRADES;
+  if (url.includes("/hr/job-positions/")) return POSITIONS;
+  if (url.includes("/core/branches/")) return BRANCHES;
   if (url.includes("/hr/attendance/")) return ATTENDANCE;
   if (url.includes("/hr/leave-requests/")) return LEAVE;
   if (url.includes("/hr/employee-loans/")) return LOANS;
@@ -224,6 +236,29 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 localStorage.setItem("erp_token", "preview-token");
 localStorage.setItem("erp_user", JSON.stringify(USER));
 
+/** معاينة شاشة قاعدة العلاوة: تختار «بند مستقل» تلقائيًا لصورة الحالة الثانية. */
+function AllowanceRulePreview() {
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("apply") !== "standalone") return;
+    let tries = 0;
+    const tick = () => {
+      tries += 1;
+      const labels = Array.from(document.querySelectorAll("label.field"));
+      const target = labels.find((label) => (label.textContent ?? "").includes("طريقة التطبيق"));
+      const select = target?.querySelector("select") as HTMLSelectElement | null;
+      if (!select) {
+        if (tries < 40) setTimeout(tick, 100);
+        return;
+      }
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+      setter?.call(select, "standalone");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    tick();
+  }, []);
+  return <SalaryIncreasesPage />;
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <MemoryRouter
@@ -237,6 +272,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/hr/leave" element={<LeavePage />} />
               <Route path="/hr/loans" element={<LoansPage />} />
               <Route path="/hr/salary-increases" element={<SalaryIncreasesPage />} />
+              <Route path="/hr/salary-increases/new" element={<AllowanceRulePreview />} />
               <Route path="/hr/payroll" element={<PayrollPage />} />
               <Route path="/hr/payslips" element={<PayslipsPage />} />
               <Route path="/assets/depreciation" element={<DepreciationPage />} />

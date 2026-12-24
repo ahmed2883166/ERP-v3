@@ -11,6 +11,7 @@ from .views import (
     ControlAccountGapsView,
     CashFlowIndirectView,
     CashFlowView,
+    CustodyPettyCashAgingView,
     DashboardSummaryView,
     DeadStockView,
     EquityStatementView,
@@ -60,6 +61,11 @@ urlpatterns = [
     path("ar-aging/", ArAgingView.as_view(), name="ar-aging"),
     path("ap-aging/", ApAgingView.as_view(), name="ap-aging"),
     path("unified-aging/", UnifiedAgingView.as_view(), name="unified-aging"),
+    path(
+        "custody-petty-cash-aging/",
+        CustodyPettyCashAgingView.as_view(),
+        name="custody-petty-cash-aging",
+    ),
     path(
         "period-depreciation/",
         PeriodDepreciationView.as_view(),

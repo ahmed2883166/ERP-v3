@@ -2966,8 +2966,26 @@ export interface EmployeeLoan {
   disbursed_by?: number | null;
   outstanding_balance?: number;
   status?: string;
+  // تجميد الخصم من المرتب: السلفة تبقى نشطة ورصيدها قائمًا.
+  is_frozen?: boolean;
+  frozen_at?: string | null;
+  frozen_reason?: string;
+  unfrozen_at?: string | null;
   notes?: string;
   installments?: LoanInstallment[];
+  repayments?: LoanRepayment[];
+}
+
+export interface LoanRepayment {
+  id: number;
+  loan: number;
+  amount: string;
+  payment_date: string;
+  treasury_transaction?: number | null;
+  reversal_transaction?: number | null;
+  reversed_at?: string | null;
+  notes?: string;
+  created_at?: string;
 }
 
 export interface TaxTable {
@@ -3436,6 +3454,29 @@ export const hrApi = {
     // إلغاء الصرف: عكس حركة الخزينة وقيدها وإلغاء الأقساط غير المخصومة.
     cancelDisbursement: (id: number) =>
       apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/cancel_disbursement/`, {}),
+    // تجميد الخصم من المرتب (الموظف يسددها خارج المرتب).
+    freeze: (id: number, body: { reason?: string; frozen_at?: string }) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/freeze/`, body),
+    // فك التجميد: الخصم يعود من الشهر التالي بأقساط معاد جدولتها.
+    unfreeze: (id: number, body: { unfrozen_at?: string }) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/unfreeze/`, body),
+    // سداد مباشر من الخزينة/البنك: يقفل من رصيد السلفة لا إيرادًا.
+    repay: (id: number, body: { treasury_account: number; amount: number; payment_date?: string; notes?: string }) =>
+      apiPost<{ repayment: LoanRepayment; treasury_transaction_id: number; loan: EmployeeLoan }>(
+        `/hr/employee-loans/${id}/repay/`,
+        body,
+      ),
+    // تعديل القسط الشهري — يسري من الشهر التالي.
+    installmentPlan: (id: number, body: { amount: number; effective_from?: string; reason?: string }) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/installment-plan/`, body),
+    // تعديل قسط دورة واحدة بسقف الرصيد الباقي.
+    cycleOverride: (id: number, body: { installment: number; amount: number; reason?: string }) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/cycle-override/`, body),
+    reverseRepayment: (id: number, repayment: number) =>
+      apiPost<{ repayment: LoanRepayment; loan: EmployeeLoan }>(
+        `/hr/employee-loans/${id}/reverse-repayment/`,
+        { repayment },
+      ),
   },
   taxTables: {
     list: () => apiGet<TaxTable[]>("/hr/tax-tables/"),
@@ -4117,7 +4158,7 @@ export interface AssetCategory {
   /** فيها فئات فرعية ⇒ تجميع فقط، ما تختارش كأصل. */
   has_children?: boolean;
   /** حسابات موروثة من فئة أعلى: {الحقل: {code, name_ar, from_name}}. */
-  inherited_accounts?: Record<string, { code: string; name_ar: string; from_name: string }>;
+  inherited_accounts?: Record<string, { account: number; code: string; name_ar: string; from_name: string }>;
   is_active?: boolean;
   /** حسابات الفئة الخمسة — الأصل يرثها وقت الإنشاء. */
   asset_account?: number | null;
@@ -4178,6 +4219,14 @@ export interface Asset {
   accumulated_depreciation: number;
   net_book_value: number;
   monthly_amount: number;
+  /** حسابات الأصل الخمسة: موروثة من الفئة أو مخصصة على الأصل نفسه. */
+  asset_account?: number | null;
+  accumulated_depreciation_account?: number | null;
+  depreciation_expense_account?: number | null;
+  disposal_gain_account?: number | null;
+  disposal_loss_account?: number | null;
+  /** MANUAL = اختارها المستخدم على الأصل، CATEGORY = موروثة من الفئة. */
+  accounts_source?: string;
   components?: AssetComponent[];
 }
 

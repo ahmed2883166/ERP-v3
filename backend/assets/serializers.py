@@ -56,13 +56,26 @@ _ASSET_ACCOUNT_KINDS = {
 
 
 def validate_asset_account_kinds(attrs, instance, company):
-    """يرفض حسابًا من نوع غير مناسب في أي من حسابات الأصل الخمسة."""
+    """يرفض حسابًا من نوع غير مناسب في أي من حسابات الأصل الخمسة.
+
+    الشركة تُفحص هنا صراحةً (لا بتضييق الاستعلام) حتى تخرج الرسالة بسببها:
+    «الحساب تابع لشركة أخرى»، لا «معرف العنصر غير صالح» — وهو ما كان يقرأه
+    المستخدم حين يختار حسابًا من دليل شركة ثانية، فيظن أن الحقل لا يعرفه
+    الـAPI. تسمية الحقل والحساب تجعل السبب ظاهرًا بلا سؤال.
+    """
     for field, (kind, label) in _ASSET_ACCOUNT_KINDS.items():
         account = attrs.get(field, getattr(instance, field, None))
         if account is None:
             continue
         if company is not None and account.company_id != company.id:
-            raise serializers.ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
+            raise serializers.ValidationError(
+                {
+                    field: (
+                        f"{label}: الحساب «{account.code} {account.name_ar}» تابع لشركة أخرى — "
+                        "اختر حسابًا من دليل حسابات هذه الشركة."
+                    )
+                }
+            )
         if account.kind != kind:
             expected = {"asset": "أصل", "expense": "مصروف", "revenue": "إيراد"}[kind]
             raise serializers.ValidationError(
@@ -72,6 +85,10 @@ def validate_asset_account_kinds(attrs, instance, company):
 
 
 class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # حسابات الفئة الخمسة تُفحص شركتها في validate برسالة تسمّي السبب،
+    # فلا تُضيَّق بالاستعلام (وإلا صارت «معرف العنصر غير صالح»).
+    company_exempt_fields = tuple(_ASSET_ACCOUNT_KINDS)
+
     # الحسابات غير المضبوطة على الفئة: تُعرض في الشاشة كتنبيه صريح،
     # فلا يبقى الأصل على الحساب الافتراضي بلا أن يعرف أحد.
     missing_accounts = serializers.SerializerMethodField()
@@ -130,7 +147,9 @@ class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         return getattr(obj, "_accounts_sync", None)
 
     def validate(self, attrs):
-        company = self.context.get("company")
+        # شركة الطلب أو شركة الفئة عند التعديل — نفس مرجع التضييق، وإلا
+        # مرّ حساب شركة ثانية بلا فحص حين لا يحمل السياق شركة.
+        company = self.context.get("company") or self._company()
         instance = getattr(self, "instance", None)
         parent = attrs.get("parent", getattr(instance, "parent", None))
         if parent is not None:
@@ -265,6 +284,9 @@ class AssetComponentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # نفس قاعدة الفئة: حسابات الأصل تُفحص صراحةً برسالة تسمّي السبب.
+    company_exempt_fields = tuple(_ASSET_ACCOUNT_KINDS)
+
     category_name = serializers.CharField(source="category.name_ar", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     accumulated_depreciation = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
@@ -378,7 +400,7 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
 
     def validate(self, attrs):
         instance = getattr(self, "instance", None)
-        validate_asset_account_kinds(attrs, instance, self.context.get("company"))
+        validate_asset_account_kinds(attrs, instance, self.context.get("company") or self._company())
         category = attrs.get("category", getattr(instance, "category", None))
         if category is not None and category.has_children:
             raise serializers.ValidationError(

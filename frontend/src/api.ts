@@ -4117,7 +4117,7 @@ export interface AssetCategory {
   /** فيها فئات فرعية ⇒ تجميع فقط، ما تختارش كأصل. */
   has_children?: boolean;
   /** حسابات موروثة من فئة أعلى: {الحقل: {code, name_ar, from_name}}. */
-  inherited_accounts?: Record<string, { code: string; name_ar: string; from_name: string }>;
+  inherited_accounts?: Record<string, { account: number; code: string; name_ar: string; from_name: string }>;
   is_active?: boolean;
   /** حسابات الفئة الخمسة — الأصل يرثها وقت الإنشاء. */
   asset_account?: number | null;
@@ -4178,6 +4178,14 @@ export interface Asset {
   accumulated_depreciation: number;
   net_book_value: number;
   monthly_amount: number;
+  /** حسابات الأصل الخمسة: موروثة من الفئة أو مخصصة على الأصل نفسه. */
+  asset_account?: number | null;
+  accumulated_depreciation_account?: number | null;
+  depreciation_expense_account?: number | null;
+  disposal_gain_account?: number | null;
+  disposal_loss_account?: number | null;
+  /** MANUAL = اختارها المستخدم على الأصل، CATEGORY = موروثة من الفئة. */
+  accounts_source?: string;
   components?: AssetComponent[];
 }
 

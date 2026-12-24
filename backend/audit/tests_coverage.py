@@ -102,6 +102,14 @@ EXEMPT = {
     },
     "medical.services": {
         "check_doctor_free": "فحص تعارض مواعيد للقراءة فقط داخل معاملة — لا يغيّر شيئًا.",
+        "allocate_patient_advance": (
+            "مغلّف رفيع يتحقق ويمرّر إلى _post_patient_advance_allocation الذي يكتب حدث "
+            "«allocate» على patient_advance بنفسه — تسجيله هنا يعطي حدثين لنفس القرار."
+        ),
+        "consume_patient_advances_on_invoice": (
+            "استهلاك تلقائي يمرّ على نفس _post_patient_advance_allocation الذي يسجّل الحدث "
+            "لكل تخصيص؛ التسجيل في المستدعي يضاعف الأحداث بلا معلومة جديدة."
+        ),
     },
     "partners.services": {
         "adjust_customer_opening_balance": "مغلّف رفيع يستدعي _adjust_opening_balance الذي يسجّل قديم ← جديد والسبب.",

@@ -1,7 +1,7 @@
 // أنواع العمولات في نقل البضائع: نسبة أو مبلغ مقطوع، واتجاه من يتحملها
 // (العميل / صاحب العربية / المكتب)، وطبيعتها (إيراد ليّا أو التزام عليّا)،
 // وحسابها من دليل حسابات الشركة. الحساب إلزامي، والبرنامج لا ينشئ حسابات.
-import { useState, type CSSProperties, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf, fmtMoney, type Account } from "../../api";
 import { useAuth } from "../../auth";
 import { AccountPicker } from "../../components/AccountPicker";
@@ -45,8 +45,6 @@ const BLANK: Row = {
   is_active: true,
   notes: "",
 };
-
-const clipStyle: CSSProperties = { overflowWrap: "anywhere" };
 
 export function CommissionTypesPage() {
   const { user } = useAuth();

@@ -1952,3 +1952,11 @@ table.table,
 }
 .cheque-detail__dates { display: flex; flex-wrap: wrap; gap: 0.15rem 1rem; }
 .cheque-detail__dates > div { white-space: nowrap; }
+
+/* ملخّص ربط الحسابات في صف الجدول */
+.linked-summary { display: flex; align-items: center; gap: 0.5rem; flex-wrap: nowrap; }
+.linked-summary .badge { white-space: nowrap; }
+/* عناصر اختيار داخل خلايا الجدول: أقصر من 34px حتى لا يطول الصف */
+.table td select,
+.table td .cell-select,
+.table td .linked-grid select { height: 28px; padding-block: 0.15rem; font-size: 0.78rem; }

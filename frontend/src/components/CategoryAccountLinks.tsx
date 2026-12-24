@@ -251,9 +251,37 @@ function RoleGrid({
   );
 }
 
+/** ملخّص ربط الحسابات في الصف: عدد المربوط من الإجمالي + زر يفتح
+ *  الحسابات في صف تفاصيل تحت السجل. القوائم المكدسة في الصف كانت تجعل
+ *  الصف ٢٠٠–٣٥٠px طويلًا (معيار الجداول: التفاصيل تحت السجل). */
+function LinkedSummary({
+  roles,
+  draft,
+  open,
+  onToggle,
+}: {
+  roles: Role[];
+  draft: Record<string, string> | undefined;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const linked = roles.filter((role) => Number(draft?.[role.field] ?? 0) > 0).length;
+  return (
+    <div className="linked-summary">
+      <span className={`badge ${linked === roles.length ? "badge-ok" : "badge-warn"}`}>
+        {linked} من {roles.length} مربوط
+      </span>
+      <Button variant="outline-secondary" size="sm" type="button" onClick={onToggle}>
+        {open ? "إخفاء الحسابات" : "ربط الحسابات"}
+      </Button>
+    </div>
+  );
+}
+
 export function ProductCategoryAccounts({ companyId, canEdit }: { companyId: number | null; canEdit: boolean }) {
   const accounts = useLoadAccounts(companyId);
   const state = useAccountRows<Category>(companyId, "/retail/categories/", rowDraft);
+  const [openId, setOpenId] = useState<number | null>(null);
 
   const save = async (row: Category) => {
     const draft = state.drafts[row.id] ?? {};
@@ -330,15 +358,11 @@ export function ProductCategoryAccounts({ companyId, canEdit }: { companyId: num
               key: "accounts",
               header: "حسابات التصنيف",
               render: (row) => (
-                <RoleGrid
+                <LinkedSummary
                   roles={PRODUCT_ROLES}
-                  draft={state.drafts[row.id]}
-                  accounts={accounts.data ?? []}
-                  disabled={!canEdit || state.busy}
-                  onChange={(field, value) => state.setDrafts((current) => ({
-                    ...current,
-                    [row.id]: { ...(current[row.id] ?? {}), [field]: value },
-                  }))}
+                  draft={state.drafts[row.id] ?? rowDraft(row)}
+                  open={openId === row.id}
+                  onToggle={() => setOpenId(openId === row.id ? null : row.id)}
                 />
               ),
             },
@@ -358,6 +382,20 @@ export function ProductCategoryAccounts({ companyId, canEdit }: { companyId: num
                 }]
               : []),
           ]}
+          renderDetailRow={(row) =>
+            openId === row.id ? (
+              <RoleGrid
+                roles={PRODUCT_ROLES}
+                draft={state.drafts[row.id]}
+                accounts={accounts.data ?? []}
+                disabled={!canEdit || state.busy}
+                onChange={(field, value) => state.setDrafts((current) => ({
+                  ...current,
+                  [row.id]: { ...(current[row.id] ?? {}), [field]: value },
+                }))}
+              />
+            ) : null
+          }
           rows={state.rows}
           rowKey={(row) => row.id}
           rowClassName={(row) => isDirty(state.drafts[row.id], rowDraft(row)) ? "row-dirty" : undefined}
@@ -372,6 +410,7 @@ export function ProductCategoryAccounts({ companyId, canEdit }: { companyId: num
 export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: number | null; canEdit: boolean }) {
   const accounts = useLoadAccounts(companyId);
   const state = useAccountRows<AssetCategory>(companyId, "/assets/categories/", assetRowDraft);
+  const [openId, setOpenId] = useState<number | null>(null);
 
   const save = async (row: AssetCategory) => {
     const draft = state.drafts[row.id] ?? {};
@@ -452,16 +491,11 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
             key: "accounts",
             header: "حسابات الفئة",
             render: (row) => (
-              <RoleGrid
+              <LinkedSummary
                 roles={ASSET_ROLES}
-                draft={state.drafts[row.id]}
-                accounts={accounts.data ?? []}
-                disabled={!canEdit || state.busy}
-                inheritedOf={(field) => (row as unknown as AssetCategory & { inherited_accounts?: Record<string, { code: string; name_ar: string; from_name: string }> }).inherited_accounts?.[field] ?? null}
-                onChange={(field, value) => state.setDrafts((current) => ({
-                  ...current,
-                  [row.id]: { ...(current[row.id] ?? {}), [field]: value },
-                }))}
+                draft={state.drafts[row.id] ?? assetRowDraft(row)}
+                open={openId === row.id}
+                onToggle={() => setOpenId(openId === row.id ? null : row.id)}
               />
             ),
           },
@@ -481,6 +515,21 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
               }]
             : []),
         ]}
+        renderDetailRow={(row) =>
+          openId === row.id ? (
+            <RoleGrid
+              roles={ASSET_ROLES}
+              draft={state.drafts[row.id]}
+              accounts={accounts.data ?? []}
+              disabled={!canEdit || state.busy}
+              inheritedOf={(field) => (row as unknown as AssetCategory & { inherited_accounts?: Record<string, { code: string; name_ar: string; from_name: string }> }).inherited_accounts?.[field] ?? null}
+              onChange={(field, value) => state.setDrafts((current) => ({
+                ...current,
+                [row.id]: { ...(current[row.id] ?? {}), [field]: value },
+              }))}
+            />
+          ) : null
+        }
         rows={state.rows}
         rowKey={(row) => row.id}
         rowClassName={(row) => isDirty(state.drafts[row.id], assetRowDraft(row)) ? "row-dirty" : undefined}

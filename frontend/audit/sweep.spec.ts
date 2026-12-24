@@ -107,7 +107,23 @@ test("sweep", async ({ page }) => {
     }
     if (url.includes("/auth/me") || url.includes("/users/me")) return route.fulfill({ json: USER });
     if (route.request().method() !== "GET") return route.fulfill({ json: { id: 1 } });
-    return route.fulfill({ json: { count: ROWS.length, results: ROWS, next: null, previous: null } });
+    // شكل واحد يرضي القوائم والتقارير: مفاتيح المصفوفة الشائعة كلها موجودة،
+    // فالشاشات اللي بتقرا rows/lines/sections/items برضه بترسم جدول.
+    const payload = {
+      count: ROWS.length, results: ROWS, next: null, previous: null,
+      rows: ROWS, lines: ROWS, items: ROWS, data: ROWS, details: ROWS,
+      summary: ROWS, sections: ROWS, movements: ROWS, entries: ROWS,
+      totals: { debit: "1,234,567.89", credit: "1,234,567.89", balance: "0.00", amount: "1,234,567.89", total: "1,234,567.89" },
+      total: "1,234,567.89", amount: "1,234,567.89", balance: "0.00",
+      date_from: "2026-12-01", date_to: "2026-12-31", as_of: "2026-12-31",
+      period_a: { from: "2026-12-01", to: "2026-12-31", days: 31 },
+      period_b: { from: "2025-12-01", to: "2025-12-31", days: 31 },
+      note_ar: "قراءة فقط", read_only: true,
+    };
+    // تقارير بترجع كائنًا فيه rows/lines، وقوائم بترجع مصفوفة صافية —
+    // الشاشات اللي بتعمل .filter على الرد كانت بتقع لو رجّعنا كائنًا.
+    const isReport = /\/reports\/|\/tax\/|trial-balance|budgets|aging|statement|cash-flow|analytics/i.test(url);
+    return route.fulfill({ json: isReport ? payload : ROWS });
   });
 
   for (const width of WIDTHS) {

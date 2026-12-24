@@ -531,7 +531,9 @@ export function PaymentStatusBadge({ status }: { status?: string | null }) {
   // بلا حالة سداد: لا نطبع شيئًا — «—» بجانب شارة الحالة كانت تُقرأ كنص مقطوع.
   if (!status) return null;
   const m = PAYMENT_STATUS_BADGE[status];
-  if (!m) return <>{status}</>;
+  // قيمة سداد غير معروفة: «—» بدل طباعة الكود الإنجليزي الخام في واجهة عربية
+  // (من غير إخفاء الخلية تمامًا — علامة الاستفهام تقول إن فيه قيمة مش معرّفة).
+  if (!m) return <>—</>;
   return <StatusBadge tone={m.tone}>{m.label}</StatusBadge>;
 }
 

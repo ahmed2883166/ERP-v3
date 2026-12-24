@@ -35,6 +35,7 @@ from permissions.services import user_has_permission_in_request
 from .audit_trail import HrAuditMixin, hr_audit_fields
 from .models import (
     AttendanceRecord,
+    DeductionRule,
     BonusLine,
     BonusRun,
     BusinessTrip,
@@ -95,6 +96,7 @@ from .serializers import (
     EmployeeBonusSerializer,
     EmployeeComponentSerializer,
     EmployeeContractSerializer,
+    DeductionRuleSerializer,
     EmployeeDisciplinarySerializer,
     EmployeeLoanSerializer,
     LoanRepaymentSerializer,
@@ -476,16 +478,6 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         "eos_provision": ("hr", "post"),
         "export": HR_READ,
     }
-
-    def perform_update(self, serializer):
-        """علامة «خاضع للتأمينات» في شاشة الموظف تسند/توقف بنود التأمين."""
-        from .services import sync_insurance_assignments_on_flag_change
-
-        was_insured = serializer.instance.is_insured
-        employee = serializer.save()
-        sync_insurance_assignments_on_flag_change(
-            employee, was_insured=was_insured, actor=self.request.user
-        )
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -3298,6 +3290,29 @@ class EmployeeBonusViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScop
         if employee:
             qs = qs.filter(employee_id=employee)
         return self.apply_branch_filter(qs)
+
+
+class DeductionRuleViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """قواعد الاستقطاع: تعريف فوق بنود المرتب من نوع استقطاع، لا بنود جديدة."""
+
+    audit_resource_type = "deduction_rule"
+    audit_fields = hr_audit_fields(DeductionRule)
+
+    queryset = DeductionRule.objects.select_related("component", "department", "grade", "position").all()
+    serializer_class = DeductionRuleSerializer
+    permission_map = {
+        "list": HR_READ,
+        "retrieve": HR_READ,
+        "create": ("hr", "create"),
+        "update": ("hr", "edit"),
+        "partial_update": ("hr", "edit"),
+        "destroy": ("hr", "delete"),
+    }
+
+    def perform_destroy(self, instance):
+        if instance.is_system:
+            raise DRFValidationError({"detail": "القاعدة النظامية لا تُحذف — أوقفها من الشاشة بدل حذفها."})
+        super().perform_destroy(instance)
 
 
 class EmployeeDisciplinaryViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):

@@ -5,20 +5,33 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('hr', '0049_deductionrule'),
+        ("hr", "0049_deductionrule"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='employeedisciplinary',
-            name='dismissed_cycle',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='dismissed_disciplinary_actions', to='hr.payrollcycle', verbose_name='أُلغيت من دورة'),
+            model_name="employeedisciplinary",
+            name="dismissed_cycle",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="dismissed_disciplinary_actions",
+                to="hr.payrollcycle",
+                verbose_name="أُلغيت من دورة",
+            ),
         ),
         migrations.AddField(
-            model_name='payrollresultline',
-            name='disciplinary',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='payroll_lines', to='hr.employeedisciplinary', verbose_name='مصدره جزاء'),
+            model_name="payrollresultline",
+            name="disciplinary",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="payroll_lines",
+                to="hr.employeedisciplinary",
+                verbose_name="مصدره جزاء",
+            ),
         ),
     ]

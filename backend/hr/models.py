@@ -2081,6 +2081,93 @@ class EmployeeBonus(models.Model):
         return f"مكافأة {self.employee.full_name_ar} — {self.amount}"
 
 
+class DeductionRule(CompanyScopedModel):
+    """قاعدة استقطاع: تعريف نوع الاستقطاع فوق بند مرتب من نوع «استقطاع».
+
+    ليست بندًا جديدًا ولا نسخة ثانية من PayrollComponent: البند نفسه يبقى في
+    شاشة بنود المرتب، والقاعدة هنا تحدد كيف يُحتسب ولمن يُطبَّق ومن مصدره.
+    تلقائي إجباري ثلاثة فقط (تأمينات حصة العامل · ضريبة · قسط سلفة) وتُعلَّم
+    `is_system` فلا تُحذف ولا تتغير طريقتها. الغياب والتأخير يدويان دائمًا:
+    الحضور ليس مصدر خصم تلقائي (قرار أحمد، ٢٤ ديسمبر ٢٠٢٦).
+    """
+
+    class Source(models.TextChoices):
+        AUTO = "auto", "تلقائي"
+        MANUAL = "manual", "يدوي"
+
+    class Method(models.TextChoices):
+        FIXED = "fixed", "مبلغ ثابت"
+        PERCENT_BASIC = "percent_basic", "نسبة من الأساسي"
+        HOURS_RATE = "hours_rate", "ساعات × أجر الساعة"
+        LOAN_INSTALLMENT = "loan_installment", "قسط من جدول السلف"
+        SYSTEM = "system", "محسوب تلقائيًا من القواعد"
+
+    component = models.ForeignKey(
+        PayrollComponent,
+        on_delete=models.PROTECT,
+        related_name="deduction_rules",
+        verbose_name="بند الاستقطاع",
+    )
+    name_ar = models.CharField("الاسم في القواعد", max_length=160, blank=True, default="")
+    source = models.CharField("المصدر", max_length=10, choices=Source.choices, default=Source.MANUAL)
+    method = models.CharField("طريقة الحساب", max_length=24, choices=Method.choices, default=Method.FIXED)
+    # القيمة تُقرأ مع طريقة الحساب: مبلغ ثابت (جنيه) أو نسبة من الأساسي (%).
+    # طرق «ساعات × أجر الساعة» و«قسط سلفة» و«محسوب تلقائيًا» لا قيمة لها هنا:
+    # الأولى تأتي من الحضور، والثانية من جدول السلف، والثالثة من القواعد.
+    value = models.DecimalField("القيمة", max_digits=18, decimal_places=4, null=True, blank=True)
+    is_system = models.BooleanField("قاعدة نظامية (لا تُحذف)", default=False)
+    # محاور تحديد من يُطبَّق عليه — فارغ = بلا تضييق.
+    insured_only = models.BooleanField("للمؤمَّن عليهم فقط", default=False)
+    contract_type = models.CharField("نوع العقد", max_length=16, blank=True, default="")
+    department = models.ForeignKey(
+        "hr.Department", null=True, blank=True, on_delete=models.PROTECT, related_name="deduction_rules"
+    )
+    grade = models.ForeignKey(
+        "hr.JobGrade", null=True, blank=True, on_delete=models.PROTECT, related_name="deduction_rules"
+    )
+    position = models.ForeignKey(
+        "hr.JobPosition", null=True, blank=True, on_delete=models.PROTECT, related_name="deduction_rules"
+    )
+    branch = models.ForeignKey(
+        "core.Branch", null=True, blank=True, on_delete=models.PROTECT, related_name="deduction_rules"
+    )
+    is_active = models.BooleanField("نشطة", default=True)
+
+    class Meta:
+        verbose_name = "قاعدة استقطاع"
+        verbose_name_plural = "قواعد الاستقطاع"
+        ordering = ("component__code", "pk")
+        constraints = [models.UniqueConstraint(fields=("company", "component"), name="uq_hr_deduction_rule_component")]
+
+    def clean(self):
+        super().clean()
+        if self.component_id and self.component.company_id != self.company_id:
+            raise ValidationError("بند الاستقطاع يتبع شركة أخرى.")
+        if self.component_id and self.component.kind != PayrollComponent.Kind.DEDUCTION:
+            raise ValidationError({"component": "قاعدة الاستقطاع تُبنى على بند من نوع «استقطاع موظف» فقط."})
+        if self.is_system and self.source != self.Source.AUTO:
+            raise ValidationError({"source": "القاعدة النظامية تلقائية بالضرورة."})
+        needs_value = self.method in (self.Method.FIXED, self.Method.PERCENT_BASIC)
+        if needs_value and (self.value is None or self.value <= 0):
+            raise ValidationError({"value": "أدخل قيمة أكبر من صفر لطريقة الحساب المختارة."})
+        if not needs_value and self.value is not None:
+            raise ValidationError(
+                {
+                    "value": "هذه الطريقة لا تأخذ قيمة يدوية: الساعات من الحضور، والقسط من جدول السلف، والتلقائي من القواعد."
+                }
+            )
+        for field in ("department", "grade", "position", "branch"):
+            value = getattr(self, f"{field}_id")
+            if not value:
+                continue
+            related = getattr(self, field)
+            if getattr(related, "company_id", self.company_id) != self.company_id:
+                raise ValidationError({field: "المحور المختار يتبع شركة أخرى."})
+
+    def __str__(self):
+        return f"{self.name_ar or self.component.name_ar} ({self.get_source_display()})"
+
+
 class EmployeeDisciplinary(models.Model):
     """جزاء / إجراء تأديبي على موظف — سجل فقط (لا خصم تلقائي من المرتب؛
     الخصم المالي يُسجَّل كمكوّن خصم في المرتبات عند الحاجة)."""

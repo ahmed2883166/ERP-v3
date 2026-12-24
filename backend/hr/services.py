@@ -1833,6 +1833,23 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
                     {"disciplinary_id": disciplinary.pk, "action": disciplinary.action},
                 )
             )
+        # قواعد الاستقطاع اليدوية: المحرك يولّد السطر من القاعدة نفسها بدل ما
+        # المحاسب يضيفه لكل موظف بإيده. القواعد النظامية (تأمينات · ضريبة ·
+        # قسط سلفة) لا تمر من هنا: محركها الخاص يحسبها دايمًا ولا تُوقف.
+        # الاستثناء الفردي (إسناد صريح للبند على الموظف) يغلب القاعدة.
+        for rule, rule_amount in _deduction_rule_lines(cycle, employee):
+            deductions += rule_amount
+            lines.append(
+                (
+                    rule.component,
+                    f"DRULE-{rule.pk}",
+                    rule.name_ar or rule.component.name_ar,
+                    PayrollComponent.Kind.DEDUCTION,
+                    rule_amount,
+                    False,
+                    {"deduction_rule_id": rule.pk, "rule_method": rule.method},
+                )
+            )
         result = PayrollResult.objects.create(
             cycle=cycle,
             employee=employee,
@@ -5692,6 +5709,66 @@ def _disciplinary_deduction_lines(cycle, employee):
     return [(row, money(row.deduction_amount)) for row in candidates if row.pk not in already]
 
 
+def _deduction_rule_lines(cycle, employee):
+    """استقطاعات القواعد اليدوية المستحقة لموظف في دورة: (القاعدة، المبلغ).
+
+    - القواعد النظامية مستثناة: التأمينات والضريبة وقسط السلفة تُحسب في
+      محركها الخاص ولا تُوقف من هذه الشاشة.
+    - القاعدة اليدوية تُطبَّق على من تنطبق عليه محاورها (تأمين · نوع العقد ·
+      إدارة · درجة · مسمى · فرع)، وفارغ المحور = بلا تضييق.
+    - «ساعات × أجر الساعة» لا تُولَّد آليًا: الحضور ليس مصدر خصم تلقائي
+      (قرار أحمد)، فتُترك للمحاسب. و«قسط سلفة» يولّدها محرك السلف.
+    - الاستثناء الفردي يغلب: موظف له إسناد صريح للبند لا تُضاف له القاعدة.
+    """
+    from .models import DeductionRule, EmployeeComponent
+
+    rules = (
+        DeductionRule.objects.filter(
+            company=cycle.company,
+            is_active=True,
+            source=DeductionRule.Source.MANUAL,
+            is_system=False,
+            method__in=(DeductionRule.Method.FIXED, DeductionRule.Method.PERCENT_BASIC),
+        )
+        .select_related("component")
+        .order_by("pk")
+    )
+    produced = []
+    for rule in rules:
+        if rule.insured_only and not employee.is_insured:
+            continue
+        if rule.contract_type and employee.contract_type != rule.contract_type:
+            continue
+        if rule.department_id and employee.department_id != rule.department_id:
+            continue
+        if rule.branch_id and employee.branch_id != rule.branch_id:
+            continue
+        if rule.position_id and employee.position_id != rule.position_id:
+            continue
+        if rule.grade_id and (not employee.position_id or employee.position.grade_id != rule.grade_id):
+            continue
+        explicit = (
+            EmployeeComponent.objects.filter(
+                employee=employee,
+                component=rule.component,
+                is_active=True,
+                effective_from__lte=cycle.period_end,
+            )
+            .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=cycle.period_start))
+            .exists()
+        )
+        if explicit:
+            continue
+        if rule.method == DeductionRule.Method.PERCENT_BASIC:
+            amount = money(Decimal(employee.basic_salary or 0) * Decimal(rule.value or 0) / Decimal("100"))
+        else:
+            amount = money(rule.value or 0)
+        if amount <= 0:
+            continue
+        produced.append((rule, amount))
+    return produced
+
+
 def _increase_new_salary(previous, increase_type, value):
     """الراتب الجديد من الأساسي: نسبة من الأساسي، أو مبلغ ثابت يُضاف إليه."""
     if increase_type == SalaryIncreaseDecision.IncreaseType.PERCENT:
@@ -6037,9 +6114,7 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
     else:
         effective_from = _loan_date(effective_from, "تاريخ سريان التعديل")
         if effective_from < first_next:
-            raise ValidationError(
-                f"التعديل يسري من الشهر التالي ({first_next}) لا بأثر رجعي؛ لا يُعاد حساب أقساط مضت."
-            )
+            raise ValidationError(f"التعديل يسري من الشهر التالي ({first_next}) لا بأثر رجعي؛ لا يُعاد حساب أقساط مضت.")
     unpaid = list(
         loan.installments.select_for_update()
         .filter(status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL))
@@ -6118,8 +6193,7 @@ def set_installment_override(loan, *, installment, amount, reason=None, actor=No
     outstanding = money(loan.outstanding_balance)
     if amount > outstanding:
         raise ValidationError(
-            f"مبلغ القسط ({amount}) أكبر من الرصيد الباقي من السلفة ({outstanding}). "
-            "أدخل مبلغًا لا يزيد عن الباقي."
+            f"مبلغ القسط ({amount}) أكبر من الرصيد الباقي من السلفة ({outstanding}). أدخل مبلغًا لا يزيد عن الباقي."
         )
     previous = target.override_amount
     target.override_amount = amount
@@ -6153,11 +6227,7 @@ def _locked_loan(loan):
     # select_related على علاقة قابلة للفراغ (الموظف/الشركة) يرفضه
     # PostgreSQL: «FOR UPDATE cannot be applied to the nullable side of an
     # outer join».
-    return (
-        EmployeeLoan.objects.select_for_update(of=("self",))
-        .select_related("company", "employee")
-        .get(pk=loan.pk)
-    )
+    return EmployeeLoan.objects.select_for_update(of=("self",)).select_related("company", "employee").get(pk=loan.pk)
 
 
 def _loan_date(value, label):
@@ -6231,7 +6301,11 @@ def unfreeze_loan(loan, *, unfrozen_at=None, actor=None):
     unfrozen_at = _loan_date(unfrozen_at, "تاريخ فك التجميد")
     if loan.frozen_at is not None and unfrozen_at < loan.frozen_at:
         raise ValidationError(f"تاريخ فك التجميد ({unfrozen_at}) يسبق تاريخ التجميد ({loan.frozen_at}).")
-    resume_from = date(unfrozen_at.year + (1 if unfrozen_at.month == 12 else 0), 1 if unfrozen_at.month == 12 else unfrozen_at.month + 1, 1)
+    resume_from = date(
+        unfrozen_at.year + (1 if unfrozen_at.month == 12 else 0),
+        1 if unfrozen_at.month == 12 else unfrozen_at.month + 1,
+        1,
+    )
     rescheduled = []
     installments = list(
         loan.installments.select_for_update()
@@ -6241,9 +6315,7 @@ def unfreeze_loan(loan, *, unfrozen_at=None, actor=None):
     for index, installment in enumerate(installments):
         target = _add_months_clamped(resume_from, index)
         if target > installment.due_date:
-            rescheduled.append(
-                {"installment": installment.pk, "from": str(installment.due_date), "to": str(target)}
-            )
+            rescheduled.append({"installment": installment.pk, "from": str(installment.due_date), "to": str(target)})
             installment.due_date = target
             installment.save(update_fields=("due_date",))
     loan.is_frozen = False
@@ -6389,9 +6461,12 @@ def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=N
     reversal = None
     if txn is not None and txn.journal_entry_id is not None:
         entry = txn.journal_entry
-        already_reversed = entry.status != JournalEntry.Status.POSTED or JournalEntry.objects.filter(
-            company=loan.company, source_type="treasury_reversal", source_id=str(txn.pk)
-        ).exists()
+        already_reversed = (
+            entry.status != JournalEntry.Status.POSTED
+            or JournalEntry.objects.filter(
+                company=loan.company, source_type="treasury_reversal", source_id=str(txn.pk)
+            ).exists()
+        )
         if not already_reversed:
             reversal = reverse_treasury_transaction(
                 txn,
@@ -6403,7 +6478,9 @@ def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=N
         installment = loan.installments.select_for_update().filter(pk=item.get("installment_id")).first()
         if installment is None:
             continue
-        installment.paid_amount = money(max(Decimal("0"), installment.paid_amount - Decimal(str(item.get("amount") or 0))))
+        installment.paid_amount = money(
+            max(Decimal("0"), installment.paid_amount - Decimal(str(item.get("amount") or 0)))
+        )
         if installment.paid_amount >= installment.effective_amount:
             installment.status = LoanInstallment.Status.PAID
         elif installment.paid_amount == 0:

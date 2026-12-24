@@ -14,6 +14,7 @@ from permissions.services import user_has_permission_in_request
 
 from .models import (
     AttendanceRecord,
+    DeductionRule,
     Department,
     Employee,
     EmployeeBonus,
@@ -1580,6 +1581,50 @@ class EmployeeBonusSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         employee = attrs.get("employee", getattr(self.instance, "employee", None))
         if company and employee and employee.company_id != company.id:
             raise serializers.ValidationError("الموظف يجب أن يتبع نفس الشركة.")
+        return attrs
+
+
+class DeductionRuleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    component_code = serializers.CharField(source="component.code", read_only=True)
+    component_name = serializers.CharField(source="component.name_ar", read_only=True)
+
+    class Meta:
+        model = DeductionRule
+        fields = [
+            "id",
+            "company",
+            "component",
+            "component_code",
+            "component_name",
+            "name_ar",
+            "source",
+            "method",
+            "value",
+            "is_system",
+            "insured_only",
+            "contract_type",
+            "department",
+            "grade",
+            "position",
+            "branch",
+            "is_active",
+        ]
+        read_only_fields = ["company"]
+
+    def validate(self, attrs):
+        component = attrs.get("component") or getattr(self.instance, "component", None)
+        if component is not None and component.kind != PayrollComponent.Kind.DEDUCTION:
+            raise serializers.ValidationError({"component": "قاعدة الاستقطاع تُبنى على بند من نوع «استقطاع موظف» فقط."})
+        source = attrs.get("source", getattr(self.instance, "source", "manual"))
+        is_system = attrs.get("is_system", getattr(self.instance, "is_system", False))
+        if is_system and source != "auto":
+            raise serializers.ValidationError({"source": "القاعدة النظامية تلقائية بالضرورة."})
+        # القاعدة النظامية لا تُوقف: تأمينات/ضريبة/قسط سلفة تُحسب دايمًا، وإيقافها
+        # يخرّب حسابًا قانونيًا. الإيقاف يخص القواعد اليدوية وحدها.
+        if is_system and attrs.get("is_active") is False:
+            raise serializers.ValidationError(
+                {"is_active": "القاعدة النظامية لا تُوقف — التأمينات والضريبة وقسط السلفة تُحسب دائمًا."}
+            )
         return attrs
 
 

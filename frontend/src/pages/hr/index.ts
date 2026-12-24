@@ -19,3 +19,4 @@ export { default as BonusRunsPage } from "./BonusRuns";
 export { default as BonusTypesPage } from "./BonusTypes";
 export { default as BusinessTripsPage } from "./BusinessTrips";
 export { default as AnnualLedgerPage } from "./AnnualLedger";
+export { default as DeductionRulesPage } from "./DeductionRules";

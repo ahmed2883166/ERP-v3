@@ -1,7 +1,31 @@
 import { isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-/** نص الزر الظاهر — أساس مقارنة الإجراءات المتكررة بين `mobileActions` و`children`. */
+/** بصمة الإجراء: النص الظاهر + نوع العنصر + كود المعالج.
+ *  المقارنة بالنص وحده كانت هتسقط إجراءين مختلفين ليهم نفس الاسم. */
+function actionSignature(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return `text:${String(node).trim()}`;
+  if (Array.isArray(node)) return node.map(actionSignature).join("~");
+  if (!isValidElement(node)) return "";
+  const props = node.props as {
+    children?: ReactNode;
+    onClick?: unknown;
+    "aria-label"?: string;
+    title?: string;
+  };
+  const label = actionLabel(props.children) || props["aria-label"] || props.title || "";
+  const type =
+    typeof node.type === "string"
+      ? node.type
+      : ((node.type as { displayName?: string; name?: string }).displayName ??
+        (node.type as { name?: string }).name ??
+        "");
+  // كود المعالج كما هو مكتوب: دالتان مختلفتان بنفس النص = إجراآن مختلفان.
+  const handler = typeof props.onClick === "function" ? String(props.onClick) : "";
+  return `${label}|${type}|${handler}`;
+}
+
+/** نص الزر الظاهر — للمقارنة بين `mobileActions` و`children`. */
 function actionLabel(node: ReactNode): string {
   if (typeof node === "string" || typeof node === "number") return String(node).trim();
   if (Array.isArray(node)) return node.map(actionLabel).join(" ").trim();
@@ -12,18 +36,19 @@ function actionLabel(node: ReactNode): string {
   return "";
 }
 
-/** إجراءات `mobileActions` بعد إسقاط أي إجراء بنفس النص موجود أصلًا في `children`:
- *  الشاشة اللي بتبعت نفس الزرّين في الاتنين كانت القائمة فيها بندان متطابقان. */
+/** إجراءات `mobileActions` بعد إسقاط **المطابق تمامًا** لما في `children`
+ *  (نفس النص ونفس نوع العنصر ونفس المعالج). إجراء بنفس الاسم بمعالج مختلف
+ *  ما بيتشالش — الشاشة صاحبة الاسم تغيّره. */
 function withoutDuplicates(mobileActions: ReactNode, children: ReactNode): ReactNode {
   const taken = new Set(
     (Array.isArray(children) ? children.flat() : [children])
-      .map(actionLabel)
+      .map(actionSignature)
       .filter(Boolean),
   );
   if (!taken.size) return mobileActions;
   return (Array.isArray(mobileActions) ? mobileActions.flat() : [mobileActions]).filter((node) => {
-    const label = actionLabel(node);
-    return !label || !taken.has(label);
+    const signature = actionSignature(node);
+    return !signature || !taken.has(signature);
   });
 }
 

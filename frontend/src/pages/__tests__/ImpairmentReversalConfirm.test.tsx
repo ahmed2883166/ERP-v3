@@ -91,9 +91,9 @@ describe("AssetsPage — تأكيد عكس الاضمحلال", () => {
     // زر «التفاصيل» انتقل لقائمة «…» في صف الأصل (RowActions menuOnly)
     // بعد ما الزرّين الظاهرين بقوا يخرجوا الجدول عن الحاوية عند 1024.
     fireEvent.click((await screen.findAllByTitle("إجراءات أخرى"))[0]);
-    // القائمة بتعرض «التفاصيل» مرتين (mobileActions + children في نفس القائمة)؛
-    // الاتنين بنفس المعالج، فالضغط على الأول كافٍ.
-    fireEvent.click((await screen.findAllByRole("button", { name: "التفاصيل" }))[0]);
+    // حارس صارم: «التفاصيل» لازم تبقى واحدة في القائمة. لو التكرار رجع،
+    // findByRole بيرمي «Found multiple elements» والتست يقع.
+    fireEvent.click(await screen.findByRole("button", { name: "التفاصيل" }));
     return screen.findByRole("button", { name: "ترحيل" });
   };
 

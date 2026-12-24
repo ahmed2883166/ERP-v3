@@ -1,7 +1,7 @@
 // S4-01 (refinement): ترحيل عكس الاضمحلال وإلغاؤه يعرضان هوية المستند والمبلغ
 // قبل الترحيل، ولا ينفذان إلا بعد التأكيد.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
@@ -91,9 +91,11 @@ describe("AssetsPage — تأكيد عكس الاضمحلال", () => {
     // زر «التفاصيل» انتقل لقائمة «…» في صف الأصل (RowActions menuOnly)
     // بعد ما الزرّين الظاهرين بقوا يخرجوا الجدول عن الحاوية عند 1024.
     fireEvent.click((await screen.findAllByTitle("إجراءات أخرى"))[0]);
-    // حارس صارم: «التفاصيل» لازم تبقى واحدة في القائمة. لو التكرار رجع،
-    // findByRole بيرمي «Found multiple elements» والتست يقع.
-    fireEvent.click(await screen.findByRole("button", { name: "التفاصيل" }));
+    // حارس صارم: «التفاصيل» لازم تبقى واحدة جوه القائمة المفتوحة. البحث
+    // محصور في القائمة (role="menu") لأن الصفحة فيها أزرار «التفاصيل» تانية
+    // في جداول/صفوف تانية — والتكرار جوه القائمة نفسه بيفضل يفشّل التست.
+    const menu = await screen.findByRole("menu");
+    fireEvent.click(within(menu).getByRole("button", { name: "التفاصيل" }));
     return screen.findByRole("button", { name: "ترحيل" });
   };
 

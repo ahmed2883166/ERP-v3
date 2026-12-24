@@ -63,7 +63,7 @@ interface ComponentForm {
   payable_account: string;
 }
 
-const EMPTY_RULE: DeductionRule = {
+const EMPTY_RULE: Omit<DeductionRule, "branch"> = {
   name_ar: "",
   is_active: true,
   source: "manual",
@@ -74,7 +74,6 @@ const EMPTY_RULE: DeductionRule = {
   department: "",
   grade: "",
   position: "",
-  branch: "",
 };
 
 const EMPTY_FORM: ComponentForm = {
@@ -225,6 +224,7 @@ function PayrollComponentForm({
   canSave: boolean;
 }) {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const editing = initial !== null;
   // البند المرتبط بالنظام: النوع وطريقة الحساب مقفلان — يحسبه النظام من
   // قواعد التأمينات والضرائب، وتغييرهما من هنا يغيّر المرتب بصمت.
@@ -279,7 +279,13 @@ function PayrollComponentForm({
     () => apiGet(`/core/branches/?company=${companyId ?? 0}`),
     [companyId],
   );
-  const [rule, setRule] = useState<DeductionRule>(EMPTY_RULE);
+  // قاعدة التطبيق تبدأ بفرع المستخدم (أو النشط في الترويسة) — لا فرع فارغ،
+  // و«كل الفروع» متاحة لمن يريد قاعدة على الشركة كلها.
+  const ruleBranchDefault = user?.branch ? String(user.branch) : "";
+  const [rule, setRule] = useState<DeductionRule>(() => ({
+    ...EMPTY_RULE,
+    branch: ruleBranchDefault,
+  }));
   const ruleLoaded = useRef(false);
   useEffect(() => {
     if (!editing || ruleLoaded.current || !initial) return;
@@ -373,7 +379,9 @@ function PayrollComponentForm({
       if (editing && initial) await hrApi.payrollComponents.update(initial.id, body);
       else saved = await hrApi.payrollComponents.create(body);
       // قاعدة التطبيق تُحفظ مع البند: بند استقطاع واحد = قاعدة واحدة.
-      if (body.kind === "deduction" && saved) {
+      // البند المرتبط بالنظام (تأمينات/ضريبة) لا يعرض قسم القاعدة ولا يُنشئ
+      // قاعدة: حسابه يحكمه محرك الاحتساب لا قاعدة يدوية.
+      if (showRule && saved) {
         const ruleBody = {
           component: saved.id,
           name_ar: rule.name_ar,

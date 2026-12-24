@@ -375,8 +375,12 @@ describe("PayrollComponentFormPage — إضافة وتعديل", () => {
     renderAt("/hr/payroll-components/2/edit");
 
     const kind = (await screen.findByLabelText("النوع *")) as HTMLSelectElement;
+    // الليبل اتغيّر من «طريقة الحساب *» إلى «طريقة حساب البند * (عند إسناده
+    // لموظف)» عشان مايتلخبطش مع «طريقة تطبيق القاعدة» بتاعة الخصم التلقائي
+    // في نفس النموذج. التست لسه بيقيس نفس السلوك: القفل في بند النظام، والفتح
+    // في البند اليدوي.
     const method = screen.getByLabelText(
-      "طريقة الحساب *",
+      "طريقة حساب البند * (عند إسناده لموظف)",
     ) as HTMLSelectElement;
     expect(kind).toBeDisabled();
     expect(method).toBeDisabled();
@@ -424,8 +428,12 @@ describe("PayrollComponentFormPage — إضافة وتعديل", () => {
     renderAt("/hr/payroll-components/3/edit");
 
     const kind = (await screen.findByLabelText("النوع *")) as HTMLSelectElement;
+    // الليبل اتغيّر من «طريقة الحساب *» إلى «طريقة حساب البند * (عند إسناده
+    // لموظف)» عشان مايتلخبطش مع «طريقة تطبيق القاعدة» بتاعة الخصم التلقائي
+    // في نفس النموذج. التست لسه بيقيس نفس السلوك: القفل في بند النظام، والفتح
+    // في البند اليدوي.
     const method = screen.getByLabelText(
-      "طريقة الحساب *",
+      "طريقة حساب البند * (عند إسناده لموظف)",
     ) as HTMLSelectElement;
     expect(kind).not.toBeDisabled();
     expect(method).not.toBeDisabled();

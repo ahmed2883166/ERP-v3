@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { apiDownload, apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee, type PayrollComponent } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Button } from "../../components/Button";
 import { EmployeeChecklist } from "../../components/EmployeeChecklist";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
@@ -147,7 +148,8 @@ export default function ComponentApplyPage() {
   const [contractType, setContractType] = useState("");
   const [grade, setGrade] = useState("");
   const [position, setPosition] = useState("");
-  const [branch, setBranch] = useState("");
+  // الفرع يبدأ من فرع المستخدم (أو النشط في الترويسة) — لا شاشة تبدأ بفرع فارغ.
+  const [branch, setBranch] = useDefaultBranch();
 
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);

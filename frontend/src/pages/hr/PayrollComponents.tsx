@@ -83,15 +83,6 @@ export default function PayrollComponentsPage() {
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId ?? 0}`),
     [companyId],
   );
-  // بنود استحقاق معفاة بلا سند إعفاء: صفوف قديمة سبقت الإصلاح — تتعرض
-  // للعين بدل ما تفضل مدفونة وتنقص وعاء الضريبة بصمت.
-  const exemptReview = useLoad<{
-    count: number;
-    components: { id: number; code: string; name_ar: string; is_active: boolean }[];
-  }>(
-    () => apiGet(`/hr/payroll-components/tax-exempt-review/?company=${companyId ?? 0}`),
-    [companyId],
-  );
   const accountNodes = useMemo(
     () => buildAccountTree(accounts.data ?? []),
     [accounts.data],
@@ -175,24 +166,6 @@ export default function PayrollComponentsPage() {
         </div>
       )}
       <ErrorBox message={actionError} />
-
-      {(exemptReview.data?.count ?? 0) > 0 && (
-        <div className="notice-box" role="status">
-          <strong>{exemptReview.data?.count} بند استحقاق معفى من ضريبة المرتبات بلا سند إعفاء.</strong>{" "}
-          الإعفاء يحتاج مادة أو بند أو سبب مكتوب (م ١٣ — قانون ٩١/٢٠٠٥)؛ البنود دي خارج وعاء
-          الضريبة لحد ما تصححها:
-          <ul style={{ margin: "0.4rem 0 0", paddingInlineStart: "1.1rem" }}>
-            {(exemptReview.data?.components ?? []).map((component) => (
-              <li key={component.id}>
-                <Link to={`/hr/payroll-components/${component.id}`}>
-                  {component.code} — {component.name_ar}
-                </Link>
-                {component.is_active ? "" : " (موقوف)"}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
 
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
@@ -326,7 +299,7 @@ export default function PayrollComponentsPage() {
                                 to={`/hr/payroll-components/${component.id}/edit`}
                                 title="اربط البند بالحساب الناقص — البند بلا حساب لا يُطبَّق"
                               >
-                                بلا حساب — اربطه
+                                بلا حساب
                               </Link>
                             ),
                           )}

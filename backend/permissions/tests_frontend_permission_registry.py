@@ -89,8 +89,6 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
             "custody/new": "/api/custody/custodies/",
             "hr/attendance/new": "/api/hr/attendance/",
             "hr/bonus-runs/new": "/api/hr/bonus-runs/",
-            # شاشة أنواع المكافآت بتحفظ على مكوّنات الرواتب.
-            "hr/bonus-types/new": "/api/hr/payroll-components/",
             "hr/business-trips/new": "/api/hr/business-trips/",
             "hr/departments/new": "/api/hr/departments/",
             "hr/employees/new": "/api/hr/employees/",

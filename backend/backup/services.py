@@ -1237,14 +1237,15 @@ def prune_scheduled_backups(keep=7, company=None):
     يمحو احتياطي شركة أخرى مهما كان الاحتفاظ صغيرًا.
     """
     _prune_dir(backup_dir(), SCHEDULED_BACKUP_PREFIX, keep, company=company)
-    prune_manual_backups()
+    # نسخ الأداة اليدوية لا تُحذف — تُذكر في التقرير والتحذير فقط.
+    report_manual_backups()
 
 
 # نسخ أداة المالك اليدوية: `erp-v3-<قاعدة>-<yyyyMMdd-HHmmss>.dump`
 # (Admrail-Backup.ps1). نمط الاسم مختلف عن نسخ البرنامج (فاصلات سفلية
 # ورمز عشوائي)، فتقليم نسخ البرنامج ما كان يراها أبدًا.
 MANUAL_BACKUP_PATTERN = re.compile(r"^erp-v3-.+-\d{8}-\d{6}\.dump$")
-MANUAL_BACKUP_KEEP = 1
+MANUAL_BACKUP_KEEP = 1  # عتبة التقرير فقط — لا حذف لنسخ الأداة اليدوية
 
 
 def is_manual_backup_filename(filename):
@@ -1252,21 +1253,24 @@ def is_manual_backup_filename(filename):
     return bool(MANUAL_BACKUP_PATTERN.match(filename or ""))
 
 
-def prune_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None):
-    """تقليم نسخ أداة المالك اليدوية بالعمر — الأحدث لا تُمسّ أبدًا.
+def report_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None):
+    """تقرير بنسخ أداة المالك اليدوية القديمة — **بلا حذف أي ملف**.
 
-    `_prune_dir` يطابق بادئات نسخ البرنامج وحدها
-    (`erp-v3-auto-backup-*` و`erp-v3-scheduled-backup-*`)، فنسخ الأداة
-    (`erp-v3-<قاعدة>-<وقت>.dump`) كانت تتراكم إلى الأبد: ملف عمره ٤٠ يومًا
-    يبقى مهما ضُبطت BACKUP_RETENTION_DAYS.
+    تحذير بدل حذف — قرار تشغيلي من مساعد المالك، متسق مع اتجاه المالك في
+    عدم الحذف التلقائي: نسخة عملها هو بيده من الأداة تُذكر بالاسم والحجم
+    والعمر ويحذفها هو من تاب قاعدة البيانات بضغطة. نفس المنطق في قواعد
+    الرجوع القديمة: التقليم
+    التلقائي للنسخ المجدولة يبقى (القرص لازم يتنضف)، أما النسخة اليدوية
+    فلا. كان `prune_manual_backups` يحذف ما زاد عن الأحدث إذا تجاوز
+    `BACKUP_RETENTION_DAYS`، فنسخة أخذها المالك قبل تحديث أو قبل تصفير
+    كانت تختفي في أول نسخة مجدولة تالية.
 
-    السياسة: يُحذف ما تجاوز `keep_days`، ويُحتفظ بأحدث `keep` نسخة على
-    الأقل (آخر شبكة أمان)، وملفات البرنامج لا تُمسّ هنا. `keep_days` صفر
-    أو أقل (أو None) = احتفظ بالعدد وحده بلا حد عمر، مثل `_prune_dir`.
+    يعيد [{name, size_bytes, age_days}] لما زاد عن `keep` وتجاوز
+    `keep_days` — للعرض في شاشة النسخ والتنبيه، لا للحذف.
     """
     base = Path(directory) if directory else backup_dir()
     if not base.exists():
-        return 0
+        return []
     files = sorted(
         (path for path in base.glob("erp-v3-*.dump") if is_manual_backup_filename(path.name)),
         key=lambda p: p.stat().st_mtime,
@@ -1274,24 +1278,28 @@ def prune_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None
     )
     keep = max(1, int(keep or 0))
     days = keep_days if keep_days is not None else getattr(settings, "BACKUP_RETENTION_DAYS", BACKUP_RETENTION_DAYS)
-    # keep_days <= 0 (أو None) = احتفظ بالعدد وحده بلا حد عمر — نفس معنى
-    # `_prune_dir`. إيقاف التقليم تمامًا يكون بعدم نداء الدالة من الإعداد،
-    # لا بقيمة خاصة تمرَّر هنا.
-    cutoff = time.time() - (int(days) * 86400) if days and int(days) > 0 else None
-    removed = 0
+    now = time.time()
+    stale = []
     for old in files[keep:]:
         try:
-            if cutoff is not None and old.stat().st_mtime >= cutoff:
-                continue
-            old.unlink()
-            removed += 1
-            try:
-                backup_checksum_path(old).unlink()
-            except OSError:
-                pass
+            info = old.stat()
         except OSError:
-            logger.warning("تعذّر حذف نسخة أداة قديمة: %s", old)
-    return removed
+            continue
+        age_days = (now - info.st_mtime) / 86400
+        if days and int(days) > 0 and age_days < int(days):
+            continue
+        stale.append({"name": old.name, "size_bytes": info.st_size, "age_days": round(age_days, 1)})
+    if stale:
+        logger.warning(
+            "نسخ أداة المالك القديمة لم تُحذف (تحذير — لا حذف تلقائي) بالاسم والحجم والعمر: %s",
+            "، ".join(f"{item['name']} ({item['age_days']} يومًا، {item['size_bytes']} بايت)" for item in stale[:10]),
+        )
+    return stale
+
+
+def prune_manual_backups(directory=None, keep=MANUAL_BACKUP_KEEP, keep_days=None):
+    """اسم قديم محفوظ للتوافق — صار تقريرًا بلا حذف (report_manual_backups)."""
+    return report_manual_backups(directory, keep=keep, keep_days=keep_days)
 
 
 SCHEDULED_BACKUP_MAX_ATTEMPTS = 3
@@ -1457,6 +1465,9 @@ def scheduler_status(company, now=None):
         "active_schedules": len(active),
         "setup_ok": bool(active) and not overdue and not failed and not secondary_failed,
         "secondary_failed": secondary_failed,
+        # نسخ عملها المالك بيده من الأداة ولم تُحذف (قراره): بالاسم
+        # والحجم والعمر — الحذف من تاب قاعدة البيانات بضغطته.
+        "manual_backups_not_pruned": report_manual_backups() if company else [],
         "last_restore_trial_at": last_trial["at"] if last_trial else None,
         "last_restore_trial_ok": last_trial["ok"] if last_trial else None,
         "last_restore_trial_file": last_trial["file"] if last_trial else "",
@@ -1844,9 +1855,10 @@ def retry_secondary_copy(schedule, run=None):
 
 def prune_auto_backups(keep=AUTO_BACKUP_KEEP, company=None):
     _prune_dir(backup_dir(), AUTO_BACKUP_PREFIX, keep, company=company)
-    # نسخ الأداة اليدوية تُقلم معها بالعمر: كل نسخة تلقائية أو مجدولة
-    # تنجح هي فرصة لتنظيف ما تجاوز نافذة الاحتفاظ.
-    prune_manual_backups()
+    # نسخ الأداة اليدوية لا تُحذف (تحذير فقط — لا حذف تلقائي): كل نسخة تلقائية أو
+    # مجدولة تنجح هي فرصة لتقرير ما تجاوز نافذة الاحتفاظ بالاسم والحجم
+    # والعمر — والحذف من تاب قاعدة البيانات بضغطة المالك.
+    report_manual_backups()
 
 
 def list_auto_backups(company=None, include_untagged=False):

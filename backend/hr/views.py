@@ -477,6 +477,13 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
             # غير حساسة للحالة حتى يعمل الفلتر مع كل الصفوف.
             qs = qs.filter(status__iexact=status_param)
         qs = self.apply_branch_filter(qs)
+        # بند ٥١ (طبي): تبويب «الأطباء» في شاشة الموظفين — نفس السجلات
+        # بنفس الصلاحيات، مفلترة بعلامة الطبيب لا بجدول منفصل.
+        doctors_param = (self.request.query_params.get("is_doctor") or "").strip().lower()
+        if doctors_param in ("1", "true", "yes"):
+            qs = qs.filter(is_doctor=True)
+        elif doctors_param in ("0", "false", "no"):
+            qs = qs.filter(is_doctor=False)
         search = self.request.query_params.get("search")
         if search:
             term = search.strip()

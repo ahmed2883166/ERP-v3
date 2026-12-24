@@ -2642,6 +2642,10 @@ export interface Employee {
   department_name?: string;
   position?: number | null;
   position_name?: string;
+  /** بند ٥١: الطبيب موظف بعلامة — تخصصه وقيمة كشفه الافتراضية. */
+  is_doctor?: boolean;
+  medical_specialty?: string;
+  consultation_fee?: number | string;
   manager?: number | null;
   contract_type?: string;
   hire_date: string;
@@ -4698,7 +4702,152 @@ export const medicalApi = {
     decide: (id: number, body: unknown) =>
       apiPost<InsuranceClaim>(`/medical/insurance-claims/${id}/decide/`, body),
   },
+  // بند ٥١ — الباقات والسلف ومخصص المطالبات والأطباء.
+  packages: {
+    list: (company: number, opts?: { activeOnly?: boolean }) =>
+      apiGet<MedicalPackage[]>(
+        `/medical/packages/${qs({ company, is_active: opts?.activeOnly ? 1 : undefined })}`,
+      ),
+    create: (body: unknown) => apiPost<MedicalPackage>("/medical/packages/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<MedicalPackage>(`/medical/packages/${id}/`, body),
+    remove: (id: number) => apiDelete(`/medical/packages/${id}/`),
+  },
+  patientPackages: {
+    list: (company: number, opts?: { patient?: number; status?: string }) =>
+      apiGet<PatientPackage[]>(
+        `/medical/patient-packages/${qs({ company, patient: opts?.patient, status: opts?.status })}`,
+      ),
+    sell: (body: unknown) => apiPost<PatientPackage>("/medical/patient-packages/", body),
+    reverse: (id: number, reason: string) =>
+      apiPost<PatientPackage>(`/medical/patient-packages/${id}/reverse/`, { reason }),
+  },
+  patientAdvances: {
+    list: (company: number, opts?: { patient?: number; status?: string }) =>
+      apiGet<PatientAdvance[]>(
+        `/medical/patient-advances/${qs({ company, patient: opts?.patient, status: opts?.status })}`,
+      ),
+    create: (body: unknown) => apiPost<PatientAdvance>("/medical/patient-advances/", body),
+    allocate: (id: number, body: unknown) =>
+      apiPost<PatientAdvanceAllocation>(`/medical/patient-advances/${id}/allocate/`, body),
+    refund: (id: number, body: unknown) =>
+      apiPost<{ id: number; amount: string }>(`/medical/patient-advances/${id}/refund/`, body),
+    reverse: (id: number, reason: string) =>
+      apiPost<PatientAdvance>(`/medical/patient-advances/${id}/reverse/`, { reason }),
+    reverseAllocation: (id: number, allocationId: number) =>
+      apiPost<PatientAdvanceAllocation>(
+        `/medical/patient-advances/${id}/allocations/${allocationId}/reverse/`,
+        {},
+      ),
+  },
+  claimsProvisions: {
+    list: (company: number) =>
+      apiGet<ClaimsProvision[]>(`/medical/claims-provisions/${qs({ company })}`),
+    create: (body: unknown) => apiPost<ClaimsProvision>("/medical/claims-provisions/", body),
+  },
+  doctors: {
+    list: (company: number) => apiGet<MedicalDoctor[]>(`/medical/doctors/${qs({ company })}`),
+  },
 };
+
+export interface MedicalPackage {
+  id: number;
+  name: string;
+  description?: string;
+  visits_included: number;
+  price: number | string;
+  validity_days?: number | null;
+  revenue_account?: number | null;
+  revenue_account_code?: string | null;
+  is_active: boolean;
+}
+
+export interface PatientPackageConsumption {
+  id: number;
+  sequence: number;
+  visit?: number | null;
+  invoice?: number | null;
+  consumption_date: string;
+  amount: number | string;
+  reversed: boolean;
+}
+
+export interface PatientPackage {
+  id: number;
+  branch: number;
+  patient: number;
+  patient_name?: string;
+  package: number;
+  package_name?: string;
+  number: string;
+  purchase_date: string;
+  price: number | string;
+  visits_included: number;
+  visits_used: number;
+  remaining_visits: number;
+  remaining_value: number | string;
+  consumed_value: number | string;
+  expires_on?: string | null;
+  treasury_account: number;
+  status: string;
+  notes?: string;
+  consumptions: PatientPackageConsumption[];
+}
+
+export interface PatientAdvanceAllocation {
+  id: number;
+  advance: number;
+  invoice: number;
+  invoice_number?: string;
+  amount: number | string;
+  allocation_date: string;
+  origin: string;
+  reversed: boolean;
+  notes?: string;
+}
+
+export interface PatientAdvance {
+  id: number;
+  branch: number;
+  patient: number;
+  patient_name?: string;
+  number: string;
+  advance_date: string;
+  amount: number | string;
+  allocated_amount: number | string;
+  refunded_amount: number | string;
+  remaining_amount: number | string;
+  treasury_account: number;
+  status: string;
+  notes?: string;
+  allocations: PatientAdvanceAllocation[];
+}
+
+export interface ClaimsProvision {
+  id: number;
+  as_of_date: string;
+  basis_amount: number | string;
+  pct: number | string;
+  target_amount: number | string;
+  posted_amount: number | string;
+  notes?: string;
+}
+
+export interface MedicalDoctor {
+  id: number;
+  code: string;
+  full_name_ar: string;
+  full_name_en?: string;
+  is_doctor: boolean;
+  medical_specialty?: string;
+  consultation_fee?: number | string;
+  branch_name?: string;
+  department_name?: string;
+  phone?: string;
+  email?: string;
+  status?: string;
+  visits_count?: number;
+}
 
 export interface CustodySettlementLine {
   id: number;

@@ -420,6 +420,15 @@ DEFAULT_CHART = [
     # ذمم شركات التأمين حتى لا يختلط رصيد الشيكات برصيد المطالبات.
     ("1125", "أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
     ("4310", "إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
+    # بند ٥١: مخصص مطالبات التأمين المشكوك في تحصيلها. التزام تقديري
+    # يقابل 1120 في الميزانية، فالمطالبة المرفوضة نهائيًا تُخصم منه بقيد
+    # صريح بدل شطب صامت يخفي الخسارة. ومصروف تكوينه في 6405.
+    ("2150", "مخصص مطالبات التأمين المشكوك في تحصيلها", ChartOfAccount.Kind.LIABILITY),
+    ("6405", "مصروف مخصص مطالبات مشكوك في تحصيلها", ChartOfAccount.Kind.EXPENSE),
+    # إيرادات مقدمة من المرضى (بند ٥١): باقات مدفوعة قبل تقديم الخدمة
+    # وسلف المرضى. حساب مستقل عن 2140 حتى لا يختلط رصيد المرضى برصيد
+    # عملاء المبيعات، فمطابقة 2140 مع دفتر سلف العملاء تبقى نظيفة.
+    ("2145", "إيرادات مقدمة من المرضى", ChartOfAccount.Kind.LIABILITY),
     # حسابات العملات الأجنبية وخصم المنبع (الحزمة أ — النواة المحاسبية).
     ("1140", "ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),
     ("2130", "ضريبة خصم منبع مستحقة", ChartOfAccount.Kind.LIABILITY),
@@ -637,6 +646,9 @@ _KNOWN_ACCOUNTS = {
     "1140": ("ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),
     "2130": ("ضريبة خصم منبع مستحقة", ChartOfAccount.Kind.LIABILITY),
     "2140": ("إيرادات مقدمة من العملاء", ChartOfAccount.Kind.LIABILITY),
+    "2145": ("إيرادات مقدمة من المرضى", ChartOfAccount.Kind.LIABILITY),
+    "2150": ("مخصص مطالبات التأمين المشكوك في تحصيلها", ChartOfAccount.Kind.LIABILITY),
+    "6405": ("مصروف مخصص مطالبات مشكوك في تحصيلها", ChartOfAccount.Kind.EXPENSE),
     "4710": ("أرباح فروق عملة", ChartOfAccount.Kind.REVENUE),
     "5710": ("خسائر فروق عملة", ChartOfAccount.Kind.EXPENSE),
     "1210": ("بضاعة مسلّمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
@@ -698,6 +710,7 @@ ACCOUNT_SETTING_LABELS = {
     "leave_provision_account": "مخصص الإجازات (الالتزام)",
     "leave_provision_expense_account": "مصروف مخصص الإجازات (تقديري)",
     "notes_receivable_account": "أوراق قبض",
+    "medical_claims_provision_account": "مخصص مطالبات التأمين",
 }
 
 

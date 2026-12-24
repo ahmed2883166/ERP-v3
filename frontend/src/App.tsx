@@ -209,6 +209,18 @@ const LogisticsClaimsPage = lazy(() => import("./pages/logistics").then((m) => (
 const LogisticsReportsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.LogisticsReportsPage })));
 const AppointmentsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.AppointmentsPage })));
 const ClaimsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.ClaimsPage })));
+const MedicalPackagesPage = lazy(() =>
+  import("./pages/medical").then((m) => ({ default: m.PackagesPage })),
+);
+const PatientPackagesPage = lazy(() =>
+  import("./pages/medical").then((m) => ({ default: m.PatientPackagesPage })),
+);
+const PatientAdvancesPage = lazy(() =>
+  import("./pages/medical").then((m) => ({ default: m.PatientAdvancesPage })),
+);
+const ClaimsProvisionsPage = lazy(() =>
+  import("./pages/medical").then((m) => ({ default: m.ClaimsProvisionsPage })),
+);
 const MedicalInvoicesPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.InvoicesPage })));
 const PatientsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.PatientsPage })));
 const VisitsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.VisitsPage })));
@@ -1380,6 +1392,10 @@ export default function App() {
                   <Route path="/medical/visits/new" element={<VisitsPage />} />
                   <Route path="/medical/invoices" element={<MedicalInvoicesPage />} />
                   <Route path="/medical/claims" element={<ClaimsPage />} />
+                  <Route path="/medical/packages" element={<MedicalPackagesPage />} />
+                  <Route path="/medical/patient-packages" element={<PatientPackagesPage />} />
+                  <Route path="/medical/patient-advances" element={<PatientAdvancesPage />} />
+                  <Route path="/medical/claims-provisions" element={<ClaimsProvisionsPage />} />
                   <Route path="/contracting/projects" element={<ContractingProjectsPage />} />
                   <Route path="/contracting/projects/new" element={<ContractingProjectsPage />} />
                   <Route path="/contracting/contracts" element={<ContractingContractsPage />} />

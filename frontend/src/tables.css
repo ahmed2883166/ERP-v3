@@ -1662,6 +1662,17 @@ table.table,
   .table--mobile-cards:not(.table-cards) tbody td:not([data-mobile-label])::before,
   .table--mobile-cards:not(.table-cards) tbody td[data-mobile-label=""]::before {
     display: none;
+  /* صف التفاصيل يمتد على عرض الكارت كله: بلا ذلك يسقط في عمود واحد من
+     شبكة الكارت (عمودان) فيظهر تحت أول خلية ويُقرأ كأنه قيمتها —
+     «الكود: الفرع: الفرع الرئيسي» في تبويب الأطباء (لقطة بند ٥١ على ٥٦٠). */
+  .table--mobile-cards:not(.table-cards) tbody tr.table-detail-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .table--mobile-cards:not(.table-cards) tbody tr.table-detail-row > td {
+    grid-column: 1 / -1;
+    border-top: 1px dashed var(--border-strong);
+    border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  }
   }
   /* صف الإجماليات في وضع الكروت: الجدول display:block و tfoot فضل
      table-footer-group، فكان صف «الصافي» يتعرض فوق صفوف البيانات. بلوك

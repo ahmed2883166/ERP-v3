@@ -117,6 +117,10 @@ interface EmpForm {
   email: string;
   phone: string;
   device_code: string;
+  // بند ٥١: الطبيب موظف بعلامة — التخصص وقيمة الكشف تُحرَّر من ملف الموظف.
+  is_doctor: boolean;
+  medical_specialty: string;
+  consultation_fee: string;
 }
 
 const EMPTY_FORM: Omit<EmpForm, "branch"> = {
@@ -137,6 +141,9 @@ const EMPTY_FORM: Omit<EmpForm, "branch"> = {
   email: "",
   phone: "",
   device_code: "",
+  is_doctor: false,
+  medical_specialty: "",
+  consultation_fee: "0",
 };
 
 export default function EmployeesPage() {
@@ -162,6 +169,7 @@ export default function EmployeesPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [statusFilter, setStatusFilter] = useState("");
+  const [doctorsOnly, setDoctorsOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -308,6 +316,9 @@ export default function EmployeesPage() {
       branch: String(emp.branch),
       department: emp.department ? String(emp.department) : "",
       position: emp.position ? String(emp.position) : "",
+      is_doctor: Boolean(emp.is_doctor),
+      medical_specialty: emp.medical_specialty ?? "",
+      consultation_fee: String(emp.consultation_fee ?? 0),
       hire_date: emp.hire_date,
       basic_salary: emp.basic_salary == null ? "" : String(emp.basic_salary),
       currency: String(emp.currency),
@@ -351,6 +362,9 @@ export default function EmployeesPage() {
         branch: Number(form.branch),
         department: form.department ? Number(form.department) : null,
         position: form.position ? Number(form.position) : null,
+        is_doctor: form.is_doctor,
+        medical_specialty: form.medical_specialty || "",
+        consultation_fee: Number(form.consultation_fee || 0),
         hire_date: form.hire_date,
         currency: Number(form.currency),
         is_insured: form.is_insured,
@@ -506,9 +520,11 @@ export default function EmployeesPage() {
 
   // صفوف الصفحة الحالية: الترقيم داخل الشاشة على نفس نتيجة البحث.
   const statusOf = (emp: Employee) => (emp.status ?? "").toLowerCase();
-  const filteredEmployees = (employees.data ?? []).filter(
-    (emp) => !statusFilter || statusOf(emp) === statusFilter,
-  );
+  // بند ٥١ (طبي): تبويب «الأطباء» — نفس سجلات الموظفين مفلترة بعلامة
+  // الطبيب، فلا جدول أطباء منفصل ولا سجلان لنفس الشخص.
+  const filteredEmployees = (employees.data ?? [])
+    .filter((emp) => !statusFilter || statusOf(emp) === statusFilter)
+    .filter((emp) => !doctorsOnly || emp.is_doctor);
   const totalPages = Math.max(1, Math.ceil(filteredEmployees.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageStart = (currentPage - 1) * PAGE_SIZE;
@@ -521,7 +537,7 @@ export default function EmployeesPage() {
   };
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearch, statusFilter]);
+  }, [debouncedSearch, statusFilter, doctorsOnly]);
 
   return (
     <div>
@@ -621,6 +637,35 @@ export default function EmployeesPage() {
                 ))}
               </select>
             </label>
+            <label className="field">
+              <span>طبيب؟</span>
+              <input
+                type="checkbox"
+                checked={form.is_doctor}
+                onChange={(e) => setF("is_doctor", e.target.checked)}
+              />
+            </label>
+            {form.is_doctor && (
+              <>
+                <label className="field">
+                  <span>التخصص الطبي</span>
+                  <input
+                    value={form.medical_specialty}
+                    onChange={(e) => setF("medical_specialty", e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  <span>قيمة الكشف الافتراضية</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={form.consultation_fee}
+                    onChange={(e) => setF("consultation_fee", e.target.value)}
+                  />
+                </label>
+              </>
+            )}
             <label className="field">
               <span>تاريخ التعيين *</span>
               <DateInput value={form.hire_date} onChange={(v) => setF("hire_date", v)} required />
@@ -800,6 +845,16 @@ export default function EmployeesPage() {
                 {tab.label}
               </Button>
             ))}
+            <Button
+              plain
+              type="button"
+              className="chip-tab"
+              role="tab"
+              aria-selected={doctorsOnly}
+              onClick={() => setDoctorsOnly((prev) => !prev)}
+            >
+              الأطباء
+            </Button>
           </div>
           <div className="toolbar-meta">
             <span className="result-count">عدد النتائج: {filteredEmployees.length}</span>

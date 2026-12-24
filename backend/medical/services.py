@@ -22,7 +22,13 @@ from django.db import connection, transaction
 from django.db.models import Max, Sum
 
 from accounting.models import ChartOfAccount, JournalEntry, JournalLine
-from accounting.services import get_or_create_account, period_open_for, post_journal, reverse_journal
+from accounting.services import (
+    get_or_create_account,
+    period_open_for,
+    post_journal,
+    resolve_tree_account,
+    reverse_journal,
+)
 from audit.decorators import audited
 from audit.services import log_action
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
@@ -54,11 +60,17 @@ from .audit_trail import (
 )
 from .models import (
     Appointment,
+    ClaimsProvision,
     InsuranceClaim,
     InsuranceOpeningReceivable,
     LabOrder,
     MedicalInvoiceAdjustment,
     MedicalInvoiceAdjustmentItem,
+    PatientAdvance,
+    PatientAdvanceAllocation,
+    PatientAdvanceRefund,
+    PatientPackage,
+    PatientPackageConsumption,
     Prescription,
     PrescriptionLine,
     Visit,
@@ -918,13 +930,27 @@ def apply_visit_invoice_adjustments(invoice, adjustments=None):
     label=lambda before, after, result: display_number(result),
 )
 def create_visit_invoice(
-    *, company, branch, visit, invoice_date, examination_fee, notes="", user=None, adjustments=None, branch_scope=None
+    *,
+    company,
+    branch,
+    visit,
+    invoice_date,
+    examination_fee,
+    notes="",
+    user=None,
+    adjustments=None,
+    branch_scope=None,
+    package=None,
 ) -> VisitInvoice:
     """إنشاء مسودة فاتورة زيارة — فاتورة واحدة لكل زيارة.
 
     السطور تُلتقط لحظة الإنشاء: رسوم الكشف + كل طلب فحص غير ملغي (بسعره)
     + كل سطر روشتة مصروف (بسعر البيع). سطور الروشتة غير المصروفة
-    والأصناف الخارجية لا تُفوتر."""
+    والأصناف الخارجية لا تُفوتر.
+
+    بند ٥١: باقة مغطية للزيارة (``package``) تُصفّر رسوم الكشف — الزيارة
+    مدفوعة مقدمًا في الباقة، والإيراد يُعترف به عند الاستهلاك. وتُربط
+    الفاتورة بالباقة ليستهلك الترحيل وحدة منها (لا إيراد مزدوج)."""
     visit = Visit.objects.select_for_update().get(pk=visit.pk)
     if visit.company_id != company.pk:
         raise ValueError("الزيارة تتبع شركة أخرى.")
@@ -942,6 +968,21 @@ def create_visit_invoice(
     examination_fee = _money(examination_fee)
     if examination_fee < 0:
         raise ValueError("رسوم الكشف لا يمكن أن تكون سالبة.")
+    # بند ٥١: باقة مغطية — تُفحص قبل تسعير السطور، ورسوم الكشف تصبح صفرًا
+    # لأنها مدفوعة مقدمًا في الباقة (الإيراد يُعترف به عند الاستهلاك).
+    if package is not None:
+        if package.company_id != company.pk:
+            raise ValueError("الباقة تتبع شركة أخرى.")
+        if package.patient_id != visit.patient_id:
+            raise ValueError("الباقة لمريض آخر — لا تُستخدم على زيارة غيره.")
+        if package.status == PatientPackage.Status.REVERSED:
+            raise ValueError("الباقة معكوسة — لا تُستخدم في زيارة جديدة.")
+        cover_day = invoice_date or visit.visit_date
+        if isinstance(cover_day, str):
+            cover_day = datetime.date.fromisoformat(cover_day)
+        if not package.is_usable_on(cover_day):
+            raise ValueError(f"الباقة {package.number} لا تصلح لهذه الزيارة — مستهلكة أو منتهية الصلاحية أو غير نشطة.")
+        examination_fee = Decimal("0")
     # MED-M8: فاتورة بتاريخ قبل الزيارة كانت تُقبل، فيُقبض عن خدمة لم تقع
     # بعد ويسبق الإيرادُ الخدمةَ في الدفاتر.
     if isinstance(invoice_date, str):
@@ -966,6 +1007,7 @@ def create_visit_invoice(
         invoice.invoice_date = invoice_date
         invoice.examination_fee = examination_fee
         invoice.notes = notes
+        invoice.package = package
         invoice.status = VisitInvoice.Status.DRAFT
         invoice.journal_entry = None
         invoice.patient_share = Decimal("0")
@@ -983,6 +1025,7 @@ def create_visit_invoice(
             # بلا رقم: الرقم يُمنح عند الترحيل (post_visit_invoice).
             invoice_date=invoice_date,
             examination_fee=examination_fee,
+            package=package,
             notes=notes,
             created_by=user,
         )
@@ -992,7 +1035,7 @@ def create_visit_invoice(
     VisitInvoiceLine.objects.create(
         invoice=invoice,
         kind=VisitInvoiceLine.Kind.EXAMINATION,
-        description="رسوم الكشف",
+        description=(f"رسوم الكشف — مغطاة بالباقة {invoice.package.number}" if invoice.package_id else "رسوم الكشف"),
         amount=examination_fee,
         insurance_coverage_pct=patient_pct,
     )
@@ -1155,7 +1198,10 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     # والسالب وحده مرفوض. وفاتورة بلا أي مبلغ أصلًا لا شيء يُرحَّل فيها.
     if total < 0:
         raise ValueError("إجمالي الفاتورة لا يكون سالبًا — راجع الإضافات والخصومات.")
-    if lines_total == 0 and invoice.adjustments_total == 0 and invoice.tax_total == 0:
+    # بند ٥١: فاتورة زيارة مغطاة بباقة إجماليها صفر (لا رسوم كشف ولا بنود
+    # إضافية) ليست فاتورة فارغة — الإيراد يُعترف به من الباقة عند الاستهلاك،
+    # فتُرحَّل بلا قيد مالي ويُستهلك منها وحدة.
+    if lines_total == 0 and invoice.adjustments_total == 0 and invoice.tax_total == 0 and not invoice.package_id:
         raise ValueError("الفاتورة بلا مبالغ — لا شيء يُرحَّل.")
     # الرقم والتاريخ قبل أي قيد: فاتورة مسودة بتاريخ أقدم من آخر فاتورة
     # مرحّلة تُرفض ولا تُرحَّل.
@@ -1239,16 +1285,20 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
                 "credit": Decimal("0"),
             },
         )
-    entry = post_journal(
-        company=invoice.company,
-        entry_date=invoice.invoice_date,
-        description=f"فاتورة زيارة {invoice.number} — {patient.name}",
-        lines=lines,
-        source_type="visit_invoice",
-        source_id=invoice.pk,
-        created_by=actor,
-        branch=invoice.branch,
-    )
+    # قيد بكل سطوره صفر لا معنى له (فاتورة مغطاة بالباقة): يُترك بلا قيد
+    # والإيراد يُعترف به في قيد استهلاك الباقة.
+    entry = None
+    if any(_money(line["debit"]) != 0 or _money(line["credit"]) != 0 for line in lines):
+        entry = post_journal(
+            company=invoice.company,
+            entry_date=invoice.invoice_date,
+            description=f"فاتورة زيارة {invoice.number} — {patient.name}",
+            lines=lines,
+            source_type="visit_invoice",
+            source_id=invoice.pk,
+            created_by=actor,
+            branch=invoice.branch,
+        )
     invoice.total_amount = total  # adjustments/tax totals refreshed above
     invoice.patient_share = patient_share
     invoice.insurance_share = insurance_share
@@ -1275,6 +1325,19 @@ def post_visit_invoice(invoice_id, *, company, actor=None) -> VisitInvoice:
     visit = invoice.visit
     visit.status = Visit.Status.BILLED
     visit.save(update_fields=("status",))
+    # بند ٥١: باقة مغطية — تُستهلك وحدة واحدة وتُعترف بإيرادها الآن (لحظة
+    # تقديم الخدمة)، لأن رسوم الكشف لم تُحاسب على الفاتورة.
+    if invoice.package_id:
+        consume_patient_package(
+            invoice.package,
+            visit=visit,
+            invoice=invoice,
+            day=invoice.invoice_date,
+            actor=actor,
+        )
+    # بند ٥١: سلف المريض تُخصم تلقائيًا على مستحق الفاتورة (الأقدم أولًا) —
+    # نفس سياسة سلف العملاء في retail.
+    consume_patient_advances_on_invoice(invoice, user=actor)
     # M-076: إعادة إصدار فاتورة بعد شطب الدواء — الإيراد عاد، فتعود تكلفة
     # الدواء إلى 5000 (تكلفة المبيعات) بعكس قيد الشطب؛ تركها في 5700 كان
     # يخلق إيرادًا بلا تكلفة وشطبًا لم يبقَ له معنى.
@@ -1350,7 +1413,11 @@ def reverse_visit_invoice(
         raise ValueError("الفاتورة عليها مطالبة تأمين مقدَّمة — لا يمكن عكسها.")
     if invoice.payments.filter(status=VisitPayment.Status.POSTED).exists():
         raise ValueError("الفاتورة عليها تحصيلات — اعكسها أولًا.")
-    if invoice.journal_entry is None:
+    # بند ٥١: تخصيص سلفة سدادٌ مسجَّل بقيده — عكس الفاتورة تحته يترك
+    # الالتزام 2145 مسحوبًا على فاتورة غير قائمة.
+    if invoice.advance_allocations.filter(reversed=False).exists():
+        raise ValueError("الفاتورة عليها تخصيصات سلف — اعكس التخصيصات أولًا ثم اعكس الفاتورة.")
+    if invoice.journal_entry is None and not invoice.package_id:
         raise ValueError("الفاتورة بلا قيد مرحّل.")
     visit = invoice.visit
     dispensed_lines = list(PrescriptionLine.objects.filter(prescription__visit=visit, dispensed=True))
@@ -1394,8 +1461,11 @@ def reverse_visit_invoice(
             # الشطب الصريح يحتاج سببًا مكتوبًا: السبب التلقائي مقصور على
             # المسار الآلي (عكس بعد الصرف) حتى لا يُشطب بلا تفسير.
             raise ValueError("شطب الأدوية المصروفة يحتاج سببًا مكتوبًا في write_off_reason — الشطب بلا تفسير ممنوع.")
-    reversal_date = max(clock_today(), invoice.journal_entry.entry_date)
-    reverse_journal(invoice.journal_entry, created_by=actor, entry_date=reversal_date)
+    reversal_date = (
+        max(clock_today(), invoice.journal_entry.entry_date) if invoice.journal_entry is not None else clock_today()
+    )
+    if invoice.journal_entry is not None:
+        reverse_journal(invoice.journal_entry, created_by=actor, entry_date=reversal_date)
     if write_off_dispensed_medicine and dispensed_cost > 0:
         writeoff_entry = post_journal(
             company=invoice.company,
@@ -1433,6 +1503,16 @@ def reverse_visit_invoice(
     invoice.save(update_fields=("status",))
     visit.status = Visit.Status.OPEN
     visit.save(update_fields=("status",))
+    # بند ٥١: عكس الفاتورة يعيد وحدة الباقة إلى رصيد المريض والالتزام إلى
+    # 2145 — وإلا بقيت الوحدة مستهلكة على زيارة أُلغيت فاتورتها.
+    consumption = PatientPackageConsumption.objects.filter(invoice=invoice, reversed=False).first()
+    if consumption is not None:
+        reverse_patient_package_consumption(
+            consumption,
+            actor=actor,
+            entry_date=reversal_date,
+            reason=f"عكس فاتورة زيارة {invoice.number}",
+        )
     return invoice
 
 
@@ -1467,15 +1547,20 @@ def _cheque_settled(invoice, kind):
 
 
 def patient_outstanding(invoice: VisitInvoice) -> Decimal:
-    """متبقي حصة المريض = الحصة − التحصيلات النقدية − شيكات المريض المرتبطة.
+    """متبقي حصة المريض = الحصة − التحصيلات النقدية − شيكات المريض − تخصيصات السلف.
 
     الشيك الوارد على الفاتورة سدادٌ كامل بمجرد استلامه (قيد 1120/1100 كما
-    في مسار العملاء)، فخصمه هنا يمنع تحصيلًا ثانيًا لنفس الحصة."""
+    في مسار العملاء)، فخصمه هنا يمنع تحصيلًا ثانيًا لنفس الحصة. وتخصيص
+    السلفة (مدين 2145 / دائن 1100) سدادٌ كذلك، فلا يبقى مستحق بعد أن
+    خُصمت السلفة عليه."""
     paid = invoice.payments.filter(
         kind=VisitPayment.Kind.PATIENT,
         status=VisitPayment.Status.POSTED,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    return _money(invoice.patient_share - paid - _cheque_settled(invoice, VisitPayment.Kind.PATIENT))
+    allocated = invoice.advance_allocations.filter(reversed=False).aggregate(total=Sum("amount"))["total"] or Decimal(
+        "0"
+    )
+    return _money(invoice.patient_share - paid - allocated - _cheque_settled(invoice, VisitPayment.Kind.PATIENT))
 
 
 def insurance_outstanding(invoice: VisitInvoice) -> Decimal:
@@ -2288,3 +2373,816 @@ def settle_insurance_claim(claim_id, *, company, actor=None, settlement_date=Non
     claim.settlement_date = settled_on
     claim.save(update_fields=("status", "settlement_date"))
     return claim
+
+
+# ---------------------------------------------------------------------------
+# بند ٥١ — الباقات والسلف ومخصص المطالبات
+# ---------------------------------------------------------------------------
+
+# إيرادات مقدمة من المرضى: التزام الباقات والسلف قبل تقديم الخدمة.
+# حساب مستقل عن 2140 (إيرادات مقدمة من العملاء) حتى تبقى مطابقة 2140
+# مع دفتر سلف العملاء نظيفة.
+PATIENT_DEFERRED_REVENUE_CODE = "2145"
+CLAIMS_PROVISION_CODE = "2150"
+CLAIMS_PROVISION_EXPENSE_CODE = "6405"
+
+
+def _patient_deferred_account(company, chosen=None):
+    return resolve_tree_account(company, PATIENT_DEFERRED_REVENUE_CODE, chosen, label="إيرادات مقدمة من المرضى: ")
+
+
+def _package_revenue_account(company, package):
+    """حساب إيراد الباقة: حساب التعريف إن وُجد، وإلا 4310."""
+    account = package.revenue_account if package is not None and package.revenue_account_id else None
+    if account is not None:
+        if account.company_id != company.pk:
+            raise ValueError("حساب إيراد الباقة يتبع شركة أخرى.")
+        return account
+    return get_or_create_account(company, "4310")
+
+
+def _package_unit_amount(sale, sequence) -> Decimal:
+    """قيمة الوحدة المستهلكة = السعر ÷ الزيارات، والباقي على آخر وحدة.
+
+    القسمة النصفية على كل وحدة تترك قروشًا في الالتزام بعد آخر زيارة
+    (10,000 ÷ 3 = 3,333.33 × 3 = 9,999.99)، فيبقى 2145 بلا رصيد يقابله.
+    آخر وحدة تأخذ الفرق، فيصل مجموع المعترف به إلى السعر تمامًا.
+    """
+    total = _money(sale.price)
+    units = int(sale.visits_included or 0)
+    if units <= 0:
+        raise ValueError("الباقة بلا زيارات — لا قيمة لوحدة.")
+    base = _money(total / Decimal(units))
+    if int(sequence) == units:
+        return _money(total - base * Decimal(units - 1))
+    return base
+
+
+def _patient_advance_status(advance) -> str:
+    """حالة السلفة من رصيديها: المخصص والمردود."""
+    remaining = advance.remaining_amount
+    if remaining <= 0:
+        if advance.refunded_amount >= advance.amount:
+            return PatientAdvance.Status.REFUNDED
+        return PatientAdvance.Status.ALLOCATED
+    if advance.refunded_amount > 0:
+        return PatientAdvance.Status.PARTIALLY_REFUNDED
+    if advance.allocated_amount > 0:
+        return PatientAdvance.Status.PARTIALLY_ALLOCATED
+    return PatientAdvance.Status.OPEN
+
+
+# --- الباقات ---------------------------------------------------------------
+
+
+@transaction.atomic
+def sell_patient_package(
+    *,
+    company,
+    branch,
+    patient,
+    package,
+    treasury_account,
+    purchase_date=None,
+    notes="",
+    created_by=None,
+    confirm_negative_treasury=None,
+    ledger_account=None,
+) -> PatientPackage:
+    """بيع باقة لمريض: مدين الخزينة / دائن 2145 إيرادات مقدمة.
+
+    لا إيراد عند البيع: الخدمة لم تُقدَّم بعد، فالقيد التزام. والإيراد
+    يُعترف به وحدةً وحدة عند كل استهلاك (consume_patient_package).
+    """
+    from treasury.services import post_treasury_transaction
+
+    if package.company_id != company.pk:
+        raise ValueError("الباقة تتبع شركة أخرى.")
+    if not package.is_active:
+        raise ValueError("الباقة غير نشطة — لا تُباع.")
+    if branch is None or branch.company_id != company.pk:
+        raise ValueError("الفرع لا ينتمي إلى هذه الشركة.")
+    if patient.company_id != company.pk:
+        raise ValueError("المريض لا يتبع هذه الشركة.")
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    if treasury_account.branch_id is not None and branch.pk != treasury_account.branch_id:
+        raise ValueError("فرع الباقة لا يطابق فرع حساب الخزينة — اختر خزينة من نفس الفرع.")
+    purchase_date = purchase_date or clock_today()
+    if isinstance(purchase_date, str):
+        purchase_date = datetime.date.fromisoformat(purchase_date)
+    if purchase_date > clock_today():
+        raise ValueError(f"تاريخ الشراء ({purchase_date}) في المستقبل — لا يُسجَّل بيع لم يحدث.")
+    deferred = _patient_deferred_account(company, ledger_account)
+    number = _next_number(company, "patient_package_counter", "MPKG")
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind="RECEIPT",
+        amount=_money(package.price),
+        transaction_date=purchase_date,
+        description=f"باقة علاجية {package.name} — {patient.name} — {number}",
+        counterpart_account=deferred,
+        created_by=created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
+        branch=branch,
+    )
+    expires_on = None
+    if package.validity_days:
+        expires_on = purchase_date + datetime.timedelta(days=int(package.validity_days))
+    sale = PatientPackage.objects.create(
+        company=company,
+        branch=branch,
+        patient=patient,
+        package=package,
+        number=number,
+        purchase_date=purchase_date,
+        price=_money(package.price),
+        visits_included=int(package.visits_included),
+        expires_on=expires_on,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        ledger_account=deferred,
+        journal_entry=txn.journal_entry if txn is not None else None,
+        notes=notes,
+        created_by=created_by,
+    )
+    log_action(
+        user=created_by,
+        company=company,
+        action="create",
+        resource_type="patient_package",
+        object_id=sale.pk,
+        branch=branch,
+        label=number,
+        details={
+            "amount": str(sale.price),
+            "patient_id": patient.pk,
+            "package_id": package.pk,
+            "visits": sale.visits_included,
+            "branch_id": branch.pk,
+        },
+    )
+    return sale
+
+
+def patient_active_package(patient, *, on_date=None):
+    """الباقة الصالحة للاستهلاك الآن: الأقدم شراءً أولًا (الأقرب انتهاءً)."""
+    on_date = on_date or clock_today()
+    rows = PatientPackage.objects.filter(
+        patient=patient,
+        company_id=patient.company_id,
+        status=PatientPackage.Status.ACTIVE,
+    ).order_by("expires_on", "purchase_date", "id")
+    for sale in rows:
+        if sale.is_usable_on(on_date):
+            return sale
+    return None
+
+
+@transaction.atomic
+def consume_patient_package(
+    sale, *, visit=None, invoice=None, day=None, actor=None, notes=""
+) -> PatientPackageConsumption:
+    """استهلاك زيارة من باقة: مدين 2145 / دائن الإيراد بقيمة الوحدة.
+
+    هذه هي لحظة الاعتراف بالإيراد (الخدمة قُدِّمت)، لا لحظة القبض.
+    """
+    sale = PatientPackage.objects.select_for_update().select_related("package", "company").get(pk=sale.pk)
+    day = day or (invoice.invoice_date if invoice is not None else None) or clock_today()
+    if isinstance(day, str):
+        day = datetime.date.fromisoformat(day)
+    if sale.status == PatientPackage.Status.REVERSED:
+        raise ValueError("الباقة معكوسة — لا استهلاك منها.")
+    if sale.remaining_visits <= 0:
+        raise ValueError(f"الباقة {sale.number} استُهلكت بالكامل — لا زيارة متبقية.")
+    if sale.expires_on is not None and day > sale.expires_on:
+        raise ValueError(f"الباقة {sale.number} انتهت صلاحيتها في {sale.expires_on} — لا تُستهلك بعدها.")
+    if invoice is not None and invoice.visit.patient_id != sale.patient_id:
+        raise ValueError("الباقة لمريض آخر — لا تُستهلك على فاتورة غيره.")
+    sequence = int(sale.visits_used) + 1
+    amount = _package_unit_amount(sale, sequence)
+    deferred = _patient_deferred_account(sale.company, sale.ledger_account)
+    revenue = _package_revenue_account(sale.company, sale.package)
+    entry = None
+    if amount > 0:
+        entry = post_journal(
+            company=sale.company,
+            entry_date=day,
+            description=f"استهلاك زيارة {sequence} من باقة {sale.number} — {sale.patient.name}",
+            lines=[
+                {"account": deferred, "debit": amount, "credit": Decimal("0")},
+                {"account": revenue, "debit": Decimal("0"), "credit": amount},
+            ],
+            source_type="patient_package_consumption",
+            source_id=str(sale.pk),
+            created_by=actor,
+            branch=sale.branch,
+        )
+    consumption = PatientPackageConsumption.objects.create(
+        patient_package=sale,
+        sequence=sequence,
+        visit=visit,
+        invoice=invoice,
+        consumption_date=day,
+        amount=amount,
+        journal_entry=entry,
+        notes=notes,
+        created_by=actor,
+    )
+    sale.visits_used = sequence
+    if sale.remaining_visits <= 0:
+        sale.status = PatientPackage.Status.EXHAUSTED
+    sale.save(update_fields=("visits_used", "status"))
+    log_action(
+        user=actor,
+        company=sale.company,
+        action="consume",
+        resource_type="patient_package",
+        object_id=sale.pk,
+        branch=sale.branch,
+        label=sale.number,
+        details={
+            "sequence": sequence,
+            "amount": str(amount),
+            "remaining_visits": sale.remaining_visits,
+            "invoice": invoice.pk if invoice is not None else None,
+            "entry": entry.pk if entry is not None else None,
+        },
+    )
+    return consumption
+
+
+@transaction.atomic
+def reverse_patient_package_consumption(
+    consumption, *, actor=None, entry_date=None, reason=""
+) -> PatientPackageConsumption:
+    """عكس استهلاك: قيد عكسي يعيد الوحدة إلى الباقة والالتزام إلى 2145."""
+    consumption = PatientPackageConsumption.objects.select_for_update().get(pk=consumption.pk)
+    if consumption.reversed:
+        raise ValueError("الاستهلاك معكوس بالفعل.")
+    sale = PatientPackage.objects.select_for_update().get(pk=consumption.patient_package_id)
+    if consumption.journal_entry_id:
+        reverse_journal(
+            consumption.journal_entry,
+            created_by=actor,
+            entry_date=entry_date or max(clock_today(), consumption.journal_entry.entry_date),
+        )
+    consumption.reversed = True
+    consumption.save(update_fields=("reversed",))
+    sale.visits_used = max(int(sale.visits_used) - 1, 0)
+    if sale.status == PatientPackage.Status.EXHAUSTED and sale.remaining_visits > 0:
+        sale.status = PatientPackage.Status.ACTIVE
+    sale.save(update_fields=("visits_used", "status"))
+    log_action(
+        user=actor,
+        company=sale.company,
+        action="reverse",
+        resource_type="patient_package",
+        object_id=sale.pk,
+        branch=sale.branch,
+        label=sale.number,
+        details={
+            "consumption": consumption.pk,
+            "amount": str(consumption.amount),
+            "remaining_visits": sale.remaining_visits,
+            "reason": reason,
+        },
+    )
+    return consumption
+
+
+@transaction.atomic
+def reverse_patient_package(
+    sale_id, *, company, actor=None, reason="", confirm_negative_treasury=None
+) -> PatientPackage:
+    """عكس بيع الباقة: عكس قيد القبض — مرفوض ما دام استهلاك قائم."""
+    sale = PatientPackage.objects.select_for_update().get(pk=sale_id, company=company)
+    if sale.status == PatientPackage.Status.REVERSED:
+        raise ValueError("الباقة معكوسة بالفعل.")
+    if sale.consumptions.filter(reversed=False).exists():
+        raise ValueError("الباقة مستهلكة جزئيًا — اعكس استهلاكاتها أولًا ثم اعكس البيع.")
+    txn = sale.treasury_transaction
+    if txn is not None and txn.journal_entry_id:
+        reverse_journal(
+            txn.journal_entry,
+            created_by=actor,
+            entry_date=max(clock_today(), txn.journal_entry.entry_date),
+            confirm_negative_treasury=confirm_negative_treasury,
+        )
+    sale.status = PatientPackage.Status.REVERSED
+    sale.save(update_fields=("status",))
+    log_action(
+        user=actor,
+        company=company,
+        action="reverse",
+        resource_type="patient_package",
+        object_id=sale.pk,
+        branch=sale.branch,
+        label=sale.number,
+        details={"amount": str(sale.price), "reason": reason, "patient_id": sale.patient_id},
+    )
+    return sale
+
+
+# --- سلف المرضى ------------------------------------------------------------
+
+
+@transaction.atomic
+def create_patient_advance(
+    *,
+    company,
+    branch,
+    patient,
+    treasury_account,
+    amount,
+    advance_date=None,
+    notes="",
+    created_by=None,
+    confirm_negative_treasury=None,
+    ledger_account=None,
+) -> PatientAdvance:
+    """دفعة مقدمة من مريض: قبض خزينة مقابل التزام إيراد مقدم 2145.
+
+    لا تمس ذمم المرضى (1100) ولا الإيراد — الالتزام يبقى حتى يُخصم على
+    فاتورة (allocate_patient_advance) أو يُرد.
+    """
+    from treasury.services import post_treasury_transaction
+
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+    if branch is None or branch.company_id != company.pk:
+        raise ValueError("الفرع لا ينتمي إلى هذه الشركة.")
+    if patient.company_id != company.pk:
+        raise ValueError("المريض لا يتبع هذه الشركة.")
+    if treasury_account.company_id != company.pk:
+        raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
+    if treasury_account.branch_id is not None and branch.pk != treasury_account.branch_id:
+        raise ValueError("فرع السلفة لا يطابق فرع حساب الخزينة — اختر خزينة من نفس الفرع.")
+    advance_date = advance_date or clock_today()
+    if isinstance(advance_date, str):
+        advance_date = datetime.date.fromisoformat(advance_date)
+    if advance_date > clock_today():
+        raise ValueError(f"تاريخ السلفة ({advance_date}) في المستقبل — لا يُقبض مبلغ لم يحدث.")
+    deferred = _patient_deferred_account(company, ledger_account)
+    number = _next_number(company, "patient_advance_counter", "PADV")
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind="RECEIPT",
+        amount=amount,
+        transaction_date=advance_date,
+        description=f"دفعة مقدمة من المريض {patient.name} — {number}",
+        counterpart_account=deferred,
+        created_by=created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
+        branch=branch,
+    )
+    advance = PatientAdvance.objects.create(
+        company=company,
+        branch=branch,
+        patient=patient,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        ledger_account=deferred,
+        number=number,
+        advance_date=advance_date,
+        amount=amount,
+        notes=notes,
+        created_by=created_by,
+    )
+    log_action(
+        user=created_by,
+        company=company,
+        action="create",
+        resource_type="patient_advance",
+        object_id=advance.pk,
+        branch=branch,
+        label=number,
+        details={"amount": str(amount), "patient_id": patient.pk, "branch_id": branch.pk},
+    )
+    return advance
+
+
+def _post_patient_advance_allocation(
+    advance, invoice, amount, *, allocation_date, notes="", created_by=None, origin="AUTO"
+):
+    """قيد التخصيص: مدين 2145 / دائن 1100 — يسدّد ذمة الفاتورة بلا إيراد.
+
+    بند ٤٧ (عملة الفاتورة): السلفة تُقبض بالعملة الأساسية، وذمة الفاتورة
+    الأجنبية مسجَّلة بعملتها بسعر يوم الفاتورة. الخلط بينهما بلا حساب فرق
+    صرف يترك 1100 أو 2145 بفرق، فالتخصيص على فاتورة بعملة أجنبية مرفوض
+    صراحةً بدل قيد خاطئ — تُحصَّل الفاتورة الأجنبية من الخزينة (المسار
+    الذي يحسب فرق الصرف على 4710/5710).
+    """
+    if _money(getattr(invoice, "exchange_rate", None) or Decimal("1")) != Decimal("1.00"):
+        raise ValueError(
+            "فاتورة بعملة أجنبية: لا تُخصم عليها سلفة بالعملة الأساسية — حصّلها من الخزينة "
+            "(يحسب فرق الصرف) أو سجّل السلفة بعملة الفاتورة."
+        )
+    deferred = _patient_deferred_account(advance.company, advance.ledger_account)
+    receivable = get_or_create_account(advance.company, "1100")
+    entry = post_journal(
+        company=advance.company,
+        entry_date=allocation_date,
+        description=f"تخصيص سلفة {advance.number} على فاتورة زيارة {invoice.number or invoice.pk}",
+        lines=[
+            {"account": deferred, "debit": amount, "credit": Decimal("0")},
+            {"account": receivable, "debit": Decimal("0"), "credit": amount},
+        ],
+        source_type="patient_advance_allocation",
+        source_id=str(advance.pk),
+        created_by=created_by,
+        branch=invoice.branch,
+    )
+    allocation = PatientAdvanceAllocation.objects.create(
+        advance=advance,
+        invoice=invoice,
+        amount=amount,
+        allocation_date=allocation_date,
+        origin=origin,
+        journal_entry=entry,
+        notes=notes,
+        created_by=created_by,
+    )
+    advance.allocated_amount = _money(Decimal(advance.allocated_amount) + amount)
+    advance.status = _patient_advance_status(advance)
+    advance.save(update_fields=("allocated_amount", "status"))
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="allocate",
+        resource_type="patient_advance",
+        object_id=advance.pk,
+        branch=advance.branch,
+        label=advance.number,
+        details={
+            "amount": str(amount),
+            "invoice": invoice.pk,
+            "origin": origin,
+            "entry": entry.pk if entry is not None else None,
+        },
+    )
+    return allocation
+
+
+@transaction.atomic
+def allocate_patient_advance(
+    advance, *, invoice, amount=None, allocation_date=None, notes="", created_by=None
+) -> PatientAdvanceAllocation:
+    """تخصيص سلفة على فاتورة زيارة مرحّلة — بمبلغ محدد أو بالمستحق كله."""
+    advance = PatientAdvance.objects.select_for_update().get(pk=advance.pk)
+    invoice = VisitInvoice.objects.select_for_update().get(pk=invoice.pk)
+    if advance.status == PatientAdvance.Status.REVERSED:
+        raise ValueError("السلفة معكوسة — لا تخصيص منها.")
+    if invoice.company_id != advance.company_id:
+        raise ValueError("الفاتورة تتبع شركة أخرى.")
+    if invoice.visit.patient_id != advance.patient_id:
+        raise ValueError("السلفة لمريض آخر — لا تُخصم من فاتورة غيره.")
+    if invoice.status != VisitInvoice.Status.POSTED:
+        raise ValueError("لا يُخصَّص سلفة على فاتورة غير مرحّلة.")
+    outstanding = patient_outstanding(invoice)
+    if outstanding <= 0:
+        raise ValueError("لا مستحق على الفاتورة — لا شيء يُخصَّص.")
+    remaining = advance.remaining_amount
+    if remaining <= 0:
+        raise ValueError("السلفة مستهلكة بالكامل — لا رصيد يُخصَّص.")
+    amount = _money(amount) if amount is not None else min(outstanding, remaining)
+    if amount <= 0:
+        raise ValueError("مبلغ التخصيص يجب أن يكون أكبر من صفر.")
+    if amount > remaining:
+        raise ValueError(f"مبلغ التخصيص ({amount}) أكبر من رصيد السلفة ({remaining}).")
+    if amount > outstanding:
+        raise ValueError(f"مبلغ التخصيص ({amount}) أكبر من مستحق الفاتورة ({outstanding}).")
+    allocation_date = allocation_date or clock_today()
+    if isinstance(allocation_date, str):
+        allocation_date = datetime.date.fromisoformat(allocation_date)
+    if allocation_date < invoice.invoice_date:
+        raise ValueError("تاريخ التخصيص لا يسبق تاريخ الفاتورة.")
+    return _post_patient_advance_allocation(
+        advance,
+        invoice,
+        amount,
+        allocation_date=allocation_date,
+        notes=notes,
+        created_by=created_by,
+        origin=PatientAdvanceAllocation.Origin.MANUAL,
+    )
+
+
+@transaction.atomic
+def consume_patient_advances_on_invoice(invoice, user=None):
+    """استهلاك تلقائي لسلف المريض على الفاتورة المرحّلة — الأقدم أولًا.
+
+    نفس سياسة سلف العملاء في retail: السلفة المفتوحة تُسدد أقرب فاتورة
+    مستحقة، فلا تبقى ذمة على المريض وسلفة مفتوحة في الوقت نفسه.
+    """
+    if invoice.status != VisitInvoice.Status.POSTED:
+        return []
+    # فاتورة بعملة أجنبية: لا تخصيص تلقائي من سلفة أساسية (انظر قيد
+    # التخصيص) — التحصيل من الخزينة هو المسار الذي يحسب فرق الصرف.
+    if _money(getattr(invoice, "exchange_rate", None) or Decimal("1")) != Decimal("1.00"):
+        return []
+    allocations = []
+    outstanding = patient_outstanding(invoice)
+    if outstanding <= 0:
+        return allocations
+    advances = (
+        PatientAdvance.objects.select_for_update()
+        .filter(
+            company_id=invoice.company_id,
+            patient_id=invoice.visit.patient_id,
+            status__in=(
+                PatientAdvance.Status.OPEN,
+                PatientAdvance.Status.PARTIALLY_ALLOCATED,
+                PatientAdvance.Status.PARTIALLY_REFUNDED,
+            ),
+        )
+        .order_by("advance_date", "id")
+    )
+    for advance in advances:
+        if outstanding <= 0:
+            break
+        remaining = advance.remaining_amount
+        if remaining <= 0:
+            continue
+        amount = min(outstanding, remaining)
+        _post_patient_advance_allocation(
+            advance,
+            invoice,
+            amount,
+            allocation_date=max(invoice.invoice_date, advance.advance_date),
+            notes="تخصيص تلقائي عند ترحيل الفاتورة",
+            created_by=user,
+            origin=PatientAdvanceAllocation.Origin.AUTO,
+        )
+        outstanding = _money(outstanding - amount)
+        allocations.append(amount)
+    return allocations
+
+
+@transaction.atomic
+def reverse_patient_advance_allocation(
+    allocation, *, created_by=None, entry_date=None, reason=""
+) -> PatientAdvanceAllocation:
+    """عكس تخصيص: القيد العكسي يعيد الالتزام إلى 2145 والذمة إلى 1100."""
+    allocation = PatientAdvanceAllocation.objects.select_for_update().get(pk=allocation.pk)
+    if allocation.reversed:
+        raise ValueError("التخصيص معكوس بالفعل.")
+    advance = PatientAdvance.objects.select_for_update().get(pk=allocation.advance_id)
+    if allocation.journal_entry_id:
+        reverse_journal(
+            allocation.journal_entry,
+            created_by=created_by,
+            entry_date=entry_date or max(clock_today(), allocation.journal_entry.entry_date),
+        )
+    allocation.reversed = True
+    allocation.save(update_fields=("reversed",))
+    advance.allocated_amount = _money(Decimal(advance.allocated_amount) - Decimal(allocation.amount))
+    if advance.allocated_amount < 0:
+        advance.allocated_amount = Decimal("0")
+    advance.status = _patient_advance_status(advance)
+    advance.save(update_fields=("allocated_amount", "status"))
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="reverse",
+        resource_type="patient_advance",
+        object_id=advance.pk,
+        branch=advance.branch,
+        label=advance.number,
+        details={"allocation": allocation.pk, "amount": str(allocation.amount), "reason": reason},
+    )
+    return allocation
+
+
+@transaction.atomic
+def refund_patient_advance(
+    advance,
+    *,
+    amount,
+    refund_date=None,
+    treasury_account=None,
+    notes="",
+    created_by=None,
+    confirm_negative_treasury=None,
+) -> PatientAdvanceRefund:
+    """رد جزئي/كلي من سلفة: مدين 2145 / دائن الخزينة.
+
+    السقف هو الرصيد غير المخصص وغير المردود، فيبقى الالتزام المتبقي قائمًا.
+    """
+    from treasury.services import post_treasury_transaction
+
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValueError("مبلغ الرد يجب أن يكون أكبر من صفر.")
+    advance = PatientAdvance.objects.select_for_update().get(pk=advance.pk)
+    if advance.status == PatientAdvance.Status.REVERSED:
+        raise ValueError("السلفة معكوسة — لا يمكن الرد منها.")
+    remaining = advance.remaining_amount
+    if amount > remaining:
+        raise ValueError(f"مبلغ الرد ({amount}) أكبر من الرصيد غير المستهلك من السلفة ({remaining}).")
+    treasury_account = treasury_account or advance.treasury_account
+    if treasury_account.company_id != advance.company_id:
+        raise ValueError("حساب الخزينة لا ينتمي إلى شركة السلفة.")
+    if treasury_account.branch_id is not None and treasury_account.branch_id != advance.branch_id:
+        raise ValueError("حساب الخزينة لا يطابق فرع السلفة — اختر خزينة من نفس الفرع.")
+    refund_date = refund_date or clock_today()
+    if isinstance(refund_date, str):
+        refund_date = datetime.date.fromisoformat(refund_date)
+    if refund_date < advance.advance_date:
+        raise ValueError("تاريخ الرد لا يسبق تاريخ السلفة.")
+    txn = post_treasury_transaction(
+        company=advance.company,
+        treasury_account=treasury_account,
+        kind="PAYMENT",
+        amount=amount,
+        transaction_date=refund_date,
+        description=f"رد من سلفة المريض {advance.patient.name} — {advance.number}",
+        counterpart_account=_patient_deferred_account(advance.company, advance.ledger_account),
+        created_by=created_by,
+        confirm_negative_treasury=confirm_negative_treasury,
+        branch=advance.branch,
+    )
+    refund = PatientAdvanceRefund.objects.create(
+        advance=advance,
+        treasury_account=treasury_account,
+        treasury_transaction=txn,
+        amount=amount,
+        refund_date=refund_date,
+        journal_entry=txn.journal_entry if txn is not None else None,
+        notes=notes,
+        created_by=created_by,
+    )
+    advance.refunded_amount = _money(Decimal(advance.refunded_amount) + amount)
+    advance.status = _patient_advance_status(advance)
+    advance.save(update_fields=("refunded_amount", "status"))
+    log_action(
+        user=created_by,
+        company=advance.company,
+        action="refund",
+        resource_type="patient_advance",
+        object_id=advance.pk,
+        branch=advance.branch,
+        label=advance.number,
+        details={"amount": str(amount), "refund": refund.pk, "status": advance.status},
+    )
+    return refund
+
+
+@transaction.atomic
+def reverse_patient_advance(
+    advance_id, *, company, actor=None, reason="", confirm_negative_treasury=None
+) -> PatientAdvance:
+    """عكس السلفة نفسها: عكس قيد القبض — مرفوض ما دام عليها تخصيص أو رد."""
+    advance = PatientAdvance.objects.select_for_update().get(pk=advance_id, company=company)
+    if advance.status == PatientAdvance.Status.REVERSED:
+        raise ValueError("السلفة معكوسة بالفعل.")
+    if advance.allocated_amount > 0:
+        raise ValueError("السلفة مخصصة على فواتير — اعكس تخصيصاتها أولًا ثم اعكس السلفة.")
+    if advance.refunded_amount > 0:
+        raise ValueError("السلفة مردود منها للمريض — اعكس الردود أولًا ثم اعكس السلفة.")
+    txn = advance.treasury_transaction
+    if txn is not None and txn.journal_entry_id:
+        reverse_journal(
+            txn.journal_entry,
+            created_by=actor,
+            entry_date=max(clock_today(), txn.journal_entry.entry_date),
+            confirm_negative_treasury=confirm_negative_treasury,
+        )
+    advance.status = PatientAdvance.Status.REVERSED
+    advance.save(update_fields=("status",))
+    log_action(
+        user=actor,
+        company=company,
+        action="reverse",
+        resource_type="patient_advance",
+        object_id=advance.pk,
+        branch=advance.branch,
+        label=advance.number,
+        details={"amount": str(advance.amount), "reason": reason, "patient_id": advance.patient_id},
+    )
+    return advance
+
+
+# --- مخصص مطالبات التأمين --------------------------------------------------
+
+
+def insurance_receivable_open(company, as_of_date) -> Decimal:
+    """رصيد 1120 المفتوح في تاريخ: مدين ناقص دائن من القيود المرحّلة.
+
+    المخصص يُقاس على ما هو قائم فعلًا في الدفاتر لا على مجموع المطالبات
+    النظرية، فلو حُصّلت مطالبة أو أُعيد تصنيفها نقص الأساس تلقائيًا.
+    """
+    if isinstance(as_of_date, str):
+        as_of_date = datetime.date.fromisoformat(as_of_date)
+    account = get_or_create_account(company, "1120")
+    totals = JournalLine.objects.filter(
+        entry__company=company,
+        account=account,
+        entry__entry_date__lte=as_of_date,
+        entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+    ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    balance = (totals["debit"] or Decimal("0")) - (totals["credit"] or Decimal("0"))
+    return _money(balance)
+
+
+def claims_provision_balance(company) -> Decimal:
+    """رصيد المخصص القائم: دائن 2150 (أو حسابه المربوط) ناقص مدينه."""
+    from accounting.services import accounting_settings
+
+    settings_row = accounting_settings(company)
+    account = settings_row.medical_claims_provision_account or get_or_create_account(company, CLAIMS_PROVISION_CODE)
+    totals = JournalLine.objects.filter(
+        entry__company=company,
+        account=account,
+        entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+    ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    balance = (totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0"))
+    return _money(balance)
+
+
+@transaction.atomic
+def post_claims_provision(*, company, as_of_date=None, pct, notes="", actor=None) -> ClaimsProvision:
+    """تقدير مخصص مطالبات التأمين: مدين 6405 / دائن 2150 بالفرق وحده.
+
+    إعادة التقدير ترحّل الفرق بين المخصص المستهدف والقائم، فيمكن زيادة
+    المخصص أو تخفيضه بتشغيل ثانٍ بنسبة أقل، ولا يتضاعف المخصص أبدًا.
+    """
+    from accounting.services import accounting_settings
+
+    as_of_date = as_of_date or clock_today()
+    if isinstance(as_of_date, str):
+        as_of_date = datetime.date.fromisoformat(as_of_date)
+    if as_of_date > clock_today():
+        raise ValueError(f"تاريخ التقدير ({as_of_date}) في المستقبل — لا يُقدَّر مخصص لم يقع بعد.")
+    pct = _money(pct)
+    if pct < 0 or pct > 100:
+        raise ValueError("نسبة المخصص يجب أن تكون بين 0 و 100.")
+    basis = insurance_receivable_open(company, as_of_date)
+    target = _money(max(basis, Decimal("0")) * pct / Decimal("100"))
+    current = claims_provision_balance(company)
+    delta = _money(target - current)
+    settings_row = accounting_settings(company)
+    provision_account = settings_row.medical_claims_provision_account or get_or_create_account(
+        company, CLAIMS_PROVISION_CODE
+    )
+    if provision_account.company_id != company.pk:
+        raise ValueError("حساب المخصص المربوط يتبع شركة أخرى — صحّح الربط.")
+    expense_account = get_or_create_account(company, CLAIMS_PROVISION_EXPENSE_CODE)
+    entry = None
+    if delta != 0:
+        lines = []
+        if delta > 0:
+            lines = [
+                {"account": expense_account, "debit": delta, "credit": Decimal("0")},
+                {"account": provision_account, "debit": Decimal("0"), "credit": delta},
+            ]
+        else:
+            amount = _money(-delta)
+            lines = [
+                {"account": provision_account, "debit": amount, "credit": Decimal("0")},
+                {"account": expense_account, "debit": Decimal("0"), "credit": amount},
+            ]
+        entry = post_journal(
+            company=company,
+            entry_date=as_of_date,
+            description=f"مخصص مطالبات تأمين {pct}% من {basis} بتاريخ {as_of_date}",
+            lines=lines,
+            source_type="claims_provision",
+            source_id=str(as_of_date),
+            created_by=actor,
+        )
+    # تقدير واحد لكل تاريخ: إعادة التقدير في نفس اليوم تُحدِّث الوثيقة
+    # بآخر أساس ونسبة وفرق مرحّل، والقيود السابقة تبقى في الدفاتر بلا
+    # تكرار وثيقة لنفس اليوم.
+    provision, _created = ClaimsProvision.objects.update_or_create(
+        company=company,
+        as_of_date=as_of_date,
+        defaults={
+            "basis_amount": basis,
+            "pct": pct,
+            "target_amount": target,
+            "posted_amount": delta,
+            "journal_entry": entry,
+            "notes": notes,
+            "created_by": actor,
+        },
+    )
+    log_action(
+        user=actor,
+        company=company,
+        action="provision",
+        resource_type="claims_provision",
+        object_id=provision.pk,
+        label=str(as_of_date),
+        details={
+            "basis": str(basis),
+            "pct": str(pct),
+            "target": str(target),
+            "posted": str(delta),
+            "entry": entry.pk if entry is not None else None,
+        },
+    )
+    return provision

@@ -227,6 +227,7 @@ _ACCOUNTING_SETTINGS_AUDIT_FIELDS = (
     "accrued_expense_account_id",
     "trip_expense_account_id",
     "lc_margin_account_id",
+    "medical_claims_provision_account_id",
     "export_cost_account_id",
 )
 

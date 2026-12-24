@@ -1,20 +1,29 @@
 from django.db import transaction
 from rest_framework import serializers
 
+from accounting.models import ChartOfAccount
 from accounting.services import period_open_for
 from core.clock import today as clock_today
-from core.serializers import CompanyScopedRelatedFieldsMixin
-
+from core.models import Branch
 from core.permissions import company_from_request, write_branch_from_request
+from core.serializers import CompanyScopedRelatedFieldsMixin
+from hr.models import Employee
+from treasury.models import TreasuryAccount
 
 from .models import (
     InsuranceOpeningReceivable,
     Appointment,
+    ClaimsProvision,
     InsuranceClaim,
     LabOrder,
     MedicalInvoiceAdjustment,
     MedicalInvoiceAdjustmentItem,
+    MedicalPackage,
     Patient,
+    PatientAdvance,
+    PatientAdvanceAllocation,
+    PatientPackage,
+    PatientPackageConsumption,
     Prescription,
     PrescriptionLine,
     Visit,
@@ -717,6 +726,8 @@ class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     adjustments_detail = MedicalInvoiceAdjustmentSerializer(source="adjustments", many=True, read_only=True)
     patient_name = serializers.CharField(source="visit.patient.name", read_only=True)
     visit_number = serializers.CharField(source="visit.number", read_only=True)
+    # بند ٥١: الباقة المغطية للزيارة (إن وُجدت) ورقمها للعرض.
+    package_number = serializers.CharField(source="package.number", read_only=True, default=None)
 
     class Meta:
         model = VisitInvoice
@@ -727,6 +738,8 @@ class VisitInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "visit",
             "visit_number",
             "patient_name",
+            "package",
+            "package_number",
             "number",
             "invoice_date",
             "examination_fee",
@@ -850,3 +863,263 @@ class InsuranceClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "decision_date",
             "created_at",
         ]
+
+
+# ---------------------------------------------------------------------------
+# بند ٥١ — الباقات والسلف ومخصص المطالبات
+# ---------------------------------------------------------------------------
+
+
+class MedicalPackageSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """تعريف باقة: عدد الزيارات والسعر وحساب الإيراد (افتراضيًا 4310)."""
+
+    revenue_account_code = serializers.CharField(source="revenue_account.code", read_only=True, default=None)
+
+    class Meta:
+        model = MedicalPackage
+        fields = [
+            "id",
+            "company",
+            "name",
+            "description",
+            "visits_included",
+            "price",
+            "validity_days",
+            "revenue_account",
+            "revenue_account_code",
+            "is_active",
+            "created_at",
+        ]
+        read_only_fields = ["company", "created_at"]
+
+    def validate_price(self, value):
+        if value is None or value < 0:
+            raise serializers.ValidationError("سعر الباقة لا يكون سالبًا.")
+        return value
+
+    def validate_visits_included(self, value):
+        if not value or int(value) <= 0:
+            raise serializers.ValidationError("عدد الزيارات يجب أن يكون أكبر من صفر.")
+        return value
+
+    def validate_revenue_account(self, account):
+        if account is None:
+            return account
+        company = self._company() or getattr(self.instance, "company", None)
+        if company is not None and account.company_id != company.pk:
+            raise serializers.ValidationError("حساب الإيراد يتبع شركة أخرى.")
+        from accounting.models import ChartOfAccount
+
+        if account.kind != ChartOfAccount.Kind.REVENUE:
+            raise serializers.ValidationError("حساب إيراد الباقة يجب أن يكون من نوع الإيراد.")
+        return account
+
+
+class PatientPackageConsumptionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = PatientPackageConsumption
+        fields = ["id", "sequence", "visit", "invoice", "consumption_date", "amount", "reversed", "notes"]
+        read_only_fields = fields
+
+
+class PatientPackageSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """باقة مشتراة: الرصيد المتبقي وقيمته هما ما يُعرض للمريض."""
+
+    patient_name = serializers.CharField(source="patient.name", read_only=True)
+    package_name = serializers.CharField(source="package.name", read_only=True)
+    remaining_visits = serializers.IntegerField(read_only=True)
+    remaining_value = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    consumed_value = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    consumptions = PatientPackageConsumptionSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = PatientPackage
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "patient",
+            "patient_name",
+            "package",
+            "package_name",
+            "number",
+            "purchase_date",
+            "price",
+            "visits_included",
+            "visits_used",
+            "remaining_visits",
+            "remaining_value",
+            "consumed_value",
+            "expires_on",
+            "treasury_account",
+            "ledger_account",
+            "journal_entry",
+            "status",
+            "notes",
+            "consumptions",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "price",
+            "visits_included",
+            "visits_used",
+            "expires_on",
+            "ledger_account",
+            "journal_entry",
+            "status",
+            "created_at",
+        ]
+
+
+class PatientPackageSellSerializer(serializers.Serializer):
+    """حمولة بيع باقة — الأرقام تُشتق من تعريف الباقة لا من العميل."""
+
+    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all())
+    patient = serializers.PrimaryKeyRelatedField(queryset=Patient.objects.all())
+    package = serializers.PrimaryKeyRelatedField(queryset=MedicalPackage.objects.all())
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    purchase_date = serializers.DateField(required=False, allow_null=True)
+    ledger_account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
+    )
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class PatientAdvanceAllocationSerializer(serializers.ModelSerializer):
+    invoice_number = serializers.CharField(source="invoice.number", read_only=True)
+
+    class Meta:
+        model = PatientAdvanceAllocation
+        fields = [
+            "id",
+            "advance",
+            "invoice",
+            "invoice_number",
+            "amount",
+            "allocation_date",
+            "origin",
+            "journal_entry",
+            "reversed",
+            "notes",
+        ]
+        read_only_fields = fields
+
+
+class PatientAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    patient_name = serializers.CharField(source="patient.name", read_only=True)
+    remaining_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    allocations = PatientAdvanceAllocationSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = PatientAdvance
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "patient",
+            "patient_name",
+            "number",
+            "advance_date",
+            "amount",
+            "allocated_amount",
+            "refunded_amount",
+            "remaining_amount",
+            "treasury_account",
+            "ledger_account",
+            "status",
+            "notes",
+            "allocations",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "allocated_amount",
+            "refunded_amount",
+            "ledger_account",
+            "status",
+            "created_at",
+        ]
+
+
+class PatientAdvanceCreateSerializer(serializers.Serializer):
+    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all())
+    patient = serializers.PrimaryKeyRelatedField(queryset=Patient.objects.all())
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2)
+    advance_date = serializers.DateField(required=False, allow_null=True)
+    ledger_account = serializers.PrimaryKeyRelatedField(
+        queryset=ChartOfAccount.objects.all(), required=False, allow_null=True
+    )
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class PatientAdvanceAllocateRequestSerializer(serializers.Serializer):
+    invoice = serializers.PrimaryKeyRelatedField(queryset=VisitInvoice.objects.all())
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2, required=False, allow_null=True)
+    allocation_date = serializers.DateField(required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class PatientAdvanceRefundRequestSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2)
+    refund_date = serializers.DateField(required=False, allow_null=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class ClaimsProvisionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ClaimsProvision
+        fields = [
+            "id",
+            "company",
+            "as_of_date",
+            "basis_amount",
+            "pct",
+            "target_amount",
+            "posted_amount",
+            "journal_entry",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class ClaimsProvisionRequestSerializer(serializers.Serializer):
+    as_of_date = serializers.DateField(required=False, allow_null=True)
+    pct = serializers.DecimalField(max_digits=6, decimal_places=2)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class DoctorSerializer(serializers.ModelSerializer):
+    """طبيب = موظف HR بعلامة is_doctor — لا جدول أطباء منفصل (بند ٥١)."""
+
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    department_name = serializers.CharField(source="department.name_ar", read_only=True)
+    visits_count = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Employee
+        fields = [
+            "id",
+            "code",
+            "full_name_ar",
+            "full_name_en",
+            "is_doctor",
+            "medical_specialty",
+            "consultation_fee",
+            "branch",
+            "branch_name",
+            "department",
+            "department_name",
+            "phone",
+            "email",
+            "status",
+            "visits_count",
+        ]
+        read_only_fields = fields

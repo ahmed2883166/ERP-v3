@@ -44,6 +44,23 @@ export const VISIT_STATUS_AR: Record<string, string> = {
   CANCELLED: "ملغاة",
 };
 
+// بند ٥١: حالات الباقات المشتراة وسلف المرضى.
+export const PACKAGE_STATUS_AR: Record<string, string> = {
+  ACTIVE: "نشطة",
+  EXHAUSTED: "مستهلكة بالكامل",
+  EXPIRED: "منتهية الصلاحية",
+  REVERSED: "معكوسة",
+};
+
+export const ADVANCE_STATUS_AR: Record<string, string> = {
+  OPEN: "مفتوحة",
+  PARTIALLY_ALLOCATED: "مخصصة جزئيًا",
+  ALLOCATED: "مخصصة بالكامل",
+  PARTIALLY_REFUNDED: "مردود منها جزئيًا",
+  REFUNDED: "مردودة بالكامل",
+  REVERSED: "معكوسة",
+};
+
 export const RX_STATUS_AR: Record<string, string> = {
   DRAFT: "مسودة",
   DISPENSED: "تم الصرف",
@@ -112,6 +129,13 @@ const PILL_CLASS: Record<string, string> = {
   APPROVED: "bg-success",
   PARTIALLY_APPROVED: "bg-warning text-dark",
   REJECTED: "bg-danger",
+  ACTIVE: "bg-success",
+  EXHAUSTED: "bg-secondary",
+  EXPIRED: "bg-warning text-dark",
+  PARTIALLY_ALLOCATED: "bg-warning text-dark",
+  ALLOCATED: "bg-success",
+  PARTIALLY_REFUNDED: "bg-warning text-dark",
+  REFUNDED: "bg-secondary",
 };
 
 export function StatusPill({

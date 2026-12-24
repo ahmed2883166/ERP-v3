@@ -263,6 +263,12 @@ class Employee(CompanyScopedModel):
         verbose_name="مركز التكلفة",
     )
     position = models.ForeignKey(JobPosition, null=True, blank=True, on_delete=models.PROTECT)
+    # بند ٥١ (طبي): الطبيب موظف HR — لا جدول أطباء منفصل. العلامة تميّزه
+    # في شاشة الموظفين وتفتح له تبويب «الأطباء»، فيبقى العقد والمرتب
+    # والحضور في سجل واحد لكل شخص (لا تكرار ملفين لنفس الطبيب).
+    is_doctor = models.BooleanField("طبيب", default=False)
+    medical_specialty = models.CharField("التخصص الطبي", max_length=120, blank=True)
+    consultation_fee = models.DecimalField("قيمة الكشف الافتراضية", max_digits=18, decimal_places=2, default=0)
     manager = models.ForeignKey(
         "self",
         null=True,

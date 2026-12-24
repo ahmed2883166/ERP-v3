@@ -510,6 +510,17 @@ class AccountingSettings(models.Model):
     # هامش الاعتماد المستندي (بند ٣٦): أصل مستقل يحمل النقد المحجوز لدى
     # البنك عند فتح الاعتماد، ويُقفل عند التصفية. حسابه من الربط لا من كود
     # محفور — دليل كل شركة يختلف.
+    # بند ٥١: مخصص مطالبات التأمين (2150) — حساب الالتزام الذي يحمل تقدير
+    # المطالبات المشكوك في تحصيلها. الربط هنا يسمح للشركة بمخصص داخل شجرة
+    # حساباتها؛ وغياب الربط يُرجع إلى الجذر 2150 من الدليل الافتراضي.
+    medical_claims_provision_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مخصص مطالبات التأمين",
+        related_name="settings_medical_claims_provision",
+    )
     lc_margin_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,
@@ -691,6 +702,7 @@ class AccountingSettings(models.Model):
         "leave_provision_expense_account": ChartOfAccount.Kind.EXPENSE,
         "shortage_receivable_account": ChartOfAccount.Kind.ASSET,
         "lc_margin_account": ChartOfAccount.Kind.ASSET,
+        "medical_claims_provision_account": ChartOfAccount.Kind.LIABILITY,
         "export_cost_account": ChartOfAccount.Kind.EXPENSE,
     }
 

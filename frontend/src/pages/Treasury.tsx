@@ -1237,6 +1237,8 @@ export default function TreasuryPage() {
             rowKey={(d) => d.id}
             renderDetailRow={(d) => (
               <div className="report-detail-row">
+                <span><span className="muted">النوع: </span>{d.kind_display}</span>
+                <span><span className="muted">الحالة: </span>{d.status_display}</span>
                 <span><span className="muted">سعر الصرف: </span>{d.exchange_rate}</span>
               </div>
             )}
@@ -1252,11 +1254,6 @@ export default function TreasuryPage() {
                 render: (d) => d.treasury_account_name,
               },
               {
-                key: "c2",
-                header: "النوع",
-                render: (d) => d.kind_display,
-              },
-              {
                 key: "c3",
                 header: "المبلغ الأجنبي",
                 render: (d) => `${d.amount_fc} ${d.currency_code}`,
@@ -1266,11 +1263,6 @@ export default function TreasuryPage() {
                 key: "c5",
                 header: "المبلغ الأساسي",
                 render: (d) => fmtMoney(d.base_amount),
-              },
-              {
-                key: "c6",
-                header: "الحالة",
-                render: (d) => d.status_display,
               },
               {
                 key: "c7",

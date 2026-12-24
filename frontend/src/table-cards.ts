@@ -61,6 +61,12 @@ function labelTable(table: HTMLTableElement) {
   for (const body of Array.from(table.tBodies)) {
     for (const row of Array.from(body.rows)) {
       Array.from(row.cells).forEach((cell, index) => {
+        // خلية صف التفاصيل (colspan) مش عمود: كانت بتاخد ليبل أول عمود
+        // فيظهر «الدفعة» فوق محتوى التفاصيل في وضع الكروت.
+        if (cell.colSpan > 1) {
+          delete cell.dataset.label;
+          return;
+        }
         const label = heads[index];
         if (label) cell.dataset.label = label;
         else delete cell.dataset.label;

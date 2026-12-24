@@ -1057,6 +1057,12 @@ table.table,
   .table-cards td:empty { display: none; }
   .table-cards td:not([data-label]) { justify-content: flex-start; }
   .table-cards td:not([data-label])::before { content: none; }
+  /* خلية صف التفاصيل في وضع الكروت: بلوك بعرض الكارت. بدونها كانت الخلية
+     (colspan) بتاخد display:flex بتاع الخلايا فتتفرش أفقيًا. */
+  .table-cards .table-detail-row > td {
+    display: block;
+    padding: 0.35rem 0.2rem;
+  }
   .table-cards td > * { min-width: 0; }
   .table-cards td.num { text-align: end; }
 }

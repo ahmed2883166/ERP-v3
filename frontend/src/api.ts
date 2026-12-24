@@ -3466,6 +3466,12 @@ export const hrApi = {
         `/hr/employee-loans/${id}/repay/`,
         body,
       ),
+    // تعديل القسط الشهري — يسري من الشهر التالي.
+    installmentPlan: (id: number, body: { amount: number; effective_from?: string; reason?: string }) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/installment-plan/`, body),
+    // تعديل قسط دورة واحدة بسقف الرصيد الباقي.
+    cycleOverride: (id: number, body: { installment: number; amount: number; reason?: string }) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/cycle-override/`, body),
     reverseRepayment: (id: number, repayment: number) =>
       apiPost<{ repayment: LoanRepayment; loan: EmployeeLoan }>(
         `/hr/employee-loans/${id}/reverse-repayment/`,

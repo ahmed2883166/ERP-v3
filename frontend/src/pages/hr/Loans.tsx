@@ -287,6 +287,57 @@ export default function LoansPage() {
     }
   };
 
+  // تعديل القسط الشهري: يسري من الشهر التالي، والباقي يتوزّع على الأقساط.
+  const editPlan = async (loan: EmployeeLoan) => {
+    const value = window.prompt(
+      `قيمة القسط الشهرية الجديدة؟ (الباقي على السلفة ${fmtMoney(loan.outstanding_balance ?? loan.principal)}) — يسري من الشهر التالي`,
+      String(loan.installment_amount ?? ""),
+    );
+    if (value === null) return;
+    const reason = window.prompt("سبب تعديل القسط (اختياري):", "") ?? "";
+    setFormError(null);
+    setSuccess(null);
+    setSaving(true);
+    try {
+      await hrApi.loans.installmentPlan(loan.id, { amount: Number(value), reason });
+      setSuccess(`عُدّل قسط السلفة ${loan.reference} — يسري من الشهر التالي.`);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تعديل القسط");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // تعديل قسط دورة واحدة: لا يغيّر الجدول، والسقف هو الرصيد الباقي.
+  const editCycle = async (loan: EmployeeLoan) => {
+    const next = (loan.installments ?? [])
+      .filter((item) => item.status === "due" || item.status === "partial")
+      .sort((a, b) => a.due_date.localeCompare(b.due_date))[0];
+    if (!next) {
+      setFormError("لا أقساط غير مسددة على هذه السلفة.");
+      return;
+    }
+    const value = window.prompt(
+      `مبلغ قسط دورة ${fmtDateDMY(next.due_date)}؟ (الرصيد الباقي ${fmtMoney(loan.outstanding_balance ?? loan.principal)} — لا يزيد عنه)`,
+      String(next.amount ?? ""),
+    );
+    if (value === null) return;
+    const reason = window.prompt("سبب التعديل (اختياري):", "") ?? "";
+    setFormError(null);
+    setSuccess(null);
+    setSaving(true);
+    try {
+      await hrApi.loans.cycleOverride(loan.id, { installment: next.id, amount: Number(value), reason });
+      setSuccess(`عُدّل قسط دورة ${fmtDateDMY(next.due_date)} على السلفة ${loan.reference} — الجدول لم يتغيّر.`);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تعديل قسط الدورة");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const remove = async (loan: EmployeeLoan) => {
     if (!window.confirm(`حذف سلفة ${loan.reference} للموظف ${loan.employee_name ?? loan.employee}؟`)) return;
     try {
@@ -418,12 +469,24 @@ export default function LoansPage() {
         ) : (
           <DataTable
             columns={[
-                       { key: "c1", header: "المرجع", render: (loan) => loan.reference },
-                       { key: "c2", header: "الموظف", render: (loan) => loan.employee_name ?? loan.employee },
+                       {
+                key: "c1",
+                header: "المرجع",
+                // كود المستند لا يُقسم على سطرين ولا يُقصّ: عرض يكفيه،
+                // والعمود المرن هو اسم الموظف فيلف هو عند ضيق الشاشة.
+                width: "9.5rem",
+                render: (loan) => <span style={{ whiteSpace: "nowrap" }}>{loan.reference}</span>,
+              },
+                       {
+                key: "c2",
+                header: "الموظف",
+                text: true,
+                render: (loan) => loan.employee_name ?? loan.employee,
+              },
                        {
                 key: "c3",
                 header: "التاريخ",
-                className: "nowrap",
+                date: true,
                 render: (loan) => fmtDateDMY(loan.issue_date),
               },
                        {
@@ -435,22 +498,20 @@ export default function LoansPage() {
                        {
                 key: "c7",
                 header: "الحالة",
-                render: (loan) => (
-                  <StatusBadge tone={STATUS_TONE[loan.status ?? ""] ?? "grey"} dot>
-                    {labelOfStatus(STATUS_LABELS, loan.status)}
-                  </StatusBadge>
-                ),
-              },
-                       {
-                key: "c8",
-                header: "الخصم من المرتب",
+                // التجميد يظهر في عمود الحالة نفسه: السلفة تبقى «نشطة»
+                // محاسبيًا لكن خصمها من المرتب موقوف — عمود سابع كان
+                // يخالف معيار القوائم (٦ أعمدة) بلا فائدة.
                 render: (loan) =>
                   loan.is_frozen ? (
-                    <StatusBadge tone="amber" dot>
-                      مجمّد — لا يُخصم من المرتب
-                    </StatusBadge>
+                    <span title="مجمّدة — لا يُخصم من المرتب">
+                      <StatusBadge tone="amber" dot>
+                        مجمّدة
+                      </StatusBadge>
+                    </span>
                   ) : (
-                    <span className="muted small">ساري</span>
+                    <StatusBadge tone={STATUS_TONE[loan.status ?? ""] ?? "grey"} dot>
+                      {labelOfStatus(STATUS_LABELS, loan.status)}
+                    </StatusBadge>
                   ),
               },
                        {
@@ -506,33 +567,49 @@ export default function LoansPage() {
             rows={rows}
         renderDetailRow={(loan) =>
           expandedId === loan.id ? (
-          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem", alignItems: "center" }}>
-            <span>الأصل: <strong>{fmtMoney(loan.principal)}</strong></span>
-            <span>الأقساط: <strong>{<>{loan.installment_count ?? "—"} × {fmtMoney(loan.installment_amount)}</>}</strong></span>
-            {loan.frozen_at && (
-              <span>
-                مجمّد من: <strong>{fmtDateDMY(loan.frozen_at)}</strong>
-                {loan.frozen_reason ? ` — ${loan.frozen_reason}` : ""}
-              </span>
+          <div className="muted small" style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+            {/* سطر المعلومات: أصل السلفة وأقساطها وتجميدها — سطر واحد متراص. */}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem", alignItems: "center" }}>
+              <span>الأصل: <strong>{fmtMoney(loan.principal)}</strong></span>
+              <span>الأقساط: <strong>{<>{loan.installment_count ?? "—"} × {fmtMoney(loan.installment_amount)}</>}</strong></span>
+              {loan.frozen_at && (
+                <span>
+                  مجمّد من: <strong>{fmtDateDMY(loan.frozen_at)}</strong>
+                  {loan.frozen_reason ? ` — ${loan.frozen_reason}` : ""}
+                </span>
+              )}
+            </div>
+            {canEdit && loan.disbursed_at && loan.status !== "cancelled" && loan.status !== "settled" && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() => void editPlan(loan)}>
+                  تعديل القسط الشهري
+                </Button>
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() => void editCycle(loan)}>
+                  تعديل قسط هذه الدورة
+                </Button>
+              </div>
             )}
             {canPost && loan.disbursed_at && loan.status !== "cancelled" && loan.status !== "settled" && (
-              <span className="inline-pay">
-                <label style={{ display: "inline-flex", flexWrap: "wrap", gap: "0.35rem", alignItems: "center" }}>
-                  سداد مباشر{" "}
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    style={{ maxWidth: "8rem" }}
-                    aria-label="مبلغ السداد"
-                    value={repayAmount[loan.id] ?? ""}
-                    onChange={(e) => setRepayAmount((prev) => ({ ...prev, [loan.id]: e.target.value }))}
-                  />
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
+                <span style={{ whiteSpace: "nowrap" }}>سداد مباشر:</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  style={{ width: "7rem" }}
+                  aria-label="مبلغ السداد"
+                  placeholder="المبلغ"
+                  value={repayAmount[loan.id] ?? ""}
+                  onChange={(e) => setRepayAmount((prev) => ({ ...prev, [loan.id]: e.target.value }))}
+                />
+                <span style={{ width: "8.5rem" }}>
                   <DateInput
+                    className="date-input-compact"
                     value={repayDate[loan.id] || today()}
                     onChange={(v) => setRepayDate((prev) => ({ ...prev, [loan.id]: v }))}
+                    ariaLabel="تاريخ السداد"
                   />
-                </label>{" "}
+                </span>
                 <Button
                   variant="primary"
                   size="sm"
@@ -542,16 +619,19 @@ export default function LoansPage() {
                 >
                   {repaying === loan.id ? "جارٍ السداد…" : "تسجيل السداد"}
                 </Button>
-              </span>
+              </div>
             )}
             {(loan.repayments ?? []).length > 0 && (
-              <div style={{ flexBasis: "100%" }}>
-                <span className="muted small">سداد مباشر مسجَّل:</span>
-                <ul className="muted small" style={{ margin: "0.25rem 0 0", paddingInlineStart: "1.1rem" }}>
+              <div className="muted small">
+                <div>سداد مباشر مسجَّل:</div>
+                {/* صفوف بلا علامات قائمة: نقطة • كانت تظهر على الشمال بلا معنى. */}
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem", marginTop: "0.25rem" }}>
                   {(loan.repayments ?? []).map((rep) => (
-                    <li key={rep.id}>
-                      {fmtDateDMY(rep.payment_date)} — <strong>{fmtMoney(Number(rep.amount))}</strong>
-                      {rep.reversed_at ? " (معكوس)" : ""}
+                    <div key={rep.id} style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                      <span>
+                        {fmtDateDMY(rep.payment_date)} — <strong>{fmtMoney(Number(rep.amount))}</strong>
+                        {rep.reversed_at ? " (معكوس)" : ""}
+                      </span>
                       {!rep.reversed_at && canPost && (
                         <Button
                           variant="outline-danger"
@@ -559,14 +639,13 @@ export default function LoansPage() {
                           type="button"
                           disabled={reversingRepayment === rep.id}
                           onClick={() => void reverseRepayment(loan, rep.id)}
-                          style={{ marginInlineStart: "0.5rem" }}
                         >
                           {reversingRepayment === rep.id ? "جارٍ العكس…" : "عكس"}
                         </Button>
                       )}
-                    </li>
+                    </div>
                   ))}
-                </ul>
+                </div>
               </div>
             )}
             {canPost && !loan.disbursed_at && (

@@ -2462,9 +2462,9 @@ def report_previous_databases(target, *, protect=None):
     except Exception:  # noqa: BLE001 — تقرير لا عملية
         logger.warning("تعذّرت قراءة قواعد الرجوع القديمة", exc_info=True)
         return []
-    names = [name for name in existing if name != protect]
-    # الأحدث يبقى محميًا كما في التقليم القديم: آخر قاعدة رجوع شبكة أمان.
-    return names[:-1] if len(names) > 1 else []
+    # الحماية من `protect` وحده: القاعدة الجديدة (شبكة الأمان) لا تُذكر،
+    # وكل ما قبلها يُعرض للمالك. القصّ هنا كان يُسقط قاعدة إضافية من التقرير.
+    return [name for name in existing if name != protect]
 
 
 def _terminate_backends(conn, dbname):

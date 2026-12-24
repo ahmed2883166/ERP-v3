@@ -1923,7 +1923,10 @@ export default function InvoicesPage() {
                         {
                           key: "actions",
                           header: "إجراءات",
-                          width: "12rem",
+                          /* زر «ترحيل» + «⋯» فقط بعد ما انتقلت بقية الإجراءات
+                             للقائمة؛ ١٢rem كانت من عهد الأزرار المفرودة، وكانت
+                             تاخد عرض اسم العميل على الشاشات الضيقة. */
+                          width: "9rem",
                           render: (inv: NonNullable<typeof invoices.data>[number]) => (
                                             <RowActions
                                               compact

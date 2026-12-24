@@ -911,6 +911,21 @@ input[type="radio"]:disabled {
 :root {
   /* 38px: يكفي زر/شارة 30px مع نفَس، وأقصر من 44px بنحو 14% صفوفًا أكثر. */
   --row-h: 38px;
+  /* مقياس عرض الأعمدة الثابتة (col-* والعروض التي تمررها الشاشات).
+     ١ على سطح مكتب واسع؛ ويصغر على الشاشات الضيقة لأن مجموع العروض الثابتة
+     كان يتجاوز الحاوية عند ١٠٢٤px، فيأخذ العمود النصي صفرًا وينكسر اسم
+     العميل حرفًا تحت حرف. كل عرض ثابت يُحسب calc(العرض × هذا المقياس). */
+  --table-col-scale: 1;
+}
+
+/* ١٢٠٠px: القائمة الجانبية ٢٤٠px تترك نحو ٨٤٠px للجدول — المجموع الثابت
+   (٤٥rem لستة أعمدة) يتجاوزها، فنضغط الثوابت ونترك الباقي للنص. */
+@media (max-width: 1200px) {
+  :root { --table-col-scale: 0.8; }
+}
+/* ٩٨٠px: نحو ٦٨٠px للجدول — ضغط أعمق، ويبقى للنص ٧rem على الأقل. */
+@media (max-width: 980px) {
+  :root { --table-col-scale: 0.68; }
 }
 
 /* ---------- الحاوية ---------- */
@@ -958,17 +973,28 @@ table.table,
 
 /* عروض قياسية: عمود مرن واحد (الاسم/النص) والباقي بعرض ثابت قصير.
    تُستخدم على <col> أو <th>: col-check/col-code/col-date/col-qty/
-   col-num/col-money/col-total/col-status/col-actions. */
-.table col.col-check,   .table th.col-check   { width: 2.75rem; }
-.table col.col-code,    .table th.col-code    { width: 6.5rem; }
-.table col.col-date,    .table th.col-date    { width: 7rem; }
-.table col.col-qty,     .table th.col-qty     { width: 5rem; }
-.table col.col-num,     .table th.col-num     { width: 7.5rem; }
-.table col.col-money,   .table th.col-money   { width: 8rem; }
-.table col.col-total,   .table th.col-total   { width: 9.5rem; }
-.table col.col-status,  .table th.col-status  { width: 9.5rem; }
-.table col.col-actions, .table th.col-actions { width: 8rem; }
+   col-num/col-money/col-total/col-status/col-actions.
+   كل عرض يُضرب في --table-col-scale فيقصر مع الشاشة الضيقة، والحد الأدنى
+   يحفظ للرقم/التاريخ/الزر سطره الكامل بلا كسر. */
+.table col.col-check,   .table th.col-check   { width: max(2.5rem, calc(2.75rem * var(--table-col-scale, 1))); }
+.table col.col-code,    .table th.col-code    { width: max(5rem, calc(6.5rem * var(--table-col-scale, 1))); }
+.table col.col-date,    .table th.col-date    { width: max(5.25rem, calc(7rem * var(--table-col-scale, 1))); }
+.table col.col-qty,     .table th.col-qty     { width: max(4rem, calc(5rem * var(--table-col-scale, 1))); }
+.table col.col-num,     .table th.col-num     { width: max(5.5rem, calc(7.5rem * var(--table-col-scale, 1))); }
+.table col.col-money,   .table th.col-money   { width: max(6rem, calc(8rem * var(--table-col-scale, 1))); }
+.table col.col-total,   .table th.col-total   { width: max(6.5rem, calc(9.5rem * var(--table-col-scale, 1))); }
+.table col.col-status,  .table th.col-status  { width: max(6.5rem, calc(9.5rem * var(--table-col-scale, 1))); }
+.table col.col-actions, .table th.col-actions { width: max(7rem, calc(8rem * var(--table-col-scale, 1))); }
 .table col.col-name,    .table th.col-name    { width: auto; }
+
+/* عند ١٢٠٠px أو أقل: العرض المثبّت (fixed) يوزّع كل العجز على العمود المرن
+   وحده فيصل إلى صفر وينكسر الاسم حرفًا تحت حرف. auto يوزّع العجز على الأعمدة
+   كلها ويتوقف عند أصغر عرض ممكن لمحتواها (أطول كلمة، بعد break-word)، فيبقى
+   كل عمود مقروءًا وبلا تمرير أفقي. */
+@media (max-width: 1200px) {
+  table.table,
+  .table { table-layout: auto; }
+}
 
 /* ---------- صف التفاصيل تحت السجل ---------- */
 /* الأعمدة الزايدة تنزل هنا بدل تمرير أفقي (معيار الجداول، قسم ١.١):
@@ -1089,7 +1115,11 @@ table.table,
      الصف يطول لما يكون فيه اسم طويل، والأرقام والتواريخ والرموز تفضل
      في سطر واحد بقواعدها الخاصة تحت. */
   white-space: normal;
-  overflow-wrap: anywhere;
+  /* break-word لا anywhere: «anywhere» يجعل أصغر عرض ممكن للخلية حرفًا
+     واحدًا، فحين يضيق الجدول ينهار العمود النصي إلى حرف تحت حرف (شكوى
+     قائمة الفواتير على ١٠٢٤px). break-word يلتف عند حدود الكلمة ويحفظ
+     للعمود عرض أطول كلمة فيه. */
+  overflow-wrap: break-word;
   border-bottom: 1px solid var(--border);
   background-color: transparent;
 }
@@ -1164,7 +1194,7 @@ table.table,
   display: block;
   /* السطر الثانوي هو مكان الحقول الزايدة (صف تفاصيل مصغّر) — يلتف ولا يُقص،
      وإلا ضاع محتواه: كان nowrap + ellipsis فيُقطع «فاتورة …: المبلغ». */
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   white-space: normal;
   font-size: 0.72rem;
   font-weight: 400;

@@ -244,6 +244,17 @@ function flexibleKey<T>(columns: DataTableColumn<T>[]): string | undefined {
   return (firstText ?? columns[0])?.key;
 }
 
+/**
+ * عرض العمود بعد المقياس: calc(العرض × --table-col-scale) بأرضية لا تنزل
+ * عنها. المقياس يصغر على الشاشات الضيقة (tables.css) فيبقى للعمود النصي
+ * مكان؛ والأرضية (٦rem أو العرض إن كان أصغر) تمنع انهيار رقم/تاريخ/زر
+ * إلى حرف تحت حرف. بلا هذا كان مجموع العروض الثابتة عند ١٠٢٤px يتجاوز
+ * الحاوية، فيأخذ عمود العميل صفرًا وينكسر اسمه حرفًا في كل سطر. */
+function scaledWidth(width: string): string {
+  const floor = `min(${width}, 6rem)`;
+  return `max(${floor}, calc(${width} * var(--table-col-scale, 1)))`;
+}
+
 function columnClassName<T>(column: DataTableColumn<T>): string | undefined {
   const classes = [
     column.className,
@@ -357,7 +368,7 @@ export function DataTable<T>({
             const width =
               column.key === flexKey ? undefined : defaultWidth(column);
             const style: CSSProperties | undefined = width
-              ? { width }
+              ? { width: scaledWidth(width) }
               : undefined;
             return (
               <col key={column.key} className={column.className} style={style} />

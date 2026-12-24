@@ -2462,9 +2462,17 @@ def report_previous_databases(target, *, protect=None):
     except Exception:  # noqa: BLE001 — تقرير لا عملية
         logger.warning("تعذّرت قراءة قواعد الرجوع القديمة", exc_info=True)
         return []
-    # الحماية من `protect` وحده: القاعدة الجديدة (شبكة الأمان) لا تُذكر،
-    # وكل ما قبلها يُعرض للمالك. القصّ هنا كان يُسقط قاعدة إضافية من التقرير.
-    return [name for name in existing if name != protect]
+    # ما يُذكر — وما يمكن أن يحذفه المالك بعدها — هو قواعد الرجوع التابعة
+    # لهذه القاعدة وحدها. **أي قاعدة خارج بادئة الهدف لا تُذكر ولا تُحذف
+    # مهما كان السبب**: قاعدة تنصيب آخر على نفس السيرفر ليست شبكة أمان
+    # لنا، وحذفها بالخطأ لا رجعة فيه.
+    # الفلترة بـ`_is_own_restore_db` لا ببادئة نصية `target_`: اسم القاعدة
+    # يُقتطع عند ٦٣ بايت (‏`_restore_db_name`)، فقاعدة رجوع لقاعدة طويلة
+    # الاسم أساسها بادئة من اسم الهدف لا الاسم كله — وبادئة نصية كانت
+    # تُسقطها من التقرير بصمت (نفس السبب الموثّق في `_is_own_restore_db`).
+    # الحماية من `protect` فوقها: قاعدة الرجوع التي أنشأتها الاستعادة
+    # الحالية لا تُذكر أيضًا.
+    return [name for name in existing if name != protect and _is_own_restore_db(name, target, "prev")]
 
 
 def _terminate_backends(conn, dbname):

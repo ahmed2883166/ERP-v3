@@ -88,6 +88,9 @@ describe("AssetsPage — تأكيد عكس الاضمحلال", () => {
         <AssetsPage />
       </MemoryRouter>,
     );
+    // زر «التفاصيل» انتقل لقائمة «…» في صف الأصل (RowActions menuOnly)
+    // بعد ما الزرّين الظاهرين بقوا يخرجوا الجدول عن الحاوية عند 1024.
+    fireEvent.click((await screen.findAllByTitle("إجراءات أخرى"))[0]);
     fireEvent.click(await screen.findByRole("button", { name: "التفاصيل" }));
     return screen.findByRole("button", { name: "ترحيل" });
   };

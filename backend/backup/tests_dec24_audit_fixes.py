@@ -81,10 +81,12 @@ class SecondaryChecksumTests(SimpleTestCase):
                 last_secondary_at=None,
                 save=lambda **kwargs: None,
             )
-            with override_settings(BACKUP_SECONDARY_ROOT=str(secondary_root)), \
-                    mock.patch.object(services, "get_backup_settings", return_value=fake), \
-                    mock.patch.object(services, "pending_reset_backups", return_value=set()), \
-                    mock.patch.object(services, "secondary_drive_warning", return_value=None):
+            with (
+                override_settings(BACKUP_SECONDARY_ROOT=str(secondary_root)),
+                mock.patch.object(services, "get_backup_settings", return_value=fake),
+                mock.patch.object(services, "pending_reset_backups", return_value=set()),
+                mock.patch.object(services, "secondary_drive_warning", return_value=None),
+            ):
                 result = services.copy_to_secondary(None, src, prefix="erp-v3-scheduled-backup-", keep=5)
             self.assertTrue(result["ok"], result.get("error"))
             dest = Path(result["path"])
@@ -101,15 +103,19 @@ class PreviousDatabasesReportTests(SimpleTestCase):
 
     def test_reports_all_but_the_newest_without_dropping(self):
         names = ["erp_prev_1", "erp_prev_2", "erp_prev_3"]
-        with mock.patch.object(services, "_previous_databases", return_value=names), \
-                mock.patch.object(services, "_drop_database_quiet") as drop:
+        with (
+            mock.patch.object(services, "_previous_databases", return_value=names),
+            mock.patch.object(services, "_drop_database_quiet") as drop,
+        ):
             leftover = services.report_previous_databases("erp", protect="erp_prev_3")
         self.assertEqual(leftover, ["erp_prev_1", "erp_prev_2"])
         drop.assert_not_called()
 
     def test_keeps_the_protected_database(self):
-        with mock.patch.object(services, "_previous_databases", return_value=["a", "b"]), \
-                mock.patch.object(services, "_drop_database_quiet") as drop:
+        with (
+            mock.patch.object(services, "_previous_databases", return_value=["a", "b"]),
+            mock.patch.object(services, "_drop_database_quiet") as drop,
+        ):
             leftover = services.report_previous_databases("erp", protect="b")
         self.assertEqual(leftover, [])
         drop.assert_not_called()

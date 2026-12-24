@@ -41,15 +41,11 @@ const STATUS_LABELS: Record<string, string> = {
   DISPOSED: "مستبعد",
 };
 
-const SOURCE_LABELS: Record<string, string> = {
-  NONE: "لم يُقتنَ بعد",
-  CASH: "نقدي (خزينة/بنك)",
-  SUPPLIER_INVOICE: "فاتورة مورّد",
-};
-
 export default function RegisterPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("assets:create");
   const canPost = hasPerm("assets:post");
   const canEdit = hasPerm("assets:edit");
@@ -710,17 +706,6 @@ export default function RegisterPage() {
             rows={assets.data ?? []}
             rowKey={(a) => a.id}
             rowClassName={(a) => selectedId === a.id ? "row-selected" : ""}
-            renderDetailRow={(a) => (
-              <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
-                <span>التكلفة: <strong>{fmtMoney(a.original_cost)}</strong></span>
-                <span>مجمع الإهلاك: <strong>{fmtMoney(a.accumulated_depreciation)}</strong></span>
-                <span>القسط الشهري: <strong>{fmtMoney(a.monthly_amount)}</strong></span>
-                <span>
-                  الاقتناء: <strong>{fmtDateDMY(a.acquisition_date)}</strong>
-                  {SOURCE_LABELS[a.acquisition_source] ? ` — ${SOURCE_LABELS[a.acquisition_source]}` : ""}
-                </span>
-              </div>
-            )}
             tableClassName="table--mobile-cards"
           />
         )}
@@ -1161,14 +1146,30 @@ export default function RegisterPage() {
                       numeric: true,
                       render: (r) => <>{fmtMoney(r.previous_monthly_amount)} ← {fmtMoney(r.new_monthly_amount)}</>,
                     },
+                    {
+                      key: "actions",
+                      header: "",
+                      render: (r) => (
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                        >
+                          {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                        </Button>
+                      ),
+                    },
                            ]}
                   rows={estimateChanges.data ?? []}
-        renderDetailRow={(r) => (
+        renderDetailRow={(r) =>
+          expandedId === r.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>المتبقي قبل/بعد: <strong>{<>{r.old_remaining_life_months ?? "—"} ← {r.new_remaining_life_months} شهر</>}</strong></span>
             <span>سجّلها: <strong>{r.created_by_name ?? "—"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
                   rowKey={(r) => r.id}
   tableClassName="table--mobile-cards"
 />
@@ -1329,19 +1330,30 @@ export default function RegisterPage() {
                           >
                             إلغاء العكس
                           </Button>
-                        )}</>
+                        )}{" "}
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                        >
+                          {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                        </Button>
+                      </>
                       ),
                     },
                            ]}
                   rows={impairmentReversals.data ?? []}
-        renderDetailRow={(r) => (
+        renderDetailRow={(r) =>
+          expandedId === r.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>الافتراضية بلا اضمحلال: <strong>{<>{fmtMoney(r.hypothetical_book_value)}{r.is_capped ? " (سقف)" : ""}</>}</strong></span>
             <span>مبلغ العكس: <strong>{fmtMoney(r.reversal_amount)}</strong></span>
             <span>بعد العكس: <strong>{fmtMoney(r.carrying_amount_after)}</strong></span>
             <span>القيد: <strong>{r.reversal_journal_number ?? r.journal_number ?? "—"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
                   rowKey={(r) => r.id}
   tableClassName="table--mobile-cards"
 />

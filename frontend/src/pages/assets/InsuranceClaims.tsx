@@ -222,14 +222,6 @@ export default function InsuranceClaimsPage() {
               },
                      ]}
             rows={list.data ?? []}
-        renderDetailRow={(c) => (
-          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
-            <span>المطالب به: <strong>{fmtMoney(c.claimed_amount)}</strong></span>
-            <span>المعتمد: <strong>{c.approved_amount ? fmtMoney(c.approved_amount) : "—"}</strong></span>
-            <span>المحصل: <strong>{fmtMoney(c.collected_amount)}</strong></span>
-            <span>المتبقي: <strong>{fmtMoney(c.outstanding_amount)}</strong></span>
-          </div>
-        )}
             rowKey={(c) => c.id}
   tableClassName="table--mobile-cards"
 />

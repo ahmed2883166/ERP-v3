@@ -31,6 +31,8 @@ import { labelOfStatus } from "../../labels";
 export default function TransfersPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("assets:create");
   const canPost = hasPerm("assets:post");
   const companyId = companyIdOf(user);
@@ -340,7 +342,8 @@ export default function TransfersPage() {
               key: "actions",
               header: "إجراءات",
               render: (m) => (
-                m.status === "OPEN" && canPost && (
+                <>
+                {m.status === "OPEN" && canPost ? (
                  <>
                    <Button variant="primary" size="sm" type="button" onClick={() => doAction(m, "complete")}>
                      إكمال النقل
@@ -360,17 +363,30 @@ export default function TransfersPage() {
                      إلغاء
                    </Button>
                  </>
-               )
+               ) : (
+                 "—"
+               )}{" "}
+                <Button
+                  variant="outline-secondary"
+                  size="sm"
+                  type="button"
+                  onClick={() => setExpandedId(expandedId === m.id ? null : m.id)}
+                >
+                  {expandedId === m.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                </Button>
+                </>
               ),
             },
                    ]}
           rows={list.data ?? []}
-        renderDetailRow={(m) => (
+        renderDetailRow={(m) =>
+          expandedId === m.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>إلى: <strong>{placeOf(m, "to")}</strong></span>
             <span>السبب: <strong>{m.reason || "—"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
           rowKey={(m) => m.id}
   tableClassName="table--mobile-cards"
 />

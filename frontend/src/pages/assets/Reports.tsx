@@ -34,6 +34,8 @@ const SOURCE_LABELS: Record<string, string> = {
 export default function ReportsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   // نقطة عكس الاستبدال في الخادم تتطلب صلاحية assets:edit.
   const canReverseReplacement = hasPerm("assets:edit");
   const companyId = companyIdOf(user);
@@ -249,12 +251,6 @@ export default function ReportsPage() {
                 },
                        ]}
               rows={register.data?.rows ?? []}
-        renderDetailRow={(r) => (
-          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
-            <span>التكلفة: <strong>{fmtMoney(r.original_cost)}</strong></span>
-            <span>المجمع: <strong>{fmtMoney(r.accumulated)}</strong></span>
-          </div>
-        )}
               rowKey={(r) => r.id}
   tableClassName="table--mobile-cards"
 />
@@ -309,14 +305,6 @@ export default function ReportsPage() {
                 },
                        ]}
               rows={reconciliation.data.rows}
-        renderDetailRow={(r) => (
-          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
-            <span>تكلفة الأستاذ: <strong>{fmtMoney(r.ledger_cost)}</strong></span>
-            <span>مجمع السجل: <strong>{fmtMoney(r.register_accumulated)}</strong></span>
-            <span>مجمع الأستاذ: <strong>{fmtMoney(r.ledger_accumulated)}</strong></span>
-            <span>فرق المجمع: <strong>{fmtMoney(r.accumulated_difference)}</strong></span>
-          </div>
-        )}
               rowKey={(r) => `${r.asset_account}-${r.accumulated_account}`}
   tableClassName="table--mobile-cards"
 />
@@ -453,26 +441,38 @@ export default function ReportsPage() {
                 key: "actions",
                 header: "إجراء",
                 render: (d) => (
-                  d.reversal_journal || d.reversed_at ? (
+                  <>
+                  {d.reversal_journal || d.reversed_at ? (
                    "—"
                  ) : (
                    <Button variant="outline-danger" size="sm" type="button" disabled={reversingId !== null} onClick={() => void reverseDisposal(d)}
                    >
                      {reversingId === d.id ? "جارٍ العكس…" : "عكس الاستبعاد"}
                    </Button>
-                 )
+                 )}{" "}
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => setExpandedId(expandedId === d.id ? null : d.id)}
+                  >
+                    {expandedId === d.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                  </Button>
+                  </>
                 ),
               },
                      ]}
             rows={disposals.data ?? []}
-        renderDetailRow={(d) => (
+        renderDetailRow={(d) =>
+          expandedId === d.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>المتحصلات: <strong>{fmtMoney(d.proceeds)}</strong></span>
             <span>الربح: <strong>{fmtMoney(d.gain)}</strong></span>
             <span>الخسارة: <strong>{fmtMoney(d.loss)}</strong></span>
             <span>القيد: <strong>{d.journal_number ?? "—"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
             rowKey={(d) => d.id}
   tableClassName="table--mobile-cards"
 />
@@ -512,25 +512,39 @@ export default function ReportsPage() {
                 key: "actions",
                 header: "",
                 render: (r) => (
-                  canReverseReplacement && r.status !== "REVERSED" && (
+                  <>
+                  {canReverseReplacement && r.status !== "REVERSED" ? (
                    <Button variant="outline-danger" size="sm" type="button" disabled={reversingId === r.id} onClick={() => void reverseReplacement(r)}
                    >
                      {reversingId === r.id
                        ? "جارٍ العكس…"
                        : "عكس الاستبدال"}
                    </Button>
-                 )
+                 ) : (
+                   "—"
+                 )}{" "}
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                  >
+                    {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                  </Button>
+                  </>
                 ),
               },
                      ]}
             rows={replacements.data ?? []}
-        renderDetailRow={(r) => (
+        renderDetailRow={(r) =>
+          expandedId === r.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>المصدر: <strong>{<>{SOURCE_LABELS[r.purchase_source] ?? r.purchase_source}{r.is_warranty ? " (ضمان)" : ""}</>}</strong></span>
             <span>قيد الشراء: <strong>{r.purchase_journal_number ?? "—"}</strong></span>
             <span>قيد التقاعد: <strong>{r.retirement_journal_number ?? "—"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
             rowKey={(r) => r.id}
   tableClassName="table--mobile-cards"
 />

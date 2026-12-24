@@ -1,6 +1,6 @@
 // ربحية أصحاب العربيات: إيراد البوالص وربح الشركة، ثم صافي التسوية
 // (محتجَز/عهد/مطالبات/دفعات مقدمة/مصروفات) والصافي المدفوع فعليًا.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
@@ -8,6 +8,7 @@ import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { type DataTableColumn } from "../../components/ui";
 import { EmptyState } from "../../components/EmptyState";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
@@ -83,6 +84,70 @@ export function OwnerProfitabilityPage() {
   );
   const report = rep.data;
 
+  const [wide] = useState(false);
+  // القاعدة: «مين / كام / الصافي» على الشاشة، والوسطاء في سطر تفاصيل.
+  const keepKeys = ["owner_name", "client_revenue", "net_paid"];
+  const allColumns: DataTableColumn<OwnerProfitRow>[] = [
+                  { key: "owner_name", header: "صاحب العربية", emphasis: "name", render: (row) => row.owner_name },
+                  { key: "waybills", header: "بوالص", numeric: true, render: (row) => row.waybills },
+                  {
+                    key: "client_revenue",
+                    header: "إيراد النقل",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.client_revenue),
+                  },
+                  {
+                    key: "owner_entitlement",
+                    header: "مستحق الصاحب",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.owner_entitlement),
+                  },
+                  {
+                    key: "company_profit",
+                    header: "ربح الشركة",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.company_profit),
+                  },
+                  {
+                    key: "margin_pct",
+                    header: "الهامش %",
+                    numeric: true,
+                    render: (row) =>
+                      `${Number(row.margin_pct).toLocaleString("en-US", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}%`,
+                  },
+                  { key: "withholding", header: "محتجَز", numeric: true, render: (row) => fmtMoney(row.withholding) },
+                  { key: "custody", header: "عهد", numeric: true, render: (row) => fmtMoney(row.custody) },
+                  { key: "claims", header: "مطالبات", numeric: true, render: (row) => fmtMoney(row.claims) },
+                  { key: "advances", header: "دفعات مقدمة", numeric: true, render: (row) => fmtMoney(row.advances) },
+                  { key: "net_paid", header: "صافي مدفوع", numeric: true, render: (row) => fmtMoney(row.net_paid) },
+                  {
+                    key: "unsettled_waybills",
+                    header: "غير مسوّى",
+                    numeric: true,
+                    render: (row) => row.unsettled_waybills,
+                  },
+  ];
+  const allFooter: ReactNode[] = report ? [
+                  "الإجمالي",
+                  report.totals.waybills,
+                  fmtMoney(report.totals.client_revenue),
+                  fmtMoney(report.totals.owner_entitlement),
+                  fmtMoney(report.totals.company_profit),
+                  `${Number(report.total_margin_pct).toLocaleString("en-US")}%`,
+                  fmtMoney(report.totals.withholding),
+                  fmtMoney(report.totals.custody),
+                  fmtMoney(report.totals.claims),
+                  fmtMoney(report.totals.advances),
+                  fmtMoney(report.totals.net_paid),
+                  report.totals.unsettled_waybills,
+  ] : [];
+  const columns = wide ? allColumns : allColumns.filter((column) => keepKeys.includes(column.key));
+  const footer = wide ? allFooter : allFooter.filter((_, index) => keepKeys.includes(allColumns[index].key));
+
+
   return (
     <div>
       <PageHeader
@@ -154,65 +219,27 @@ export function OwnerProfitabilityPage() {
             ) : (
               <DataTable
                 searchable={false}
-                columns={[
-                  { key: "owner_name", header: "صاحب العربية", emphasis: "name", render: (row) => row.owner_name },
-                  { key: "waybills", header: "بوالص", numeric: true, render: (row) => row.waybills },
-                  {
-                    key: "client_revenue",
-                    header: "إيراد النقل",
-                    numeric: true,
-                    render: (row) => fmtMoney(row.client_revenue),
-                  },
-                  {
-                    key: "owner_entitlement",
-                    header: "مستحق الصاحب",
-                    numeric: true,
-                    render: (row) => fmtMoney(row.owner_entitlement),
-                  },
-                  {
-                    key: "company_profit",
-                    header: "ربح الشركة",
-                    numeric: true,
-                    render: (row) => fmtMoney(row.company_profit),
-                  },
-                  {
-                    key: "margin_pct",
-                    header: "الهامش %",
-                    numeric: true,
-                    render: (row) =>
-                      `${Number(row.margin_pct).toLocaleString("en-US", {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}%`,
-                  },
-                  { key: "withholding", header: "محتجَز", numeric: true, render: (row) => fmtMoney(row.withholding) },
-                  { key: "custody", header: "عهد", numeric: true, render: (row) => fmtMoney(row.custody) },
-                  { key: "claims", header: "مطالبات", numeric: true, render: (row) => fmtMoney(row.claims) },
-                  { key: "advances", header: "دفعات مقدمة", numeric: true, render: (row) => fmtMoney(row.advances) },
-                  { key: "net_paid", header: "صافي مدفوع", numeric: true, render: (row) => fmtMoney(row.net_paid) },
-                  {
-                    key: "unsettled_waybills",
-                    header: "غير مسوّى",
-                    numeric: true,
-                    render: (row) => row.unsettled_waybills,
-                  },
-                ]}
+                columns={wide ? allColumns : columns}
+                renderDetailRow={
+                  wide
+                    ? undefined
+                    : (row) => (
+                        <div className="report-detail-row">
+                          <span><span className="muted">بوالص: </span>{String(row.waybills)}</span>
+                          <span><span className="muted">مستحق الصاحب: </span>{fmtMoney(row.owner_entitlement)}</span>
+                          <span><span className="muted">ربح الشركة: </span>{fmtMoney(row.company_profit)}</span>
+                          <span><span className="muted">الهامش: </span>{Number(row.margin_pct).toLocaleString("en-US")}%</span>
+                          <span><span className="muted">محتجَز: </span>{fmtMoney(row.withholding)}</span>
+                          <span><span className="muted">عهد: </span>{fmtMoney(row.custody)}</span>
+                          <span><span className="muted">مطالبات: </span>{fmtMoney(row.claims)}</span>
+                          <span><span className="muted">دفعات مقدمة: </span>{fmtMoney(row.advances)}</span>
+                          <span><span className="muted">غير مسوّى: </span>{String(row.unsettled_waybills)}</span>
+                        </div>
+                      )
+                }
                 rows={report.rows}
                 rowKey={(row) => row.owner_id}
-                footer={[
-                  "الإجمالي",
-                  report.totals.waybills,
-                  fmtMoney(report.totals.client_revenue),
-                  fmtMoney(report.totals.owner_entitlement),
-                  fmtMoney(report.totals.company_profit),
-                  `${Number(report.total_margin_pct).toLocaleString("en-US")}%`,
-                  fmtMoney(report.totals.withholding),
-                  fmtMoney(report.totals.custody),
-                  fmtMoney(report.totals.claims),
-                  fmtMoney(report.totals.advances),
-                  fmtMoney(report.totals.net_paid),
-                  report.totals.unsettled_waybills,
-                ]}
+                footer={wide ? allFooter : footer}
               />
             )}
 

@@ -1,68 +1,28 @@
-import { isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
+import { Children, isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-/** بصمة الإجراء: النص الظاهر + نوع العنصر + كود المعالج.
- *  المقارنة بالنص وحده كانت هتسقط إجراءين مختلفين ليهم نفس الاسم. */
-function actionSignature(node: ReactNode): string {
-  if (typeof node === "string" || typeof node === "number") return `text:${String(node).trim()}`;
-  if (Array.isArray(node)) return node.map(actionSignature).join("~");
-  if (!isValidElement(node)) return "";
-  const props = node.props as {
-    children?: ReactNode;
-    onClick?: unknown;
-    "aria-label"?: string;
-    title?: string;
-  };
-  const label = actionLabel(props.children) || props["aria-label"] || props.title || "";
-  const type =
-    typeof node.type === "string"
-      ? node.type
-      : ((node.type as { displayName?: string; name?: string }).displayName ??
-        (node.type as { name?: string }).name ??
-        "");
-  // كود المعالج كما هو مكتوب: دالتان مختلفتان بنفس النص = إجراآن مختلفان.
-  const handler = typeof props.onClick === "function" ? String(props.onClick) : "";
-  return `${label}|${type}|${handler}`;
-}
 
-/** نص الزر الظاهر — للمقارنة بين `mobileActions` و`children`. */
-function actionLabel(node: ReactNode): string {
+/** نص الزر كما يراه المستخدم — للمقارنة وإزالة التكرار. */
+function labelOfNode(node: ReactNode): string {
+  if (node == null || typeof node === "boolean") return "";
   if (typeof node === "string" || typeof node === "number") return String(node).trim();
-  if (Array.isArray(node)) return node.map(actionLabel).join(" ").trim();
-  if (isValidElement(node)) {
-    const props = node.props as { children?: ReactNode; "aria-label"?: string; title?: string };
-    return actionLabel(props.children) || props["aria-label"] || props.title || "";
-  }
+  if (Array.isArray(node)) return node.map(labelOfNode).join(" ").trim();
+  if (isValidElement(node)) return labelOfNode((node.props as { children?: ReactNode }).children);
   return "";
 }
 
-/** إجراءات `mobileActions` بعد إسقاط **المطابق تمامًا** لما في `children`
- *  (نفس النص ونفس نوع العنصر ونفس المعالج). إجراء بنفس الاسم بمعالج مختلف
- *  ما بيتشالش — الشاشة صاحبة الاسم تغيّره. */
-function withoutDuplicates(mobileActions: ReactNode, children: ReactNode): ReactNode {
-  const childSignatures = (Array.isArray(children) ? children.flat() : [children])
-    .map(actionSignature)
-    .filter(Boolean);
-  const taken = new Set(childSignatures);
-  if (!taken.size) return mobileActions;
-  const labels = new Set(
-    (Array.isArray(children) ? children.flat() : [children]).map(actionLabel).filter(Boolean),
-  );
-  const kept: ReactNode[] = [];
-  for (const node of Array.isArray(mobileActions) ? mobileActions.flat() : [mobileActions]) {
-    const signature = actionSignature(node);
-    if (signature && taken.has(signature)) continue;
-    // نفس الاسم بمعالج مختلف: الاتنين بيفضلوا، وبنحذّر المطوّر في التطوير بس —
-    // المستخدم بيشوف زرّين بنفس الاسم وواحد منهم بيعمل حاجة تانية.
-    const label = actionLabel(node);
-    if (import.meta.env.DEV && label && labels.has(label)) {
-      console.warn(
-        `RowActions: الإجراء «${label}» متكرر بمعالج مختلف في نفس القائمة — غيّر الاسم في الشاشة.`,
-      );
-    }
-    kept.push(node);
-  }
-  return kept;
+/**
+ * يمنع تكرار نفس الزر مرتين في القائمة: بعض الشاشات تبعت نفس الأزرار في
+ * mobileActions وفي children، والـFragment كان بيتعامل كعنصر واحد فما
+ * فيش مقارنة. نفكّ العناصر (Children.toArray) ونقارن النص.
+ */
+function dedupeActions(mobileActions: ReactNode, children: ReactNode): ReactNode[] {
+  const childLabels = new Set(Children.toArray(children).map(labelOfNode).filter(Boolean));
+  const mobile = Children.toArray(mobileActions).flat(Infinity) as ReactNode[];
+  return mobile.filter((node) => {
+    const label = labelOfNode(node);
+    return !label || !childLabels.has(label);
+  });
 }
 
 /** إجراءات الصف: الأساسي ظاهر افتراضيًا، ويمكن جمع كل الأزرار في «…» عند ضيق مساحة الصف. */
@@ -145,7 +105,7 @@ export function RowActions({
                 >
                   {compact && (
                     <div className="row-actions-mobile">
-                      {withoutDuplicates(mobileActions, children)}
+                      {dedupeActions(mobileActions, children)}
                       {primary}
                     </div>
                   )}

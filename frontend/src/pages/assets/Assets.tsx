@@ -693,22 +693,7 @@ export default function RegisterPage() {
                 header: "",
                 // زرّان ظاهران كانا يخرجان الجدول عن الحاوية عند 1024؛ بقوا في «…»
                 render: (a) => (
-                  <RowActions
-                    compact
-                    menuOnly
-                    mobileActions={
-                      <>
-                        <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(a.id)}>
-                          التفاصيل
-                        </Button>
-                        {canEdit && (
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(a)}>
-                            تعديل
-                          </Button>
-                        )}
-                      </>
-                    }
-                  >
+                  <RowActions compact menuOnly>
                     <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(a.id)}>
                       التفاصيل
                     </Button>

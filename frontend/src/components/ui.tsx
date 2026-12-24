@@ -219,6 +219,9 @@ function hintWidth<T>(column: DataTableColumn<T>): string | undefined {
 }
 
 function defaultWidth<T>(column: DataTableColumn<T>): string | undefined {
+  // العمود النصي مرن بطبيعته: عرض ثابت له (14rem مثلًا) يفرض عرضًا مفضّلًا
+  // أكبر من الحاجة فيدفع بقية الأعمدة خارج الحاوية عند 1024. الباقي ياخده.
+  if ((column.text || column.wrap) && column.emphasis !== "name") return undefined;
   if (column.width) return column.width;
   if (column.emphasis === "total") return "9.5rem";
   if (column.emphasis === "name") return undefined; // العمود المرن

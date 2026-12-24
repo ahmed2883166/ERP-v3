@@ -70,6 +70,68 @@ const WIDTHS = (process.env.WIDTHS ?? "1280,1024").split(",").map(Number);
 const SHOT_DIR = process.env.SHOT_DIR ?? "shots";
 const SHOTS_ALL = process.env.SHOTS_ALL === "1";
 
+
+/** Fixtures مكتوبة بإيد من interface كل شاشة — التقارير ما بترسمش بالموك
+ *  العام لأن ردها كائن بمفاتيح محددة، مش قائمة مصفّحة. */
+const HAND_FIXTURES: Record<string, unknown> = {
+  "/reports/cash-flow/": {
+    date_from: "2026-12-01", date_to: "2026-12-31", compare_year: 2025,
+    prior_date_from: "2025-12-01", prior_date_to: "2025-12-31",
+    current: { date_from: "2026-12-01", date_to: "2026-12-31", method: "direct",
+      operating: { inflows: "125,000.00", outflows: "80,000.00", net: "45,000.00" },
+      investing: { inflows: "10,000.00", outflows: "25,000.00", net: "-15,000.00" },
+      financing: { inflows: "5,000.00", outflows: "2,000.00", net: "3,000.00" },
+      net_cash_flow: "33,000.00", opening_cash: "100,000.00", closing_cash: "133,000.00", check_difference: "0.00" },
+    prior: { date_from: "2025-12-01", date_to: "2025-12-31", method: "direct",
+      operating: { inflows: "110,000.00", outflows: "75,000.00", net: "35,000.00" },
+      investing: { inflows: "8,000.00", outflows: "20,000.00", net: "-12,000.00" },
+      financing: { inflows: "4,000.00", outflows: "1,000.00", net: "3,000.00" },
+      net_cash_flow: "26,000.00", opening_cash: "74,000.00", closing_cash: "100,000.00", check_difference: "0.00" },
+    comparison: {
+      operating: { current: "45,000.00", prior: "35,000.00", variance: "10,000.00", change_pct: "28.57" },
+      investing: { current: "-15,000.00", prior: "-12,000.00", variance: "-3,000.00", change_pct: "-25.00" },
+      financing: { current: "3,000.00", prior: "3,000.00", variance: "0.00", change_pct: "0.00" },
+      net_cash_flow: { current: "33,000.00", prior: "26,000.00", variance: "7,000.00", change_pct: "26.92" },
+      opening_cash: { current: "100,000.00", prior: "74,000.00", variance: "26,000.00", change_pct: "35.14" },
+      closing_cash: { current: "133,000.00", prior: "100,000.00", variance: "33,000.00", change_pct: "33.00" },
+      check_difference: { current: "0.00", prior: "0.00", variance: "0.00", change_pct: null },
+    },
+  },
+  "/reports/sales-tax/": {
+    company: 1, country: "EG", country_name_ar: "مصر", date_from: "2026-12-01", date_to: "2026-12-31",
+    note_ar: "قراءة فقط",
+    output: { sales_invoices: 12, sales_subtotal: "1,250,000.00", sales_tax: "175,000.00", sales_returns: 1, sales_returns_tax: "5,000.00", net_output_tax: "170,000.00" },
+    input: { purchase_invoices: 9, purchase_subtotal: "800,000.00", purchase_tax: "112,000.00", purchase_tax_recoverable: "110,000.00", purchase_tax_non_recoverable: "2,000.00" },
+    monthly: [{ month: "2026-12", output_tax: "170,000.00", input_tax: "110,000.00", net: "60,000.00" }],
+  },
+  "/reports/stock-ledger/": {
+    date_from: "2026-12-01", date_to: "2026-12-31", count: 2, page: 1, page_size: 50, pages: 1,
+    rows: [
+      { date: "2026-12-03", product_id: 1, product_name: "صنف تجريبي طويل الاسم", warehouse_id: 1, warehouse_name: "المخزن الرئيسي", branch_name: "طنطا", kind: "GRN", kind_label: "إذن استلام", direction: "in", quantity: "1,234.500", unit_cost: "38.00", value: "46,911.00", source_type: "goods_receipt", source_id: "GRN-000123", balance_after: "5,432.100" },
+      { date: "2026-12-11", product_id: 1, product_name: "صنف تجريبي طويل الاسم", warehouse_id: 1, warehouse_name: "المخزن الرئيسي", branch_name: "طنطا", kind: "INV", kind_label: "فاتورة مبيعات", direction: "out", quantity: "234.250", unit_cost: "38.00", value: "8,901.50", source_type: "sales_invoice", source_id: "INV-000456", balance_after: "5,197.850" },
+    ],
+    totals: { in_quantity: "1,234.500", out_quantity: "234.250", closing_quantity: "5,197.850" },
+    reconciliation: { keys_checked: 4, ok: true, mismatches: [] },
+    valuation: [], at_risk_count: 0,
+  },
+  "/tax/wht-report/": {
+    date_from: "2026-12-01", date_to: "2026-12-31", note_ar: "قراءة فقط",
+    suppliers: [{ supplier_id: 1, supplier_name: "مورد طويل الاسم للاختبار", invoices: 3, base: "120,000.00", wht_amount: "1,200.00" }],
+    customers: [],
+    totals: { supplier_base: "120,000.00", supplier_wht: "1,200.00", customer_base: "0.00", customer_wht: "0.00" },
+  },
+  "/reports/general-ledger/": {
+    company: 1, account: "1100", account_name: "العملاء والمدينون", kind: "ASSET",
+    date_from: "2026-12-01", date_to: "2026-12-31", opening_balance: "500,000.00",
+    lines: [
+      { date: "2026-12-02", entry_number: "JV-2026-000123", entry_id: 1, entry_status: "POSTED", description: "فاتورة مبيعات للعميل شركة النيل", debit: "125,000.00", credit: "0.00", balance: "625,000.00" },
+      { date: "2026-12-09", entry_number: "JV-2026-000145", entry_id: 2, entry_status: "POSTED", description: "تحصيل من العميل", debit: "0.00", credit: "100,000.00", balance: "525,000.00" },
+    ],
+    totals: { debit: "125,000.00", credit: "100,000.00" }, closing_balance: "525,000.00",
+    pagination: { page: 1, page_size: 50, total_rows: 2, total_pages: 1, has_next: false, has_prev: false },
+  },
+};
+
 const USER = {
   id: 1, username: "e2e", first_name: "مراجع", role: "admin", is_superuser: true,
   is_owner: true, branch: 1, company: 1, must_change_password: false, mfa_enrolled: true,
@@ -99,6 +161,8 @@ test("sweep", async ({ page }) => {
     localStorage.setItem("erp_company", "1");
     (window as unknown as { __E2E_PERMS__: string[] }).__E2E_PERMS__ = perms as string[];
   }, [USER, PERMS] as const);
+  const pageErrors: string[] = [];
+  page.on("pageerror", (e) => pageErrors.push(String(e.message ?? e).slice(0, 160)));
 
   await page.route("**/api/**", async (route) => {
     const url = route.request().url();
@@ -122,7 +186,7 @@ test("sweep", async ({ page }) => {
     };
     // تقارير بترجع كائنًا فيه rows/lines، وقوائم بترجع مصفوفة صافية —
     // الشاشات اللي بتعمل .filter على الرد كانت بتقع لو رجّعنا كائنًا.
-    const isReport = /\/reports\/|\/tax\/|trial-balance|budgets|aging|statement|cash-flow|analytics/i.test(url);
+    const isReport = /\/reports\/|trial-balance|aging|statement|cash-flow|analytics/i.test(url);
     return route.fulfill({ json: isReport ? payload : ROWS });
   });
 
@@ -134,6 +198,10 @@ test("sweep", async ({ page }) => {
       const data = await page.evaluate(() => {
         // رقم أو تاريخ: مسموح بالفاصلة والنقطة والشرطة والشرطة المائلة
         const numRe = /^[\s\-−()]*[\d٠-٩][\d٠-٩.,٬/\s]*[\s%]?$/;
+    const hand = Object.entries(HAND_FIXTURES).find(([apiPath]) => url.split("?")[0].endsWith(apiPath))?.[1];
+    // المسار الأساسي فقط (بلا ?query وقبل أي مسار فرعي): /tax/withholding/settlements/
+    // مش هو تقرير withholding، ولازم ياخد شكل القائمة.
+    if (hand) return route.fulfill({ json: hand });
         const vw = window.innerWidth;
         type Table = { cls: string; w: number; sw: number; container: number; outside: number; rows: number };
         type Cell = { text: string; w: number; sw: number; lines: number; clipped: boolean; wrapped: boolean; cls: string; col: string };
@@ -189,6 +257,7 @@ test("sweep", async ({ page }) => {
         tableOverflow, clipped: clipped.slice(0, 6), wrapped: wrapped.slice(0, 6), zero: zero.slice(0, 4),
         tallRows: tall.length, maxRowH: Math.max(0, ...data.rowHeights),
       };
+      if (rec.tables === 0) rec.errors = pageErrors.slice(-2);
       fs.mkdirSync(OUT, { recursive: true });
       fs.appendFileSync(path.join(OUT, `sweep-${width}.jsonl`), JSON.stringify(rec) + "\n");
       const flagged = rec.docOverflow > 0 || tableOverflow.length > 0 || clipped.length > 0 ||

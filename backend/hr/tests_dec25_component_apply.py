@@ -10,6 +10,7 @@
 - كل تطبيق يُسجَّل في التدقيق ويُحفظ بلقطة صفوفه للطباعة والتصدير.
 """
 
+import calendar
 import datetime
 from decimal import Decimal
 
@@ -19,12 +20,16 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from audit.models import AuditLog
+from core.clock import today as clock_today
 from hr.models import ComponentApplication, EmployeeComponent, JobGrade, JobPosition, PayrollComponent
 from hr.services import apply_component_application, preview_component_application
 from hr.tests import make_company, make_user
 
 PERIOD = (2026, 12)
 NEXT = (2027, 1)
+# لا تاريخ مستقبلي ثابت: حارس الخزينة يرفض مستندًا ماليًا بتاريخ لم يأت بعد،
+# وتاريخ ثابت في ديسمبر صار «المستقبل» في ٢٤/١٢. تاريخ اليوم يمرّ في أي يوم.
+PAID_ON = clock_today()
 
 
 def make_component(company, code="APP-PCT", kind="earning", method="percent_basic", value="10", name="بدل أداء", accounts=True, payout_mode="payroll"):
@@ -317,6 +322,8 @@ class ComponentApplyTests(TestCase):
     # 15
     def test_separate_sheet_creates_no_assignment_and_no_payroll_line(self):
         """الكشف المنفصل لا يُسند ولا يدخل دورة المرتبات ولا تأميناتها."""
+        # وعاء ضريبة الكشف يُقرأ من دورة الشهر نفسها، فلا تطبيق بلا دورة.
+        self._month_cycle()
         separate = make_component(
             self.company, code="APP-SEP", name="حافز منفصل", method="fixed", value="1000", payout_mode="separate"
         )
@@ -330,6 +337,7 @@ class ComponentApplyTests(TestCase):
         self.assertEqual(application.applied_count, 3)
         # لا إسناد: المحرك لا يراه أصلًا.
         self.assertFalse(EmployeeComponent.objects.filter(component=separate).exists())
+        self._month_cycle(period=NEXT)
         self.assertEqual(preview_component_application(
             self.company, component=separate, year=NEXT[0], month=NEXT[1]
         )["excluded"], [])
@@ -338,6 +346,8 @@ class ComponentApplyTests(TestCase):
     def test_separate_sheet_payment_posts_expense_against_treasury(self):
         from treasury.models import TreasuryTransaction
 
+        # وعاء ضريبة الكشف يُقرأ من دورة الشهر نفسها، فلا تطبيق بلا دورة.
+        self._month_cycle()
         separate = make_component(
             self.company, code="APP-SEP2", name="حافز منفصل ٢", method="fixed", value="1000", payout_mode="separate"
         )
@@ -349,7 +359,7 @@ class ComponentApplyTests(TestCase):
         from hr.services import pay_component_application
 
         paid = pay_component_application(
-            application.pk, treasury_account=self.cash, actor=self.hr, payment_date=datetime.date(2026, 12, 28)
+            application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON
         )
 
         self.assertEqual(paid.status, "paid")
@@ -366,6 +376,8 @@ class ComponentApplyTests(TestCase):
     def test_separate_sheet_payment_can_be_reversed(self):
         from hr.services import cancel_component_application_payment, pay_component_application
 
+        # وعاء ضريبة الكشف يُقرأ من دورة الشهر نفسها، فلا تطبيق بلا دورة.
+        self._month_cycle()
         separate = make_component(
             self.company, code="APP-SEP3", name="حافز منفصل ٣", method="fixed", value="500", payout_mode="separate"
         )
@@ -375,7 +387,7 @@ class ComponentApplyTests(TestCase):
         self.cash.refresh_from_db()
         before = self.cash.current_balance
         pay_component_application(
-            application.pk, treasury_account=self.cash, actor=self.hr, payment_date=datetime.date(2026, 12, 28)
+            application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON
         )
 
         reverted = cancel_component_application_payment(application.pk, actor=self.hr)
@@ -403,6 +415,8 @@ class ComponentApplyTests(TestCase):
     def test_separate_sheet_cannot_be_paid_twice(self):
         from hr.services import pay_component_application
 
+        # وعاء ضريبة الكشف يُقرأ من دورة الشهر نفسها، فلا تطبيق بلا دورة.
+        self._month_cycle()
         separate = make_component(
             self.company, code="APP-SEP4", name="حافز منفصل ٤", method="fixed", value="100", payout_mode="separate"
         )
@@ -410,18 +424,20 @@ class ComponentApplyTests(TestCase):
             self.company, component=separate, year=PERIOD[0], month=PERIOD[1], actor=self.hr
         )
         pay_component_application(
-            application.pk, treasury_account=self.cash, actor=self.hr, payment_date=datetime.date(2026, 12, 28)
+            application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON
         )
 
         with self.assertRaises(ValidationError) as raised:
             pay_component_application(
-                application.pk, treasury_account=self.cash, actor=self.hr, payment_date=datetime.date(2026, 12, 29)
+                application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON
             )
 
         self.assertIn("مصروف من قبل", "؛ ".join(raised.exception.messages))
 
     # 20
     def test_separate_sheet_excludes_employees_already_on_a_previous_sheet(self):
+        # وعاء ضريبة الكشف يُقرأ من دورة الشهر نفسها، فلا تطبيق بلا دورة.
+        self._month_cycle()
         separate = make_component(
             self.company, code="APP-SEP5", name="حافز منفصل ٥", method="fixed", value="200", payout_mode="separate"
         )
@@ -439,15 +455,17 @@ class ComponentApplyTests(TestCase):
 
     # --- ضريبة الكشف المنفصل: طريقة دفع لا إعفاء (قرار أحمد ٢٤/١٢/٢٠٢٦) ---
 
-    def _month_cycle(self, taxable_base="10000"):
+    def _month_cycle(self, taxable_base="10000", period=PERIOD):
         """دورة مرتبات للشهر تحمل وعاءً ضريبيًا معروفًا — مصدر وعاء الكشف."""
         from hr.models import PayrollCycle, PayrollResult, PayrollResultLine
 
+        start = datetime.date(period[0], period[1], 1)
+        end = datetime.date(period[0], period[1], calendar.monthrange(period[0], period[1])[1])
         cycle = PayrollCycle.objects.create(
             company=self.company,
-            period_start=datetime.date(PERIOD[0], PERIOD[1], 1),
-            period_end=datetime.date(PERIOD[0], PERIOD[1], 31),
-            payment_date=datetime.date(PERIOD[0], PERIOD[1], 28),
+            period_start=start,
+            period_end=end,
+            payment_date=end,
             status=PayrollCycle.Status.CALCULATED,
         )
         for employee in (self.first, self.second, self.third):

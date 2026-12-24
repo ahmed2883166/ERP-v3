@@ -3881,11 +3881,14 @@ def apply_component_application(
             f"كل موظفي النطاق ({len(preview['excluded'])}) مستبعدون؛ لم يُطبَّق شيء: {names}"
         )
     effective_from = date.fromisoformat(preview["period"]["from"])
-    period_end = date.fromisoformat(preview["period"]["to"] or preview["period"]["from"])
+    # آخر الشهر المختار: `period["to"]` فارغة عند غياب تاريخ نهاية يدوي، وكان
+    # الرجوع للبداية يجعل إسناد «مرة واحدة» ينتهي في أول يوم فلا يراه المحرك
+    # في الدورة أبدًا — البند يُطبَّق ولا يُصرف.
+    _, month_end = _component_application_period(preview["period"]["year"], preview["period"]["month"])
     # «مرة واحدة» بلا تاريخ نهاية = آخر الشهر؛ «مستمر» بلا نهاية = مفتوح.
     effective_to = (
         date.fromisoformat(preview["period"]["to"]) if preview["period"]["to"] else None
-    ) or (period_end if mode == ComponentApplication.Mode.ONCE else None)
+    ) or (month_end if mode == ComponentApplication.Mode.ONCE else None)
     separate = component.payout_mode == "separate"
     # الكشف المنفصل لا يُنشئ إسنادًا: لا يظهر في الدورة ولا تدخله تأمينات
     # أو ضريبة مرتبات. الصرف بمستند خزينة/بنك على حساب مصروف البند.

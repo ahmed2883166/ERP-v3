@@ -366,7 +366,7 @@ export function ShipmentsPage() {
                 searchable={false}
                 rows={visible}
                 rowKey={(row) => row.id}
-                emptyText={
+                emptyMessage={
                   filtered.length === 0 && (shipments.data ?? []).length > 0
                     ? "لا توجد شحنة تطابق البحث/الفلاتر."
                     : "لا توجد شحنات بعد — أضف أول شحنة من تبويب «شحنة جديدة»."

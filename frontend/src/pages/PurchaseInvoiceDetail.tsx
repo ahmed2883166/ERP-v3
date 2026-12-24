@@ -253,48 +253,56 @@ export default function PurchaseInvoiceDetailPage() {
             {(doc.allocations ?? []).length === 0 ? (
               <p className="muted">لا يوجد سداد مسجَّل على هذه الفاتورة.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table table--compact">
-                  <thead>
-                    <tr>
-                      <th>المصدر</th>
-                      <th>الرقم</th>
-                      <th>تاريخ السداد</th>
-                      <th className="num">المبلغ</th>
-                      <th>المستند</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(doc.allocations ?? []).map((row) => {
+              <DataTable
+                tableClassName="table--mobile-cards table--compact"
+                rowKey={(row) => `${row.source}-${row.source_id}`}
+                emptyMessage="لا يوجد سداد مسجَّل على هذه الفاتورة."
+                columns={[
+                  {
+                    key: "source",
+                    header: "المصدر",
+                    width: "7rem",
+                    render: (row) => SOURCE_LABEL[row.source] ?? row.source,
+                  },
+                  { key: "number", header: "الرقم", width: "8.5rem", render: (row) => row.number || "—" },
+                  {
+                    key: "date",
+                    header: "تاريخ السداد",
+                    width: "7.5rem",
+                    render: (row) => fmtDateDMY(row.date),
+                  },
+                  {
+                    key: "amount",
+                    header: "المبلغ",
+                    align: "end",
+                    width: "8rem",
+                    emphasis: "total",
+                    render: (row) => fmtMoney(Number(row.amount)),
+                  },
+                  {
+                    key: "document",
+                    header: "المستند",
+                    text: true,
+                    render: (row) => {
                       const href = settlementLink(row);
+                      if (!href) return "—";
                       return (
-                        <tr key={`${row.source}-${row.source_id}`}>
-                          <td>{SOURCE_LABEL[row.source] ?? row.source}</td>
-                          <td className="nowrap">{row.number || "—"}</td>
-                          <td className="nowrap">{fmtDateDMY(row.date)}</td>
-                          <td className="num">{fmtMoney(Number(row.amount))}</td>
-                          <td>
-                            {href ? (
-                              <Link to={href}>
-                                {row.source === "cheque" ? `شيك ${row.number}` : `دفعة ${row.number}`}
-                              </Link>
-                            ) : (
-                              <span className="text-muted">—</span>
-                            )}
-                          </td>
-                        </tr>
+                        <Link to={href}>
+                          {row.source === "cheque" ? `شيك ${row.number}` : `دفعة ${row.number}`}
+                        </Link>
                       );
-                    })}
-                  </tbody>
-                  <tfoot>
-                    <tr>
-                      <td colSpan={3}><strong>المتبقي</strong></td>
-                      <td className="num"><strong>{fmtMoney(Number(doc.remaining_amount ?? 0))}</strong></td>
-                      <td />
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
+                    },
+                  },
+                ]}
+                rows={doc.allocations ?? []}
+                footer={[
+                  <strong key="label">المتبقي</strong>,
+                  null,
+                  null,
+                  <strong key="value">{fmtMoney(Number(doc.remaining_amount ?? 0))}</strong>,
+                  null,
+                ]}
+              />
             )}
           </DocSection>
 

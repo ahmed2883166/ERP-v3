@@ -6117,6 +6117,10 @@ def _standalone_allowance_component(decision):
         kind=PayrollComponent.Kind.EARNING,
         method=PayrollComponent.Method.FIXED,
         default_value=Decimal("0"),
+        # العلاوة دخل مرتبات خاضع (م ٩ — قانون ٩١/٢٠٠٥: كل المستحقات أيًا
+        # كانت مسمياتها). الإعفاء للمادة (١٣) وحدها وبسند، ولا ينطبق على
+        # علاوة تصرف نقدًا بلا مستندات.
+        affects_taxable_base=True,
     )
 
 

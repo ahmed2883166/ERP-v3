@@ -634,7 +634,10 @@ class PayrollComponent(CompanyScopedModel):
     # يضع العلامة على كل استحقاق جديد ويترك الإعفاء قرارًا صريحًا — انظر
     # PayrollComponentSerializer.validate. لم يُقلب افتراضي العمود حتى لا
     # تتغيّر أرقام ضريبة بنود قائمة أُنشئت بالإعفاء.
-    affects_taxable_base = models.BooleanField("خاضع لضريبة المرتبات", default=False)
+    # الافتراضي «خاضع» على مستوى الموديل أيضًا: أي إنشاء خارج الشاشة (بذور،
+    # سكربتات، migration بيانات) كان ياخد «معفى» بلا سند فينقص وعاء الضريبة
+    # بصمت. الإعفاء قرار صريح بسند مكتوب — انظر save() وclean().
+    affects_taxable_base = models.BooleanField("خاضع لضريبة المرتبات", default=True)
     # الإعفاء من ضريبة المرتبات قرار لا يُقبل بلا سند: المادة (٩) من قانون
     # ٩١/٢٠٠٥ تخضع كل المستحقات أيًا كانت مسمياتها، والمعفى محدد بالمادة
     # (١٣) — فتعطيل العلامة بلا مادة أو بند أو سبب مكتوب يُرفض عند الحفظ.
@@ -673,6 +676,29 @@ class PayrollComponent(CompanyScopedModel):
     class Meta:
         ordering = ("kind", "code")
         constraints = [models.UniqueConstraint(fields=("company", "code"), name="uq_hr_component_code")]
+
+    def save(self, *args, **kwargs):
+        """الإعفاء بلا سند مرفوض على أي مسار حفظ، لا على الـAPI وحده.
+
+        `clean()` لا تُنادى وحدها على `save()`، فأي إنشاء خارج السيريالايزر
+        (بذور، سكربتات، migration بيانات) كان يمرّ ببند معفي بلا سند فينقص
+        وعاء ضريبة كسب العمل بصمت. الفحص هنا مقصور على قاعدة الإعفاء —
+        لا full_clean، حتى لا تتحوّل كل عملية حفظ إلى تحقق كامل.
+        """
+        if (
+            self.kind == self.Kind.EARNING
+            and not self.affects_taxable_base
+            and not (self.tax_exemption_reference or "").strip()
+        ):
+            raise ValidationError(
+                {
+                    "tax_exemption_reference": (
+                        "الإعفاء من ضريبة المرتبات يحتاج سندًا مكتوبًا (مادة/بند/سبب). "
+                        "اترك البند خاضعًا للضريبة أو اكتب السند."
+                    )
+                }
+            )
+        return super().save(*args, **kwargs)
 
     def clean(self):
         super().clean()

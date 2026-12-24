@@ -1665,6 +1665,16 @@ table.table,
     border-radius: var(--radius-sm);
     background: var(--surface);
   }
+  /* خلية الإجراءات تاخد عرض الكارت كله: أزرارها (طباعة/مرفقات/…) كانت
+     بتخرج عن الشبكة عمودين فتمرّر الحاوية 8px. */
+  .table--mobile-cards:not(.table-cards) tbody td.row-actions,
+  .table--mobile-cards:not(.table-cards) tbody td:last-child {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+  }
   .table--mobile-cards:not(.table-cards) tbody td:empty { display: none; }
   .table--mobile-cards:not(.table-cards) tbody td {
     display: flex;

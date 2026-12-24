@@ -1050,6 +1050,12 @@ export interface JournalLine {
   cost_center?: number | null;
   cost_center_code?: string | null;
   cost_center_name?: string | null;
+  /** طرف السطر (عميل/مورّد): وصف السطر لا حسابه — لا يغيّر مبلغًا. */
+  customer?: number | null;
+  supplier?: number | null;
+  partner_kind?: "customer" | "supplier" | "";
+  partner_id?: number | null;
+  partner_name?: string | null;
 }
 
 export interface Journal {

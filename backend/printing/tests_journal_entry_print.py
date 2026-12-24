@@ -40,13 +40,17 @@ def branch():
     return SimpleNamespace(name="الفرع الرئيسي", address="شارع البحر", phone="040-111-2222")
 
 
-def line(code, name, debit="0", credit="0", description="", center=None):
+def line(code, name, debit="0", credit="0", description="", center=None, partner=""):
     return SimpleNamespace(
         account=SimpleNamespace(code=code, name=name),
         debit=Decimal(debit),
         credit=Decimal(credit),
         cost_center=center,
         description=description,
+        # الجدول الحقيقي بيعرض اسم طرف السطر من `JournalLine.partner_name`
+        # (خاصية على الموديل). البديل الوهمي لازم يحمل نفس الخاصية، وإلا
+        # بقى الورقة بتقرأ خاصية مش موجودة.
+        partner_name=partner,
     )
 
 

@@ -105,9 +105,17 @@ export function JournalEntryDetail({
                 header: "الحساب",
                 emphasis: "name",
                 render: (line) => `${line.account_code ? `${line.account_code} — ` : ""}${line.account_name ?? line.account ?? "—"}`,
-                secondary: (line) => (line.cost_center_name ?? line.cost_center_code)
-                  ? `مركز التكلفة: ${line.cost_center_name ?? line.cost_center_code}`
-                  : "",
+                // السطر يحمل طرفه (عميل/مورّد) ومركز تكلفته: يُعرضان
+                // سطرًا ثانيًا تحت الحساب، فلا عمود جديد يضيق الجدول.
+                secondary: (line) =>
+                  [
+                    line.partner_name ? `الطرف: ${line.partner_name}` : "",
+                    line.cost_center_name || line.cost_center_code
+                      ? `مركز التكلفة: ${line.cost_center_name ?? line.cost_center_code}`
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · "),
               },
               {
                 key: "debit",

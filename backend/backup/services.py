@@ -473,14 +473,16 @@ def _harden_private_path(path, mode):
         if not icacls.exists():
             return
         target = Path(path)
-        # SID الخاص بمجموعة Administrators بدل اسمها: يعمل على أي لغة ويندوز.
-        grants = ["SYSTEM:(F)", "*S-1-5-32-544:(F)"]
-        identity = (os.environ.get("USERNAME") or "").strip()
-        if identity:
-            grants.append(f"{identity}:(F)")
+        # كل الأطراف بالـSID لا بالاسم: SYSTEM، ومجموعة Administrators
+        # (*S-1-5-32-544)، والمالك (*S-1-3-4 «OWNER RIGHTS») — تعمل على أي
+        # لغة ويندوز وبلا الحاجة لمعرفة اسم الحساب.
+        grants = ["SYSTEM:(F)", "*S-1-5-32-544:(F)", "*S-1-3-4:(F)"]
         if target.is_dir():
             grants = [grant.replace(":(F)", ":(OI)(CI)F") for grant in grants]
-        args = [str(icacls), str(target), "/inheritance:r", "/grant:r", *grants]
+        # المنح قبل قطع الوراثة: لو فشل المنح بعد إزالة الوراثة يبقى الملف
+        # بلا وصول ويحتاج أخذ ملكية. بهذا الترتيب يبقى وصول المالك قائمًا
+        # في كل الأحوال، وفشل قطع الوراثة يترك ACL أوسع (وهو المقبول).
+        args = [str(icacls), str(target), "/grant:r", *grants, "/inheritance:r"]
         result = subprocess.run(args, capture_output=True, text=True, timeout=30, check=False)
         if result.returncode != 0:
             logger.warning(

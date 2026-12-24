@@ -63,6 +63,11 @@ class WindowsBackupAclTests(SimpleTestCase):
             self.assertIn("/grant:r", args)
             self.assertIn("SYSTEM:(OI)(CI)F", args)
             self.assertIn("*S-1-5-32-544:(OI)(CI)F", args)
+            # المالك بالـSID: لا اسم حساب ولا لغة ويندوز تفرق.
+            self.assertIn("*S-1-3-4:(OI)(CI)F", args)
+            # المنح قبل قطع الوراثة: فشل قطع الوراثة يترك ACL أوسع، أما فشل
+            # المنح بعد القطع فيترك الملف بلا وصول ويحتاج أخذ ملكية.
+            self.assertLess(args.index("/grant:r"), args.index("/inheritance:r"))
             self.assertFalse(run.call_args[1].get("shell", False))
 
     def test_windows_file_gets_plain_acl(self):
@@ -79,6 +84,7 @@ class WindowsBackupAclTests(SimpleTestCase):
                 services._harden_private_path(target, 0o600)
             args = run.call_args[0][0]
             self.assertIn("SYSTEM:(F)", args)
+            self.assertIn("*S-1-3-4:(F)", args)
             self.assertNotIn("SYSTEM:(OI)(CI)F", args)
 
     def test_windows_icacls_failure_only_warns(self):

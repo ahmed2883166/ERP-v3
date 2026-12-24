@@ -1078,6 +1078,13 @@ class EmployeeLoan(models.Model):
         choices=Status.choices,
         default=Status.ACTIVE,
     )
+    # تجميد الخصم من المرتب (٢٤ ديسمبر): الموظف يسدد السلفة خارج المرتب،
+    # فالمرتب ما يخصمهاش. التجميد ليس حالة سلفة (السلفة تبقى نشطة ورصيدها
+    # قائم في الدفتر) — علامة مستقلة تُقرأ في دورة المرتب وحدها.
+    is_frozen = models.BooleanField("تجميد الخصم من المرتب", default=False)
+    frozen_at = models.DateField("تاريخ التجميد", null=True, blank=True)
+    frozen_reason = models.CharField("سبب التجميد", max_length=255, blank=True)
+    unfrozen_at = models.DateField("تاريخ فك التجميد", null=True, blank=True)
     notes = models.TextField("ملاحظات", blank=True)
 
     class Meta:
@@ -1125,9 +1132,78 @@ class LoanInstallment(models.Model):
         on_delete=models.PROTECT,
         related_name="loan_installments",
     )
+    # تعديل قسط **دورة واحدة** («هدفع الشهر دا كذا»): يخص القسط وحده ولا
+    # يغيّر جدول السلفة. الأساس هو amount، والاستثناء override_amount.
+    override_amount = models.DecimalField(
+        "مبلغ القسط لهذه الدورة", max_digits=18, decimal_places=4, null=True, blank=True
+    )
+    override_reason = models.CharField("سبب تعديل القسط", max_length=255, blank=True)
+    override_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="loan_installment_overrides",
+    )
+    override_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ("due_date",)
+
+    @property
+    def effective_amount(self):
+        """المبلغ المستحق على هذا القسط: تعديل الدورة إن وُجد وإلا الأصل."""
+        return self.override_amount if self.override_amount is not None else self.amount
+
+
+class LoanRepayment(models.Model):
+    """سداد مباشر لسلفة موظف خارج المرتب (خزينة/بنك).
+
+    حركة قبض تقفل جزءًا من رصيد السلفة (1150) لا إيرادًا، وتُوزَّع على
+    أقساط السلفة الأقدم فالأحدث. عكسها يعيد الرصيد والأقساط كما كانا،
+    فحركة الخزينة لا تُعكس من شاشة الخزينة وحدها.
+    """
+
+    loan = models.ForeignKey(EmployeeLoan, on_delete=models.PROTECT, related_name="repayments")
+    amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=4)
+    payment_date = models.DateField("تاريخ السداد")
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="employee_loan_repayment",
+    )
+    # وجود هذا الحقل يجعل حركة السداد «حركة مستند» في بوابة الخزينة:
+    # تُعكس من شاشة السلفة لا من الخزينة، فالمستند وحركته وقيده معًا.
+    reversal_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="reversed_employee_loan_repayment",
+    )
+    reversed_at = models.DateTimeField(null=True, blank=True)
+    # توزيع السداد على الأقساط [{installment_id, amount}] — العكس يحتاجه
+    # ليردّ كل قسط بالضبط ما دفعه هذا السداد، لا ما دفعه غيره.
+    allocation = models.JSONField("توزيع السداد على الأقساط", default=list, blank=True)
+    notes = models.CharField("ملاحظات", max_length=255, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="employee_loan_repayments",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("payment_date", "id")
+
+    def clean(self):
+        super().clean()
+        if self.amount is not None and self.amount <= 0:
+            raise ValidationError("مبلغ السداد يجب أن يكون أكبر من صفر.")
 
 
 class TaxTable(models.Model):

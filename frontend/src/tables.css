@@ -1960,3 +1960,27 @@ table.table,
 .table td select,
 .table td .cell-select,
 .table td .linked-grid select { height: 28px; padding-block: 0.15rem; font-size: 0.78rem; }
+
+/* ---------- وضع «عرض كل الأعمدة» في التقارير الكثيفة ---------- */
+.table-wide-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.5rem;
+}
+.table-wrap--wide {
+  /* التمرير هنا مقصود ومعلَّم بجانب الزر، ومحدود بالجدول نفسه */
+  overflow-x: auto;
+}
+.table-wrap--wide .table {
+  width: max-content;
+  min-width: 100%;
+}
+.report-detail-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text);
+}

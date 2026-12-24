@@ -436,24 +436,35 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         test: (m) => ["/hr/attendance", "/hr/leave", "/integrations/fingerprint"].includes(m.path),
       },
       {
-        // مجموعة واحدة باسم أحمد: احتساب المرتبات · احتساب المكافآت ·
-        // التقارير (القسائم والزيادات وتسويات نهاية الخدمة). أنواع المكافآت
-        // في «القواعد» مع باقي ما يُبنى عليه الحساب.
+        // مجموعة واحدة باسم أحمد، وجوّاها ثلاثة تابات: احتساب المرتبات ·
+        // احتساب المكافآت · التقارير. أنواع المكافآت في «القواعد» مع باقي ما
+        // يُبنى عليه الحساب.
         key: "hr-payroll",
         label: "احتساب المكافآت والمرتبات",
-        test: (m) =>
-          [
-            "/hr/payroll",
-            "/hr/bonus-runs",
-            "/hr/payslips",
-            "/hr/salary-increases",
-            "/hr/end-of-service",
-          ].includes(m.path),
+        test: () => false,
+        children: [
+          {
+            key: "hr-payroll-run",
+            label: "احتساب المرتبات",
+            test: (m) => m.path === "/hr/payroll",
+          },
+          {
+            key: "hr-bonus-run",
+            label: "احتساب المكافآت",
+            test: (m) => m.path === "/hr/bonus-runs",
+          },
+          {
+            // تقارير المرتبات وتقارير المكافآت في تاب واحد.
+            key: "hr-payroll-reports",
+            label: "التقارير",
+            test: (m) => ["/hr/payslips", "/hr/end-of-service"].includes(m.path),
+          },
+        ],
       },
       {
         // «القواعد»: كل ما يُبنى عليه حساب المرتب — قواعد المرتبات والضرائب
-        // والتأمينات، وبنود المرتب وإسنادها، والسلف، وسياسة الإجازات، وأنواع
-        // المكافآت. العلاوات والجزاءات تُضاف هنا لو اتعملت شاشاتها.
+        // والتأمينات، وبنود المرتب وإسنادها والاستقطاعات (تاب واحد)، والسلف،
+        // وسياسة الإجازات، وأنواع المكافآت، والعلاوات، والجزاءات.
         key: "hr-rules",
         label: "القواعد",
         test: (m) =>
@@ -463,12 +474,28 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/hr/insurance",
             "/hr/payroll-components",
             "/hr/payroll-components/assign",
+            "/hr/deduction-rules",
             "/hr/loans",
             "/hr/leave-policy",
+            // «قواعد الحافز والمكافآت» = شاشة أنواع المكافآت.
             "/hr/bonus-types",
-            // الجزاءات والخصومات استقطاع: قاعدته تُبنى عليها المرتب.
+            // «العلاوات» = شاشة زيادات الرواتب.
+            "/hr/salary-increases",
             "/hr/disciplinary",
           ].includes(m.path),
+        children: [
+          {
+            // بند واحد يجمع بنود المرتب والاستحقاقات والاستقطاعات.
+            key: "hr-pay-items",
+            label: "بنود المرتب والاستحقاقات والاستقطاعات",
+            test: (m) =>
+              [
+                "/hr/payroll-components",
+                "/hr/payroll-components/assign",
+                "/hr/deduction-rules",
+              ].includes(m.path),
+          },
+        ],
       },
       {
         // التسويات والتقريران الماليان للمرتبات: هنا لا في «المرتبات» ولا في
@@ -573,45 +600,41 @@ export function flattenNavItems(groups: NavGroup[]): MenuItem[] {
   return out;
 }
 
+/** هل يطابق البند هذا التعريف أو أيًّا من تعريفات أبنائه (بأي عمق)؟ */
+function matchesNavDef(def: NavGroupDef, menu: MenuItem): boolean {
+  return def.test(menu) || (def.children ?? []).some((child) => matchesNavDef(child, menu));
+}
+
+/** يبني مجموعة (وأبناءها بأي عمق) من مرشّحيها؛ كل بند يدخل أول مجموعة
+ *  فرعية تطابقه، وما لا يطابق أيًّا منها يبقى بندًا مباشرًا في المجموعة. */
+function buildNavGroup(def: NavGroupDef, candidates: MenuItem[], taken: Set<string>): NavGroup {
+  const childGroups: NavGroup[] = [];
+  for (const child of def.children ?? []) {
+    const items = candidates.filter((m) => !taken.has(m.path) && matchesNavDef(child, m));
+    if (items.length === 0) continue;
+    childGroups.push(buildNavGroup(child, items, taken));
+  }
+  const own = candidates.filter((m) => !taken.has(m.path));
+  for (const item of own) taken.add(item.path);
+  const group: NavGroup = { key: def.key, label: def.label, items: own };
+  if (childGroups.length > 0) group.children = childGroups;
+  if (def.bottom) group.bottom = true;
+  return group;
+}
+
 /** يجمّع القوائم حسب NAV_GROUP_DEFS؛ لوحة التحكم ("/") خارج المجموعات
  *  لأنها رابط ثابت أعلى القائمة. أي عنصر لا يطابق تعريفًا يذهب لمجموعة "أخرى". */
 export function groupMenus(menus: MenuItem[]): NavGroup[] {
   const groups: NavGroup[] = [];
   const used = new Set<string>();
   for (const def of NAV_GROUP_DEFS) {
-    // مجموعة حاوية (بلا بنود مباشرة): مرشّحوها هم بنود أبنائها.
     const candidates = menus.filter(
-      (m) =>
-        m.path !== "/" &&
-        !used.has(m.path) &&
-        (def.test(m) || (def.children ?? []).some((child) => child.test(m))),
+      (m) => m.path !== "/" && !used.has(m.path) && matchesNavDef(def, m),
     );
     if (candidates.length === 0) continue;
-    if (def.children && def.children.length > 0) {
-      // مجموعات فرعية: كل عنصر يدخل أول مجموعة فرعية تطابقه.
-      const childGroups: NavGroup[] = [];
-      const taken = new Set<string>();
-      for (const child of def.children) {
-        const items = candidates.filter(
-          (m) => !taken.has(m.path) && child.test(m),
-        );
-        if (items.length === 0) continue;
-        childGroups.push({ key: child.key, label: child.label, items });
-        for (const item of items) taken.add(item.path);
-      }
-      if (childGroups.length === 0) continue;
-      groups.push({
-        key: def.key,
-        label: def.label,
-        items: [],
-        children: childGroups,
-        bottom: def.bottom,
-      });
-      for (const item of candidates) used.add(item.path);
-      continue;
-    }
-    groups.push({ key: def.key, label: def.label, items: candidates, bottom: def.bottom });
-    for (const item of candidates) used.add(item.path);
+    const group = buildNavGroup(def, candidates, used);
+    if (group.items.length === 0 && (group.children ?? []).length === 0) continue;
+    groups.push(group);
   }
   const rest = menus.filter((m) => m.path !== "/" && !used.has(m.path));
   if (rest.length > 0) groups.push({ key: "other", label: "أخرى", items: rest });
@@ -630,26 +653,45 @@ function normalizeNavSearch(value: string): string {
 
 /** بحث القائمة الجانبية داخل العناصر الظاهرة أصلًا بعد تصفية الصلاحيات.
  *  مطابقة اسم المجموعة تُظهر كل عناصرها، ومطابقة عنصر تُظهره وحده. */
+function filterNavGroup(
+  group: NavGroup,
+  matches: (label: string) => boolean,
+): NavGroup | null {
+  if (matches(group.label)) return group;
+  const items = group.items.filter((item) => matches(item.label_ar));
+  const children = (group.children ?? [])
+    .map((child) => filterNavGroup(child, matches))
+    .filter((child): child is NavGroup => child !== null);
+  if (items.length === 0 && children.length === 0) return null;
+  // children تُضاف فقط عند وجودها حتى لا يتغير شكل النتيجة بلا داعٍ.
+  return children.length > 0 ? { ...group, items, children } : { ...group, items };
+}
+
 export function filterNavGroups(groups: NavGroup[], query: string): NavGroup[] {
   const needle = normalizeNavSearch(query);
   if (!needle) return groups;
   const matches = (label: string) => normalizeNavSearch(label).includes(needle);
-  return groups.flatMap((group) => {
-    if (matches(group.label)) return [group];
-    const items = group.items.filter((item) => matches(item.label_ar));
-    // البحث كان يتجاهل المجموعات الفرعية (children) فصفحات الموارد البشرية
-    // وغيرها لا تظهر في نتائج بحث القائمة إطلاقًا.
-    const children = (group.children ?? [])
-      .map((child) => {
-        if (matches(child.label)) return child;
-        const childItems = child.items.filter((item) => matches(item.label_ar));
-        return childItems.length > 0 ? { ...child, items: childItems } : null;
-      })
-      .filter((child): child is NavGroup => child !== null);
-    if (items.length === 0 && children.length === 0) return [];
-    // children تُضاف فقط عند وجودها حتى لا يتغير شكل النتيجة بلا داعٍ.
-    return [children.length > 0 ? { ...group, items, children } : { ...group, items }];
-  });
+  return groups
+    .map((group) => filterNavGroup(group, matches))
+    .filter((group): group is NavGroup => group !== null);
+}
+
+/** مفاتيح المجموعات التي يجب فتحها للوصول إلى الصفحة الحالية (بأي عمق). */
+export function openKeysForPath(groups: NavGroup[], pathname: string): string[] {
+  const walk = (group: NavGroup, trail: string[]): string[] | null => {
+    const keys = [...trail, group.key];
+    if (group.items.some((item) => item.path === pathname)) return keys;
+    for (const child of group.children ?? []) {
+      const found = walk(child, keys);
+      if (found) return found;
+    }
+    return null;
+  };
+  for (const group of groups) {
+    const found = walk(group, []);
+    if (found) return found;
+  }
+  return [];
 }
 
 export function navSearchMatches(label: string, query: string): boolean {

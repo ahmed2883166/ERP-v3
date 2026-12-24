@@ -32,8 +32,10 @@ import {
   KNOWN_ROUTES,
   moduleForPath,
   navSearchMatches,
+  openKeysForPath,
   pathNeedsViewPayroll,
   shouldShowMenusSkeleton,
+  type NavGroup,
 } from "./nav";
 import DashboardPage from "./pages/Dashboard";
 const InvoicesPage = lazy(() => import("./pages/Invoices"));
@@ -532,6 +534,71 @@ function DeniedNotice() {
   );
 }
 
+/** تابعات القائمة الجانبية بأي عمق: كل تاب يُفتح/يُغلق بنفسه، وبداخله
+ *  بنوده ثم تاباته الفرعية (مثل «احتساب المكافآت والمرتبات» ← «التقارير»).
+ *  الإزاحة تزيد مع العمق حتى يبان التسلسل من غير ما يتغير الثيم. */
+function NavSubGroups({
+  groups,
+  openGroups,
+  searching,
+  onToggle,
+  onNavigate,
+  depth = 1,
+}: {
+  groups: NavGroup[];
+  openGroups: Record<string, boolean>;
+  searching: boolean;
+  onToggle: (key: string) => void;
+  onNavigate: () => void;
+  depth?: number;
+}) {
+  return (
+    <>
+      {groups.map((child) => {
+        const open = searching || !!openGroups[child.key];
+        return (
+          <div
+            key={child.key}
+            className="nav-subgroup"
+            data-depth={depth}
+            style={depth > 1 ? { paddingInlineStart: `${(depth - 1) * 0.7}rem` } : undefined}
+          >
+            <button
+              type="button"
+              className="nav-subgroup-toggle"
+              data-subgroup={child.key}
+              aria-expanded={open}
+              onClick={() => onToggle(child.key)}
+            >
+              <span>{child.label}</span>
+              <span className={`caret${open ? " open" : ""}`}>▾</span>
+            </button>
+            {open && (
+              <div className="nav-subgroup-items">
+                {child.items.map((m) => (
+                  <NavLink key={m.key} to={m.path} onClick={onNavigate}>
+                    {m.label_ar}
+                  </NavLink>
+                ))}
+                {child.children && child.children.length > 0 && (
+                  <NavSubGroups
+                    groups={child.children}
+                    openGroups={openGroups}
+                    searching={searching}
+                    onToggle={onToggle}
+                    onNavigate={onNavigate}
+                    depth={depth + 1}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
 function Shell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
   const { hasPerm, roles } = usePermissions();
@@ -661,22 +728,14 @@ function Shell({ children }: { children: ReactNode }) {
   }, [openGroups]);
 
   useEffect(() => {
-    const active = groups.find(
-      (g) =>
-        g.items.some((it) => it.path === location.pathname) ||
-        (g.children ?? []).some((c) =>
-          c.items.some((it) => it.path === location.pathname),
-        ),
-    );
-    if (active) {
-      const activeChild = (active.children ?? []).find((c) =>
-        c.items.some((it) => it.path === location.pathname),
-      );
-      // قسم الصفحة الحالية وحده يبقى مفتوحًا؛ أي قسم آخر يُغلق تلقائيًا
-      // فلا تتكدس القائمة الطويلة مفتوحة أمام المستخدم.
+    // سلسلة الأقسام المفتوحة حتى الصفحة الحالية — بأي عمق (القسم ثم تاباته
+    // الفرعية). قسم الصفحة الحالية وحده يبقى مفتوحًا؛ أي قسم آخر يُغلق
+    // تلقائيًا فلا تتكدس القائمة الطويلة مفتوحة أمام المستخدم.
+    const chain = openKeysForPath(groups, location.pathname);
+    if (chain.length > 0) {
       setOpenGroups(() => {
-        const next: Record<string, boolean> = { [active.key]: true };
-        if (activeChild) next[activeChild.key] = true;
+        const next: Record<string, boolean> = {};
+        for (const key of chain) next[key] = true;
         return next;
       });
     }
@@ -898,35 +957,15 @@ function Shell({ children }: { children: ReactNode }) {
                           {m.label_ar}
                         </NavLink>
                       ))}
-                      {(g.children ?? []).map((child) => {
-                        const childOpen = searchingNav || !!openGroups[child.key];
-                        return (
-                          <div key={child.key} className="nav-subgroup">
-                            <button
-                              type="button"
-                              className="nav-subgroup-toggle"
-                              aria-expanded={childOpen}
-                              onClick={() => toggleGroup(child.key)}
-                            >
-                              <span>{child.label}</span>
-                              <span className={`caret${childOpen ? " open" : ""}`}>▾</span>
-                            </button>
-                            {childOpen && (
-                              <div className="nav-subgroup-items">
-                                {child.items.map((m) => (
-                                  <NavLink
-                                    key={m.key}
-                                    to={m.path}
-                                    onClick={() => setSidebarOpen(false)}
-                                  >
-                                    {m.label_ar}
-                                  </NavLink>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                      {g.children && (
+                        <NavSubGroups
+                          groups={g.children}
+                          openGroups={openGroups}
+                          searching={searchingNav}
+                          onToggle={toggleGroup}
+                          onNavigate={() => setSidebarOpen(false)}
+                        />
+                      )}
                     </div>
                   )}
                 </div>

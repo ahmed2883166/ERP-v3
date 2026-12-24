@@ -343,14 +343,16 @@
 
 /* شبكة حقول فاتورة البيع بعد إضافة PO/البائع/المخزن */
 .invoice-fields-grid:not(.purchase-invoice-fields) {
+  /* ٦ صفوف بدل ٧: مرجع أمر الشراء وقائمة الأسعار نزلوا قسم «بيانات اختيارية»
+     المطوي، فاتوفّر صف كامل. كل الحقول المحاسبية (العميل/الفرع/التاريخ/طريقة
+     الدفع/العملة/الاستحقاق/مركز التكلفة/المخزن/الخصم/الخزينة) لسه ظاهرة. */
   grid-template-areas:
     "branch customer date"
     "payment currency due"
-    "po salesman price-list"
-    "warehouse cost-center withholding"
+    "salesman cost-center withholding"
+    "warehouse treasury treasury"
     "customer-discount-percent customer-discount-fixed customer-discount-note"
-    "customer-meta customer-meta customer-meta"
-    "treasury treasury treasury";
+    "customer-meta customer-meta customer-meta";
 }
 /* مناطق حقول فاتورة البيع فقط — كانت تتسرب إلى شبكة فاتورة الشراء فتنهار */
 .invoice-fields-grid:not(.purchase-invoice-fields) .invoice-field-po { grid-area: po; }
@@ -360,3 +362,15 @@
 @media (max-width: 700px) {
   .invoice-fields-grid:not(.purchase-invoice-fields) { grid-template-areas: none; }
 }
+
+/* ---------- تقصير صفحة الفاتورة على الشاشات الضيقة ----------
+   شكوى أحمد: «شاشة الفواتير طويلة أوى». القواعد هنا لأن shape.css يُحمَّل
+   بعد invoice-layout.css، فقواعد الحشو فيه هي اللي كانت بتغلب. */
+@media (max-width: 1200px) {
+  .invoice-form > .card { padding: 0.8rem 0.9rem; margin-bottom: 0.7rem; }
+  .invoice-customer-strip { padding: 0.45rem 0.7rem; }
+  .invoice-fields-grid .field > small { font-size: 0.68rem; line-height: 1.2; }
+  .invoice-fields-grid { gap: 0.4rem 0.8rem; align-items: start; }
+}
+/* كل صف ياخد ارتفاع محتواه بدل ما يتمدّد لطول أطول صف في الشبكة. */
+.invoice-fields-grid { align-items: start; }

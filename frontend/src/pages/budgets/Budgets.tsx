@@ -307,6 +307,14 @@ export function BudgetsPage() {
     return [...map.values()];
   }, [lines.data]);
 
+  // نافذة الأشهر المعروضة في الشبكة: ٤ أشهر في المرة بدل ١٢ عمودًا.
+  // الشاشة 1024 تعطي ~666px للجدول؛ ١٢ شهرًا + الحساب + الإجمالي = 1904px
+  // تمرير أفقي. الشبكة بطبيعتها عريضة، فالحل تقليل الأعمدة الظاهرة مع
+  // تنقّل بين الأشهر — والبيانات والحفظ كما هي لكل السنة.
+  const GRID_WINDOW = 4;
+  const [windowStart, setWindowStart] = useState(1);
+  const visibleMonths = FY_MONTHS.slice(windowStart - 1, windowStart - 1 + GRID_WINDOW);
+
   const setAmount = (account: number, month: number, value: string) => {
     setAmounts((a) => ({ ...a, [`${account}:${month}`]: value }));
   };
@@ -473,24 +481,25 @@ export function BudgetsPage() {
                       <thead>
                         <tr>
                           <th>الحساب</th>
-                          {FY_MONTHS.map((m) => (
+                          {visibleMonths.map((m) => (
                             <th key={m}>{monthLabel(fy, m)}</th>
                           ))}
-                          <th className="num">الإجمالي</th>
+                          <th className="num">إجمالي السنة</th>
                         </tr>
                       </thead>
                       <tbody>
                         {allRows.map((g) => (
                           <tr key={g.account.account}>
-                            <td>
+                            <td className="name" style={{ maxWidth: "11rem" }}>
                               {g.account.account_code} — {g.account.account_name}
                             </td>
-                            {FY_MONTHS.map((m) => (
+                            {visibleMonths.map((m) => (
                               <td key={m} className="num">
                                 <input
                                   type="number"
                                   min="0"
                                   step="0.01"
+                                  style={{ width: "4.25rem", paddingInline: "0.3rem", textAlign: "center" }}
                                   value={getAmount(g.account.account, m)}
                                   onChange={(e) =>
                                     setAmount(g.account.account, m, e.target.value)
@@ -513,9 +522,32 @@ export function BudgetsPage() {
                     </table>
                   </div>
                 )}
+                <div className="form-actions" style={{ justifyContent: "flex-start", gap: "0.5rem" }}>
+                  <Button
+                    plain
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    disabled={windowStart <= 1}
+                    onClick={() => setWindowStart(Math.max(1, windowStart - GRID_WINDOW))}
+                  >
+                    ‹ الأشهر السابقة
+                  </Button>
+                  <span className="muted small">
+                    الأشهر {windowStart}–{Math.min(12, windowStart + GRID_WINDOW - 1)} من ١٢
+                  </span>
+                  <Button
+                    plain
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    disabled={windowStart + GRID_WINDOW > 12}
+                    onClick={() => setWindowStart(Math.min(12 - GRID_WINDOW + 1, windowStart + GRID_WINDOW))}
+                  >
+                    الأشهر التالية ›
+                  </Button>
+                </div>
                 <p className="muted">
-                  الشبكة تمتد أفقيًا لبقية أشهر السنة — عمود الحساب يبقى ثابتًا
-                  أثناء السحب.
+                  الشبكة تعرض ٤ أشهر في المرة (تنقّل بالأزرار فوق) — عمود الحساب
+                  ثابت، وعمود «إجمالي السنة» يجمع الاثني عشر شهرًا كلها.
                 </p>
                 {formError && <ErrorBox message={formError} />}
                 <div className="form-actions">

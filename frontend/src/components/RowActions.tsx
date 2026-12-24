@@ -44,7 +44,12 @@ export function RowActions({
     };
   }, [open]);
 
-  const hasMenu = Boolean(children) || (compact && Boolean(primary || mobileActions));
+  // في وضع «كل الإجراءات في ⋯» القائمة لازم تفتح حتى لو مفيش children
+  // (بعض الشاشات بتبعت primary + mobileActions بس).
+  const hasMenu =
+    Boolean(children) ||
+    (compact && Boolean(primary || mobileActions)) ||
+    (menuOnly && Boolean(primary || mobileActions));
 
   return (
     <div className={`row-actions-menu${compact ? " row-actions-menu--compact" : ""}${menuOnly ? " row-actions-menu--only" : ""}`} ref={box}>
@@ -74,7 +79,14 @@ export function RowActions({
                   style={{ position: "fixed", top: pos.top, left: pos.left, right: "auto" }}
                   onClick={() => setOpen(false)}
                 >
-                  {compact && <div className="row-actions-mobile">{mobileActions}{primary}</div>}
+                  {/* بند واحد لكل إجراء: لو فيه children منعرضهم هم بس. الشاشة
+                      اللي بتبعت الاتنين كانت القائمة فيها بندين متطابقين. */}
+                  {compact && !children && (
+                    <div className="row-actions-mobile">
+                      {mobileActions}
+                      {primary}
+                    </div>
+                  )}
                   {children}
                 </div>,
                 document.body,

@@ -967,14 +967,6 @@ export default function EmployeesPage() {
               rows={pageRows}
               rowKey={(emp) => emp.id}
               rowClassName={(emp) => (selected?.id === emp.id ? "row-selected" : undefined)}
-              renderDetailRow={(emp) => (
-                <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
-                  <span>الفرع: <strong>{emp.branch_name || "—"}</strong></span>
-                  {canViewPayroll && (
-                    <span>الراتب الأساسي: <strong>{fmtMoney(emp.basic_salary)}</strong></span>
-                  )}
-                </div>
-              )}
               emptyMessage={
                 statusFilter || debouncedSearch
                   ? "لا يوجد موظفون مطابقون لهذا الفلتر."
@@ -1396,7 +1388,7 @@ export function EmployeeExtras({
             { key: "c3", header: "المستخدم", numeric: true, render: (r) => `${r.used} يوم` },
             { key: "c4", header: "المتبقي", numeric: true, render: (r) => `${r.remaining} يوم` },
           ]}
-          rows={Object.entries(balance.data.balances).map(([kind, b]) => ({ kind, ...b }))}
+          rows={Object.entries(balance.data.balances ?? {}).map(([kind, b]) => ({ kind, ...b }))}
           rowKey={(r) => r.kind}
           tableClassName="table--mobile-cards"
         />

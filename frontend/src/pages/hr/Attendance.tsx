@@ -69,6 +69,8 @@ function today(): string {
 export default function AttendancePage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("hr:create");
   const canDelete = hasPerm("hr:delete");
   const canEdit = hasPerm("hr:edit");
@@ -351,17 +353,27 @@ export default function AttendancePage() {
                         حذف
                       </Button>
                     )}
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                    >
+                      {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
                   </RowActions>
                 ),
               },
                      ]}
             rows={rows}
-        renderDetailRow={(r) => (
+        renderDetailRow={(r) =>
+          expandedId === r.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>تأخير (دقيقة): <strong>{fmtHours(r.late_minutes)}</strong></span>
             <span>جمعة: <strong>{r.friday_worked ? "نعم" : "لا"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
             rowKey={(r) => r.id}
             emptyMessage="لا توجد سجلات مطابقة للفلاتر."
   tableClassName="table--mobile-cards"

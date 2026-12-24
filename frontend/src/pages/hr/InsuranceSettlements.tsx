@@ -12,7 +12,8 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+import { RowActions } from "../../components/RowActions";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink,
   DataTable,
 } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
@@ -69,6 +70,8 @@ const STATUS_LABEL: Record<string, string> = {
 export default function InsuranceSettlementsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canPost = hasPerm("hr:post");
   const canReverse = hasPerm("hr:reverse");
   const companyId = companyIdOf(user);
@@ -251,8 +254,22 @@ export default function InsuranceSettlementsPage() {
                       key: "c8",
                       header: "الحالة",
                       render: (document) => (
-                        <span className={`badge bg-${document.status === "PAID" ? "success" : document.status === "CANCELLED" ? "secondary" : "warning"}`}>
-                          {labelOfStatus(STATUS_LABEL, document.status)}
+                        // شارة موحّدة مع باقي الشاشات: بادج بعرض المحتوى — الشارة
+                        // القديمة كانت بتتمدد بعرض الكارت كله في وضع الكروت.
+                        // الشارة بعرض المحتوى في وضع الكروت (align-self) — بدونها
+                        // كانت تتمدد بعرض الكارت كله كشريط.
+                        <span style={{ alignSelf: "flex-start" }}>
+                          <StatusBadge
+                            tone={
+                              document.status === "PAID"
+                                ? "green"
+                                : document.status === "CANCELLED"
+                                  ? "grey"
+                                  : "amber"
+                            }
+                          >
+                            {labelOfStatus(STATUS_LABEL, document.status)}
+                          </StatusBadge>
                         </span>
                       ),
                     },
@@ -261,26 +278,37 @@ export default function InsuranceSettlementsPage() {
                       header: "",
                       className: "nowrap",
                       render: (document) => (
-                        <>{canPost && (document.status === "DRAFT" || document.status === "PARTIAL") && (
-                          <Button className="btn btn-sm btn-outline-primary ms-1" onClick={() => startPay(document)}>
-                            سداد
+                        <RowActions
+                          primary={
+                            canPost && (document.status === "DRAFT" || document.status === "PARTIAL") ? (
+                              <Button className="btn btn-sm btn-outline-primary" onClick={() => startPay(document)}>
+                                سداد
+                              </Button>
+                            ) : null
+                          }
+                        >
+                          {canReverse && document.status !== "CANCELLED" && (
+                            <Button className="btn btn-sm btn-outline-danger" onClick={() => cancel(document)} disabled={acting === document.id}>
+                              إلغاء
+                            </Button>
+                          )}
+                          <Button className="btn btn-sm btn-outline-secondary" onClick={() => setExpandedId(expandedId === document.id ? null : document.id)}>
+                            {expandedId === document.id ? "إخفاء التفاصيل" : "التفاصيل"}
                           </Button>
-                        )}{canReverse && document.status !== "CANCELLED" && (
-                          <Button className="btn btn-sm btn-outline-danger ms-1" onClick={() => cancel(document)} disabled={acting === document.id}>
-                            إلغاء
-                          </Button>
-                        )}</>
+                        </RowActions>
                       ),
                     },
                            ]}
                   rows={documents.data}
-        renderDetailRow={(document) => (
+        renderDetailRow={(document) =>
+          expandedId === document.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>حصة صاحب العمل: <strong>{fmtMoney(document.total_employer)}</strong></span>
             <span>المسدَّد: <strong>{fmtMoney(document.amount_paid)}</strong></span>
             <span>المتبقي: <strong>{fmtMoney(document.remaining_amount)}</strong></span>
           </div>
-        )}
+          ) : null
+        }
                   rowKey={(document) => document.id}
   tableClassName="table--mobile-cards"
 />

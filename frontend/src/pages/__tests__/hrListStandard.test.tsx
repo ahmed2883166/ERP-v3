@@ -155,8 +155,11 @@ describe("قوائم الموارد البشرية على معيار التنا�
     await waitFor(() => expect(screen.getByText("منى إبراهيم عبد الله")).toBeInTheDocument());
     const table = screen.getByRole("table");
     expect(within(table).getByText("قيد المراجعة")).toHaveClass("badge");
-    // الأيام نزلت سطر التفاصيل تحت الصف (٦ أعمدة في الصف الأساسي).
-    expect(within(table).getByText(/الأيام:/)).toBeTruthy();
+    // الأيام نزلت سطر التفاصيل تحت الصف (٦ أعمدة في الصف الأساسي)،
+    // والتفاصيل بقت عند الطلب: زر «التفاصيل» في منيو الصف بيفتحها.
+    fireEvent.click(screen.getByTitle("إجراءات أخرى"));
+    fireEvent.click(screen.getByRole("button", { name: "التفاصيل" }));
+    expect(screen.getByText(/الأيام:/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "اعتماد" })).toBeInTheDocument();
     expect(screen.getByTitle("إجراءات أخرى")).toBeInTheDocument();
   });

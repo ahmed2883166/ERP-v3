@@ -28,6 +28,8 @@ const STATUS: Record<string, string> = {
 export default function BusinessTripsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/hr/business-trips/new"));
@@ -137,8 +139,13 @@ export default function BusinessTripsPage() {
                 key: "c3",
                 header: "الفترة",
                 width: "11rem",
-                className: "nowrap",
-                render: (t) => <><span className="nowrap">{fmtDateDMY(t.start_date)}</span> ← <span className="nowrap">{fmtDateDMY(t.end_date)}</span> <span className="nowrap">({t.days} يوم)</span></>,
+                render: (t) => (
+                  <>
+                    <span className="nowrap">{fmtDateDMY(t.start_date)}</span> ←{" "}
+                    <span className="nowrap">{fmtDateDMY(t.end_date)}</span>{" "}
+                    <span className="nowrap">({t.days} يوم)</span>
+                  </>
+                ),
               },
                        {
                 key: "c7",
@@ -218,12 +225,23 @@ export default function BusinessTripsPage() {
                   )}{" "}{t.status === "draft" && canCreate && (
                     <Button variant="outline-danger" size="sm" type="button" disabled={busy}
                       onClick={() => void run(() => apiPost(`/hr/business-trips/${t.id}/cancel/`, {}))}>إلغاء</Button>
-                  )}</>
+                  )}{" "}
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === t.id ? null : t.id)}
+                    >
+                      {expandedId === t.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
+                  </>
+
                 ),
               },
                      ]}
             rows={trips.data ?? []}
-        renderDetailRow={(t) => (
+        renderDetailRow={(t) =>
+          expandedId === t.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>البدل المستحق: <strong>{(
                   Number(t.exchange_rate) === 1
@@ -233,7 +251,8 @@ export default function BusinessTripsPage() {
             <span>السلفة: <strong>{fmtMoney(t.advance_amount)}</strong></span>
             <span>الفعلي: <strong>{t.actual_amount_base ? fmtMoney(t.actual_amount_base) : "—"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
             rowKey={(t) => t.id}
             emptyMessage="لا توجد بيانات بعد."
             dense

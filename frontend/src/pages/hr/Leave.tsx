@@ -69,6 +69,8 @@ function today(): string {
 export default function LeavePage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("hr:create");
   const canApprove = hasPerm("hr:approve");
   const canDelete = hasPerm("hr:delete");
@@ -323,18 +325,28 @@ export default function LeavePage() {
                          حذف
                        </Button>
                      )}
+                     <Button
+                       variant="outline-secondary"
+                       size="sm"
+                       type="button"
+                       onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                     >
+                       {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                     </Button>
                    </RowActions>
                  )
                 ),
               },
                      ]}
             rows={rows}
-        renderDetailRow={(r) => (
+        renderDetailRow={(r) =>
+          expandedId === r.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>الأيام: <strong>{fmtDays(r.days)}</strong></span>
             <span>السبب: <strong>{r.reason ?? "—"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
             rowKey={(r) => r.id}
             emptyMessage="لا توجد طلبات مطابقة للفلاتر."
   tableClassName="table--mobile-cards"

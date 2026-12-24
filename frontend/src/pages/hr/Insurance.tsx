@@ -73,6 +73,8 @@ const PERIOD_TONE: Record<string, BadgeTone> = {
 export default function InsurancePage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const companyId = companyIdOf(user);
   const canEdit = hasPerm("hr:edit") && hasPerm("hr:create");
   const navigate = useNavigate();
@@ -374,14 +376,31 @@ export default function InsurancePage() {
                     </StatusBadge>
                   ),
                 },
+                         {
+                  key: "actions",
+                  header: "إجراءات",
+                  width: "8rem",
+                  render: (period) => (
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === period.id ? null : period.id)}
+                    >
+                      {expandedId === period.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
+                  ),
+                },
                        ]}
               rows={settings?.periods ?? []}
-        renderDetailRow={(period) => (
+        renderDetailRow={(period) =>
+          expandedId === period.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>نسبة صاحب العمل: <strong>{<>{period.insurance.employer_rate ?? "—"}%</>}</strong></span>
             <span>دورات مرتبطة: <strong>{period.linked_cycles ?? "—"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
               rowKey={(period) => period.id}
   tableClassName="table--mobile-cards"
 />

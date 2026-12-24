@@ -59,6 +59,8 @@ function today(): string {
 export default function LoansPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("hr:create");
   const canPost = hasPerm("hr:post");
   const canDelete = hasPerm("hr:delete");
@@ -345,33 +347,7 @@ export default function LoansPage() {
                 render: (loan) => (
                   <RowActions
                     primary={
-                      canPost && !loan.disbursed_at ? (
-                        <span className="inline-pay">
-                          <select
-                            value={disburseAccount[loan.id] ?? ""}
-                            onChange={(e) =>
-                              setDisburseAccount((prev) => ({ ...prev, [loan.id]: e.target.value }))
-                            }
-                            aria-label="حساب الخزينة للصرف"
-                          >
-                            <option value="">— حساب الخزينة —</option>
-                            {(treasuryAccounts.data ?? []).map((a) => (
-                              <option key={a.id} value={String(a.id)}>
-                                {a.name}
-                              </option>
-                            ))}
-                          </select>{" "}
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            type="button"
-                            disabled={disbursing === loan.id}
-                            onClick={() => void disburse(loan)}
-                          >
-                            {disbursing === loan.id ? "جارٍ الصرف…" : "صرف"}
-                          </Button>
-                        </span>
-                      ) : loan.disbursed_at ? (
+                      loan.disbursed_at ? (
                         <span className="muted small">تم الصرف</span>
                       ) : undefined
                     }
@@ -392,17 +368,58 @@ export default function LoansPage() {
                         حذف
                       </Button>
                     )}
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === loan.id ? null : loan.id)}
+                    >
+                      {expandedId === loan.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
                   </RowActions>
                 ),
               },
                      ]}
             rows={rows}
-        renderDetailRow={(loan) => (
-          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+        renderDetailRow={(loan) =>
+          expandedId === loan.id ? (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem", alignItems: "center" }}>
             <span>الأصل: <strong>{fmtMoney(loan.principal)}</strong></span>
             <span>الأقساط: <strong>{<>{loan.installment_count ?? "—"} × {fmtMoney(loan.installment_amount)}</>}</strong></span>
+            {canPost && !loan.disbursed_at && (
+              <span className="inline-pay">
+                <label style={{ display: "inline-flex", flexWrap: "wrap", gap: "0.35rem", alignItems: "center", maxWidth: "100%" }}>
+                  حساب الخزينة للصرف{" "}
+                  <select
+                    style={{ maxWidth: "100%" }}
+                    value={disburseAccount[loan.id] ?? ""}
+                    onChange={(e) =>
+                      setDisburseAccount((prev) => ({ ...prev, [loan.id]: e.target.value }))
+                    }
+                    aria-label="حساب الخزينة للصرف"
+                  >
+                    <option value="">— حساب الخزينة —</option>
+                    {(treasuryAccounts.data ?? []).map((a) => (
+                      <option key={a.id} value={String(a.id)}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>{" "}
+                <Button
+                  variant="primary"
+                  size="sm"
+                  type="button"
+                  disabled={disbursing === loan.id}
+                  onClick={() => void disburse(loan)}
+                >
+                  {disbursing === loan.id ? "جارٍ الصرف…" : "صرف"}
+                </Button>
+              </span>
+            )}
           </div>
-        )}
+          ) : null
+        }
             rowKey={(loan) => loan.id}
             emptyMessage="لا توجد سلف مطابقة للفلاتر."
   tableClassName="table--mobile-cards"

@@ -66,13 +66,18 @@ class AllowanceSkipConflictsTests(TestCase):
             title="علاوة ديسمبر",
             increase_type=SalaryIncreaseDecision.IncreaseType.FIXED,
             value=Decimal("500"),
-            scope=SalaryIncreaseDecision.Scope.ALL,
+            # نطاق «قائمة موظفين» بالثلاثة: القرار يخص هؤلاء وحدهم، فيسري على
+            # مستخدم محدود بفرع. «كل الموظفين» مستند شركة يعتمده حامل صلاحية
+            # كل الفروع، فلا يُطبَّق من مستخدم فرع (services.py:6004).
+            scope=SalaryIncreaseDecision.Scope.LIST,
             effective_year=EFFECTIVE.year,
             effective_month=EFFECTIVE.month,
             status=SalaryIncreaseDecision.Status.APPROVED,
         )
         body.update(kwargs)
-        return SalaryIncreaseDecision.objects.create(**body)
+        decision = SalaryIncreaseDecision.objects.create(**body)
+        decision.employees.add(self.first, self.second, self.conflicting)
+        return decision
 
     def _give_conflict(self, employee, effective=LATER):
         """تغيير راتب بسريان لاحق — سبب الاستثناء الوحيد في القرار."""

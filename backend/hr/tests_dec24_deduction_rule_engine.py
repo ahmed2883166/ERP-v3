@@ -9,7 +9,14 @@
 
 from decimal import Decimal
 
-from hr.models import DeductionRule, EmployeeComponent, PayrollCycle, PayrollComponent, PayrollResult
+from hr.models import (
+    DeductionRule,
+    Employee,
+    EmployeeComponent,
+    PayrollCycle,
+    PayrollComponent,
+    PayrollResult,
+)
 from hr.services import calculate_payroll_cycle
 from hr.tests import HrTestBase
 
@@ -64,6 +71,11 @@ class DeductionRuleEngineTests(HrTestBase):
         self.assertFalse(self._result().lines.filter(code_snapshot=f"DRULE-{rule.pk}").exists())
 
     def test_contract_type_rule_skips_other_contracts(self):
+        # الموظف من الـhelper بلا نوع عقد فيأخذ افتراضي الموديل «دائم»، فيطابق
+        # قاعدة «permanent» ويسقط التست على نفسه. نوعه هنا «محدد المدة» فعليًا
+        # مختلف عن نوع القاعدة، فالسطر يُستبعد بالفلتر وحده.
+        self.employee.contract_type = Employee.ContractType.FIXED
+        self.employee.save(update_fields=("contract_type",))
         rule = self._rule(contract_type="permanent")
         calculate_payroll_cycle(self.cycle_id, actor=self.user)
         self.assertFalse(self._result().lines.filter(code_snapshot=f"DRULE-{rule.pk}").exists())

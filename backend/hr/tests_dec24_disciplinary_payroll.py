@@ -41,7 +41,10 @@ class DisciplinaryDeductionInPayrollTests(HrTestBase):
         result = self._result(cycle_id)
         line = result.lines.get(code_snapshot=f"DISC-{record.pk}")
         self.assertEqual(line.amount, Decimal("300.0000"))
-        self.assertEqual(result.net_pay, Decimal("9700.0000"))
+        # الصافي = 10,000 أساسي − 300 خصم الجزاء − 812.50 ضريبة شهرية.
+        # الضريبة: الموظف غير مؤمّن (تأمينات صفر) فالوعاء = الأساسي 10,000 →
+        # سنوي (120,000 − إعفاء 20,000 = 100,000) → 9,750 سنويًا ÷ 12 = 812.50.
+        self.assertEqual(result.net_pay, Decimal("8887.5000"))
 
     def test_warning_without_amount_is_record_only(self):
         cycle_id = self._cycle()
@@ -50,7 +53,9 @@ class DisciplinaryDeductionInPayrollTests(HrTestBase):
         calculate_payroll_cycle(cycle_id, actor=self.user)
         result = self._result(cycle_id)
         self.assertFalse(result.lines.filter(code_snapshot=f"DISC-{record.pk}").exists())
-        self.assertEqual(result.net_pay, Decimal("10000.0000"))
+        # 9,187.50 = 10,000 أساسي − 812.50 ضريبة شهرية (غير مؤمّن، الوعاء
+        # 10,000 → 9,750 سنويًا ÷ 12)، بلا خصم جزاء.
+        self.assertEqual(result.net_pay, Decimal("9187.5000"))
 
     def test_deduction_outside_period_is_ignored(self):
         cycle_id = self._cycle()
@@ -69,7 +74,9 @@ class DisciplinaryDeductionInPayrollTests(HrTestBase):
         calculate_payroll_cycle(cycle_id, actor=self.user)
         result = self._result(cycle_id)
         self.assertFalse(result.lines.filter(code_snapshot=f"DISC-{record.pk}").exists())
-        self.assertEqual(result.net_pay, Decimal("10000.0000"))
+        # 9,187.50 = 10,000 أساسي − 812.50 ضريبة شهرية (غير مؤمّن، الوعاء
+        # 10,000 → 9,750 سنويًا ÷ 12)، بلا خصم جزاء.
+        self.assertEqual(result.net_pay, Decimal("9187.5000"))
 
     def test_recalculation_does_not_duplicate_the_deduction(self):
         cycle_id = self._cycle()
@@ -79,4 +86,7 @@ class DisciplinaryDeductionInPayrollTests(HrTestBase):
         calculate_payroll_cycle(cycle_id, actor=self.user)
         result = self._result(cycle_id)
         self.assertEqual(result.lines.filter(code_snapshot=f"DISC-{record.pk}").count(), 1)
-        self.assertEqual(result.net_pay, Decimal("9700.0000"))
+        # 8,887.50 = 10,000 أساسي − 300 خصم الجزاء − 812.50 ضريبة شهرية
+        # (غير مؤمّن، الوعاء 10,000 → 9,750 سنويًا ÷ 12). إعادة الاحتساب
+        # لا تكرر الخصم ولا الضريبة.
+        self.assertEqual(result.net_pay, Decimal("8887.5000"))

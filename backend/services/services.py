@@ -1568,13 +1568,20 @@ def release_services_for_invoice(invoice, actor=None, *, draft_invoice=False) ->
 # ---------------------------------------------------------------------------
 
 
-def _service_report_company_amount(invoice, amount):
-    """مبلغ بند خدمي بالعملة الأساسية بسعر ترحيل فاتورته."""
+def _service_report_company_amount(invoice, amount, company=None):
+    """مبلغ بند خدمي بالعملة الأساسية بسعر ترحيل فاتورته.
+
+    company: شركة التقرير — تُمرَّر لتوفير استعلام `invoice.company` لكل
+    فاتورة (كان ثلاثة استعلامات لكل صف في التقرير الكبير).
+    """
     from currency.services import posted_invoice_exchange_rate
 
     if amount is None:
         return Decimal("0")
-    if invoice is None or invoice.currency_id is None or invoice.currency_id == invoice.company.currency_id:
+    if invoice is None:
+        return Decimal(str(amount))
+    company = company or invoice.company
+    if invoice.currency_id is None or invoice.currency_id == company.currency_id:
         return Decimal(str(amount))
     return (Decimal(str(amount)) * posted_invoice_exchange_rate(invoice)).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_UP
@@ -1628,14 +1635,16 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         # بند ٢٣٢: `billed_amount` و`amount` بعملة الفاتورة، فتُحوَّل كل
         # فاتورة بسعر ترحيلها قبل الجمع — وإلا خرج إيراد بعملة أجنبية خامًا
         # (١٬٠٠٠ بدل ٥٠٬٠٠٠). التحويل لكل صف يمنع جمع عملتين بلا تحويل.
-        for order in order_qs.select_related("sales_invoice"):
+        # علاقات التسمية تُحمَّل مع الصف: `label` كان يقرأ العقد/العميل
+        # باستعلام لكل صف (N+1) — والتقرير يمرّ مرتين على المجموعة نفسها.
+        for order in order_qs.select_related("sales_invoice", "contract", "customer", "contract__customer"):
             row = bucket(label(order, order_key), label(order, order_label))
-            row["revenue"] += _service_report_company_amount(order.sales_invoice, order.billed_amount)
+            row["revenue"] += _service_report_company_amount(order.sales_invoice, order.billed_amount, company)
             if order.sales_invoice_id:
                 row["invoices"].add(order.sales_invoice_id)
-        for cycle in cycle_qs.select_related("sales_invoice"):
+        for cycle in cycle_qs.select_related("sales_invoice", "contract", "contract__customer"):
             row = bucket(label(cycle, cycle_key), label(cycle, cycle_label))
-            row["revenue"] += _service_report_company_amount(cycle.sales_invoice, cycle.amount)
+            row["revenue"] += _service_report_company_amount(cycle.sales_invoice, cycle.amount, company)
             if cycle.sales_invoice_id:
                 row["invoices"].add(cycle.sales_invoice_id)
         # عدد الفواتير لا يُجمع ساذجًا: أمر ودورته قد يشتركان في الفاتورة
@@ -1677,12 +1686,12 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
     for order in posted_orders.select_related("sales_invoice"):
         key = order.sales_invoice.invoice_date.strftime("%Y-%m")
         period_totals[key] = period_totals.get(key, Decimal("0")) + _service_report_company_amount(
-            order.sales_invoice, order.billed_amount
+            order.sales_invoice, order.billed_amount, company
         )
     for cycle in posted_cycles.select_related("sales_invoice"):
         key = cycle.sales_invoice.invoice_date.strftime("%Y-%m")
         period_totals[key] = period_totals.get(key, Decimal("0")) + _service_report_company_amount(
-            cycle.sales_invoice, cycle.amount
+            cycle.sales_invoice, cycle.amount, company
         )
     # بنود الإضافة/الخصم المرنة على فاتورة الخدمة (الافتراضية للعميل أو
     # المختارة) تدخل إجمالي الفاتورة ولا تدخل الإيراد المحسوب من
@@ -1708,7 +1717,7 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         # جنيه. التحويل بسعر ترحيل الفاتورة نفسها، صفًا بصف كما في الإيراد.
         net = sum(
             (
-                _service_report_company_amount(invoice, adjustment.signed_amount)
+                _service_report_company_amount(invoice, adjustment.signed_amount, company)
                 for adjustment in invoice.adjustments.all()
             ),
             Decimal("0"),
@@ -1860,7 +1869,7 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
     # أمر شغل أو دورة اشتراك)، بالمتبقي الفعلي بعد الإيصالات والمرتجعات
     # وتخصيصات الدفعات المقدمة — نفس دالة المتبقي التي تستخدمها بقية
     # التقارير، فلا رقم خاص بالخدمة يخالف كشف العميل (M-104).
-    from retail.services import invoice_remaining_for_allocation
+    from retail.services import invoice_remaining_for_allocation, invoice_remaining_precompute
 
     aging_invoices = (
         SalesInvoice.objects.filter(company=company, status=SalesInvoice.Status.POSTED)
@@ -1878,9 +1887,14 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
         "90+": Decimal("0"),
     }
     aging_rows = []
-    for invoice in aging_invoices.order_by("due_date", "invoice_date", "id"):
+    aging_list = list(aging_invoices.order_by("due_date", "invoice_date", "id"))
+    # المتبقي يُحسب بخريطة مجمّعة واحدة (نفس أرقام `invoice_remaining_for_allocation`)
+    # بدل ستة استعلامات لكل فاتورة — تقرير الخدمات كان يمرّ على كل فواتير
+    # الخدمة المرحّلة فكانت الشاشة تتباطأ خطيًا مع عدد الفواتير (بند ٣٩).
+    aging_precomputed = invoice_remaining_precompute(company, aging_list)
+    for invoice in aging_list:
         try:
-            remaining = invoice_remaining_for_allocation(company, invoice)
+            remaining = invoice_remaining_for_allocation(company, invoice, precomputed=aging_precomputed)
         except ValueError:
             continue
         if remaining <= 0:

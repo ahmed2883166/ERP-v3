@@ -5558,12 +5558,23 @@ def post_dated_settled_on_invoice(company, invoice) -> Decimal:
     (`_apply_post_dated_settlements`): خطة الشيك فاتورةً فاتورة، والزيادة
     عن مستحق الفاتورة تُحسب نقدًا محصَّلًا (FIFO) — فلا منطق توزيع ثانٍ.
     """
+    return post_dated_settled_map(company, invoice.customer_id, invoice.branch_id).get(invoice.pk, Decimal("0"))
+
+
+def post_dated_settled_map(company, customer_id, branch_id=None) -> dict:
+    """{معرّف الفاتورة: ما سدّدته الشيكات المؤجلة} لعميل واحد.
+
+    التوزيع نفسه في `post_dated_settled_on_invoice`، لكن يُحسب مرة واحدة
+    للعميل بدل مرة لكل فاتورة: تقرير الأعمار يمرّ على كل فواتير الخدمة،
+    وكان يعيد حساب توزيع شيكات العميل كلها مع كل فاتورة (استعلامات
+    N+1).
+    """
     from collections import defaultdict
 
     posted = list(
         SalesInvoice.objects.filter(
             company=company,
-            customer_id=invoice.customer_id,
+            customer_id=customer_id,
             payment_method=SalesInvoice.PaymentMethod.CREDIT,
         ).filter(effective_linked_journal_q("journal_entry"))
     )
@@ -5572,13 +5583,13 @@ def post_dated_settled_on_invoice(company, invoice) -> Decimal:
     _apply_post_dated_settlements(
         company,
         as_of_date=None,
-        branch=invoice.branch_id,
+        branch=branch_id,
         posted_for=lambda _customer_id: posted,
         stored=stored,
         pool=pool,
-        customer_id=invoice.customer_id,
+        customer_id=customer_id,
     )
-    leftover = pool.get(invoice.customer_id, Decimal("0"))
+    leftover = pool.get(customer_id, Decimal("0"))
     if leftover > 0:
         # الباقي غير الموزَّع (زيادة عن مستحق الفاتورة المربوطة) نقدٌ محصَّل
         # يُوزَّع FIFO على أقدم الفواتير المفتوحة — نفس ترتيب
@@ -5594,10 +5605,78 @@ def post_dated_settled_on_invoice(company, invoice) -> Decimal:
             leftover -= take
             if leftover <= 0:
                 break
-    return stored.get(invoice.pk, Decimal("0"))
+    return stored
 
 
-def invoice_remaining_for_allocation(company, invoice) -> Decimal:
+def invoice_remaining_precompute(company, invoices) -> dict:
+    """خرائط مجمّعة لمتبقي قائمة فواتير — استعلامات ثابتة بدل استعلام لكل فاتورة.
+
+    نفس حسابات `invoice_remaining_for_allocation` بالحرف: المرتجعات
+    (بصافي خصم المنبع) والدفعات المباشرة والتخصيصات المخزَّنة وتخصيصات
+    الدفعات المقدمة وسداد الشيكات المؤجلة — لكن باستعلام واحد لكل مكوّن
+    (`__in`) وتوزيع شيكات المؤجل مرة واحدة لكل عميل.
+    """
+    from collections import defaultdict
+
+    from django.db.models import F, Sum
+    from django.db.models.functions import Coalesce
+
+    invoices = list(invoices)
+    maps = {
+        "returns": defaultdict(Decimal),
+        "direct": {},
+        "stored": {},
+        "advances": {},
+        "post_dated": {},
+    }
+    if not invoices:
+        return maps
+    ids = [inv.pk for inv in invoices]
+    id_set = set(ids)
+    customer_by_invoice = {inv.pk: inv.customer_id for inv in invoices}
+
+    returns_qs = (
+        SalesReturn.objects.filter(
+            company=company,
+            status=SalesReturn.Status.POSTED,
+            sales_invoice_id__in=ids,
+        )
+        .filter(effective_linked_journal_q("journal_entry"))
+        .select_related("sales_invoice", "company")
+    )
+    for ret in returns_qs:
+        # نفس شرط المسار المفرد: المرتجع يُخصم من فاتورة عميلها وحده.
+        if ret.customer_id != customer_by_invoice.get(ret.sales_invoice_id):
+            continue
+        maps["returns"][ret.sales_invoice_id] += sales_return_ar_amount(ret)
+    maps["direct"] = {
+        row["invoice_id"]: row["total"] or Decimal("0")
+        for row in SalesPayment.objects.filter(invoice_id__in=ids).values("invoice_id").annotate(total=Sum("amount"))
+    }
+    maps["stored"] = {
+        row["invoice_id"]: row["total"] or Decimal("0")
+        for row in ReceiptAllocation.objects.filter(invoice_id__in=ids)
+        .filter(effective_linked_journal_q("receipt__treasury_transaction__journal_entry"))
+        .values("invoice_id")
+        .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+    }
+    maps["advances"] = {
+        row["invoice_id"]: row["total"] or Decimal("0")
+        for row in CustomerAdvanceAllocation.objects.filter(invoice_id__in=ids)
+        .filter(effective_linked_journal_q("journal_entry"))
+        .values("invoice_id")
+        .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+    }
+    # توزيع الشيكات المؤجلة يعتمد على العميل وحده: مرة واحدة لكل عميل.
+    for customer_id, branch_id in {(inv.customer_id, inv.branch_id) for inv in invoices}:
+        settled = post_dated_settled_map(company, customer_id, branch_id)
+        for invoice_id, amount in settled.items():
+            if invoice_id in id_set:
+                maps["post_dated"][invoice_id] = amount
+    return maps
+
+
+def invoice_remaining_for_allocation(company, invoice, *, precomputed=None) -> Decimal:
     """المتبقي على فاتورة مبيعات مرحّلة قبل تخصيص إيصال جديد عليها.
 
     = الإجمالي − خصم المنبع − المرتجعات الآجلة المرحّلة بصافي خصم
@@ -5606,38 +5685,23 @@ def invoice_remaining_for_allocation(company, invoice) -> Decimal:
     الخزينة على فاتورة آجلة لم يمس 1100 فلا يخفّض المتبقي — بنفس
     شروط الأعمار وكشف العميل وحالة السداد. (تجمع FIFO للإيصالات
     بلا تخصيص لا يُخصم هنا — الخريطة تقطع المدفوع عند المستحق.)
-    """
-    from django.db.models import Sum
 
+    precomputed: خرائط `invoice_remaining_precompute` لقائمة فواتير —
+    التقرير الذي يمرّ على مئات الفواتير يمرّرها مرة واحدة بدل استعلامات
+    لكل فاتورة (نفس الأرقام).
+    """
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError(f"الفاتورة {invoice.number} ليست مرحّلة — لا تُسدَّد.")
+    maps = precomputed if precomputed is not None else invoice_remaining_precompute(company, [invoice])
     owed = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
-    returns_qs = SalesReturn.objects.filter(
-        company=company,
-        customer=invoice.customer,
-        status=SalesReturn.Status.POSTED,
-        sales_invoice=invoice,
-    ).filter(effective_linked_journal_q("journal_entry"))
-    returns = sum(
-        (sales_return_ar_amount(ret) for ret in returns_qs.select_related("sales_invoice", "company")), Decimal("0")
-    )
-    direct = SalesPayment.objects.filter(invoice=invoice).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    from django.db.models import F
-    from django.db.models.functions import Coalesce
-
-    stored = ReceiptAllocation.objects.filter(invoice=invoice).filter(
-        effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
-    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
-    # تخصيصات الدفعات المقدمة القائمة على الفاتورة سدّدت جزءًا من 1100
-    # بقيد 2140/1100، فتُحسم من المتبقي وإلا خُصّص إيصال على جزء مسدَّد
-    # أصلًا فتبدو الفاتورة مسددة أكثر من الواقع.
-    advance_allocations = CustomerAdvanceAllocation.objects.filter(invoice=invoice).filter(
-        effective_linked_journal_q("journal_entry")
-    ).aggregate(total=Sum(Coalesce(F("settled_base"), F("amount"))))["total"] or Decimal("0")
+    returns = maps["returns"].get(invoice.pk, Decimal("0"))
+    direct = maps["direct"].get(invoice.pk, Decimal("0"))
+    stored = maps["stored"].get(invoice.pk, Decimal("0"))
+    advance_allocations = maps["advances"].get(invoice.pk, Decimal("0"))
     # بند ٣٢: الشيك الوارد المؤجل سدادٌ عند الاستلام بقيد مباشر بلا إيصال
     # عميل، فسدادُه لا يظهر في `stored`. بلا حسمه تبقى الفاتورة مفتوحة في
     # متبقيها (ومعها الأعمار) بينما رصيد العميل مسدَّد.
-    post_dated = post_dated_settled_on_invoice(company, invoice)
+    post_dated = maps["post_dated"].get(invoice.pk, Decimal("0"))
     return (owed - returns - direct - stored - advance_allocations - post_dated).quantize(CENT, rounding=ROUND_HALF_UP)
 
 

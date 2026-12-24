@@ -1696,12 +1696,20 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             if period is None:
                 return Response({"detail": "الفترة المطلوبة لا تنتمي إلى هذه السنة المالية."}, status=400)
         try:
+            from core.confirmations import budget_overrun_confirmed
+
             fy = reopen_fiscal_year(
                 self.get_company(),
                 fy,
                 user=request.user,
                 period=period,
                 reason=request.data.get("reason") if hasattr(request, "data") else "",
+                # تأكيد تجاوز الموازنة يُقرأ من الطلب (ترويسة أو حقل) ويُمرَّر
+                # صراحةً لعكس قيد الإقفال. إعادة الفتح محصورة أصلًا على مدير
+                # الشركة كلها (assert_company_wide_admin)، فمدير لا يحمل
+                # `budgets:override` لم يبق مساره مسدودًا. بلا التأكيد يبقى
+                # الحاجز قائمًا فيرد 409 برسالة تسمّي سطر الموازنة.
+                confirm_budget_overrun=budget_overrun_confirmed(),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

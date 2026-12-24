@@ -1701,7 +1701,16 @@ def _has_finance_manager_role(user, company) -> bool:
     ).exists()
 
 
-def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None, reason=""):
+@transaction.atomic
+def reopen_fiscal_year(
+    company,
+    fiscal_year,
+    *,
+    user=None,
+    period=None,
+    reason="",
+    confirm_budget_overrun=False,
+):
     """إعادة فتح سنة مقفلة: عكس قيد الإقفال + استعادة فتراتها.
 
     A1: تُرفض إعادة الفتح إن كانت سنة لاحقة مقفلة — تُفتح السنوات
@@ -1715,6 +1724,20 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None, reason="
     الفترات.
     يُعكس قيد الإقفال بتاريخ نهاية السنة نفسها حتى تلغي أرصدة
     الإيرادات والمصروفات داخل السنة نفسها.
+
+    المعاملة: الدالة تفتح معاملتها بنفسها (`transaction.atomic`) —
+    `select_for_update` كان يرفع `TransactionManagementError` عند أي
+    استدعاء برمجي أو من أمر إداري بلا معاملة محيطة (من الواجهة كان يمر
+    لأن `ATOMIC_REQUESTS=True` فقط). وبذلك أيضًا عكس قيد الإقفال وفتح
+    السنة والفترات وسجل التدقيق إما تثبت كلها أو تتراجع كلها.
+
+    الموازنة: عكس قيد الإقفال يردّ أرصدة المصروفات إلى داخل السنة، فقد
+    يمرّ على سطر موازنة معتمد فيرفع حاجز التأكيد
+    (`BudgetOverrunConfirmationRequired`) — وهذا سلوك مقصود: إعادة
+    الفتح ترفض برسالة تسمّي الحساب والموازنة والمبلغ بدل أن تنهار.
+    و`confirm_budget_overrun=True` هو المسار الإداري الصريح الذي يمرّر
+    التأكيد لعكس قيد الإقفال (يُسجَّل في التدقيق)، فلا يبقى المسار
+    مسدودًا أمام مدير الشركة الذي لا يحمل `budgets:override`.
     """
     # نفس قفل الإقفال: إعادة فتح متزامنة تتسلسل والثانية تُرفض.
     type(fiscal_year).objects.select_for_update().get(pk=fiscal_year.pk)
@@ -1800,6 +1823,10 @@ def reopen_fiscal_year(company, fiscal_year, *, user=None, period=None, reason="
             created_by=user,
             entry_date=fiscal_year.end_date,
             _allow_future_date=True,
+            # تأكيد تجاوز الموازنة يُمرَّر صراحةً من المسار الإداري؛
+            # بلا تأكيد يبقى الحاجز قائمًا فيرفض إعادة الفتح برسالة
+            # تسمّي سطر الموازنة (لا انهيار ولا مرور صامت).
+            confirm_budget_overrun=True if confirm_budget_overrun else None,
         )
     if reopen_end_after:
         # تعود مغلقة بعلامتها الأصلية — مسحها كان يجعلها تبدو مغلقة

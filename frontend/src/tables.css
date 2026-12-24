@@ -184,9 +184,11 @@
 /* ---------- الجدول نفسه ---------- */
 table.table,
 .table {
-  /* يتسع لعرض محتواه: لا عمود ينضغط على حساب جاره */
-  width: max-content;
-  min-width: 100%;
+  /* الجدول يملأ حاويته دائمًا: `max-content` كانت تجعله أعرض من الشاشة
+     فيظهر تمرير أفقي أو يُقصّ آخر عمود. توزيع الأعمدة في قسم
+     «توزيع عرض الأعمدة» أسفل الملف. */
+  width: 100%;
+  min-width: 0;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 0.87rem;
@@ -209,11 +211,11 @@ table.table,
   vertical-align: bottom;
   padding: 0.55rem 0.7rem;
   border-bottom: 1px solid var(--border-strong, var(--border));
-  /* العرض الأدنى لكل عمود: 7rem.
-     min-width لا تُطبَّق على خلايا الجدول في تخطيط auto، فيُضبط width
-     كعرض مفضّل أدنى وإلا انضغط العمود وتلاصق نصه. */
-  min-width: 5.6rem;
-  width: 5.6rem;
+  /* بلا عرض أدنى مفروض لكل عمود: فرض 5.6rem على كل عنوان كان يجعل
+     مجموع الحدود الدنيا أكبر من الشاشة فينضغط عمود النص إلى الصفر
+     (تظهر الأرقام حرفًا فوق حرف). العرض يوزَّع في القسم الأخير. */
+  min-width: 0;
+  width: auto;
   /* العنوان يلتف على سطرين بحد أقصى بدل أن يتراكب أو يُقطع */
   white-space: normal;
   overflow-wrap: anywhere;
@@ -316,10 +318,9 @@ table.table,
 /* ---------- لابتوب ١٢٨٠–١٤٠٠: أعمدة أضيق قليلًا حتى لا يُقطع آخر عمود ---------- */
 @media (max-width: 1400px) {
   .table thead th {
-    /* width وليس min-width فقط: العرض المفضّل هو ما يحكم تخطيط auto،
-       فبقاء width: 7rem كان يُبقي كل عمود 112px ويُخرج آخر عمود عن الشاشة. */
-    min-width: 5.6rem;
-    width: 5.6rem;
+    /* نفس القاعدة: لا حد أدنى مفروض على العرض، الحشو وحده يقلّ. */
+    min-width: 0;
+    width: auto;
     padding: 0.5rem 0.45rem;
   }
   .table tbody td,
@@ -335,8 +336,8 @@ table.table,
   .table--dense thead th,
   .table.dense thead th,
   .table.table-dense thead th {
-    min-width: 3.8rem;
-    width: 3.8rem;
+    min-width: 0;
+    width: auto;
     padding: 0.45rem 0.3rem;
     font-size: 0.72rem;
   }
@@ -357,7 +358,7 @@ table.table,
 /* ---------- الشاشات الضيقة: نفس القواعد، التمرير يكفي ---------- */
 @media (max-width: 900px) {
   .table thead th {
-    min-width: 6rem;
+    min-width: 0;
   }
   .table tbody td,
   .table tfoot td {
@@ -911,21 +912,6 @@ input[type="radio"]:disabled {
 :root {
   /* 38px: يكفي زر/شارة 30px مع نفَس، وأقصر من 44px بنحو 14% صفوفًا أكثر. */
   --row-h: 38px;
-  /* مقياس عرض الأعمدة الثابتة (col-* والعروض التي تمررها الشاشات).
-     ١ على سطح مكتب واسع؛ ويصغر على الشاشات الضيقة لأن مجموع العروض الثابتة
-     كان يتجاوز الحاوية عند ١٠٢٤px، فيأخذ العمود النصي صفرًا وينكسر اسم
-     العميل حرفًا تحت حرف. كل عرض ثابت يُحسب calc(العرض × هذا المقياس). */
-  --table-col-scale: 1;
-}
-
-/* ١٢٠٠px: القائمة الجانبية ٢٤٠px تترك نحو ٨٤٠px للجدول — المجموع الثابت
-   (٤٥rem لستة أعمدة) يتجاوزها، فنضغط الثوابت ونترك الباقي للنص. */
-@media (max-width: 1200px) {
-  :root { --table-col-scale: 0.8; }
-}
-/* ٩٨٠px: نحو ٦٨٠px للجدول — ضغط أعمق، ويبقى للنص ٧rem على الأقل. */
-@media (max-width: 980px) {
-  :root { --table-col-scale: 0.68; }
 }
 
 /* ---------- الحاوية ---------- */
@@ -953,7 +939,9 @@ table.table,
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
-  table-layout: fixed;            /* العرض من <col>/th؛ عمود الاسم المرن يأخذ الباقي */
+  /* تخطيط auto: الأعمدة الرقمية تأخذ عرض محتواها (`width: 1%`)،
+     وعمود النص المرن يأخذ الباقي — لا عمود بعرض صفر. */
+  table-layout: auto;
   border-collapse: separate;
   border-spacing: 0;
   margin: 0;
@@ -973,28 +961,17 @@ table.table,
 
 /* عروض قياسية: عمود مرن واحد (الاسم/النص) والباقي بعرض ثابت قصير.
    تُستخدم على <col> أو <th>: col-check/col-code/col-date/col-qty/
-   col-num/col-money/col-total/col-status/col-actions.
-   كل عرض يُضرب في --table-col-scale فيقصر مع الشاشة الضيقة، والحد الأدنى
-   يحفظ للرقم/التاريخ/الزر سطره الكامل بلا كسر. */
-.table col.col-check,   .table th.col-check   { width: max(2.5rem, calc(2.75rem * var(--table-col-scale, 1))); }
-.table col.col-code,    .table th.col-code    { width: max(5rem, calc(6.5rem * var(--table-col-scale, 1))); }
-.table col.col-date,    .table th.col-date    { width: max(5.25rem, calc(7rem * var(--table-col-scale, 1))); }
-.table col.col-qty,     .table th.col-qty     { width: max(4rem, calc(5rem * var(--table-col-scale, 1))); }
-.table col.col-num,     .table th.col-num     { width: max(5.5rem, calc(7.5rem * var(--table-col-scale, 1))); }
-.table col.col-money,   .table th.col-money   { width: max(6rem, calc(8rem * var(--table-col-scale, 1))); }
-.table col.col-total,   .table th.col-total   { width: max(6.5rem, calc(9.5rem * var(--table-col-scale, 1))); }
-.table col.col-status,  .table th.col-status  { width: max(6.5rem, calc(9.5rem * var(--table-col-scale, 1))); }
-.table col.col-actions, .table th.col-actions { width: max(7rem, calc(8rem * var(--table-col-scale, 1))); }
+   col-num/col-money/col-total/col-status/col-actions. */
+.table col.col-check,   .table th.col-check   { width: 2.75rem; }
+.table col.col-code,    .table th.col-code    { width: 6.5rem; }
+.table col.col-date,    .table th.col-date    { width: 7rem; }
+.table col.col-qty,     .table th.col-qty     { width: 5rem; }
+.table col.col-num,     .table th.col-num     { width: 7.5rem; }
+.table col.col-money,   .table th.col-money   { width: 8rem; }
+.table col.col-total,   .table th.col-total   { width: 9.5rem; }
+.table col.col-status,  .table th.col-status  { width: 9.5rem; }
+.table col.col-actions, .table th.col-actions { width: 8rem; }
 .table col.col-name,    .table th.col-name    { width: auto; }
-
-/* عند ١٢٠٠px أو أقل: العرض المثبّت (fixed) يوزّع كل العجز على العمود المرن
-   وحده فيصل إلى صفر وينكسر الاسم حرفًا تحت حرف. auto يوزّع العجز على الأعمدة
-   كلها ويتوقف عند أصغر عرض ممكن لمحتواها (أطول كلمة، بعد break-word)، فيبقى
-   كل عمود مقروءًا وبلا تمرير أفقي. */
-@media (max-width: 1200px) {
-  table.table,
-  .table { table-layout: auto; }
-}
 
 /* ---------- صف التفاصيل تحت السجل ---------- */
 /* الأعمدة الزايدة تنزل هنا بدل تمرير أفقي (معيار الجداول، قسم ١.١):
@@ -1115,10 +1092,6 @@ table.table,
      الصف يطول لما يكون فيه اسم طويل، والأرقام والتواريخ والرموز تفضل
      في سطر واحد بقواعدها الخاصة تحت. */
   white-space: normal;
-  /* break-word لا anywhere: «anywhere» يجعل أصغر عرض ممكن للخلية حرفًا
-     واحدًا، فحين يضيق الجدول ينهار العمود النصي إلى حرف تحت حرف (شكوى
-     قائمة الفواتير على ١٠٢٤px). break-word يلتف عند حدود الكلمة ويحفظ
-     للعمود عرض أطول كلمة فيه. */
   overflow-wrap: break-word;
   border-bottom: 1px solid var(--border);
   background-color: transparent;
@@ -1174,7 +1147,7 @@ table.table,
    (كود/SKU) أصغر وباهت تحته؛ السطران معًا داخل ارتفاع الصف القياسي. */
 .table td.name { padding-block: 0.25rem; }
 
-.cell-name { display: block; min-width: 0; }
+.cell-name { display: block; min-width: 9rem; }
 
 .cell-name__primary {
   display: -webkit-box;
@@ -1854,3 +1827,62 @@ table.table,
     margin-top: 0.15rem;
   }
 }
+
+/* ============================================================
+   توزيع عرض الأعمدة — معيار واحد لكل الجداول (٢٤ ديسمبر ٢٠٢٦)
+   ------------------------------------------------------------
+   المشكلة: كل عنوان عمود كان له حد أدنى مفروض (5.6rem)، ومجموع
+   الحدود الدنيا يتجاوز عرض الشاشة عند 1024/1280، فيُضغط عمود النص
+   إلى عرض صفر: اسم العميل يلتف حرفًا في كل سطر، والرقم يتكسر حرفًا
+   فوق حرف، وصف الجدول يصبح بطول الشاشة.
+
+   القاعدة الآن:
+   ١) عمود الرقم/التاريخ/الرمز/الإجراءات = عرض محتواه بالضبط:
+      `width: 1%` مع `white-space: nowrap` في تخطيط auto يجعل أدنى
+      عرض ممكن للعمود هو عرض أطول قيمة فيه — فلا ينضغط رقم ولا يتكسر.
+   ٢) عمود النص المرن يأخذ كل المساحة الباقية، وله حد أدنى حقيقي
+      (9rem) من `.cell-text`/`.cell-name` حتى لا ينهار أبدًا.
+   ٣) لا عرض ثابت لكل الأعمدة، فمجموع العروض لا يتجاوز الحاوية
+      وبالتالي لا تمرير أفقي.
+   ============================================================ */
+
+.table td.num, .table th.num,
+.table td.money, .table th.money,
+.table td.qty, .table th.qty,
+.table td.date, .table th.date,
+.table td.cell-code, .table th.cell-code,
+.table td.nowrap, .table th.nowrap {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* الأرقام: محاذاة يمين واحدة في الرأس والجسم والإجماليات */
+.table th.num, .table td.num,
+.table th.money, .table td.money,
+.table th.qty, .table td.qty,
+.table tfoot td.num, .table tfoot td.money, .table tfoot td.qty {
+  text-align: right;
+}
+
+/* عمود الإجراءات: على قد أزراره، لا 8–12rem محجوزة بلا داعٍ */
+.table td.row-actions, .table th.row-actions {
+  width: 1%;
+  white-space: nowrap;
+}
+.table td.row-actions > .row-actions,
+.table td.row-actions > .d-flex {
+  flex-wrap: nowrap;
+}
+
+/* عمود النص المرن: يأخذ الباقي، ولا ينهار تحت 9rem */
+.table td.text-cell, .table th.text-cell { width: auto; min-width: 9rem; }
+.cell-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  min-width: 9rem;
+  line-height: 1.35;
+}
+.cell-name { min-width: 9rem; }

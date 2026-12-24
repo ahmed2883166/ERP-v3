@@ -222,7 +222,8 @@ function defaultWidth<T>(column: DataTableColumn<T>): string | undefined {
   if (column.width) return column.width;
   if (column.emphasis === "total") return "9.5rem";
   if (column.emphasis === "name") return undefined; // العمود المرن
-  if (column.key === "actions") return "8rem";
+  // عمود الإجراءات على قد أزراره (CSS: .row-actions { width: 1% })
+  if (column.key === "actions") return undefined;
   if (column.key === "check") return "2.75rem";
   if (column.date) return "7rem";
   if (isNumeric(column)) return "7.5rem";
@@ -244,15 +245,13 @@ function flexibleKey<T>(columns: DataTableColumn<T>[]): string | undefined {
   return (firstText ?? columns[0])?.key;
 }
 
-/**
- * عرض العمود بعد المقياس: calc(العرض × --table-col-scale) بأرضية لا تنزل
- * عنها. المقياس يصغر على الشاشات الضيقة (tables.css) فيبقى للعمود النصي
- * مكان؛ والأرضية (٦rem أو العرض إن كان أصغر) تمنع انهيار رقم/تاريخ/زر
- * إلى حرف تحت حرف. بلا هذا كان مجموع العروض الثابتة عند ١٠٢٤px يتجاوز
- * الحاوية، فيأخذ عمود العميل صفرًا وينكسر اسمه حرفًا في كل سطر. */
-function scaledWidth(width: string): string {
-  const floor = `min(${width}, 6rem)`;
-  return `max(${floor}, calc(${width} * var(--table-col-scale, 1)))`;
+/** أعمدة التاريخ والرمز تُعرف من اسمها حتى لو الشاشة لم تعلّمها:
+ *  بلا ذلك يلتف «19/12/2026» إلى «19/12/202» و«6»، ورقم الفاتورة إلى سطرين. */
+function isDateKey(key: string): boolean {
+  return /(^|_)(date|day|due|created|updated)($|_)/i.test(key);
+}
+function isCodeKey(key: string): boolean {
+  return /(^|_)(code|sku|ref|number|no|serial|id)($|_)/i.test(key);
 }
 
 function columnClassName<T>(column: DataTableColumn<T>): string | undefined {
@@ -261,7 +260,8 @@ function columnClassName<T>(column: DataTableColumn<T>): string | undefined {
     isNumeric(column) ? "num" : undefined,
     column.emphasis === "total" ? "total" : undefined,
     column.emphasis === "name" ? "name" : undefined,
-    column.date ? "date" : undefined,
+    column.date || isDateKey(column.key) ? "date" : undefined,
+    isCodeKey(column.key) ? "nowrap" : undefined,
     column.text || column.wrap ? "text-cell" : undefined,
     column.key === "actions" ? "row-actions" : undefined,
     column.key === "check" ? "col-check" : undefined,
@@ -274,7 +274,16 @@ function cellContent<T>(column: DataTableColumn<T>, row: T): ReactNode {
   const primary = column.render
     ? column.render(row)
     : (((row as Record<string, unknown>)[column.key] as ReactNode) ?? "—");
-  if (column.emphasis !== "name") return primary;
+  if (column.emphasis !== "name") {
+    /* عمود نصّي حر (text/wrap): النص يُلَف في صندوق بحد أدنى حقيقي
+       للعرض (9rem)، فلا ينهار العمود إلى عرض صفر ويتحوّل الاسم إلى
+       حرف في كل سطر. النص الأطول من ثلاثة سطور يُقصّ ويظهر كاملًا في
+       title (table-tooltips.ts). */
+    if ((column.text || column.wrap) && typeof primary === "string") {
+      return <span className="cell-text">{primary}</span>;
+    }
+    return primary;
+  }
   const secondary = column.secondary?.(row);
   return (
     <span className="cell-name">
@@ -368,7 +377,7 @@ export function DataTable<T>({
             const width =
               column.key === flexKey ? undefined : defaultWidth(column);
             const style: CSSProperties | undefined = width
-              ? { width: scaledWidth(width) }
+              ? { width }
               : undefined;
             return (
               <col key={column.key} className={column.className} style={style} />

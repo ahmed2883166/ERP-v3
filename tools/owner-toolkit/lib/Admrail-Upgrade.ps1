@@ -386,6 +386,45 @@ function Get-ErpUpgradeHistory {
     return $payload
 }
 
+function Get-RelativePathUnder {
+    <#
+      مسار نسبي من مجلد أساس إلى مسار داخله — بديل متوافق مع PowerShell 5.1.
+      [System.IO.Path]::GetRelativePath موجود في .NET Core (pwsh 6+) فقط؛ على
+      5.1 يرمي: Method invocation failed ... does not contain a method named
+      'GetRelativePath'. الحساب هنا بالنص: GetFullPath ثم قص البادئة بعد التأكد
+      أن المسار تحت الجذر فعلًا (وإلا استثناء صريح لا مسار غلط صامت).
+      المسافات والعربي لا تؤثر: لا تقسيم يدوي ولا Uri.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Base,
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+    $baseFull = ([System.IO.Path]::GetFullPath($Base)).TrimEnd("\", "/")
+    $pathFull = [System.IO.Path]::GetFullPath($Path)
+    if ([string]::Equals($pathFull.TrimEnd("\", "/"), $baseFull, [System.StringComparison]::OrdinalIgnoreCase)) { return "" }
+    $prefix = $baseFull + [System.IO.Path]::DirectorySeparatorChar
+    if (-not $pathFull.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw ("المسار ليس داخل المجلد الأساس: " + $Path)
+    }
+    return $pathFull.Substring($prefix.Length)
+}
+
+function Set-Utf8NoBomText {
+    <#
+      كتابة ملف UTF-8 بلا BOM. `Set-Content -Encoding UTF8` على 5.1 يكتب BOM،
+      وعلى pwsh 6+ لا يكتبه — فملف JSON يكتبه صاحب الأداة على 5.1 يصل لمساعد
+      Python ومعه BOM، وjson.loads يرفضه («Unexpected UTF-8 BOM»)، فتضيع بيانات
+      اللقطة (install / db_backup) من قائمة الرجوع. الكتابة هنا صريحة بلا BOM
+      على النسختين، أي نفس البايتات التي ينتجها CI على pwsh.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [AllowEmptyString()][string]$Text
+    )
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($Path, $Text, $utf8)
+}
+
 function Protect-ErpSnapshotSecrets {
     <#
       أسرار اللقطة: `.env` يُشفّر بمفتاح النسخ نفسه إن كان مضبوطًا، ثم تُقيَّد
@@ -407,7 +446,7 @@ function Protect-ErpSnapshotSecrets {
         )) {
         $envFile = Join-Path $Snapshot $relative
         if (-not (Test-Path -LiteralPath $envFile -PathType Leaf)) { continue }
-        $relative = [System.IO.Path]::GetRelativePath($Snapshot, $envFile)
+        $relative = Get-RelativePathUnder -Base $Snapshot -Path $envFile
         try {
             $sealed = $envFile + ".enc"
             # مفتاح التشفير من .env **التثبيت المستهدف** لا من أداة المالك: لقطة
@@ -513,7 +552,7 @@ function Update-ErpInstall {
         try {
             if (Test-Path -LiteralPath $Directory -PathType Container) {
                 $path = Join-Path $Directory "update-report.json"
-                Set-Content -LiteralPath $path -Value $json -Encoding UTF8
+                Set-Utf8NoBomText -Path $path -Text $json
             }
         } catch {
             Write-ToolkitLog ("تعذّر حفظ تقرير التحديث بجانب اللقطة: " + $_.Exception.Message) "WARN"
@@ -528,7 +567,7 @@ function Update-ErpInstall {
                 }
                 $stamp = if ($Directory) { Split-Path -Leaf $Directory } else { (Get-Date -Format "yyyyMMdd-HHmmss") }
                 $archived = Join-Path $reports ("update-" + $stamp + ".json")
-                Set-Content -LiteralPath $archived -Value $json -Encoding UTF8
+                Set-Utf8NoBomText -Path $archived -Text $json
                 if (-not $path) { $path = $archived }
             } catch {
                 Write-ToolkitLog ("تعذّر حفظ تقرير التحديث في الأرشيف: " + $_.Exception.Message) "WARN"
@@ -625,7 +664,7 @@ function Update-ErpInstall {
         $meta | Add-Member -NotePropertyName db_backup -NotePropertyValue $backup -Force
         $meta | Add-Member -NotePropertyName db_name -NotePropertyValue $parts.Database -Force
         $meta | Add-Member -NotePropertyName source -NotePropertyValue $sourceRoot -Force
-        ($meta | ConvertTo-Json -Depth 5) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+        Set-Utf8NoBomText -Path $metaPath -Text ($meta | ConvertTo-Json -Depth 5)
     } catch {
         Write-ToolkitLog ("تعذّر تسجيل بيانات النسخة في اللقطة: " + $_.Exception.Message) "WARN"
     }
@@ -934,11 +973,12 @@ function Undo-ErpInstall {
         # كان يترك قاعدة باسم غير متوقع بلا أثر يدل على الأسماء.
         $rollbackJournal = Join-Path $Version "rollback-journal.json"
         try {
-            [pscustomobject]@{
+            $journalText = [pscustomobject]@{
                 state = "swapping"; database = $parts.Database; temp_db = $tempDb
                 set_aside_db = $dbSetAside; version = $Version
                 started_at = (Get-Date -Format "yyyy-MM-ddTHH:mm:ss")
-            } | ConvertTo-Json | Set-Content -LiteralPath $rollbackJournal -Encoding UTF8
+            } | ConvertTo-Json
+            Set-Utf8NoBomText -Path $rollbackJournal -Text $journalText
         } catch { Write-ToolkitLog ("تعذّر كتابة journal الرجوع: " + $_.Exception.Message) "WARN" }
         Say "تبديل القاعدتين ..."
         try {

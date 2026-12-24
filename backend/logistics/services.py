@@ -45,7 +45,7 @@ import datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry
@@ -3044,12 +3044,24 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
     invoice_weights = {}
     document_weight_waybills = 0
     if effective_invoice_ids:
-        for other in Waybill.objects.filter(
-            company=company, sales_invoice_id__in=effective_invoice_ids
-        ).prefetch_related("extra_charges"):
+        # قيود التسليم تُقرأ مرة واحدة لكل بوالص الفواتير السارية، وأوزانها
+        # تُحسب من خريطة جاهزة بدل استعلام بنود لكل بوليصة (N+1).
+        other_waybills = list(
+            Waybill.objects.filter(company=company, sales_invoice_id__in=effective_invoice_ids)
+            .select_related("unbilled_revenue_journal")
+            .prefetch_related("extra_charges")
+        )
+        ledger_by_entry = _delivery_revenue_by_entry(
+            wb.unbilled_revenue_journal_id for wb in other_waybills if wb.status != Waybill.Status.CANCELLED
+        )
+        for other in other_waybills:
             if other.status == Waybill.Status.CANCELLED:
                 continue
-            weight, weight_source = _waybill_weight(other, as_of=as_of)
+            weight, weight_source = _waybill_weight(
+                other,
+                as_of=as_of,
+                ledger_revenue=ledger_by_entry.get(other.unbilled_revenue_journal_id, ZERO),
+            )
             if weight_source == "document":
                 document_weight_waybills += 1
             invoice_weights.setdefault(other.sales_invoice_id, {})[other.pk] = weight
@@ -4398,14 +4410,35 @@ def _waybill_delivery_revenue(waybill) -> Decimal:
     return money(-_entry_amount(entry, ("4",)))
 
 
-def _waybill_weight(waybill, *, as_of=None):
+def _delivery_revenue_by_entry(entry_ids):
+    """{entry_id: إيراد 4xxx} لعدة قيود باستعلام واحد.
+
+    نفس حساب ``_entry_amount(entry, ("4",))`` (مدين − دائن على الحسابات
+    التي يبدأ كودها بـ4، معكوسًا)، لكن مرة واحدة لكل القيود بدل استعلام
+    بنود لكل قيد. تقارير تمر على مئات البوالص كانت تستعلم بنود قيد
+    التسليم لكل بوليصة على حدة (N+1).
+    """
+    from accounting.models import JournalLine
+
+    ids = [entry_id for entry_id in entry_ids if entry_id]
+    if not ids:
+        return {}
+    rows = (
+        JournalLine.objects.filter(entry_id__in=ids, account__code__startswith="4")
+        .values("entry_id")
+        .annotate(total=Sum(F("debit") - F("credit")))
+    )
+    return {row["entry_id"]: money(-(row["total"] or ZERO)) for row in rows}
+
+
+def _waybill_weight(waybill, *, as_of=None, ledger_revenue=None):
     """(وزن توزيع إيراد الفاتورة، مصدره) للبوليصة.
 
     بند ٢٣٠: الوزن من الدفتر (قيد التسليم) لا من سعر المستند الحالي. بوليصة
     قديمة بلا قيد تسليم (بيانات قبل نقل الاعتراف) ترجع لسعر المستند، والمصدر
     يُعاد مع الوزن حتى يُعلَن في مخرج التقرير بدل أن يُخلط برقم الدفتر.
     """
-    ledger = _waybill_delivery_revenue(waybill)
+    ledger = _waybill_delivery_revenue(waybill) if ledger_revenue is None else ledger_revenue
     if ledger > 0 and (as_of is None or waybill.delivery_date is None or waybill.delivery_date <= as_of):
         return ledger, "ledger"
     return max(money(compute_waybill_amounts(waybill)["client_total"]), ZERO), "document"

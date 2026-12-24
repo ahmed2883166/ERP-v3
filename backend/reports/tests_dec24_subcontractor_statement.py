@@ -11,7 +11,9 @@ from decimal import Decimal
 
 from django.test import TestCase
 
+from accounting.models import AccountingSettings
 from accounting.services import get_account
+from core.confirmations import reset_negative_treasury_confirmed, set_negative_treasury_confirmed
 from contracting.models import Project, Subcontractor, SubcontractorContract
 from contracting.services import (
     approve_subcontractor_certificate,
@@ -51,6 +53,12 @@ class SubcontractorStatementTests(TestCase):
             retention_rate=D("10"),
             status=SubcontractorContract.Status.ACTIVE,
         )
+        # اعتماد المستخلص يرحّل ضريبة المدخلات والمحجوز، فيلزم ربط الحسابين
+        # في إعدادات المحاسبة (seed_default_chart ينشئ الصف فارغًا).
+        settings_row, _ = AccountingSettings.objects.get_or_create(company=self.company)
+        settings_row.input_vat_account = get_account(self.company, "1200")
+        settings_row.withholding_tax_account = get_account(self.company, "2100")
+        settings_row.save(update_fields=["input_vat_account", "withholding_tax_account"])
 
     def _approved_certificate(self, amount, day, tax_rate=D("0"), withholding_rate=D("0")):
         certificate = create_subcontractor_certificate(
@@ -67,15 +75,22 @@ class SubcontractorStatementTests(TestCase):
 
     def test_total_equals_sum_of_rows_and_closing_matches_ledger(self):
         certificate = self._approved_certificate(D("30000"), 10)
-        create_subcontractor_payment(
-            company=self.company,
-            branch=self.branch,
-            contract=self.contract,
-            treasury_account=self.cash,
-            payment_date=datetime.date(YEAR, 3, 20),
-            amount=D("9000"),
-            certificate=certificate,
-        )
+        # الخزينة في التست فاضية: الدفعة تُنزل رصيدها تحت الصفر، والمنتج
+        # يطلب تأكيدًا صريحًا (وهو السلوك الصح). التأكيد هنا عبر نفس
+        # وسيط الطلب الذي تستخدمه الشاشة.
+        token = set_negative_treasury_confirmed(True)
+        try:
+            create_subcontractor_payment(
+                company=self.company,
+                branch=self.branch,
+                contract=self.contract,
+                treasury_account=self.cash,
+                payment_date=datetime.date(YEAR, 3, 20),
+                amount=D("9000"),
+                certificate=certificate,
+            )
+        finally:
+            reset_negative_treasury_confirmed(token)
 
         report = subcontractor_statement(
             self.company,

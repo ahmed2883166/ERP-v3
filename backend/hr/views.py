@@ -76,6 +76,7 @@ from .payslips import (
     bank_transfer_rows,
     bank_workbook,
     payslips_payload,
+    salary_increase_workbook,
 )
 from .serializers import (
     AttendanceSerializer,
@@ -3650,6 +3651,8 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
         "apply": ("hr", "post"),
         # المعاينة والسجل يحملان الراتب القديم والجديد لكل موظف.
         "preview": HR_PAYROLL_READ,
+        # تصدير المعاينة Excel يحمل نفس أرقامها (رواتب) — نفس صلاحيتها.
+        "preview_export": HR_PAYROLL_READ,
         "contract_types": HR_READ,
         "history": HR_PAYROLL_READ,
     }
@@ -3733,6 +3736,53 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
                 branch=_document_branch(request, self.get_company()),
             )
         )
+
+    @_service_error
+    @action(detail=False, methods=["get"], url_path="preview-export")
+    def preview_export(self, request):
+        """تصدير جدول المعاينة Excel: نفس الأرقام المعروضة على الشاشة.
+
+        لا يكتب شيئًا ولا ينشئ قرارًا — الحساب من الخدمة نفسها التي تحسب
+        المعاينة والتطبيق، فالملف الذي يراجعه المحاسب هو ما سيُطبَّق.
+        `part=excluded` يصدّر جدول المستبعدين وحده.
+        """
+        company = self.get_company()
+        if company is None:
+            raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
+        raw = {key: value for key, value in request.query_params.items()}
+        for key in ("employees", "excluded_employees"):
+            value = raw.get(key) or ""
+            raw[key] = [int(chunk) for chunk in str(value).split(",") if chunk.strip().isdigit()]
+        serializer = SalaryIncreasePreviewSerializer(data=raw, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        preview = preview_salary_increase(
+            company,
+            scope=data["scope"],
+            department=data.get("department"),
+            employees=data.get("employees", []),
+            excluded_employees=data.get("excluded_employees", []),
+            contract_type=data.get("contract_type", ""),
+            increase_type=data["increase_type"],
+            value=data["value"],
+            effective_year=data["effective_year"],
+            effective_month=data["effective_month"],
+            branch=_document_branch(request, company),
+            grade=data.get("grade"),
+            position=data.get("position"),
+        )
+        part = "excluded" if request.query_params.get("part") == "excluded" else "rows"
+        buf = salary_increase_workbook(preview, part=part)
+        response = HttpResponse(
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = (
+            'attachment; filename="salary-increase-preview.xlsx"'
+            if part == "rows"
+            else 'attachment; filename="salary-increase-excluded.xlsx"'
+        )
+        return response
 
     @_service_error
     @action(detail=True, methods=["post"])

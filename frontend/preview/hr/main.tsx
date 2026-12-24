@@ -49,7 +49,59 @@ const EMPLOYEES = [
   { id: 3, code: "EMP-003", full_name_ar: "طارق فتحي حسن", status: "active", contract_type: "fixed" },
   { id: 4, code: "EMP-004", full_name_ar: "سارة عادل مرسي", status: "active", contract_type: "permanent" },
   { id: 5, code: "EMP-005", full_name_ar: "محمود عبد الرحمن", status: "active", contract_type: "temporary" },
+  { id: 6, code: "EMP-006", full_name_ar: "هالة سمير فؤاد", status: "active", contract_type: "permanent" },
+  { id: 7, code: "EMP-007", full_name_ar: "خالد عبد العزيز", status: "active", contract_type: "permanent" },
+  { id: 8, code: "EMP-008", full_name_ar: "نادية فتحي محمود", status: "active", contract_type: "permanent" },
+  { id: 9, code: "EMP-009", full_name_ar: "يوسف صبري علي", status: "active", contract_type: "permanent" },
+  { id: 10, code: "EMP-010", full_name_ar: "مصطفى كامل حسن", status: "active", contract_type: "permanent" },
+  { id: 11, code: "EMP-011", full_name_ar: "إيمان رضا سليمان", status: "active", contract_type: "permanent" },
+  { id: 12, code: "EMP-012", full_name_ar: "عمرو حسام الدين", status: "active", contract_type: "permanent" },
+  { id: 13, code: "EMP-013", full_name_ar: "شيماء عبد الله", status: "active", contract_type: "permanent" },
+  { id: 14, code: "EMP-014", full_name_ar: "وليد رمضان", status: "active", contract_type: "permanent" },
+  { id: 15, code: "EMP-015", full_name_ar: "رانيا مجدي", status: "active", contract_type: "permanent" },
+  { id: 16, code: "EMP-016", full_name_ar: "أيمن صلاح", status: "active", contract_type: "permanent" },
+  { id: 17, code: "EMP-017", full_name_ar: "دعاء إبراهيم", status: "active", contract_type: "permanent" },
+  { id: 18, code: "EMP-018", full_name_ar: "سامح جمال", status: "active", contract_type: "permanent" },
+  { id: 19, code: "EMP-019", full_name_ar: "نورا عاطف", status: "active", contract_type: "permanent" },
+  { id: 20, code: "EMP-020", full_name_ar: "حسام الدين محمد", status: "active", contract_type: "permanent" },
+  { id: 21, code: "EMP-021", full_name_ar: "مي عبد الحميد", status: "active", contract_type: "permanent" },
+  { id: 22, code: "EMP-022", full_name_ar: "عمر شريف", status: "active", contract_type: "permanent" },
+  { id: 23, code: "EMP-023", full_name_ar: "هدى مصطفى", status: "active", contract_type: "permanent" },
+  { id: 24, code: "EMP-024", full_name_ar: "تامر عبد الفتاح", status: "active", contract_type: "permanent" },
+  { id: 25, code: "EMP-025", full_name_ar: "أميرة يوسف", status: "active", contract_type: "permanent" },
+  { id: 26, code: "EMP-026", full_name_ar: "مؤمن السيد", status: "active", contract_type: "permanent" },
+  { id: 27, code: "EMP-027", full_name_ar: "سلمى أنور", status: "active", contract_type: "permanent" },
+  { id: 28, code: "EMP-028", full_name_ar: "إسلام طارق", status: "active", contract_type: "permanent" },
+  { id: 29, code: "EMP-029", full_name_ar: "بسمة حمدي", status: "active", contract_type: "permanent" },
+  { id: 30, code: "EMP-030", full_name_ar: "مازن فؤاد", status: "active", contract_type: "permanent" },
 ];
+
+/** معاينة قرار العلاوة: ١٢ صفًا و٣ مستبعدين — نفس شكل رد الخادم. */
+const PREVIEW = {
+  contract_type: "permanent",
+  effective_date: "2026-12-01",
+  count: 9,
+  appliable: 9,
+  blocked: 3,
+  total: 12,
+  rows: [
+    { employee: 1, code: "EMP-001", name: "أحمد محمود السيد", contract_type: "permanent", grade: "الدرجة الأولى", position: "مدير مالي", branch: "الفرع الرئيسي", previous_salary: "18000.00", increase: "500.00", new_salary: "18500.00" },
+    { employee: 2, code: "EMP-002", name: "منى إبراهيم عبد الله", contract_type: "permanent", grade: "الدرجة الثانية", position: "محاسب أول", branch: "الفرع الرئيسي", previous_salary: "14000.00", increase: "500.00", new_salary: "14500.00" },
+    { employee: 4, code: "EMP-004", name: "سارة عادل مرسي", contract_type: "permanent", grade: "الدرجة الثانية", position: "محاسب", branch: "فرع طنطا", previous_salary: "11500.00", increase: "500.00", new_salary: "12000.00" },
+    { employee: 6, code: "EMP-006", name: "هالة سمير فؤاد", contract_type: "permanent", grade: "الدرجة الثالثة", position: "مراجع داخلي", branch: "الفرع الرئيسي", previous_salary: "9800.00", increase: "500.00", new_salary: "10300.00" },
+    { employee: 7, code: "EMP-007", name: "خالد عبد العزيز", contract_type: "permanent", grade: "الدرجة الثالثة", position: "أمين مخزن", branch: "فرع المنصورة", previous_salary: "7600.00", increase: "500.00", new_salary: "8100.00" },
+    { employee: 8, code: "EMP-008", name: "نادية فتحي محمود", contract_type: "permanent", grade: "الدرجة الرابعة", position: "موظف شؤون عاملين", branch: "الفرع الرئيسي", previous_salary: "6900.00", increase: "500.00", new_salary: "7400.00" },
+    { employee: 9, code: "EMP-009", name: "يوسف صبري علي", contract_type: "permanent", grade: "الدرجة الرابعة", position: "فني صيانة", branch: "فرع طنطا", previous_salary: "6300.00", increase: "500.00", new_salary: "6800.00" },
+    { employee: 10, code: "EMP-010", name: "مصطفى كامل حسن", contract_type: "permanent", grade: "الدرجة الخامسة", position: "عامل إنتاج", branch: "فرع المنصورة", previous_salary: "5600.00", increase: "500.00", new_salary: "6100.00" },
+    { employee: 11, code: "EMP-011", name: "إيمان رضا سليمان", contract_type: "permanent", grade: "الدرجة الخامسة", position: "سكرتيرة تنفيذية", branch: "الفرع الرئيسي", previous_salary: "5400.00", increase: "500.00", new_salary: "5900.00" },
+  ],
+  totals: { previous: "84700.00", increase: "4500.00", new: "89200.00" },
+  blockers: [
+    { employee: 3, code: "EMP-003", name: "طارق فتحي حسن", message: "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ سيُستثنى من هذا التطبيق ولا تُمس رواتبه." },
+    { employee: 5, code: "EMP-005", name: "محمود عبد الرحمن", message: "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ سيُستثنى من هذا التطبيق ولا تُمس رواتبه." },
+    { employee: 12, code: "EMP-012", name: "عمرو حسام الدين", message: "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ سيُستثنى من هذا التطبيق ولا تُمس رواتبه." },
+  ],
+};
 
 const ATTENDANCE = [
   { id: 1, employee: 1, employee_name: "أحمد محمود السيد", work_date: "2026-12-14", status: "present", worked_hours: 8, overtime_hours: 2, friday_worked: false, late_minutes: 0, notes: "" },
@@ -77,6 +129,20 @@ const LOANS = [
 
 const DECISIONS = [
   {
+    id: 34, title: "علاوة ديسمبر 2026", increase_type: "fixed", value: "500", scope: "all",
+    contract_type: "permanent", effective_year: 2026, effective_month: 12, status: "applied",
+    lines: [
+      { id: 7, employee_name: "أحمد محمود السيد", previous_salary: "18000.00", new_salary: "18500.00" },
+      { id: 8, employee_name: "منى إبراهيم عبد الله", previous_salary: "14000.00", new_salary: "14500.00" },
+    ],
+    skips: [
+      {
+        id: 1, code: "EMP-003", name: "طارق فتحي حسن",
+        reason: "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ لم يُطبَّق عليه حتى لا تُحسب زيادتان في نفس الشهر.",
+      },
+    ],
+  },
+  {
     id: 31, title: "زيادة سنوية يناير 2027", increase_type: "percent", value: "10", scope: "all",
     contract_type: "permanent", effective_year: 2027, effective_month: 1, status: "draft",
     lines: [
@@ -97,6 +163,7 @@ const DECISIONS = [
     id: 33, title: "تسوية عقود محدد المدة", increase_type: "percent", value: "5", scope: "list",
     contract_type: "fixed", effective_year: 2026, effective_month: 10, status: "applied",
     lines: [{ id: 6, employee_name: "طارق فتحي حسن", previous_salary: "11900.00", new_salary: "12495.00" }],
+    skips: [],
   },
 ];
 
@@ -204,6 +271,8 @@ function pick(url: string): unknown {
       ],
     };
   }
+  if (url.includes("/salary-increase-decisions/preview")) return PREVIEW;
+  if (url.includes("/apply/")) return DECISIONS[0];
   if (url.includes("/hr/salary-increase-decisions/")) return DECISIONS;
   if (url.includes("/hr/payroll-rule-sets/")) return RULE_SETS;
   if (url.includes("/core/companies/")) return [{ id: 1, name: "شركة النيل للتجارة" }];
@@ -236,23 +305,76 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 localStorage.setItem("erp_token", "preview-token");
 localStorage.setItem("erp_user", JSON.stringify(USER));
 
-/** معاينة شاشة قاعدة العلاوة: تختار «بند مستقل» تلقائيًا لصورة الحالة الثانية. */
+/** تعبئة الفورم تلقائيًا لالتقاط الشاشة: نوع العقد والقيمة يشغّلان المعاينة،
+ *  و?tab=excluded يفتح جدول المستبعدين، و?scope=list يفتح اختيار الأسماء. */
+function fillField(needle: string, value: string) {
+  const label = Array.from(document.querySelectorAll("label.field")).find((el) =>
+    (el.textContent ?? "").includes(needle),
+  );
+  const select = label?.querySelector("select") as HTMLSelectElement | null;
+  const input = label?.querySelector("input") as HTMLInputElement | null;
+  const element: HTMLSelectElement | HTMLInputElement | null = select ?? input;
+  if (!element || element.value === value) return Boolean(element);
+  const proto = select ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(element, value);
+  element.dispatchEvent(new Event(select ? "change" : "input", { bubbles: true }));
+  if (!select) element.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}
+
 function AllowanceRulePreview() {
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("apply") !== "standalone") return;
+    const params = new URLSearchParams(window.location.search);
     let tries = 0;
     const tick = () => {
       tries += 1;
-      const labels = Array.from(document.querySelectorAll("label.field"));
-      const target = labels.find((label) => (label.textContent ?? "").includes("طريقة التطبيق"));
-      const select = target?.querySelector("select") as HTMLSelectElement | null;
-      if (!select) {
-        if (tries < 40) setTimeout(tick, 100);
+      const ready = fillField("نوع العقد", "permanent") && fillField("القيمة", "500");
+      if (!ready) {
+        if (tries < 60) setTimeout(tick, 100);
         return;
       }
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
-      setter?.call(select, "standalone");
-      select.dispatchEvent(new Event("change", { bubbles: true }));
+      if (params.get("scope") === "list") fillField("النطاق", "list");
+      if (params.get("apply") === "standalone") fillField("طريقة التطبيق", "standalone");
+    };
+    tick();
+  }, []);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("tab") !== "excluded") return;
+    let tries = 0;
+    const tick = () => {
+      tries += 1;
+      const button = Array.from(document.querySelectorAll("button")).find((el) =>
+        (el.textContent ?? "").startsWith("المستبعدون"),
+      ) as HTMLButtonElement | undefined;
+      if (!button) {
+        if (tries < 80) setTimeout(tick, 100);
+        return;
+      }
+      button.click();
+    };
+    tick();
+  }, []);
+  return <SalaryIncreasesPage />;
+}
+
+/** صورة نتيجة التطبيق: يضغط «تطبيق» على القرار المعتمد ويسمح بالتأكيد،
+ *  فالرد الوهمي يحمل من طُبّق عليه ومن استُثني. */
+function SalaryIncreasesListPreview() {
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("apply") !== "1") return;
+    window.confirm = () => true;
+    let tries = 0;
+    const tick = () => {
+      tries += 1;
+      const button = Array.from(document.querySelectorAll("button")).find(
+        (el) => (el.textContent ?? "").trim() === "تطبيق",
+      ) as HTMLButtonElement | undefined;
+      if (!button) {
+        if (tries < 80) setTimeout(tick, 100);
+        return;
+      }
+      button.click();
     };
     tick();
   }, []);
@@ -271,7 +393,7 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/hr/attendance" element={<AttendancePage />} />
               <Route path="/hr/leave" element={<LeavePage />} />
               <Route path="/hr/loans" element={<LoansPage />} />
-              <Route path="/hr/salary-increases" element={<SalaryIncreasesPage />} />
+              <Route path="/hr/salary-increases" element={<SalaryIncreasesListPreview />} />
               <Route path="/hr/salary-increases/new" element={<AllowanceRulePreview />} />
               <Route path="/hr/payroll" element={<PayrollPage />} />
               <Route path="/hr/payslips" element={<PayslipsPage />} />

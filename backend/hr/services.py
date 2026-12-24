@@ -65,6 +65,7 @@ from .models import (
     RecruitmentRequest,
     SalaryIncreaseDecision,
     SalaryIncreaseLine,
+    SalaryIncreaseSkip,
     TaxTable,
     TaxTableVersion,
 )
@@ -5789,11 +5790,15 @@ def preview_salary_increase(
     excluded_employees=(),
     contract_type="",
     branch=None,
+    grade=None,
+    position=None,
 ):
     """معاينة أثر قرار الزيادة قبل الاعتماد — بلا أي كتابة في قاعدة البيانات.
 
     نفس موظفي التطبيق ونفس الحساب: الأساس هو الراتب الساري قبل السريان
-    بيوم، والزيادة تُحسب لموظفي نوع العقد المختار فقط.
+    بيوم، والزيادة تُحسب لموظفي نوع العقد المختار فقط. ودرجة/مسمى المعاينة
+    هما نفساهما في التطبيق — كانت المعاينة تتجاهلهما فتعرض موظفين لا
+    يدخلهم القرار.
     """
     decision = SalaryIncreaseDecision(
         company=company,
@@ -5814,6 +5819,8 @@ def preview_salary_increase(
         contract_type=decision.contract_type,
         excluded_ids=[emp.pk for emp in excluded_employees],
         branch=branch,
+        grade=grade,
+        position=position,
     )
     effective = decision.effective_date
     day_before = effective - timedelta(days=1)
@@ -5823,6 +5830,21 @@ def preview_salary_increase(
     total_increase = Decimal("0")
     total_new = Decimal("0")
     for employee in resolved:
+        # المتعارض يدخل جدول المستبعدين وحده: لا صف له في «اللي هياخدوا»
+        # ولا نصيب في إجماليها. كان الصف يُضاف للجدولين فيظهر المستبعد
+        # داخل اللي هياخدوا ويطلع الإجمالي أكبر من عدد الصفوف.
+        if employee.salary_history.filter(effective_date__gte=effective).exists():
+            blockers.append(
+                {
+                    "employee": employee.pk,
+                    "code": employee.code,
+                    "name": employee.full_name_ar,
+                    "message": (
+                        "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ سيُستثنى من هذا التطبيق ولا تُمس رواتبه."
+                    ),
+                }
+            )
+            continue
         previous = money(salary_for_date(employee, day_before))
         new_salary = _increase_new_salary(previous, increase_type, value)
         increase = money(new_salary - previous)
@@ -5835,24 +5857,26 @@ def preview_salary_increase(
                 "code": employee.code,
                 "name": employee.full_name_ar,
                 "contract_type": employee.contract_type,
+                # الدرجة من المسمى الوظيفي، والفرع من بطاقة الموظف — أعمدة
+                # جدول «اللي هياخدوا» في الشاشة.
+                "grade": (
+                    employee.position.grade.name_ar if employee.position_id and employee.position.grade_id else ""
+                ),
+                "position": (employee.position.name_ar if employee.position_id else ""),
+                "branch": (employee.branch.name if employee.branch_id else ""),
                 "previous_salary": str(previous),
                 "increase": str(increase),
                 "new_salary": str(new_salary),
             }
         )
-        if employee.salary_history.filter(effective_date__gte=effective).exists():
-            blockers.append(
-                {
-                    "employee": employee.pk,
-                    "code": employee.code,
-                    "name": employee.full_name_ar,
-                    "message": "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ التطبيق سيرفض حتى يُحل.",
-                }
-            )
     return {
         "contract_type": decision.contract_type,
         "effective_date": effective,
+        # count = صفوف «اللي هياخدوا» وحدها؛ total = كل من دخل النطاق.
         "count": len(rows),
+        "appliable": len(rows),
+        "blocked": len(blockers),
+        "total": len(rows) + len(blockers),
         "rows": rows,
         "totals": {
             "previous": str(money(total_previous)),
@@ -5931,13 +5955,25 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         raise ValidationError("لا موظفين في نطاق القرار بعد نوع العقد والاستبعادات؛ لم يُطبَّق شيء.")
     effective = decision.effective_date
     day_before = effective - timedelta(days=1)
+    # المتعارض لا يوقف القرار: يُستثنى ويُمضى الباقي (قرار أحمد ٢٤/١٢/٢٠٢٦).
+    # كان التعارض يرمي خطأ فيُرفض القرار كله بموظف واحد، فيضطر المستخدم
+    # لاستثنائه بيده قبل التطبيق — وهو أخطر من العيب نفسه مع ١٠٠ موظف.
+    skipped = []
+    applied = []
     for employee in employees:
         if employee.salary_history.filter(effective_date__gte=effective).exists():
-            raise ValidationError(
-                f"للموظف {employee.code} تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ "
-                "طبّق القرار قبل أي تغيير لاحق، ولا تُطبَّق زيادتان في نفس تاريخ السريان "
-                "(الثانية تُحسب من الراتب الأصلي فتمحو الأولى)."
+            skipped.append(
+                {
+                    "employee": employee,
+                    "code": employee.code,
+                    "name": employee.full_name_ar,
+                    "reason": (
+                        "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ "
+                        "لم يُطبَّق عليه حتى لا تُحسب زيادتان في نفس الشهر ولا تمحو زيادةٌ تغييرًا أحدث."
+                    ),
+                }
             )
+            continue
         previous = money(salary_for_date(employee, day_before))
         new_salary = _increase_new_salary(previous, decision.increase_type, decision.value)
         if decision.apply_mode == SalaryIncreaseDecision.ApplyMode.STANDALONE:
@@ -5959,6 +5995,7 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
                 new_salary=new_salary,
                 history=None,
             )
+            applied.append(employee)
             continue
         history = EmployeeSalaryHistory.objects.create(
             employee=employee,
@@ -5986,6 +6023,26 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             new_salary=new_salary,
             history=history,
         )
+        applied.append(employee)
+    # كل الموظفين متعارضين: هنا فقط يُرفض القرار كله برسالة واضحة (قرار
+    # أحمد). غير ذلك يُمضى الباقي ويُستثنى المتعارض بالاسم والسبب.
+    if not applied:
+        names = "، ".join(f"{item['code']} {item['name']}" for item in skipped)
+        raise ValidationError(
+            f"كل موظفي القرار ({len(skipped)}) لهم تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ لم يُطبَّق شيء: {names}"
+        )
+    SalaryIncreaseSkip.objects.bulk_create(
+        [
+            SalaryIncreaseSkip(
+                decision=decision,
+                employee=item["employee"],
+                code=item["code"],
+                name=item["name"],
+                reason=item["reason"],
+            )
+            for item in skipped
+        ]
+    )
     decision.status = SalaryIncreaseDecision.Status.APPLIED
     decision.applied_by = actor
     decision.applied_at = timezone.now()
@@ -5997,7 +6054,12 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         resource_type="salary_increase_decision",
         object_id=decision.pk,
         label=decision.title,
-        details={"employees": len(employees), "contract_type": decision.contract_type},
+        details={
+            "employees": len(applied),
+            "contract_type": decision.contract_type,
+            "skipped": len(skipped),
+            "skipped_names": [f"{item['code']} {item['name']}" for item in skipped],
+        },
     )
     return decision
 

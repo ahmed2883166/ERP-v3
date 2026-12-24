@@ -2534,6 +2534,27 @@ class SalaryIncreaseLine(models.Model):
         constraints = [models.UniqueConstraint(fields=("decision", "employee"), name="uq_hr_increase_line")]
 
 
+class SalaryIncreaseSkip(models.Model):
+    """موظف داخل نطاق قرار الزيادة لم يُطبَّق عليه لتعارض في سريان الراتب.
+
+    التعارض لا يوقف القرار كله (قرار أحمد ٢٤/١٢/٢٠٢٦): المتعارض يُستثنى
+    ويُمضى الباقي، والاسم والسبب يُحفظان هنا حتى لا يسقط أحد بصمت — القرار
+    يبقى موثقًا بمن شمله ومن استُثني ولية. الاسم والكود لقطة وقت التطبيق
+    لأن الموظف قد يُعاد ترميزه أو يتغيّر اسمه بعدين.
+    """
+
+    decision = models.ForeignKey(SalaryIncreaseDecision, on_delete=models.CASCADE, related_name="skips")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="salary_increase_skips")
+    code = models.CharField("كود الموظف وقت التطبيق", max_length=30)
+    name = models.CharField("اسم الموظف وقت التطبيق", max_length=200)
+    reason = models.CharField("سبب الاستثناء", max_length=300)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("code",)
+        constraints = [models.UniqueConstraint(fields=("decision", "employee"), name="uq_hr_increase_skip")]
+
+
 class EndOfServiceSettlement(CompanyScopedModel):
     """تسوية نهاية خدمة مسجلة: لقطات كاملة، ترحيل صريح، ثم صرف صريح.
 

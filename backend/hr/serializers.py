@@ -52,6 +52,7 @@ from .models import (
     RecruitmentRequest,
     SalaryIncreaseDecision,
     SalaryIncreaseLine,
+    SalaryIncreaseSkip,
     TaxTable,
     TaxTableVersion,
 )
@@ -1794,8 +1795,18 @@ class SalaryIncreaseLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         read_only_fields = fields
 
 
+class SalaryIncreaseSkipSerializer(serializers.ModelSerializer):
+    """موظف استُثني من التطبيق: الاسم والكود لقطة وقت التطبيق."""
+
+    class Meta:
+        model = SalaryIncreaseSkip
+        fields = ["id", "decision", "employee", "code", "name", "reason"]
+        read_only_fields = fields
+
+
 class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
     lines = SalaryIncreaseLineSerializer(many=True, read_only=True)
+    skips = SalaryIncreaseSkipSerializer(many=True, read_only=True)
     effective_date = serializers.DateField(read_only=True)
 
     class Meta:
@@ -1826,6 +1837,7 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "applied_by",
             "applied_at",
             "lines",
+            "skips",
             "created_at",
         ]
         read_only_fields = [

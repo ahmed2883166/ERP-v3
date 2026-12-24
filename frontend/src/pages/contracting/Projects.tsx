@@ -45,6 +45,8 @@ const EMPTY_FORM: Omit<ProjectForm, "branch"> = {
 
 export default function ProjectsPage() {
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("contracting:create");
   const canEdit = hasPerm("contracting:edit");
   const canDelete = hasPerm("contracting:delete");
@@ -272,17 +274,27 @@ export default function ProjectsPage() {
                         حذف
                       </Button>
                     )}
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === p.id ? null : p.id)}
+                    >
+                      {expandedId === p.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
                   </RowActions>
                 ),
               },
                      ]}
             rows={projects.data ?? []}
-        renderDetailRow={(p) => (
+        renderDetailRow={(p) =>
+          expandedId === p.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>النهاية: <strong>{fmtDateDMY(p.end_date)}</strong></span>
             <span>الميزانية: <strong>{fmtMoney(p.budget)}</strong></span>
           </div>
-        )}
+          ) : null
+        }
             rowKey={(p) => p.id}
   tableClassName="table--mobile-cards"
 />

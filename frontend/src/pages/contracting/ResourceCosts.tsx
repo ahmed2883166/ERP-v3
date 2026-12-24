@@ -27,6 +27,8 @@ const KIND_AR: Record<string, string> = { LABOR: "عمالة", EQUIPMENT: "مع�
  */
 export default function ResourceCostsPage() {
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("contracting:create");
   const canPost = hasPerm("contracting:post");
   const canReverse = hasPerm("contracting:reverse");
@@ -380,19 +382,29 @@ export default function ResourceCostsPage() {
                         >
                           {historyFor?.id === it.id ? "إخفاء السجل" : "سجل"}
                         </Button>
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          onClick={() => setExpandedId(expandedId === it.id ? null : it.id)}
+                        >
+                          {expandedId === it.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                        </Button>
                       </RowActions>
                     ),
                   },
                          ]}
                 rows={filtered}
-        renderDetailRow={(it) => (
+        renderDetailRow={(it) =>
+          expandedId === it.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>البيان: <strong>{it.description}</strong></span>
             <span>المشروع: <strong>{it.project_name ?? "—"}</strong></span>
             <span>الساعات: <strong>{fmtQty(it.hours ?? 0)}</strong></span>
             <span>سعر الساعة: <strong>{fmtMoney(it.rate)}</strong></span>
           </div>
-        )}
+          ) : null
+        }
                 rowKey={(it) => it.id}
   tableClassName="table--mobile-cards"
 />

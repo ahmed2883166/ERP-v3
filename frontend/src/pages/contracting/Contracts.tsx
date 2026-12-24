@@ -47,6 +47,8 @@ const EMPTY_FORM: ContractForm = {
 
 export default function ContractsPage() {
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("contracting:create");
   const canEdit = hasPerm("contracting:edit");
   const canDelete = hasPerm("contracting:delete");
@@ -281,18 +283,28 @@ export default function ContractsPage() {
                         حذف
                       </Button>
                     )}
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === c.id ? null : c.id)}
+                    >
+                      {expandedId === c.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
                   </RowActions>
                 ),
               },
                      ]}
             rows={contracts.data ?? []}
-        renderDetailRow={(c) => (
+        renderDetailRow={(c) =>
+          expandedId === c.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>المشروع: <strong>{c.project_name ?? "—"}</strong></span>
             <span>محجوز %: <strong>{<>{fmtQty(c.retention_rate ?? 0)}%</>}</strong></span>
             <span>النهاية: <strong>{fmtDateDMY(c.end_date)}</strong></span>
           </div>
-        )}
+          ) : null
+        }
             rowKey={(c) => c.id}
   tableClassName="table--mobile-cards"
 />

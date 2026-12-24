@@ -525,22 +525,20 @@ export default function BillingsPage() {
                 key: "c5",
                 header: "الصافي",
                 numeric: true,
-                render: (b) => (
-                  <>
-                    {fmtMoney(b.net_amount)}
-                    <div className="muted small">
-                      محجوز {fmtMoney(b.retention_amount)} · محصَّل {fmtMoney(b.collected)}
-                    </div>
-                  </>
-                ),
+                render: (b) => fmtMoney(b.net_amount),
               },
               { key: "c7", header: "الحالة", render: (b) => <StatusPill status={b.status} labels={BILLING_STATUS_AR} /> },
               {
                 key: "actions",
                 header: "إجراءات",
                 render: (b) => (
-                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelected(b)}>
-                    التفاصيل
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => setSelected(selected?.id === b.id ? null : b)}
+                  >
+                    {selected?.id === b.id ? "إخفاء التفاصيل" : "التفاصيل"}
                   </Button>
                 ),
               },
@@ -548,12 +546,6 @@ export default function BillingsPage() {
             rows={filtered}
             rowKey={(b) => b.id}
             rowClassName={(b) => (selected?.id === b.id ? "row-selected" : undefined)}
-            renderDetailRow={(b) => (
-              <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
-                <span>الإجمالي: <strong>{fmtMoney(b.amount)}</strong></span>
-                <span>المستحق: <strong>{fmtMoney(b.outstanding)}</strong></span>
-              </div>
-            )}
             tableClassName="table--mobile-cards"
           />
         )}

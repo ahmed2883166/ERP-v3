@@ -33,6 +33,8 @@ const REASON_AR: Record<string, string> = {
  */
 export default function MaterialLossesPage() {
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("contracting:create");
   const canPost = hasPerm("contracting:post");
   const canReverse = hasPerm("contracting:reverse");
@@ -358,18 +360,28 @@ export default function MaterialLossesPage() {
                         >
                           {historyFor?.id === it.id ? "إخفاء السجل" : "سجل"}
                         </Button>
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          onClick={() => setExpandedId(expandedId === it.id ? null : it.id)}
+                        >
+                          {expandedId === it.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                        </Button>
                       </RowActions>
                     ),
                   },
                          ]}
                 rows={filtered}
-        renderDetailRow={(it) => (
+        renderDetailRow={(it) =>
+          expandedId === it.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>الصنف: <strong>{it.product_name ?? it.product}</strong></span>
             <span>الكمية: <strong>{fmtQty(it.quantity ?? 0)}</strong></span>
             <span>المشروع: <strong>{it.project_name ?? "مستودع عام"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
                 rowKey={(it) => it.id}
   tableClassName="table--mobile-cards"
 />

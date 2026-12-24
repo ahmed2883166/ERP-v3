@@ -12,6 +12,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
+import { RowActions } from "../../components/RowActions";
 import { Card, ErrorBox, LoadError, Loading, PageHeader, useLoad,
   DataTable,
 } from "../../components/ui";
@@ -136,6 +137,8 @@ function IssueReturns({ companyId, selected, issueLoading, refreshIssue }: {
   refreshIssue: () => void;
 }) {
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canReturn = hasPerm("contracting:reverse");
   const remaining = Number(selected.remaining_quantity ?? selected.quantity);
   const canCreateReturn = canReturn && selected.status === "POSTED" && remaining > 0;
@@ -345,30 +348,46 @@ function IssueReturns({ companyId, selected, issueLoading, refreshIssue }: {
                        {
                 key: "actions",
                 header: "إجراءات",
+                width: "9.5rem",
                 render: (row) => (
-                  row.status === "POSTED" && canReturn && (
-                   <Button
-                     variant="outline-danger"
-                     size="sm"
-                     type="button"
-                     disabled={busyId != null || saving}
-                     onClick={() => void reverseReturn(row)}
-                   >
-                     {busyId === row.id ? "جارٍ…" : "عكس المرتجع"}
-                   </Button>
-                 )
+                  <RowActions
+                    primary={
+                      row.status === "POSTED" && canReturn ? (
+                        <Button
+                          variant="outline-danger"
+                          size="sm"
+                          type="button"
+                          disabled={busyId != null || saving}
+                          onClick={() => void reverseReturn(row)}
+                        >
+                          {busyId === row.id ? "جارٍ…" : "عكس المرتجع"}
+                        </Button>
+                      ) : null
+                    }
+                  >
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === row.id ? null : row.id)}
+                    >
+                      {expandedId === row.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
+                  </RowActions>
                 ),
               },
                      ]}
             rows={returns.data ?? []}
-        renderDetailRow={(row) => (
+        renderDetailRow={(row) =>
+          expandedId === row.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>المشروع: <strong>{row.project_name || "—"}</strong></span>
             <span>الصنف: <strong>{row.product_name || "—"}</strong></span>
             <span>الكمية: <strong>{fmtQty(row.quantity)}</strong></span>
             <span>المخزن المستلم: <strong>{row.warehouse_name || "—"}</strong></span>
           </div>
-        )}
+          ) : null
+        }
             rowKey={(row) => row.id}
   tableClassName="table--mobile-cards"
 />

@@ -1,5 +1,6 @@
 import { useContractingLookups } from "./shared";
 import { DataTable, PageHeader } from "../../components/ui";
+import { RowActions } from "../../components/RowActions";
 import { useEffect, useState, type FormEvent } from "react";
 import { useBusyGuard } from "../../hooks/useBusyGuard";
 import {
@@ -17,6 +18,8 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
   // الشاشة كانت بلا أي فحص صلاحية: من يفتحها يرى النموذج وأزرار الحذف
   // ويجرّبها فيرد الخادم 403 — الفحص هنا يخفي ما لا يملكه المستخدم.
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("contracting:create");
   const canEdit = hasPerm("contracting:edit");
   const canDelete = hasPerm("contracting:delete");
@@ -90,24 +93,32 @@ function AdjustmentItemsCard({ companyId, customers }: { companyId: number | nul
                   key: "actions",
                   header: "إجراءات",
                   render: (item: ContractingAdjustmentItem) => (
-                    <div className="row-actions">
-                      {canEdit && <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => { setEditingId(item.id); setForm({ customer: String(item.customer), name: item.name, kind: item.kind, calc_type: item.calc_type, value: String(item.value), account: String(item.account), tax_rate: String(item.tax_rate), apply_by_default: item.apply_by_default, is_active: item.is_active, sort_order: String(item.sort_order) }); }}>تعديل</button>}{" "}
-                      {canEdit && <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/contracting/invoice-adjustment-items/${item.id}/`, { is_active: !item.is_active }))}>{item.is_active ? "إيقاف" : "تفعيل"}</button>}{" "}
+                    <RowActions
+                      primary={
+                        canEdit ? (
+                          <button type="button" className="btn btn-sm btn-outline-primary" onClick={() => { setEditingId(item.id); setForm({ customer: String(item.customer), name: item.name, kind: item.kind, calc_type: item.calc_type, value: String(item.value), account: String(item.account), tax_rate: String(item.tax_rate), apply_by_default: item.apply_by_default, is_active: item.is_active, sort_order: String(item.sort_order) }); }}>تعديل</button>
+                        ) : null
+                      }
+                    >
+                      {canEdit && <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void run(() => apiPatch(`/contracting/invoice-adjustment-items/${item.id}/`, { is_active: !item.is_active }))}>{item.is_active ? "إيقاف" : "تفعيل"}</button>}
                       {canDelete && <button type="button" className="btn btn-sm btn-outline-danger" onClick={() => { if (window.confirm(`حذف بند «${item.name}»؟`)) void run(() => apiDelete(`/contracting/invoice-adjustment-items/${item.id}/`)); }}>حذف</button>}
-                    </div>
+                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setExpandedId(expandedId === item.id ? null : item.id)}>{expandedId === item.id ? "إخفاء التفاصيل" : "التفاصيل"}</button>
+                    </RowActions>
                   ),
                 }]
               : []),
           ]}
           rows={items}
           rowKey={(item) => item.id}
-          renderDetailRow={(item) => (
+          renderDetailRow={(item) =>
+            expandedId === item.id ? (
             <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
               <span>ضريبة %: <strong>{item.tax_rate}</strong></span>
               <span>افتراضي: <strong>{item.apply_by_default ? "نعم" : "لا"}</strong></span>
               <span>نشط: <strong>{item.is_active ? "نعم" : "لا"}</strong></span>
             </div>
-          )}
+            ) : null
+          }
           tableClassName="table--mobile-cards"
         />
       )}

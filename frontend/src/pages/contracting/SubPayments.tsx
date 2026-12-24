@@ -25,6 +25,8 @@ import { ListFilters } from "../../components/ListFilters";
 
 export default function SubPaymentsPage() {
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canPost = hasPerm("contracting:post");
   const canReverse = hasPerm("contracting:reverse");
   const { companyId, subContracts, branches, treasury } = useContractingLookups();
@@ -232,25 +234,35 @@ export default function SubPaymentsPage() {
                 key: "actions",
                 header: "إجراءات",
                 render: (p) => (
-                  canReverse && p.status === "POSTED" ? (
-                   <Button variant="outline-danger" size="sm" type="button" disabled={busyId === p.id} onClick={() => void reverse(p)}
-                   >
-                     {busyId === p.id ? "جارٍ العكس…" : "عكس"}
-                   </Button>
-                 ) : (
-                   <span className="muted">—</span>
-                 )
+                  <div className="row-menu-wrap">
+                    {canReverse && p.status === "POSTED" && (
+                      <Button variant="outline-danger" size="sm" type="button" disabled={busyId === p.id} onClick={() => void reverse(p)}
+                      >
+                        {busyId === p.id ? "جارٍ العكس…" : "عكس"}
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === p.id ? null : p.id)}
+                    >
+                      {expandedId === p.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
+                  </div>
                 ),
               },
                      ]}
             rows={filtered}
-        renderDetailRow={(p) => (
+        renderDetailRow={(p) =>
+          expandedId === p.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
             <span>مقاول الباطن: <strong>{p.subcontractor_name ?? "—"}</strong></span>
             <span>المحجوز: <strong>{fmtMoney(p.retention_held)}</strong></span>
             <span>المعتمَد: <strong>{p.certified_amount != null ? fmtMoney(p.certified_amount) : fmtMoney(Number(p.amount ?? 0) + Number(p.retention_held ?? 0))}</strong></span>
           </div>
-        )}
+          ) : null
+        }
             rowKey={(p) => p.id}
   tableClassName="table--mobile-cards"
 />

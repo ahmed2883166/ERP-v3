@@ -136,7 +136,10 @@ describe("شاشة إتلاف/فاقد المواد", () => {
     expect(await screen.findByText("ML-0031")).toBeTruthy();
     const draftRow = screen.getByText("ML-0031").closest("tr") as HTMLElement;
     expect(within(draftRow).getByText("تلف")).toBeTruthy();
-    // المشروع نزل سطر التفاصيل تحت الصف (معيار الجداول: ٦ أعمدة في الصف).
+    // المشروع نزل سطر التفاصيل تحت الصف (معيار الجداول: ٦ أعمدة في الصف)،
+    // والتفاصيل بقت عند الطلب: زر «التفاصيل» في منيو الصف بيفتحها.
+    fireEvent.click(within(draftRow).getByTitle("إجراءات أخرى"));
+    fireEvent.click(screen.getByRole("button", { name: "التفاصيل" }));
     const draftDetail = draftRow.nextElementSibling as HTMLElement;
     expect(within(draftDetail).getByText("مشروع أ")).toBeTruthy();
     const postedRow = screen.getByText("ML-0032").closest("tr") as HTMLElement;
@@ -187,6 +190,8 @@ describe("شاشة تكاليف العمالة والمعدات", () => {
     expect(within(row).getByText("عمالة")).toBeTruthy();
     // الإجمالي يبقى في الصف، والساعات وسعر الساعة ينزلوا سطر التفاصيل.
     expect(within(row).getByText("600.00")).toBeTruthy();
+    fireEvent.click(within(row).getByTitle("إجراءات أخرى"));
+    fireEvent.click(screen.getByRole("button", { name: "التفاصيل" }));
     const detail = row.nextElementSibling as HTMLElement;
     expect(within(detail).getByText("8.000")).toBeTruthy();
     expect(within(detail).getByText("75.00")).toBeTruthy();

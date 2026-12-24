@@ -27,7 +27,7 @@ from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
 from backup import crypto, package, services
 from backup.services import BackupError
-from backup.tests import SCRATCH_DB, _drop_scratch, _scratch_conn
+from backup.tests import _drop_scratch, _scratch_conn, _scratch_db
 from retail.models import Product
 from retail.tests import make_company
 
@@ -338,8 +338,8 @@ class EncryptedPackageTests(TransactionTestCase):
         with services.plain_backup(legacy) as payload:
             self.assertIsNone(payload.bundle)
             self.assertTrue(payload[0].read_bytes().startswith(b"PGDMP"))
-        services.restore_to_database(legacy, SCRATCH_DB)
-        with _scratch_conn(SCRATCH_DB) as conn:
+        services.restore_to_database(legacy, _scratch_db())
+        with _scratch_conn(_scratch_db()) as conn:
             self.assertEqual(conn.execute("SELECT count(*) FROM retail_product").fetchone()[0], 1)
         self.assertIsNone(services.read_backup_package_info(legacy))
 

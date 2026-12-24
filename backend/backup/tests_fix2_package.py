@@ -1,6 +1,7 @@
 """اختبارات دفعة 2 حزمة/نسخ: باقي العالي بعد دفعة 1."""
 
 import importlib.util
+import os
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -163,7 +164,7 @@ class CancelRestoreTests(TestCase):
 
 class SweepTempDbTests(TestCase):
     def test_old_restore_temp_database_swept_prev_kept(self):
-        name = "fix2_restore_sys_20200101_000000_abcd1234"
+        name = f"fix2_restore_sys_20200101_000000_{os.getpid():08d}"
         with services._maintenance_conn() as conn:
             conn.execute(f'DROP DATABASE IF EXISTS "{name}"')
             conn.execute(f'CREATE DATABASE "{name}"')

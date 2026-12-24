@@ -29,6 +29,13 @@ from retail.tests import make_company
 PASSWORD = "fix2-batch2-password-123"
 
 
+def _tmp_path(name):
+    """مسار فريد لكل عملية اختبار: التشغيل المتوازي لا يتصادم على نفس ملف."""
+    folder = Path(tempfile.gettempdir()) / f"erp-tests-{os.getpid()}"
+    folder.mkdir(parents=True, exist_ok=True)
+    return str(folder / name)
+
+
 class StreamingCryptoTests(TestCase):
     def test_file_roundtrip_and_bytes_compat(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -66,7 +73,7 @@ class RestoreTokenExtensionTests(TestCase):
             user=user,
             token_hash="x" * 64,
             filename="b.dump",
-            staged_path="/tmp/b.dump",
+            staged_path=_tmp_path("b.dump"),
             size_bytes=1,
             sha256="y" * 64,
             database_name="db",

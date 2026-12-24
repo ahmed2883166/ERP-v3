@@ -21,11 +21,20 @@ from backup import services
 from backup.tests import _scratch_conn
 from retail.models import Product
 from retail.tests import make_company
+import os
+import tempfile
 
 KEY_A = base64.urlsafe_b64encode(b"restore-success-key".ljust(32, b"_")[:32]).decode()
 
 
 @override_settings(BACKUP_ENCRYPTION_KEY=KEY_A, BACKUP_ENCRYPTION_KEY_PREVIOUS="")
+def _tmp_path(name):
+    """مسار فريد لكل عملية اختبار: التشغيل المتوازي لا يتصادم على نفس ملف."""
+    folder = Path(tempfile.gettempdir()) / f"erp-tests-{os.getpid()}"
+    folder.mkdir(parents=True, exist_ok=True)
+    return str(folder / name)
+
+
 class EncryptedRestoreSuccessPathTests(TransactionTestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
@@ -122,6 +131,6 @@ class RestorePlaintextFlagTests(SimpleTestCase):
             patch.object(services, "_swap_databases"),
             patch.object(services, "db_settings", return_value={"NAME": "erp_v3"}),
         ):
-            services._perform_restore_plain(Path("/tmp/plain.dump"), "b.dump", company_id=3, allow_plaintext=True)
+            services._perform_restore_plain(Path(_tmp_path("plain.dump")), "b.dump", company_id=3, allow_plaintext=True)
 
         self.assertEqual(seen, {"validate": True, "restore": True})

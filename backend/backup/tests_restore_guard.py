@@ -14,6 +14,16 @@ from backup import services
 from core.models import User
 from permissions.services import assign_role, seed_default_roles
 from retail.tests import make_company
+import os
+import tempfile
+from pathlib import Path
+
+
+def _tmp_path(name):
+    """مسار فريد لكل عملية اختبار: التشغيل المتوازي لا يتصادم على نفس ملف."""
+    folder = Path(tempfile.gettempdir()) / f"erp-tests-{os.getpid()}"
+    folder.mkdir(parents=True, exist_ok=True)
+    return str(folder / name)
 
 
 class RestoreChecksumGuardTests(TestCase):
@@ -32,7 +42,7 @@ class RestoreChecksumGuardTests(TestCase):
             patch.object(services, "plain_backup") as plain,
         ):
             with self.assertRaises(services.BackupError) as ctx:
-                services.perform_restore("/tmp/erp-v3-guard.dump", actor=self.user)
+                services.perform_restore(_tmp_path("erp-v3-guard.dump"), actor=self.user)
         self.assertIn("بصمة", str(ctx.exception))
         # الفحص وقع فعلًا، وقبل أي فتح للحزمة أو مساس بالقاعدة.
         guard.assert_called_once()
@@ -49,4 +59,4 @@ class RestoreChecksumGuardTests(TestCase):
         roles = seed_default_roles(self.company)
         assign_role(viewer, roles["viewer"], self.company, self.branch)
         with self.assertRaises(services.BackupNotAllowed):
-            services.perform_restore("/tmp/erp-v3-guard.dump", actor=viewer)
+            services.perform_restore(_tmp_path("erp-v3-guard.dump"), actor=viewer)

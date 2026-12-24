@@ -30,8 +30,11 @@ def make_company():
     activate_activity(company, "retail")
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
+    # اسم فريد لكل شركة: «admin» الثابت كان يصطدم بقيد التفرد العام (اسم
+    # المستخدم فريد على مستوى الجدول) حين يتشارك أكثر من تست القاعدة نفسها —
+    # وهو ما يحدث في التشغيل المتوازي أو حين يبقى صف من تست سابق.
     user = User.objects.create_user(
-        username="admin",
+        username=f"admin-{company.pk}",
         password="pass1234",
         role=User.Role.ADMIN,
         company=company,

@@ -15,6 +15,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, override_settings
 
 from backup import services
+import os
 
 DEFAULTS = {
     "DATABASES": {
@@ -28,6 +29,13 @@ DEFAULTS = {
         }
     }
 }
+
+
+def _tmp_path(name):
+    """مسار فريد لكل عملية اختبار: التشغيل المتوازي لا يتصادم على نفس ملف."""
+    folder = Path(tempfile.gettempdir()) / f"erp-tests-{os.getpid()}"
+    folder.mkdir(parents=True, exist_ok=True)
+    return str(folder / name)
 
 
 class _Result:
@@ -45,7 +53,7 @@ class PgToolsDoNotPromptTests(SimpleTestCase):
             patch.object(services, "_pg_tool", return_value="/usr/bin/pg_dump"),
             patch.object(services.subprocess, "run", return_value=_Result()) as run,
         ):
-            services.run_pg_dump("/tmp/does-not-need-to-exist.dump")
+            services.run_pg_dump(_tmp_path("does-not-need-to-exist.dump"))
         _args, kwargs = run.call_args
         self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
         self.assertIn("PGCONNECT_TIMEOUT", kwargs["env"])
@@ -78,7 +86,7 @@ class PgToolsDoNotPromptTests(SimpleTestCase):
             ),
         ):
             with self.assertRaises(services.BackupError) as ctx:
-                services.run_pg_dump("/tmp/does-not-need-to-exist.dump")
+                services.run_pg_dump(_tmp_path("does-not-need-to-exist.dump"))
         message = str(ctx.exception)
         # بند ٣٥: التفصيل الخام للأداة يبقى في سجل السيرفر وحده (قد يحمل
         # مسار خادم داخليًا أو اسم مستخدم القاعدة)، والرسالة عربية ثابتة
@@ -93,7 +101,7 @@ class PgToolsDoNotPromptTests(SimpleTestCase):
             patch.object(services, "_pg_tool", return_value="/usr/bin/pg_dump"),
             patch.object(services.subprocess, "run", return_value=_Result()) as run,
         ):
-            services.run_pg_dump("/tmp/does-not-need-to-exist.dump")
+            services.run_pg_dump(_tmp_path("does-not-need-to-exist.dump"))
         self.assertIn("-w", run.call_args[0][0])
 
     def test_timeout_message_is_clear(self):
@@ -107,7 +115,7 @@ class PgToolsDoNotPromptTests(SimpleTestCase):
             ),
         ):
             with self.assertRaises(services.BackupError) as ctx:
-                services.run_pg_dump("/tmp/does-not-need-to-exist.dump")
+                services.run_pg_dump(_tmp_path("does-not-need-to-exist.dump"))
         self.assertIn("مهلة", str(ctx.exception))
 
     def test_pg_env_defaults_connect_timeout(self):

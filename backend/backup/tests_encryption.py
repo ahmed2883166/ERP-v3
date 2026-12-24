@@ -11,7 +11,7 @@ from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_
 
 from backup import crypto, services
 from backup.services import BackupError
-from backup.tests import SCRATCH_DB, _drop_scratch, _scratch_conn
+from backup.tests import _drop_scratch, _scratch_conn, _scratch_db
 from retail.models import Product
 from retail.tests import make_company
 
@@ -151,8 +151,8 @@ class EncryptedBackupRealDumpTests(TransactionTestCase):
         _drop_scratch()
 
     def _assert_restores(self, path):
-        services.restore_to_database(path, SCRATCH_DB)
-        with _scratch_conn(SCRATCH_DB) as conn:
+        services.restore_to_database(path, _scratch_db())
+        with _scratch_conn(_scratch_db()) as conn:
             self.assertEqual(conn.execute("SELECT name FROM core_company").fetchone()[0], self.company.name)
             self.assertEqual(conn.execute("SELECT count(*) FROM retail_product").fetchone()[0], 1)
 
@@ -184,12 +184,12 @@ class EncryptedBackupRealDumpTests(TransactionTestCase):
         self.assertFalse(ok)
         self.assertIn("معدَّل", reason)
         with self.assertRaises(BackupError):
-            services.restore_to_database(self.enc, SCRATCH_DB)
+            services.restore_to_database(self.enc, _scratch_db())
         with self.assertRaises(BackupError):
             services.perform_restore(self.enc, actor=self.user)
         # لم تُنشأ قاعدة مؤقتة.
         with services._maintenance_conn() as conn:
-            n = conn.execute("SELECT count(*) FROM pg_database WHERE datname = %s", (SCRATCH_DB,)).fetchone()[0]
+            n = conn.execute("SELECT count(*) FROM pg_database WHERE datname = %s", (_scratch_db(),)).fetchone()[0]
         self.assertEqual(n, 0)
 
     def test_truncated_file_rejected(self):
@@ -206,7 +206,7 @@ class EncryptedBackupRealDumpTests(TransactionTestCase):
             self.assertFalse(ok)
             self.assertIn("لا يطابق", reason)
             with self.assertRaises(BackupError):
-                services.restore_to_database(self.enc, SCRATCH_DB)
+                services.restore_to_database(self.enc, _scratch_db())
         # والمفتاح الصحيح ما زال يعمل.
         self._assert_restores(self.enc)
 
@@ -230,7 +230,7 @@ class EncryptedBackupRealDumpTests(TransactionTestCase):
         services.run_pg_dump(legacy)
         self.assertTrue(legacy.read_bytes().startswith(b"PGDMP"))
         with self.assertRaises(BackupError) as cm:
-            services.restore_to_database(legacy, SCRATCH_DB)
+            services.restore_to_database(legacy, _scratch_db())
         self.assertIn("غير مشفرة", str(cm.exception))
 
     @override_settings(BACKUP_ALLOW_UNENCRYPTED_RESTORE=True)
@@ -246,7 +246,7 @@ class EncryptedBackupRealDumpTests(TransactionTestCase):
             ok, reason = services.validate_backup(legacy)
             # التحقق من الملف نفسه لا يتغير؛ الرفض عند الاستعادة.
             with self.assertRaises(BackupError) as cm:
-                services.restore_to_database(legacy, SCRATCH_DB)
+                services.restore_to_database(legacy, _scratch_db())
             self.assertIn("غير مشفرة", str(cm.exception))
             # ولا تُرفض النسخ المشفرة بسبب هذا الخيار.
             services.write_encrypted_backup(self.enc)

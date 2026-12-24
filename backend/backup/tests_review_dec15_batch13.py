@@ -21,6 +21,13 @@ def _touch(directory, name, mtime):
 
 
 @override_settings(BACKUP_RETENTION_DAYS=0)  # اختبار تقليم بالعدد لا بالعمر
+def _tmp_path(name):
+    """مسار فريد لكل عملية اختبار: التشغيل المتوازي لا يتصادم على نفس ملف."""
+    folder = Path(tempfile.gettempdir()) / f"erp-tests-{os.getpid()}"
+    folder.mkdir(parents=True, exist_ok=True)
+    return str(folder / name)
+
+
 class PruneUnlabeledBackupsTests(TestCase):
     """D7: تقليم شركة لا يحذف ملف نسخة بلا وسم قد يكون لشركة أخرى."""
 
@@ -114,5 +121,5 @@ class RestoreSchemaTests(TestCase):
             mock.patch.object(services, "_pg_tool", return_value="/bin/true"),
             mock.patch.object(services.subprocess, "run", return_value=mock.Mock(returncode=0, stderr="")),
         ):
-            services._restore_plain_to_database(Path("/tmp/whatever.dump"), self.temp_db)
+            services._restore_plain_to_database(Path(_tmp_path("whatever.dump")), self.temp_db)
         ensure.assert_called_once_with(self.temp_db)

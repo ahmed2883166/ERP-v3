@@ -22,6 +22,8 @@ from django.test import SimpleTestCase, TransactionTestCase
 from backup import services
 from backup.services import BackupError
 from retail.tests import make_company
+import os
+import tempfile
 
 COMPANY_ID = 7
 
@@ -38,6 +40,13 @@ def _fake_result(restored_from):
         "previous_database": "erp_v3_prev_c7_0123456789abcdef",
         "restored_from": restored_from,
     }
+
+
+def _tmp_path(name):
+    """مسار فريد لكل عملية اختبار: التشغيل المتوازي لا يتصادم على نفس ملف."""
+    folder = Path(tempfile.gettempdir()) / f"erp-tests-{os.getpid()}"
+    folder.mkdir(parents=True, exist_ok=True)
+    return str(folder / name)
 
 
 class RestoreDatabaseNameTests(SimpleTestCase):
@@ -89,7 +98,7 @@ class RestoreDatabaseNameTests(SimpleTestCase):
             patch.object(services, "_prune_previous_databases"),
             patch.object(services, "db_settings", return_value={"NAME": "erp_v3"}),
         ):
-            services._perform_restore_plain(Path("/tmp/plain.dump"), "b.dump", company_id=COMPANY_ID)
+            services._perform_restore_plain(Path(_tmp_path("plain.dump")), "b.dump", company_id=COMPANY_ID)
 
         self.assertEqual(seen["restored_into"], seen["tmp_db"])
         self.assertTrue(seen["tmp_db"].startswith("erp_v3_restore_c7_"))
@@ -119,7 +128,7 @@ class RestoreSerializationTests(TransactionTestCase):
                     patch.object(services, "plain_backup", _plain),
                     patch.object(services, "_perform_restore_plain", side_effect=slow_restore),
                 ):
-                    services.perform_restore(Path("/tmp/first.dump"), actor=self.user)
+                    services.perform_restore(Path(_tmp_path("first.dump")), actor=self.user)
             except Exception as exc:  # يُعرض في التأكيد أدناه
                 errors.append(exc)
             finally:
@@ -134,7 +143,7 @@ class RestoreSerializationTests(TransactionTestCase):
                 patch.object(services, "_perform_restore_plain", side_effect=slow_restore),
             ):
                 with self.assertRaises(BackupError) as caught:
-                    services.perform_restore(Path("/tmp/second.dump"), actor=self.user)
+                    services.perform_restore(Path(_tmp_path("second.dump")), actor=self.user)
             self.assertEqual(str(caught.exception), services.RESTORE_BUSY_MESSAGE)
         finally:
             release.set()
@@ -154,8 +163,8 @@ class RestoreSerializationTests(TransactionTestCase):
             patch.object(services, "plain_backup", _plain),
             patch.object(services, "_perform_restore_plain", side_effect=fake_restore),
         ):
-            services.perform_restore(Path("/tmp/one.dump"), actor=self.user)
-            services.perform_restore(Path("/tmp/two.dump"), actor=self.user)
+            services.perform_restore(Path(_tmp_path("one.dump")), actor=self.user)
+            services.perform_restore(Path(_tmp_path("two.dump")), actor=self.user)
         self.assertEqual(calls, ["one.dump", "two.dump"])
 
     def test_lock_is_released_when_the_restore_fails(self):
@@ -164,7 +173,7 @@ class RestoreSerializationTests(TransactionTestCase):
             patch.object(services, "_perform_restore_plain", side_effect=BackupError("فشل مقصود")),
         ):
             with self.assertRaises(BackupError):
-                services.perform_restore(Path("/tmp/bad.dump"), actor=self.user)
+                services.perform_restore(Path(_tmp_path("bad.dump")), actor=self.user)
         # القفل لم يبق محتجزًا بعد الفشل.
         with services.restore_system_lock():
             pass
@@ -190,7 +199,7 @@ class RestoreSerializationTests(TransactionTestCase):
             patch.object(services, "plain_backup", _plain),
             patch.object(services, "_perform_restore_plain", side_effect=restore_that_closes_the_connection),
         ):
-            result = services.perform_restore(Path("/tmp/swap.dump"), actor=self.user)
+            result = services.perform_restore(Path(_tmp_path("swap.dump")), actor=self.user)
         self.assertEqual(result["restored_from"], "swap.dump")
         # وبعد انتهائها القفل تحرر.
         with services.restore_system_lock():

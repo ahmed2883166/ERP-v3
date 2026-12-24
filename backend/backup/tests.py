@@ -7,6 +7,7 @@
 
 import base64
 import datetime
+import os
 import tempfile
 from datetime import time as dtime
 from pathlib import Path
@@ -40,7 +41,13 @@ from retail.tests import make_company
 # كلمة سر المدير في هذه الاختبارات — تُضبط صراحةً في setUp حتى لا تعتمد
 # على كلمة السر الداخلية لدالة make_company المساعِدة.
 ADMIN_PASSWORD = "ResetPass123"
-SCRATCH_DB = "erp_v3_restore_check"
+
+
+# اسم فريد لكل عملية: التشغيل المتوازي يشغّل أكثر من عامل على نفس القاعدة.
+# الاسم يُحسب **وقت الاستخدام** لا وقت الاستيراد: الوحدات تُستورد في العملية
+# الأم قبل التفريع، فـos.getpid() عند الاستيراد يعطي نفس الرقم لكل العمال.
+def _scratch_db():
+    return f"erp_v3_restore_check_{os.getpid()}"
 
 
 def _scratch_conn(dbname):
@@ -60,11 +67,18 @@ def _drop_scratch():
         with _scratch_conn("postgres") as conn:
             conn.execute(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
-                (SCRATCH_DB,),
+                (_scratch_db(),),
             )
-            conn.execute('DROP DATABASE IF EXISTS "%s"' % SCRATCH_DB)
+            conn.execute('DROP DATABASE IF EXISTS "%s"' % _scratch_db())
     except Exception:
         pass
+
+
+def _tmp_path(name):
+    """مسار فريد لكل عملية اختبار: التشغيل المتوازي لا يتصادم على نفس ملف."""
+    folder = Path(tempfile.gettempdir()) / f"erp-tests-{os.getpid()}"
+    folder.mkdir(parents=True, exist_ok=True)
+    return str(folder / name)
 
 
 class BackupKeyBootstrapTests(SimpleTestCase):
@@ -184,7 +198,7 @@ class BackupTests(TestCase):
         # ملف pg_dump حقيقي (قاعدة البيانات) ومعه المرفقات والمفاتيح.
         self.assertFalse(body.startswith(b"PGDMP"), body[:20])
         self.assertTrue(body.startswith(crypto.MAGIC), body[:20])
-        enc = Path(tempfile.gettempdir()) / "erp-v3-test-download.dump"
+        enc = Path(_tmp_path("erp-v3-test-download.dump"))
         try:
             enc.write_bytes(body)
             with services.plain_backup(enc) as payload:
@@ -212,7 +226,7 @@ class BackupTests(TestCase):
     # -- التحقق من ملف النسخة ----------------------------------------------
 
     def _make_dump(self):
-        tmp = Path(tempfile.gettempdir()) / "erp-v3-test-backup.dump"
+        tmp = Path(_tmp_path("erp-v3-test-backup.dump"))
         run_pg_dump(tmp)
         self.addCleanup(lambda: tmp.unlink(missing_ok=True))
         return tmp
@@ -225,36 +239,36 @@ class BackupTests(TestCase):
         self.assertTrue(ok, reason)
 
     def test_validate_backup_rejects_garbage_and_empty(self):
-        garbage = Path(tempfile.gettempdir()) / "erp-v3-garbage.dump"
+        garbage = Path(_tmp_path("erp-v3-garbage.dump"))
         garbage.write_bytes(b"not a backup at all")
         self.addCleanup(lambda: garbage.unlink(missing_ok=True))
         ok, reason = validate_backup(garbage)
         self.assertFalse(ok)
         self.assertIn("pg_dump", reason)
-        empty = Path(tempfile.gettempdir()) / "erp-v3-empty.dump"
+        empty = Path(_tmp_path("erp-v3-empty.dump"))
         empty.write_bytes(b"")
         self.addCleanup(lambda: empty.unlink(missing_ok=True))
         ok, _ = validate_backup(empty)
         self.assertFalse(ok)
 
     def test_validate_backup_rejects_plain_sql_dump(self):
-        plain = Path(tempfile.gettempdir()) / "erp-v3-plain.dump"
+        plain = Path(_tmp_path("erp-v3-plain.dump"))
         plain.write_text("-- plain SQL dump\nSELECT 1;\n")
         self.addCleanup(lambda: plain.unlink(missing_ok=True))
         ok, _ = validate_backup(plain)
         self.assertFalse(ok)
 
     def test_restore_to_scratch_refuses_bad_file(self):
-        garbage = Path(tempfile.gettempdir()) / "erp-v3-garbage2.dump"
+        garbage = Path(_tmp_path("erp-v3-garbage2.dump"))
         garbage.write_bytes(b"garbage")
         self.addCleanup(lambda: garbage.unlink(missing_ok=True))
         with self.assertRaises(BackupError):
-            restore_to_database(garbage, SCRATCH_DB)
+            restore_to_database(garbage, _scratch_db())
         # القاعدة المؤقتة لا تبقى بعد الفشل.
         with _scratch_conn("postgres") as conn:
             exists = conn.execute(
                 "SELECT count(*) FROM pg_database WHERE datname = %s",
-                (SCRATCH_DB,),
+                (_scratch_db(),),
             ).fetchone()[0]
         self.assertEqual(exists, 0)
 
@@ -365,7 +379,7 @@ class BackupTests(TestCase):
         self.assertGreater(summary["total_deleted"], 0)
         self.assertEqual(summary["remaining"], {})
         # المدير باقٍ بحسابه، بلا شركة — يستطيع الدخول وإنشاء شركة جديدة.
-        admin = User.objects.get(username="admin")
+        admin = User.objects.get(pk=self.user.pk)
         self.assertIsNone(admin.company)
         self.assertTrue(admin.check_password(ADMIN_PASSWORD))
         # التصفير يعيد البرنامج لحالة جديدة: مستخدمو الشركة عدا من طلبه
@@ -412,7 +426,7 @@ class BackupTests(TestCase):
         summary = perform_wipe(self.company, actor=self.user)
         self.assertEqual(Company.objects.count(), 0)
         self.assertEqual(Product.objects.count(), 0)
-        self.assertTrue(User.objects.filter(username="admin").exists())
+        self.assertTrue(User.objects.filter(pk=self.user.pk).exists())
         self.assertGreater(summary["total_deleted"], 0)
 
 
@@ -436,11 +450,11 @@ class BackupRestoreDataTests(TransactionTestCase):
     # صراحة كما يفعل مسار الاستعادة القديم الموثّق.
     @override_settings(BACKUP_ALLOW_UNENCRYPTED_RESTORE=True)
     def test_restore_to_scratch_database(self):
-        tmp = Path(tempfile.gettempdir()) / "erp-v3-test-backup.dump"
+        tmp = Path(_tmp_path("erp-v3-test-backup.dump"))
         try:
             run_pg_dump(tmp)
-            restore_to_database(tmp, SCRATCH_DB)
-            with _scratch_conn(SCRATCH_DB) as conn:
+            restore_to_database(tmp, _scratch_db())
+            with _scratch_conn(_scratch_db()) as conn:
                 companies = conn.execute("SELECT count(*) FROM core_company").fetchone()[0]
                 self.assertEqual(companies, 1)
                 name = conn.execute("SELECT name FROM core_company").fetchone()[0]

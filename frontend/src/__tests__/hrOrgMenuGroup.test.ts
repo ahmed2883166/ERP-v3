@@ -103,17 +103,25 @@ describe("قسم الموارد البشرية في القائمة الجانب�
     );
   });
 
-  it("«المكافآت» فيها دورات المكافآت وحدها", () => {
-    expect(childPaths("hr-bonus")).toEqual(["/hr/bonus-runs"]);
+  it("«احتساب المكافآت والمرتبات» مجموعة واحدة: احتساب المرتبات والمكافآت والتقارير", () => {
+    const child = hrGroup().children?.find((entry) => entry.key === "hr-payroll");
+    expect(child?.label).toBe("احتساب المكافآت والمرتبات");
+    expect(childPaths("hr-payroll")).toEqual(
+      [
+        "/hr/payroll",
+        "/hr/bonus-runs",
+        "/hr/payslips",
+        "/hr/salary-increases",
+        "/hr/end-of-service",
+      ].sort(),
+    );
+    expect(hrGroup().children?.some((entry) => entry.key === "hr-bonus")).toBe(false);
   });
 
-  it("«شؤون الموظفين» و«الحضور والإجازات» و«المرتبات» بعد سحب ما انتقل", () => {
+  it("«شؤون الموظفين» و«الحضور والإجازات» بعد سحب ما انتقل", () => {
     expect(childPaths("hr-people")).toEqual(["/hr/annual-ledger", "/hr/employees"]);
     expect(childPaths("hr-attendance")).toEqual(
       ["/hr/attendance", "/hr/leave", "/integrations/fingerprint"].sort(),
-    );
-    expect(childPaths("hr-payroll")).toEqual(
-      ["/hr/payroll", "/hr/payslips", "/hr/salary-increases", "/hr/end-of-service"].sort(),
     );
   });
 

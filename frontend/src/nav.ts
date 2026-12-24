@@ -130,6 +130,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/insurance-settlements",
   "/hr/loans",
   "/hr/recruitment",
+  "/hr/disciplinary",
   "/hr/salary-increases",
   "/hr/end-of-service",
   "/hr/bonus-types",
@@ -435,22 +436,19 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         test: (m) => ["/hr/attendance", "/hr/leave", "/integrations/fingerprint"].includes(m.path),
       },
       {
+        // مجموعة واحدة باسم أحمد: احتساب المرتبات · احتساب المكافآت ·
+        // التقارير (القسائم والزيادات وتسويات نهاية الخدمة). أنواع المكافآت
+        // في «القواعد» مع باقي ما يُبنى عليه الحساب.
         key: "hr-payroll",
-        label: "المرتبات",
+        label: "احتساب المكافآت والمرتبات",
         test: (m) =>
           [
             "/hr/payroll",
+            "/hr/bonus-runs",
             "/hr/payslips",
             "/hr/salary-increases",
             "/hr/end-of-service",
           ].includes(m.path),
-      },
-      {
-        // أنواع المكافآت في «القواعد» مع باقي ما يُبنى عليه الحساب، وهنا
-        // دورات المكافآت وحدها (التنفيذ).
-        key: "hr-bonus",
-        label: "المكافآت",
-        test: (m) => m.path === "/hr/bonus-runs",
       },
       {
         // «القواعد»: كل ما يُبنى عليه حساب المرتب — قواعد المرتبات والضرائب

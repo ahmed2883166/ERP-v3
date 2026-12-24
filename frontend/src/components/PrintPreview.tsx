@@ -156,6 +156,10 @@ export interface PrintDocument {
   currency: { code: string; name_ar: string; symbol: string };
   meta: { label: string; value: string }[];
   columns: string[];
+  /** عرض كل عمود بالنسبة المئوية (اختياري) — بنفس طول columns. */
+  column_widths?: number[];
+  /** فهارس أعمدة الأرقام: تُحاذى في عمود واحد بأرقام جدولية. */
+  numeric_columns?: number[];
   rows: { cells: string[]; strong?: boolean }[];
   /** بنود الإضافة/الخصم المرنة المطبقة (فارغة/غائبة لغير فاتورة البيع). */
   charges?: PrintCharge[];
@@ -495,11 +499,23 @@ export function PrintPreview({
           )}
           <div className="print-body">
             {document ? (
-              <table>
+              <table className={document.column_widths?.length ? "print-table-fixed" : undefined}>
+                {document.column_widths?.length ? (
+                  <colgroup>
+                    {document.column_widths.map((width, index) => (
+                      <col key={index} style={{ width: `${width}%` }} />
+                    ))}
+                  </colgroup>
+                ) : null}
                 <thead>
                   <tr>
-                    {document.columns.map((column) => (
-                      <th key={column}>{column}</th>
+                    {document.columns.map((column, index) => (
+                      <th
+                        key={column}
+                        className={document.numeric_columns?.includes(index) ? "num" : undefined}
+                      >
+                        {column}
+                      </th>
                     ))}
                   </tr>
                 </thead>
@@ -507,7 +523,12 @@ export function PrintPreview({
                   {document.rows.map((row, index) => (
                     <tr key={index} className={row.strong ? "print-row-strong" : undefined}>
                       {row.cells.map((cell, cellIndex) => (
-                        <td key={cellIndex}>{cell}</td>
+                        <td
+                          key={cellIndex}
+                          className={document.numeric_columns?.includes(cellIndex) ? "num" : undefined}
+                        >
+                          {cell}
+                        </td>
                       ))}
                     </tr>
                   ))}

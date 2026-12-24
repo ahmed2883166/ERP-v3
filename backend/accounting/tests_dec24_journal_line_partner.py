@@ -20,6 +20,7 @@ from partners.models import Customer, Supplier
 from printing.documents import build_journal_entry
 from purchasing.models import PurchaseReturn
 from retail.models import CustomerAdvance, SalesReturn
+from treasury.models import TreasuryAccount
 
 
 class JournalLinePartnerTests(TestCase):
@@ -75,7 +76,8 @@ class JournalLinePartnerTests(TestCase):
         # السطر الآخر بلا طرف كما هو.
         revenue_line = next(line for line in detail.data["lines"] if line["account"] == self.revenue.pk)
         self.assertEqual(revenue_line["partner_kind"], "")
-        self.assertIsNone(revenue_line["partner_name"])
+        # حقل القراءة CharField، فالسطر بلا طرف يرجّع "" لا None.
+        self.assertEqual(revenue_line["partner_name"], "")
 
     def test_supplier_on_line_is_saved(self):
         resp = self.client.post("/api/accounting/journals/", self._manual(supplier=self.supplier.pk), format="json")
@@ -255,10 +257,18 @@ class JournalLinePartnerInheritanceTests(TestCase):
         self.assertEqual(self._cash_line(self._post("purchase_return", doc.pk)).supplier_id, self.supplier.pk)
 
     def test_customer_advance_inherits_customer(self):
+        # treasury_account في سلفة العميل خزينة (TreasuryAccount) لا حساب
+        # دليل؛ الخزينة تشير إلى حساب الصندوق نفسه.
+        treasury = TreasuryAccount.objects.create(
+            company=self.company,
+            name="خزينة الطرف",
+            kind=TreasuryAccount.Kind.CASH,
+            account=self.cash,
+        )
         doc = CustomerAdvance.objects.create(
             company=self.company,
             branch=self.branch,
-            treasury_account=self.cash,
+            treasury_account=treasury,
             customer=self.customer,
             number="CA-PARTNER-1",
             advance_date=self.today,

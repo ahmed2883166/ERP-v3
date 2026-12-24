@@ -414,14 +414,16 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         key: "hr-people",
         // اسم المجموعة الفرعية لا يكرر اسم أول بند تحتها («الموظفون»)
         label: "شؤون الموظفين",
+        test: (m) => ["/hr/employees", "/hr/annual-ledger"].includes(m.path),
+      },
+      {
+        // الإدارات والدرجات والمسميات كانت ثلاثة بنود متفرقة تحت «شؤون
+        // الموظفين»، فصارت مجموعة واحدة باسم «الهيكل التنظيمي». تجميع في
+        // القائمة وحدها: المسارات والصلاحيات كما هي.
+        key: "hr-org",
+        label: "الهيكل التنظيمي",
         test: (m) =>
-          [
-            "/hr/employees",
-            "/hr/departments",
-            "/hr/job-grades",
-            "/hr/job-positions",
-            "/hr/annual-ledger",
-          ].includes(m.path),
+          ["/hr/departments", "/hr/job-grades", "/hr/job-positions"].includes(m.path),
       },
       {
         key: "hr-attendance",

@@ -165,9 +165,10 @@ class CashFlowIndirectTests(TestCase):
 
     def test_non_cash_sub_account_rolls_into_its_root(self):
         # تسوية الإهلاك تمشي على شجرة 6400 كذلك: مصروف إهلاك على حساب فرعي
-        # (6405) يجب أن يظهر كتسوية غير نقدية لا كفرق غير مصنف.
-        self._sub_account("6405", "6400", "إهلاك آلات المصنع")
-        self._entry([("6405", "100", "0"), ("1410", "0", "100")])
+        # يجب أن يظهر كتسوية غير نقدية لا كفرق غير مصنف. الكود 6415 مش في
+        # الدليل الافتراضي (6405 بقى فيه من بند ٥١)، فالتست يقدر ينشئه فرعيًا.
+        self._sub_account("6415", "6400", "إهلاك آلات المصنع")
+        self._entry([("6415", "100", "0"), ("1410", "0", "100")])
 
         payload = cash_flow_indirect(self.company, self.today, self.today, branch=self.branch)
         adjustments = {row["key"]: Decimal(row["amount"]) for row in payload["adjustments"]}

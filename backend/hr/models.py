@@ -1699,6 +1699,15 @@ class PayrollCycle(CompanyScopedModel):
             ),
         ]
 
+    def _assert_cycle_open(self):
+        """دورة مرحّلة أو مصروفة: نتائجها وسطورها سجل تاريخي لا يُعدَّل.
+
+        الشرط شرط الدورة (حالتها)، فمكانه هنا: الخدمة وحدها كانت تحرس، وأي
+        مسار آخر (admin · import · shell) كان يعدّل صافي مرتبات مرحّلة بصمت.
+        """
+        if self.status in (PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID):
+            raise ValidationError("لا يمكن تعديل نتيجة مرتبات بعد ترحيل الدورة أو صرفها.")
+
     def clean(self):
         super().clean()
         if self.rule_set_id and self.rule_set.company_id != self.company_id:
@@ -1751,14 +1760,12 @@ class PayrollResult(models.Model):
     def _assert_cycle_open(self):
         """نتيجة المرتبات سجل تاريخي: لا تُعدَّل بعد ترحيل الدورة أو صرفها.
 
-        الحماية كانت في الخدمة وحدها، فأي مسار آخر (admin/import/shell)
-        كان يعدّل صافي مرتبات مرحّلة بصمت.
+        الحارس على الدورة نفسها (`PayrollCycle._assert_cycle_open`) — لا نسخة
+        ثانية من نفس الشرط هنا.
         """
         if self.cycle_id is None:
             return
-        status = PayrollCycle.objects.filter(pk=self.cycle_id).values_list("status", flat=True).first()
-        if status in (PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID):
-            raise ValidationError("لا يمكن تعديل نتيجة مرتبات بعد ترحيل الدورة أو صرفها.")
+        self.cycle._assert_cycle_open()
 
     def save(self, *args, **kwargs):
         self._assert_cycle_open()

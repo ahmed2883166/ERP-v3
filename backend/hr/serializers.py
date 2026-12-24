@@ -499,6 +499,18 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             # («المفتاح موجود أو القيمة الحالية True») لا يتحقق عند الإنشاء
             # لأن attrs خالٍ وinstance = None.
             attrs["affects_taxable_base"] = False
+        # قفل بنود النظام أولًا: تعديل النوع أو الكود أو الطريقة على بند نظامي
+        # يُرفض بحقل الحقل نفسه، قبل أي فحص آخر — وإلا سبقه خطأ حقل تاني
+        # (سند الإعفاء) فيضيع السبب الحقيقي على المستخدم.
+        if instance is not None and instance.method in self.SYSTEM_METHODS:
+            for field in ("code", "kind", "method"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError(
+                        {
+                            field: "بند مرتبط بالنظام: لا يمكن تغيير الكود أو النوع أو "
+                            "طريقة الحساب — عدّل الاسم أو القيمة أو الحسابات أو الحالة."
+                        }
+                    )
         # إعفاء بلا سند مرفوض (قرار أحمد ٢٤/١٢/٢٠٢٦): المادة (٩) من قانون
         # ٩١/٢٠٠٥ تخضع كل المستحقات أيًا كانت مسمياتها، والمادة (١٣) هي
         # الاستثناء — فتعطيل العلم بلا مادة أو بند أو سبب مكتوب لا يُحفظ.
@@ -530,15 +542,6 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
                 raise serializers.ValidationError(
                     {"code": f"الكود «{code_value}» محجوز لمحرك احتساب المرتبات؛ اختر كودًا آخر."}
                 )
-        if instance is not None and instance.method in self.SYSTEM_METHODS:
-            for field in ("code", "kind", "method"):
-                if field in attrs and attrs[field] != getattr(instance, field):
-                    raise serializers.ValidationError(
-                        {
-                            field: "بند مرتبط بالنظام: لا يمكن تغيير الكود أو النوع أو "
-                            "طريقة الحساب — عدّل الاسم أو القيمة أو الحسابات أو الحالة."
-                        }
-                    )
         # كل بند مرتبط بحساب من دليل الحسابات: الاستحقاق على حساب مصروف،
         # والاستقطاع على حساب التزام، وحصة صاحب العمل تحتاج الاثنين.
         kind = attrs.get("kind", getattr(instance, "kind", None))

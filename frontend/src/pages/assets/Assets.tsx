@@ -20,6 +20,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
 } from "../../components/ui";
 import { AssetCategoryAccounts } from "../../components/CategoryAccountLinks";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { RowActions } from "../../components/RowActions";
 import {
   IMPAIRMENT_REVERSAL_STATUS_LABELS,
   estimateChangesApi,
@@ -806,16 +807,18 @@ export default function RegisterPage() {
               {
                 key: "actions",
                 header: "",
+                // زرّان ظاهران كانا يخرجان الجدول عن الحاوية عند 1024؛ بقوا في «…»
                 render: (a) => (
-                  <><Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(a.id)}
-                  >
-                    التفاصيل
-                  </Button>{" "}{canEdit && (
-                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(a)}
-                    >
-                      تعديل
+                  <RowActions compact menuOnly>
+                    <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(a.id)}>
+                      التفاصيل
                     </Button>
-                  )}</>
+                    {canEdit && (
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(a)}>
+                        تعديل
+                      </Button>
+                    )}
+                  </RowActions>
                 ),
               },
             ]}

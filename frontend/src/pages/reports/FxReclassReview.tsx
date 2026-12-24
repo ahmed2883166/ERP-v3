@@ -1,6 +1,7 @@
 // مراجعة قيود إعادة تصنيف فروق العملة القديمة بلا رابط مستند.
 // قراءة فقط؛ العكس يدوي من اليومية بعد مراجعة المستند الأصلي.
 import { useState } from "react";
+import { DetailLine, WideTableToggle, useWideTable } from "../../components/WideTable";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import {
@@ -99,7 +100,8 @@ export function FxReclassReviewPage() {
       ).toFixed(2)
     : "0.00";
   // نفس الأعمدة الثمانية وبنفس الترتيب، عبر الجدول الموحّد DataTable.
-  const columns: DataTableColumn<FxReclassReviewRow>[] = [
+  const { wide, toggle } = useWideTable();
+  const allColumns: DataTableColumn<FxReclassReviewRow>[] = [
     {
       key: "number",
       header: "الرقم",
@@ -144,6 +146,10 @@ export function FxReclassReviewPage() {
     },
     { key: "note", header: "ملاحظة", text: true, render: (row) => row.note },
   ];
+  // القاعدة: «مين / إمتى / كام» على الشاشة، والوسطاء في سطر تحت السجل.
+  const columns = allColumns.filter((column) =>
+    ["number", "entry_date", "description", "status"].includes(column.key),
+  );
 
   return (
     <div>
@@ -209,11 +215,27 @@ export function FxReclassReviewPage() {
               <p className="muted">لا قيود إعادة تصنيف في هذه الفترة.</p>
             ) : (
               <>
+                <WideTableToggle wide={wide} onToggle={toggle} />
                 <DataTable
-                  columns={columns}
+                  columns={wide ? allColumns : columns}
                   rows={report.rows}
                   rowKey={(row) => row.entry_id}
                   searchable={false}
+                  wrapClassName={wide ? "table-wrap--wide" : undefined}
+                  renderDetailRow={
+                    wide
+                      ? undefined
+                      : (row) => (
+                          <DetailLine
+                            items={[
+                              ["في الميزان؟", row.counts_in_balances ? "نعم" : "لا"],
+                              ["جانب 4720/5720", fmtMoney(row.unrealized_side)],
+                              ["جانب 4710/5710", fmtMoney(row.realized_side)],
+                              ["ملاحظة", row.note || "—"],
+                            ]}
+                          />
+                        )
+                  }
                 />
               </>
             )}

@@ -1947,6 +1947,111 @@ table.table,
   .table td .btn-sm { padding: 0.12rem 0.3rem; font-size: 0.72rem; }
 }
 
+/* عمود نصي بلا تلميح صريح: نفس الحد الأدنى، بلا قصّ لثلاثة سطور
+   (النص العادي كان يُقصّ بالنقاط أصلًا عبر table-tooltips). */
+.cell-text--plain {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  min-width: 7rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1100px) {
+  /* عمود الإجراءات المثبت: 9rem تكفي أزراره وتوفّر 16px من عرض الجدول */
+  .table.sticky-actions th:last-child,
+  .table.sticky-actions td:last-child,
+  .table.sticky-actions-solo th:last-child,
+  .table.sticky-actions-solo td:last-child {
+    width: 9rem;
+    min-width: 9rem;
+    max-width: 9rem;
+  }
+}
+
+/* صف تفاصيل الشيك: البنك + تواريخ الشيك تحت السجل */
+.cheque-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1.75rem;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  padding: 0.35rem 0.15rem;
+}
+.cheque-detail__dates { display: flex; flex-wrap: wrap; gap: 0.15rem 1rem; }
+.cheque-detail__dates > div { white-space: nowrap; }
+
+/* ملخّص ربط الحسابات في صف الجدول */
+.linked-summary { display: flex; align-items: center; gap: 0.5rem; flex-wrap: nowrap; }
+.linked-summary .badge { white-space: nowrap; }
+/* عناصر اختيار داخل خلايا الجدول: أقصر من 34px حتى لا يطول الصف */
+.table td select,
+.table td .cell-select,
+.table td .linked-grid select { height: 28px; padding-block: 0.15rem; font-size: 0.78rem; }
+
+/* ---------- وضع «عرض كل الأعمدة» في التقارير الكثيفة ---------- */
+.table-wide-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.5rem;
+}
+.table-wrap--wide {
+  /* التمرير هنا مقصود ومعلَّم بجانب الزر، ومحدود بالجدول نفسه */
+  overflow-x: auto;
+}
+.table-wrap--wide .table {
+  width: max-content;
+  min-width: 100%;
+}
+.report-detail-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+/* سطر تفاصيل تاني: القيم الأقل أهمية بلون أفتح وحجم أصغر */
+.report-detail-row__sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 1rem;
+  width: 100%;
+  margin-top: 0.1rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+/* عمود الهوية (اسم/كود): عرض أقصى ثابت ويلتف. بلا سقف، العمود المرن
+   بياخد المساحة الفاضية كلها فيتوسّع الجدول ويخرج عن الحاوية عند 1024. */
+.table td.name,
+.table th.name { max-width: 12rem; }
+.table td.name .cell-name__primary,
+.table td.name .cell-name__secondary { max-width: 12rem; }
+
+/* سطر تاني صغير تحت اسم العميل/المورد جوه خلية الهوية */
+.table td .cell-sub {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: normal;
+}
+
+/* جداول التقارير الكثيفة (أعمار الذمم): خط أصغر شوية عشان عمود الاسم ياخد عرضه */
+.table--aging td,
+.table--aging th { font-size: 0.8rem; }
+.table--aging td.name { min-width: 6.5rem; }
+
+/* مدى أرقام في هيدر (1–30): اتجاه LTR معزول عشان ما يتقلبش في سياق RTL */
+.table__range {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
 /* جدول العروض الواردة جوّه صف تفاصيل RFQs: عمود المورّد أضيق — عرضه الأدنى
    (9rem) هو اللي كان بيحدد أقل عرض للجدول الداخلي، وبالتالي للخارجي. */
 .table--rfq-quotes td.text-cell,

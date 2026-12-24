@@ -294,9 +294,19 @@ export default function PatientsPage() {
                 (`.table--mobile-cards`) بدل جدول مضغوط غير مقروء. */}
             <DataTable
               columns={[
-                { key: "c1", header: "المريض", render: (p) => p.name },
-                { key: "c2", header: "الهاتف", render: (p) => p.phone || "—" },
-                { key: "c3", header: "فصيلة الدم", render: (p) => p.blood_type || "—" },
+                {
+                  // «الهاتف» و«فصيلة الدم» نزلوا سطرًا ثانويًا تحت الاسم:
+                  // عمودان كانا يخرجان الجدول عن الحاوية عند 1024.
+                  key: "c1",
+                  header: "المريض",
+                  emphasis: "name",
+                  render: (p) => p.name,
+                  secondary: (p) =>
+                    [p.phone || "—", p.blood_type ? `فصيلة ${p.blood_type}` : null,
+                     p.emergency_contact_phone ? `طوارئ ${p.emergency_contact_phone}` : null]
+                      .filter(Boolean)
+                      .join(" · "),
+                },
                 { key: "c4", header: "شركة التأمين", render: (p) => p.insurance_company || "—" },
                 {
                   key: "c5",
@@ -304,7 +314,7 @@ export default function PatientsPage() {
                   numeric: true,
                   render: (p) => p.insurance_coverage_pct != null ? `${fmtMoney(p.insurance_coverage_pct)}%` : "—",
                 },
-                { key: "c6", header: "هاتف الطوارئ", render: (p) => p.emergency_contact_phone || "—" },
+
                 {
                   key: "actions",
                   header: "إجراءات",

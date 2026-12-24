@@ -179,24 +179,6 @@ export function InventoryTurnoverPage() {
                     render: (row) => fmtMoney(row.average_value),
                   },
                   {
-                    key: "turnover",
-                    header: "معدل الدوران",
-                    numeric: true,
-                    render: (row) => fmtTimes(row.turnover),
-                  },
-                  {
-                    key: "days_on_hand",
-                    header: "أيام المخزون",
-                    numeric: true,
-                    render: (row) => fmtDays(row.days_on_hand),
-                  },
-                  {
-                    key: "reason_ar",
-                    header: "ملاحظة",
-                    text: true,
-                    render: (row) => row.reason_ar || "—",
-                  },
-                  {
                     key: "details",
                     header: "",
                     width: "3.5rem",
@@ -232,6 +214,20 @@ export function InventoryTurnoverPage() {
                         <span className="muted">مخزون آخر الفترة: </span>
                         <strong className="num">{fmtMoney(row.closing_value)}</strong>
                       </span>
+                      <span>
+                        <span className="muted">معدل الدوران: </span>
+                        <strong className="num">{fmtTimes(row.turnover)}</strong>
+                      </span>
+                      <span>
+                        <span className="muted">أيام المخزون: </span>
+                        <strong className="num">{fmtDays(row.days_on_hand)}</strong>
+                      </span>
+                      {row.reason_ar ? (
+                        <span>
+                          <span className="muted">ملاحظة: </span>
+                          {row.reason_ar}
+                        </span>
+                      ) : null}
                     </div>
                   ) : null
                 }
@@ -240,9 +236,6 @@ export function InventoryTurnoverPage() {
                   null,
                   fmtMoney(report.item_totals.cogs),
                   fmtMoney(report.item_totals.average_inventory),
-                  fmtTimes(report.item_totals.turnover),
-                  fmtDays(report.item_totals.days_on_hand),
-                  null,
                   null,
                 ]}
               />

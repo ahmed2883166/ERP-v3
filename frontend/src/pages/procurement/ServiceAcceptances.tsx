@@ -309,8 +309,15 @@ export default function ServiceAcceptancesPage() {
               { key: "c0", header: "الرقم", width: "9rem", render: (r) => r.number ?? r.id },
               { key: "c1", header: "التاريخ", date: true, render: (r) => fmtDateDMY(r.acceptance_date) },
               { key: "c2", header: "أمر الشراء", width: "9rem", render: (r) => r.order_number ?? r.purchase_order },
-              { key: "c3", header: "المورّد", text: true, width: "13rem", render: (r) => r.supplier_name ?? "—" },
-              { key: "c4", header: "المستلِم", width: "8rem", render: (r) => r.received_by_name ?? "—" },
+              {
+                // «المستلِم» نزل سطرًا ثانويًا تحت المورّد: عمود 8rem كان
+                // يخرج الجدول عن الحاوية عند 1024.
+                key: "c3",
+                header: "المورّد",
+                emphasis: "name",
+                render: (r) => r.supplier_name ?? "—",
+                secondary: (r) => r.received_by_name ?? "—",
+              },
               { key: "c5", header: "الحالة", render: (r) => <ProcStatusBadge status={r.status} /> },
               {
                 key: "c6",

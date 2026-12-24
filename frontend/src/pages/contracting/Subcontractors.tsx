@@ -203,11 +203,23 @@ export default function SubcontractorsPage() {
         ) : (
           <DataTable
             columns={[
-              { key: "c1", header: "الاسم", render: (s) => s.name },
-              { key: "c2", header: "المورّد", render: (s) => s.supplier_name ?? "—" },
-              { key: "c3", header: "الهاتف", render: (s) => s.phone || "—" },
-              { key: "c4", header: "التخصص", render: (s) => s.specialty || "—" },
-              { key: "c5", header: "الرقم الضريبي", render: (s) => s.tax_number || "—" },
+              {
+                // «المورّد» و«الهاتف» و«التخصص» و«الرقم الضريبي» نزلوا سطرًا
+                // ثانويًا تحت الاسم: أربعة أعمدة كانت تخرج الجدول عند 1024.
+                key: "c1",
+                header: "الاسم",
+                emphasis: "name",
+                render: (s) => s.name,
+                secondary: (s) =>
+                  [
+                    s.supplier_name ? `مورّد ${s.supplier_name}` : null,
+                    s.phone,
+                    s.specialty,
+                    s.tax_number ? `ضريبي ${s.tax_number}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ") || "—",
+              },
               {
                 key: "c6",
                 header: "نشط",

@@ -161,7 +161,14 @@ class Command(BaseCommand):
             if not companies.exists():
                 raise CommandError(f"لا توجد شركة بالمعرّف {options['company']}.")
         elif not options["all"]:
-            self.stdout.write("لم يُحدَّد --company ولا --all — يُطبَّق على كل الشركات.")
+            # التنفيذ على كل الشركات لا يحدث بالغلط: أمر بلا هدف يُكتب فيه
+            # على كل قاعدة الشركات. المعاينة تفضل مسموحة لأنها لا تكتب.
+            if options["apply"]:
+                raise CommandError(
+                    "حدّد --company <id> لشركة واحدة، أو --all لكل الشركات صريحًا. "
+                    "التنفيذ بلا هدف كان يكتب على كل الشركات."
+                )
+            self.stdout.write("لم يُحدَّد --company ولا --all — معاينة لكل الشركات (بلا كتابة).")
 
         totals = {"accounts": 0, "categories": 0, "links": 0, "kept": 0, "skipped": 0}
         for company in companies:

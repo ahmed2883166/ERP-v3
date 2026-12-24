@@ -1,0 +1,250 @@
+// معاينة فاتورة البيع: نموذج الإنشاء ووضع عرض المستند — للقطات الشاشة فقط.
+// ليست جزءًا من التطبيق: لا تُستورد من App.tsx ولا تدخل حزمة العميل.
+// التشغيل: npx vite build --config preview/invoice/vite.config.ts ثم خدمة preview-invoice-dist.
+// الراوت: ?route=/retail/invoices/new (النموذج) أو ?route=/retail/invoices/2 (العرض).
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import "bootstrap/dist/css/bootstrap.rtl.min.css";
+// نفس ترتيب تحميل التطبيق (src/main.tsx) — أي اختلاف في الترتيب يغيّر الشكل.
+import "../../src/index.css";
+import "../../src/look.css";
+import "../../src/invoice-layout.css";
+import "../../src/tables.css";
+import "../../src/shape.css";
+import "../../src/statements.css";
+import { AuthProvider } from "../../src/auth";
+import { PermissionsProvider } from "../../src/permissions";
+import InvoicesPage from "../../src/pages/Invoices";
+import SalesInvoiceDetailPage from "../../src/pages/InvoiceDetail";
+
+// ---------------------------------------------------------------- بيانات وهمية
+
+const USER = {
+  id: 1,
+  username: "admin",
+  first_name: "أحمد",
+  full_name_ar: "أحمد",
+  role: "admin",
+  is_superuser: true,
+  is_owner: true,
+  company: 1,
+  branch: 1,
+  must_change_password: false,
+  mfa_enrolled: true,
+};
+
+const PERMS = [
+  "retail:view",
+  "retail:create",
+  "retail:edit",
+  "retail:delete",
+  "retail:post",
+  "retail:approve",
+  "retail:reverse",
+  "retail:view_cost",
+  "core:view",
+  "core:branch_all",
+  "inventory:view",
+];
+
+const COMPANY = {
+  id: 1,
+  name: "شركة النيل للتجارة والتوريدات",
+  currency_code: "EGP",
+  country: "EG",
+  fiscal_year_start_month: 1,
+};
+
+const BRANCHES = [
+  { id: 1, name: "الفرع الرئيسي (طنطا)", is_main: true },
+  { id: 2, name: "فرع القاهرة", is_main: false },
+];
+
+const CUSTOMERS = [
+  {
+    id: 1,
+    name: "محمد عبد الرحمن للعمالة",
+    code: "C-001",
+    phone: "01000000001",
+    opening_balance: "0.00",
+    credit_limit: "50000.00",
+    discount_percent: "0.00",
+    discount_fixed: "0.00",
+    payment_term: 1,
+    outstanding: "456.00",
+    credit_status: "ok",
+  },
+  {
+    id: 2,
+    name: "شركة النيل للتجارة والتوريدات العمومية",
+    code: "C-002",
+    phone: "01000000002",
+    opening_balance: "0.00",
+    credit_limit: "100000.00",
+    discount_percent: "0.00",
+    discount_fixed: "0.00",
+    payment_term: 1,
+    outstanding: "0.00",
+    credit_status: "ok",
+  },
+];
+
+const PRODUCTS = [
+  {
+    id: 1,
+    name: "صنف تجريبي طويل الاسم لقياس التفاف النص",
+    sku: "SKU-001",
+    barcode: "6221000000011",
+    price: "100.00",
+    tax_rate: "14.00",
+    unit: 1,
+    unit_name: "كرتونة",
+    on_hand: "120.000",
+    track_batches: false,
+    has_serial: false,
+  },
+];
+
+const UNITS = [
+  { id: 1, product: 1, unit: 1, unit_name: "كرتونة", factor: "1.000", sale_price: "100.00" },
+  { id: 2, product: 1, unit: 2, unit_name: "قطعة", factor: "0.083", sale_price: "8.50" },
+];
+
+const TREASURY = [
+  { id: 1, name: "الخزينة الرئيسية", kind: "CASH", balance: "25000.00" },
+  { id: 2, name: "البنك الأهلي — حساب جاري", kind: "BANK", balance: "180000.00" },
+];
+
+const WAREHOUSES = [
+  { id: 1, name: "المخزن الرئيسي", branch: 1 },
+];
+
+const PAYMENT_TERMS = [
+  { id: 1, name: "٣٠ يوم", days: 30 },
+];
+
+/** نفس الفاتورة في الوضعين: النموذج يعرض رقمها المتوقع، والعرض يعرض المحفوظة. */
+const INVOICE = {
+  id: 2,
+  number: "INV-00003",
+  invoice_date: "2026-12-24",
+  due_date: "2026-12-24",
+  customer: 1,
+  customer_name: "محمد عبد الرحمن للعمالة",
+  branch: 1,
+  branch_name: "الفرع الرئيسي (طنطا)",
+  salesman: null,
+  salesman_name: null,
+  payment_method: "CREDIT",
+  treasury_account: null,
+  currency: null,
+  exchange_rate: "1.000000",
+  price_list: null,
+  cost_center: null,
+  warehouse: 1,
+  warehouse_name: "المخزن الرئيسي",
+  notes: "",
+  terms: "",
+  po_reference: "",
+  status: "DRAFT",
+  payment_status: "UNPAID",
+  subtotal: "456.00",
+  discount_total: "0.00",
+  tax_total: "0.00",
+  wht_amount: "0.00",
+  total: "456.00",
+  paid_amount: "0.00",
+  returned_amount: "0.00",
+  remaining_amount: "456.00",
+  journal_number: null,
+  allocations: [],
+  lines: [
+    {
+      id: 1,
+      product: 1,
+      product_name: "صنف تجريبي طويل الاسم لقياس التفاف النص",
+      unit: 1,
+      unit_name: "كرتونة",
+      quantity: "4.000",
+      unit_price: "114.00",
+      discount_amount: "0.00",
+      tax_rate: "0.00",
+      line_total: "456.00",
+    },
+  ],
+};
+
+function json(body: unknown) {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function pick(url: string): unknown {
+  if (url.includes("/permissions/me/")) {
+    return { roles: ["admin"], permissions: PERMS, company_permissions: PERMS };
+  }
+  if (url.includes("/auth/me") || url.includes("/users/me")) return USER;
+  if (url.includes("/retail/invoices/next-number/")) return { next_number: "INV-00003" };
+  if (/\/retail\/invoices\/\d+\//.test(url)) return INVOICE;
+  if (url.includes("/retail/invoices/")) return { count: 1, results: [INVOICE], next: null, previous: null };
+  if (url.includes("/partners/customers/")) return CUSTOMERS;
+  if (url.includes("/partners/payment-terms/")) return PAYMENT_TERMS;
+  if (url.includes("/retail/products/")) return PRODUCTS;
+  if (url.includes("/retail/product-units/")) return UNITS;
+  if (url.includes("/retail/batches/")) return [];
+  if (url.includes("/retail/invoices/salesmen/")) return [];
+  if (url.includes("/warehouses/warehouses/")) return WAREHOUSES;
+  if (url.includes("/treasury/accounts/")) return TREASURY;
+  if (url.includes("/core/branches/")) return BRANCHES;
+  if (url.includes("/core/companies/")) return COMPANY;
+  if (url.includes("/currency/rates/")) return [];
+  if (url.includes("/price-lists/")) return [];
+  if (url.includes("/stock/")) return [];
+  return [];
+}
+
+const realFetch = window.fetch.bind(window);
+window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url.includes("/api/")) return json(pick(url));
+  return realFetch(input, init);
+};
+
+localStorage.setItem("erp_token", "preview-token");
+localStorage.setItem("erp_user", JSON.stringify(USER));
+localStorage.setItem("erp_branch", "1");
+
+const route = new URLSearchParams(window.location.search).get("route") ?? "/retail/invoices/new";
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <MemoryRouter initialEntries={[route]}>
+      <AuthProvider>
+        <PermissionsProvider>
+          {/* نفس هيكل التطبيق: الشريط الجانبي ٢٤٨px ثم المحتوى — حتى تكون
+              عروض الأعمدة في الصورة هي نفسها اللي يشوفها المستخدم فعلًا. */}
+          <div className="shell">
+            <aside className="sidebar" aria-label="القائمة الرئيسية">
+              <div className="brand">Admrail ERP</div>
+              <nav style={{ padding: "0.75rem" }}>
+                <div className="muted" style={{ fontSize: "0.8rem" }}>لوحة التحكم</div>
+                <div style={{ marginTop: "0.75rem" }}>المبيعات</div>
+                <div style={{ marginTop: "0.5rem", fontWeight: 700 }}>فواتير البيع</div>
+              </nav>
+            </aside>
+            <main className="content">
+              <Routes>
+                <Route path="/retail/invoices/new" element={<InvoicesPage />} />
+                <Route path="/retail/invoices/:id" element={<SalesInvoiceDetailPage />} />
+                <Route path="/retail/invoices" element={<InvoicesPage />} />
+              </Routes>
+            </main>
+          </div>
+        </PermissionsProvider>
+      </AuthProvider>
+    </MemoryRouter>
+  </StrictMode>,
+);

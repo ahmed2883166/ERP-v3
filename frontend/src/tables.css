@@ -24,6 +24,33 @@
   --erp-table-total-column: 9.5rem;
   --erp-table-action-column: 2.75rem;
 }
+/* أعمدة صف البند على شاشة ضيقة: مجموع الثوابت (٢٩rem) + عمود الصنف كان
+   يتجاوز الحاوية عند ١٠٢٤px، والجدول table-layout: fixed، فيأخذ عمود
+   الصنف ٢٦px ويتقص محتواه. نقصّ الثوابت قبل ما نلمس عمود الصنف. */
+@media (max-width: 1200px) {
+  :root {
+    --erp-table-quantity-column: 3.75rem;
+    --erp-table-price-column: 4.75rem;
+    --erp-table-tax-column: 3.25rem;
+    --erp-table-discount-column: 4rem;
+    --erp-table-total-column: 7.5rem;
+    --erp-table-action-column: 2.5rem;
+  }
+  /* المخزون المتاح والوحدة بلا عرض محدد فبياخدوا مساحة من عمود الصنف؛
+     عند ١٠٢٤ نقصّهم حتى يبقى لعمود الصنف ٩.٥rem على الأقل.
+     بادئة .table مقصودة: قاعدة لاحقة في الملف تحدد 7.5rem/6rem. */
+  .table .erp-table-col--stock { width: 5.5rem !important; }
+  .table .erp-table-col--unit { width: 5rem !important; }
+}
+@media (max-width: 980px) {
+  :root {
+    --erp-table-quantity-column: 3.25rem;
+    --erp-table-price-column: 4.25rem;
+    --erp-table-tax-column: 3rem;
+    --erp-table-discount-column: 3.5rem;
+    --erp-table-total-column: 6.5rem;
+  }
+}
 @media (max-width: 700px) {
   :root {
     --erp-table-row-height: 44px;

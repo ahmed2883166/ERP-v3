@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { availableByProduct, stockWarning } from "../invoiceStock";
 import { Link, useMatch, useNavigate } from "react-router-dom";
@@ -102,7 +102,33 @@ const STATUS_BADGE: Record<string, { background: string; color: string }> = {
   REVERSED: { background: "var(--surface-muted)", color: "var(--muted)" },
 };
 
+/**
+ * سطر الفاتورة على شاشة ضيقة (≤١٢٠٠px): خانة «باركود / كود» ما بتسعش جنب قائمة
+ * الصنف داخل خلية واحدة — كانت تاخد عرض الخلية فيفضل الاختيار نحو ٤٠px ويبان
+ * «ص» بس. فتنزل صف تفاصيل تحت السطر (نفس معيار الجداول: الأعمدة الزايدة تنزل
+ * سطر تفاصيل بدل ضغط أو تمرير أفقي)، والصنف ياخد عرض الخلية كامل.
+ * بلا matchMedia (jsdom في التستات) القيمة false = الوضع الواسع زي ما هو.
+ */
+function useNarrowLines(): boolean {
+  const query = "(max-width: 1200px)";
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(query).matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(query);
+    const onChange = () => setNarrow(mq.matches);
+    onChange();
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+  return narrow;
+}
+
 export default function InvoicesPage() {
+  const narrowLines = useNarrowLines();
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
@@ -1426,15 +1452,18 @@ export default function InvoicesPage() {
                       ? null
                       : stockWarning(available, l.quantity);
                     return (
-                      <tr key={i}>
+                      <Fragment key={i}>
+                      <tr>
                         <td className="invoice-product-cell erp-table-product-cell">
                           <div className="invoice-product-control">
-                            <BarcodeLineInput
-                              companyId={companyId}
-                              lineIndex={i}
-                              onPick={(picked) => pickProduct(i, String(picked.id))}
-                              onError={setFormError}
-                            />
+                            {!narrowLines && (
+                              <BarcodeLineInput
+                                companyId={companyId}
+                                lineIndex={i}
+                                onPick={(picked) => pickProduct(i, String(picked.id))}
+                                onError={setFormError}
+                              />
+                            )}
                             {product && (
                               <ProductThumb
                                 productId={product.id}
@@ -1471,6 +1500,12 @@ export default function InvoicesPage() {
                           </div>
                           {product && (
                             <div className="invoice-product-meta">
+                              {/* على شاشة ضيقة الاختيار بيعرض جزء من الاسم بـ…
+                                  (سلوك select أصلي) — فالاسم الكامل يظهر سطر
+                                  تحته بدل ما يتقص. */}
+                              {narrowLines && (
+                                <span className="invoice-product-meta-name">{product.name}</span>
+                              )}
                               {product.sku ? `كود ${product.sku} • ` : ""}
                               <ProductCardLink productId={product.id} name="كارت الصنف" />
                             </div>
@@ -1635,6 +1670,19 @@ export default function InvoicesPage() {
                           </IconButton>
                         </td>
                       </tr>
+                      {narrowLines && (
+                        <tr className="invoice-line-detail-row">
+                          <td colSpan={8}>
+                            <BarcodeLineInput
+                              companyId={companyId}
+                              lineIndex={i}
+                              onPick={(picked) => pickProduct(i, String(picked.id))}
+                              onError={setFormError}
+                            />
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     );
                   })}
             </DocumentTable>

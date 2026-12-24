@@ -380,26 +380,32 @@ def _sales_by_period(payload):
 
 
 def _sales_by_invoice(payload):
-    """ربحية الفواتير: صافي قبل الضريبة ناقص تكلفة البنود، والهامش."""
-    table = Section(
-        title="ربحية الفواتير",
-        columns=[
-            _text("number", "رقم الفاتورة"),
-            _date("invoice_date", "التاريخ"),
-            _text("customer_name", "العميل"),
-            _money("net_sales", "صافي قبل الضريبة"),
-            _money("tax", "الضريبة"),
+    """ربحية الفواتير: صافي قبل الضريبة ناقص تكلفة البنود، والهامش.
+
+    بلا صلاحية التكلفة (with_cost=False) تُحذف أعمدة التكلفة والربح
+    والهامش من الملف أيضًا — لا عمود فارغ يوحي بأن التكلفة صفر.
+    """
+    columns = [
+        _text("number", "رقم الفاتورة"),
+        _date("invoice_date", "التاريخ"),
+        _text("customer_name", "العميل"),
+        _money("net_sales", "صافي قبل الضريبة"),
+        _money("tax", "الضريبة"),
+    ]
+    totals = {"net_sales": payload.get("total_net_sales")}
+    if payload.get("with_cost", True):
+        columns += [
             _money("cogs", "التكلفة"),
             _money("gross_profit", "إجمالي الربح"),
             _percent("gross_margin_pct", "هامش الربح %"),
-        ],
-        rows=list(payload.get("rows") or []),
-        totals={
-            "net_sales": payload.get("total_net_sales"),
-            "cogs": payload.get("total_cogs"),
-            "gross_profit": payload.get("total_gross_profit"),
-        },
-    )
+        ]
+        totals.update(
+            {
+                "cogs": payload.get("total_cogs"),
+                "gross_profit": payload.get("total_gross_profit"),
+            }
+        )
+    table = Section(title="ربحية الفواتير", columns=columns, rows=list(payload.get("rows") or []), totals=totals)
     return Document(title="ربحية الفواتير", sections=[table])
 
 

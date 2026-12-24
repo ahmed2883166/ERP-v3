@@ -456,7 +456,14 @@ class SalesByInvoiceView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        payload = services.sales_by_invoice(company, date_from, date_to, branch=self._branch(request))
+        # التكلفة والهامش خلف retail:view_cost: بلا الصلاحية يعمل التقرير
+        # بالإيراد وحده، ولا يُصفَّر رقم التكلفة (الصفر يعني «بلا تكلفة»).
+        from permissions.services import user_has_permission_in_request
+
+        with_cost = user_has_permission_in_request(request, company, "retail", "view_cost")
+        payload = services.sales_by_invoice(
+            company, date_from, date_to, branch=self._branch(request), with_cost=with_cost
+        )
         return self._respond(request, "sales-by-invoice", payload)
 
 

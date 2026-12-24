@@ -4075,11 +4075,16 @@ def sales_by_customer(company, date_from, date_to, branch=None) -> dict:
     }
 
 
-def sales_by_invoice(company, date_from, date_to, branch=None) -> dict:
+def sales_by_invoice(company, date_from, date_to, branch=None, *, with_cost=True) -> dict:
     """ربحية كل فاتورة بيع مرحّلة: صافي قبل الضريبة − تكلفة بنودها.
 
     كانت الربحية على مستوى العميل/الصنف فقط، ففاتورة خاسرة تختبئ داخل
     عميل رابح. الهامش فارغ عند صافي غير موجب (لا نسبة على أساس سالب).
+
+    with_cost=False (مستخدم بلا retail:view_cost): التقرير يعمل ويُظهر
+    الإيراد والضريبة، والتكلفة والربح والهامش تبقى None — تُخفى ولا
+    تُصفَّر، لأن صفرًا يعني «بلا تكلفة» وهو رقم كاذب. نفس قاعدة تقرير
+    المخزون.
     """
     scope = {"branch": branch} if branch is not None else {}
     invoices = (
@@ -4106,10 +4111,14 @@ def sales_by_invoice(company, date_from, date_to, branch=None) -> dict:
         .annotate(cogs=Sum("cogs_amount"))
     }
     rows = []
+    total_net = Decimal("0")
+    total_cogs = Decimal("0")
     for inv in invoices:
         net_sales = Decimal(inv.total or "0") - Decimal(inv.tax_total or "0")
         cogs = cogs_by_invoice.get(inv.pk, Decimal("0"))
         gross_profit = net_sales - cogs
+        total_net += net_sales
+        total_cogs += cogs
         rows.append(
             {
                 "invoice_id": inv.pk,
@@ -4119,27 +4128,26 @@ def sales_by_invoice(company, date_from, date_to, branch=None) -> dict:
                 "customer_name": inv.customer.name if inv.customer_id else "",
                 "net_sales": _money(net_sales),
                 "tax": _money(inv.tax_total),
-                "cogs": _money(cogs),
-                "gross_profit": _money(gross_profit),
+                "cogs": _money(cogs) if with_cost else None,
+                "gross_profit": _money(gross_profit) if with_cost else None,
                 "gross_margin_pct": (
                     str((gross_profit / net_sales * Decimal("100")).quantize(Decimal("0.01")))
-                    if net_sales > 0
+                    if with_cost and net_sales > 0
                     else None
                 ),
             }
         )
-    total_net = sum((Decimal(r["net_sales"]) for r in rows), Decimal("0"))
-    total_cogs = sum((Decimal(r["cogs"]) for r in rows), Decimal("0"))
     return {
         "company": company.id,
         "branch_id": branch.id if branch is not None else None,
         "date_from": str(date_from),
         "date_to": str(date_to),
         "activity": "retail",
+        "with_cost": with_cost,
         "rows": rows,
         "total_net_sales": _money(total_net),
-        "total_cogs": _money(total_cogs),
-        "total_gross_profit": _money(total_net - total_cogs),
+        "total_cogs": _money(total_cogs) if with_cost else None,
+        "total_gross_profit": _money(total_net - total_cogs) if with_cost else None,
     }
 
 

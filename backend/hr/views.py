@@ -97,6 +97,7 @@ from .serializers import (
     EmployeeContractSerializer,
     EmployeeDisciplinarySerializer,
     EmployeeLoanSerializer,
+    LoanRepaymentSerializer,
     EmployeeSalaryHistorySerializer,
     EmployeeSerializer,
     JobGradeSerializer,
@@ -159,7 +160,13 @@ from .services import (
     calculate_payroll_cycle,
     change_employee_salary,
     cancel_loan_disbursement,
+    change_installment_amount,
     disburse_loan,
+    freeze_loan,
+    record_loan_repayment,
+    reverse_loan_repayment,
+    set_installment_override,
+    unfreeze_loan,
     end_of_service_amount,
     leave_balance,
     leave_policy_for,
@@ -1498,6 +1505,12 @@ class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
         "destroy": ("hr", "delete"),
         "disburse": ("hr", "post"),
         "cancel_disbursement": ("hr", "post"),
+        "freeze": ("hr", "edit"),
+        "unfreeze": ("hr", "edit"),
+        "repay": ("hr", "post"),
+        "reverse_repayment": ("hr", "post"),
+        "installment_plan": ("hr", "edit"),
+        "cycle_override": ("hr", "edit"),
     }
 
     def get_queryset(self):
@@ -1541,6 +1554,113 @@ class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
         """إلغاء صرف السلفة: عكس حركة الخزينة وقيدها وإلغاء الأقساط غير المخصومة."""
         loan = cancel_loan_disbursement(self.get_object(), actor=request.user)
         return Response({"loan": self.get_serializer(loan).data})
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def freeze(self, request, pk=None):
+        """تجميد خصم السلفة من المرتب (الموظف يسددها خارج المرتب)."""
+        loan = freeze_loan(
+            self.get_object(),
+            reason=request.data.get("reason"),
+            frozen_at=request.data.get("frozen_at"),
+            actor=request.user,
+        )
+        return Response({"loan": self.get_serializer(loan).data})
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def unfreeze(self, request, pk=None):
+        """فك التجميد: الخصم يعود من الشهر التالي بأقساط معاد جدولتها."""
+        loan = unfreeze_loan(
+            self.get_object(),
+            unfrozen_at=request.data.get("unfrozen_at"),
+            actor=request.user,
+        )
+        return Response({"loan": self.get_serializer(loan).data})
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def repay(self, request, pk=None):
+        """سداد مباشر من الخزينة/البنك: يقفل من رصيد السلفة لا إيرادًا."""
+        treasury_account_id = request.data.get("treasury_account")
+        if not treasury_account_id:
+            raise DRFValidationError("treasury_account مطلوب.")
+        treasury_account = _scoped_treasury_account(self.get_company(), treasury_account_id)
+        repayment = record_loan_repayment(
+            self.get_object(),
+            treasury_account=treasury_account,
+            amount=request.data.get("amount"),
+            payment_date=request.data.get("payment_date") or None,
+            notes=request.data.get("notes"),
+            actor=request.user,
+            branch=branch_from_request(request),
+            confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+        )
+        loan = EmployeeLoan.objects.select_related("employee").get(pk=repayment.loan_id)
+        return Response(
+            {
+                "repayment": LoanRepaymentSerializer(repayment).data,
+                "treasury_transaction_id": repayment.treasury_transaction_id,
+                "loan": self.get_serializer(loan).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="installment-plan")
+    def installment_plan(self, request, pk=None):
+        """تعديل قيمة القسط الشهري — يسري من الشهر التالي لا بأثر رجعي."""
+        loan = change_installment_amount(
+            self.get_object(),
+            new_amount=request.data.get("amount"),
+            effective_from=request.data.get("effective_from"),
+            reason=request.data.get("reason"),
+            actor=request.user,
+        )
+        loan.refresh_from_db()
+        return Response({"loan": self.get_serializer(loan).data})
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="cycle-override")
+    def cycle_override(self, request, pk=None):
+        """تعديل قسط دورة واحدة بسقف الرصيد الباقي."""
+        loan = self.get_object()
+        installment_id = request.data.get("installment")
+        if not installment_id:
+            raise DRFValidationError("installment مطلوب.")
+        set_installment_override(
+            loan,
+            installment=installment_id,
+            amount=request.data.get("amount"),
+            reason=request.data.get("reason"),
+            actor=request.user,
+        )
+        loan.refresh_from_db()
+        return Response({"loan": self.get_serializer(loan).data})
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="reverse-repayment")
+    def reverse_repayment(self, request, pk=None):
+        """عكس سداد مباشر: الحركة والقيد والأقساط والرصيد معًا."""
+        loan = self.get_object()
+        repayment_id = request.data.get("repayment")
+        if not repayment_id:
+            raise DRFValidationError("repayment مطلوب.")
+        repayment = loan.repayments.filter(pk=repayment_id).first()
+        if repayment is None:
+            raise DRFValidationError("السداد غير موجود على هذه السلفة.")
+        repayment = reverse_loan_repayment(
+            repayment,
+            actor=request.user,
+            confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+        )
+        loan.refresh_from_db()
+        return Response(
+            {
+                "repayment": LoanRepaymentSerializer(repayment).data,
+                "loan": self.get_serializer(loan).data,
+            }
+        )
 
 
 def _company_country_or_none(request):

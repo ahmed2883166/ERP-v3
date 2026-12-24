@@ -87,19 +87,23 @@ describe("fixes19a — المنتجات وميزان المراجعة", () => {
       totals: { debit: 0, credit: 0 },
     });
     const { rerender } = render(<MemoryRouter><TrialBalancePage /></MemoryRouter>);
-    await waitFor(() => expect(apiGet).toHaveBeenCalledTimes(1));
+    // طلبات الميزان وحدها: الشاشة تجلب ترويسة الشركة (للورقة) مرة عند الفتح،
+    // والشرط هنا أن الميزان نفسه لا يُطلب إلا مرة ولا يتكرر مع إعادة التصيير.
+    const trialCalls = () =>
+      vi.mocked(apiGet).mock.calls.filter(([url]) => String(url).includes("/accounting/trial-balance/"));
+    await waitFor(() => expect(trialCalls()).toHaveLength(1));
     const now = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const from = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
     const to = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    const url = vi.mocked(apiGet).mock.calls[0][0] as string;
+    const url = trialCalls()[0][0] as string;
     expect(url).toContain(`date_from=${from}`);
     expect(url).toContain(`date_to=${to}`);
     const inputs = document.querySelectorAll('input[type="date"]');
     expect((inputs[0] as HTMLInputElement).value).toBe(from);
     expect((inputs[1] as HTMLInputElement).value).toBe(to);
     rerender(<MemoryRouter><TrialBalancePage /></MemoryRouter>);
-    expect(apiGet).toHaveBeenCalledTimes(1);
+    expect(trialCalls()).toHaveLength(1);
   });
 
   it("ميزان المراجعة يعرض أول المدة والحركة وآخر المدة بإجماليات كل قسم", async () => {

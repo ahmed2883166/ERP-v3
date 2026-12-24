@@ -245,3 +245,73 @@
     min-height: 0 !important;
   }
 }
+
+/* ---- شريط خيارات التقرير على الشاشة (لا يُطبع) ----
+   نفس نمط شريط الفلاتر: عناصر في صف تتلفّ عند الضيق، فلا يتكدّس شيء
+   خارج الشاشة ولا يختفي منه شيء. */
+.report-view-options {
+  margin: 0 0 0.75rem;
+}
+.report-view-options .print-options {
+  margin: 0;
+}
+
+/* ---- عرض التقرير على الشاشة بنفس سطور الورقة ----
+   نفس البنود ونفس الأرقام التي تُطبع؛ التمييز بالخط والخلفية فقط. */
+.screen-statement tbody td {
+  vertical-align: top;
+}
+.screen-statement__group td {
+  font-weight: 700;
+  background: var(--accent-soft);
+}
+.screen-statement__subtotal td {
+  font-weight: 700;
+  border-top: 1px solid var(--border-strong);
+}
+.screen-statement__total td {
+  font-weight: 700;
+  border-top: 2px solid var(--border-strong);
+}
+.screen-statement__note td {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.screen-statement__spacer td {
+  height: 0.4rem;
+  padding: 0;
+  border: 0;
+}
+
+/* ---- ورقة التقرير الجاهزة للطباعة المباشرة ----
+   خارج الشاشة أثناء العرض فلا تزاحم التخطيط، وفي مكانها تمامًا عند الطباعة. */
+.report-print-host {
+  position: absolute;
+  inset-inline-start: -10000px;
+  top: 0;
+  width: 180mm;
+  pointer-events: none;
+}
+@media print {
+  .report-print-host {
+    position: static;
+    inset-inline-start: auto;
+    top: auto;
+    width: auto;
+    pointer-events: auto;
+  }
+  /* الورقة المطبوعة مباشرة تأخذ عرض منطقة الطباعة كما هي (بعرض الورق ناقص
+     هوامش @page الفعلية) بدل عرض ثابت بالمليمتر: العرض الثابت كان أوسع من
+     منطقة الطباعة في الورق العرضي فتخرج الأعمدة الأخيرة (الأرقام في RTL)
+     خارج الصفحة وتُقطع. الجدول يتمدّد مع الورقة فلا يُقطع عمود. */
+  /* النوعية أعلى من قاعدة العرض بالمليمتر (.print-area.paper-a4-landscape
+     .stmt-page) التي كانت تغلبها فتبقى الورقة أوسع من منطقة الطباعة. */
+  .report-print-host .print-area.print-bare,
+  .report-print-host .print-area.print-bare .stmt-sheet,
+  .report-print-host .print-area.print-bare .stmt-page,
+  .report-print-host .print-area.paper-a4-landscape.print-bare .stmt-sheet,
+  .report-print-host .print-area.paper-a4-landscape.print-bare .stmt-page {
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+}

@@ -1666,9 +1666,10 @@ table.table,
     background: var(--surface);
   }
   /* خلية الإجراءات تاخد عرض الكارت كله: أزرارها (طباعة/مرفقات/…) كانت
-     بتخرج عن الشبكة عمودين فتمرّر الحاوية 8px. */
-  .table--mobile-cards:not(.table-cards) tbody td.row-actions,
-  .table--mobile-cards:not(.table-cards) tbody td:last-child {
+     بتخرج عن الشبكة عمودين فتمرّر الحاوية 8px. على خلية الإجراءات وحدها
+     (`DataTable` بيضع `row-actions` على عمود key="actions") — آخر عمود
+     بيانات يفضل في عموده زي باقي الخانات. */
+  .table--mobile-cards:not(.table-cards) tbody td.row-actions {
     grid-column: 1 / -1;
     flex-direction: row;
     flex-wrap: wrap;

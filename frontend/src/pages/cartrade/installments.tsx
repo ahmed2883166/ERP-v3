@@ -342,9 +342,15 @@ export function CartradeInstallmentsPage() {
         ) : (
           <DataTable
             columns={[
-              { key: "c1", header: "الجدول", className: "nowrap", render: (r) => r.plan_number ?? "—" },
-              { key: "c2", header: "العميل", render: (r) => r.customer_name ?? "—" },
-              { key: "c3", header: "الفاتورة", className: "nowrap", render: (r) => r.invoice_number ?? "—" },
+              {
+                // «الجدول» و«الفاتورة» (nowrap) كانوا عمودين يخرجان الجدول عن
+                // الحاوية عند 1024؛ بقوا سطرًا ثانويًا تحت اسم العميل.
+                key: "c2",
+                header: "العميل",
+                emphasis: "name",
+                render: (r) => r.customer_name ?? "—",
+                secondary: (r) => `جدول ${r.plan_number ?? "—"} · فاتورة ${r.invoice_number ?? "—"}`,
+              },
               { key: "c4", header: "القسط", numeric: true, render: (r) => String(r.sequence ?? "") },
               {
                 key: "c5",
@@ -352,10 +358,11 @@ export function CartradeInstallmentsPage() {
                 className: "nowrap",
                 render: (r) => isoToDMYInput(r.due_date) || "—",
               },
+              { key: "c9", header: "تأخير (يوم)", numeric: true, render: (r) => String(r.days_late ?? 0) },
               { key: "c6", header: "الإجمالي", numeric: true, render: (r) => fmtMoney(r.amount) },
               { key: "c7", header: "المدفوع", numeric: true, render: (r) => fmtMoney(r.paid_amount) },
               { key: "c8", header: "المتبقي", numeric: true, render: (r) => fmtMoney(r.remaining_amount) },
-              { key: "c9", header: "تأخير (يوم)", numeric: true, render: (r) => String(r.days_late ?? 0) },
+
               { key: "c10", header: "الحالة", render: (r) => INSTALLMENT_STATUS[r.status] ?? r.status },
               {
                 key: "actions",

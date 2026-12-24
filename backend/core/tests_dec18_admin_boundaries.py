@@ -19,6 +19,7 @@
 from django.contrib.auth.models import Permission as DjangoPermission
 from django.test import TestCase, override_settings
 
+from core.admin import CompanyScopedAdmin
 from core.models import Branch, User
 from permissions.models import Permission, Role, RolePermission
 from permissions.services import PermissionEscalation, assign_role, seed_default_roles
@@ -170,25 +171,30 @@ class AdminOnlyGrantTests(TestCase):
         self.assertFalse(model_admin.has_add_permission(request))
         self.assertFalse(model_admin.has_delete_permission(request))
 
-    def test_ci_check_flags_unscoped_admins_without_growing(self):
-        """حارس CI: عدد الـModelAdmin بلا تضييق شركة لا يزيد (ratchet)."""
+    def test_ci_check_confirms_every_admin_is_company_scoped(self):
+        """حارس CI: التضييق صار مركزيًا على كل الموديلات لا الستة في core.
+
+        قبل ٢٤ ديسمبر كان الحارس يعدّ ١٣٤ تسجيلًا غير مقيّد ويسمح بها
+        كتحذير (ratchet). بعد التضييق المركزي (`install_company_scoped_admin`)
+        لا تسجيل يفلت منه، فالحارس يشترط عدم وجود تحذير ولا خطأ — وأي
+        تسجيل جديد يبقى داخل التضييق تلقائيًا لأنه على صنف ModelAdmin نفسه.
+        """
         from django.contrib import admin as django_admin
         from django.core import checks
 
-        from core.admin import CompanyScopedAdmin
-
+        self.assertTrue(
+            getattr(django_admin.ModelAdmin.get_queryset, "_company_scope_installed", False),
+            "التضييق المركزي للوحة الإدارة غير مركّب.",
+        )
+        results = list(checks.run_checks())
+        self.assertEqual([item for item in results if getattr(item, "id", "") == "core.W001"], [])
+        self.assertEqual([item for item in results if getattr(item, "id", "") == "core.E001"], [])
+        # ونطاقي أنا مُقيَّد فعلاً.
         violations = [
             model._meta.label
             for model, model_admin in django_admin.site._registry.items()
             if "company" in {field.name for field in model._meta.get_fields()}
             and not isinstance(model_admin, CompanyScopedAdmin)
         ]
-        # ١٣٤ تسجيلًا بلا تضييق من إجمالي ١٨٧ تسجيلًا في اللوحة (وحدات
-        # خارج نطاق الباتش). الرقم ثابت: أي تسجيل جديد غير مُقيَّد يفشل
-        # التست، وأي تصفية تُضاف لازم تُنقص الرقم هنا مع الكود.
-        self.assertEqual(len(violations), 134, violations[:5])
-        warnings = [w for w in checks.run_checks() if getattr(w, "id", "") == "core.W001"]
-        self.assertEqual(len(warnings), len(violations))
-        # ونطاقي أنا مُقيَّد فعلاً.
         for label in ("core.Company", "core.Branch", "core.User", "core.FiscalYear", "core.Period"):
             self.assertNotIn(label, violations)

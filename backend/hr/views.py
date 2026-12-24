@@ -300,6 +300,12 @@ class _EmployeeRecordBranchMixin(BranchScopedMixin):
     """
 
     branch_field = "employee__branch"
+    # L-013: سجلات الموظف التابعة (عقد، راتب، مكوّن، حضور، إجازة...) تتبع
+    # فرع الموظف نفسه — فلا تظهر لمستخدم مقيّد بفرع لموظف في فرع آخر.
+    # وهذا يشمل الصف بلا فرع لو وُجد: بيانات فرد ليست مستندًا، فلا تنطبق
+    # عليها قاعدة «الصف بلا فرع يظهر في كل الفروع». (Employee.branch
+    # إلزامي اليوم، فالعلم حزام أمان.)
+    branch_scope_include_null = False
 
     def assert_employee_in_branch(self, employee):
         """كتابة سجل على موظف فرع آخر مرفوضة لمستخدم محدود بفرع.
@@ -445,6 +451,12 @@ class JobPositionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet
 class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "employee"
     audit_fields = hr_audit_fields(Employee)
+    # L-013: عزل فرع ملف الموظف. `Employee.branch` إلزامي اليوم (NOT NULL)
+    # فلا يوجد موظف بلا فرع؛ لكن القاعدة العامة `branch_scope_q` تعرض الصف
+    # بلا فرع في كل الفروع، فلو صار الفرع اختياريًا يومًا ما يعود راتب
+    # الموظف وسجله يظهران لكل مستخدم موارد بشرية في أي فرع. هنا صفوف
+    # الفرع النشط وحدها، ومن لا فرع له يبقى لصاحب «كل الفروع».
+    branch_scope_include_null = False
     queryset = Employee.objects.select_related("branch", "department", "position", "currency").all()
     serializer_class = EmployeeSerializer
     permission_map = {

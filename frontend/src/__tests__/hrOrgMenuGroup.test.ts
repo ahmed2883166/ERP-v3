@@ -38,6 +38,7 @@ const HR_PATHS: Array<[string, string]> = [
   ["/hr/bonus-runs", "دورات المكافآت"],
   ["/hr/business-trips", "مهمات العمل"],
   ["/hr/disciplinary", "الجزاءات والخصومات"],
+  ["/hr/deduction-rules", "قواعد الاستقطاعات"],
   ["/hr/annual-ledger", "الكشف السنوي للموظف"],
 ];
 
@@ -85,6 +86,8 @@ describe("قسم الموارد البشرية في القائمة الجانب�
         "/hr/payroll-components/assign",
         "/hr/loans",
         "/hr/leave-policy",
+        "/hr/salary-increases",
+        "/hr/deduction-rules",
         "/hr/disciplinary",
       ].sort(),
     );
@@ -109,7 +112,6 @@ describe("قسم الموارد البشرية في القائمة الجانب�
         "/hr/payroll",
         "/hr/bonus-runs",
         "/hr/payslips",
-        "/hr/salary-increases",
         "/hr/end-of-service",
       ].sort(),
     );

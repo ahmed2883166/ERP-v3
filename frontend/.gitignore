@@ -26,6 +26,8 @@ dist-ssr
 # مخرجات بناء معاينة الشاشات (preview/vite.config.ts) — لا تُرفع
 preview-dist/
 
+# مخرجات مسح الشاشات (sweep.spec.ts)
+audit-out
 # معاينة شاشة الفاتورة (مولّدة محليًا)
 preview-invoice-dist/
 preview-invoice-shot.mjs

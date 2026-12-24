@@ -67,6 +67,27 @@ def _iter_tests(suite):
             yield item
 
 
+class _DeadlineRun:
+    """بديل قابل للتسلسل لـ`test.run` بعد تركيب السقف الزمني.
+
+    الكلوزر المحلي كان يُثبَّت على كائن التست، والتست يُسلسَل فعليًا في الوضع
+    المتوازي: عند فشل تست (أو خطأ في subTest) تُرسَل كائناته مع الأحداث إلى
+    العملية الأم، فيفشل التسلسل بـ`Can't get local object 'arm_suite.<locals>.run'`
+    ويضيع اسم التست ورسالته — الشارد كله يبان أحمر بلا سبب. الصنف هنا في
+    مستوى الوحدة، فالتسلسل بيمشي.
+    """
+
+    __slots__ = ("_original", "_seconds", "_test_id")
+
+    def __init__(self, original, seconds, test_id):
+        self._original = original
+        self._seconds = seconds
+        self._test_id = test_id
+
+    def __call__(self, result=None):
+        return _run_with_deadline(self._original, result, self._seconds, self._test_id)
+
+
 def arm_suite(suite, seconds=None):
     """يضع سقفًا زمنيًا على كل تست في المجموعة بلا تعديل في التستات."""
     seconds = _timeout_seconds() if seconds is None else seconds
@@ -75,13 +96,7 @@ def arm_suite(suite, seconds=None):
     for test in _iter_tests(suite):
         if getattr(test, "_erp_deadline_armed", False):
             continue
-        original = test.run
-        test_id = test.id()
-
-        def run(result=None, _original=original, _seconds=seconds, _id=test_id):
-            return _run_with_deadline(_original, result, _seconds, _id)
-
-        test.run = run
+        test.run = _DeadlineRun(test.run, seconds, test.id())
         test._erp_deadline_armed = True
 
 

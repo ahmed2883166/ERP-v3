@@ -139,12 +139,14 @@ const TRIP_COLUMNS = (onSelect: (row: Row) => void): DataTableColumn<Row>[] => [
   { key: "trip_date", label: "التاريخ", render: (r) => fmtDateDMY(r.trip_date as string) },
   { key: "vehicle_plate", label: "المركبة" },
   {
+    // «السائق» نزل سطرًا ثانويًا تحت الخط: عمودان كانا يخرجان الجدول عن
+    // الحاوية عند 1024.
     key: "route",
     label: "الخط",
-    wrap: true,
+    emphasis: "name",
     render: (t) => `${text(t.origin)} → ${text(t.destination)}`,
+    secondary: (t) => text(t.driver_display),
   },
-  { key: "driver_display", label: "السائق", wrap: true, render: (t) => text(t.driver_display) },
   { key: "revenue", label: "الإيراد", num: true, render: (t) => money(t.revenue) },
   { key: "distance_km", label: "المسافة (كم)", num: true, render: (t) => money(t.distance_km) },
   {

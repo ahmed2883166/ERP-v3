@@ -88,6 +88,11 @@ describe("AssetsPage — تأكيد عكس الاضمحلال", () => {
         <AssetsPage />
       </MemoryRouter>,
     );
+    // زر «التفاصيل» انتقل لقائمة «…» في صف الأصل (RowActions menuOnly)
+    // بعد ما الزرّين الظاهرين بقوا يخرجوا الجدول عن الحاوية عند 1024.
+    fireEvent.click((await screen.findAllByTitle("إجراءات أخرى"))[0]);
+    // حارس صارم: «التفاصيل» لازم تبقى واحدة في القائمة. لو التكرار رجع،
+    // findByRole بيرمي «Found multiple elements» والتست يقع.
     fireEvent.click(await screen.findByRole("button", { name: "التفاصيل" }));
     return screen.findByRole("button", { name: "ترحيل" });
   };

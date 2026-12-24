@@ -615,6 +615,66 @@ export default function ChequesPage() {
     due.data?.counts?.[key] ?? rows.length;
   const anyTruncated = Object.values(due.data?.has_next ?? {}).some(Boolean);
 
+  /** تواريخ الشيك وتفاصيله: كانت عمودًا في الجدول (8.5rem) يضغط بقية
+   *  الأعمدة عند 1024 فيتجاوز الجدول الحاوية. نزلت صف تفاصيل تحت السجل
+   *  حسب معيار الجداول: العمود الزايد ينزل تحت الصف، لا تمرير أفقي. */
+  const renderChequeDates = (c: Cheque) => (
+              <>
+  <div>{fmtDateDMY(c.issue_date)}</div>
+  <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+{fmtDateDMY(c.due_date)}
+{c.is_overdue ? " — متأخر" : ""}
+  </div>
+  {c.deposit_date && (
+<div className="text-muted" style={{ fontSize: "0.75rem" }}>
+  إيداع {fmtDateDMY(c.deposit_date)}
+  {c.first_deposit_date && c.first_deposit_date !== c.deposit_date
+    ? ` (أول إيداع ${fmtDateDMY(c.first_deposit_date)})`
+    : ""}
+</div>
+  )}
+  {c.first_deposit_date && c.first_deposit_date !== c.deposit_date && (
+<div className="text-muted" style={{ fontSize: "0.75rem" }}>
+  أول إيداع {fmtDateDMY(c.first_deposit_date)}
+</div>
+  )}
+  {c.cleared_date && (
+<div className="text-muted" style={{ fontSize: "0.75rem" }}>
+  تصفية {fmtDateDMY(c.cleared_date)}
+</div>
+  )}
+  {c.bounced_date && (
+<div style={{ fontSize: "0.75rem", color: "var(--danger)" }}>
+  ارتداد {fmtDateDMY(c.bounced_date)}
+</div>
+  )}
+  <ChequeAging
+issueDate={c.issue_date}
+dueDate={c.due_date}
+status={c.status}
+today={today}
+  />
+  {c.action_date && (
+<div className="text-muted" style={{ fontSize: "0.75rem" }}>
+  إجراء {fmtDateDMY(c.action_date)}
+  {c.bounce_reason ? ` — ${c.bounce_reason}` : ""}
+  {c.cancel_reason ? ` — ${c.cancel_reason}` : ""}
+</div>
+  )}
+  {(c.replaces_number || (c.replaced_by ?? []).length > 0) && (
+<div className="text-muted" style={{ fontSize: "0.75rem" }}>
+  {c.replaces_number ? `بديل عن ${c.replaces_number}` : ""}
+  {c.replaces_number && (c.replaced_by ?? []).length > 0 ? " · " : ""}
+  {(c.replaced_by ?? []).length > 0
+    ? `استُبدل بـ ${(c.replaced_by ?? [])
+        .map((r) => r.cheque_number)
+        .join("، ")}`
+    : ""}
+</div>
+  )}
+              </>
+  );
+
   return (
     <div>
       <PageHeader
@@ -1127,6 +1187,15 @@ export default function ChequesPage() {
             tableClassName="table--mobile-cards"
             rows={cheques.data ?? []}
             rowKey={(c) => c.id}
+            renderDetailRow={(c) => (
+              <div className="cheque-detail">
+                <div>
+                  <span className="muted">البنك: </span>
+                  {c.bank_name || "—"}
+                </div>
+                <div className="cheque-detail__dates">{renderChequeDates(c)}</div>
+              </div>
+            )}
             columns={[
               {
                 key: "c0",
@@ -1157,13 +1226,6 @@ export default function ChequesPage() {
                         .join("، "),
               },
               {
-                key: "c3",
-                header: "البنك",
-                text: true,
-                width: "8rem",
-                render: (c) => c.bank_name,
-              },
-              {
                 key: "c4",
                 header: "المبلغ",
                 numeric: true,
@@ -1175,68 +1237,6 @@ export default function ChequesPage() {
                         محصَّل {fmtMoney(c.collected_amount)} · الباقي {fmtMoney(c.remaining_amount ?? "0")}
                       </div>
                     )}
-                  </>
-                ),
-              },
-              {
-                key: "c6",
-                header: "الإصدار / الاستحقاق",
-                text: true,
-                width: "8.5rem",
-                render: (c) => (
-                  <>
-  <div>{fmtDateDMY(c.issue_date)}</div>
-  <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-    {fmtDateDMY(c.due_date)}
-    {c.is_overdue ? " — متأخر" : ""}
-  </div>
-  {c.deposit_date && (
-    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-      إيداع {fmtDateDMY(c.deposit_date)}
-      {c.first_deposit_date && c.first_deposit_date !== c.deposit_date
-        ? ` (أول إيداع ${fmtDateDMY(c.first_deposit_date)})`
-        : ""}
-    </div>
-  )}
-  {c.first_deposit_date && c.first_deposit_date !== c.deposit_date && (
-    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-      أول إيداع {fmtDateDMY(c.first_deposit_date)}
-    </div>
-  )}
-  {c.cleared_date && (
-    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-      تصفية {fmtDateDMY(c.cleared_date)}
-    </div>
-  )}
-  {c.bounced_date && (
-    <div style={{ fontSize: "0.75rem", color: "var(--danger)" }}>
-      ارتداد {fmtDateDMY(c.bounced_date)}
-    </div>
-  )}
-  <ChequeAging
-    issueDate={c.issue_date}
-    dueDate={c.due_date}
-    status={c.status}
-    today={today}
-  />
-  {c.action_date && (
-    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-      إجراء {fmtDateDMY(c.action_date)}
-      {c.bounce_reason ? ` — ${c.bounce_reason}` : ""}
-      {c.cancel_reason ? ` — ${c.cancel_reason}` : ""}
-    </div>
-  )}
-  {(c.replaces_number || (c.replaced_by ?? []).length > 0) && (
-    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-      {c.replaces_number ? `بديل عن ${c.replaces_number}` : ""}
-      {c.replaces_number && (c.replaced_by ?? []).length > 0 ? " · " : ""}
-      {(c.replaced_by ?? []).length > 0
-        ? `استُبدل بـ ${(c.replaced_by ?? [])
-            .map((r) => r.cheque_number)
-            .join("، ")}`
-        : ""}
-    </div>
-  )}
                   </>
                 ),
               },

@@ -219,6 +219,9 @@ function hintWidth<T>(column: DataTableColumn<T>): string | undefined {
 }
 
 function defaultWidth<T>(column: DataTableColumn<T>): string | undefined {
+  // العمود النصي مرن بطبيعته: عرض ثابت له (14rem مثلًا) يفرض عرضًا مفضّلًا
+  // أكبر من الحاجة فيدفع بقية الأعمدة خارج الحاوية عند 1024. الباقي ياخده.
+  if ((column.text || column.wrap) && column.emphasis !== "name") return undefined;
   if (column.width) return column.width;
   if (column.emphasis === "total") return "9.5rem";
   if (column.emphasis === "name") return undefined; // العمود المرن
@@ -281,6 +284,19 @@ function cellContent<T>(column: DataTableColumn<T>, row: T): ReactNode {
        title (table-tooltips.ts). */
     if ((column.text || column.wrap) && typeof primary === "string") {
       return <span className="cell-text">{primary}</span>;
+    }
+    /* أي عمود نصي (حتى بلا تلميح text) له حد أدنى حقيقي للعرض: بدونه
+       ينضغط العمود إلى صفر حين يتجاوز مجموع الأعمدة الرقمية عرض الحاوية،
+       فيلتف الاسم حرفًا في كل سطر ويطول الصف بطول الشاشة (أنواع العمولات). */
+    if (
+      !isNumeric(column) &&
+      column.emphasis !== "total" &&
+      !column.date &&
+      !isDateKey(column.key) &&
+      !isCodeKey(column.key) &&
+      typeof primary === "string"
+    ) {
+      return <span className="cell-text cell-text--plain">{primary}</span>;
     }
     return primary;
   }

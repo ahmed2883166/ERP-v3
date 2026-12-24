@@ -63,7 +63,7 @@ export function useNumericColumns({
   cellRef,
   values,
   fixedWidths,
-  minName = 150,
+  minName = 110,
 }: NumericColumnsOptions): NumericColumnsResult {
   const [layout, setLayout] = useState({
     nameWidth: "auto",
@@ -72,7 +72,9 @@ export function useNumericColumns({
   });
 
   useLayoutEffect(() => {
-    const available = wrapRef.current?.clientWidth ?? 0;
+    // ٢٤px احتياطي: حدود الخلية + شريط التمرير الرأسي. بلاها كان الجدول
+    // يطلع ٢٠px بره الحاوية على 1024 (تريلانس).
+    const available = Math.max(0, (wrapRef.current?.clientWidth ?? 0) - 24);
     if (!available || values.length === 0) return;
     const cell = cellRef.current;
     const fixed = fixedWidths.reduce((total, width) => total + width, 0);
@@ -81,8 +83,14 @@ export function useNumericColumns({
 
     const cards = window.innerWidth <= CARDS_MAX_WIDTH;
     const fullNum = widest(fmtMoney) + PADDING;
+    // القياس بيتم قبل ما التخطيط يستقر أحيانًا (الحاوية بتكون أعرض في أول
+    // render)، فيطلع الجدول ٢٠px بره الشاشة. نقيس الجدول نفسه كمان:
+    // لو عرضه الفعلي أكبر من حاويته، نضغط الأرقام.
+    const tableEl = wrapRef.current?.querySelector("table") as HTMLElement | null;
+    const overflow =
+      !!tableEl && tableEl.scrollWidth > (wrapRef.current?.clientWidth ?? 0) + 1;
     const compact =
-      !cards && fullNum * values.length + fixed + minName > available;
+      !cards && (fullNum * values.length + fixed + minName > available || overflow);
     const numWidth = Math.ceil(
       (compact ? widest(shortMoney) : widest(fmtMoney)) + PADDING,
     );
@@ -99,6 +107,20 @@ export function useNumericColumns({
         ? prev
         : next,
     );
+  });
+
+  // إعادة قياس بعد أول رسم: أول حساب بياخد عرض الحاوية قبل استقرار
+  // القائمة الجانبية/الشريط، فبيفضل الجدول أعرض من الحاوية بشوية.
+  useLayoutEffect(() => {
+    const id = window.requestAnimationFrame(() => {
+      const wrap = wrapRef.current;
+      const table = wrap?.querySelector("table") as HTMLElement | null;
+      if (!wrap || !table) return;
+      if (table.scrollWidth > wrap.clientWidth + 1) {
+        setLayout((prev) => (prev.compact ? prev : { ...prev, compact: true }));
+      }
+    });
+    return () => window.cancelAnimationFrame(id);
   });
 
   return {

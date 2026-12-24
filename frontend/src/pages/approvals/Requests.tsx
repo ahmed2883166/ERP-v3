@@ -301,28 +301,7 @@ export function RequestsPage() {
                 numeric: true,
                 render: (r) => fmtMoney(r.requested_amount),
               },
-              {
-                key: "discount",
-                header: "الخصم وقت الطلب",
-                width: "8.5rem",
-                render: (r) =>
-                  r.discount_pct != null
-                    ? `${r.discount_pct}% (${fmtMoney(r.discount_amount)})`
-                    : "—",
-              },
-              {
-                key: "validity",
-                header: "صلاحية الاعتماد",
-                width: "9.5rem",
-                render: (r) =>
-                  r.status !== "APPROVED"
-                    ? "—"
-                    : r.is_expired
-                      ? "انتهت الصلاحية"
-                      : r.valid_until
-                        ? `صالح حتى ${r.valid_until.slice(0, 16).replace("T", " ")}`
-                        : "بلا انتهاء",
-              },
+
               {
                 key: "status",
                 header: "الحالة",
@@ -371,6 +350,24 @@ export function RequestsPage() {
               },
             ]}
             rows={requests.data ?? []}
+              renderDetailRow={(r) => (
+                <div className="report-detail-row">
+                  <span>
+                    <span className="muted">الخصم وقت الطلب: </span>
+                    {r.discount_pct != null ? `${r.discount_pct}% (${fmtMoney(r.discount_amount)})` : "—"}
+                  </span>
+                  <span>
+                    <span className="muted">صلاحية الاعتماد: </span>
+                    {r.status !== "APPROVED"
+                      ? "—"
+                      : r.is_expired
+                        ? "انتهت الصلاحية"
+                        : r.valid_until
+                          ? `صالح حتى ${r.valid_until.slice(0, 16).replace("T", " ")}`
+                          : "بلا انتهاء"}
+                  </span>
+                </div>
+              )}
             rowKey={(r) => r.id}
           />
         )}

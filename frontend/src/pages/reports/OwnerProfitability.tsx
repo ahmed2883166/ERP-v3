@@ -1,6 +1,6 @@
 // ربحية أصحاب العربيات: إيراد البوالص وربح الشركة، ثم صافي التسوية
 // (محتجَز/عهد/مطالبات/دفعات مقدمة/مصروفات) والصافي المدفوع فعليًا.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
@@ -8,6 +8,7 @@ import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { type DataTableColumn } from "../../components/ui";
 import { EmptyState } from "../../components/EmptyState";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
@@ -83,78 +84,10 @@ export function OwnerProfitabilityPage() {
   );
   const report = rep.data;
 
-  return (
-    <div>
-      <PageHeader
-        title="ربحية أصحاب العربيات"
-        subtitle="إيراد النقل وربح الشركة لكل صاحب عربية، وصافي تسويته بالخصومات المطبقة"
-      />
-      <Card title="الفلاتر">
-        <div className="form-grid">
-          <label className="field">
-            <span>من</span>
-            <DateInput value={dateFrom} onChange={setDateFrom} />
-          </label>
-          <label className="field">
-            <span>إلى</span>
-            <DateInput value={dateTo} onChange={setDateTo} />
-          </label>
-          <div className="form-actions">
-            <Button variant="primary" type="button" onClick={() => setApplied({ from: dateFrom, to: dateTo })}>
-              عرض
-            </Button>
-          </div>
-        </div>
-      </Card>
-      <Card title="ربحية أصحاب العربيات">
-        <ReportToolbar
-          path="/reports/owner-profitability/"
-          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}`}
-          disabled={!report}
-          onPrint={() => setShowPrint(true)}
-        />
-        {report && <div className="notice-box">{report.basis_ar}</div>}
-        {rep.loading ? (
-          <Loading />
-        ) : rep.error ? (
-          <ErrorBox message={rep.error} />
-        ) : !report ? (
-          <EmptyState title="لا توجد بيانات." />
-        ) : (
-          <>
-            <div className="kpi-row">
-              <div className="kpi">
-                <span>عدد الأصحاب</span>
-                <strong>{Number(report.count).toLocaleString("en-US")}</strong>
-              </div>
-              <div className="kpi">
-                <span>إيراد النقل</span>
-                <strong>{fmtMoney(report.totals.client_revenue)}</strong>
-              </div>
-              <div className="kpi">
-                <span>ربح الشركة</span>
-                <strong>{fmtMoney(report.totals.company_profit)}</strong>
-              </div>
-              <div className="kpi">
-                <span>هامش الربح</span>
-                <strong>{Number(report.total_margin_pct).toLocaleString("en-US")}%</strong>
-              </div>
-              <div className="kpi">
-                <span>صافي المدفوع</span>
-                <strong>{fmtMoney(report.totals.net_paid)}</strong>
-              </div>
-              <div className="kpi">
-                <span>بوالص غير مسوّاة</span>
-                <strong>{Number(report.totals.unsettled_waybills).toLocaleString("en-US")}</strong>
-              </div>
-            </div>
-
-            {report.rows.length === 0 ? (
-              <p className="muted">لا توجد حركة في الفترة.</p>
-            ) : (
-              <DataTable
-                searchable={false}
-                columns={[
+  const [wide] = useState(false);
+  // القاعدة: «مين / كام / الصافي» على الشاشة، والوسطاء في سطر تفاصيل.
+  const keepKeys = ["owner_name", "client_revenue", "net_paid"];
+  const allColumns: DataTableColumn<OwnerProfitRow>[] = [
                   { key: "owner_name", header: "صاحب العربية", emphasis: "name", render: (row) => row.owner_name },
                   { key: "waybills", header: "بوالص", numeric: true, render: (row) => row.waybills },
                   {
@@ -196,10 +129,8 @@ export function OwnerProfitabilityPage() {
                     numeric: true,
                     render: (row) => row.unsettled_waybills,
                   },
-                ]}
-                rows={report.rows}
-                rowKey={(row) => row.owner_id}
-                footer={[
+  ];
+  const allFooter: ReactNode[] = report ? [
                   "الإجمالي",
                   report.totals.waybills,
                   fmtMoney(report.totals.client_revenue),
@@ -212,7 +143,105 @@ export function OwnerProfitabilityPage() {
                   fmtMoney(report.totals.advances),
                   fmtMoney(report.totals.net_paid),
                   report.totals.unsettled_waybills,
-                ]}
+  ] : [];
+  const columns = wide ? allColumns : allColumns.filter((column) => keepKeys.includes(column.key));
+  const footer = wide ? allFooter : allFooter.filter((_, index) => keepKeys.includes(allColumns[index].key));
+
+
+  return (
+    <div>
+      <PageHeader
+        title="ربحية أصحاب العربيات"
+        subtitle="إيراد النقل وربح الشركة لكل صاحب عربية، وصافي تسويته بالخصومات المطبقة"
+      />
+      <Card title="الفلاتر">
+        <div className="form-grid">
+          <label className="field">
+            <span>من</span>
+            <DateInput value={dateFrom} onChange={setDateFrom} />
+          </label>
+          <label className="field">
+            <span>إلى</span>
+            <DateInput value={dateTo} onChange={setDateTo} />
+          </label>
+          <div className="form-actions">
+            <Button variant="primary" type="button" onClick={() => setApplied({ from: dateFrom, to: dateTo })}>
+              عرض
+            </Button>
+          </div>
+        </div>
+      </Card>
+      <Card title="ربحية أصحاب العربيات">
+        <ReportToolbar
+          path="/reports/owner-profitability/"
+          query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}`}
+          disabled={!report}
+          onPrint={() => setShowPrint(true)}
+        />
+        {report?.basis_ar?.trim() ? <div className="notice-box">{report.basis_ar}</div> : null}
+        {rep.loading ? (
+          <Loading />
+        ) : rep.error ? (
+          <ErrorBox message={rep.error} />
+        ) : !report ? (
+          <EmptyState title="لا توجد بيانات." />
+        ) : (
+          <>
+            <div className="kpi-row">
+              <div className="kpi">
+                <span>عدد الأصحاب</span>
+                <strong>{Number(report.count).toLocaleString("en-US")}</strong>
+              </div>
+              <div className="kpi">
+                <span>إيراد النقل</span>
+                <strong>{fmtMoney(report.totals.client_revenue)}</strong>
+              </div>
+              <div className="kpi">
+                <span>ربح الشركة</span>
+                <strong>{fmtMoney(report.totals.company_profit)}</strong>
+              </div>
+              <div className="kpi">
+                <span>هامش الربح</span>
+                <strong>{Number(report.total_margin_pct).toLocaleString("en-US")}%</strong>
+              </div>
+              <div className="kpi">
+                <span>صافي المدفوع</span>
+                <strong>{fmtMoney(report.totals.net_paid)}</strong>
+              </div>
+              <div className="kpi">
+                <span>بوالص غير مسوّاة</span>
+                <strong>{Number(report.totals.unsettled_waybills).toLocaleString("en-US")}</strong>
+              </div>
+            </div>
+
+            {report.rows.length === 0 ? (
+              <p className="muted">لا توجد حركة في الفترة.</p>
+            ) : (
+              <DataTable
+                searchable={false}
+                columns={wide ? allColumns : columns}
+                renderDetailRow={
+                  wide
+                    ? undefined
+                    : (row) => (
+                        <div className="report-detail-row">
+                          <span><span className="muted">مستحق الصاحب: </span>{fmtMoney(row.owner_entitlement)}</span>
+                          <span><span className="muted">ربح الشركة: </span>{fmtMoney(row.company_profit)}</span>
+                          <span><span className="muted">الهامش: </span>{Number(row.margin_pct).toLocaleString("en-US")}%</span>
+                          <span className="report-detail-row__sub">
+                            <span>بوالص: {String(row.waybills)}</span>
+                            <span>محتجَز: {fmtMoney(row.withholding)}</span>
+                            <span>عهد: {fmtMoney(row.custody)}</span>
+                            <span>مطالبات: {fmtMoney(row.claims)}</span>
+                            <span>دفعات مقدمة: {fmtMoney(row.advances)}</span>
+                            <span>غير مسوّى: {String(row.unsettled_waybills)}</span>
+                          </span>
+                        </div>
+                      )
+                }
+                rows={report.rows}
+                rowKey={(row) => row.owner_id}
+                footer={wide ? allFooter : footer}
               />
             )}
 

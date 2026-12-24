@@ -796,22 +796,23 @@ export function ArAgingPage() {
             <EmptyState title="لا توجد مستحقات." />
           ) : (
             <div className="table-wrap">
-              <table className="table sticky-first">
+              <table className="table sticky-first table--aging">
                 <thead>
                   <tr>
-                    <th>العميل</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th>مقدم/فائض</th><th>الإجمالي</th><th className="col-pin-end">الصافي</th>
+                    <th>العميل</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rep.data.customers.map((c, i) => (
                     <tr key={`${c.customer_name}-${i}`}>
-                      <td>{c.customer_name}</td>
+                      <td className="name">{c.customer_name}
+                        <span className="cell-sub">متأخر: {fmtMoney(c.overdue ?? 0)}</span>
+                      </td>
                       <td className="num">{fmtMoney(c.current)}</td>
                       <td className="num">{fmtMoney(c["1_30"])}</td>
                       <td className="num">{fmtMoney(c["31_60"])}</td>
                       <td className="num">{fmtMoney(c["61_90"])}</td>
                       <td className="num">{fmtMoney(c.over_90)}</td>
-                      <td className="num">{fmtMoney(c.overdue ?? 0)}</td>
                       <td className="num">{fmtMoney(c.advances ?? 0)}</td>
                       <td className="num">{fmtMoney(c.total)}</td>
                       <td className="num col-pin-end"><strong>{fmtMoney(c.net_total ?? c.total)}</strong></td>
@@ -908,7 +909,7 @@ function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: st
   if (!rows || rows.length === 0) return <EmptyState title="لا توجد مستحقات." />;
   return (
     <div className="table-wrap">
-      <table className="table sticky-first">
+      <table className="table sticky-first table--aging">
         <thead>
           <tr>
             <th>{label}</th><th>غير مستحقة</th><th>من 1 إلى 30 يومًا</th><th>من 31 إلى 60 يومًا</th><th>من 61 إلى 90 يومًا</th><th>أكثر من 90 يومًا</th><th>متأخر</th><th>فائض سداد</th><th>الإجمالي</th><th className="col-pin-end">الصافي</th>
@@ -1072,22 +1073,23 @@ export function ApAgingPage() {
             <EmptyState title="لا توجد مستحقات." />
           ) : (
             <div className="table-wrap">
-              <table className="table sticky-first">
+              <table className="table sticky-first table--aging">
                 <thead>
                   <tr>
-                    <th>المورد</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th>مقدم/فائض</th><th>الإجمالي</th><th className="col-pin-end">الصافي</th>
+                    <th>المورد</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rep.data.suppliers.map((s, i) => (
                     <tr key={`${s.supplier_name}-${i}`}>
-                      <td>{s.supplier_name}</td>
+                      <td className="name">{s.supplier_name}
+                        <span className="cell-sub">متأخر: {fmtMoney(s.overdue ?? 0)}</span>
+                      </td>
                       <td className="num">{fmtMoney(s.current)}</td>
                       <td className="num">{fmtMoney(s["1_30"])}</td>
                       <td className="num">{fmtMoney(s["31_60"])}</td>
                       <td className="num">{fmtMoney(s["61_90"])}</td>
                       <td className="num">{fmtMoney(s.over_90)}</td>
-                      <td className="num">{fmtMoney(s.overdue ?? 0)}</td>
                       <td className="num">{fmtMoney(s.advances ?? 0)}</td>
                       <td className="num">{fmtMoney(s.total)}</td>
                       <td className="num col-pin-end"><strong>{fmtMoney(s.net_total ?? s.total)}</strong></td>

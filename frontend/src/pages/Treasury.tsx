@@ -679,23 +679,16 @@ export default function TreasuryPage() {
             rowKey={(a) => a.id}
             columns={[
               {
+                // «النوع» و«حساب الدليل» نزلوا سطرًا ثانويًا تحت الاسم: عمودان
+                // كانا يخرجان الجدول عن الحاوية عند 1024.
                 key: "c0",
                 header: "الاسم",
+                emphasis: "name",
                 render: (a) => a.name,
-              },
-              {
-                key: "c1",
-                header: "النوع",
-                render: (a) => labelOf(TREASURY_KIND_AR, a.kind),
-              },
-              {
-                key: "c2",
-                header: "حساب الدليل",
-                render: (a) => (
-                  <>
-  {a.account_code ? `${a.account_code} — ${a.account_name ?? ""}` : "—"}
-                  </>
-                ),
+                secondary: (a) =>
+                  `${labelOf(TREASURY_KIND_AR, a.kind)} · ${
+                    a.account_code ? `${a.account_code} — ${a.account_name ?? ""}` : "—"
+                  }`,
               },
               {
                 key: "c3",
@@ -1038,14 +1031,13 @@ export default function TreasuryPage() {
                 render: (t) => fmtDateDMY(t.transfer_date),
               },
               {
+                // «إلى» نزل سطرًا ثانويًا تحت «من»: عمودان كانا يخرجان جدول
+                // التحويلات عن الحاوية عند 1024.
                 key: "c1",
                 header: "من",
+                emphasis: "name",
                 render: (t) => t.from_account_name ?? t.from_account,
-              },
-              {
-                key: "c2",
-                header: "إلى",
-                render: (t) => t.to_account_name ?? t.to_account,
+                secondary: (t) => `إلى ${t.to_account_name ?? t.to_account}`,
               },
               {
                 key: "c3",
@@ -1243,6 +1235,13 @@ export default function TreasuryPage() {
             tableClassName="table--mobile-cards"
             rows={fxDocs.data ?? []}
             rowKey={(d) => d.id}
+            renderDetailRow={(d) => (
+              <div className="report-detail-row">
+                <span><span className="muted">النوع: </span>{d.kind_display}</span>
+                <span><span className="muted">الحالة: </span>{d.status_display}</span>
+                <span><span className="muted">سعر الصرف: </span>{d.exchange_rate}</span>
+              </div>
+            )}
             columns={[
               {
                 key: "c0",
@@ -1255,29 +1254,15 @@ export default function TreasuryPage() {
                 render: (d) => d.treasury_account_name,
               },
               {
-                key: "c2",
-                header: "النوع",
-                render: (d) => d.kind_display,
-              },
-              {
                 key: "c3",
                 header: "المبلغ الأجنبي",
                 render: (d) => `${d.amount_fc} ${d.currency_code}`,
               },
-              {
-                key: "c4",
-                header: "سعر الصرف",
-                render: (d) => d.exchange_rate,
-              },
+
               {
                 key: "c5",
                 header: "المبلغ الأساسي",
                 render: (d) => fmtMoney(d.base_amount),
-              },
-              {
-                key: "c6",
-                header: "الحالة",
-                render: (d) => d.status_display,
               },
               {
                 key: "c7",

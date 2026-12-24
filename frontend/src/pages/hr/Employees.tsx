@@ -911,18 +911,20 @@ export default function EmployeesPage() {
               columns={[
                 { key: "c1", header: "الكود", className: "nowrap", width: "5.5rem", render: (emp) => emp.code },
                 {
+                  // «الإدارة» و«المسمى» نزلوا سطرًا ثانويًا تحت الاسم: عمودان
+                  // كانا يخرجان الجدول عن الحاوية عند 1024.
                   key: "c2",
                   header: "الاسم",
-                  text: true,
+                  emphasis: "name",
                   render: (emp) => (
                     <div className="cell-person">
                       <span className="avatar" aria-hidden="true">{initialOf(emp.full_name_ar)}</span>
                       <span className="cell-person-name">{emp.full_name_ar}</span>
                     </div>
                   ),
+                  secondary: (emp) =>
+                    [emp.department_name, emp.position_name].filter(Boolean).join(" · ") || "—",
                 },
-                { key: "c3", header: "الإدارة", render: (emp) => emp.department_name || "—" },
-                { key: "c4", header: "المسمى", render: (emp) => emp.position_name || "—" },
                 {
                   key: "c5",
                   header: "الحالة",

@@ -311,6 +311,12 @@ class _EmployeeRecordBranchMixin(BranchScopedMixin):
     """
 
     branch_field = "employee__branch"
+    # L-013: سجلات الموظف التابعة (عقد، راتب، مكوّن، حضور، إجازة...) تتبع
+    # فرع الموظف نفسه — فلا تظهر لمستخدم مقيّد بفرع لموظف في فرع آخر.
+    # وهذا يشمل الصف بلا فرع لو وُجد: بيانات فرد ليست مستندًا، فلا تنطبق
+    # عليها قاعدة «الصف بلا فرع يظهر في كل الفروع». (Employee.branch
+    # إلزامي اليوم، فالعلم حزام أمان.)
+    branch_scope_include_null = False
 
     def assert_employee_in_branch(self, employee):
         """كتابة سجل على موظف فرع آخر مرفوضة لمستخدم محدود بفرع.
@@ -456,6 +462,12 @@ class JobPositionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet
 class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "employee"
     audit_fields = hr_audit_fields(Employee)
+    # L-013: عزل فرع ملف الموظف. `Employee.branch` إلزامي اليوم (NOT NULL)
+    # فلا يوجد موظف بلا فرع؛ لكن القاعدة العامة `branch_scope_q` تعرض الصف
+    # بلا فرع في كل الفروع، فلو صار الفرع اختياريًا يومًا ما يعود راتب
+    # الموظف وسجله يظهران لكل مستخدم موارد بشرية في أي فرع. هنا صفوف
+    # الفرع النشط وحدها، ومن لا فرع له يبقى لصاحب «كل الفروع».
+    branch_scope_include_null = False
     queryset = Employee.objects.select_related("branch", "department", "position", "currency").all()
     serializer_class = EmployeeSerializer
     permission_map = {
@@ -2938,10 +2950,12 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         cycle = self.get_object()
         self._require_calculated(cycle)
         employee_id = request.query_params.get("employee")
+        department_id = request.query_params.get("department")
         payload = payslips_payload(
             cycle,
             branch=self._payslip_scope(),
             employee_id=int(employee_id) if employee_id else None,
+            department_id=int(department_id) if department_id else None,
         )
         return Response(payload)
 
@@ -2952,10 +2966,12 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         cycle = self.get_object()
         self._require_calculated(cycle)
         employee_id = request.query_params.get("employee")
+        department_id = request.query_params.get("department")
         payload = payslips_payload(
             cycle,
             branch=self._payslip_scope(),
             employee_id=int(employee_id) if employee_id else None,
+            department_id=int(department_id) if department_id else None,
         )
         html = render_to_string("hr/payslip_print.html", payload, request=request)
         return HttpResponse(html, content_type="text/html; charset=utf-8")
@@ -2971,7 +2987,14 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         file_format = (request.query_params.get("file") or "xlsx").lower()
         if file_format not in ("xlsx", "csv", "json"):
             raise DRFValidationError({"file": "الصيغة المدعومة xlsx أو csv (أو json للمعاينة)."})
-        data = bank_transfer_rows(cycle, branch=self._payslip_scope())
+        department_id = request.query_params.get("department")
+        employee_id = request.query_params.get("employee")
+        data = bank_transfer_rows(
+            cycle,
+            branch=self._payslip_scope(),
+            department_id=int(department_id) if department_id else None,
+            employee_id=int(employee_id) if employee_id else None,
+        )
         if file_format == "json":
             # معاينة الشاشة: صفوف وما استُبعد وأسبابه — لا ملف.
             # الرقم كاملًا لا يخرج في المعاينة: من يفتح الشاشة قبل الاعتماد

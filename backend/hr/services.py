@@ -5955,9 +5955,7 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
     else:
         effective_from = _loan_date(effective_from, "تاريخ سريان التعديل")
         if effective_from < first_next:
-            raise ValidationError(
-                f"التعديل يسري من الشهر التالي ({first_next}) لا بأثر رجعي؛ لا يُعاد حساب أقساط مضت."
-            )
+            raise ValidationError(f"التعديل يسري من الشهر التالي ({first_next}) لا بأثر رجعي؛ لا يُعاد حساب أقساط مضت.")
     unpaid = list(
         loan.installments.select_for_update()
         .filter(status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL))
@@ -6036,8 +6034,7 @@ def set_installment_override(loan, *, installment, amount, reason=None, actor=No
     outstanding = money(loan.outstanding_balance)
     if amount > outstanding:
         raise ValidationError(
-            f"مبلغ القسط ({amount}) أكبر من الرصيد الباقي من السلفة ({outstanding}). "
-            "أدخل مبلغًا لا يزيد عن الباقي."
+            f"مبلغ القسط ({amount}) أكبر من الرصيد الباقي من السلفة ({outstanding}). أدخل مبلغًا لا يزيد عن الباقي."
         )
     previous = target.override_amount
     target.override_amount = amount
@@ -6071,11 +6068,7 @@ def _locked_loan(loan):
     # select_related على علاقة قابلة للفراغ (الموظف/الشركة) يرفضه
     # PostgreSQL: «FOR UPDATE cannot be applied to the nullable side of an
     # outer join».
-    return (
-        EmployeeLoan.objects.select_for_update(of=("self",))
-        .select_related("company", "employee")
-        .get(pk=loan.pk)
-    )
+    return EmployeeLoan.objects.select_for_update(of=("self",)).select_related("company", "employee").get(pk=loan.pk)
 
 
 def _loan_date(value, label):
@@ -6149,7 +6142,11 @@ def unfreeze_loan(loan, *, unfrozen_at=None, actor=None):
     unfrozen_at = _loan_date(unfrozen_at, "تاريخ فك التجميد")
     if loan.frozen_at is not None and unfrozen_at < loan.frozen_at:
         raise ValidationError(f"تاريخ فك التجميد ({unfrozen_at}) يسبق تاريخ التجميد ({loan.frozen_at}).")
-    resume_from = date(unfrozen_at.year + (1 if unfrozen_at.month == 12 else 0), 1 if unfrozen_at.month == 12 else unfrozen_at.month + 1, 1)
+    resume_from = date(
+        unfrozen_at.year + (1 if unfrozen_at.month == 12 else 0),
+        1 if unfrozen_at.month == 12 else unfrozen_at.month + 1,
+        1,
+    )
     rescheduled = []
     installments = list(
         loan.installments.select_for_update()
@@ -6159,9 +6156,7 @@ def unfreeze_loan(loan, *, unfrozen_at=None, actor=None):
     for index, installment in enumerate(installments):
         target = _add_months_clamped(resume_from, index)
         if target > installment.due_date:
-            rescheduled.append(
-                {"installment": installment.pk, "from": str(installment.due_date), "to": str(target)}
-            )
+            rescheduled.append({"installment": installment.pk, "from": str(installment.due_date), "to": str(target)})
             installment.due_date = target
             installment.save(update_fields=("due_date",))
     loan.is_frozen = False
@@ -6307,9 +6302,12 @@ def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=N
     reversal = None
     if txn is not None and txn.journal_entry_id is not None:
         entry = txn.journal_entry
-        already_reversed = entry.status != JournalEntry.Status.POSTED or JournalEntry.objects.filter(
-            company=loan.company, source_type="treasury_reversal", source_id=str(txn.pk)
-        ).exists()
+        already_reversed = (
+            entry.status != JournalEntry.Status.POSTED
+            or JournalEntry.objects.filter(
+                company=loan.company, source_type="treasury_reversal", source_id=str(txn.pk)
+            ).exists()
+        )
         if not already_reversed:
             reversal = reverse_treasury_transaction(
                 txn,
@@ -6321,7 +6319,9 @@ def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=N
         installment = loan.installments.select_for_update().filter(pk=item.get("installment_id")).first()
         if installment is None:
             continue
-        installment.paid_amount = money(max(Decimal("0"), installment.paid_amount - Decimal(str(item.get("amount") or 0))))
+        installment.paid_amount = money(
+            max(Decimal("0"), installment.paid_amount - Decimal(str(item.get("amount") or 0)))
+        )
         if installment.paid_amount >= installment.effective_amount:
             installment.status = LoanInstallment.Status.PAID
         elif installment.paid_amount == 0:

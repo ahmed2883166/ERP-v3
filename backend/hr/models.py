@@ -2281,6 +2281,10 @@ class SalaryIncreaseDecision(CompanyScopedModel):
     بسريان أول شهر السريان — فلا يظهر في مرتبات الشهور السابقة.
     """
 
+    class ApplyMode(models.TextChoices):
+        MERGE_BASIC = "merge_basic", "تضم على الأساسي"
+        STANDALONE = "standalone", "بند مستقل"
+
     class IncreaseType(models.TextChoices):
         PERCENT = "percent", "نسبة مئوية من الأساسي"
         FIXED = "fixed", "مبلغ ثابت"
@@ -2300,6 +2304,40 @@ class SalaryIncreaseDecision(CompanyScopedModel):
     increase_type = models.CharField("نوع الزيادة", max_length=10, choices=IncreaseType.choices)
     value = models.DecimalField("القيمة (نسبة % أو مبلغ)", max_digits=18, decimal_places=4)
     scope = models.CharField("النطاق", max_length=12, choices=Scope.choices, default=Scope.ALL)
+    apply_mode = models.CharField(
+        "طريقة التطبيق",
+        max_length=12,
+        choices=ApplyMode.choices,
+        default=ApplyMode.MERGE_BASIC,
+    )
+    component_name = models.CharField(
+        "اسم البند المستقل",
+        max_length=160,
+        blank=True,
+        default="",
+        help_text="مطلوب فقط عند اختيار بند مستقل.",
+    )
+    grade = models.ForeignKey(
+        JobGrade,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="salary_increase_decisions",
+    )
+    position = models.ForeignKey(
+        JobPosition,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="salary_increase_decisions",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="salary_increase_decisions",
+    )
     # نوع العقد الذي يقتصر عليه القرار: فلتر داخل النطاق المختار، والحساب
     # يجرى لموظفي هذا النوع فقط. حقل نصي بلا choices لأن الأنواع تخص البلد
     # (hr/tax_packs.py) لا الموديل: شركة سعودية بلا تعريف لأنواع العقود

@@ -93,6 +93,8 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
             "hr/bonus-types/new": "/api/hr/payroll-components/",
             "hr/business-trips/new": "/api/hr/business-trips/",
             "hr/departments/new": "/api/hr/departments/",
+            # شاشة الجزاءات: المسار بيحفظ على سجل الجزاءات مباشرة.
+            "hr/disciplinary/new": "/api/hr/employee-disciplinary/",
             "hr/employees/new": "/api/hr/employees/",
             "hr/end-of-service/new": "/api/hr/eos-settlements/",
             "hr/job-grades/new": "/api/hr/job-grades/",

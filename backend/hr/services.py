@@ -5536,7 +5536,16 @@ def contract_type_matches(company, employee, code, manual):
 
 
 def _resolve_salary_increase_employees(
-    company, *, scope, department, listed, contract_type, excluded_ids=(), branch=None
+    company,
+    *,
+    scope,
+    department,
+    listed,
+    contract_type,
+    excluded_ids=(),
+    branch=None,
+    grade=None,
+    position=None,
 ):
     """موظفو قرار الزيادة: النطاق، ثم نوع العقد، ثم الفرع، ثم الاستبعادات.
 
@@ -5563,9 +5572,42 @@ def _resolve_salary_increase_employees(
             employees = [emp for emp in employees if contract_type_matches(company, emp, code, manual)]
     if branch is not None:
         employees = [emp for emp in employees if emp.branch_id == branch.pk]
+    if grade is not None:
+        # الدرجة من المسمى الوظيفي؛ الموظف بلا مسمى خارج نطاق الدرجة.
+        employees = [emp for emp in employees if emp.position_id and emp.position.grade_id == grade.pk]
+    if position is not None:
+        employees = [emp for emp in employees if emp.position_id == position.pk]
     excluded = set(excluded_ids or ())
     employees = [emp for emp in employees if emp.pk not in excluded]
     return employees
+
+
+def _standalone_allowance_component(decision):
+    """بند العلاوة المستقل: يُعاد استخدام بند بنفس الاسم إن وُجد."""
+    from .models import PayrollComponent
+
+    name = (decision.component_name or "").strip()
+    if not name:
+        raise ValidationError({"component_name": "اكتب اسم البند المستقل قبل التطبيق."})
+    existing = (
+        PayrollComponent.objects.filter(
+            company=decision.company,
+            name_ar=name,
+            kind=PayrollComponent.Kind.EARNING,
+        )
+        .order_by("pk")
+        .first()
+    )
+    if existing:
+        return existing
+    return PayrollComponent.objects.create(
+        company=decision.company,
+        code=f"INC-{decision.pk}",
+        name_ar=name,
+        kind=PayrollComponent.Kind.EARNING,
+        method=PayrollComponent.Method.FIXED,
+        default_value=Decimal("0"),
+    )
 
 
 def _increase_new_salary(previous, increase_type, value):
@@ -5722,7 +5764,9 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         listed=list(decision.employees.all()),
         contract_type=decision.contract_type,
         excluded_ids=decision.excluded_employees.values_list("pk", flat=True),
-        branch=branch,
+        branch=branch or decision.branch,
+        grade=decision.grade,
+        position=decision.position,
     )
     if not employees:
         raise ValidationError("لا موظفين في نطاق القرار بعد نوع العقد والاستبعادات؛ لم يُطبَّق شيء.")
@@ -5737,6 +5781,26 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             )
         previous = money(salary_for_date(employee, day_before))
         new_salary = _increase_new_salary(previous, decision.increase_type, decision.value)
+        if decision.apply_mode == SalaryIncreaseDecision.ApplyMode.STANDALONE:
+            # بند مستقل: الزيادة تُسند كبند باسمه ولا تلمس الأساسي، فلا تتأثر
+            # بها نسبة من الأساسي ولا نهاية الخدمة (قرار أحمد).
+            component = _standalone_allowance_component(decision)
+            EmployeeComponent.objects.create(
+                employee=employee,
+                component=component,
+                value=money(new_salary - previous),
+                effective_from=effective,
+                is_active=True,
+            )
+            SalaryIncreaseLine.objects.create(
+                decision=decision,
+                employee=employee,
+                contract_type=employee.contract_type,
+                previous_salary=previous,
+                new_salary=new_salary,
+                history=None,
+            )
+            continue
         history = EmployeeSalaryHistory.objects.create(
             employee=employee,
             effective_date=effective,

@@ -247,21 +247,12 @@ export function CommissionTypesPage() {
           <p>لا أنواع عمولات بعد — أضف أول نوع من النموذج بالأعلى.</p>
         ) : (
           <div className="table-wrap">
-            {/* calc(100% - 2px): حدود الخلايا كانت بتزيد الجدول 2px عن الحاوية
-                فيظهر تمرير أفقي وهمي */}
-            <table className="table" style={{ tableLayout: "fixed", width: "calc(100% - 2px)" }}>
-              <colgroup>
-                {/* عمودان مرنان فقط (الاسم والحساب)؛ الباقي بعروض محسوبة
-                    عشان مجموعها يقل عن عرض الحاوية فلا عمود يتصفّر. */}
-                <col />
-                <col style={{ width: "6rem" }} />
-                <col style={{ width: "8rem" }} />
-                <col style={{ width: "5.5rem" }} />
-                <col style={{ width: "5.5rem" }} />
-                <col />
-                <col style={{ width: "5.5rem" }} />
-                <col style={{ width: "10rem" }} />
-              </colgroup>
+            {/* بلا colgroup ولا table-layout: fixed: العرض يوزّع من المعيار
+                الموحّد (tables.css) — الأعمدة الرقمية والقصيرة بعرض محتواها،
+                والاسم والحساب يأخذان الباقي. التخطيط المثبّت كان يقسم
+                الأعمدة بالتساوي فينضغط عمود الاسم إلى صفر ويلتف حرفًا في
+                كل سطر (صف بطول ٨٩٨px). */}
+            <table className="table">
               <thead>
                 <tr>
                   <th className="nowrap">الاسم</th>

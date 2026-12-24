@@ -419,11 +419,15 @@ export function ShipmentCostPaymentsPage() {
 
   const columns: DataTableColumn<AccruedSettlementRow>[] = [
     {
+      // تاريخ السداد نزل سطرًا ثانويًا تحت رقم المستند بدل عمود 8.5rem:
+      // العمود السابع كان يخرج الجدول عن الحاوية عند 1024 (672px في 666px).
       key: "number",
       header: "رقم المستند",
       width: "9rem",
       className: "col-code",
+      emphasis: "name",
       render: (row) => <span dir="ltr">{textCell(row.number)}</span>,
+      secondary: (row) => `سداد: ${row.settlement_date ? fmtDateDMY(row.settlement_date) : "—"}`,
     },
     {
       key: "shipment_number",
@@ -440,7 +444,7 @@ export function ShipmentCostPaymentsPage() {
     {
       key: "supplier_name",
       header: "شركة الشحن / المورّد",
-      width: "14rem",
+      width: "12rem",
       text: true,
       render: (row) => textCell(row.supplier_name),
     },
@@ -451,13 +455,6 @@ export function ShipmentCostPaymentsPage() {
       width: "12rem",
       text: true,
       render: (row) => textCell(row.treasury_name),
-    },
-    {
-      key: "settlement_date",
-      header: "تاريخ السداد",
-      width: "8.5rem",
-      date: true,
-      render: (row) => (row.settlement_date ? fmtDateDMY(row.settlement_date) : "—"),
     },
   ];
 

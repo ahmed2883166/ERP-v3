@@ -1370,7 +1370,16 @@ export interface TreasuryTransfer {
   from_account_name?: string;
   to_account: number;
   to_account_name?: string;
+  /** القيمة بالعملة الأساسية للطرف المصدر (قيمة الدفتر عند المصدر الأجنبي). */
   amount: number;
+  /** بند ٥٠: مبلغ كل طرف بعملته، وقيمة المستلم بالعملة الأساسية، وفرق العملة المحقق. */
+  from_amount?: number | null;
+  to_amount?: number | null;
+  to_base_amount?: number | null;
+  exchange_rate?: number | null;
+  fx_difference?: number | null;
+  from_currency_code?: string | null;
+  to_currency_code?: string | null;
   transfer_date: string;
   description?: string;
   status: string;

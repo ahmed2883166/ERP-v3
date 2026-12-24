@@ -487,7 +487,12 @@ def _fx_transfers(treasury_account, date_from=None, date_to=None, *, as_of=None)
     qs = (
         TreasuryTransfer.objects.filter(company=treasury_account.company, status__in=statuses)
         .filter(Q(from_account=treasury_account) | Q(to_account=treasury_account))
-        .filter(from_account__currency_id=currency_id, to_account__currency_id=currency_id)
+        # بند ٥٠: التحويل بين عملتين مختلفتين يحمل مبلغًا أجنبيًا لكل طرف،
+        # فالحكم أن **طرف الحساب** بعملته — لا أن الطرفين بعملة واحدة.
+        .filter(
+            Q(from_account=treasury_account, from_account__currency_id=currency_id)
+            | Q(to_account=treasury_account, to_account__currency_id=currency_id)
+        )
         .select_related("from_account", "to_account", "journal_entry", "reversal_entry")
     )
     if date_from is not None:
@@ -503,9 +508,17 @@ def _fx_transfers(treasury_account, date_from=None, date_to=None, *, as_of=None)
 
 
 def _fx_transfer_signed(treasury_account, transfer):
-    """موجب للتحويل الداخل، سالب للخارج — بعملة الحساب."""
-    amount = Decimal(transfer.amount_fc or 0)
-    return amount if transfer.to_account_id == treasury_account.pk else -amount
+    """موجب للتحويل الداخل، سالب للخارج — بعملة الحساب.
+
+    بند ٥٠: في التحويل بين عملتين لكل طرف مبلغه هو — المستلم يدخل بمبلغه
+    (to_amount) والمرسل يخرج بمبلغه (from_amount). `amount_fc` كان يحمل
+    مبلغ الطرفين حين كانا بعملة واحدة، ويبقى احتياطًا للمستندات القديمة.
+    """
+    if transfer.to_account_id == treasury_account.pk:
+        amount = transfer.to_amount if transfer.to_amount is not None else transfer.amount_fc
+        return Decimal(amount or 0)
+    amount = transfer.from_amount if transfer.from_amount is not None else transfer.amount_fc
+    return -Decimal(amount or 0)
 
 
 def documents_without_entries(company, treasury_account, start, end):

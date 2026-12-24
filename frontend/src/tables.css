@@ -1665,6 +1665,17 @@ table.table,
     border-radius: var(--radius-sm);
     background: var(--surface);
   }
+  /* خلية الإجراءات تاخد عرض الكارت كله: أزرارها (طباعة/مرفقات/…) كانت
+     بتخرج عن الشبكة عمودين فتمرّر الحاوية 8px. على خلية الإجراءات وحدها
+     (`DataTable` بيضع `row-actions` على عمود key="actions") — آخر عمود
+     بيانات يفضل في عموده زي باقي الخانات. */
+  .table--mobile-cards:not(.table-cards) tbody td.row-actions {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+  }
   .table--mobile-cards:not(.table-cards) tbody td:empty { display: none; }
   .table--mobile-cards:not(.table-cards) tbody td {
     display: flex;
@@ -2057,3 +2068,12 @@ table.table,
 .table--rfq-quotes td.text-cell,
 .table--rfq-quotes th.text-cell,
 .table--rfq-quotes .cell-text { min-width: 7rem; }
+
+/* شارة الحالة في وضع البطاقة/الكارت: الخلية flex عمودي وalign-items:stretch،
+   فالشارة كانت تتمدد بعرض الخلية فيبان شريط ملوّن فاضي والنص تحته.
+   الشارة تاخد عرض محتواها بس. */
+.table--mobile-cards tbody td > .badge,
+.table-cards tbody td > .badge {
+  align-self: flex-start;
+  width: fit-content;
+}

@@ -435,6 +435,12 @@ export function DataTable<T>({
                     <td
                       key={column.key}
                       className={classes || undefined}
+                      /* في وضع البطاقة/الكارت (أقل من 1200px) الرأس بيختفي،
+                         فالرقم المالي بلا اسم عموده يُقرأ غلط. نحمّل اسم
+                         العمود على الخلية زي صف الإجمالي (tfoot) بالظبط،
+                         والـCSS بيرسمه من data-mobile-label / data-label. */
+                      data-label={column.header ?? column.label ?? ""}
+                      data-mobile-label={column.header ?? column.label ?? ""}
                       title={
                         column.emphasis !== "name" &&
                         typeof content === "string"

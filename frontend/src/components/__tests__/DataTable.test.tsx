@@ -83,6 +83,24 @@ describe("DataTable — صف التفاصيل والكلاسات", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
+  it("كل خلية في الجسم تحمل اسم عمودها (data-label وdata-mobile-label)", () => {
+    render(
+      <DataTable<Row>
+        rows={rows}
+        rowKey={(row) => row.id}
+        columns={columns}
+        searchable={false}
+      />,
+    );
+    // وضع البطاقة/الكارت تحت ١٢٠٠px بيخفي رأس الجدول ويرسم اسم العمود من
+    // السمة دي جنب القيمة — بلاها الرقم يظهر عريانًا بلا عنوان.
+    const numericCell = screen.getByText("98000.75").closest("td");
+    expect(numericCell?.getAttribute("data-label")).toBe("الإجمالي");
+    expect(numericCell?.getAttribute("data-mobile-label")).toBe("الإجمالي");
+    const textCell = screen.getByText("صنف أول").closest("td");
+    expect(textCell?.getAttribute("data-mobile-label")).toBe("الاسم");
+  });
+
   it("الأعمدة الرقمية تحمل class num", () => {
     render(
       <DataTable<Row>

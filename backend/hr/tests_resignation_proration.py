@@ -105,7 +105,17 @@ class MidMonthResignationTests(TestCase):
         # 4,838.70 والبدل 967.74 (كانا 5,000 و1,000 على سقف 30 يومًا، أي
         # 16 يومًا من الشهر مدفوعة بلا خدمة).
         self.assertEqual(result.basic_salary_snapshot, Decimal("4838.7000"))
-        self.assertEqual(result.earnings_total, Decimal("5806.44"))
+        # الإجمالي = 4,838.70 أساسي + 967.74 بدل سكن (منسوبين 15/31) + 27.42
+        # ردّ ضريبة من التسوية السنوية. البدل بقى خاضعًا للضريبة، فالوعاء
+        # 5,806.44 − تأمينات 532.26 = 5,274.18 → سنوي 63,290 − إعفاء 20,000
+        # = 43,290 → 10% فوق 40,000 = 329 ÷ 12 = 27.42 شهريًا. ودورة
+        # الاستقالة تحتوي تاريخ الإنهاء، فالتسوية السنوية تقارن الضريبة على
+        # الوعاء التراكمي (5,274.18 − 20,000 = صفر) بالمخصوم فتردّه كسطر
+        # TAX-SETTLE نوعه استحقاق.
+        self.assertEqual(result.earnings_total, Decimal("5833.86"))
+        # الدليل إن اللي اتحرك ضريبة لا توزيع: الصافي كما هو بالقرش.
+        # 5,833.86 − (تأمينات 532.26 + ضريبة 27.42) = 5,274.18.
+        self.assertEqual(result.net_pay, Decimal("5274.18"))
 
     def test_eos_payment_defaults_to_settlement_date(self):
         resp = self.client.post(

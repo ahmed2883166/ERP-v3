@@ -33,13 +33,13 @@ MODULE_META = {
         {"key": "payroll", "label_ar": "دورات المرتبات", "path": "/hr/payroll", "icon": "payroll"},
         {
             "key": "payroll-components",
-            "label_ar": "بنود المرتب",
+            "label_ar": "تعريف البنود",
             "path": "/hr/payroll-components",
             "icon": "rules",
         },
         {
             "key": "payroll-components-assign",
-            "label_ar": "إسناد بند مرتب لمجموعة",
+            "label_ar": "تطبيق بند",
             "path": "/hr/payroll-components/assign",
             "icon": "rules",
         },
@@ -50,12 +50,6 @@ MODULE_META = {
             "icon": "payroll",
         },
         {"key": "rules", "label_ar": "قواعد المرتبات والضرائب", "path": "/hr/rules", "icon": "rules"},
-        {
-            "key": "deduction-rules",
-            "label_ar": "الاستقطاعات",
-            "path": "/hr/deduction-rules",
-            "icon": "rules",
-        },
         {
             "key": "insurance",
             "label_ar": "التأمينات الاجتماعية",
@@ -72,12 +66,6 @@ MODULE_META = {
         {"key": "recruitment", "label_ar": "التوظيف", "path": "/hr/recruitment", "icon": "users"},
         {"key": "salary-increases", "label_ar": "العلاوات", "path": "/hr/salary-increases", "icon": "payroll"},
         {"key": "end-of-service", "label_ar": "تسويات نهاية الخدمة", "path": "/hr/end-of-service", "icon": "settle"},
-        {
-            "key": "bonus-types",
-            "label_ar": "قواعد الحافز والمكافآت",
-            "path": "/hr/bonus-types",
-            "icon": "payroll",
-        },
         {"key": "bonus-runs", "label_ar": "احتساب المكافآت", "path": "/hr/bonus-runs", "icon": "payroll"},
         {"key": "business-trips", "label_ar": "مهمات العمل", "path": "/hr/business-trips", "icon": "truck"},
         {"key": "annual-ledger", "label_ar": "الكشف السنوي للموظف", "path": "/hr/annual-ledger", "icon": "history"},

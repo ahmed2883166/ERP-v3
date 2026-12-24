@@ -5,9 +5,12 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   apiGet,
+  apiPatch,
+  apiPost,
   companyIdOf,
   hrApi,
   type Account,
+  type Department,
   type PayrollComponent,
 } from "../../api";
 import { useAuth } from "../../auth";
@@ -25,6 +28,22 @@ import {
 } from "./payrollComponentOptions";
 import { Button } from "../../components/Button";
 
+/** قاعدة تطبيق الاستقطاع — تُحفظ مع البند نفسه في قسم واحد. */
+interface DeductionRule {
+  id?: number;
+  name_ar: string;
+  is_active: boolean;
+  source: string;
+  method: string;
+  value: string;
+  insured_only: boolean;
+  contract_type: string;
+  department: string;
+  grade: string;
+  position: string;
+  branch: string;
+}
+
 interface ComponentForm {
   code: string;
   name_ar: string;
@@ -34,13 +53,29 @@ interface ComponentForm {
   formula: string;
   default_value: string;
   affects_taxable_base: boolean;
+  tax_exemption_reference: string;
   affects_insurance_base: boolean;
   pay_during_unpaid_leave: boolean;
   is_recurring: boolean;
+  payout_mode: string;
   is_active: boolean;
   expense_account: string;
   payable_account: string;
 }
+
+const EMPTY_RULE: DeductionRule = {
+  name_ar: "",
+  is_active: true,
+  source: "manual",
+  method: "fixed",
+  value: "",
+  insured_only: false,
+  contract_type: "",
+  department: "",
+  grade: "",
+  position: "",
+  branch: "",
+};
 
 const EMPTY_FORM: ComponentForm = {
   code: "",
@@ -53,10 +88,12 @@ const EMPTY_FORM: ComponentForm = {
   // الاستحقاق يدخل الوعاء الضريبي افتراضيًا (بند M-047): بند أُضيف بلا
   // تحديد كان يخرج من وعاء ضريبة كسب العمل بصمت. الإعفاء يُلغى صراحةً.
   affects_taxable_base: true,
+  tax_exemption_reference: "",
   affects_insurance_base: false,
   pay_during_unpaid_leave: false,
   // HR-12ج: البند اليدوي لا يدخل أجر نهاية الخدمة إلا بعلامة صريحة.
   is_recurring: false,
+  payout_mode: "payroll",
   is_active: true,
   expense_account: "",
   payable_account: "",
@@ -72,9 +109,11 @@ function toForm(component: PayrollComponent): ComponentForm {
     formula: component.formula ?? "",
     default_value: String(component.default_value ?? 0),
     affects_taxable_base: component.affects_taxable_base === true,
+    tax_exemption_reference: component.tax_exemption_reference ?? "",
     affects_insurance_base: component.affects_insurance_base === true,
     pay_during_unpaid_leave: component.pay_during_unpaid_leave === true,
     is_recurring: component.is_recurring === true,
+    payout_mode: component.payout_mode ?? "payroll",
     is_active: component.is_active !== false,
     expense_account: component.expense_account ? String(component.expense_account) : "",
     payable_account: component.payable_account ? String(component.payable_account) : "",
@@ -204,6 +243,64 @@ function PayrollComponentForm({
     () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId ?? 0}`),
     [companyId],
   );
+  // قواعد التطبيق: كانت شاشة «قواعد الاستقطاعات» منفصلة تعرّف نفس البند
+  // مرة ثانية. بقت قسمًا في البند نفسه (قاعدة واحدة لكل بند).
+  const showRule = form.kind === "deduction" && !locked;
+  const rules = useLoad<
+    {
+      id: number;
+      component: number;
+      name_ar: string;
+      source: string;
+      method: string;
+      value: string | null;
+      insured_only: boolean;
+      is_active: boolean;
+      contract_type: string;
+      department: number | null;
+      grade: number | null;
+      position: number | null;
+      branch: number | null;
+    }[]
+  >(() => apiGet(`/hr/deduction-rules/?company=${companyId ?? 0}`), [companyId]);
+  const departments = useLoad<Department[]>(
+    () => apiGet(`/hr/departments/?company=${companyId ?? 0}`),
+    [companyId],
+  );
+  const grades = useLoad<{ id: number; name_ar: string }[]>(
+    () => apiGet(`/hr/job-grades/?company=${companyId ?? 0}`),
+    [companyId],
+  );
+  const positions = useLoad<{ id: number; name_ar: string }[]>(
+    () => apiGet(`/hr/job-positions/?company=${companyId ?? 0}`),
+    [companyId],
+  );
+  const branches = useLoad<{ id: number; name: string }[]>(
+    () => apiGet(`/core/branches/?company=${companyId ?? 0}`),
+    [companyId],
+  );
+  const [rule, setRule] = useState<DeductionRule>(EMPTY_RULE);
+  const ruleLoaded = useRef(false);
+  useEffect(() => {
+    if (!editing || ruleLoaded.current || !initial) return;
+    const found = (rules.data ?? []).find((item) => item.component === initial.id);
+    if (!found) return;
+    ruleLoaded.current = true;
+    setRule({
+      id: found.id,
+      name_ar: found.name_ar ?? "",
+      is_active: found.is_active !== false,
+      source: found.source,
+      method: found.method,
+      value: found.value ?? "",
+      insured_only: found.insured_only,
+      contract_type: found.contract_type ?? "",
+      department: found.department ? String(found.department) : "",
+      grade: found.grade ? String(found.grade) : "",
+      position: found.position ? String(found.position) : "",
+      branch: found.branch ? String(found.branch) : "",
+    });
+  }, [editing, initial, rules.data]);
 
   const setF = <K extends keyof ComponentForm>(key: K, value: ComponentForm[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -257,9 +354,11 @@ function PayrollComponentForm({
         formula: form.formula,
         default_value: Number(form.default_value || 0),
         affects_taxable_base: form.affects_taxable_base,
+        tax_exemption_reference: form.affects_taxable_base ? "" : form.tax_exemption_reference.trim(),
         affects_insurance_base: form.affects_insurance_base,
         pay_during_unpaid_leave: form.pay_during_unpaid_leave,
         is_recurring: form.is_recurring,
+        payout_mode: form.payout_mode,
         is_active: form.is_active,
         expense_account:
           needsExpenseAccount(form.kind) && form.expense_account
@@ -270,8 +369,28 @@ function PayrollComponentForm({
             ? Number(form.payable_account)
             : null,
       };
+      let saved: PayrollComponent | null = initial;
       if (editing && initial) await hrApi.payrollComponents.update(initial.id, body);
-      else await hrApi.payrollComponents.create(body);
+      else saved = await hrApi.payrollComponents.create(body);
+      // قاعدة التطبيق تُحفظ مع البند: بند استقطاع واحد = قاعدة واحدة.
+      if (body.kind === "deduction" && saved) {
+        const ruleBody = {
+          component: saved.id,
+          name_ar: rule.name_ar,
+          is_active: rule.is_active,
+          source: rule.source,
+          method: rule.method,
+          value: rule.value === "" ? null : Number(rule.value),
+          insured_only: rule.insured_only,
+          contract_type: rule.contract_type,
+          department: rule.department ? Number(rule.department) : null,
+          grade: rule.grade ? Number(rule.grade) : null,
+          position: rule.position ? Number(rule.position) : null,
+          branch: rule.branch ? Number(rule.branch) : null,
+        };
+        if (rule.id) await apiPatch(`/hr/deduction-rules/${rule.id}/`, ruleBody);
+        else await apiPost("/hr/deduction-rules/", ruleBody);
+      }
       navigate("/hr/payroll-components", {
         state: {
           flash: editing
@@ -310,6 +429,15 @@ function PayrollComponentForm({
           />
         </label>
         <label className="field">
+          <span>نشط</span>
+          <input
+            type="checkbox"
+            checked={form.is_active}
+            onChange={(e) => setF("is_active", e.target.checked)}
+          />
+          <small className="muted">البند الموقوف لا يُطبَّق ولا يظهر في قائمة التطبيق.</small>
+        </label>
+        <label className="field">
           <span>النوع *</span>
           <select
             value={form.kind}
@@ -324,7 +452,7 @@ function PayrollComponentForm({
           </select>
         </label>
         <label className="field">
-          <span>طريقة الحساب *</span>
+          <span>طريقة حساب البند * (عند إسناده لموظف)</span>
           <select
             value={form.method}
             onChange={(e) => setF("method", e.target.value)}
@@ -383,7 +511,7 @@ function PayrollComponentForm({
           </div>
         )}
         <label className="field">
-          <span>القيمة الافتراضية</span>
+          <span>القيمة الافتراضية للبند</span>
           <input
             type="number"
             step="0.0001"
@@ -428,7 +556,7 @@ function PayrollComponentForm({
           </div>
         )}
         <label className="field">
-          <span>يؤثر في الوعاء الضريبي</span>
+          <span>خاضع لضريبة المرتبات</span>
           <input
             type="checkbox"
             checked={form.affects_taxable_base}
@@ -437,10 +565,24 @@ function PayrollComponentForm({
           />
           <small className="muted">
             {form.kind === "earning"
-              ? "الاستحقاق يدخل وعاء ضريبة كسب العمل افتراضيًا؛ ألغِ العلامة للبدل المعفى فقط."
+              ? "الحوافز والمكافآت دخل مرتبات خاضع أيًا كانت طريقة صرفها (م ٩ — قانون ٩١/٢٠٠٥). الإعفاء للمادة (١٣) وحدها وبسند."
               : "لا يخص إلا الاستحقاقات — الاستقطاع وحصة صاحب العمل لا يدخلان وعاء الموظف الضريبي."}
           </small>
         </label>
+        {form.kind === "earning" && !form.affects_taxable_base && (
+          <label className="field">
+            <span>سند الإعفاء *</span>
+            <input
+              value={form.tax_exemption_reference}
+              onChange={(e) => setF("tax_exemption_reference", e.target.value)}
+              placeholder="مثال: م ١٣ — بدل انتقال بمستندات"
+            />
+            <small className="muted">
+              الإعفاء لا يُحفظ بلا سند: اكتب المادة أو البند أو السبب. الإعفاء بلا سند مرفوض،
+              والسند يُسجَّل في الأثر ويظهر في الإقرار الشهري.
+            </small>
+          </label>
+        )}
         <label className="field">
           <span>يؤثر في أجر التأمين</span>
           <input
@@ -463,6 +605,23 @@ function PayrollComponentForm({
             onChange={(e) => setF("pay_during_unpaid_leave", e.target.checked)}
           />
         </label>
+        {form.kind === "earning" && (
+          <label className="field">
+            <span>طريقة الصرف</span>
+            <select
+              value={form.payout_mode}
+              onChange={(e) => setF("payout_mode", e.target.value)}
+            >
+              <option value="payroll">مع المرتب</option>
+              <option value="separate">كشف منفصل (خزينة/بنك)</option>
+            </select>
+            <small className="muted">
+              {form.payout_mode === "separate"
+                ? "كشف منفصل: يُصرف من الخزينة أو البنك على حساب مصروف البند. طريقة دفع فقط — الضريبة تُستقطع منه بنفس محرك الدورة ويُصرف الصافي."
+                : "مع المرتب: يُسند للموظف ويظهر سطرًا في دورة المرتبات."}
+            </small>
+          </label>
+        )}
         <label className="field">
           <span>بدل مستمر (يدخل أجر نهاية الخدمة)</span>
           <input
@@ -471,20 +630,110 @@ function PayrollComponentForm({
             onChange={(e) => setF("is_recurring", e.target.checked)}
           />
         </label>
-        <label className="field">
-          <span>نشط</span>
-          <input
-            type="checkbox"
-            checked={form.is_active}
-            onChange={(e) => setF("is_active", e.target.checked)}
-          />
-        </label>
         {locked && (
           <p className="muted" style={{ gridColumn: "1 / -1" }}>
             بند مرتبط بالنظام ({methodLabel(form.method)}): النوع وطريقة الحساب
             محددان تلقائيًا ولا يتغيران. يمكنك تعديل الاسم والقيمة الافتراضية
             والحسابات والحالة.
           </p>
+        )}
+        {showRule && (
+          <>
+            <div className="field" style={{ gridColumn: "1 / -1" }}>
+              <strong>قواعد التطبيق — من يُطبَّق عليه هذا الاستقطاع تلقائيًا</strong>
+              <span className="small muted">
+                طريقة الحساب والقيمة هنا تخصّ <strong>الخصم التلقائي في دورة المرتبات</strong>،
+                وهي مستقلة عن طريقة البند وقيمته الافتراضية (التي تُستخدم عند إسناد البند لموظف بيدك).
+                فارغ = بلا تضييق. الغياب والتأخير يدويان دائمًا؛ الحضور ليس مصدر خصم تلقائي.
+              </span>
+            </div>
+            <label className="field">
+              <span>اسم القاعدة (اختياري)</span>
+              <input
+                value={rule.name_ar}
+                onChange={(e) => setRule({ ...rule, name_ar: e.target.value })}
+                placeholder="فارغ = اسم البند"
+              />
+            </label>
+            <label className="field">
+              <span>قاعدة نشطة</span>
+              <input
+                type="checkbox"
+                checked={rule.is_active}
+                onChange={(e) => setRule({ ...rule, is_active: e.target.checked })}
+              />
+            </label>
+            <label className="field">
+              <span>المصدر</span>
+              <select value={rule.source} onChange={(e) => setRule({ ...rule, source: e.target.value })}>
+                <option value="manual">يدوي</option>
+                <option value="auto">تلقائي</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>طريقة تطبيق القاعدة (الخصم التلقائي)</span>
+              <select value={rule.method} onChange={(e) => setRule({ ...rule, method: e.target.value })}>
+                <option value="fixed">مبلغ ثابت</option>
+                <option value="percent_basic">نسبة من الأساسي</option>
+                <option value="hours_rate">ساعات × أجر الساعة</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>قيمة القاعدة</span>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={rule.value}
+                onChange={(e) => setRule({ ...rule, value: e.target.value })}
+                disabled={rule.method === "hours_rate"}
+              />
+            </label>
+            <label className="field">
+              <span>المؤمَّن عليهم فقط</span>
+              <input
+                type="checkbox"
+                checked={rule.insured_only}
+                onChange={(e) => setRule({ ...rule, insured_only: e.target.checked })}
+              />
+            </label>
+            <label className="field">
+              <span>نوع العقد</span>
+              <input
+                value={rule.contract_type}
+                onChange={(e) => setRule({ ...rule, contract_type: e.target.value })}
+                placeholder="فارغ = كل الأنواع"
+              />
+            </label>
+            <label className="field">
+              <span>الإدارة</span>
+              <select value={rule.department} onChange={(e) => setRule({ ...rule, department: e.target.value })}>
+                <option value="">كل الإدارات</option>
+                {(departments.data ?? []).map((d) => <option key={d.id} value={String(d.id)}>{d.name_ar}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span>الدرجة الوظيفية</span>
+              <select value={rule.grade} onChange={(e) => setRule({ ...rule, grade: e.target.value })}>
+                <option value="">كل الدرجات</option>
+                {(grades.data ?? []).map((g) => <option key={g.id} value={String(g.id)}>{g.name_ar}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span>المسمى الوظيفي</span>
+              <select value={rule.position} onChange={(e) => setRule({ ...rule, position: e.target.value })}>
+                <option value="">كل المسميات</option>
+                {(positions.data ?? []).map((pos) => <option key={pos.id} value={String(pos.id)}>{pos.name_ar}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span>الفرع</span>
+              <select value={rule.branch} onChange={(e) => setRule({ ...rule, branch: e.target.value })}>
+                <option value="">كل الفروع</option>
+                {(branches.data ?? []).map((b) => <option key={b.id} value={String(b.id)}>{b.name}</option>)}
+              </select>
+            </label>
+          </>
         )}
         <div className="form-actions">
           <Button variant="primary" type="submit" disabled={!canSave || saving}>

@@ -20,6 +20,9 @@ import DepreciationPage from "../../src/pages/assets/Depreciation";
 import PhysicalCountsPage from "../../src/pages/assets/PhysicalCounts";
 import { DepartmentsPage, JobGradesPage } from "../../src/pages/hr/OrgStructure";
 import RulesPage from "../../src/pages/hr/Rules";
+import PayrollComponentsPage from "../../src/pages/hr/PayrollComponents";
+import PayrollComponentFormPage from "../../src/pages/hr/PayrollComponentForm";
+import ComponentApplyPage from "../../src/pages/hr/ComponentAssign";
 
 // ---------------------------------------------------------------- بيانات وهمية
 
@@ -41,6 +44,9 @@ const PERMS = [
   "hr:post",
   "hr:view_payroll",
   "core:branch_all",
+  // صلاحية الخزينة: الصرف والعكس — المستخدم في الصور إداري كامل.
+  "treasury:post",
+  "treasury:reverse",
 ];
 
 const EMPLOYEES = [
@@ -100,6 +106,109 @@ const PREVIEW = {
     { employee: 3, code: "EMP-003", name: "طارق فتحي حسن", message: "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ سيُستثنى من هذا التطبيق ولا تُمس رواتبه." },
     { employee: 5, code: "EMP-005", name: "محمود عبد الرحمن", message: "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ سيُستثنى من هذا التطبيق ولا تُمس رواتبه." },
     { employee: 12, code: "EMP-012", name: "عمرو حسام الدين", message: "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ سيُستثنى من هذا التطبيق ولا تُمس رواتبه." },
+  ],
+};
+
+/** بنود مرتب تجريبية: استحقاقات واستقطاعات + النظامية. */
+const COMPONENTS = [
+  { id: 1, code: "INC-PROD", name_ar: "حافز إنتاج", kind: "earning", method: "percent_basic", base: "basic", default_value: "5", affects_taxable_base: true, affects_insurance_base: false, is_recurring: false, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2 },
+  { id: 2, code: "INC-EID", name_ar: "مكافأة عيد", kind: "earning", method: "fixed", base: "basic", default_value: "1000", affects_taxable_base: true, affects_insurance_base: false, is_recurring: false, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2 },
+  { id: 3, code: "INC-TRANS", name_ar: "بدل مواصلات", kind: "earning", method: "fixed", base: "basic", default_value: "750", affects_taxable_base: false, affects_insurance_base: false, is_recurring: true, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2 },
+  { id: 4, code: "DED-LATE", name_ar: "استقطاع تأخير", kind: "deduction", method: "per_hour", base: "basic", default_value: "0", affects_taxable_base: false, affects_insurance_base: false, is_recurring: false, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2 },
+  { id: 5, code: "DED-PEN", name_ar: "جزاء إداري", kind: "deduction", method: "fixed", base: "basic", default_value: "0", affects_taxable_base: false, affects_insurance_base: false, is_recurring: false, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2 },
+  { id: 6, code: "SYS-INS", name_ar: "تأمينات الموظف", kind: "deduction", method: "employee_insurance", base: "insurance_wage", default_value: "0", affects_taxable_base: false, affects_insurance_base: false, is_recurring: false, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2 },
+  { id: 7, code: "INC-SEP", name_ar: "حافز إنتاج — كشف منفصل", kind: "earning", method: "fixed", base: "basic", default_value: "500", affects_taxable_base: false, affects_insurance_base: false, is_recurring: false, is_active: true, used_in_bonus_runs: false, expense_account: 1, payable_account: 2, payout_mode: "separate", affects_taxable_base: true },
+];
+
+const TREASURY_ACCOUNTS = [
+  { id: 1, name: "الصندوق — الفرع الرئيسي" },
+  { id: 2, name: "بنك مصر — حساب جاري" },
+];
+
+const APPLIED_SEPARATE = {
+  id: 21,
+  component: 7,
+  component_name: "حافز إنتاج — كشف منفصل",
+  component_kind: "earning",
+  payout_mode: "separate",
+  status: "applied",
+  period_label: "12/2026",
+  mode: "once",
+  applied_count: 7,
+  total_amount: "3705.00",
+  tax_amount: "705.50",
+  net_amount: "2999.50",
+  skipped: [
+    { employee: 3, code: "EMP-003", name: "طارق فتحي حسن", reason: "له كشف منفصل لنفس البند في هذا الشهر؛ لا يُصرف مرتين." },
+    { employee: 5, code: "EMP-005", name: "محمود عبد الرحمن", reason: "عقده محدد المدة انتهى قبل أول الشهر." },
+  ],
+  created_by_name: "أحمد",
+};
+
+const APPLICATIONS = [
+  { id: 11, component: 1, component_name: "حافز إنتاج", component_kind: "earning", period_label: "2026-11", mode: "once", applied_count: 38, total_amount: "18240.00", skipped: [], created_by_name: "أحمد", created_at: "2026-11-02T10:00:00Z" },
+  { id: 12, component: 5, component_name: "جزاء إداري", component_kind: "deduction", period_label: "2026-11", mode: "once", applied_count: 3, total_amount: "1500.00", skipped: [], created_by_name: "أحمد", created_at: "2026-11-20T09:00:00Z" },
+  { id: 22, component: 7, component_name: "حافز إنتاج — كشف منفصل", component_kind: "earning", payout_mode: "separate", status: "applied", period_label: "2026-12", mode: "once", applied_count: 7, total_amount: "3705.00", tax_amount: "705.50", net_amount: "2999.50", skipped: [{}, {}], created_by_name: "أحمد", created_at: "2026-12-24T10:00:00Z" },
+  { id: 23, component: 7, component_name: "حافز إنتاج — كشف منفصل", component_kind: "earning", payout_mode: "separate", status: "paid", period_label: "2026-11", mode: "once", applied_count: 6, total_amount: "3000.00", tax_amount: "600.00", net_amount: "2400.00", skipped: [], created_by_name: "أحمد", created_at: "2026-11-20T10:00:00Z" },
+];
+
+const COMPONENT_PREVIEW = {
+  component: 1,
+  component_name: "حافز إنتاج",
+  component_kind: "earning",
+  period: { year: 2026, month: 12, from: "2026-12-01", to: "2026-12-31", label: "12/2026" },
+  rows: [
+    { employee: 1, code: "EMP-001", name: "أحمد محمود السيد", grade: "الدرجة الأولى", position: "مدير مالي", branch: "الفرع الرئيسي", basic_salary: "18000.00", amount: "900.00", impact: "900.00" },
+    { employee: 2, code: "EMP-002", name: "منى إبراهيم عبد الله", grade: "الدرجة الثانية", position: "محاسب أول", branch: "الفرع الرئيسي", basic_salary: "14000.00", amount: "700.00", impact: "700.00" },
+    { employee: 4, code: "EMP-004", name: "سارة عادل مرسي", grade: "الدرجة الثانية", position: "محاسب", branch: "فرع طنطا", basic_salary: "11500.00", amount: "575.00", impact: "575.00" },
+    { employee: 6, code: "EMP-006", name: "هالة سمير فؤاد", grade: "الدرجة الثالثة", position: "مراجع داخلي", branch: "الفرع الرئيسي", basic_salary: "9800.00", amount: "490.00", impact: "490.00" },
+    { employee: 7, code: "EMP-007", name: "خالد عبد العزيز", grade: "الدرجة الثالثة", position: "أمين مخزن", branch: "فرع المنصورة", basic_salary: "7600.00", amount: "380.00", impact: "380.00" },
+    { employee: 8, code: "EMP-008", name: "نادية فتحي محمود", grade: "الدرجة الرابعة", position: "موظف شؤون عاملين", branch: "الفرع الرئيسي", basic_salary: "6900.00", amount: "345.00", impact: "345.00" },
+    { employee: 9, code: "EMP-009", name: "يوسف صبري علي", grade: "الدرجة الرابعة", position: "فني صيانة", branch: "فرع طنطا", basic_salary: "6300.00", amount: "315.00", impact: "315.00" },
+  ],
+  excluded: [
+    { employee: 3, code: "EMP-003", name: "طارق فتحي حسن", reason: "له إسناد سارٍ لنفس البند في هذا الشهر؛ لا يُطبَّق مرتين." },
+    { employee: 5, code: "EMP-005", name: "محمود عبد الرحمن", reason: "عقده محدد المدة انتهى قبل أول الشهر." },
+  ],
+  totals: { count: 7, amount: "3705.00", excluded: 2 },
+};
+
+/** معاينة البند المنفصل: نفس صفوف المعاينة اللي الكشف هيتحفظ بها، والاستبعاد
+ *  بسببه الحقيقي (كشف منفصل سابق لنفس البند) لا بسبب إسناد. */
+// ضريبة كل صف **من تشغيل الدالة الحقيقية** `bonus_marginal_tax` على جدول
+// ٢٠٢٤ (إعفاء 20,000 وشرائح income_max) — الوعاء = الأساسي في هذا العرض.
+// الأرقام مطابقة لمخرَج الدالة بالقرش، لا نسبة مسطّحة.
+const SHEET_TAX_BY_EMPLOYEE: Record<number, string> = {
+  1: "180.00", // 18,000 → 20.00%
+  2: "140.00", // 14,000 → 20.00%
+  4: "114.00", // 11,500 → 19.83%
+  6: "98.00", // 9,800 → 20.00%
+  7: "76.00", // 7,600 → 20.00%
+  8: "51.00", // 6,900 → 14.78%
+  9: "46.50", // 6,300 → 14.76%
+};
+const SEPARATE_ROWS = COMPONENT_PREVIEW.rows.map((row) => {
+  const amount = Number(row.amount);
+  const tax = Number(SHEET_TAX_BY_EMPLOYEE[row.employee] ?? 0);
+  return { ...row, tax: tax.toFixed(2), net: (amount - tax).toFixed(2), taxable: row.amount };
+});
+const SEPARATE_TAX = SEPARATE_ROWS.reduce((sum, row) => sum + Number(row.tax), 0);
+const SEPARATE_NET = SEPARATE_ROWS.reduce((sum, row) => sum + Number(row.net), 0);
+
+const COMPONENT_PREVIEW_SEPARATE = {
+  ...COMPONENT_PREVIEW,
+  component: 7,
+  component_name: "حافز إنتاج — كشف منفصل",
+  payout_mode: "separate",
+  rows: SEPARATE_ROWS,
+  totals: {
+    ...COMPONENT_PREVIEW.totals,
+    tax: SEPARATE_TAX.toFixed(2),
+    net: SEPARATE_NET.toFixed(2),
+  },
+  excluded: [
+    { employee: 3, code: "EMP-003", name: "طارق فتحي حسن", reason: "له كشف منفصل لنفس البند في هذا الشهر؛ لا يُصرف مرتين." },
+    { employee: 5, code: "EMP-005", name: "محمود عبد الرحمن", reason: "عقده محدد المدة انتهى قبل أول الشهر." },
   ],
 };
 
@@ -256,7 +365,7 @@ function json(body: unknown): Response {
   });
 }
 
-function pick(url: string): unknown {
+function pick(url: string, init?: RequestInit): unknown {
   if (url.includes("/auth/me/")) return USER;
   if (url.includes("/permissions/me/")) return { roles: ["admin"], permissions: PERMS };
   if (url.includes("/hr/salary-increase-decisions/contract-types/")) {
@@ -272,6 +381,20 @@ function pick(url: string): unknown {
     };
   }
   if (url.includes("/salary-increase-decisions/preview")) return PREVIEW;
+  if (url.includes("/employee-components/apply-preview")) {
+    let picked: number | null = null;
+    try {
+      picked = JSON.parse(String((init?.body as string) ?? "{}")).component ?? null;
+    } catch {
+      picked = null;
+    }
+    return Number(picked) === 7 ? COMPONENT_PREVIEW_SEPARATE : COMPONENT_PREVIEW;
+  }
+  if (url.includes("/employee-components/apply/")) return APPLIED_SEPARATE;
+  if (url.includes("/treasury/accounts/")) return TREASURY_ACCOUNTS;
+  if (url.includes("/employee-components/applications")) return APPLICATIONS;
+  if (url.includes("/hr/payroll-components/")) return COMPONENTS;
+  if (url.includes("/hr/deduction-rules/")) return [];
   if (url.includes("/apply/")) return DECISIONS[0];
   if (url.includes("/hr/salary-increase-decisions/")) return DECISIONS;
   if (url.includes("/hr/payroll-rule-sets/")) return RULE_SETS;
@@ -290,15 +413,19 @@ function pick(url: string): unknown {
   if (url.includes("/hr/payroll-cycles/")) return CYCLES;
   if (url.includes("/assets/depreciations/")) return DEPRECIATIONS;
   if (url.includes("/assets/physical-inventories/")) return INVENTORIES;
-  if (url.includes("/treasury/accounts/")) return TREASURY;
-  if (url.includes("/accounting/accounts/")) return [];
+  if (url.includes("/treasury/accounts/")) return TREASURY_ACCOUNTS;
+  if (url.includes("/accounting/accounts/"))
+    return [
+      { id: 1, code: "6200", name_ar: "مصروف المرتبات", kind: "expense", parent: null },
+      { id: 2, code: "2150", name_ar: "مستحقات الموظفين", kind: "liability", parent: null },
+    ];
   return [];
 }
 
 const realFetch = window.fetch.bind(window);
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-  if (url.includes("/api/")) return json(pick(url));
+  if (url.includes("/api/")) return json(pick(url, init));
   return realFetch(input, init);
 };
 
@@ -358,6 +485,101 @@ function AllowanceRulePreview() {
   return <SalaryIncreasesPage />;
 }
 
+/** تعبئة شاشة «تطبيق بند» لالتقاط الصورة: يختار أول بند ثم تاب المستبعدين لو طُلب. */
+function ComponentApplyPreview() {
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    // أزرار التابات لها نفس النص («تطبيق») — نستثنيها حتى نضغط زر الفعل.
+    const clickButton = (text: string) =>
+      Array.from(document.querySelectorAll("button")).find(
+        (el) => (el.textContent ?? "").trim() === text && el.getAttribute("role") !== "tab",
+      ) as HTMLButtonElement | undefined;
+    let tries = 0;
+    const tick = () => {
+      tries += 1;
+      const ready = fillField("البند *", params.get("sep") === "1" ? "7" : "1");
+      if (!ready) {
+        if (tries < 80) setTimeout(tick, 100);
+        return;
+      }
+      // تاب «السجل»: آخر التطبيقات مش قايمة تحت الفورم.
+      if (params.get("log") === "1") {
+        const logTab = Array.from(document.querySelectorAll("button[role=tab]")).find((el) =>
+          (el.textContent ?? "").startsWith("السجل"),
+        ) as HTMLButtonElement | undefined;
+        if (logTab) { logTab.click(); return; }
+        if (tries < 80) setTimeout(tick, 120);
+        return;
+      }
+      // «المستبعدون» بقت سطر يتفتح — نضغطه للصورة.
+      if (params.get("expand") === "1") {
+        const expander = Array.from(document.querySelectorAll("button.link-toggle")).find((el) =>
+          (el.textContent ?? "").includes("اعرض"),
+        ) as HTMLButtonElement | undefined;
+        if (expander) { expander.click(); return; }
+        if (tries < 90) setTimeout(tick, 150);
+        return;
+      }
+      if (params.get("apply") === "1") {
+        window.confirm = () => true;
+        const apply = clickButton("تطبيق");
+        if (apply && !apply.disabled) {
+          apply.click();
+          // بعد التطبيق: «صرف» يفتح حوار التأكيد (مش بلوك دايم).
+          if (params.get("pay") === "1") {
+            setTimeout(() => {
+              const pay = clickButton("صرف");
+              if (pay && !pay.disabled) pay.click();
+            }, 700);
+          }
+          return;
+        }
+        if (tries < 90) setTimeout(tick, 150);
+        return;
+      }
+      // حوار الصرف: نضغط «صرف» فيُفتح الحوار (مش بلوك دايم في الشاشة).
+      if (params.get("pay") === "1") {
+        const pay = clickButton("صرف");
+        if (pay && !pay.disabled) {
+          pay.click();
+          return;
+        }
+        if (tries < 90) setTimeout(tick, 150);
+        return;
+      }
+    };
+    tick();
+  }, []);
+  return <ComponentApplyPage />;
+}
+
+/** شاشة البند بنوع «استقطاع» حتى يظهر قسم قواعد التطبيق في الصورة. */
+function ComponentFormPreview() {
+  useEffect(() => {
+    const earning = new URLSearchParams(window.location.search).get("earning") === "1";
+    let tries = 0;
+    const tick = () => {
+      tries += 1;
+      if (!fillField("النوع *", earning ? "earning" : "deduction")) {
+        if (tries < 80) setTimeout(tick, 100);
+        return;
+      }
+      fillField("الكود *", earning ? "INC-SEP" : "DED-LATE");
+      fillField("الاسم *", earning ? "حافز إنتاج — كشف منفصل" : "استقطاع تأخير");
+      if (earning) fillField("طريقة الصرف", "separate");
+      // ?exempt=1: صورة حالة الإعفاء — الحقل يطلب سندًا قبل الحفظ.
+      if (new URLSearchParams(window.location.search).get("exempt") === "1") {
+        const box = Array.from(document.querySelectorAll("label.field")).find((el) =>
+          (el.textContent ?? "").includes("خاضع لضريبة المرتبات"),
+        )?.querySelector("input[type=checkbox]") as HTMLInputElement | null;
+        if (box && box.checked) box.click();
+      }
+    };
+    tick();
+  }, []);
+  return <PayrollComponentFormPage />;
+}
+
 /** صورة نتيجة التطبيق: يضغط «تطبيق» على القرار المعتمد ويسمح بالتأكيد،
  *  فالرد الوهمي يحمل من طُبّق عليه ومن استُثني. */
 function SalaryIncreasesListPreview() {
@@ -402,6 +624,9 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/hr/departments" element={<DepartmentsPage />} />
               <Route path="/hr/job-grades" element={<JobGradesPage />} />
               <Route path="/hr/rules" element={<RulesPage />} />
+              <Route path="/hr/payroll-components" element={<PayrollComponentsPage />} />
+              <Route path="/hr/payroll-components/new" element={<ComponentFormPreview />} />
+              <Route path="/hr/payroll-components/assign" element={<ComponentApplyPreview />} />
             </Routes>
           </main>
         </PermissionsProvider>

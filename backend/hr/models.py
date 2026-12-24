@@ -6,6 +6,7 @@
 مؤرخة الإصدار، دورات مرتبات ونتائجها وترحيلها وصرفها وتسوياتها.
 """
 
+from calendar import monthrange
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -633,13 +634,26 @@ class PayrollComponent(CompanyScopedModel):
     # يضع العلامة على كل استحقاق جديد ويترك الإعفاء قرارًا صريحًا — انظر
     # PayrollComponentSerializer.validate. لم يُقلب افتراضي العمود حتى لا
     # تتغيّر أرقام ضريبة بنود قائمة أُنشئت بالإعفاء.
-    affects_taxable_base = models.BooleanField("يؤثر في الوعاء الضريبي", default=False)
+    affects_taxable_base = models.BooleanField("خاضع لضريبة المرتبات", default=False)
+    # الإعفاء من ضريبة المرتبات قرار لا يُقبل بلا سند: المادة (٩) من قانون
+    # ٩١/٢٠٠٥ تخضع كل المستحقات أيًا كانت مسمياتها، والمعفى محدد بالمادة
+    # (١٣) — فتعطيل العلامة بلا مادة أو بند أو سبب مكتوب يُرفض عند الحفظ.
+    # قرار أحمد ٢٤/١٢/٢٠٢٦.
+    tax_exemption_reference = models.CharField("سند الإعفاء من الضريبة", max_length=300, blank=True, default="")
     affects_insurance_base = models.BooleanField("يؤثر في أجر التأمين", default=False)
     pay_during_unpaid_leave = models.BooleanField("يُصرف أثناء الإجازة بدون راتب", default=False)
     # HR-12ج (قرار ٢٠ ديسمبر ٢٠٢٦): البند اليدوي متغيّر بطبيعته، فلا يدخل
     # أجر نهاية الخدمة إلا بعلامة صريحة. «أي بند يدوي له قيمة مسندة =
     # مستمر» تخمين؛ العلامة تجعل الاستمرار قرارًا واعيًا على البند.
     is_recurring = models.BooleanField("بدل مستمر (يدخل أجر نهاية الخدمة)", default=False)
+    # طريقة الصرف: مع المرتب (يُسند ويظهر في الدورة) أو كشف منفصل يُصرف من
+    # الخزينة/البنك ولا يدخل المرتب ولا تأميناته وضرائبه (قرار أحمد ٢٤/١٢).
+    payout_mode = models.CharField(
+        "طريقة الصرف",
+        max_length=12,
+        choices=(("payroll", "مع المرتب"), ("separate", "كشف منفصل")),
+        default="payroll",
+    )
     is_active = models.BooleanField("نشط", default=True)
     expense_account = models.ForeignKey(
         "accounting.ChartOfAccount",
@@ -671,6 +685,23 @@ class PayrollComponent(CompanyScopedModel):
             self.Method.EMPLOYEE_INSURANCE: "تأمينات موظف",
             self.Method.EMPLOYER_INSURANCE: "تأمينات صاحب عمل",
         }
+        if self.payout_mode == "separate" and self.kind != self.Kind.EARNING:
+            raise ValidationError({"payout_mode": "الكشف المنفصل للاستحقاقات فقط؛ الاستقطاع يُخصم من المرتب."})
+        # إعفاء بلا سند مرفوض: المادة (٩) تخضع كل المستحقات، والمادة (١٣)
+        # هي الاستثناء — فلا إعفاء بلا مادة أو بند أو سبب مكتوب.
+        if (
+            self.kind == self.Kind.EARNING
+            and not self.affects_taxable_base
+            and not (self.tax_exemption_reference or "").strip()
+        ):
+            raise ValidationError(
+                {
+                    "tax_exemption_reference": (
+                        "الإعفاء من ضريبة المرتبات يحتاج سندًا مكتوبًا (مادة/بند/سبب). "
+                        "اترك البند خاضعًا للضريبة أو اكتب السند."
+                    )
+                }
+            )
         if self.company_id and self.method in statutory_labels and self.is_active:
             duplicate = (
                 PayrollComponent.objects.filter(
@@ -743,6 +774,132 @@ class EmployeeComponent(models.Model):
             raise ValidationError("عنصر المرتب والموظف يجب أن يتبعا نفس الشركة.")
         if self.value is not None and self.value < 0:
             raise ValidationError({"value": "قيمة العنصر لا يمكن أن تكون سالبة."})
+
+
+class ComponentApplication(CompanyScopedModel):
+    """تطبيق بند على مجموعة موظفين في شهر: مستند يوثّق من أخد ومن استُبعد وليه.
+
+    التطبيق نفسه يُنشئ إسنادات EmployeeComponent (سارية في الشهر المختار أو
+    من بدايته بلا نهاية)، فلا يتغيّر محرك الحساب: هو يقرأ الإسنادات بفترة
+    الدورة كما كان. هذا المستند للتوثيق والطباعة والتصدير والسجل — ومن
+    استُبعد يُحفظ باسمه وسببه لقطةً وقت التطبيق (لا يُسأل عنه بعدين).
+    """
+
+    class Mode(models.TextChoices):
+        ONCE = "once", "مرة واحدة في هذا الشهر"
+        RECURRING = "recurring", "مستمر من هذا الشهر"
+
+    class Scope(models.TextChoices):
+        ALL = "all", "كل موظفي الشركة"
+        DEPARTMENT = "department", "إدارة محددة"
+        LIST = "list", "قائمة موظفين"
+
+    component = models.ForeignKey(PayrollComponent, on_delete=models.PROTECT, related_name="applications")
+    year = models.PositiveIntegerField("السنة")
+    month = models.PositiveSmallIntegerField("الشهر")
+    mode = models.CharField("طريقة الإسناد", max_length=10, choices=Mode.choices, default=Mode.ONCE)
+    # القيمة المتجاوزة على البند لهذا التطبيق فقط؛ فارغة = قيمة البند/حسابه.
+    value = models.DecimalField("القيمة المطبَّقة", max_digits=18, decimal_places=4, null=True, blank=True)
+    scope = models.CharField("النطاق", max_length=12, choices=Scope.choices, default=Scope.ALL)
+    department = models.ForeignKey(
+        Department, null=True, blank=True, on_delete=models.PROTECT, related_name="component_applications"
+    )
+    grade = models.ForeignKey(
+        JobGrade, null=True, blank=True, on_delete=models.PROTECT, related_name="component_applications"
+    )
+    position = models.ForeignKey(
+        JobPosition, null=True, blank=True, on_delete=models.PROTECT, related_name="component_applications"
+    )
+    branch = models.ForeignKey(
+        "core.Branch", null=True, blank=True, on_delete=models.PROTECT, related_name="component_applications"
+    )
+    contract_type = models.CharField("نوع العقد", max_length=16, blank=True, default="")
+    employees = models.ManyToManyField(Employee, blank=True, related_name="component_applications")
+    effective_from = models.DateField("سارٍ من")
+    effective_to = models.DateField("سارٍ حتى", null=True, blank=True)
+    # لقطة طريقة الصرف وقت التطبيق: البند قد يتغيّر بعدين، والكشف يبقى
+    # موثقًا بالطريقة التي عُمل بها.
+    payout_mode = models.CharField(
+        "طريقة الصرف",
+        max_length=12,
+        choices=(("payroll", "مع المرتب"), ("separate", "كشف منفصل")),
+        default="payroll",
+    )
+    status = models.CharField(
+        "الحالة",
+        max_length=10,
+        choices=(("applied", "مُطبَّق"), ("paid", "مصروف")),
+        default="applied",
+    )
+    payment_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="component_applications",
+    )
+    payment_reversal_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="reversed_component_applications",
+    )
+    paid_at = models.DateTimeField("تاريخ الصرف", null=True, blank=True)
+    applied_count = models.PositiveIntegerField("عدد من طُبّق عليه", default=0)
+    total_amount = models.DecimalField("إجمالي قيمة البند", max_digits=18, decimal_places=4, default=0)
+    # ضريبة المرتبات المستقطعة من الكشف — بطريقة الصرف نفسها لا تفرق:
+    # «كشف منفصل» طريقة دفع، لا إعفاء. الضريبة تُحسب بمحرك الدورة وتُرحَّل
+    # على 2110، والصافي هو ما يُدفع من الخزينة/البنك.
+    tax_amount = models.DecimalField("ضريبة الكشف", max_digits=18, decimal_places=4, default=0)
+    net_amount = models.DecimalField("صافي الكشف بعد الضريبة", max_digits=18, decimal_places=4, default=0)
+    tax_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="component_application_tax",
+        verbose_name="قيد ضريبة الكشف",
+    )
+    # لقطتان وقت التطبيق: من أخد بكام، ومن استُبعد وليه — فالطباعة والتصدير
+    # لاحقًا يطلعان نفس اللي اتعمل، لا حساب جديد على بيانات تغيّرت.
+    rows = models.JSONField("صفوف التطبيق", default=list, blank=True)
+    skipped = models.JSONField("المستبعدون وأسبابهم", default=list, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="component_applications",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(month__gte=1) & Q(month__lte=12), name="ck_hr_component_application_month"
+            ),
+        ]
+
+    @property
+    def period_start(self):
+        return date(self.year, self.month, 1)
+
+    @property
+    def period_end(self):
+        return date(self.year, self.month, monthrange(self.year, self.month)[1])
+
+    @property
+    def period_label(self):
+        return f"{self.year}-{self.month:02d}"
+
+    def clean(self):
+        super().clean()
+        if not (1 <= self.month <= 12):
+            raise ValidationError({"month": "الشهر يجب أن يكون بين 1 و12."})
+        if self.scope == self.Scope.DEPARTMENT and not self.department_id:
+            raise ValidationError({"department": "اختر الإدارة لنطاق «إدارة محددة»."})
 
 
 class AttendanceRecord(models.Model):

@@ -63,6 +63,7 @@ from .models import (
     RecruitmentInterview,
     RecruitmentOffer,
     RecruitmentRequest,
+    ComponentApplication,
     SalaryIncreaseDecision,
     SalaryIncreaseLine,
     SalaryIncreaseSkip,
@@ -3471,6 +3472,481 @@ def seed_default_components(company):
     return created
 
 
+# --- تطبيق بند على مجموعة موظفين في شهر -------------------------------------
+
+# بنود تُحسب من قواعد التأمينات والضرائب: تُسند تلقائيًا ولا تُطبَّق يدويًا.
+SYSTEM_COMPONENT_METHODS = (
+    PayrollComponent.Method.EMPLOYEE_INSURANCE,
+    PayrollComponent.Method.EMPLOYER_INSURANCE,
+    PayrollComponent.Method.PROGRESSIVE_TAX,
+)
+
+
+def _component_application_period(year, month):
+    """أول وآخر يوم في الشهر المختار — الشهر نفسه هو ما يحدد السريان."""
+    if not (1 <= int(month) <= 12):
+        raise ValidationError({"month": "الشهر يجب أن يكون بين 1 و12."})
+    start = date(int(year), int(month), 1)
+    return start, date(int(year), int(month), calendar.monthrange(int(year), int(month))[1])
+
+
+def resolve_component_application_employees(
+    company,
+    *,
+    scope,
+    department=None,
+    listed=(),
+    grade=None,
+    position=None,
+    branch=None,
+    contract_type="",
+    active_branch=None,
+):
+    """موظفو تطبيق البند: النطاق، ثم الفلاتر — مصدر واحد للمعاينة والتطبيق.
+
+    لا يفلتر الحالة هنا: من لا يدخل يُعاد في «المستبعدين» بسببه بدل أن
+    يسقط بصمت (قاعدة أحمد: مفيش سكوت).
+    """
+    employees = Employee.objects.filter(company=company)
+    if active_branch is not None:
+        # مستخدم محدود بفرع لا يطبّق بندًا على فروع أخرى.
+        employees = employees.filter(branch=active_branch)
+    if scope == ComponentApplication.Scope.DEPARTMENT:
+        if department is None:
+            raise ValidationError({"department": "اختر الإدارة لنطاق «إدارة محددة»."})
+        employees = employees.filter(department=department)
+    elif scope == ComponentApplication.Scope.LIST:
+        ids = [emp.pk for emp in listed] if listed else []
+        if not ids:
+            raise ValidationError({"employees": "اختر موظفًا واحدًا على الأقل."})
+        employees = employees.filter(pk__in=ids)
+    if grade is not None:
+        # الدرجة من المسمى الوظيفي؛ الموظف بلا مسمى لا درجة له فلا يدخل نطاق درجة.
+        employees = employees.filter(position__grade=grade)
+    if position is not None:
+        employees = employees.filter(position=position)
+    if branch is not None:
+        employees = employees.filter(branch=branch)
+    if contract_type:
+        employees = employees.filter(contract_type=contract_type)
+    return employees.select_related("position__grade", "branch", "department").order_by("code")
+
+
+def _component_application_amount(company, component, employee, period_start, override_value):
+    """قيمة البند لموظف بنفس دوال المحرك — لا حساب موازٍ في الشاشة."""
+    ruleset = (
+        PayrollRuleSet.objects.filter(company=company, is_active=True)
+        .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=period_start))
+        .order_by("-effective_from")
+        .first()
+    )
+    insurance = (ruleset.configuration or {}).get("insurance") if ruleset else {}
+    rule_configuration = {"insurance": insurance or {}}
+    base_amount = component_base_amount(
+        component,
+        basic_salary=employee.basic_salary,
+        earnings=employee.basic_salary,
+        insurance_wage=employee.insurance_wage if employee.is_insured else Decimal("0"),
+        rule_configuration=rule_configuration,
+    )
+    return calculate_component(
+        component,
+        override_value,
+        employee.basic_salary,
+        0,
+        0,
+        1,
+        0,
+        rule_configuration,
+        None,
+        employee.insurance_wage if employee.is_insured else Decimal("0"),
+        base_amount,
+        {"gross": employee.basic_salary},
+    )
+
+
+def _component_exclusion_reason(component, employee, period_start, period_end, application=None):
+    """سبب استبعاد الموظف من التطبيق — None يعني داخل.
+
+    `application` = كشف منفصل سابق لنفس البند يغطي نفس الفترة: الاستبعاد
+    يكون عن الكشف لا عن الإسناد، فلا يُصرف مرتين.
+    """
+    if employee.status in (Employee.Status.RESIGNED, Employee.Status.RETIRED):
+        return "منتهي الخدمة (مستقيل/معاش) — لا مرتب له في هذا الشهر."
+    if employee.termination_date and employee.termination_date < period_start:
+        return "تاريخ انتهاء خدمته قبل أول الشهر."
+    if employee.contract_end_date and employee.contract_end_date < period_start:
+        return "عقده محدد المدة انتهى قبل أول الشهر."
+    if employee.hire_date and employee.hire_date > period_end:
+        return "لم يُعيَّن بعد في هذا الشهر."
+    if application is not None:
+        if any(item.get("employee") == employee.pk for item in (application.rows or [])):
+            return "له كشف منفصل لنفس البند في هذا الشهر؛ لا يُصرف مرتين."
+        return None
+    existing = (
+        EmployeeComponent.objects.filter(
+            employee=employee,
+            component=component,
+            is_active=True,
+            effective_from__lte=period_end,
+        )
+        .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=period_start))
+        .exists()
+    )
+    if existing:
+        return "له إسناد سارٍ لنفس البند في هذا الشهر؛ لا يُطبَّق مرتين."
+    return None
+
+
+def _sheet_tax_base(company, employee, year, month):
+    """الوعاء الشهري الخاضع للضريبة كما حسبته دورة الشهر نفسها.
+
+    تُقرأ لقطة سطر الضريبة (`taxable_base`) من نتيجة الموظف في الدورة —
+    نفس الرقم الذي بنت عليه الدورة استقطاعها، لا تقدير موازٍ. بلا دورة
+    للشهر لا يوجد وعاء، والكشف يُرفض بدل أن يخترع وعاءً.
+    """
+    period_start, period_end = _component_application_period(year, month)
+    cycle = (
+        PayrollCycle.objects.filter(
+            company=company,
+            period_start__lte=period_end,
+            period_end__gte=period_start,
+        )
+        .exclude(status=PayrollCycle.Status.DRAFT)
+        .order_by("-period_end")
+        .first()
+    )
+    if cycle is None:
+        raise ValidationError(
+            {
+                "component": (
+                    "لا توجد دورة مرتبات محسوبة لهذا الشهر. ضريبة الكشف تُحسب على وعاء الشهر نفسه: "
+                    "احسب دورة المرتبات أولًا ثم أعد التطبيق."
+                )
+            }
+        )
+    result = PayrollResult.objects.filter(cycle=cycle, employee=employee).first()
+    if result is None:
+        raise ValidationError(
+            {
+                "component": (
+                    f"الموظف {employee.code} ليس في دورة مرتبات {cycle.period_start:%m/%Y}؛ "
+                    "أضِفه للدورة ثم أعد المحاولة."
+                )
+            }
+        )
+    insurance = Decimal("0")
+    for line in result.lines.all():
+        snapshot = line.calculation_snapshot or {}
+        if snapshot.get("method") == "progressive_tax" and snapshot.get("taxable_base") is not None:
+            return Decimal(str(snapshot["taxable_base"]))
+        if snapshot.get("method") == "employee_insurance":
+            insurance += line.amount
+    return max(Decimal("0"), result.earnings_total - insurance)
+
+
+def _prior_sheet_taxable_by_employee(company, year, exclude=None):
+    """مجموع مبالغ الكشوف المنفصلة السابقة لكل موظف في نفس السنة الميلادية.
+
+    أساس حساب ضريبة الكشف تراكمي كضريبة المكافأة في الدورة: كشفان في شهرين
+    من نفس السنة يقعان على الشرائح بترتيب صرفهما، لا كل واحد على حدة.
+    """
+    totals = {}
+    applications = ComponentApplication.objects.filter(
+        company=company, payout_mode="separate", year=int(year)
+    ).exclude(pk=exclude)
+    for application in applications:
+        for row in application.rows or []:
+            employee_id = row.get("employee")
+            if employee_id is None:
+                continue
+            totals[employee_id] = totals.get(employee_id, Decimal("0")) + Decimal(str(row.get("taxable") or 0))
+    return totals
+
+
+def _separate_sheet_tax(company, component, employee, year, month, amount, prior_taxable):
+    """ضريبة المرتبات على مبلغ كشف منفصل — بنفس دالة الدورة، بلا محرك ثانٍ.
+
+    `bonus_marginal_tax` هي نفس الدالة التي يستخدمها محرك الدورة لضريبة
+    المكافأة: تحسب فرق الضريبة السنوية بين وعاء بلا المبلغ ووعاء بالمبلغ،
+    على شرائح الجدول الساري وإعفاءه. طريقة الصرف لا تعفى من الضريبة —
+    المادة (٩) تخضع كل المستحقات، والإعفاء قرار على البند بسند مكتوب.
+    """
+    if not component.affects_taxable_base or amount <= 0:
+        return Decimal("0.00")
+    _period_start, period_end = _component_application_period(year, month)
+    tax_config = resolve_tax_config(company.country, period_end, company=company)
+    if not tax_config:
+        return Decimal("0.00")
+    monthly_base = _sheet_tax_base(company, employee, year, month)
+    return bonus_marginal_tax(monthly_base, prior_taxable, amount, {"tax": tax_config})
+
+
+def preview_component_application(
+    company,
+    *,
+    component,
+    year,
+    month,
+    value=None,
+    scope=ComponentApplication.Scope.ALL,
+    department=None,
+    listed=(),
+    grade=None,
+    position=None,
+    branch=None,
+    contract_type="",
+    active_branch=None,
+    from_date=None,
+    to_date=None,
+):
+    """معاينة تطبيق بند في شهر: من هياخد، بكام، والأثر على الصافي — بلا كتابة."""
+    if component.company_id != company.id:
+        raise ValidationError({"component": "البند ليس من بنود هذه الشركة."})
+    if component.method in SYSTEM_COMPONENT_METHODS:
+        raise ValidationError(
+            {"component": "بند يُحسب من قواعد التأمينات والضرائب يُسند تلقائيًا؛ لا يُطبَّق يدويًا."}
+        )
+    if not component.is_active:
+        raise ValidationError({"component": "البند موقوف — أعد تنشيطه قبل التطبيق."})
+    # بند بلا حساب محاسبي يدخل الدورة ولا يجد حسابًا يُرحَّل عليه — يُمنع
+    # تطبيقه ويُسمّى الحساب الناقص بدل أن يفشل الترحيل بعد الحساب.
+    missing = []
+    if component.kind in (PayrollComponent.Kind.EARNING, PayrollComponent.Kind.EMPLOYER_SHARE) and component.expense_account_id is None:
+        missing.append("حساب المصروف")
+    if component.kind in (PayrollComponent.Kind.DEDUCTION, PayrollComponent.Kind.EMPLOYER_SHARE) and component.payable_account_id is None:
+        missing.append("حساب الالتزام")
+    if missing:
+        raise ValidationError(
+            {"component": f"البند «{component.name_ar}» بلا {' و'.join(missing)}؛ اربطه من شاشة تعريف البنود قبل التطبيق."}
+        )
+    period_start, period_end = _component_application_period(year, month)
+    # تاريخان اختياريان يغلبان حدود الشهر: بند يبدأ من نص الشهر وارد.
+    effective_from = date.fromisoformat(from_date) if from_date else period_start
+    if effective_from > period_end and not to_date:
+        raise ValidationError({"from_date": "تاريخ البداية بعد آخر يوم في الشهر المختار."})
+    effective_to = date.fromisoformat(to_date) if to_date else None
+    if effective_to is not None and effective_to < effective_from:
+        raise ValidationError({"to_date": "تاريخ النهاية يسبق البداية."})
+    employees = resolve_component_application_employees(
+        company,
+        scope=scope,
+        department=department,
+        listed=listed,
+        grade=grade,
+        position=position,
+        branch=branch,
+        contract_type=contract_type,
+        active_branch=active_branch,
+    )
+    rows = []
+    excluded = []
+    total = Decimal("0")
+    total_tax = Decimal("0")
+    # كشوف السنة السابقة لنفس الموظف: أساس تراكمي لضريبة الكشف المنفصل.
+    prior_taxable = (
+        _prior_sheet_taxable_by_employee(company, year) if component.payout_mode == "separate" else {}
+    )
+    # الكشف المنفصل يُستبعد به كشف سابق لنفس البند في نفس الفترة، لا بإسناد.
+    previous_sheet = None
+    if component.payout_mode == "separate":
+        previous_sheet = (
+            ComponentApplication.objects.filter(
+                company=company,
+                component=component,
+                payout_mode="separate",
+                year=int(year),
+                month=int(month),
+            )
+            .order_by("-pk")
+            .first()
+        )
+    for employee in employees:
+        reason = _component_exclusion_reason(
+            component, employee, effective_from, effective_to or period_end, application=previous_sheet
+        )
+        if reason:
+            excluded.append({"employee": employee.pk, "code": employee.code, "name": employee.full_name_ar, "reason": reason})
+            continue
+        amount = money(_component_application_amount(company, component, employee, period_start, value))
+        total += amount
+        # ضريبة الكشف المنفصل: بنفس محرك الدورة وعلى وعاء الشهر نفسه.
+        row_tax = Decimal("0.00")
+        if component.payout_mode == "separate":
+            row_tax = _separate_sheet_tax(
+                company,
+                component,
+                employee,
+                year,
+                month,
+                amount,
+                prior_taxable.get(employee.pk, Decimal("0")),
+            )
+        total_tax += row_tax
+        rows.append(
+            {
+                "employee": employee.pk,
+                "code": employee.code,
+                "name": employee.full_name_ar,
+                "grade": employee.position.grade.name_ar if employee.position_id and employee.position.grade_id else "",
+                "position": employee.position.name_ar if employee.position_id else "",
+                "branch": employee.branch.name if employee.branch_id else "",
+                "branch_id": employee.branch_id,
+                "basic_salary": str(employee.basic_salary),
+                "amount": str(amount),
+                # مبلغ يدخل وعاء ضريبة الكشف (صفر لو البند معفى بسند).
+                "taxable": str(amount if component.affects_taxable_base else Decimal("0")),
+                "tax": str(row_tax),
+                "net": str(amount - row_tax),
+                # الأثر على الصافي: استحقاق يزيد، استقطاع ينقص، حصة صاحب
+                # العمل لا تمس صافي الموظف (تكلفة على الشركة).
+                "impact": str(
+                    amount
+                    if component.kind == PayrollComponent.Kind.EARNING
+                    else (-amount if component.kind == PayrollComponent.Kind.DEDUCTION else Decimal("0"))
+                ),
+            }
+        )
+    return {
+        "component": component.pk,
+        "component_name": component.name_ar,
+        "component_kind": component.kind,
+        "payout_mode": component.payout_mode,
+        "period": {
+            "year": int(year),
+            "month": int(month),
+            "from": str(effective_from),
+            "to": str(effective_to) if effective_to else "",
+            "label": f"{int(month):02d}/{int(year)}",
+        },
+        "rows": rows,
+        "excluded": excluded,
+        "totals": {
+            "count": len(rows),
+            "amount": str(money(total)),
+            "tax": str(money(total_tax)),
+            "net": str(money(total - total_tax)),
+            "excluded": len(excluded),
+        },
+    }
+
+
+@transaction.atomic
+def apply_component_application(
+    company,
+    *,
+    component,
+    year,
+    month,
+    mode=ComponentApplication.Mode.ONCE,
+    value=None,
+    scope=ComponentApplication.Scope.ALL,
+    department=None,
+    listed=(),
+    grade=None,
+    position=None,
+    branch=None,
+    contract_type="",
+    active_branch=None,
+    from_date=None,
+    to_date=None,
+    actor=None,
+):
+    """تطبيق بند: إسنادات سارية في الشهر المختار (أو من بدايته بلا نهاية).
+
+    المتعارض يُستثنى ويُمضى الباقي ويُحفظ باسمه وسببه؛ ولو كل الموظفين
+    مستبعدين يُرفض التطبيق كله برسالة تسمّيهم. محرك الحساب لا يتغيّر:
+    يقرأ EmployeeComponent بفترة الدورة كما كان.
+    """
+    preview = preview_component_application(
+        company,
+        component=component,
+        year=year,
+        month=month,
+        value=value,
+        scope=scope,
+        department=department,
+        listed=listed,
+        grade=grade,
+        position=position,
+        branch=branch,
+        contract_type=contract_type,
+        active_branch=active_branch,
+        from_date=from_date,
+        to_date=to_date,
+    )
+    if not preview["rows"]:
+        names = "، ".join(f"{item['code']} {item['name']}" for item in preview["excluded"])
+        raise ValidationError(
+            f"كل موظفي النطاق ({len(preview['excluded'])}) مستبعدون؛ لم يُطبَّق شيء: {names}"
+        )
+    effective_from = date.fromisoformat(preview["period"]["from"])
+    period_end = date.fromisoformat(preview["period"]["to"] or preview["period"]["from"])
+    # «مرة واحدة» بلا تاريخ نهاية = آخر الشهر؛ «مستمر» بلا نهاية = مفتوح.
+    effective_to = (
+        date.fromisoformat(preview["period"]["to"]) if preview["period"]["to"] else None
+    ) or (period_end if mode == ComponentApplication.Mode.ONCE else None)
+    separate = component.payout_mode == "separate"
+    # الكشف المنفصل لا يُنشئ إسنادًا: لا يظهر في الدورة ولا تدخله تأمينات
+    # أو ضريبة مرتبات. الصرف بمستند خزينة/بنك على حساب مصروف البند.
+    for row in ([] if separate else preview["rows"]):
+        EmployeeComponent.objects.create(
+            employee_id=row["employee"],
+            component=component,
+            value=value,
+            effective_from=effective_from,
+            effective_to=effective_to,
+            is_active=True,
+        )
+    application = ComponentApplication.objects.create(
+        company=company,
+        component=component,
+        year=preview["period"]["year"],
+        month=preview["period"]["month"],
+        mode=mode,
+        value=value,
+        scope=scope,
+        department=department,
+        grade=grade,
+        position=position,
+        branch=branch,
+        contract_type=contract_type,
+        effective_from=effective_from,
+        effective_to=effective_to,
+        payout_mode=component.payout_mode,
+        applied_count=len(preview["rows"]),
+        total_amount=Decimal(preview["totals"]["amount"]),
+        tax_amount=Decimal(preview["totals"]["tax"]),
+        net_amount=Decimal(preview["totals"]["net"]),
+        rows=preview["rows"],
+        skipped=preview["excluded"],
+        created_by=actor,
+    )
+    if scope == ComponentApplication.Scope.LIST:
+        application.employees.set(listed)
+    log_action(
+        user=actor,
+        company=company,
+        action="create",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{component.name_ar} — {application.period_label}",
+        details={
+            "component": component.pk,
+            "period": application.period_label,
+            "mode": mode,
+            "scope": scope,
+            "applied": application.applied_count,
+            "total": str(application.total_amount),
+            "tax": str(application.tax_amount),
+            "net": str(application.net_amount),
+            "skipped": len(preview["excluded"]),
+            "skipped_names": [f"{item['code']} {item['name']}" for item in preview["excluded"]],
+        },
+    )
+    return application
+
+
 def assign_default_components(employee):
     """إسناد العناصر القانونية لموظف جديد (ضريبة + تأمينات إن كان مؤمّنًا)."""
 
@@ -6062,6 +6538,173 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         },
     )
     return decision
+
+
+# --- صرف وعكس كشف بند منفصل ------------------------------------------------
+
+
+@transaction.atomic
+def pay_component_application(
+    application_id, *, treasury_account=None, actor=None, payment_date=None, branch=None
+):
+    """صرف كشف بند منفصل من الخزينة/البنك: الخزينة تدفع الصافي، والضريبة على 2110.
+
+    «كشف منفصل» طريقة دفع لا إعفاء: الضريبة حُسبت وقت التطبيق بنفس محرك
+    الدورة (فرق سنوي على وعاء الشهر). هنا تُرحَّل: مدين مصروف البند /
+    دائن ضريبة كسب العمل المستحقة 2110 بمبلغ الضريبة، والخزينة تدفع
+    الصافي فقط — فإجمالي المصروف على حساب البند = الضريبة + الصافي.
+
+    حركة الخزينة تمر على `post_treasury_transaction` نفسها، فكل قواعد
+    الخزينة (العملة، منع التاريخ المستقبلي، الفرع، منع الرصيد السالب)
+    تُطبَّق كما هي، ولا مسار مخصص يتجاوزها.
+    """
+    from accounting.services import post_journal
+    from treasury.services import post_treasury_transaction
+
+    application = (
+        ComponentApplication.objects.select_for_update(of=("self",))
+        .select_related("company", "component")
+        .get(pk=application_id)
+    )
+    if application.payout_mode != "separate":
+        raise ValidationError("هذا البند يُصرف مع دورة المرتبات، لا بكشف منفصل.")
+    if application.status == "paid":
+        raise ValidationError("الكشف مصروف من قبل؛ اعكس الصرف أولًا لإعادة صرفه.")
+    if application.applied_count <= 0 or application.total_amount <= 0:
+        raise ValidationError("الكشف بلا مبالغ — لا شيء يُصرف.")
+    component = application.component
+    if component.expense_account_id is None:
+        raise ValidationError(
+            {"component": f"البند «{component.name_ar}» بلا حساب مصروف؛ اربطه من شاشة تعريف البنود قبل الصرف."}
+        )
+    if treasury_account is None:
+        raise ValidationError({"treasury_account": "اختر حساب الخزينة أو البنك للصرف."})
+    if treasury_account.company_id != application.company_id or not treasury_account.is_active:
+        raise ValidationError({"treasury_account": "حساب الخزينة غير نشط أو لا يتبع الشركة."})
+    # الصافي هو ما يخرج من الخزينة؛ الضريبة المستقطعة تبقى التزامًا على 2110.
+    net_amount = money(application.net_amount or application.total_amount)
+    tax_amount = money(application.tax_amount or Decimal("0"))
+    if net_amount <= 0:
+        raise ValidationError("صافي الكشف صفر — راجع مبالغ التطبيق قبل الصرف.")
+    transaction = post_treasury_transaction(
+        company=application.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=net_amount,
+        transaction_date=payment_date or clock_today(),
+        description=f"صرف كشف {component.name_ar} — {application.period_label}",
+        counterpart_account=component.expense_account,
+        created_by=actor,
+        branch=branch or treasury_account.branch,
+    )
+    tax_journal = None
+    if tax_amount > 0:
+        accounts = _payroll_accounts(application.company)
+        tax_journal = post_journal(
+            company=application.company,
+            entry_date=payment_date or clock_today(),
+            description=f"ضريبة كشف {component.name_ar} — {application.period_label}",
+            lines=[
+                {"account": component.expense_account, "debit": tax_amount, "credit": Decimal("0")},
+                {"account": accounts["tax_payable"], "debit": Decimal("0"), "credit": tax_amount},
+            ],
+            # نفس وسم قيود المرتبات: تقرير الضريبة يطابق حركة 2110 من هذه القيود.
+            source_type="payroll",
+            source_id=str(application.pk),
+            created_by=actor,
+            branch=branch or treasury_account.branch,
+        )
+    application.payment_transaction = transaction
+    application.payment_reversal_transaction = None
+    application.tax_journal = tax_journal
+    application.status = "paid"
+    application.paid_at = timezone.now()
+    application.save(
+        update_fields=(
+            "payment_transaction",
+            "payment_reversal_transaction",
+            "tax_journal",
+            "status",
+            "paid_at",
+        )
+    )
+    log_action(
+        user=actor,
+        company=application.company,
+        action="update",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{component.name_ar} — {application.period_label}",
+        details={
+            "event": "component_sheet_paid",
+            "amount": str(application.total_amount),
+            "tax": str(tax_amount),
+            "net": str(net_amount),
+            "treasury_account": treasury_account.pk,
+            "treasury_transaction": transaction.pk,
+            "tax_journal": tax_journal.pk if tax_journal is not None else None,
+        },
+    )
+    return application
+
+
+@transaction.atomic
+def cancel_component_application_payment(
+    application_id, *, actor=None, confirm_negative_treasury=None, branch=None
+):
+    """عكس صرف كشف منفصل: حركة الخزينة وقيد الضريبة يُعكسان ويُرجع الكشف «بانتظار الصرف».
+
+    بلا هذا المسار كان أول صرف غلط يقفل الشغل: لا سبيل لإرجاع النقد وإعادة
+    الكشف. الحركة تُعكس من مستندها (`from_document=True`) كما يفعل باقي
+    المستندات، فلا تُعكس مرتين.
+    """
+    from accounting.services import reverse_journal
+    from treasury.services import reverse_treasury_transaction
+
+    application = (
+        ComponentApplication.objects.select_for_update(of=("self",))
+        .select_related("company", "component", "payment_transaction", "tax_journal")
+        .get(pk=application_id)
+    )
+    if application.status != "paid":
+        raise ValidationError("الكشف ليس مصروفًا؛ لا شيء يُعكس.")
+    transaction = application.payment_transaction
+    if transaction is not None:
+        reversal = reverse_treasury_transaction(
+            transaction,
+            created_by=actor,
+            confirm_negative_treasury=confirm_negative_treasury,
+            from_document=True,
+        )
+        application.payment_reversal_transaction = reversal
+    # قيد الضريبة يُعكس هو الآخر: إرجاع الكشف «بانتظار الصرف» يعني إرجاع
+    # الالتزام على 2110 كما كان، وإلا بقي التزام ضريبة على كشف غير مصروف.
+    tax_reversal = None
+    if application.tax_journal_id and application.tax_journal.status == "POSTED":
+        tax_reversal = reverse_journal(
+            application.tax_journal,
+            created_by=actor,
+            confirm_negative_treasury=confirm_negative_treasury,
+            _document_reversal=True,
+        )
+    application.status = "applied"
+    application.paid_at = None
+    application.save(update_fields=("payment_reversal_transaction", "status", "paid_at"))
+    log_action(
+        user=actor,
+        company=application.company,
+        action="reverse",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{application.component.name_ar} — {application.period_label}",
+        details={
+            "event": "component_sheet_payment_reversed",
+            "amount": str(application.total_amount),
+            "tax_reversal": tax_reversal.pk if tax_reversal is not None else None,
+            "treasury_transaction": transaction.pk if transaction is not None else None,
+        },
+    )
+    return application
 
 
 # --- 7) تسوية نهاية الخدمة المسجلة ------------------------------------------

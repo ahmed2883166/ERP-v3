@@ -282,9 +282,6 @@ const PayrollComponentsPage = lazy(() =>
 const PayrollComponentFormPage = lazy(() =>
   import("./pages/hr").then((m) => ({ default: m.PayrollComponentFormPage })),
 );
-const BonusTypesPage = lazy(() =>
-  import("./pages/hr").then((m) => ({ default: m.BonusTypesPage })),
-);
 // بند ٧/١: شاشات كانت مبنية بلا مسار — تُفتح بالرابط فلا يجدها المستخدم.
 const ComponentAssignPage = lazy(() =>
   import("./pages/hr").then((m) => ({ default: m.ComponentAssignPage })),
@@ -303,7 +300,6 @@ const RecruitmentPage = lazy(() => import("./pages/hr").then((m) => ({ default: 
 const SalaryIncreasesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SalaryIncreasesPage })));
 const EndOfServicePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.EndOfServicePage })));
 const BonusRunsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.BonusRunsPage })));
-const DeductionRulesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.DeductionRulesPage })));
 const BusinessTripsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.BusinessTripsPage })));
 const AnnualLedgerPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.AnnualLedgerPage })));
 const AssetsDepreciationPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.DepreciationPage })));
@@ -1314,8 +1310,6 @@ export default function App() {
                   <Route path="/hr/leave/new" element={<LeavePage />} />
                   <Route path="/hr/payroll" element={<PayrollPage />} />
                   <Route path="/hr/payroll/new" element={<PayrollPage />} />
-                  <Route path="/hr/bonus-types" element={<BonusTypesPage />} />
-                  <Route path="/hr/bonus-types/new" element={<BonusTypesPage />} />
                   <Route path="/hr/payroll-components" element={<PayrollComponentsPage />} />
                   <Route
                     path="/hr/payroll-components/new"
@@ -1347,8 +1341,6 @@ export default function App() {
                   <Route path="/hr/end-of-service" element={<EndOfServicePage />} />
                   <Route path="/hr/end-of-service/new" element={<EndOfServicePage />} />
                   <Route path="/hr/bonus-runs" element={<BonusRunsPage />} />
-                  <Route path="/hr/deduction-rules" element={<DeductionRulesPage />} />
-                  <Route path="/hr/deduction-rules/new" element={<DeductionRulesPage />} />
                   <Route path="/hr/bonus-runs/new" element={<BonusRunsPage />} />
                   <Route path="/hr/business-trips" element={<BusinessTripsPage />} />
                   <Route path="/hr/business-trips/new" element={<BusinessTripsPage />} />

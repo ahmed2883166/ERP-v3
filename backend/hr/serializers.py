@@ -50,6 +50,7 @@ from .models import (
     RecruitmentInterview,
     RecruitmentOffer,
     RecruitmentRequest,
+    ComponentApplication,
     SalaryIncreaseDecision,
     SalaryIncreaseLine,
     SalaryIncreaseSkip,
@@ -441,9 +442,11 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             "formula",
             "default_value",
             "affects_taxable_base",
+            "tax_exemption_reference",
             "affects_insurance_base",
             "pay_during_unpaid_leave",
             "is_recurring",
+            "payout_mode",
             "is_active",
             "expense_account",
             "payable_account",
@@ -491,6 +494,24 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
                 attrs["affects_taxable_base"] = True
         elif "affects_taxable_base" in attrs or getattr(instance, "affects_taxable_base", False):
             attrs["affects_taxable_base"] = False
+        # إعفاء بلا سند مرفوض (قرار أحمد ٢٤/١٢/٢٠٢٦): المادة (٩) من قانون
+        # ٩١/٢٠٠٥ تخضع كل المستحقات أيًا كانت مسمياتها، والمادة (١٣) هي
+        # الاستثناء — فتعطيل العلم بلا مادة أو بند أو سبب مكتوب لا يُحفظ.
+        taxable_value = attrs.get("affects_taxable_base", getattr(instance, "affects_taxable_base", True))
+        reference_value = str(
+            attrs.get("tax_exemption_reference", getattr(instance, "tax_exemption_reference", "")) or ""
+        ).strip()
+        if kind_value == PayrollComponent.Kind.EARNING and not taxable_value and not reference_value:
+            raise serializers.ValidationError(
+                {
+                    "tax_exemption_reference": (
+                        "الإعفاء من ضريبة المرتبات يحتاج سندًا مكتوبًا (مادة/بند/سبب). "
+                        "اترك البند خاضعًا للضريبة، أو اكتب السند الذي يعفيه."
+                    )
+                }
+            )
+        if taxable_value:
+            attrs["tax_exemption_reference"] = ""
         required_kind = self.METHOD_KINDS.get(method_value)
         if required_kind is not None and kind_value != required_kind:
             raise serializers.ValidationError(
@@ -1791,6 +1812,53 @@ class SalaryIncreaseLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "previous_salary",
             "new_salary",
             "history",
+        ]
+        read_only_fields = fields
+
+
+class ComponentApplicationSerializer(serializers.ModelSerializer):
+    """مستند تطبيق بند: البند والشهر والعدد والإجمالي والمستبعدين."""
+
+    component_name = serializers.CharField(source="component.name_ar", read_only=True)
+    component_kind = serializers.CharField(source="component.kind", read_only=True)
+    period_label = serializers.CharField(read_only=True)
+    created_by_name = serializers.CharField(source="created_by.full_name_ar", read_only=True, default="")
+
+    class Meta:
+        model = ComponentApplication
+        fields = [
+            "id",
+            "component",
+            "component_name",
+            "component_kind",
+            "year",
+            "month",
+            "period_label",
+            "mode",
+            "value",
+            "scope",
+            "department",
+            "grade",
+            "position",
+            "branch",
+            "contract_type",
+            "effective_from",
+            "effective_to",
+            "payout_mode",
+            "status",
+            "payment_transaction",
+            "payment_reversal_transaction",
+            "paid_at",
+            "applied_count",
+            "total_amount",
+            "tax_amount",
+            "net_amount",
+            "tax_journal",
+            "rows",
+            "skipped",
+            "created_by",
+            "created_by_name",
+            "created_at",
         ]
         read_only_fields = fields
 

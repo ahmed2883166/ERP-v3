@@ -895,6 +895,15 @@ class PayrollComponentViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVi
             raise DRFValidationError({"detail": "البند مسند لموظفين ولا يمكن حذفه؛ أوقفه من الحالة بدل حذفه."}) from exc
 
 
+def _branch_or_none(company, value):
+    """الفرع المطلوب كفلتر لتطبيق بند — بلا استيراد الموديل في أعلى الملف."""
+    if not value:
+        return None
+    from core.models import Branch
+
+    return Branch.objects.filter(company=company, pk=value).first()
+
+
 class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "employee_component"
     audit_fields = hr_audit_fields(EmployeeComponent)
@@ -910,6 +919,15 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
         "bulk": ("hr", "create"),
+        # تطبيق بند: إنشاء إسنادات، والمعاينة تحمل رواتب — نفس صلاحية المرتبات.
+        "apply_preview": ("hr", "create"),
+        "apply": ("hr", "create"),
+        "applications": HR_PAYROLL_READ,
+        "application_export": HR_PAYROLL_READ,
+        # صرف كشف منفصل يخرج نقدًا من الخزينة: صلاحية خزينة لا صلاحية مرتبات،
+        # وعكسه صلاحية عكس خزينة — نفس قواعد حركات الخزينة.
+        "application_pay": ("treasury", "post"),
+        "application_cancel_payment": ("treasury", "reverse"),
     }
 
     def get_queryset(self):
@@ -918,6 +936,175 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         if employee:
             qs = qs.filter(employee_id=employee)
         return self.apply_branch_filter(qs)
+
+    @action(detail=False, methods=["post"], url_path="apply-preview")
+    def apply_preview(self, request):
+        """معاينة «تطبيق بند» في شهر: من هياخد، بكام، والأثر على الصافي.
+
+        نفس دالة التطبيق، بلا كتابة. المتعارض يظهر في «المستبعدين» بسببه
+        بدل أن يسقط بصمت.
+        """
+        return Response(self._component_application(request, commit=False))
+
+    @action(detail=False, methods=["post"], url_path="apply")
+    def apply(self, request):
+        """تطبيق البند: إسنادات سارية في الشهر المختار + مستند تطبيق موثّق."""
+        result = self._component_application(request, commit=True)
+        return Response(result)
+
+    def _component_application(self, request, *, commit):
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+        from .services import apply_component_application, preview_component_application
+
+        company = self.get_company()
+        data = request.data
+        component = PayrollComponent.objects.filter(company=company, pk=data.get("component")).first()
+        if component is None:
+            raise DRFValidationError({"component": "اختر بندًا من الشركة."})
+        scope = (data.get("scope") or ComponentApplication.Scope.ALL).lower()
+        if scope not in ComponentApplication.Scope.values:
+            raise DRFValidationError({"scope": "نطاق غير معروف."})
+        try:
+            year = int(data.get("year"))
+            month = int(data.get("month"))
+        except (TypeError, ValueError):
+            raise DRFValidationError({"month": "اختر شهر التطبيق."}) from None
+        raw_value = data.get("value")
+        try:
+            value = Decimal(str(raw_value)) if raw_value not in (None, "") else None
+        except (InvalidOperation, TypeError, ValueError):
+            raise DRFValidationError({"value": "أدخل رقمًا صحيحًا."}) from None
+        if value is not None and value < 0:
+            raise DRFValidationError({"value": "القيمة لا يمكن أن تكون سالبة."})
+        listed = []
+        if scope == ComponentApplication.Scope.LIST:
+            listed = Employee.objects.filter(company=company, pk__in=data.get("employees") or [])
+        branch_filter = data.get("branch") or None
+        active_branch = None if can_view_all_branches(request.user, company) else self.get_active_branch()
+        kwargs = dict(
+            component=component,
+            year=year,
+            month=month,
+            value=value,
+            scope=scope,
+            department=Department.objects.filter(company=company, pk=data.get("department")).first()
+            if data.get("department")
+            else None,
+            listed=listed,
+            grade=JobGrade.objects.filter(company=company, pk=data.get("grade")).first()
+            if data.get("grade")
+            else None,
+            position=JobPosition.objects.filter(company=company, pk=data.get("position")).first()
+            if data.get("position")
+            else None,
+            branch=_branch_or_none(company, branch_filter),
+            contract_type=(data.get("contract_type") or "").strip(),
+            active_branch=active_branch,
+            from_date=data.get("from_date") or None,
+            to_date=data.get("to_date") or None,
+        )
+        if not commit:
+            return preview_component_application(company, **kwargs)
+        mode = (data.get("mode") or ComponentApplication.Mode.ONCE).lower()
+        if mode not in ComponentApplication.Mode.values:
+            raise DRFValidationError({"mode": "طريقة إسناد غير معروفة."})
+        application = apply_component_application(company, mode=mode, actor=request.user, **kwargs)
+        payload = ComponentApplicationSerializer(application).data
+        payload["preview"] = {
+            "rows": application.rows,
+            "excluded": application.skipped,
+            "totals": {
+                "count": application.applied_count,
+                "amount": str(application.total_amount),
+                "excluded": len(application.skipped),
+            },
+        }
+        return payload
+
+    @action(detail=False, methods=["post"], url_path=r"applications/(?P<application_id>\d+)/pay")
+    def application_pay(self, request, application_id=None):
+        """صرف كشف بند منفصل من الخزينة/البنك — حركة خزينة بقواعدها الكاملة."""
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+        from .services import pay_component_application
+
+        company = self.get_company()
+        application = ComponentApplication.objects.filter(company=company, pk=application_id).first()
+        if application is None:
+            raise DRFValidationError({"detail": "الكشف غير موجود."})
+        account_id = request.data.get("treasury_account")
+        if not account_id:
+            raise DRFValidationError({"treasury_account": "اختر حساب الخزينة أو البنك للصرف."})
+        from treasury.models import TreasuryAccount
+
+        account = TreasuryAccount.objects.filter(company=company, pk=account_id).first()
+        if account is None:
+            raise DRFValidationError({"treasury_account": "حساب الخزينة غير موجود في هذه الشركة."})
+        branch = None if can_view_all_branches(request.user, company) else self.get_active_branch()
+        application = pay_component_application(
+            application.pk,
+            treasury_account=account,
+            actor=request.user,
+            payment_date=request.data.get("payment_date") or None,
+            branch=branch,
+        )
+        return Response(ComponentApplicationSerializer(application).data)
+
+    @action(detail=False, methods=["post"], url_path=r"applications/(?P<application_id>\d+)/cancel-payment")
+    def application_cancel_payment(self, request, application_id=None):
+        """عكس صرف الكشف: حركة الخزينة تُعكس والكشف يرجع «بانتظار الصرف»."""
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+        from .services import cancel_component_application_payment
+
+        application = ComponentApplication.objects.filter(
+            company=self.get_company(), pk=application_id
+        ).first()
+        if application is None:
+            raise DRFValidationError({"detail": "الكشف غير موجود."})
+        application = cancel_component_application_payment(
+            application.pk,
+            actor=request.user,
+            confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+        )
+        return Response(ComponentApplicationSerializer(application).data)
+
+    @action(detail=False, methods=["get"], url_path="applications")
+    def applications(self, request):
+        """آخر تطبيقات البنود: مين طبّق إيه على مين وإمتى وبكام."""
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+
+        qs = ComponentApplication.objects.filter(company=self.get_company()).select_related(
+            "component", "department", "created_by"
+        )
+        if not can_view_all_branches(request.user, self.get_company()):
+            qs = qs.filter(created_by=request.user)
+        component = request.query_params.get("component")
+        if component:
+            qs = qs.filter(component_id=component)
+        return Response(ComponentApplicationSerializer(qs[:200], many=True).data)
+
+    @action(detail=False, methods=["get"], url_path=r"applications/(?P<application_id>\d+)/export")
+    def application_export(self, request, application_id=None):
+        """تصدير تطبيق محفوظ Excel — من اللقطة المحفوظة، لا حساب جديد."""
+        from .models import ComponentApplication
+        from .payslips import component_application_workbook
+
+        application = ComponentApplication.objects.filter(
+            company=self.get_company(), pk=application_id
+        ).first()
+        if application is None:
+            raise DRFValidationError({"detail": "التطبيق غير موجود."})
+        part = "excluded" if request.query_params.get("part") == "excluded" else "rows"
+        buf = component_application_workbook(application, part=part)
+        response = HttpResponse(
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = 'attachment; filename="component-application.xlsx"'
+        return response
 
     @action(detail=False, methods=["post"], url_path="bulk")
     def bulk(self, request):

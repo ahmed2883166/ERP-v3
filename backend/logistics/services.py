@@ -658,7 +658,11 @@ def _deferred_waybill_cost(waybill) -> Decimal:
     if not waybill.owner_journal_id:
         return ZERO
     total = ZERO
-    for line in waybill.owner_journal.lines.select_related("account").all():
+    entry = waybill.owner_journal
+    # بنود القيد تُقرأ من الكاش المجمّع إن وُجد (prefetch)، وإلا استعلام واحد.
+    prefetched = getattr(entry, "_prefetched_objects_cache", {}).get("lines")
+    lines = prefetched if prefetched is not None else entry.lines.select_related("account").all()
+    for line in lines:
         if line.account.code == "1220":
             total += money(line.debit - line.credit)
     return money(total)
@@ -2981,15 +2985,24 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
     أعمدة منفصلة، لا إيرادًا وربحًا وهميين.
     """
     _assert_report_period(date_from, date_to)
-    waybills_qs = Waybill.objects.filter(company=company).select_related(
-        "shipper",
-        "owner",
-        "delegate",
-        "sales_invoice",
-        "sales_invoice__journal_entry",
-        "owner_journal",
-        "cost_recognition_journal",
-        "unbilled_revenue_journal",
+    waybills_qs = (
+        Waybill.objects.filter(company=company)
+        .select_related(
+            "shipper",
+            "owner",
+            "delegate",
+            "sales_invoice",
+            "sales_invoice__journal_entry",
+            "owner_journal",
+            "cost_recognition_journal",
+            "unbilled_revenue_journal",
+        )
+        .prefetch_related(
+            # بنود البوليصة وبنود قيد صاحب العربية (مع حساباتها) تُقرأ مرة واحدة
+            # للتقرير كله بدل استعلام لكل بوليصة (N+1 في تقارير تمر على مئات البوالص).
+            "extra_charges",
+            "owner_journal__lines__account",
+        )
     )
     # بند ٢٣٠: كل قراءة للفاتورة أو للحالة تكون **حتى نهاية الفترة**
     # المطلوبة، لا حتى اليوم. تقرير شهر قديم لا يتغير لأن مستندًا تحرك

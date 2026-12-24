@@ -11806,6 +11806,17 @@ def subcontractor_statement(company, subcontractor, date_from, date_to, branch=N
             source_filter |= Q(entry__source_type="subcontractor_certificate", entry__source_id__in=certificate_ids)
         if payment_ids:
             source_filter |= Q(entry__source_type__startswith="subcontractor_payment", entry__source_id__in=payment_ids)
+        # قيد الدفعة نفسه يُرحّل من الخزينة (وسم treasury_transaction وبلا
+        # source_id)، فبلا سطره هنا يخرج مدين 2000 من المطابقة ويظهر فرق
+        # وهمي بقيمة الدفعات. الربط بمستنده لا بوسمه: entry الخزينة.
+        payment_entry_ids = [
+            entry_id
+            for entry_id in SubcontractorPayment.objects.filter(
+                contract_id__in=contract_ids, treasury_transaction__journal_entry__isnull=False
+            ).values_list("treasury_transaction__journal_entry_id", flat=True)
+        ]
+        if payment_entry_ids:
+            source_filter |= Q(entry_id__in=payment_entry_ids)
         totals = JournalLine.objects.filter(
             source_filter,
             entry__company=company,

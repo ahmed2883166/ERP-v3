@@ -681,9 +681,7 @@ def component_application_workbook(application, part: str = "rows") -> io.BytesI
     # أعمدة الضريبة والصافي تُعرض للكشف المنفصل وحده: بند «مع المرتب» ضريبته
     # تُحسب داخل الدورة، وورقة تطبيقه ليست مستند صرف.
     separate = not excluded and application.payout_mode == "separate"
-    headers = COMPONENT_SKIP_HEADERS if excluded else (
-        COMPONENT_HEADERS if separate else COMPONENT_HEADERS[:8]
-    )
+    headers = COMPONENT_SKIP_HEADERS if excluded else (COMPONENT_HEADERS if separate else COMPONENT_HEADERS[:8])
     wb = Workbook()
     ws = wb.active
     ws.title = "المستبعدون" if excluded else "تطبيق البند"
@@ -713,11 +711,7 @@ def component_application_workbook(application, part: str = "rows") -> io.BytesI
             if separate:
                 cells.append(float(Decimal(row.get("tax") or 0)))
                 cells.append(
-                    float(
-                        Decimal(
-                            row.get("net") if row.get("net") is not None else Decimal(row.get("amount") or 0)
-                        )
-                    )
+                    float(Decimal(row.get("net") if row.get("net") is not None else Decimal(row.get("amount") or 0)))
                 )
             ws.append(cells)
             neutralise_formula_cells(ws[ws.max_row])
@@ -732,7 +726,11 @@ def component_application_workbook(application, part: str = "rows") -> io.BytesI
             "",
             float(Decimal(application.total_amount or 0)),
             float(Decimal(application.total_amount or 0))
-            * (-1 if application.component.kind == "deduction" else (0 if application.component.kind == "employer_share" else 1)),
+            * (
+                -1
+                if application.component.kind == "deduction"
+                else (0 if application.component.kind == "employer_share" else 1)
+            ),
         ]
         if separate:
             total_row.append(float(Decimal(application.tax_amount or 0)))

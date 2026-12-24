@@ -5,36 +5,44 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0039_claims_provision_expense_6490'),
-        ('hr', '0053_component_payout_mode'),
+        ("accounting", "0039_claims_provision_expense_6490"),
+        ("hr", "0053_component_payout_mode"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='componentapplication',
-            name='net_amount',
-            field=models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name='صافي الكشف بعد الضريبة'),
+            model_name="componentapplication",
+            name="net_amount",
+            field=models.DecimalField(
+                decimal_places=4, default=0, max_digits=18, verbose_name="صافي الكشف بعد الضريبة"
+            ),
         ),
         migrations.AddField(
-            model_name='componentapplication',
-            name='tax_amount',
-            field=models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name='ضريبة الكشف'),
+            model_name="componentapplication",
+            name="tax_amount",
+            field=models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name="ضريبة الكشف"),
         ),
         migrations.AddField(
-            model_name='componentapplication',
-            name='tax_journal',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='component_application_tax', to='accounting.journalentry', verbose_name='قيد ضريبة الكشف'),
+            model_name="componentapplication",
+            name="tax_journal",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="component_application_tax",
+                to="accounting.journalentry",
+                verbose_name="قيد ضريبة الكشف",
+            ),
         ),
         migrations.AddField(
-            model_name='payrollcomponent',
-            name='tax_exemption_reference',
-            field=models.CharField(blank=True, default='', max_length=300, verbose_name='سند الإعفاء من الضريبة'),
+            model_name="payrollcomponent",
+            name="tax_exemption_reference",
+            field=models.CharField(blank=True, default="", max_length=300, verbose_name="سند الإعفاء من الضريبة"),
         ),
         migrations.AlterField(
-            model_name='payrollcomponent',
-            name='affects_taxable_base',
-            field=models.BooleanField(default=False, verbose_name='خاضع لضريبة المرتبات'),
+            model_name="payrollcomponent",
+            name="affects_taxable_base",
+            field=models.BooleanField(default=False, verbose_name="خاضع لضريبة المرتبات"),
         ),
     ]

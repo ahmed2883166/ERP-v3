@@ -4,15 +4,14 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('hr', '0054_component_sheet_tax'),
+        ("hr", "0054_component_sheet_tax"),
     ]
 
     operations = [
         migrations.AlterField(
-            model_name='payrollcomponent',
-            name='affects_taxable_base',
-            field=models.BooleanField(default=True, verbose_name='خاضع لضريبة المرتبات'),
+            model_name="payrollcomponent",
+            name="affects_taxable_base",
+            field=models.BooleanField(default=True, verbose_name="خاضع لضريبة المرتبات"),
         ),
     ]

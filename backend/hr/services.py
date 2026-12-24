@@ -3652,9 +3652,9 @@ def _prior_sheet_taxable_by_employee(company, year, exclude=None):
     من نفس السنة يقعان على الشرائح بترتيب صرفهما، لا كل واحد على حدة.
     """
     totals = {}
-    applications = ComponentApplication.objects.filter(
-        company=company, payout_mode="separate", year=int(year)
-    ).exclude(pk=exclude)
+    applications = ComponentApplication.objects.filter(company=company, payout_mode="separate", year=int(year)).exclude(
+        pk=exclude
+    )
     for application in applications:
         for row in application.rows or []:
             employee_id = row.get("employee")
@@ -3704,21 +3704,27 @@ def preview_component_application(
     if component.company_id != company.id:
         raise ValidationError({"component": "البند ليس من بنود هذه الشركة."})
     if component.method in SYSTEM_COMPONENT_METHODS:
-        raise ValidationError(
-            {"component": "بند يُحسب من قواعد التأمينات والضرائب يُسند تلقائيًا؛ لا يُطبَّق يدويًا."}
-        )
+        raise ValidationError({"component": "بند يُحسب من قواعد التأمينات والضرائب يُسند تلقائيًا؛ لا يُطبَّق يدويًا."})
     if not component.is_active:
         raise ValidationError({"component": "البند موقوف — أعد تنشيطه قبل التطبيق."})
     # بند بلا حساب محاسبي يدخل الدورة ولا يجد حسابًا يُرحَّل عليه — يُمنع
     # تطبيقه ويُسمّى الحساب الناقص بدل أن يفشل الترحيل بعد الحساب.
     missing = []
-    if component.kind in (PayrollComponent.Kind.EARNING, PayrollComponent.Kind.EMPLOYER_SHARE) and component.expense_account_id is None:
+    if (
+        component.kind in (PayrollComponent.Kind.EARNING, PayrollComponent.Kind.EMPLOYER_SHARE)
+        and component.expense_account_id is None
+    ):
         missing.append("حساب المصروف")
-    if component.kind in (PayrollComponent.Kind.DEDUCTION, PayrollComponent.Kind.EMPLOYER_SHARE) and component.payable_account_id is None:
+    if (
+        component.kind in (PayrollComponent.Kind.DEDUCTION, PayrollComponent.Kind.EMPLOYER_SHARE)
+        and component.payable_account_id is None
+    ):
         missing.append("حساب الالتزام")
     if missing:
         raise ValidationError(
-            {"component": f"البند «{component.name_ar}» بلا {' و'.join(missing)}؛ اربطه من شاشة تعريف البنود قبل التطبيق."}
+            {
+                "component": f"البند «{component.name_ar}» بلا {' و'.join(missing)}؛ اربطه من شاشة تعريف البنود قبل التطبيق."
+            }
         )
     period_start, period_end = _component_application_period(year, month)
     # تاريخان اختياريان يغلبان حدود الشهر: بند يبدأ من نص الشهر وارد.
@@ -3744,9 +3750,7 @@ def preview_component_application(
     total = Decimal("0")
     total_tax = Decimal("0")
     # كشوف السنة السابقة لنفس الموظف: أساس تراكمي لضريبة الكشف المنفصل.
-    prior_taxable = (
-        _prior_sheet_taxable_by_employee(company, year) if component.payout_mode == "separate" else {}
-    )
+    prior_taxable = _prior_sheet_taxable_by_employee(company, year) if component.payout_mode == "separate" else {}
     # الكشف المنفصل يُستبعد به كشف سابق لنفس البند في نفس الفترة، لا بإسناد.
     previous_sheet = None
     if component.payout_mode == "separate":
@@ -3766,7 +3770,9 @@ def preview_component_application(
             component, employee, effective_from, effective_to or period_end, application=previous_sheet
         )
         if reason:
-            excluded.append({"employee": employee.pk, "code": employee.code, "name": employee.full_name_ar, "reason": reason})
+            excluded.append(
+                {"employee": employee.pk, "code": employee.code, "name": employee.full_name_ar, "reason": reason}
+            )
             continue
         amount = money(_component_application_amount(company, component, employee, period_start, value))
         total += amount
@@ -3877,22 +3883,20 @@ def apply_component_application(
     )
     if not preview["rows"]:
         names = "، ".join(f"{item['code']} {item['name']}" for item in preview["excluded"])
-        raise ValidationError(
-            f"كل موظفي النطاق ({len(preview['excluded'])}) مستبعدون؛ لم يُطبَّق شيء: {names}"
-        )
+        raise ValidationError(f"كل موظفي النطاق ({len(preview['excluded'])}) مستبعدون؛ لم يُطبَّق شيء: {names}")
     effective_from = date.fromisoformat(preview["period"]["from"])
     # آخر الشهر المختار: `period["to"]` فارغة عند غياب تاريخ نهاية يدوي، وكان
     # الرجوع للبداية يجعل إسناد «مرة واحدة» ينتهي في أول يوم فلا يراه المحرك
     # في الدورة أبدًا — البند يُطبَّق ولا يُصرف.
     _, month_end = _component_application_period(preview["period"]["year"], preview["period"]["month"])
     # «مرة واحدة» بلا تاريخ نهاية = آخر الشهر؛ «مستمر» بلا نهاية = مفتوح.
-    effective_to = (
-        date.fromisoformat(preview["period"]["to"]) if preview["period"]["to"] else None
-    ) or (month_end if mode == ComponentApplication.Mode.ONCE else None)
+    effective_to = (date.fromisoformat(preview["period"]["to"]) if preview["period"]["to"] else None) or (
+        month_end if mode == ComponentApplication.Mode.ONCE else None
+    )
     separate = component.payout_mode == "separate"
     # الكشف المنفصل لا يُنشئ إسنادًا: لا يظهر في الدورة ولا تدخله تأمينات
     # أو ضريبة مرتبات. الصرف بمستند خزينة/بنك على حساب مصروف البند.
-    for row in ([] if separate else preview["rows"]):
+    for row in [] if separate else preview["rows"]:
         EmployeeComponent.objects.create(
             employee_id=row["employee"],
             component=component,
@@ -6551,9 +6555,7 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
 
 
 @transaction.atomic
-def pay_component_application(
-    application_id, *, treasury_account=None, actor=None, payment_date=None, branch=None
-):
+def pay_component_application(application_id, *, treasury_account=None, actor=None, payment_date=None, branch=None):
     """صرف كشف بند منفصل من الخزينة/البنك: الخزينة تدفع الصافي، والضريبة على 2110.
 
     «كشف منفصل» طريقة دفع لا إعفاء: الضريبة حُسبت وقت التطبيق بنفس محرك
@@ -6656,9 +6658,7 @@ def pay_component_application(
 
 
 @transaction.atomic
-def cancel_component_application_payment(
-    application_id, *, actor=None, confirm_negative_treasury=None, branch=None
-):
+def cancel_component_application_payment(application_id, *, actor=None, confirm_negative_treasury=None, branch=None):
     """عكس صرف كشف منفصل: حركة الخزينة وقيد الضريبة يُعكسان ويُرجع الكشف «بانتظار الصرف».
 
     بلا هذا المسار كان أول صرف غلط يقفل الشغل: لا سبيل لإرجاع النقد وإعادة

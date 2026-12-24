@@ -32,7 +32,16 @@ NEXT = (2027, 1)
 PAID_ON = clock_today()
 
 
-def make_component(company, code="APP-PCT", kind="earning", method="percent_basic", value="10", name="بدل أداء", accounts=True, payout_mode="payroll"):
+def make_component(
+    company,
+    code="APP-PCT",
+    kind="earning",
+    method="percent_basic",
+    value="10",
+    name="بدل أداء",
+    accounts=True,
+    payout_mode="payroll",
+):
     """بند للتطبيق: بحساباته الافتراضية — البند بلا حساب لا يُطبَّق."""
     from accounting.models import ChartOfAccount
 
@@ -157,15 +166,11 @@ class ComponentApplyTests(TestCase):
         self.assertEqual(application.skipped[0]["name"], "طارق فتحي حسن")
         self.assertIn("له إسناد سارٍ لنفس البند", application.skipped[0]["reason"])
         # المتعارض لم يُنشأ له إسناد ثانٍ.
-        self.assertEqual(
-            EmployeeComponent.objects.filter(employee=self.third, component=self.component).count(), 1
-        )
+        self.assertEqual(EmployeeComponent.objects.filter(employee=self.third, component=self.component).count(), 1)
 
     # 4
     def test_system_component_cannot_be_applied_by_hand(self):
-        insurance = make_component(
-            self.company, code="SYS-INS-APP", method="employee_insurance", name="تأمينات الموظف"
-        )
+        insurance = make_component(self.company, code="SYS-INS-APP", method="employee_insurance", name="تأمينات الموظف")
 
         with self.assertRaises(ValidationError) as raised:
             apply_component_application(
@@ -189,9 +194,7 @@ class ComponentApplyTests(TestCase):
 
         application = self._apply()
 
-        entry = AuditLog.objects.filter(
-            resource_type="component_application", object_id=application.pk
-        ).latest("id")
+        entry = AuditLog.objects.filter(resource_type="component_application", object_id=application.pk).latest("id")
         self.assertEqual(entry.details["applied"], 2)
         self.assertEqual(entry.details["skipped"], 1)
         self.assertEqual(entry.details["skipped_names"], ["AP-3 طارق فتحي حسن"])
@@ -243,9 +246,7 @@ class ComponentApplyTests(TestCase):
         deduction = make_component(
             self.company, code="APP-DED", kind="deduction", method="fixed", value="250", name="جزاء"
         )
-        preview = preview_component_application(
-            self.company, component=deduction, year=PERIOD[0], month=PERIOD[1]
-        )
+        preview = preview_component_application(self.company, component=deduction, year=PERIOD[0], month=PERIOD[1])
         self.assertEqual(preview["rows"][0]["amount"], "250.00")
         self.assertEqual(preview["rows"][0]["impact"], "-250.00")
 
@@ -287,9 +288,7 @@ class ComponentApplyTests(TestCase):
         bare = make_component(self.company, code="APP-BARE", name="بدل بلا حساب", accounts=False)
 
         with self.assertRaises(ValidationError) as raised:
-            apply_component_application(
-                self.company, component=bare, year=PERIOD[0], month=PERIOD[1], actor=self.hr
-            )
+            apply_component_application(self.company, component=bare, year=PERIOD[0], month=PERIOD[1], actor=self.hr)
 
         message = "؛ ".join(raised.exception.messages)
         self.assertIn("بدل بلا حساب", message)
@@ -338,9 +337,9 @@ class ComponentApplyTests(TestCase):
         # لا إسناد: المحرك لا يراه أصلًا.
         self.assertFalse(EmployeeComponent.objects.filter(component=separate).exists())
         self._month_cycle(period=NEXT)
-        self.assertEqual(preview_component_application(
-            self.company, component=separate, year=NEXT[0], month=NEXT[1]
-        )["excluded"], [])
+        self.assertEqual(
+            preview_component_application(self.company, component=separate, year=NEXT[0], month=NEXT[1])["excluded"], []
+        )
 
     # 16
     def test_separate_sheet_payment_posts_expense_against_treasury(self):
@@ -386,9 +385,7 @@ class ComponentApplyTests(TestCase):
         )
         self.cash.refresh_from_db()
         before = self.cash.current_balance
-        pay_component_application(
-            application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON
-        )
+        pay_component_application(application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON)
 
         reverted = cancel_component_application_payment(application.pk, actor=self.hr)
 
@@ -423,14 +420,10 @@ class ComponentApplyTests(TestCase):
         application = apply_component_application(
             self.company, component=separate, year=PERIOD[0], month=PERIOD[1], actor=self.hr
         )
-        pay_component_application(
-            application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON
-        )
+        pay_component_application(application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON)
 
         with self.assertRaises(ValidationError) as raised:
-            pay_component_application(
-                application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON
-            )
+            pay_component_application(application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON)
 
         self.assertIn("مصروف من قبل", "؛ ".join(raised.exception.messages))
 
@@ -441,13 +434,9 @@ class ComponentApplyTests(TestCase):
         separate = make_component(
             self.company, code="APP-SEP5", name="حافز منفصل ٥", method="fixed", value="200", payout_mode="separate"
         )
-        apply_component_application(
-            self.company, component=separate, year=PERIOD[0], month=PERIOD[1], actor=self.hr
-        )
+        apply_component_application(self.company, component=separate, year=PERIOD[0], month=PERIOD[1], actor=self.hr)
 
-        second = preview_component_application(
-            self.company, component=separate, year=PERIOD[0], month=PERIOD[1]
-        )
+        second = preview_component_application(self.company, component=separate, year=PERIOD[0], month=PERIOD[1])
 
         self.assertEqual(second["rows"], [])
         self.assertEqual(len(second["excluded"]), 3)
@@ -507,9 +496,7 @@ class ComponentApplyTests(TestCase):
         self._month_cycle(taxable_base="10000")
         component = self._separate_component()
 
-        preview = preview_component_application(
-            self.company, component=component, year=PERIOD[0], month=PERIOD[1]
-        )
+        preview = preview_component_application(self.company, component=component, year=PERIOD[0], month=PERIOD[1])
 
         period_end = datetime.date(PERIOD[0], PERIOD[1], 31)
         expected = bonus_marginal_tax(
@@ -591,13 +578,9 @@ class ComponentApplyTests(TestCase):
     # 26
     def test_exempt_component_with_reference_has_no_sheet_tax(self):
         self._month_cycle()
-        component = self._separate_component(
-            code="APP-EXEMPT3", taxable=False, reference="م ١٣ — بدل انتقال بمستندات"
-        )
+        component = self._separate_component(code="APP-EXEMPT3", taxable=False, reference="م ١٣ — بدل انتقال بمستندات")
 
-        preview = preview_component_application(
-            self.company, component=component, year=PERIOD[0], month=PERIOD[1]
-        )
+        preview = preview_component_application(self.company, component=component, year=PERIOD[0], month=PERIOD[1])
 
         self.assertEqual(Decimal(preview["totals"]["tax"]), Decimal("0"))
         self.assertEqual(Decimal(preview["totals"]["net"]), Decimal(preview["totals"]["amount"]))
@@ -687,7 +670,7 @@ class ComponentApplyTests(TestCase):
             affects_taxable_base=False,
             tax_exemption_reference="م ١٣ — بدل انتقال بمستندات",
         )
-        taxable = make_component(self.company, code="APP-TAXED", name="بدل خاضع")
+        make_component(self.company, code="APP-TAXED", name="بدل خاضع")
 
         response = self.client.get("/api/hr/payroll-components/tax-exempt-review/")
 
@@ -724,9 +707,7 @@ class ComponentApplyTests(TestCase):
         sheet_rows = [row for row in report["rows"] if row.get("source") == "component_sheet"]
         self.assertEqual(len(sheet_rows), 3)
         self.assertTrue(all(row["posted"] for row in sheet_rows))
-        self.assertEqual(
-            sum(Decimal(row["tax"]) for row in sheet_rows), Decimal(application.tax_amount)
-        )
+        self.assertEqual(sum(Decimal(row["tax"]) for row in sheet_rows), Decimal(application.tax_amount))
 
     # 21
     def test_saved_sheet_total_equals_the_preview_total(self):

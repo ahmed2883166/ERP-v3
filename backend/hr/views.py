@@ -1025,9 +1025,7 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
             if data.get("department")
             else None,
             listed=listed,
-            grade=JobGrade.objects.filter(company=company, pk=data.get("grade")).first()
-            if data.get("grade")
-            else None,
+            grade=JobGrade.objects.filter(company=company, pk=data.get("grade")).first() if data.get("grade") else None,
             position=JobPosition.objects.filter(company=company, pk=data.get("position")).first()
             if data.get("position")
             else None,
@@ -1091,9 +1089,7 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         from .serializers import ComponentApplicationSerializer
         from .services import cancel_component_application_payment
 
-        application = ComponentApplication.objects.filter(
-            company=self.get_company(), pk=application_id
-        ).first()
+        application = ComponentApplication.objects.filter(company=self.get_company(), pk=application_id).first()
         if application is None:
             raise DRFValidationError({"detail": "الكشف غير موجود."})
         application = cancel_component_application_payment(
@@ -1125,9 +1121,7 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         from .models import ComponentApplication
         from .payslips import component_application_workbook
 
-        application = ComponentApplication.objects.filter(
-            company=self.get_company(), pk=application_id
-        ).first()
+        application = ComponentApplication.objects.filter(company=self.get_company(), pk=application_id).first()
         if application is None:
             raise DRFValidationError({"detail": "التطبيق غير موجود."})
         part = "excluded" if request.query_params.get("part") == "excluded" else "rows"

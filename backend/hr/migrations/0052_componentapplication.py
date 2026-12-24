@@ -6,43 +6,126 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0033_company_fiscal_year_start_month'),
-        ('hr', '0051_salaryincreaseskip'),
+        ("core", "0033_company_fiscal_year_start_month"),
+        ("hr", "0051_salaryincreaseskip"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='ComponentApplication',
+            name="ComponentApplication",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('year', models.PositiveIntegerField(verbose_name='السنة')),
-                ('month', models.PositiveSmallIntegerField(verbose_name='الشهر')),
-                ('mode', models.CharField(choices=[('once', 'مرة واحدة في هذا الشهر'), ('recurring', 'مستمر من هذا الشهر')], default='once', max_length=10, verbose_name='طريقة الإسناد')),
-                ('value', models.DecimalField(blank=True, decimal_places=4, max_digits=18, null=True, verbose_name='القيمة المطبَّقة')),
-                ('scope', models.CharField(choices=[('all', 'كل موظفي الشركة'), ('department', 'إدارة محددة'), ('list', 'قائمة موظفين')], default='all', max_length=12, verbose_name='النطاق')),
-                ('contract_type', models.CharField(blank=True, default='', max_length=16, verbose_name='نوع العقد')),
-                ('effective_from', models.DateField(verbose_name='سارٍ من')),
-                ('effective_to', models.DateField(blank=True, null=True, verbose_name='سارٍ حتى')),
-                ('applied_count', models.PositiveIntegerField(default=0, verbose_name='عدد من طُبّق عليه')),
-                ('total_amount', models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name='إجمالي قيمة البند')),
-                ('rows', models.JSONField(blank=True, default=list, verbose_name='صفوف التطبيق')),
-                ('skipped', models.JSONField(blank=True, default=list, verbose_name='المستبعدون وأسبابهم')),
-                ('created_at', models.DateTimeField(auto_now_add=True)),
-                ('branch', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='component_applications', to='core.branch')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to='core.company')),
-                ('component', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='applications', to='hr.payrollcomponent')),
-                ('created_by', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='component_applications', to=settings.AUTH_USER_MODEL)),
-                ('department', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='component_applications', to='hr.department')),
-                ('employees', models.ManyToManyField(blank=True, related_name='component_applications', to='hr.employee')),
-                ('grade', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='component_applications', to='hr.jobgrade')),
-                ('position', models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='component_applications', to='hr.jobposition')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("year", models.PositiveIntegerField(verbose_name="السنة")),
+                ("month", models.PositiveSmallIntegerField(verbose_name="الشهر")),
+                (
+                    "mode",
+                    models.CharField(
+                        choices=[("once", "مرة واحدة في هذا الشهر"), ("recurring", "مستمر من هذا الشهر")],
+                        default="once",
+                        max_length=10,
+                        verbose_name="طريقة الإسناد",
+                    ),
+                ),
+                (
+                    "value",
+                    models.DecimalField(
+                        blank=True, decimal_places=4, max_digits=18, null=True, verbose_name="القيمة المطبَّقة"
+                    ),
+                ),
+                (
+                    "scope",
+                    models.CharField(
+                        choices=[("all", "كل موظفي الشركة"), ("department", "إدارة محددة"), ("list", "قائمة موظفين")],
+                        default="all",
+                        max_length=12,
+                        verbose_name="النطاق",
+                    ),
+                ),
+                ("contract_type", models.CharField(blank=True, default="", max_length=16, verbose_name="نوع العقد")),
+                ("effective_from", models.DateField(verbose_name="سارٍ من")),
+                ("effective_to", models.DateField(blank=True, null=True, verbose_name="سارٍ حتى")),
+                ("applied_count", models.PositiveIntegerField(default=0, verbose_name="عدد من طُبّق عليه")),
+                (
+                    "total_amount",
+                    models.DecimalField(decimal_places=4, default=0, max_digits=18, verbose_name="إجمالي قيمة البند"),
+                ),
+                ("rows", models.JSONField(blank=True, default=list, verbose_name="صفوف التطبيق")),
+                ("skipped", models.JSONField(blank=True, default=list, verbose_name="المستبعدون وأسبابهم")),
+                ("created_at", models.DateTimeField(auto_now_add=True)),
+                (
+                    "branch",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="component_applications",
+                        to="core.branch",
+                    ),
+                ),
+                ("company", models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, to="core.company")),
+                (
+                    "component",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="applications",
+                        to="hr.payrollcomponent",
+                    ),
+                ),
+                (
+                    "created_by",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="component_applications",
+                        to=settings.AUTH_USER_MODEL,
+                    ),
+                ),
+                (
+                    "department",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="component_applications",
+                        to="hr.department",
+                    ),
+                ),
+                (
+                    "employees",
+                    models.ManyToManyField(blank=True, related_name="component_applications", to="hr.employee"),
+                ),
+                (
+                    "grade",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="component_applications",
+                        to="hr.jobgrade",
+                    ),
+                ),
+                (
+                    "position",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.PROTECT,
+                        related_name="component_applications",
+                        to="hr.jobposition",
+                    ),
+                ),
             ],
             options={
-                'ordering': ('-created_at', '-pk'),
-                'constraints': [models.CheckConstraint(condition=models.Q(('month__gte', 1), ('month__lte', 12)), name='ck_hr_component_application_month')],
+                "ordering": ("-created_at", "-pk"),
+                "constraints": [
+                    models.CheckConstraint(
+                        condition=models.Q(("month__gte", 1), ("month__lte", 12)),
+                        name="ck_hr_component_application_month",
+                    )
+                ],
             },
         ),
     ]

@@ -230,19 +230,26 @@ export function InventoryNrvPanel() {
             tableClassName="table--mobile-cards"
             rowKey={(a) => a.id}
             rows={assessments.data ?? []}
+              renderDetailRow={(a) => (
+                <div className="report-detail-row">
+                  <span><span className="muted">القيمة بعد: </span>{fmtMoney(Number(a.book_value_after))}</span>
+                  <span><span className="muted">الحالة: </span><DocStatusBadge status={a.status} label={statusAr(a.status)} /></span>
+                </div>
+              )}
             emptyMessage="لا توجد تقييمات NRV بعد."
             columns={[
-              { key: "number", header: "الرقم", width: "9rem", render: (a) => a.number ?? a.id },
-              { key: "date", header: "التاريخ", width: "6.5rem", render: (a) => fmtDateDMY(a.assessment_date) },
+              {
+                // «التاريخ» نزل سطرًا ثانويًا تحت الرقم: عمودان كانا يخرجان
+                // الجدول عن الحاوية عند 1024.
+                key: "number",
+                header: "الرقم",
+                emphasis: "name",
+                render: (a) => a.number ?? a.id,
+                secondary: (a) => fmtDateDMY(a.assessment_date),
+              },
               { key: "product", header: "المنتج", text: true, render: (a) => a.product_name ?? "—" },
               { key: "qty", header: "الكمية", align: "end", width: "5.5rem", render: (a) => a.quantity },
-              {
-                key: "after",
-                header: "القيمة بعد",
-                align: "end",
-                width: "8rem",
-                render: (a) => fmtMoney(Number(a.book_value_after)),
-              },
+
               {
                 key: "adjustment",
                 header: "التخفيض",
@@ -251,12 +258,7 @@ export function InventoryNrvPanel() {
                 emphasis: "total",
                 render: (a) => fmtMoney(Number(a.adjustment_amount)),
               },
-              {
-                key: "status",
-                header: "الحالة",
-                width: "7rem",
-                render: (a) => <DocStatusBadge status={a.status} label={statusAr(a.status)} />,
-              },
+
               {
                 key: "actions",
                 header: "إجراءات",

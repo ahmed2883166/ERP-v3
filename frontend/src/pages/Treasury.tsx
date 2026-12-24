@@ -1235,6 +1235,11 @@ export default function TreasuryPage() {
             tableClassName="table--mobile-cards"
             rows={fxDocs.data ?? []}
             rowKey={(d) => d.id}
+            renderDetailRow={(d) => (
+              <div className="report-detail-row">
+                <span><span className="muted">سعر الصرف: </span>{d.exchange_rate}</span>
+              </div>
+            )}
             columns={[
               {
                 key: "c0",
@@ -1256,11 +1261,7 @@ export default function TreasuryPage() {
                 header: "المبلغ الأجنبي",
                 render: (d) => `${d.amount_fc} ${d.currency_code}`,
               },
-              {
-                key: "c4",
-                header: "سعر الصرف",
-                render: (d) => d.exchange_rate,
-              },
+
               {
                 key: "c5",
                 header: "المبلغ الأساسي",

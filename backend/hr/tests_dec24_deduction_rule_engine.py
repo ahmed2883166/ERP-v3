@@ -57,7 +57,9 @@ class DeductionRuleEngineTests(HrTestBase):
         result = self._result()
         line = result.lines.get(code_snapshot=f"DRULE-{rule.pk}")
         self.assertEqual(line.amount, Decimal("250.0000"))
-        self.assertEqual(result.net_pay, Decimal("9750.0000"))
+        # 8,937.50 = 10,000 أساسي − 250 خصم القاعدة − 812.50 ضريبة شهرية
+        # (غير مؤمّن، الوعاء السنوي 100,000 → 9,750 ÷ 12).
+        self.assertEqual(result.net_pay, Decimal("8937.5000"))
 
     def test_percent_rule_uses_basic_salary(self):
         rule = self._rule(method="percent_basic", value=Decimal("5"))

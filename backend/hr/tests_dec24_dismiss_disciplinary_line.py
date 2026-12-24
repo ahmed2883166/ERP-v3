@@ -32,7 +32,10 @@ class DismissDisciplinaryLineTests(HrTestBase):
         dismiss_disciplinary_line(self.cycle_id, self._line().pk, actor=self.user)
         result = PayrollResult.objects.get(cycle_id=self.cycle_id, employee=self.employee)
         self.assertFalse(result.lines.filter(code_snapshot=f"DISC-{self.record.pk}").exists())
-        self.assertEqual(result.net_pay, Decimal("10000.0000"))
+        # 9,187.50 = 10,000 أساسي − 812.50 ضريبة شهرية (غير مؤمّن، الوعاء
+        # السنوي 100,000 → 9,750 ÷ 12). إلغاء خصم الجزاء يعيد الصافي لما قبل
+        # الخصم، لا إلى 10,000 كاملة: الضريبة سطر نظامي لا يُلغى.
+        self.assertEqual(result.net_pay, Decimal("9187.5000"))
 
     def test_dismiss_keeps_the_disciplinary_record(self):
         dismiss_disciplinary_line(self.cycle_id, self._line().pk, actor=self.user)
@@ -45,4 +48,7 @@ class DismissDisciplinaryLineTests(HrTestBase):
         calculate_payroll_cycle(self.cycle_id, actor=self.user)
         result = PayrollResult.objects.get(cycle_id=self.cycle_id, employee=self.employee)
         self.assertFalse(result.lines.filter(code_snapshot=f"DISC-{self.record.pk}").exists())
-        self.assertEqual(result.net_pay, Decimal("10000.0000"))
+        # 9,187.50 = 10,000 أساسي − 812.50 ضريبة شهرية (غير مؤمّن، الوعاء
+        # السنوي 100,000 → 9,750 ÷ 12). إلغاء خصم الجزاء يعيد الصافي لما قبل
+        # الخصم، لا إلى 10,000 كاملة: الضريبة سطر نظامي لا يُلغى.
+        self.assertEqual(result.net_pay, Decimal("9187.5000"))

@@ -109,16 +109,26 @@
   padding: 0.3rem 0.5rem;
   font-size: var(--erp-table-product-text-size);
 }
-/* على شاشة ضيقة: خانة الباركود (max-width 11rem) كانت تاخد عرض خلية الصنف
-   كلها فيفضل الاختيار ٤٠px ويبان «ص» بس. تنزل الباركود سطر تحت الاختيار،
-   والاختيار ياخد عرض الخلية كامل. */
+/* على شاشة ضيقة: خانة «باركود / كود» تنزل صف تفاصيل تحت السطر (تتحكم فيه
+   الشاشة عبر useNarrowLines) — العمود الواحد ما بيسعش اختيار صنف وخانة
+   باركود مع بعض. ومعاها بيختفي مربع صورة الصنف وعلامة تحذير المخزون من
+   الخلية: الاتنين زينة/تكرار (التحذير باقي في title على الاختيار وفي عمود
+   «متاح»)، وعرض الخلية يتفضّى لاختيار الصنف. */
 @media (max-width: 1200px) {
-  .invoice-product-control { flex-wrap: wrap; }
-  .invoice-product-control select { flex: 1 1 100%; }
-  .invoice-product-control .invoice-barcode-input {
-    flex: 1 1 100%;
-    max-width: none;
-  }
+  .invoice-product-cell .product-thumb,
+  .invoice-product-cell .invoice-stock-warning { display: none; }
+  .invoice-product-control select { min-width: 120px; }
+}
+.invoice-line-detail-row > td {
+  padding: 0.3rem 0.6rem;
+  background: var(--surface-muted);
+  border-bottom: 1px dashed var(--border);
+  text-align: start;
+}
+.invoice-line-detail-row .invoice-barcode-input {
+  width: 100%;
+  max-width: 22rem;
+  margin-bottom: 0;
 }
 .invoice-stock-warning {
   display: inline-flex;
@@ -211,4 +221,12 @@
   .invoice-fields-grid:not(.purchase-invoice-fields),
   .purchase-invoice-fields { grid-template-columns: minmax(0, 1fr); }
   .invoice-create-header { padding: 0.75rem; }
+}
+
+/* اسم الصنف الكامل تحت الاختيار على الشاشة الضيقة (الاختيار الأصلي بيقص بـ…). */
+.invoice-product-meta-name {
+  display: block;
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.35;
 }

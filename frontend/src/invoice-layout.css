@@ -50,13 +50,14 @@
   width: 100%;
 }
 .invoice-fields-grid:not(.purchase-invoice-fields) {
+  /* نفس قالب shape.css: ٦ صفوف، ومرجع أمر الشراء/قائمة الأسعار في قسم مطوي. */
   grid-template-areas:
-    "branch customer date"
-    "payment currency due"
-    "withholding price-list cost-center"
+    "number branch customer"
+    "date due payment"
+    "currency salesman cost-center"
+    "warehouse treasury withholding"
     "customer-discount-percent customer-discount-fixed customer-discount-note"
-    "customer-meta customer-meta customer-meta"
-    "treasury treasury treasury";
+    "customer-meta customer-meta customer-meta";
 }
 .invoice-field-branch { grid-area: branch; }
 .invoice-field-customer { grid-area: customer; }
@@ -125,11 +126,15 @@
   border-bottom: 1px dashed var(--border);
   text-align: start;
 }
-.invoice-line-detail-row .invoice-barcode-input {
+.invoice-line-detail-row .invoice-barcode-input,
+.invoice-product-barcode .invoice-barcode-input {
   width: 100%;
   max-width: 22rem;
   margin-bottom: 0;
 }
+/* الشاشة الواسعة: الباركود تحت الاختيار في نفس الخلية، والاختيار ياخد العرض كله. */
+.invoice-product-barcode { margin-top: 0.25rem; }
+.invoice-product-control select { min-width: 120px; }
 .invoice-stock-warning {
   display: inline-flex;
   flex: 0 0 20px;
@@ -230,3 +235,56 @@
   font-weight: 600;
   line-height: 1.35;
 }
+
+/* ---------- تقصير صفحة الفاتورة (شكوى أحمد: «طويلة أوى») ---------- */
+/* ١) ٣ أعمدة تفضل ٣ لحد ٩٠٠px: النزول لعمودين بيضاعف طول الصفحة. */
+@media (min-width: 901px) {
+  .invoice-fields-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+/* ٢) مسافات رأسية أقصر بين الصفوف («الخانات بينهم وبين بعض كبيرة أوى»). */
+.invoice-fields-grid {
+  gap: 0.5rem 0.9rem;
+}
+.invoice-fields-grid .field { margin-bottom: 0; }
+/* ٣) قسم «بيانات اختيارية» المطوي. */
+.invoice-optional {
+  margin-top: 0.5rem;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.35rem 0.6rem;
+}
+.invoice-optional > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+.invoice-optional-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 0.9rem;
+  margin-top: 0.5rem;
+}
+@media (max-width: 900px) {
+  .invoice-optional-grid { grid-template-columns: minmax(0, 1fr); }
+}
+/* ٤) كارت الإجمالي دخل جوّه كارت البنود بدل كارت منفصل تحت الصفحة. */
+.invoice-totals--inline {
+  width: 100%;
+  max-width: none;
+  margin: 0.6rem 0 0;
+  padding: 0.5rem 0.7rem;
+  box-shadow: none;
+}
+.invoice-totals--inline .invoice-summary-row { padding: 0.28rem 0; }
+.invoice-totals--inline .invoice-summary-final { margin-top: 0.45rem; padding: 0.55rem 0.7rem; }
+/* ٥) إجمالي الكمية في فوتر جدول البنود. */
+.invoice-qty-row > td {
+  background: var(--surface-muted);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.invoice-qty-row .invoice-qty-label { text-align: start; }
+.invoice-qty-row strong { margin-inline-start: 0.5rem; font-variant-numeric: tabular-nums; }

@@ -104,6 +104,27 @@ class _ReportView(APIView):
             )
         return date_from, date_to, None
 
+    def _compare_mode(self, request):
+        """وضع المقارنة: `compare=previous` = الفترة السابقة مباشرة.
+
+        ولا يُجمع مع `compare_year`: طلبان متضادان في نفس الاستدعاء
+        يُرفضان صراحةً بدل أن يفوز أحدهما صامتًا على الآخر.
+        """
+        raw = (request.query_params.get("compare") or "").strip()
+        if not raw:
+            return None, None
+        if raw != "previous":
+            return None, Response(
+                {"detail": "قيمة compare غير مدعومة — المدعوم: previous (الفترة السابقة)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if (request.query_params.get("compare_year") or "").strip():
+            return None, Response(
+                {"detail": "اختر مقارنة واحدة: compare=previous أو compare_year، لا الاثنين."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return "previous", None
+
     def _compare_year(self, request):
         """سنة المقارنة الاختيارية (compare_year) — عدد صحيح 1900..2100."""
         raw = request.query_params.get("compare_year")
@@ -133,6 +154,96 @@ class SubcontractorPayablesView(_ReportView):
             return err
         payload = services.subcontractor_payables_report(company, branch=self._branch(request))
         return Response(payload)
+
+
+class SubcontractorStatementView(_ReportView):
+    """كشف حساب مقاول باطن — حركة ذمّته ومطابقة رصيد 2000.
+
+    GET ?company=&subcontractor=<id>&contract=<id>&date_from=&date_to=
+    بلا date_from = كل حركات المقاول (نفس قاعدة كشف حساب الشريك)."""
+
+    required_activity = "contracting"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        raw_subcontractor = (request.query_params.get("subcontractor") or "").strip()
+        if not raw_subcontractor:
+            return Response({"detail": "حدد مقاول الباطن (subcontractor)."}, status=status.HTTP_400_BAD_REQUEST)
+        from contracting.models import Subcontractor, SubcontractorContract
+
+        subcontractor = Subcontractor.objects.filter(company=company, pk=raw_subcontractor).first()
+        if subcontractor is None:
+            return Response({"detail": "مقاول الباطن غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        contract = None
+        raw_contract = (request.query_params.get("contract") or "").strip()
+        if raw_contract:
+            contract = SubcontractorContract.objects.filter(
+                company=company, pk=raw_contract, subcontractor=subcontractor
+            ).first()
+            if contract is None:
+                return Response({"detail": "العقد غير موجود لهذا المقاول."}, status=status.HTTP_404_NOT_FOUND)
+        raw_from = (request.query_params.get("date_from") or "").strip()
+        raw_to = (request.query_params.get("date_to") or "").strip()
+        date_to = _parse_date(raw_to, clock_today())
+        date_from = _parse_date(raw_from, None) if raw_from else None
+        if date_to is None or (raw_from and date_from is None):
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        # بلا تاريخ بداية: من أول حركة — الكشف لا يفتح فاضيًا لمقاول حركاته أقدم.
+        if date_from is None:
+            date_from = datetime.date(1900, 1, 1)
+        if date_from > date_to:
+            return Response(
+                {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        payload = services.subcontractor_statement(
+            company, subcontractor, date_from, date_to, branch=self._branch(request), contract=contract
+        )
+        return self._respond(request, "subcontractor-statement", payload)
+
+
+class ServiceContractProfitabilityView(_ReportView):
+    """ربحية العقد الخدمي — إيراد مفوتر ناقص الخامات وعمالة الفنيين."""
+
+    required_activity = "services"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        contract = None
+        raw_contract = (request.query_params.get("contract") or "").strip()
+        if raw_contract:
+            from services.models import ServiceContract
+
+            contract = ServiceContract.objects.filter(company=company, pk=raw_contract).first()
+            if contract is None:
+                return Response({"detail": "العقد غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        payload = services.service_contract_profitability(
+            company, date_from, date_to, branch=self._branch(request), contract=contract
+        )
+        return self._respond(request, "service-contract-profitability", payload)
+
+
+class OwnerProfitabilityView(_ReportView):
+    """ربحية صاحب العربية — الإيراد وربح الشركة وصافي التسوية لكل صاحب."""
+
+    required_activity = "logistics"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.owner_profitability_report(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "owner-profitability", payload)
 
 
 class FxReclassReviewView(_ReportView):
@@ -203,9 +314,12 @@ class IncomeStatementView(_ReportView):
         compare_year, err = self._compare_year(request)
         if err:
             return err
-        if compare_year is not None:
+        compare, err = self._compare_mode(request)
+        if err:
+            return err
+        if compare_year is not None or compare == "previous":
             payload = services.income_statement_comparison(
-                company, date_from, date_to, compare_year, branch=self._branch(request)
+                company, date_from, date_to, compare_year, branch=self._branch(request), compare=compare
             )
         else:
             payload = services.income_statement(company, date_from, date_to, branch=self._branch(request))
@@ -223,8 +337,13 @@ class BalanceSheetView(_ReportView):
         compare_year, err = self._compare_year(request)
         if err:
             return err
-        if compare_year is not None:
-            payload = services.balance_sheet_comparison(company, as_of, compare_year, branch=self._branch(request))
+        compare, err = self._compare_mode(request)
+        if err:
+            return err
+        if compare_year is not None or compare == "previous":
+            payload = services.balance_sheet_comparison(
+                company, as_of, compare_year, branch=self._branch(request), compare=compare
+            )
         else:
             payload = services.balance_sheet(company, as_of, branch=self._branch(request))
         return self._respond(request, "balance-sheet", payload)
@@ -267,8 +386,11 @@ class TrialBalanceComparisonView(_ReportView):
             return err
         # بلا compare_year تحدد الخدمة السنة المالية السابقة نفسها؛ سنة
         # التقويم السابقة (date_to.year - 1) كانت تعطي مدى مقلوبًا لسنة ١/٧.
+        compare, err = self._compare_mode(request)
+        if err:
+            return err
         payload = services.trial_balance_comparison(
-            company, date_from, date_to, compare_year, branch=self._branch(request)
+            company, date_from, date_to, compare_year, branch=self._branch(request), compare=compare
         )
         return self._respond(request, "trial-balance", payload)
 
@@ -286,9 +408,12 @@ class CashFlowView(_ReportView):
         compare_year, err = self._compare_year(request)
         if err:
             return err
-        if compare_year is not None:
+        compare, err = self._compare_mode(request)
+        if err:
+            return err
+        if compare_year is not None or compare == "previous":
             payload = services.cash_flow_comparison(
-                company, date_from, date_to, compare_year, branch=self._branch(request)
+                company, date_from, date_to, compare_year, branch=self._branch(request), compare=compare
             )
         else:
             payload = services.cash_flow(company, date_from, date_to, branch=self._branch(request))
@@ -356,6 +481,34 @@ class UnifiedAgingView(_ReportView):
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         payload = services.unified_aging(company, as_of, branch=self._branch(request))
         return self._respond(request, "unified-aging", payload)
+
+
+class ActivityProfitabilityView(_ReportView):
+    """ربحية النشاط الموحدة — إيراد وتكلفة مباشرة لكل نشاط + غير مُوزَّع."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.activity_profitability(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "activity-profitability", payload)
+
+
+class AsOfSnapshotView(_ReportView):
+    """لقطة بتاريخ معيّن: ميزانية + ميزان + أعمار + مخزون + نقدية."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
+        if as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.as_of_snapshot(company, as_of, branch=self._branch(request))
+        return self._respond(request, "as-of-snapshot", payload)
 
 
 class PeriodDepreciationView(_ReportView):

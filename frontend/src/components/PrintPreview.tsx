@@ -72,7 +72,10 @@ export type PrintDocType =
   | "working_capital"
   | "period_comparison"
   | "patient_statement"
-  | "project_profitability";
+  | "project_profitability"
+  | "subcontractor_statement"
+  | "service_contract_profitability"
+  | "owner_profitability";
 
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_invoice: "فاتورة بيع",
@@ -113,6 +116,9 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   cartrade_trade_ins: "مبادلات العربيات",
   patient_statement: "كشف حساب مريض",
   project_profitability: "ربحية المشاريع",
+  subcontractor_statement: "كشف حساب مقاول باطن",
+  service_contract_profitability: "ربحية العقود الخدمية",
+  owner_profitability: "ربحية أصحاب العربيات",
   working_capital: "رأس المال العامل",
   period_comparison: "مقارنة فترة بفترة",
   income_statement: "قائمة الدخل",

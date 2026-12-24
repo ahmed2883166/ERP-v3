@@ -1,6 +1,8 @@
 from django.urls import path
 
 from .views import (
+    AsOfSnapshotView,
+    ActivityProfitabilityView,
     AnalyticalExpensesView,
     ApAgingView,
     MedicalReceivablesAgingView,
@@ -38,6 +40,9 @@ from .views import (
     SalesTaxView,
     SocialInsuranceView,
     SubcontractorPayablesView,
+    OwnerProfitabilityView,
+    ServiceContractProfitabilityView,
+    SubcontractorStatementView,
     BatchReconciliationView,
     StockReportView,
     TopSuppliersView,
@@ -60,6 +65,12 @@ urlpatterns = [
         PeriodDepreciationView.as_view(),
         name="period-depreciation",
     ),
+    path(
+        "activity-profitability/",
+        ActivityProfitabilityView.as_view(),
+        name="activity-profitability",
+    ),
+    path("as-of-snapshot/", AsOfSnapshotView.as_view(), name="as-of-snapshot"),
     path(
         "medical-receivables-aging/",
         MedicalReceivablesAgingView.as_view(),
@@ -102,6 +113,13 @@ urlpatterns = [
         name="inventory-book-value-reconciliation",
     ),
     path("subcontractor-payables/", SubcontractorPayablesView.as_view(), name="subcontractor-payables"),
+    path("owner-profitability/", OwnerProfitabilityView.as_view(), name="owner-profitability"),
+    path(
+        "service-contract-profitability/",
+        ServiceContractProfitabilityView.as_view(),
+        name="service-contract-profitability",
+    ),
+    path("subcontractor-statement/", SubcontractorStatementView.as_view(), name="subcontractor-statement"),
     path("ratios/", RatiosView.as_view(), name="financial-ratios"),
     path("working-capital/", WorkingCapitalView.as_view(), name="working-capital"),
     path(

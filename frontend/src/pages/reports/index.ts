@@ -29,6 +29,9 @@ export { DeadStockPage } from "./DeadStock";
 export { InventoryTurnoverPage } from "./InventoryTurnover";
 export { PatientStatementPage } from "./PatientStatement";
 export { ProjectProfitabilityPage } from "./ProjectProfitability";
+export { SubcontractorStatementPage } from "./SubcontractorStatement";
+export { ServiceContractProfitabilityPage } from "./ServiceContractProfitability";
+export { OwnerProfitabilityPage } from "./OwnerProfitability";
 
 // رأس المال العامل ومقارنة فترة بفترة.
 export { WorkingCapitalPage } from "./WorkingCapital";

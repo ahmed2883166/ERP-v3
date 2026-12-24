@@ -167,6 +167,27 @@ MODULE_META = {
             "icon": "chart",
         },
         {
+            "key": "subcontractor-statement",
+            "label_ar": "كشف حساب مقاول باطن",
+            "path": "/reports/subcontractor-statement",
+            "activity": "contracting",
+            "icon": "book",
+        },
+        {
+            "key": "service-contract-profitability",
+            "label_ar": "ربحية العقود الخدمية",
+            "path": "/reports/service-contract-profitability",
+            "activity": "services",
+            "icon": "chart",
+        },
+        {
+            "key": "owner-profitability",
+            "label_ar": "ربحية أصحاب العربيات",
+            "path": "/reports/owner-profitability",
+            "activity": "logistics",
+            "icon": "chart",
+        },
+        {
             "key": "purchase-price-variance",
             "label_ar": "انحراف أسعار الشراء",
             "path": "/reports/purchase-price-variance",

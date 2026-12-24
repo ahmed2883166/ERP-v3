@@ -3573,6 +3573,248 @@ def period_depreciation(company, date_from, date_to, branch=None) -> dict:
     }
 
 
+# البُعد النشاطي في القيد نفسه: كل موديول يرحّل بـsource_type خاص به.
+# الترتيب مهم: الأطول أولًا حتى لا يسرق «service_» سطور «service_material_issue»
+# ولا يسرق «material_issue» سطور مكوّنات المقاولات.
+ACTIVITY_SOURCE_PREFIXES = (
+    ("restaurant_", "restaurant"),
+    ("cartrade_", "cartrade"),
+    ("visit_invoice", "medical"),
+    ("prescription_", "medical"),
+    ("insurance_claim", "medical"),
+    ("medical_", "medical"),
+    ("medicine_writeoff", "medical"),
+    ("appointment", "medical"),
+    ("lab_order", "medical"),
+    ("claims_provision", "medical"),
+    ("billing_collection", "medical"),
+    ("progress_billing", "contracting"),
+    ("contracting_", "contracting"),
+    ("contract_", "contracting"),
+    ("subcontractor_", "contracting"),
+    ("material_issue", "contracting"),
+    ("material_loss", "contracting"),
+    ("project_", "contracting"),
+    ("service_", "services"),
+    ("waybill", "logistics"),
+    ("trip", "logistics"),
+    ("shipment", "logistics"),
+    ("carrier_", "logistics"),
+    ("driver_", "logistics"),
+    ("owner_", "logistics"),
+    ("delivery_note", "logistics"),
+    ("sales_invoice", "retail"),
+    ("sales_return", "retail"),
+    ("customer_advance", "retail"),
+    ("customer_receipt", "retail"),
+    ("stock_cost_variance", "retail"),
+)
+ACTIVITY_LABELS = {
+    "retail": "التجزئة والمبيعات",
+    "restaurant": "المطاعم",
+    "medical": "الطبي",
+    "contracting": "المقاولات",
+    "services": "الخدمات",
+    "logistics": "النقل",
+    "cartrade": "تجارة العربيات",
+}
+
+
+def _activity_of_source(source_type):
+    """النشاط المنسوب لنوع مصدر القيد — None يعني «غير مُوزَّع»."""
+    value = (source_type or "").strip().lower()
+    if not value:
+        return None
+    for prefix, activity in ACTIVITY_SOURCE_PREFIXES:
+        if value.startswith(prefix):
+            return activity
+    return None
+
+
+def activity_profitability(company, date_from, date_to, branch=None) -> dict:
+    """ربحية النشاط الموحدة: إيراد وتكلفة مباشرة لكل نشاط + «غير مُوزَّع».
+
+    البُعد النشاطي موجود في القيد نفسه: كل موديول يرحّل بـ`source_type`
+    خاص به (`sales_invoice`، `restaurant_order`، `visit_invoice`،
+    `progress_billing`، `waybill`، `cartrade_*` …). فالتقرير يجمّع سطور
+    القيود الفعّالة للفترة على (نوع المصدر، نوع الحساب) مرة واحدة، ويوزّعها
+    على الأنشطة — بلا قراءة مستندات كل موديول ولا حساب موازٍ للدفتر.
+
+    ما لا ينتمي لنشاط (مصروفات إدارية، إيرادات أخرى، قيود يدوية) يظهر
+    «غير مُوزَّع»، ومجموع الأنشطة + غير المُوزَّع = صافي قائمة الدخل
+    **بالقرش** (قرار معتمد). التكلفة هنا = المصروفات المباشرة المرحّلة
+    بمصدر النشاط؛ المصروفات العامة تبقى في غير المُوزَّع.
+    """
+    rows_q = (
+        JournalLine.objects.filter(
+            entry__company=company,
+            entry__status__in=EFFECTIVE_STATUSES,
+            entry__entry_date__gte=date_from,
+            entry__entry_date__lte=date_to,
+        )
+        .exclude(entry__source_type="closing")
+        .values("entry__source_type", "account__kind")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    if branch is not None:
+        rows_q = rows_q.filter(entry__branch=branch)
+
+    buckets = defaultdict(lambda: {"revenue": Decimal("0"), "cost": Decimal("0")})
+    unallocated_sources = defaultdict(lambda: Decimal("0"))
+    for row in rows_q:
+        kind = row["account__kind"]
+        debit = row["debit"] or Decimal("0")
+        credit = row["credit"] or Decimal("0")
+        if kind == "revenue":
+            amount = credit - debit
+            slot = "revenue"
+        elif kind == "expense":
+            amount = debit - credit
+            slot = "cost"
+        else:
+            continue
+        if amount == Decimal("0"):
+            continue
+        activity = _activity_of_source(row["entry__source_type"])
+        if activity is None:
+            buckets[None][slot] += amount
+            if slot == "cost" or amount:
+                unallocated_sources[(row["entry__source_type"] or "بلا مصدر")] += amount
+        else:
+            buckets[activity][slot] += amount
+
+    def _pct(value, base):
+        if base <= Decimal("0"):
+            return None
+        return str(((value / base) * Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP))
+
+    rows = []
+    for activity, values in buckets.items():
+        if activity is None:
+            continue
+        revenue = values["revenue"]
+        cost = values["cost"]
+        gross = revenue - cost
+        rows.append(
+            {
+                "activity": activity,
+                "label": ACTIVITY_LABELS.get(activity, activity),
+                "revenue": _money(revenue),
+                "direct_cost": _money(cost),
+                "gross_profit": _money(gross),
+                "margin_pct": _pct(gross, revenue),
+            }
+        )
+    rows.sort(key=lambda item: -Decimal(item["gross_profit"]))
+
+    unallocated = buckets[None]
+    unallocated_net = unallocated["revenue"] - unallocated["cost"]
+    activity_net = sum((Decimal(row["gross_profit"]) for row in rows), Decimal("0"))
+    income = income_statement(company, date_from, date_to, branch=branch)
+    income_net = Decimal(income["net_income"])
+    difference = (income_net - (activity_net + unallocated_net)).quantize(CENT)
+    return {
+        "company": company.id,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "rows": rows,
+        "totals": {
+            "revenue": _money(sum((Decimal(row["revenue"]) for row in rows), Decimal("0"))),
+            "direct_cost": _money(sum((Decimal(row["direct_cost"]) for row in rows), Decimal("0"))),
+            "gross_profit": _money(activity_net),
+        },
+        "unallocated": {
+            "revenue": _money(unallocated["revenue"]),
+            "direct_cost": _money(unallocated["cost"]),
+            "net": _money(unallocated_net),
+            "sources": [
+                {"source_type": key, "amount": _money(value)}
+                for key, value in sorted(unallocated_sources.items(), key=lambda item: -abs(item[1]))
+            ],
+        },
+        "income_statement_net": _money(income_net),
+        "reconciliation": {
+            "activities_net": _money(activity_net),
+            "unallocated_net": _money(unallocated_net),
+            "income_statement_net": _money(income_net),
+            "difference": _money(difference),
+            "reconciled": difference == Decimal("0"),
+            "note": (
+                "مجموع الأنشطة + غير المُوزَّع = صافي قائمة الدخل. أي فرق يعني بندًا "
+                "دخل القائمة بلا نوع مصدر معروف — يُراجع لا يُسوّى."
+            ),
+        },
+    }
+
+
+def as_of_snapshot(company, as_of_date, branch=None) -> dict:
+    """لقطة بتاريخ معيّن: الميزانية والميزان والأعمار والمخزون والنقدية معًا.
+
+    التقرير الواحد الذي يجيب «الشركة كانت شكلها إيه يوم كذا»: كل رقم
+    يُقرأ من نفس قاعدة الفعّالية المستخدمة في تقريره المستقل (قيود فعّالة
+    حتى التاريخ، مستندات مرحّلة، أرصدة افتتاحية بتاريخ سريانها)، فلا
+    يخرج رقم في اللقطة يخالف تقريره. قراءة فقط بالكامل.
+
+    لا حساب جديد هنا: كل بلوك هو نتيجة دالته الموجودة كما هي.
+    """
+    sheet = balance_sheet(company, as_of_date, branch=branch)
+    tb = trial_balance(company, date_to=as_of_date, branch=branch)
+    ar = ar_aging(company, as_of_date, branch=branch)
+    ap = ap_aging(company, as_of_date, branch=branch)
+    stock = stock_report(
+        company,
+        branch_id=branch.pk if branch is not None else None,
+        as_of=as_of_date,
+    )
+    inventory_value = sum(
+        (Decimal(row.get("value_amount") or "0") for row in stock.get("rows") or []),
+        Decimal("0"),
+    )
+    debit_total = sum((Decimal(row["debit"] or "0") for row in tb["rows"]), Decimal("0"))
+    credit_total = sum((Decimal(row["credit"] or "0") for row in tb["rows"]), Decimal("0"))
+    return {
+        "company": company.id,
+        "as_of": str(as_of_date),
+        "branch": branch.pk if branch is not None else None,
+        "balance_sheet": {
+            "assets": sheet["assets"],
+            "liabilities": sheet["liabilities"],
+            "equity": sheet["equity"],
+            "net_income": sheet["net_income"],
+            "total_equity": sheet["total_equity"],
+            "difference": sheet["difference"],
+            "balanced": Decimal(sheet["difference"]) == Decimal("0"),
+        },
+        "trial_balance": {
+            "account_count": len(tb["rows"]),
+            "debit_total": _money(debit_total),
+            "credit_total": _money(credit_total),
+            "balanced": debit_total == credit_total,
+        },
+        "receivables": {
+            "total": ar["total"],
+            "advances": ar["advances"],
+            "net_total": ar["net_total"],
+            "overdue": ar["overdue"],
+            "buckets": ar["buckets"],
+        },
+        "payables": {
+            "total": ap["total"],
+            "advances": ap["advances"],
+            "net_total": ap["net_total"],
+            "overdue": ap["overdue"],
+            "buckets": ap["buckets"],
+        },
+        "inventory": {
+            "row_count": len(stock.get("rows") or []),
+            "value": _money(inventory_value),
+        },
+        "cash": _money(_cash_balance(company, as_of_date, branch=branch)),
+        "read_only": True,
+        "generated_at": timezone.localtime().isoformat(),
+    }
+
+
 def _reversed_doc_ids(model, company, date_from, date_to, branch=None):
     """معرّفات مستندات وقع عكس قيدها داخل الفترة (قاعدة شهر العكس).
 
@@ -6153,8 +6395,17 @@ def _shift_years(d, years):
         return d.replace(year=d.year + years, day=28)
 
 
-def _prior_period(company, date_from, date_to, compare_year=None):
+def _month_end(day):
+    """آخر يوم في شهر التاريخ المعطى — حدّ الشهر التقويمي."""
+    return day.replace(day=calendar.monthrange(day.year, day.month)[1])
+
+
+def _prior_period(company, date_from, date_to, compare_year=None, compare=None):
     """مدى الفترة المقارنة: السنة المالية السابقة الفعلية، وإلا نفس الفترة سنة أقدم.
+
+    `compare="previous"`: الفترة السابقة **مباشرة** بنفس عدد الأيام (شهر
+    مقابل الشهر السابق، أو ربع مقابل الربع السابق) — مقارنة الاتجاه
+    القريب، لا مقارنة موسمية بسنة كاملة.
 
     استبدال السنة على طرفي المدى (`_replace_year`) كان يفترض سنة ميلادية:
     لمدى ١/٧/٢٠٢٦-٣٠/٦/٢٠٢٧ يعطي ١/٧/٢٠٢٥-٣٠/٦/٢٠٢٥ — مدى مقلوبًا، فتُقارن
@@ -6167,6 +6418,17 @@ def _prior_period(company, date_from, date_to, compare_year=None):
     """
     from core.models import FiscalYear
 
+    if compare == "previous" and date_from is not None and date_to is not None:
+        # شهر تقويمي كامل ← الشهر التقويمي السابق كامل (فبراير ← ١–٣١ يناير).
+        # المحاسب يقارن شهرًا بشهر؛ حساب «نفس عدد الأيام» كان يبدأ من ٤ يناير
+        # فيُظهر فرقًا وهميًا في القوائم لمجرد أن فبراير أقصر.
+        if date_from.day == 1 and date_to == _month_end(date_from):
+            prior_to = date_from - datetime.timedelta(days=1)
+            return prior_to.replace(day=1), prior_to
+        # أي فترة أخرى (أسبوع، ربع، من تاريخ لتاريخ): نفس عدد الأيام مباشرة.
+        length = (date_to - date_from).days + 1
+        prior_to = date_from - datetime.timedelta(days=1)
+        return prior_to - datetime.timedelta(days=length - 1), prior_to
     if date_from is not None and date_to is not None and getattr(company, "pk", None):
         fiscal_year = (
             FiscalYear.objects.filter(company_id=company.pk, start_date=date_from, end_date=date_to)
@@ -6298,9 +6560,9 @@ def monthly_income_totals(company, start_date, end_date, branch=None):
     }
 
 
-def income_statement_comparison(company, date_from, date_to, compare_year=None, branch=None):
-    """قائمة الدخل مع سنة المقارنة: السنة المالية السابقة أو نفس الفترة سنة أقدم."""
-    prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year)
+def income_statement_comparison(company, date_from, date_to, compare_year=None, branch=None, compare=None):
+    """قائمة الدخل مع المقارنة: سنة سابقة، أو الفترة السابقة مباشرة (compare="previous")."""
+    prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year, compare=compare)
     current = income_statement(company, date_from, date_to, branch=branch)
     prior = income_statement(company, prior_from, prior_to, branch=branch)
     keys = (
@@ -6320,6 +6582,7 @@ def income_statement_comparison(company, date_from, date_to, compare_year=None, 
         "company": company.id,
         "date_from": str(date_from),
         "date_to": str(date_to),
+        "compare_mode": "previous" if compare == "previous" else "year",
         "compare_year": prior_from.year,
         "prior_date_from": str(prior_from),
         "prior_date_to": str(prior_to),
@@ -6330,9 +6593,23 @@ def income_statement_comparison(company, date_from, date_to, compare_year=None, 
     }
 
 
-def balance_sheet_comparison(company, as_of_date, compare_year=None, branch=None):
-    """الميزانية مع سنة المقارنة: نفس اليوم من السنة المالية السابقة."""
-    prior_as_of = _shift_years(as_of_date, -1 if compare_year is None else compare_year - as_of_date.year)
+def _previous_month_end(day):
+    """آخر يوم في الشهر السابق — نهاية الفترة السابقة للميزانية."""
+    first = day.replace(day=1)
+    return first - datetime.timedelta(days=1)
+
+
+def balance_sheet_comparison(company, as_of_date, compare_year=None, branch=None, compare=None):
+    """الميزانية مع المقارنة: نفس اليوم من السنة الماضية، أو نهاية الشهر السابق.
+
+    الميزانية لقطة في تاريخ لا فترة لها، فـ«الفترة السابقة» هي نهاية الشهر
+    السابق — وهي الفترة التي يقارن بها المحاسب عادةً (٣١ مارس مقابل ٢٨
+    فبراير)، لا ٣١ مارس من العام الماضي.
+    """
+    if compare == "previous":
+        prior_as_of = _previous_month_end(as_of_date)
+    else:
+        prior_as_of = _shift_years(as_of_date, -1 if compare_year is None else compare_year - as_of_date.year)
     current = balance_sheet(company, as_of_date, branch=branch)
     prior = balance_sheet(company, prior_as_of, branch=branch)
     keys = ("assets", "liabilities", "equity", "net_income", "total_equity", "difference")
@@ -6351,6 +6628,7 @@ def balance_sheet_comparison(company, as_of_date, compare_year=None, branch=None
     return {
         "company": company.id,
         "as_of": str(as_of_date),
+        "compare_mode": "previous" if compare == "previous" else "year",
         "compare_year": prior_as_of.year,
         "prior_as_of": str(prior_as_of),
         "current": current,
@@ -6360,9 +6638,9 @@ def balance_sheet_comparison(company, as_of_date, compare_year=None, branch=None
     }
 
 
-def trial_balance_comparison(company, date_from, date_to, compare_year=None, branch=None):
-    """ميزان المراجعة مع سنة المقارنة: كل حساب بسطريه الحالي والسابق + الفرق."""
-    prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year)
+def trial_balance_comparison(company, date_from, date_to, compare_year=None, branch=None, compare=None):
+    """ميزان المراجعة مع المقارنة: سنة سابقة، أو الفترة السابقة مباشرة."""
+    prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year, compare=compare)
     cur = trial_balance(company, date_from=date_from, date_to=date_to, branch=branch)
     pri = trial_balance(company, date_from=prior_from, date_to=prior_to, branch=branch)
     pri_by_code = {r["code"]: r for r in pri["rows"]}
@@ -6762,9 +7040,9 @@ def cash_flow(company, date_from, date_to, branch=None):
     }
 
 
-def cash_flow_comparison(company, date_from, date_to, compare_year=None, branch=None):
-    """التدفقات النقدية مع سنة المقارنة — بنطاق الفرع نفسه للسنتين."""
-    prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year)
+def cash_flow_comparison(company, date_from, date_to, compare_year=None, branch=None, compare=None):
+    """التدفقات النقدية مع المقارنة — بنطاق الفرع نفسه للفترتين."""
+    prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year, compare=compare)
     current = cash_flow(company, date_from, date_to, branch=branch)
     prior = cash_flow(company, prior_from, prior_to, branch=branch)
     keys = ("operating", "investing", "financing")
@@ -6775,6 +7053,7 @@ def cash_flow_comparison(company, date_from, date_to, compare_year=None, branch=
         "company": company.id,
         "date_from": str(date_from),
         "date_to": str(date_to),
+        "compare_mode": "previous" if compare == "previous" else "year",
         "compare_year": prior_from.year,
         "prior_date_from": str(prior_from),
         "prior_date_to": str(prior_to),
@@ -11362,4 +11641,578 @@ def inventory_book_value_reconciliation(company, branch_id=None) -> dict:
         "gl_1200_balance": str(total_gl.quantize(CENT, rounding=ROUND_HALF_UP)),
         "difference": str((total_book - total_gl).quantize(CENT, rounding=ROUND_HALF_UP)),
         "rows_needing_review": sum(1 for row in rows if row["needs_review"]),
+    }
+
+
+def subcontractor_statement(company, subcontractor, date_from, date_to, branch=None, contract=None) -> dict:
+    """كشف حساب مقاول باطن — حركة ذمّته على المستندات، مطابقة لرصيد 2000.
+
+    الحركة على ذمة المورد وحدها: الشهادة المعتمدة تُقيَّد بالصافي بعد
+    المحجوز والخصم من المنبع وزائد ضريبة المدخلات (نفس قيد الاعتماد)،
+    والدفعة المرحّلة تسدّد الذمة بقيمتها النقدية + محجوزها. الرصيد
+    الختامي يُطابَق برصيد 2000 على القيود الفعّالة حتى تاريخ الكشف.
+
+    المحجوز (2300) التزام منفصل: يُعرض في قسمه لكل عقد (احتُجز/صُرف/
+    متبقٍ) ولا يدخل رصيد الكشف — وإلا ظهر على المقاول مستحق لم يُستحق له.
+
+    الفرق بين رصيد المستندات ورصيد الدفتر يُعلن ولا يُسوّى: سببه قيد يدوي
+    على 2000 أو مستند مرحّل بلا قيد، وهو ما يجب أن يراه المحاسب.
+    """
+    from accounting.services import EFFECTIVE_STATUSES
+    from contracting.models import (
+        SubcontractorCertificate,
+        SubcontractorContract,
+        SubcontractorPayment,
+        SubcontractorRetentionRelease,
+    )
+
+    contracts = (
+        SubcontractorContract.objects.filter(company=company, subcontractor=subcontractor)
+        .exclude(status=SubcontractorContract.Status.CANCELLED)
+        .select_related("project")
+        .order_by("id")
+    )
+    if contract is not None:
+        contracts = contracts.filter(pk=contract.pk)
+    if branch is not None:
+        contracts = contracts.filter(project__branch=branch)
+    contract_rows = list(contracts)
+    contract_ids = [row.pk for row in contract_rows]
+    labels = {row.pk: (row.number or row.title) for row in contract_rows}
+
+    rows = []
+    contract_totals = {pk: {"certified": Decimal("0"), "paid": Decimal("0")} for pk in contract_ids}
+    retention_withheld = {pk: Decimal("0") for pk in contract_ids}
+    if contract_ids:
+        certificates = SubcontractorCertificate.objects.filter(
+            contract_id__in=contract_ids,
+            status=SubcontractorCertificate.Status.APPROVED,
+        ).order_by("certificate_date", "id")
+        for certificate in certificates:
+            # قيد الاعتماد: دائن 2000 بالقيمة − المحجوز − الخصم من المنبع + الضريبة.
+            payable = (
+                (certificate.amount or Decimal("0"))
+                - (certificate.retention_amount or Decimal("0"))
+                - (certificate.withholding_amount or Decimal("0"))
+                + (certificate.tax_amount or Decimal("0"))
+            )
+            contract_totals[certificate.contract_id]["certified"] += payable
+            # المحتجَز حتى تاريخ الكشف فقط — يقابله المحرَّر حتى التاريخ نفسه.
+            if certificate.certificate_date <= date_to:
+                retention_withheld[certificate.contract_id] += certificate.retention_amount or Decimal("0")
+            rows.append(
+                {
+                    "date": certificate.certificate_date,
+                    "kind": "certificate",
+                    "kind_ar": "شهادة أعمال معتمدة",
+                    "contract_id": certificate.contract_id,
+                    "contract": labels.get(certificate.contract_id, ""),
+                    "reference": certificate.number or f"#{certificate.pk}",
+                    "description": f"اعتماد أعمال معتمدة — {labels.get(certificate.contract_id, '')}",
+                    "debit": Decimal("0"),
+                    "credit": payable,
+                    "gross": certificate.amount or Decimal("0"),
+                    "retention": certificate.retention_amount or Decimal("0"),
+                    "withholding": certificate.withholding_amount or Decimal("0"),
+                    "vat": certificate.tax_amount or Decimal("0"),
+                }
+            )
+        payments = (
+            SubcontractorPayment.objects.filter(
+                contract_id__in=contract_ids,
+                status=SubcontractorPayment.Status.POSTED,
+            )
+            .select_related("certificate")
+            .order_by("payment_date", "id")
+        )
+        for payment in payments:
+            settled = (payment.amount or Decimal("0")) + (payment.retention_held or Decimal("0"))
+            contract_totals[payment.contract_id]["paid"] += settled
+            certificate_ref = ""
+            if payment.certificate_id is not None:
+                certificate_ref = payment.certificate.number or f"#{payment.certificate_id}"
+            rows.append(
+                {
+                    "date": payment.payment_date,
+                    "kind": "payment",
+                    "kind_ar": "دفعة مسددة",
+                    "contract_id": payment.contract_id,
+                    "contract": labels.get(payment.contract_id, ""),
+                    "reference": payment.number or f"#{payment.pk}",
+                    "description": (
+                        f"سداد على العقد {labels.get(payment.contract_id, '')}"
+                        + (f" — شهادة {certificate_ref}" if certificate_ref else " — دفعة بلا شهادة")
+                    ),
+                    "debit": settled,
+                    "credit": Decimal("0"),
+                    "gross": payment.amount or Decimal("0"),
+                    "retention": payment.retention_held or Decimal("0"),
+                    "withholding": Decimal("0"),
+                    "vat": Decimal("0"),
+                }
+            )
+
+    rows.sort(key=lambda row: (row["date"], 0 if row["kind"] == "certificate" else 1, row["reference"]))
+    opening = Decimal("0")
+    total_certified = Decimal("0")
+    total_paid = Decimal("0")
+    running = Decimal("0")
+    period_rows = []
+    for row in rows:
+        movement = row["credit"] - row["debit"]
+        if row["date"] < date_from:
+            opening += movement
+            continue
+        # مستند بتاريخ بعد تاريخ الكشف لا يدخل كشفًا حتى تاريخه.
+        if row["date"] > date_to:
+            continue
+        total_certified += row["credit"]
+        total_paid += row["debit"]
+        running += movement
+        period_rows.append(
+            {
+                "date": str(row["date"]),
+                "kind": row["kind"],
+                "kind_ar": row["kind_ar"],
+                "contract_id": row["contract_id"],
+                "contract": row["contract"],
+                "reference": row["reference"],
+                "description": row["description"],
+                "debit": _money(row["debit"]),
+                "credit": _money(row["credit"]),
+                "balance": _money(opening + running),
+                "gross": _money(row["gross"]),
+                "retention": _money(row["retention"]),
+                "withholding": _money(row["withholding"]),
+                "vat": _money(row["vat"]),
+            }
+        )
+    closing = opening + total_certified - total_paid
+
+    # رصيد 2000 على قيوده حتى تاريخ الكشف — قراءة مستقلة عن المستندات.
+    payable_account = ChartOfAccount.objects.filter(company=company, code="2000").first()
+    ledger_balance = Decimal("0")
+    if payable_account is not None and contract_ids:
+        certificate_ids = [
+            str(pk)
+            for pk in SubcontractorCertificate.objects.filter(contract_id__in=contract_ids).values_list("pk", flat=True)
+        ]
+        payment_ids = [
+            str(pk)
+            for pk in SubcontractorPayment.objects.filter(contract_id__in=contract_ids).values_list("pk", flat=True)
+        ]
+        source_filter = Q(pk__in=[])
+        if certificate_ids:
+            source_filter |= Q(entry__source_type="subcontractor_certificate", entry__source_id__in=certificate_ids)
+        if payment_ids:
+            source_filter |= Q(entry__source_type__startswith="subcontractor_payment", entry__source_id__in=payment_ids)
+        totals = JournalLine.objects.filter(
+            source_filter,
+            entry__company=company,
+            entry__status__in=EFFECTIVE_STATUSES,
+            entry__entry_date__lte=date_to,
+            entry__reversal_of__isnull=True,
+            account=payable_account,
+        ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        ledger_balance = (totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0"))
+
+    releases = {}
+    if contract_ids:
+        for release in (
+            SubcontractorRetentionRelease.objects.filter(
+                contract_id__in=contract_ids,
+                status=SubcontractorRetentionRelease.Status.POSTED,
+                release_date__lte=date_to,
+            )
+            .values("contract_id")
+            .annotate(total=Sum("amount"))
+        ):
+            releases[release["contract_id"]] = release["total"] or Decimal("0")
+
+    contract_out = []
+    for row in contract_rows:
+        withheld = retention_withheld[row.pk]
+        released = releases.get(row.pk, Decimal("0"))
+        contract_out.append(
+            {
+                "contract_id": row.pk,
+                "number": row.number,
+                "title": row.title,
+                "project": row.project.name if row.project_id else "",
+                "amount": _money(row.amount),
+                "certified": _money(contract_totals[row.pk]["certified"]),
+                "paid": _money(contract_totals[row.pk]["paid"]),
+                "balance": _money(contract_totals[row.pk]["certified"] - contract_totals[row.pk]["paid"]),
+                "retention_withheld": _money(withheld),
+                "retention_released": _money(released),
+                "retention_remaining": _money(withheld - released),
+            }
+        )
+
+    return {
+        "company": company.id,
+        "subcontractor_id": subcontractor.pk,
+        "subcontractor_name": subcontractor.name,
+        "subcontractor_phone": subcontractor.phone,
+        "contract_filter": contract.pk if contract is not None else None,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "count": len(period_rows),
+        "opening_balance": _money(opening),
+        "total_certified": _money(total_certified),
+        "total_paid": _money(total_paid),
+        "closing_balance": _money(closing),
+        "rows": period_rows,
+        "contracts": contract_out,
+        "retention": {
+            "withheld_to_date": _money(sum(retention_withheld.values(), Decimal("0"))),
+            "released_to_date": _money(sum(releases.values(), Decimal("0"))),
+            "remaining": _money(sum(retention_withheld.values(), Decimal("0")) - sum(releases.values(), Decimal("0"))),
+        },
+        "reconciliation": {
+            "documents_balance": _money(closing),
+            "ledger_balance": _money(ledger_balance),
+            "difference": _money(closing - ledger_balance),
+            "note_ar": (
+                "مطابقة رصيد 2000 على القيود الفعّالة حتى تاريخ الكشف. أي فرق يعني قيدًا يدويًا "
+                "على حساب الموردين أو مستندًا مرحّلًا بلا قيد — يُعرض ولا يُسوّى تلقائيًا."
+            ),
+        },
+        "basis_ar": (
+            "الشهادة المعتمدة تُقيَّد بالصافي (القيمة − المحجوز − الخصم من المنبع + ضريبة المدخلات)، "
+            "والدفعة المرحّلة تُسدد بقيمتها + محجوزها. المحجوز على 2300 لا يدخل الرصيد."
+        ),
+        "read_only": True,
+        "generated_at": timezone.localtime().isoformat(),
+    }
+
+
+def service_contract_profitability(company, date_from, date_to, branch=None, contract=None) -> dict:
+    """ربحية العقد الخدمي — إيراد مفوتر ناقص الخامات وعمالة الفنيين.
+
+    الإيراد من الفواتير المرحّلة المنسوبة للعقد (فاتورة دورة اشتراك أو
+    فاتورة أمر شغل)، صافيًا بعد المرتجعات المرحّلة. والتكلفة من مصدرين
+    مسجّلين أصلًا ولا يُعاد حساب أي منهما هنا:
+
+    - الخامات: ``ServiceWorkOrderMaterial.total_cost`` لما صُرف فعلًا في
+      الفترة (تاريخ الصرف) — لا الكميات المطلوبة ولا أسعار البيع.
+    - العمالة: توزيع ``technician_labor_allocation`` لكل دورة رواتب
+      مرحّلة تتداخل مع الفترة (نفس أرقام شاشة توزيع العمالة حرفيًا).
+
+    ما لا يُنسب إلى عقد لا يُوزَّع بالتقدير: خامات وعمالة أوامر بلا عقد
+    تظهر في سطر «غير موزّع»، ومجموع الصفوف + غير الموزّع = إجمالي
+    التكلفة، فلا يختفي رقم.
+    """
+    from hr.models import PayrollCycle
+    from retail.models import SalesInvoice, SalesReturn
+    from services.models import (
+        ServiceBillingCycle,
+        ServiceContract,
+        ServiceOrder,
+        ServiceWorkOrderMaterial,
+    )
+    from services.services import technician_labor_allocation
+
+    contracts_qs = ServiceContract.objects.filter(company=company).select_related("customer")
+    if branch is not None:
+        contracts_qs = contracts_qs.filter(branch=branch)
+    if contract is not None:
+        contracts_qs = contracts_qs.filter(pk=contract.pk)
+    contract_rows = list(contracts_qs.order_by("title", "id"))
+    contract_ids = [row.pk for row in contract_rows]
+
+    invoice_to_contract: dict = {}
+    orders_per_contract: dict = {pk: 0 for pk in contract_ids}
+    unbilled_orders: dict = {pk: 0 for pk in contract_ids}
+    if contract_ids:
+        for link in ServiceBillingCycle.objects.filter(contract_id__in=contract_ids).exclude(
+            status=ServiceBillingCycle.Status.CANCELLED
+        ):
+            if link.sales_invoice_id:
+                invoice_to_contract.setdefault(link.sales_invoice_id, link.contract_id)
+        for order in ServiceOrder.objects.filter(contract_id__in=contract_ids).values(
+            "contract_id", "sales_invoice_id"
+        ):
+            orders_per_contract[order["contract_id"]] = orders_per_contract.get(order["contract_id"], 0) + 1
+            if order["sales_invoice_id"]:
+                invoice_to_contract.setdefault(order["sales_invoice_id"], order["contract_id"])
+            else:
+                unbilled_orders[order["contract_id"]] = unbilled_orders.get(order["contract_id"], 0) + 1
+
+    revenue_by_contract: dict = {pk: Decimal("0") for pk in contract_ids}
+    returns_by_contract: dict = {pk: Decimal("0") for pk in contract_ids}
+    invoice_rates: dict = {}
+    if invoice_to_contract:
+        invoices = SalesInvoice.objects.filter(
+            company=company,
+            pk__in=list(invoice_to_contract),
+            status=SalesInvoice.Status.POSTED,
+            invoice_date__gte=date_from,
+            invoice_date__lte=date_to,
+        )
+        for invoice in invoices:
+            rate = Decimal(str(invoice.exchange_rate or "1"))
+            invoice_rates[invoice.pk] = rate
+            net = ((invoice.subtotal or Decimal("0")) - (invoice.discount_total or Decimal("0"))) * rate
+            contract_id = invoice_to_contract[invoice.pk]
+            revenue_by_contract[contract_id] = revenue_by_contract.get(contract_id, Decimal("0")) + net
+        # المرتجع بعملة فاتورته — لا سعر صرف خاص به في النموذج.
+        returns = SalesReturn.objects.filter(
+            sales_invoice_id__in=list(invoice_rates),
+            status=SalesReturn.Status.POSTED,
+            return_date__lte=date_to,
+        )
+        for sales_return in returns:
+            rate = invoice_rates.get(sales_return.sales_invoice_id, Decimal("1"))
+            net = ((sales_return.subtotal or Decimal("0")) - (sales_return.discount_total or Decimal("0"))) * rate
+            contract_id = invoice_to_contract.get(sales_return.sales_invoice_id)
+            if contract_id is not None:
+                returns_by_contract[contract_id] = returns_by_contract.get(contract_id, Decimal("0")) + net
+
+    material_totals: dict = {}
+    for row in (
+        ServiceWorkOrderMaterial.objects.filter(
+            order__company=company,
+            consumed=True,
+            consumed_at__date__gte=date_from,
+            consumed_at__date__lte=date_to,
+        )
+        .values("order__contract_id")
+        .annotate(cost=Sum("total_cost"))
+    ):
+        material_totals[row["order__contract_id"]] = row["cost"] or Decimal("0")
+
+    labor_by_contract: dict = {}
+    cycles = PayrollCycle.objects.filter(
+        company=company,
+        status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+        period_start__lte=date_to,
+        period_end__gte=date_from,
+    ).order_by("period_start", "id")
+    for cycle in cycles:
+        allocation = technician_labor_allocation(cycle, branch=branch)
+        for row in allocation["contracts"]:
+            key = row["contract_id"]
+            labor_by_contract[key] = labor_by_contract.get(key, Decimal("0")) + Decimal(str(row["allocated_cost"]))
+
+    rows = []
+    for row in contract_rows:
+        revenue = revenue_by_contract.get(row.pk, Decimal("0")) - returns_by_contract.get(row.pk, Decimal("0"))
+        materials = material_totals.get(row.pk, Decimal("0"))
+        labor = labor_by_contract.get(row.pk, Decimal("0"))
+        cost = materials + labor
+        profit = revenue - cost
+        rows.append(
+            {
+                "contract_id": row.pk,
+                "title": row.title,
+                "customer": row.customer.name if row.customer_id else "",
+                "status": row.status,
+                "billing_mode": row.billing_mode,
+                "contract_value": _money(row.price),
+                "orders": orders_per_contract.get(row.pk, 0),
+                "unbilled_orders": unbilled_orders.get(row.pk, 0),
+                "revenue": _money(revenue),
+                "returns": _money(returns_by_contract.get(row.pk, Decimal("0"))),
+                "materials_cost": _money(materials),
+                "labor_cost": _money(labor),
+                "total_cost": _money(cost),
+                "profit": _money(profit),
+                "margin_pct": _money(profit * Decimal("100") / revenue if revenue > 0 else Decimal("0")),
+            }
+        )
+    rows.sort(key=lambda item: Decimal(item["profit"]), reverse=True)
+
+    unallocated_materials = material_totals.get(None, Decimal("0"))
+    unallocated_labor = labor_by_contract.get(None, Decimal("0"))
+    unallocated_orders = ServiceOrder.objects.filter(
+        company=company,
+        contract__isnull=True,
+        completed_date__gte=date_from,
+        completed_date__lte=date_to,
+    ).count()
+    totals = {
+        key: sum((Decimal(item[key]) for item in rows), Decimal("0"))
+        for key in ("revenue", "returns", "materials_cost", "labor_cost", "total_cost", "profit")
+    }
+    total_revenue = totals["revenue"]
+    return {
+        "company": company.id,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "count": len(rows),
+        "rows": rows,
+        "totals": {key: _money(value) for key, value in totals.items()},
+        "total_margin_pct": _money(
+            totals["profit"] * Decimal("100") / total_revenue if total_revenue > 0 else Decimal("0")
+        ),
+        "loss_contracts": sum(1 for item in rows if Decimal(item["profit"]) < 0),
+        "unallocated": {
+            "materials_cost": _money(unallocated_materials),
+            "labor_cost": _money(unallocated_labor),
+            "total_cost": _money(unallocated_materials + unallocated_labor),
+            "orders": unallocated_orders,
+            "note_ar": "أوامر شغل بلا عقد: خامتها وعمالتها لا تُنسب لعقد — تُعرض هنا ولا تُوزَّع بالتقدير.",
+        },
+        "basis_ar": (
+            "الإيراد فواتير مرحّلة (دورة اشتراك أو أمر شغل) صافيًا بعد المرتجعات بعملة الشركة؛ "
+            "التكلفة خامات مصروفة فعلًا + توزيع عمالة الفنيين من دورات الرواتب المرحّلة."
+        ),
+        "read_only": True,
+        "generated_at": timezone.localtime().isoformat(),
+    }
+
+
+def owner_profitability_report(company, date_from, date_to, branch=None) -> dict:
+    """ربحية صاحب العربية — إيراد البوالص وربح الشركة وصافي التسوية لكل صاحب.
+
+    الإيراد والتكلفة والربح من ``logistics_reports`` نفسها (تقرير النقل
+    المعتمد: الفاتورة السارية والبنود والمرتجعات وقيد التسليم)، فلا
+    يخرج رقم هنا يخالف شاشة النقل. وفوقها أعمدة التسوية من مستندات
+    التسوية المرحّلة: المحتجَز، والعهد، والمطالبات، والدفعات المقدمة،
+    والمصروفات على الصاحب، والصافي المدفوع.
+
+    «صافي التسوية» يُعاد حسابه من أعمدة المستند نفسه (إجمالي المستحق −
+    المحتجَز − الخصومات − المصروفات) ويُطابَق بالصافي المدفوع: الفرق
+    يُعلن في عموده ولا يُسوّى.
+
+    البوالص التي لم تدخل تسوية قائمة تظهر في عمود «غير مسوّى» بعددها
+    وقيمتها الاسمية (سعر صاحب العربية في المستند) — لا تُوزَّع على
+    الأصحاب بالتقدير ولا تُحذف.
+    """
+    from django.db.models import Exists, OuterRef
+    from logistics.models import OwnerSettlement, OwnerSettlementLine, Waybill
+    from logistics.services import logistics_reports
+
+    base = logistics_reports(company, branch=branch, date_from=date_from, date_to=date_to)
+    profit_rows = {row["id"]: row for row in base["by_owner"]}
+
+    settlements = (
+        OwnerSettlement.objects.filter(
+            company=company,
+            status=OwnerSettlement.Status.POSTED,
+            settlement_date__gte=date_from,
+            settlement_date__lte=date_to,
+        )
+        .values("owner_id")
+        .annotate(
+            count=Count("id"),
+            gross=Sum("gross_entitlement"),
+            commission=Sum("commission_total"),
+            withholding=Sum("withholding_total"),
+            custody=Sum("custody_total"),
+            claims=Sum("claims_total"),
+            advances=Sum("advances_total"),
+            extras=Sum("owner_extras_total"),
+            net_paid=Sum("net_paid"),
+        )
+    )
+    if branch is not None:
+        settlements = settlements.filter(branch=branch)
+    settlement_rows = {row["owner_id"]: row for row in settlements}
+
+    live_settlement_line = OwnerSettlementLine.objects.filter(waybill=OuterRef("pk"), reversed_at__isnull=True)
+    waybills = Waybill.objects.filter(company=company).exclude(status=Waybill.Status.CANCELLED)
+    if branch is not None:
+        waybills = waybills.filter(branch=branch)
+    waybills = waybills.filter(pickup_date__gte=date_from, pickup_date__lte=date_to)
+    unsettled = {
+        row["owner_id"]: row
+        for row in waybills.annotate(has_live_settlement=Exists(live_settlement_line))
+        .filter(has_live_settlement=False)
+        .values("owner_id")
+        .annotate(count=Count("pk"), nominal=Sum("owner_price"))
+    }
+
+    owner_ids = set(profit_rows) | set(settlement_rows) | set(unsettled)
+    owner_ids.discard(None)
+    names = dict(Supplier.objects.filter(company=company, pk__in=owner_ids).values_list("pk", "name"))
+    zero = Decimal("0")
+    rows = []
+    for owner_id in sorted(owner_ids, key=lambda pk: names.get(pk, "")):
+        profit_row = profit_rows.get(owner_id) or {}
+        settlement = settlement_rows.get(owner_id) or {}
+        pending = unsettled.get(owner_id) or {}
+        revenue = Decimal(profit_row.get("client_total") or "0")
+        entitlement = Decimal(profit_row.get("owner_gross") or "0")
+        profit = Decimal(profit_row.get("profit") or "0")
+        gross = Decimal(str(settlement.get("gross") or "0"))
+        withholding = Decimal(str(settlement.get("withholding") or "0"))
+        custody = Decimal(str(settlement.get("custody") or "0"))
+        claims = Decimal(str(settlement.get("claims") or "0"))
+        advances = Decimal(str(settlement.get("advances") or "0"))
+        extras = Decimal(str(settlement.get("extras") or "0"))
+        net_paid = Decimal(str(settlement.get("net_paid") or "0"))
+        net_computed = gross - withholding - custody - claims - advances - extras
+        rows.append(
+            {
+                "owner_id": owner_id,
+                "owner_name": names.get(owner_id, profit_row.get("name") or ""),
+                "waybills": profit_row.get("waybills") or 0,
+                "client_revenue": _money(revenue),
+                "owner_entitlement": _money(entitlement),
+                "company_profit": _money(profit),
+                "margin_pct": _money(profit * Decimal("100") / revenue if revenue > 0 else zero),
+                "settlements": settlement.get("count") or 0,
+                "settled_gross": _money(gross),
+                "commission_total": _money(Decimal(str(settlement.get("commission") or "0"))),
+                "withholding": _money(withholding),
+                "custody": _money(custody),
+                "claims": _money(claims),
+                "advances": _money(advances),
+                "owner_extras": _money(extras),
+                "net_computed": _money(net_computed),
+                "net_paid": _money(net_paid),
+                "settlement_difference": _money(net_computed - net_paid),
+                "unsettled_waybills": pending.get("count") or 0,
+                "unsettled_nominal": _money(Decimal(str(pending.get("nominal") or "0"))),
+            }
+        )
+
+    money_keys = (
+        "client_revenue",
+        "owner_entitlement",
+        "company_profit",
+        "settled_gross",
+        "commission_total",
+        "withholding",
+        "custody",
+        "claims",
+        "advances",
+        "owner_extras",
+        "net_computed",
+        "net_paid",
+        "settlement_difference",
+        "unsettled_nominal",
+    )
+    totals = {key: _money(sum((Decimal(item[key]) for item in rows), zero)) for key in money_keys}
+    totals["waybills"] = sum(item["waybills"] for item in rows)
+    totals["settlements"] = sum(item["settlements"] for item in rows)
+    totals["unsettled_waybills"] = sum(item["unsettled_waybills"] for item in rows)
+    totals["owners"] = len(rows)
+    total_revenue = Decimal(totals["client_revenue"])
+    return {
+        "company": company.id,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "branch": branch.id if branch is not None else None,
+        "count": len(rows),
+        "rows": rows,
+        "totals": totals,
+        "total_margin_pct": _money(
+            Decimal(totals["company_profit"]) * Decimal("100") / total_revenue if total_revenue > 0 else zero
+        ),
+        "loss_owners": sum(1 for item in rows if Decimal(item["company_profit"]) < 0),
+        "sources": {
+            "revenue_and_profit": "logistics_reports.by_owner",
+            "settlement": "owner_settlements (POSTED) في الفترة",
+            "unsettled": "بوالص الفترة بلا سطر تسوية قائم",
+        },
+        "basis_ar": (
+            "الإيراد والربح من تقرير النقل المعتمد (فاتورة سارية ومرتجعات وبنود). صافي التسوية "
+            "يُعاد حسابه من أعمدة مستند التسوية ويُطابَق بالصافي المدفوع. البوالص غير المسوّاة "
+            "تُعرض بقيمتها الاسمية بعددها."
+        ),
+        "read_only": True,
+        "generated_at": timezone.localtime().isoformat(),
     }

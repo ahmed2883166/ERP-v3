@@ -108,6 +108,15 @@ const PatientStatementPage = lazy(() =>
 const ProjectProfitabilityPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.ProjectProfitabilityPage })),
 );
+const SubcontractorStatementPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.SubcontractorStatementPage })),
+);
+const ServiceContractProfitabilityPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.ServiceContractProfitabilityPage })),
+);
+const OwnerProfitabilityPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.OwnerProfitabilityPage })),
+);
 const SubcontractorPayablesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SubcontractorPayablesPage })));
 const ApAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.ApAgingPage })));
 const MedicalReceivablesAgingPage = lazy(() =>
@@ -1207,6 +1216,12 @@ export default function App() {
                   <Route path="/reports/inventory-turnover" element={<InventoryTurnoverPage />} />
                   <Route path="/reports/patient-statement" element={<PatientStatementPage />} />
                   <Route path="/reports/project-profitability" element={<ProjectProfitabilityPage />} />
+                  <Route path="/reports/subcontractor-statement" element={<SubcontractorStatementPage />} />
+                  <Route
+                    path="/reports/service-contract-profitability"
+                    element={<ServiceContractProfitabilityPage />}
+                  />
+                  <Route path="/reports/owner-profitability" element={<OwnerProfitabilityPage />} />
                   <Route path="/reports/subcontractor-payables" element={<SubcontractorPayablesPage />} />
                   <Route path="/cost-centers" element={<CostCentersPage />} />
                   <Route path="/cost-centers/new" element={<CostCentersPage />} />

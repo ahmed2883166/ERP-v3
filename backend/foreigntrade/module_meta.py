@@ -17,7 +17,19 @@ MODULE_META = {
             "path": "/foreigntrade/lcs",
             "icon": "receipt",
         },
+        {
+            "key": "lc-margins",
+            "label_ar": "هامش الاعتمادات",
+            "path": "/foreigntrade/lc-margins",
+            "icon": "wallet",
+        },
         {"key": "customs", "label_ar": "البيانات الجمركية", "path": "/foreigntrade/customs", "icon": "clipboard"},
+        {
+            "key": "cost-payments",
+            "label_ar": "سداد مستحقات التكاليف",
+            "path": "/foreigntrade/cost-payments",
+            "icon": "receipt",
+        },
         {
             "key": "profitability",
             "label_ar": "ربحية الشحنات",

@@ -15,8 +15,11 @@ from rest_framework.test import APIClient
 from accounting.models import JournalEntry
 from accounting.services import post_journal, reverse_journal
 from accounting.tests import get_account, make_company
+from cheques.models import Cheque
 from partners.models import Customer, Supplier
 from printing.documents import build_journal_entry
+from purchasing.models import PurchaseReturn
+from retail.models import CustomerAdvance, SalesReturn
 
 
 class JournalLinePartnerTests(TestCase):
@@ -208,3 +211,84 @@ class JournalLinePartnerTests(TestCase):
         )
         plain_doc = build_journal_entry(plain, self.company, "classic")
         self.assertEqual(plain_doc["columns"], ["الحساب", "مدين", "دائن", "مركز التكلفة", "البيان"])
+
+
+class JournalLinePartnerInheritanceTests(TestCase):
+    """الطرف الموروث من كل مستند معروف الطرف — لا نصف مستندات بطرف."""
+
+    def setUp(self):
+        self.company, self.user = make_company()
+        self.today = datetime.date.today()
+        self.cash = get_account(self.company, "1000")
+        self.revenue = get_account(self.company, "4000")
+        self.branch = self.company.branches.filter(is_main=True).first()
+        self.customer = Customer.objects.create(company=self.company, name="عميل التوريث")
+        self.supplier = Supplier.objects.create(company=self.company, name="مورّد التوريث")
+
+    def _post(self, source_type, source_id):
+        return post_journal(
+            company=self.company,
+            entry_date=self.today,
+            description=f"قيد {source_type}",
+            lines=[
+                {"account": self.cash, "debit": Decimal("400.00")},
+                {"account": self.revenue, "credit": Decimal("400.00")},
+            ],
+            source_type=source_type,
+            source_id=str(source_id),
+            created_by=self.user,
+        )
+
+    def _cash_line(self, entry):
+        return entry.lines.get(account=self.cash)
+
+    def test_sales_return_inherits_customer(self):
+        doc = SalesReturn.objects.create(
+            company=self.company, branch=self.branch, customer=self.customer, return_date=self.today
+        )
+        self.assertEqual(self._cash_line(self._post("sales_return", doc.pk)).customer_id, self.customer.pk)
+
+    def test_purchase_return_inherits_supplier(self):
+        doc = PurchaseReturn.objects.create(
+            company=self.company, branch=self.branch, supplier=self.supplier, return_date=self.today
+        )
+        self.assertEqual(self._cash_line(self._post("purchase_return", doc.pk)).supplier_id, self.supplier.pk)
+
+    def test_customer_advance_inherits_customer(self):
+        doc = CustomerAdvance.objects.create(
+            company=self.company,
+            branch=self.branch,
+            treasury_account=self.cash,
+            customer=self.customer,
+            number="CA-PARTNER-1",
+            advance_date=self.today,
+            amount=Decimal("400.00"),
+        )
+        self.assertEqual(self._cash_line(self._post("customer_advance", doc.pk)).customer_id, self.customer.pk)
+
+    def _cheque(self, **kwargs):
+        base = {
+            "company": self.company,
+            "kind": Cheque.Kind.RECEIVED,
+            "cheque_number": "CHQ-PARTNER-1",
+            "bank_name": "بنك القاهرة",
+            "amount": Decimal("400.00"),
+            "issue_date": self.today,
+            "due_date": self.today,
+        }
+        base.update(kwargs)
+        return Cheque.objects.create(**base)
+
+    def test_received_cheque_inherits_customer(self):
+        doc = self._cheque(customer=self.customer)
+        self.assertEqual(self._cash_line(self._post("cheque", doc.pk)).customer_id, self.customer.pk)
+
+    def test_issued_cheque_inherits_supplier(self):
+        doc = self._cheque(kind=Cheque.Kind.ISSUED, supplier=self.supplier, cheque_number="CHQ-PARTNER-2")
+        self.assertEqual(self._cash_line(self._post("cheque", doc.pk)).supplier_id, self.supplier.pk)
+
+    def test_cheque_without_party_inherits_nothing(self):
+        doc = self._cheque(cheque_number="CHQ-PARTNER-3")
+        line = self._cash_line(self._post("cheque", doc.pk))
+        self.assertIsNone(line.customer_id)
+        self.assertIsNone(line.supplier_id)

@@ -442,6 +442,12 @@ LINE_PARTNER_SOURCES: dict[str, tuple[str, str, str]] = {
     "supplier_payment": ("purchasing.SupplierPayment", "supplier_id", "supplier"),
     "customer_opening_adjustment": ("partners.Customer", "id", "customer"),
     "supplier_opening_adjustment": ("partners.Supplier", "id", "supplier"),
+    "sales_return": ("retail.SalesReturn", "customer_id", "customer"),
+    "purchase_return": ("purchasing.PurchaseReturn", "supplier_id", "supplier"),
+    "customer_advance": ("retail.CustomerAdvance", "customer_id", "customer"),
+    # الشيك طرفه بحسب اتجاهه: وارد من عميل، وصادر لمورّد. الحقلان موجودان
+    # على الشيك نفسه، فحقل المعرّف هنا فارغ ويُقرأ المملوء منهما.
+    "cheque": ("cheques.Cheque", "", ""),
 }
 
 
@@ -470,6 +476,17 @@ def line_partner_for(source_type: str, source_id: str, company=None) -> tuple[st
             queryset = queryset.filter(company=company)
         except FieldError:  # نموذج بلا حقل company: يكفي معرّفه
             pass
+    if not field:
+        # طرفان محتملان على المستند (الشيك): المملوء منهما هو الطرف.
+        row = queryset.values_list("customer_id", "supplier_id").first()
+        if not row:
+            return None
+        customer_pk, supplier_pk = row
+        if customer_pk:
+            return "customer", int(customer_pk)
+        if supplier_pk:
+            return "supplier", int(supplier_pk)
+        return None
     partner_pk = queryset.values_list(field, flat=True).first()
     if not partner_pk:
         return None

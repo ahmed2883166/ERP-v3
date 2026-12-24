@@ -25,6 +25,9 @@ BACKFILL_SOURCES = (
     # تعديل الرصيد الافتتاحي: source_id هو معرّف الشريك نفسه.
     ("customer_opening_adjustment", "partners", "Customer", "id", "customer"),
     ("supplier_opening_adjustment", "partners", "Supplier", "id", "supplier"),
+    ("sales_return", "retail", "SalesReturn", "customer_id", "customer"),
+    ("purchase_return", "purchasing", "PurchaseReturn", "supplier_id", "supplier"),
+    ("customer_advance", "retail", "CustomerAdvance", "customer_id", "customer"),
 )
 
 
@@ -40,9 +43,7 @@ def backfill_partners(apps, schema_editor):
         if not document_ids:
             continue
         Document = apps.get_model(app_label, model_name)
-        partner_by_document = dict(
-            Document.objects.filter(pk__in=document_ids).values_list("pk", id_field)
-        )
+        partner_by_document = dict(Document.objects.filter(pk__in=document_ids).values_list("pk", id_field))
         for document_pk, partner_pk in partner_by_document.items():
             if not partner_pk:
                 continue
@@ -50,6 +51,27 @@ def backfill_partners(apps, schema_editor):
                 entry__source_type=source_type,
                 entry__source_id=str(document_pk),
             ).update(**{f"{line_field}_id": partner_pk})
+
+    # الشيك: طرفه بحسب اتجاهه — وارد من عميل، صادر لمورّد. الحقلان على
+    # الشيك نفسه، فتُقرأ القيود من نوع المصدر «cheque» مرة واحدة لكل اتجاه.
+    cheque_ids = [
+        int(value)
+        for value in JournalEntry.objects.filter(source_type="cheque").values_list("source_id", flat=True)
+        if str(value or "").strip().isdigit()
+    ]
+    if cheque_ids:
+        Cheque = apps.get_model("cheques", "Cheque")
+        for cheque_pk, customer_pk, supplier_pk in Cheque.objects.filter(pk__in=cheque_ids).values_list(
+            "pk", "customer_id", "supplier_id"
+        ):
+            field = "customer" if customer_pk else ("supplier" if supplier_pk else "")
+            partner_pk = customer_pk or supplier_pk
+            if not field or not partner_pk:
+                continue
+            JournalLine.objects.filter(
+                entry__source_type="cheque",
+                entry__source_id=str(cheque_pk),
+            ).update(**{f"{field}_id": partner_pk})
 
 
 def clear_partners(apps, schema_editor):
@@ -60,6 +82,7 @@ class Migration(migrations.Migration):
     dependencies = [
         ("accounting", "0039_claims_provision_expense_6490"),
         ("partners", "0005_customer_opening_date_supplier_opening_date"),
+        ("cheques", "0001_initial"),
     ]
 
     operations = [

@@ -377,7 +377,6 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         test: (m) =>
           m.module === "tax" ||
           [
-            "/reports/payroll-tax",
             "/reports/sales-tax",
             // تكاملات الضرائب (الفاتورة الإلكترونية والزكاة) تحت قسم الضرائب.
             "/integrations/e-invoice",
@@ -408,7 +407,11 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     key: "hr",
     label: "الموارد البشرية",
     icon: "users",
-    test: (m) => m.module === "hr" || m.path === "/reports/social-insurance",
+    // تقريرا التأمينات وضريبة المرتبات يتبعان الموارد البشرية: بياناتهما
+    // من المرتبات نفسها، لا من ضريبة المبيعات.
+    test: (m) =>
+      m.module === "hr" ||
+      ["/reports/social-insurance", "/reports/payroll-tax"].includes(m.path),
     children: [
       {
         key: "hr-people",
@@ -428,10 +431,8 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
       {
         key: "hr-attendance",
         label: "الحضور والإجازات",
-        test: (m) =>
-          ["/hr/attendance", "/hr/leave", "/hr/leave-policy", "/integrations/fingerprint"].includes(
-            m.path,
-          ),
+        // سياسة الإجازات انتقلت إلى «القواعد»: هي قاعدة حساب لا بند حضور.
+        test: (m) => ["/hr/attendance", "/hr/leave", "/integrations/fingerprint"].includes(m.path),
       },
       {
         key: "hr-payroll",
@@ -439,11 +440,49 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         test: (m) =>
           [
             "/hr/payroll",
-            "/hr/bonus-types",
             "/hr/payslips",
-            "/hr/rules",
             "/hr/salary-increases",
             "/hr/end-of-service",
+          ].includes(m.path),
+      },
+      {
+        // أنواع المكافآت في «القواعد» مع باقي ما يُبنى عليه الحساب، وهنا
+        // دورات المكافآت وحدها (التنفيذ).
+        key: "hr-bonus",
+        label: "المكافآت",
+        test: (m) => m.path === "/hr/bonus-runs",
+      },
+      {
+        // «القواعد»: كل ما يُبنى عليه حساب المرتب — قواعد المرتبات والضرائب
+        // والتأمينات، وبنود المرتب وإسنادها، والسلف، وسياسة الإجازات، وأنواع
+        // المكافآت. العلاوات والجزاءات تُضاف هنا لو اتعملت شاشاتها.
+        key: "hr-rules",
+        label: "القواعد",
+        test: (m) =>
+          [
+            "/hr/rules",
+            "/hr/tax-settings",
+            "/hr/insurance",
+            "/hr/payroll-components",
+            "/hr/payroll-components/assign",
+            "/hr/loans",
+            "/hr/leave-policy",
+            "/hr/bonus-types",
+            // الجزاءات والخصومات استقطاع: قاعدته تُبنى عليها المرتب.
+            "/hr/disciplinary",
+          ].includes(m.path),
+      },
+      {
+        // التسويات والتقريران الماليان للمرتبات: هنا لا في «المرتبات» ولا في
+        // قسم الضرائب.
+        key: "hr-insurance-tax",
+        label: "التأمينات والضرائب",
+        test: (m) =>
+          [
+            "/hr/insurance-settlements",
+            "/hr/settlements",
+            "/reports/social-insurance",
+            "/reports/payroll-tax",
           ].includes(m.path),
       },
       {
@@ -456,8 +495,11 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
       {
         key: "hr-other",
         // بقية بنود الموارد البشرية وحدها — لا تبتلع بنود مجموعات أخرى.
+        // اليوم: التوظيف ومهمات العمل (بنود منفردة، لا تستاهل مجموعة).
         label: "أخرى",
-        test: (m) => m.module === "hr" || m.path === "/reports/social-insurance",
+        test: (m) =>
+          m.module === "hr" ||
+          ["/reports/social-insurance", "/reports/payroll-tax"].includes(m.path),
       },
     ],
   },

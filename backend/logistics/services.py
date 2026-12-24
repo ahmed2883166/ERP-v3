@@ -42,6 +42,7 @@
 
 import calendar
 import datetime
+from collections import defaultdict
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import transaction
@@ -1139,6 +1140,393 @@ def insurance_balance(owner, company=None, as_of=None, kind=InsuranceRelease.Kin
             claims = claims.filter(company=company)
         claimed = claims.aggregate(total=Sum("amount_applied"))["total"] or ZERO
     return money(withheld - released - claimed)
+
+
+def _insurance_balances_by_owner(company, owner_ids, day):
+    """(تأمين، ادخار) لكل صاحب في عدد ثابت من الاستعلامات.
+
+    نفس حساب `insurance_balance` حرفيًا — نفس الفلاتر، ونفس قاعدة «تسوية
+    قديمة بلا سطور = تأمين كله»، ونفس دلالة التاريخ — لكن مقروءًا مرة واحدة
+    لكل الأصحاب بدل ثلاثة استعلامات لكل صاحب تُكرَّر مرتين (تأمين وادخار).
+    """
+    owner_ids = list(owner_ids)
+    if not owner_ids:
+        return {}
+    insurance = defaultdict(lambda: ZERO)
+    savings = defaultdict(lambda: ZERO)
+    settlements = (
+        OwnerSettlement.objects.filter(
+            company=company,
+            owner_id__in=owner_ids,
+            status=OwnerSettlement.Status.POSTED,
+            settlement_date__lte=day,
+        )
+        .prefetch_related("lines__waybill")
+        .order_by("id")
+    )
+    for settlement in settlements:
+        lines = [line for line in settlement.lines.all() if line.reversed_at is None]
+        if not lines:
+            insurance[settlement.owner_id] += money(settlement.withholding_total)
+            continue
+        for line in lines:
+            if line.waybill.withholding_type == OwnerAgreement.WithholdingType.SAVINGS:
+                savings[settlement.owner_id] += money(line.withholding)
+            else:
+                insurance[settlement.owner_id] += money(line.withholding)
+    released = {}
+    for kind in (InsuranceRelease.Kind.INSURANCE, InsuranceRelease.Kind.SAVINGS):
+        released[kind] = {
+            row["owner_id"]: row["total"] or ZERO
+            for row in InsuranceRelease.objects.filter(
+                company=company,
+                owner_id__in=owner_ids,
+                status=InsuranceRelease.Status.POSTED,
+                release_date__lte=day,
+                kind=kind,
+            )
+            .values("owner_id")
+            .annotate(total=Sum("amount"))
+        }
+    claimed = {
+        row["owner_id"]: row["total"] or ZERO
+        for row in OwnerClaim.objects.filter(
+            company=company,
+            owner_id__in=owner_ids,
+            deduction_source=OwnerClaim.Source.INSURANCE,
+            claim_date__lte=day,
+        )
+        .values("owner_id")
+        .annotate(total=Sum("amount_applied"))
+    }
+    return {
+        owner_id: (
+            money(
+                insurance[owner_id]
+                - released[InsuranceRelease.Kind.INSURANCE].get(owner_id, ZERO)
+                - claimed.get(owner_id, ZERO)
+            ),
+            money(savings[owner_id] - released[InsuranceRelease.Kind.SAVINGS].get(owner_id, ZERO)),
+        )
+        for owner_id in owner_ids
+    }
+
+
+# للاختبار فقط: تشغيل المسار القديم (استعلام لكل صاحب) لمقارنة الأرقام رقم
+# برقم مع المسار المجمّع. لا يُفعّل في أي مسار إنتاج.
+_OWNER_BALANCES_LEGACY = False
+
+
+def _owner_balances_per_owner(
+    *,
+    owners,
+    waybills,
+    metrics,
+    as_of,
+    company,
+    branch,
+    date_to,
+    settled_waybills_by_as_of,
+    claims_with_rows,
+    claim_deductions,
+    claims_with_settlements,
+    claim_settlements_by_as_of,
+    custodies_with_rows,
+    custody_deductions,
+    advances_with_rows,
+    advance_deductions,
+):
+    """المسار القديم حرفيًا: استعلامات لكل صاحب (مرجع المقارنة في التست)."""
+    owner_balances = []
+    for owner in owners:
+        unsettled = sum(
+            (
+                compute_waybill_amounts(wb)["owner_gross"]
+                for wb in waybills
+                if wb.owner_id == owner.pk
+                and metrics[wb.pk]["status"] in (Waybill.Status.DELIVERED, Waybill.Status.INVOICED)
+                and (wb.pk not in settled_waybills_by_as_of if as_of else not wb.settlement_id)
+            ),
+            ZERO,
+        )
+        claims_qs = OwnerClaim.objects.filter(company=company, owner=owner)
+        custodies_qs = DriverCustody.objects.filter(company=company, owner=owner)
+        advances_qs = OwnerAdvance.objects.filter(company=company, owner=owner)
+        if branch is not None:
+            claims_qs = claims_qs.filter(branch=branch)
+            custodies_qs = custodies_qs.filter(branch=branch)
+            advances_qs = advances_qs.filter(branch=branch)
+        claims_open = sum(
+            (
+                c.remaining
+                for c in claims_qs.exclude(
+                    status__in=(
+                        OwnerClaim.Status.DRAFT,
+                        OwnerClaim.Status.REJECTED,
+                        OwnerClaim.Status.SETTLED,
+                        OwnerClaim.Status.REVERSED,
+                    )
+                )
+            ),
+            ZERO,
+        )
+        custody_remaining = sum(
+            (c.remaining for c in custodies_qs.exclude(status=DriverCustody.Status.REVERSED)),
+            ZERO,
+        )
+        if as_of:
+            claims_open = ZERO
+            for claim in claims_qs.filter(claim_date__lte=as_of).exclude(
+                status__in=(OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED, OwnerClaim.Status.REVERSED)
+            ):
+                if claim.deduction_source == OwnerClaim.Source.INSURANCE:
+                    applied = money(claim.amount_applied)
+                elif claim.pk in claims_with_rows:
+                    applied = claim_deductions.get(claim.pk, ZERO)
+                elif claim.pk in claims_with_settlements:
+                    applied = claim_settlements_by_as_of.get(claim.pk, ZERO)
+                else:
+                    applied = money(claim.amount_applied)
+                if (
+                    claim.remainder_claims.filter(claim_date__lte=as_of)
+                    .exclude(status__in=(OwnerClaim.Status.REVERSED, OwnerClaim.Status.REJECTED))
+                    .exists()
+                ):
+                    continue
+                claims_open += max(money(claim.amount - applied), ZERO)
+            custody_remaining = sum(
+                (
+                    max(
+                        money(
+                            c.amount
+                            - (
+                                custody_deductions.get(c.pk, ZERO)
+                                if c.pk in custodies_with_rows
+                                else c.amount_recovered
+                            )
+                        ),
+                        ZERO,
+                    )
+                    for c in custodies_qs.filter(custody_date__lte=as_of).exclude(status=DriverCustody.Status.REVERSED)
+                ),
+                ZERO,
+            )
+            advances_remaining = sum(
+                (
+                    max(
+                        money(
+                            a.amount
+                            - (advance_deductions.get(a.pk, ZERO) if a.pk in advances_with_rows else a.amount_recovered)
+                        ),
+                        ZERO,
+                    )
+                    for a in advances_qs.filter(advance_date__lte=as_of).exclude(
+                        status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED)
+                    )
+                ),
+                ZERO,
+            )
+        else:
+            advances_remaining = sum(
+                (
+                    a.remaining
+                    for a in advances_qs.exclude(status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED))
+                ),
+                ZERO,
+            )
+        owner_balances.append(
+            {
+                "id": owner.pk,
+                "owner_id": owner.pk,
+                "name": owner.name,
+                "unsettled_entitlement": str(money(unsettled)),
+                "insurance_balance": str(insurance_balance(owner, company, as_of=date_to)),
+                "savings_balance": str(
+                    insurance_balance(owner, company, as_of=date_to, kind=InsuranceRelease.Kind.SAVINGS)
+                ),
+                "open_claims": str(money(claims_open)),
+                "claims_remaining": str(money(claims_open)),
+                "custody_remaining": str(money(custody_remaining)),
+                "advances_remaining": str(money(advances_remaining)),
+            }
+        )
+    return owner_balances
+
+
+def _owner_balances_batched(
+    *,
+    owners,
+    waybills,
+    metrics,
+    as_of,
+    company,
+    branch,
+    date_to,
+    settled_waybills_by_as_of,
+    claims_with_rows,
+    claim_deductions,
+    claims_with_settlements,
+    claim_settlements_by_as_of,
+    custodies_with_rows,
+    custody_deductions,
+    advances_with_rows,
+    advance_deductions,
+):
+    """نفس أرصدة الأصحاب في عدد ثابت من الاستعلامات بدل استعلام لكل صاحب.
+
+    نفس أرقام المسار القديم حرفيًا: نفس الفلاتر، ونفس قواعد «تسوية قديمة
+    بلا سطور = تأمين كله» ودلالة as_of، ونفس «الباقي انتقل لمطالبة مستقلة».
+    """
+    del date_to  # المسار المجمّع يقرأ balances من دالة واحدة بدل نداءين لكل صاحب
+    unsettled_by_owner = defaultdict(lambda: ZERO)
+    for wb in waybills:
+        if metrics[wb.pk]["status"] not in (Waybill.Status.DELIVERED, Waybill.Status.INVOICED):
+            continue
+        settled = wb.pk in settled_waybills_by_as_of if as_of else bool(wb.settlement_id)
+        if settled:
+            continue
+        unsettled_by_owner[wb.owner_id] += compute_waybill_amounts(wb)["owner_gross"]
+
+    claim_rows = defaultdict(list)
+    custody_rows_by_owner = defaultdict(list)
+    advance_rows = defaultdict(list)
+    remainder_claims: set = set()
+    balances: dict = {}
+    if owners:
+        owner_pks = [owner.pk for owner in owners]
+        claims_batch = OwnerClaim.objects.filter(company=company, owner_id__in=owner_pks)
+        custodies_batch = DriverCustody.objects.filter(company=company, owner_id__in=owner_pks)
+        advances_batch = OwnerAdvance.objects.filter(company=company, owner_id__in=owner_pks)
+        if branch is not None:
+            claims_batch = claims_batch.filter(branch=branch)
+            custodies_batch = custodies_batch.filter(branch=branch)
+            advances_batch = advances_batch.filter(branch=branch)
+        if as_of:
+            claims_batch = claims_batch.filter(claim_date__lte=as_of).exclude(
+                status__in=(OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED, OwnerClaim.Status.REVERSED)
+            )
+            custodies_batch = custodies_batch.filter(custody_date__lte=as_of).exclude(
+                status=DriverCustody.Status.REVERSED
+            )
+            advances_batch = advances_batch.filter(advance_date__lte=as_of).exclude(
+                status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED)
+            )
+        else:
+            claims_batch = claims_batch.exclude(
+                status__in=(
+                    OwnerClaim.Status.DRAFT,
+                    OwnerClaim.Status.REJECTED,
+                    OwnerClaim.Status.SETTLED,
+                    OwnerClaim.Status.REVERSED,
+                )
+            )
+            custodies_batch = custodies_batch.exclude(status=DriverCustody.Status.REVERSED)
+            advances_batch = advances_batch.exclude(
+                status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED)
+            )
+        for claim in claims_batch:
+            claim_rows[claim.owner_id].append(claim)
+        for custody in custodies_batch:
+            custody_rows_by_owner[custody.owner_id].append(custody)
+        for advance in advances_batch:
+            advance_rows[advance.owner_id].append(advance)
+        claim_ids = [claim.pk for rows in claim_rows.values() for claim in rows]
+        if claim_ids:
+            remainder_qs = OwnerClaim.objects.filter(remainder_of_id__in=claim_ids)
+            if as_of:
+                remainder_qs = remainder_qs.filter(claim_date__lte=as_of)
+            remainder_claims = set(
+                remainder_qs.exclude(status__in=(OwnerClaim.Status.REVERSED, OwnerClaim.Status.REJECTED)).values_list(
+                    "remainder_of_id", flat=True
+                )
+            )
+        balances = _insurance_balances_by_owner(company, owner_pks, as_of or clock_today())
+
+    owner_balances = []
+    for owner in owners:
+        unsettled = unsettled_by_owner.get(owner.pk, ZERO)
+        claims_open = ZERO
+        custody_remaining = ZERO
+        advances_remaining = ZERO
+        if as_of:
+            for claim in claim_rows.get(owner.pk, ()):
+                # استثناء قديم مقصود: مطالبة التأمين تُخصم من رصيد ٢٣٢٠ وقت
+                # اعتمادها، و`amount_applied` هنا قيمة تاريخية ثابتة (تاريخ
+                # المطالبة نفسه) لا حالة النهاردة.
+                if claim.deduction_source == OwnerClaim.Source.INSURANCE:
+                    applied = money(claim.amount_applied)
+                elif claim.pk in claims_with_rows:
+                    applied = claim_deductions.get(claim.pk, ZERO)
+                elif claim.pk in claims_with_settlements:
+                    applied = claim_settlements_by_as_of.get(claim.pk, ZERO)
+                else:
+                    applied = money(claim.amount_applied)
+                if claim.pk in remainder_claims:
+                    continue
+                claims_open += max(money(claim.amount - applied), ZERO)
+            custody_remaining = sum(
+                (
+                    max(
+                        money(
+                            c.amount
+                            - (
+                                custody_deductions.get(c.pk, ZERO)
+                                if c.pk in custodies_with_rows
+                                else c.amount_recovered
+                            )
+                        ),
+                        ZERO,
+                    )
+                    for c in custody_rows_by_owner.get(owner.pk, ())
+                ),
+                ZERO,
+            )
+            advances_remaining = sum(
+                (
+                    max(
+                        money(
+                            a.amount
+                            - (advance_deductions.get(a.pk, ZERO) if a.pk in advances_with_rows else a.amount_recovered)
+                        ),
+                        ZERO,
+                    )
+                    for a in advance_rows.get(owner.pk, ())
+                ),
+                ZERO,
+            )
+        else:
+            claims_open = sum(
+                (
+                    ZERO if claim.pk in remainder_claims else claim.amount - claim.amount_applied
+                    for claim in claim_rows.get(owner.pk, ())
+                ),
+                ZERO,
+            )
+            custody_remaining = sum(
+                (c.amount - c.amount_recovered for c in custody_rows_by_owner.get(owner.pk, ())), ZERO
+            )
+            # المسودة لم تُصرف بعد ولا قيد لها: عدّها مستحقًا كان يُظهر على
+            # صاحب العربية دينًا لم يقبضه (T-06).
+            advances_remaining = sum((a.amount - a.amount_recovered for a in advance_rows.get(owner.pk, ())), ZERO)
+        insurance, savings = balances.get(owner.pk, (ZERO, ZERO))
+        owner_balances.append(
+            {
+                "id": owner.pk,
+                "owner_id": owner.pk,
+                "name": owner.name,
+                "unsettled_entitlement": str(money(unsettled)),
+                # تقرير لفترة ماضية يعرض رصيد التأمين بتاريخ نهايتها لا رصيد
+                # اليوم (T-06).
+                "insurance_balance": str(insurance),
+                # NT-2 (دفعة ٣): رصيد الادخار (2321) بجانب التأمين (2320).
+                "savings_balance": str(savings),
+                "open_claims": str(money(claims_open)),
+                "claims_remaining": str(money(claims_open)),
+                "custody_remaining": str(money(custody_remaining)),
+                "advances_remaining": str(money(advances_remaining)),
+            }
+        )
+    return owner_balances
 
 
 def _legacy_withholding_split(company, owner, as_of):
@@ -3334,138 +3722,24 @@ def logistics_reports(company, *, branch=None, date_from=None, date_to=None):
                 settlement__settlement_date__lte=as_of,
             ).values_list("pk", flat=True)
         )
-    owner_balances = []
-    for owner in owners:
-        unsettled = sum(
-            (
-                compute_waybill_amounts(wb)["owner_gross"]
-                for wb in waybills
-                if wb.owner_id == owner.pk
-                and metrics[wb.pk]["status"] in (Waybill.Status.DELIVERED, Waybill.Status.INVOICED)
-                and (wb.pk not in settled_waybills_by_as_of if as_of else not wb.settlement_id)
-            ),
-            ZERO,
-        )
-        # تقرير مقيّد بفرع لا يعرض مطالبات/عهد/دفعات فرع آخر: تُصفّى هذه
-        # الأقسام بالفرع مثل البوالص، وتبقى على مستوى الشركة فقط لمن يملك
-        # كل الفروع (branch=None).
-        claims_qs = OwnerClaim.objects.filter(company=company, owner=owner)
-        custodies_qs = DriverCustody.objects.filter(company=company, owner=owner)
-        advances_qs = OwnerAdvance.objects.filter(company=company, owner=owner)
-        if branch is not None:
-            claims_qs = claims_qs.filter(branch=branch)
-            custodies_qs = custodies_qs.filter(branch=branch)
-            advances_qs = advances_qs.filter(branch=branch)
-        claims_open = sum(
-            (
-                c.remaining
-                for c in claims_qs.exclude(
-                    status__in=(
-                        OwnerClaim.Status.DRAFT,
-                        OwnerClaim.Status.REJECTED,
-                        OwnerClaim.Status.SETTLED,
-                        OwnerClaim.Status.REVERSED,
-                    )
-                )
-            ),
-            ZERO,
-        )
-        custody_remaining = sum(
-            (c.remaining for c in custodies_qs.exclude(status=DriverCustody.Status.REVERSED)),
-            ZERO,
-        )
-        if as_of:
-            # نفس الأرقام لكن بمستندات ومخصومات حتى تاريخ نهاية الفترة.
-            claims_open = ZERO
-            for claim in claims_qs.filter(claim_date__lte=as_of).exclude(
-                status__in=(OwnerClaim.Status.DRAFT, OwnerClaim.Status.REJECTED, OwnerClaim.Status.REVERSED)
-            ):
-                # استثناء قديم مقصود: مطالبة التأمين تُخصم من رصيد ٢٣٢٠
-                # وقت اعتمادها، و`amount_applied` هنا قيمة تاريخية ثابتة
-                # (تاريخ المطالبة نفسه) لا حالة النهاردة — فلا تُقاس بقاعدة
-                # «صفوف الخصم أو تسوية المطالبة» ولا تحتاج تصحيح تاريخ.
-                if claim.deduction_source == OwnerClaim.Source.INSURANCE:
-                    applied = money(claim.amount_applied)
-                elif claim.pk in claims_with_rows:
-                    applied = claim_deductions.get(claim.pk, ZERO)
-                elif claim.pk in claims_with_settlements:
-                    # بلا صفوف خصم لكن لها تسوية مطالبة: التاريخ من مستند
-                    # التسوية — صفر قبل تاريخه، ومبلغه بعده.
-                    applied = claim_settlements_by_as_of.get(claim.pk, ZERO)
-                else:
-                    # بلا صفوف خصم وبلا تسوية مرحّلة خالص: لا تاريخ لخصمها،
-                    # فحقلها المحفوظ هو المرجع (لا تُعرض مفتوحة وهي مسوّاة).
-                    applied = money(claim.amount_applied)
-                if (
-                    claim.remainder_claims.filter(claim_date__lte=as_of)
-                    .exclude(status__in=(OwnerClaim.Status.REVERSED, OwnerClaim.Status.REJECTED))
-                    .exists()
-                ):
-                    # الباقي انتقل لمطالبة مستقلة حتى التاريخ: الأصلية بلا متبقي.
-                    continue
-                claims_open += max(money(claim.amount - applied), ZERO)
-            custody_remaining = sum(
-                (
-                    max(
-                        money(
-                            c.amount
-                            - (
-                                custody_deductions.get(c.pk, ZERO)
-                                if c.pk in custodies_with_rows
-                                else c.amount_recovered
-                            )
-                        ),
-                        ZERO,
-                    )
-                    for c in custodies_qs.filter(custody_date__lte=as_of).exclude(status=DriverCustody.Status.REVERSED)
-                ),
-                ZERO,
-            )
-            advances_remaining = sum(
-                (
-                    max(
-                        money(
-                            a.amount
-                            - (advance_deductions.get(a.pk, ZERO) if a.pk in advances_with_rows else a.amount_recovered)
-                        ),
-                        ZERO,
-                    )
-                    for a in advances_qs.filter(advance_date__lte=as_of).exclude(
-                        status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED)
-                    )
-                ),
-                ZERO,
-            )
-        # المسودة لم تُصرف بعد ولا قيد لها: عدّها مستحقًا كان يُظهر على
-        # صاحب العربية دينًا لم يقبضه (T-06).
-        if not as_of:
-            advances_remaining = sum(
-                (
-                    a.remaining
-                    for a in advances_qs.exclude(status__in=(OwnerAdvance.Status.DRAFT, OwnerAdvance.Status.REVERSED))
-                ),
-                ZERO,
-            )
-        owner_balances.append(
-            {
-                "id": owner.pk,
-                "owner_id": owner.pk,
-                "name": owner.name,
-                "unsettled_entitlement": str(money(unsettled)),
-                # تقرير لفترة ماضية يعرض رصيد التأمين بتاريخ نهايتها لا رصيد
-                # اليوم (T-06).
-                "insurance_balance": str(insurance_balance(owner, company, as_of=date_to)),
-                # NT-2 (دفعة ٣): رصيد الادخار (2321) بجانب التأمين
-                # (2320) — كان مخفيًا فيُصرف من حساب لا يراه المحاسب.
-                "savings_balance": str(
-                    insurance_balance(owner, company, as_of=date_to, kind=InsuranceRelease.Kind.SAVINGS)
-                ),
-                "open_claims": str(money(claims_open)),
-                "claims_remaining": str(money(claims_open)),
-                "custody_remaining": str(money(custody_remaining)),
-                "advances_remaining": str(money(advances_remaining)),
-            }
-        )
+    owner_balances = (_owner_balances_per_owner if _OWNER_BALANCES_LEGACY else _owner_balances_batched)(
+        owners=owners,
+        waybills=waybills,
+        metrics=metrics,
+        as_of=as_of,
+        company=company,
+        branch=branch,
+        date_to=date_to,
+        settled_waybills_by_as_of=settled_waybills_by_as_of,
+        claims_with_rows=claims_with_rows,
+        claim_deductions=claim_deductions,
+        claims_with_settlements=claims_with_settlements,
+        claim_settlements_by_as_of=claim_settlements_by_as_of,
+        custodies_with_rows=custodies_with_rows,
+        custody_deductions=custody_deductions,
+        advances_with_rows=advances_with_rows,
+        advance_deductions=advance_deductions,
+    )
 
     custody_rows = {}
     custody_query = DriverCustody.objects.filter(company=company).exclude(status=DriverCustody.Status.REVERSED)

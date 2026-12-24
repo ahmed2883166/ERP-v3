@@ -370,6 +370,44 @@ class JournalLine(models.Model):
         verbose_name="مركز التكلفة",
         related_name="journal_lines",
     )
+    # طرف السطر (عميل أو مورّد): وصف السطر لا حسابه — لا يغيّر مبلغًا ولا
+    # قاعدة ترحيل ولا رصيدًا. عمودان لا عمود واحد لأن العميل والمورّد
+    # جدولان مستقلان في دليل الأطراف، والسطر يحمل أحدهما لا الاثنين
+    # (قيد «طرف واحد للسطر» أدناه). PROTECT: لا يُحذف شريك له قيود.
+    customer = models.ForeignKey(
+        "partners.Customer",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="العميل",
+        related_name="journal_lines",
+    )
+    supplier = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المورّد",
+        related_name="journal_lines",
+    )
+
+    @property
+    def partner_kind(self) -> str:
+        """نوع الطرف: customer / supplier، أو "" لسطر بلا طرف."""
+        if self.customer_id:
+            return "customer"
+        if self.supplier_id:
+            return "supplier"
+        return ""
+
+    @property
+    def partner_id(self):
+        return self.customer_id or self.supplier_id or None
+
+    @property
+    def partner_name(self) -> str:
+        partner = self.customer if self.customer_id else self.supplier
+        return (getattr(partner, "name", "") or "").strip()
 
     class Meta:
         verbose_name = "سطر قيد"
@@ -379,8 +417,16 @@ class JournalLine(models.Model):
         indexes = [
             models.Index(fields=["account", "entry"]),
             models.Index(fields=["cost_center", "entry"]),
+            # قراءة حركة طرف واحد من الدفتر مباشرة (كشفه من القيود).
+            models.Index(fields=["customer", "entry"], name="acc_jl_customer_entry_idx"),
+            models.Index(fields=["supplier", "entry"], name="acc_jl_supplier_entry_idx"),
         ]
         constraints = [
+            # طرف واحد للسطر: عميل أو مورّد أو لا شيء — لا الاثنان.
+            models.CheckConstraint(
+                condition=models.Q(customer__isnull=True) | models.Q(supplier__isnull=True),
+                name="ck_journalline_single_partner",
+            ),
             # حماية على مستوى قاعدة البيانات (CF-04): bulk_create
             # وأي مسار خارج الخدمة لا يستطيع كتابة سطر سالب أو
             # مدين ودائن معًا، بالأساسي أو بالعملة الأجنبية.

@@ -123,6 +123,7 @@ from .insurance_settlement import (
 )
 from .services import (
     rehire_employee,
+    sync_insurance_assignments_on_flag_change,
     approve_bonus_run,
     approve_cycle,
     approve_salary_increase,
@@ -602,6 +603,9 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         self.log_audit("create", employee)
 
     def perform_update(self, serializer):
+        # علامة «خاضع للتأمينات» تُقارن بقيمتها **قبل** الحفظ: تغييرها هو
+        # الحدث الذي يسند حصتي التأمين أو يوقفهما (sync_insurance_...).
+        was_insured = serializer.instance.is_insured
         before = audit_values(serializer.instance, self.audit_fields)
         branch = self.get_active_branch()
         new_branch = serializer.validated_data.get("branch")
@@ -619,6 +623,9 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
                 exc.message_dict if hasattr(exc, "message_dict") else "؛ ".join(exc.messages)
             ) from exc
         self.log_audit("update", employee, before=before)
+        # بعد نجاح الحفظ وتسجيل التدقيق: تغيير العلامة يسند حصتي التأمين أو
+        # يوقفهما بآخر يوم في شهر التغيير (idempotent، وبلا أثر رجعي).
+        sync_insurance_assignments_on_flag_change(employee, was_insured=was_insured, actor=self.request.user)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -926,7 +933,7 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         ):
             raise DRFValidationError({"component": "بند يُحسب من قواعد التأمينات والضرائب يُسند تلقائيًا؛ لا يُسند يدويًا."})
         scope = (data.get("scope") or "list").lower()
-        if scope not in ("employee", "list", "department", "all"):
+        if scope not in ("employee", "list", "department", "grade", "position", "branch", "all"):
             raise DRFValidationError({"scope": "نطاق غير معروف."})
         effective_from = data.get("effective_from")
         if not effective_from:
@@ -957,6 +964,23 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
             if not department:
                 raise DRFValidationError({"department": "اختر الإدارة."})
             employees = employees.filter(department_id=department)
+        elif scope == "grade":
+            # الدرجة تُقرأ من المسمى الوظيفي (Employee.position.grade): الموظف
+            # بلا مسمى لا درجة له، فلا يدخل نطاق درجة أصلًا — لا تخمين.
+            grade = data.get("grade")
+            if not grade:
+                raise DRFValidationError({"grade": "اختر الدرجة الوظيفية."})
+            employees = employees.filter(position__grade_id=grade)
+        elif scope == "position":
+            position = data.get("position")
+            if not position:
+                raise DRFValidationError({"position": "اختر المسمى الوظيفي."})
+            employees = employees.filter(position_id=position)
+        elif scope == "branch":
+            branch = data.get("branch")
+            if not branch:
+                raise DRFValidationError({"branch": "اختر الفرع."})
+            employees = employees.filter(branch_id=branch)
         if not can_view_all_branches(request.user, company):
             # get_active_branch يرفع «حسابك غير مرتبط بفرع» بدل «لا موظفين
             # في هذا النطاق» لمستخدم بلا فرع (L-013).

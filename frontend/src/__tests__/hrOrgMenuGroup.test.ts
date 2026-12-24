@@ -94,8 +94,6 @@ describe("قسم الموارد البشرية في القائمة الجانب�
     expect(rules.items.map((item) => item.path).sort()).toEqual(
       [
         "/hr/rules",
-        "/hr/tax-settings",
-        "/hr/insurance",
         "/hr/loans",
         "/hr/leave-policy",
         "/hr/bonus-types",
@@ -119,6 +117,8 @@ describe("قسم الموارد البشرية في القائمة الجانب�
   it("«التأمينات والضرائب» فيها التسويات والتقريران", () => {
     expect(childPaths("hr-insurance-tax")).toEqual(
       [
+        "/hr/insurance",
+        "/hr/tax-settings",
         "/hr/insurance-settlements",
         "/hr/settlements",
         "/reports/social-insurance",

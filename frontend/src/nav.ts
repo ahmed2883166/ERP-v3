@@ -470,8 +470,6 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         test: (m) =>
           [
             "/hr/rules",
-            "/hr/tax-settings",
-            "/hr/insurance",
             "/hr/payroll-components",
             "/hr/payroll-components/assign",
             "/hr/deduction-rules",
@@ -504,6 +502,9 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         label: "التأمينات والضرائب",
         test: (m) =>
           [
+            // تعريفات التأمين والضريبة هنا لا في «القواعد»: كانا مكررين.
+            "/hr/insurance",
+            "/hr/tax-settings",
             "/hr/insurance-settlements",
             "/hr/settlements",
             "/reports/social-insurance",

@@ -1883,6 +1883,10 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
                 kind_snapshot=kind,
                 amount=amount,
                 display_only=display_only,
+                # مصدر السطر جزاء؟ يُكتب على العمود نفسه: عليه يقوم إلغاء الخصم
+                # (`disciplinary__isnull=False`) ومنع تكراره في إعادة الاحتساب —
+                # لقطة JSON وحدها مايُستعلمش بيها.
+                disciplinary_id=(snapshot or {}).get("disciplinary_id"),
                 calculation_snapshot=snapshot,
             )
             for component, code, name, kind, amount, display_only, snapshot in lines

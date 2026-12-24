@@ -25,7 +25,7 @@ import {
   DocViewPage,
   JournalLink,
 } from "../components/DocumentView";
-import { DocumentStatusBadge, ErrorBox, useLoad } from "../components/ui";
+import { DataTable, DocumentStatusBadge, ErrorBox, useLoad } from "../components/ui";
 import { fmtDateDMY } from "../dates";
 
 export default function SalesReturnDetailPage() {
@@ -163,41 +163,46 @@ export default function SalesReturnDetailPage() {
           />
 
           <DocSection title="البنود">
-            <div className="table-wrap">
-              <table className="table">
-                {/* الخصم والضريبة في سطر تفاصيل تحت الصنف: لا تمرير أفقي. */}
-                <thead>
-                  <tr>
-                    <th>الصنف</th>
-                    <th className="num">الكمية</th>
-                    <th className="num">سعر الوحدة</th>
-                    <th className="num">إجمالي السطر</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(doc.lines ?? []).map((line, index) => (
-                    <tr key={line.id ?? index}>
-                      <td>
-                        {line.product_name ?? line.product}
-                        <div className="muted small">
-                          {[
-                            Number(line.discount_amount ?? 0)
-                              ? `خصم: ${fmtMoney(Number(line.discount_amount))}`
-                              : null,
-                            `ضريبة ${line.tax_rate}%`,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </div>
-                      </td>
-                      <td className="num">{line.quantity}</td>
-                      <td className="num">{fmtMoney(Number(line.unit_price ?? 0))}</td>
-                      <td className="num">{fmtMoney(Number(line.line_total ?? 0))}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              tableClassName="table--mobile-cards"
+              rowKey={(line, index) => line.id ?? index}
+              emptyMessage="لا بنود في هذا المرتجع."
+              columns={[
+                {
+                  key: "product",
+                  header: "الصنف",
+                  text: true,
+                  emphasis: "name",
+                  render: (line) => line.product_name ?? line.product,
+                  secondary: (line) =>
+                    [
+                      Number(line.discount_amount ?? 0)
+                        ? `خصم: ${fmtMoney(Number(line.discount_amount))}`
+                        : null,
+                      `ضريبة ${line.tax_rate}%`,
+                    ]
+                      .filter(Boolean)
+                      .join(" · "),
+                },
+                { key: "qty", header: "الكمية", align: "end", width: "6rem", render: (line) => line.quantity },
+                {
+                  key: "price",
+                  header: "سعر الوحدة",
+                  align: "end",
+                  width: "8rem",
+                  render: (line) => fmtMoney(Number(line.unit_price ?? 0)),
+                },
+                {
+                  key: "total",
+                  header: "إجمالي السطر",
+                  align: "end",
+                  width: "8.5rem",
+                  emphasis: "total",
+                  render: (line) => fmtMoney(Number(line.line_total ?? 0)),
+                },
+              ]}
+              rows={doc.lines ?? []}
+            />
           </DocSection>
 
           <DocTotals

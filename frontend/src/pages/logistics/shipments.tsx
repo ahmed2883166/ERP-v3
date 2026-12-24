@@ -2,7 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { ListFilters } from "../../components/ListFilters";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { usePermissions } from "../../permissions";
@@ -292,121 +292,135 @@ export function ShipmentsPage() {
             <Loading />
           ) : (
             <>
-              <div className="table-wrap">
-                {/* table-layout: fixed — أعمدة بعرض واحد وصفوف متساوية،
-                    وخلية التعديل (colSpan) بتاخد عرض الجدول فلا تمدّه. */}
-                <table className="table" style={{ tableLayout: "fixed", width: "100%" }}>
-                  <colgroup>
-                    <col style={{ width: "15%" }} />
-                    <col style={{ width: "9%" }} />
-                    <col style={{ width: "11%" }} />
-                    <col style={{ width: "12%" }} />
-                    <col style={{ width: "8%" }} />
-                    <col style={{ width: "13%" }} />
-                    <col style={{ width: "8%" }} />
-                    <col style={{ width: "9%" }} />
-                    <col style={{ width: "15%" }} />
-                  </colgroup>
-                  <thead>
-                    <tr>
-                      <th>الشركة المشحون لها</th>
-                      <th>من ← إلى</th>
-                      <th>السعر</th>
-                      <th>المنتج</th>
-                      <th>الضريبة</th>
-                      <th>تاريخ الشحنة</th>
-                      <th>الوزن</th>
-                      <th>الحالة</th>
-                      <th>إجراءات</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visible.map((row) => {
-                      const editing = editingId === row.id;
-                      if (editing) {
-                        // تعديل داخل الصف: كل خلية تحمل حقلها بعرض العمود نفسه،
-                        // وعناوين الأعمدة فوق الجدول تكفي بدل تسمية مكرّرة في كل خلية.
-                        const box = { width: "100%", minWidth: 0, boxSizing: "border-box" as const };
-                        return (
-                          <tr key={row.id} className="row-editing">
-                            <td style={{ padding: "0.4rem" }}>
-                              <select aria-label="الشركة المشحون لها" style={box} value={draft.customer} onChange={(e) => setDraft({ ...draft, customer: e.target.value })}>
-                                <option value="">اختر…</option>
-                                {options.customers.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                              </select>
-                            </td>
-                            <td style={{ padding: "0.4rem" }}>
-                              <select aria-label="من (بلد)" style={box} value={draft.from_city} onChange={(e) => setDraft({ ...draft, from_city: e.target.value })}>
-                                <option value="">من…</option>
-                                {options.cities.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                              </select>
-                              <select aria-label="إلى (بلد)" style={{ ...box, marginTop: "0.25rem" }} value={draft.to_city} onChange={(e) => setDraft({ ...draft, to_city: e.target.value })}>
-                                <option value="">إلى…</option>
-                                {options.cities.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                              </select>
-                            </td>
-                            <td style={{ padding: "0.4rem" }}>
-                              <input aria-label="السعر" type="number" style={box} value={draft.price} onChange={(e) => setDraft({ ...draft, price: e.target.value })} />
-                            </td>
-                            <td style={{ padding: "0.4rem" }}>
-                              <select aria-label="المنتج (صنف مسجل)" style={box} value={draft.product} onChange={(e) => setDraft({ ...draft, product: e.target.value, product_name: "" })}>
-                                <option value="">اختر…</option>
-                                {options.products.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                              </select>
-                              {!draft.product && (
-                                <input aria-label="أو اسم المنتج" style={{ ...box, marginTop: "0.25rem" }} value={draft.product_name} onChange={(e) => setDraft({ ...draft, product_name: e.target.value })} />
-                              )}
-                            </td>
-                            <td className="muted small" style={{ padding: "0.4rem" }}>{taxStatusOf(draft, options.products)}</td>
-                            <td style={{ padding: "0.4rem" }}>
-                              <DateInput value={draft.shipment_date} onChange={(v) => setDraft({ ...draft, shipment_date: v })} />
-                            </td>
-                            <td style={{ padding: "0.4rem" }}>
-                              <input aria-label="الوزن (كجم)" type="number" style={box} value={draft.weight} onChange={(e) => setDraft({ ...draft, weight: e.target.value })} />
-                            </td>
-                            <td style={{ padding: "0.4rem" }}>
-                              <select aria-label="الحالة" style={box} value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value })}>
-                                {STATUS_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                              </select>
-                            </td>
-                            <td style={{ padding: "0.4rem" }}>
-                              <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
-                                <Button plain type="button" className="btn btn-sm btn-primary" disabled={busy || !canEdit} onClick={() => void saveRow(row)}>حفظ التعديل</Button>
-                                <Button plain type="button" className="btn btn-sm btn-outline-secondary" disabled={busy} onClick={() => setEditingId(null)}>إلغاء</Button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      }
-                      return (
-                        <tr key={row.id}>
-                          <td><strong>{row.customer_name || "—"}</strong></td>
-                          <td>{(row.from_city_name || row.origin) || "—"} ← {(row.to_city_name || row.destination) || "—"}</td>
-                          <td>{money(row.price)}</td>
-                          <td>{row.product_name || "—"}</td>
-                          <td>{row.tax_status_display ?? "معفى"}</td>
-                          <td>{row.shipment_date ? fmtDateDMY(row.shipment_date) : "—"}</td>
-                          <td>{money(row.weight)}</td>
-                          <td>{statusLabel(String(row.status ?? ""))}</td>
-                          <td className="nowrap">
-                            {canEdit && <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(row)}>تعديل</Button>}{" "}
-                            {canDelete && <Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(row)}>حذف</Button>}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {visible.length === 0 && (
-                      <tr>
-                        <td colSpan={9} className="muted">
-                          {filtered.length === 0 && (shipments.data ?? []).length > 0
-                            ? "لا توجد شحنة تطابق البحث/الفلاتر."
-                            : "لا توجد شحنات بعد — أضف أول شحنة من تبويب «شحنة جديدة»."}
-                        </td>
-                      </tr>
+              {editingId !== null && (
+                <Card title="تعديل شحنة">
+                  <div className="form-grid">
+                    <label className="field">
+                      <span>الشركة المشحون لها</span>
+                      <select value={draft.customer} onChange={(e) => setDraft({ ...draft, customer: e.target.value })}>
+                        <option value="">اختر…</option>
+                        {options.customers.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>من (بلد)</span>
+                      <select value={draft.from_city} onChange={(e) => setDraft({ ...draft, from_city: e.target.value })}>
+                        <option value="">من…</option>
+                        {options.cities.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>إلى (بلد)</span>
+                      <select value={draft.to_city} onChange={(e) => setDraft({ ...draft, to_city: e.target.value })}>
+                        <option value="">إلى…</option>
+                        {options.cities.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                      </select>
+                    </label>
+                    <label className="field">
+                      <span>السعر</span>
+                      <input type="number" value={draft.price} onChange={(e) => setDraft({ ...draft, price: e.target.value })} />
+                    </label>
+                    <label className="field">
+                      <span>المنتج (صنف مسجل)</span>
+                      <select value={draft.product} onChange={(e) => setDraft({ ...draft, product: e.target.value, product_name: "" })}>
+                        <option value="">اختر…</option>
+                        {options.products.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+                      </select>
+                    </label>
+                    {!draft.product && (
+                      <label className="field">
+                        <span>أو اسم المنتج</span>
+                        <input value={draft.product_name} onChange={(e) => setDraft({ ...draft, product_name: e.target.value })} />
+                      </label>
                     )}
-                  </tbody>
-                </table>
-              </div>
+                    <label className="field">
+                      <span>الضريبة</span>
+                      <input value={taxStatusOf(draft, options.products)} readOnly />
+                    </label>
+                    <label className="field">
+                      <span>تاريخ الشحنة</span>
+                      <DateInput value={draft.shipment_date} onChange={(v) => setDraft({ ...draft, shipment_date: v })} />
+                    </label>
+                    <label className="field">
+                      <span>الوزن (كجم)</span>
+                      <input type="number" value={draft.weight} onChange={(e) => setDraft({ ...draft, weight: e.target.value })} />
+                    </label>
+                    <label className="field">
+                      <span>الحالة</span>
+                      <select value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value })}>
+                        {STATUS_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="form-actions">
+                    <Button plain type="button" className="btn btn-sm btn-primary" disabled={busy || !canEdit} onClick={() => void saveRow({ id: editingId })}>
+                      حفظ التعديل
+                    </Button>{" "}
+                    <Button plain type="button" className="btn btn-sm btn-outline-secondary" disabled={busy} onClick={() => setEditingId(null)}>
+                      إلغاء
+                    </Button>
+                  </div>
+                </Card>
+              )}
+              <DataTable
+                searchable={false}
+                rows={visible}
+                rowKey={(row) => row.id}
+                emptyText={
+                  filtered.length === 0 && (shipments.data ?? []).length > 0
+                    ? "لا توجد شحنة تطابق البحث/الفلاتر."
+                    : "لا توجد شحنات بعد — أضف أول شحنة من تبويب «شحنة جديدة»."
+                }
+                columns={[
+                  {
+                    key: "customer",
+                    header: "الشركة المشحون لها",
+                    emphasis: "name",
+                    render: (row) => <strong>{row.customer_name || "—"}</strong>,
+                    secondary: (row) =>
+                      `${(row.from_city_name || row.origin) || "—"} ← ${(row.to_city_name || row.destination) || "—"}`,
+                  },
+                  { key: "price", header: "السعر", numeric: true, render: (row) => money(row.price) },
+                  { key: "product", header: "المنتج", text: true, render: (row) => row.product_name || "—" },
+                  {
+                    key: "date",
+                    header: "تاريخ الشحنة",
+                    className: "nowrap",
+                    render: (row) => (row.shipment_date ? fmtDateDMY(row.shipment_date) : "—"),
+                  },
+                  { key: "weight", header: "الوزن", numeric: true, render: (row) => money(row.weight) },
+                  {
+                    key: "actions",
+                    header: "إجراءات",
+                    render: (row) => (
+                      <>
+                        {canEdit && (
+                          <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startEdit(row)}>
+                            تعديل
+                          </Button>
+                        )}{" "}
+                        {canDelete && (
+                          <Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={() => void remove(row)}>
+                            حذف
+                          </Button>
+                        )}
+                      </>
+                    ),
+                  },
+                ]}
+                renderDetailRow={(row) => (
+                  <div className="report-detail-row">
+                    <span>
+                      <span className="muted">الضريبة: </span>
+                      {row.tax_status_display ?? "معفى"}
+                    </span>
+                    <span>
+                      <span className="muted">الحالة: </span>
+                      {statusLabel(String(row.status ?? ""))}
+                    </span>
+                  </div>
+                )}
+              />
               <div className="pager">
                 <Button plain type="button" className="btn btn-sm btn-outline-secondary" disabled={current === 0} onClick={() => setPage(current - 1)}>
                   السابق

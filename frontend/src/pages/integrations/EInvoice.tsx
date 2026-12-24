@@ -17,6 +17,15 @@ interface Settings {
   api_base_url: string;
   device_id: string;
   ready_to_submit: boolean;
+  // حالة الإعداد كما يراها المستخدم: خطوات مسمّاة وما أُنجز منها فعلًا.
+  setup_state: string;
+  setup_state_display: string;
+  setup_steps: { key: string; label: string; done: boolean }[];
+  csid_compliance_issued_at: string | null;
+  csid_production_issued_at: string | null;
+  compliance_check_status: string;
+  compliance_checked_at: string | null;
+  compliance_check_detail: { status?: string; errors?: { code: string; message: string }[]; warnings?: { code: string; message: string }[]; invoice?: string };
 }
 
 interface RecordRow {
@@ -26,6 +35,7 @@ interface RecordRow {
   status: string;
   status_display: string;
   authority_reference: string;
+  authority_status: string;
   last_error: string;
 }
 
@@ -55,6 +65,8 @@ export function EInvoicePage() {
   // قايمة «المرفوضة»: رفض الهيئة يُخزَّن مع الفاتورة وسببه، وتُصلح ثم تُعاد.
   const [onlyRejected, setOnlyRejected] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [checkBusy, setCheckBusy] = useState(false);
+  const [checkResult, setCheckResult] = useState<{ passed: boolean; errors: { code: string; message: string }[]; warnings: { code: string; message: string }[] } | null>(null);
 
   const settings = useLoad<Settings>(async () => apiGet<Settings>(`/integrations/settings/?company=${companyId}`), [companyId, refreshKey]);
   const records = useLoad<RecordRow[]>(
@@ -109,6 +121,67 @@ export function EInvoicePage() {
       setError(err instanceof Error ? err.message : "تعذّر تسجيل الشهادة");
     } finally {
       setCsidBusy(false);
+    }
+  };
+
+  // اختبار الاتصال: طلب توكن فقط — يثبت صحة معرّف العميل والسر والمضيف.
+  const testConnection = async () => {
+    setError(null);
+    setNotice("");
+    setCsidBusy(true);
+    try {
+      const data = await apiPost<{ ok: boolean; detail: string }>(
+        `/integrations/settings/test-connection/?company=${companyId}`,
+        {},
+      );
+      setNotice(data.detail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر اختبار الاتصال");
+    } finally {
+      setCsidBusy(false);
+    }
+  };
+
+  // فحص الامتثال: يُرسل عيّنة فاتورة حقيقية إلى ZATCA في بيئة الاختبار.
+  // لا «تم» بغير PASS من الجهة، والتحذيرات تُعرض كما هي.
+  const runCompliance = async () => {
+    if (!window.confirm("إرسال عيّنة فاتورة إلى ZATCA لفحص الامتثال؟ هذا نداء فعلي على بيئة الاختبار.")) return;
+    setError(null);
+    setCheckResult(null);
+    setCheckBusy(true);
+    try {
+      const data = await apiPost<{ passed: boolean; errors: { code: string; message: string }[]; warnings: { code: string; message: string }[] }>(
+        `/integrations/settings/compliance-check/?company=${companyId}`,
+        {},
+      );
+      setCheckResult(data);
+      setNotice(data.passed ? "اجتازت العيّنة فحص الامتثال." : "لم تجتز العيّنة فحص الامتثال — راجع الرسائل.");
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر فحص الامتثال");
+    } finally {
+      setCheckBusy(false);
+    }
+  };
+
+  // تحديث الحالة: يقرأ الحالة النهائية من الجهة، ولا يفترض نجاحًا.
+  const refreshStatus = async (row: RecordRow) => {
+    setError(null);
+    setNotice("");
+    setBusyId(row.id);
+    try {
+      const data = await apiPost<{ record: RecordRow; submission: { authority_status: string } }>(
+        `/integrations/einvoice-records/${row.id}/refresh-status/`,
+        {},
+      );
+      setNotice(
+        `الفاتورة ${row.invoice_number}: حالة الجهة ${data.record.authority_status || "غير معروفة"} — ${data.record.status_display}.`,
+      );
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر تحديث الحالة");
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -174,6 +247,39 @@ export function EInvoicePage() {
       <PageHeader title="الفاتورة الإلكترونية" subtitle="جاهزية ربط مصر (ETA) والسعودية (ZATCA) — اختياري، وغيابه لا يعطّل الفوترة" />
       <ErrorBox message={error ?? settings.error} />
       {notice && <div className="alert alert-success">{notice}</div>}
+      {current && current.authority !== "none" && (
+        <Card title="حالة الإعداد">
+          <p>
+            <StatusBadge tone={current.setup_state === "ready" ? "green" : current.setup_state === "incomplete" ? "amber" : "grey"}>
+              {current.setup_state_display}
+            </StatusBadge>
+          </p>
+          <ol className="mb-2">
+            {(current.setup_steps ?? []).map((step) => (
+              <li key={step.key}>
+                {step.done ? "✔" : "•"} {step.label}
+              </li>
+            ))}
+          </ol>
+          <p className="muted">
+            «جاهز للإرسال» تعني أن الاعتماد المطلوب محفوظ وخطوات الجهة الإلزامية أُكملت — لا أن فاتورة أُرسلت بنجاح.
+          </p>
+          {current.authority === "eta" && canEditSettings && (
+            <button type="button" className="btn btn-outline-secondary btn-sm" disabled={csidBusy}
+              onClick={() => void testConnection()}>اختبار الاتصال بمصلحة الضرائب</button>
+          )}
+          {current.authority === "zatca" && current.compliance_check_detail?.errors?.length ? (
+            <div className="alert alert-danger mt-2">
+              <strong>أخطاء آخر فحص امتثال:</strong>
+              <ul className="mb-0">
+                {current.compliance_check_detail.errors.map((item, index) => (
+                  <li key={index}>{item.code ? `${item.code}: ` : ""}{item.message}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </Card>
+      )}
       <Card title="إعدادات الربط">
         {current && (
           <form onSubmit={save}>
@@ -252,8 +358,21 @@ export function EInvoicePage() {
                 onClick={() => void registerCsid(true)}>تسجيل شهادة الامتثال</button>
               <button type="button" className="btn btn-outline-secondary" disabled={!canEditSettings || csidBusy}
                 onClick={() => void registerCsid(false)}>تسجيل شهادة الإنتاج</button>
+              <button type="button" className="btn btn-outline-primary ms-2" disabled={!canEditSettings || checkBusy}
+                onClick={() => void runCompliance()}>{checkBusy ? "جارٍ الفحص..." : "فحص امتثال بعيّنة فاتورة"}</button>
             </div>
           </div>
+          {checkResult && (
+            <div className={`alert mt-3 ${checkResult.passed ? "alert-success" : "alert-danger"}`}>
+              {checkResult.passed ? "اجتازت العيّنة الفحص." : "لم تجتز العيّنة الفحص."}
+              {checkResult.errors.length > 0 && (
+                <ul className="mb-0">{checkResult.errors.map((item, index) => <li key={index}>{item.code ? `${item.code}: ` : ""}{item.message}</li>)}</ul>
+              )}
+              {checkResult.warnings.length > 0 && (
+                <ul className="mb-0 text-warning">{checkResult.warnings.map((item, index) => <li key={index}>{item.message}</li>)}</ul>
+              )}
+            </div>
+          )}
         </Card>
       )}
       <Card title="معاينة الحمولة الرسمية / صندوق الصادر">
@@ -280,14 +399,21 @@ export function EInvoicePage() {
           </p>
         ) : (
           <div className="table-wrap"><table className="table">
-            <thead><tr><th>الفاتورة</th><th>الجهة</th><th>الحالة</th><th>مرجع الجهة</th><th>سبب الرفض / آخر خطأ</th><th></th></tr></thead>
+            <thead><tr><th>الفاتورة</th><th>الجهة</th><th>الحالة</th><th>حالة الجهة</th><th>مرجع الجهة</th><th>سبب الرفض / آخر خطأ</th><th></th></tr></thead>
             <tbody>
               {(records.data ?? []).map((r) => (
                 <tr key={r.id}>
                   <td>{r.invoice_number}</td><td>{r.authority.toUpperCase()}</td>
                   <td><StatusBadge tone={STATUS_TONE[r.status] ?? "grey"}>{r.status_display}</StatusBadge></td>
+                  <td>{r.authority_status || "—"}</td>
                   <td>{r.authority_reference || "—"}</td><td>{r.last_error || "—"}</td>
                   <td>
+                    {canManage && r.status !== "not_submitted" && (
+                      <button type="button" className="btn btn-sm btn-outline-secondary me-2" disabled={busyId === r.id}
+                        onClick={() => void refreshStatus(r)}>
+                        {busyId === r.id ? "جارٍ..." : "تحديث الحالة"}
+                      </button>
+                    )}
                     {canManage && r.status === "rejected" && (
                       <button type="button" className="btn btn-sm btn-outline-primary" disabled={busyId === r.id}
                         onClick={() => void resubmit(r)}>

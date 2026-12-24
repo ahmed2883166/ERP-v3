@@ -109,6 +109,17 @@
   padding: 0.3rem 0.5rem;
   font-size: var(--erp-table-product-text-size);
 }
+/* على شاشة ضيقة: خانة الباركود (max-width 11rem) كانت تاخد عرض خلية الصنف
+   كلها فيفضل الاختيار ٤٠px ويبان «ص» بس. تنزل الباركود سطر تحت الاختيار،
+   والاختيار ياخد عرض الخلية كامل. */
+@media (max-width: 1200px) {
+  .invoice-product-control { flex-wrap: wrap; }
+  .invoice-product-control select { flex: 1 1 100%; }
+  .invoice-product-control .invoice-barcode-input {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+}
 .invoice-stock-warning {
   display: inline-flex;
   flex: 0 0 20px;

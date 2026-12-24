@@ -63,6 +63,12 @@ MODULE_META = {
             "icon": "rules",
         },
         {"key": "settlements", "label_ar": "تسويات الالتزامات", "path": "/hr/settlements", "icon": "settle"},
+        {
+            "key": "insurance-settlements",
+            "label_ar": "سداد تأمينات الموظفين",
+            "path": "/hr/insurance-settlements",
+            "icon": "settle",
+        },
         {"key": "recruitment", "label_ar": "التوظيف", "path": "/hr/recruitment", "icon": "users"},
         {"key": "salary-increases", "label_ar": "زيادات الرواتب", "path": "/hr/salary-increases", "icon": "payroll"},
         {"key": "end-of-service", "label_ar": "تسويات نهاية الخدمة", "path": "/hr/end-of-service", "icon": "settle"},

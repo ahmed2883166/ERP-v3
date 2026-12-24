@@ -1917,6 +1917,36 @@ table.table,
 }
 .cell-name { min-width: 9rem; }
 
+/* ---------- ١٢٠٠px وأقل: كثافة أعلى تلقائيًا ----------
+   الشاشة 1024 مع القائمة الجانبية تترك ~666px للجدول. بلا تقليل الحشو
+   والخط يتجاوز مجموع الحدود الدنيا للحاوية فيظهر تمرير أفقي. القاعدة
+   عامة على كل الجداول، ولا تُخفي أي عمود (المعيار يمنع الإخفاء الآلي). */
+@media (max-width: 1200px) {
+  .table { font-size: 0.8rem; }
+  .table thead th {
+    padding: 0.45rem 0.35rem;
+    font-size: 0.72rem;
+  }
+  .table tbody td,
+  .table tfoot td {
+    padding-inline: 0.4rem;
+  }
+  .table td.num, .table th.num,
+  .table td.money, .table th.money,
+  .table td.qty, .table th.qty { padding-inline: 0.35rem; }
+}
+
+@media (max-width: 1100px) {
+  .table { font-size: 0.76rem; }
+  .table thead th { padding: 0.4rem 0.28rem; font-size: 0.7rem; }
+  .table tbody td, .table tfoot td { padding-inline: 0.32rem; }
+  .table td.num, .table th.num,
+  .table td.money, .table th.money,
+  .table td.qty, .table th.qty { padding-inline: 0.3rem; }
+  .table .badge { font-size: 0.68rem; padding: 0.15rem 0.35rem; }
+  .table td .btn-sm { padding: 0.12rem 0.3rem; font-size: 0.72rem; }
+}
+
 /* جدول العروض الواردة جوّه صف تفاصيل RFQs: عمود المورّد أضيق — عرضه الأدنى
    (9rem) هو اللي كان بيحدد أقل عرض للجدول الداخلي، وبالتالي للخارجي. */
 .table--rfq-quotes td.text-cell,

@@ -251,7 +251,12 @@ def _loan_balance_after_cycle(employee_id: int, cycle: PayrollCycle, deducted: D
 
 
 def payslip_rows(
-    cycle: PayrollCycle, *, branch=None, employee_id: int | None = None, include_bank_reference: bool = False
+    cycle: PayrollCycle,
+    *,
+    branch=None,
+    employee_id: int | None = None,
+    department_id: int | None = None,
+    include_bank_reference: bool = False,
 ) -> list[dict]:
     """قسائم دورة: قسيمة لكل نتيجة احتساب، داخل نطاق الفرع المطلوب.
 
@@ -275,6 +280,9 @@ def payslip_rows(
     if branch is not None:
         # نتيجة بلقطة فرع تتبع فرعها، والنتائج القديمة بلا لقطة تتبع فرع الموظف.
         results = results.filter(Q(branch=branch) | Q(branch__isnull=True, employee__branch=branch))
+    if department_id is not None:
+        # فلتر القسم على قسائم نفس الدورة: الطباعة على الفلتر الظاهر على الشاشة.
+        results = results.filter(employee__department_id=department_id)
     if employee_id is not None:
         results = results.filter(employee_id=employee_id)
     rows = []
@@ -372,7 +380,13 @@ def payslip_rows(
     return rows
 
 
-def payslips_payload(cycle: PayrollCycle, *, branch=None, employee_id: int | None = None) -> dict:
+def payslips_payload(
+    cycle: PayrollCycle,
+    *,
+    branch=None,
+    employee_id: int | None = None,
+    department_id: int | None = None,
+) -> dict:
     """حزمة القسائم: بيانات الشركة والدورة + قسيمة لكل موظف."""
     company = cycle.company
     return {
@@ -396,11 +410,11 @@ def payslips_payload(cycle: PayrollCycle, *, branch=None, employee_id: int | Non
             "status_display": cycle.get_status_display(),
         },
         "printed_at": timezone.localtime().strftime("%d/%m/%Y %H:%M"),
-        "payslips": payslip_rows(cycle, branch=branch, employee_id=employee_id),
+        "payslips": payslip_rows(cycle, branch=branch, employee_id=employee_id, department_id=department_id),
     }
 
 
-def bank_transfer_rows(cycle: PayrollCycle, *, branch=None) -> dict:
+def bank_transfer_rows(cycle: PayrollCycle, *, branch=None, department_id=None) -> dict:
     """صفوف التحويل البنكي + المستبعدون وأسبابهم.
 
     المستبعد: من يصرف نقدًا (لا يمر على البنك)، ومن لا رقم حساب له، ومن
@@ -408,7 +422,7 @@ def bank_transfer_rows(cycle: PayrollCycle, *, branch=None) -> dict:
     كل مستبعد يظهر في ورقة «مراجعة» بسببه.
     """
     rows, problems = [], []
-    for payslip in payslip_rows(cycle, branch=branch, include_bank_reference=True):
+    for payslip in payslip_rows(cycle, branch=branch, department_id=department_id, include_bank_reference=True):
         employee = payslip["employee"]
         net = Decimal(payslip["net_value"])
         if employee["payment_method_code"] != "bank":

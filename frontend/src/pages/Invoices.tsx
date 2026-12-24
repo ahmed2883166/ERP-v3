@@ -1508,14 +1508,6 @@ export default function InvoicesPage() {
                       <tr>
                         <td className="invoice-product-cell erp-table-product-cell">
                           <div className="invoice-product-control">
-                            {!narrowLines && (
-                              <BarcodeLineInput
-                                companyId={companyId}
-                                lineIndex={i}
-                                onPick={(picked) => pickProduct(i, String(picked.id))}
-                                onError={setFormError}
-                              />
-                            )}
                             {product && (
                               <ProductThumb
                                 productId={product.id}
@@ -1550,6 +1542,18 @@ export default function InvoicesPage() {
                               </span>
                             )}
                           </div>
+                          {/* على الشاشة الواسعة خانة «باركود / كود» تحت الاختيار
+                              جوه نفس الخلية: جنبه كانت بتسرق عرضه (٩٠px للصنف). */}
+                          {!narrowLines && (
+                            <div className="invoice-product-barcode">
+                              <BarcodeLineInput
+                                companyId={companyId}
+                                lineIndex={i}
+                                onPick={(picked) => pickProduct(i, String(picked.id))}
+                                onError={setFormError}
+                              />
+                            </div>
+                          )}
                           {product && (
                             <div className="invoice-product-meta">
                               {/* على شاشة ضيقة الاختيار بيعرض جزء من الاسم بـ…

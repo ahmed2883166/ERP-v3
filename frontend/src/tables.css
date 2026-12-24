@@ -589,6 +589,29 @@ table.table,
   padding-inline: 0.45rem;
 }
 
+/* ---------- شبكة إكسيل ----------
+   جداول المعاينة التي يراجعها المحاسب في Excel: حدود خفيفة بين الأعمدة
+   وصفوف مضغوطة، فتقرأ الشبكة على الشاشة كما تُقرأ في الملف. الهيدر ثابت
+   أصلًا في .table thead th. اللون من توكنز الثيم لا لون جديد. */
+.table.table--excel thead th,
+.table.table--excel tbody td,
+.table.table--excel tfoot td {
+  border-inline-end: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.table.table--excel thead th:last-child,
+.table.table--excel tbody td:last-child,
+.table.table--excel tfoot td:last-child {
+  border-inline-end: none;
+}
+.table.table--excel tbody td {
+  padding-block: 0.28rem;
+}
+.table.table--excel tfoot td {
+  background: var(--surface-muted);
+  font-weight: 600;
+}
+
 /* ---------- عمود الإجراءات ثابت على الطرف ---------- */
 /* آخر عمود هو أقصى الشمال في RTL: بلا تثبيت يخرج خارج الكارت عند الأعمدة
    الكثيرة فيحتاج المستخدم سحبًا أفقيًا للوصول إلى أهم أزرار الصف. عمود

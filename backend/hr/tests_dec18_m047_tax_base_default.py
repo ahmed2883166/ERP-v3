@@ -50,7 +50,12 @@ class TaxBaseDefaultTests(HrTestBase):
         self.assertTrue(component.affects_taxable_base)
 
     def test_explicit_exemption_is_kept(self):
-        component = self._create_component("ALLOW-EXEMPT", affects_taxable_base=False)
+        # الإعفاء قرار بسند مكتوب (م ١٣) — مش تعطيل علامة فقط.
+        component = self._create_component(
+            "ALLOW-EXEMPT",
+            affects_taxable_base=False,
+            tax_exemption_reference="م ١٣ — بدل يقابل مصروفًا فعليًا بمستندات",
+        )
         self.assertFalse(component.affects_taxable_base)
 
     def test_deduction_and_employer_share_never_taxable(self):
@@ -77,7 +82,11 @@ class TaxBaseDefaultTests(HrTestBase):
 
     def test_default_allowance_enters_taxable_base_and_exempt_one_does_not(self):
         taxable_component = self._create_component("ALLOW-TAX")
-        exempt_component = self._create_component("ALLOW-EXEMPT", affects_taxable_base=False)
+        exempt_component = self._create_component(
+            "ALLOW-EXEMPT",
+            affects_taxable_base=False,
+            tax_exemption_reference="م ١٣ — بدل يقابل مصروفًا فعليًا بمستندات",
+        )
         taxable_employee = self._employee(code="E101", basic="30000")
         exempt_employee = self._employee(code="E102", basic="30000")
         plain_employee = self._employee(code="E103", basic="30000")

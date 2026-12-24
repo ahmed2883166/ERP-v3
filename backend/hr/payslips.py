@@ -586,3 +586,187 @@ def bank_csv(data: dict) -> str:
     for row in data["rows"]:
         writer.writerow(_bank_values(row, amount=_csv_amount(row)))
     return out.getvalue()
+
+
+ALLOWANCE_HEADERS = ["الاسم", "الكود", "الدرجة", "المسمى", "الفرع", "الأساسي قبل", "الأساسي بعد", "الفرق"]
+ALLOWANCE_SKIP_HEADERS = ["الاسم", "الكود", "سبب الاستبعاد"]
+
+
+def salary_increase_workbook(preview: dict, part: str = "rows") -> io.BytesIO:
+    """ملف Excel لمعاينة قرار العلاوة: نفس أرقام الشاشة، بصف إجمالي.
+
+    المحاسب يراجع في Excel (قرار أحمد): الأعمدة الثمانية كما في الجدول،
+    الأرقام بخانتين وبفواصل آلاف، ورقة RTL ورأس مثبّت. `part="excluded"`
+    يخرج ورقة المستبعدين وحدها (الاسم · الكود · السبب) — تصدير مستقل.
+
+    الخلايا النصية تمرّ بـneutralise_formula_cells: اسم موظف يبدأ بـ«=»
+    أو «+» يبقى نصًا ولا يُنفَّذ عند فتح الملف.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    from core.excel import neutralise_formula_cells
+
+    excluded = part == "excluded"
+    headers = ALLOWANCE_SKIP_HEADERS if excluded else ALLOWANCE_HEADERS
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "المستبعدون" if excluded else "اللي هياخدوا"
+    ws.sheet_view.rightToLeft = True
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="9C0006" if excluded else "1F4E79")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    if excluded:
+        for blocker in preview["blockers"]:
+            ws.append([blocker["name"], blocker["code"], blocker["message"]])
+            neutralise_formula_cells(ws[ws.max_row])
+    else:
+        for row in preview["rows"]:
+            ws.append(
+                [
+                    row["name"],
+                    row["code"],
+                    row.get("grade", ""),
+                    row.get("position", ""),
+                    row.get("branch", ""),
+                    float(Decimal(row["previous_salary"])),
+                    float(Decimal(row["new_salary"])),
+                    float(Decimal(row["increase"])),
+                ]
+            )
+            neutralise_formula_cells(ws[ws.max_row])
+            for column in (6, 7, 8):
+                ws.cell(row=ws.max_row, column=column).number_format = "#,##0.00"
+        totals = preview["totals"]
+        ws.append(
+            [
+                "الإجمالي",
+                f"{preview['count']} موظف",
+                "",
+                "",
+                "",
+                float(Decimal(totals["previous"])),
+                float(Decimal(totals["new"])),
+                float(Decimal(totals["increase"])),
+            ]
+        )
+        for cell in ws[ws.max_row]:
+            cell.font = Font(bold=True)
+        for column in (6, 7, 8):
+            ws.cell(row=ws.max_row, column=column).number_format = "#,##0.00"
+
+    widths = (28, 12, 16, 20, 16, 14, 14, 14) if not excluded else (28, 12, 60)
+    for index, width in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(index)].width = width
+    ws.freeze_panes = "A2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+COMPONENT_HEADERS = [
+    "الاسم",
+    "الكود",
+    "الدرجة",
+    "المسمى",
+    "الفرع",
+    "الأساسي",
+    "قيمة البند",
+    "الأثر على الصافي",
+    "الضريبة",
+    "الصافي بعد الضريبة",
+]
+COMPONENT_SKIP_HEADERS = ["الاسم", "الكود", "سبب الاستبعاد"]
+
+
+def component_application_workbook(application, part: str = "rows") -> io.BytesIO:
+    """ملف Excel لتطبيق بند: نفس جدول الشاشة من اللقطة المحفوظة.
+
+    `part="excluded"` يخرج ورقة المستبعدين وحدها. الأرقام بخانتين وفواصل
+    آلاف، الورقة RTL ورأسها مثبّت، والخلايا النصية محيّدة من الصيغ.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    from core.excel import neutralise_formula_cells
+
+    excluded = part == "excluded"
+    # أعمدة الضريبة والصافي تُعرض للكشف المنفصل وحده: بند «مع المرتب» ضريبته
+    # تُحسب داخل الدورة، وورقة تطبيقه ليست مستند صرف.
+    separate = not excluded and application.payout_mode == "separate"
+    headers = COMPONENT_SKIP_HEADERS if excluded else (COMPONENT_HEADERS if separate else COMPONENT_HEADERS[:8])
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "المستبعدون" if excluded else "تطبيق البند"
+    ws.sheet_view.rightToLeft = True
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="9C0006" if excluded else "1F4E79")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    if excluded:
+        for item in application.skipped or []:
+            ws.append([item.get("name", ""), item.get("code", ""), item.get("reason", "")])
+            neutralise_formula_cells(ws[ws.max_row])
+    else:
+        for row in application.rows or []:
+            cells = [
+                row.get("name", ""),
+                row.get("code", ""),
+                row.get("grade", ""),
+                row.get("position", ""),
+                row.get("branch", ""),
+                float(Decimal(row.get("basic_salary") or 0)),
+                float(Decimal(row.get("amount") or 0)),
+                float(Decimal(row.get("impact") or 0)),
+            ]
+            if separate:
+                cells.append(float(Decimal(row.get("tax") or 0)))
+                cells.append(
+                    float(Decimal(row.get("net") if row.get("net") is not None else Decimal(row.get("amount") or 0)))
+                )
+            ws.append(cells)
+            neutralise_formula_cells(ws[ws.max_row])
+            for column in range(6, len(cells) + 1):
+                ws.cell(row=ws.max_row, column=column).number_format = "#,##0.00"
+        total_row = [
+            f"الإجمالي — {application.applied_count} موظف",
+            "",
+            "",
+            "",
+            "",
+            "",
+            float(Decimal(application.total_amount or 0)),
+            float(Decimal(application.total_amount or 0))
+            * (
+                -1
+                if application.component.kind == "deduction"
+                else (0 if application.component.kind == "employer_share" else 1)
+            ),
+        ]
+        if separate:
+            total_row.append(float(Decimal(application.tax_amount or 0)))
+            total_row.append(float(Decimal(application.net_amount or application.total_amount or 0)))
+        ws.append(total_row)
+        for cell in ws[ws.max_row]:
+            cell.font = Font(bold=True)
+        for column in (7, 8):
+            ws.cell(row=ws.max_row, column=column).number_format = "#,##0.00"
+
+    widths = (28, 12, 16, 20, 16, 14, 14, 16) if not excluded else (28, 12, 60)
+    for index, width in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(index)].width = width
+    ws.freeze_panes = "A2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf

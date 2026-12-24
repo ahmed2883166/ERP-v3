@@ -282,9 +282,6 @@ const PayrollComponentsPage = lazy(() =>
 const PayrollComponentFormPage = lazy(() =>
   import("./pages/hr").then((m) => ({ default: m.PayrollComponentFormPage })),
 );
-const BonusTypesPage = lazy(() =>
-  import("./pages/hr").then((m) => ({ default: m.BonusTypesPage })),
-);
 // بند ٧/١: شاشات كانت مبنية بلا مسار — تُفتح بالرابط فلا يجدها المستخدم.
 const ComponentAssignPage = lazy(() =>
   import("./pages/hr").then((m) => ({ default: m.ComponentAssignPage })),
@@ -1314,8 +1311,6 @@ export default function App() {
                   <Route path="/hr/leave/new" element={<LeavePage />} />
                   <Route path="/hr/payroll" element={<PayrollPage />} />
                   <Route path="/hr/payroll/new" element={<PayrollPage />} />
-                  <Route path="/hr/bonus-types" element={<BonusTypesPage />} />
-                  <Route path="/hr/bonus-types/new" element={<BonusTypesPage />} />
                   <Route path="/hr/payroll-components" element={<PayrollComponentsPage />} />
                   <Route
                     path="/hr/payroll-components/new"

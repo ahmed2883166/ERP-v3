@@ -2759,10 +2759,12 @@ export interface PayrollComponent {
   formula?: string;
   default_value?: number;
   affects_taxable_base?: boolean;
+  tax_exemption_reference?: string;
   affects_insurance_base?: boolean;
   used_in_bonus_runs?: boolean;
   pay_during_unpaid_leave?: boolean;
   is_recurring?: boolean;
+  payout_mode?: "payroll" | "separate";
   is_active?: boolean;
   expense_account?: number | null;
   payable_account?: number | null;
@@ -3029,6 +3031,8 @@ export interface PayrollResultLine {
   kind_snapshot: string;
   amount: number;
   display_only?: boolean;
+  /** مصدر السطر جزاء (خصم) — يُلغى من الدورة ويبقى في سجل الجزاء. */
+  disciplinary?: number | null;
   calculation_snapshot?: Record<string, unknown>;
 }
 

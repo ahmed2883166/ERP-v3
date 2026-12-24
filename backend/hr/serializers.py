@@ -14,6 +14,7 @@ from permissions.services import user_has_permission_in_request
 
 from .models import (
     AttendanceRecord,
+    DeductionRule,
     Department,
     Employee,
     EmployeeBonus,
@@ -49,8 +50,10 @@ from .models import (
     RecruitmentInterview,
     RecruitmentOffer,
     RecruitmentRequest,
+    ComponentApplication,
     SalaryIncreaseDecision,
     SalaryIncreaseLine,
+    SalaryIncreaseSkip,
     TaxTable,
     TaxTableVersion,
 )
@@ -439,9 +442,11 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             "formula",
             "default_value",
             "affects_taxable_base",
+            "tax_exemption_reference",
             "affects_insurance_base",
             "pay_during_unpaid_leave",
             "is_recurring",
+            "payout_mode",
             "is_active",
             "expense_account",
             "payable_account",
@@ -487,8 +492,43 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
         if kind_value == PayrollComponent.Kind.EARNING:
             if instance is None and "affects_taxable_base" not in attrs:
                 attrs["affects_taxable_base"] = True
-        elif "affects_taxable_base" in attrs or getattr(instance, "affects_taxable_base", False):
+        else:
+            # استقطاع أو حصة صاحب عمل — على الإنشاء والتعديل معًا: افتراضي
+            # العمود صار «خاضع» (للإعفاء بلا سند)، وإنشاء استقطاع بلا إرسال
+            # العلم كان يورّث «خاضع» فيدخل الوعاء الضريبي. الشرط القديم
+            # («المفتاح موجود أو القيمة الحالية True») لا يتحقق عند الإنشاء
+            # لأن attrs خالٍ وinstance = None.
             attrs["affects_taxable_base"] = False
+        # قفل بنود النظام أولًا: تعديل النوع أو الكود أو الطريقة على بند نظامي
+        # يُرفض بحقل الحقل نفسه، قبل أي فحص آخر — وإلا سبقه خطأ حقل تاني
+        # (سند الإعفاء) فيضيع السبب الحقيقي على المستخدم.
+        if instance is not None and instance.method in self.SYSTEM_METHODS:
+            for field in ("code", "kind", "method"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError(
+                        {
+                            field: "بند مرتبط بالنظام: لا يمكن تغيير الكود أو النوع أو "
+                            "طريقة الحساب — عدّل الاسم أو القيمة أو الحسابات أو الحالة."
+                        }
+                    )
+        # إعفاء بلا سند مرفوض (قرار أحمد ٢٤/١٢/٢٠٢٦): المادة (٩) من قانون
+        # ٩١/٢٠٠٥ تخضع كل المستحقات أيًا كانت مسمياتها، والمادة (١٣) هي
+        # الاستثناء — فتعطيل العلم بلا مادة أو بند أو سبب مكتوب لا يُحفظ.
+        taxable_value = attrs.get("affects_taxable_base", getattr(instance, "affects_taxable_base", True))
+        reference_value = str(
+            attrs.get("tax_exemption_reference", getattr(instance, "tax_exemption_reference", "")) or ""
+        ).strip()
+        if kind_value == PayrollComponent.Kind.EARNING and not taxable_value and not reference_value:
+            raise serializers.ValidationError(
+                {
+                    "tax_exemption_reference": (
+                        "الإعفاء من ضريبة المرتبات يحتاج سندًا مكتوبًا (مادة/بند/سبب). "
+                        "اترك البند خاضعًا للضريبة، أو اكتب السند الذي يعفيه."
+                    )
+                }
+            )
+        if taxable_value:
+            attrs["tax_exemption_reference"] = ""
         required_kind = self.METHOD_KINDS.get(method_value)
         if required_kind is not None and kind_value != required_kind:
             raise serializers.ValidationError(
@@ -502,15 +542,6 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
                 raise serializers.ValidationError(
                     {"code": f"الكود «{code_value}» محجوز لمحرك احتساب المرتبات؛ اختر كودًا آخر."}
                 )
-        if instance is not None and instance.method in self.SYSTEM_METHODS:
-            for field in ("code", "kind", "method"):
-                if field in attrs and attrs[field] != getattr(instance, field):
-                    raise serializers.ValidationError(
-                        {
-                            field: "بند مرتبط بالنظام: لا يمكن تغيير الكود أو النوع أو "
-                            "طريقة الحساب — عدّل الاسم أو القيمة أو الحسابات أو الحالة."
-                        }
-                    )
         # كل بند مرتبط بحساب من دليل الحسابات: الاستحقاق على حساب مصروف،
         # والاستقطاع على حساب التزام، وحصة صاحب العمل تحتاج الاثنين.
         kind = attrs.get("kind", getattr(instance, "kind", None))
@@ -1583,6 +1614,50 @@ class EmployeeBonusSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         return attrs
 
 
+class DeductionRuleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    component_code = serializers.CharField(source="component.code", read_only=True)
+    component_name = serializers.CharField(source="component.name_ar", read_only=True)
+
+    class Meta:
+        model = DeductionRule
+        fields = [
+            "id",
+            "company",
+            "component",
+            "component_code",
+            "component_name",
+            "name_ar",
+            "source",
+            "method",
+            "value",
+            "is_system",
+            "insured_only",
+            "contract_type",
+            "department",
+            "grade",
+            "position",
+            "branch",
+            "is_active",
+        ]
+        read_only_fields = ["company"]
+
+    def validate(self, attrs):
+        component = attrs.get("component") or getattr(self.instance, "component", None)
+        if component is not None and component.kind != PayrollComponent.Kind.DEDUCTION:
+            raise serializers.ValidationError({"component": "قاعدة الاستقطاع تُبنى على بند من نوع «استقطاع موظف» فقط."})
+        source = attrs.get("source", getattr(self.instance, "source", "manual"))
+        is_system = attrs.get("is_system", getattr(self.instance, "is_system", False))
+        if is_system and source != "auto":
+            raise serializers.ValidationError({"source": "القاعدة النظامية تلقائية بالضرورة."})
+        # القاعدة النظامية لا تُوقف: تأمينات/ضريبة/قسط سلفة تُحسب دايمًا، وإيقافها
+        # يخرّب حسابًا قانونيًا. الإيقاف يخص القواعد اليدوية وحدها.
+        if is_system and attrs.get("is_active") is False:
+            raise serializers.ValidationError(
+                {"is_active": "القاعدة النظامية لا تُوقف — التأمينات والضريبة وقسط السلفة تُحسب دائمًا."}
+            )
+        return attrs
+
+
 class EmployeeDisciplinarySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = EmployeeDisciplinary
@@ -1749,8 +1824,65 @@ class SalaryIncreaseLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         read_only_fields = fields
 
 
+class ComponentApplicationSerializer(serializers.ModelSerializer):
+    """مستند تطبيق بند: البند والشهر والعدد والإجمالي والمستبعدين."""
+
+    component_name = serializers.CharField(source="component.name_ar", read_only=True)
+    component_kind = serializers.CharField(source="component.kind", read_only=True)
+    period_label = serializers.CharField(read_only=True)
+    created_by_name = serializers.CharField(source="created_by.full_name_ar", read_only=True, default="")
+
+    class Meta:
+        model = ComponentApplication
+        fields = [
+            "id",
+            "component",
+            "component_name",
+            "component_kind",
+            "year",
+            "month",
+            "period_label",
+            "mode",
+            "value",
+            "scope",
+            "department",
+            "grade",
+            "position",
+            "branch",
+            "contract_type",
+            "effective_from",
+            "effective_to",
+            "payout_mode",
+            "status",
+            "payment_transaction",
+            "payment_reversal_transaction",
+            "paid_at",
+            "applied_count",
+            "total_amount",
+            "tax_amount",
+            "net_amount",
+            "tax_journal",
+            "rows",
+            "skipped",
+            "created_by",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class SalaryIncreaseSkipSerializer(serializers.ModelSerializer):
+    """موظف استُثني من التطبيق: الاسم والكود لقطة وقت التطبيق."""
+
+    class Meta:
+        model = SalaryIncreaseSkip
+        fields = ["id", "decision", "employee", "code", "name", "reason"]
+        read_only_fields = fields
+
+
 class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
     lines = SalaryIncreaseLineSerializer(many=True, read_only=True)
+    skips = SalaryIncreaseSkipSerializer(many=True, read_only=True)
     effective_date = serializers.DateField(read_only=True)
 
     class Meta:
@@ -1781,6 +1913,7 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "applied_by",
             "applied_at",
             "lines",
+            "skips",
             "created_at",
         ]
         read_only_fields = [

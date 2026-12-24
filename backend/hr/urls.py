@@ -19,6 +19,7 @@ from .views import (
     EmployeeBonusViewSet,
     EmployeeComponentViewSet,
     EmployeeContractViewSet,
+    DeductionRuleViewSet,
     EmployeeDisciplinaryViewSet,
     EmployeeLoanViewSet,
     EmployeeSalaryHistoryViewSet,
@@ -53,6 +54,7 @@ router.register("leave-requests", LeaveRequestViewSet)
 router.register("employee-loans", EmployeeLoanViewSet)
 router.register("employee-bonuses", EmployeeBonusViewSet)
 router.register("employee-disciplinary", EmployeeDisciplinaryViewSet)
+router.register("deduction-rules", DeductionRuleViewSet)
 router.register("tax-tables", TaxTableViewSet)
 router.register("tax-table-versions", TaxTableVersionViewSet)
 router.register("payroll-rule-sets", PayrollRuleSetViewSet)

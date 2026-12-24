@@ -8382,6 +8382,69 @@ def _period_month_slices(period_start, period_end, date_from, date_to):
     return slices
 
 
+def _component_sheet_tax_rows(company, date_from, date_to, branch=None):
+    """صفوف ضريبة الكشوف المنفصلة داخل الفترة — مصدر ثانٍ للإقرار.
+
+    الكشف المنفصل مستند مستقل لا دورة مرتبات، فسطور نتائجه لا وجود لها؛
+    بلا هذا المصدر تختفي ضريبة الحوافز المصروفة بكشف منفصل من الإقرار
+    الشهري بينما هي دخل مرتبات خاضع (المادة ٩ — قانون ٩١/٢٠٠٥).
+    """
+    from hr.models import ComponentApplication
+
+    out = []
+    applications = (
+        ComponentApplication.objects.filter(
+            company=company,
+            payout_mode="separate",
+            tax_amount__gt=0,
+        )
+        .select_related("component", "created_by")
+        .order_by("year", "month", "pk")
+    )
+    for application in applications:
+        month_start = application.period_start
+        month_end = application.period_end
+        if month_end < date_from or month_start > date_to:
+            continue
+        for row in application.rows or []:
+            employee_branch = row.get("branch_id")
+            if branch is not None and employee_branch is not None and employee_branch != branch.pk:
+                continue
+            tax = Decimal(str(row.get("tax") or 0))
+            if tax <= 0:
+                continue
+            gross = Decimal(str(row.get("amount") or 0))
+            net = Decimal(str(row.get("net") if row.get("net") is not None else gross - tax))
+            out.append(
+                {
+                    "employee_id": row.get("employee"),
+                    "row": {
+                        "employee_code": row.get("code", ""),
+                        "employee_name": row.get("name", ""),
+                        "cycle_id": None,
+                        "cycle_status": "separate_sheet",
+                        "posted": application.status == "paid",
+                        "month": month_start.strftime("%Y-%m"),
+                        "period_start": str(month_start),
+                        "period_end": str(month_end),
+                        "tax_version": _tax_version_label(company.country, month_end),
+                        "gross": _money(gross),
+                        "tax_settlement": _money(Decimal("0")),
+                        "reversal": False,
+                        "taxable_base": _money(Decimal(str(row.get("taxable") or 0))),
+                        "tax": _money(tax),
+                        "bonus_tax": _money(Decimal("0")),
+                        "net_pay": _money(net),
+                        # مصدر الصف: كشف منفصل — الشاشة تميّزه عن صفوف الدورات.
+                        "source": "component_sheet",
+                        "sheet_id": application.pk,
+                        "component_name": application.component.name_ar,
+                    },
+                }
+            )
+    return out
+
+
 def payroll_tax(company, date_from, date_to, branch=None) -> dict:
     """تقرير ضريبة كسب العمل — من سطور الضريبة المخزنة في دورات معتمدة.
 
@@ -8487,6 +8550,19 @@ def payroll_tax(company, date_from, date_to, branch=None) -> dict:
                             "net_pay": _money(row_net),
                         }
                     )
+        # كشوف البنود المنفصلة: طريقة دفع لا إعفاء — ضريبتها دخل مرتبات
+        # ويجب أن تظهر في الإقرار كما تظهر ضريبة الدورات.
+        for application in _component_sheet_tax_rows(company, date_from, date_to, branch):
+            rows.append(application["row"])
+            totals["gross"] += Decimal(application["row"]["gross"])
+            totals["tax"] += Decimal(application["row"]["tax"])
+            if application["row"]["posted"]:
+                totals["tax_posted"] += Decimal(application["row"]["tax"])
+            else:
+                totals["tax_unposted"] += Decimal(application["row"]["tax"])
+            totals["net_pay"] += Decimal(application["row"]["net_pay"])
+            totals["taxable_base"] += Decimal(application["row"]["taxable_base"] or "0")
+            employees_seen.add(application["employee_id"])
     ledger_tax = _payroll_ledger_movement(company, "2110", date_from, date_to)
     return {
         "company": company.id,

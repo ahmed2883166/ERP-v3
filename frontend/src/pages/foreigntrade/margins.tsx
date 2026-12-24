@@ -440,7 +440,7 @@ export function ShipmentCostPaymentsPage() {
     {
       key: "supplier_name",
       header: "شركة الشحن / المورّد",
-      width: "14rem",
+      width: "12rem",
       text: true,
       render: (row) => textCell(row.supplier_name),
     },

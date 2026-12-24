@@ -282,6 +282,19 @@ function cellContent<T>(column: DataTableColumn<T>, row: T): ReactNode {
     if ((column.text || column.wrap) && typeof primary === "string") {
       return <span className="cell-text">{primary}</span>;
     }
+    /* أي عمود نصي (حتى بلا تلميح text) له حد أدنى حقيقي للعرض: بدونه
+       ينضغط العمود إلى صفر حين يتجاوز مجموع الأعمدة الرقمية عرض الحاوية،
+       فيلتف الاسم حرفًا في كل سطر ويطول الصف بطول الشاشة (أنواع العمولات). */
+    if (
+      !isNumeric(column) &&
+      column.emphasis !== "total" &&
+      !column.date &&
+      !isDateKey(column.key) &&
+      !isCodeKey(column.key) &&
+      typeof primary === "string"
+    ) {
+      return <span className="cell-text cell-text--plain">{primary}</span>;
+    }
     return primary;
   }
   const secondary = column.secondary?.(row);

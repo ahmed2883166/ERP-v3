@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, Fragment } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { availableByProduct, stockWarning } from "../invoiceStock";
 import { Link, useMatch, useNavigate } from "react-router-dom";
@@ -1924,7 +1924,7 @@ export default function InvoicesPage() {
                           key: "actions",
                           header: "إجراءات",
                           width: "12rem",
-                          render: (inv: (typeof invoices.data)[number]) => (
+                          render: (inv: NonNullable<typeof invoices.data>[number]) => (
                                             <RowActions
                                               compact
                                               primary={

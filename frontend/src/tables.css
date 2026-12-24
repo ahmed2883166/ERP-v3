@@ -1984,3 +1984,10 @@ table.table,
   line-height: 1.5;
   color: var(--text);
 }
+
+/* عمود الهوية (اسم/كود): عرض أقصى ثابت ويلتف. بلا سقف، العمود المرن
+   بياخد المساحة الفاضية كلها فيتوسّع الجدول ويخرج عن الحاوية عند 1024. */
+.table td.name,
+.table th.name { max-width: 12rem; }
+.table td.name .cell-name__primary,
+.table td.name .cell-name__secondary { max-width: 12rem; }

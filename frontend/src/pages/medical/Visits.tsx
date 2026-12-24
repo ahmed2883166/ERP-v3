@@ -338,15 +338,25 @@ export default function VisitsPage() {
           <DataTable
             columns={[
               { key: "c1", header: "رقم الزيارة", render: (v) => docNumber(v) },
-              { key: "c2", header: "المريض", render: (v) => v.patient_name || (v.patient != null ? `#${v.patient}` : "—") },
-              { key: "c3", header: "الطبيب", render: (v) => v.doctor_name || (v.doctor != null ? `#${v.doctor}` : "—") },
+              {
+                // «الطبيب» و«التشخيص» نزلوا سطرًا ثانويًا تحت اسم المريض:
+                // عمودان كانا يخرجان الجدول عن الحاوية عند 1024.
+                key: "c2",
+                header: "المريض",
+                emphasis: "name",
+                render: (v) => v.patient_name || (v.patient != null ? `#${v.patient}` : "—"),
+                secondary: (v) =>
+                  [v.doctor_name || (v.doctor != null ? `#${v.doctor}` : null), v.diagnosis]
+                    .filter(Boolean)
+                    .join(" · ") || "—",
+              },
               {
                 key: "c4",
                 header: "التاريخ",
                 className: "nowrap",
                 render: (v) => fmtDateDMY(v.visit_date),
               },
-              { key: "c5", header: "التشخيص", render: (v) => v.diagnosis || "—" },
+
               {
                 key: "c6",
                 header: "الحالة",

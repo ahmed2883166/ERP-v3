@@ -863,7 +863,40 @@ class PayrollComponentViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVi
         "update": ("hr", "edit"),
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
+        "tax_exempt_review": HR_PAYROLL_READ,
     }
+
+    @action(detail=False, methods=["get"], url_path="tax-exempt-review")
+    def tax_exempt_review(self, request):
+        """بنود استحقاق غير خاضعة للضريبة وبلا سند إعفاء — تُعرض للعين.
+
+        migration 0055 بتصحّح الافتراضي للأمام ولا تعيد كتابة صفوف قائمة
+        (مفيش backfill: الدورات المحسوبة والمصروفة تفضل كما هي). فالصفوف
+        القديمة اللي اتولدت بـFalse بلا سند تفضل معفاة، ولازم تظهر للمحاسب
+        بدل ما تفضل مدفونة وتنقص وعاء الضريبة بصمت.
+        """
+        company = self.get_company()
+        if company is None:
+            return Response({"count": 0, "components": []})
+        queryset = (
+            PayrollComponent.objects.filter(
+                company=company,
+                kind=PayrollComponent.Kind.EARNING,
+                affects_taxable_base=False,
+            )
+            .exclude(tax_exemption_reference__gt="")
+            .order_by("code")
+        )
+        rows = [
+            {
+                "id": component.pk,
+                "code": component.code,
+                "name_ar": component.name_ar,
+                "is_active": component.is_active,
+            }
+            for component in queryset
+        ]
+        return Response({"count": len(rows), "components": rows})
 
     def _assert_company_wide(self, verb):
         """بنود المرتبات إعداد على مستوى الشركة كلها — لا يعدّلها دور فرعي."""

@@ -393,6 +393,12 @@ function pick(url: string, init?: RequestInit): unknown {
   if (url.includes("/employee-components/apply/")) return APPLIED_SEPARATE;
   if (url.includes("/treasury/accounts/")) return TREASURY_ACCOUNTS;
   if (url.includes("/employee-components/applications")) return APPLICATIONS;
+  if (url.includes("/hr/payroll-components/tax-exempt-review")) {
+    return {
+      count: 1,
+      components: [{ id: 4, code: "INC-OLD", name_ar: "بدل سكن قديم", is_active: true }],
+    };
+  }
   if (url.includes("/hr/payroll-components/")) return COMPONENTS;
   if (url.includes("/hr/deduction-rules/")) return [];
   if (url.includes("/apply/")) return DECISIONS[0];

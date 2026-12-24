@@ -656,6 +656,29 @@ class ComponentApplyTests(TestCase):
             Decimal("0"),
         )
 
+    # 30
+    def test_tax_exempt_review_lists_legacy_exempt_components(self):
+        """صفوف قديمة معفاة بلا سند تظهر للعين — مفيش backfill، فالتحذير هو الحماية."""
+        legacy = make_component(self.company, code="APP-LEGACY", name="بدل قديم معفى")
+        # صف قديم سبق الإصلاح: يُكتب بـupdate عشان يتجاوز حارس save().
+        PayrollComponent.objects.filter(pk=legacy.pk).update(affects_taxable_base=False)
+        documented = make_component(self.company, code="APP-DOC", name="بدل معفى بسند")
+        PayrollComponent.objects.filter(pk=documented.pk).update(
+            affects_taxable_base=False,
+            tax_exemption_reference="م ١٣ — بدل انتقال بمستندات",
+        )
+        taxable = make_component(self.company, code="APP-TAXED", name="بدل خاضع")
+
+        response = self.client.get("/api/hr/payroll-components/tax-exempt-review/")
+
+        self.assertEqual(response.status_code, 200, response.content)
+        body = response.json()
+        codes = [item["code"] for item in body["components"]]
+        self.assertIn("APP-LEGACY", codes)
+        self.assertNotIn("APP-DOC", codes)
+        self.assertNotIn("APP-TAXED", codes)
+        self.assertEqual(body["count"], len(codes))
+
     # 29
     def test_tax_report_shows_the_separate_sheet(self):
         """الإقرار الشهري يقرأ الدورات وحدها؛ الكشف المنفصل له مسار فيه."""

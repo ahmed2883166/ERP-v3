@@ -352,7 +352,13 @@ export default function SalaryIncreasesPage() {
               </select></label>
             {applyMode === "standalone" && (
               <label className="field"><span>اسم البند المستقل *</span>
-                <input value={componentName} onChange={(e) => { setComponentName(e.target.value); setPreview(null); }} required placeholder="مثال: علاوة غلاء معيشة" /></label>
+                <input value={componentName} onChange={(e) => { setComponentName(e.target.value); setPreview(null); }} required placeholder="مثال: علاوة غلاء معيشة" />
+                <small className="muted">
+                  البند المستقل <strong>خاضع لضريبة المرتبات</strong> ويُضاف لوعاء الموظف
+                  شهريًا (م ٩ — قانون ٩١/٢٠٠٥: كل المستحقات أيًا كانت مسمياتها). الإعفاء
+                  يحتاج سندًا مكتوبًا ويُضبط من شاشة «تعريف البنود».
+                </small>
+              </label>
             )}
             <label className="field"><span>الدرجة الوظيفية</span>
               <select value={grade} onChange={(e) => { setGrade(e.target.value); setPreview(null); }}>

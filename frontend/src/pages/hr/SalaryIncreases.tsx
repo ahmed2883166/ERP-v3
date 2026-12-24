@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee } from "../../api";
 import { useAuth } from "../../auth";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { usePermissions } from "../../permissions";
 import {
   Card,
@@ -131,7 +132,7 @@ export default function SalaryIncreasesPage() {
   const [componentName, setComponentName] = useState("");
   const [grade, setGrade] = useState("");
   const [position, setPosition] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch, defaultBranch] = useDefaultBranch();
   const [contractType, setContractType] = useState("");
   const [department, setDepartment] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
@@ -219,7 +220,7 @@ export default function SalaryIncreasesPage() {
         effective_month: Number(month),
       });
       setTitle(""); setValue(""); setSelected([]); setExcluded([]); setPreview(null);
-      setComponentName(""); setGrade(""); setPosition(""); setBranch("");
+      setComponentName(""); setGrade(""); setPosition(""); setBranch(defaultBranch);
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/hr/salary-increases");
     });

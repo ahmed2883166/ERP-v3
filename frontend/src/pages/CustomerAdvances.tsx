@@ -81,6 +81,9 @@ export default function CustomerAdvancesPage() {
   const [ledgerAccount, setLedgerAccount] = useState("");
   const [advanceDate, setAdvanceDate] = useState(today());
   const [amount, setAmount] = useState("");
+  // نسبة ضريبة المخرجات على المقبوض: تُستحق يوم القبض لا يوم الفاتورة،
+  // فتُرسل مع الدفعة ويُقسَّم قيد القبض بين 2140 و2100 في الخادم.
+  const [taxRate, setTaxRate] = useState("");
   const [notes, setNotes] = useState("");
   // مدة الخدمة (اختيارية، معًا أو فارغتين): تولّد جدول إطفاء شهري في الخادم.
   const [serviceStartDate, setServiceStartDate] = useState("");
@@ -145,6 +148,8 @@ export default function CustomerAdvancesPage() {
     if (!branch) return setFormError("اختر الفرع.");
     if (!treasuryAccount) return setFormError("اختر حساب الخزينة / البنك.");
     if (!(Number(amount) > 0)) return setFormError("أدخل مبلغًا صحيحًا أكبر من صفر.");
+    if (taxRate && (Number(taxRate) < 0 || Number(taxRate) > 100))
+      return setFormError("نسبة الضريبة يجب أن تكون بين صفر و100.");
     if (Boolean(serviceStartDate) !== Boolean(serviceMonths))
       return setFormError("مدة الخدمة: أدخل تاريخ البداية وعدد الشهور معًا أو اتركهما فارغين.");
     if (serviceMonths && !(Number(serviceMonths) > 0))
@@ -161,6 +166,7 @@ export default function CustomerAdvancesPage() {
         ledger_account: ledgerAccount ? Number(ledgerAccount) : null,
         advance_date: advanceDate,
         amount: Number(amount),
+        tax_rate: taxRate ? Number(taxRate) : 0,
         notes: notes || undefined,
         service_start_date: serviceStartDate || null,
         service_months: serviceMonths ? Number(serviceMonths) : null,
@@ -168,6 +174,7 @@ export default function CustomerAdvancesPage() {
       });
       idempotencyKey.current = crypto.randomUUID();
       setAmount("");
+      setTaxRate("");
       setNotes("");
       setServiceStartDate("");
       setServiceMonths("");
@@ -464,6 +471,21 @@ export default function CustomerAdvancesPage() {
               <label className="field">
                 <span>المبلغ *</span>
                 <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} required />
+              </label>
+              <label className="field">
+                <span>نسبة ضريبة المخرجات %</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="100"
+                  value={taxRate}
+                  onChange={(e) => setTaxRate(e.target.value)}
+                  placeholder="0"
+                />
+                <small className="muted">
+                  المبلغ شامل الضريبة: تُستحق الضريبة يوم القبض وتُعلن في إقرار شهره. اتركه صفرًا لدفعة بلا ضريبة.
+                </small>
               </label>
               <LedgerAccountField
                 label="حساب الدليل (الالتزام)"

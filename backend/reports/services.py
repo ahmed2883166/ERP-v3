@@ -9340,7 +9340,15 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
     contracting = _contracting_tax_totals(company, date_from, date_to, branch=branch)
     medical = _medical_tax_totals(company, date_from, date_to, branch=branch)
     restaurant = _restaurant_tax_totals(company, date_from, date_to, branch=branch)
-    output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"] + restaurant["tax"]
+    # دفعات العملاء المقدمة: ضريبتها استحقت يوم القبض لا يوم الفاتورة، فتُعلن
+    # في إقرار شهر القبض، وتخرج سالبةً من سطرها في شهر التخصيص على الفاتورة
+    # (ضريبة الفاتورة تُعلن هناك) أو الرد — فلا تُعلن مرتين ولا تغيب شهرًا.
+    from retail.services import customer_advance_tax_events
+
+    advances = customer_advance_tax_events(company, date_from, date_to, branch=branch)
+    output_tax = (
+        sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"] + restaurant["tax"] + advances["tax"]
+    )
     # المدخلات من كل مصادرها: فواتير الشراء ناقص مرتجعاتها، زائد ما يُقيَّد
     # على 2100 بلا فاتورة شراء (استيراد · مصروف مقدم خاضع · شهادة باطن).
     other_inputs = _other_input_tax_sources(company, date_from, date_to, branch=branch)
@@ -9379,6 +9387,12 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
             "restaurant_subtotal": _money(restaurant["subtotal"]),
             "restaurant_tax": _money(restaurant["tax"]),
             "restaurant_returns_tax": _money(restaurant["returns_tax"]),
+            # دفعات مقدمة: قبض موجب وتخصيص/رد سالب داخل الشهر.
+            "advance_deposits": advances["advances"],
+            "advance_allocations": advances["allocations"],
+            "advance_refunds": advances["refunds"],
+            "advance_subtotal": _money(advances["subtotal"]),
+            "advance_tax": _money(advances["tax"]),
             "net_output_tax": _money(output_tax),
         },
         "input": {

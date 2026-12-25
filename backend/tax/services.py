@@ -359,6 +359,28 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
         )
         output["total_base"] = str(_to_cents(Decimal(output["total_base"]) + restaurant["subtotal"]))
         output["total_tax"] = str(_to_cents(Decimal(output["total_tax"]) + restaurant["tax"]))
+    # دفعات العملاء المقدمة: ضريبة استحقت يوم القبض، فتظهر سطرًا مستقلًا
+    # كالمستخلصات والفواتير الطبية وطلبات المطعم — وبلا هذا السطر تدخل
+    # الإقرار كـ«حركات أخرى» بأساس صفر، أو تبقى رصيدًا في 2100.
+    from retail.services import customer_advance_tax_events
+
+    advances = customer_advance_tax_events(company, period_start, period_end)
+    if advances["advances"] or advances["allocations"] or advances["refunds"]:
+        output["rows"].append(
+            {
+                "tax_code_id": None,
+                "code": None,
+                "name": "دفعات مقدمة من العملاء",
+                "category": None,
+                "rate": None,
+                "is_recoverable": None,
+                "base": str(_to_cents(advances["subtotal"])),
+                "tax": str(_to_cents(advances["tax"])),
+                "invoices": advances["count"],
+            }
+        )
+        output["total_base"] = str(_to_cents(Decimal(output["total_base"]) + advances["subtotal"]))
+        output["total_tax"] = str(_to_cents(Decimal(output["total_tax"]) + advances["tax"]))
     output_tax = Decimal(output["total_tax"]) - sales_ret["tax"]
     input_tax = purch_split["recoverable"] - purch_ret_split["recoverable"]
     input_nonrec = purch_split["non_recoverable"] - purch_ret_split["non_recoverable"]

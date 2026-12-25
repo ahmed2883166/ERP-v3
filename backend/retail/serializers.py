@@ -3455,6 +3455,8 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "number",
             "advance_date",
             "amount",
+            "tax_rate",
+            "tax_amount",
             "recognized_amount",
             "allocated_amount",
             "refunded_amount",
@@ -3478,6 +3480,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "allocated_amount",
             "refunded_amount",
             "lock_auto_allocation",
+            "tax_amount",
             "status",
             "created_at",
             "recognitions",
@@ -3536,6 +3539,8 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             # ولا شهور، فلا جدول إطفاء يولد ولو أرسلتهما الشاشة.
             service_start_date=validated_data.get("service_start_date"),
             service_months=validated_data.get("service_months"),
+            # نسبة ضريبة المخرجات على المقبوض: تُستحق يوم القبض لا يوم الفاتورة.
+            tax_rate=validated_data.get("tax_rate"),
         )
 
 

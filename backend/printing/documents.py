@@ -964,7 +964,10 @@ def build_owner_settlement(settlement, company, template: str) -> dict:
         {"label": "التاريخ", "value": _date(settlement.settlement_date)},
         {"label": "صاحب العربية", "value": _text(settlement.owner.name if settlement.owner_id else "")},
         {"label": "الحالة", "value": _text(settlement.get_status_display())},
-        {"label": "الخزينة", "value": _text(settlement.treasury_account.name if settlement.treasury_account_id else "")},
+        {
+            "label": "الخزينة",
+            "value": _text(settlement.treasury_account.name if settlement.treasury_account_id else ""),
+        },
     ]
     doc["columns"] = ["البوليصة", "الخط", "المستحق", "احتجاز", "مصروف عليه"]
     doc["numeric_columns"] = [2, 3, 4]

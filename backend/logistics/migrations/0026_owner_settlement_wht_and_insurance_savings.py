@@ -18,9 +18,7 @@ def backfill_withholding_split(apps, schema_editor):
     OwnerSettlement = apps.get_model("logistics", "OwnerSettlement")
     OwnerSettlementLine = apps.get_model("logistics", "OwnerSettlementLine")
     for settlement in OwnerSettlement.objects.all().only("pk", "withholding_total").iterator():
-        lines = list(
-            OwnerSettlementLine.objects.filter(settlement_id=settlement.pk).select_related("waybill")
-        )
+        lines = list(OwnerSettlementLine.objects.filter(settlement_id=settlement.pk).select_related("waybill"))
         insurance = Decimal("0")
         savings = Decimal("0")
         if not lines:
@@ -31,51 +29,59 @@ def backfill_withholding_split(apps, schema_editor):
                     savings += line.withholding or Decimal("0")
                 else:
                     insurance += line.withholding or Decimal("0")
-        OwnerSettlement.objects.filter(pk=settlement.pk).update(
-            insurance_total=insurance, savings_total=savings
-        )
+        OwnerSettlement.objects.filter(pk=settlement.pk).update(insurance_total=insurance, savings_total=savings)
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0041_owner_settlement_wht_and_insurance_savings'),
-        ('core', '0033_company_fiscal_year_start_month'),
-        ('logistics', '0025_transportinvoiceadjustment_calc_type_and_more'),
-        ('partners', '0005_customer_opening_date_supplier_opening_date'),
-        ('treasury', '0017_treasurytransfer_from_amount_and_more'),
+        ("accounting", "0041_owner_settlement_wht_and_insurance_savings"),
+        ("core", "0033_company_fiscal_year_start_month"),
+        ("logistics", "0025_transportinvoiceadjustment_calc_type_and_more"),
+        ("partners", "0005_customer_opening_date_supplier_opening_date"),
+        ("treasury", "0017_treasurytransfer_from_amount_and_more"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='ownersettlement',
-            name='insurance_total',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='تأمين محتجَز'),
+            model_name="ownersettlement",
+            name="insurance_total",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="تأمين محتجَز"
+            ),
         ),
         migrations.AddField(
-            model_name='ownersettlement',
-            name='savings_total',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='ادخار محتجَز'),
+            model_name="ownersettlement",
+            name="savings_total",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="ادخار محتجَز"
+            ),
         ),
         migrations.AddField(
-            model_name='ownersettlement',
-            name='wht_amount',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='خصم المنبع'),
+            model_name="ownersettlement",
+            name="wht_amount",
+            field=models.DecimalField(decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="خصم المنبع"),
         ),
         migrations.AddField(
-            model_name='ownersettlement',
-            name='wht_base',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=14, verbose_name='أساس خصم المنبع'),
+            model_name="ownersettlement",
+            name="wht_base",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=14, verbose_name="أساس خصم المنبع"
+            ),
         ),
         migrations.AddField(
-            model_name='ownersettlement',
-            name='wht_rate',
-            field=models.DecimalField(decimal_places=2, default=Decimal('0'), max_digits=5, verbose_name='نسبة خصم المنبع %'),
+            model_name="ownersettlement",
+            name="wht_rate",
+            field=models.DecimalField(
+                decimal_places=2, default=Decimal("0"), max_digits=5, verbose_name="نسبة خصم المنبع %"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='ownersettlement',
-            constraint=models.CheckConstraint(condition=models.Q(('wht_rate__gte', 0), ('wht_rate__lte', 100)), name='ck_owner_settlement_wht_rate_range'),
+            model_name="ownersettlement",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("wht_rate__gte", 0), ("wht_rate__lte", 100)),
+                name="ck_owner_settlement_wht_rate_range",
+            ),
         ),
         migrations.RunPython(backfill_withholding_split, migrations.RunPython.noop),
     ]

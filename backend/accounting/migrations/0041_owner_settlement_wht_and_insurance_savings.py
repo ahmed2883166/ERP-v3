@@ -39,36 +39,70 @@ def bind_owner_holding_accounts(apps, schema_editor):
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0040_journalline_partner'),
-        ('core', '0033_company_fiscal_year_start_month'),
+        ("accounting", "0040_journalline_partner"),
+        ("core", "0033_company_fiscal_year_start_month"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='accountingsettings',
-            name='owner_insurance_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_owner_insurance', to='accounting.chartofaccount', verbose_name='حساب تأمين أصحاب العربيات المحتجَز'),
+            model_name="accountingsettings",
+            name="owner_insurance_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_owner_insurance",
+                to="accounting.chartofaccount",
+                verbose_name="حساب تأمين أصحاب العربيات المحتجَز",
+            ),
         ),
         migrations.AddField(
-            model_name='accountingsettings',
-            name='owner_savings_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_owner_savings', to='accounting.chartofaccount', verbose_name='حساب ادخار أصحاب العربيات المحتجَز'),
+            model_name="accountingsettings",
+            name="owner_savings_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_owner_savings",
+                to="accounting.chartofaccount",
+                verbose_name="حساب ادخار أصحاب العربيات المحتجَز",
+            ),
         ),
         migrations.AddField(
-            model_name='accountingsettings',
-            name='owner_wht_account',
-            field=models.ForeignKey(blank=True, help_text='التزام خصم المنبع المحتجز من مستحقات أصحاب العربيات — اجعله 2130 ليدخل تقرير وتسوية خصم المنبع.', null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_owner_wht', to='accounting.chartofaccount', verbose_name='حساب خصم منبع أصحاب العربيات'),
+            model_name="accountingsettings",
+            name="owner_wht_account",
+            field=models.ForeignKey(
+                blank=True,
+                help_text="التزام خصم المنبع المحتجز من مستحقات أصحاب العربيات — اجعله 2130 ليدخل تقرير وتسوية خصم المنبع.",
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_owner_wht",
+                to="accounting.chartofaccount",
+                verbose_name="حساب خصم منبع أصحاب العربيات",
+            ),
         ),
         migrations.AddField(
-            model_name='accountingsettings',
-            name='owner_wht_rate',
-            field=models.DecimalField(decimal_places=2, default=Decimal('1'), help_text='تُحتجز من إجمالي مستحق صاحب العربية في التسوية وتُقيَّد على حساب خصم منبع أصحاب العربيات.', max_digits=5, validators=[django.core.validators.MinValueValidator(Decimal('0')), django.core.validators.MaxValueValidator(Decimal('100'))], verbose_name='نسبة خصم المنبع على أصحاب العربيات (%)'),
+            model_name="accountingsettings",
+            name="owner_wht_rate",
+            field=models.DecimalField(
+                decimal_places=2,
+                default=Decimal("1"),
+                help_text="تُحتجز من إجمالي مستحق صاحب العربية في التسوية وتُقيَّد على حساب خصم منبع أصحاب العربيات.",
+                max_digits=5,
+                validators=[
+                    django.core.validators.MinValueValidator(Decimal("0")),
+                    django.core.validators.MaxValueValidator(Decimal("100")),
+                ],
+                verbose_name="نسبة خصم المنبع على أصحاب العربيات (%)",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='accountingsettings',
-            constraint=models.CheckConstraint(condition=models.Q(('owner_wht_rate__gte', 0), ('owner_wht_rate__lte', 100)), name='ck_accounting_settings_owner_wht_rate_range'),
+            model_name="accountingsettings",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("owner_wht_rate__gte", 0), ("owner_wht_rate__lte", 100)),
+                name="ck_accounting_settings_owner_wht_rate_range",
+            ),
         ),
         migrations.RunPython(bind_owner_holding_accounts, migrations.RunPython.noop),
     ]

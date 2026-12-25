@@ -2732,9 +2732,7 @@ def create_owner_settlement(
     # قيمة الخدمة لا على ما تبقّى منها. النسبة من إعدادات الشركة ويمكن
     # تجاوزها للتسوية الواحدة (٠ = بلا خصم)، وتُثبَّت على المستند لأن
     # تغيير النسبة لاحقًا لا يغيّر مستندًا صادرًا.
-    wht_rate_applied = money(
-        accounting_settings(company).owner_wht_rate if wht_rate is None else wht_rate
-    )
+    wht_rate_applied = money(accounting_settings(company).owner_wht_rate if wht_rate is None else wht_rate)
     if wht_rate_applied < 0 or wht_rate_applied > 100:
         raise ValueError("نسبة خصم المنبع يجب أن تكون بين 0 و100.")
     wht_base = money(gross)
@@ -2869,9 +2867,7 @@ def create_owner_settlement(
         # تخفيض تكلفة. يُقيَّد على حسابه المربوط فيدخل تقرير وتسوية خصم
         # المنبع مع بقية ما احتُجز من الغير.
         if wht_amount > 0:
-            journal_lines.append(
-                {"account": linked_account(company, "owner_wht_account"), "credit": wht_amount}
-            )
+            journal_lines.append({"account": linked_account(company, "owner_wht_account"), "credit": wht_amount})
         if cost_credit > 0:
             # مصروف على صاحب العربية دفعناه نحن: خرج من الخزينة على التكلفة
             # فعلًا، فيُسترد من مستحقه ويُخفَّض به المصروف المسجل — لا إيراد

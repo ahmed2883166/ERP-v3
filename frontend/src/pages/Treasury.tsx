@@ -1100,20 +1100,23 @@ export default function TreasuryPage() {
                 header: "من",
                 emphasis: "name",
                 render: (t) => t.from_account_name ?? t.from_account,
-                secondary: (t) => `إلى ${t.to_account_name ?? t.to_account}`,
+                // بند ٥٠: سجل التحويل بين عملتين — المصدر × السعر = المستلم،
+                // والفرق إن وُجد — في السطر الثانوي المخصص للحقول الزايدة.
+                secondary: (t) =>
+                  `إلى ${t.to_account_name ?? t.to_account}` +
+                  (t.exchange_rate
+                    ? // المعادلة معزولة LTR (U+2066/U+2069): بلا العزل يقرأها
+                      // المتصفح من اليمين فيقلب ترتيب المبلغ والسعر.
+                      ` · \u2066${fmtMoney(t.from_amount ?? t.amount)} × ${Number(t.exchange_rate)} = ${fmtMoney(
+                        t.to_amount ?? t.amount,
+                      )}\u2069${Number(t.fx_difference) ? ` · فرق ${fmtMoney(t.fx_difference)}` : ""}`
+                    : ""),
               },
               {
                 key: "c3",
                 header: "المبلغ",
                 numeric: true,
                 render: (t) => fmtMoney(t.amount),
-                // بند ٥٠: سجل التحويل بين عملتين — المصدر والسعر والمستلم والفرق.
-                secondary: (t) =>
-                  t.exchange_rate
-                    ? `${fmtMoney(t.from_amount ?? t.amount)} × ${t.exchange_rate} = ${fmtMoney(
-                        t.to_amount ?? t.amount,
-                      )}${Number(t.fx_difference) ? ` — فرق عملة ${fmtMoney(t.fx_difference)}` : ""}`
-                    : undefined,
               },
               {
                 key: "c4",

@@ -17,7 +17,7 @@ from core.models import Branch, Company, Currency, FiscalYear, Period
 
 from audit.services import log_action
 from core.cache_utils import bump_company_cache_version
-from core.confirmations import budget_overrun_confirmed, negative_treasury_confirmed
+from core.confirmations import budget_overrun_confirmed, coerce_confirm_flag, negative_treasury_confirmed
 from core.posting_dates import assert_not_future
 from core.clock import today as clock_today
 from core.services import next_number
@@ -1476,13 +1476,17 @@ def post_draft_journal(
                 raise ValueError("سعر صرف القيد لا يطابق سطوره — لا يُرحَّل قيد عُدّل سعر صرفه بعد إنشائه. أنشئ قيدًا جديدًا.")
     _assert_reconciliation_period_not_closed(locked.company, locked.entry_date, prepared)
     negative_warnings = _negative_treasury_warnings(locked.company, locked.entry_date, prepared)
-    confirmed = negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
+    # تأكيد صريح فقط: النص "false" ليس تأكيدًا (L-027) — bool("false") = True
+    # كانت تفتح البوابة من أي مسار يمرّر القيمة الخام من الطلب.
+    negative_flag = coerce_confirm_flag(confirm_negative_treasury)
+    confirmed = negative_treasury_confirmed() if negative_flag is None else negative_flag
     if negative_warnings and not confirmed:
         raise NegativeTreasuryConfirmationRequired(negative_warnings)
     _lock_period_month(locked.company, locked.entry_date)
     budget_warnings = _budget_overrun_warnings(locked.company, locked.entry_date, prepared, entry_branch=locked.branch)
-    budget_confirmed = budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
-    if budget_warnings and budget_confirmed and confirm_budget_overrun is None:
+    budget_flag = coerce_confirm_flag(confirm_budget_overrun)
+    budget_confirmed = budget_overrun_confirmed() if budget_flag is None else budget_flag
+    if budget_warnings and budget_confirmed and budget_flag is None:
         # التأكيد جاء من الطلب نفسه (ترويسة/جسم): صلاحية مستقلة عن الترحيل.
         if not _budget_confirm_authorized(locked.company, created_by):
             raise BudgetOverrunConfirmationForbidden(budget_warnings)
@@ -1947,9 +1951,8 @@ def post_journal(
     negative_warnings = []
     if check_negative_treasury:
         negative_warnings = _negative_treasury_warnings(company, entry_date, prepared)
-        confirmed = (
-            negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
-        )
+        negative_flag = coerce_confirm_flag(confirm_negative_treasury)
+        confirmed = negative_treasury_confirmed() if negative_flag is None else negative_flag
         if negative_warnings and not confirmed:
             raise NegativeTreasuryConfirmationRequired(negative_warnings)
 
@@ -1963,10 +1966,9 @@ def post_journal(
         budget_warnings = _budget_overrun_warnings(
             company, entry_date, prepared, fiscal_years=fiscal_years, entry_branch=branch
         )
-        budget_confirmed = (
-            budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
-        )
-        if budget_warnings and budget_confirmed and confirm_budget_overrun is None:
+        budget_flag = coerce_confirm_flag(confirm_budget_overrun)
+        budget_confirmed = budget_overrun_confirmed() if budget_flag is None else budget_flag
+        if budget_warnings and budget_confirmed and budget_flag is None:
             # التأكيد من الطلب نفسه يحتاج `budgets:override` (بند ١٦٥).
             if not _budget_confirm_authorized(company, created_by):
                 raise BudgetOverrunConfirmationForbidden(budget_warnings)

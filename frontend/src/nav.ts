@@ -131,10 +131,8 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/loans",
   "/hr/recruitment",
   "/hr/disciplinary",
-  "/hr/deduction-rules",
   "/hr/salary-increases",
   "/hr/end-of-service",
-  "/hr/bonus-types",
   "/hr/bonus-runs",
   "/hr/business-trips",
   "/hr/annual-ledger",
@@ -477,11 +475,8 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/hr/rules",
             "/hr/payroll-components",
             "/hr/payroll-components/assign",
-            "/hr/deduction-rules",
             "/hr/loans",
             "/hr/leave-policy",
-            // «قواعد الحافز والمكافآت» = شاشة أنواع المكافآت.
-            "/hr/bonus-types",
             // «العلاوات» = شاشة زيادات الرواتب.
             "/hr/salary-increases",
             "/hr/disciplinary",
@@ -495,7 +490,6 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
               [
                 "/hr/payroll-components",
                 "/hr/payroll-components/assign",
-                "/hr/deduction-rules",
               ].includes(m.path),
           },
         ],

@@ -142,6 +142,8 @@ class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "attempts",
             "secondary_status",
             "secondary_error",
+            "remote_status",
+            "remote_error",
             "package",
             "started_at",
             "finished_at",

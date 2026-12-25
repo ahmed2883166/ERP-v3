@@ -42,6 +42,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Postgres.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Backup.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-BackupKeyNote.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-ClientKeys.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Server.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Setup.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-PgReset.ps1")
@@ -1555,6 +1556,33 @@ function Build-ToolkitWindowCore {
     }))
     $note = New-UiLabel -Text ("البرنامج يعمل محليًا على هذا الجهاز، ويمكن لأي جهاز على نفس الشبكة فتحه من عنوان الجهاز.`nلا حاجة لإنترنت. إيقاف البرنامج لا يمسح أي بيانات.") -X 20 -Y 270 -W 620 -H 60 -Size 9 -Color "#555555"
     Add-StackItem -Key 'run' -StackHost $stackRun -Control ($note)
+
+    # مفتاح التشفير وبصمة الجهاز: الاتنين ظاهرين هنا. المفتاح بدونه لا تُفتح
+    # أي نسخة، والبصمة عليها يُصدر الترخيص — وكانا مبثوثين في تبويبات مختلفة.
+    Add-StackItem -Key 'run' -StackHost $stackRun -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "مفتاح التشفير وبصمة الجهاز"))
+    $keyStatusText = ""
+    try { $keyStatusText = Get-OwnerBackupKeyStatusText } catch { $keyStatusText = "مفتاح التشفير: تعذّر فحص المسار." }
+    $script:BackupKeyStatusLabel = New-UiLabel -Text $keyStatusText -X 20 -Y 0 -W 900 -H 44 -Size 9 -Color "#555555"
+    Add-StackItem -Key 'run' -StackHost $stackRun -Control ($script:BackupKeyStatusLabel)
+    Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-UiButton -Text "تصدير مفتاح التشفير إلى ملف" -X 880 -Y 0 -W 220 -H 44 -BackColor "#fdf3d8" -OnClick {
+        Invoke-Ui {
+            $key = Get-BackupKeyForNote
+            $dialog = New-Object System.Windows.Forms.SaveFileDialog
+            $dialog.Title = "مكان حفظ مفتاح التشفير (فلاشة أو مجلد آمن)"
+            $dialog.Filter = "ملف مفتاح (*.key;*.txt)|*.key;*.txt|كل الملفات (*.*)|*.*"
+            $dialog.FileName = "backup-encryption.key"
+            if ($dialog.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) { return }
+            $saved = Save-BackupKeyToUserPath -Path $dialog.FileName -Key $key
+            if ($script:BackupKeyStatusLabel) { $script:BackupKeyStatusLabel.Text = (Get-OwnerBackupKeyStatusText) }
+            Show-UiInfo ("حُفظ المفتاح في:" + [Environment]::NewLine + $saved + [Environment]::NewLine + [Environment]::NewLine + "احتفظ به بعيدًا عن الجهاز — بدونه لا تُفتح أي نسخة.") "تصدير مفتاح التشفير" -NoLog
+        }
+    }))
+    Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-UiButton -Text "مفاتيح العملاء" -X 660 -Y 0 -W 200 -H 44 -OnClick { Show-ClientKeysUi }))
+    Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-UiButton -Text "تصدير مفتاح عميل إلى ملف" -X 880 -Y 0 -W 220 -H 44 -OnClick { Export-ClientKeyUi }))
+    Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-UiButton -Text "تسجيل مفتاح عميل من ملف" -X 660 -Y 0 -W 200 -H 44 -OnClick { Register-ClientKeyUi }))
+    $script:DeviceFingerprintLabel = New-UiLabel -Text ("بصمة الجهاز: " + (Get-SafeMachineFingerprint)) -X 20 -Y 0 -W 620 -H 30 -Size 9 -Color "#0b5ed7"
+    Add-StackItem -Key 'run' -StackHost $stackRun -Control ($script:DeviceFingerprintLabel)
+    Add-StackItem -Key 'run' -StackHost $stackRun -Control ((New-UiButton -Text "انسخ بصمة الجهاز" -X 880 -Y 0 -W 220 -H 40 -OnClick { Copy-DeviceFingerprintUi }))
 
     Add-StackItem -Key 'run' -StackHost $stackRun -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "منافذ التشغيل"))
     $script:runFrontPort = New-UiTextBox -X 0 -Y 0 -Text ([string](Get-ToolkitConfig).FrontendPort)

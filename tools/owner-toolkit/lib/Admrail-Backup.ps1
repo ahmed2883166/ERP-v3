@@ -555,8 +555,18 @@ function Resolve-BackupKeySource {
         $keyFile = Join-Path (Get-AppRoot) $keyFile
     }
     $keyFile = [System.IO.Path]::GetFullPath($keyFile)
-    # ملف المفتاح داخل مجلد البرنامج: النسخة تُرفض قبل أخذها، برسالة تقول أين تنقله
-    if (Test-PathInsideAppRoot -Path $keyFile) {
+    # ملف المفتاح داخل مجلد البرنامج: النسخة تُرفض قبل أخذها، برسالة تقول أين تنقله.
+    # استثناء واحد: مكانه الافتراضي keys\backup_encryption.key — حزمة العميل
+    # تُسلَّم بمفتاحها هناك (تعليمات أحمد ٢٥/١٢/٢٠٢٦: المفتاح جنب النسخة محليًا
+    # حتى يسترجع العميل بلا تعب)، ونسخة منه مسجّلة عند المالك في سجل المفاتيح.
+    # رفضه كان يمنع أخذ أي نسخة على جهاز العميل من أول يوم.
+    $defaultKeyDir = [System.IO.Path]::GetFullPath((Join-Path (Get-AppRoot) "keys"))
+    $isDefaultKeyLocation = $false
+    try {
+        $fullKeyFile = [System.IO.Path]::GetFullPath($keyFile)
+        $isDefaultKeyLocation = $fullKeyFile.StartsWith($defaultKeyDir + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
+    } catch { $isDefaultKeyLocation = $false }
+    if ((Test-PathInsideAppRoot -Path $keyFile) -and -not $isDefaultKeyLocation) {
         throw ("ملف مفتاح النسخ داخل مجلد البرنامج: " + $keyFile + " — انقل الملف إلى مكان خارج مجلد البرنامج (مثل المستندات أو فلاشة) واضبط BACKUP_ENCRYPTION_KEY_FILE على المسار الجديد، ثم أعد المحاولة. النسخة المشفرة بمفتاح داخل مجلد البرنامج تُفقد مع إعادة تثبيت البرنامج.")
     }
     if (-not (Test-Path -LiteralPath $keyFile -PathType Leaf)) {

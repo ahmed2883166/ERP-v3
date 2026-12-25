@@ -14,6 +14,7 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from core.confirmations import coerce_confirm_flag
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
 from hr.models import Employee
@@ -444,7 +445,7 @@ class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         # صريح بعد ما يشوف المستخدم أسماء التشغيلات.
         lines = list(prescription.lines.select_related("product").order_by("id"))
         missing = pending_batch_layers_missing(self.get_company(), prescription.visit.branch, lines)
-        if missing and not bool(request.data.get("confirm_missing_batch_layers")):
+        if missing and coerce_confirm_flag(request.data.get("confirm_missing_batch_layers")) is not True:
             names = "، ".join(f"{row['batch_number']} ({row['medicine_name']})" for row in missing)
             return Response(
                 {

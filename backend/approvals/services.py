@@ -1157,6 +1157,7 @@ def delete_approval_request_draft(req: FinancialApprovalRequest, *, user=None):
     req = _lock_approval_request(req)
     if req.status != FinancialApprovalRequest.Status.DRAFT:
         raise ValueError("لا يمكن حذف طلب ليس في حالة مسودة.")
+    _assert_draft_owner(req, user)
     log_model_change(
         instance=req,
         fields=APPROVAL_REQUEST_AUDIT_FIELDS,
@@ -1178,6 +1179,26 @@ def delete_approval_request_draft(req: FinancialApprovalRequest, *, user=None):
     req.delete()
 
 
+def _assert_draft_owner(req: FinancialApprovalRequest, user):
+    """المسودة ملك منشئها: غيره لا يرسلها ولا يحذفها (M-034).
+
+    العرض (`views.py`) كان يحرس التعديل والإرسال، والحذف كان مفتوحًا: أي
+    حامل `approvals:edit` يمحو مسودة غيره (وبياناتها من الشاشة) بلا أن
+    يكون منشئها. والحارس في الخدمة لا في العرض وحده، فأي مسار آخر ينادي
+    `submit_approval_request` أو `delete_approval_request_draft` (أمر
+    إداري، سكربت، إجراء جماعي) يمرّ بنفس القاعدة. المدير الأعلى (superuser)
+    مستثنى كما في `_is_own_draft` بالعرض، وطلب بلا منشئ (أُنشئ آليًا)
+    ليس مسودة أحد فلا يُحجز.
+    """
+    owner_id = req.requested_by_id
+    actor_id = getattr(user, "pk", None)
+    if owner_id is None or actor_id is None or owner_id == actor_id:
+        return
+    if getattr(user, "is_superuser", False):
+        return
+    raise PermissionDenied("مسودة طلب الاعتماد ملك منشئها — لا يرسلها ولا يحذفها غيره.")
+
+
 @transaction.atomic
 def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
     """إرسال طلب مسودة للاعتماد."""
@@ -1187,6 +1208,7 @@ def submit_approval_request(req: FinancialApprovalRequest, *, user=None):
     req = _lock_approval_request(req)
     if req.status != FinancialApprovalRequest.Status.DRAFT:
         raise ValueError("لا يمكن إرسال طلب ليس في حالة مسودة للاعتماد.")
+    _assert_draft_owner(req, user)
     req.status = FinancialApprovalRequest.Status.PENDING
     req.save(update_fields=["status"])
     log_action(

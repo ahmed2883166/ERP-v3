@@ -349,9 +349,8 @@ export function CartradeInstallmentsPage() {
                 header: "العميل",
                 emphasis: "name",
                 render: (r) => r.customer_name ?? "—",
-                secondary: (r) => `جدول ${r.plan_number ?? "—"} · فاتورة ${r.invoice_number ?? "—"}`,
+                secondary: (r) => `قسط ${r.sequence ?? "—"} · جدول ${r.plan_number ?? "—"} · فاتورة ${r.invoice_number ?? "—"}`,
               },
-              { key: "c4", header: "القسط", numeric: true, render: (r) => String(r.sequence ?? "") },
               {
                 key: "c5",
                 header: "الاستحقاق",
@@ -457,7 +456,7 @@ export function CartradeInstallmentsPage() {
                 key: "c6",
                 header: "مسدد / عدد",
                 numeric: true,
-                render: (p) => `${p.paid_count ?? 0} / ${p.installments_count}`,
+                render: (p) => `${p.paid_count ?? 0} / ${p.installments_count ?? 0}`,
               },
               { key: "c7", header: "المتبقي", numeric: true, render: (p) => fmtMoney(p.remaining_amount) },
               {

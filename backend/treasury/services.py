@@ -20,7 +20,7 @@ from accounting.services import (
     treasury_journal_is_effective,
 )
 from audit.services import log_action
-from core.confirmations import negative_treasury_confirmed
+from core.confirmations import coerce_confirm_flag, negative_treasury_confirmed
 
 from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
 from core.clock import today as clock_today, local_date
@@ -847,9 +847,8 @@ def _execute_treasury_posting(
     available = available_balance_as_of(locked, transaction_date)
     if kind == TreasuryTransaction.Kind.PAYMENT and transaction_date <= today:
         if available < amount:
-            confirmed = (
-                negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
-            )
+            negative_flag = coerce_confirm_flag(confirm_negative_treasury)
+            confirmed = negative_treasury_confirmed() if negative_flag is None else negative_flag
             if not confirmed:
                 raise NegativeTreasuryConfirmationRequired(
                     [
@@ -1336,9 +1335,8 @@ def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, crea
     # مستقبليًا خفّض الرصيد المخزَّن، ولا تمرّ تحويلة تجعل تاريخها سالبًا.
     available = available_balance_as_of(sender, transfer_date)
     if available < amount:
-        confirmed = (
-            negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
-        )
+        negative_flag = coerce_confirm_flag(confirm_negative_treasury)
+        confirmed = negative_treasury_confirmed() if negative_flag is None else negative_flag
         if not confirmed:
             raise NegativeTreasuryConfirmationRequired(
                 [

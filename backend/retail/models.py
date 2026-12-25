@@ -2872,6 +2872,14 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     number = models.CharField("رقم الدفعة المقدمة", max_length=32)
     advance_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
+    # ضريبة المخرجات على الدفعة المقدمة: تُستحق يوم القبض لا يوم الفاتورة —
+    # قانون ٦٧/٢٠١٦ م.١ (يعد بيعًا «أداء ثمن السلعة أو مقابل الخدمة سواء كان
+    # كله أو بعضه») + م.٥ (تستحق الضريبة بتحقق واقعة البيع)، واللائحة ٦٦/٢٠١٧
+    # م.١٠/١ (القيمة = المدفوع فعلًا). المقبوض شامل للضريبة، فيُقيَّد منه
+    # صافيه في 2140 وضريبته في 2100 بتاريخ القبض. صفر = دفعة بلا ضريبة
+    # (السلوك القديم، وكل السجلات السابقة للهجرة).
+    tax_rate = models.DecimalField("نسبة ضريبة المخرجات %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    tax_amount = models.DecimalField("ضريبة المخرجات المستحقة", default=Decimal("0"), **MONEY)
     recognized_amount = models.DecimalField("المعترف به إيرادًا", default=Decimal("0"), **MONEY)
     allocated_amount = models.DecimalField("المخصص على فواتير", default=Decimal("0"), **MONEY)
     refunded_amount = models.DecimalField("المردود للعميل", default=Decimal("0"), **MONEY)
@@ -2914,6 +2922,11 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     @property
     def remaining_amount(self):
         return self.amount - self.recognized_amount - self.allocated_amount - self.refunded_amount
+
+    @property
+    def net_amount(self):
+        """المبلغ بلا ضريبة المخرجات — رصيد الالتزام الصافي في 2140."""
+        return self.amount - self.tax_amount
 
 
 class CustomerAdvanceRecognition(models.Model):

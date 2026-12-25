@@ -21,6 +21,7 @@ from rest_framework.views import APIView
 from audit.history import DocumentHistoryMixin
 from audit.services import audit_values, log_action, log_model_change
 from core.country_features import CountryFeatureError, assert_item_country
+from core.confirmations import coerce_confirm_flag
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -1094,7 +1095,7 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
             actor=request.user,
             payment_date=request.data.get("payment_date") or None,
             branch=branch,
-            confirm_tax_correction=bool(request.data.get("confirm_tax_correction")),
+            confirm_tax_correction=coerce_confirm_flag(request.data.get("confirm_tax_correction")) is True,
         )
         return Response(ComponentApplicationSerializer(application).data)
 

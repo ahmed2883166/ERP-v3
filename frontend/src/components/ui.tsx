@@ -33,14 +33,16 @@ export function CreatePermissionNotice({
   returnTo,
 }: {
   subject: string;
-  permission: string;
+  /** كود الصلاحية يفضل في `data-permission` للاختبارات والتوثيق فقط —
+   *  ما يتعرضش على الشاشة: المستخدم مالوش دعوة بأسماء الأكواد التقنية. */
+  permission?: string;
   returnTo: string;
 }) {
   return (
-    <div className="create-permission-notice">
+    <div className="create-permission-notice" data-permission={permission}>
       <Card title={`لا يمكن إنشاء ${subject}`}>
         <p className="muted create-permission-notice__message" style={{ marginBottom: "0.75rem" }}>
-          صلاحيتك الحالية تسمح بالعرض فقط، ولا تسمح بإنشاء {subject}. اطلب من مدير الشركة صلاحية {permission} إن كنت تحتاجها.
+          صلاحيتك الحالية تسمح بالعرض فقط، ولا تسمح بإنشاء {subject}. اطلب من مدير الشركة الصلاحية إن كنت تحتاجها.
         </p>
         <Link className="btn btn-primary create-permission-notice__back" to={returnTo}>
           العودة إلى القائمة

@@ -500,6 +500,26 @@ def collect_alerts(company, branch=None, today=None):
     # 11) النسخ الاحتياطي المجدول: فشل أو مجدول خارجي لا يعمل.
     #     تنبيه واضح للمدير — وجود الجدول وحده لا يعني أن النسخ تعمل.
     from backup.models import BackupSchedule
+    from backup.models import BackupSettings as BackupSettingsModel
+
+    backup_settings = BackupSettingsModel.objects.filter(company=company).first()
+    if backup_settings is not None and backup_settings.last_remote_status == "FAILED":
+        # الوجهة الخارجية (Drive/S3/WebDAV/SFTP): النسخة المحلية سليمة،
+        # لكن النسخة التي تنقذ الشركة لو مات الجهاز مفقودة.
+        alerts.append(
+            _alert(
+                "backup_remote_failed",
+                "warning",
+                "رفع النسخة إلى الوجهة الخارجية فشل",
+                (backup_settings.last_remote_error or "لم يُرفع آخر نسخة إلى الوجهة الخارجية.")
+                + (
+                    f" — آخر محاولة {timezone.localtime(backup_settings.last_remote_at):%Y-%m-%d %H:%M}"
+                    if backup_settings.last_remote_at
+                    else ""
+                ),
+                "/backup",
+            )
+        )
 
     for schedule in BackupSchedule.objects.filter(company=company, is_active=True):
         if schedule.consecutive_failures > 0:

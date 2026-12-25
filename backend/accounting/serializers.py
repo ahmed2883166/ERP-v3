@@ -135,6 +135,20 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     owner_payable_account_name = serializers.CharField(
         source="owner_payable_account.name_ar", read_only=True, default=None
     )
+    owner_wht_account_code = serializers.CharField(source="owner_wht_account.code", read_only=True, default=None)
+    owner_wht_account_name = serializers.CharField(source="owner_wht_account.name_ar", read_only=True, default=None)
+    owner_insurance_account_code = serializers.CharField(
+        source="owner_insurance_account.code", read_only=True, default=None
+    )
+    owner_insurance_account_name = serializers.CharField(
+        source="owner_insurance_account.name_ar", read_only=True, default=None
+    )
+    owner_savings_account_code = serializers.CharField(
+        source="owner_savings_account.code", read_only=True, default=None
+    )
+    owner_savings_account_name = serializers.CharField(
+        source="owner_savings_account.name_ar", read_only=True, default=None
+    )
     accrued_expense_account_code = serializers.CharField(
         source="accrued_expense_account.code", read_only=True, default=None
     )
@@ -176,6 +190,15 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "owner_payable_account",
             "owner_payable_account_code",
             "owner_payable_account_name",
+            "owner_wht_account",
+            "owner_wht_account_code",
+            "owner_wht_account_name",
+            "owner_insurance_account",
+            "owner_insurance_account_code",
+            "owner_insurance_account_name",
+            "owner_savings_account",
+            "owner_savings_account_code",
+            "owner_savings_account_name",
             "accrued_expense_account",
             "accrued_expense_account_code",
             "accrued_expense_account_name",
@@ -200,6 +223,7 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "default_payment_terms_days",
             "max_line_discount_pct",
             "logistics_payout_approval_threshold",
+            "owner_wht_rate",
             "updated_at",
         ]
         read_only_fields = ["company", "updated_at"]

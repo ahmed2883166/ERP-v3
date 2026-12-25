@@ -957,6 +957,7 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             actor=request.user,
             allow_partial_deductions=_partial_deductions_allowed(request, data),
             deduction_priority=data.get("deduction_priority"),
+            wht_rate=data.get("wht_rate"),
         )
         fresh = self.get_queryset().get(pk=settlement.pk)
         payload = self.get_serializer(fresh).data

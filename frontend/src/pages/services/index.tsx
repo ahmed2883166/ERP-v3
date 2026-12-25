@@ -2007,7 +2007,7 @@ export function ServiceReportsPage() {
               footer={
                 <tr>
                   <td>إجمالي المعلّق تحت الاشتراك</td>
-                  <td colSpan={4}>{fmtCount(data.fixed_under_subscription.length)} أمر</td>
+                  <td colSpan={4}>{fmtCount((data.fixed_under_subscription ?? []).length)} أمر</td>
                   <td className="num">{money(data.fixed_under_subscription_total)}</td>
                 </tr>
               }

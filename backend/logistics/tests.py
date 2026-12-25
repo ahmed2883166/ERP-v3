@@ -388,8 +388,10 @@ class InvoiceAndSettlementTests(LogisticsBase):
         )
         self.assertEqual(resp.status_code, 201, resp.content)
         settlement = resp.data
-        # 9500 - تأمين 475 - مطالبة 400 - عهدة 600 - دفعة مقدمة 500 = 7525
-        self.assertEqual(settlement["net_paid"], "7525.00")
+        # 9500 - تأمين 475 - خصم منبع 95 (١٪) - مطالبة 400 - عهدة 600
+        # - دفعة مقدمة 500 = 7430
+        self.assertEqual(settlement["net_paid"], "7430.00")
+        self.assertEqual(settlement["wht_amount"], "95.00")
         self.assertEqual(settlement["withholding_total"], "475.00")
         self.assertEqual(self.gl("2000"), Decimal("0.00"))
         self.assertEqual(self.gl("2320"), Decimal("-475.00"))
@@ -578,7 +580,8 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
-        self.assertEqual(resp.data["net_paid"], "8920.00")
+        # 9000 − خصم منبع 90 (١٪) = 8910 نقدًا، ومعه 1000 احتجاز سابق.
+        self.assertEqual(resp.data["net_paid"], "8830.00")
         self.assertEqual(self.gl("6100"), Decimal("9000.00"))
         self.assertEqual(self.gl("4200"), Decimal("0.00"))
         self.assertEqual(self.gl("2000"), Decimal("0.00"))

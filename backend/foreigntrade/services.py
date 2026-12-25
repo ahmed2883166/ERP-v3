@@ -504,6 +504,9 @@ def receive_shipment(
             shipment.journal_entry = entry
             shipment.receipt_entry_ids = [*(shipment.receipt_entry_ids or []), entry.pk]
             shipment.save(update_fields=["journal_entry", "receipt_entry_ids", "number", "warehouse", "updated_at"])
+            # أساس التكلفة المرحّلة بنصيب المستلم (ب42): بدونه أي تكلفة
+            # متأخرة تُحسب على الشحنة كلها لا على ما دخل المخزن.
+            _record_partial_baseline(shipment)
             _log(
                 actor,
                 shipment.company,
@@ -577,6 +580,36 @@ def _record_posted_baseline(shipment: Shipment) -> None:
     )
 
 
+def _record_partial_baseline(shipment: Shipment) -> None:
+    """تثبيت أساس التكلفة المرحّلة بعد استلام جزئي — بنصيب ما دخل المخزن فقط.
+
+    ب42: `_record_posted_baseline` يثبّت قيمة البند كاملة، وهو صحيح عند
+    اكتمال الاستلام فقط. في الاستلام الجزئي كان الأساس يبقى صفرًا، فأي
+    تكلفة وصول متأخرة تحسب فرقًا على الشحنة كلها — بضاعة لم تدخل المخزن
+    بعد. الأساس هنا = ما رُحّل فعلًا: قيمة البند × نسبة المستلم من كميته.
+    """
+    for line in shipment.lines.all():
+        quantity = Decimal(str(line.quantity or 0))
+        if quantity <= 0:
+            line.posted_landed_total = money(line.landed_total)
+        else:
+            line_share = money(line.received_quantity or 0) / quantity
+            line.posted_landed_total = money(line.landed_total * line_share)
+        line.save(update_fields=["posted_landed_total"])
+    share = shipment_received_share(shipment)
+    shipment.posted_goods_value = money(shipment.goods_value * share)
+    shipment.posted_costs_total = money(shipment.costs_total * share)
+    shipment.posted_customs_duty = money(shipment.customs_duty * share)
+    shipment.save(
+        update_fields=[
+            "posted_goods_value",
+            "posted_costs_total",
+            "posted_customs_duty",
+            "updated_at",
+        ]
+    )
+
+
 def post_value_delta(
     shipment_id,
     *,
@@ -604,23 +637,28 @@ def post_value_delta(
         _require_branch_scope(branch_scope, shipment, "الشحنة")
         if shipment.status == Shipment.Status.CANCELLED:
             raise ValueError("الشحنة ملغاة — لا تعديل قيمة عليها.")
-        if shipment.received_at is None:
+        if not shipment_has_receipt(shipment):
             raise ValueError("الشحنة لم تُستلم بعد — الاستلام هو اللي بيرحّل التكلفة، فمفيش فرق يُرحّل.")
         allocate_costs(shipment, allow_received=True)
 
         inventory_by_account: dict = {}
         cogs_by_account: dict = {}
         for line in shipment.lines.select_related("product").order_by("id"):
-            delta = money(line.landed_total - line.posted_landed_total)
+            # ب42: في الشحنة المستلمة جزئيًا، الفرق يُحسب لما دخل المخزن
+            # فعلًا: قيمة البند × نسبة المستلم − الأساس المرحّل. للشحنة
+            # المكتملة النسبة ١ فيساوي الفرق القديم بالحرف.
+            quantity = Decimal(str(line.quantity or 0))
+            received_quantity = money(line.received_quantity or 0) or quantity
+            line_share = (received_quantity / quantity) if quantity else Decimal("1")
+            delta = money(line.landed_total * line_share - line.posted_landed_total)
             if not delta:
                 continue
-            quantity = line.quantity or Decimal("0")
             sold = line.sold_quantity
             if sold < 0:
                 sold = Decimal("0")
-            if quantity and sold > quantity:
-                sold = quantity
-            share_sold = money(delta * sold / quantity) if quantity else Decimal("0")
+            if received_quantity and sold > received_quantity:
+                sold = received_quantity
+            share_sold = money(delta * sold / received_quantity) if received_quantity else Decimal("0")
             share_stock = money(delta - share_sold)
             accounts = resolve_product_accounts(shipment.company, product=line.product)
             if share_stock:
@@ -666,9 +704,10 @@ def post_value_delta(
                 account = accounts["cogs_account"]
                 cogs_by_account[account] = cogs_by_account.get(account, Decimal("0")) + share_sold
 
-        goods_delta = money(shipment.goods_value - shipment.posted_goods_value)
-        costs_delta = money(shipment.costs_total - shipment.posted_costs_total)
-        duty_delta = money(shipment.customs_duty - shipment.posted_customs_duty)
+        received_share = shipment_received_share(shipment)
+        goods_delta = money(shipment.goods_value * received_share - shipment.posted_goods_value)
+        costs_delta = money(shipment.costs_total * received_share - shipment.posted_costs_total)
+        duty_delta = money(shipment.customs_duty * received_share - shipment.posted_customs_duty)
 
         lines: list = []
 
@@ -716,7 +755,10 @@ def post_value_delta(
             created_by=actor,
             branch=shipment.branch,
         )
-        _record_posted_baseline(shipment)
+        if shipment.received_at is None:
+            _record_partial_baseline(shipment)
+        else:
+            _record_posted_baseline(shipment)
         _log(
             actor,
             shipment.company,
@@ -1283,6 +1325,50 @@ def shipment_goods_value_fc(shipment: Shipment) -> Decimal:
     return money(sum((line.line_total_fc for line in shipment.lines.all()), Decimal("0")))
 
 
+def shipment_received_share(shipment: Shipment) -> Decimal:
+    """نسبة ما استُلم فعلًا من قيمة بنود الشحنة (٠ = لم يُستلم، ١ = مكتمل).
+
+    ب42: الاستلام الجزئي يفتح ذمة بقدر المستلم فقط — قيد الاستلام يقيّد
+    نصيب ما دخل المخزن (`share` في `receive_shipment`)، فكل ما يُبنى على
+    الذمة (سداد المورد، تصفية الاعتماد، سداد التكاليف، فرق القيمة) لازم
+    يقرأ نفس النصيب، وإلا صار المستند يقول مبلغًا والدفتر مبلغًا آخر.
+
+    النسبة تُحسب بالقيمة المحلية للبنود (نفس أساس `share` عند الاستلام)
+    لا بالكمية: بند أغلى مستلم بالكامل وبند رخيص لم يُستلم ليس نصف شحنة.
+    """
+    ordered = Decimal("0")
+    received = Decimal("0")
+    for line in shipment.lines.all():
+        line_quantity = Decimal(str(line.quantity or 0))
+        line_total = money(line.line_total_egp)
+        ordered += line_total
+        if line_quantity > 0:
+            received += money(line_total * (money(line.received_quantity or 0) / line_quantity))
+    if ordered <= 0:
+        return Decimal("1") if shipment.received_at is not None else Decimal("0")
+    share = received / ordered
+    if share >= 1:
+        return Decimal("1")
+    if share < 0:
+        return Decimal("0")
+    return share
+
+
+def shipment_has_receipt(shipment: Shipment) -> bool:
+    """هل دخل أي جزء من الشحنة المخزن فعلًا (استلام كامل أو جزئي)؟
+
+    `received_at` يُختم عند اكتمال الاستلام وحده، فلا يصلح حارسًا للمال في
+    شحنة استُلم جزء منها: الذمة قائمة في الدفتر بقيد الاستلام الجزئي
+    (بند ٧٢). الحرّاس المالية تسأل هذا السؤال، وحرّاس «ممنوع التعديل»
+    تسأل `received_at` كما هي.
+    """
+    if shipment.received_at is not None:
+        return True
+    if any(pk for pk in (shipment.receipt_entry_ids or [])):
+        return True
+    return shipment.lines.filter(received_quantity__gt=0).exists()
+
+
 def _effective_supplier_payments(shipment: Shipment, *, as_of_date=None):
     """سدادات المورد الفعّالة محاسبيًا (قيدها مرحّل غير معكوس)."""
     payments = [
@@ -1304,6 +1390,11 @@ def shipment_supplier_carrying(shipment: Shipment, *, as_of_date=None) -> dict:
     المتبقي × سعر الشحنة كما كانت.
     """
     goods_fc = shipment_goods_value_fc(shipment)
+    # ب42: شحنة استُلم جزء منها لم تُثبت ذمتها إلا بنصيب المستلم —
+    # السداد والتصفية يقفان على المستلم لا على الشحنة كلها.
+    received_share = shipment_received_share(shipment)
+    if received_share < 1:
+        goods_fc = money(goods_fc * received_share)
     payments = _effective_supplier_payments(shipment, as_of_date=as_of_date)
     settled_fc = money(sum((payment.amount_fc for payment in payments), Decimal("0")))
     remaining_fc = money(goods_fc - settled_fc)
@@ -1525,7 +1616,7 @@ def apply_supplier_payment_to_shipment(shipment_id, *, company, payment_id, acto
         _require_branch_scope(branch_scope, shipment, "الشحنة")
         if shipment.direction != Shipment.Direction.IMPORT:
             raise ValueError("شحنة تصدير: مقدمة المورّد الأجنبي مسار استيراد.")
-        if shipment.received_at is None:
+        if shipment.received_at is None and not shipment_has_receipt(shipment):
             raise ValueError("لا ربط مقدمة قبل استلام الشحنة — الذمة تُثبت عند الاستلام.")
         if shipment.status == Shipment.Status.CANCELLED:
             raise ValueError("الشحنة ملغاة — لا ربط مقدمة بها.")
@@ -1613,7 +1704,7 @@ def settle_foreign_supplier(
         # شحنة تصدير لا ذمة مورّد لها في هذا المسار.
         if shipment.direction != Shipment.Direction.IMPORT:
             raise ValueError("شحنة تصدير: سداد المورّد الأجنبي مسار استيراد — لا سداد لشحنة تصدير.")
-        if shipment.received_at is None:
+        if not shipment_has_receipt(shipment):
             raise ValueError("لا سداد قبل استلام الشحنة — الذمة تُثبت عند الاستلام.")
         if treasury_account.company_id != company.pk:
             raise ValueError("حساب السداد لا ينتمي إلى هذه الشركة.")
@@ -2439,7 +2530,7 @@ def settle_letter_of_credit(
             raise ValueError("الاعتماد غير مربوط بشحنة — لا ذمة مورّد تُقفل. اربط الاعتماد بالشحنة أولًا.")
         if shipment.direction != Shipment.Direction.IMPORT:
             raise ValueError("تصفية الاعتماد تسدد مورّد شحنة استيراد — شحنة التصدير مسارها البيع.")
-        if shipment.received_at is None:
+        if not shipment_has_receipt(shipment):
             raise ValueError("لا سداد قبل استلام الشحنة — الذمة تُثبت عند الاستلام.")
         bank = treasury_account if treasury_account is not None else lc.treasury_account
         _assert_bank_account(company, bank, shipment.branch_id)
@@ -2616,6 +2707,12 @@ def shipment_accrued_total(shipment: Shipment) -> Decimal:
     الضريبة غير المدفوعة من البيان (المدفوع منها خُصم وقت اعتماد البيان).
     """
     total = money(shipment.costs_total)
+    # ب42: شحنة استُلم جزء منها استحق عليها نصيب المستلم من التكاليف فقط —
+    # قيد الاستلام الجزئي قيّد ذلك النصيب على 2120، والمستحق الكامل كان
+    # يفتح ذمة أكبر من المرحّل ويسمح بسداد لم يُثبت له مقابل.
+    received_share = shipment_received_share(shipment)
+    if received_share < 1:
+        total = money(total * received_share)
     declaration = getattr(shipment, "customs_declaration", None)
     if declaration is not None and declaration.status == CustomsDeclaration.Status.POSTED:
         total += money(declaration.duty_amount - declaration.paid_duty)
@@ -2683,7 +2780,7 @@ def settle_accrued_costs(
         branch = shipment.branch if shipment is not None else None
         _assert_bank_account_or_cash(company, treasury_account, branch.pk if branch else None)
         if shipment is not None:
-            if shipment.received_at is None:
+            if not shipment_has_receipt(shipment):
                 raise ValueError("لا سداد لتكاليف شحنة لم تُستلم — التكلفة تُستحق عند الاستلام.")
             outstanding = shipment_accrued_outstanding(shipment)
             if amount > outstanding:

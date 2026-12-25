@@ -648,7 +648,10 @@ export default function TreasuryPage() {
         }
         subtitle={
           isNewAccount || isNewTx || isNewTransfer || isNewFx
-            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+            ? // العنوان ما يطلبش «املأ البيانات» والشاشة أصلاً بلا فورم (مفيش صلاحية).
+              isNewAccount && !canCreateAccount
+              ? undefined
+              : "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
             : isMovements
               ? "سجل القبض والصرف على حسابات الخزينة والبنوك"
               : isTransfers

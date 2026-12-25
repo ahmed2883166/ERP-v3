@@ -188,6 +188,10 @@ class BackupStatusView(_BackupBase):
                     }
                 ),
                 "secondary": _secondary_payload(request) if company_wide else None,
+                # الوجهة الخارجية والإشعارات: حالتها فقط (بلا أسرار) ليعرف
+                # مدير النسخ من الشاشة أن الرفع الخارجي أو الإشعار معطّل.
+                "remote": _remote_state(request) if company_wide else None,
+                "notify": _notify_state(request) if company_wide else None,
                 "scheduler": services.scheduler_status(_admin_company(request)) if company_wide else None,
                 # ماذا ستحتوي النسخة القادمة وما سيبقى خارجها (مرفقات،
                 # مفاتيح، ترخيص) — مع تحذير صريح لو ناقصة. المسارات
@@ -195,6 +199,18 @@ class BackupStatusView(_BackupBase):
                 "package": services.package_snapshot(include_paths=company_wide) if company_wide else None,
             }
         )
+
+
+def _remote_state(request):
+    from . import remote as remote_module
+
+    return remote_module.remote_payload(services.read_backup_settings(_admin_company(request)))
+
+
+def _notify_state(request):
+    from . import alerting
+
+    return alerting.notify_payload(services.read_backup_settings(_admin_company(request)))
 
 
 def _secondary_payload(request):
@@ -212,8 +228,137 @@ def _secondary_payload(request):
     }
 
 
+SECRET_PLACEHOLDER = "********"
+
+
+def _settings_payload(request):
+    """إعدادات النسخ كاملة: الوجهة الثانية + الوجهة الخارجية + الإشعارات.
+
+    الشكل مسطّح للوجهة الثانية كما كان (الشاشة القائمة تقرأ secondary_dir
+    وحقول الحالة مباشرة)، والوجهة الخارجية والإشعارات تحت مفتاحين
+    مستقلين. لا يُعاد أي سر: كلمة سر SMTP وسر webhook يظهران كـ«مضبوط».
+    """
+    from . import alerting
+    from . import remote as remote_module
+
+    company = _admin_company(request)
+    settings_obj = services.read_backup_settings(company)
+    payload = _secondary_payload(request) or {
+        "secondary_dir": "",
+        "root": services.secondary_root(),
+        "root_configured": bool(services.secondary_root()),
+        "warning": None,
+        "last_status": "",
+        "last_error": "",
+        "last_at": None,
+    }
+    payload["remote"] = remote_module.remote_payload(settings_obj)
+    payload["remote"]["backends"] = [{"value": value, "label": label} for value, label in remote_module.BACKEND_CHOICES]
+    payload["notify"] = alerting.notify_payload(settings_obj)
+    return payload
+
+
+def _apply_remote(settings_obj, data):
+    """يطبّق إعداد الوجهة الخارجية من الطلب مع إبقاء الأسرار غير المرسلة."""
+    from . import remote as remote_module
+
+    if not isinstance(data, dict):
+        raise BackupError("إعداد الوجهة الخارجية غير صالح.")
+    backend = (data.get("backend") or settings_obj.remote_backend or "").strip()
+    enabled = bool(data.get("enabled", settings_obj.remote_enabled))
+    config = dict(settings_obj.remote_config or {})
+    incoming = data.get("config")
+    if incoming is not None:
+        if not isinstance(incoming, dict):
+            raise BackupError("إعداد الوجهة الخارجية يجب أن يكون كائن JSON.")
+        for key, value in incoming.items():
+            if not isinstance(key, str) or not key.strip():
+                raise BackupError("اسم إعداد غير صالح في الوجهة الخارجية.")
+            if isinstance(value, str) and value.strip() == SECRET_PLACEHOLDER:
+                continue  # القيمة المخفية تعني «اترك السر كما هو»
+            if value in (None, ""):
+                config.pop(key, None)
+            else:
+                config[key] = value
+    if enabled or backend:
+        try:
+            remote_module.validate_config(backend, config)
+        except remote_module.RemoteError as exc:
+            raise BackupError(str(exc))
+    settings_obj.remote_backend = backend if enabled else ""
+    settings_obj.remote_enabled = enabled and bool(backend)
+    settings_obj.remote_config = config
+    settings_obj.save(update_fields=["remote_enabled", "remote_backend", "remote_config", "updated_at"])
+    return {"enabled": settings_obj.remote_enabled, "backend": settings_obj.remote_backend}
+
+
+def _apply_notify(settings_obj, data):
+    """يطبّق إعداد الإشعارات: SMTP + webhook، وكلمات السر تبقى إن لم تُرسل."""
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    from django.core.validators import validate_email
+
+    if not isinstance(data, dict):
+        raise BackupError("إعداد الإشعارات غير صالح.")
+    recipients = [
+        part.strip() for part in str(data.get("to", settings_obj.notify_to) or "").replace(";", ",").split(",")
+    ]
+    recipients = [address for address in recipients if address]
+    for address in recipients:
+        try:
+            validate_email(address)
+        except DjangoValidationError:
+            raise BackupError(f"بريد مستلم غير صحيح: {address}")
+    port = data.get("smtp_port", settings_obj.smtp_port)
+    if port not in (None, ""):
+        try:
+            port = int(port)
+        except (TypeError, ValueError):
+            raise BackupError("منفذ SMTP يجب أن يكون رقمًا.")
+        if not 1 <= port <= 65535:
+            raise BackupError("منفذ SMTP خارج النطاق الصحيح (1-65535).")
+    else:
+        port = None
+    webhook_url = str(data.get("webhook_url", settings_obj.webhook_url) or "").strip()
+    if webhook_url and not webhook_url.startswith(("http://", "https://")):
+        raise BackupError("عنوان webhook يجب أن يبدأ بـhttp:// أو https://.")
+    settings_obj.notify_enabled = bool(data.get("enabled", settings_obj.notify_enabled))
+    settings_obj.smtp_enabled = bool(data.get("smtp_enabled", settings_obj.smtp_enabled))
+    settings_obj.smtp_host = str(data.get("smtp_host", settings_obj.smtp_host) or "").strip()[:255]
+    settings_obj.smtp_port = port
+    settings_obj.smtp_user = str(data.get("smtp_user", settings_obj.smtp_user) or "").strip()[:255]
+    password = data.get("smtp_password")
+    if isinstance(password, str) and password and password != SECRET_PLACEHOLDER:
+        settings_obj.smtp_password = password
+    settings_obj.smtp_use_tls = bool(data.get("smtp_use_tls", settings_obj.smtp_use_tls))
+    settings_obj.smtp_from = str(data.get("smtp_from", settings_obj.smtp_from) or "").strip()[:254]
+    settings_obj.notify_to = ",".join(recipients)[:512]
+    settings_obj.webhook_enabled = bool(data.get("webhook_enabled", settings_obj.webhook_enabled))
+    settings_obj.webhook_url = webhook_url[:512]
+    secret = data.get("webhook_secret")
+    if isinstance(secret, str) and secret and secret != SECRET_PLACEHOLDER:
+        settings_obj.webhook_secret = secret
+    settings_obj.save(
+        update_fields=[
+            "notify_enabled",
+            "smtp_enabled",
+            "smtp_host",
+            "smtp_port",
+            "smtp_user",
+            "smtp_password",
+            "smtp_use_tls",
+            "smtp_from",
+            "notify_to",
+            "webhook_enabled",
+            "webhook_url",
+            "webhook_secret",
+            "updated_at",
+        ]
+    )
+    return {"enabled": settings_obj.notify_enabled, "smtp": settings_obj.smtp_enabled}
+
+
 class BackupSettingsView(_BackupBase):
-    """إعداد وجهة النسخة الثانية (درايف آخر غير C:) — إدارة فقط.
+    """إعدادات النسخ: الوجهة الثانية (درايف آخر) + وجهة خارجية + إشعارات.
 
     الكتابة على مستوى الشركة: المجلد الذي تُكتب فيه نسخ كاملة من قاعدة
     البيانات، فلا يكفي له دور فرعي.
@@ -229,38 +374,117 @@ class BackupSettingsView(_BackupBase):
         return perms
 
     def get(self, request):
-        return Response(_secondary_payload(request) or {"secondary_dir": ""})
+        return Response(_settings_payload(request))
 
     def put(self, request):
         company = _admin_company(request)
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
-        path_str = (request.data.get("secondary_dir") or "").strip()
-        warning = None
-        if path_str:
-            try:
-                _, warning = services.validate_secondary_dir(path_str)
-            except BackupError as exc:
-                return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         settings_obj = services.get_backup_settings(company)
-        previous_dir = settings_obj.secondary_dir
-        settings_obj.secondary_dir = path_str
-        settings_obj.save(update_fields=["secondary_dir", "updated_at"])
-        # وجهة النسخة الثانية قرار إداري حساس (نسخ كاملة تُكتب على مسار
-        # آخر) وكان تغييره يمر بلا أي أثر في سجل التدقيق.
+        # الأقسام الثلاثة تُحفظ في طلب واحد أو منفصلة: من يرسل
+        # secondary_dir وحده (الشاشة القديمة) لا تتغيّر إعداداته الأخرى.
+        if "secondary_dir" in request.data:
+            path_str = (request.data.get("secondary_dir") or "").strip()
+            warning = None
+            if path_str:
+                try:
+                    _, warning = services.validate_secondary_dir(path_str)
+                except BackupError as exc:
+                    return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            previous_dir = settings_obj.secondary_dir
+            settings_obj.secondary_dir = path_str
+            settings_obj.save(update_fields=["secondary_dir", "updated_at"])
+            # وجهة النسخة الثانية قرار إداري حساس (نسخ كاملة تُكتب على مسار
+            # آخر) وكان تغييره يمر بلا أي أثر في سجل التدقيق.
+            log_action(
+                user=request.user,
+                company=company,
+                action="update",
+                resource_type="backup_settings",
+                object_id=settings_obj.pk,
+                label=path_str or "إيقاف النسخة الثانية",
+                details={"previous_secondary_dir": previous_dir, "secondary_dir": path_str},
+            )
+        else:
+            warning = None
+        changed = {}
+        try:
+            if "remote" in request.data:
+                changed["remote"] = _apply_remote(settings_obj, request.data.get("remote"))
+            if "notify" in request.data:
+                changed["notify"] = _apply_notify(settings_obj, request.data.get("notify"))
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if changed:
+            log_action(
+                user=request.user,
+                company=company,
+                action="update",
+                resource_type="backup_settings",
+                object_id=settings_obj.pk,
+                label="إعدادات الوجهة الخارجية/الإشعارات",
+                details={key: value for key, value in changed.items()},
+            )
+        payload = _settings_payload(request)
+        payload["warning"] = warning
+        payload["detail"] = "تم حفظ إعدادات النسخ."
+        return Response(payload)
+
+
+class BackupSettingsTestNotificationView(_BackupBase):
+    """زر «جرّب الإشعار»: يرسل تنبيهًا تجريبيًا على القنوات المضبوطة الآن."""
+
+    permission_classes = [IsAuthenticated, ModulePermission, SystemBackupAdmin]
+    system_admin_denied_message = services.system_admin_message(services.ACTION_SETTINGS)
+
+    def post(self, request):
+        from . import alerting
+
+        company = _admin_company(request)
+        settings_obj = services.read_backup_settings(company) if company else None
+        if settings_obj is None:
+            return Response({"detail": "احفظ إعدادات الإشعار أولًا ثم جرّبها."}, status=status.HTTP_400_BAD_REQUEST)
+        result = alerting.send_test(settings_obj)
+        if not result["ok"]:
+            return Response(
+                {"detail": f"فشل إرسال تنبيه الاختبار: {result['error']}", "channels": result["channels"]},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
         log_action(
             user=request.user,
             company=company,
-            action="update",
-            resource_type="backup_settings",
+            action="send",
+            resource_type="backup_alert_test",
             object_id=settings_obj.pk,
-            label=path_str or "إيقاف النسخة الثانية",
-            details={"previous_secondary_dir": previous_dir, "secondary_dir": path_str},
+            label="تنبيه اختبار",
+            details={"channels": result["channels"]},
         )
-        payload = _secondary_payload(request)
-        payload["warning"] = warning
-        payload["detail"] = "تم حفظ مجلد النسخة الثانية." if path_str else "تم إيقاف النسخة الثانية."
-        return Response(payload)
+        return Response({"detail": f"أُرسل تنبيه الاختبار عبر: {result['channels']}", "channels": result["channels"]})
+
+
+class BackupSettingsTestRemoteView(_BackupBase):
+    """«جرّب الاتصال» بالوجهة الخارجية: جرد بسيط يثبت الوصول والصلاحيات."""
+
+    permission_classes = [IsAuthenticated, ModulePermission, SystemBackupAdmin]
+    system_admin_denied_message = services.system_admin_message(services.ACTION_SETTINGS)
+
+    def post(self, request):
+        from . import remote as remote_module
+
+        company = _admin_company(request)
+        settings_obj = services.read_backup_settings(company) if company else None
+        if settings_obj is None or not settings_obj.remote_backend:
+            return Response({"detail": "اختر وجهة خارجية واحفظ إعدادها أولًا."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            target = remote_module.build_target(settings_obj)
+            if target is None:
+                return Response({"detail": "الوجهة الخارجية معطّلة — فعّلها أولًا."}, status=status.HTTP_400_BAD_REQUEST)
+            target.check()
+        except remote_module.RemoteError as exc:
+            return Response({"detail": f"تعذّر الاتصال بالوجهة: {exc}"}, status=status.HTTP_502_BAD_GATEWAY)
+        except Exception as exc:  # noqa: BLE001 — رسالة واضحة بدل 500
+            return Response({"detail": f"تعذّر الاتصال بالوجهة: {exc}"}, status=status.HTTP_502_BAD_GATEWAY)
+        return Response({"detail": "الوجهة الخارجية تستجيب — الإعداد سليم."})
 
 
 @method_decorator(transaction.non_atomic_requests, name="dispatch")

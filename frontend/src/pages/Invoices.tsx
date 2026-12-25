@@ -26,6 +26,7 @@ import {
   type TreasuryAccount,
   type WarehouseOption,
 } from "../api";
+import { useCompanyModule } from "../hooks/useCompanyModule";
 import { useAuth } from "../auth";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { usePermissions } from "../permissions";
@@ -408,12 +409,13 @@ export default function InvoicesPage() {
       apiGet<PaymentTerm[]>(`/partners/payment-terms/?company=${companyId}`),
     [companyId],
   );
+  const priceListsActive = useCompanyModule(companyId, "price_lists");
   const priceLists = useLoad<PriceList[]>(
     () =>
-      apiGet<PriceList[]>(
+      priceListsActive ? apiGet<PriceList[]>(
         `/price_lists/price-lists/?company=${companyId}&kind=SALE`,
-      ),
-    [companyId],
+      ) : Promise.resolve([]),
+    [priceListsActive, companyId],
   );
   const costCenters = useLoad<CostCenter[]>(
     () => costCentersApi.list(companyId ?? 0),
@@ -1399,7 +1401,7 @@ export default function InvoicesPage() {
                 افتراضيًا عشان الصفحة تقصر، وكلها لسه موجودة وتتحفظ زي ما
                 هي (مش متشالة). */}
             <details className="invoice-optional">
-              <summary>بيانات اختيارية — مرجع أمر الشراء · قائمة الأسعار · ملاحظات · الشروط</summary>
+              <summary>بيانات اختيارية — مرجع أمر الشراء{priceListsActive ? " · قائمة الأسعار" : ""} · ملاحظات · الشروط</summary>
               <div className="invoice-optional-grid">
                 <label className="field invoice-field-po">
                   <span>مرجع أمر شراء العميل (PO)</span>
@@ -1411,7 +1413,7 @@ export default function InvoicesPage() {
                     onChange={(e) => setPoReference(e.target.value)}
                   />
                 </label>
-                <label className="field invoice-field-price-list">
+                {priceListsActive && <label className="field invoice-field-price-list">
                   <span>قائمة الأسعار (اختياري)</span>
                   <select
                     value={priceList}
@@ -1426,7 +1428,7 @@ export default function InvoicesPage() {
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
                 <label className="field">
                   <span>ملاحظات (اختياري)</span>
                   <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />

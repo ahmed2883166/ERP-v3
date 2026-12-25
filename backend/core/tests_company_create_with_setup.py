@@ -10,7 +10,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.models import ChartOfAccount
-from accounting.services import DEFAULT_CHART, seed_default_chart
+from accounting.services import DEFAULT_CHART, accounting_settings, seed_default_chart
 from audit.models import AuditLog
 from core.models import Branch, Company, FiscalYear, User
 from core.services import create_company_with_setup
@@ -78,6 +78,29 @@ class ChartPathParityTests(TestCase):
         # والدور الرقابي على 2190 في المسارين، لا في البذرة وحدها.
         for company in (seeded, screen):
             self.assertEqual(ChartOfAccount.objects.get(company=company, code="2190").control_role, "2190")
+
+        for company in (seeded, screen):
+            settings = accounting_settings(company)
+            self.assertEqual(settings.leave_provision_account.code, "2125")
+            self.assertEqual(settings.leave_provision_account.kind, ChartOfAccount.Kind.LIABILITY)
+            self.assertEqual(settings.leave_provision_expense_account.code, "6215")
+            self.assertEqual(settings.leave_provision_expense_account.kind, ChartOfAccount.Kind.EXPENSE)
+            self.assertEqual(settings.lc_margin_account.code, "1260")
+            self.assertEqual(settings.lc_margin_account.kind, ChartOfAccount.Kind.ASSET)
+
+    def test_reseeding_preserves_existing_leave_and_margin_choices(self):
+        company = create_company_with_setup(name="شركة بدليل قائم")
+        seed_default_chart(company)
+        settings = accounting_settings(company)
+        settings.leave_provision_account = ChartOfAccount.objects.get(company=company, code="2120")
+        settings.leave_provision_expense_account = None
+        settings.lc_margin_account = None
+        settings.save()
+        seed_default_chart(company)
+        settings.refresh_from_db()
+        self.assertEqual(settings.leave_provision_account.code, "2120")
+        self.assertIsNone(settings.leave_provision_expense_account)
+        self.assertIsNone(settings.lc_margin_account)
 
 
 class CompanyCreateWithSetupTests(TestCase):

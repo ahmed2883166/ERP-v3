@@ -2100,3 +2100,13 @@ table.table,
   align-self: flex-start;
   width: fit-content;
 }
+
+/* In billing cards, date and net are full rows, not 1%-wide desktop columns. */
+@media (max-width: 700px) {
+  .table.table--billing-list.table-cards tbody td:is(.date, .num) {
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    direction: rtl;
+  }
+}

@@ -1491,6 +1491,14 @@ class TaxTableVersion(models.Model):
         else:
             candidates = candidates.filter(company__isnull=True)
         version = candidates.order_by("-valid_from").first()
+        if version is None and country == "EG" and on_date < date(2024, 3, 1):
+            raise ValidationError(
+                f"لا يوجد إصدار تاريخي لجدول ضريبة الدخل المصري يغطي {on_date}. "
+                "راجع الشرائح والإعفاءات القانونية للفترة مع مسؤول المرتبات، "
+                "ثم اطلب من المشرف العام إضافة إصدار تاريخي يغطي تاريخ الدورة "
+                "عبر واجهة إصدارات الجداول الضريبية (/api/hr/tax-table-versions/)، "
+                "وأعد الاحتساب. لا تستخدم إصدار مارس 2024 للدورات الأقدم."
+            )
         if version is None:
             raise ValidationError(
                 f"لا يوجد إصدار سارٍ من جدول ضريبة الدخل ({country}) "

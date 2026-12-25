@@ -14,6 +14,7 @@
 import datetime
 from decimal import Decimal
 from importlib import import_module
+from unittest.mock import patch
 
 from django.apps import apps as django_apps
 from django.db.models import Sum
@@ -38,6 +39,27 @@ def _balance(company, account):
         debit=Sum("debit"), credit=Sum("credit")
     )
     return (rows["debit"] or Decimal("0")) - (rows["credit"] or Decimal("0"))
+
+
+class DefaultLeaveProvisionAccountsTests(HrTestBase):
+    @classmethod
+    def setUpTestData(cls):
+        # The base normally rewires the defaults to the legacy 2120/6200 pair.
+        with patch("hr.tests.link_leave_provision_accounts"):
+            super().setUpTestData()
+
+    def test_new_chart_posts_126000_without_manual_account_links(self):
+        self._employee()
+        # Fixture supplies the audit amount; the real posting service resolves
+        # accounts, writes the entry and reads back the posted provision.
+        amount = Decimal("126000.00")
+        with patch("hr.services.leave_provision_target", return_value=amount):
+            result = post_leave_provision(self.company, as_of=AS_OF, actor=self.user)
+        entry = JournalEntry.objects.get(pk=result["entry_id"])
+        self.assertEqual(
+            set(entry.lines.values_list("account__code", "debit", "credit")),
+            {("6215", amount, Decimal("0.00")), ("2125", Decimal("0.00"), amount)},
+        )
 
 
 class LeaveProvisionLinkedAccountTests(HrTestBase):

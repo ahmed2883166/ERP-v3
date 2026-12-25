@@ -9,7 +9,7 @@ import datetime
 from decimal import Decimal
 
 from accounting.closing import close_fiscal_year, pre_close_check
-from accounting.services import get_account, post_journal
+from accounting.services import get_account, get_or_create_account, post_journal
 from audit.models import AuditLog
 from core.models import FiscalYear
 from core.services import create_company_with_setup
@@ -29,7 +29,7 @@ class YearCloseBankReconOverrideTests(TestCase):
             company=cls.company,
             name="البنك",
             kind=TreasuryAccount.Kind.BANK,
-            account=get_account(cls.company, "1010"),
+            account=get_or_create_account(cls.company, "1010"),
             current_balance=D("0"),
             opening_balance=D("10000"),
         )

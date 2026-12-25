@@ -6062,7 +6062,9 @@ def create_customer_receipt(
     branch,
     customer,
     treasury_account,
-    amount,
+    # المبلغ الأساسي اختياري: قبض بعملة أجنبية قد يوصل بمبلغه الأجنبي وسعره
+    # وحدهما، والخدمة تشتق الأساسي منهما. (المسلسل بيسيب `amount` برضه.)
+    amount=None,
     receipt_date=None,
     notes="",
     allocations=None,

@@ -242,12 +242,10 @@ export function StockLedgerPage() {
                     header: "نوع الحركة",
                     width: "8.5rem",
                     render: (row) => row.kind_label,
-                  },
-                  {
-                    key: "source_id",
-                    header: "المستند",
-                    width: "7rem",
-                    render: (row) => (row.source_id ? row.source_id : "—"),
+                    // «المستند» نزل سطرًا ثانويًا تحت نوع الحركة: عمود 7rem
+                    // كان يخرج جدول الحركة 20px عن الحاوية عند 1024. بلا مستند
+                    // ما بنكتبش شرطة: الشرطة تحت «نوع الحركة» تتقرأ «مفيش نوع».
+                    secondary: (row) => (row.source_id ? `مستند ${row.source_id}` : undefined),
                   },
                   {
                     key: "in_qty",
@@ -348,12 +346,15 @@ export function StockLedgerPage() {
                 header: "الصنف",
                 emphasis: "name",
                 render: (row) => row.product_name,
-              },
-              {
-                key: "warehouse_name",
-                header: "المخزن",
-                width: "8rem",
-                render: (row) => row.warehouse_name || "—",
+                // «المخزن» و«تاريخ التقييم» سطرًا ثانويًا تحت الصنف في جدول
+                // التقييم: العمودان (8rem + 63px) كانا يخرجانه 20px عن الحاوية
+                // عند 1024.
+                secondary: (row) => (
+                  <>
+                    {row.warehouse_name || "—"}
+                    {row.assessment_date ? ` · ${fmtDateDMY(row.assessment_date)}` : ""}
+                  </>
+                ),
               },
               {
                 key: "quantity",
@@ -378,12 +379,6 @@ export function StockLedgerPage() {
                 header: "قيمة NRV",
                 numeric: true,
                 render: (row) => (row.nrv_value ? fmtMoney(row.nrv_value) : "—"),
-              },
-              {
-                key: "assessment_date",
-                header: "تاريخ التقييم",
-                date: true,
-                render: (row) => (row.assessment_date ? fmtDateDMY(row.assessment_date) : "—"),
               },
               {
                 key: "status",

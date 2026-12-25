@@ -97,6 +97,7 @@ from .serializers import (
     SalesInvoiceAdjustmentSerializer,
     SalesInvoicePostSerializer,
     SalesInvoiceReasonSerializer,
+    SalesInvoiceReverseSerializer,
     SalesInvoiceSerializer,
     SalesOrderConvertSerializer,
     SalesOrderSerializer,
@@ -1173,7 +1174,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
     def reverse(self, request, pk=None):
         # العكس قرار خطير: سبب مكتوب مطلوب ويُسجَّل في التدقيق (الترحيل
         # نفسه يطلب تأكيدًا؛ العكس كان يمرّ بلا سبب ولا أثر في السجل).
-        payload = _validated(SalesInvoiceReasonSerializer, request)
+        payload = _validated(SalesInvoiceReverseSerializer, request)
         reason = str(payload.get("reason") or "").strip()
         if not reason:
             return Response(
@@ -1187,7 +1188,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
                 created_by=request.user,
                 reason=reason,
                 unit_cost_override=payload.get("unit_cost"),
-                entry_date=request.data.get("entry_date") or None,
+                entry_date=payload.get("entry_date") or None,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

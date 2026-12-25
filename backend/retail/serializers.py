@@ -3470,6 +3470,8 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "number",
             "advance_date",
             "amount",
+            "tax_rate",
+            "tax_amount",
             "recognized_amount",
             "allocated_amount",
             "refunded_amount",
@@ -3493,6 +3495,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "allocated_amount",
             "refunded_amount",
             "lock_auto_allocation",
+            "tax_amount",
             "status",
             "created_at",
             "recognitions",
@@ -3551,6 +3554,8 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             # ولا شهور، فلا جدول إطفاء يولد ولو أرسلتهما الشاشة.
             service_start_date=validated_data.get("service_start_date"),
             service_months=validated_data.get("service_months"),
+            # نسبة ضريبة المخرجات على المقبوض: تُستحق يوم القبض لا يوم الفاتورة.
+            tax_rate=validated_data.get("tax_rate"),
         )
 
 
@@ -3606,6 +3611,18 @@ class SalesInvoiceReasonSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     unit_cost = serializers.DecimalField(
         max_digits=14, decimal_places=4, required=False, allow_null=True, min_value=Decimal("0.0001")
     )
+
+
+class SalesInvoiceReverseSerializer(SalesInvoiceReasonSerializer):
+    """عكس فاتورة: السبب + تاريخ قيد العكس الاختياري.
+
+    الـView كان يقرأ `entry_date` من `request.data` مباشرة، والمدقق قبله
+    كان يرفضه كحقل غير معروف (400) — فلا يمكن عكس فاتورة بتاريخ داخل
+    شهرها لو اليوم في شهر آخر، فيقع العكس في الشهر الغلط أو يُرفض لأن
+    شهر الفاتورة مقفل إقراره.
+    """
+
+    entry_date = serializers.DateField(required=False, allow_null=True)
 
 
 class SalesInvoicePostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

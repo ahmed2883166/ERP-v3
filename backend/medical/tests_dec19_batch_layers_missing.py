@@ -146,3 +146,43 @@ class BatchLayersMissingTests(MedicalBase):
         counter = self.client.get("/api/medical/prescriptions/flagged_count/")
         self.assertEqual(counter.status_code, 200, counter.content)
         self.assertEqual(counter.data["count"], 1)
+
+    def test_text_false_does_not_confirm_missing_batch_layers(self):
+        """النص "false" لا يفتح بوابة التشغيلات بلا طبقات — bool("false") كانت تفتحها."""
+        product = self._tracked("MED-NOLAYER-FALSE")
+        ProductBatch.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            batch_number="NOLAYER-F",
+            expiry_date=timezone.localdate() + datetime.timedelta(days=200),
+            quantity=Decimal("5"),
+        )
+        visit = self._make_visit()
+        rx = self._make_prescription(visit["id"], product, qty="1")
+        resp = self.client.post(
+            f"/api/medical/prescriptions/{rx['id']}/dispense/",
+            {"confirm_missing_batch_layers": "false"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertFalse(PrescriptionLine.objects.filter(prescription_id=rx["id"], dispensed=True).exists())
+
+    def test_text_true_confirms_missing_batch_layers(self):
+        product = self._tracked("MED-NOLAYER-TRUE")
+        ProductBatch.objects.create(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            batch_number="NOLAYER-T",
+            expiry_date=timezone.localdate() + datetime.timedelta(days=200),
+            quantity=Decimal("5"),
+        )
+        visit = self._make_visit()
+        rx = self._make_prescription(visit["id"], product, qty="1")
+        resp = self.client.post(
+            f"/api/medical/prescriptions/{rx['id']}/dispense/",
+            {"confirm_missing_batch_layers": "true"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)

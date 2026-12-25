@@ -53,14 +53,15 @@ class OwnerBorneExtraTests(LogisticsBase):
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
-        # 9000 - 300 = 8700، والمصروف على صاحب العربية لم يصر إيرادًا.
-        self.assertEqual(resp.data["net_paid"], "8700.00")
+        # 9000 - 300 = 8700، ثم خصم منبع 90 (١٪) = 8610 نقدًا، والمصروف
+        # على صاحب العربية لم يصر إيرادًا.
+        self.assertEqual(resp.data["net_paid"], "8610.00")
         self.assertEqual(resp.data["owner_extras_total"], "300.00")
         self.assertEqual(self.gl("4200"), Decimal("0.00"))
         self.assertEqual(self.gl("6100"), Decimal("8700.00"))
         self.assertEqual(self.gl("2000"), Decimal("0.00"))
         self.treasury.refresh_from_db()
-        self.assertEqual(self.treasury.current_balance, before - Decimal("8700"))
+        self.assertEqual(self.treasury.current_balance, before - Decimal("8610"))
 
         for entry_id in JournalLine.objects.values_list("entry_id", flat=True).distinct():
             lines = JournalLine.objects.filter(entry_id=entry_id)
@@ -101,13 +102,14 @@ class OwnerBorneExtraTests(LogisticsBase):
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
-        self.assertEqual(resp.data["net_paid"], "8700.00")
+        self.assertEqual(resp.data["net_paid"], "8610.00")
         self.assertEqual(self.gl("4200"), Decimal("0.00"))
         # الخصم في التسوية يخفّض التكلفة إلى ما يتحمله هو فعلًا، و2120 يبقى صفرًا.
         self.assertEqual(self.gl("6100"), Decimal("9000.00"))
         self.assertEqual(self.gl("2120"), Decimal("0.00"))
         self.treasury.refresh_from_db()
-        self.assertEqual(self.treasury.current_balance, cash_before - Decimal("9000"))
+        # 300 دفعناها على المصروف + 8610 صافي التسوية.
+        self.assertEqual(self.treasury.current_balance, cash_before - Decimal("8910"))
 
     def test_delivery_refused_without_treasury_for_extras_we_paid(self):
         self.route_price(price="10000")

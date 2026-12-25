@@ -9437,6 +9437,169 @@ def _advance_status(advance) -> str:
     return CustomerAdvance.Status.OPEN
 
 
+def _advance_tax_share(advance, gross) -> Decimal:
+    """ضريبة المخرجات داخل مبلغ إجمالي من الدفعة بنسبة الضريبة المخزنة عليها.
+
+    المبلغ المقبوض شامل الضريبة، فحصة الضريبة = الإجمالي × النسبة ÷ (١٠٠+النسبة)
+    — نفس حساب recognize_customer_advance حين تُمرَّر نسبة.
+    """
+    rate = Decimal(str(getattr(advance, "tax_rate", 0) or 0))
+    gross = Decimal(str(gross))
+    if rate <= 0 or gross <= 0:
+        return Decimal("0.00")
+    return (gross * rate / (Decimal("100") + rate)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _advance_tax_splits(advance):
+    """حصة الضريبة في كل تخصيص/رد على الدفعة، بالترتيب الزمني — مصدر واحد.
+
+    يُعيد قائمة (التاريخ، النوع 0=تخصيص/1=رد، الإجمالي، حصة الضريبة، المستند).
+    آخر حدث يستهلك الدفعة يستوعب باقي الضريبة كله (تسوية تقريب)، فمجموع
+    الحصص = tax_amount بالضبط ولا يبقى مليم معلّق في 2140.
+    """
+    total_tax = Decimal(str(getattr(advance, "tax_amount", 0) or 0))
+    events = [(a.allocation_date, 0, a.pk, Decimal(str(a.amount)), a) for a in advance.allocations.all()]
+    events += [(r.refund_date, 1, r.pk, Decimal(str(r.amount)), r) for r in advance.refunds.all()]
+    events.sort(key=lambda row: (row[0], row[1], row[2]))
+    splits = []
+    moved = Decimal("0.00")
+    consumed = Decimal("0.00")
+    for date, kind, _pk, amount, record in events:
+        consumed += amount
+        if total_tax <= 0:
+            share = Decimal("0.00")
+        elif consumed >= advance.amount:
+            share = total_tax - moved
+        else:
+            share = _advance_tax_share(advance, amount)
+        moved += share
+        splits.append((date, kind, amount, share, record))
+    return splits
+
+
+def _record_reversal_date(record):
+    """تاريخ قيد عكس مستند (تخصيص/رد) — منه يُصحَّح الإقرار في شهر العكس.
+
+    التخصيص يحمل قيده في journal_entry، والرد لا يحمله: قيده على حركة
+    الخزينة (treasury_transaction.journal_entry). قراءة journal_entry وحدها
+    كانت تُرجع None للرد، فيبقى عكس الرد بلا أثر في الإقرار وتظل حصته
+    السالبة معلّقة فيه إلى الأبد.
+    """
+    entry = getattr(record, "journal_entry", None)
+    if entry is None:
+        txn = getattr(record, "treasury_transaction", None)
+        entry = getattr(txn, "journal_entry", None) if txn is not None else None
+    if entry is None:
+        return None
+    return entry.reversals.filter(status="POSTED").order_by("entry_date").values_list("entry_date", flat=True).first()
+
+
+def customer_advance_tax_events(company, date_from, date_to, branch=None) -> dict:
+    """أساس وضريبة الدفعات المقدمة داخل الفترة — سطر «دفعات مقدمة» في الإقرار.
+
+    ضريبة الدفعة تُستحق يوم القبض، فتُعلن في إقرار شهر القبض. ولما تُخصَّص
+    الدفعة على فاتورة تُطفأ ضريبتها (مدين 2100) وتُعلن ضريبة الفاتورة في
+    إقرار شهرها — فيلزم أن تخرج الدفعة من سطر الدفعات في شهر التخصيص، وإلا
+    أُعلنت الضريبة مرتين. والرد يصحّحها سالبةً في شهر الرد.
+
+    المصدر مستندات الدفعة (لا الدفتر): قيد القبض وقيد الرد موسومان
+    «treasury_transaction» بلا تمييز عن أي حركة خزينة أخرى، فلا يمكن
+    التقاطهما من 2100 بوسم المصدر. وكل حدث يُدخل بإشارته: قبض موجب،
+    تخصيص/رد سالب، وعكس أي منها موجب بتاريخ العكس.
+    """
+    empty = {
+        "count": 0,
+        "subtotal": Decimal("0.00"),
+        "tax": Decimal("0.00"),
+        "advances": 0,
+        "allocations": 0,
+        "refunds": 0,
+        "advance_reversals": 0,
+    }
+    advances = (
+        CustomerAdvance.objects.filter(company=company, tax_amount__gt=0, advance_date__lte=date_to)
+        .select_related("treasury_transaction")
+        .prefetch_related("allocations", "refunds")
+    )
+    if branch is not None:
+        advances = advances.filter(branch=branch)
+    base_total = Decimal("0.00")
+    tax_total = Decimal("0.00")
+    counts = dict.fromkeys(("advances", "allocations", "refunds", "advance_reversals"), 0)
+    touched = set()
+    for advance in advances:
+        net = advance.amount - advance.tax_amount
+        events = [(advance.advance_date, "advances", net, advance.tax_amount)]
+        if advance.status == CustomerAdvance.Status.REVERSED:
+            txn = advance.treasury_transaction
+            rev_date = _record_reversal_date(txn) if txn is not None else None
+            if rev_date is not None:
+                events.append((rev_date, "advance_reversals", -net, -advance.tax_amount))
+        for date, kind, gross, share, record in _advance_tax_splits(advance):
+            label = "allocations" if kind == 0 else "refunds"
+            events.append((date, label, -(gross - share), -share))
+            if getattr(record, "reversed", False):
+                rev_date = _record_reversal_date(record)
+                if rev_date is not None:
+                    events.append((rev_date, label, gross - share, share))
+        for date, label, base, tax in events:
+            if date is None or date < date_from or date > date_to:
+                continue
+            base_total += base
+            tax_total += tax
+            counts[label] += 1
+            touched.add(advance.pk)
+    if not touched:
+        return empty
+    return {
+        "count": len(touched),
+        "subtotal": base_total.quantize(CENT, rounding=ROUND_HALF_UP),
+        "tax": tax_total.quantize(CENT, rounding=ROUND_HALF_UP),
+        **counts,
+    }
+
+
+def _advance_tax_moved(advance) -> Decimal:
+    """الضريبة التي انتقلت من 2140 إلى 2100 مع تخصيصات/ردود سابقة.
+
+    لا تُخزَّن على كل مستند: تُحسب بنفس قاعدة النسبة على الإجمالي، وآخر
+    جزء يستهلك الدفعة يستوعب الباقي كله (تسوية تقريب) فلا تبقى كسور
+    ضريبة معلّقة في 2140 بعد استهلاك الدفعة بالكامل.
+    """
+    total_tax = Decimal(str(getattr(advance, "tax_amount", 0) or 0))
+    if total_tax <= 0:
+        return Decimal("0.00")
+    moved = sum(
+        (
+            share
+            for _date, _kind, _gross, share, record in _advance_tax_splits(advance)
+            if not getattr(record, "reversed", False)
+        ),
+        Decimal("0.00"),
+    )
+    return moved.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _advance_tax_remaining(advance) -> Decimal:
+    """ضريبة الدفعة التي لم تُنقل بعد إلى 2100 (لم تُخصَّص ولم تُرد)."""
+    total_tax = Decimal(str(getattr(advance, "tax_amount", 0) or 0))
+    if total_tax <= 0:
+        return Decimal("0.00")
+    return (total_tax - _advance_tax_moved(advance)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _advance_tax_for(advance, gross) -> Decimal:
+    """حصة الضريبة في تخصيص/رد جديد بمبلغ إجمالي `gross` من هذه الدفعة."""
+    remaining_tax = _advance_tax_remaining(advance)
+    if remaining_tax <= 0:
+        return Decimal("0.00")
+    gross = Decimal(str(gross))
+    left = advance.amount - advance.allocated_amount - advance.refunded_amount
+    if gross >= left:
+        return remaining_tax
+    return min(_advance_tax_share(advance, gross), remaining_tax)
+
+
 @transaction.atomic
 def create_customer_advance(
     *,
@@ -9454,11 +9617,17 @@ def create_customer_advance(
     idempotency_key="",
     service_start_date=None,
     service_months=None,
+    tax_rate=None,
 ) -> CustomerAdvance:
     """دفعة مقدمة قبل الفاتورة: قبض خزينة مقابل التزام إيراد مقدم 2140.
 
     لا تمس ذمم العميل (1100) ولا الإيراد — الالتزام يبقى حتى
     الاعتراف بالإيراد عند استحقاقه عبر recognize_customer_advance.
+
+    ضريبة المخرجات: تُستحق على المقبوض يوم القبض (م.١ «أداء الثمن كله أو
+    بعضه» + م.٥)، فالمبلغ المقبوض شامل للضريبة ويُقسَّم في قيد القبض نفسه:
+    مدين الخزينة بالمبلغ، دائن 2140 بالصافي، دائن 2100 بالضريبة. عكس القبض
+    يعكس السطور الثلاثة معًا (قيد واحد) فلا تبقى ضريبة معلّقة على دفعة معكوسة.
     """
     from treasury.services import post_treasury_transaction
 
@@ -9487,6 +9656,21 @@ def create_customer_advance(
     number = next_number(company, "customer_advance_counter", "ADV")
     # حساب الالتزام داخل شجرة 2140 (المختار، وإلا الجذر).
     advance_account = resolve_tree_account(company, DEFERRED_REVENUE_CODE, ledger_account, label="الدفعة المقدمة: ")
+    # الضريبة على المقبوض: المبلغ شامل، فالضريبة = المبلغ × النسبة ÷ (١٠٠+النسبة).
+    rate = Decimal(str(tax_rate or 0))
+    if rate < 0 or rate > 100:
+        raise ValueError("نسبة ضريبة الدفعة المقدمة يجب أن تكون بين 0 و 100.")
+    tax_amount = (
+        (amount * rate / (Decimal("100") + rate)).quantize(CENT, rounding=ROUND_HALF_UP)
+        if rate > 0
+        else Decimal("0.00")
+    )
+    counterpart_lines = None
+    if tax_amount > 0:
+        counterpart_lines = [
+            {"account": advance_account, "debit": Decimal("0"), "credit": amount - tax_amount},
+            {"account": get_or_create_account(company, "2100"), "debit": Decimal("0"), "credit": tax_amount},
+        ]
     txn = post_treasury_transaction(
         company=company,
         treasury_account=treasury_account,
@@ -9495,6 +9679,7 @@ def create_customer_advance(
         transaction_date=advance_date,
         description=f"دفعة مقدمة من العميل {customer.name} — {number}",
         counterpart_account=advance_account,
+        counterpart_lines=counterpart_lines,
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
         # قيد القبض لفرع الدفعة لا فرع الخزينة: خزينة عامة بلا فرع
@@ -9513,6 +9698,8 @@ def create_customer_advance(
         number=number,
         advance_date=advance_date,
         amount=amount,
+        tax_rate=rate,
+        tax_amount=tax_amount,
         notes=notes,
         created_by=created_by,
         idempotency_key=(idempotency_key or "").strip(),
@@ -9576,6 +9763,15 @@ def recognize_customer_advance(
     remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
     if amount > remaining:
         raise ValueError(f"مبلغ الاعتراف ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining}).")
+    # ضريبة الدفعة سبق استحقاقها يوم القبض في 2100، فالالتزام المتبقي في 2140
+    # صافٍ: الاعتراف يقابله بالصافي وحده، لا بالإجمالي.
+    if Decimal(str(advance.tax_amount or 0)) > 0:
+        net_remaining = remaining - _advance_tax_remaining(advance)
+        if amount > net_remaining:
+            raise ValueError(
+                f"مبلغ الاعتراف ({amount}) أكبر من الالتزام الصافي المتبقي ({net_remaining}) — "
+                "ضريبة هذه الدفعة مستحقة أصلًا في 2100 يوم القبض ولا تُعترف إيرادًا."
+            )
     # بند ٢٢: مقدمة لها جدول إطفاء لا يُعترف بإيرادها دفعة واحدة — وإلا
     # صُفِّر 2140 يوم القبض قبل أداء الخدمة. المسار الوحيد ترحيل سطر الشهر.
     if schedule_line is None and advance.schedule_lines.exists():
@@ -9652,6 +9848,11 @@ def recognize_customer_advance(
     # بلا ضريبة) صراحةً باختيار المستخدم.
     tax_amount = Decimal("0")
     revenue_amount = amount
+    if tax_rate is not None and Decimal(str(advance.tax_amount or 0)) > 0:
+        raise ValueError(
+            "ضريبة هذه الدفعة المقدمة سبق استحقاقها يوم القبض (ضريبة مخرجات على المقبوض) — "
+            "تمرير نسبة ضريبة عند الاعتراف يضاعف الضريبة في 2100؛ اترك النسبة فارغة."
+        )
     if tax_rate is not None:
         rate = Decimal(str(tax_rate))
         if rate < 0 or rate > 100:
@@ -9992,6 +10193,11 @@ def _post_customer_advance_allocation(
     دفعة وفاتورة محددتين). كل تخصيص يدوي يُسجَّل في سجل التدقيق بمن
     أنشأه ووقته والمبلغ والدفعة والفاتورة.
     """
+    if fx is not None and Decimal(str(getattr(advance, "tax_amount", 0) or 0)) > 0:
+        raise ValueError(
+            "تخصيص دفعة مقدمة عليها ضريبة مخرجات على فاتورة بعملة أجنبية غير مدعوم بعد — "
+            "الضريبة تُقيَّد بالجنيه وحصتها في قيد العملة الأجنبية تحتاج سعر صرف مستقل."
+        )
     # فاتورة أجنبية: القيد بعملة الفاتورة وبسعرها، والمبلغ الأجنبي
     # المقابل = الأساسي ÷ سعر الفاتورة — فلا تبقى ذمة 1100 الأجنبية
     # كاملة بعد سداد جزء منها، وتُحسب إعادة التقييم على المتبقي وحده.
@@ -10019,14 +10225,24 @@ def _post_customer_advance_allocation(
     else:
         currency = None
         rate = None
+        # ضريبة الدفعة سبق استحقاقها يوم القبض، والفاتورة تثبت ضريبتها هي عند
+        # الترحيل. فالتخصيص يسدّد ذمة الفاتورة بالإجمالي: مدين 2140 بالصافي،
+        # ومدين 2100 بحصة الضريبة (إطفاء ضريبة القبض مقابل ضريبة الفاتورة)،
+        # دائن 1100 بالإجمالي — بلا ازدواج على 2100 وبلا بقية على 1100.
+        tax_share = _advance_tax_for(advance, amount)
         lines = [
             {
                 "account": resolve_tree_account(advance.company, DEFERRED_REVENUE_CODE, advance.ledger_account),
-                "debit": amount,
+                "debit": amount - tax_share,
                 "credit": Decimal("0"),
             },
             {"account": get_account(advance.company, "1100"), "debit": Decimal("0"), "credit": amount},
         ]
+        if tax_share > 0:
+            lines.insert(
+                1,
+                {"account": get_or_create_account(advance.company, "2100"), "debit": tax_share, "credit": Decimal("0")},
+            )
     entry = post_journal(
         company=advance.company,
         entry_date=allocation_date,
@@ -10479,6 +10695,17 @@ def refund_customer_advance(
     refund_date = refund_date or clock_today()
     if refund_date < advance.advance_date:
         raise ValueError("تاريخ الرد لا يسبق تاريخ الدفعة المقدمة.")
+    # رد مبلغ سبق استحقاق ضريبته يوم القبض: الضريبة تُصحَّح بتاريخ الرد
+    # (إشعار دائن) — مدين 2100 بحصتها ومدين 2140 بالصافي، فلا تبقى ضريبة
+    # مخرجات معلّقة على دفعة ردّها العميل.
+    refund_tax = _advance_tax_for(advance, amount)
+    refund_counterpart = resolve_tree_account(advance.company, DEFERRED_REVENUE_CODE, advance.ledger_account)
+    refund_lines = None
+    if refund_tax > 0:
+        refund_lines = [
+            {"account": refund_counterpart, "debit": amount - refund_tax, "credit": Decimal("0")},
+            {"account": get_or_create_account(advance.company, "2100"), "debit": refund_tax, "credit": Decimal("0")},
+        ]
     txn = post_treasury_transaction(
         company=advance.company,
         treasury_account=treasury_account,
@@ -10486,7 +10713,8 @@ def refund_customer_advance(
         amount=amount,
         transaction_date=refund_date,
         description=f"رد من دفعة مقدمة {advance.number} — {advance.customer.name}",
-        counterpart_account=resolve_tree_account(advance.company, DEFERRED_REVENUE_CODE, advance.ledger_account),
+        counterpart_account=refund_counterpart,
+        counterpart_lines=refund_lines,
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=advance.branch,

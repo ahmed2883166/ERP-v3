@@ -2341,6 +2341,10 @@ export interface CustomerAdvance {
   ledger_account_name?: string;
   advance_date: string;
   amount: number;
+  /** نسبة ضريبة المخرجات على المقبوض (14 مثلًا) — صفر = بلا ضريبة. */
+  tax_rate?: string | number;
+  /** الضريبة المستحقة على الدفعة يوم القبض (محسوبة في الخادم). */
+  tax_amount?: string | number;
   recognized_amount: number;
   /** المخصص على فواتير والمردود للعميل — يُستقطعان من المتبقي. */
   allocated_amount?: string | number;

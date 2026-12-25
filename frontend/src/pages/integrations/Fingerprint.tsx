@@ -166,12 +166,12 @@ export function FingerprintPage() {
           <div className="row g-3 align-items-end">
             <div className="col-md-3">
               <label className="form-label">بداية الوردية</label>
-              <input className="form-control" type="time" value={current.shift_start.slice(0, 5)} disabled={!canEdit}
+              <input className="form-control" type="time" value={(current.shift_start ?? "").slice(0, 5)} disabled={!canEdit}
                 onChange={(e) => setSettingsForm({ ...settingsForm, shift_start: e.target.value })} />
             </div>
             <div className="col-md-3">
               <label className="form-label">نهاية الوردية</label>
-              <input className="form-control" type="time" value={current.shift_end.slice(0, 5)} disabled={!canEdit}
+              <input className="form-control" type="time" value={(current.shift_end ?? "").slice(0, 5)} disabled={!canEdit}
                 onChange={(e) => setSettingsForm({ ...settingsForm, shift_end: e.target.value })} />
             </div>
             <div className="col-md-3">

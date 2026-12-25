@@ -8,12 +8,13 @@ import functools
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Count, Q
-from rest_framework import status, viewsets
+from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
+from core.confirmations import coerce_confirm_flag
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
 from hr.models import Employee
@@ -444,7 +445,7 @@ class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         # صريح بعد ما يشوف المستخدم أسماء التشغيلات.
         lines = list(prescription.lines.select_related("product").order_by("id"))
         missing = pending_batch_layers_missing(self.get_company(), prescription.visit.branch, lines)
-        if missing and not bool(request.data.get("confirm_missing_batch_layers")):
+        if missing and coerce_confirm_flag(request.data.get("confirm_missing_batch_layers")) is not True:
             names = "، ".join(f"{row['batch_number']} ({row['medicine_name']})" for row in missing)
             return Response(
                 {
@@ -1139,17 +1140,42 @@ class ClaimsProvisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         raise DRFValidationError("المخصص مستند مرحّل — لا يُحذف؛ أعِد التقدير بنسبة أقل.")
 
 
-class DoctorViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
-    """أطباء العيادة = موظفو HR بعلامة طبيب (بند ٥١).
+class DoctorViewSet(
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    """أطباء العيادة = موظفو HR بعلامة طبيب (بند ٥١ / بند ٦٥).
 
     لا جدول أطباء منفصل: العقد والمرتب والحضور في سجل الموظف نفسه، وهذا
-    المسار يعرض الأطباء مع عدد زياراتهم وتخصصهم للشاشة الطبية.
+    المسار يعرض الأطباء مع عدد زياراتهم وتخصصهم للشاشة الطبية، ويعدّل
+    الحقول الطبية وحدها (تخصص · عيادة · رسوم · هاتف · بريد · علامة طبيب).
+    الإنشاء يبقى في شاشة الموظفين: طبيب بلا عقد ولا مرتب سجل ناقص.
     """
 
     serializer_class = DoctorSerializer
     filter_backends = [SearchFilter]
     search_fields = ["full_name_ar", "full_name_en", "code", "medical_specialty"]
-    permission_map = {"list": READ, "retrieve": READ}
+    permission_map = {"list": READ, "retrieve": READ, "partial_update": ("medical", "edit")}
+
+    def get_serializer_class(self):
+        if self.action == "partial_update":
+            from .serializers import DoctorUpdateSerializer
+
+            return DoctorUpdateSerializer
+        return DoctorSerializer
+
+    def partial_update(self, request, *args, **kwargs):
+        # الحفظ جزئي على الحقول الستة في `DoctorUpdateSerializer` وحدها:
+        # تحقق الـserializer على تلك الحقول، ثم `save()` على سجل الموظف.
+        # لا `full_clean()` هنا (hr/models.py لا يستدعيه)، فلا تحقق HR كامل
+        # على بقية الحقول — وهذا مقصود: الشاشة لا تعدّل غير الحقول الطبية.
+        serializer = self.get_serializer(self.get_object(), data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(DoctorSerializer(self.get_object(), context={"request": request}).data)
 
     def get_queryset(self):
         return (

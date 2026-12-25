@@ -22,6 +22,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { Link } from "react-router-dom";
+import BackupExternalSettings from "./ExternalSettings";
 import { readBackupHealth } from "./health";
 import { usePermissions } from "../../permissions";
 import {
@@ -635,6 +636,10 @@ export default function BackupPage() {
               </p>
             )}
           </Card>
+
+          {/* وجهة خارجية + إشعارات: إدارة على مستوى الشركة فقط (نفس صلاحية
+              إعدادات الوجهة الثانية). */}
+          {isSystemAdmin ? <BackupExternalSettings /> : null}
 
           {pkg && !pkg.complete ? (
             <Notice tone="danger">

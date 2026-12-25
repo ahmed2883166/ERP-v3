@@ -418,7 +418,10 @@ DEFAULT_CHART = [
     ("4210", "أرباح استبعاد الأصول الثابتة", ChartOfAccount.Kind.REVENUE),
     ("6401", "خسائر استبعاد الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
     # حسابات القطاع الطبي (المرحلة 6).
-    ("1120", "ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
+    # ب31 (بند ٤٧): الاسم الحيادي بدل «ذمم شركات التأمين» — الحساب موجود في
+    # دليل كل شركة (تجزئة ومطعم وخارجي كذلك)، واسم نشاط التأمين عليه كان
+    # يوحي بذمة لا تخصّها. مطالبات التأمين تُقيَّد عليه كما هي.
+    ("1120", "مدينون متنوعون (مطالبات)", ChartOfAccount.Kind.ASSET),
     # أوراق قبض: شيكات في الدرج لم تدخل البنك بعد (بند ٣٦). حساب مستقل عن
     # ذمم شركات التأمين حتى لا يختلط رصيد الشيكات برصيد المطالبات.
     ("1125", "أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
@@ -481,7 +484,7 @@ CONTROL_ACCOUNT_CODES = {
     "1010": "البنك — مطابقة كشف البنك",
     "1020": "صندوق النثريات",
     "1100": "العملاء — دفتر الذمم المدينة",
-    "1120": "ذمم شركات التأمين",
+    "1120": "مدينون متنوعون (مطالبات)",
     "1140": "ضريبة خصم منبع مدينة",
     "1150": "سلف الموظفين",
     "1155": "عجز عهدة محمَّل على الموظف",
@@ -565,6 +568,29 @@ def seed_default_chart(company: Company):
         if notes_account is not None:
             settings_row.notes_receivable_account = notes_account
             settings_row.save(update_fields=["notes_receivable_account"])
+    # الربط الافتراضي عند بذر الدليل: ضريبة المدخلات (2100) والخصم من المنبع
+    # (2130) — أول شهادة باطن بضريبة أو أول تسوية خصم منبع في شركة جديدة كانت
+    # تُرفض «الحساب غير مربوط» — واحتجازات تسوية صاحب العربية (خصم المنبع ١٪،
+    # والتأمين، والادخار) مربوطة بحساباتها القياسية. الربط صريح لا كود محفور
+    # في خدمة التسوية، فلا تُحاسَب شركة على حساب لم تختره، ويُكتب الحقل فقط
+    # إن كان فارغًا فلا يُلمس ربط اختاره المستخدم.
+    default_links = {
+        "input_vat_account": INPUT_VAT_CODE,
+        "withholding_tax_account": WHT_PAYABLE_CODE,
+        "owner_wht_account": "2130",
+        "owner_insurance_account": "2320",
+        "owner_savings_account": "2321",
+    }
+    linked_fields = []
+    for field, code in default_links.items():
+        if getattr(settings_row, f"{field}_id") is not None:
+            continue
+        default_account = ChartOfAccount.objects.filter(company=company, code=code).first()
+        if default_account is not None:
+            setattr(settings_row, field, default_account)
+            linked_fields.append(field)
+    if linked_fields:
+        settings_row.save(update_fields=linked_fields)
     # خريطة الزكاة تُبذر بعد الدليل: لا تُبذر إلا إذا كان الدليل مطابقًا
     # تمامًا للدليل الافتراضي (راجع integrations.services.seed_zakat_roles)،
     # فلا تُخمّن دورًا لحساب في دليل مخصص.
@@ -643,7 +669,7 @@ _KNOWN_ACCOUNTS = {
     "6401": ("خسائر استبعاد الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
     "1420": ("ذمم تعويضات تأمين الأصول", ChartOfAccount.Kind.ASSET),
     "4220": ("تعويضات تأمين الأصول", ChartOfAccount.Kind.REVENUE),
-    "1120": ("ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
+    "1120": ("مدينون متنوعون (مطالبات)", ChartOfAccount.Kind.ASSET),
     "1125": ("أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
     "4230": ("إيرادات فوائد التقسيط", ChartOfAccount.Kind.REVENUE),
@@ -697,11 +723,18 @@ def get_or_create_account(company: Company, code: str) -> ChartOfAccount:
 
 
 # أسماء الربطات المحاسبية كما تظهر في الرسائل والواجهة.
+# حسابا الضريبة الافتراضيان — يُربطان عند بذر الدليل إن كان الحقل فارغًا.
+INPUT_VAT_CODE = "2100"
+WHT_PAYABLE_CODE = "2130"
+
 ACCOUNT_SETTING_LABELS = {
     "unbilled_revenue_account": "الإيراد غير المفوتر",
     "unbilled_receivable_account": "الذمم غير المفوترة",
     "transport_cost_account": "تكلفة النقل",
     "owner_payable_account": "مستحق صاحب العربية",
+    "owner_wht_account": "خصم منبع أصحاب العربيات",
+    "owner_insurance_account": "تأمين أصحاب العربيات المحتجَز",
+    "owner_savings_account": "ادخار أصحاب العربيات المحتجَز",
     "accrued_expense_account": "المصروفات المستحقة",
     "lc_margin_account": "هامش الاعتماد المستندي",
     "export_cost_account": "مصروفات التصدير",

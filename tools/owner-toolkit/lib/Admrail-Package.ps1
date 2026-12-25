@@ -378,6 +378,19 @@ function New-ErpClientPackage {
             Say ("تنبيه: ملف الترخيص غير موجود: " + $LicenseFile)
         }
     }
+    # مفتاح تشفير النسخ لهذا العميل: يُولَّد هنا (وقت البناء) ويُكتب داخل
+    # الحزمة في system\keys\backup_encryption.key، ويُسجَّل في سجل مفاتيح
+    # المالك (عميل ← مفتاح ← تاريخ). الحزمة بلا مفتاح كانت تجعل نسخ العميل
+    # بلا مفتاح عند إعادة التثبيت، ومفتاحًا جديدًا مع كل تنصيب.
+    try {
+        $clientKey = New-ClientPackageBackupKey -Customer $Customer -PackageDir $OutDir
+        Say ("مفتاح تشفير النسخ للعميل: " + $clientKey.key_file + " (معرّف " + $clientKey.key_id + ") — مسجَّل عند المالك.")
+    } catch {
+        # لا نُسقط بناء الحزمة كلها بسببه: البرنامج يولّد مفتاحًا في أول تشغيل،
+        # لكن المالك يجب أن يعرف أن المفتاح مش مسجَّل عنده.
+        Say ("تحذير: تعذّر توليد/تسجيل مفتاح العميل — " + $_.Exception.Message + " — سيُولَّد في أول تشغيل على جهاز العميل.")
+    }
+
     $clientConfig = [ordered]@{
         exe            = $ExeName
         port           = $Port

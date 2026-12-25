@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import MinValueValidator
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 
@@ -545,6 +545,35 @@ class AccountingSettings(models.Model):
         verbose_name="حساب مستحق صاحب العربية",
         related_name="settings_owner_payable",
     )
+    # تسوية صاحب العربية تحمل ثلاثة احتجازات لكلٍّ حسابها: خصم المنبع
+    # (١٪ على مستحقات المقاول — التزام للمصلحة)، والتأمين، والادخار.
+    # الحساب من الربط لا من كود محفور؛ وغياب الربط يرجع للكود القياسي
+    # في شجرة الشركة (2130 / 2320 / 2321) فلا تتوقف تسوية قائمة.
+    owner_wht_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب خصم منبع أصحاب العربيات",
+        related_name="settings_owner_wht",
+        help_text="التزام خصم المنبع المحتجز من مستحقات أصحاب العربيات — اجعله 2130 ليدخل تقرير وتسوية خصم المنبع.",
+    )
+    owner_insurance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب تأمين أصحاب العربيات المحتجَز",
+        related_name="settings_owner_insurance",
+    )
+    owner_savings_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب ادخار أصحاب العربيات المحتجَز",
+        related_name="settings_owner_savings",
+    )
     accrued_expense_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,
@@ -734,6 +763,18 @@ class AccountingSettings(models.Model):
             "مالي معتمدًا قبل الترحيل. صفر = البوابة مطفية (ويبقى منع اعتماد المنشئ لمستنده شغّالًا)."
         ),
     )
+    # خصم المنبع على مستحقات أصحاب العربيات (المقاولون): ١٪ قياسًا على
+    # م.٥٩ من قانون الضريبة على الدخل. نسبة لكل شركة لا رقم محفور في
+    # الخدمة، وتُثبَّت على كل تسوية وقت ترحيلها — تغييرها لاحقًا لا يغيّر
+    # مستندًا صادرًا. صفر = بلا خصم منبع.
+    owner_wht_rate = models.DecimalField(
+        "نسبة خصم المنبع على أصحاب العربيات (%)",
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("1"),
+        validators=[MinValueValidator(Decimal("0")), MaxValueValidator(Decimal("100"))],
+        help_text="تُحتجز من إجمالي مستحق صاحب العربية في التسوية وتُقيَّد على حساب خصم منبع أصحاب العربيات.",
+    )
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
 
     # نوع الحساب المتوقع لكل ربط — يُفحص عند الحفظ وعند الربط من الواجهة.
@@ -742,6 +783,9 @@ class AccountingSettings(models.Model):
         "unbilled_receivable_account": ChartOfAccount.Kind.ASSET,
         "transport_cost_account": ChartOfAccount.Kind.EXPENSE,
         "owner_payable_account": ChartOfAccount.Kind.LIABILITY,
+        "owner_wht_account": ChartOfAccount.Kind.LIABILITY,
+        "owner_insurance_account": ChartOfAccount.Kind.LIABILITY,
+        "owner_savings_account": ChartOfAccount.Kind.LIABILITY,
         "accrued_expense_account": ChartOfAccount.Kind.LIABILITY,
         "trip_expense_account": ChartOfAccount.Kind.EXPENSE,
         "leave_provision_account": ChartOfAccount.Kind.LIABILITY,
@@ -761,6 +805,10 @@ class AccountingSettings(models.Model):
             models.CheckConstraint(
                 condition=models.Q(logistics_payout_approval_threshold__gte=0),
                 name="ck_accounting_settings_payout_threshold_gte_zero",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(owner_wht_rate__gte=0) & models.Q(owner_wht_rate__lte=100),
+                name="ck_accounting_settings_owner_wht_rate_range",
             ),
         ]
 

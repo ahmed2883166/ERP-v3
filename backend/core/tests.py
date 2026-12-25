@@ -85,7 +85,9 @@ class SetupFlowTests(TestCase):
 
         # الأدوار الافتراضية العشرة (آخرها قوالب ٢٣/١٢: محاسب أول، كاشير،
         # أمين مخزن، موظف طبي) + إسناد المدير
-        self.assertEqual(Role.objects.filter(company=company).count(), 10)
+        # 11 بعد دور موظف foreigntrade (permissions/0028، بند ٣٣) — الدور الجديد مسمّى هنا فلا يمرّ العدد وحده.
+        self.assertEqual(Role.objects.filter(company=company).count(), 11)
+        self.assertTrue(Role.objects.filter(company=company, code="foreigntrade_staff").exists())
         self.assertTrue(UserRole.objects.filter(company=company, user__username="admin", role__code="admin").exists())
 
     def test_setup_rejects_bad_input(self):

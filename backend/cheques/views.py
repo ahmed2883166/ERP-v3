@@ -14,6 +14,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from audit.services import log_action
+from core.confirmations import coerce_confirm_flag
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.pagination import DefaultPagination
 from core.permissions import (
@@ -454,11 +455,11 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             # تأكيد الرصيد السالب يُقرأ من الطلب نفسه: بلا تمريره كانت
             # الخدمة تعتمد على سياق الطلب وحده، ومسار غير وسيط لا يراه.
             # False نصًا كانت تعني تأكيدًا سابقًا؛ الآن Boolean صريح.
-            confirm_negative_treasury=True if data.get("confirm_negative_treasury") else None,
+            confirm_negative_treasury=coerce_confirm_flag(data.get("confirm_negative_treasury")),
             active_branch=active_branch,
             # الواجهة تمرّر دائمًا Boolean صريحًا: تحصيل وارد قبل الاستحقاق
             # بلا confirm_early_collection=true يرجع 409 بتحذير.
-            confirm_early_collection=bool(data.get("confirm_early_collection")),
+            confirm_early_collection=coerce_confirm_flag(data.get("confirm_early_collection")) is True,
             early_collection_reason=data.get("early_collection_reason") or "",
             clearance_rate=data.get("clearance_rate"),
             # بند ٤٩: الجزء المحصَّل الآن (فارغ = كل المتبقي).
@@ -589,7 +590,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             presented_date=data.get("presented_date"),
             paid=bool(data.get("paid")),
             treasury_account=account,
-            confirm_negative_treasury=True if data.get("confirm_negative_treasury") else None,
+            confirm_negative_treasury=coerce_confirm_flag(data.get("confirm_negative_treasury")),
             note=data.get("note") or "",
         )
         return Response(ChequeSerializer(cheque).data)

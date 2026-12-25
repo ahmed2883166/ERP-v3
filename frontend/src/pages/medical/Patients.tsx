@@ -167,7 +167,13 @@ export default function PatientsPage() {
     <div>
       <PageHeader
         title={isNew ? "إضافة مريض" : "المرضى"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "ملفات المرضى — البيانات والتأمين ونسبة التغطية وجهة اتصال الطوارئ"}
+        subtitle={
+          isNew
+            ? canCreate
+              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+              : undefined
+            : "ملفات المرضى — البيانات والتأمين ونسبة التغطية وجهة اتصال الطوارئ"
+        }
       />
       {isNew && canCreate && (
         <div style={{ marginBottom: "0.75rem" }}>

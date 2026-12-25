@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 from audit.history import DocumentHistoryMixin
 from audit.services import audit_changes, audit_values, log_action, log_model_change
 from core.cache_utils import TRIAL_BALANCE_TTL, trial_balance_cache_key
+from core.confirmations import coerce_confirm_flag
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Company
 from core.permissions import (
@@ -97,7 +98,7 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             "expense": {"EXPENSE"},
         }
         decisions = {}
-        if request.data.get("confirm_suggested"):
+        if coerce_confirm_flag(request.data.get("confirm_suggested")) is True:
             for account in estimated:
                 names, node, seen = [], account, set()
                 while node is not None and node.pk not in seen:
@@ -224,6 +225,9 @@ _ACCOUNTING_SETTINGS_AUDIT_FIELDS = (
     "unbilled_receivable_account_id",
     "transport_cost_account_id",
     "owner_payable_account_id",
+    "owner_wht_account_id",
+    "owner_insurance_account_id",
+    "owner_savings_account_id",
     "accrued_expense_account_id",
     "trip_expense_account_id",
     "lc_margin_account_id",

@@ -423,7 +423,6 @@ export function ShipmentCostPaymentsPage() {
       // العمود السابع كان يخرج الجدول عن الحاوية عند 1024 (672px في 666px).
       key: "number",
       header: "رقم المستند",
-      width: "9rem",
       className: "col-code",
       emphasis: "name",
       render: (row) => <span dir="ltr">{textCell(row.number)}</span>,
@@ -432,27 +431,21 @@ export function ShipmentCostPaymentsPage() {
     {
       key: "shipment_number",
       header: "الشحنة",
-      width: "8rem",
+      // «البيان الجمركي» خرج من الأعمدة الظاهرة (تجاوز ٢٨px على 1024)
+      // وبقى سطرًا ثانويًا تحت رقم الشحنة.
       render: (row) => <span dir="ltr">{textCell(row.shipment_number)}</span>,
-    },
-    {
-      key: "declaration_no",
-      header: "البيان الجمركي",
-      width: "9rem",
-      render: (row) => <span dir="ltr">{textCell(row.declaration_no)}</span>,
+      secondary: (row) => `بيان جمركي: ${textCell(row.declaration_no)}`,
     },
     {
       key: "supplier_name",
       header: "شركة الشحن / المورّد",
-      width: "12rem",
       text: true,
       render: (row) => textCell(row.supplier_name),
     },
-    { key: "amount", header: "المبلغ (ج.م)", width: "8.5rem", numeric: true, render: (row) => fmtMoney(row.amount) },
+    { key: "amount", header: "المبلغ (ج.م)", numeric: true, render: (row) => fmtMoney(row.amount) },
     {
       key: "treasury_name",
       header: "الخزينة / البنك",
-      width: "12rem",
       text: true,
       render: (row) => textCell(row.treasury_name),
     },

@@ -171,6 +171,9 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/logistics/waybills/from-shipment",
   "/logistics/trips",
   "/logistics/trip-profitability",
+  "/logistics/waybill-profit",
+  "/logistics/owners-aging",
+  "/logistics/shipper-collections",
   "/cartrade/vehicles",
   "/cartrade/purchases",
   "/cartrade/sales",
@@ -179,6 +182,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/cartrade/installments",
   "/cartrade/trade-ins",
   "/cartrade/profitability",
+  "/medical/doctors",
   "/medical/patients",
   "/medical/appointments",
   "/medical/visits",
@@ -251,7 +255,7 @@ export const MODULE_LABELS: Record<string, string> = {
   cartrade: "تجارة السيارات",
   medical: "القطاع الطبي",
   contracting: "المقاولات",
-  restaurant: "مطعم (مثال)",
+  restaurant: "مطعم",
   hr: "الموارد البشرية",
 };
 
@@ -465,9 +469,9 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         ],
       },
       {
-        // «القواعد»: كل ما يُبنى عليه حساب المرتب — قواعد المرتبات والضرائب
-        // والتأمينات، وبنود المرتب وإسنادها والاستقطاعات (تاب واحد)، والسلف،
-        // وسياسة الإجازات، وأنواع المكافآت، والعلاوات، والجزاءات.
+        // «القواعد»: كل ما يُبنى عليه حساب المرتب — قواعد المرتبات والضرائب،
+        // وتعريف البنود وتطبيق بند، والسلف، وسياسة الإجازات، والعلاوات،
+        // والجزاءات.
         key: "hr-rules",
         label: "القواعد",
         test: (m) =>
@@ -481,18 +485,6 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/hr/salary-increases",
             "/hr/disciplinary",
           ].includes(m.path),
-        children: [
-          {
-            // بند واحد يجمع بنود المرتب والاستحقاقات والاستقطاعات.
-            key: "hr-pay-items",
-            label: "بنود المرتب والاستحقاقات والاستقطاعات",
-            test: (m) =>
-              [
-                "/hr/payroll-components",
-                "/hr/payroll-components/assign",
-              ].includes(m.path),
-          },
-        ],
       },
       {
         // التسويات والتقريران الماليان للمرتبات: هنا لا في «المرتبات» ولا في
@@ -539,7 +531,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
       { key: "services", label: "الخدمات", test: (m) => m.module === "services" },
       { key: "logistics", label: "نقل البضائع", test: (m) => m.module === "logistics" },
       { key: "medical", label: "القطاع الطبي", test: (m) => m.module === "medical" },
-      { key: "restaurant", label: "مطعم (مثال)", test: (m) => m.module === "restaurant" },
+      { key: "restaurant", label: "مطعم", test: (m) => m.module === "restaurant" },
     ],
   },
   {

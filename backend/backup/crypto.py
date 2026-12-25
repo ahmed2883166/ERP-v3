@@ -182,6 +182,26 @@ def load_keys():
         key = _decode_key(part, "BACKUP_ENCRYPTION_KEY_PREVIOUS")
         if key not in keys:
             keys.append(key)
+    for key in _previous_keys_from_file():
+        if key not in keys:
+            keys.append(key)
+    # تدوير جارٍ: المفتاح الجديد هو الحالي، والقديم يبقى مقبولًا للفك حتى
+    # تنتهي إعادة تشفير كل النسخ. هذا ما يجعل الاستعادة تعمل في منتصف
+    # التدوير وبعد انقطاعه (الملفات المرمزة بالقديم والجديد معًا).
+    try:
+        from . import rotation
+
+        pair = rotation.rotation_key_pair()
+    except Exception:  # noqa: BLE001 — حالة تالفة لا تمنع الفك بالمفاتيح المضبوطة
+        pair = None
+    if pair is not None:
+        new_key, old_keys = pair
+        current = new_key
+        if new_key not in keys:
+            keys.insert(0, new_key)
+        for key in old_keys:
+            if key not in keys:
+                keys.append(key)
     return current, keys
 
 
@@ -410,6 +430,90 @@ def record_key_file_in_env(key_path, *, env_path=None):
 
 def key_id(key):
     return hashlib.sha256(b"erp-v3-backup-key-id" + key).digest()[:8]
+
+
+def key_text(key: bytes) -> str:
+    """نص المفتاح (base64 urlsafe) — الشكل الذي يُقبل في الإعدادات."""
+    return base64.urlsafe_b64encode(key).decode("ascii")
+
+
+def file_key_id(path) -> bytes:
+    """معرّف المفتاح المسجل في رأس الملف المشفر (8 بايت).
+
+    يُستخدم في التدوير لمعرفة أي نسخة تحتاج إعادة تشفير وأيها تم فعلًا.
+    """
+    with open(path, "rb") as handle:
+        head = handle.read(len(MAGIC) + 1 + 8)
+    if len(head) < len(MAGIC) + 9 or head[: len(MAGIC)] != MAGIC:
+        raise BackupCryptoError("الملف ليس نسخة مشفرة من هذا البرنامج.")
+    return head[len(MAGIC) + 1 : len(MAGIC) + 9]
+
+
+def previous_key_file():
+    """ملف المفاتيح السابقة (للقراءة فقط) — بديل ملفي عن متغير البيئة.
+
+    بعد تدوير ناجح يُسجَّل القديم هنا، فيظل الفك ممكنًا على أي تثبيت
+    بلا خطوة يدوية في .env.
+    """
+    return key_file_path().parent / "backup_encryption.previous"
+
+
+def _previous_keys_from_file():
+    path = previous_key_file()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    keys = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            keys.append(_decode_key(line, "مفتاح سابق"))
+        except BackupCryptoError:
+            logger.warning("مفتاح سابق غير صالح في %s — تم تجاهله", path)
+    return keys
+
+
+def write_key_file(text: str, *, path=None) -> Path:
+    """يكتب نص المفتاح في ملف المفاتيح بصلاحية 0600 (استبدال ذري)."""
+    target = Path(path) if path else key_file_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(target.parent, 0o700)
+    except OSError:
+        pass
+    temp = target.with_name(f".{target.name}.{os.urandom(4).hex()}")
+    descriptor = os.open(temp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text.strip() + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, target)
+    return target
+
+
+def append_previous_key_texts(texts) -> Path:
+    """يضيف مفاتيح قديمة إلى ملف المفاتيح السابقة بلا تكرار."""
+    path = previous_key_file()
+    existing = []
+    try:
+        existing = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except OSError:
+        existing = []
+    merged = list(existing)
+    for text in texts:
+        text = (text or "").strip()
+        if text and text not in merged:
+            merged.append(text)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write("# مفاتيح نسخ سابقة — للقراءة فقط. لا تُحذف قبل التأكد أن كل نسخة مشفرة بالمفتاح الحالي.\n")
+        for line in merged:
+            handle.write(line + "\n")
+    return path
 
 
 def _file_key(master, salt):

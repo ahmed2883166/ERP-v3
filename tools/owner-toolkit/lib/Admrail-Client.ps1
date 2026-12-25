@@ -94,8 +94,24 @@ function New-ClientEnvironment {
 
     $secretKey = New-UrlSafeSecret -Bytes 50
     $fieldKey = New-FernetKey
-    $backupKey = New-FernetKey
-    while ($backupKey -eq $fieldKey) { $backupKey = New-FernetKey }
+    # مفتاح تشفير النسخ: لو الحزمة جاية بمفتاح عميل (وُلّد وقت البناء) فهو
+    # المرجع — وإلا كان كل تنصيب يولّد مفتاحًا جديدًا ويفقد نسخ العميل
+    # القديمة عند إعادة التثبيت. المفتاح يبقى في ملفه داخل الحزمة (لا يُكتب
+    # في .env نصًّا صريحًا)، والبصمة تُسجَّل عند المالك.
+    $packageKeyFile = Join-Path $Root "system\keys\backup_encryption.key"
+    $packageBackupKey = ""
+    if (Test-Path -LiteralPath $packageKeyFile -PathType Leaf) {
+        try { $packageBackupKey = (Get-Content -LiteralPath $packageKeyFile -Raw -Encoding UTF8).Trim() } catch { $packageBackupKey = "" }
+    }
+    $backupKey = ""
+    if (-not [string]::IsNullOrWhiteSpace($packageBackupKey)) {
+        $backupKey = $packageBackupKey
+        Say ("مفتاح تشفير النسخ: من الحزمة (" + $packageKeyFile + ") — نسخ العميل تُفتح بهذا المفتاح.")
+    } else {
+        $backupKey = New-FernetKey
+        while ($backupKey -eq $fieldKey) { $backupKey = New-FernetKey }
+        Say "تنبيه: الحزمة بلا مفتاح نسخ — وُلّد مفتاح لهذا الجهاز. صدّره من أداة العميل وسجّله عند المالك."
+    }
     $port = [int]$Config.port
     $origin = "http://127.0.0.1:" + $port
     $values = [ordered]@{
@@ -105,7 +121,10 @@ function New-ClientEnvironment {
         LICENSE_ENFORCEMENT            = "on"
         SECRET_KEY                     = $secretKey
         FIELD_ENCRYPTION_KEY           = $fieldKey
-        BACKUP_ENCRYPTION_KEY          = $backupKey
+        # المفتاح في ملف داخل الحزمة (system\keys) أو في .env — واحد فقط:
+        # كتابة الاثنين تجعل مصدر المفتاح غامضًا عند التدوير.
+        BACKUP_ENCRYPTION_KEY          = $(if ([string]::IsNullOrWhiteSpace($packageBackupKey)) { $backupKey } else { "" })
+        BACKUP_ENCRYPTION_KEY_FILE     = $(if ([string]::IsNullOrWhiteSpace($packageBackupKey)) { "" } else { $packageKeyFile })
         BACKUP_ENCRYPTION_KEY_PREVIOUS = ""
         BACKUP_SECONDARY_ROOT          = ""
         DATABASE_URL                   = (New-DatabaseUrl -User $Config.db_user -Password $Config.db_password -Port ([int]$Config.db_port) -Database $Config.db_name)

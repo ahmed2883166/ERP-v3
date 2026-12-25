@@ -9254,6 +9254,73 @@ def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
     }
 
 
+def _other_input_tax_sources(company, date_from, date_to, branch=None) -> dict:
+    """ضريبة مدخلات على 2100 من مستندات غير فواتير الشراء.
+
+    الاستيراد (بيان جمركي)، والمصروف المقدم الخاضع، وشهادة مقاول الباطن:
+    كلها تُقيَّد مدينًا على 2100 بلا فاتورة شراء. فكانت تسقط من سطر
+    المدخلات في الإقرار وتظهر «حركات أخرى» — الصافي صحيح والتصنيف غلط،
+    وأي مراجعة أو تقديم بالأرقام دي يقرأ مدخلات أقل من الحقيقة.
+
+    المصدر هنا المستندات لا الدفتر: حركة 2100 غير المفسّرة تُحسب في
+    `tax.vat_other_movements` من الفرق بين الدفتر والمستندات، فإضافة هذه
+    المصادر إلى المدخلات تُنقص «حركات أخرى» بالمقدار نفسه ولا تغيّر
+    صافي الإقرار.
+    """
+    from accruals.models import Prepayment
+    from contracting.models import SubcontractorCertificate
+    from foreigntrade.models import CustomsDeclaration
+
+    customs = CustomsDeclaration.objects.filter(
+        # البيان بلا شركة مباشرة: شركته شركة شحنته.
+        shipment__company=company,
+        status=CustomsDeclaration.Status.POSTED,
+        declaration_date__gte=date_from,
+        declaration_date__lte=date_to,
+        vat_amount__gt=0,
+    )
+    if branch is not None:
+        customs = customs.filter(shipment__branch=branch)
+    customs_total, customs_count = customs.aggregate(total=Sum("vat_amount"), count=Count("id")).values()
+
+    prepayments = Prepayment.objects.filter(
+        company=company,
+        status__in=(Prepayment.Status.ACTIVE, Prepayment.Status.COMPLETED),
+        record_date__gte=date_from,
+        record_date__lte=date_to,
+        tax_amount__gt=0,
+    )
+    if branch is not None:
+        prepayments = prepayments.filter(branch=branch)
+    prepaid_total, prepaid_count = prepayments.aggregate(total=Sum("tax_amount"), count=Count("id")).values()
+
+    certificates = SubcontractorCertificate.objects.filter(
+        company=company,
+        status=SubcontractorCertificate.Status.APPROVED,
+        certificate_date__gte=date_from,
+        certificate_date__lte=date_to,
+        tax_amount__gt=0,
+    )
+    if branch is not None:
+        # نفس نطاق تقرير خصم المنبع: فرع المشروع، والمشروع بلا فرع يظهر
+        # في كل الفروع (شهادة بلا فرع لا تختفي من شريحة فرع).
+        certificates = certificates.filter(
+            Q(contract__project__branch=branch) | Q(contract__project__branch__isnull=True)
+        )
+    cert_total, cert_count = certificates.aggregate(total=Sum("tax_amount"), count=Count("id")).values()
+
+    customs_money = (customs_total or ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+    prepaid_money = (prepaid_total or ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+    cert_money = (cert_total or ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+    return {
+        "customs": customs_money,
+        "prepayments": prepaid_money,
+        "certificates": cert_money,
+        "total": (customs_money + prepaid_money + cert_money).quantize(CENT, rounding=ROUND_HALF_UP),
+        "counts": {"customs": customs_count or 0, "prepayments": prepaid_count or 0, "certificates": cert_count or 0},
+    }
+
+
 def sales_tax(company, date_from, date_to, branch=None) -> dict:
     """ملخص ضريبة المبيعات والمشتريات — من الضريبة المخزنة على الفواتير
     المرحّلة فقط (مسودة/معكوسة تُستبعد؛ المعكوسة أُلغي أثرها بقيد عكسي).
@@ -9274,7 +9341,10 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
     medical = _medical_tax_totals(company, date_from, date_to, branch=branch)
     restaurant = _restaurant_tax_totals(company, date_from, date_to, branch=branch)
     output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"] + restaurant["tax"]
-    input_tax = purch["recoverable"] - purch_ret["recoverable"]
+    # المدخلات من كل مصادرها: فواتير الشراء ناقص مرتجعاتها، زائد ما يُقيَّد
+    # على 2100 بلا فاتورة شراء (استيراد · مصروف مقدم خاضع · شهادة باطن).
+    other_inputs = _other_input_tax_sources(company, date_from, date_to, branch=branch)
+    input_tax = purch["recoverable"] - purch_ret["recoverable"] + other_inputs["total"]
     net = output_tax - input_tax
     # رصيد 2100 المرحّل من قبل الفترة: صافي الفترة وحده كان يعرض مستحقًا
     # 1,400 بينما الإقرار بعد مرحّل مدين 5,000 (مدخلات زائدة) هو −3,600.
@@ -9320,6 +9390,14 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
             "purchase_returns": purch_ret["count"],
             "purchase_returns_tax": _money(purch_ret["recoverable"]),
             "purchase_returns_tax_non_recoverable": _money(purch_ret["non_recoverable"]),
+            # تفصيل المصادر الأخرى — صفر يعني لا مستند من نوعه في الفترة.
+            "customs_import_tax": _money(other_inputs["customs"]),
+            "customs_declarations": other_inputs["counts"]["customs"],
+            "prepayment_tax": _money(other_inputs["prepayments"]),
+            "prepayments": other_inputs["counts"]["prepayments"],
+            "subcontractor_certificate_tax": _money(other_inputs["certificates"]),
+            "subcontractor_certificates": other_inputs["counts"]["certificates"],
+            "other_sources_tax": _money(other_inputs["total"]),
             "net_input_tax": _money(input_tax),
         },
         "net_payable": _money(net_after_carryforward),

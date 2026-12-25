@@ -152,6 +152,15 @@ class ShipmentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewS
         "receive_export": POST,
         "deliver": POST,
         "create_export_invoice": POST,
+        # بند ٣ في إعادة فحص ٢٤ ديسمبر: أربعة أفعال مالية في الشحنة كانت
+        # غائبة عن الخريطة، فيرفضها الحارس 403 لمدير الشركة العادي
+        # (سداد المورد وربط المقدمة وعكس الاستلام ورصيد المورد) — وتنجح
+        # بمستخدم خارق وحده. الأفعال الثلاثة الكاتبة تحتاج foreigntrade:post
+        # ورصيد المورد قراءة.
+        "settle_supplier": POST,
+        "supplier_balance": READ,
+        "reverse_receipt": POST,
+        "apply_supplier_payment": POST,
     }
 
     def get_queryset(self):
@@ -500,12 +509,11 @@ class ShipmentCostViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
 class LetterOfCreditViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = LetterOfCredit.objects.select_related("supplier", "shipment", "currency").all()
     serializer_class = LetterOfCreditSerializer
+    # خريطة واحدة: كانت هناك خريطة ثانية بعدها بلا أفعال الاعتماد، فتغلب
+    # عليها وتحوّل open/settle إلى 403 لمدير الشركة (بند ٣).
     permission_map = {**BASE_PERMISSIONS, "open": POST, "settle": POST, "close": EDIT}
     filter_backends = [SearchFilter]
     search_fields = ["number", "bank_name", "supplier__name"]
-    permission_map = {
-        **BASE_PERMISSIONS,
-    }
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())

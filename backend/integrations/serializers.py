@@ -25,6 +25,11 @@ class IntegrationSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers
     has_certificate = serializers.SerializerMethodField()
     has_private_key = serializers.SerializerMethodField()
     ready_to_submit = serializers.BooleanField(read_only=True)
+    # حالة الإعداد كما يراها المستخدم: خطوات مسمّاة وما أُنجز منها، فلا
+    # يظن أن الربط يعمل قبل أن تكتمل خطوات الجهة فعليًا.
+    setup_state = serializers.CharField(read_only=True)
+    setup_state_display = serializers.SerializerMethodField()
+    setup_steps = serializers.SerializerMethodField()
 
     class Meta:
         model = IntegrationSettings
@@ -45,6 +50,14 @@ class IntegrationSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "api_base_url",
             "device_id",
             "ready_to_submit",
+            "setup_state",
+            "setup_state_display",
+            "setup_steps",
+            "csid_compliance_issued_at",
+            "csid_production_issued_at",
+            "compliance_check_status",
+            "compliance_checked_at",
+            "compliance_check_detail",
             "updated_at",
         ]
         read_only_fields = ["company", "updated_at"]
@@ -87,6 +100,46 @@ class IntegrationSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers
             return validate_base_url(value)
         except ValueError as exc:
             raise serializers.ValidationError(str(exc)) from None
+
+    def get_setup_state_display(self, obj):
+        return IntegrationSettings.SetupState(obj.setup_state).label
+
+    def get_setup_steps(self, obj):
+        """خطوات الإعداد بالترتيب، وكل خطوة «تمّت» بشرطها الحقيقي فقط."""
+        authority = obj.authority
+        if authority == IntegrationSettings.Authority.ETA:
+            steps = [
+                ("credentials", "معرّف العميل والسر من مصلحة الضرائب", bool(obj.client_id and obj.client_secret)),
+                ("certificate", "شهادة التوقيع الإلكتروني", bool(obj.certificate)),
+                ("private_key", "المفتاح الخاص للتوقيع", bool(obj.private_key)),
+            ]
+        elif authority == IntegrationSettings.Authority.ZATCA:
+            address_done = bool(
+                obj.seller_building_number and obj.seller_street and obj.seller_district and obj.seller_city
+            )
+            steps = [
+                ("tax_number", "الرقم الضريبي للمنشأة", bool(obj.tax_registration_number)),
+                ("seller_address", "عنوان المنشأة (رقم مبنى ٤ أرقام · حي · مدينة)", address_done),
+                ("private_key", "المفتاح الخاص (محلي — أساس التوقيع)", bool(obj.private_key)),
+                (
+                    "csid_compliance",
+                    "شهادة الامتثال (CSID) برمز OTP من بوابة فاتورة",
+                    bool(obj.csid_compliance_issued_at or obj.certificate),
+                ),
+                (
+                    "compliance_check",
+                    "فحص عيّنة فاتورة في بيئة الاختبار",
+                    obj.compliance_check_status
+                    in (
+                        IntegrationSettings.ComplianceCheckStatus.PASSED,
+                        IntegrationSettings.ComplianceCheckStatus.WARNINGS,
+                    ),
+                ),
+                ("csid_production", "شهادة الإنتاج (CSID)", bool(obj.csid_production_issued_at)),
+            ]
+        else:
+            return []
+        return [{"key": key, "label": label, "done": done} for key, label, done in steps]
 
     def get_has_client_secret(self, obj):
         return bool(obj.client_secret)
@@ -131,6 +184,7 @@ class EInvoiceRecordSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "status",
             "status_display",
             "authority_reference",
+            "authority_status",
             "qr_payload",
             "payload_hash",
             "last_error",
@@ -150,6 +204,9 @@ class EInvoiceSubmissionSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "status",
             "attempts",
             "next_retry_at",
+            "authority_submission_id",
+            "authority_status",
+            "status_checked_at",
             "request_payload",
             "response_payload",
             "error",

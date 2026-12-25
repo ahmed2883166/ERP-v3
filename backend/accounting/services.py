@@ -2722,10 +2722,14 @@ def reverse_journal(
         sender = locked[transfer.from_account_id]
         receiver = locked[transfer.to_account_id]
         applied = depth % 2 == 0
-        delta = transfer.amount if applied else -transfer.amount
-        sender.current_balance += delta
+        # طرفا التحويل بعملتين مختلفتين ليسا بالمبلغ نفسه (بند ٥٠): المرسل خرج
+        # بقيمته الدفترية والمستلم دخل بقيمة سعر التحويل. ردّ مبلغ واحد للطرفين
+        # كان يترك فرقًا دائمًا في المطابقة بعد العكس.
+        out_amount = transfer.amount
+        in_amount = transfer.to_base_amount if transfer.to_base_amount is not None else transfer.amount
+        sender.current_balance += out_amount if applied else -out_amount
         sender.save(update_fields=["current_balance"])
-        receiver.current_balance -= delta
+        receiver.current_balance += -in_amount if applied else in_amount
         receiver.save(update_fields=["current_balance"])
         transfer.status = TreasuryTransfer.Status.REVERSED if applied else TreasuryTransfer.Status.POSTED
         transfer.reversal_entry = new_entry if applied else None

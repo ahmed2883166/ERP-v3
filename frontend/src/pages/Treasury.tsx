@@ -124,6 +124,9 @@ export default function TreasuryPage() {
   const [trAmount, setTrAmount] = useState("");
   // تحويل أحد طرفيه بعملة أجنبية: المبلغ الأجنبي وسعر الصرف إلزاميان.
   const [trAmountFc, setTrAmountFc] = useState("");
+  // بند ٥٠: التحويل بين عملتين مختلفتين — المبلغ المستلم بعملة الحساب الوجهة
+  // يُدخل صراحة فقط حين تكون العملتان أجنبيتين ومختلفتين (لا سعر واحد يربطهما).
+  const [trToAmount, setTrToAmount] = useState("");
   const [trRate, setTrRate] = useState("");
   const [trDate, setTrDate] = useState(today());
   const [trDesc, setTrDesc] = useState("");
@@ -188,11 +191,34 @@ export default function TreasuryPage() {
     name: string;
     kind: string;
     branch_name: string;
+    /** عملة الحساب (فارغة = عملة الشركة) — بها يظهر سعر الصرف ويُحسب الفرق. */
+    currency?: string | null;
   };
   const trDestinations = useLoad<TreasuryDestination[]>(
     () => apiGet<TreasuryDestination[]>(`/treasury/accounts/transfer-destinations/?company=${companyId}`),
     [companyId],
   );
+  // عملة كل حساب (فارغة = عملة الشركة): بها تُعرف الحاجة لسعر الصرف، والفرق
+  // بين سعر التحويل وسعر الدفتر. القائمة تشمل كل حسابات الشركة.
+  const trCurrencyOf = (id: string): string => {
+    if (!id) return "";
+    const row = (trDestinations.data ?? []).find((a) => a.id === Number(id));
+    return row?.currency ?? "";
+  };
+  const trCrossCurrency = Boolean(trFrom && trTo && trFrom !== trTo && trCurrencyOf(trFrom) !== trCurrencyOf(trTo));
+  const trFromForeign = trCurrencyOf(trFrom) !== "";
+  const trToForeign = trCurrencyOf(trTo) !== "";
+  const trBothForeign = trCrossCurrency && trFromForeign && trToForeign;
+  // المبلغ المستلم كما سيحسبه السيرفر (المستلم بعملة الشركة: المصدر × السعر،
+  // والمستلم بعملة أجنبية: المصدر ÷ السعر).
+  const trReceivedAmount = (): number | null => {
+    if (!trCrossCurrency) return null;
+    if (trBothForeign) return Number(trToAmount) > 0 ? Number(trToAmount) : null;
+    const amount = Number(trAmount);
+    const rate = Number(trRate);
+    if (!(amount > 0) || !(rate > 0)) return null;
+    return trToForeign ? amount / rate : amount * rate;
+  };
   // حسابات نقدية/بنكية في دليل الحسابات بلا سجل خزينة — حساب أُنشئ قبل
   // الربط التلقائي. تُعرض هنا بزر واحد بدل إعادة إدخال البنك مرتين.
   const unlinked = useLoad<{ id: number; code: string; name_ar: string; kind: string }[]>(
@@ -310,6 +336,11 @@ export default function TreasuryPage() {
       return setTrError("أدخل مبلغ تحويل أكبر من صفر.");
     if (!trFrom || !trTo) return setTrError("اختر حسابي التحويل.");
     if (trFrom === trTo) return setTrError("لا يمكن التحويل إلى نفس الحساب.");
+    // بند ٥٠: سعر الصرف إلزامي وأكبر من صفر بين عملتين مختلفتين.
+    if (trCrossCurrency && !(Number(trRate) > 0))
+      return setTrError("سعر الصرف مطلوب وأكبر من صفر للتحويل بين عملتين مختلفتين.");
+    if (trBothForeign && !(Number(trToAmount) > 0))
+      return setTrError("أدخل المبلغ المستلم بعملة الحساب الوجهة.");
     setTrError(null);
     setSavingTr(true);
     try {
@@ -317,16 +348,22 @@ export default function TreasuryPage() {
         company: companyId,
         from_account: trFrom ? Number(trFrom) : null,
         to_account: trTo ? Number(trTo) : null,
-        amount: Number(trAmount),
+        // بين عملتين مختلفتين: مبلغ المصدر بعملته، والسعر، والمبلغ المستلم عند
+        // اختلاف العملتين الأجنبيتين. بعملة واحدة: المبلغ الأساسي (والمبلغ
+        // الأجنبي إن كان الطرفان بعملة أجنبية واحدة) كما كان بالحرف.
+        amount: trCrossCurrency ? null : Number(trAmount),
+        from_amount: Number(trAmount),
         // الحقلان يُرسلان دائمًا (بقيمة null عند عدم إدخالهما) لأن عقد شاشات الإنشاء
         // يقرأ المفاتيح من الحمولة نصًّا؛ الخادم يرفض أحدهما بلا الآخر برسالته.
-        amount_fc: trAmountFc ? Number(trAmountFc) : null,
+        amount_fc: !trCrossCurrency && trAmountFc ? Number(trAmountFc) : null,
         exchange_rate: trRate ? Number(trRate) : null,
+        to_amount: trBothForeign && trToAmount ? Number(trToAmount) : null,
         transfer_date: trDate,
         description: trDesc,
       });
       setTrAmount("");
       setTrAmountFc("");
+      setTrToAmount("");
       setTrRate("");
       setTrDesc("");
       await refreshTransfers();
@@ -957,7 +994,7 @@ export default function TreasuryPage() {
                 </select>
               </label>
               <label className="field">
-                <span>المبلغ *</span>
+                <span>المبلغ {trCrossCurrency ? "بعملة الحساب المصدر" : ""} *</span>
                 <input
                   type="number"
                   step="0.01"
@@ -967,26 +1004,52 @@ export default function TreasuryPage() {
                   required
                 />
               </label>
-              <label className="field">
-                <span>المبلغ الأجنبي (إن كان أحد الطرفين بعملة أجنبية) *</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={trAmountFc}
-                  onChange={(e) => setTrAmountFc(e.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span>سعر الصرف (مع الأجنبي) *</span>
-                <input
-                  type="number"
-                  step="0.000001"
-                  min="0"
-                  value={trRate}
-                  onChange={(e) => setTrRate(e.target.value)}
-                />
-              </label>
+              {!trCrossCurrency && (
+                <label className="field">
+                  <span>المبلغ الأجنبي (إن كان أحد الطرفين بعملة أجنبية) *</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={trAmountFc}
+                    onChange={(e) => setTrAmountFc(e.target.value)}
+                  />
+                </label>
+              )}
+              {(trCrossCurrency || trFromForeign || trToForeign) && (
+                <label className="field">
+                  <span>سعر الصرف {trCrossCurrency ? "(عملة الشركة لكل وحدة من الطرف الأجنبي) *" : "(مع الأجنبي) *"}</span>
+                  <input
+                    type="number"
+                    step="0.000001"
+                    min="0"
+                    value={trRate}
+                    onChange={(e) => setTrRate(e.target.value)}
+                    required={trCrossCurrency}
+                  />
+                </label>
+              )}
+              {trBothForeign ? (
+                <label className="field">
+                  <span>المبلغ المستلم بعملة الحساب الوجهة *</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={trToAmount}
+                    onChange={(e) => setTrToAmount(e.target.value)}
+                    required
+                  />
+                </label>
+              ) : (
+                trCrossCurrency &&
+                trReceivedAmount() !== null && (
+                  <div className="field">
+                    <span>المبلغ المستلم</span>
+                    <strong>{fmtMoney(trReceivedAmount() as number)}</strong>
+                  </div>
+                )
+              )}
               <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={trDate} onChange={(v) => setTrDate(v)} required />
@@ -1044,6 +1107,13 @@ export default function TreasuryPage() {
                 header: "المبلغ",
                 numeric: true,
                 render: (t) => fmtMoney(t.amount),
+                // بند ٥٠: سجل التحويل بين عملتين — المصدر والسعر والمستلم والفرق.
+                secondary: (t) =>
+                  t.exchange_rate
+                    ? `${fmtMoney(t.from_amount ?? t.amount)} × ${t.exchange_rate} = ${fmtMoney(
+                        t.to_amount ?? t.amount,
+                      )}${Number(t.fx_difference) ? ` — فرق عملة ${fmtMoney(t.fx_difference)}` : ""}`
+                    : undefined,
               },
               {
                 key: "c4",

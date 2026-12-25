@@ -144,6 +144,9 @@ class TreasuryTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
     from_account_name = serializers.CharField(source="from_account.name", read_only=True)
     to_account_name = serializers.CharField(source="to_account.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    # عملة كل طرف (فارغة = عملة الشركة) — الشاشة تُظهر بها سعر الصرف والفرق.
+    from_currency_code = serializers.CharField(source="from_account.currency.code", read_only=True)
+    to_currency_code = serializers.CharField(source="to_account.currency.code", read_only=True)
 
     class Meta:
         model = TreasuryTransfer
@@ -157,6 +160,12 @@ class TreasuryTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "amount",
             "amount_fc",
             "exchange_rate",
+            "from_amount",
+            "to_amount",
+            "to_base_amount",
+            "fx_difference",
+            "from_currency_code",
+            "to_currency_code",
             "transfer_date",
             "description",
             "status",
@@ -165,7 +174,15 @@ class TreasuryTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "reversal_entry",
             "created_at",
         ]
-        read_only_fields = ["company", "status", "journal_entry", "reversal_entry", "created_at"]
+        read_only_fields = [
+            "company",
+            "status",
+            "journal_entry",
+            "reversal_entry",
+            "created_at",
+            "to_base_amount",
+            "fx_difference",
+        ]
 
 
 class TreasuryFxTransactionSerializer(OptionalTextFieldsMixin, serializers.ModelSerializer):
@@ -261,7 +278,18 @@ class TreasuryTransferCreateSerializer(CompanyScopedRelatedFieldsMixin, serializ
     company = serializers.PrimaryKeyRelatedField(read_only=True)
     from_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     to_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
-    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    # بند ٥٠: بعملتين مختلفتين يُرسل مبلغ المصدر بعملته (from_amount)، والمبلغ
+    # المستلم عند اختلاف العملتين الأجنبيتين. `amount` (بالعملة الأساسية) يبقى
+    # مقبولًا للتوافق وللتحويل بعملة واحدة.
+    amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True
+    )
+    from_amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True
+    )
+    to_amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True
+    )
     # إلزاميان حين يكون أحد الطرفين بعملة أجنبية (يُفحص في الخدمة برسالة
     # عربية واضحة)، ويُرفضان على تحويل بين حسابين بالعملة الأساسية.
     amount_fc = serializers.DecimalField(max_digits=18, decimal_places=2, required=False, allow_null=True)

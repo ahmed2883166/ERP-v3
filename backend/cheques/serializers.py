@@ -207,6 +207,8 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "partner_name",
             "related_invoice_id",
             "related_invoice_number",
+            "related_shipment_id",
+            "related_shipment_number",
             "allocations",
             "allocation_mode",
             "invoice_link_mismatch",
@@ -374,6 +376,8 @@ class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serial
     related_invoice_number = serializers.CharField(
         max_length=INVOICE_NUMBER_MAX, required=False, allow_blank=True, allow_null=True, default=""
     )
+    related_shipment_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    related_shipment_number = serializers.CharField(max_length=64, required=False, allow_blank=True, allow_null=True)
     treasury_account = serializers.PrimaryKeyRelatedField(
         queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
     )

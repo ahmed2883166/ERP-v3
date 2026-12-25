@@ -6,6 +6,7 @@
 
 from decimal import ROUND_HALF_UP, Decimal
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.utils import timezone
 
@@ -1477,6 +1478,29 @@ def _apply_available_supplier_advances(shipment: Shipment, *, company, actor=Non
     return applied
 
 
+def _link_cheque_shipment(payment, shipment) -> None:
+    """بند ٤١: شيك صادر سدّد شحنة يحمل رقمها على مستنده (ربط موثّق).
+
+    ربط دفعة المورّد بالشحنة كان يعمل، لكن الشيك نفسه — المستند الذي
+    بيد المحاسب — لا يعرف الشحنة. هنا يُقرأ الشيك من قيد حركة الخزينة
+    التي سددّت، ويُختم برقم الشحنة؛ بلا قيد جديد وبلا ربط يدوي.
+    """
+    entry = payment.treasury_transaction.journal_entry if payment.treasury_transaction_id else None
+    source_type = getattr(entry, "source_type", "") or ""
+    if not source_type.startswith("cheque") or not getattr(entry, "source_id", None):
+        return
+    try:
+        cheque_id = int(entry.source_id)
+    except (TypeError, ValueError):
+        return
+    from cheques.models import Cheque
+
+    Cheque.objects.filter(pk=cheque_id, company=shipment.company).update(
+        related_shipment_id=shipment.pk,
+        related_shipment_number=shipment.display_number,
+    )
+
+
 def apply_supplier_payment_to_shipment(shipment_id, *, company, payment_id, actor=None, branch_scope=None, notes=""):
     """مقدمة/شيك مورّد صُرف على الحساب يُحتسب سدادًا لشحنة استيراد — بلا قيد جديد.
 
@@ -1549,6 +1573,7 @@ def apply_supplier_payment_to_shipment(shipment_id, *, company, payment_id, acto
             notes=notes or f"تطبيق مقدمة/شيك مورّد {payment.number or payment.pk} على الشحنة",
             created_by=actor if getattr(actor, "pk", None) else None,
         )
+        _link_cheque_shipment(payment, shipment)
         _log(
             actor,
             company,

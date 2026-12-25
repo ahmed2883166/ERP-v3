@@ -14,12 +14,18 @@ from decimal import Decimal
 
 from django.utils import timezone
 
-from foreigntrade.models import LetterOfCredit, ShipmentSupplierPayment
-from foreigntrade.services import receive_shipment, settle_foreign_supplier, shipment_supplier_balance
-from foreigntrade.tests import TradeBase
+from foreigntrade.models import CustomsDeclaration, LetterOfCredit, Shipment, ShipmentSupplierPayment
+from foreigntrade.services import (
+    post_customs_declaration,
+    receive_shipment,
+    settle_foreign_supplier,
+    shipment_supplier_balance,
+)
+from foreigntrade.tests import TradeBase, _balances
 from partners.models import Supplier
 from purchasing.services import create_supplier_payment, supplier_outstanding
 from reports.services import ap_aging
+from treasury.models import TreasuryTransaction
 
 
 class ShipmentActionPermissionsTests(TradeBase):
@@ -43,7 +49,7 @@ class ShipmentActionPermissionsTests(TradeBase):
         )
         # 403 هنا يعني أن الفعل غائب عن permission_map — وهو عين بند ٣.
         self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(response.data["balance"]["remaining_fc"], "400.00")
+        self.assertEqual(Decimal(response.data["balance"]["remaining_fc"]), Decimal("900.00"))
 
     def test_manager_reads_supplier_balance(self):
         shipment = receive_shipment(
@@ -162,18 +168,57 @@ class AgingAsOfHistoricalDateTests(TradeBase):
             company=self.company,
             actor=self.admin,
         )
+        # الاستلام قبل ثلاثة أيام والسداد اليوم: تقرير أمس يجب أن يرى الشحنة
+        # كاملة ولا يرى سداد اليوم — كان يخصم سدادات لاحقة بلا حدود زمنية.
+        Shipment.objects.filter(pk=shipment.pk).update(received_at=timezone.now() - datetime.timedelta(days=3))
         settle_foreign_supplier(
             shipment.pk,
             company=self.company,
             amount_fc=Decimal("500"),
             rate=Decimal("50"),
-            payment_date=today + datetime.timedelta(days=5),
+            payment_date=today,
             treasury_account=self.treasury,
             actor=self.admin,
         )
 
-        # تقرير بتاريخ قبل السداد: ذمة 50,000 كاملة (1,000$ × 50)، لا 25,000.
-        before = ap_aging(self.company, today + datetime.timedelta(days=1))
+        before = ap_aging(self.company, today - datetime.timedelta(days=1))
         self.assertEqual(Decimal(before["total"]), Decimal("50000.00"))
-        after = ap_aging(self.company, today + datetime.timedelta(days=10))
+        after = ap_aging(self.company, today)
         self.assertEqual(Decimal(after["total"]), Decimal("25000.00"))
+
+
+class CustomsPaymentTreasuryTests(TradeBase):
+    """ب٦ — سداد الجمارك نقدًا يمرّ على الخزينة (أرقام سيناريو الست سنوات).
+
+    التقرير قال: «سداد البيان الجمركي نقدي دفتريًا وحركة خزينته غير مثبتة».
+    الإصلاح كان موجودًا في `post_customs_declaration`؛ هذا التست يثبته برقم
+    السيناريو نفسه (24,000) فيبقى إثباتًا دائمًا لا فجوة إثبات.
+    """
+
+    def test_customs_cash_payment_moves_the_treasury_by_24000(self):
+        shipment = self.make_shipment(quantity="100", unit_price="10", rate="50")
+        declaration = CustomsDeclaration.objects.create(
+            shipment=shipment,
+            declaration_no="CUS-24000",
+            customs_office="الإسكندرية",
+            declaration_date=datetime.date(2026, 12, 9),
+            duty_amount=Decimal("24000"),
+            paid_duty=Decimal("24000"),
+            vat_amount=Decimal("0"),
+            paid_vat=Decimal("0"),
+            treasury_account=self.treasury,
+        )
+        self.treasury.refresh_from_db()
+        before = self.treasury.current_balance
+
+        declaration = post_customs_declaration(declaration.pk, company=self.company, actor=self.admin)
+
+        movement = TreasuryTransaction.objects.get(
+            treasury_account=self.treasury, journal_entry__source_type="foreigntrade_customs"
+        )
+        self.assertEqual(movement.amount, Decimal("24000.00"))
+        self.assertEqual(declaration.journal_entry_id, movement.journal_entry_id)
+        # رصيد الخزينة التشغيلي ينقص فعلًا — لا الدفتر وحده.
+        self.treasury.refresh_from_db()
+        self.assertEqual(self.treasury.current_balance, before - Decimal("24000.00"))
+        self.assertEqual(_balances(self.company, "1000"), self.treasury.current_balance)

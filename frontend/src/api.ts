@@ -1300,6 +1300,9 @@ export interface Cheque {
   partner_name?: string;
   related_invoice_id?: number | null;
   related_invoice_number?: string;
+  /** بند ٤١: شحنة الاستيراد التي سدّدها الشيك (تُختم عند تطبيق الدفعة). */
+  related_shipment_id?: number | null;
+  related_shipment_number?: string;
   /** خطة التوزيع على فواتير محددة — لا أثر محاسبي حتى التحصيل. */
   allocations?: ChequeAllocation[];
   /** التحصيل لم يقع على الفاتورة المربوطة — تحذير للعرض فقط. */

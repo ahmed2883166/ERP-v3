@@ -18,7 +18,7 @@ from accounting.models import ChartOfAccount
 from accounting.services import accounting_settings
 from partners.models import Supplier
 from reports.services import owner_profitability_report
-from tax.services import withholding_tax_report
+from tax.services import create_wht_settlement, withholding_tax_report
 
 from .models import OwnerSettlement
 from .services import insurance_balance
@@ -39,8 +39,9 @@ class OwnerSettlementWhtTests(LogisticsBase):
         payload.update(extra)
         return self.client.post("/api/logistics/owner-settlements/", payload, format="json")
 
-    def _delivered_waybill(self, owner_price="9000", **overrides):
-        self.route_price(price="10000")
+    def _delivered_waybill(self, owner_price="9000", priced=True, **overrides):
+        if priced:
+            self.route_price(price="10000")
         wb = self.waybill(owner_price=owner_price, **overrides)
         self.deliver(wb["id"])
         return wb
@@ -144,10 +145,107 @@ class OwnerSettlementWhtTests(LogisticsBase):
         resp = self._settle([wb["id"]])
         self.assertEqual(resp.status_code, 201, resp.content)
         report = withholding_tax_report(self.company, self.today, self.today)
-        rows = [row for row in report["suppliers"] if row.get("supplier_id") == self.owner.pk]
+        rows = [row for row in report["suppliers"] if row.get("owner_id") == self.owner.pk]
         self.assertEqual(len(rows), 1, report["suppliers"])
+        # صاحب العربية سجل مورّد: سطره بمفتاح مورّده، والتمييز للعرض.
+        self.assertEqual(rows[0]["supplier_id"], self.owner.pk)
+        self.assertEqual(rows[0]["owner_id"], self.owner.pk)
+        self.assertEqual(rows[0]["owner_name"], "صاحب عربية أ")
+        # الاسم للعرض كذلك، فشاشة خصم المنبع تقرأ supplier_name.
+        self.assertEqual(rows[0]["supplier_name"], "صاحب عربية أ")
         self.assertEqual(Decimal(rows[0]["wht_amount"]), Decimal("90.00"))
         self.assertEqual(Decimal(rows[0]["base"]), Decimal("9000.00"))
+
+    def test_party_who_is_supplier_and_owner_gets_one_row(self):
+        """نفس الطرف: فاتورة شراء ٩٠ + تسوية ٩٠ ⇒ سطر واحد ١٨٠ في التقرير والمستند."""
+        from purchasing.models import PurchaseInvoice
+
+        PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.owner,
+            invoice_date=self.today,
+            status=PurchaseInvoice.Status.POSTED,
+            subtotal=Decimal("9000"),
+            total=Decimal("9000"),
+            wht_rate=Decimal("1"),
+            wht_amount=Decimal("90"),
+        )
+        wb = self._delivered_waybill()
+        resp = self._settle([wb["id"]])
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+        report = withholding_tax_report(self.company, self.today, self.today)
+        rows = [row for row in report["suppliers"] if row.get("supplier_id") == self.owner.pk]
+        self.assertEqual(len(rows), 1, report["suppliers"])
+        self.assertEqual(Decimal(rows[0]["wht_amount"]), Decimal("180.00"))
+        self.assertEqual(Decimal(rows[0]["base"]), Decimal("18000.00"))
+        self.assertEqual(rows[0]["supplier_name"], "صاحب عربية أ")
+
+        settlement = create_wht_settlement(self.company, self.today, self.today)
+        self.assertEqual(settlement.lines.count(), 1)
+        line = settlement.lines.get()
+        self.assertEqual(Decimal(line.wht_amount), Decimal("180.00"))
+        self.assertEqual(
+            sorted(doc["kind"] for doc in line.documents),
+            ["owner_settlement", "purchase_invoice"],
+        )
+
+    def test_two_owners_keep_two_separate_report_rows(self):
+        """كل صاحب عربية سطر مستقل — لا تجميع بمفتاح رقمي مشترك."""
+        first = self._delivered_waybill(owner_price="9000")
+        resp = self._settle([first["id"]])
+        self.assertEqual(resp.status_code, 201, resp.content)
+        # صاحب عربية تاني بعربيته وسائقه على نفس الخط (سعر الخط متسجل بالفعل).
+        vehicle = self.client.post(
+            "/api/logistics/vehicles/",
+            {"owner": self.owner2.pk, "branch": self.branch.pk, "plate_number": "س ص ع 777", "vehicle_type": "تريلا"},
+            format="json",
+        )
+        self.assertEqual(vehicle.status_code, 201, vehicle.content)
+        driver = self.client.post(
+            "/api/logistics/drivers/",
+            {"owner": self.owner2.pk, "vehicle": vehicle.data["id"], "branch": self.branch.pk, "name": "سائق ب"},
+            format="json",
+        )
+        self.assertEqual(driver.status_code, 201, driver.content)
+        second = self._delivered_waybill(
+            owner_price="7000",
+            priced=False,
+            owner=self.owner2.pk,
+            vehicle=vehicle.data["id"],
+            driver=driver.data["id"],
+        )
+        resp = self.client.post(
+            "/api/logistics/owner-settlements/",
+            {
+                "branch": self.branch.pk,
+                "owner": self.owner2.pk,
+                "waybill_ids": [second["id"]],
+                "settlement_date": str(self.today),
+                "treasury_account": self.treasury.pk,
+                "confirm_negative_treasury": True,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        report = withholding_tax_report(self.company, self.today, self.today)
+        owner_rows = {row["owner_id"]: row for row in report["suppliers"] if row.get("owner_id") is not None}
+        self.assertEqual(set(owner_rows), {self.owner.pk, self.owner2.pk})
+        self.assertEqual(Decimal(owner_rows[self.owner.pk]["wht_amount"]), Decimal("90.00"))
+        self.assertEqual(Decimal(owner_rows[self.owner2.pk]["wht_amount"]), Decimal("70.00"))
+
+    def test_wht_settlement_document_carries_the_owner_line(self):
+        wb = self._delivered_waybill()
+        resp = self._settle([wb["id"]])
+        self.assertEqual(resp.status_code, 201, resp.content)
+        settlement = create_wht_settlement(self.company, self.today, self.today)
+        line = settlement.lines.get()
+        # السطر باسم صاحب العربية نفسه لا بنص فارغ، ومربوط بمورّده.
+        self.assertEqual(line.supplier_name, "صاحب عربية أ")
+        self.assertEqual(line.supplier_id, self.owner.pk)
+        self.assertEqual(Decimal(line.wht_amount), Decimal("90.00"))
+        self.assertEqual([doc["kind"] for doc in line.documents], ["owner_settlement"])
 
     def test_profitability_report_has_wht_and_reconciles_net(self):
         wb = self._delivered_waybill()

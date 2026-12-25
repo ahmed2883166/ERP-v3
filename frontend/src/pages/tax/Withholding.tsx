@@ -77,6 +77,9 @@ interface WhtRate {
 interface WhtRow {
   supplier_id?: number;
   supplier_name?: string;
+  /** صف صاحب عربية: خصم منبع تسوية التصفية — بلا مورّد فاتورة. */
+  owner_id?: number;
+  owner_name?: string;
   customer_id?: number;
   customer_name?: string;
   invoices: number;
@@ -618,7 +621,7 @@ export function WithholdingPage() {
                   </thead>
                   <tbody>
                     {report.data.suppliers.map((r) => (
-                      <tr key={r.supplier_id}>
+                      <tr key={r.supplier_id ?? `owner-${r.owner_id}`}>
                         <td>{r.supplier_name}</td>
                         <td className="num">{r.invoices}</td>
                         <td className="num">{fmtMoney(r.base)}</td>

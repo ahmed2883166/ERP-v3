@@ -565,6 +565,21 @@ def seed_default_chart(company: Company):
         if notes_account is not None:
             settings_row.notes_receivable_account = notes_account
             settings_row.save(update_fields=["notes_receivable_account"])
+    # ضريبة المدخلات (2100) والخصم من المنبع (2130) مربوطتان افتراضيًا:
+    # أول شهادة باطن بضريبة في شركة جديدة كانت تُرفض «حساب ضريبة القيمة
+    # المضافة على المدخلات غير مربوط»، وأول مستند تسوية خصم منبع كذلك —
+    # العملية الأولى تقف لحد ما حد يربط الحسابين يدويًا. الربط يُكتب فقط
+    # إن كان الحقل فارغًا، فلا يمسّ ربطًا اختاره المستخدم.
+    default_links = {"input_vat_account": INPUT_VAT_CODE, "withholding_tax_account": WHT_PAYABLE_CODE}
+    linked_fields = []
+    for field, code in default_links.items():
+        if getattr(settings_row, f"{field}_id") is None:
+            default_account = ChartOfAccount.objects.filter(company=company, code=code).first()
+            if default_account is not None:
+                setattr(settings_row, field, default_account)
+                linked_fields.append(field)
+    if linked_fields:
+        settings_row.save(update_fields=linked_fields)
     # خريطة الزكاة تُبذر بعد الدليل: لا تُبذر إلا إذا كان الدليل مطابقًا
     # تمامًا للدليل الافتراضي (راجع integrations.services.seed_zakat_roles)،
     # فلا تُخمّن دورًا لحساب في دليل مخصص.
@@ -697,6 +712,10 @@ def get_or_create_account(company: Company, code: str) -> ChartOfAccount:
 
 
 # أسماء الربطات المحاسبية كما تظهر في الرسائل والواجهة.
+# حسابا الضريبة الافتراضيان — يُربطان عند بذر الدليل إن كان الحقل فارغًا.
+INPUT_VAT_CODE = "2100"
+WHT_PAYABLE_CODE = "2130"
+
 ACCOUNT_SETTING_LABELS = {
     "unbilled_revenue_account": "الإيراد غير المفوتر",
     "unbilled_receivable_account": "الذمم غير المفوترة",

@@ -3941,7 +3941,7 @@ def record_supplier_advance_from_payment(payment, amount, *, user=None):
 
 
 def purchase_invoice_settlements(invoice):
-    """بماذا سُدِّدت فاتورة الشراء: شيك صادر / دفعة مورّد — بالرقم والتاريخ والمبلغ.
+    """بماذا سُدِّدت فاتورة الشراء: شيك صادر / دفعة مورّد / استهلاك سلفة — بالرقم والتاريخ والمبلغ.
 
     تاريخ السداد هو تاريخ الصرف/الدفعة الفعلي لا تاريخ الفاتورة،
     والمستندات المعكوسة مستبعدة لأن أثرها المحاسبي ملغًى.
@@ -3984,6 +3984,26 @@ def purchase_invoice_settlements(invoice):
                 "date": str(payment.payment_date),
                 "amount": str(row.amount),
                 "method": payment.treasury_account.kind.lower() if payment.treasury_account_id else "",
+            }
+        )
+    # استهلاك الدفعة المقدمة سدادٌ كذلك (مدين 2000 / دائن 1190): كان الجدول
+    # يعرض دفعة الخزينة وحدها، ففاتورة ٢٠٠٠ مسدَّدة بـ١٠٠٠ خزينة + ١٠٠٠ سلفة
+    # كانت تظهر مسدَّدة بـ١٠٠٠ فقط. نفس شكل سطر الدفع بالضبط.
+    consumptions = (
+        SupplierAdvanceConsumption.objects.filter(invoice=invoice, reversed=False)
+        .filter(effective_linked_journal_q("journal_entry"))
+        .select_related("advance")
+    )
+    for row in consumptions:
+        advance = row.advance
+        rows.append(
+            {
+                "source": "advance",
+                "source_id": advance.pk,
+                "number": advance.number or "",
+                "date": str(row.consumption_date),
+                "amount": str(row.amount),
+                "method": "",
             }
         )
     rows.sort(key=lambda row: (row["date"], row["source_id"]))

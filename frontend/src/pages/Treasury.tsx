@@ -109,6 +109,9 @@ export default function TreasuryPage() {
   // حساب الدليل مطلوب عند السيرفر: بلا اختياره يفشل الإنشاء 400.
   const [accAccount, setAccAccount] = useState("");
   const [accOpening, setAccOpening] = useState("");
+  // تاريخ الرصيد الافتتاحي: فارغ = بداية أقدم سنة مالية (افتراضي الخادم).
+  // بلا الحقل كان الرصيد يُقيَّد بتاريخ التشغيل فتختل مطابقة أول المدة.
+  const [accOpeningDate, setAccOpeningDate] = useState("");
   const [accOpeningFc, setAccOpeningFc] = useState("");
   const [accOpeningRate, setAccOpeningRate] = useState("");
 
@@ -423,6 +426,7 @@ export default function TreasuryPage() {
         account: Number(accAccount),
         currency: accCurrency ? Number(accCurrency) : null,
         opening_balance: accOpening ? Number(accOpening) : 0,
+        opening_date: accOpeningDate || null,
         // ب-1: الافتتاحي الأجنبي بمبلغه الفعلي وسعره الفعلي — الخادم
         // يرفض الاشتقاق من سعر الجدول.
         opening_amount_fc: accOpeningFc ? Number(accOpeningFc) : null,
@@ -432,6 +436,7 @@ export default function TreasuryPage() {
       setAccCurrency("");
       setAccAccount("");
       setAccOpening("");
+      setAccOpeningDate("");
       setAccOpeningFc("");
       setAccOpeningRate("");
       await refreshAccounts();
@@ -819,6 +824,16 @@ export default function TreasuryPage() {
                 onChange={(e) => setAccOpening(e.target.value)}
                 placeholder="0.00"
               />
+            </label>
+            <label className="field">
+              <span>تاريخ الرصيد الافتتاحي</span>
+              <input
+                type="date"
+                value={accOpeningDate}
+                onChange={(e) => setAccOpeningDate(e.target.value)}
+                title="تاريخ قيد الرصيد الافتتاحي في الدفاتر. اتركه فارغًا ليُقيَّد على بداية أقدم سنة مالية للشركة."
+              />
+              <small className="muted">فارغ = بداية أقدم سنة مالية للشركة.</small>
             </label>
             <label className="field">
               <span>العملة</span>

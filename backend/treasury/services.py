@@ -447,6 +447,25 @@ def unlinked_ledger_accounts(company):
     )
 
 
+def default_opening_entry_date(company):
+    """تاريخ الرصيد الافتتاحي الافتراضي: بداية أقدم سنة مالية للشركة.
+
+    الرصيد الافتتاحي يصف لحظة بدء الشركة، لا لحظة إدخاله. شركة تبدأ ٢٠٢٥
+    وتفتح خزينتها في ٢٠٢٦ كانت تُسجّل رصيدها بتاريخ التشغيل، فتظهر حركة
+    افتتاحية داخل ٢٠٢٦ وتختل مطابقة أول المدة لسنة ٢٠٢٥. الافتراضي: بداية
+    أقدم سنة مالية موجودة، وإلا بداية السنة المالية التي تغطي اليوم.
+    """
+    from core.models import FiscalYear
+    from core.services import fiscal_year_bounds
+
+    oldest = (
+        FiscalYear.objects.filter(company=company).order_by("start_date").values_list("start_date", flat=True).first()
+    )
+    if oldest is not None:
+        return oldest
+    return fiscal_year_bounds(company.fiscal_year_start_month, clock_today())[0]
+
+
 @transaction.atomic
 def post_treasury_opening(account, *, user=None, entry_date=None):
     """قيد افتتاحي فعلي لحساب خزينة: مدين حسابه / دائن 3100.

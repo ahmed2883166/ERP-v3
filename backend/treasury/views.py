@@ -50,6 +50,7 @@ from .services import (
     _require_date,
     create_treasury_transfer_draft,
     post_existing_treasury_transfer,
+    default_opening_entry_date,
     post_treasury_opening,
     post_treasury_fx,
     post_treasury_transaction,
@@ -424,6 +425,12 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 opening_date = (
                     _require_date(raw_opening_date, "تاريخ الرصيد الافتتاحي") if raw_opening_date is not None else None
                 )
+                if opening_date is None:
+                    # بلا تاريخ صريح: الرصيد الافتتاحي يُقيَّد على بداية أقدم
+                    # سنة مالية للشركة لا على تاريخ التشغيل — شركة تبدأ ٢٠٢٥
+                    # وتفتح خزينتها اليوم كانت تسجّل رصيدها بتاريخ اليوم فتختل
+                    # مطابقة أول المدة للسنة القديمة.
+                    opening_date = default_opening_entry_date(account.company)
                 post_treasury_opening(
                     account,
                     user=self.request.user,

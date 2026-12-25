@@ -3649,16 +3649,26 @@ def _sheet_tax_base(company, employee, year, month):
     return max(Decimal("0"), result.earnings_total - insurance)
 
 
-def _prior_sheet_taxable_by_employee(company, year, exclude=None):
-    """مجموع مبالغ الكشوف المنفصلة السابقة لكل موظف في نفس السنة الميلادية.
+def _prior_sheet_taxable_by_employee(company, year, exclude=None, paid_on_or_before=None):
+    """مجموع مبالغ الكشوف المنفصلة **المصروفة** لكل موظف في نفس السنة الميلادية.
 
     أساس حساب ضريبة الكشف تراكمي كضريبة المكافأة في الدورة: كشفان في شهرين
     من نفس السنة يقعان على الشرائح بترتيب صرفهما، لا كل واحد على حدة.
+    والتراكم لا يُبنى إلا على ما دخل ذمة الموظف فعلًا: تطبيق لم يُصرف بعد
+    لم يستهلك شريحة، وكشف عُكس صرفه رجع مبلغه فخرج من الأساس. والترتيب
+    بتاريخ مستند الصرف نفسه لا بتاريخ التطبيق.
     """
     totals = {}
-    applications = ComponentApplication.objects.filter(company=company, payout_mode="separate", year=int(year)).exclude(
-        pk=exclude
-    )
+    applications = ComponentApplication.objects.filter(
+        company=company,
+        payout_mode="separate",
+        year=int(year),
+        status="paid",
+        payment_transaction__isnull=False,
+        payment_reversal_transaction__isnull=True,
+    ).exclude(pk=exclude)
+    if paid_on_or_before is not None:
+        applications = applications.filter(payment_transaction__transaction_date__lte=paid_on_or_before)
     for application in applications:
         for row in application.rows or []:
             employee_id = row.get("employee")
@@ -3684,6 +3694,92 @@ def _separate_sheet_tax(company, component, employee, year, month, amount, prior
         return Decimal("0.00")
     monthly_base = _sheet_tax_base(company, employee, year, month)
     return bonus_marginal_tax(monthly_base, prior_taxable, amount, {"tax": tax_config})
+
+
+def _sheet_tax_on_cumulative(application, payment_date=None):
+    """ضريبة الكشف وصافيه على الوعاء التراكمي **حتى تاريخ الصرف** — بلا كتابة.
+
+    الضريبة تُحسب وقت التطبيق على الكشوف المصروفة حتى تلك اللحظة، وقد
+    يتغيّر الأساس قبل الصرف: كشف آخر اتصرف، أو كشف اتعمله عكس. فالشاشة
+    تعيد الحساب قبل عرض الرقم (refresh) والصرف يعيده شبكة أمان أخيرة.
+    """
+    component = application.component
+    stored_tax = money(application.tax_amount or Decimal("0"))
+    stored_net = money(application.net_amount)
+    if component.payout_mode != "separate" or application.status == "paid":
+        return [], stored_tax, stored_net
+    if not component.affects_taxable_base:
+        return [], stored_tax, stored_net
+    prior = _prior_sheet_taxable_by_employee(
+        application.company,
+        application.year,
+        exclude=application.pk,
+        paid_on_or_before=payment_date or clock_today(),
+    )
+    rows = [dict(row) for row in (application.rows or [])]
+    employee_ids = [row.get("employee") for row in rows if row.get("employee")]
+    employees = {employee.pk: employee for employee in Employee.objects.filter(pk__in=employee_ids)}
+    total_tax = Decimal("0")
+    for row in rows:
+        employee = employees.get(row.get("employee"))
+        amount = Decimal(str(row.get("amount") or 0))
+        if employee is None:
+            total_tax += Decimal(str(row.get("tax") or 0))
+            continue
+        row_tax = _separate_sheet_tax(
+            application.company,
+            component,
+            employee,
+            application.year,
+            application.month,
+            amount,
+            prior.get(employee.pk, Decimal("0")),
+        )
+        row["tax"] = str(row_tax)
+        row["net"] = str(money(amount - row_tax))
+        total_tax += row_tax
+    return rows, money(total_tax), money(application.total_amount - money(total_tax))
+
+
+def refresh_component_application_tax(application_id, *, actor=None, payment_date=None):
+    """تحديث ضريبة الكشف وصافيه على التراكمي قبل عرضهما للصرف.
+
+    الرقم اللي المستخدم بيشوفه قبل ما يدوس «صرف» هو الرقم اللي هيتدفع:
+    الشاشة تنادي التحديث ده وهي بتفتح نافذة الصرف. لو الأساس التراكمي
+    اتغيّر (كشف اتصرف أو اتعمله عكس)، اللقطة تُحدَّث ويُسجَّل الفرق في
+    التدقيق ويُرجع في الرد ليُعرض على الشاشة.
+    """
+    application = (
+        ComponentApplication.objects.select_for_update(of=("self",))
+        .select_related("company", "component")
+        .get(pk=application_id)
+    )
+    stored_tax = money(application.tax_amount or Decimal("0"))
+    stored_net = money(application.net_amount)
+    rows, tax_amount, net_amount = _sheet_tax_on_cumulative(application, payment_date)
+    if application.status == "paid" or tax_amount == stored_tax:
+        application.tax_refresh = None
+        return application
+    application.rows = rows
+    application.tax_amount = tax_amount
+    application.net_amount = net_amount
+    application.save(update_fields=("rows", "tax_amount", "net_amount"))
+    application.tax_refresh = {
+        "from_tax": str(stored_tax),
+        "to_tax": str(tax_amount),
+        "from_net": str(stored_net),
+        "to_net": str(net_amount),
+    }
+    log_action(
+        user=actor,
+        company=application.company,
+        action="update",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{application.component.name_ar} — {application.period_label}",
+        details={"event": "component_sheet_tax_refreshed", **application.tax_refresh},
+    )
+    return application
 
 
 def preview_component_application(
@@ -6559,7 +6655,15 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
 
 
 @transaction.atomic
-def pay_component_application(application_id, *, treasury_account=None, actor=None, payment_date=None, branch=None):
+def pay_component_application(
+    application_id,
+    *,
+    treasury_account=None,
+    actor=None,
+    payment_date=None,
+    branch=None,
+    confirm_tax_correction=False,
+):
     """صرف كشف بند منفصل من الخزينة/البنك: الخزينة تدفع الصافي، والضريبة على 2110.
 
     «كشف منفصل» طريقة دفع لا إعفاء: الضريبة حُسبت وقت التطبيق بنفس محرك
@@ -6595,8 +6699,49 @@ def pay_component_application(application_id, *, treasury_account=None, actor=No
     if treasury_account.company_id != application.company_id or not treasury_account.is_active:
         raise ValidationError({"treasury_account": "حساب الخزينة غير نشط أو لا يتبع الشركة."})
     # الصافي هو ما يخرج من الخزينة؛ الضريبة المستقطعة تبقى التزامًا على 2110.
-    net_amount = money(application.net_amount or application.total_amount)
-    tax_amount = money(application.tax_amount or Decimal("0"))
+    # `net_amount or total_amount` كان يبدّل صافيًا صفرًا محفوظًا بالإجمالي
+    # فيتحول لدفع نقدي كامل ويعدّي حارس «صافي صفر». والضريبة تُعاد على
+    # الوعاء التراكمي حتى تاريخ الصرف قبل أي ترحيل.
+    stored_tax = money(application.tax_amount or Decimal("0"))
+    stored_net = money(application.net_amount)
+    rows, tax_amount, net_amount = _sheet_tax_on_cumulative(application, payment_date)
+    tax_correction = None
+    if tax_amount != stored_tax and application.status != "paid":
+        tax_correction = {
+            "from_tax": str(stored_tax),
+            "to_tax": str(tax_amount),
+            "from_net": str(stored_net),
+            "to_net": str(net_amount),
+        }
+        # شبكة أمان أخيرة: الرقم اللي المستخدم شافه جه من تحديث الشاشة، فلو
+        # اختلف هنا (كشف تاني اتصرف في نفس اللحظة) لا يمضي الصرف بصمت ولا
+        # يتوقف بلا مخرج — يرفض مرة واحدة بالرقمين، والتأكيد يمضي.
+        if not confirm_tax_correction:
+            from .exceptions import SheetTaxChangedConfirmationRequired
+
+            raise SheetTaxChangedConfirmationRequired(
+                (
+                    f"ضريبة الكشف اتغيرت من {stored_tax} لـ{tax_amount} بعد ما شفته — "
+                    f"الصافي بقى {net_amount} بدل {stored_net}. تأكيد الصرف بالرقم الجديد؟"
+                ),
+                warnings=[
+                    {
+                        "reason": "sheet_tax_changed",
+                        "message": (
+                            f"الضريبة على الوعاء التراكمي حتى تاريخ الصرف: {tax_amount} "
+                            f"بدل {stored_tax}، والصافي {net_amount} بدل {stored_net}."
+                        ),
+                        "from_tax": str(stored_tax),
+                        "to_tax": str(tax_amount),
+                        "from_net": str(stored_net),
+                        "to_net": str(net_amount),
+                    }
+                ],
+            )
+        application.rows = rows
+        application.tax_amount = tax_amount
+        application.net_amount = net_amount
+        application.save(update_fields=("rows", "tax_amount", "net_amount"))
     if net_amount <= 0:
         raise ValidationError("صافي الكشف صفر — راجع مبالغ التطبيق قبل الصرف.")
     transaction = post_treasury_transaction(
@@ -6653,6 +6798,7 @@ def pay_component_application(application_id, *, treasury_account=None, actor=No
             "amount": str(application.total_amount),
             "tax": str(tax_amount),
             "net": str(net_amount),
+            "tax_correction": tax_correction,
             "treasury_account": treasury_account.pk,
             "treasury_transaction": transaction.pk,
             "tax_journal": tax_journal.pk if tax_journal is not None else None,

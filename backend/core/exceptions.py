@@ -56,6 +56,8 @@ def erp_exception_handler(exc, context):
         "early_cheque_collection_confirmation_required",
         "negative_profit_confirmation_required",
         "partial_deduction_confirmation_required",
+        # ضريبة الكشف المنفصل اتغيّرت على الوعاء التراكمي بين العرض والصرف.
+        "sheet_tax_changed",
     ):
         return Response(
             {

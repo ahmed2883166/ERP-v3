@@ -3,14 +3,26 @@
 // الاستبعاد تلقائي (إسناد سارٍ · منتهي الخدمة · عقد منتهٍ · لم يُعيَّن بعد)،
 // ولا تُحسب المبالغ هنا: الخادم يحسبها بنفس دالة الاحتساب.
 import { useEffect, useMemo, useState } from "react";
-import { apiDownload, apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee, type PayrollComponent } from "../../api";
+import { ApiConfirmationError, apiDownload, apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee, type PayrollComponent } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Button } from "../../components/Button";
+import { DateInput } from "../../components/DateInput";
 import { EmployeeChecklist } from "../../components/EmployeeChecklist";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { methodLabel } from "./payrollComponentOptions";
+
+/** تغيير الضريبة على الوعاء التراكمي بين العرض والصرف. */
+interface TaxRefresh {
+  from_tax: string;
+  to_tax: string;
+  from_net: string;
+  to_net: string;
+}
+
+/** كود الخادم: ضريبة الكشف اتغيّرت بعد ما المستخدم شافها (409). */
+const SHEET_TAX_CHANGED = "sheet_tax_changed";
 
 type Scope = "all" | "department" | "list";
 type Mode = "once" | "recurring";
@@ -158,6 +170,9 @@ export default function ComponentApplyPage() {
   const [showExcluded, setShowExcluded] = useState(false);
   const [showResultExcluded, setShowResultExcluded] = useState(false);
   const [payTarget, setPayTarget] = useState<Application | null>(null);
+  // إشعار تحديث الضريبة على الوعاء التراكمي — يُعرض على الشاشة قبل الصرف،
+  // فالمستخدم يشوف الرقم النهائي لا يكتشفه بعد الخصم.
+  const [payNotice, setPayNotice] = useState<string | null>(null);
   const [result, setResult] = useState<Application | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -241,25 +256,59 @@ export default function ComponentApplyPage() {
     }
   };
 
-  /** حوار الصرف: يفتح عند الضغط على «صرف» ويقفل بعد التأكيد أو الإلغاء. */
-  const openPay = (application: Application) => {
+  /**
+   * حوار الصرف: يفتح عند الضغط على «صرف».
+   *
+   * أول ما يفتح نعيد حساب ضريبة الكشف على الوعاء التراكمي حتى تاريخ الصرف:
+   * الرقم اللي المستخدم بيشوفه هو الرقم اللي هيتدفع، ولو اتغيّر يظهر
+   * الإشعار على الشاشة قبل ما يدوس «تأكيد الصرف».
+   */
+  const openPay = async (application: Application) => {
     const accounts = treasury.data ?? [];
     setPayAccount((current) => current || (accounts.length === 1 ? String(accounts[0].id) : ""));
+    setPayNotice(null);
     setPayTarget(application);
+    try {
+      const fresh = await apiPost<Application & { tax_refresh?: TaxRefresh | null }>(
+        `/hr/employee-components/applications/${application.id}/refresh-tax/`,
+        {},
+      );
+      setPayTarget(fresh);
+      const change = fresh.tax_refresh;
+      if (change) {
+        setPayNotice(
+          `الضريبة اتحدثت على الوعاء التراكمي: من ${fmtMoney(change.from_tax)} لـ${fmtMoney(change.to_tax)} — الصافي بقى ${fmtMoney(change.to_net)} بدل ${fmtMoney(change.from_net)}.`,
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر تحديث ضريبة الكشف");
+    }
   };
 
-  const paySheet = async (application: Application) => {
+  const paySheet = async (application: Application, confirmTax = false) => {
     if (!payAccount) { setError("اختر حساب الخزينة أو البنك للصرف."); return; }
     setBusy(true); setError(null);
     try {
       const updated = await apiPost<Application>(
         `/hr/employee-components/applications/${application.id}/pay/`,
-        { treasury_account: Number(payAccount), payment_date: payDate || null },
+        {
+          treasury_account: Number(payAccount),
+          payment_date: payDate || null,
+          ...(confirmTax ? { confirm_tax_correction: true } : {}),
+        },
       );
       setResult(updated);
       setPayTarget(null);
+      setPayNotice(null);
       setReloadKey((key) => key + 1);
     } catch (err) {
+      // شبكة الأمان الأخيرة: كشف تاني اتصرف في نفس اللحظة. نقف مرة واحدة
+      // بالرقمين ونسأل — مسار للأمام، لا شاشة مسدودة ولا تغيير صامت.
+      if (!confirmTax && err instanceof ApiConfirmationError && err.code === SHEET_TAX_CHANGED) {
+        setBusy(false);
+        if (window.confirm(err.message)) await paySheet(application, true);
+        return;
+      }
       setError(err instanceof Error ? err.message : "تعذّر صرف الكشف");
     } finally {
       setBusy(false);
@@ -348,6 +397,11 @@ export default function ComponentApplyPage() {
         الإجمالي {fmtMoney(payTarget.total_amount)} − ضريبة {fmtMoney(payTarget.tax_amount ?? "0")} ={" "}
         صافي {fmtMoney(payTarget.net_amount ?? payTarget.total_amount)}. الضريبة تُرحَّل على حساب ضريبة كسب العمل المستحقة.
       </div>
+      {payNotice && (
+        <div className="small" style={{ marginBottom: "0.35rem", color: "#8a6d3b", fontWeight: 600 }}>
+          {payNotice}
+        </div>
+      )}
       <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>
         <select value={payAccount} onChange={(e) => setPayAccount(e.target.value)} style={{ maxWidth: "16rem" }}>
           <option value="">— اختر الخزينة أو البنك —</option>
@@ -355,7 +409,9 @@ export default function ComponentApplyPage() {
             <option key={item.id} value={String(item.id)}>{item.name}</option>
           ))}
         </select>
-        <input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} />
+        {/* DateInput لا <input type="date">: المتصفح يرسم الخانة الخام بصيغة
+            لغته (mm/dd/yyyy) داخل واجهة عربية. */}
+        <DateInput value={payDate} onChange={setPayDate} ariaLabel="تاريخ الصرف" />
         <Button
           variant="primary"
           size="sm"
@@ -452,11 +508,11 @@ export default function ComponentApplyPage() {
               </label>
               <label className="field">
                 <span>من تاريخ (فارغ = أول الشهر)</span>
-                <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+                <DateInput value={fromDate} onChange={setFromDate} />
               </label>
               <label className="field">
                 <span>إلى تاريخ (فارغ = آخر الشهر / مفتوح)</span>
-                <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} />
+                <DateInput value={toDate} onChange={setToDate} />
               </label>
               <label className="field">
                 <span>النطاق</span>
@@ -680,7 +736,7 @@ export default function ComponentApplyPage() {
                       type="button"
                       disabled={!canPay || busy}
                       title={canPay ? undefined : "الصرف من الخزينة يحتاج صلاحية خزينة"}
-                      onClick={() => openPay(result)}
+                      onClick={() => void openPay(result)}
                     >
                       صرف
                     </Button>
@@ -789,7 +845,7 @@ export default function ComponentApplyPage() {
                         type="button"
                         disabled={!canPay || busy}
                         title={canPay ? undefined : "الصرف من الخزينة يحتاج صلاحية خزينة"}
-                        onClick={() => openPay(row)}
+                        onClick={() => void openPay(row)}
                       >
                         صرف
                       </Button>

@@ -34,6 +34,7 @@ interface DashboardSummary {
   month_expenses: number | string;
   month_net: number | string;
   ar_total: number | string;
+  ar_gross_total?: number | string;
   ar_advances?: number | string;
   ar_net_total?: number | string;
   ar_buckets: ArAging["buckets"];
@@ -68,6 +69,8 @@ interface DashData {
   monthNet: number | null;
   arTotal: number | null;
   arNetTotal: number | null;
+  arGrossTotal: number | null;
+  arAdvances: number | null;
   arBuckets: ArAging["buckets"] | null;
   chart: MonthPoint[];
   active: { retail: boolean; medical: boolean; contracting: boolean };
@@ -446,6 +449,8 @@ export default function DashboardPage() {
           monthNet: num(summary.month_net),
           arTotal: num(summary.ar_total),
           arNetTotal: num(summary.ar_net_total ?? summary.ar_total),
+          arGrossTotal: num(summary.ar_gross_total ?? summary.ar_total),
+          arAdvances: num(summary.ar_advances ?? 0),
           arBuckets: summary.ar_buckets,
           chart: (summary.chart ?? []).map((m) => ({
             key: m.key,
@@ -510,6 +515,13 @@ export default function DashboardPage() {
   }, [companyId, branch, reloadKey]);
 
   const money = (v: number | null) => (v == null ? "—" : fmtMoney(v));
+
+  // ب30: مقام واحد لكل الشاشة — إجمالي الذمم قبل المقدمات من الـAPI
+  // (`ar_gross_total`)، لا الصافي (`ar_total`) ولا مجموع محسوب هنا.
+  // رقم واحد بمصدر واحد: النسب والسطر الإجمالي يقرآن نفس الحقل، فلا
+  // تظهر شاشة برقمين مختلفين لنفس المعنى.
+  const arGross = num(data?.arGrossTotal);
+  const arAdvances = num(data?.arAdvances);
 
   // عمود «المخزن» في تنبيهات المخزون يظهر فقط لو صف واحد على الأقل له مخزن؛
   // عمود كله «—» يأخذ مساحة بلا فائدة.
@@ -680,7 +692,11 @@ export default function DashboardPage() {
                 <div>
                   {AR_BUCKETS.map((b) => {
                     const v = num(data.arBuckets?.[b.key]);
-                    const pct = data.arTotal ? (v / data.arTotal) * 100 : 0;
+                    // ب30: النسبة كانت على `ar_total` وهو **صافي** بعد مقدمات
+                    // العملاء والأرصدة الدائنة، فشريحة موجب أكبر من الصافي
+                    // تطلع 105%. المقام هو موجب الذمم (مجموع الشرائح الموجبة)،
+                    // والمقدمات تظهر سطرًا منفصلًا تحت الإجمالي.
+                    const pct = arGross > 0 ? (Math.max(v, 0) / arGross) * 100 : 0;
                     return (
                       <div key={b.key} style={{ marginBottom: "0.9rem" }}>
                         <div
@@ -718,9 +734,26 @@ export default function DashboardPage() {
                       marginTop: "0.25rem",
                     }}
                   >
-                    <span>الإجمالي</span>
-                    <strong>{fmtMoney(data.arTotal)}</strong>
+                    <span>إجمالي الذمم قبل المقدمات</span>
+                    <strong>{fmtMoney(arGross)}</strong>
                   </div>
+                  {arAdvances > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        paddingTop: "0.35rem",
+                      }}
+                    >
+                      <span>مقدمات العملاء (غير مستحقة)</span>
+                      <strong>({fmtMoney(arAdvances)})</strong>
+                    </div>
+                  )}
+                  {arGross <= 0 && arAdvances > 0 && (
+                    <p className="muted small" style={{ marginTop: "0.35rem" }}>
+                      لا ذمم مستحقة على العملاء — كل الأرصدة مغطاة بمقدمات.
+                    </p>
+                  )}
                   <div
                     style={{
                       display: "flex",

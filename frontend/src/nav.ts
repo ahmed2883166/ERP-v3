@@ -182,6 +182,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/cartrade/installments",
   "/cartrade/trade-ins",
   "/cartrade/profitability",
+  "/medical/doctors",
   "/medical/patients",
   "/medical/appointments",
   "/medical/visits",

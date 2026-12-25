@@ -1574,15 +1574,18 @@ class SalesOrderViewSet(
         order = self.get_object()
         previous = order.status
         payload = _validated(SalesOrderConvertSerializer, request)
-        # تحويل جزئي: {lines: [{line, quantity}]} — الغائب يعني كل المتبقي.
-        line_quantities = {row["line"]: row["quantity"] for row in (payload.get("lines") or [])}
+        # تحويل جزئي: {lines: [{line, quantity}]} — الغائب وحده يعني كل
+        # المتبقي. [] طلب صريح بلا سطور ويرفضه المدقق (400)، فلا يسقط هنا
+        # إلى «فوترة الأمر كله».
+        lines_payload = payload.get("lines")
+        line_quantities = {row["line"]: row["quantity"] for row in lines_payload} if lines_payload else None
         try:
             invoice = convert_order_to_invoice(
                 order,
                 created_by=request.user,
                 invoice_date=payload.get("invoice_date") or None,
                 branch=self.get_active_branch(),
-                line_quantities=line_quantities or None,
+                line_quantities=line_quantities,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

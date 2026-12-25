@@ -3643,8 +3643,15 @@ class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.S
     lines = SalesOrderConvertLineSerializer(many=True, required=False, allow_null=True)
 
     def validate_lines(self, value):
-        if not value:
+        # None = الحقل مُرسل بلا قيمة (أو غائب فلا يُستدعى أصلًا) ⇒ فوترة كل
+        # المتبقي. أما [] فهو طلب صريح بلا سطور: كان يسقط إلى «كل المتبقي»
+        # فتحوّل ضغطة خاطئة إلى فوترة أمر كامل.
+        if value is None:
             return None
+        if not value:
+            raise serializers.ValidationError(
+                "اختر سطرًا واحدًا على الأقل للفوترة — أو احذف الحقل «lines» لفوترة كل المتبقي."
+            )
         ids = [row["line"] for row in value]
         duplicated = sorted({line_id for line_id in ids if ids.count(line_id) > 1})
         if duplicated:

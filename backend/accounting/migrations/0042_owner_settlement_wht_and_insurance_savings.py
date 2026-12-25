@@ -40,7 +40,7 @@ def bind_owner_holding_accounts(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("accounting", "0040_journalline_partner"),
+        ("accounting", "0041_link_vat_and_wht_defaults"),
         ("core", "0033_company_fiscal_year_start_month"),
     ]
 

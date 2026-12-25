@@ -34,7 +34,7 @@ def backfill_withholding_split(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("accounting", "0041_owner_settlement_wht_and_insurance_savings"),
+        ("accounting", "0042_owner_settlement_wht_and_insurance_savings"),
         ("core", "0033_company_fiscal_year_start_month"),
         ("logistics", "0025_transportinvoiceadjustment_calc_type_and_more"),
         ("partners", "0005_customer_opening_date_supplier_opening_date"),

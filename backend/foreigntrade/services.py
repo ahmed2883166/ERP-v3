@@ -6,6 +6,7 @@
 
 from decimal import ROUND_HALF_UP, Decimal
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.utils import timezone
 
@@ -555,6 +556,9 @@ def receive_shipment(
         )
         # أساس التكلفة المرحّلة: أي تعديل بعد كده يُرحّل الفرق عنه (M-043).
         _record_posted_baseline(shipment)
+        # مقدمة/شيك مورّد صُرف على الحساب قبل الاستلام يُحتسب سدادًا لهذه
+        # الشحنة تلقائيًا — بلا ربط يدوي لا يصل للمدير (بند ١).
+        _apply_available_supplier_advances(shipment, company=shipment.company, actor=actor)
         return shipment
 
 
@@ -1445,14 +1449,19 @@ def shipment_supplier_carrying(shipment: Shipment, *, as_of_date=None) -> dict:
     }
 
 
-def shipment_supplier_balance(shipment: Shipment) -> dict:
+def shipment_supplier_balance(shipment: Shipment, *, as_of_date=None) -> dict:
     """المتبقي على المورد الأجنبي: بالعملة الأجنبية وبالعملة المحلية.
 
     remaining_base هي القيمة الدفترية (بعد إعادة التقييم إن وُجدت)،
     لا المتبقي بسعر الشحنة الأصلي — وإلا قال المستند رقمًا والدفتر
     رقمًا آخر بعد إعادة تقييم آخر السنة.
+
+    as_of_date: تقرير تاريخي. كانت الدالة تقرأ كل السدادات بلا حدود
+    زمنية، فأعمار موردين لتاريخ سابق تُخصم منها سدادات لاحقة له —
+    شحنات ٢٠٢٥ سُدّدت في ٢٠٢٦ ظهرت صفرًا في أعمار ٣١/١٢/٢٠٢٥
+    (بند ١٧ في إعادة فحص ٢٤ ديسمبر).
     """
-    carrying = shipment_supplier_carrying(shipment)
+    carrying = shipment_supplier_carrying(shipment, as_of_date=as_of_date)
     return {
         "goods_fc": carrying["goods_fc"],
         "settled_fc": carrying["settled_fc"],
@@ -1488,7 +1497,7 @@ def shipment_supplier_liabilities(company, *, branch=None, as_of_date=None) -> l
     for shipment in queryset:
         if shipment.supplier_id is None:
             continue
-        remaining = shipment_supplier_balance(shipment)["remaining_base"]
+        remaining = shipment_supplier_balance(shipment, as_of_date=as_of_date)["remaining_base"]
         if remaining <= 0:
             continue
         received = shipment.received_at
@@ -1506,6 +1515,81 @@ def shipment_supplier_liabilities(company, *, branch=None, as_of_date=None) -> l
             }
         )
     return rows
+
+
+def _apply_available_supplier_advances(shipment: Shipment, *, company, actor=None) -> list:
+    """مقدمات/شيكات المورّد غير المخصَّصة تُطبَّق على الشحنة تلقائيًا (بند ١).
+
+    شيك مقدمة 40,000 صُرف للمورّد قبل الاستلام، ثم استُلمت شحنة 40,000: كان
+    المتبقي على **الشحنة** يبقى كاملًا لأن سداداتها تُقرأ من جدول الشحنة وحده،
+    فيُقبل سداد ثانٍ 42,000 — مدفوع 82,000 مقابل بضاعة 40,000. الربط اليدوي
+    كان يعالجها لكنه يحتاج مستخدمًا خارقًا (بند ٣) فلا يصل للمدير.
+
+    الربط هنا تلقائي بأقدم دفعة أولًا (FIFO) بلا قيد جديد — إسناد مستندي
+    فقط. ما لا يدخل في المتبقي يُترك كما هو، ولا يُفشل الاستلام/السداد.
+    """
+    from purchasing.models import PaymentAllocation, SupplierPayment
+
+    if shipment.supplier_id is None or shipment.received_at is None:
+        return []
+    if shipment_supplier_carrying(shipment)["remaining_fc"] <= 0:
+        return []
+    already_applied = ShipmentSupplierPayment.objects.filter(supplier_payment__isnull=False).values(
+        "supplier_payment_id"
+    )
+    candidates = (
+        SupplierPayment.objects.filter(
+            company=company,
+            supplier_id=shipment.supplier_id,
+            status=SupplierPayment.Status.POSTED,
+        )
+        .exclude(pk__in=already_applied)
+        .exclude(pk__in=PaymentAllocation.objects.values("payment_id"))
+        .order_by("payment_date", "id")
+    )
+    applied = []
+    for payment in candidates:
+        if shipment.branch_id and payment.branch_id and payment.branch_id != shipment.branch_id:
+            continue
+        try:
+            applied.append(
+                apply_supplier_payment_to_shipment(
+                    shipment.pk,
+                    company=company,
+                    payment_id=payment.pk,
+                    actor=actor,
+                    notes=f"تطبيق تلقائي لمقدمة مورّد {payment.number or payment.pk} على الشحنة",
+                )
+            )
+        except (ValueError, DjangoValidationError):
+            # دفعة أكبر من المتبقي أو معكوسة القيد: تبقى غير مربوطة.
+            continue
+        if shipment_supplier_carrying(shipment)["remaining_fc"] <= 0:
+            break
+    return applied
+
+
+def _link_cheque_shipment(payment, shipment) -> None:
+    """بند ٤١: شيك صادر سدّد شحنة يحمل رقمها على مستنده (ربط موثّق).
+
+    ربط دفعة المورّد بالشحنة كان يعمل، لكن الشيك نفسه — المستند الذي
+    بيد المحاسب — لا يعرف الشحنة. هنا يُقرأ الشيك من قيد حركة الخزينة
+    التي سددّت، ويُختم برقم الشحنة؛ بلا قيد جديد وبلا ربط يدوي.
+    """
+    entry = payment.treasury_transaction.journal_entry if payment.treasury_transaction_id else None
+    source_type = getattr(entry, "source_type", "") or ""
+    if not source_type.startswith("cheque") or not getattr(entry, "source_id", None):
+        return
+    try:
+        cheque_id = int(entry.source_id)
+    except (TypeError, ValueError):
+        return
+    from cheques.models import Cheque
+
+    Cheque.objects.filter(pk=cheque_id, company=shipment.company).update(
+        related_shipment_id=shipment.pk,
+        related_shipment_number=shipment.display_number,
+    )
 
 
 def apply_supplier_payment_to_shipment(shipment_id, *, company, payment_id, actor=None, branch_scope=None, notes=""):
@@ -1580,6 +1664,7 @@ def apply_supplier_payment_to_shipment(shipment_id, *, company, payment_id, acto
             notes=notes or f"تطبيق مقدمة/شيك مورّد {payment.number or payment.pk} على الشحنة",
             created_by=actor if getattr(actor, "pk", None) else None,
         )
+        _link_cheque_shipment(payment, shipment)
         _log(
             actor,
             company,
@@ -1629,6 +1714,10 @@ def settle_foreign_supplier(
             raise ValueError("حساب السداد في فرع آخر — السداد يُقيَّد على خزينة فرع الشحنة.")
         if treasury_account.currency_id is not None and treasury_account.currency_id != company.currency_id:
             raise ValueError("حساب السداد بعملة أجنبية — السداد يُقيَّد بالعملة المحلية.")
+        # مقدمة مورّد غير مربوطة تغطي الشحنة تُطبَّق أولًا، فيقلّ المتبقي
+        # ويُرفض السداد الزائد بالحارس القائم — منع السداد المزدوج تلقائيًا
+        # بدل انتظار ربط يدوي (بند ١).
+        _apply_available_supplier_advances(shipment, company=company, actor=actor)
         carrying = shipment_supplier_carrying(shipment)
         balance = {
             "remaining_fc": carrying["remaining_fc"],

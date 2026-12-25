@@ -1203,7 +1203,12 @@ today={today}
                 width: "7rem",
                 emphasis: "name",
                 render: (c) => c.cheque_number,
-                secondary: (c) => c.kind_display,
+                // بند ٤١: رقم شحنة الاستيراد التي سدّدها الشيك (يُختم
+                // تلقائيًا عند تطبيق الدفعة على الشحنة).
+                secondary: (c) =>
+                  c.related_shipment_number
+                    ? `${c.kind_display} · شحنة ${c.related_shipment_number}`
+                    : c.kind_display,
               },
               {
                 key: "c2",

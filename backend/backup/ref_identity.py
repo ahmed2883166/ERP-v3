@@ -251,6 +251,9 @@ PLAIN_ID_FIXED = {
     ("cheques.Cheque", "medical_invoice_id"): "medical.VisitInvoice",
     ("cheques.Cheque", "clearance_payment_id"): "purchasing.SupplierPayment",
     ("cheques.Cheque", "post_dated_issue_payment_id"): "purchasing.SupplierPayment",
+    # #843: الشيك المرتبط بشحنة تخليص — معرّف الشحنة يُعاد ربطه، ولو الشحنة
+    # مش في الحزمة يُفرَّغ الرابط ويبقى `related_shipment_number` للعرض.
+    ("cheques.Cheque", "related_shipment_id"): "foreigntrade.Shipment",
 }
 
 # حقول JSON تحمل معرّفات طبقات/مخازن/تشغيلات داخل شرائحها.

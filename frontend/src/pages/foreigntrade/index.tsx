@@ -285,6 +285,9 @@ export function TradeShipmentsPage() {
       render: (row) => <Link to={`/foreigntrade/shipments/${row.id}`}>{row.display_number}</Link>,
     },
     { key: "supplier_name", header: "المورّد", render: (row) => textCell(row.supplier_name) },
+    // بند ٥٨ (إعادة فحص ٢٤ ديسمبر): المرجع كان يُحفظ ولا يظهر في القائمة،
+    // فمرجع مثل FT-UI يضيع أثره بعد الحفظ.
+    { key: "reference", header: "المرجع", render: (row) => textCell(row.reference) },
     {
       key: "route",
       header: "من / إلى",

@@ -1396,7 +1396,14 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
     # منتصف الشهر الأخير يقسم الشهر فلا يلتقط المقطع الأخير الباقي. إذا
     # انقضى العمر عند نهاية الفترة، يُضمّ المتبقي فوق التخريدية كله، فتنتهي
     # القيمة الدفترية على التخريدية بالضبط لا فوقها.
-    if _remaining_months_at(asset, component, start, life, interval_end, changes) <= 0:
+    # وحدات الإنتاج مستثناة (بند ٤٥ في إعادة فحص ٢٤ ديسمبر): إهلاكها
+    # بالإنتاج الفعلي لا بالزمن، فانقضاء العمر الزمني لا يمسح متبقيًا لم
+    # تُنتجه. كان هذا السطر يهلّك المتبقي كله في الشهر الذي ينتهي فيه العمر
+    # — أصل 50,000 أنتج 30,000 ظهر مجمعه 50,000 وربح التخلص 25,000 بدل 5,000.
+    if (
+        asset.depreciation_method != Asset.Method.UNITS_OF_PRODUCTION
+        and _remaining_months_at(asset, component, start, life, interval_end, changes) <= 0
+    ):
         residual = _q(max(ZERO, book_value - salvage))
         if residual > 0:
             total += residual

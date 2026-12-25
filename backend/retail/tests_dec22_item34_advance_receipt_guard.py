@@ -1,13 +1,12 @@
-"""بند ٣٤ (خطر محتمل/قرار قاعدة عمل) — إيصال بعد شيك مقدمة يُرفض بسقف المستحق.
+"""بند ٣٤ (بعد قرار ٢٥ كانون الأول ٢٠٢٦): الإيصال الزائد عن المستحق.
 
-التقرير: عميل له شيك مقدمة ثم إيصال 2,000 والمستحق المحسوب 1,000 ⇒ رفض
-«المبلغ أكبر من المستحق». الحكم في التقرير: «قد يكون حارسًا صحيحًا إن كانت
-المقدمة غطت الذمة؛ لا يُحسب عطلًا مؤكدًا قبل تأكيد القاعدة».
+التاريخ: كان الحارس يرفض الإيصال الزائد «المبلغ أكبر من المستحق». قرار
+أحمد (١٩ كانون الأول: «العميل دفع ومفيش فاتورة. لا توقفنى») ثم قرار ٢٥
+كانون الأول: **يُقبل** الزائد دفعة مقدمة للعميل مع تنبيه صريح، ولا يوقف
+المستخدم عن تسجيل نقد استلمه فعلًا. الباقي غير الموزَّع يُستهلك في أول
+فاتورة، فيطابق المستحق رصيد 1100 (١,٠٠٠ دائن هنا) بدل مستحق وهمي.
 
-هذا التست يوثّق السلوك الحالي (بعد إصلاح بند ١) لا يغيّره: الشيك المؤجل
-المستلَم يسدد الذمة في الدفتر (بند ٣٢: مدين أوراق قبض / دائن 1100)، فما
-يزيد عن المتبقي نقدًا ليس تحصيلًا بل رصيد لصالح العميل — ومسارُه التخصيص
-اليدوي/الدفعة المقدمة، لا إيصال بلا تخصيص.
+السيناريو بأرقام التقرير: فاتورة 16,000، شيك مقدمة 15,000، إيصال 2,000.
 """
 
 import datetime
@@ -15,6 +14,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
+from accounting.services import effective_journal_lines, get_account
 from cheques.models import Cheque
 from cheques.services import create_cheque
 from core.services import create_fiscal_year
@@ -24,7 +24,6 @@ from retail.costing import receive_stock
 from retail.models import Product, SalesInvoice, SalesInvoiceLine
 from retail.services import create_customer_receipt, customer_outstanding, post_sales_invoice
 from treasury.models import TreasuryAccount
-from accounting.services import get_account
 
 
 class AdvanceChequeReceiptGuardTests(TestCase):
@@ -62,13 +61,13 @@ class AdvanceChequeReceiptGuardTests(TestCase):
             source_id="item34",
         )
 
-    def test_receipt_above_the_remaining_after_an_advance_cheque_is_refused(self):
-        customer = create_customer_with_opening(company=self.company, name="عميل ٣٤", opening_balance=0)
+    def _customer_with_advance(self, name):
+        customer = create_customer_with_opening(company=self.company, name=name, opening_balance=0)
         invoice = SalesInvoice.objects.create(
             company=self.company,
             branch=self.branch,
             customer=customer,
-            number="SI-34",
+            number=f"SI-34-{customer.pk}",
             invoice_date=self.today - datetime.timedelta(days=10),
             payment_method=SalesInvoice.PaymentMethod.CREDIT,
             status=SalesInvoice.Status.APPROVED,
@@ -82,13 +81,12 @@ class AdvanceChequeReceiptGuardTests(TestCase):
         )
         post_sales_invoice(invoice, created_by=self.user)
         invoice.refresh_from_db()
-
         # شيك مقدمة 15,000 على رصيد العميل — يخفض الذمة إلى 1,000 في الدفتر.
         create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
             allocate_to_balance=True,
-            cheque_number="CH-34-ADV",
+            cheque_number=f"CH-34-{customer.pk}",
             bank_name="بنك مصر",
             amount=Decimal("15000"),
             issue_date=self.today,
@@ -98,22 +96,37 @@ class AdvanceChequeReceiptGuardTests(TestCase):
             branch=self.branch,
             created_by=self.user,
         )
+        return customer
+
+    def test_excess_receipt_is_accepted_as_an_advance_with_a_clear_warning(self):
+        customer = self._customer_with_advance("عميل ٣٤")
         self.assertEqual(customer_outstanding(self.company, customer), Decimal("1000.00"))
 
-        # نقدًا 2,000 > المتبقي 1,000 ⇒ رفض (الزيادة رصيد لصالح العميل).
-        with self.assertRaises(ValueError) as ctx:
-            create_customer_receipt(
-                company=self.company,
-                branch=self.branch,
-                customer=customer,
-                treasury_account=self.bank,
-                amount=Decimal("2000"),
-                created_by=self.user,
-            )
-        self.assertIn("أكبر من المستحق على العميل", str(ctx.exception))
-        self.assertIn("شاشة الدفعات المقدمة", str(ctx.exception))
+        receipt = create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=customer,
+            treasury_account=self.bank,
+            amount=Decimal("2000"),
+            created_by=self.user,
+        )
+        # المستند سُجّل فعلًا — لا رفض لنقد استلمه المستخدم.
+        self.assertEqual(receipt.amount, Decimal("2000.00"))
+        self.assertIn("دفعة مقدمة", receipt.warning_ar)
+        self.assertIn("1000", receipt.warning_ar)
 
-        # التحصيل في حدود المتبقي يمرّ.
+        # الزائد 1,000 رصيد لصالح العميل: المستحق سالب بقدره، لا مستحق وهمي
+        # موجب — ويطابق رصيد 1100 نفسه (16,000 − 15,000 − 2,000 = −1,000).
+        outstanding = customer_outstanding(self.company, customer)
+        self.assertEqual(outstanding, Decimal("-1000.00"))
+        ledger = sum(
+            (row.debit - row.credit for row in effective_journal_lines(self.company).filter(account__code="1100")),
+            Decimal("0"),
+        )
+        self.assertEqual(outstanding, ledger)
+
+    def test_receipt_within_the_remaining_amount_has_no_warning(self):
+        customer = self._customer_with_advance("عميل ٣٤ ب")
         receipt = create_customer_receipt(
             company=self.company,
             branch=self.branch,
@@ -122,5 +135,20 @@ class AdvanceChequeReceiptGuardTests(TestCase):
             amount=Decimal("1000"),
             created_by=self.user,
         )
-        self.assertEqual(receipt.amount, Decimal("1000.00"))
+        self.assertEqual(receipt.warning_ar, "")
         self.assertEqual(customer_outstanding(self.company, customer), Decimal("0.00"))
+
+    def test_manual_allocation_above_the_remaining_keeps_working_without_a_warning(self):
+        """التوزيع اليدوي مسار المستخدم الصريح — لا تنبيه زائد عليه."""
+        customer = self._customer_with_advance("عميل ٣٤ ج")
+        receipt = create_customer_receipt(
+            company=self.company,
+            branch=self.branch,
+            customer=customer,
+            treasury_account=self.bank,
+            amount=Decimal("2000"),
+            manual_allocations=True,
+            created_by=self.user,
+        )
+        self.assertEqual(receipt.warning_ar, "")
+        self.assertEqual(customer_outstanding(self.company, customer), Decimal("-1000.00"))

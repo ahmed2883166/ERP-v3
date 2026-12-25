@@ -1724,11 +1724,13 @@ class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
                 branch=data.get("branch"),
                 customer=data["customer"],
                 treasury_account=data["treasury_account"],
-                amount=data["amount"],
+                amount=data.get("amount"),
                 receipt_date=data.get("receipt_date"),
                 notes=data.get("notes", ""),
                 allocations=data.get("allocations_input"),
                 manual_allocations=data.get("manual_allocations", False),
+                currency=data.get("currency"),
+                amount_fc=data.get("amount_fc"),
             )
             if existing.idempotency_payload_hash != expected_hash:
                 return Response(

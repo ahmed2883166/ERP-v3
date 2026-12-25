@@ -181,7 +181,7 @@ export default function CustomerReceiptsPage() {
     setFormError(null);
     setSaving(true);
     try {
-      await apiPost<CustomerReceipt>("/retail/customer-receipts/", {
+      const saved = await apiPost<CustomerReceipt>("/retail/customer-receipts/", {
         company: companyId,
         branch: branch ? Number(branch) : null,
         customer: customer ? Number(customer) : null,
@@ -207,6 +207,9 @@ export default function CustomerReceiptsPage() {
       setAllocations({});
       setAllocationsFc({});
       receipts.setData(await apiGet<CustomerReceipt[]>(listUrl()));
+      // الزائد عن المستحق صار دفعة مقدمة: تنبيه صريح قبل مغادرة الشاشة
+      // (القرار: لا نرفض نقدًا استلمه المستخدم، لكن لا نمرّره بصمت).
+      if (saved.warning_ar) window.alert(saved.warning_ar);
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/retail/receipts");
     } catch (err) {

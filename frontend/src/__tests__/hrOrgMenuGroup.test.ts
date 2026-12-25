@@ -95,7 +95,6 @@ describe("قسم الموارد البشرية في القائمة الجانب�
         "/hr/rules",
         "/hr/loans",
         "/hr/leave-policy",
-        "/hr/bonus-types",
         "/hr/salary-increases",
         "/hr/disciplinary",
       ].sort(),

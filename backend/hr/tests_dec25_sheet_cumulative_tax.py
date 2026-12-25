@@ -108,6 +108,10 @@ class SheetCumulativeTaxTests(TestCase):
             description="تمويل خزينة الاختبار",
             created_by=self.hr,
         )
+        # رصيد البداية بعد التمويل: توقّعات الرصيد تُقاس منه لا من رقم ثابت،
+        # فلا يتغيّر معنى «نزل بالصافي» بتغيّر وقود الاختبار.
+        self.cash.refresh_from_db()
+        self.opening_balance = self.cash.current_balance
 
     def _month_cycle(self, taxable_base=MONTHLY_TAXABLE_BASE):
         """دورة الشهر: مصدر وعاء ضريبة الكشف (لقطة سطر TAX)."""
@@ -213,7 +217,7 @@ class SheetCumulativeTaxTests(TestCase):
         self.assertEqual(Decimal(paid.net_amount), Decimal("4250"))
         self.cash.refresh_from_db()
         # الخزينة دفعت صافي كل كشف: 4,400 ثم 4,250 المصحّح (لا 4,400 القديم).
-        self.assertEqual(self.cash.current_balance, Decimal("100000") - Decimal("4400") - Decimal("4250"))
+        self.assertEqual(self.cash.current_balance, self.opening_balance - Decimal("4400") - Decimal("4250"))
         entry = AuditLog.objects.filter(
             resource_type="component_application", object_id=paid.pk, action="update"
         ).latest("id")

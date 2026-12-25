@@ -123,7 +123,18 @@ test.describe("الشاشات: فتح بلا تمرير أفقي وبلا أرق
     test(`شاشة ${route}`, async ({ page }) => {
       const failures: string[] = [];
       await page.goto(route, { waitUntil: "domcontentloaded" });
-      await page.waitForTimeout(200);
+      // ننتظر ظهور الجدول فعليًا (أو حالة فراغ صريحة) — 200ms كانت تقيس قبل الرسم.
+      await page
+        .waitForFunction(
+          () => {
+            const txt = document.body.innerText || "";
+            return document.querySelectorAll("table").length > 0 || /لا توجد بيانات|لا توجد سجلات|لا توجد نتائج مطابقة في القائمة/.test(txt);
+          },
+          undefined,
+          { timeout: 4000, polling: 100 },
+        )
+        .catch(() => {});
+      await page.waitForTimeout(150);
 
       const crashed = await page.evaluate(() => {
         const body = document.body.innerText || "";

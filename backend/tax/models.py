@@ -522,13 +522,19 @@ class WhtSettlementLine(models.Model):
         verbose_name="التسوية",
         related_name="lines",
     )
+    # الطرف قد يكون مقاول باطن لا مورّد فاتورة شراء: صف الشهادة في تقرير
+    # خصم المنبع يأتي بلا supplier_id، والعمود غير القابل للفراغ كان يُسقط
+    # مستند التسوية كله بـ IntegrityError. فالمورّد اختياري هنا، والاسم
+    # المحفوظ هو ما يُعرض، ويُربط المورّد حين يكون للمقاول مورّد مرتبط.
     supplier = models.ForeignKey(
         "partners.Supplier",
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         verbose_name="المورّد",
         related_name="wht_settlement_lines",
     )
-    supplier_name = models.CharField("اسم المورّد", max_length=255)
+    supplier_name = models.CharField("اسم الطرف", max_length=255)
     invoices_count = models.IntegerField("عدد الفواتير", default=0)
     base_amount = models.DecimalField("الصافي قبل الضريبة", max_digits=15, decimal_places=2, default=Decimal("0"))
     wht_amount = models.DecimalField("المخصوم", max_digits=15, decimal_places=2, default=Decimal("0"))

@@ -503,6 +503,11 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
 
         if invoice.total is None or Decimal(str(invoice.total)) <= 0:
             raise ValueError("فاتورة الأصل تحتاج إجماليًا أكبر من صفر.")
+        # ضريبة الفاتورة جزء من المبلغ المدفوع للمورّد لا من تكلفة الأصل:
+        # ترحيلها على حساب الأصل يرسملها في الإهلاك ويُضيّع خصمها من 2100.
+        tax_total = Decimal(str(invoice.tax_total or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+        if tax_total < 0 or tax_total > Decimal(str(invoice.total)):
+            raise ValueError("ضريبة فاتورة الأصل لا تكون سالبة ولا أكبر من إجماليها.")
         # قفل صف الأصل: مجموع فواتير الاقتناء المرحّلة أساس مزامنة
         # تكلفة السجل، فلا يترحّل فاتورتان متزامنتان على مجموع قديم.
         asset = Asset.objects.select_for_update().get(pk=invoice.asset_id)
@@ -516,34 +521,55 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             from currency.services import convert_to_base
 
             total_fc = Decimal(str(invoice.total))
+            tax_fc = Decimal(str(invoice.tax_total or "0"))
+            net_fc = (total_fc - tax_fc).quantize(CENT, rounding=ROUND_HALF_UP)
             invoice.total_fc = total_fc
-            invoice.subtotal_fc = total_fc
+            invoice.subtotal_fc = net_fc
             invoice.total = convert_to_base(total_fc, invoice.exchange_rate)
-            invoice.subtotal = invoice.total
-        # تكلفة السجل = مجموع فواتير الاقتناء المرحّلة بالأساسي
+            # تحويل واحد على الصافي: تحويل الإجمالي ناقص تحويل الضريبة كان
+            # يفرق قرشًا في التقريب فيختلف subtotal عن تكلفة الأصل المسجلة.
+            net_cost = convert_to_base(net_fc, invoice.exchange_rate)
+            invoice.subtotal = net_cost
+            tax_total = (invoice.total - net_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+        else:
+            net_cost = (Decimal(str(invoice.total)) - tax_total).quantize(CENT, rounding=ROUND_HALF_UP)
+            invoice.subtotal = net_cost
+        # تكلفة السجل = صافي فواتير الاقتناء المرحّلة بالأساسي (بعد الضريبة)
         # (بما فيها هذه)، فلا ينفصل 1400 عن أساس الإهلاك. فاتورة
         # استبدال مكوّن مستثناة: تكلفتها دخلت السجل مكوّنًا جديدًا.
-        sync_asset_cost_from_invoice(asset, invoice.total, is_replacement=is_replacement)
+        sync_asset_cost_from_invoice(asset, net_cost, is_replacement=is_replacement)
+        journal_lines = [
+            {
+                "account": asset.asset_account,
+                "debit": net_cost,
+                "credit": Decimal("0"),
+                "debit_fc": invoice.subtotal_fc,
+                "credit_fc": Decimal("0"),
+            },
+        ]
+        if tax_total > 0:
+            # ضريبة المدخلات على 2100 — بها تُخصم في الإقرار.
+            journal_lines.append(
+                {
+                    "account": get_account(invoice.company, "2100"),
+                    "debit": tax_total,
+                    "credit": Decimal("0"),
+                }
+            )
+        journal_lines.append(
+            {
+                "account": get_account(invoice.company, "2000"),
+                "debit": Decimal("0"),
+                "credit": invoice.total,
+                "debit_fc": Decimal("0"),
+                "credit_fc": invoice.total_fc,
+            }
+        )
         entry = post_journal(
             company=invoice.company,
             entry_date=invoice.invoice_date,
             description=f"فاتورة شراء أصل {asset.code}: {invoice.number}",
-            lines=[
-                {
-                    "account": asset.asset_account,
-                    "debit": invoice.total,
-                    "credit": Decimal("0"),
-                    "debit_fc": invoice.total_fc,
-                    "credit_fc": Decimal("0"),
-                },
-                {
-                    "account": get_account(invoice.company, "2000"),
-                    "debit": Decimal("0"),
-                    "credit": invoice.total,
-                    "debit_fc": Decimal("0"),
-                    "credit_fc": invoice.total_fc,
-                },
-            ],
+            lines=journal_lines,
             source_type="purchase_invoice",
             source_id=str(invoice.pk),
             created_by=user,
@@ -551,10 +577,28 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             exchange_rate=invoice.exchange_rate,
             branch=invoice.branch,
         )
+        # الحقلان يُكتبان صريحًا: `tax_total` بالأساسي و`tax_total_fc` بعملة
+        # الفاتورة. بلا حفظهما كان الصف يحمل عملتين في حقول مختلفة
+        # (subtotal بالأساسي وtax_total بالأجنبي)، فكل تقرير يقرأ
+        # `tax_total` يقرأ 28 دولارًا بدل 1,400 جنيه، وsubtotal + tax_total
+        # لا يساوي total.
+        invoice.tax_total = tax_total
+        if invoice.currency_id is not None:
+            invoice.tax_total_fc = tax_fc
         invoice.journal_entry = entry
         invoice.status = PurchaseInvoice.Status.POSTED
         invoice.save(
-            update_fields=["number", "journal_entry", "status", "total", "subtotal", "total_fc", "subtotal_fc"]
+            update_fields=[
+                "number",
+                "journal_entry",
+                "status",
+                "total",
+                "subtotal",
+                "total_fc",
+                "subtotal_fc",
+                "tax_total",
+                "tax_total_fc",
+            ]
         )
         if not is_replacement:
             mark_asset_acquired_by_invoice(asset, entry, user=user)

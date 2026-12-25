@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { CreatePermissionNotice, Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
@@ -138,12 +138,25 @@ export default function PurchaseOrdersPage() {
     <div>
       <PageHeader
         title={isNew ? "أمر شراء جديد" : "أوامر الشراء"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "إنشاء أوامر الشراء للموردين واعتمادها"}
+        subtitle={
+          isNew
+            ? canCreate
+              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+              : undefined
+            : "إنشاء أوامر الشراء للموردين واعتمادها"
+        }
       />
       {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/purchasing/orders">← رجوع للقائمة</Link>
         </div>
+      )}
+      {isNew && !canCreate && (
+        <CreatePermissionNotice
+          subject="أوامر شراء"
+          permission="purchasing:create"
+          returnTo="/purchasing/orders"
+        />
       )}
       {isNew && canCreate && (
         <Card title="بيانات أمر الشراء">

@@ -60,9 +60,12 @@ export function TreasuryReconciliation({
                   key: "name",
                   header: "الخزينة",
                   render: (row) => {
-                    const grouped = row.treasury_accounts.length > 1;
+                    // رد الـAPI ممكن ييجي بلا `treasury_accounts` (خزينة واحدة
+                    // مربوطة) — بلا الحماية دي الصفحة كلها كانت تقع على `.length`.
+                    const linked = row.treasury_accounts ?? [];
+                    const grouped = linked.length > 1;
                     const label = grouped
-                      ? `حساب الدليل ${row.gl_account_code} — ${treasuryCountLabel(row.treasury_accounts.length)}`
+                      ? `حساب الدليل ${row.gl_account_code} — ${treasuryCountLabel(linked.length)}`
                       : row.name;
                     return <span title={row.name}>{label}</span>;
                   },

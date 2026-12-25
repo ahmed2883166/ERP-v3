@@ -164,7 +164,7 @@ export default function TrialBalancePage() {
     wrapRef,
     cellRef: numCellRef,
     values: numericValues,
-    fixedWidths: [92, 78], // الكود + النوع
+    fixedWidths: [], // الكود والنوع نزلوا سطرًا ثانويًا تحت الحساب
   });
 
   return (
@@ -214,8 +214,6 @@ export default function TrialBalancePage() {
               {/* العرض من أطول رقم فعلي، والاسم يأخذ الباقي */}
               <colgroup>
                 <col style={{ width: nameWidth }} />
-                <col style={{ width: "5.75rem" }} />
-                <col style={{ width: "4.875rem" }} />
                 {Array.from({ length: 6 }).map((_, i) => (
                   <col key={i} style={{ width: numWidth }} />
                 ))}
@@ -223,8 +221,6 @@ export default function TrialBalancePage() {
               <thead>
                 <tr>
                   <th rowSpan={2}>الحساب</th>
-                  <th rowSpan={2}>الكود</th>
-                  <th rowSpan={2}>النوع</th>
                   <th colSpan={2}>رصيد أول المدة</th>
                   <th colSpan={2}>حركة الفترة</th>
                   <th colSpan={2}>رصيد آخر المدة</th>
@@ -252,9 +248,12 @@ export default function TrialBalancePage() {
                       ) : (
                         r.account
                       )}
+                      {/* الكود والنوع سطرًا ثانويًا: عمودان (10.6rem) كانا
+                          يخرجان الجدول 70px عن الحاوية عند 1024. */}
+                      <span className="cell-name__secondary">
+                        {r.code ?? "—"} · {labelOf(ACCOUNT_KIND_AR, r.kind)}
+                      </span>
                     </td>
-                    <td>{r.code ?? "—"}</td>
-                    <td>{labelOf(ACCOUNT_KIND_AR, r.kind)}</td>
                     <td className="num nowrap" ref={numCellRef} title={fmtMoney(r.openingDebit)}>
                       {money(r.openingDebit)}
                     </td>
@@ -278,7 +277,7 @@ export default function TrialBalancePage() {
               </tbody>
               <tfoot>
                 <tr>
-                  <td colSpan={3}>
+                  <td>
                     <strong>الإجمالي</strong>
                   </td>
                   <td className="num nowrap" title={fmtMoney(totals.openingDebit)}>

@@ -211,7 +211,7 @@ export default function BranchPurchasePoliciesPage() {
                 header: "الموردون المسموحون",
                 render: (p) => (
                   <>
-  {p.allowed_supplier_names.length > 0
+  {(p.allowed_supplier_names ?? []).length > 0
     ? p.allowed_supplier_names.join("، ")
     : "كل الموردين"}
                   </>

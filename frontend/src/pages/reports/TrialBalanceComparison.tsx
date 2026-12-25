@@ -97,8 +97,8 @@ export function TrialBalanceComparisonPage() {
     wrapRef,
     cellRef: numCellRef,
     values: numericValues,
-    fixedWidths: [92],
-    minName: 130,
+    fixedWidths: [], // الكود نزل سطرًا ثانويًا تحت الحساب
+    minName: 104,
   });
   const fmt = (value: string | number | null | undefined) => money(number(value));
   return (
@@ -164,7 +164,6 @@ export function TrialBalanceComparisonPage() {
               <table className="table trial-balance-table">
                 <colgroup>
                   <col style={{ width: nameWidth }} />
-                  <col style={{ width: "5.75rem" }} />
                   {Array.from({ length: 7 }).map((_, i) => (
                     <col key={i} style={{ width: numWidth }} />
                   ))}
@@ -172,7 +171,6 @@ export function TrialBalanceComparisonPage() {
                 <thead>
                   <tr>
                     <th>الحساب</th>
-                    <th>الكود</th>
                     <th>مدين</th>
                     <th>دائن</th>
                     <th>الرصيد</th>
@@ -185,8 +183,12 @@ export function TrialBalanceComparisonPage() {
                 <tbody>
                   {rep.data.rows.map((r) => (
                     <tr key={r.code}>
-                      <td>{r.account}</td>
-                      <td>{r.code}</td>
+                      <td>
+                        {r.account}
+                        {/* الكود سطرًا ثانويًا: عموده (5.75rem) كان يخرج الجدول
+                            102px عن الحاوية عند 1024. */}
+                        <span className="cell-name__secondary">{r.code}</span>
+                      </td>
                       <td className="num" ref={numCellRef} title={fmtMoney(r.debit)}>{fmt(r.debit)}</td>
                       <td className="num" title={fmtMoney(r.credit)}>{fmt(r.credit)}</td>
                       <td className="num" title={fmtMoney(r.balance)}>{fmt(r.balance)}</td>

@@ -373,8 +373,19 @@ export default function WarehouseTransfersPage() {
             columns={[
               { key: "number", header: "الرقم", width: "8rem", render: (t) => t.number },
               { key: "date", header: "التاريخ", width: "7rem", render: (t) => fmtDateDMY(t.transfer_date) },
-              { key: "from", header: "من مخزن", text: true, render: (t) => t.from_warehouse_name ?? t.from_warehouse },
-              { key: "to", header: "إلى مخزن", text: true, render: (t) => t.to_warehouse_name ?? t.to_warehouse },
+              {
+                // «من مخزن» و«إلى مخزن» عمود واحد بسطرين: عمودان مرنان كانا
+                // يخرجان الجدول 57px عن الحاوية عند 1024.
+                key: "route",
+                header: "من مخزن ← إلى مخزن",
+                text: true,
+                render: (t) => (
+                  <>
+                    <span>{t.from_warehouse_name ?? t.from_warehouse}</span>
+                    <span className="cell-name__secondary">إلى: {t.to_warehouse_name ?? t.to_warehouse}</span>
+                  </>
+                ),
+              },
               {
                 key: "lines",
                 header: "البنود",

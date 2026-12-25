@@ -174,6 +174,10 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
         POSTED = "POSTED", "مرحّلة"
         REVERSED = "REVERSED", "معكوسة"
 
+    class PaymentMethod(models.TextChoices):
+        CREDIT = "CREDIT", "آجل"
+        CASH = "CASH", "نقدي"
+
     company = models.ForeignKey(
         "core.Company",
         on_delete=models.CASCADE,
@@ -251,6 +255,20 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
     # الفاتورة مستند استحقاق، والسداد يبقى بمستند دفعة مستقل.
     discount_amount = models.DecimalField("خصم المورّد", **MONEY, default=Decimal("0"))
     discount_amount_fc = models.DecimalField("خصم المورّد (عملة أجنبية)", **MONEY, default=Decimal("0"))
+    # شراء نقدي (قرار ٢٥/١٢/٢٠٢٦): تُسجَّل دفعة كاملة للمورّد في معاملة
+    # ترحيل الفاتورة نفسها، فبدل مستندين يدويين (فاتورة آجلة ثم دفعة)
+    # صار مستند واحد بتاريخ واحد وذمة تُقفل فورًا. الافتراضي آجل كما كان.
+    payment_method = models.CharField(
+        "طريقة الدفع", max_length=8, choices=PaymentMethod.choices, default=PaymentMethod.CREDIT
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الخزينة",
+        related_name="cash_purchase_invoices",
+    )
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     # عملة الفاتورة: فارغة = عملة الشركة الأساسية. بنود الفاتورة
@@ -396,6 +414,12 @@ class PurchaseInvoiceLine(UnitFactorMixin, NumberedDocumentMixin, models.Model):
     )
     unit_cost = models.DecimalField("تكلفة الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    # خصم البند (بعملة الفاتورة): يُطرح من قيمة البند قبل الضريبة، فلا
+    # يُدفن في تكلفة الوحدة فتضيع نسبته من أساس الضريبة والتدقيق.
+    discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))
+    # حصة البند من خصم الفاتورة بالعملة الأساسية — تُحفظ عند الترحيل
+    # ليأخذ المرتجع وعكس الفاتورة نصيبهما منها بنسبة الكمية بلا بقية تقريب.
+    doc_discount_share = models.DecimalField("حصة البند من خصم الفاتورة", **MONEY, default=Decimal("0"))
     # الكود الضريبي المرجعي للبند — يملأ النسبة المخزنة عند الإدخال،
     # لكن النسبة المخزنة تظل مصدر الحقيقة للتقارير والإقرار.
     tax_code = models.ForeignKey(
@@ -443,7 +467,9 @@ class PurchaseInvoiceLine(UnitFactorMixin, NumberedDocumentMixin, models.Model):
         return (self.unit_cost / factor) if factor else self.unit_cost
 
     def save(self, *args, **kwargs):
-        self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        self.line_total = (self.quantity * self.unit_cost - (self.discount_amount or Decimal("0"))).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         super().save(*args, **kwargs)
 
 
@@ -563,6 +589,9 @@ class PurchaseReturnLine(UnitFactorMixin, models.Model):
         "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
     )
     unit_cost = models.DecimalField("تكلفة الوحدة (سعر المورّد)", **MONEY)
+    # نصيب الكمية المرتجعة من خصم بند الفاتورة الأصلية — محفوظ لا عابر:
+    # الإجماليات وسحب المخزون والضريبة كلهم على هذا الأساس.
+    discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
     # التكلفة الفعلية المخصومة من المخزون (من محرك التكلفة).
@@ -590,7 +619,9 @@ class PurchaseReturnLine(UnitFactorMixin, models.Model):
         return (self.unit_cost / factor) if factor else self.unit_cost
 
     def save(self, *args, **kwargs):
-        self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        self.line_total = (self.quantity * self.unit_cost - (self.discount_amount or Decimal("0"))).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
         super().save(*args, **kwargs)
 
 

@@ -22,6 +22,7 @@ from accounting.services import (
 )
 from audit.services import log_action, log_model_change
 from core.numbering import assign_number, assert_not_before_last_numbered, claim_manual_number, display_number
+from core.posting_dates import assert_not_future
 from core.services import assert_not_self_approval, next_number
 from partners.models import Supplier
 from retail.models import StockMovement
@@ -141,21 +142,26 @@ def _adopt_locked(obj, locked):
     return obj
 
 
+def _line_net(line) -> Decimal:
+    """صافي بند شراء بعملة الفاتورة بعد خصم البند نفسه."""
+    discount = getattr(line, "discount_amount", None) or Decimal("0")
+    return (line.quantity * line.unit_cost - discount).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 def compute_totals(lines, discount=Decimal("0")) -> dict:
     """إجماليات مستند شراء من بنوده (صافي + ضريبة لكل بند).
 
     discount: خصم المورّد على الفاتورة (بعملة الفاتورة). يُوزَّع على
     البنود نسبيًا بصافي كل بند، **ثم** تُحسب ضريبته على الصافي بعد
     الخصم — فأساس الضريبة صحيح، ومجموع البنود يظل مساويًا للمستند.
+    خصم البند (``line.discount_amount``) يُطرح من قيمة البند أولًا.
     """
     lines = list(lines)
-    subtotal = Decimal("0")
-    nets = []
-    for line in lines:
-        net = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
-        nets.append(net)
-        subtotal += net
-    subtotal = subtotal.quantize(CENT, rounding=ROUND_HALF_UP)
+    nets = [_line_net(line) for line in lines]
+    for line, net in zip(lines, nets):
+        if net < 0:
+            raise ValueError(f"خصم البند {line.product.name} أكبر من قيمة البند — راجع الخصم.")
+    subtotal = sum(nets, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
     discount = Decimal(str(discount or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
     if discount < 0:
         raise ValueError("خصم المورّد لا يكون سالبًا.")
@@ -200,7 +206,7 @@ def line_discount_shares(lines, discount) -> list:
     (فاتورة ١٠٠٠ بخصم ١٠٠: ضريبة ٥٪ = ٤٥ لا ٥٠).
     """
     lines = list(lines)
-    nets = [(line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP) for line in lines]
+    nets = [_line_net(line) for line in lines]
     discount = Decimal(str(discount or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
     if not lines or discount == 0:
         return [Decimal("0") for _ in nets]
@@ -213,19 +219,29 @@ def line_discount_shares(lines, discount) -> list:
 
 
 def purchase_return_discount_fc(invoice, lines) -> Decimal:
-    """خصم المورّد المطبَّق على بنود المرتجع بعملة الفاتورة.
+    """خصم المورّد المطبَّق على بنود المرتجع بعملة الفاتورة — مسار واحد.
 
-    نسبة خصم الفاتورة الأصلية على إجمالي بنود المرتجع — نفس حساب
-    الترحيل بالحرف، فيتفق قيد المرتجع مع تقرير الضريبة على القرش.
+    نصيب كل بند من الخصم المحفوظ على بند فاتورته (``_return_discount_share``،
+    تراكميًا بلا بقية تقريب) — نفس الرقم الذي يُنقص من المخزون والذمة في
+    القيد، فلا يبقى للمرتجع الكامل أثر على الذمة. المستند الذي أُرحّل قبل
+    هجرة purchasing/0032 بلا نصيب محفوظ يرجع إلى نسبة خصمه على **صافي**
+    بنود المرتجع بعد خصم البند (لا على إجماليها) — وإلا زاد الخصم فخرج
+    المرتجع بأقل من قيمة الفاتورة.
     """
-    if invoice is None or not invoice.subtotal or not invoice.discount_amount:
+    if invoice is None:
         return Decimal("0")
     lines = list(lines)
-    gross = sum(
-        ((line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP) for line in lines), Decimal("0")
+    stored = sum(
+        (_return_discount_share(getattr(line, "invoice_line", None), line.quantity) for line in lines), Decimal("0")
     )
-    ratio = (invoice.subtotal - invoice.discount_amount) / invoice.subtotal
-    return (gross * (Decimal("1") - ratio)).quantize(CENT, rounding=ROUND_HALF_UP)
+    if stored:
+        return stored.quantize(CENT, rounding=ROUND_HALF_UP)
+    discount = invoice_discount_fc(invoice)
+    if not invoice.subtotal or not discount:
+        return Decimal("0")
+    net = sum((_line_net(line) for line in lines), Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+    ratio = (invoice.subtotal - discount) / invoice.subtotal
+    return (net * (Decimal("1") - ratio)).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def split_tax_totals(lines, discount=Decimal("0")) -> dict:
@@ -248,7 +264,7 @@ def split_tax_totals(lines, discount=Decimal("0")) -> dict:
     recoverable = Decimal("0")
     non_recoverable = Decimal("0")
     for line, share in zip(lines, shares):
-        net = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP) - share
+        net = _line_net(line) - share
         tax = (net * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         code = getattr(line, "tax_code", None)
         if code is None:
@@ -274,7 +290,7 @@ def line_non_recoverable_tax(line, discount_share=Decimal("0")) -> Decimal:
         code = getattr(getattr(line, "invoice_line", None), "tax_code", None)
     if code is None or code.is_recoverable:
         return Decimal("0")
-    net = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+    net = _line_net(line)
     net -= Decimal(str(discount_share or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
     return (net * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
 
@@ -443,6 +459,34 @@ def _allocate_base_cents(raw, target):
     return rounded
 
 
+def _post_cash_purchase_payment(invoice, user=None):
+    """شراء نقدي: دفعة كاملة للمورّد في معاملة ترحيل الفاتورة نفسها.
+
+    بدل مستندين يدويين (فاتورة آجلة ثم دفعة بكاملها) — بتاريخ واحد
+    وذمة تُقفل فورًا. الدفعة تمرّ بمسار دفعات المورّد نفسه (تخصيص كامل،
+    حركة خزينة، قيد 2000/الخزينة) فتبقى تقارير السداد وأعمار الذمم
+    صحيحة، وأي فشل في الدفعة يُرجع الفاتورة كلها (معاملة واحدة).
+    """
+    if invoice.treasury_account_id is None:
+        raise ValueError("فاتورة الشراء النقدية تحتاج حساب خزينة يُدفع منه.")
+    amount = (invoice.total - (invoice.wht_amount or Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
+    if amount <= 0:
+        return None
+    payment = SupplierPayment(
+        company=invoice.company,
+        branch=invoice.branch,
+        supplier=invoice.supplier,
+        treasury_account=invoice.treasury_account,
+        payment_date=invoice.invoice_date,
+        amount=amount,
+        status=SupplierPayment.Status.DRAFT,
+        notes=f"سداد فاتورة شراء نقدية {display_number(invoice)}",
+    )
+    payment.save()
+    PaymentAllocation.objects.create(payment=payment, invoice=invoice, amount=amount)
+    return post_supplier_payment(payment, user=user)
+
+
 @transaction.atomic
 def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacement=False) -> PurchaseInvoice:
     """ترحيل فاتورة شراء: استلام البضاعة + قيد Dr مخزون / Dr ضريبة / Cr مورّد.
@@ -460,6 +504,15 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         raise ValueError("المورّد من شركة أخرى — اختر مورّدًا من شركة الفاتورة.")
     if invoice.status != PurchaseInvoice.Status.DRAFT:
         raise ValueError("فاتورة الشراء هذه ليست في حالة مسودة.")
+    # شراء نقدي: بلا خزينة محددة لا يوجد من يُدفع منه — يُرفض قبل أي
+    # ترحيل ويبقى المستند مسودة بصفر أثر (لا مخزون ولا ذمة ولا خزينة).
+    if invoice.payment_method == PurchaseInvoice.PaymentMethod.CASH:
+        if invoice.treasury_account_id is None:
+            raise ValueError("الشراء النقدي يحتاج حساب خزينة يُدفع منه قبل الترحيل.")
+        if invoice.treasury_account.company_id != invoice.company_id:
+            raise ValueError("حساب خزينة الشراء النقدي لا يتبع شركة الفاتورة.")
+        if invoice.branch_id is not None and invoice.treasury_account.branch_id not in (None, invoice.branch_id):
+            raise ValueError("حساب خزينة الشراء النقدي يتبع فرعًا آخر — اختر خزينة من فرع الفاتورة.")
     # الرقم يُمنح عند الترحيل، بلا حارس ترتيب تاريخ: فاتورة المورّد تصل
     # متأخرة وبحمل تاريخها الحقيقي، ومنع ترحيلها لأن قيدًا أحدث سبقها
     # يخالف واقع المستند.
@@ -811,7 +864,12 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         require_service_acceptance(invoice)
 
     apply_invoice_currency_totals(invoice)
-    totals = {"subtotal": invoice.subtotal, "tax_total": invoice.tax_total, "total": invoice.total}
+    totals = {
+        "subtotal": invoice.subtotal,
+        "discount_total": invoice.discount_amount,
+        "tax_total": invoice.tax_total,
+        "total": invoice.total,
+    }
 
     inventory_value = Decimal("0")
     variance_total = Decimal("0")
@@ -827,6 +885,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     # والتقسيم القابل/غير القابل) يأخذ نصيب بنده من هذا التوزيع.
     discount_fc = invoice_discount_fc(invoice)
     discount_shares = line_discount_shares(lines, discount_fc)
+    # حصة كل بند من خصم المستند تُحفظ على البند عند الترحيل: المرتجع يأخذ
+    # نصيب الكمية المرتجعة منها (بنسبة تراكمية بلا بقية تقريب) بدل إعادة
+    # ضرب نسبة الخصم. بلا الحفظ تبقى صفرًا فيرجع المرتجع بسعر البند قبل
+    # الخصم فيسحب من المخزون أكثر مما دخل به.
+    if discount_fc > 0:
+        for line, share in zip(lines, discount_shares):
+            line.doc_discount_share = share.quantize(CENT, rounding=ROUND_HALF_UP)
+            line.save(update_fields=["doc_discount_share"])
     if grn is None:
         net_raw = [(line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP) * rate for line in lines]
         nonrec_raw = [line_non_recoverable_tax(line, discount_shares[index]) * rate for index, line in enumerate(lines)]
@@ -839,7 +905,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             # فتنزل قيمة طبقة كل بند بنصيبها (لا يُحمَّل الخصم على بند واحد).
             net_costs = distribute_total(net_raw, net_target)
         nonrec_costs = _allocate_base_cents(
-            nonrec_raw, sum(nonrec_raw, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+            nonrec_raw,
+            (split_tax_totals(lines, discount_fc)["non_recoverable"] * rate).quantize(CENT, rounding=ROUND_HALF_UP),
         )
     for index, line in enumerate(lines):
         if line.product.is_service:
@@ -1175,6 +1242,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 pol.save(update_fields=["received_quantity"])
         refresh_order_receipt_status(invoice.purchase_order, user=user)
     consume_supplier_advances(invoice, user=user)
+    if invoice.payment_method == PurchaseInvoice.PaymentMethod.CASH:
+        _post_cash_purchase_payment(invoice, user=user)
     return invoice
 
 
@@ -1235,6 +1304,12 @@ def copy_purchase_invoice(invoice: PurchaseInvoice, *, user=None, invoice_date=N
         currency=source.currency,
         exchange_rate=source.exchange_rate,
         wht_rate=source.wht_rate,
+        # الخصم وطريقة الدفع تُنسخان: نسخة بلا خصم تُغيّر المستند بلا أن يطلبه
+        # أحد، ونسخة نقدية تُنسخ آجلة فتبقى ذمة لم تُقفل.
+        discount_amount=source.discount_amount,
+        discount_amount_fc=source.discount_amount_fc,
+        payment_method=source.payment_method,
+        treasury_account=source.treasury_account,
         notes=source.notes,
         created_by=user,
     )
@@ -1248,6 +1323,7 @@ def copy_purchase_invoice(invoice: PurchaseInvoice, *, user=None, invoice_date=N
             unit=line.unit,
             unit_factor=line.unit_factor,
             unit_cost=line.unit_cost,
+            discount_amount=line.discount_amount,
             tax_rate=line.tax_rate,
             tax_code=line.tax_code,
             batch_number=line.batch_number,
@@ -1834,6 +1910,94 @@ def _receipt_movement_warehouse(*, company, branch, product, source_type, source
     return Warehouse.objects.filter(pk=movement.warehouse_id).first()
 
 
+def _legacy_doc_discount_share(invoice_line) -> Decimal:
+    """نصيب بند أُرحّل قبل هجرة purchasing/0032 من خصم مستنده (بعملة الفاتورة).
+
+    البند القديم لا يحمل نصيبه المحفوظ، فقراءته صفرًا تجعل المرتجع يقارن
+    طبقة المخزون (سُجّلت بالصافي) بسعر البند قبل الخصم فيسجّل فرق سعر
+    وهميًا، بينما إجماليات المرتجع تأخذ الخصم بنسبة المستند. الاشتقاق هنا
+    بنفس ``line_discount_shares`` الذي كُتب به الحقل، فالبند القديم والجديد
+    يعطيان نفس النصيب لنفس البيانات.
+    """
+    invoice = getattr(invoice_line, "invoice", None)
+    if invoice is None:
+        return Decimal("0")
+    discount_fc = invoice_discount_fc(invoice)
+    if discount_fc <= 0:
+        return Decimal("0")
+    siblings = list(invoice.lines.all().order_by("pk"))
+    for line, share in zip(siblings, line_discount_shares(siblings, discount_fc)):
+        if line.pk == invoice_line.pk:
+            return share
+    return Decimal("0")
+
+
+def _invoice_line_doc_share(invoice_line) -> Decimal:
+    """نصيب بند الفاتورة من خصم المستند بعملة الفاتورة — **بلا خصم البند نفسه**.
+
+    خصم البند مكانه حقل البند (``discount_amount``) ويدخل في ``_line_net``؛
+    جمعه هنا كان يخصمه مرتين على سطر المرتجع (مرة في الصافي ومرة في خصم
+    المستند)، فيخرج فرق سعر وهمي وذمة مفتوحة بعد مرتجع كامل.
+    """
+    if invoice_line is None:
+        return Decimal("0")
+    stored = invoice_line.doc_discount_share or Decimal("0")
+    if stored:
+        return stored
+    return _legacy_doc_discount_share(invoice_line).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _return_line_discount_share(invoice_line, quantity) -> Decimal:
+    """نصيب الكمية المرتجعة من خصم بند الفاتورة نفسه (بعملة الفاتورة).
+
+    تراكمي كـ``_return_discount_share``: مجموع المرتجعات يأخذ خصم البند
+    كاملًا بلا بقية تقريب. بلا ذلك يرجع المرتجع بسعر البند قبل خصمه،
+    فيسحب من المخزون أكثر مما دخل به ويترك أثرًا على الذمة.
+    """
+    if invoice_line is None:
+        return Decimal("0")
+    total = invoice_line.discount_amount or Decimal("0")
+    if total <= 0 or not invoice_line.quantity or invoice_line.quantity <= 0:
+        return Decimal("0")
+    prior = Decimal("0")
+    for rl in PurchaseReturnLine.objects.filter(
+        invoice_line=invoice_line, purchase_return__status=PurchaseReturn.Status.POSTED
+    ):
+        prior += rl.quantity
+
+    def _cumulative(qty):
+        if qty >= invoice_line.quantity:
+            return total
+        return (total * qty / invoice_line.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+
+    return (_cumulative(prior + quantity) - _cumulative(prior)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _return_discount_share(invoice_line, quantity) -> Decimal:
+    """نصيب الكمية المرتجعة من خصم بند الفاتورة (بعملة الفاتورة).
+
+    تراكمي على المرتجعات المرحّلة السابقة لنفس البند: share(prior+qty)
+    − share(prior)، فمجموع المرتجعات يأخذ الخصم كاملًا بلا زيادة ولا
+    بقية تقريب. بلا ذلك كان المرتجع يخفّض الذمة بسعر الفاتورة كاملًا
+    رغم أن المخزون دخل بتكلفته الصافية بعد الخصم.
+    """
+    total = _invoice_line_doc_share(invoice_line)
+    if invoice_line is None or total <= 0 or invoice_line.quantity <= 0:
+        return Decimal("0")
+    prior = Decimal("0")
+    for rl in PurchaseReturnLine.objects.filter(
+        invoice_line=invoice_line, purchase_return__status=PurchaseReturn.Status.POSTED
+    ):
+        prior += rl.quantity
+
+    def _cumulative(qty):
+        if qty >= invoice_line.quantity:
+            return total
+        return (total * qty / invoice_line.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+
+    return (_cumulative(prior + quantity) - _cumulative(prior)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 @transaction.atomic
 def _grn_warehouse(invoice_line, company=None, branch=None):
     """المخزن الذي استُلمت فيه بضاعة بند الفاتورة فعلًا.
@@ -2080,12 +2244,16 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # يُستنتج من بنوده لو المرتجع بلا فاتورة صريحة (بند ٣).
     is_fc = bool(invoice is not None and invoice.currency_id not in (None, pr.company.currency_id))
     rate = posted_invoice_exchange_rate(invoice) if is_fc else Decimal("1")
-    # فاتورة أصل عليها خصم مورّد: المرتجع يخرج بنفس نسبة الخصم — وإلا
+    # فاتورة أصل عليها خصم مورّد: المرتجع يخرج بنفس نصيبه من الخصم — وإلا
     # رجع بسعر البند قبل الخصم فسحب من المخزون أكثر مما دخل به، وخفّض
-    # ذمة المورّد بأكثر من قيمتها.
-    discount_ratio = Decimal("1")
-    if invoice is not None and invoice.subtotal and invoice.discount_amount:
-        discount_ratio = (invoice.subtotal - invoice.discount_amount) / invoice.subtotal
+    # ذمة المورّد بأكثر من قيمتها. الحساب في purchase_return_discount_fc
+    # (نصيب الكمية المرتجعة تراكميًا)، فلا حاجة لنسبة خصم مستندية هنا.
+    # نصيب كل بند مرتجع من خصم بند فاتورته نفسه — في الذاكرة فقط (الموديل
+    # بلا حقل خصم بند)، حتى يشترك compute_totals والتوزيع وسحب المخزون في
+    # أساس واحد، ويخرج المرتجع الكامل مساويًا لإجمالي الفاتورة.
+    for line in lines:
+        line.discount_amount = _return_line_discount_share(resolved_invoice_lines.get(line.pk), line.quantity)
+        line.save(update_fields=["discount_amount"])
     return_discount_fc = purchase_return_discount_fc(invoice, lines)
     totals_fc = compute_totals(lines, discount=return_discount_fc)
     totals = {k: (v * rate).quantize(CENT, rounding=ROUND_HALF_UP) for k, v in totals_fc.items()}
@@ -2109,9 +2277,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         invoice_line = resolved_invoice_lines[line.pk]
         # صافي البند بعملة الفاتورة بعد نصيبه من خصم المورّد — أساس
         # ضريبته وأساس مقارنة تكلفة المخزون الخارجة.
-        line_net_fc = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP) - return_discount_shares[
-            index
-        ]
+        line_net_fc = _line_net(line) - return_discount_shares[index]
         if line.product.is_service:
             # بند خدمة: لم يدخل مخزنًا قط، فلا كمية تُسحب ولا طبقة تُلغى.
             # المرور بمسار المخزون كان يرفض مرتجع الخدمة بـ«الكمية
@@ -2134,6 +2300,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         # فرق سعر الاستلام عن متوسط المخزون (AVG) — يُملأ من محرك التكلفة.
         price_difference = []
         method = resolve_cost_method(pr.company, line.product)
+        # نصيب الكمية المرتجعة من خصم بندها بالأساسي — يدخل في قيمة
+        # المرتجع وسحب الطبقة وتقسيم الضريبة.
+        discount_share_base = (return_discount_shares[index] * rate).quantize(CENT, rounding=ROUND_HALF_UP)
         if invoice_line is not None:
             # طبقة الاستلام: بند الفاتورة مباشرة، أو بند إذن الاستلام
             # إن استلمت البضاعة بإذن وفُوترت بعده.
@@ -2144,7 +2313,14 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 source_type, source_id = "purchase_invoice_line", str(invoice_line.pk)
                 # طبقة الاستلام بالأساسي: سعر بند الفاتورة الأجنبي × سعرها،
                 # بعد نصيب الوحدة من خصم المورّد (الطبقة سُجّلت بالصافي).
-                receipt_unit_cost = invoice_line.unit_cost * rate * discount_ratio
+                # الطبقة سُجّلت بصافي البند بعد خصم البند وخصم المستند معًا،
+                # فنصيب الوحدة من الاثنين يُطرح هنا — وإلا ظهر فرق سعر وهمي.
+                line_discount_base = ((line.discount_amount or Decimal("0")) * rate).quantize(
+                    CENT, rounding=ROUND_HALF_UP
+                )
+                receipt_unit_cost = invoice_line.unit_cost * rate - (
+                    (line_discount_base + discount_share_base) / line.quantity if line.quantity else Decimal("0")
+                )
             # تكلفة الاستلام شاملة نصيب الوحدة من الضريبة غير القابلة
             # المطبَّقة فعليًا على المخزون — بفاتورة إذن بعد بيع جزئي
             # وُزّعت الضريبة على المتبقي، فنصيب وحدة المرتجع أكبر من
@@ -4102,6 +4278,8 @@ def post_supplier_payment(
         raise ValueError("دفعة المورّد مرحّلة بالفعل.")
     if payment.status == SupplierPayment.Status.REVERSED:
         raise ValueError("دفعة المورّد معكوسة — لا تُرحَّل.")
+    # تاريخ مستقبلي كان يُدخل الخزينة اليوم بحركة مؤرخة بعدين.
+    payment.payment_date = assert_not_future(payment.payment_date, label="تاريخ دفعة المورّد", today=clock_today())
     # الرقم يُمنح عند الترحيل لا عند الإنشاء.
     assert_not_before_last_numbered(
         payment.company,
@@ -4940,7 +5118,7 @@ def create_supplier_advance(
                 raise ValueError("مفتاح عدم التكرار مستخدم لدفعة مقدمة ببيانات مختلفة.")
             existing._idempotent_replay = True
             return existing
-    advance_date = advance_date or clock_today()
+    advance_date = assert_not_future(advance_date or clock_today(), label="تاريخ الدفعة المقدمة", today=clock_today())
     number = next_number(company, "supplier_advance_counter", "SADV")
     # حساب الدفعة المقدمة داخل شجرة 1190 (المختار، وإلا الجذر).
     advance_account = resolve_tree_account(company, SUPPLIER_ADVANCE_CODE, ledger_account, label="الدفعة المقدمة: ")

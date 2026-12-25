@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { CreatePermissionNotice, Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
@@ -144,6 +144,13 @@ export default function PurchaseOrdersPage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/purchasing/orders">← رجوع للقائمة</Link>
         </div>
+      )}
+      {isNew && !canCreate && (
+        <CreatePermissionNotice
+          subject="أوامر شراء"
+          permission="purchasing:create"
+          returnTo="/purchasing/orders"
+        />
       )}
       {isNew && canCreate && (
         <Card title="بيانات أمر الشراء">

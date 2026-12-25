@@ -13,7 +13,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, DataTable, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
+import { CreatePermissionNotice, Card, DataTable, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
@@ -293,6 +293,13 @@ export default function SupplierPaymentsPage() {
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/purchasing/payments">← رجوع للقائمة</Link>
         </div>
+      )}
+      {isNew && !canCreate && (
+        <CreatePermissionNotice
+          subject="مدفوعات الموردين"
+          permission="purchasing:post"
+          returnTo="/purchasing/payments"
+        />
       )}
       {isNew && canCreate && (
         <Card title="بيانات الدفعة">

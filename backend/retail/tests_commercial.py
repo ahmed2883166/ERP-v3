@@ -16,6 +16,7 @@ from retail.models import (
     SalesInvoice,
     Stock,
 )
+from retail.services import customer_outstanding
 from retail.tests import make_approver, make_company, submit_and_approve_invoice
 from treasury.models import TreasuryAccount
 
@@ -396,7 +397,12 @@ class CommercialFlowTests(TestCase):
         self.assertEqual(resp.data["results"][0]["sku"], "A1")
 
     # ------------------------------------------------------------ إيصالات العملاء
-    def test_customer_receipt_refused_over_outstanding(self):
+    def test_customer_receipt_over_outstanding_is_taken_as_advance(self):
+        """قرار ٢٥ ديسمبر: نقد استلمه المستخدم لا يُرفض — الزائد دفعة مقدمة.
+
+        كان الرفض 400؛ الحماية الباقية: النقد كله يتسجّل في الخزينة، والزائد
+        يظهر رصيدًا دائنًا للعميل (مستحق سالب) لا إيرادًا ولا تحصيلًا مزدوجًا.
+        """
         self._post_invoice(qty="2")  # مستحق 200
         body = {
             "branch": self.branch.pk,
@@ -406,12 +412,18 @@ class CommercialFlowTests(TestCase):
             "amount": "250",
         }
         resp = self.client.post("/api/retail/customer-receipts/", body, format="json")
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        # تنبيه صريح بالزائد (50) بدل المرور بصمت.
+        self.assertIn("50.00", resp.data["warning_ar"])
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("-50.00"))
+        # القبض سُجّل كاملًا: 10,000 + 250.
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, Decimal("10250"))
         body["amount"] = "150"
         resp = self.client.post("/api/retail/customer-receipts/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.cash.refresh_from_db()
-        self.assertEqual(self.cash.current_balance, Decimal("10150"))
+        self.assertEqual(self.cash.current_balance, Decimal("10400"))
 
     def test_low_stock_list(self):
         self.product.reorder_level = Decimal("12")

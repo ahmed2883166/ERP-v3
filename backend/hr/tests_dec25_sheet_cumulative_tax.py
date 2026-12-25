@@ -274,10 +274,13 @@ class SheetCumulativeTaxTests(TestCase):
 
         client = APIClient()
         client.force_authenticate(user=self.hr)
-        url = f"/api/hr/payroll-components/applications/{second.pk}/pay/"
+        # الـaction على EmployeeComponentViewSet (router: employee-components)،
+        # مش payroll-components — العنوان الغلط بيرجع 404 فيعدّي الفحص الأول كذبًا.
+        url = f"/api/hr/employee-components/applications/{second.pk}/pay/"
         payload = {"treasury_account": self.cash.pk, "confirm_tax_correction": "false"}
         before = TreasuryTransaction.objects.count()
         resp = client.post(url, payload, format="json")
+        self.assertNotEqual(resp.status_code, 404, resp.content)
         self.assertNotEqual(resp.status_code, 200, resp.content)
         second.refresh_from_db()
         self.assertEqual(second.status, "applied", 'الصرف مضى بنص "false"')

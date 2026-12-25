@@ -251,7 +251,7 @@ export const MODULE_LABELS: Record<string, string> = {
   cartrade: "تجارة السيارات",
   medical: "القطاع الطبي",
   contracting: "المقاولات",
-  restaurant: "مطعم (مثال)",
+  restaurant: "مطعم",
   hr: "الموارد البشرية",
 };
 
@@ -527,7 +527,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
       { key: "services", label: "الخدمات", test: (m) => m.module === "services" },
       { key: "logistics", label: "نقل البضائع", test: (m) => m.module === "logistics" },
       { key: "medical", label: "القطاع الطبي", test: (m) => m.module === "medical" },
-      { key: "restaurant", label: "مطعم (مثال)", test: (m) => m.module === "restaurant" },
+      { key: "restaurant", label: "مطعم", test: (m) => m.module === "restaurant" },
     ],
   },
   {

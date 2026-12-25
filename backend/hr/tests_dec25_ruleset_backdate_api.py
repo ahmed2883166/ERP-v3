@@ -7,12 +7,11 @@
 """
 
 import datetime
-from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework.test import APIClient
 
 from core.models import FiscalYear
-from core.services import create_company_with_setup
+from core.tests_branch_scoping import make_company
 from hr.models import PayrollRuleSet
 from hr.services import seed_default_ruleset
 from modules.services import activate_core_modules
@@ -21,8 +20,7 @@ from modules.services import activate_core_modules
 class RulesetBackdateOnApiCreateTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.company = create_company_with_setup(name="شركة قواعد")
-        cls.admin = get_user_model().objects.filter(is_superuser=True).first()
+        cls.company, _branch, cls.admin = make_company()
         activate_core_modules(cls.company)
         seed_default_ruleset(cls.company)
 

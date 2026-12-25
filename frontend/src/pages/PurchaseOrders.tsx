@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { CreatePermissionNotice, Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
@@ -138,12 +138,25 @@ export default function PurchaseOrdersPage() {
     <div>
       <PageHeader
         title={isNew ? "أمر شراء جديد" : "أوامر الشراء"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "إنشاء أوامر الشراء للموردين واعتمادها"}
+        subtitle={
+          isNew
+            ? canCreate
+              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+              : undefined
+            : "إنشاء أوامر الشراء للموردين واعتمادها"
+        }
       />
       {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/purchasing/orders">← رجوع للقائمة</Link>
         </div>
+      )}
+      {isNew && !canCreate && (
+        <CreatePermissionNotice
+          subject="أوامر شراء"
+          permission="purchasing:create"
+          returnTo="/purchasing/orders"
+        />
       )}
       {isNew && canCreate && (
         <Card title="بيانات أمر الشراء">
@@ -252,7 +265,14 @@ export default function PurchaseOrdersPage() {
               rows={orders.data ?? []}
               rowKey={(o) => o.id}
               columns={[
-                { key: "number", header: "الرقم", width: "8.5rem", className: "nowrap", render: (o) => o.number ?? o.id },
+                {
+                  // «التاريخ» نزل سطرًا ثانويًا تحت الرقم: العمودان كانا يخرجان
+                  // الجدول 9px عن الحاوية عند 1024 (675 مقابل 666).
+                  key: "number",
+                  header: "الرقم",
+                  className: "nowrap",
+                  render: (o) => o.number ?? o.id,
+                },
                 {
                   key: "order_date",
                   header: "التاريخ",
@@ -264,11 +284,9 @@ export default function PurchaseOrdersPage() {
                   header: "المورد",
                   emphasis: "name",
                   render: (o) => o.supplier_name ?? "—",
-                },
-                {
-                  key: "status",
-                  header: "الحالة",
-                  render: (o) => <ProcStatusBadge status={o.status} />,
+                  // «الحالة» نزلت سطرًا ثانويًا تحت المورد: العمودان كانا
+                  // يخرجان الجدول 9px عن الحاوية عند 1024 (675 مقابل 666).
+                  secondary: (o) => <ProcStatusBadge status={o.status} />,
                 },
                 {
                   key: "lines",

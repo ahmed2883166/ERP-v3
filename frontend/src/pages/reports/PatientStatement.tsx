@@ -135,7 +135,7 @@ export function PatientStatementPage() {
             onPrint={() => setShowPrint(true)}
           />
         ) : null}
-        {report && <div className="notice-box">{report.note_ar}</div>}
+        {report?.note_ar?.trim() ? <div className="notice-box">{report.note_ar}</div> : null}
         {!applied.patient ? (
           <p className="muted">اختر المريض لعرض كشف حسابه.</p>
         ) : rep.loading ? (

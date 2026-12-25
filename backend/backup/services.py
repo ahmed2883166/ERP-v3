@@ -1245,6 +1245,22 @@ def backup_filename_now(prefix="erp-v3-backup-", company=None):
     return f"{_company_tag(prefix, company)}{ts}-{secrets.token_hex(4)}.dump"
 
 
+def remote_upload(company, primary_path, *, prefix, keep):
+    """رفع النسخة إلى الوجهة الخارجية — غلاف لا يرفع استثناءً أبدًا.
+
+    موضوع في دالة مستقلة حتى تستخدمه النسخة التلقائية والمجدولة وإعادة
+    محاولة الوجهة الثانية بالمنطق نفسه، وحتى لا يتسرّب أي استثناء إلى
+    مسار أخذ النسخة المحلية.
+    """
+    try:
+        from . import remote as remote_module
+
+        return remote_module.upload_backup(company, primary_path, prefix=prefix, keep=keep)
+    except Exception as exc:  # noqa: BLE001 — الوجهة الخارجية لا تكسر النسخة المحلية
+        logger.warning("تعذّر رفع النسخة إلى الوجهة الخارجية: %s", exc)
+        return {"configured": False, "ok": False, "error": str(exc), "uploaded": [], "verified": False}
+
+
 def create_auto_backup(company=None):
     """نسخة احتياطية تلقائية محفوظة على القرص (لطلبات التصفير).
 
@@ -1256,6 +1272,9 @@ def create_auto_backup(company=None):
     write_encrypted_backup(path)
     size = path.stat().st_size
     secondary = copy_to_secondary(company, path, prefix=AUTO_BACKUP_PREFIX, keep=AUTO_BACKUP_KEEP)
+    # الوجهة الخارجية (Drive/S3/WebDAV/SFTP): لا تُرفع إلا نسخة مشفرة،
+    # وفشلها لا يفشل النسخة المحلية — يُسجّل ويظهر تنبيهًا مستقلًا.
+    remote = remote_upload(company, path, prefix=AUTO_BACKUP_PREFIX, keep=AUTO_BACKUP_KEEP)
     prune_auto_backups(company=company)
     return {
         "filename": filename,
@@ -1265,6 +1284,7 @@ def create_auto_backup(company=None):
         # فـ«/api/backup/...» هنا صار «/api/api/backup/...» و404 صامت.
         "download_url": f"/backup/auto/{filename}/",
         "secondary": secondary,
+        "remote": remote,
         # ما شملته الحزمة فعلًا وما غاب منها — يُعرض للمستخدم قبل التصفير.
         "package": read_backup_package_info(path),
     }
@@ -1676,6 +1696,14 @@ def _run_scheduled_backup_locked(schedule, *, shared_source=None):
                 run.error = f"النسخة الأساسية نجحت، لكن النسخة الثانية فشلت: {secondary['error']}"
                 run.secondary_attempts = 1
                 run.secondary_retry_at = timezone.now() + timedelta(minutes=BACKUP_SECONDARY_RETRY_AFTER_MINUTES)
+        remote = remote_upload(schedule.company, path, prefix=SCHEDULED_BACKUP_PREFIX, keep=schedule.keep_n)
+        if remote["configured"]:
+            run.remote_status = "OK" if remote["ok"] else "FAILED"
+            run.remote_error = remote["error"]
+            # فشل الوجهة الخارجية لا يغيّر حالة النسخة المحلية: المحلية
+            # سليمة ومؤكدة، والتنبيه `backup_remote_failed` يظهر مستقلًا.
+            if not remote["ok"] and run.status == BackupRun.STATUS_OK:
+                run.error = f"النسخة المحلية نجحت، لكن الرفع الخارجي فشل: {remote['error']}"
     else:
         run.status = BackupRun.STATUS_FAILED
         run.error = str(last_error)
@@ -1689,6 +1717,8 @@ def _run_scheduled_backup_locked(schedule, *, shared_source=None):
             "attempts",
             "secondary_status",
             "secondary_error",
+            "remote_status",
+            "remote_error",
             "finished_at",
         ]
     )
@@ -1848,6 +1878,10 @@ def retry_secondary_copy(schedule, run=None):
         return run
     run.secondary_attempts = (run.secondary_attempts or 0) + 1
     secondary = copy_to_secondary(schedule.company, path, prefix=SCHEDULED_BACKUP_PREFIX, keep=schedule.keep_n)
+    remote = remote_upload(schedule.company, path, prefix=SCHEDULED_BACKUP_PREFIX, keep=schedule.keep_n)
+    if remote["configured"]:
+        run.remote_status = "OK" if remote["ok"] else "FAILED"
+        run.remote_error = remote["error"]
     if secondary["ok"]:
         run.status = BackupRun.STATUS_OK
         run.secondary_status = "OK"
@@ -1888,6 +1922,8 @@ def retry_secondary_copy(schedule, run=None):
             "secondary_attempts",
             "secondary_retry_at",
             "secondary_retry_exhausted",
+            "remote_status",
+            "remote_error",
         ]
     )
     schedule.save(

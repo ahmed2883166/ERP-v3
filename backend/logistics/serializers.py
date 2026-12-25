@@ -1650,6 +1650,11 @@ class OwnerSettlementCreateSerializer(CompanyScopedRelatedFieldsMixin, serialize
     custodies = serializers.ListField(child=serializers.JSONField(), required=False, allow_empty=True)
     advances = serializers.ListField(child=serializers.JSONField(), required=False, allow_empty=True)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
+    # نسبة خصم المنبع على هذه التسوية؛ غيابها يعني نسبة الشركة (إعدادات
+    # المحاسبة). صفر = بلا خصم منبع لهذه التسوية.
+    wht_rate = serializers.DecimalField(
+        max_digits=5, decimal_places=2, min_value=Decimal("0"), max_value=Decimal("100"), required=False
+    )
     # سقف الخصم: ما لم يُخصم كاملًا يُبلَّغ صراحةً؛ ولا يمرّ ترحيل بمبالغ
     # أقل من المطلوب إلا بتأكيد صريح. والترتيب اختياري (كامل بلا تكرار).
     allow_partial_deductions = serializers.BooleanField(required=False, allow_null=True, default=None)
@@ -1752,6 +1757,11 @@ class OwnerSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "gross_entitlement",
             "commission_total",
             "withholding_total",
+            "insurance_total",
+            "savings_total",
+            "wht_rate",
+            "wht_base",
+            "wht_amount",
             "custody_total",
             "claims_total",
             "advances_total",

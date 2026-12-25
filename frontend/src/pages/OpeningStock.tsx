@@ -298,7 +298,14 @@ export default function OpeningStockPage() {
                 key: "quantity",
                 header: "الكمية × التكلفة",
                 numeric: true,
-                render: (o) => `${o.quantity} × ${o.unit_cost}`,
+                // سطران بدل سطر: «123456.789 × 1234567890.12» كان يخرج الجدول
+                // ٢٠px عن الحاوية على 1024.
+                render: (o) => (
+                  <span className="d-inline-flex flex-column">
+                    <span>{o.quantity}</span>
+                    <span className="text-muted">× {o.unit_cost}</span>
+                  </span>
+                ),
               },
               { key: "value", header: "القيمة", numeric: true, render: (o) => o.value },
               {
@@ -309,13 +316,18 @@ export default function OpeningStockPage() {
               },
               {
                 key: "actions",
-                header: "",
+                // عمود الإجراءات بعنوان زي باقي الشاشات: كان رأسًا فاضيًا
+                // وخلية فاضية في الصفوف اللي مش قابلة للعكس، فالصف يبان
+                // فيه خانة زيادة بلا معنى.
+                header: "إجراءات",
                 render: (o) =>
                   o.status !== "REVERSED" ? (
                     <Button variant="primary" type="button" onClick={() => reverseOpening(o.id)} disabled={!canReverseOpening}>
                       عكس
                     </Button>
-                  ) : null,
+                  ) : (
+                    <span className="text-muted">—</span>
+                  ),
               },
             ]}
           />

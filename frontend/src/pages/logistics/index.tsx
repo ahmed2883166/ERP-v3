@@ -380,7 +380,13 @@ export function WaybillsPage() {
   );
   const statuses = [["DRAFT","مسودة"],["CONFIRMED","مؤكدة"],["IN_TRANSIT","في الطريق"],["DELIVERED","مسلمة"],["INVOICED","مفوترة"],["SETTLED","مسوّاة"],["CANCELLED","ملغاة"]].map(([value,label])=>({value,label}));
   return <div>
-    <PageHeader title={isNew ? "بوليصة جديدة" : "البوالص"} subtitle={isNew ? "املأ البيانات وأنشئ البوليصة — ترجع للقائمة تلقائيًا" : "اسم الشركة المشحون لها ظاهر بوضوح في كل بوليصة حتى لا تختلط بوالص الشركات."} />
+    <PageHeader title={isNew ? "بوليصة جديدة" : "البوالص"} subtitle={
+      isNew
+        ? canCreate
+          ? "املأ البيانات وأنشئ البوليصة — ترجع للقائمة تلقائيًا"
+          : undefined
+        : "اسم الشركة المشحون لها ظاهر بوضوح في كل بوليصة حتى لا تختلط بوالص الشركات."
+    } />
     {isNew && canCreate && <div style={{marginBottom:"0.75rem"}}><Link className="btn btn-outline-secondary" to="/logistics/waybills">← رجوع للقائمة</Link></div>}
     <ErrorBox message={error} />{notice && <div className="success-box">{notice}</div>}
     {isNew && !canCreate && <CreatePermissionNotice subject="بوليصة" permission="logistics:create" returnTo="/logistics/waybills" />}
@@ -682,7 +688,7 @@ export function OwnerSettlementsPage() {
       </>}
     </Card>
     <Card title="أرصدة التأمين والادخار — على مستوى الشركة"><div className="table-wrap"><table className="table"><thead><tr><th>صاحب العربية</th><th>تأمين/ادخار محتجَز</th><th>مطالبات باقية</th><th>عهد باقية</th><th>دفعات باقية</th></tr></thead><tbody>{(reports.data?.owner_balances??[]).map((o:Row)=><tr key={o.id ?? o.owner_id}><td>{o.name}</td><td className="num">{money(o.insurance_balance)}</td><td className="num">{money(o.claims_remaining ?? o.open_claims)}</td><td className="num">{money(o.custody_remaining)}</td><td className="num">{money(o.advances_remaining)}</td></tr>)}</tbody></table></div></Card>
-    <Card title="التسويات"><div className="table-wrap"><table className="table table-dense"><thead><tr><th>التسوية</th><th>صاحب العربية</th><th>المستحق</th><th>عمولة</th><th>تأمين/ادخار</th><th>عهد</th><th>مطالبات</th><th>دفعات</th><th>صافي الصرف</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{(settlements.data??[]).map((s)=><tr key={s.id}><td>{s.number}</td><td>{s.owner_name}</td><td className="num">{money(s.gross_entitlement)}</td><td className="num">{money(s.commission_total)}</td><td className="num">{money(s.withholding_total)}</td><td className="num">{money(s.custody_total)}</td><td className="num">{money(s.claims_total)}</td><td className="num">{money(s.advances_total)}</td><td><strong>{money(s.net_paid)}</strong></td><td><StatusBadge tone={tone(s.status)}>{s.status_display}</StatusBadge></td><td>{s.status==="POSTED"&&canReverse&&<Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm(`عكس التسوية ${s.number}؟ سيُعكس قيد الخزينة ويعود أثر العهد والمطالبات والدفعات. لا يمكن التراجع.`))return;void run(()=>apiPost(`/logistics/owner-settlements/${s.id}/reverse/`,{}),"تم عكس التسوية");}}>عكس</Button>}</td></tr>)}</tbody></table></div></Card>
+    <Card title="التسويات"><div className="table-wrap"><table className="table table-dense"><thead><tr><th>التسوية</th><th>صاحب العربية</th><th>المستحق</th><th>عمولة</th><th>تأمين</th><th>ادخار</th><th>عهد</th><th>مطالبات</th><th>دفعات</th><th>خصم منبع</th><th>صافي الصرف</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{(settlements.data??[]).map((s)=><tr key={s.id}><td>{s.number}</td><td>{s.owner_name}</td><td className="num">{money(s.gross_entitlement)}</td><td className="num">{money(s.commission_total)}</td><td className="num">{money(s.insurance_total)}</td><td className="num">{money(s.savings_total)}</td><td className="num">{money(s.custody_total)}</td><td className="num">{money(s.claims_total)}</td><td className="num">{money(s.advances_total)}</td><td className="num">{money(s.wht_amount)}</td><td><strong>{money(s.net_paid)}</strong></td><td><StatusBadge tone={tone(s.status)}>{s.status_display}</StatusBadge></td><td><PrintDocumentButton docType="owner_settlement" id={s.id} label="تصفية" /> {s.status==="POSTED"&&canReverse&&<Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm(`عكس التسوية ${s.number}؟ سيُعكس قيد الخزينة ويعود أثر العهد والمطالبات والدفعات. لا يمكن التراجع.`))return;void run(()=>apiPost(`/logistics/owner-settlements/${s.id}/reverse/`,{}),"تم عكس التسوية");}}>عكس</Button>}</td></tr>)}</tbody></table></div></Card>
     {reverseFor&&<ReverseDialog
       id="reverse-custody-title"
       title={reverseFor.kind==="custody"?"عكس عهدة سائق":"عكس دفعة مقدمة"}

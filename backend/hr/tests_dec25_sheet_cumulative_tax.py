@@ -71,6 +71,15 @@ class SheetCumulativeTaxTests(TestCase):
     def setUpTestData(cls):
         cls.company, cls.branch, cls.admin, cls.roles = make_company()
         cls.hr = make_user(cls.company, cls.branch, "hr_sheet_cum", "hr", cls.roles)
+        # الصرف عبر الـAPI يمرّ على صلاحية treasury:post: بلاها الطلب يرجع 403
+        # قبل أن يصل إلى منطق علم التأكيد، فيقيس التست الصلاحية لا العلم —
+        # ونصفه الأول (بـ"false") كان ينجح للسبب الغلط.
+        from permissions.models import Permission, RolePermission
+
+        RolePermission.objects.get_or_create(
+            role=cls.roles["hr"],
+            permission=Permission.objects.get(module__code="treasury", action="post"),
+        )
 
     def setUp(self):
         from hr.models import Employee
@@ -263,3 +272,30 @@ class SheetCumulativeTaxTests(TestCase):
         self.assertEqual(TreasuryTransaction.objects.count(), before)
         application.refresh_from_db()
         self.assertEqual(application.status, "applied")
+
+    def test_api_text_false_does_not_confirm_tax_correction(self):
+        """النص "false" ليس تأكيدًا لتصحيح الضريبة — bool("false") كانت تفتحه."""
+        from rest_framework.test import APIClient
+
+        first = self._apply("SC-API-A")
+        second = self._apply("SC-API-B")
+        self._pay(first)
+
+        client = APIClient()
+        client.force_authenticate(user=self.hr)
+        # الـaction على EmployeeComponentViewSet (router: employee-components)،
+        # مش payroll-components — العنوان الغلط بيرجع 404 فيعدّي الفحص الأول كذبًا.
+        url = f"/api/hr/employee-components/applications/{second.pk}/pay/"
+        payload = {"treasury_account": self.cash.pk, "confirm_tax_correction": "false"}
+        before = TreasuryTransaction.objects.count()
+        resp = client.post(url, payload, format="json")
+        self.assertNotEqual(resp.status_code, 404, resp.content)
+        self.assertNotEqual(resp.status_code, 200, resp.content)
+        second.refresh_from_db()
+        self.assertEqual(second.status, "applied", 'الصرف مضى بنص "false"')
+        self.assertEqual(TreasuryTransaction.objects.count(), before, "حركة خزينة اتسجلت بلا تأكيد حقيقي")
+
+        resp = client.post(url, {**payload, "confirm_tax_correction": "true"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        second.refresh_from_db()
+        self.assertEqual(second.status, "paid")

@@ -38,3 +38,30 @@ class HandoverShortageTests(PettyCashTestBase):
         )
         self.assertEqual(close.status_code, 200, close.content)
         self.assertEqual(gl_balance(self.company, "1020"), Decimal("0"))
+
+    def test_fund_list_shows_balance_after_handover_shortage(self):
+        """M-082: القائمة كانت تعرض 9,000 بعد عجز 300 لأن التجميع للجرد وحده.
+
+        الرصيد في كشف الصندوق كان 8,700 (يضم فروق التسليم)، وفي القائمة
+        9,000 (تجميع فروق الجرد وحدها) — نفس الصندوق برقمين. القائمة صارت
+        تجمع فروق التسليم مع الجرد، والرصيدان يتطابقان.
+        """
+        fund = self._create_fund(approved="10000", funding="10000")
+        self.assertEqual(self._expense(fund["id"], amount="1000").status_code, 201)
+        other = self._employee("E004")
+        hand = self.client.post(
+            f"/api/petty_cash/funds/{fund['id']}/handover/",
+            {"to_employee": other.pk, "counted_amount": "8700"},
+            format="json",
+        )
+        self.assertEqual(hand.status_code, 201, hand.content)
+        listed = self.client.get("/api/petty_cash/funds/")
+        self.assertEqual(listed.status_code, 200, listed.content)
+        rows = listed.data["results"] if "results" in listed.data else listed.data
+        row = next(r for r in rows if r["id"] == fund["id"])
+        self.assertEqual(Decimal(row["current_balance"]), Decimal("8700.00"))
+        self.assertEqual(Decimal(row["adjustments_total"]), Decimal("-300.00"))
+        # الكشف التفصيلي والصف في القائمة يقولان الرقم نفسه.
+        detail = self.client.get(f"/api/petty_cash/funds/{fund['id']}/")
+        self.assertEqual(detail.status_code, 200, detail.content)
+        self.assertEqual(Decimal(detail.data["current_balance"]), Decimal(row["current_balance"]))

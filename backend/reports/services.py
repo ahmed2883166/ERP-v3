@@ -9163,13 +9163,24 @@ def _sales_tax_monthly(company, date_from, date_to, branch=None):
 
 def _purchase_tax_split_for_doc(doc, model):
     """تقسيم ضريبة مستند شراء واحد (فاتورة/مرتجع) — بالأساسي."""
-    from purchasing.services import split_tax_totals
+    from purchasing.services import (
+        invoice_discount_fc,
+        purchase_return_discount_fc,
+        split_tax_totals,
+    )
 
     if model is PurchaseReturn and getattr(doc, "purchase_invoice_id", None):
         rate = Decimal(str(doc.purchase_invoice.exchange_rate))
     else:
         rate = Decimal(str(getattr(doc, "exchange_rate", None) or "1"))
-    split = split_tax_totals(list(doc.lines.all()))
+    lines = list(doc.lines.all())
+    # خصم المورّد جزء من أساس الضريبة، وبدونه يزيد غير القابل للاسترداد
+    # في التقرير عن الذي رُحّل فعلًا على 2100/1200 — نفس خطأ الترحيل.
+    if model is PurchaseReturn:
+        discount_fc = purchase_return_discount_fc(getattr(doc, "purchase_invoice", None), lines)
+    else:
+        discount_fc = invoice_discount_fc(doc)
+    split = split_tax_totals(lines, discount=discount_fc)
     nonrec = (split["non_recoverable"] * rate).quantize(CENT, rounding=ROUND_HALF_UP)
     return {
         "recoverable": (Decimal(doc.tax_total) - nonrec).quantize(CENT, rounding=ROUND_HALF_UP),
@@ -9286,6 +9297,73 @@ def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
     }
 
 
+def _other_input_tax_sources(company, date_from, date_to, branch=None) -> dict:
+    """ضريبة مدخلات على 2100 من مستندات غير فواتير الشراء.
+
+    الاستيراد (بيان جمركي)، والمصروف المقدم الخاضع، وشهادة مقاول الباطن:
+    كلها تُقيَّد مدينًا على 2100 بلا فاتورة شراء. فكانت تسقط من سطر
+    المدخلات في الإقرار وتظهر «حركات أخرى» — الصافي صحيح والتصنيف غلط،
+    وأي مراجعة أو تقديم بالأرقام دي يقرأ مدخلات أقل من الحقيقة.
+
+    المصدر هنا المستندات لا الدفتر: حركة 2100 غير المفسّرة تُحسب في
+    `tax.vat_other_movements` من الفرق بين الدفتر والمستندات، فإضافة هذه
+    المصادر إلى المدخلات تُنقص «حركات أخرى» بالمقدار نفسه ولا تغيّر
+    صافي الإقرار.
+    """
+    from accruals.models import Prepayment
+    from contracting.models import SubcontractorCertificate
+    from foreigntrade.models import CustomsDeclaration
+
+    customs = CustomsDeclaration.objects.filter(
+        # البيان بلا شركة مباشرة: شركته شركة شحنته.
+        shipment__company=company,
+        status=CustomsDeclaration.Status.POSTED,
+        declaration_date__gte=date_from,
+        declaration_date__lte=date_to,
+        vat_amount__gt=0,
+    )
+    if branch is not None:
+        customs = customs.filter(shipment__branch=branch)
+    customs_total, customs_count = customs.aggregate(total=Sum("vat_amount"), count=Count("id")).values()
+
+    prepayments = Prepayment.objects.filter(
+        company=company,
+        status__in=(Prepayment.Status.ACTIVE, Prepayment.Status.COMPLETED),
+        record_date__gte=date_from,
+        record_date__lte=date_to,
+        tax_amount__gt=0,
+    )
+    if branch is not None:
+        prepayments = prepayments.filter(branch=branch)
+    prepaid_total, prepaid_count = prepayments.aggregate(total=Sum("tax_amount"), count=Count("id")).values()
+
+    certificates = SubcontractorCertificate.objects.filter(
+        company=company,
+        status=SubcontractorCertificate.Status.APPROVED,
+        certificate_date__gte=date_from,
+        certificate_date__lte=date_to,
+        tax_amount__gt=0,
+    )
+    if branch is not None:
+        # نفس نطاق تقرير خصم المنبع: فرع المشروع، والمشروع بلا فرع يظهر
+        # في كل الفروع (شهادة بلا فرع لا تختفي من شريحة فرع).
+        certificates = certificates.filter(
+            Q(contract__project__branch=branch) | Q(contract__project__branch__isnull=True)
+        )
+    cert_total, cert_count = certificates.aggregate(total=Sum("tax_amount"), count=Count("id")).values()
+
+    customs_money = (customs_total or ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+    prepaid_money = (prepaid_total or ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+    cert_money = (cert_total or ZERO).quantize(CENT, rounding=ROUND_HALF_UP)
+    return {
+        "customs": customs_money,
+        "prepayments": prepaid_money,
+        "certificates": cert_money,
+        "total": (customs_money + prepaid_money + cert_money).quantize(CENT, rounding=ROUND_HALF_UP),
+        "counts": {"customs": customs_count or 0, "prepayments": prepaid_count or 0, "certificates": cert_count or 0},
+    }
+
+
 def sales_tax(company, date_from, date_to, branch=None) -> dict:
     """ملخص ضريبة المبيعات والمشتريات — من الضريبة المخزنة على الفواتير
     المرحّلة فقط (مسودة/معكوسة تُستبعد؛ المعكوسة أُلغي أثرها بقيد عكسي).
@@ -9305,8 +9383,19 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
     contracting = _contracting_tax_totals(company, date_from, date_to, branch=branch)
     medical = _medical_tax_totals(company, date_from, date_to, branch=branch)
     restaurant = _restaurant_tax_totals(company, date_from, date_to, branch=branch)
-    output_tax = sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"] + restaurant["tax"]
-    input_tax = purch["recoverable"] - purch_ret["recoverable"]
+    # دفعات العملاء المقدمة: ضريبتها استحقت يوم القبض لا يوم الفاتورة، فتُعلن
+    # في إقرار شهر القبض، وتخرج سالبةً من سطرها في شهر التخصيص على الفاتورة
+    # (ضريبة الفاتورة تُعلن هناك) أو الرد — فلا تُعلن مرتين ولا تغيب شهرًا.
+    from retail.services import customer_advance_tax_events
+
+    advances = customer_advance_tax_events(company, date_from, date_to, branch=branch)
+    output_tax = (
+        sales["tax"] - sales_ret["tax"] + contracting["tax"] + medical["tax"] + restaurant["tax"] + advances["tax"]
+    )
+    # المدخلات من كل مصادرها: فواتير الشراء ناقص مرتجعاتها، زائد ما يُقيَّد
+    # على 2100 بلا فاتورة شراء (استيراد · مصروف مقدم خاضع · شهادة باطن).
+    other_inputs = _other_input_tax_sources(company, date_from, date_to, branch=branch)
+    input_tax = purch["recoverable"] - purch_ret["recoverable"] + other_inputs["total"]
     net = output_tax - input_tax
     # رصيد 2100 المرحّل من قبل الفترة: صافي الفترة وحده كان يعرض مستحقًا
     # 1,400 بينما الإقرار بعد مرحّل مدين 5,000 (مدخلات زائدة) هو −3,600.
@@ -9341,6 +9430,12 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
             "restaurant_subtotal": _money(restaurant["subtotal"]),
             "restaurant_tax": _money(restaurant["tax"]),
             "restaurant_returns_tax": _money(restaurant["returns_tax"]),
+            # دفعات مقدمة: قبض موجب وتخصيص/رد سالب داخل الشهر.
+            "advance_deposits": advances["advances"],
+            "advance_allocations": advances["allocations"],
+            "advance_refunds": advances["refunds"],
+            "advance_subtotal": _money(advances["subtotal"]),
+            "advance_tax": _money(advances["tax"]),
             "net_output_tax": _money(output_tax),
         },
         "input": {
@@ -9352,6 +9447,14 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
             "purchase_returns": purch_ret["count"],
             "purchase_returns_tax": _money(purch_ret["recoverable"]),
             "purchase_returns_tax_non_recoverable": _money(purch_ret["non_recoverable"]),
+            # تفصيل المصادر الأخرى — صفر يعني لا مستند من نوعه في الفترة.
+            "customs_import_tax": _money(other_inputs["customs"]),
+            "customs_declarations": other_inputs["counts"]["customs"],
+            "prepayment_tax": _money(other_inputs["prepayments"]),
+            "prepayments": other_inputs["counts"]["prepayments"],
+            "subcontractor_certificate_tax": _money(other_inputs["certificates"]),
+            "subcontractor_certificates": other_inputs["counts"]["certificates"],
+            "other_sources_tax": _money(other_inputs["total"]),
             "net_input_tax": _money(input_tax),
         },
         "net_payable": _money(net_after_carryforward),
@@ -10874,23 +10977,71 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         # استرداد نقدي من مورّد مرحّل: قيده دائن 2000 (قبض مقابل الموردين)،
         # فهو يزيد المستحق كما في supplier_outstanding. إغفاله كان يجعل
         # رصيد الكشف أعلى من المستحق ومن رصيد 2000 بمقدار الاسترداد.
+        # وعكس الاسترداد لا يمحو أثره من شهره: كان فعّالًا من تاريخه حتى
+        # تاريخ العكس، والعكس حركة بتاريخه هو — نفس نمط الفواتير والدفعات
+        # والمرتجعات أعلاه. الفلتر القديم (status=POSTED وقيد POSTED) كان
+        # يُخرج استرداد يناير المعكوس في فبراير من كشف يناير نفسه، فيزيد
+        # الكشف عن رصيد 2000 بأثر رجعي ويختلف كشف الشهر التاريخي عن الدفتر.
         from procurement.models import SupplierRefund
 
-        refunds = (
+        refunds = list(
             SupplierRefund.objects.filter(
                 company=company,
                 supplier=partner,
-                status=SupplierRefund.Status.POSTED,
+                status__in=(SupplierRefund.Status.POSTED, SupplierRefund.Status.REVERSED),
                 **({"branch": branch} if branch is not None else {}),
             )
-            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .filter(
+                Q(treasury_transaction__isnull=True)
+                | Q(treasury_transaction__journal_entry__isnull=True)
+                | Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
+            )
+            .select_related("treasury_transaction__journal_entry")
             .order_by("refund_date", "id")
         )
-        opening += sum((row.amount for row in refunds.filter(refund_date__lt=date_from)), Decimal("0"))
-        for row in refunds.filter(refund_date__gte=date_from, refund_date__lte=date_to):
-            events.append(
-                (row.refund_date, 1, "استرداد نقدي من المورّد", row.number, Decimal("0"), row.amount, row.amount)
+        refund_flips = journal_reversal_flips(
+            [
+                row.treasury_transaction.journal_entry_id
+                for row in refunds
+                if row.treasury_transaction_id and row.treasury_transaction.journal_entry_id
+            ]
+        )
+        for row in refunds:
+            entry_id = (
+                row.treasury_transaction.journal_entry_id
+                if row.treasury_transaction_id and row.treasury_transaction.journal_entry_id
+                else None
             )
+            # استرداد معكوس بلا قيد عكس مسجَّل (بيانات قديمة): لا تاريخ عكس
+            # معروف، فيبقى مستبعدًا كما كان بدل أن يظهر بلا إلغاء أبدي.
+            if (
+                entry_id is not None
+                and row.treasury_transaction.journal_entry.status == JournalEntry.Status.REVERSED
+                and not refund_flips.get(entry_id)
+            ):
+                continue
+            for move_date, delta, label in _moves(
+                refund_flips,
+                entry_id,
+                row.refund_date,
+                row.amount,
+                "استرداد نقدي من المورّد",
+                "عكس استرداد نقدي من المورّد",
+            ):
+                if move_date < date_from:
+                    opening += delta
+                elif move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            1,
+                            label,
+                            row.number,
+                            -delta if delta < 0 else Decimal("0"),
+                            delta if delta > 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
         for inv in invoices:
             amount = inv.total - (inv.wht_amount or Decimal("0"))
             for move_date, delta, label in _moves(
@@ -12556,6 +12707,7 @@ def owner_profitability_report(company, date_from, date_to, branch=None) -> dict
             gross=Sum("gross_entitlement"),
             commission=Sum("commission_total"),
             withholding=Sum("withholding_total"),
+            wht=Sum("wht_amount"),
             custody=Sum("custody_total"),
             claims=Sum("claims_total"),
             advances=Sum("advances_total"),
@@ -12594,12 +12746,13 @@ def owner_profitability_report(company, date_from, date_to, branch=None) -> dict
         profit = Decimal(profit_row.get("profit") or "0")
         gross = Decimal(str(settlement.get("gross") or "0"))
         withholding = Decimal(str(settlement.get("withholding") or "0"))
+        wht = Decimal(str(settlement.get("wht") or "0"))
         custody = Decimal(str(settlement.get("custody") or "0"))
         claims = Decimal(str(settlement.get("claims") or "0"))
         advances = Decimal(str(settlement.get("advances") or "0"))
         extras = Decimal(str(settlement.get("extras") or "0"))
         net_paid = Decimal(str(settlement.get("net_paid") or "0"))
-        net_computed = gross - withholding - custody - claims - advances - extras
+        net_computed = gross - wht - withholding - custody - claims - advances - extras
         rows.append(
             {
                 "owner_id": owner_id,
@@ -12613,6 +12766,7 @@ def owner_profitability_report(company, date_from, date_to, branch=None) -> dict
                 "settled_gross": _money(gross),
                 "commission_total": _money(Decimal(str(settlement.get("commission") or "0"))),
                 "withholding": _money(withholding),
+                "wht": _money(wht),
                 "custody": _money(custody),
                 "claims": _money(claims),
                 "advances": _money(advances),
@@ -12632,6 +12786,7 @@ def owner_profitability_report(company, date_from, date_to, branch=None) -> dict
         "settled_gross",
         "commission_total",
         "withholding",
+        "wht",
         "custody",
         "claims",
         "advances",

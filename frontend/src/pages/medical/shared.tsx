@@ -194,8 +194,11 @@ export function useMedicalLookups(): MedicalLookups {
     () => medicalApi.appointments.list(companyId ?? 0),
     [companyId],
   );
+  // ب39: قائمة اختيار الطبيب تقرا الأطباء وحدهم (`/medical/doctors` = is_doctor)،
+  // لا كل الموظفين النشطين — ممرض كان يظهر كطبيب في الموعد والزيارة. العرض
+  // المحفوظ لا يتأثر: اسم الطبيب ييجي من الـserializer نفسه لا من هذه القائمة.
   const doctors = useLoad<Employee[]>(
-    () => hrApi.employees.list(companyId ?? 0, { status: "active" }),
+    () => apiGet<Employee[]>(`/medical/doctors/?company=${companyId ?? 0}`),
     [companyId],
   );
   const departments = useLoad<Department[]>(

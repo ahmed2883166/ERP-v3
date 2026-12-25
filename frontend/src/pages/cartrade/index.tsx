@@ -1287,6 +1287,15 @@ export function CartradeReservationsPage() {
                 render: (r) => r.vehicle_code ?? r.vehicle_label ?? r.vehicle,
               },
                        { key: "c3", header: "العميل", render: (r) => r.customer_name ?? r.customer },
+                       // ب29: العربون كان مخفيًا داخل «التفاصيل» — الحجز يُعرف بعربونه
+                       // في القائمة نفسها، فلا يحتاج المستخدم يفتح كل صف ليعرف قيمته.
+                       {
+                key: "c4",
+                header: "العربون",
+                numeric: true,
+                className: "nowrap",
+                render: (r) => fmtMoney(r.deposit_amount),
+              },
                        {
                 key: "c5",
                 header: "من",
@@ -1348,7 +1357,6 @@ export function CartradeReservationsPage() {
         renderDetailRow={(r) =>
           expandedId === r.id ? (
           <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
-            <span>العربون: <strong>{fmtMoney(r.deposit_amount)}</strong></span>
             <span>حتى: <strong>{isoToDMYInput(r.reserved_until) || "—"}</strong></span>
             <span>فاتورة البيع: <strong>{r.sale_invoice_number || "—"}</strong></span>
           </div>

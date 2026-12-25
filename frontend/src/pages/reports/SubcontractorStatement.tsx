@@ -183,7 +183,7 @@ export function SubcontractorStatementPage() {
             onPrint={() => setShowPrint(true)}
           />
         ) : null}
-        {report && <div className="notice-box">{report.basis_ar}</div>}
+        {report?.basis_ar?.trim() ? <div className="notice-box">{report.basis_ar}</div> : null}
         {!applied.subcontractor ? (
           <p className="muted">اختر مقاول الباطن لعرض كشف حسابه.</p>
         ) : rep.loading ? (

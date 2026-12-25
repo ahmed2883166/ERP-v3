@@ -10,7 +10,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { CreatePermissionNotice, DataTable, Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { useLookups } from "../commercial";
 import {
@@ -151,12 +151,25 @@ export default function WarehousesPage() {
     <div>
       <PageHeader
         title={isNew ? "مخزن جديد" : "المخازن"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "مخازن كل فرع ومواقع التخزين داخلها — المخزن الافتراضي يستقبل كل الحركات بلا مخزن محدد"}
+        subtitle={
+          isNew
+            ? canCreate
+              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+              : undefined
+            : "مخازن كل فرع ومواقع التخزين داخلها — المخزن الافتراضي يستقبل كل الحركات بلا مخزن محدد"
+        }
       />
       {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/warehouses/warehouses">← رجوع للقائمة</Link>
         </div>
+      )}
+      {isNew && !canCreate && (
+        <CreatePermissionNotice
+          subject="مخازن"
+          permission="warehouses:create"
+          returnTo="/warehouses/warehouses"
+        />
       )}
       {isNew && canCreate && (
         <Card title="بيانات المخزن">

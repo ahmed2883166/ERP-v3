@@ -86,28 +86,22 @@ describe("قسم الموارد البشرية في القائمة الجانب�
     expect(childPaths("hr-org")).toEqual([...ORG_PATHS].sort());
   });
 
-  it("«القواعد»: بنود المرتب والاستحقاقات والاستقطاعات في تاب واحد جواها", () => {
+  it("«القواعد»: تعريف البنود وتطبيق بند بندين مباشرين فيها", () => {
     const rules = childGroup("hr-rules");
     // البنود المباشرة (بدون بنود المرتب التي انتقلت للتاب الفرعي)
+    // «تعريف البنود» و«تطبيق بند» بندين مباشرين: تاب «بنود المرتب» اتشال.
     expect(rules.items.map((item) => item.path).sort()).toEqual(
       [
         "/hr/rules",
+        "/hr/payroll-components",
+        "/hr/payroll-components/assign",
         "/hr/loans",
         "/hr/leave-policy",
         "/hr/salary-increases",
         "/hr/disciplinary",
       ].sort(),
     );
-    const payItems = rules.children?.find((child) => child.key === "hr-pay-items");
-    expect(payItems?.label).toBe("بنود المرتب والاستحقاقات والاستقطاعات");
-    expect(payItems?.items.map((item) => item.path).sort()).toEqual(
-      [
-        "/hr/payroll-components",
-        "/hr/payroll-components/assign",
-      ].sort(),
-    );
-    // ولا بند من بنود المرتب بقي بندًا مباشرًا في القواعد
-    expect(rules.items.map((item) => item.path)).not.toContain("/hr/payroll-components");
+    expect(rules.children ?? []).toEqual([]);
   });
 
   it("«التأمينات والضرائب» فيها التسويات والتقريران", () => {
@@ -179,7 +173,7 @@ describe("فتح القائمة على الصفحة الحالية", () => {
   it("يفتح سلسلة الأقسام حتى الصفحة داخل تاب فرعي من العمق الثالث", () => {
     const groups = groupMenus(MENUS);
     expect(openKeysForPath(groups, "/hr/payslips")).toEqual(["hr", "hr-payroll", "hr-payroll-reports"]);
-    expect(openKeysForPath(groups, "/hr/payroll-components")).toEqual(["hr", "hr-rules", "hr-pay-items"]);
+    expect(openKeysForPath(groups, "/hr/payroll-components")).toEqual(["hr", "hr-rules"]);
     expect(openKeysForPath(groups, "/hr/employees")).toEqual(["hr", "hr-people"]);
     expect(openKeysForPath(groups, "/no/such/screen")).toEqual([]);
   });

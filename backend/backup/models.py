@@ -12,6 +12,8 @@
 from django.conf import settings
 from django.db import models
 
+from core.fields import EncryptedCharField
+
 
 class BackupSchedule(models.Model):
     """جدول نسخ احتياطي مجدول — يُنفَّذ بالأمر run_scheduled_backups
@@ -200,6 +202,10 @@ class BackupRun(models.Model):
     secondary_retry_exhausted = models.BooleanField("توقفت إعادة محاولة الثانية", default=False)
     secondary_status = models.CharField("حالة النسخة الثانية", max_length=16, blank=True, default="")
     secondary_error = models.TextField("خطأ النسخة الثانية", blank=True, default="")
+    # الوجهة الخارجية (Google Drive / S3 / WebDAV / SFTP): فشلها لا يفشل
+    # النسخة المحلية، لكنه يُسجَّل هنا ويظهر تنبيهًا مستقلًا.
+    remote_status = models.CharField("حالة الرفع الخارجي", max_length=16, blank=True, default="")
+    remote_error = models.TextField("خطأ الرفع الخارجي", blank=True, default="")
     started_at = models.DateTimeField("بدأ", auto_now_add=True)
     finished_at = models.DateTimeField("انتهى", null=True, blank=True)
 
@@ -342,7 +348,12 @@ class RestoreRequest(models.Model):
 
 
 class BackupSettings(models.Model):
-    """إعدادات النسخ الاحتياطي لشركة — وجهة ثانية على درايف آخر."""
+    """إعدادات النسخ الاحتياطي لشركة: وجهة ثانية محلية + وجهة خارجية + إشعارات.
+
+    كل ما هنا اختياري ومعطّل افتراضيًا: البرنامج يعمل كما هو بلا أي
+    إعداد. أسرار الوجهة (المفاتيح وكلمات السر) تُشفَّر في القاعدة
+    (FIELD_ENCRYPTION_KEY) ولا تُعاد للواجهة أبدًا.
+    """
 
     company = models.OneToOneField(
         "core.Company",
@@ -354,6 +365,41 @@ class BackupSettings(models.Model):
     last_secondary_status = models.CharField("آخر حالة نسخة ثانية", max_length=16, blank=True, default="")
     last_secondary_error = models.TextField("آخر خطأ نسخة ثانية", blank=True, default="")
     last_secondary_at = models.DateTimeField("آخر نسخة ثانية", null=True, blank=True)
+
+    # -- الوجهة الخارجية (خارج الجهاز) --
+    remote_enabled = models.BooleanField("رفع النسخة إلى وجهة خارجية", default=False)
+    remote_backend = models.CharField("نوع الوجهة الخارجية", max_length=16, blank=True, default="")
+    # إعداد كل وجهة يختلف (Drive: folder_id + OAuth، S3: endpoint/bucket/مفاتيح،
+    # WebDAV: url، SFTP: host/مستخدم): كائن JSON واحد أوضح من ثلاثين حقلًا فارغًا.
+    remote_config = models.JSONField("إعداد الوجهة الخارجية", default=dict, blank=True)
+    last_remote_status = models.CharField("آخر حالة رفع خارجي", max_length=16, blank=True, default="")
+    last_remote_error = models.TextField("آخر خطأ رفع خارجي", blank=True, default="")
+    last_remote_at = models.DateTimeField("آخر رفع خارجي", null=True, blank=True)
+
+    # -- إشعارات خارج الشاشة (SMTP + webhook) --
+    notify_enabled = models.BooleanField("إرسال التنبيهات خارج الشاشة", default=False)
+    smtp_enabled = models.BooleanField("إرسال بالبريد (SMTP)", default=False)
+    smtp_host = models.CharField("خادم SMTP", max_length=255, blank=True, default="")
+    smtp_port = models.PositiveIntegerField("منفذ SMTP", null=True, blank=True)
+    smtp_user = models.CharField("مستخدم SMTP", max_length=255, blank=True, default="")
+    # كلمة سر SMTP مشفّرة في القاعدة — لا نص صريح ولا رجوع بها للواجهة.
+    smtp_password = EncryptedCharField("كلمة سر SMTP", blank=True, default="")
+    smtp_use_tls = models.BooleanField("SMTP مع TLS", default=True)
+    smtp_from = models.EmailField("المرسل (From)", blank=True, default="")
+    notify_to = models.CharField(
+        "البريد المستلم",
+        max_length=512,
+        blank=True,
+        default="",
+        help_text="عنوان أو أكثر مفصولة بفاصلة.",
+    )
+    webhook_enabled = models.BooleanField("إرسال إلى webhook", default=False)
+    webhook_url = models.URLField("عنوان webhook", max_length=512, blank=True, default="")
+    # سر توقيع اختياري: الوجهة تتحقق أن الطلب من البرنامج فعلًا.
+    webhook_secret = EncryptedCharField("سر توقيع webhook", blank=True, default="")
+    last_notify_status = models.CharField("آخر حالة إشعار", max_length=16, blank=True, default="")
+    last_notify_error = models.TextField("آخر خطأ إشعار", blank=True, default="")
+    last_notify_at = models.DateTimeField("آخر إشعار", null=True, blank=True)
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
 
     class Meta:
@@ -362,6 +408,53 @@ class BackupSettings(models.Model):
 
     def __str__(self):
         return f"نسخ {self.company}: {self.secondary_dir or 'بدون وجهة ثانية'}"
+
+
+class BackupAlertDelivery(models.Model):
+    """سجل إرسال تنبيه نسخ احتياطي إلى قناة خارجية — أساس منع التكرار.
+
+    التنبيهات في اللوحة تُحسب عند القراءة، فلو أرسلناها مع كل تشغيل
+    مجدول لوصل نفس التنبيه كل ساعة. هذا الصف يمنع ذلك: مفتاح واحد
+    (الشركة + نوع التنبيه) لا يُرسل مرتين داخل نافذة `dedupe_hours`،
+    والفشل يُعاد بعد فترة حتى `max_attempts` ثم يتوقف ويُسجَّل.
+    """
+
+    STATUS_SENT = "SENT"
+    STATUS_FAILED = "FAILED"
+    STATUS_PENDING = "PENDING"
+    STATUS_CHOICES = (
+        (STATUS_PENDING, "قيد الإرسال"),
+        (STATUS_SENT, "أُرسل"),
+        (STATUS_FAILED, "فشل"),
+    )
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="backup_alert_deliveries",
+    )
+    kind = models.CharField("نوع التنبيه", max_length=64)
+    dedupe_key = models.CharField("مفتاح منع التكرار", max_length=128, db_index=True)
+    status = models.CharField("الحالة", max_length=10, choices=STATUS_CHOICES, default=STATUS_PENDING)
+    channels = models.CharField("القنوات", max_length=32, blank=True, default="")
+    title = models.CharField("العنوان", max_length=255, blank=True, default="")
+    detail = models.TextField("التفاصيل", blank=True, default="")
+    attempts = models.PositiveIntegerField("عدد المحاولات", default=0)
+    error = models.TextField("الخطأ", blank=True, default="")
+    first_at = models.DateTimeField("أول ظهور", auto_now_add=True)
+    last_at = models.DateTimeField("آخر محاولة", auto_now=True)
+    sent_at = models.DateTimeField("وقت الإرسال", null=True, blank=True)
+    next_retry_at = models.DateTimeField("إعادة المحاولة التالية", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "إرسال تنبيه نسخ"
+        verbose_name_plural = "إرسالات تنبيهات النسخ"
+        ordering = ("-last_at",)
+        indexes = [models.Index(fields=["company", "dedupe_key"])]
+
+    def __str__(self):
+        return f"{self.company} — {self.kind} — {self.status}"
 
 
 class CompanyBackup(models.Model):

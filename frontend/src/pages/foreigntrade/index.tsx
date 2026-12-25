@@ -723,6 +723,11 @@ export function TradeShipmentDetailPage() {
   const canArrive = canPost && (row.status === "DRAFT" || row.status === "IN_TRANSIT");
   const canReceive = canPost && !isReceived && (row.status === "ARRIVED" || row.status === "CLEARED");
   const canCancel = canEdit && !isReceived && !isCancelled;
+  // ب7 (بند ١٩): العكس موجود في الخادم (`reverse-receipt`) ومحمي بحارس
+  // استهلاك طبقات الشحنة، لكن الشاشة ما كان لها زر — فالخطأ في شحنة مستلمة
+  // كان بلا مسار إلا من الـAPI. الزر هنا يعرض رسالة الحارس كما هي (رسالة
+  // الخادم في ErrorBox) لأنها هي التي تشرح ما يجب عكسه أولًا.
+  const canReverse = canPost && isReceived && !isCancelled;
 
   const lineColumns: DataTableColumn<TradeLine>[] = [
     {
@@ -948,6 +953,29 @@ export function TradeShipmentDetailPage() {
               }
             >
               {row.received_at ? "تم الاستلام" : "استلام المخزون"}
+            </Button>
+          )}
+          {canReverse && (
+            <Button
+              variant="outline-danger"
+              disabled={busy === "reverse"}
+              onClick={() => {
+                // نفس نمط باقي الشاشات (InvoiceDetail): إلغاء الطلب = لا طلب،
+                // وسبب فاضي = رسالة ولا يُرسل شيء.
+                const reason = window.prompt("سبب عكس الاستلام؟ يُسجَّل في سجل التدقيق.", "");
+                if (reason === null) return;
+                if (!reason.trim()) {
+                  setActionError("اكتب سبب عكس الاستلام أولًا.");
+                  return;
+                }
+                void runAction("reverse", () =>
+                  apiPost(`/foreigntrade/shipments/${row.id}/reverse-receipt/`, {
+                    reason: reason.trim(),
+                  }),
+                );
+              }}
+            >
+              عكس الاستلام
             </Button>
           )}
           {canCancel && (

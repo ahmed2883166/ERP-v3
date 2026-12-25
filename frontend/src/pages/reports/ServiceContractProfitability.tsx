@@ -103,7 +103,7 @@ export function ServiceContractProfitabilityPage() {
           disabled={!report}
           onPrint={() => setShowPrint(true)}
         />
-        {report && <div className="notice-box">{report.basis_ar}</div>}
+        {report?.basis_ar?.trim() ? <div className="notice-box">{report.basis_ar}</div> : null}
         {rep.loading ? (
           <Loading />
         ) : rep.error ? (

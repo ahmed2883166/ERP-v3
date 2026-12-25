@@ -177,6 +177,19 @@ describe("cartrade screens", () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith("/cartrade/reservations/3/cancel/", {}));
   });
 
+  it("shows the reservation deposit in the list without expanding the row", async () => {
+    // ب29: حجز VRES بعربون 50,000 كان يظهر برقمه وعميله وحالته فقط، والعربون
+    // داخل «التفاصيل». القائمة نفسها يجب أن تحمل القيمة.
+    render(
+      <MemoryRouter>
+        <CartradeReservationsPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByText("RES-1")).toBeTruthy());
+    expect(screen.getByRole("columnheader", { name: "العربون" })).toBeTruthy();
+    expect(screen.getByText("10,000.00")).toBeTruthy();
+  });
+
   it("creates a reservation with deposit and treasury account", async () => {
     render(
       <MemoryRouter>

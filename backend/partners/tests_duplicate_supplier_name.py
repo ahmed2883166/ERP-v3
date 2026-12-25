@@ -45,3 +45,22 @@ class SupplierDuplicateNameTests(TestCase):
     def test_different_name_is_not_warned(self):
         resp = self.client.post("/api/partners/suppliers/", {"name": "شركة الفجر"}, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_text_false_is_not_a_confirmation(self):
+        """النص "false" ليس تأكيدًا لتكرار الاسم — bool("false") كانت تقبله."""
+        for raw in ("false", " FALSE ", "0", "no"):
+            resp = self.client.post(
+                "/api/partners/suppliers/",
+                {"name": "شركة تجريبية للعرض", "confirm_duplicate_name": raw},
+                format="json",
+            )
+            self.assertEqual(resp.status_code, 400, (raw, resp.content))
+        self.assertEqual(Supplier.objects.filter(company=self.company, name="شركة تجريبية للعرض").count(), 1)
+
+    def test_text_true_is_a_confirmation(self):
+        resp = self.client.post(
+            "/api/partners/suppliers/",
+            {"name": "شركة تجريبية للعرض", "confirm_duplicate_name": "true"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)

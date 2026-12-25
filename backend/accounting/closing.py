@@ -18,6 +18,7 @@ from django.db.models.functions import Coalesce
 
 from audit.services import log_action
 from core.clock import today as clock_today, local_date
+from core.confirmations import coerce_confirm_flag
 
 from .models import ChartOfAccount, JournalEntry
 from .services import (
@@ -1571,9 +1572,9 @@ def close_fiscal_year(
         company,
         fiscal_year,
         confirmed_no_payroll_months=confirmed_months,
-        confirmed_leave_provision_unposted=bool(confirm_leave_provision_unposted),
-        confirmed_logistics_waybills_open=bool(confirm_logistics_waybills_open),
-        confirmed_logistics_insurance_draft=bool(confirm_logistics_insurance_draft),
+        confirmed_leave_provision_unposted=coerce_confirm_flag(confirm_leave_provision_unposted) is True,
+        confirmed_logistics_waybills_open=coerce_confirm_flag(confirm_logistics_waybills_open) is True,
+        confirmed_logistics_insurance_draft=coerce_confirm_flag(confirm_logistics_insurance_draft) is True,
     )
     if blockers:
         summary = "؛ ".join(f"{b['title']}: {b['count']}" for b in blockers)
@@ -1836,7 +1837,7 @@ def reopen_fiscal_year(
             # تأكيد تجاوز الموازنة يُمرَّر صراحةً من المسار الإداري؛
             # بلا تأكيد يبقى الحاجز قائمًا فيرفض إعادة الفتح برسالة
             # تسمّي سطر الموازنة (لا انهيار ولا مرور صامت).
-            confirm_budget_overrun=True if confirm_budget_overrun else None,
+            confirm_budget_overrun=coerce_confirm_flag(confirm_budget_overrun),
         )
     if reopen_end_after:
         # تعود مغلقة بعلامتها الأصلية — مسحها كان يجعلها تبدو مغلقة

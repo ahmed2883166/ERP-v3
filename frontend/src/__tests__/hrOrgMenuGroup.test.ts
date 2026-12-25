@@ -38,7 +38,6 @@ const HR_PATHS: Array<[string, string]> = [
   ["/hr/bonus-runs", "دورات المكافآت"],
   ["/hr/business-trips", "مهمات العمل"],
   ["/hr/disciplinary", "الجزاءات والخصومات"],
-  ["/hr/deduction-rules", "قواعد الاستقطاعات"],
   ["/hr/annual-ledger", "الكشف السنوي للموظف"],
 ];
 
@@ -105,7 +104,6 @@ describe("قسم الموارد البشرية في القائمة الجانب�
       [
         "/hr/payroll-components",
         "/hr/payroll-components/assign",
-        "/hr/deduction-rules",
       ].sort(),
     );
     // ولا بند من بنود المرتب بقي بندًا مباشرًا في القواعد
@@ -181,7 +179,7 @@ describe("فتح القائمة على الصفحة الحالية", () => {
   it("يفتح سلسلة الأقسام حتى الصفحة داخل تاب فرعي من العمق الثالث", () => {
     const groups = groupMenus(MENUS);
     expect(openKeysForPath(groups, "/hr/payslips")).toEqual(["hr", "hr-payroll", "hr-payroll-reports"]);
-    expect(openKeysForPath(groups, "/hr/deduction-rules")).toEqual(["hr", "hr-rules", "hr-pay-items"]);
+    expect(openKeysForPath(groups, "/hr/payroll-components")).toEqual(["hr", "hr-rules", "hr-pay-items"]);
     expect(openKeysForPath(groups, "/hr/employees")).toEqual(["hr", "hr-people"]);
     expect(openKeysForPath(groups, "/no/such/screen")).toEqual([]);
   });

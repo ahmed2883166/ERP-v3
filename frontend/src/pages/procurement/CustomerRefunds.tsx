@@ -276,14 +276,18 @@ export default function CustomerRefundsPage() {
             rowKey={(r) => r.id}
             columns={[
               {
+                // «التاريخ» نزل سطرًا ثانويًا تحت الرقم: العمودان كانا يخرجان
+                // الجدول 13px عن الحاوية عند 1024 (679 مقابل 666).
                 key: "c0",
                 header: "الرقم",
-                render: (r) => r.number ?? r.id,
-              },
-              {
-                key: "c1",
-                header: "التاريخ",
-                render: (r) => fmtDateDMY(r.refund_date),
+                // السطر الثانوي في DataTable بيرندر لأعمدة الاسم بس، فالرقم
+                // والتاريخ تحت بعض بيتكتبوا هنا مباشرة.
+                render: (r) => (
+                  <span className="cell-name">
+                    <span className="cell-name__primary">{r.number ?? r.id}</span>
+                    <span className="cell-name__secondary">{fmtDateDMY(r.refund_date)}</span>
+                  </span>
+                ),
               },
               {
                 // «الإيصال» و«الخزينة» نزلوا سطرًا ثانويًا تحت اسم العميل:
@@ -292,8 +296,13 @@ export default function CustomerRefundsPage() {
                 header: "العميل",
                 emphasis: "name",
                 render: (r) => r.customer_name ?? "—",
-                secondary: (r) =>
-                  `إيصال ${r.receipt_number ?? r.receipt ?? "—"} · ${r.treasury_name ?? "—"}`,
+                // السطر الثانوي بيتبنى من الموجود بس: «إيصال — · —» كان بيطبع
+                // مرجع إيصال فاضي كأنه بيانات.
+                secondary: (r) => {
+                  const ref = r.receipt_number ?? r.receipt;
+                  const parts = [ref ? `إيصال ${ref}` : null, r.treasury_name || null].filter(Boolean);
+                  return parts.length ? parts.join(" · ") : undefined;
+                },
               },
               {
                 key: "c5",
@@ -303,7 +312,7 @@ export default function CustomerRefundsPage() {
               },
               {
                 key: "c6",
-                header: "المتبقي من الإيصال",
+                header: "المتبقي",
                 numeric: true,
                 render: (r) => r.receipt_remaining ? fmtMoney(r.receipt_remaining) : "—",
               },

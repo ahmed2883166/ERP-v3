@@ -265,7 +265,14 @@ export default function PurchaseOrdersPage() {
               rows={orders.data ?? []}
               rowKey={(o) => o.id}
               columns={[
-                { key: "number", header: "الرقم", width: "8.5rem", className: "nowrap", render: (o) => o.number ?? o.id },
+                {
+                  // «التاريخ» نزل سطرًا ثانويًا تحت الرقم: العمودان كانا يخرجان
+                  // الجدول 9px عن الحاوية عند 1024 (675 مقابل 666).
+                  key: "number",
+                  header: "الرقم",
+                  className: "nowrap",
+                  render: (o) => o.number ?? o.id,
+                },
                 {
                   key: "order_date",
                   header: "التاريخ",
@@ -277,11 +284,9 @@ export default function PurchaseOrdersPage() {
                   header: "المورد",
                   emphasis: "name",
                   render: (o) => o.supplier_name ?? "—",
-                },
-                {
-                  key: "status",
-                  header: "الحالة",
-                  render: (o) => <ProcStatusBadge status={o.status} />,
+                  // «الحالة» نزلت سطرًا ثانويًا تحت المورد: العمودان كانا
+                  // يخرجان الجدول 9px عن الحاوية عند 1024 (675 مقابل 666).
+                  secondary: (o) => <ProcStatusBadge status={o.status} />,
                 },
                 {
                   key: "lines",

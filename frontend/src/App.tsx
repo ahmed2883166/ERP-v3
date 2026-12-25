@@ -234,6 +234,7 @@ const TradeProfitabilityPage = lazy(() =>
 const OwnerSettlementsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.OwnerSettlementsPage })));
 const LogisticsClaimsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.ClaimsPage })));
 const LogisticsReportsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.LogisticsReportsPage })));
+const DoctorsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.DoctorsPage })));
 const AppointmentsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.AppointmentsPage })));
 const ClaimsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.ClaimsPage })));
 const MedicalPackagesPage = lazy(() =>
@@ -1458,6 +1459,7 @@ export default function App() {
                   <Route path="/cartrade/profitability" element={<CartradeProfitabilityPage />} />
                   <Route path="/cartrade/installments" element={<CartradeInstallmentsPage />} />
                   <Route path="/cartrade/trade-ins" element={<CartradeTradeInsPage />} />
+                  <Route path="/medical/doctors" element={<DoctorsPage />} />
                   <Route path="/medical/patients" element={<PatientsPage />} />
                   <Route path="/medical/patients/new" element={<PatientsPage />} />
                   <Route path="/medical/appointments" element={<AppointmentsPage />} />

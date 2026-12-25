@@ -8,7 +8,7 @@ import datetime
 from decimal import Decimal
 
 from accounting.models import JournalEntry
-from accounting.services import get_account
+from accounting.services import get_or_create_account
 from core.models import FiscalYear
 from core.services import create_company_with_setup
 from django.test import TestCase
@@ -38,7 +38,7 @@ class OpeningDateDefaultTests(TestCase):
             company=self.company,
             name="الصندوق",
             kind=TreasuryAccount.Kind.CASH,
-            account=get_account(self.company, "1000"),
+            account=get_or_create_account(self.company, "1000"),
             current_balance=D("0"),
             opening_balance=D("100000"),
         )

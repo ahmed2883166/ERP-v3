@@ -223,18 +223,19 @@ class OwnerClaimSettlementTests(LogisticsBase):
         self.assertEqual(claim.amount_applied, Decimal("0"))
         self.deliver(self.waybill_data["id"])
         settlement = self._deduct_from_owner()
-        self.assertEqual(settlement["net_paid"], "4000.00")
+        # 9000 − مطالبة 5000 − خصم منبع 90 (١٪) = 3910.
+        self.assertEqual(settlement["net_paid"], "3910.00")
         self.assertEqual(self.gl("2120"), Decimal("-5000.00"))
 
     def test_treasury_settlement_after_deduction_clears_2120(self):
-        """بعد الخصم: صافي صاحب العربية 4,000، ثم سداد 5,000 للشركة يقفل ٢١٢٠."""
+        """بعد الخصم: صافي صاحب العربية 3,910، ثم سداد 5,000 للشركة يقفل ٢١٢٠."""
         self.deliver(self.waybill_data["id"])
         settlement = self._deduct_from_owner()
         self.assertEqual(settlement["claims_total"], "5000.00")
-        self.assertEqual(settlement["net_paid"], "4000.00")
+        self.assertEqual(settlement["net_paid"], "3910.00")
         self.assertEqual(self.gl("2120"), Decimal("-5000.00"))
         self.treasury.refresh_from_db()
-        self.assertEqual(self.treasury.current_balance, Decimal("96000.00"))
+        self.assertEqual(self.treasury.current_balance, Decimal("96090.00"))
 
         before = self.treasury.current_balance
         resp = self._settle({"method": "TREASURY", "amount": "5000", "treasury_account": self.treasury.pk})
@@ -442,7 +443,8 @@ class OwnerClaimSettlementReversalTests(LogisticsBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(self.gl("2120"), Decimal("0.00"))
         self.treasury.refresh_from_db()
-        self.assertEqual(self.treasury.current_balance, Decimal("91000.00"))
+        # 100,000 − صافي التسوية 8,910 (9000 − خصم منبع 90).
+        self.assertEqual(self.treasury.current_balance, Decimal("91090.00"))
         claim = OwnerClaim.objects.get(pk=self.claim_id)
         # الشاشة ترى السداد القائم على المطالبة.
         resp = self.client.get(f"/api/logistics/claims/{self.claim_id}/")
@@ -456,7 +458,7 @@ class OwnerClaimSettlementReversalTests(LogisticsBase):
         # ٢١٢٠ رجع دائنًا 5,000 والنقد رجع، والخصم من صاحب العربية قائم.
         self.assertEqual(self.gl("2120"), Decimal("-5000.00"))
         self.treasury.refresh_from_db()
-        self.assertEqual(self.treasury.current_balance, Decimal("96000.00"))
+        self.assertEqual(self.treasury.current_balance, Decimal("96090.00"))
         claim.refresh_from_db()
         self.assertEqual(claim.status, OwnerClaim.Status.SETTLED)
         self.assertEqual(claim.amount_applied, Decimal("5000"))

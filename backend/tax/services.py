@@ -476,7 +476,7 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
             total_base += base
             total_wht += wht
             rows.append({**row["identity"], "invoices": row["count"], "base": str(base), "wht_amount": str(wht)})
-        rows.sort(key=lambda r: r.get("supplier_name") or r.get("customer_name") or "")
+        rows.sort(key=lambda r: r.get("supplier_name") or r.get("customer_name") or r.get("owner_name") or "")
         return rows, total_base, total_wht
 
     def _per_supplier():
@@ -579,6 +579,47 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
                         "supplier_id": None,
                         "supplier_name": row["contract__subcontractor__name"],
                         "subcontractor_id": row["contract__subcontractor__id"],
+                    },
+                    "count": 0,
+                    "base": Decimal("0"),
+                    "wht": Decimal("0"),
+                },
+            )
+            b["count"] += row["count"]
+            b["base"] += row["base"] or Decimal("0")
+            b["wht"] += row["wht"] or Decimal("0")
+        # تسويات أصحاب العربيات: خصم المنبع (١٪ على مستحقات المقاول)
+        # يُقيَّد دائن حساب خصم المنبع في الدفتر، فغيابه من التقرير يجعل
+        # التقرير أقل من رصيد 2130 بنفس المبلغ ويُسدَّد ما لم يُعلن. التسوية
+        # المعكوسة لا تدخل: قيدها العكسي بتاريخ التسوية نفسه فيصفر أثرها.
+        from logistics.models import OwnerSettlement
+
+        for row in (
+            OwnerSettlement.objects.filter(
+                branch_q,
+                company=company,
+                status=OwnerSettlement.Status.POSTED,
+                settlement_date__gte=date_from,
+                settlement_date__lte=date_to,
+                wht_amount__gt=0,
+            )
+            .values("owner__id", "owner__name")
+            .annotate(count=dj_models.Count("id"), base=dj_models.Sum("wht_base"), wht=dj_models.Sum("wht_amount"))
+        ):
+            # الطرف الواحد سطر واحد: صاحب العربية سجل مورّد في نفس الجدول
+            # (`OwnerSettlement.owner` ← partners.Supplier)، فمفتاحه مفتاح
+            # مورّده — نفس القرار المعلن «دمج السطور لكل مورّد»، ونفس
+            # تجميع مستند التسوية، فلا يختلف عدد سطور التقرير عن المستند.
+            # و`owner_id`/`owner_name` في الهوية للعرض فقط.
+            key = row["owner__id"]
+            b = bucket.setdefault(
+                key,
+                {
+                    "identity": {
+                        "supplier_id": row["owner__id"],
+                        "supplier_name": row["owner__name"],
+                        "owner_id": row["owner__id"],
+                        "owner_name": row["owner__name"],
                     },
                     "count": 0,
                     "base": Decimal("0"),
@@ -2262,6 +2303,7 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
     مستند واحد (قيد الوحدة) فلا تُسوّى مرة ثانية.
     """
     from contracting.models import Subcontractor, SubcontractorCertificate
+    from logistics.models import OwnerSettlement
     from partners.models import Supplier
     from purchasing.models import PurchaseInvoice
 
@@ -2310,6 +2352,12 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
     for row in rows:
         subcontractor_id = row.get("subcontractor_id")
         supplier_id = row.get("supplier_id")
+        owner_id = row.get("owner_id")
+        if owner_id is not None:
+            # صاحب العربية طرف في جدول المورّدين نفسه، فسطر المستند يُجمع
+            # بمورّده: خصمه مع فواتير شرائه (إن وُجدت) في سطر واحد للطرف،
+            # واسمه من بطاقة المورّد لا من نص فارغ.
+            supplier_id = owner_id
         if subcontractor_id is not None:
             # شهادة مقاول باطن: الطرف مقاول لا مورّد فاتورة. يُربط بمورّد
             # المقاول إن كان في بطاقته مورّد مرتبط، وإلا يبقى بلا مورّد.
@@ -2360,6 +2408,28 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
                 )
                 .order_by("invoice_date", "pk")
                 .values("number", "invoice_date", "subtotal", "wht_amount")
+            ]
+        if party["supplier_id"] is not None:
+            # تسويات صاحب العربية المحتجَز فيها خصم منبع: تظهر في لقطة
+            # المستند كدليل على مصدر الخصم، لا رقمًا بلا مستند.
+            documents += [
+                {
+                    "number": sett["number"],
+                    "date": sett["settlement_date"].isoformat(),
+                    "base": str(_to_cents(sett["wht_base"] or Decimal("0"))),
+                    "wht": str(_to_cents(sett["wht_amount"] or Decimal("0"))),
+                    "kind": "owner_settlement",
+                }
+                for sett in OwnerSettlement.objects.filter(
+                    company=company,
+                    owner_id=party["supplier_id"],
+                    status=OwnerSettlement.Status.POSTED,
+                    settlement_date__gte=period_start,
+                    settlement_date__lte=period_end,
+                    wht_amount__gt=0,
+                )
+                .order_by("settlement_date", "pk")
+                .values("number", "settlement_date", "wht_base", "wht_amount")
             ]
         for subcontractor_id in party["subcontractor_ids"]:
             documents += [

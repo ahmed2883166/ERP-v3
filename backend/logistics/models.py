@@ -1306,6 +1306,17 @@ class OwnerSettlement(NumberedDocumentMixin, models.Model):
     gross_entitlement = models.DecimalField("إجمالي مستحق صاحب العربية", **MONEY, default=Decimal("0"))
     commission_total = models.DecimalField("إجمالي العمولة", **MONEY, default=Decimal("0"))
     withholding_total = models.DecimalField("تأمين/ادخار محتجَز", **MONEY, default=Decimal("0"))
+    # احتجاز التأمين والادخار مقسومًا على نوعه: إجماليهما = withholding_total،
+    # وكل نوع يُقيَّد على حسابه. الحقلات محفوظة على المستند لا محسوبة عند
+    # القراءة، فورقة التسوية المطبوعة بعد سنة تُقرأ كما طُبعت.
+    insurance_total = models.DecimalField("تأمين محتجَز", **MONEY, default=Decimal("0"))
+    savings_total = models.DecimalField("ادخار محتجَز", **MONEY, default=Decimal("0"))
+    # خصم المنبع على مستحقات المقاول (١٪): يُحتجز من إجمالي مستحقه
+    # ويُقيَّد التزامًا للمصلحة. النسبة والأساس محفوظان مع المبلغ لأن
+    # المستند دليل على ما احتُجز فعلًا، وتغيير النسبة لاحقًا لا يغيّره.
+    wht_rate = models.DecimalField("نسبة خصم المنبع %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    wht_base = models.DecimalField("أساس خصم المنبع", **MONEY, default=Decimal("0"))
+    wht_amount = models.DecimalField("خصم المنبع", **MONEY, default=Decimal("0"))
     custody_total = models.DecimalField("عهد سائق مخصومة", **MONEY, default=Decimal("0"))
     claims_total = models.DecimalField("مطالبات مخصومة", **MONEY, default=Decimal("0"))
     advances_total = models.DecimalField("دفعات مقدمة مخصومة", **MONEY, default=Decimal("0"))
@@ -1340,7 +1351,11 @@ class OwnerSettlement(NumberedDocumentMixin, models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=("company", "number"), condition=~models.Q(number=""), name="uq_owner_settlement_number"
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(wht_rate__gte=0) & models.Q(wht_rate__lte=100),
+                name="ck_owner_settlement_wht_rate_range",
+            ),
         ]
 
 

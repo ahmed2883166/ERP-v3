@@ -12602,6 +12602,7 @@ def owner_profitability_report(company, date_from, date_to, branch=None) -> dict
             gross=Sum("gross_entitlement"),
             commission=Sum("commission_total"),
             withholding=Sum("withholding_total"),
+            wht=Sum("wht_amount"),
             custody=Sum("custody_total"),
             claims=Sum("claims_total"),
             advances=Sum("advances_total"),
@@ -12640,12 +12641,13 @@ def owner_profitability_report(company, date_from, date_to, branch=None) -> dict
         profit = Decimal(profit_row.get("profit") or "0")
         gross = Decimal(str(settlement.get("gross") or "0"))
         withholding = Decimal(str(settlement.get("withholding") or "0"))
+        wht = Decimal(str(settlement.get("wht") or "0"))
         custody = Decimal(str(settlement.get("custody") or "0"))
         claims = Decimal(str(settlement.get("claims") or "0"))
         advances = Decimal(str(settlement.get("advances") or "0"))
         extras = Decimal(str(settlement.get("extras") or "0"))
         net_paid = Decimal(str(settlement.get("net_paid") or "0"))
-        net_computed = gross - withholding - custody - claims - advances - extras
+        net_computed = gross - wht - withholding - custody - claims - advances - extras
         rows.append(
             {
                 "owner_id": owner_id,
@@ -12659,6 +12661,7 @@ def owner_profitability_report(company, date_from, date_to, branch=None) -> dict
                 "settled_gross": _money(gross),
                 "commission_total": _money(Decimal(str(settlement.get("commission") or "0"))),
                 "withholding": _money(withholding),
+                "wht": _money(wht),
                 "custody": _money(custody),
                 "claims": _money(claims),
                 "advances": _money(advances),
@@ -12678,6 +12681,7 @@ def owner_profitability_report(company, date_from, date_to, branch=None) -> dict
         "settled_gross",
         "commission_total",
         "withholding",
+        "wht",
         "custody",
         "claims",
         "advances",

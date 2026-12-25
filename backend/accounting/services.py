@@ -565,19 +565,27 @@ def seed_default_chart(company: Company):
         if notes_account is not None:
             settings_row.notes_receivable_account = notes_account
             settings_row.save(update_fields=["notes_receivable_account"])
-    # ضريبة المدخلات (2100) والخصم من المنبع (2130) مربوطتان افتراضيًا:
-    # أول شهادة باطن بضريبة في شركة جديدة كانت تُرفض «حساب ضريبة القيمة
-    # المضافة على المدخلات غير مربوط»، وأول مستند تسوية خصم منبع كذلك —
-    # العملية الأولى تقف لحد ما حد يربط الحسابين يدويًا. الربط يُكتب فقط
-    # إن كان الحقل فارغًا، فلا يمسّ ربطًا اختاره المستخدم.
-    default_links = {"input_vat_account": INPUT_VAT_CODE, "withholding_tax_account": WHT_PAYABLE_CODE}
+    # الربط الافتراضي عند بذر الدليل: ضريبة المدخلات (2100) والخصم من المنبع
+    # (2130) — أول شهادة باطن بضريبة أو أول تسوية خصم منبع في شركة جديدة كانت
+    # تُرفض «الحساب غير مربوط» — واحتجازات تسوية صاحب العربية (خصم المنبع ١٪،
+    # والتأمين، والادخار) مربوطة بحساباتها القياسية. الربط صريح لا كود محفور
+    # في خدمة التسوية، فلا تُحاسَب شركة على حساب لم تختره، ويُكتب الحقل فقط
+    # إن كان فارغًا فلا يُلمس ربط اختاره المستخدم.
+    default_links = {
+        "input_vat_account": INPUT_VAT_CODE,
+        "withholding_tax_account": WHT_PAYABLE_CODE,
+        "owner_wht_account": "2130",
+        "owner_insurance_account": "2320",
+        "owner_savings_account": "2321",
+    }
     linked_fields = []
     for field, code in default_links.items():
-        if getattr(settings_row, f"{field}_id") is None:
-            default_account = ChartOfAccount.objects.filter(company=company, code=code).first()
-            if default_account is not None:
-                setattr(settings_row, field, default_account)
-                linked_fields.append(field)
+        if getattr(settings_row, f"{field}_id") is not None:
+            continue
+        default_account = ChartOfAccount.objects.filter(company=company, code=code).first()
+        if default_account is not None:
+            setattr(settings_row, field, default_account)
+            linked_fields.append(field)
     if linked_fields:
         settings_row.save(update_fields=linked_fields)
     # خريطة الزكاة تُبذر بعد الدليل: لا تُبذر إلا إذا كان الدليل مطابقًا
@@ -721,6 +729,9 @@ ACCOUNT_SETTING_LABELS = {
     "unbilled_receivable_account": "الذمم غير المفوترة",
     "transport_cost_account": "تكلفة النقل",
     "owner_payable_account": "مستحق صاحب العربية",
+    "owner_wht_account": "خصم منبع أصحاب العربيات",
+    "owner_insurance_account": "تأمين أصحاب العربيات المحتجَز",
+    "owner_savings_account": "ادخار أصحاب العربيات المحتجَز",
     "accrued_expense_account": "المصروفات المستحقة",
     "lc_margin_account": "هامش الاعتماد المستندي",
     "export_cost_account": "مصروفات التصدير",

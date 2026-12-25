@@ -35,6 +35,24 @@ MODULE_META = {
             "path": "/logistics/trip-profitability",
             "icon": "chart",
         },
+        {
+            "key": "waybill_profit",
+            "label_ar": "ربح البوليصة",
+            "path": "/logistics/waybill-profit",
+            "icon": "chart",
+        },
+        {
+            "key": "owners_aging",
+            "label_ar": "أعمار أصحاب العربيات",
+            "path": "/logistics/owners-aging",
+            "icon": "chart",
+        },
+        {
+            "key": "shipper_collections",
+            "label_ar": "تحصيلات الشاحنين",
+            "path": "/logistics/shipper-collections",
+            "icon": "wallet",
+        },
         {"key": "logistics_reports", "label_ar": "تقارير النقل", "path": "/logistics/reports", "icon": "chart"},
     ],
 }

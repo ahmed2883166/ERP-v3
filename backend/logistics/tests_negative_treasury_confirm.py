@@ -68,3 +68,22 @@ class NegativeTreasuryConfirmOnDeliveryTests(LogisticsBase):
         waybill_id = self._delivery_with_owner_expense()
         resp = self._deliver(waybill_id)
         self.assertEqual(resp.status_code, 409, resp.content)
+
+    def test_text_false_in_body_is_not_a_confirmation(self):
+        """النص "false" ليس تأكيدًا — bool("false") كانت تفتح الصرف السالب."""
+        waybill_id = self._delivery_with_owner_expense()
+        resp = self.client.post(
+            f"/api/logistics/waybills/{waybill_id}/deliver/",
+            {"treasury_account": self._empty_treasury().pk, "confirm_negative_treasury": "false"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 409, resp.content)
+
+    def test_text_true_in_body_is_a_confirmation(self):
+        waybill_id = self._delivery_with_owner_expense()
+        resp = self.client.post(
+            f"/api/logistics/waybills/{waybill_id}/deliver/",
+            {"treasury_account": self._empty_treasury().pk, "confirm_negative_treasury": "true"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)

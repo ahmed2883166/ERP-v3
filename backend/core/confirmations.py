@@ -15,6 +15,32 @@ _confirm_negative_treasury = contextvars.ContextVar("confirm_negative_treasury",
 _confirm_budget_overrun = contextvars.ContextVar("confirm_budget_overrun", default=False)
 
 _TRUE_VALUES = {"1", "true", "yes"}
+_FALSE_VALUES = {"0", "false", "no"}
+
+
+def coerce_confirm_flag(value):
+    """تأكيد صريح قادم من الطلب: True / False / None.
+
+    None = «لم يُرسل» فيُقرأ تأكيد الطلب نفسه (ترويسة أو حقل) من الوسيط.
+    النص "false" ليس تأكيدًا: `bool("false")` تساوي True، فكان نص "false"
+    يفتح بوابة الخزينة السالبة في كل مسار يمرّر القيمة الخام من الطلب
+    (L-027) — ومنها تسليم البوليصة وترحيل قيد مسودة. والقيمة غير المعروفة
+    لا تأكيد، فيبقى الحاجز قائمًا بدل أن يُفتح بنص غامض.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    if text in _TRUE_VALUES:
+        return True
+    if text in _FALSE_VALUES:
+        return False
+    return False
 
 
 def negative_treasury_confirmed() -> bool:

@@ -15,7 +15,7 @@ from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee
 from medical.models import Patient, Visit
-from medical.services import create_visit_invoice, post_visit_invoice
+from medical.services import create_visit_invoice, post_visit_invoice, submit_insurance_claim
 from modules.services import activate_core_modules
 from permissions.services import assign_role, seed_default_roles
 from reports.services import medical_receivables_aging
@@ -89,3 +89,25 @@ class MedicalReceivablesAgingTests(TestCase):
         report = medical_receivables_aging(self.company, datetime.date(2026, 5, 31))
         self.assertEqual(Decimal(report["total"]), Decimal("0.00"))
         self.assertEqual(report["patients"], [])
+
+    def test_insurance_ages_from_claim_submission_not_invoice_date(self):
+        """M-086: ذمة شركة التأمين تبدأ من تقديم المطالبة لا من تاريخ الفاتورة."""
+        invoice = self._posted_invoice(datetime.date(2026, 2, 3))
+        submit_insurance_claim(
+            invoice.pk, company=self.company, actor=self.user, submitted_date=datetime.date(2026, 12, 1)
+        )
+        report = medical_receivables_aging(self.company, datetime.date(2026, 12, 31))
+        self.assertEqual(Decimal(report["buckets"]["1_30"]), Decimal("400.00"))
+        self.assertEqual(Decimal(report["pending_claims"]), Decimal("0.00"))
+        self.assertEqual(Decimal(report["insurers"][0]["overdue"]), Decimal("400.00"))
+        self.assertEqual(Decimal(report["buckets"]["over_90"]), Decimal("100.00"))
+        self.assertEqual(Decimal(report["insurance_total"]), gl_balance(self.company, "1120"))
+
+    def test_unclaimed_insurance_is_not_overdue_but_stays_in_aging(self):
+        """M-086: مطالبة لم تُقدَّم ليست متأخرة، لكنها تبقى في 1120 وفي الأعمار."""
+        self._posted_invoice(datetime.date(2026, 2, 3))
+        report = medical_receivables_aging(self.company, datetime.date(2026, 12, 31))
+        self.assertEqual(Decimal(report["pending_claims"]), Decimal("400.00"))
+        self.assertEqual(Decimal(report["insurers"][0]["overdue"]), Decimal("0.00"))
+        self.assertEqual(Decimal(report["buckets"]["over_90"]), Decimal("500.00"))
+        self.assertEqual(Decimal(report["insurance_total"]), gl_balance(self.company, "1120"))

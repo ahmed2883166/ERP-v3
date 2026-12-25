@@ -6073,10 +6073,14 @@ def create_customer_receipt(
     confirm_negative_treasury=None,
     manual_allocations=False,
     idempotency_key="",
+    refuse_above_outstanding=False,
 ) -> CustomerReceipt:
     """إيصال تحصيل: قبض خزينة مقابل ذمم العميل (حساب 1100).
 
-    يُرفض التحصيل الزائد عن المستحق. allocations اختياري:
+    الزائد عن المستحق يُسجَّل دفعة مقدمة بتنبيه (`excess_warning`) — إلا حين
+    يمرّ النداء من تحصيل شيك (`refuse_above_outstanding=True`): الشيك
+    يُخصَّص على فواتير محددة، فمبلغ أكبر من إجمالي المستحق ليس دفعة مقدمة بل
+    شيك مسجَّل بأكثر مما يُحصَّل، فيبقى الرفض هناك. allocations اختياري:
     [{invoice, amount, amount_fc?}] — تخصيص مخزَّن على فواتير محددة
     (مجموعه يساوي مبلغ الإيصال)؛ بدونه يبقى الإيصال على مستوى
     العميل ويُوزَّع FIFO للعرض فقط كما كان، وبلا فرق عملة محقق لأن
@@ -6184,6 +6188,14 @@ def create_customer_receipt(
     if not manual_allocations and outstanding > 0:
         guard_amount = settled_total if checked_allocations else amount
         if guard_amount > outstanding:
+            if refuse_above_outstanding:
+                # تحصيل شيك: الشيك مخصَّص على فواتير، فالمبلغ الأكبر من إجمالي
+                # المستحق خطأ تسجيل لا دفعة مقدمة — الرفض هنا هو الحارس القديم
+                # نفسه (نفس النص الذي تعتمد عليه الرسائل والتستات).
+                raise ValueError(
+                    f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding}). "
+                    f"المتبقي {outstanding} — لو دفعة مقدمة سجّلها من شاشة الدفعات المقدمة."
+                )
             # قرار ٢٥ كانون الأول ٢٠٢٦ (بعد قرار ١٩ كانون الأول: «العميل دفع
             # ومفيش فاتورة. لا توقفنى»): لا نردّ نقدًا استلمه المستخدم فعلًا.
             # الزائد عن المستحق يُسجَّل رصيدًا لصالح العميل (دفعة مقدمة)

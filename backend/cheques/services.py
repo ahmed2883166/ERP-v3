@@ -1245,6 +1245,9 @@ def clear_cheque(
                 created_by=user,
                 confirm_negative_treasury=confirm_negative_treasury,
                 manual_allocations=manual_allocations,
+                # تحصيل الشيك يخصّص على فواتير: مبلغ أكبر من إجمالي المستحق
+                # خطأ تسجيل يُرفض، لا دفعة مقدمة (بخلاف إيصال العميل).
+                refuse_above_outstanding=True,
             )
         if receipt is not None:
             cheque.clearance_receipt_id = receipt.pk

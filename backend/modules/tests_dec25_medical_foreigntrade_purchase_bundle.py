@@ -21,6 +21,14 @@ class PurchaseBundledWithActivityTests(TestCase):
         activate_activity(company, "medical")
         self.assertIn("purchasing", self._active_codes(company))
 
+    def test_medical_company_gets_no_retail_menus(self):
+        """حزمة المشتريات لا تجرّ شاشات التجزئة لعميل طبي."""
+        company = create_company_with_setup(name="عيادة بلا تجزئة")
+        activate_activity(company, "medical")
+        codes = self._active_codes(company)
+        self.assertIn("purchasing", codes)
+        self.assertNotIn("retail", codes)
+
     def test_foreigntrade_activity_opens_purchasing(self):
         company = create_company_with_setup(name="مستورد")
         activate_activity(company, "foreigntrade")

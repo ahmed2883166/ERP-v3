@@ -101,8 +101,14 @@ def _activate_with_deps(company, module, _seen=None, *, covered_by=None):
     _seen.add(module.code)
     for dep_code in module.dependencies:
         dep = Module.objects.filter(code=dep_code).first()
-        if dep is not None:
-            _activate_with_deps(company, dep, _seen, covered_by=covered_by)
+        if dep is None:
+            continue
+        # موديول حزمة لا يجرّ نشاطًا آخر معه: شراء الطبي/الخارجي يعتمد على
+        # موديول التجزئة (الأصناف)، وتفعيله كان يفتح شاشات التجزئة لعميل
+        # طبي — وهو ما لا يريده ولا يدفع مقابله.
+        if covered_by and dep.activity_id and dep.activity.code != covered_by:
+            continue
+        _activate_with_deps(company, dep, _seen, covered_by=covered_by)
     # موديولات الحزمة: ما يلزم النشاط ليعمل من أول يوم (بند ٢٩ — المطعم
     # لا يشتري مكوناته بلا مشتريات). تُفعَّل بترخيص النشاط نفسه.
     bundle_cover = covered_by or (module.activity.code if module.activity_id else None)

@@ -25,6 +25,7 @@ from purchasing.models import (
     PurchaseOrder,
     PurchaseReturn,
     PurchaseReturnLine,
+    SupplierAdvanceConsumption,
     SupplierPayment,
 )
 from purchasing.services import (
@@ -428,3 +429,78 @@ class FutureDocumentDateTests(PurchaseBase):
                 advance_date=future,
                 user=self.user,
             )
+
+
+class CashPurchaseWithAdvanceTests(PurchaseBase):
+    """سلفة متاحة على المورّد + فاتورة نقدية: السلفة تُستهلك والنقد يكمّل الباقي.
+
+    السلفة فلوس اتدفعت للمورّد قبل الفاتورة، فدفع الإجمالي نقدًا كمان يعني
+    دفعها مرتين. كان المبلغ المحسوب للإجمالي فيتجاوز التخصيص المتبقي وترفض
+    الدفعة فترجع الفاتورة كلها.
+    """
+
+    def _advance(self, amount="1000"):
+        create_supplier_advance(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            treasury_account=self.cash,
+            amount=D(amount),
+            user=self.user,
+        )
+
+    def test_advance_is_consumed_and_cash_pays_only_the_remainder(self):
+        self._advance("1000")
+        invoice = self._invoice(
+            quantity="20",
+            unit_cost="100",
+            payment_method=PurchaseInvoice.PaymentMethod.CASH,
+            treasury_account=self.cash,
+        )
+        post_purchase_invoice(invoice, user=self.user)
+
+        # السلفة استُهلكت على الفاتورة، والنقد دفع الباقي فقط (2000 − 1000).
+        consumption = SupplierAdvanceConsumption.objects.get(invoice=invoice)
+        self.assertEqual(consumption.amount, D("1000.00"))
+        payment = SupplierPayment.objects.get(company=self.company, supplier=self.supplier)
+        self.assertEqual(payment.amount, D("1000.00"))
+        self.assertEqual(payment.status, SupplierPayment.Status.POSTED)
+        # الذمة أُقفلت بالكامل: لا مستحق متبقٍ على المورّد.
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), D("0.00"))
+        self.assertEqual(gl(self.company, "2000"), D("0.00"))
+        # الخزينة: 20,000 تمويل − 1,000 سلفة − 1,000 نقد = 18,000.
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, D("18000.00"))
+
+    def test_advance_covering_the_whole_invoice_posts_without_cash_payment(self):
+        self._advance("1000")
+        invoice = self._invoice(
+            quantity="5",
+            unit_cost="100",
+            payment_method=PurchaseInvoice.PaymentMethod.CASH,
+            treasury_account=self.cash,
+        )
+        post_purchase_invoice(invoice, user=self.user)
+
+        invoice.refresh_from_db()
+        self.assertEqual(invoice.status, PurchaseInvoice.Status.POSTED)
+        # لا دفعة نقدية: السلفة غطّت الفاتورة كلها.
+        self.assertFalse(SupplierPayment.objects.filter(company=self.company, supplier=self.supplier).exists())
+        consumption = SupplierAdvanceConsumption.objects.get(invoice=invoice)
+        self.assertEqual(consumption.amount, D("500.00"))
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), D("0.00"))
+        # الخزينة: 20,000 − 1,000 سلفة فقط.
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance, D("19000.00"))
+
+    def test_cash_purchase_without_advance_still_pays_in_full(self):
+        invoice = self._invoice(
+            quantity="20",
+            unit_cost="100",
+            payment_method=PurchaseInvoice.PaymentMethod.CASH,
+            treasury_account=self.cash,
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        payment = SupplierPayment.objects.get(company=self.company, supplier=self.supplier)
+        self.assertEqual(payment.amount, D("2000.00"))
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), D("0.00"))

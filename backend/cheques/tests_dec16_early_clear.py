@@ -93,3 +93,27 @@ class IncomingChequeEarlyClearTests(TestCase):
             format="json",
         )
         self.assertEqual(res.status_code, 400, res.content)
+
+    def test_text_false_never_confirms_early_collection(self):
+        """النص "false" ليس تأكيدًا — bool("false") كانت تفتح التحصيل المبكر."""
+        for raw in ("false", " FALSE ", "0", "no"):
+            cheque = self._received("EARLY-TXT-" + raw.strip().upper())
+            res = self.client.post(
+                f"{BASE}{cheque.pk}/clear/",
+                {"clear_date": "2026-01-15", "confirm_early_collection": raw},
+                format="json",
+            )
+            self.assertEqual(res.status_code, 409, (raw, res.content))
+            cheque.refresh_from_db()
+            self.assertNotEqual(cheque.status, Cheque.Status.CLEARED, raw)
+
+    def test_text_true_confirms_early_collection(self):
+        cheque = self._received("EARLY-TXT-TRUE")
+        res = self.client.post(
+            f"{BASE}{cheque.pk}/clear/",
+            {"clear_date": "2026-01-15", "confirm_early_collection": "true"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200, res.content)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.status, Cheque.Status.CLEARED)

@@ -3,6 +3,7 @@ from decimal import Decimal
 from django.db import transaction
 from rest_framework import serializers
 
+from core.confirmations import coerce_confirm_flag
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from .models import Customer, PaymentTerm, Supplier
@@ -114,7 +115,7 @@ class CustomerSerializer(
         if not company or not name:
             return attrs
         raw = getattr(self, "initial_data", {}) or {}
-        confirmed = bool(attrs.pop("confirm_duplicate_name", False)) or str(
+        confirmed = coerce_confirm_flag(attrs.pop("confirm_duplicate_name", None)) is True or str(
             raw.get("confirm_duplicate_name", "")
         ).lower() in ("1", "true", "yes")
         if confirmed:
@@ -248,7 +249,7 @@ class SupplierSerializer(
         if not company or not name:
             return attrs
         raw = getattr(self, "initial_data", {}) or {}
-        confirmed = bool(attrs.pop("confirm_duplicate_name", False)) or str(
+        confirmed = coerce_confirm_flag(attrs.pop("confirm_duplicate_name", None)) is True or str(
             raw.get("confirm_duplicate_name", "")
         ).lower() in ("1", "true", "yes")
         if confirmed:

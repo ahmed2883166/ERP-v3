@@ -263,3 +263,27 @@ class SheetCumulativeTaxTests(TestCase):
         self.assertEqual(TreasuryTransaction.objects.count(), before)
         application.refresh_from_db()
         self.assertEqual(application.status, "applied")
+
+    def test_api_text_false_does_not_confirm_tax_correction(self):
+        """النص "false" ليس تأكيدًا لتصحيح الضريبة — bool("false") كانت تفتحه."""
+        from rest_framework.test import APIClient
+
+        first = self._apply("SC-API-A")
+        second = self._apply("SC-API-B")
+        self._pay(first)
+
+        client = APIClient()
+        client.force_authenticate(user=self.hr)
+        url = f"/api/hr/payroll-components/applications/{second.pk}/pay/"
+        payload = {"treasury_account": self.cash.pk, "confirm_tax_correction": "false"}
+        before = TreasuryTransaction.objects.count()
+        resp = client.post(url, payload, format="json")
+        self.assertNotEqual(resp.status_code, 200, resp.content)
+        second.refresh_from_db()
+        self.assertEqual(second.status, "applied", 'الصرف مضى بنص "false"')
+        self.assertEqual(TreasuryTransaction.objects.count(), before, "حركة خزينة اتسجلت بلا تأكيد حقيقي")
+
+        resp = client.post(url, {**payload, "confirm_tax_correction": "true"}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        second.refresh_from_db()
+        self.assertEqual(second.status, "paid")

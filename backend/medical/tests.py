@@ -105,7 +105,9 @@ class MedicalBase(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         return resp.data
 
-    def _make_appointment(self, patient_id=None, doctor_id=None, when="2026-12-25T10:00:00Z", duration="30"):
+    def _make_appointment(self, patient_id=None, doctor_id=None, when=None, duration="30"):
+        # التاريخ نسبي من ساعة البرنامج: موعد بيوم ماضٍ يرفضه حارس M-079
+        when = when or f"{self.today}T10:00:00Z"
         resp = self.client.post(
             "/api/medical/appointments/",
             {
@@ -263,7 +265,7 @@ class PatientTests(MedicalBase):
 
 class AppointmentTests(MedicalBase):
     def test_double_booking_same_doctor_refused(self):
-        self._make_appointment(when="2026-12-25T10:00:00Z")
+        self._make_appointment(when=f"{self.today}T10:00:00Z")
         resp = self.client.post(
             "/api/medical/appointments/",
             {
@@ -277,7 +279,7 @@ class AppointmentTests(MedicalBase):
         self.assertEqual(resp.status_code, 400, resp.content)
 
     def test_adjacent_slot_allowed(self):
-        self._make_appointment(when="2026-12-25T10:00:00Z")
+        self._make_appointment(when=f"{self.today}T10:00:00Z")
         resp = self.client.post(
             "/api/medical/appointments/",
             {
@@ -293,7 +295,7 @@ class AppointmentTests(MedicalBase):
     def test_same_slot_different_doctor_allowed(self):
         # M-079: نفس المريض في نفس الفترة مرفوض (حجز مزدوج) — الاختبار
         # لمريض آخر عند طبيب آخر في نفس الفترة.
-        self._make_appointment(when="2026-12-25T10:00:00Z")
+        self._make_appointment(when=f"{self.today}T10:00:00Z")
         other_patient = self._make_patient(coverage="0", insurance="")
         resp = self.client.post(
             "/api/medical/appointments/",
@@ -308,7 +310,7 @@ class AppointmentTests(MedicalBase):
         self.assertEqual(resp.status_code, 201, resp.content)
 
     def test_cancelled_appointment_frees_slot(self):
-        appt = self._make_appointment(when="2026-12-25T10:00:00Z")
+        appt = self._make_appointment(when=f"{self.today}T10:00:00Z")
         resp = self.client.post(f"/api/medical/appointments/{appt['id']}/cancel/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         resp = self.client.post(

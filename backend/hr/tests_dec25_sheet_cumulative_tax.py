@@ -71,6 +71,15 @@ class SheetCumulativeTaxTests(TestCase):
     def setUpTestData(cls):
         cls.company, cls.branch, cls.admin, cls.roles = make_company()
         cls.hr = make_user(cls.company, cls.branch, "hr_sheet_cum", "hr", cls.roles)
+        # الصرف عبر الـAPI يمرّ على صلاحية treasury:post: بلاها الطلب يرجع 403
+        # قبل أن يصل إلى منطق علم التأكيد، فيقيس التست الصلاحية لا العلم —
+        # ونصفه الأول (بـ"false") كان ينجح للسبب الغلط.
+        from permissions.models import Permission, RolePermission
+
+        RolePermission.objects.get_or_create(
+            role=cls.roles["hr"],
+            permission=Permission.objects.get(module__code="treasury", action="post"),
+        )
 
     def setUp(self):
         from hr.models import Employee

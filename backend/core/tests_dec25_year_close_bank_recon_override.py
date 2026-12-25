@@ -9,7 +9,7 @@ import datetime
 from decimal import Decimal
 
 from accounting.closing import close_fiscal_year, pre_close_check
-from accounting.services import get_account, get_or_create_account, post_journal
+from accounting.services import get_or_create_account, post_journal
 from audit.models import AuditLog
 from core.models import FiscalYear
 from core.services import create_company_with_setup
@@ -40,8 +40,8 @@ class YearCloseBankReconOverrideTests(TestCase):
             entry_date=cls.fy.start_date + datetime.timedelta(days=10),
             description="مصروف إيجار",
             lines=[
-                {"account": get_account(cls.company, "6300"), "debit": D("1000"), "credit": D("0")},
-                {"account": get_account(cls.company, "1000"), "debit": D("0"), "credit": D("1000")},
+                {"account": get_or_create_account(cls.company, "6300"), "debit": D("1000"), "credit": D("0")},
+                {"account": get_or_create_account(cls.company, "1000"), "debit": D("0"), "credit": D("1000")},
             ],
             source_type="manual",
             source_id="1",

@@ -1,0 +1,27 @@
+"""بند ٢٠ — شراء الطبي والخارجي يفتح بترخيص النشاط نفسه لا بترخيص زيادة.
+
+المشتريات كانت موديول نشاط مستقل، فعميل بترخيص «طبي» فقط لا يقدر يشتري
+مستلزماته، و«استيراد وتصدير» لا يقدر يشتري بضاعته. القرار: المشتريات حزمة
+مع النشاط (نفس مبدأ المطعم — بند ٢٩).
+"""
+
+from django.test import TestCase
+
+from core.services import create_company_with_setup
+from modules.models import CompanyModule
+from modules.services import activate_activity
+
+
+class PurchaseBundledWithActivityTests(TestCase):
+    def _active_codes(self, company):
+        return set(CompanyModule.objects.filter(company=company, is_active=True).values_list("module__code", flat=True))
+
+    def test_medical_activity_opens_purchasing(self):
+        company = create_company_with_setup(name="عيادة")
+        activate_activity(company, "medical")
+        self.assertIn("purchasing", self._active_codes(company))
+
+    def test_foreigntrade_activity_opens_purchasing(self):
+        company = create_company_with_setup(name="مستورد")
+        activate_activity(company, "foreigntrade")
+        self.assertIn("purchasing", self._active_codes(company))

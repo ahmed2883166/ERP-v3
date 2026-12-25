@@ -7,6 +7,10 @@ MODULE_META = {
     "version": "1.0.0",
     "is_core": False,
     "dependencies": ["accounting", "treasury"],
+    # بند ٢٠: المشتريات حزمة مع النشاط — الطبي يشتري مستلزماته والخارجي
+    # يشتري بضاعته، فالمشتريات تُفتح بترخيص النشاط نفسه لا بترخيص زيادة
+    # (نفس مبدأ المطعم: بند ٢٩).
+    "bundled_modules": ["purchasing"],
     "description_ar": "المرضى والمواعيد والزيارات والروشتات والفحوصات وفواتير الزيارات ومطالبات التأمين.",
     "menus": [
         {"key": "doctors", "label_ar": "الأطباء", "path": "/medical/doctors", "icon": "stethoscope"},

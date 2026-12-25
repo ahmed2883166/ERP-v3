@@ -121,7 +121,7 @@ class ClosedAppointmentEditTests(MedicalBase):
         other = self._make_patient()
         resp = self.client.patch(
             f"/api/medical/appointments/{appt['id']}/",
-            {"patient": other["id"], "doctor": self.doctor2.pk, "appointment_date": "2026-12-09T11:00:00Z"},
+            {"patient": other["id"], "doctor": self.doctor2.pk, "appointment_date": f"{self.today}T11:00:00Z"},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
@@ -134,7 +134,7 @@ class ClosedAppointmentEditTests(MedicalBase):
         self._close(appt["id"], "cancel")
         resp = self.client.patch(
             f"/api/medical/appointments/{appt['id']}/",
-            {"appointment_date": "2026-12-10T09:00:00Z"},
+            {"appointment_date": f"{self.today}T09:00:00Z"},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)

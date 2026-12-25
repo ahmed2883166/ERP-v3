@@ -269,7 +269,7 @@ class AppointmentTests(MedicalBase):
             {
                 "patient": self.patient["id"],
                 "doctor": self.doctor.pk,
-                "appointment_date": "2026-12-25T10:15:00Z",
+                "appointment_date": f"{self.today}T10:15:00Z",
                 "duration_minutes": "30",
             },
             format="json",
@@ -283,7 +283,7 @@ class AppointmentTests(MedicalBase):
             {
                 "patient": self.patient["id"],
                 "doctor": self.doctor.pk,
-                "appointment_date": "2026-12-25T10:30:00Z",
+                "appointment_date": f"{self.today}T10:30:00Z",
                 "duration_minutes": "30",
             },
             format="json",
@@ -300,7 +300,7 @@ class AppointmentTests(MedicalBase):
             {
                 "patient": other_patient["id"],
                 "doctor": self.doctor2.pk,
-                "appointment_date": "2026-12-25T10:00:00Z",
+                "appointment_date": f"{self.today}T10:00:00Z",
                 "duration_minutes": "30",
             },
             format="json",
@@ -316,7 +316,7 @@ class AppointmentTests(MedicalBase):
             {
                 "patient": self.patient["id"],
                 "doctor": self.doctor.pk,
-                "appointment_date": "2026-12-25T10:00:00Z",
+                "appointment_date": f"{self.today}T10:00:00Z",
                 "duration_minutes": "30",
             },
             format="json",

@@ -3593,6 +3593,18 @@ class SalesInvoiceReasonSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     )
 
 
+class SalesInvoiceReverseSerializer(SalesInvoiceReasonSerializer):
+    """عكس فاتورة: السبب + تاريخ قيد العكس الاختياري.
+
+    الـView كان يقرأ `entry_date` من `request.data` مباشرة، والمدقق قبله
+    كان يرفضه كحقل غير معروف (400) — فلا يمكن عكس فاتورة بتاريخ داخل
+    شهرها لو اليوم في شهر آخر، فيقع العكس في الشهر الغلط أو يُرفض لأن
+    شهر الفاتورة مقفل إقراره.
+    """
+
+    entry_date = serializers.DateField(required=False, allow_null=True)
+
+
 class SalesInvoicePostSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """ترحيل فاتورة بيع: تجاوز حد الائتمان Boolean صريح، ومخزن/موقع الصرف.
 

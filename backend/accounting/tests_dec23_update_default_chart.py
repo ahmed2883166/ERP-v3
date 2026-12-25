@@ -8,10 +8,12 @@
 from io import StringIO
 
 from django.core.management import CommandError, call_command
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from accounting.models import ChartOfAccount
-from accounting.services import seed_default_chart
+from accounting.services import accounting_settings, seed_default_chart
 from assets.models import AssetCategory
 from assets.services import DEFAULT_CATEGORIES, inherited_asset_accounts
 from retail.tests import make_company
@@ -211,6 +213,78 @@ class UpdateDefaultChartTests(TestCase):
         self.assertEqual(accounts["depreciation_expense_account"].code, "6400")
         self.assertEqual(accounts["accumulated_depreciation_account"].code, "1410")
         self.assertEqual(accounts["asset_account"].code, "1400")
+
+    def test_old_chart_previews_then_links_the_two_missing_leave_accounts(self):
+        settings = accounting_settings(self.company)
+        settings.leave_provision_account = None
+        settings.leave_provision_expense_account = None
+        settings.notes_receivable_account = None
+        settings.save(
+            update_fields=[
+                "leave_provision_account",
+                "leave_provision_expense_account",
+                "notes_receivable_account",
+            ]
+        )
+        codes = {"2125", "6215"}
+        ChartOfAccount.objects.filter(company=self.company, code__in=codes).delete()
+        args = ("--company", str(self.company.pk))
+
+        with CaptureQueriesContext(connection) as queries:
+            output = _run(*args)
+        self._assert_no_writes(queries)
+        self.assertIn("مخصص الإجازات (الالتزام) ← 2125", output)
+        self.assertIn("مصروف مخصص الإجازات (تقديري) ← 6215", output)
+        self.assertFalse(ChartOfAccount.objects.filter(company=self.company, code__in=codes).exists())
+
+        _run(*args, "--apply")
+        settings.refresh_from_db()
+        self.assertEqual(settings.leave_provision_account.code, "2125")
+        self.assertEqual(settings.leave_provision_expense_account.code, "6215")
+        self.assertIsNone(settings.notes_receivable_account_id)
+
+        with CaptureQueriesContext(connection) as queries:
+            output = _run(*args, "--apply")
+        self._assert_no_writes(queries)
+        self.assertIn("لا شيء يحتاج تحديثًا", output)
+
+    def _assert_no_writes(self, queries):
+        writes = [q["sql"] for q in queries if q["sql"].lstrip().upper().startswith(("UPDATE", "INSERT", "DELETE"))]
+        self.assertEqual(writes, [])
+
+    def test_link_only_update_fills_expense_without_overwriting_manual_liability_or_margin(self):
+        from assets.services import seed_asset_categories
+
+        seed_asset_categories(self.company)
+        settings = accounting_settings(self.company)
+        liability = ChartOfAccount.objects.get(company=self.company, code="2120")
+        margin = ChartOfAccount.objects.get(company=self.company, code="1300")
+        settings.leave_provision_account = liability
+        settings.leave_provision_expense_account = None
+        settings.lc_margin_account = margin
+        settings.save(update_fields=["leave_provision_account", "leave_provision_expense_account", "lc_margin_account"])
+        args = ("--company", str(self.company.pk))
+
+        self.assertIn("مصروف مخصص الإجازات (تقديري) ← 6215", _run(*args))
+        self.assertIn("روابط منشأة: 1", _run(*args, "--apply"))
+        settings.refresh_from_db()
+        self.assertEqual(settings.leave_provision_account_id, liability.pk)
+        self.assertEqual(settings.leave_provision_expense_account.code, "6215")
+        self.assertEqual(settings.lc_margin_account_id, margin.pk)
+
+    def test_existing_custom_account_with_the_default_code_is_not_repurposed(self):
+        settings = accounting_settings(self.company)
+        settings.leave_provision_account = None
+        settings.save(update_fields=["leave_provision_account"])
+        ChartOfAccount.objects.filter(company=self.company, code="2125").update(name_ar="مخصص ضمان العقود")
+        args = ("--company", str(self.company.pk))
+
+        for flags in ((), ("--apply",)):
+            output = _run(*args, *flags)
+            self.assertIn("اربطه يدويًا", output)
+            self.assertNotIn("مخصص الإجازات (الالتزام) ← 2125", output)
+        settings.refresh_from_db()
+        self.assertIsNone(settings.leave_provision_account_id)
 
     # ---------- المدخلات ----------
     def test_unknown_company_is_rejected(self):

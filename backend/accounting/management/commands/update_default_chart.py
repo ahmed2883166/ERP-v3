@@ -8,9 +8,10 @@
 
 ما يفعله الأمر — ولا شيء غيره:
 
-1. ``seed_default_chart(company)``: يضيف الحسابات الغائبة فقط (idempotent).
+1. يضيف الحسابات الغائبة من قالب الدليل فقط.
 2. ``seed_asset_categories(company)``: ينشئ فئات الأصول السبع الغائبة فقط.
 3. يربط كل حقل حساب ناقص في الفئة بالحساب القياسي الذي صار موجودًا.
+4. يربط حقلي مخصص الإجازات الفارغين بحسابيهما القياسيين فقط.
 
 ما لا يفعله: لا يحذف حسابًا، ولا يغيّر اسمًا أو كودًا، ولا يمسّ ربطًا اختاره
 المستخدم بنفسه، ولا يكتب على فئة ترث حسابها من فئة أعلى (الربط الموروث
@@ -28,8 +29,13 @@
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from accounting.models import ChartOfAccount
-from accounting.services import DEFAULT_CHART, seed_default_chart
+from accounting.models import AccountingSettings, ChartOfAccount
+from accounting.services import (
+    ACCOUNT_SETTING_LABELS,
+    DEFAULT_CHART,
+    LEAVE_PROVISION_DEFAULT_CODES,
+    seed_missing_chart_accounts,
+)
 from assets.models import AssetCategory
 from assets.services import (
     ASSET_ACCOUNT_FIELDS,
@@ -40,6 +46,28 @@ from assets.services import (
     seed_asset_categories,
 )
 from core.models import Company
+
+
+def _leave_provision_links(company, added_codes=()):
+    """Use one eligibility check for the preview and the actual links."""
+    default_codes = LEAVE_PROVISION_DEFAULT_CODES
+    settings = AccountingSettings.objects.filter(company=company).first()
+    candidates = ChartOfAccount.objects.filter(company=company, code__in=default_codes.values())
+    accounts = {account.code: account for account in candidates}
+    template = {code: (name, kind) for code, name, kind in DEFAULT_CHART if code in default_codes.values()}
+    links, skipped, kept = [], [], 0
+    for field, code in default_codes.items():
+        if settings is not None and getattr(settings, f"{field}_id") is not None:
+            kept += 1
+            continue
+        account = accounts.get(code)
+        if account is not None and account.is_active and (account.name_ar, account.kind) == template[code]:
+            links.append((field, code, account.pk))
+        elif account is None and code in added_codes:
+            links.append((field, code, None))
+        else:
+            skipped.append((field, code))
+    return links, skipped, kept
 
 
 def build_plan(company):
@@ -84,11 +112,14 @@ def build_plan(company):
                 continue
             links.append((category.code, field, account_code))
 
+    settings_links, settings_skipped, settings_kept = _leave_provision_links(company, added_codes)
     return {
         "accounts_to_add": accounts_to_add,
         "categories_to_create": categories_to_create,
         "links": links,
-        "kept_manual": kept_manual,
+        "settings_links": settings_links,
+        "settings_skipped": settings_skipped,
+        "kept_manual": kept_manual + settings_kept,
         "inherited_kept": inherited_kept,
         "missing_standard": missing_standard,
     }
@@ -101,7 +132,7 @@ def apply_plan(company):
         # unique_together (company, code) فيرد أحدهما 500.
         Company.objects.select_for_update().filter(pk=company.pk).first()
         before = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
-        seed_default_chart(company)
+        seed_missing_chart_accounts(company, before)
         seed_asset_categories(company)
         after = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
 
@@ -131,17 +162,30 @@ def apply_plan(company):
                 linked.append((category.code, field, account.code))
             if changed_fields:
                 category.save(update_fields=changed_fields)
+        settings_links, settings_skipped, _settings_kept = _leave_provision_links(company)
+        settings_linked = []
+        if settings_links:
+            settings, _created = AccountingSettings.objects.get_or_create(company=company)
+            for field, code, account_id in settings_links:
+                # Recheck NULL at write time so a concurrent manual choice wins.
+                changed = AccountingSettings.objects.filter(pk=settings.pk, **{f"{field}__isnull": True}).update(
+                    **{f"{field}_id": account_id}
+                )
+                if changed:
+                    settings_linked.append((field, code))
     return {
         "accounts_added": sorted(after - before),
         "links": linked,
         "skipped": skipped,
+        "settings_links": settings_linked,
+        "settings_skipped": settings_skipped,
     }
 
 
 class Command(BaseCommand):
     help = (
         "يضيف الحسابات الافتراضية الغائبة للشركات القائمة ويربط فئات الأصول "
-        "بالحسابات القياسية — بلا حذف وبلا تغيير لربط يدوي. الافتراضي معاينة."
+        "وحقول مخصص الإجازات الفارغة بالحسابات القياسية — بلا تغيير لربط يدوي. الافتراضي معاينة."
     )
 
     def add_arguments(self, parser):
@@ -190,31 +234,45 @@ class Command(BaseCommand):
                     f"  حسابات قياسية غير موجودة ولن تُربط ({len(plan['missing_standard'])}): "
                     + "، ".join(f"{code}.{field}" for code, field in plan["missing_standard"])
                 )
+            if plan["settings_links"]:
+                self.stdout.write("  روابط مخصص الإجازات التي ستُنشأ:")
+                for field, account_code, _account_id in plan["settings_links"]:
+                    self.stdout.write(f"    {ACCOUNT_SETTING_LABELS[field]} ← {account_code}")
+            for field, code in plan["settings_skipped"]:
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"  {ACCOUNT_SETTING_LABELS[field]}: الحساب {code} غير نشط أو ليس الحساب القياسي؛ اربطه يدويًا."
+                    )
+                )
             # صيغة «العنوان: الرقم» — تتجنب خطأ مطابقة العدد والمعدود في العربية.
             kept_line = f"  متروك كما هو — روابط قائمة: {plan['kept_manual']}"
             if plan["inherited_kept"]:
                 kept_line += f"؛ روابط موروثة من فئة أعلى: {plan['inherited_kept']}"
             self.stdout.write(kept_line)
 
-            nothing_to_do = not (plan["accounts_to_add"] or plan["categories_to_create"] or plan["links"])
+            nothing_to_do = not (
+                plan["accounts_to_add"] or plan["categories_to_create"] or plan["links"] or plan["settings_links"]
+            )
             if nothing_to_do:
                 self.stdout.write(self.style.SUCCESS("  لا شيء يحتاج تحديثًا — الدليل والفئات مطابقون للقالب."))
                 totals["kept"] += plan["kept_manual"]
+                totals["skipped"] += len(plan["settings_skipped"])
                 continue
 
             if not apply:
                 totals["accounts"] += len(plan["accounts_to_add"])
                 totals["categories"] += len(plan["categories_to_create"])
-                totals["links"] += len(plan["links"])
+                totals["links"] += len(plan["links"]) + len(plan["settings_links"])
                 totals["kept"] += plan["kept_manual"]
                 continue
 
             result = apply_plan(company)
             added_codes = "، ".join(result["accounts_added"]) or "لا شيء"
+            links_created = len(result["links"]) + len(result["settings_links"])
             self.stdout.write(
                 self.style.SUCCESS(
                     f"  نُفِّذ — حسابات مضافة: {len(result['accounts_added'])} ({added_codes})؛"
-                    f" روابط منشأة: {len(result['links'])}."
+                    f" روابط منشأة: {links_created}."
                 )
             )
             if result["skipped"]:
@@ -224,8 +282,8 @@ class Command(BaseCommand):
                     )
                 )
             totals["accounts"] += len(result["accounts_added"])
-            totals["links"] += len(result["links"])
-            totals["skipped"] += len(result["skipped"])
+            totals["links"] += links_created
+            totals["skipped"] += len(result["skipped"]) + len(result["settings_skipped"])
             totals["kept"] += plan["kept_manual"]
 
         self.stdout.write("")

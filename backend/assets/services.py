@@ -3145,8 +3145,8 @@ def register_reconciliation(company, branch=None, as_of=None):
     from accounting.services import effective_journal_lines
 
     day = as_of or clock_today()
-    month_end = day.replace(day=calendar.monthrange(day.year, day.month)[1])
-    value_maps = _register_value_maps(company, day, month_end)
+    cutoff = as_of or day.replace(day=calendar.monthrange(day.year, day.month)[1])
+    value_maps = _register_value_maps(company, day, cutoff)
     system = standard_asset_accounts(company)
 
     assets = Asset.objects.filter(company=company).select_related("category")
@@ -3188,6 +3188,9 @@ def register_reconciliation(company, branch=None, as_of=None):
         # الدفتر يومها، واستبعاده من طرف السجل يفتح فرقًا وهميًا (بند ٣٠).
         if not _counted_at(asset, day):
             continue
+        # اقتناء لاحق لتاريخ المطابقة لا يدخل في رصيد السجل التاريخي.
+        if asset.acquisition_date and asset.acquisition_date > day:
+            continue
         key = category_group.get(asset.category_id)
         if key is None:
             continue
@@ -3199,7 +3202,7 @@ def register_reconciliation(company, branch=None, as_of=None):
     account_ids = {account_id for key in groups for account_id in key}
     ledger = {account_id: ZERO for account_id in account_ids}
     if account_ids:
-        lines = effective_journal_lines(company).filter(account_id__in=account_ids, entry__entry_date__lte=month_end)
+        lines = effective_journal_lines(company).filter(account_id__in=account_ids, entry__entry_date__lte=cutoff)
         if branch is not None:
             lines = lines.filter(branch=branch)
         for row in lines.values("account_id").annotate(debit=Sum("debit"), credit=Sum("credit")):

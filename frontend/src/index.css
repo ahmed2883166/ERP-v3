@@ -1552,6 +1552,18 @@ textarea:focus {
   flex-wrap: wrap;
 }
 
+.fiscal-year-reopen-dialog {
+  width: min(28rem, calc(100% - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+.fiscal-year-reopen-dialog::backdrop { background: rgba(15, 23, 42, 0.55); }
+.fiscal-year-reopen-dialog h2 { font-size: 1.15rem; }
+
 /* ---- اختيار قالب الورقة (معاينات مصغرة) ---- */
 .template-picks {
   display: flex;

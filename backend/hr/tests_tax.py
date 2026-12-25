@@ -43,6 +43,16 @@ class EgyptTaxTests(TestCase):
         seed_egypt_tax_table()
         cls.tax_config = resolve_tax_config("EG", datetime.date(2026, 1, 31))
 
+    def test_missing_historical_egypt_version_points_to_admin_workflow(self):
+        for year in range(2020, 2024):
+            with self.subTest(year=year), self.assertRaisesMessage(ValidationError, f"{year}-12-31") as error:
+                resolve_tax_config("EG", datetime.date(year, 12, 31))
+            self.assertIn("المشرف العام", str(error.exception))
+            self.assertIn("/api/hr/tax-table-versions/", str(error.exception))
+        self.assertEqual(
+            TaxTableVersion.effective_for("EG", datetime.date(2024, 3, 1)).valid_from, datetime.date(2024, 3, 1)
+        )
+
     def _tax(self, monthly_base):
         return calculate_component(
             _tax_component(),

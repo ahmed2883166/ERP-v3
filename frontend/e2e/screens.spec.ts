@@ -118,6 +118,114 @@ test.describe("الشاشات: فتح بلا تمرير أفقي وبلا أرق
     });
   });
 
+  test("dec25 billing shows the complete date and net amount at 390px", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route("**/api/contracting/billings/?*", async (route) => route.fulfill({ json: [{
+      ...WIDE_ROW,
+      number: "BILL-001",
+      project_name: "مشروع اختبار المستخلصات",
+      billing_date: "2025-12-27",
+      net_amount: "1234567890.12",
+    }] }));
+    await page.goto("/contracting/billings");
+    const row = page.locator("table tbody tr").filter({ hasText: "BILL-001" });
+    await expect(row).toBeVisible();
+    await row.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath("billings-390.png") });
+    for (const value of ["27/12/2025", "1,234,567,890.12"]) {
+      const cell = row.getByText(value, { exact: true });
+      await expect(cell).toBeVisible();
+      const fullyVisible = await cell.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const text = range.getBoundingClientRect();
+        const bounds = el.closest("td")!.getBoundingClientRect();
+        return text.width > 0 && text.height > 0 && text.left >= Math.max(bounds.left, 0) - 1
+          && text.right <= Math.min(bounds.right, innerWidth) + 1
+          && text.top >= bounds.top - 1 && text.bottom <= bounds.bottom + 1;
+      });
+      expect(fullyVisible, value).toBe(true);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
+  test("dec25 reopening preserves the reason on the 2,000 / 29,700 budget retry", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const year = { id: 1, name: "2025", start_date: "2025-01-01", end_date: "2025-12-31", is_closed: true };
+    let reopened = false;
+    await page.route("**/api/core/fiscal-years/?*", async (route) =>
+      route.fulfill({ json: [{ ...year, is_closed: !reopened }] }));
+    const requests: Array<{ reason: string; confirmation?: string }> = [];
+    await page.route("**/api/core/fiscal-years/1/reopen/?*", async (route) => {
+      const reason = route.request().postDataJSON().reason;
+      const confirmation = route.request().headers()["x-confirm-budget-overrun"];
+      requests.push({ reason, confirmation });
+      if (!confirmation) return route.fulfill({ status: 409, json: {
+        code: "budget_overrun_confirmation_required", detail: "الموازنة 2,000 والمصروف 29,700. تأكيد التجاوز؟",
+      } });
+      reopened = true;
+      return route.fulfill({ json: { ...year, is_closed: false } });
+    });
+    await page.goto("/accounting/fiscal-years");
+    await page.getByTitle("إجراءات أخرى").first().click();
+    await page.getByRole("button", { name: "إعادة فتح", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    const confirm = dialog.getByRole("button", { name: "تأكيد إعادة الفتح" });
+    await expect(confirm).toBeDisabled();
+    const reason = "تصحيح تصنيف المصروف";
+    await dialog.getByLabel("سبب إعادة فتح السنة").fill(`  ${reason}  `);
+    await page.screenshot({ path: testInfo.outputPath("fiscal-year-reopen-390.png") });
+    const warningPromise = page.waitForEvent("dialog");
+    await confirm.click({ noWaitAfter: true });
+    const warning = await warningPromise;
+    expect(warning.message()).toContain("2,000");
+    expect(warning.message()).toContain("29,700");
+    await warning.accept();
+    await expect(page.getByText(/تمت إعادة فتح السنة 2025/)).toBeVisible();
+    expect(requests).toEqual([{ reason, confirmation: undefined }, { reason, confirmation: "true" }]);
+  });
+
+  test("dec25 partners do not request disabled price lists", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route("**/api/modules/available/?*", async (route) =>
+      route.fulfill({ json: [{ code: "price_lists", is_active: false }] }));
+    let optionalReads = 0;
+    await page.route("**/api/price_lists/price-lists/?*", async (route) => {
+      optionalReads += 1;
+      return route.fulfill({ status: 403, json: { detail: "وحدة قوائم الأسعار غير مفعّلة" } });
+    });
+    await page.route("**/api/partners/customers/?*", async (route) =>
+      route.fulfill({ json: [{ ...WIDE_ROW, name: "عميل تجريبي" }] }));
+    const availability = page.waitForResponse((response) => response.url().includes("/modules/available/"));
+    await page.goto("/partners");
+    await availability;
+    await expect(page.getByText("عميل تجريبي", { exact: true })).toBeVisible();
+    await expect(page.getByText("وحدة قوائم الأسعار غير مفعّلة")).toHaveCount(0);
+    expect(optionalReads).toBe(0);
+    await page.screenshot({ path: testInfo.outputPath("partners-390.png") });
+  });
+
+  test("dec25 invoices keep the form available without the optional price-list module", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route("**/api/modules/available/?*", async (route) =>
+      route.fulfill({ json: [{ code: "price_lists", is_active: false }] }));
+    let optionalReads = 0;
+    await page.route("**/api/price_lists/price-lists/?*", async (route) => {
+      optionalReads += 1;
+      return route.fulfill({ status: 403, json: { detail: "وحدة قوائم الأسعار غير مفعّلة" } });
+    });
+    const availability = page.waitForResponse((response) => response.url().includes("/modules/available/"));
+    await page.goto("/retail/invoices/new");
+    await availability;
+    const details = page.getByText(/بيانات اختيارية/);
+    await details.click();
+    await expect(page.getByText("مرجع أمر شراء العميل (PO)", { exact: true })).toBeVisible();
+    await expect(page.getByText("قائمة الأسعار (اختياري)")).toHaveCount(0);
+    expect(optionalReads).toBe(0);
+    await details.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath("invoices-390.png") });
+  });
+
   // كل مسار تست مستقل: فشل شاشة لا يمنع فحص الباقي، والتقرير يسمّي الشاشة.
   for (const route of ROUTES) {
     test(`شاشة ${route}`, async ({ page }) => {

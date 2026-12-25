@@ -20,7 +20,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
-from accounting.models import ChartOfAccount
+from accounting.models import AccountingSettings, ChartOfAccount
 from accounting.serializers import AccountingSettingsSerializer
 from accounting.services import accounting_settings, post_journal
 from core.services import create_fiscal_year
@@ -193,6 +193,11 @@ class NoMatchTests(InterestExpenseBase):
         self.assertIn("اربط حسابات مصروف الفائدة", coverage["note_ar"])
 
     def test_no_expense_account_at_all_keeps_the_short_message(self):
+        # إعدادات المحاسبة تربط حساب مصروف مخصص الإجازات (6215) بـPROTECT، فحذف
+        # كل حسابات المصروف كان يرمي ProtectedError قبل أن يصل الاختبار لحارسه.
+        # الحارس هنا «لا مصروف فائدة معروف»، والفك قبل الحذف ينشئ نفس الحالة:
+        # شركة بلا أي حساب مصروف.
+        AccountingSettings.objects.filter(company=self.company).update(leave_provision_expense_account=None)
         ChartOfAccount.objects.filter(company=self.company, kind=ChartOfAccount.Kind.EXPENSE).delete()
         report = self.report()
         self.assertIsNone(self.coverage(report)["value"])

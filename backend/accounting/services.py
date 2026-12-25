@@ -404,8 +404,10 @@ DEFAULT_CHART = [
     ("2200", "مستحقات المرتبات", ChartOfAccount.Kind.LIABILITY),
     ("2210", "اشتراكات تأمينات اجتماعية مستحقة", ChartOfAccount.Kind.LIABILITY),
     ("2120", "مصروفات مستحقة", ChartOfAccount.Kind.LIABILITY),
+    ("2125", "مخصص الإجازات", ChartOfAccount.Kind.LIABILITY),
     ("6200", "مصروفات المرتبات والأجور", ChartOfAccount.Kind.EXPENSE),
     ("6210", "حصة صاحب العمل في التأمينات الاجتماعية", ChartOfAccount.Kind.EXPENSE),
+    ("6215", "مصروف مخصص الإجازات", ChartOfAccount.Kind.EXPENSE),
     # حسابات المقاولات.
     ("1310", "محجوز ضمان مستخلصات — مدين", ChartOfAccount.Kind.ASSET),
     ("2300", "محجوز ضمان مقاولي الباطن", ChartOfAccount.Kind.LIABILITY),
@@ -532,9 +534,14 @@ def control_account_reason(account) -> str | None:
     return CONTROL_ACCOUNT_CODES.get(role, role)
 
 
-def seed_default_chart(company: Company):
-    """إنشاء دليل الحسابات الافتراضي للشركة (إن لم يكن موجودًا)."""
-    existing = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
+LEAVE_PROVISION_DEFAULT_CODES = {
+    "leave_provision_account": "2125",
+    "leave_provision_expense_account": "6215",
+}
+
+
+def seed_missing_chart_accounts(company: Company, existing_codes: set[str]):
+    """Add only missing template accounts, without changing accounting settings."""
     from .statement_class import derive_statement_class as _derive
 
     to_create = [
@@ -553,9 +560,15 @@ def seed_default_chart(company: Company):
             statement_class=_derive(kind, [name], [code])[0],
         )
         for code, name, kind in DEFAULT_CHART
-        if code not in existing
+        if code not in existing_codes
     ]
     ChartOfAccount.objects.bulk_create(to_create)
+
+
+def seed_default_chart(company: Company):
+    """إنشاء دليل الحسابات الافتراضي للشركة (إن لم يكن موجودًا)."""
+    existing = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
+    seed_missing_chart_accounts(company, existing)
     # بند ٣٦: ربط أوراق القبض جاهزًا من إنشاء الشركة. قبل هذا كان الشيك
     # الوارد المؤجل يُرفض على شركة جديدة حتى يُربط الحساب يدويًا من
     # «ربط الحسابات المحاسبية»، وشيك التأمين كان يُقيَّد على «ذمم شركات
@@ -574,6 +587,8 @@ def seed_default_chart(company: Company):
     # والتأمين، والادخار) مربوطة بحساباتها القياسية. الربط صريح لا كود محفور
     # في خدمة التسوية، فلا تُحاسَب شركة على حساب لم تختره، ويُكتب الحقل فقط
     # إن كان فارغًا فلا يُلمس ربط اختاره المستخدم.
+    # **خارج `if not existing` بقصد**: شركة قائمة دليلها مكتمل وفيه حقول
+    # فارغة تتعبّى هي كذلك — إعادة البذر هي مسارها الوحيد للربط التلقائي.
     default_links = {
         "input_vat_account": INPUT_VAT_CODE,
         "withholding_tax_account": WHT_PAYABLE_CODE,
@@ -591,6 +606,21 @@ def seed_default_chart(company: Company):
             linked_fields.append(field)
     if linked_fields:
         settings_row.save(update_fields=linked_fields)
+    # اربط حسابات مخصصات الإجازة وهامش الاعتماد عند إنشاء الدليل أول مرة فقط؛
+    # لا تغيّر ربط الدليل القائم. حقول مستقلة تمامًا عن الخريطة أعلاه.
+    if not existing:
+        defaults = {**LEAVE_PROVISION_DEFAULT_CODES, "lc_margin_account": "1260"}
+        accounts = {
+            account.code: account
+            for account in ChartOfAccount.objects.filter(company=company, code__in=defaults.values())
+        }
+        updated = []
+        for field, code in defaults.items():
+            if getattr(settings_row, f"{field}_id") is None:
+                setattr(settings_row, field, accounts[code])
+                updated.append(field)
+        if updated:
+            settings_row.save(update_fields=updated)
     # خريطة الزكاة تُبذر بعد الدليل: لا تُبذر إلا إذا كان الدليل مطابقًا
     # تمامًا للدليل الافتراضي (راجع integrations.services.seed_zakat_roles)،
     # فلا تُخمّن دورًا لحساب في دليل مخصص.
@@ -651,11 +681,13 @@ _KNOWN_ACCOUNTS = {
     "1160": ("عهد الموظفين", ChartOfAccount.Kind.ASSET),
     "2110": ("ضريبة كسب العمل المستحقة", ChartOfAccount.Kind.LIABILITY),
     "2120": ("مصروفات مستحقة", ChartOfAccount.Kind.LIABILITY),
+    "2125": ("مخصص الإجازات", ChartOfAccount.Kind.LIABILITY),
     "2190": ("قبض غير مصنّف", ChartOfAccount.Kind.LIABILITY),
     "2200": ("مستحقات المرتبات", ChartOfAccount.Kind.LIABILITY),
     "2210": ("اشتراكات تأمينات اجتماعية مستحقة", ChartOfAccount.Kind.LIABILITY),
     "6200": ("مصروفات المرتبات والأجور", ChartOfAccount.Kind.EXPENSE),
     "6210": ("حصة صاحب العمل في التأمينات الاجتماعية", ChartOfAccount.Kind.EXPENSE),
+    "6215": ("مصروف مخصص الإجازات", ChartOfAccount.Kind.EXPENSE),
     "6220": ("مصروف الزكاة", ChartOfAccount.Kind.EXPENSE),
     "2220": ("زكاة مستحقة", ChartOfAccount.Kind.LIABILITY),
     "1310": ("محجوز ضمان مستخلصات — مدين", ChartOfAccount.Kind.ASSET),

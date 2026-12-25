@@ -23,6 +23,22 @@ class VatAndWhtDefaultLinksTests(TestCase):
         )
         return setup["company"]
 
+    def test_existing_company_gets_the_links_on_reseed(self):
+        """شركة قائمة بحقول فارغة: إعادة البذر تربط التلاتة.
+
+        الربط في `seed_default_chart` خارج `if not existing` بقصد — وإلا لزم
+        كل شركة قائمة ربط يدوي، وهو نفس العيب الذي أُصلح للشركات الجديدة.
+        """
+        company = self._company("شركة قائمة بلا ربط")
+        AccountingSettings.objects.filter(company=company).update(
+            input_vat_account=None, withholding_tax_account=None, owner_wht_account=None
+        )
+        seed_default_chart(company)
+        settings_row = AccountingSettings.objects.get(company=company)
+        self.assertEqual(settings_row.input_vat_account_id, get_account(company, "2100").pk)
+        self.assertEqual(settings_row.withholding_tax_account_id, get_account(company, "2130").pk)
+        self.assertEqual(settings_row.owner_wht_account_id, get_account(company, "2130").pk)
+
     def test_new_company_gets_both_links_from_the_default_chart(self):
         company = self._company("شركة ربط الضريبة")
         settings_row = AccountingSettings.objects.get(company=company)

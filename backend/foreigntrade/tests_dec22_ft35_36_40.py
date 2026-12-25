@@ -70,7 +70,6 @@ class TradeStructuralBase(TestCase):
         assign_role(self.approver, self.roles["admin"], self.company, self.branch)
         settings_row = accounting_settings(self.company)
         settings_row.accrued_expense_account = get_account(self.company, "2120")
-        settings_row.lc_margin_account = get_account(self.company, "1260")
         settings_row.export_cost_account = get_account(self.company, "6110")
         settings_row.save()
         self.bank = TreasuryAccount.objects.create(

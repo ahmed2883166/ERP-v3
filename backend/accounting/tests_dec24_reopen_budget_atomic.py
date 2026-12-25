@@ -58,17 +58,17 @@ class ReopenBudgetOverrunTests(TestCase):
             fiscal_year=self.fy,
             account=self.expense,
             month=12,
-            amount=Decimal("500"),
+            amount=Decimal("2000"),
             control_basis="annual",
         )
-        # مصروف ٩٠٠ فوق موازنة ٥٠٠ — يُرحَّل بتأكيد صريح (حالة قائمة مشروعة).
+        # مصروف ٢٩٧٠٠ فوق موازنة ٢٠٠٠ — يُرحَّل بتأكيد صريح (حالة قائمة مشروعة).
         post_journal(
             company=self.company,
             entry_date=datetime.date(2024, 6, 15),
             description="مصروف يتجاوز الموازنة المعتمدة",
             lines=[
-                {"account": self.expense, "debit": Decimal("900")},
-                {"account": self.cash, "credit": Decimal("900")},
+                {"account": self.expense, "debit": Decimal("29700")},
+                {"account": self.cash, "credit": Decimal("29700")},
             ],
             created_by=self.user,
             confirm_negative_treasury=True,
@@ -85,9 +85,9 @@ class ReopenBudgetOverrunTests(TestCase):
 
         warning = caught.exception.warnings[0]
         self.assertEqual(warning["account_code"], self.expense.code)
-        self.assertEqual(warning["budget_amount"], Decimal("500.00"))
-        # الفعلي قبل العكس ٩٠٠ (المصروف الأصلي) وبعده ١٨٠٠ — فوق ٥٠٠.
-        self.assertEqual(warning["actual_after"], Decimal("1800.00"))
+        self.assertEqual(warning["budget_amount"], Decimal("2000.00"))
+        # الفعلي قبل العكس ٢٩٧٠٠ (المصروف الأصلي) وبعده ٥٩٤٠٠ — فوق ٢٠٠٠.
+        self.assertEqual(warning["actual_after"], Decimal("59400.00"))
         # الرسالة تسمّي الحساب والمبلغ — لا انهيار ولا رسالة تقنية.
         self.assertIn(self.expense.name_ar, str(caught.exception))
 
@@ -118,3 +118,5 @@ class ReopenBudgetOverrunTests(TestCase):
         reversal = JournalEntry.objects.get(company=self.company, reversal_of=self.closing_entry)
         self.assertEqual(reversal.status, JournalEntry.Status.POSTED)
         self.assertTrue(AuditLog.objects.filter(company=self.company, action="confirm_budget_overrun").exists())
+        reopen_log = AuditLog.objects.get(company=self.company, action="reopen", resource_type="fiscal_year")
+        self.assertEqual(reopen_log.details["reason"], "تصحيح قيد إقفال")

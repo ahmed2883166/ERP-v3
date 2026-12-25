@@ -546,7 +546,7 @@ export default function BillingsPage() {
             rows={filtered}
             rowKey={(b) => b.id}
             rowClassName={(b) => (selected?.id === b.id ? "row-selected" : undefined)}
-            tableClassName="table--mobile-cards"
+            tableClassName="table--mobile-cards table--billing-list"
           />
         )}
       </Card>

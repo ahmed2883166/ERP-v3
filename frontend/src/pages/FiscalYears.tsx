@@ -60,6 +60,11 @@ export default function FiscalYearsPage() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const reopenDialog = useRef<HTMLDialogElement>(null);
+  const [reopenYear, setReopenYear] = useState<FiscalYear | null>(null);
+  const [reopenReason, setReopenReason] = useState("");
+  const [reopenError, setReopenError] = useState<string | null>(null);
+
   const [creatingYear, setCreatingYear] = useState(false);
   const [createYearError, setCreateYearError] = useState<string | null>(null);
   const [createYearForm, setCreateYearForm] = useState({ name: "", start_date: "", end_date: "" });
@@ -307,22 +312,32 @@ export default function FiscalYearsPage() {
     }
   };
 
-  const doReopen = async (year: FiscalYear) => {
-    if (!canClose) return;
-    if (!window.confirm(`إعادة فتح السنة ${year.name}؟ سيُعكس قيد الإقفال وتعود السنة مفتوحة للتعديل.`)) return;
+  const startReopen = (year: FiscalYear) => {
+    if (!canClose || busy) return;
+    setReopenYear(year);
+    setReopenReason("");
+    setReopenError(null);
+    reopenDialog.current?.showModal();
+  };
+
+  const doReopen = async () => {
+    const reason = reopenReason.trim();
+    if (!canClose || !reopenYear || busy || !reason) return;
     setBusy(true);
     setActionError(null);
     setActionMsg(null);
+    setReopenError(null);
     try {
       await apiPost(
-        `/core/fiscal-years/${year.id}/reopen/?company=${companyId}`,
-        {},
+        `/core/fiscal-years/${reopenYear.id}/reopen/?company=${companyId}`,
+        { reason },
       );
-      setActionMsg(`تمت إعادة فتح السنة ${year.name} (عُكس قيد الإقفال).`);
+      reopenDialog.current?.close();
+      setActionMsg(`تمت إعادة فتح السنة ${reopenYear.name} (عُكس قيد الإقفال).`);
       setPreview(null);
       setReloadKey((k) => k + 1);
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : "تعذّرت إعادة الفتح.");
+      setReopenError(e instanceof Error ? e.message : "تعذّرت إعادة الفتح.");
     } finally {
       setBusy(false);
     }
@@ -341,6 +356,35 @@ export default function FiscalYearsPage() {
         التأكد أن إعادة الفتح مقصودة.
       </div>
       <ErrorBox message={actionError} />
+      <dialog
+        ref={reopenDialog}
+        aria-labelledby="fy-reopen-title"
+        className="fiscal-year-reopen-dialog"
+        onCancel={(event) => { if (busy) event.preventDefault(); }}
+      >
+        <form onSubmit={(event) => { event.preventDefault(); void doReopen(); }}>
+          <h2 id="fy-reopen-title">إعادة فتح السنة {reopenYear?.name}</h2>
+          <p>سيُعكس قيد الإقفال وتعود السنة مفتوحة للتعديل.</p>
+          <label htmlFor="fy-reopen-reason">سبب إعادة فتح السنة</label>
+          <textarea
+            id="fy-reopen-reason"
+            className="form-control"
+            rows={3}
+            required
+            disabled={busy}
+            value={reopenReason}
+            onChange={(event) => setReopenReason(event.target.value)}
+          />
+          <ErrorBox message={reopenError} />
+          <div className="erp-modal-actions">
+            <Button variant="outline-secondary" type="button" disabled={busy} onClick={() => reopenDialog.current?.close()}>إلغاء</Button>
+            <Button variant="outline-danger" type="submit" disabled={busy || !reopenReason.trim()}>
+              {busy ? "جارٍ إعادة الفتح…" : "تأكيد إعادة الفتح"}
+            </Button>
+          </div>
+        </form>
+      </dialog>
+
       {actionMsg && <p style={{ color: "var(--success)" }}>{actionMsg}</p>}
       {canCreate && companyId && (
         <Card title="إنشاء سنة مالية جديدة">
@@ -538,7 +582,7 @@ export default function FiscalYearsPage() {
                           size="sm"
                           type="button"
                           disabled={busy}
-                          onClick={() => void doReopen(y)}
+                          onClick={() => startReopen(y)}
                         >
                           إعادة فتح
                         </Button>

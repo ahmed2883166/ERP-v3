@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { ApiFieldError, apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Partner, type PaymentTerm, type PriceList } from "../api";
+import { useCompanyModule } from "../hooks/useCompanyModule";
 import { useAuth } from "../auth";
 import { oneOfParam, searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
@@ -83,14 +84,15 @@ function PartnerSection({
     () => apiGet<Partner[]>(listUrl()),
     [companyId, debouncedSearch],
   );
+  const priceListsActive = useCompanyModule(companyId, "price_lists");
   const priceLists = useLoad<PriceList[]>(
     () =>
-      apiGet<PriceList[]>(
+      priceListsActive ? apiGet<PriceList[]>(
         `/price_lists/price-lists/?company=${companyId}&kind=${
           isCustomer ? "SALE" : "PURCHASE"
         }`,
-      ),
-    [companyId, isCustomer],
+      ) : Promise.resolve([]),
+    [priceListsActive, companyId, isCustomer],
   );
 
   const termName = (id?: number | null) =>
@@ -204,7 +206,7 @@ function PartnerSection({
         payment_terms_days: termsDays === "" ? null : Number(termsDays),
         // قائمة أسعار الشريك: بيع للعميل وشراء للمورد (النوع مضمون من القائمة
         // المعروضة). فارغة = بلا قائمة خاصة.
-        price_list: priceList ? Number(priceList) : null,
+        ...(priceListsActive ? { price_list: priceList ? Number(priceList) : null } : {}),
         // تأكيد تكرار الاسم: الحفظ الأول لا يؤكّد شيئًا (undefined يُسقط
         // المفتاح من JSON فلا يُرسل أصلًا)، وإعادة الإرسال بعد موافقة
         // المستخدم ترسله true صراحةً.
@@ -330,7 +332,7 @@ function PartnerSection({
             title="تاريخ استحقاق الفاتورة = تاريخ الفاتورة + هذه المهلة. تُستخدم قبل شرط السداد وقبل مهلة الشركة الافتراضية."
           />
         </label>
-        <label className="field">
+        {priceListsActive && <label className="field">
           <span>
             {isCustomer ? "قائمة أسعار البيع" : "قائمة أسعار الشراء"} (اختياري)
           </span>
@@ -346,7 +348,7 @@ function PartnerSection({
               </option>
             ))}
           </select>
-        </label>
+        </label>}
         {isCustomer && (
           <>
             <label className="field">

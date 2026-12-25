@@ -312,3 +312,20 @@ class DiscountPlusNonRecoverableTaxTests(TestCase):
         rows = entry_by_account(entry)
         print("INVOICE grn entry:", {k: str(v) for k, v in sorted(rows.items())}, "balance:", entry_balance(entry))
         self.assertEqual(entry_balance(entry), Decimal("0.00"), f"القيد غير متوازن: {rows}")
+
+    def test_vat_report_split_matches_the_posted_2100(self):
+        """تقرير ضريبة المشتريات لازم يطابق ٢١٠٠ و١٢٠٠ بعد الخصم."""
+        from reports.services import _purchase_tax_split
+
+        invoice = self._invoice(
+            Decimal("200"),
+            [
+                (self.product, Decimal("10"), Decimal("100"), Decimal("5"), self.nonrec),
+                (self.product2, Decimal("10"), Decimal("100"), Decimal("14"), self.recoverable),
+            ],
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        split = _purchase_tax_split(PurchaseInvoice, self.company, self.today, self.today, "invoice_date")
+        self.assertEqual(split["non_recoverable"], Decimal("45.00"), f"split={split}")
+        self.assertEqual(split["recoverable"], gl(self.company, "2100"), f"split={split}")
+        self.assertEqual(split["recoverable"], Decimal("126.00"), f"split={split}")

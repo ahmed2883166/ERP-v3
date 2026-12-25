@@ -510,12 +510,21 @@ class ScheduledBackupTests(TestCase):
         self.assertIsNotNone(run.finished_at)
 
     def test_command_runs_due_and_skips_not_due(self):
-        """الأمر ينفّذ المستحق فقط ويتجاهل غير المستحق."""
-        due = self._due_schedule()
-        not_due = self._due_schedule(time_of_day=dtime(23, 59))
-        with patch("backup.services.run_pg_dump") as dump:
-            dump.side_effect = lambda p: Path(p).write_bytes(b"x")
-            call_command("run_scheduled_backups")
+        """الأمر ينفّذ المستحق فقط ويتجاهل غير المستحق.
+
+        الساعة مثبتة عند منتصف اليوم: كان الموعد «غير المستحق» يُبنى على
+        23:59، وبعد منتصف الليل يكون ذلك الموعد قد حلّ فعلًا ولا نسخة بعده
+        فيصير مستحقًا بالتعويض — فكان التست يقع في أي رن بعد 00:00، ويُتهم
+        المجدول وهو سليم. الوقت الآن نسبي إلى ساعة مثبتة، فالحالتان ثابتتان
+        في أي ساعة: 11:00 حلّ قبل الساعة المثبتة، و18:00 لم يحلّ بعد.
+        """
+        fixed = timezone.localtime(timezone.now()).replace(hour=12, minute=0, second=0, microsecond=0)
+        with patch("django.utils.timezone.now", return_value=fixed):
+            due = self._due_schedule(time_of_day=dtime(11, 0))
+            not_due = self._due_schedule(time_of_day=dtime(18, 0))
+            with patch("backup.services.run_pg_dump") as dump:
+                dump.side_effect = lambda p: Path(p).write_bytes(b"x")
+                call_command("run_scheduled_backups")
         self.assertEqual(BackupRun.objects.filter(schedule=due).count(), 1)
         self.assertEqual(BackupRun.objects.filter(schedule=not_due).count(), 0)
 

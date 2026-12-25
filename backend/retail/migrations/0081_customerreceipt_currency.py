@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
     dependencies = [
         ("core", "0033_company_fiscal_year_start_month"),
-        ("retail", "0079_stocktransfer_reversal"),
+        ("retail", "0080_customeradvance_tax"),
     ]
 
     operations = [

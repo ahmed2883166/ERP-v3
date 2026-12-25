@@ -19,7 +19,7 @@ class AssetMasterDataAuditTests(AssetsTestBase):
             resource_type="asset",
             object_id=asset_id,
             action="update",
-        ).order_by("created_at")
+        ).order_by("created_at", "pk")
 
     def _events(self, asset_id, action):
         return AuditLog.objects.filter(
@@ -27,7 +27,7 @@ class AssetMasterDataAuditTests(AssetsTestBase):
             resource_type="asset",
             object_id=asset_id,
             action=action,
-        ).order_by("created_at")
+        ).order_by("created_at", "pk")
 
     def test_create_logs_snapshot_and_actor(self):
         data = self._create_asset()

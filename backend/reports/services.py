@@ -9120,13 +9120,24 @@ def _sales_tax_monthly(company, date_from, date_to, branch=None):
 
 def _purchase_tax_split_for_doc(doc, model):
     """تقسيم ضريبة مستند شراء واحد (فاتورة/مرتجع) — بالأساسي."""
-    from purchasing.services import split_tax_totals
+    from purchasing.services import (
+        invoice_discount_fc,
+        purchase_return_discount_fc,
+        split_tax_totals,
+    )
 
     if model is PurchaseReturn and getattr(doc, "purchase_invoice_id", None):
         rate = Decimal(str(doc.purchase_invoice.exchange_rate))
     else:
         rate = Decimal(str(getattr(doc, "exchange_rate", None) or "1"))
-    split = split_tax_totals(list(doc.lines.all()))
+    lines = list(doc.lines.all())
+    # خصم المورّد جزء من أساس الضريبة، وبدونه يزيد غير القابل للاسترداد
+    # في التقرير عن الذي رُحّل فعلًا على 2100/1200 — نفس خطأ الترحيل.
+    if model is PurchaseReturn:
+        discount_fc = purchase_return_discount_fc(getattr(doc, "purchase_invoice", None), lines)
+    else:
+        discount_fc = invoice_discount_fc(doc)
+    split = split_tax_totals(lines, discount=discount_fc)
     nonrec = (split["non_recoverable"] * rate).quantize(CENT, rounding=ROUND_HALF_UP)
     return {
         "recoverable": (Decimal(doc.tax_total) - nonrec).quantize(CENT, rounding=ROUND_HALF_UP),

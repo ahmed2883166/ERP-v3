@@ -101,6 +101,18 @@ class Command(BaseCommand):
         self.stdout.write(
             f"انتهى: {ok} ناجحة، {partial} جزئية (الثانية فشلت)، {failed} فاشلة، {skipped} متخطاة من {len(due)} جدولًا."
         )
+        # التنبيهات الخارجية بعد النسخ: منع التكرار داخلها يمنع وصول نفس
+        # التنبيه مع كل تشغيل كل ساعة، وفشل الإشعار لا يفشل النسخة.
+        try:
+            from backup import alerting
+
+            summary = alerting.dispatch()
+            if summary["sent"] or summary["failed"]:
+                self.stdout.write(
+                    f"إشعارات: أُرسل {summary['sent']}، فشل {summary['failed']}، تُخطي {summary['skipped']}."
+                )
+        except Exception as exc:  # noqa: BLE001 — الإشعار ثانوي
+            self.stdout.write(self.style.WARNING(f"تعذّر إرسال التنبيهات الخارجية: {exc}"))
         if failed:
             raise CommandError(f"فشلت {failed} نسخة مجدولة — راجع صفحة النسخ الاحتياطي والتنبيهات.")
         if partial:

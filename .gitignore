@@ -27,6 +27,8 @@ frontend/.vite/
 
 # Database backups — never commit (they carry the whole database)
 backend/backups/
+# Field-encryption key and backup key live here — never commit (they decrypt data)
+backend/keys/
 *.dump
 *.pgdump
 

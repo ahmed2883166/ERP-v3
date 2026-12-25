@@ -22,6 +22,6 @@ def assert_field_encryption_key(value, *, debug, testing):
         raise ImproperlyConfigured(
             "FIELD_ENCRYPTION_KEY غير مضبوط — تشفير الحقول الحساسة (الرقم القومي/الحساب البنكي) "
             "يحتاج مفتاحًا صريحًا في الإنتاج. ولّد مفتاحًا بـFernet.generate_key() "
-            "واضبطه في .env، أو دع النظام يولّده مرة واحدة ويحفظه في BACKUP_DIR "
-            "(FIELD_ENCRYPTION_KEY_FILE لتحديد مساره) — ثم احتفظ به مع النسخ الاحتياطية."
+            "واضبطه في .env، أو دع النظام يولّده مرة واحدة ويحفظه في مجلد المفاتيح خارج مجلد النسخ "
+            "(BASE_DIR/keys/field_encryption.key، وFIELD_ENCRYPTION_KEY_FILE لتحديد مساره) — ثم احتفظ به خارج السيرفر."
         )

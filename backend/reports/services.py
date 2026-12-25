@@ -10842,23 +10842,71 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         # استرداد نقدي من مورّد مرحّل: قيده دائن 2000 (قبض مقابل الموردين)،
         # فهو يزيد المستحق كما في supplier_outstanding. إغفاله كان يجعل
         # رصيد الكشف أعلى من المستحق ومن رصيد 2000 بمقدار الاسترداد.
+        # وعكس الاسترداد لا يمحو أثره من شهره: كان فعّالًا من تاريخه حتى
+        # تاريخ العكس، والعكس حركة بتاريخه هو — نفس نمط الفواتير والدفعات
+        # والمرتجعات أعلاه. الفلتر القديم (status=POSTED وقيد POSTED) كان
+        # يُخرج استرداد يناير المعكوس في فبراير من كشف يناير نفسه، فيزيد
+        # الكشف عن رصيد 2000 بأثر رجعي ويختلف كشف الشهر التاريخي عن الدفتر.
         from procurement.models import SupplierRefund
 
-        refunds = (
+        refunds = list(
             SupplierRefund.objects.filter(
                 company=company,
                 supplier=partner,
-                status=SupplierRefund.Status.POSTED,
+                status__in=(SupplierRefund.Status.POSTED, SupplierRefund.Status.REVERSED),
                 **({"branch": branch} if branch is not None else {}),
             )
-            .filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+            .filter(
+                Q(treasury_transaction__isnull=True)
+                | Q(treasury_transaction__journal_entry__isnull=True)
+                | Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
+            )
+            .select_related("treasury_transaction__journal_entry")
             .order_by("refund_date", "id")
         )
-        opening += sum((row.amount for row in refunds.filter(refund_date__lt=date_from)), Decimal("0"))
-        for row in refunds.filter(refund_date__gte=date_from, refund_date__lte=date_to):
-            events.append(
-                (row.refund_date, 1, "استرداد نقدي من المورّد", row.number, Decimal("0"), row.amount, row.amount)
+        refund_flips = journal_reversal_flips(
+            [
+                row.treasury_transaction.journal_entry_id
+                for row in refunds
+                if row.treasury_transaction_id and row.treasury_transaction.journal_entry_id
+            ]
+        )
+        for row in refunds:
+            entry_id = (
+                row.treasury_transaction.journal_entry_id
+                if row.treasury_transaction_id and row.treasury_transaction.journal_entry_id
+                else None
             )
+            # استرداد معكوس بلا قيد عكس مسجَّل (بيانات قديمة): لا تاريخ عكس
+            # معروف، فيبقى مستبعدًا كما كان بدل أن يظهر بلا إلغاء أبدي.
+            if (
+                entry_id is not None
+                and row.treasury_transaction.journal_entry.status == JournalEntry.Status.REVERSED
+                and not refund_flips.get(entry_id)
+            ):
+                continue
+            for move_date, delta, label in _moves(
+                refund_flips,
+                entry_id,
+                row.refund_date,
+                row.amount,
+                "استرداد نقدي من المورّد",
+                "عكس استرداد نقدي من المورّد",
+            ):
+                if move_date < date_from:
+                    opening += delta
+                elif move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            1,
+                            label,
+                            row.number,
+                            -delta if delta < 0 else Decimal("0"),
+                            delta if delta > 0 else Decimal("0"),
+                            delta,
+                        )
+                    )
         for inv in invoices:
             amount = inv.total - (inv.wht_amount or Decimal("0"))
             for move_date, delta, label in _moves(

@@ -266,7 +266,13 @@ export default function ProductsPage() {
     <div>
       <PageHeader
         title={isNew ? "إضافة منتج" : "المنتجات"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "إدارة منتجات البيع بالتجزئة"}
+        subtitle={
+          isNew
+            ? canCreate
+              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+              : undefined
+            : "إدارة منتجات البيع بالتجزئة"
+        }
       />
       {isNew && canCreate && (
         <div style={{ marginBottom: "0.75rem" }}>

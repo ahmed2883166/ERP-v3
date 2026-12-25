@@ -138,7 +138,13 @@ export default function PurchaseOrdersPage() {
     <div>
       <PageHeader
         title={isNew ? "أمر شراء جديد" : "أوامر الشراء"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "إنشاء أوامر الشراء للموردين واعتمادها"}
+        subtitle={
+          isNew
+            ? canCreate
+              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+              : undefined
+            : "إنشاء أوامر الشراء للموردين واعتمادها"
+        }
       />
       {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>

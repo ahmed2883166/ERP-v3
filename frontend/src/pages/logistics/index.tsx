@@ -380,7 +380,13 @@ export function WaybillsPage() {
   );
   const statuses = [["DRAFT","مسودة"],["CONFIRMED","مؤكدة"],["IN_TRANSIT","في الطريق"],["DELIVERED","مسلمة"],["INVOICED","مفوترة"],["SETTLED","مسوّاة"],["CANCELLED","ملغاة"]].map(([value,label])=>({value,label}));
   return <div>
-    <PageHeader title={isNew ? "بوليصة جديدة" : "البوالص"} subtitle={isNew ? "املأ البيانات وأنشئ البوليصة — ترجع للقائمة تلقائيًا" : "اسم الشركة المشحون لها ظاهر بوضوح في كل بوليصة حتى لا تختلط بوالص الشركات."} />
+    <PageHeader title={isNew ? "بوليصة جديدة" : "البوالص"} subtitle={
+      isNew
+        ? canCreate
+          ? "املأ البيانات وأنشئ البوليصة — ترجع للقائمة تلقائيًا"
+          : undefined
+        : "اسم الشركة المشحون لها ظاهر بوضوح في كل بوليصة حتى لا تختلط بوالص الشركات."
+    } />
     {isNew && canCreate && <div style={{marginBottom:"0.75rem"}}><Link className="btn btn-outline-secondary" to="/logistics/waybills">← رجوع للقائمة</Link></div>}
     <ErrorBox message={error} />{notice && <div className="success-box">{notice}</div>}
     {isNew && !canCreate && <CreatePermissionNotice subject="بوليصة" permission="logistics:create" returnTo="/logistics/waybills" />}

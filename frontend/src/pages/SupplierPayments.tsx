@@ -287,7 +287,13 @@ export default function SupplierPaymentsPage() {
     <div>
       <PageHeader
         title={isNew ? "دفعة مورد جديدة" : "مدفوعات الموردين"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "سداد المستحق للموردين من الخزينة أو البنك"}
+        subtitle={
+          isNew
+            ? canCreate
+              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+              : undefined
+            : "سداد المستحق للموردين من الخزينة أو البنك"
+        }
       />
       {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>

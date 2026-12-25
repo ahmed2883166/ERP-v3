@@ -608,7 +608,9 @@ export default function PurchaseInvoicesPage() {
         title={editing ? "تعديل مسودة فاتورة شراء" : isNew ? "فاتورة شراء جديدة" : "فواتير الشراء"}
         subtitle={
           isNew
-            ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا بعد الحفظ"
+            ? (editing ? canEdit : canCreate)
+              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا بعد الحفظ"
+              : undefined
             : "قائمة فواتير الموردين: اعتمد، رحّل، أو اعكس"
         }
       />

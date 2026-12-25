@@ -8,6 +8,7 @@ vi.mock("../../api", async (importOriginal) => {
     ...original,
     apiGet: vi.fn(),
     apiPost: vi.fn(),
+    apiPut: vi.fn(),
   };
 });
 vi.mock("../../auth", () => ({
@@ -26,7 +27,7 @@ vi.mock("../../permissions", () => ({
   usePermissions: () => ({ roles: [], permissions: [], loading: false, hasPerm: (code: string) => allowed?.includes(code) ?? true }),
 }));
 
-import { apiGet, apiPost } from "../../api";
+import { apiGet, apiPost, apiPut } from "../../api";
 import PurchaseInvoicesPage from "../PurchaseInvoices";
 
 // منتج حقيقي: له وحدة (شيكارة) وسعر شراء 120 وضريبة 14%.
@@ -54,15 +55,29 @@ const steel = {
 
 const mockedGet = vi.mocked(apiGet);
 const mockedPost = vi.mocked(apiPost);
+const mockedPut = vi.mocked(apiPut);
 
 beforeEach(() => {
   allowed = null;
   mockedGet.mockReset();
   mockedPost.mockReset();
   mockedPost.mockResolvedValue({} as never);
+  mockedPut.mockReset();
+  mockedPut.mockResolvedValue({} as never);
   mockedGet.mockImplementation((path: string) => {
+    if (path.startsWith("/treasury/accounts")) return Promise.resolve([
+      { id: 9, name: "خزينة الفرع الرئيسي", kind: "CASH", branch: 1, is_active: true },
+      { id: 10, name: "بنك الشركة", kind: "BANK", branch: null, is_active: true },
+      { id: 20, name: "خزينة فرع القاهرة", kind: "CASH", branch: 2, is_active: true },
+      { id: 21, name: "خزينة موقوفة", kind: "CASH", branch: 1, is_active: false },
+    ] as never);
+    if (path.startsWith("/purchasing/invoices/42/")) return Promise.resolve({
+      id: 42, status: "DRAFT", invoice_date: "2026-12-01", supplier: 5, branch: 1,
+      payment_method: "CASH", treasury_account: 10,
+      lines: [{ product: 11, quantity: "3", unit_cost: 120, tax_rate: 14 }],
+    } as never);
     if (path.startsWith("/retail/products")) return Promise.resolve([cement, steel] as never);
-    if (path.startsWith("/core/branches")) return Promise.resolve([{ id: 1, name: "الفرع الرئيسي" }] as never);
+    if (path.startsWith("/core/branches")) return Promise.resolve([{ id: 1, name: "الفرع الرئيسي" }, { id: 2, name: "فرع القاهرة" }] as never);
     if (path.startsWith("/partners/suppliers")) return Promise.resolve([{ id: 5, name: "مورد الأسمنت" }] as never);
     if (path.startsWith("/currency/list")) {
       return Promise.resolve({
@@ -74,9 +89,9 @@ beforeEach(() => {
   });
 });
 
-function setup() {
+function setup(route = "/purchasing/invoices/new") {
   const view = render(
-    <MemoryRouter initialEntries={["/purchasing/invoices/new"]}>
+    <MemoryRouter initialEntries={[route]}>
       <PurchaseInvoicesPage />
     </MemoryRouter>,
   );
@@ -174,6 +189,79 @@ describe("فاتورة شراء: تحقق البنود قبل الحفظ", () =>
   });
 });
 
+
+describe("فاتورة شراء: طريقة الدفع وحساب الخزينة", () => {
+  const payment = () => screen.getByLabelText("طريقة الدفع");
+  const treasury = () => screen.getByLabelText(/حساب الخزينة/);
+  const setPayment = (value: string) => fireEvent.change(payment(), { target: { value } });
+
+  async function newInvoice() {
+    const { rows } = setup();
+    await screen.findByRole("option", { name: /أسمنت بورتلاندي/ });
+    await fillHeader();
+    await pickProduct(rows()[0], "11");
+  }
+
+  it("يبدأ آجلًا بلا طلب حسابات ويرسل خزينة فارغة", async () => {
+    await newInvoice();
+    expect(payment()).toHaveValue("CREDIT");
+    expect(screen.queryByLabelText(/حساب الخزينة/)).not.toBeInTheDocument();
+    expect(mockedGet.mock.calls.some(([path]) => path.startsWith("/treasury/accounts"))).toBe(false);
+    save();
+    await waitFor(() => expect(mockedPost).toHaveBeenCalledWith("/purchasing/invoices/", expect.objectContaining({
+      payment_method: "CREDIT", treasury_account: null,
+    })));
+  });
+
+  it("يمنع النقدي بلا حساب ويرسل الحساب المختار دون ترحيل بعد فشل اختصار F9", async () => {
+    await newInvoice();
+    setPayment("CASH");
+    await screen.findByRole("option", { name: "بنك الشركة" });
+    expect(treasury()).toBeRequired();
+    expect(mockedGet).toHaveBeenCalledWith("/treasury/accounts/?company=1", { branch: "1" });
+    expect(screen.queryByRole("option", { name: "خزينة فرع القاهرة" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "خزينة موقوفة" })).not.toBeInTheDocument();
+    save();
+    fireEvent.keyDown(document.body, { key: "F9" });
+    expect(mockedPost).not.toHaveBeenCalled();
+    fireEvent.change(treasury(), { target: { value: "10" } });
+    mockedPost.mockResolvedValue({ id: 42 } as never);
+    save();
+    await waitFor(() => expect(mockedPost).toHaveBeenCalledWith("/purchasing/invoices/", expect.objectContaining({
+      payment_method: "CASH", treasury_account: 10,
+    })));
+    expect(mockedPost).toHaveBeenCalledTimes(1);
+  });
+
+  it("لا يحمل خزينة فرع قديم، ولا يرسل خزينة بعد الرجوع للآجل", async () => {
+    await newInvoice();
+    setPayment("CASH");
+    await screen.findByRole("option", { name: "خزينة الفرع الرئيسي" });
+    fireEvent.change(treasury(), { target: { value: "9" } });
+    fireEvent.change(screen.getByLabelText(/الفرع/), { target: { value: "2" } });
+    await screen.findByRole("option", { name: "خزينة فرع القاهرة" });
+    expect(treasury()).toHaveValue("");
+    expect(mockedGet).toHaveBeenCalledWith("/treasury/accounts/?company=1", { branch: "2" });
+    fireEvent.change(treasury(), { target: { value: "20" } });
+    setPayment("CREDIT");
+    expect(screen.queryByLabelText(/حساب الخزينة/)).not.toBeInTheDocument();
+    save();
+    await waitFor(() => expect(mockedPost).toHaveBeenCalledWith("/purchasing/invoices/", expect.objectContaining({
+      payment_method: "CREDIT", treasury_account: null,
+    })));
+  });
+
+  it("يفتح المسودة النقدية بحسابها ويحافظ عليه عند الحفظ", async () => {
+    setup("/purchasing/invoices/42/edit");
+    await screen.findByRole("option", { name: "بنك الشركة" });
+    expect(payment()).toHaveValue("CASH");
+    expect(treasury()).toHaveValue("10");
+    fireEvent.click(screen.getByRole("button", { name: "حفظ التعديل" }));
+    await waitFor(() => expect(mockedPut).toHaveBeenCalledWith("/purchasing/invoices/42/", expect.objectContaining({
+      payment_method: "CASH", treasury_account: 10,
+    })));
+  });
+});
 
 describe("Purchase invoice action column", () => {
   it("offers draft deletion to a user granted delete but not post or reverse", async () => {

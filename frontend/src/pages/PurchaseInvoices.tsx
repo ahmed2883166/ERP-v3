@@ -12,6 +12,7 @@ import {
   type ProductUnit,
   type PurchaseInvoice,
   type PurchaseOrder,
+  type TreasuryAccount,
   type WarehouseOption,
 } from "../api";
 import { useAuth } from "../auth";
@@ -102,7 +103,7 @@ export default function PurchaseInvoicesPage() {
   const editing = Boolean(editId);
   const isNew = isNewRoute || editing;
   const navigate = useNavigate();
-  const lookups = useLookups(companyId);
+  const lookups = useLookups(companyId, { treasury: false });
   // وحدات الأصناف: عمود «الوحدة» في سطر فاتورة الشراء (كرتونة/قطعة).
   const productUnits = useLoad<ProductUnit[]>(
     () => apiGet<ProductUnit[]>(`/retail/product-units/?company=${companyId}`),
@@ -136,6 +137,28 @@ export default function PurchaseInvoicesPage() {
   );
   const [supplier, setSupplier] = useState("");
   const [branch, setBranch, defaultBranch] = useDefaultBranch();
+  const [paymentMethod, setPaymentMethod] = useState<"CREDIT" | "CASH">("CREDIT");
+  const [treasuryAccount, setTreasuryAccount] = useState("");
+  const cashInvoice = paymentMethod === "CASH";
+  const loadCashAccounts = isNew && (editing ? canEdit : canCreate) && cashInvoice && !!companyId && !!branch;
+  const treasury = useLoad(async () => {
+    if (!loadCashAccounts) return null;
+    const accounts = await apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`, { branch });
+    return { companyId, branch, accounts };
+  }, [loadCashAccounts, companyId, branch]);
+  const treasuryData = treasury.data;
+  const cashAccountsReady = !treasury.loading && !treasury.error &&
+    treasuryData !== null && treasuryData.companyId === companyId && treasuryData.branch === branch;
+  const cashAccounts = cashAccountsReady
+    ? treasuryData.accounts.filter((account) =>
+        account.is_active !== false && (account.branch == null || String(account.branch) === branch),
+      )
+    : [];
+  const cashAccountSelected = cashAccounts.some((account) => String(account.id) === treasuryAccount);
+  const changeInvoiceBranch = (nextBranch: string) => {
+    if (nextBranch !== branch) setTreasuryAccount("");
+    setBranch(nextBranch);
+  };
   // مخزن الاستلام (MH-007): فارغ = المخزن الافتراضي للفرع. بلا هذا الحقل
   // كانت الفاتورة المباشرة تستلم في الافتراضي دائمًا ولو للشركة مخزنان.
   const [warehouse, setWarehouse] = useState("");
@@ -187,6 +210,8 @@ export default function PurchaseInvoicesPage() {
         setManualNumber(doc.number ?? "");
         setInvoiceDate(doc.invoice_date);
         setDueDate(doc.due_date ?? "");
+        setPaymentMethod(doc.payment_method ?? "CREDIT");
+        setTreasuryAccount(doc.treasury_account == null ? "" : String(doc.treasury_account));
         setSupplier(doc.supplier ? String(doc.supplier) : "");
         setBranch(doc.branch ? String(doc.branch) : "");
         setWarehouse(doc.warehouse ? String(doc.warehouse) : "");
@@ -356,7 +381,7 @@ export default function PurchaseInvoicesPage() {
     setSupplier(String(po.supplier ?? ""));
     // فرع الفاتورة = فرع أمر الشراء (تفريغه كان يترك الفاتورة على فرع
     // المستخدم، وقد يختلف عن فرع الأمر).
-    setBranch(po.branch ? String(po.branch) : defaultBranch);
+    changeInvoiceBranch(po.branch ? String(po.branch) : defaultBranch);
     // بضاعة استُلمت بإذن مرحّل ولم تُفوتر: الفاتورة تُربط بالإذن، فالاستلام
     // تم فعلًا ولا يُستلم ثانيةً (الخدمة ترفض فاتورة مباشرة على مستلم بإذن).
     const coveringGrn = (goodsReceipts.data ?? []).find(
@@ -405,7 +430,7 @@ export default function PurchaseInvoicesPage() {
     if (!grn) return;
     setPurchaseOrder(String(grn.purchase_order));
     setSupplier(String(grn.supplier));
-    setBranch(String(grn.branch));
+    changeInvoiceBranch(String(grn.branch));
     const map: Record<number, number> = {};
     for (const l of grn.lines ?? []) map[l.id] = l.purchase_order_line;
     setGrnLineToPoLine(map);
@@ -491,6 +516,8 @@ export default function PurchaseInvoicesPage() {
     onSave: () => {
       postAfterSave.current = true;
       formRef.current?.requestSubmit();
+      // التحقق المدمج قد يمنع submit؛ لا يبقى طلب الترحيل للحفظ التالي.
+      postAfterSave.current = false;
     },
     onClearLine: (index) =>
       setLines((prev) => prev.map((row, idx) => (idx === index ? emptyPricedLine() : row))),
@@ -509,12 +536,14 @@ export default function PurchaseInvoicesPage() {
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    const shouldPostAfterSave = postAfterSave.current;
     if (!companyId) return;
     const lineError = draftLineError(lines, { price: true, tax: true });
     if (lineError) return setFormError(lineError);
     const valid = lines.filter((l) => l.product);
     if (!supplier) return setFormError("اختر المورد.");
     if (!branch) return setFormError("اختر الفرع.");
+    if (cashInvoice && !cashAccountSelected) return setFormError("اختر حساب الخزينة أو البنك للشراء النقدي.");
     if (valid.length === 0)
       return setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
     setFormError(null);
@@ -532,6 +561,8 @@ export default function PurchaseInvoicesPage() {
         // رقم مكتوب بيد المستخدم؛ فراغه يعني الرقم التلقائي عند الترحيل.
         number: manualNumber.trim() || undefined,
         due_date: dueDate || null,
+        payment_method: paymentMethod,
+        treasury_account: cashInvoice ? Number(treasuryAccount) : null,
         currency: currency ? Number(currency) : null,
         wht_rate: whtRate ? Number(whtRate) : 0,
         price_list: priceList ? Number(priceList) : null,
@@ -564,8 +595,7 @@ export default function PurchaseInvoicesPage() {
             ...payload,
           });
       // F9 = حفظ وترحيل: المسودة محفوظة أولًا، وفشل الترحيل لا يضيّعها.
-      if (postAfterSave.current) {
-        postAfterSave.current = false;
+      if (shouldPostAfterSave) {
         if (canPost && created?.id) {
           try {
             await apiPost(`/purchasing/invoices/${created.id}/post/`, {});
@@ -586,6 +616,8 @@ export default function PurchaseInvoicesPage() {
       setGoodsReceipt("");
       setGrnLineToPoLine({});
       setCurrency("");
+      setPaymentMethod("CREDIT");
+      setTreasuryAccount("");
       setWhtRate("");
       setPriceList("");
       setManualNumber("");
@@ -709,7 +741,7 @@ export default function PurchaseInvoicesPage() {
                 <span>الفرع *</span>
                 <select
                   value={branch}
-                  onChange={(e) => setBranch(e.target.value)}
+                  onChange={(e) => changeInvoiceBranch(e.target.value)}
                   required
                 >
                   <option value="">— اختر الفرع —</option>
@@ -768,6 +800,41 @@ export default function PurchaseInvoicesPage() {
                 <DateInput value={dueDate} onChange={(v) => setDueDate(v)} />
                 <small className="muted">فارغ = يُحسب من شروط الدفع المسجلة.</small>
               </label>
+              <label className="field invoice-field-payment">
+                <span>طريقة الدفع</span>
+                <select
+                  value={paymentMethod}
+                  onChange={(e) => {
+                    const method = e.target.value === "CASH" ? "CASH" : "CREDIT";
+                    setPaymentMethod(method);
+                    if (method === "CREDIT") setTreasuryAccount("");
+                  }}
+                >
+                  <option value="CREDIT">آجل</option>
+                  <option value="CASH">نقدي</option>
+                </select>
+              </label>
+              {cashInvoice && (
+                <label className="field invoice-field-treasury">
+                  <span>حساب الخزينة / البنك *</span>
+                  <select
+                    value={cashAccountSelected ? treasuryAccount : ""}
+                    onChange={(e) => setTreasuryAccount(e.target.value)}
+                    required
+                  >
+                    <option value="">{!branch ? "اختر الفرع أولًا" : treasury.loading ? "جارٍ تحميل الحسابات…" : "اختر الحساب"}</option>
+                    {cashAccounts.map((account) => (
+                      <option key={account.id} value={String(account.id)}>{account.name}</option>
+                    ))}
+                  </select>
+                  {branch && treasury.error && !treasury.loading && (
+                    <small className="muted">تعذّر تحميل حسابات الخزينة: {treasury.error}</small>
+                  )}
+                  {cashAccountsReady && cashAccounts.length === 0 && (
+                    <small className="muted">لا يوجد حساب خزينة أو بنك نشط متاح لهذا الفرع.</small>
+                  )}
+                </label>
+              )}
               <label className="field invoice-field-currency">
                 <span>العملة</span>
                 <select

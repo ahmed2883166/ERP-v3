@@ -621,6 +621,12 @@ describe("٥/١٥ — رابط «تشغيل إهلاك شهر»", () => {
 describe("Partners — قائمة أسعار الشريك", () => {
   it("العميل يعرض ويُرسل قوائم البيع فقط", async () => {
     get.mockImplementation((path: string) => {
+      // وحدة قوائم الأسعار لازم تكون مفعّلة للشركة، وإلا الشاشة تخفي الحقل
+      // (تغيير مقصود في هذا الفرع) — الاختبار بيفعّلها عشان يفحص العقد نفسه.
+      if (path.startsWith("/modules/available/"))
+        return Promise.resolve([
+          { code: "price_lists", is_active: true },
+        ] as never);
       if (path.startsWith("/price_lists/price-lists/"))
         return Promise.resolve([
           { id: 31, name: "قائمة بيع الجملة", is_default: true, target_display: null },
@@ -653,6 +659,10 @@ describe("Partners — قائمة أسعار الشريك", () => {
 
   it("المورد يطلب قوائم الشراء", async () => {
     get.mockImplementation((path: string) => {
+      if (path.startsWith("/modules/available/"))
+        return Promise.resolve([
+          { code: "price_lists", is_active: true },
+        ] as never);
       if (path.startsWith("/price_lists/price-lists/"))
         return Promise.resolve([
           { id: 41, name: "قائمة شراء الموردين", is_default: false, target_display: null },

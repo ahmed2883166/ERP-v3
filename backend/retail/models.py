@@ -1043,6 +1043,14 @@ class SalesInvoiceLine(UnitFactorMixin, models.Model):
         verbose_name="المنتج",
         related_name="invoice_lines",
     )
+    sales_order_line = models.ForeignKey(
+        "SalesOrderLine",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="بند أمر البيع الأصلي",
+        related_name="converted_invoice_lines",
+    )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
     # الوحدة التي أُدخل بها البند ومعاملها وقت الإدخال (لقطة محفوظة):
     # تغيير معامل الصنف لاحقًا لا يغيّر مستندًا قديمًا أبدًا — نفس مبدأ

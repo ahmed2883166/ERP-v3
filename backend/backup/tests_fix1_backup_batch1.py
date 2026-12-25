@@ -56,6 +56,7 @@ class RegistryCoverageTests(SimpleTestCase):
             ("cheques.Cheque", "medical_invoice_id"),
             ("cheques.Cheque", "clearance_payment_id"),
             ("cheques.Cheque", "post_dated_issue_payment_id"),
+            ("cheques.Cheque", "related_shipment_id"),
             ("cheques.ChequeAllocation", "invoice_id"),
             ("notifications.EmailLog", "related_id"),
             ("retail.StockCostLayer", "source_id"),

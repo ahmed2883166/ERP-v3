@@ -33,6 +33,7 @@ from hr.services import (
 )
 from hr.tests import make_company, make_user
 from treasury.models import TreasuryAccount, TreasuryTransaction
+from treasury.services import post_treasury_transaction
 
 PERIOD = (2026, 11)
 MONTHLY_TAXABLE_BASE = "6000"
@@ -93,6 +94,19 @@ class SheetCumulativeTaxTests(TestCase):
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(self.company, "1000"),
             current_balance=Decimal("100000"),
+        )
+        # وقود الاختبار لا موضوعه: الصرف يمرّ على حارس الرصيد السالب، والحارس
+        # يقرأ رصيد **دفتر** حساب الخزينة لا عمود `current_balance`، فبدون
+        # قبض حقيقي يبقى الدفتر صفرًا ويُرفض الصرف. قبض 50,000 يغطي كشوف
+        # الاختبار (أقصاها ٤,٤٠٠).
+        post_treasury_transaction(
+            company=self.company,
+            treasury_account=self.cash,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=Decimal("50000"),
+            transaction_date=clock_today(),
+            description="تمويل خزينة الاختبار",
+            created_by=self.hr,
         )
 
     def _month_cycle(self, taxable_base=MONTHLY_TAXABLE_BASE):

@@ -53,7 +53,7 @@ interface VatReturn {
   period_key: string;
   period_start: string;
   period_end: string;
-  status: "DRAFT" | "SUBMITTED" | "SETTLED" | "OFFSET";
+  status: "DRAFT" | "SUBMITTED" | "SETTLED" | "OFFSET" | "REFUND";
   offset_reason?: string;
   output_tax: string;
   input_tax: string;
@@ -76,6 +76,9 @@ const STATUS_LABEL: Record<VatReturn["status"], string> = {
   SUBMITTED: "مقدَّم",
   SETTLED: "مسدد",
   OFFSET: "مسوّى مقابل رصيد دائن",
+  // رصيد دائن استُرد نقدًا بالكامل — حالة مشتقة من صفوف الاسترداد.
+  // غيابها هنا كان يترك عمود الحالة فاضيًا في القائمة لإقرار مسترد.
+  REFUND: "مسترد (رصيد دائن)",
 };
 
 /** لون شارة الحالة بنفس شارات البرنامج: مسودة رمادي، مقدَّم أزرق، مسوّى أخضر. */
@@ -84,6 +87,7 @@ const STATUS_TONE: Record<VatReturn["status"], "grey" | "blue" | "green"> = {
   SUBMITTED: "blue",
   SETTLED: "green",
   OFFSET: "green",
+  REFUND: "green",
 };
 
 // حالة السداد تُعرض بجوار حالة الإقرار: الإقرار قد يكون «مقدَّمًا» ومع ذلك
@@ -94,6 +98,7 @@ const PAYMENT_LABEL: Record<string, { label: string; tone: BadgeTone }> = {
   PARTIAL: { label: "مسدد جزئيًا", tone: "amber" },
   PAID: { label: "مسدد بالكامل", tone: "green" },
   OFFSET: { label: "مقفل مقابل رصيد دائن", tone: "grey" },
+  REFUND: { label: "مسترد بالكامل", tone: "green" },
   DRAFT: { label: "مسودة", tone: "grey" },
 };
 

@@ -995,8 +995,11 @@ class TransportScenarioTests(ActivityScenarioBase):
             status=201,
         )
         self.assert_money(settlement["withholding_total"], "475")
-        self.assert_money(settlement["net_paid"], "9025")
+        # 9500 − تأمين 475 − خصم منبع 95 (١٪) = 8930 نقدًا.
+        self.assert_money(settlement["wht_amount"], "95")
+        self.assert_money(settlement["net_paid"], "8930")
         self.assert_money(self.gl(ctx.company, "2320"), "-475")
+        self.assert_money(self.gl(ctx.company, "2130"), "-95")
 
         release = self.post_ok(
             ctx,
@@ -1015,21 +1018,26 @@ class TransportScenarioTests(ActivityScenarioBase):
         self.assert_money(self.gl(ctx.company, "2000"), "0")
         self.assert_money(self.gl(ctx.company, "1220"), "0")
         self.assert_money(self.gl(ctx.company, "2320"), "0")
+        # خصم المنبع لم يُورَّد بعد: التزام قائم حتى تسوية خصم المنبع.
+        self.assert_money(self.gl(ctx.company, "2130"), "-95")
         self.assert_money(self.gl(ctx.company, "4000"), "-10200")
         self.assert_money(self.gl(ctx.company, "6100"), "9500")
-        self.assert_cash_matches_gl(ctx, "100700")
+        self.assert_cash_matches_gl(ctx, "100795")
         self.assert_statements_before_close(
             ctx,
             revenue="10200",
             other_expenses="9500",
             net="700",
-            assets="100700",
+            assets="100795",
+            # التزام قائم: خصم منبع ٩٥ محتجز ولم يُورَّد بعد.
+            liabilities="95",
         )
         # السيناريو مش عن المرتبات — الموظف متعيّن بلا دورة مرتبات، فالتجاوز مقصود هنا.
         self.close_and_assert_carry(
             ctx,
             net="700",
-            assets="100700",
+            assets="100795",
+            liabilities="95",
             revenue="10200",
             other_expenses="9500",
             confirm_no_payroll_months=[f"{YEAR}-{m:02d}" for m in range(1, 13)],

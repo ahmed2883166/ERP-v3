@@ -490,7 +490,10 @@ class ChequeClearSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seriali
     allocations = ChequeAllocationSerializer(many=True, required=False, allow_null=True, default=list)
     confirm_negative_treasury = serializers.BooleanField(required=False, allow_null=True, default=None)
     # تحصيل شيك وارد قبل استحقاقه: تأكيد صريح وسبب اختياري يُسجَّل.
-    confirm_early_collection = serializers.BooleanField(required=False, default=False)
+    # القيمة الخام تُقبل وتُحكَّم بـcoerce_confirm_flag في الـview: BooleanField
+    # كان يرمي 400 على « FALSE » قبل أن يصل العلم إلى الخدمة، فتصير الحماية
+    # 400 بدل 409 وتُقرأ كخطأ إدخال لا كطلب تأكيد.
+    confirm_early_collection = serializers.JSONField(required=False, default=False)
     early_collection_reason = serializers.CharField(required=False, allow_blank=True, max_length=300, default="")
     # بند ٤٩: الجزء المحصَّل الآن (فارغ = كل المتبقي على الشيك).
     amount = serializers.DecimalField(

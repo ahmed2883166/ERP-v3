@@ -208,6 +208,13 @@ export function RestaurantOrdersPage() {
         title="طلبات المطعم"
         subtitle="طلبات الطاولات ببنودها وضريبتها، والمرتجع الجزئي بالكميات، وإلغاء الطلب المدفوع بسبب"
       />
+      {/* RES-1: الشاشة تعرض بيعًا وضريبة وتحصيلًا فقط. نفس نص cost_note في
+          تقرير النشاط (backend/restaurant/reports.py) حتى لا يُقرأ الإيراد
+          كأنه ربحية كاملة. */}
+      <p className="muted" style={{ marginBottom: "0.5rem" }}>
+        تكلفة البضاعة غير محتسبة: موديول المطعم لا يحتفظ بمخزون ولا وصفات، فلا يُرحَّل قيد تكلفة ولا
+        يُعرض هامش. الأرقام هنا بيع وضريبة وتحصيل فقط.
+      </p>
       <div style={{ marginBottom: "0.75rem" }}>
         {canCreate && (
           <CreateLink className="btn btn-primary" to="/restaurant/orders/new">

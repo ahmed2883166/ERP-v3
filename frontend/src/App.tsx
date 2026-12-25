@@ -192,6 +192,15 @@ const TripsPage = lazy(() => import("./pages/logistics/trips").then((m) => ({ de
 const TripProfitabilityPage = lazy(() =>
   import("./pages/logistics/trips").then((m) => ({ default: m.TripProfitabilityPage })),
 );
+const WaybillProfitPage = lazy(() =>
+  import("./pages/logistics/waybillProfit").then((m) => ({ default: m.WaybillProfitPage })),
+);
+const OwnersAgingPage = lazy(() =>
+  import("./pages/logistics/ownersAging").then((m) => ({ default: m.OwnersAgingPage })),
+);
+const ShipperCollectionsPage = lazy(() =>
+  import("./pages/logistics/shipperCollections").then((m) => ({ default: m.ShipperCollectionsPage })),
+);
 const VehiclesPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.VehiclesDriversPage })));
 const WaybillsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.WaybillsPage })));
 const RoutePricesPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.RoutePricesPage })));
@@ -225,6 +234,7 @@ const TradeProfitabilityPage = lazy(() =>
 const OwnerSettlementsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.OwnerSettlementsPage })));
 const LogisticsClaimsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.ClaimsPage })));
 const LogisticsReportsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.LogisticsReportsPage })));
+const DoctorsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.DoctorsPage })));
 const AppointmentsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.AppointmentsPage })));
 const ClaimsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.ClaimsPage })));
 const MedicalPackagesPage = lazy(() =>
@@ -1438,6 +1448,9 @@ export default function App() {
                   <Route path="/logistics/owners" element={<OwnerProfilesPage />} />
                   <Route path="/logistics/trips" element={<TripsPage />} />
                   <Route path="/logistics/trip-profitability" element={<TripProfitabilityPage />} />
+                  <Route path="/logistics/waybill-profit" element={<WaybillProfitPage />} />
+                  <Route path="/logistics/owners-aging" element={<OwnersAgingPage />} />
+                  <Route path="/logistics/shipper-collections" element={<ShipperCollectionsPage />} />
                   <Route path="/cartrade/vehicles" element={<CartradeVehiclesPage />} />
                   <Route path="/cartrade/purchases" element={<CartradeVehiclesPage />} />
                   <Route path="/cartrade/sales" element={<CartradeVehiclesPage />} />
@@ -1446,6 +1459,7 @@ export default function App() {
                   <Route path="/cartrade/profitability" element={<CartradeProfitabilityPage />} />
                   <Route path="/cartrade/installments" element={<CartradeInstallmentsPage />} />
                   <Route path="/cartrade/trade-ins" element={<CartradeTradeInsPage />} />
+                  <Route path="/medical/doctors" element={<DoctorsPage />} />
                   <Route path="/medical/patients" element={<PatientsPage />} />
                   <Route path="/medical/patients/new" element={<PatientsPage />} />
                   <Route path="/medical/appointments" element={<AppointmentsPage />} />

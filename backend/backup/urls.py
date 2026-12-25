@@ -10,6 +10,8 @@ from .views import (
     BackupRestoreConfirmView,
     BackupRestoreView,
     BackupRunViewSet,
+    BackupSettingsTestNotificationView,
+    BackupSettingsTestRemoteView,
     BackupSettingsView,
     BackupScheduleViewSet,
     BackupStatusView,
@@ -28,6 +30,12 @@ router.register("company-backups", CompanyBackupViewSet, basename="company-backu
 urlpatterns = [
     path("status/", BackupStatusView.as_view(), name="backup-status"),
     path("settings/", BackupSettingsView.as_view(), name="backup-settings"),
+    path(
+        "settings/test-notification/",
+        BackupSettingsTestNotificationView.as_view(),
+        name="backup-settings-test-notification",
+    ),
+    path("settings/test-remote/", BackupSettingsTestRemoteView.as_view(), name="backup-settings-test-remote"),
     path("download/", BackupDownloadView.as_view(), name="backup-download"),
     path("auto/<str:filename>/", AutoBackupDownloadView.as_view(), name="backup-auto-download"),
     path("restore/", BackupRestoreView.as_view(), name="backup-restore"),

@@ -359,6 +359,28 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
         )
         output["total_base"] = str(_to_cents(Decimal(output["total_base"]) + restaurant["subtotal"]))
         output["total_tax"] = str(_to_cents(Decimal(output["total_tax"]) + restaurant["tax"]))
+    # دفعات العملاء المقدمة: ضريبة استحقت يوم القبض، فتظهر سطرًا مستقلًا
+    # كالمستخلصات والفواتير الطبية وطلبات المطعم — وبلا هذا السطر تدخل
+    # الإقرار كـ«حركات أخرى» بأساس صفر، أو تبقى رصيدًا في 2100.
+    from retail.services import customer_advance_tax_events
+
+    advances = customer_advance_tax_events(company, period_start, period_end)
+    if advances["advances"] or advances["allocations"] or advances["refunds"]:
+        output["rows"].append(
+            {
+                "tax_code_id": None,
+                "code": None,
+                "name": "دفعات مقدمة من العملاء",
+                "category": None,
+                "rate": None,
+                "is_recoverable": None,
+                "base": str(_to_cents(advances["subtotal"])),
+                "tax": str(_to_cents(advances["tax"])),
+                "invoices": advances["count"],
+            }
+        )
+        output["total_base"] = str(_to_cents(Decimal(output["total_base"]) + advances["subtotal"]))
+        output["total_tax"] = str(_to_cents(Decimal(output["total_tax"]) + advances["tax"]))
     output_tax = Decimal(output["total_tax"]) - sales_ret["tax"]
     input_tax = purch_split["recoverable"] - purch_ret_split["recoverable"]
     input_nonrec = purch_split["non_recoverable"] - purch_ret_split["non_recoverable"]
@@ -476,7 +498,7 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
             total_base += base
             total_wht += wht
             rows.append({**row["identity"], "invoices": row["count"], "base": str(base), "wht_amount": str(wht)})
-        rows.sort(key=lambda r: r.get("supplier_name") or r.get("customer_name") or "")
+        rows.sort(key=lambda r: r.get("supplier_name") or r.get("customer_name") or r.get("owner_name") or "")
         return rows, total_base, total_wht
 
     def _per_supplier():
@@ -579,6 +601,47 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
                         "supplier_id": None,
                         "supplier_name": row["contract__subcontractor__name"],
                         "subcontractor_id": row["contract__subcontractor__id"],
+                    },
+                    "count": 0,
+                    "base": Decimal("0"),
+                    "wht": Decimal("0"),
+                },
+            )
+            b["count"] += row["count"]
+            b["base"] += row["base"] or Decimal("0")
+            b["wht"] += row["wht"] or Decimal("0")
+        # تسويات أصحاب العربيات: خصم المنبع (١٪ على مستحقات المقاول)
+        # يُقيَّد دائن حساب خصم المنبع في الدفتر، فغيابه من التقرير يجعل
+        # التقرير أقل من رصيد 2130 بنفس المبلغ ويُسدَّد ما لم يُعلن. التسوية
+        # المعكوسة لا تدخل: قيدها العكسي بتاريخ التسوية نفسه فيصفر أثرها.
+        from logistics.models import OwnerSettlement
+
+        for row in (
+            OwnerSettlement.objects.filter(
+                branch_q,
+                company=company,
+                status=OwnerSettlement.Status.POSTED,
+                settlement_date__gte=date_from,
+                settlement_date__lte=date_to,
+                wht_amount__gt=0,
+            )
+            .values("owner__id", "owner__name")
+            .annotate(count=dj_models.Count("id"), base=dj_models.Sum("wht_base"), wht=dj_models.Sum("wht_amount"))
+        ):
+            # الطرف الواحد سطر واحد: صاحب العربية سجل مورّد في نفس الجدول
+            # (`OwnerSettlement.owner` ← partners.Supplier)، فمفتاحه مفتاح
+            # مورّده — نفس القرار المعلن «دمج السطور لكل مورّد»، ونفس
+            # تجميع مستند التسوية، فلا يختلف عدد سطور التقرير عن المستند.
+            # و`owner_id`/`owner_name` في الهوية للعرض فقط.
+            key = row["owner__id"]
+            b = bucket.setdefault(
+                key,
+                {
+                    "identity": {
+                        "supplier_id": row["owner__id"],
+                        "supplier_name": row["owner__name"],
+                        "owner_id": row["owner__id"],
+                        "owner_name": row["owner__name"],
                     },
                     "count": 0,
                     "base": Decimal("0"),
@@ -2261,6 +2324,9 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
     وتعديل فاتورة قديمة لا يغيّر مستندًا صادرًا. الفترة الواحدة لها
     مستند واحد (قيد الوحدة) فلا تُسوّى مرة ثانية.
     """
+    from contracting.models import Subcontractor, SubcontractorCertificate
+    from logistics.models import OwnerSettlement
+    from partners.models import Supplier
     from purchasing.models import PurchaseInvoice
 
     from .models import WhtSettlement, WhtSettlementLine
@@ -2299,34 +2365,121 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
         notes=str(notes or "")[:300],
         created_by=user,
     )
-    total = Decimal("0")
+    # الطرف الواحد سطر واحد: مقاول باطن مربوط بمورّد، وعنده فاتورة شراء
+    # في الفترة نفسها، كان يطلع صفين في التقرير وسطرين في المستند لنفس
+    # المورّد — وخصم المنبع في المستند يُجمَّع لكل مورّد. فتُدمج الصفوف
+    # بالمورّد (أو بالمقاول حين لا مورّد له)، ويبقى تفصيل المصدر — فاتورة
+    # شراء أم شهادة باطن — في لقطة المستند لا في سطوره.
+    parties = {}
     for row in rows:
+        subcontractor_id = row.get("subcontractor_id")
         supplier_id = row.get("supplier_id")
-        wht = _to_cents(Decimal(str(row.get("wht_amount") or "0")))
-        documents = [
-            {
-                "number": inv["number"],
-                "date": inv["invoice_date"].isoformat(),
-                "base": str(_to_cents(inv["subtotal"] or Decimal("0"))),
-                "wht": str(_to_cents(inv["wht_amount"] or Decimal("0"))),
-            }
-            for inv in PurchaseInvoice.objects.filter(
-                company=company,
-                supplier_id=supplier_id,
-                status=PurchaseInvoice.Status.POSTED,
-                invoice_date__gte=period_start,
-                invoice_date__lte=period_end,
-                wht_amount__gt=0,
+        owner_id = row.get("owner_id")
+        if owner_id is not None:
+            # صاحب العربية طرف في جدول المورّدين نفسه، فسطر المستند يُجمع
+            # بمورّده: خصمه مع فواتير شرائه (إن وُجدت) في سطر واحد للطرف،
+            # واسمه من بطاقة المورّد لا من نص فارغ.
+            supplier_id = owner_id
+        if subcontractor_id is not None:
+            # شهادة مقاول باطن: الطرف مقاول لا مورّد فاتورة. يُربط بمورّد
+            # المقاول إن كان في بطاقته مورّد مرتبط، وإلا يبقى بلا مورّد.
+            supplier_id = (
+                Subcontractor.objects.filter(pk=subcontractor_id).values_list("supplier_id", flat=True).first()
             )
-            .order_by("invoice_date", "pk")
-            .values("number", "invoice_date", "subtotal", "wht_amount")
-        ]
+        key = ("supplier", supplier_id) if supplier_id is not None else ("subcontractor", subcontractor_id)
+        party = parties.setdefault(
+            key,
+            {
+                "supplier_id": supplier_id,
+                "subcontractor_ids": [],
+                "name": str(row.get("supplier_name") or ""),
+                "count": 0,
+                "base": Decimal("0"),
+                "wht": Decimal("0"),
+            },
+        )
+        if supplier_id is not None:
+            party["name"] = (
+                Supplier.objects.filter(pk=supplier_id).values_list("name", flat=True).first() or party["name"]
+            )
+        if subcontractor_id is not None and subcontractor_id not in party["subcontractor_ids"]:
+            party["subcontractor_ids"].append(subcontractor_id)
+        party["count"] += int(row.get("invoices") or 0)
+        party["base"] += _to_cents(Decimal(str(row.get("base") or "0")))
+        party["wht"] += _to_cents(Decimal(str(row.get("wht_amount") or "0")))
+
+    total = Decimal("0")
+    for party in parties.values():
+        documents = []
+        if party["supplier_id"] is not None:
+            documents += [
+                {
+                    "number": inv["number"],
+                    "date": inv["invoice_date"].isoformat(),
+                    "base": str(_to_cents(inv["subtotal"] or Decimal("0"))),
+                    "wht": str(_to_cents(inv["wht_amount"] or Decimal("0"))),
+                    "kind": "purchase_invoice",
+                }
+                for inv in PurchaseInvoice.objects.filter(
+                    company=company,
+                    supplier_id=party["supplier_id"],
+                    status=PurchaseInvoice.Status.POSTED,
+                    invoice_date__gte=period_start,
+                    invoice_date__lte=period_end,
+                    wht_amount__gt=0,
+                )
+                .order_by("invoice_date", "pk")
+                .values("number", "invoice_date", "subtotal", "wht_amount")
+            ]
+        if party["supplier_id"] is not None:
+            # تسويات صاحب العربية المحتجَز فيها خصم منبع: تظهر في لقطة
+            # المستند كدليل على مصدر الخصم، لا رقمًا بلا مستند.
+            documents += [
+                {
+                    "number": sett["number"],
+                    "date": sett["settlement_date"].isoformat(),
+                    "base": str(_to_cents(sett["wht_base"] or Decimal("0"))),
+                    "wht": str(_to_cents(sett["wht_amount"] or Decimal("0"))),
+                    "kind": "owner_settlement",
+                }
+                for sett in OwnerSettlement.objects.filter(
+                    company=company,
+                    owner_id=party["supplier_id"],
+                    status=OwnerSettlement.Status.POSTED,
+                    settlement_date__gte=period_start,
+                    settlement_date__lte=period_end,
+                    wht_amount__gt=0,
+                )
+                .order_by("settlement_date", "pk")
+                .values("number", "settlement_date", "wht_base", "wht_amount")
+            ]
+        for subcontractor_id in party["subcontractor_ids"]:
+            documents += [
+                {
+                    "number": cert["number"] or f"شهادة {cert['pk']}",
+                    "date": cert["certificate_date"].isoformat(),
+                    "base": str(_to_cents(cert["amount"] or Decimal("0"))),
+                    "wht": str(_to_cents(cert["withholding_amount"] or Decimal("0"))),
+                    "kind": "subcontractor_certificate",
+                }
+                for cert in SubcontractorCertificate.objects.filter(
+                    company=company,
+                    contract__subcontractor_id=subcontractor_id,
+                    status=SubcontractorCertificate.Status.APPROVED,
+                    certificate_date__gte=period_start,
+                    certificate_date__lte=period_end,
+                    withholding_amount__gt=0,
+                )
+                .order_by("certificate_date", "pk")
+                .values("pk", "number", "certificate_date", "amount", "withholding_amount")
+            ]
+        wht = _to_cents(party["wht"])
         WhtSettlementLine.objects.create(
             settlement=settlement,
-            supplier_id=supplier_id,
-            supplier_name=str(row.get("supplier_name") or "")[:255],
-            invoices_count=int(row.get("invoices") or 0),
-            base_amount=_to_cents(Decimal(str(row.get("base") or "0"))),
+            supplier_id=party["supplier_id"],
+            supplier_name=str(party["name"] or "")[:255],
+            invoices_count=party["count"],
+            base_amount=_to_cents(party["base"]),
             wht_amount=wht,
             documents=documents,
         )
@@ -2343,7 +2496,7 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
         details={
             "total_withheld": str(total),
             "ledger_balance": str(settlement.ledger_balance),
-            "suppliers": len(rows),
+            "suppliers": len(parties),
         },
     )
     return settlement

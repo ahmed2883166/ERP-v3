@@ -403,7 +403,7 @@ export function EInvoicePage() {
             <tbody>
               {(records.data ?? []).map((r) => (
                 <tr key={r.id}>
-                  <td>{r.invoice_number}</td><td>{r.authority.toUpperCase()}</td>
+                  <td>{r.invoice_number}</td><td>{(r.authority ?? "").toUpperCase()}</td>
                   <td><StatusBadge tone={STATUS_TONE[r.status] ?? "grey"}>{r.status_display}</StatusBadge></td>
                   <td>{r.authority_status || "—"}</td>
                   <td>{r.authority_reference || "—"}</td><td>{r.last_error || "—"}</td>

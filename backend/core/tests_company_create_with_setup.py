@@ -157,7 +157,9 @@ class CompanyCreateWithSetupTests(TestCase):
         self.assertTrue(manager.is_staff)
         self.assertTrue(UserRole.objects.filter(company=company, user=manager, role__code="admin").exists())
         # الأدوار الافتراضية العشرة
-        self.assertEqual(Role.objects.filter(company=company).count(), 10)
+        # 11 بعد دور موظف foreigntrade (permissions/0028، بند ٣٣) — الدور الجديد مسمّى هنا فلا يمرّ العدد وحده.
+        self.assertEqual(Role.objects.filter(company=company).count(), 11)
+        self.assertTrue(Role.objects.filter(company=company, code="foreigntrade_staff").exists())
 
         # الرد يحمل ملخص ما أُنشئ
         self.assertEqual(resp.data["company"]["name"], "شركة الإضافة")

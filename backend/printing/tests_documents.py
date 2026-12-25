@@ -394,6 +394,28 @@ class PrintDocumentTests(TestCase):
             status="DRAFT",
         )
 
+        # تصفية صاحب عربية: النوع مسجَّل في DOCUMENTS منذ #676، ويلزمه كائن
+        # حقيقي بأرقامه (تأمين/ادخار/خصم منبع) حتى يُنفَّذ بنّاء الورقة على
+        # مسار الأرقام لا على هيكل فاضي.
+        from logistics.models import OwnerSettlement
+
+        cls.settlement = OwnerSettlement.objects.create(
+            company=company,
+            branch=branch,
+            owner=cls.supplier,
+            settlement_date=TODAY,
+            number="OS-1",
+            gross_entitlement=Decimal("4000"),
+            commission_total=Decimal("400"),
+            withholding_total=Decimal("150"),
+            insurance_total=Decimal("100"),
+            savings_total=Decimal("50"),
+            wht_rate=Decimal("1"),
+            wht_base=Decimal("3450"),
+            wht_amount=Decimal("39"),
+            net_paid=Decimal("3411"),
+        )
+
         # قيد يومية للطباعة: الورقة الرسمية للقيد تحتاج قيدًا متوازنًا
         # (المبلغ بالحروف يُكتب للمتوازن وحده).
         cls.journal_entry = JournalEntry.objects.create(
@@ -432,6 +454,7 @@ class PrintDocumentTests(TestCase):
             "cheque": cls.cheque,
             "subcontractor_certificate": cls.certificate,
             "waybill": cls.waybill,
+            "owner_settlement": cls.settlement,
         }
         cls.expected_total = {
             "journal_entry": Decimal("1000"),
@@ -448,6 +471,7 @@ class PrintDocumentTests(TestCase):
             "cheque": Decimal("5000"),
             "subcontractor_certificate": Decimal("23750"),
             "waybill": Decimal("3420"),
+            "owner_settlement": Decimal("3411"),
         }
 
     def setUp(self):

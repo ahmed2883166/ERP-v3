@@ -14,7 +14,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { CreatePermissionNotice, Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { RowActions } from "../components/RowActions";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { fmtDateDMY } from "../dates";
@@ -240,7 +240,13 @@ export default function RFQsPage() {
     <div>
       <PageHeader
         title={isNew ? "طلب عروض أسعار جديد" : "طلبات عروض أسعار الموردين"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "اطلب عروضًا من عدة موردين، قارنها (السعر أولًا ثم مدة التوريد)، ورسِّ على الأفضل بأمر شراء"}
+        subtitle={
+          isNew
+            ? canCreate
+              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا"
+              : undefined
+            : "اطلب عروضًا من عدة موردين، قارنها (السعر أولًا ثم مدة التوريد)، ورسِّ على الأفضل بأمر شراء"
+        }
       />
       {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>
@@ -248,6 +254,13 @@ export default function RFQsPage() {
         </div>
       )}
       {notice && <div className="success-box">{notice}</div>}
+      {isNew && !canCreate && (
+        <CreatePermissionNotice
+          subject="طلبات عروض أسعار"
+          permission="purchasing:create"
+          returnTo="/purchasing/rfqs"
+        />
+      )}
       {isNew && canCreate && (
         <Card title="بيانات الطلب">
           <form className="form-col" onSubmit={submit}>

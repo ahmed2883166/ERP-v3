@@ -1100,6 +1100,28 @@ table.table,
     border-bottom: 1px solid var(--border);
     text-align: start;
   }
+  /* في وضع الكروت الخلية سطر كامل: قواعد سطح المكتب بتاعت الأرقام
+     (`.table td.num/… { width: 1%; white-space: nowrap }`) بتكسب على
+     `.table-cards td` (0,1,1) لأنها (0,2,1)، فالخلية الرقمية كانت تنضغط
+     لـ10px ويتقص محتواها (بند ٣٤/٣٥: السيارات والشحنات على 390px).
+     القاعدة هنا بنفس تخصيص سطح المكتب وبعدها في المصدر، ومحصورة في
+     وضع الكروت تحت 700px. */
+  .table.table-cards td,
+  .table.table-cards td.num,
+  .table.table-cards td.money,
+  .table.table-cards td.qty,
+  .table.table-cards td.date,
+  .table.table-cards td.cell-code,
+  .table.table-cards td.nowrap,
+  .table.table-cards td.row-actions {
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
   .table-cards td:last-child { border-bottom: 0; }
   .table-cards td::before {
     content: attr(data-label);

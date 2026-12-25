@@ -187,7 +187,14 @@ export default function RetentionReleasesPage() {
           ) : (
             <DataTable
               columns={[
-                { key: "c1", header: "الرقم", render: (row) => row.number || "—" },
+                {
+                  key: "c1",
+                  header: "الرقم",
+                  // «ملاحظات» خرجت من الأعمدة الظاهرة (كانت تخرج الجدول ٤٨px
+                  // عن الحاوية على 1024) وبقت سطرًا ثانويًا تحت الرقم.
+                  render: (row) => row.number || "—",
+                  secondary: (row) => (row.notes ? String(row.notes) : undefined),
+                },
                 { key: "c2", header: "العقد", render: (row) => row.contract_number ?? row.contract },
                 { key: "c3", header: "مقاول الباطن", render: (row) => row.subcontractor_name ?? "—" },
                 {
@@ -203,7 +210,6 @@ export default function RetentionReleasesPage() {
                   numeric: true,
                   render: (row) => row.retention_held === undefined ? "—" : fmtMoney(row.retention_held),
                 },
-                { key: "c7", header: "ملاحظات", render: (row) => row.notes || "—" },
               ]}
               rows={filtered}
               rowKey={(row) => row.id}

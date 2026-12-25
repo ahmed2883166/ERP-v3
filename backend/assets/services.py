@@ -597,11 +597,20 @@ def cancel_asset_acquisition(asset: Asset, *, user=None, confirm_negative_treasu
 
 
 @transaction.atomic
-def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, invoice_date=None, amount, user=None):
+def acquire_asset_via_invoice(
+    asset: Asset, *, supplier, invoice_number=None, invoice_date=None, amount, tax_rate=None, user=None
+):
     """اقتناء عبر فاتورة مورّد: إنشاء فاتورة أصل وترحيلها.
 
     الترحيل (في purchasing) مدين حساب الأصل / دائن الموردين (2000)،
     والفاتورة تحمل FK عاديًا إلى الأصل فيجوز لأصل واحد عدة فواتير.
+
+    ``amount`` إجمالي الفاتورة المدفوع للمورّد (شاملًا الضريبة)،
+    و``tax_rate`` نسبتها المئوية. الضريبة تُفصل عن تكلفة الأصل: مدين
+    حساب الأصل بالصافي ومدين 2100 بالضريبة ودائن المورّد بالإجمالي —
+    وإلا رُسملت الضريبة في تكلفة الأصل (إهلاك على أساس مضخَّم) وضاعت
+    مدخلاتها من الإقرار ومن 2100. ``tax_rate`` فارغ = فاتورة بلا ضريبة،
+    وهو السلوك القديم بالحرف.
     """
     from purchasing.models import PurchaseInvoice
     from purchasing.services import post_purchase_invoice
@@ -617,6 +626,19 @@ def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, in
         raise ValueError("مبلغ فاتورة الأصل غير صحيح.") from None
     if not amount.is_finite() or amount <= 0:
         raise ValueError("مبلغ فاتورة الأصل يجب أن يكون أكبر من صفر.")
+    try:
+        rate = Decimal(str(tax_rate or "0"))
+    except InvalidOperation:
+        raise ValueError("نسبة ضريبة فاتورة الأصل غير صحيحة.") from None
+    if not rate.is_finite() or rate < 0 or rate > 100:
+        raise ValueError("نسبة ضريبة فاتورة الأصل يجب أن تكون بين صفر و١٠٠.")
+    amount = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if rate > 0:
+        net_amount = (amount / (Decimal("1") + rate / Decimal("100"))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        tax_amount = (amount - net_amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    else:
+        net_amount = amount
+        tax_amount = ZERO
     # بوابة الاعتماد المالي قبل إنشاء فاتورة الاقتناء وترحيلها،
     # وبالمبلغ الفعلي للفاتورة لا بتكلفة الأصل المسجلة.
     from approvals.models import FinancialApprovalRequest
@@ -636,8 +658,8 @@ def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, in
         supplier=supplier,
         number=number,
         invoice_date=invoice_date,
-        subtotal=amount,
-        tax_total=ZERO,
+        subtotal=net_amount,
+        tax_total=tax_amount,
         total=amount,
         asset=asset,
         notes=f"فاتورة اقتناء الأصل {asset.code} — {asset.name_ar}",
@@ -652,7 +674,13 @@ def acquire_asset_via_invoice(asset: Asset, *, supplier, invoice_number=None, in
         object_id=asset.pk,
         branch=asset.branch,
         label=f"{asset.code} — {asset.name_ar}",
-        details={"amount": str(amount), "source": "supplier_invoice", "invoice": number},
+        details={
+            "amount": str(amount),
+            "net": str(net_amount),
+            "tax": str(tax_amount),
+            "source": "supplier_invoice",
+            "invoice": number,
+        },
     )
     return invoice
 

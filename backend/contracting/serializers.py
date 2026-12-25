@@ -13,16 +13,23 @@ from .models import (
     BillingLine,
     BOQItem,
     Contract,
+    ContractAdvance,
+    ContractAdvanceRecovery,
+    ContractAdvanceRefund,
+    ContractPenaltySettlement,
     ContractingInvoiceAdjustment,
     ContractingInvoiceAdjustmentItem,
     DirectExpense,
     MaterialIssue,
     MaterialIssueReturn,
+    MaterialLoss,
+    ProjectResourceCost,
     ProgressBilling,
     Project,
     RetentionRelease,
     Subcontractor,
     SubcontractorCertificate,
+    SubcontractorCertificateLine,
     SubcontractorContract,
     SubcontractorContractLine,
     SubcontractorPayment,
@@ -156,6 +163,7 @@ class ProjectSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMix
             "start_date",
             "end_date",
             "budget",
+            "budget_enforcement",
             "status",
         ]
         read_only_fields = ["company"]
@@ -237,6 +245,10 @@ class ContractSerializer(
             "title",
             "amount",
             "retention_rate",
+            "late_penalty_rate",
+            "late_penalty_cap_pct",
+            "actual_delivery_date",
+            "retention_due_date",
             "start_date",
             "end_date",
             "status",
@@ -259,6 +271,19 @@ class ContractSerializer(
                 raise serializers.ValidationError(
                     {"status": f"لا يمكن الانتقال من حالة «{self.instance.get_status_display()}» إلى «{status}»."}
                 )
+            # بوابة إغلاق العقد: لا إنهاء ولا إلغاء وعليه دفعة مقدمة غير
+            # مسوّاة في 2140 — عقد يُنهى بمنفَّذ أقل من قيمته لا يبلغ
+            # المستخلص الختامي، فيبقى الفرق عالقًا في 2140 بلا مستند.
+            if status in (Contract.Status.COMPLETED, Contract.Status.CANCELLED):
+                from .services import assert_contract_advances_settled, assert_contract_finally_billed
+
+                label = "إنهاء العقد" if status == Contract.Status.COMPLETED else "إلغاء العقد"
+                try:
+                    assert_contract_advances_settled(self.instance, label=label)
+                    if status == Contract.Status.COMPLETED:
+                        assert_contract_finally_billed(self.instance, label=label)
+                except ValueError as exc:
+                    raise serializers.ValidationError({"status": str(exc)}) from exc
         start = attrs.get("start_date") or getattr(self.instance, "start_date", None)
         end = attrs.get("end_date") or getattr(self.instance, "end_date", None)
         if start and end and end < start:
@@ -292,12 +317,23 @@ class ContractSerializer(
                         )
                     }
                 )
+        previous_rate = instance.retention_rate
         contract = super().update(instance, validated_data)
         number_on_draft_exit(contract, "contract_counter", "CT")
+        # نسبة المحجوز الجديدة تسري على المستخلصات المسودة: المرحّل محمي
+        # بقفل ``validate`` أعلاه، أما المسودة فلم تُرحَّل ولم تلتزم بشيء —
+        # لو بقيت على النسبة القديمة لرفضها حارس الاعتماد (نسبة أقل من نسبة
+        # العقد) وبقيت محبوسة يحتاج المستخدم لتعديلها بيده.
+        if contract.retention_rate != previous_rate:
+            ProgressBilling.objects.filter(contract=contract, status=ProgressBilling.Status.DRAFT).update(
+                retention_rate=contract.retention_rate
+            )
         return contract
 
 
-class BOQItemSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class BOQItemSerializer(
+    NonNegativeLineMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
 
     def validate(self, attrs):
@@ -323,6 +359,33 @@ class BOQItemSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, s
                 raise serializers.ValidationError(
                     "بند المقايسة مستخدم في مستخلص مرحّل أو عقد مقاول باطن ساري — لا يمكن تعديل سعره أو مشروعه."
                 )
+        # مقاولات ١٠ (دفعة ٣): مجموع المقايسة لا يتجاوز قيمة عقود
+        # المشروع غير الملغاة إن وُجدت — مقايسة 2,000,000 على عقد
+        # 1,000,000 كانت تُحفظ صامتة. بلا عقد بعد لا سقف (مقايسة أولى).
+        project = attrs.get("project", getattr(item, "project", None))
+        if project is not None:
+            from decimal import Decimal as _D
+
+            from django.db.models import Sum as _Sum
+
+            from .models import BOQItem as _BOQ
+            from .models import Contract as _Contract
+
+            contract_total = _Contract.objects.filter(project=project).exclude(
+                status=_Contract.Status.CANCELLED
+            ).aggregate(total=_Sum("amount"))["total"] or _D("0")
+            if contract_total > 0:
+                quantity = attrs.get("quantity", getattr(item, "quantity", _D("0")))
+                unit_price = attrs.get("unit_price", getattr(item, "unit_price", _D("0")))
+                others = _BOQ.objects.filter(project=project)
+                if item is not None:
+                    others = others.exclude(pk=item.pk)
+                others_total = sum((row.quantity * row.unit_price for row in others), _D("0"))
+                if others_total + quantity * unit_price > contract_total:
+                    raise serializers.ValidationError(
+                        f"مجموع المقايسة ({others_total + quantity * unit_price}) يتجاوز قيمة عقود المشروع "
+                        f"({contract_total}) — راجع كمية/سعر البند أو قيمة العقد."
+                    )
         return attrs
 
     class Meta:
@@ -361,7 +424,7 @@ class SubcontractorSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
 
 
 class SubcontractorContractLineSerializer(
-    NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+    NonNegativeLineMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
     total = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     boq_code = serializers.CharField(source="boq_item.code", read_only=True)
@@ -462,6 +525,17 @@ class SubcontractorContractSerializer(
                 total = sum((line.total for line in self.instance.lines.all()), Decimal("0"))
                 if amount is not None and total != amount:
                     raise serializers.ValidationError(f"مجموع بنود العقد ({total}) لا يطابق قيمة العقد ({amount}).")
+        # قيمة العقد لا تنزل تحت الأعمال المعتمدة فعلًا: عقد بلا بنود كانت
+        # قيمته تُخفَّض إلى ما دون شهادات معتمدة عليه، فصار المستند يقول إن
+        # العقد أصغر من الأعمال التي اعتُمدت عليه (M-022).
+        if self.instance is not None and "amount" in attrs and amount is not None:
+            from .services import approved_certificates_total
+
+            approved = approved_certificates_total(self.instance)
+            if Decimal(str(amount)) < approved:
+                raise serializers.ValidationError(
+                    {"amount": f"قيمة العقد لا تقل عن الأعمال المعتمدة على العقد ({approved})."}
+                )
         return attrs
 
     def get_outstanding(self, obj):
@@ -577,6 +651,32 @@ class SubcontractorRetentionReleaseSerializer(
         return str(subcontractor_retention_held(obj.contract))
 
 
+class SubcontractorCertificateLineSerializer(
+    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
+    """بند شهادة مقاول باطن — يُدخل من الشاشة/API مع الشهادة نفسها.
+
+    الخدمة (create_subcontractor_certificate) كانت تدعم البنود منذ
+    M-025، لكن السيريالايزر كان بلا حقل lines والـViewSet لا يمررها،
+    فشهادة عقد ببنود تُرفض عند الاعتماد بلا أي طريق لإدخال بنودها.
+    """
+
+    amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    contract_line_description = serializers.CharField(source="contract_line.description", read_only=True)
+
+    class Meta:
+        model = SubcontractorCertificateLine
+        fields = [
+            "id",
+            "contract_line",
+            "contract_line_description",
+            "description",
+            "quantity",
+            "unit_price",
+            "amount",
+        ]
+
+
 class SubcontractorCertificateSerializer(
     DisplayNumberMixin,
     CompanyCurrencyGuardMixin,
@@ -584,6 +684,7 @@ class SubcontractorCertificateSerializer(
     serializers.ModelSerializer,
 ):
     contract_number = serializers.CharField(source="contract.display_number", read_only=True)
+    lines = SubcontractorCertificateLineSerializer(many=True, required=False)
 
     class Meta:
         model = SubcontractorCertificate
@@ -595,15 +696,28 @@ class SubcontractorCertificateSerializer(
             "number",
             "certificate_date",
             "amount",
+            "tax_rate",
+            "withholding_rate",
+            "tax_amount",
+            "withholding_amount",
             "retention_amount",
             "notes",
             "status",
             "journal_entry",
+            "lines",
         ]
-        read_only_fields = ["company", "number", "status", "journal_entry", "retention_amount"]
+        read_only_fields = [
+            "company",
+            "number",
+            "status",
+            "journal_entry",
+            "tax_amount",
+            "withholding_amount",
+            "retention_amount",
+        ]
 
 
-class BillingLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class BillingLineSerializer(CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     boq_code = serializers.CharField(source="boq_item.code", read_only=True)
     boq_description = serializers.CharField(source="boq_item.description", read_only=True)
@@ -649,6 +763,7 @@ class ProgressBillingSerializer(
     collected = serializers.SerializerMethodField()
     outstanding = serializers.SerializerMethodField()
     retention_remaining = serializers.SerializerMethodField()
+    collection_state = serializers.SerializerMethodField()
 
     class Meta:
         model = ProgressBilling
@@ -659,15 +774,20 @@ class ProgressBillingSerializer(
             "project_name",
             "contract",
             "contract_number",
+            "kind",
             "number",
             "billing_date",
             "retention_rate",
             "tax_rate",
+            "wht_rate",
             "amount",
+            "late_penalty_amount",
+            "advance_deducted",
             "retention_amount",
             "net_amount",
             "adjustments_total",
             "tax_total",
+            "wht_amount",
             "adjustments",
             "applied_adjustments",
             "journal_entry",
@@ -676,14 +796,18 @@ class ProgressBillingSerializer(
             "collected",
             "outstanding",
             "retention_remaining",
+            "collection_state",
         ]
         read_only_fields = [
             "company",
             "amount",
+            "late_penalty_amount",
+            "advance_deducted",
             "retention_amount",
             "net_amount",
             "adjustments_total",
             "tax_total",
+            "wht_amount",
             "adjustments",
             "applied_adjustments",
             "journal_entry",
@@ -711,6 +835,16 @@ class ProgressBillingSerializer(
         from .services import retention_remaining
 
         return str(retention_remaining(obj))
+
+    def get_collection_state(self, obj):
+        # مقاولات ١٣: «مدفوع» ومحجوزه قائم حالة مضللة — تُعرض صراحة.
+        from .services import billing_outstanding, retention_remaining
+
+        if obj.status == obj.Status.PAID and retention_remaining(obj) > 0:
+            return "محصّل عدا المحجوز"
+        if obj.status in (obj.Status.APPROVED, obj.Status.PAID) and billing_outstanding(obj) <= 0:
+            return "محصّل بالكامل"
+        return obj.get_status_display()
 
     def validate_adjustments(self, value):
         for entry in value or []:
@@ -740,9 +874,11 @@ class ProgressBillingSerializer(
             locked = {
                 "project": "المشروع",
                 "contract": "العقد",
+                "kind": "نوع المستخلص",
                 "billing_date": "تاريخ المستخلص",
                 "retention_rate": "نسبة محجوز الضمان",
                 "tax_rate": "نسبة الضريبة",
+                "wht_rate": "نسبة الخصم من المنبع",
             }
             for field, label in locked.items():
                 if field in attrs:
@@ -756,6 +892,10 @@ class ProgressBillingSerializer(
                         )
         project = attrs.get("project", getattr(self.instance, "project", None))
         contract = attrs.get("contract", getattr(self.instance, "contract", None))
+        # توريث نسبة المحجوز من العقد عند الإنشاء (مقاولات ٤): الافتراضي
+        # ٥٪ كان يخالف عقد ١٠٪ ولا يُكتشف إلا عند الاعتماد.
+        if self.instance is None and "retention_rate" not in attrs and contract is not None:
+            attrs["retention_rate"] = contract.retention_rate
         if project is not None and contract is not None and contract.project_id != project.pk:
             raise serializers.ValidationError({"contract": "العقد يخص مشروعًا آخر."})
         if project is not None:
@@ -763,6 +903,19 @@ class ProgressBillingSerializer(
                 boq_item = line.get("boq_item") if isinstance(line, dict) else None
                 if boq_item is not None and boq_item.project_id != project.pk:
                     raise serializers.ValidationError({"lines": "بند مقايسة يخص مشروعًا آخر."})
+        # بند ٦٨: مستخلص ختامي واحد لكل عقد (القيد في القاعدة، والرسالة هنا).
+        kind = attrs.get("kind", getattr(self.instance, "kind", None))
+        if kind == ProgressBilling.Kind.FINAL and contract is not None:
+            clash = ProgressBilling.objects.filter(contract=contract, kind=ProgressBilling.Kind.FINAL).exclude(
+                status=ProgressBilling.Status.REVERSED
+            )
+            if self.instance is not None:
+                clash = clash.exclude(pk=self.instance.pk)
+            other = clash.first()
+            if other is not None:
+                raise serializers.ValidationError(
+                    {"kind": f"للعقد مستخلص ختامي بالفعل ({other.display_number}) — اعكسه قبل إنشاء بديله."}
+                )
         return attrs
 
     def create(self, validated_data):
@@ -895,6 +1048,7 @@ class MaterialIssueSerializer(
             "project_name",
             "product",
             "product_name",
+            "warehouse",
             "quantity",
             "unit_cost",
             "total_cost",
@@ -931,6 +1085,9 @@ class MaterialIssueSerializer(
                 "issue_date": "التاريخ",
                 "product": "الصنف",
                 "branch": "الفرع",
+                # M-023: المخزن هو مخزن الحركة الفعلية — تغييره بعد الترحيل
+                # يجعل المستند يقول مخزنًا والمخزون نقص في غيره.
+                "warehouse": "مخزن الصرف",
             }
             for field, label in locked.items():
                 if field in attrs:
@@ -941,7 +1098,100 @@ class MaterialIssueSerializer(
         return attrs
 
 
-class MaterialIssueReturnSerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class ProjectResourceCostSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
+    """تكلفة عمالة/معدات على مشروع — الإنشاء مسودة، والترحيل عبر الخدمة (M-024/ب)."""
+
+    project_name = serializers.CharField(source="project.name", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+
+    class Meta:
+        model = ProjectResourceCost
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "project",
+            "project_name",
+            "kind",
+            "kind_display",
+            "description",
+            "hours",
+            "rate",
+            "amount",
+            "cost_date",
+            "cost_center",
+            "treasury_account",
+            "treasury_transaction",
+            "reversal_transaction",
+            "number",
+            "notes",
+            "status",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "amount",
+            "treasury_transaction",
+            "reversal_transaction",
+            "status",
+            "created_at",
+        ]
+
+    def validate(self, attrs):
+        hours = attrs.get("hours", getattr(self.instance, "hours", None))
+        rate = attrs.get("rate", getattr(self.instance, "rate", None))
+        if hours is not None and hours <= 0:
+            raise serializers.ValidationError({"hours": "الساعات يجب أن تكون أكبر من صفر."})
+        if rate is not None and rate < 0:
+            raise serializers.ValidationError({"rate": "سعر الساعة لا يكون سالبًا."})
+        return attrs
+
+
+class MaterialLossSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
+    """إتلاف/فاقد مواد — الإنشاء مسودة، والترحيل/العكس عبر الخدمة (M-024)."""
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    project_name = serializers.CharField(source="project.name", read_only=True)
+    reason_display = serializers.CharField(source="get_reason_display", read_only=True)
+
+    class Meta:
+        model = MaterialLoss
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "project",
+            "project_name",
+            "product",
+            "product_name",
+            "quantity",
+            "reason",
+            "reason_display",
+            "loss_date",
+            "unit_cost",
+            "total_cost",
+            "number",
+            "notes",
+            "status",
+            "journal_entry",
+            "created_at",
+        ]
+        read_only_fields = ["company", "number", "unit_cost", "total_cost", "status", "journal_entry", "created_at"]
+
+    def validate_quantity(self, value):
+        if value is not None and value <= 0:
+            raise serializers.ValidationError("الكمية يجب أن تكون أكبر من صفر.")
+        return value
+
+
+class MaterialIssueReturnSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     """مستند المرتجع كما يعرضه الخادم — بأرقام المستندات لا بمعرّفاتها."""
 
     material_issue_number = serializers.CharField(source="material_issue.display_number", read_only=True)
@@ -983,7 +1233,7 @@ class MaterialIssueReturnSerializer(DisplayNumberMixin, CompanyScopedRelatedFiel
         ]
 
 
-class MaterialIssueReturnCreateSerializer(serializers.Serializer):
+class MaterialIssueReturnCreateSerializer(CompanyCurrencyGuardMixin, serializers.Serializer):
     """جسم طلب المرتجع الجزئي: كمية ومخزن مستلم إلزاميين."""
 
     quantity = serializers.DecimalField(max_digits=15, decimal_places=3, min_value=Decimal("0.001"))
@@ -1025,7 +1275,9 @@ class DirectExpenseSerializer(
         ]
 
 
-class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class ContractingInvoiceAdjustmentItemSerializer(
+    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
@@ -1055,6 +1307,12 @@ class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin
         ]
         read_only_fields = ["company", "created_at", "updated_at"]
 
+    def validate_tax_rate(self, value):
+        """نسبة الضريبة بين 0 و100 — فوقها ليست ضريبة بل غلط إدخال."""
+        if value is not None and (value < 0 or value > 100):
+            raise serializers.ValidationError("نسبة الضريبة يجب أن تكون بين 0 و 100.")
+        return value
+
     def validate(self, attrs):
         customer = attrs.get("customer", getattr(self.instance, "customer", None))
         account = attrs.get("account", getattr(self.instance, "account", None))
@@ -1066,7 +1324,7 @@ class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin
             from .services import assert_billing_adjustment_account
 
             try:
-                assert_billing_adjustment_account(account)
+                assert_billing_adjustment_account(account, kind=attrs.get("kind", getattr(self.instance, "kind", None)))
             except ValueError as exc:
                 raise serializers.ValidationError({"account": str(exc)}) from exc
         value = attrs.get("value", getattr(self.instance, "value", 0))
@@ -1078,7 +1336,9 @@ class ContractingInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin
         return attrs
 
 
-class ContractingInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+class ContractingInvoiceAdjustmentSerializer(
+    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     kind_display = serializers.CharField(source="get_kind_display", read_only=True)
 
@@ -1110,3 +1370,109 @@ class ContractingInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, se
         if amount is not None and amount < 0:
             raise serializers.ValidationError({"amount": "مبلغ البند لا يكون سالبًا."})
         return attrs
+
+
+class ContractAdvanceRecoverySerializer(CompanyCurrencyGuardMixin, serializers.ModelSerializer):
+    billing_number = serializers.CharField(source="billing.display_number", read_only=True)
+
+    class Meta:
+        model = ContractAdvanceRecovery
+        fields = ["id", "advance", "billing", "billing_number", "amount", "recovery_date", "status"]
+        read_only_fields = fields
+
+
+class ContractAdvanceSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
+    contract_number = serializers.CharField(source="contract.display_number", read_only=True)
+    contract_title = serializers.CharField(source="contract.title", read_only=True)
+    recovered_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    refunded_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    remaining_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    recoveries = ContractAdvanceRecoverySerializer(many=True, read_only=True)
+
+    class Meta:
+        model = ContractAdvance
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "contract",
+            "contract_number",
+            "contract_title",
+            "number",
+            "advance_date",
+            "amount",
+            "recovery_rate",
+            "treasury_account",
+            "treasury_transaction",
+            "recovered_amount",
+            "refunded_amount",
+            "remaining_amount",
+            "recoveries",
+            "status",
+            "notes",
+        ]
+        read_only_fields = [
+            "company",
+            "number",
+            "treasury_transaction",
+            "recovered_amount",
+            "refunded_amount",
+            "remaining_amount",
+            "recoveries",
+            "status",
+        ]
+
+
+class ContractAdvanceRefundSerializer(
+    CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
+    """رد/تسوية المتبقي من دفعة مقدمة — بلا مبلغ = رد المتبقي كله."""
+
+    advance_number = serializers.CharField(source="advance.display_number", read_only=True)
+
+    class Meta:
+        model = ContractAdvanceRefund
+        fields = [
+            "id",
+            "advance",
+            "advance_number",
+            "treasury_account",
+            "treasury_transaction",
+            "amount",
+            "refund_date",
+            "reversed",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["treasury_transaction", "reversed", "created_at"]
+        extra_kwargs = {
+            "amount": {"required": False},
+            "refund_date": {"required": False},
+            "treasury_account": {"required": False},
+        }
+
+
+class ContractPenaltySettlementSerializer(
+    DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
+):
+    contract_number = serializers.CharField(source="contract.display_number", read_only=True)
+
+    class Meta:
+        model = ContractPenaltySettlement
+        fields = [
+            "id",
+            "company",
+            "contract",
+            "contract_number",
+            "number",
+            "settlement_date",
+            "amount",
+            "journal_entry",
+            "status",
+            "notes",
+        ]
+        read_only_fields = ["company", "number", "journal_entry", "status"]
+        # بلا مبلغ = تسوية الغرامة المتبقية كلها (الافتراضي في الخدمة).
+        extra_kwargs = {"amount": {"required": False}}

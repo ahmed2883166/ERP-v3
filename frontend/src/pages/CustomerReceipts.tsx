@@ -11,7 +11,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
@@ -21,6 +21,14 @@ import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
+import { rowLinkProps } from "../components/DocumentView";
+
+/** مفتاح عدم تكرار لإيصال العميل (ضغطتان/إعادة إرسال = إيصال واحد). */
+function newReceiptKey(): string {
+  const cryptoObj = globalThis.crypto as Crypto | undefined;
+  if (cryptoObj?.randomUUID) return cryptoObj.randomUUID();
+  return `rcpt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export default function CustomerReceiptsPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
@@ -36,6 +44,10 @@ export default function CustomerReceiptsPage() {
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // مفتاح الإيصال: يُولَّد مع بدء نموذج جديد، ويثبت على إعادة الإرسال/الخطأ،
+  // ويتبدّل بعد نجاح الحفظ فقط — فدبل-كليك أو retry شبكة لا ينشئ إيصالين
+  // ولا سلفتين ولا حركتي خزينة.
+  const [receiptKey, setReceiptKey] = useState(() => newReceiptKey());
   const [customer, setCustomer] = useState("");
   const [branch, setBranch] = useDefaultBranch();
   const [treasuryAccount, setTreasuryAccount] = useState("");
@@ -44,6 +56,26 @@ export default function CustomerReceiptsPage() {
   const [notes, setNotes] = useState("");
   // سداد مجموعة فواتير (الحزمة ب): تخصيص مخزَّن على فواتير محددة.
   const [allocations, setAllocations] = useState<Record<number, number>>({});
+  // المبلغ الأجنبي المسدد من كل فاتورة أجنبية: الخادم يقبل amount_fc
+  // ويستخدمه لتحديد القيمة الدفترية للجزء المسدد. بلا إرساله كان السداد
+  // يُقيَّم بسعر الصرف في تاريخ التحصيل، فيختلف عن سعر الفاتورة.
+  const [allocationsFc, setAllocationsFc] = useState<Record<number, string>>({});
+  const currencies = useLoad<{
+    base_currency: { id: number; code: string };
+    currencies: { id: number; code: string }[];
+  }>(
+    () =>
+      apiGet<{ base_currency: { id: number; code: string }; currencies: { id: number; code: string }[] }>(
+        `/currency/list/?company=${companyId}`,
+      ),
+    [companyId],
+  );
+  const baseCurrencyId = currencies.data?.base_currency?.id ?? null;
+  const currencyCode = (id: number | null | undefined) =>
+    (currencies.data?.currencies ?? []).find((c) => Number(c.id) === Number(id))?.code ?? "";
+  /** فاتورة بعملة غير عملة الشركة — تحتاج المبلغ الأجنبي مع التخصيص. */
+  const isForeignInvoice = (inv: SalesInvoice) =>
+    baseCurrencyId != null && inv.currency != null && Number(inv.currency) !== Number(baseCurrencyId);
 
   const openInvoices = useLoad<SalesInvoice[]>(
     () =>
@@ -65,6 +97,19 @@ export default function CustomerReceiptsPage() {
       const next = { ...prev };
       if (checked) {
         next[inv.id] = Number(inv.remaining_amount ?? 0);
+      } else {
+        delete next[inv.id];
+      }
+      return next;
+    });
+    setAllocationsFc((prev) => {
+      const next = { ...prev };
+      if (checked && isForeignInvoice(inv)) {
+        // الافتراضي: نصيب المتبقي من إجمالي الفاتورة بالأجنبي.
+        const total = Number(inv.total ?? 0);
+        const totalFc = Number(inv.total_fc ?? 0);
+        const remaining = Number(inv.remaining_amount ?? 0);
+        next[inv.id] = total > 0 ? (totalFc * remaining / total).toFixed(2) : "";
       } else {
         delete next[inv.id];
       }
@@ -120,10 +165,18 @@ export default function CustomerReceiptsPage() {
     if (!branch) return setFormError("اختر الفرع.");
     if (!treasuryAccount) return setFormError("اختر حساب الخزينة / البنك.");
     if (!(Number(amount) > 0)) return setFormError("أدخل مبلغًا صحيحًا أكبر من صفر.");
-    if (hasAllocations && Number(amount) !== allocatedTotal) {
+    // الباقي غير الموزَّع يبقى على الحساب (دفعة مقدمة) — مسموح ومقصود؛
+    // المرفوض أن يتجاوز التوزيع مبلغ الإيصال.
+    if (allocatedTotal > Number(amount) + 0.009) {
       return setFormError(
-        `مبلغ الإيصال (${amount}) يجب أن يساوي مجموع التخصيصات (${allocatedTotal}).`,
+        `مجموع التخصيصات (${allocatedTotal}) أكبر من مبلغ الإيصال (${amount}).`,
       );
+    }
+    const missingFc = openList.find(
+      (inv) => inv.id in allocations && isForeignInvoice(inv) && !(Number(allocationsFc[inv.id]) > 0),
+    );
+    if (missingFc) {
+      return setFormError(`أدخل المبلغ الأجنبي المسدد من الفاتورة ${missingFc.number ?? missingFc.id}.`);
     }
     setFormError(null);
     setSaving(true);
@@ -140,12 +193,19 @@ export default function CustomerReceiptsPage() {
           ? Object.entries(allocations).map(([invoice, amt]) => ({
               invoice: invoice ? Number(invoice) : null,
               amount: amt,
+              amount_fc: allocationsFc[Number(invoice)] ? Number(allocationsFc[Number(invoice)]) : null,
             }))
           : undefined,
+        // المستخدم وزّع بنفسه: الباقي على الحساب لا FIFO على فواتير لم يخترها.
+        manual_allocations: hasAllocations,
+        idempotency_key: receiptKey,
       });
+      // إيصال جديد بعد النجاح: مفتاح جديد، فلا يُعاد استخدام مفتاح إيصال محفوظ.
+      setReceiptKey(newReceiptKey());
       setAmount("");
       setNotes("");
       setAllocations({});
+      setAllocationsFc({});
       receipts.setData(await apiGet<CustomerReceipt[]>(listUrl()));
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/retail/receipts");
@@ -180,6 +240,7 @@ export default function CustomerReceiptsPage() {
                     // تخصيصات العميل السابق لا تخص العميل الجديد؛ كانت تبقى
                     // مخفية وتُرسل وتدخل في المجموع.
                     setAllocations({});
+                    setAllocationsFc({});
                   }}
                   required
                 >
@@ -222,7 +283,9 @@ export default function CustomerReceiptsPage() {
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} />
               </label>
             </div>
-            <p className="muted small">يُرفض الإيصال إذا تجاوز المبلغ المستحق على العميل.</p>
+            <p className="muted small">
+              الباقي غير الموزَّع يبقى رصيدًا دائنًا للعميل (دفعة مقدمة) — قبض العميل بلا فواتير مفتوحة مسموح.
+            </p>
             {customer && (
               <>
                 <h3 className="sub-title">سداد فواتير محددة (اختياري — تخصيص مخزَّن)</h3>
@@ -261,19 +324,38 @@ export default function CustomerReceiptsPage() {
                               <td className="num">{fmtMoney(Number(inv.remaining_amount ?? 0))}</td>
                               <td>
                                 {checked && (
-                                  <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0"
-                                    max={Number(inv.remaining_amount ?? 0)}
-                                    value={allocations[inv.id] ?? ""}
-                                    onChange={(e) =>
-                                      setAllocations((prev) => ({
-                                        ...prev,
-                                        [inv.id]: Number(e.target.value),
-                                      }))
-                                    }
-                                  />
+                                  <div style={{ display: "grid", gap: "0.25rem" }}>
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      max={Number(inv.remaining_amount ?? 0)}
+                                      value={allocations[inv.id] ?? ""}
+                                      onChange={(e) =>
+                                        setAllocations((prev) => ({
+                                          ...prev,
+                                          [inv.id]: Number(e.target.value),
+                                        }))
+                                      }
+                                    />
+                                    {isForeignInvoice(inv) && (
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        required
+                                        aria-label={`المبلغ الأجنبي للفاتورة ${inv.number ?? inv.id}`}
+                                        placeholder={`المبلغ بالأجنبي ${currencyCode(inv.currency)} *`}
+                                        value={allocationsFc[inv.id] ?? ""}
+                                        onChange={(e) =>
+                                          setAllocationsFc((prev) => ({
+                                            ...prev,
+                                            [inv.id]: e.target.value,
+                                          }))
+                                        }
+                                      />
+                                    )}
+                                  </div>
                                 )}
                               </td>
                             </tr>
@@ -335,51 +417,89 @@ export default function CustomerReceiptsPage() {
         ) : (receipts.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد إيصالات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>العميل</th><th>حساب الخزينة</th><th className="num">المبلغ</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>الحالة</th><th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(receipts.data ?? []).map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.number ?? r.id}</td>
-                    <td className="nowrap">{fmtDateDMY(r.receipt_date)}</td>
-                    <td>{r.customer_name ?? "—"}</td>
-                    <td>{r.treasury_account_name ?? "—"}</td>
-                    <td className="num">{fmtMoney(r.amount)}</td>
-                    <td className="num">
-                      {(r.allocations ?? []).length > 0
-                        ? (r.allocations ?? [])
-                            .map((a) => `${a.invoice_number ?? a.invoice}: ${fmtMoney(a.amount)}`)
-                            .join("، ")
-                        : "—"}
-                    </td>
-                    <td>{r.notes ?? "—"}</td>
-                    <td>
-                      {r.status === "REVERSED" ? (
-                        <StatusBadge tone="red">معكوس</StatusBadge>
-                      ) : (
-                        <StatusBadge tone="green">مرحّل</StatusBadge>
-                      )}
-                    </td>
-                    <td>
-                      <RowActions primary={<PrintDocumentButton docType="customer_receipt" id={r.id} />}>
-                        <Button variant="secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</Button>
-                        {canReverse && r.status !== "REVERSED" && (
-                          <Button variant="outline-danger" size="sm" type="button" disabled={busyId === r.id} onClick={() => void reverseReceipt(r)}>
-                            {busyId === r.id ? "جارٍ العكس…" : "عكس"}
-                          </Button>
-                        )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable<CustomerReceipt>
+            rows={receipts.data ?? []}
+            rowKey={(r) => r.id}
+            searchable={false}
+            rowProps={(r) => rowLinkProps(`/retail/receipts/${r.id}`, navigate)}
+            columns={[
+              {
+                key: "number",
+                header: "الرقم",
+                width: "8.5rem",
+                render: (r) => <Link to={`/retail/receipts/${r.id}`}>{r.number ?? r.id}</Link>,
+              },
+              {
+                key: "receipt_date",
+                header: "التاريخ",
+                date: true,
+                render: (r) => fmtDateDMY(r.receipt_date),
+              },
+              {
+                key: "customer",
+                header: "العميل",
+                emphasis: "name",
+                render: (r) => r.customer_name ?? "—",
+                // الحقول الزايدة (حساب الخزينة، الفواتير المسددة، الملاحظات)
+                // تنزل سطر تفاصيل تحت اسم العميل بدل أعمدة في الصف: معيار
+                // الجداول — الصف يبقى خمسة أعمدة وارتفاعه ثابت.
+                secondary: (r) => {
+                  const allocations = r.allocations ?? [];
+                  return (
+                    <span className="muted small">
+                      {r.treasury_account_name ?? "—"}
+                      {" · "}
+                      {allocations.length > 0
+                        ? allocations.map((a, index) => (
+                            <span key={a.id ?? index}>
+                              {index > 0 ? "، " : ""}
+                              <Link to={`/retail/invoices/${a.invoice}`}>
+                                {a.invoice_number ?? a.invoice}
+                              </Link>
+                              : {fmtMoney(a.amount)}{" "}
+                              <PaymentStatusBadge status={a.invoice_payment_status} />
+                            </span>
+                          ))
+                        : "بلا فواتير مسددة"}
+                      {r.notes ? ` — ${r.notes}` : ""}
+                    </span>
+                  );
+                },
+              },
+              {
+                key: "amount",
+                header: "المبلغ",
+                numeric: true,
+                render: (r) => fmtMoney(r.amount),
+              },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (r) =>
+                  r.status === "REVERSED" ? (
+                    <StatusBadge tone="red">معكوس</StatusBadge>
+                  ) : (
+                    <StatusBadge tone="green">مرحّل</StatusBadge>
+                  ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  <RowActions primary={<PrintDocumentButton docType="customer_receipt" id={r.id} />}>
+                    <Button variant="secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>
+                      سجل
+                    </Button>
+                    {canReverse && r.status !== "REVERSED" && (
+                      <Button variant="outline-danger" size="sm" type="button" disabled={busyId === r.id} onClick={() => void reverseReceipt(r)}>
+                        {busyId === r.id ? "جارٍ العكس…" : "عكس"}
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
         </>

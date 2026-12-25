@@ -74,6 +74,13 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "max_value": "نسبة الضريبة لا تتجاوز مئة بالمئة.",
         },
     )
+    wht_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        required=False,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+    )
     billing_day = serializers.IntegerField(
         required=False,
         min_value=1,
@@ -111,9 +118,13 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "total_amount",
             "hourly_rate",
             "tax_rate",
+            "wht_rate",
+            "currency",
             "billing_day",
             "status",
             "status_display",
+            "renewed_from",
+            "termination_date",
             "notes",
             "open_orders_count",
             "cycles_count",
@@ -121,7 +132,15 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["company", "status", "created_by", "created_at", "updated_at"]
+        read_only_fields = [
+            "company",
+            "status",
+            "renewed_from",
+            "termination_date",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
 
     def get_open_orders_count(self, obj):
         return obj.orders.filter(status__in=("DRAFT", "ASSIGNED", "IN_PROGRESS")).count()
@@ -152,6 +171,9 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         if self.instance is not None and self.instance.status in (
             ServiceContract.Status.COMPLETED,
             ServiceContract.Status.CANCELLED,
+            # «منتهٍ بتسوية» عقد انتهى فعلًا وله إشعار دائن على دوراته:
+            # تعديل عميله أو تواريخه أو قيمه بعد التسوية يخلّ بما سُوّي.
+            ServiceContract.Status.TERMINATED,
         ):
             protected = {"customer", "branch", "billing_mode", "price", "total_amount", "start_date", "end_date"}
             if protected.intersection(attrs):
@@ -174,10 +196,17 @@ class ServiceContractSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             )
             billed_order = ServiceOrder.objects.filter(contract=instance, sales_invoice__isnull=False).exists()
             if cycles.exists() or billed_order:
-                frozen = {"customer", "branch"}.intersection(attrs)
+                # العملة وبداية العقد تُجمَّدان مع العميل والفرع: الدورات
+                # المولّدة بُنيت على عملة العقد وتواريخه، فتغييرهما يجعل
+                # الدورات التالية تُفوتر بأساس آخر بلا أي أثر في السابقة.
+                frozen = {
+                    field: getattr(attrs[field], "pk", attrs[field])
+                    for field in ("customer", "branch", "currency", "start_date")
+                    if field in attrs and attrs[field] != getattr(instance, field)
+                }
                 if frozen:
                     raise serializers.ValidationError(
-                        "العقد له دورة فوترة مولّدة — لا يمكن تعديل العميل أو الفرع بعدها."
+                        "العقد له دورة فوترة مولّدة — لا يمكن تعديل العميل أو الفرع أو العملة أو تاريخ البدء بعدها."
                     )
                 last_end = cycles.order_by("-period_end").values_list("period_end", flat=True).first()
                 new_end = attrs.get("end_date")
@@ -396,6 +425,7 @@ class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "actual_hours",
             "completion_notes",
             "completed_at",
+            "completed_date",
             "sales_invoice",
             "invoice_number",
             "invoice_status",
@@ -415,6 +445,7 @@ class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "company",
             "status",
             "completed_at",
+            "completed_date",
             "sales_invoice",
             "billing_cycle",
             "billed_amount",
@@ -446,8 +477,14 @@ class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     def get_billable_amount(self, obj):
         from .services import order_billable_amount
 
-        monthly = obj.contract_id and obj.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
-        return str(order_billable_amount(obj, include_service=not monthly))
+        # نفس قاعدة الفوترة الفعلية (create_invoice_from_orders و
+        # generate_billing_cycle): أمر تحت اشتراك شهري بمبلغ ثابت تغطيه قيمة
+        # الاشتراك فلا تُحتسب خدمته؛ أما أمر بلا مبلغ ثابت (أجرة ساعات) أو
+        # «خارج نطاق الاشتراك» فيُفوتر، وكان الـAPI يعرض صفرًا بينما
+        # الفاتورة الدورية تُدرج الساعات (M-102).
+        monthly = bool(obj.contract_id) and obj.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
+        covered_by_subscription = monthly and (obj.amount or Decimal("0")) > 0 and not obj.bill_outside_subscription
+        return str(order_billable_amount(obj, include_service=not covered_by_subscription))
 
     def validate_checklist(self, value):
         return _normalize_checklist(value)
@@ -526,6 +563,50 @@ class ServiceBillingCycleSerializer(CompanyScopedRelatedFieldsMixin, serializers
         source="sales_invoice.total", max_digits=14, decimal_places=2, read_only=True
     )
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    # خدمي 12: إعلان الجزئية والمتبقي — دورة جزئية لا تُقرأ شهرًا
+    # كاملًا، والمتبقي هو سقف ما يجوز فوترته بعدها من نفس الشهر.
+    is_partial = serializers.SerializerMethodField()
+    month_amount = serializers.SerializerMethodField()
+    remaining_amount = serializers.SerializerMethodField()
+
+    def _month_bounds_amount(self, obj):
+        import calendar
+        import datetime
+
+        contract = obj.contract
+        month_start = obj.period_start.replace(day=1)
+        month_end = datetime.date(
+            month_start.year, month_start.month, calendar.monthrange(month_start.year, month_start.month)[1]
+        )
+        full_start = max(month_start, contract.start_date or month_start)
+        full_end = min(month_end, contract.end_date or month_end)
+        if full_end < full_start:
+            return full_start, full_end, Decimal("0")
+        days_in_month = (month_end - month_start).days + 1
+        covered = (full_end - full_start).days + 1
+        amount = (contract.price * Decimal(covered) / Decimal(days_in_month)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        return full_start, full_end, amount
+
+    def get_is_partial(self, obj):
+        full_start, full_end, _ = self._month_bounds_amount(obj)
+        return obj.period_start > full_start or obj.period_end < full_end
+
+    def get_month_amount(self, obj):
+        return str(self._month_bounds_amount(obj)[2])
+
+    def get_remaining_amount(self, obj):
+        from django.db.models import Sum
+
+        _, _, month_amount = self._month_bounds_amount(obj)
+        billed = ServiceBillingCycle.objects.filter(
+            contract_id=obj.contract_id,
+            period_start__year=obj.period_start.year,
+            period_start__month=obj.period_start.month,
+        ).exclude(status=ServiceBillingCycle.Status.CANCELLED).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        remaining = month_amount - billed
+        return str(remaining if remaining > 0 else Decimal("0.00"))
 
     class Meta:
         model = ServiceBillingCycle
@@ -541,6 +622,9 @@ class ServiceBillingCycleSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "period_end",
             "invoice_date",
             "amount",
+            "is_partial",
+            "month_amount",
+            "remaining_amount",
             "status",
             "status_display",
             "sales_invoice",

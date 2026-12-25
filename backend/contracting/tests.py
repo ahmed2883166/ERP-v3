@@ -421,8 +421,11 @@ class SubcontractorFlowTests(TestCase):
         self.assertEqual(by_code.get("6300", Decimal("0")), Decimal("0"))
         self.assertEqual(by_code.get("2300", Decimal("0")), Decimal("0"))
 
-    def test_reverse_payment_uses_original_payment_date(self):
-        # تاريخ العكس الافتراضي = تاريخ الدفعة الأصلية لا تاريخ اليوم.
+    def test_reverse_payment_dates_the_reversal_on_the_reversal_day(self):
+        # سياسة العكس (reverse_journal، ومنها هذه الخدمة): قيد العكس يقع في
+        # يوم العكس الفعلي لا تاريخ الأصل — وإلا حُبس العكس في فترة الأصل
+        # المقفلة فصار المستند غير قابل للعكس للأبد. ولا يسبق تاريخ الأصل.
+        # (الاختبار كان يثبّت السياسة القديمة «تاريخ الأصل» بعد تغييرها.)
         past = str(datetime.date.today() - datetime.timedelta(days=10))
         resp = self.client.post(
             "/api/contracting/subcontractor-payments/",
@@ -443,9 +446,10 @@ class SubcontractorFlowTests(TestCase):
         from treasury.models import TreasuryTransaction
 
         counter = TreasuryTransaction.objects.get(pk=rev.data["reversal_transaction"])
-        self.assertEqual(str(counter.transaction_date), past)
-        entry = counter.journal_entry
-        self.assertEqual(str(entry.entry_date), past)
+        today = datetime.date.today()
+        self.assertEqual(counter.transaction_date, today)
+        self.assertEqual(counter.journal_entry.entry_date, today)
+        self.assertNotEqual(counter.transaction_date, datetime.date.fromisoformat(past))
 
     def test_delete_payment_refused(self):
         resp = self._pay("10000")

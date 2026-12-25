@@ -292,12 +292,14 @@ class SecondaryDestinationEncryptedTests(TestCase):
             self.assertTrue(blob.startswith(crypto.MAGIC))
             self.assertNotIn(b"SECRET-PAYROLL", blob)
         # لا ملفات صريحة أو مؤقتة متبقية في أي من الوجهتين — الوجهة
-        # الأساسية تحمل بصمة SHA-256 المسجّلة مع النسخة، والثانية النسخة وحدها.
-        self.assertEqual(
-            sorted(p.name for p in self.primary.iterdir()),
-            sorted([name, services.backup_checksum_path(self.primary / name).name]),
-        )
-        self.assertEqual([p.name for p in self.secondary.iterdir()], [name])
+        # الأساسية تحمل بصمة SHA-256 المسجّلة مع النسخة.
+        checksum_name = services.backup_checksum_path(self.primary / name).name
+        self.assertEqual(sorted(p.name for p in self.primary.iterdir()), sorted([name, checksum_name]))
+        # **تغيير سلوك مقصود (٢٤ ديسمبر ٢٠٢٦):** البصمة (.sha256) بقت تنسخ مع
+        # النسخة إلى الوجهة الثانية — بلاها الاستعادة من الوجهة الثانية تفقد
+        # التحقق، وما ينفعش إثبات إن النسخة الثانية ما اتغيرتش بعد نسخها.
+        # التست يفضل يرفض أي ملف تالت: مش نسخة صريحة ولا مؤقت ولا زيادة.
+        self.assertEqual(sorted(p.name for p in self.secondary.iterdir()), sorted([name, checksum_name]))
 
     def test_secondary_refuses_plaintext_file(self):
         plain = self.primary / "erp-v3-backup-20261209_000000_000000-abcdef01.dump"

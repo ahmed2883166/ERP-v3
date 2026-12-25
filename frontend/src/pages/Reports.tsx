@@ -1,6 +1,6 @@
 // Commercial reports (read-only, reports:view). Seven pages sharing one
 // filter shell: date range (default current month) or as-of date.
-import { useState } from "react";
+import { Fragment, useState, type ReactElement } from "react";
 import {
   apiGet,
   companyIdOf,
@@ -8,6 +8,8 @@ import {
   type ApAging,
   type ArAging,
   type BalanceSheet,
+  type BalanceSheetLine,
+  type BalanceSheetSection,
   type IncomeStatement,
   type SalesByCustomerRow,
   type SalesByPeriodRow,
@@ -15,23 +17,22 @@ import {
   type StockReportRow,
 } from "../api";
 import { useAuth } from "../auth";
-import {
-  ComparisonTable,
-  type BalanceSheetComparison,
-  type IncomeStatementComparison,
-} from "./reports/Statements";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
-import { PrintPreview } from "../components/PrintPreview";
+import { PrintPreview, useCompanyHeader } from "../components/PrintPreview";
+import { StatementSheet, type StatementColumn, type StatementRow } from "../components/StatementSheet";
+import { ScreenStatement } from "../components/ScreenStatement";
+import { ReportPrintHost, useReportPrint } from "../components/reportPrintHost";
+import { balanceSheetRows, incomeStatementRows, statementColumns } from "../components/statementRows";
 import { monthStart, today } from "./commercial";
 import type { ReactNode } from "react";
 import { ReportToolbar } from "../components/ReportToolbar";
 import { ReportEmpty } from "../components/ReportEmpty";
-import { ReportPrint } from "../components/ReportPrint";
-import { fmtPeriodArLong } from "../datesAr";
+import { fmtDateArLong } from "../datesAr";
+import { fmtDateDMY, todayISO } from "../dates";
+import { PrintOptionsBar, usePrintOptions, type PrintOptions } from "../components/printOptions";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
-import { fmtPct } from "./reports/format";
 
 function ReportShell({
   title,
@@ -42,6 +43,7 @@ function ReportShell({
   exportBranch,
   onPrint,
   printDisabled = false,
+  options,
 }: {
   title: string;
   subtitle: string;
@@ -53,6 +55,9 @@ function ReportShell({
   /** زر الطباعة/PDF — يظهر في التولبار الموحّد فوق النتيجة. */
   onPrint?: () => void;
   printDisabled?: boolean;
+  /** خيارات العرض (مستوى التفصيل، الحسابات الصفرية…) — على الشاشة لا في
+   *  نافذة الطباعة، فتظهر نتيجتها فورًا ويطبع الزر ما هو معروض. */
+  options?: ReactNode;
 }) {
   const [exportPath, exportQuery] = exportUrl.split("?");
   return (
@@ -69,6 +74,7 @@ function ReportShell({
           onPrint={onPrint}
           disabled={printDisabled}
         />
+        {options && <div className="report-view-options no-print">{options}</div>}
         {children}
       </Card>
     </div>
@@ -102,6 +108,10 @@ function PeriodFilters({
   compareYear?: string;
   setCompareYear?: (v: string) => void;
 }) {
+  const reversed = Boolean(dateFrom && dateTo && dateFrom > dateTo);
+  const badYear = Boolean(
+    compareYear && (!/^\d{4}$/.test(compareYear.trim()) || Number(compareYear) < 1900 || Number(compareYear) > 2100),
+  );
   return (
     <div className="form-grid-inline">
       <label className="field">
@@ -126,10 +136,20 @@ function PeriodFilters({
         </label>
       )}
       <div className="form-actions">
-        <Button variant="primary" type="button" onClick={onApply}>
+        <Button variant="primary" type="button" onClick={onApply} disabled={reversed || badYear}>
           عرض
         </Button>
       </div>
+      {reversed && (
+        <span className="error-box" role="alert">
+          الفترة معكوسة: تاريخ البداية بعد تاريخ النهاية.
+        </span>
+      )}
+      {badYear && (
+        <span className="error-box" role="alert">
+          سنة المقارنة يجب أن تكون بين 1900 و2100.
+        </span>
+      )}
     </div>
   );
 }
@@ -169,119 +189,242 @@ export function IncomeStatementPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const p = usePeriod();
-  const [showPrint, setShowPrint] = useState(false);
-  // سنة المقارنة اختيارية: حين تُملأ يرجع الخادم أعمدة السابق والفرق والتغير.
-  const yearQuery = p.appliedYear ? `&compare_year=${p.appliedYear}` : "";
-  const rep = useReport<IncomeStatement | IncomeStatementComparison>(
-    `/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}${yearQuery}`,
-    [companyId, p.applied.from, p.applied.to, p.appliedYear],
+  const { options, setOptions, saveDefault } = usePrintOptions("income_statement", user?.id);
+  const print = useReportPrint();
+  // التقرير يُطلب دائمًا بلا سنة مقارنة: عمود «الفترة السابقة» يُبنى من طلب
+  // ثانٍ بنفس المسار ونفس الفلتر، فتقرأ الشاشة والورقة من نفس المصدر.
+  const rep = useReport<IncomeStatement>(
+    `/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`,
+    [companyId, p.applied.from, p.applied.to],
   );
-  const cmp = rep.data && "comparison" in rep.data ? rep.data : null;
-  const cmpRows = cmp
-    ? [
-        { label: "الإيرادات", line: cmp.comparison.revenue },
-        { label: "تكلفة البضاعة المباعة", line: cmp.comparison.cogs },
-        { label: "مجمل الربح", line: cmp.comparison.gross_profit, bold: true },
-        { label: "تكاليف المشاريع", line: cmp.comparison.project_costs },
-        { label: "فروق التكلفة المعيارية", line: cmp.comparison.standard_cost_variance },
-        { label: "فروق المخزون", line: cmp.comparison.stock_difference },
-        { label: "مصروفات أخرى", line: cmp.comparison.other_expenses },
-        { label: "صافي الربح", line: cmp.comparison.net_income, bold: true },
-      ]
+  const priorFrom = p.appliedYear ? p.applied.from.replace(/^\d{4}/, p.appliedYear) : "";
+  const priorTo = p.appliedYear ? p.applied.to.replace(/^\d{4}/, p.appliedYear) : "";
+  const priorRep = useLoad<IncomeStatement | null>(
+    () =>
+      priorFrom
+        ? apiGet<IncomeStatement>(
+            `/reports/income-statement/?company=${companyId}&date_from=${priorFrom}&date_to=${priorTo}`,
+          )
+        : Promise.resolve(null),
+    [companyId, priorFrom, priorTo],
+  );
+  // ترويسة الورقة من إعدادات الشركة: تُجلب مع فتح الشاشة لا وقت الطباعة،
+  // وإلا طبعت الورقة «شركتي» لو ضغط المستخدم «طباعة» قبل وصولها.
+  const header = useCompanyHeader(true);
+  const rows = rep.data
+    ? incomeStatementRows(rep.data, priorRep.data, {
+        showCodes: options.detail !== "totals",
+        showZeros: options.showZeros,
+        detail: options.detail !== "totals",
+      })
     : [];
-  const single = cmp ? null : (rep.data as IncomeStatement | null);
+  const columns = statementColumns(Boolean(priorRep.data), "البيان");
+  const period = `الفترة من ${fmtDateDMY(p.applied.from)} إلى ${fmtDateDMY(p.applied.to)}`;
+  const yearQuery = p.appliedYear ? `&compare_year=${p.appliedYear}` : "";
   return (
     <>
-    <ReportShell
-      onPrint={() => setShowPrint(true)}
-      printDisabled={!rep.data}
-      title="قائمة الدخل"
-      exportUrl={`/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}${yearQuery}`}
-      subtitle="إيرادات − تكلفة البضاعة − مصروفات = صافي الربح"
-      filters={
-        <PeriodFilters
-          dateFrom={p.dateFrom}
-          dateTo={p.dateTo}
-          setDateFrom={p.setDateFrom}
-          setDateTo={p.setDateTo}
-          onApply={p.apply}
-          compareYear={p.compareYear}
-          setCompareYear={p.setCompareYear}
-        />
-      }
-    >
-      {rep.loading ? (
-        <Loading />
-      ) : rep.error ? (
-        <ErrorBox message={rep.error} />
-      ) : cmp ? (
-        <ComparisonTable rows={cmpRows} showPriorColumns />
-      ) : !single ? (
-        <EmptyState title="لا توجد بيانات." />
-      ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <tbody>
-              <MoneyRow label="الإيرادات" value={single.revenue} />
-              <MoneyRow label="تكلفة البضاعة المباعة" value={single.cogs} />
-              <MoneyRow label="مجمل الربح" value={single.gross_profit} bold />
-              <MoneyRow label="فروق التكلفة المعيارية" value={single.standard_cost_variance} />
-              <MoneyRow label="فروق المخزون" value={single.stock_difference} />
-              {/* الخادم يخصم تكاليف المشاريع من صافي الربح؛ بلا هذا الصف
-                  كانت صفوف الشاشة لا تجمع إلى الصافي المعروض. */}
-              <MoneyRow label="تكاليف المشاريع" value={single.project_costs} />
-              <MoneyRow label="مصروفات أخرى" value={single.other_expenses} />
-              <MoneyRow label="صافي الربح" value={single.net_income} bold />
-            </tbody>
-          </table>
-        </div>
+      <ReportShell
+        onPrint={print.start}
+        printDisabled={!rep.data}
+        title="قائمة الدخل"
+        exportUrl={`/reports/income-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}${yearQuery}`}
+        subtitle="إيرادات − تكلفة البضاعة − مصروفات = صافي الربح"
+        options={
+          <PrintOptionsBar
+            options={options}
+            onChange={setOptions}
+            onSaveDefault={saveDefault}
+            controls={{ columns: false, signatures: false }}
+          />
+        }
+        filters={
+          <PeriodFilters
+            dateFrom={p.dateFrom}
+            dateTo={p.dateTo}
+            setDateFrom={p.setDateFrom}
+            setDateTo={p.setDateTo}
+            onApply={p.apply}
+            compareYear={p.compareYear}
+            setCompareYear={p.setCompareYear}
+          />
+        }
+      >
+        {rep.loading ? (
+          <Loading />
+        ) : rep.error ? (
+          <ErrorBox message={rep.error} />
+        ) : !rep.data ? (
+          <EmptyState title="لا توجد بيانات." />
+        ) : (
+          <ScreenStatement columns={columns} rows={rows} />
+        )}
+      </ReportShell>
+      {print.printing && rep.data && (
+        <ReportPrintHost paper="a4" onDone={print.stop}>
+          <StatementSheet
+            title="قائمة الدخل"
+            header={{
+              companyName: header?.name,
+              logo: header?.logo,
+              address: header?.address,
+              taxNumber: header?.tax_number,
+              phone: header?.phone,
+              email: header?.email,
+            }}
+            period={period}
+            printDate={fmtDateArLong(todayISO())}
+            columns={columns}
+            rows={rows}
+            footerNote="قائمة الدخل"
+          />
+        </ReportPrintHost>
       )}
-    </ReportShell>
-    {showPrint && (cmp ? (
-      <ReportPrint
-        docType="income_statement"
-        title="قائمة الدخل"
-        period={fmtPeriodArLong(p.applied.from, p.applied.to)}
-        sections={[
-          {
-            columns: ["البند", "الحالي", "السابق", "الفرق", "التغير %"],
-            numericFrom: 1,
-            rows: cmpRows.map((r) => [
-              r.label,
-              fmtMoney(r.line.current),
-              fmtMoney(r.line.prior),
-              fmtMoney(r.line.variance),
-              r.line.change_pct == null ? "—" : fmtPct(r.line.change_pct),
-            ]),
-          },
-        ]}
-        onClose={() => setShowPrint(false)}
-      />
-    ) : single ? (
-      <ReportPrint
-        docType="income_statement"
-        title="قائمة الدخل"
-        period={fmtPeriodArLong(p.applied.from, p.applied.to)}
-        sections={[
-          {
-            columns: ["البند", "القيمة"],
-            numericFrom: 1,
-            rows: [
-              ["الإيرادات", fmtMoney(single.revenue)],
-              ["تكلفة البضاعة المباعة", fmtMoney(single.cogs)],
-              ["مجمل الربح", fmtMoney(single.gross_profit)],
-              ["فروق التكلفة المعيارية", fmtMoney(single.standard_cost_variance)],
-              ["فروق المخزون", fmtMoney(single.stock_difference)],
-              ["تكاليف المشاريع", fmtMoney(single.project_costs)],
-              ["مصروفات أخرى", fmtMoney(single.other_expenses)],
-            ],
-            totalRow: ["صافي الربح", fmtMoney(single.net_income)],
-          },
-        ]}
-        onClose={() => setShowPrint(false)}
-      />
-    ) : null)}
     </>
+  );
+}
+
+/** ورقة الميزانية المطبوعة: عمودان — الأصول | الخصوم وحقوق الملكية.
+ *  البنود من شجرة الحسابات: كل حساب بسطر بمستواه، والمجموعة بإجماليها
+ *  قبل المجمعات ثم المجمعات ثم صافي المجموعة، والإجماليان في الآخر. */
+export function BalanceSheetPaper({
+  data,
+  options = { detail: "lines_codes", columns: "debit_credit", showZeros: false, signatures: true },
+}: {
+  data: BalanceSheet;
+  options?: PrintOptions;
+}) {
+  const sections = data.sections ?? [];
+  // المجموعات من تصنيف الشجرة: غير المصنّف له قسمه فلا يضيع رقم.
+  const assetKeys = ["current_assets", "non_current_assets", "assets", "unclassified_assets"];
+  const liabilityKeys = [
+    "current_liabilities",
+    "non_current_liabilities",
+    "liabilities",
+    "unclassified_liabilities",
+  ];
+  const visible = (lines: BalanceSheetLine[]) =>
+    options.showZeros ? lines : lines.filter((line) => !line.is_zero);
+  const assetSections = sections.filter((section) => assetKeys.includes(section.key));
+  const liabilitySections = sections.filter((section) => liabilityKeys.includes(section.key));
+  const equitySection = sections.find((section) => section.key === "equity");
+  const totalLiabilitiesAndEquity = Number(data.liabilities) + Number(data.total_equity);
+  const colSpan = options.columns === "balance" ? 2 : 4;
+  const groupRow = (label: string, key: string) => (
+    <tr className="print-bs-group" key={key}>
+      <td colSpan={colSpan}>{label}</td>
+    </tr>
+  );
+  const lineRows = (lines: BalanceSheetLine[]) =>
+    lines.map((line) => (
+      <tr key={line.code}>
+        <td style={{ paddingRight: `${(line.level ?? 0) * 12}px` }}>
+          {options.detail === "lines_codes" ? `${line.code} — ${line.name}` : line.name}
+        </td>
+        {options.columns === "debit_credit" && (
+          <>
+            <td className="num">{fmtMoney(line.debit)}</td>
+            <td className="num">{fmtMoney(line.credit)}</td>
+          </>
+        )}
+        <td className="num">{fmtMoney(line.balance)}</td>
+      </tr>
+    ));
+  const subtotalRow = (label: string, value: string, key: string) => (
+    <tr className="print-bs-total" key={key}>
+      <td>{label}</td>
+      <td colSpan={colSpan - 1} />
+      <td className="num">{fmtMoney(value)}</td>
+    </tr>
+  );
+  // سطور المجموعة بترتيب أحمد: كل أصل، تحته مجمعه بالسالب، تحته صافي
+  // الأصل؛ والمجمع لا يُطبع مرتين (يُتخطى حين يُطبع تحت أصله).
+  const orderedRows = (lines: BalanceSheetLine[]) => {
+    const byCode = new Map(lines.map((line) => [line.code, line]));
+    const rendered = new Set<string>();
+    const rows: ReactElement[] = [];
+    for (const line of lines) {
+      if (rendered.has(line.code) || line.contra_of) continue;
+      rows.push(...lineRows([line]));
+      rendered.add(line.code);
+      const contras = (line.contra_codes ?? [])
+        .map((code) => byCode.get(code))
+        .filter((contra): contra is BalanceSheetLine => Boolean(contra));
+      let net = Number(line.balance);
+      for (const contra of contras) {
+        rows.push(
+          ...lineRows([{ ...contra, level: (line.level ?? 0) + 1 }]),
+        );
+        rendered.add(contra.code);
+        net += Number(contra.balance);
+      }
+      if (contras.length > 0) {
+        rows.push(subtotalRow(`صافي ${line.name}`, String(net), `asset-net-${line.code}`));
+      }
+    }
+    // مجمعات بلا أصل مربوط داخل نفس المجموعة تبقى سطورًا مستقلة.
+    for (const line of lines) {
+      if (!rendered.has(line.code)) rows.push(...lineRows([line]));
+    }
+    return rows;
+  };
+  const sectionBlock = (section: BalanceSheetSection) => {
+    const lines = visible(section.lines);
+    // مجموعة كل سطورها صفرية ومخفية لا تُطبع كعنوان بإجمالي صفر.
+    if (options.detail !== "totals" && lines.length === 0 && Number(section.total) === 0) return null;
+    const hasContra = Number(section.contra_total ?? 0) !== 0;
+    return (
+      <Fragment key={section.key}>
+        {groupRow(section.label, `group-${section.key}`)}
+        {options.detail !== "totals" && orderedRows(lines)}
+        {hasContra
+          ? subtotalRow(`صافي ${section.label}`, section.net_total ?? section.total, `net-${section.key}`)
+          : subtotalRow(`إجمالي ${section.label}`, section.total, `total-${section.key}`)}
+      </Fragment>
+    );
+  };
+  const headRow = (
+    <thead>
+      <tr>
+        <th>البيان</th>
+        {options.columns === "debit_credit" && (
+          <>
+            <th className="num">مدين</th>
+            <th className="num">دائن</th>
+          </>
+        )}
+        <th className="num">الرصيد</th>
+      </tr>
+    </thead>
+  );
+  return (
+    <div>
+      <div className="print-bs-grid">
+        <table>
+          {headRow}
+          <tbody>
+            {assetSections.map(sectionBlock)}
+            {subtotalRow("إجمالي الأصول", String(data.assets), "assets-total")}
+          </tbody>
+        </table>
+        <table>
+          {headRow}
+          <tbody>
+            {liabilitySections.map(sectionBlock)}
+            {subtotalRow("إجمالي الخصوم", String(data.liabilities), "liabilities-total")}
+            {groupRow("حقوق الملكية", "group-equity")}
+            {options.detail !== "totals" && equitySection && lineRows(visible(equitySection.lines))}
+            {Number(data.net_income) !== 0 &&
+              subtotalRow("صافي ربح الفترات", String(data.net_income), "net-income")}
+            {subtotalRow("إجمالي حقوق الملكية", String(data.total_equity), "equity-total")}
+            {subtotalRow("إجمالي الخصوم وحقوق الملكية", String(totalLiabilitiesAndEquity), "total-both")}
+          </tbody>
+        </table>
+      </div>
+      <p className="print-bs-equal">
+        إجمالي الأصول {fmtMoney(data.assets)} = إجمالي الخصوم وحقوق الملكية{" "}
+        {fmtMoney(totalLiabilitiesAndEquity)} — الفرق {fmtMoney(data.difference)}
+      </p>
+    </div>
   );
 }
 
@@ -292,89 +435,147 @@ export function BalanceSheetPage() {
   const [applied, setApplied] = useState(today());
   const [compareYear, setCompareYear] = useState("");
   const [appliedYear, setAppliedYear] = useState("");
-  const yearQuery = appliedYear ? `&compare_year=${appliedYear}` : "";
-  const rep = useReport<BalanceSheet | BalanceSheetComparison>(
-    `/reports/balance-sheet/?company=${companyId}&as_of=${applied}${yearQuery}`,
-    [companyId, applied, appliedYear],
+  // فلتر الفرع: الشاشة والورقة تمشيان على فلتر واحد («كل الفروع» لو مفيش اختيار).
+  const [branchId, setBranchId] = useState("");
+  const [appliedBranch, setAppliedBranch] = useState("");
+  const branches = useLoad(
+    () => apiGet<{ id: number; name: string }[]>(`/core/branches/?company=${companyId}`),
+    [companyId],
   );
-  const cmp = rep.data && "comparison" in rep.data ? rep.data : null;
-  const single = cmp ? null : (rep.data as BalanceSheet | null);
-  const cmpRows = cmp
-    ? [
-        { label: "الأصول", line: cmp.comparison.assets },
-        { label: "الخصوم", line: cmp.comparison.liabilities },
-        { label: "حقوق الملكية", line: cmp.comparison.equity },
-        { label: "صافي ربح الفترات", line: cmp.comparison.net_income },
-        { label: "إجمالي حقوق الملكية", line: cmp.comparison.total_equity, bold: true },
-        { label: "الفرق", line: cmp.comparison.difference },
-      ]
+  const { options, setOptions, saveDefault } = usePrintOptions("balance_sheet", user?.id);
+  const print = useReportPrint();
+  const branchQuery = appliedBranch ? `&branch=${appliedBranch}` : "";
+  const branchName =
+    (branches.data ?? []).find((branch) => String(branch.id) === appliedBranch)?.name ?? "كل الفروع";
+  // الميزانية تُطلب بلا سنة مقارنة؛ عمود المقارنة يُقرأ من نفس المسار في
+  // سنة المقارنة (عرض لا حساب: الأرقام من التقرير نفسه).
+  const rep = useReport<BalanceSheet>(
+    `/reports/balance-sheet/?company=${companyId}&as_of=${applied}${branchQuery}`,
+    [companyId, applied, appliedBranch],
+  );
+  const priorAsOf = appliedYear ? applied.replace(/^\d{4}/, appliedYear) : "";
+  const priorRep = useLoad<BalanceSheet | null>(
+    () =>
+      priorAsOf
+        ? apiGet<BalanceSheet>(`/reports/balance-sheet/?company=${companyId}&as_of=${priorAsOf}${branchQuery}`)
+        : Promise.resolve(null),
+    [companyId, priorAsOf, appliedBranch],
+  );
+  const header = useCompanyHeader(true);
+  const sheet = rep.data;
+  const rows = sheet
+    ? balanceSheetRows(sheet, priorRep.data, {
+        showCodes: options.detail !== "totals",
+        showZeros: options.showZeros,
+        detail: options.detail !== "totals",
+      })
     : [];
+  const columns = statementColumns(Boolean(priorRep.data), "البيان");
+  const period = `في تاريخ ${fmtDateDMY(applied)}`;
   return (
-    <ReportShell
-      title="الميزانية العمومية"
-      exportUrl={`/reports/balance-sheet/?company=${companyId}&as_of=${applied}${yearQuery}`}
-      subtitle="الأصول = الخصوم + حقوق الملكية"
-      filters={
-        <div className="form-grid-inline">
-          <label className="field">
-            <span>في تاريخ</span>
-            <DateInput value={asOf} onChange={setAsOf} />
-          </label>
-          <label className="field">
-            <span>سنة مقارنة (اختياري)</span>
-            <input
-              type="number"
-              min={1900}
-              max={2100}
-              placeholder="بلا مقارنة"
-              value={compareYear}
-              onChange={(e) => setCompareYear(e.target.value)}
-            />
-          </label>
-          <div className="form-actions">
-            <Button
-              variant="primary"
-              type="button"
-              onClick={() => {
-                setApplied(asOf);
-                setAppliedYear(compareYear.trim());
-              }}
-            >
-              عرض
-            </Button>
+    <>
+      <ReportShell
+        title="الميزانية العمومية"
+        onPrint={print.start}
+        printDisabled={!sheet}
+        exportUrl={`/reports/balance-sheet/?company=${companyId}&as_of=${applied}${branchQuery}${
+          appliedYear ? `&compare_year=${appliedYear}` : ""
+        }`}
+        subtitle="الأصول = الخصوم + حقوق الملكية"
+        options={
+          <PrintOptionsBar
+            options={options}
+            onChange={setOptions}
+            onSaveDefault={saveDefault}
+            controls={{ columns: false, signatures: false }}
+          />
+        }
+        filters={
+          <div className="form-grid-inline">
+            <label className="field">
+              <span>في تاريخ</span>
+              <DateInput value={asOf} onChange={setAsOf} />
+            </label>
+            <label className="field">
+              <span>سنة مقارنة (اختياري)</span>
+              <input
+                type="number"
+                min={1900}
+                max={2100}
+                placeholder="بلا مقارنة"
+                value={compareYear}
+                onChange={(e) => setCompareYear(e.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span>الفرع</span>
+              <select value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+                <option value="">كل الفروع</option>
+                {(branches.data ?? []).map((branch) => (
+                  <option key={branch.id} value={branch.id}>
+                    {branch.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="form-actions">
+              <Button
+                variant="primary"
+                type="button"
+                onClick={() => {
+                  setApplied(asOf);
+                  setAppliedYear(compareYear.trim());
+                  setAppliedBranch(branchId);
+                }}
+              >
+                عرض
+              </Button>
+            </div>
           </div>
-        </div>
-      }
-    >
-      {rep.loading ? (
-        <Loading />
-      ) : rep.error ? (
-        <ErrorBox message={rep.error} />
-      ) : cmp ? (
-        <ComparisonTable rows={cmpRows} showPriorColumns />
-      ) : !single ? (
-        <EmptyState title="لا توجد بيانات." />
-      ) : (
-        <>
-          {!single.balanced && (
-            <ErrorBox message={`الميزانية غير متوازنة — الفرق ${fmtMoney(single.difference)}`} />
-          )}
-          {single.balanced && <div className="success-box">الميزانية متوازنة.</div>}
-          <div className="table-wrap">
-            <table className="table">
-              <tbody>
-                <MoneyRow label="الأصول" value={single.assets} />
-                <MoneyRow label="الخصوم" value={single.liabilities} />
-                <MoneyRow label="حقوق الملكية" value={single.equity} />
-                <MoneyRow label="صافي ربح الفترات" value={single.net_income} />
-                <MoneyRow label="إجمالي حقوق الملكية" value={single.total_equity} bold />
-                <MoneyRow label="الفرق" value={single.difference} />
-              </tbody>
-            </table>
-          </div>
-        </>
+        }
+      >
+        {rep.loading ? (
+          <Loading />
+        ) : rep.error ? (
+          <ErrorBox message={rep.error} />
+        ) : !sheet ? (
+          <EmptyState title="لا توجد بيانات." />
+        ) : (
+          <>
+            {!sheet.balanced ? (
+              <ErrorBox message={`الميزانية غير متوازنة — الفرق ${fmtMoney(sheet.difference)}`} />
+            ) : (
+              <div className="success-box">الميزانية متوازنة.</div>
+            )}
+            <ScreenStatement columns={columns} rows={rows} />
+          </>
+        )}
+      </ReportShell>
+      {print.printing && sheet && (
+        <ReportPrintHost paper="a4" onDone={print.stop}>
+          <StatementSheet
+            title="الميزانية العمومية"
+            header={{
+              companyName: header?.name,
+              logo: header?.logo,
+              branchName,
+              address: header?.address,
+              taxNumber: header?.tax_number,
+              phone: header?.phone,
+              email: header?.email,
+            }}
+            period={period}
+            printDate={fmtDateArLong(todayISO())}
+            columns={columns}
+            rows={rows}
+            footerNote={`الميزانية — ${branchName}`}
+            note={
+              sheet.balanced ? undefined : `الميزانية غير متوازنة — الفرق ${fmtMoney(sheet.difference)}`
+            }
+          />
+        </ReportPrintHost>
       )}
-    </ReportShell>
+    </>
   );
 }
 
@@ -409,6 +610,51 @@ interface EquityStatement {
   check_difference: number;
 }
 
+/** أعمدة قائمة التغيُّر في حقوق الملكية — واحدة للشاشة والورقة. */
+const equityColumns: StatementColumn[] = [
+  { label: "المكوّن" },
+  { label: "رصيد أول الفترة", numeric: true },
+  { label: "صافي ربح الفترة", numeric: true },
+  { label: "إقفال الربح", numeric: true },
+  { label: "حركات رأس المال", numeric: true },
+  { label: "إعادة التقييم", numeric: true },
+  { label: "حركات أخرى", numeric: true },
+  { label: "إجمالي الحركة", numeric: true },
+  { label: "رصيد آخر الفترة", numeric: true },
+];
+
+/** سطور القائمة من رد الخادم كما هي — لا حساب ولا تجميع هنا. */
+function equityRows(data: EquityStatement): StatementRow[] {
+  const movements = (m: EquityMovements): (string | number)[] => [
+    fmtMoney(m.period_profit),
+    fmtMoney(m.profit_closing),
+    fmtMoney(m.capital_movements),
+    fmtMoney(m.revaluation_movements),
+    fmtMoney(m.other_movements),
+  ];
+  const rows: StatementRow[] = data.components.map((component) => ({
+    cells: [
+      component.codes.length > 0 ? `${component.label} (${component.codes.join("، ")})` : component.label,
+      fmtMoney(component.opening),
+      ...movements(component.movements),
+      fmtMoney(component.movement_total),
+      fmtMoney(component.closing),
+    ],
+    kind: "line" as const,
+  }));
+  rows.push({
+    cells: [
+      "الإجمالي",
+      fmtMoney(data.totals.opening),
+      ...movements(data.totals.movements),
+      fmtMoney(data.totals.movement_total),
+      fmtMoney(data.totals.closing),
+    ],
+    kind: "total" as const,
+  });
+  return rows;
+}
+
 export function EquityStatementPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
@@ -417,80 +663,70 @@ export function EquityStatementPage() {
     `/reports/equity-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`,
     [companyId, p.applied.from, p.applied.to],
   );
-  const movementCells = (m: EquityMovements) => (
-    <>
-      <td className="num">{fmtMoney(m.period_profit)}</td>
-      <td className="num">{fmtMoney(m.profit_closing)}</td>
-      <td className="num">{fmtMoney(m.capital_movements)}</td>
-      <td className="num">{fmtMoney(m.revaluation_movements)}</td>
-      <td className="num">{fmtMoney(m.other_movements)}</td>
-    </>
-  );
+  const print = useReportPrint();
+  const header = useCompanyHeader(true);
+  const rows = rep.data ? equityRows(rep.data) : [];
   return (
-    <ReportShell
-      title="قائمة التغيرات في حقوق الملكية"
-      exportUrl={`/reports/equity-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`}
-      subtitle="رصيد أول الفترة + حركات الفترة = رصيد آخر الفترة لكل مكوّن"
-      filters={<PeriodFilters dateFrom={p.dateFrom} dateTo={p.dateTo} setDateFrom={p.setDateFrom} setDateTo={p.setDateTo} onApply={p.apply} />}
-    >
-      {rep.loading ? (
-        <Loading />
-      ) : rep.error ? (
-        <ErrorBox message={rep.error} />
-      ) : !rep.data ? (
-        <EmptyState title="لا توجد بيانات." />
-      ) : (
-        <>
-          {Number(rep.data.check_difference) !== 0 ? (
-            <ErrorBox
-              message={`إجمالي حقوق الملكية لا يطابق الميزانية — الفرق ${fmtMoney(rep.data.check_difference)}`}
-            />
-          ) : (
-            <div className="success-box">
-              إجمالي آخر الفترة يطابق إجمالي حقوق الملكية في الميزانية ({fmtMoney(rep.data.balance_sheet_total_equity)}).
-            </div>
-          )}
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>المكوّن</th>
-                  <th>رصيد أول الفترة</th>
-                  <th>صافي ربح الفترة</th>
-                  <th>إقفال الربح في الأرباح المرحلة</th>
-                  <th>حركات رأس المال</th>
-                  <th>حركات إعادة التقييم</th>
-                  <th>حركات أخرى</th>
-                  <th>إجمالي الحركة</th>
-                  <th>رصيد آخر الفترة</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rep.data.components.map((c) => (
-                  <tr key={c.key}>
-                    <td>
-                      {c.label}
-                      {c.codes.length > 0 ? ` (${c.codes.join("، ")})` : ""}
-                    </td>
-                    <td className="num">{fmtMoney(c.opening)}</td>
-                    {movementCells(c.movements)}
-                    <td className="num">{fmtMoney(c.movement_total)}</td>
-                    <td className="num"><strong>{fmtMoney(c.closing)}</strong></td>
-                  </tr>
-                ))}
-                <tr>
-                  <td><strong>الإجمالي</strong></td>
-                  <td className="num"><strong>{fmtMoney(rep.data.totals.opening)}</strong></td>
-                  {movementCells(rep.data.totals.movements)}
-                  <td className="num"><strong>{fmtMoney(rep.data.totals.movement_total)}</strong></td>
-                  <td className="num"><strong>{fmtMoney(rep.data.totals.closing)}</strong></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </>
+    <>
+      <ReportShell
+        title="قائمة التغيرات في حقوق الملكية"
+        onPrint={print.start}
+        printDisabled={!rep.data}
+        exportUrl={`/reports/equity-statement/?company=${companyId}&date_from=${p.applied.from}&date_to=${p.applied.to}`}
+        subtitle="رصيد أول الفترة + حركات الفترة = رصيد آخر الفترة لكل مكوّن"
+        filters={
+          <PeriodFilters
+            dateFrom={p.dateFrom}
+            dateTo={p.dateTo}
+            setDateFrom={p.setDateFrom}
+            setDateTo={p.setDateTo}
+            onApply={p.apply}
+          />
+        }
+      >
+        {rep.loading ? (
+          <Loading />
+        ) : rep.error ? (
+          <ErrorBox message={rep.error} />
+        ) : !rep.data ? (
+          <EmptyState title="لا توجد بيانات." />
+        ) : (
+          <>
+            {Number(rep.data.check_difference) !== 0 ? (
+              <ErrorBox
+                message={`إجمالي حقوق الملكية لا يطابق الميزانية — الفرق ${fmtMoney(rep.data.check_difference)}`}
+              />
+            ) : (
+              <div className="success-box">
+                إجمالي آخر الفترة يطابق إجمالي حقوق الملكية في الميزانية ({fmtMoney(rep.data.balance_sheet_total_equity)}).
+              </div>
+            )}
+            <ScreenStatement columns={equityColumns} rows={rows} />
+          </>
+        )}
+      </ReportShell>
+      {print.printing && rep.data && (
+        <ReportPrintHost paper="a4-landscape" onDone={print.stop}>
+          <StatementSheet
+            title="قائمة التغيرات في حقوق الملكية"
+            header={{
+              companyName: header?.name,
+              logo: header?.logo,
+              address: header?.address,
+              taxNumber: header?.tax_number,
+              phone: header?.phone,
+              email: header?.email,
+            }}
+            period={`الفترة من ${fmtDateDMY(p.applied.from)} إلى ${fmtDateDMY(p.applied.to)}`}
+            printDate={fmtDateArLong(todayISO())}
+            paper="a4-landscape"
+            columns={equityColumns}
+            rows={rows}
+            footerNote="قائمة التغيرات في حقوق الملكية"
+          />
+        </ReportPrintHost>
       )}
-    </ReportShell>
+    </>
   );
 }
 
@@ -549,6 +785,9 @@ export function ArAgingPage() {
                 <MoneyRow label="من 61 إلى 90 يومًا" value={rep.data.buckets["61_90"]} />
                 <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
                 <MoneyRow label="الإجمالي" value={rep.data.total} bold />
+                <MoneyRow label="مقدمات/فائض سداد العملاء (مستندية)" value={rep.data.advances ?? 0} />
+                <MoneyRow label="رصيد مقدمات العملاء في الدفتر (2140)" value={rep.data.ledger_advance_balance_2140 ?? 0} />
+                <MoneyRow label="الصافي" value={rep.data.net_total ?? rep.data.total} bold />
               </tbody>
             </table>
           </div>
@@ -557,23 +796,26 @@ export function ArAgingPage() {
             <EmptyState title="لا توجد مستحقات." />
           ) : (
             <div className="table-wrap">
-              <table className="table sticky-first">
+              <table className="table sticky-first table--aging">
                 <thead>
                   <tr>
-                    <th>العميل</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
+                    <th>العميل</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rep.data.customers.map((c, i) => (
                     <tr key={`${c.customer_name}-${i}`}>
-                      <td>{c.customer_name}</td>
+                      <td className="name">{c.customer_name}
+                        <span className="cell-sub">متأخر: {fmtMoney(c.overdue ?? 0)}</span>
+                      </td>
                       <td className="num">{fmtMoney(c.current)}</td>
                       <td className="num">{fmtMoney(c["1_30"])}</td>
                       <td className="num">{fmtMoney(c["31_60"])}</td>
                       <td className="num">{fmtMoney(c["61_90"])}</td>
                       <td className="num">{fmtMoney(c.over_90)}</td>
-                      <td className="num">{fmtMoney(c.overdue ?? 0)}</td>
-                      <td className="num col-pin-end"><strong>{fmtMoney(c.total)}</strong></td>
+                      <td className="num">{fmtMoney(c.advances ?? 0)}</td>
+                      <td className="num">{fmtMoney(c.total)}</td>
+                      <td className="num col-pin-end"><strong>{fmtMoney(c.net_total ?? c.total)}</strong></td>
                     </tr>
                   ))}
                 </tbody>
@@ -584,6 +826,9 @@ export function ArAgingPage() {
             <p className="muted">
               المتأخر عن تاريخ الاستحقاق: <strong>{fmtMoney(rep.data.overdue)}</strong>
             </p>
+          )}
+          {rep.data.branchless_opening_excluded && (
+            <p className="muted" role="note">{rep.data.branchless_opening_excluded.note_ar}</p>
           )}
         </>
       )}
@@ -641,6 +886,8 @@ type MedicalAgingRow = {
   over_90: string;
   total: string;
   overdue: string;
+  advances?: string;
+  net_total?: string;
 };
 
 type MedicalReceivablesAging = {
@@ -650,6 +897,10 @@ type MedicalReceivablesAging = {
   patient_total: string;
   insurance_total: string;
   overdue: string;
+  advances?: string;
+  patient_advances?: string;
+  insurance_advances?: string;
+  net_total?: string;
   patients: MedicalAgingRow[];
   insurers: MedicalAgingRow[];
 };
@@ -658,10 +909,10 @@ function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: st
   if (!rows || rows.length === 0) return <EmptyState title="لا توجد مستحقات." />;
   return (
     <div className="table-wrap">
-      <table className="table sticky-first">
+      <table className="table sticky-first table--aging">
         <thead>
           <tr>
-            <th>{label}</th><th>غير مستحقة</th><th>من 1 إلى 30 يومًا</th><th>من 31 إلى 60 يومًا</th><th>من 61 إلى 90 يومًا</th><th>أكثر من 90 يومًا</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
+            <th>{label}</th><th>غير مستحقة</th><th>من 1 إلى 30 يومًا</th><th>من 31 إلى 60 يومًا</th><th>من 61 إلى 90 يومًا</th><th>أكثر من 90 يومًا</th><th>متأخر</th><th>فائض سداد</th><th>الإجمالي</th><th className="col-pin-end">الصافي</th>
           </tr>
         </thead>
         <tbody>
@@ -674,7 +925,9 @@ function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: st
               <td className="num">{fmtMoney(r["61_90"])}</td>
               <td className="num">{fmtMoney(r.over_90)}</td>
               <td className="num">{fmtMoney(r.overdue)}</td>
-              <td className="num col-pin-end"><strong>{fmtMoney(r.total)}</strong></td>
+              <td className="num">{fmtMoney(r.advances ?? 0)}</td>
+              <td className="num">{fmtMoney(r.total)}</td>
+              <td className="num col-pin-end"><strong>{fmtMoney(r.net_total ?? r.total)}</strong></td>
             </tr>
           ))}
         </tbody>
@@ -735,6 +988,8 @@ export function MedicalReceivablesAgingPage() {
                 <MoneyRow label="الإجمالي" value={Number(rep.data.total)} bold />
                 <MoneyRow label="منها: المرضى" value={Number(rep.data.patient_total)} />
                 <MoneyRow label="منها: شركات التأمين" value={Number(rep.data.insurance_total)} />
+                <MoneyRow label="فائض سداد" value={Number(rep.data.advances ?? 0)} />
+                <MoneyRow label="الصافي" value={Number(rep.data.net_total ?? rep.data.total)} bold />
               </tbody>
             </table>
           </div>
@@ -807,6 +1062,9 @@ export function ApAgingPage() {
                 <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
                 <MoneyRow label="المتأخر عن الاستحقاق" value={rep.data.overdue} />
                 <MoneyRow label="الإجمالي" value={rep.data.total} bold />
+                <MoneyRow label="مقدمات/فائض سداد للموردين (مستندية)" value={rep.data.advances ?? 0} />
+                <MoneyRow label="رصيد مقدمات الموردين في الدفتر (1190)" value={rep.data.ledger_advance_balance_1190 ?? 0} />
+                <MoneyRow label="الصافي" value={rep.data.net_total ?? rep.data.total} bold />
               </tbody>
             </table>
           </div>
@@ -815,28 +1073,34 @@ export function ApAgingPage() {
             <EmptyState title="لا توجد مستحقات." />
           ) : (
             <div className="table-wrap">
-              <table className="table sticky-first">
+              <table className="table sticky-first table--aging">
                 <thead>
                   <tr>
-                    <th>المورد</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th className="col-pin-end">الإجمالي</th>
+                    <th>المورد</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rep.data.suppliers.map((s, i) => (
                     <tr key={`${s.supplier_name}-${i}`}>
-                      <td>{s.supplier_name}</td>
+                      <td className="name">{s.supplier_name}
+                        <span className="cell-sub">متأخر: {fmtMoney(s.overdue ?? 0)}</span>
+                      </td>
                       <td className="num">{fmtMoney(s.current)}</td>
                       <td className="num">{fmtMoney(s["1_30"])}</td>
                       <td className="num">{fmtMoney(s["31_60"])}</td>
                       <td className="num">{fmtMoney(s["61_90"])}</td>
                       <td className="num">{fmtMoney(s.over_90)}</td>
-                      <td className="num">{fmtMoney(s.overdue ?? 0)}</td>
-                      <td className="num col-pin-end"><strong>{fmtMoney(s.total)}</strong></td>
+                      <td className="num">{fmtMoney(s.advances ?? 0)}</td>
+                      <td className="num">{fmtMoney(s.total)}</td>
+                      <td className="num col-pin-end"><strong>{fmtMoney(s.net_total ?? s.total)}</strong></td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+          )}
+          {rep.data.branchless_opening_excluded && (
+            <p className="muted" role="note">{rep.data.branchless_opening_excluded.note_ar}</p>
           )}
         </>
       )}
@@ -1069,13 +1333,31 @@ export function StockReportPage() {
   const companyId = companyIdOf(user);
   const [branch, setBranch] = useState("");
   const [appliedBranch, setAppliedBranch] = useState("");
+  const [asOf, setAsOf] = useState(today());
+  const [appliedAsOf, setAppliedAsOf] = useState(today());
   const branches = useLoad<{ id: number; name: string }[]>(
     () => apiGet<{ id: number; name: string }[]>(`/core/branches/?company=${companyId}`),
     [companyId],
   );
-  const rep = useReport<{ rows: StockReportRow[]; total_value: number }>(
-    `/reports/stock/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`,
-    [companyId, appliedBranch],
+  const rep = useReport<{
+    rows: StockReportRow[];
+    total_value: number;
+    slow_moving_count?: number;
+    reorder_rows?: {
+      product_id: number;
+      product_name: string;
+      sku?: string;
+      branch_id: number;
+      branch_name: string;
+      branch_quantity: string;
+      reorder_level: string;
+      suggested_quantity: string;
+      incoming_quantity: string | null;
+      net_suggested_quantity: string | null;
+    }[];
+  }>(
+    `/reports/stock/?company=${companyId}&as_of=${appliedAsOf}${appliedBranch ? `&branch=${appliedBranch}` : ""}`,
+    [companyId, appliedBranch, appliedAsOf],
     // منتقي الفرع في التقرير كان بلا أثر: ترويسة X-Branch (الفرع النشط)
     // تغلب ?branch= في الخادم. نرسل اختيار الشاشة في الترويسة نفسها،
     // و«كل الفروع» تعني all.
@@ -1094,7 +1376,7 @@ export function StockReportPage() {
   return (
     <ReportShell
       title="تقرير المخزون"
-      exportUrl={`/reports/stock/?company=${companyId}${appliedBranch ? `&branch=${appliedBranch}` : ""}`}
+      exportUrl={`/reports/stock/?company=${companyId}&as_of=${appliedAsOf}${appliedBranch ? `&branch=${appliedBranch}` : ""}`}
       exportBranch={appliedBranch || "all"}
       subtitle="قيمة المخزون حسب المنتج والفرع والمخزن"
       filters={
@@ -1108,8 +1390,19 @@ export function StockReportPage() {
               ))}
             </select>
           </label>
+          <label className="field">
+            <span>في تاريخ</span>
+            <DateInput value={asOf} onChange={setAsOf} />
+          </label>
           <div className="form-actions">
-            <Button variant="primary" type="button" onClick={() => setAppliedBranch(branch)}>
+            <Button
+              variant="primary"
+              type="button"
+              onClick={() => {
+                setAppliedBranch(branch);
+                setAppliedAsOf(asOf);
+              }}
+            >
               عرض
             </Button>
           </div>
@@ -1138,6 +1431,7 @@ export function StockReportPage() {
                   <th>كمية المخزن</th><th>إجمالي الفرع</th><th>التكلفة</th><th>القيمة</th>
                   {stockCols.reorder && <th>حد إعادة الطلب</th>}
                   {stockCols.low && <th>الحالة</th>}
+                  <th>آخر حركة</th><th>الركود</th>
                 </tr>
               </thead>
               <tbody>
@@ -1155,11 +1449,42 @@ export function StockReportPage() {
                     <td className="num">{r.value == null ? "—" : fmtMoney(r.value)}</td>
                     {stockCols.reorder && <td>{r.reorder_level ?? "—"}</td>}
                     {stockCols.low && <td>{r.low_stock ? <span className="badge badge-off">منخفض</span> : "—"}</td>}
+                    <td>{r.last_movement_date ?? "—"}</td>
+                    <td>{r.slow_moving ? <span className="badge badge-off">راكد {r.days_since_last_movement} يومًا</span> : "—"}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          {(rep.data?.reorder_rows ?? []).length > 0 && (
+            <>
+              <h3 className="sub-title">أصناف عند حد الطلب أو دونه (صف لكل صنف وفرع)</h3>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>المنتج</th><th>الفرع</th><th>رصيد الفرع</th><th>حد الطلب</th>
+                      <th>الكمية المقترحة</th><th>الوارد بأوامر شراء</th><th>الصافي المقترح</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(rep.data?.reorder_rows ?? []).map((r) => (
+                      <tr key={`${r.branch_id}-${r.product_id}`}>
+                        <td>{r.product_name}{r.sku ? ` (${r.sku})` : ""}</td>
+                        <td>{r.branch_name}</td>
+                        <td className="num">{r.branch_quantity}</td>
+                        <td className="num">{r.reorder_level}</td>
+                        <td className="num">{r.suggested_quantity}</td>
+                        <td className="num">{r.incoming_quantity ?? "—"}</td>
+                        <td className="num"><strong>{r.net_suggested_quantity ?? "—"}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="muted">المقترح ما يرفع رصيد الفرع إلى حد الطلب، والصافي بعد خصم الوارد من أوامر شراء معتمدة أو جزئية الاستلام.</p>
+            </>
+          )}
         </>
       )}
     </ReportShell>

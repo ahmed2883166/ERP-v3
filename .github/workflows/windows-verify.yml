@@ -56,6 +56,17 @@ jobs:
           Write-Host ("parsed with errors: " + $bad)
           if ($bad -gt 0) { exit 1 }
 
+      # نداء ميثود غير موجود (زي GetRelativePath على 5.1) ما يتلقطش بالـparse،
+      # فبيعدي الفحص ويفشل عند العميل. الفحص ده بيشغّل الاختبار فعليًا على 5.1.
+      - name: PS 5.1 runtime compatibility (Test-Ps51Compat)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host ("host: " + $PSVersionTable.PSVersion.ToString())
+          ./tools/owner-toolkit/tests/Test-Ps51Compat.ps1
+          if ($LASTEXITCODE -ne 0) { Write-Error "Test-Ps51Compat failed"; exit 1 }
+          Write-Host "ps51 compat OK"
+
       - name: Summary
         shell: pwsh
         run: Write-Host "Isolated Windows verification finished. No artifacts were uploaded and no secrets were used."

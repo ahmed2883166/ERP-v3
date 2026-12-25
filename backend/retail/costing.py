@@ -31,12 +31,16 @@ layer_id (AVG/STD/مخزون قديم) أو بعد حذف الطبقة. التف
 """
 
 import datetime
+import logging
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from .models import Product, Stock, StockCostLayer, StockMovement
+from core.clock import today as clock_today
+
+logger = logging.getLogger(__name__)
 
 CENT = Decimal("0.01")
 COST4 = Decimal("0.0001")
@@ -136,11 +140,15 @@ def _assert_serial_whole(product, quantity, label="الكمية"):
     assert_whole_serial_quantity(product, quantity, label=label)
 
 
-def _layered_quantity(*, company, branch, product, warehouse) -> Decimal:
-    """مجموع كميات طبقات التكلفة لنفس (المخزن، الصنف) في الفرع."""
+def _layered_quantity(*, company, branch, product, warehouse, layer_model=None) -> Decimal:
+    """مجموع كميات طبقات التكلفة لنفس (المخزن، الصنف) في الفرع.
+
+    layer_model: نموذج الطبقات التاريخي عند التشغيل من هجرة بيانات (وإلا الحي).
+    """
     from django.db.models import Sum
 
-    qs = StockCostLayer.objects.filter(company=company, branch=branch, product=product, quantity__gt=0)
+    layer_model = layer_model or StockCostLayer
+    qs = layer_model.objects.filter(company=company, branch=branch, product=product, quantity__gt=0)
     if warehouse is None:
         qs = qs.filter(warehouse__isnull=True)
     else:
@@ -193,7 +201,6 @@ def _post_cost_variance_journal(
     رصيد المخزون قيمة الطبقات الفعلية، ولا تُوقف العملية. ويُسجَّل
     تحذير تدقيق بالفرق لأنه يستحق انتباه المراجع.
     """
-    from django.utils import timezone
 
     from accounting.services import get_or_create_account, post_journal
     from audit.models import AuditLog
@@ -221,14 +228,26 @@ def _post_cost_variance_journal(
             {"account": variance, "branch": branch, "debit": magnitude, "credit": Decimal("0")},
             {"account": inventory, "branch": branch, "debit": Decimal("0"), "credit": magnitude},
         ]
+    from accounting.models import JournalEntry
+
+    # معرّف مميّز لكل قيد فرق: مستند ببندين لنفس الصنف (تحويل متعدد
+    # البنود) كان يولّد قيدين بنفس source_id، فيتخطى العكس أحدهما
+    # ويفلت فرقه بلا عكس. الأول يبقى بالصيغة القديمة (توافقًا مع
+    # القيود القائمة)، والتالي يأخذ لاحقة #2 وهكذا.
+    base = f"{source_type}:{source_id}:{product.pk}"
+    candidate = base[:64]
+    suffix = 1
+    while JournalEntry.objects.filter(company=company, source_type="stock_cost_variance", source_id=candidate).exists():
+        suffix += 1
+        candidate = base[:60] + f"#{suffix}"
     entry = post_journal(
         company=company,
-        entry_date=entry_date or timezone.localdate(),
+        entry_date=entry_date or clock_today(),
         description=(
             f"فرق تكلفة صرف {product.name}: {quantity} × {unit_cost} مقابل قيمة مخزون فعلية أقل بمقدار {magnitude}"
         ),
         source_type="stock_cost_variance",
-        source_id=f"{source_type}:{source_id}:{product.pk}"[:64],
+        source_id=candidate,
         lines=lines,
         created_by=created_by,
         branch=branch,
@@ -302,11 +321,52 @@ def resolve_cost_method(company, product) -> str:
     return company.default_cost_method or "FIFO"
 
 
-def standard_unit_cost(product: Product) -> Decimal:
-    """التكلفة المعيارية للمنتج — صفر تعني سعر الشراء."""
+def _standard_or_purchase(product, period_cost=None) -> Decimal:
+    """التكلفة المعيارية من فترة مؤرخة إن وُجدت، وإلا حقل الصنف، وإلا سعر الشراء."""
+    if period_cost is not None:
+        return period_cost
     if product.standard_cost and product.standard_cost > 0:
         return product.standard_cost
     return product.purchase_price
+
+
+def standard_unit_cost(product: Product, on_date=None) -> Decimal:
+    """التكلفة المعيارية للمنتج — صفر تعني سعر الشراء.
+
+    on_date: سعر ذلك التاريخ من فترات التكلفة المعيارية (StandardCostPeriod).
+    بلا تاريخ: أحدث فترة (سعر اليوم). الصنف بلا فترات يُقرأ من حقله كما كان
+    — توافق للخلف مع بيانات سابقة للترحيل — وإلا فسعر الشراء. التقييم
+    التاريخي (دفتر الحركة بتاريخ) يمرّر تاريخه، فلا يقرأ سعر اليوم لتاريخ
+    ماضٍ.
+    """
+    period_cost = standard_cost_map(company=product.company, product_ids=[product.pk], on_date=on_date).get(product.pk)
+    return _standard_or_purchase(product, period_cost)
+
+
+def standard_cost_map(*, company, product_ids, on_date=None) -> dict:
+    """التكلفة المعيارية السارية لكل صنف في تاريخ — استعلام واحد.
+
+    يعيد {product_id: unit_cost} للأصناف التي لها فترة سارية في on_date
+    فقط؛ الصنف بلا فترة يُقرأ من حقله كما كان (توافق للخلف مع بيانات
+    سابقة للترحيل). بلا تاريخ: أحدث فترة مفتوحة أو الأحدث عمومًا.
+    """
+    from django.db.models import Q
+
+    from .models import StandardCostPeriod
+
+    product_ids = [pk for pk in product_ids if pk is not None]
+    if not product_ids:
+        return {}
+    periods = StandardCostPeriod.objects.filter(company=company, product_id__in=product_ids)
+    if on_date is not None:
+        periods = periods.filter(effective_from__lte=on_date).filter(
+            Q(effective_to__isnull=True) | Q(effective_to__gte=on_date)
+        )
+    costs = {}
+    for row in periods.order_by("product_id", "-effective_from").values("product_id", "unit_cost", "effective_from"):
+        # الأحدث السارية في التاريخ أولًا: ما سبق لا يُكتب فوقه.
+        costs.setdefault(row["product_id"], row["unit_cost"])
+    return costs
 
 
 def _get_stock(company, branch, product, warehouse=None, lock=True) -> Stock:
@@ -344,13 +404,31 @@ def _get_stock(company, branch, product, warehouse=None, lock=True) -> Stock:
     return stock
 
 
+def _legacy_unit_cost(product, *, mark=True) -> Decimal:
+    """سعر الشراء بديلًا مؤقتًا لرصيد لم تُهيَّأ تكلفته التاريخية.
+
+    بعد أمر التهيئة (init_stock_costs) لا يُفترض الوصول هنا؛ ولو وصل
+    رصيد، يُسجَّل تحذير ويُوسم المنتج ``cost_estimated`` حتى يرى المحاسب
+    أن تكلفته مقدَّرة لا فعلية — بدل أن يمر الصرف بسعر الشراء صامتًا.
+    """
+    logger.warning(
+        "تكلفة %s غير مهيأة — استُخدم سعر الشراء %s بديلًا (شغّل init_stock_costs).",
+        product.name,
+        product.purchase_price,
+    )
+    if mark and getattr(product, "pk", None) and not getattr(product, "cost_estimated", False):
+        Product.objects.filter(pk=product.pk).update(cost_estimated=True)
+        product.cost_estimated = True
+    return product.purchase_price
+
+
 def _avg_unit_cost(stock, product) -> Decimal:
     """تكلفة وحدة AVG: المتوسط المحفوظ إن كان مهيأً — وصفره عندها
     صحيح (تخفيض NRV كامل) لا يُستبدل بسعر الشراء — وإلا سعر
     الشراء بديلًا لرصيد قديم لم يُهيأ متوسطه قط."""
     if stock.average_cost_initialized or stock.average_cost > 0:
         return stock.average_cost
-    return product.purchase_price
+    return _legacy_unit_cost(product)
 
 
 def log_stock_movement(**kwargs):
@@ -400,7 +478,7 @@ def current_unit_cost(company, branch, product, warehouse=None) -> Decimal:
     if method == "AVG":
         if stock:
             return _avg_unit_cost(stock, product)
-        return product.purchase_price
+        return _legacy_unit_cost(product)
     # FIFO: آخر طبقة متبقية في المخزن، وإلا سعر الشراء.
     layer = (
         _layer_filter(
@@ -415,7 +493,74 @@ def current_unit_cost(company, branch, product, warehouse=None) -> Decimal:
     )
     if layer is not None:
         return layer.unit_cost
-    return product.purchase_price
+    return _legacy_unit_cost(product)
+
+
+def fifo_cost_for_quantity(*, company, branch, product, quantity, warehouse=None) -> Decimal:
+    """تكلفة كمية من طبقات FIFO بترتيب الصرف نفسه — قراءة فقط بلا خصم.
+
+    تُستخدم لتقييم فروق الجرد المعروضة في شاشة المراجعة بنفس تكلفة
+    الترحيل: العجز يستهلك أقدم طبقة، فلا يصح عرضه بتكلفة آخر طبقة.
+    """
+    quantity = Decimal(str(quantity))
+    if quantity <= 0:
+        return Decimal("0")
+    resolved = _resolve_warehouse(company, branch, warehouse)
+    remaining = quantity
+    total = Decimal("0")
+    layers = (
+        _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
+        .filter(quantity__gt=0)
+        .order_by(_layer_date_expr(), "id")
+    )
+    for layer in layers:
+        if remaining <= 0:
+            break
+        take = min(layer.quantity, remaining)
+        total += take * layer.unit_cost
+        remaining -= take
+    if remaining > 0:
+        total += remaining * _legacy_unit_cost(product, mark=False)
+    return total.quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def historical_sale_unit_cost(*, company, branch, product, source_type, source_id, warehouse=None) -> Decimal:
+    """تكلفة وحدة بيع تاريخية لمستند — من حركته أو من طبقات المخزون القائمة.
+
+    بيع قديم بلا تكلفة محفوظة على سطره (فاتورة رُحّلت قبل تسجيل تكلفة
+    البند) لا يُكلَّف بالتكلفة الحالية ولا بسعر الشراء: تُقرأ تكلفة
+    الوحدة من حركة الصرف التي سجّلها الترحيل نفسه (source_type/source_id)،
+    وإلا من أقدم طبقة قائمة بترتيب FIFO في المخزن، وإلا يُرفض المستند
+    برسالة صريحة — التخمين هنا يجعل عكس تكلفة البضاعة المباعة يخالف
+    التكلفة الأصلية بصمت.
+    """
+    movement = (
+        StockMovement.objects.filter(
+            company=company,
+            branch=branch,
+            product=product,
+            source_type=source_type,
+            source_id=str(source_id),
+            kind=StockMovement.Kind.SALE,
+        )
+        .order_by("id")
+        .first()
+    )
+    if movement is not None and movement.unit_cost and movement.unit_cost > 0:
+        return movement.unit_cost
+    resolved = _resolve_warehouse(company, branch, warehouse)
+    layer = (
+        _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
+        .filter(quantity__gt=0)
+        .order_by(_layer_date_expr(), "id")
+        .first()
+    )
+    if layer is not None and layer.unit_cost > 0:
+        return layer.unit_cost
+    raise ValueError(
+        f"لا يمكن تحديد التكلفة الأصلية لبيع {product.name}: لا حركة مخزون مسجّلة للمستند "
+        "ولا طبقة تكلفة قائمة في المخزن — أدخل تكلفة الوحدة على سطر المرتجع أو راجع طبقات المخزون."
+    )
 
 
 def stock_values_for_rows(*, company, stocks, own_scope_ids=None) -> dict:
@@ -477,6 +622,9 @@ def stock_values_for_rows(*, company, stocks, own_scope_ids=None) -> dict:
         branch_layer_qty[branch_key] += layer_qty[key]
         branch_layer_value[branch_key] += layer_value[key]
 
+    # التكلفة المعيارية لفتراتها المؤرخة باستعلام واحد لكل الأصناف (لا
+    # استعلام لكل صنف معياري داخل الحلقة).
+    std_costs = standard_cost_map(company=company, product_ids=product_ids)
     default_method = company.default_cost_method or "FIFO"
     # متوسّط AVG يُحسب لكل صف على حدة؛ وصف بلا مخزن يجمع صفوف فرعه.
     branch_stocks = defaultdict(list)
@@ -499,11 +647,11 @@ def stock_values_for_rows(*, company, stocks, own_scope_ids=None) -> dict:
                 total = own_layered_value
                 uncovered = own_scope - own_layered
                 if uncovered > 0:
-                    total += uncovered * (product.purchase_price or Decimal("0"))
+                    total += uncovered * (_legacy_unit_cost(product, mark=False) or Decimal("0"))
             elif method == "AVG":
                 total = sum((stock.quantity * _avg_unit_cost(stock, product) for _ in (0,)), Decimal("0"))
             else:
-                total = own_scope * standard_unit_cost(product)
+                total = own_scope * _standard_or_purchase(product, std_costs.get(product.pk))
             values[stock.pk] = total.quantize(CENT, rounding=ROUND_HALF_UP)
             continue
         if stock.warehouse_id is None:
@@ -526,12 +674,12 @@ def stock_values_for_rows(*, company, stocks, own_scope_ids=None) -> dict:
                 # مخزون مختلط (قديم بلا طبقات + طبقات لاحقة): الجزء غير
                 # المغطى يُقيَّم بسعر الشراء — سلوك موثّق ومختبَر
                 # (StockValueLegacyTests) لا يُغيَّر من مسار التقييم.
-                total += uncovered * product.purchase_price
+                total += uncovered * _legacy_unit_cost(product, mark=False)
         elif method == "AVG":
             peers = branch_stocks[(stock.branch_id, stock.product_id)] if stock.warehouse_id is None else [stock]
             total = sum((peer.quantity * _avg_unit_cost(peer, product) for peer in peers), Decimal("0"))
         else:
-            total = scope * standard_unit_cost(product)
+            total = scope * _standard_or_purchase(product, std_costs.get(product.pk))
         values[stock.pk] = total.quantize(CENT, rounding=ROUND_HALF_UP)
     return values
 
@@ -571,7 +719,7 @@ def stock_value(company, branch, product, warehouse=None) -> Decimal:
         if uncovered > 0:
             # كما في stock_values_for_rows: الجزء غير المغطى (مخزون قديم)
             # يُقيَّم بسعر الشراء — تقييم لا حركة.
-            total += uncovered * product.purchase_price
+            total += uncovered * _legacy_unit_cost(product, mark=False)
         return total.quantize(CENT, rounding=ROUND_HALF_UP)
     if method == "AVG":
         total = Decimal("0")
@@ -585,6 +733,102 @@ def stock_value(company, branch, product, warehouse=None) -> Decimal:
 
 
 @transaction.atomic
+def _guard_book_value_floor(*, stock, product, new_value, method):
+    """قيمة دفترية سالبة تُرفض قبل كتابتها (بند ٢٠٦).
+
+    الصرف بيخصم من ``stock.book_value`` المرصود للصف. لو الرقم المرصود أقل
+    من تكلفة الصرف (فرق قديم سابق للحارس، أو إعادة تقييم ناقصة)، كان
+    الخصم يترك قيمة سالبة — رقم غلط محاسبيًا لا يُقرأ منه شيء، وبيتراكم
+    مع كل حركة بعدها. السالب مرفوض في كل طرق التكلفة، لا FIFO وحده.
+
+    الفرق اللي بينزل بالقيمة تحت الطبقات ولسه فوق الصفر **يمرّ** ويُعلَن
+    (``book_value_states``): إيقاف صرف صنف على فرق قديم يمنع بيعه، والضرر
+    أكبر من الفرق نفسه.
+
+    وأساس صفري (صنف قديم عمره ما اتقيّم: كمية و``book_value = 0`` وبلا
+    طبقات) **يمرّ** كذلك: الناتج السالب هنا مش فرق حصل بعد الحارس، ومنع
+    صرفه يوقف بيع صنف قائم على حالة موجودة قبل الإصلاح. يظهر موسومًا
+    ``UNVALUED`` في تقرير المخزن بدل ما يوقف الشغل.
+    """
+    if new_value >= 0 or stock.book_value <= 0:
+        return
+    raise ValueError(
+        f"القيمة الدفترية للصنف {product.name} ({product.sku}) هتنزل تحت الصفر: "
+        f"الرصيد الحالي {stock.book_value} وتكلفة الحركة أكبر منه "
+        f"(الطريقة {method}). راجع تكلفة الطبقات أو سوِّ الفرق قبل الصرف."
+    )
+
+
+def book_value_states(*, company, stocks) -> dict:
+    """حالة القيمة الدفترية لكل صف مقابل قيمة طبقاته (بند ٢٠٦).
+
+    ``book_value`` رقم مرصود يُخصم منه عند كل صرف، وطبقات التكلفة هي مصدر
+    التقييم. الفرق بينهما لا يُصلَح بإعادة كتابة ماضٍ (فترة مقفولة رقمها
+    اتقفل) ولا يُسكت عنه: يُعلَن بحالة لكل صف في تقرير المخزن.
+
+    الحالات:
+    - ``OK``: القيمة مساوية للطبقات أو فوقها.
+    - ``BELOW_LAYERS``: قيمة موجبة أقل من الطبقات — فرق قديم حقيقي.
+    - ``UNVALUED``: كمية بلا قيمة دفترية وبلا طبقات (صنف قديم لم يُقيَّم،
+      وقد تصل قيمته لسالب بعد صرف) — لا يُعدّ سالبًا حقيقيًا.
+    - ``NEGATIVE``: قيمة سالبة **مع** طبقات — سالب متراكم حقيقي.
+    """
+    from collections import defaultdict
+
+    from django.db.models import DecimalField, F, Sum
+
+    from .models import StockCostLayer
+
+    stocks = list(stocks)
+    if not stocks:
+        return {}
+    money = DecimalField(max_digits=24, decimal_places=6)
+    layer_value = defaultdict(Decimal)
+    for row in (
+        StockCostLayer.objects.filter(
+            company=company,
+            branch_id__in={stock.branch_id for stock in stocks},
+            product_id__in={stock.product_id for stock in stocks},
+            quantity__gt=0,
+        )
+        .values("branch_id", "product_id", "warehouse_id")
+        .annotate(value=Sum(F("quantity") * F("unit_cost"), output_field=money))
+    ):
+        layer_value[(row["branch_id"], row["warehouse_id"], row["product_id"])] = row["value"] or Decimal("0")
+
+    states = {}
+    for stock in stocks:
+        if stock.warehouse_id is None:
+            # صف بلا مخزن يُقيَّم على الفرع كله، فيُقارن بطبقات فرعه.
+            layered = sum(
+                (
+                    value
+                    for (branch_id, _warehouse_id, product_id), value in layer_value.items()
+                    if branch_id == stock.branch_id and product_id == stock.product_id
+                ),
+                Decimal("0"),
+            )
+        else:
+            layered = layer_value.get((stock.branch_id, stock.warehouse_id, stock.product_id), Decimal("0"))
+        layered = layered.quantize(CENT, rounding=ROUND_HALF_UP)
+        book_value = (stock.book_value or Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+        if book_value < 0 and layered > 0:
+            state = "NEGATIVE"
+        elif book_value <= 0 and layered == 0 and stock.quantity > 0:
+            state = "UNVALUED"
+        elif book_value < layered:
+            state = "BELOW_LAYERS"
+        else:
+            state = "OK"
+        states[stock.pk] = {
+            "layers_value": layered,
+            "book_value": book_value,
+            "gap": (book_value - layered).quantize(CENT, rounding=ROUND_HALF_UP),
+            "state": state,
+        }
+    return states
+
+
 def receive_stock(
     *,
     company,
@@ -600,6 +844,7 @@ def receive_stock(
     location=None,
     allow_inactive_warehouse=False,
     batch=None,
+    serial=None,
     movement_date=None,
 ) -> dict:
     """استلام كمية بتكلفة وحدة معروفة.
@@ -646,6 +891,7 @@ def receive_stock(
                 source_type=source_type,
                 source_id=str(source_id),
                 batch=batch,
+                serial=serial,
                 received_date=_movement_date(movement_date),
             )
             StockCostLayer.objects.create(
@@ -658,19 +904,27 @@ def receive_stock(
                 source_type=source_type,
                 source_id=str(source_id),
                 batch=batch,
+                serial=serial,
                 received_date=_movement_date(movement_date),
             )
         else:
+            # طبقة واحدة: تكلفة الوحدة تُشتق من قيمة الاستلام بالقرش مقسومة
+            # على الكمية بدل تخزين unit_cost الخام — كميـة <= ١ (نصف قرش
+            # مثلًا) كانت تُخزَّن بتكلفة غير مقرّبة فيختلف مجموع الطبقات عن
+            # قيمة الاستلام المرحّلة على 1200، وكذلك حالة تساوي الباقي مع
+            # تكلفة الوحدة المقرّبة.
+            single_unit = (total_cent / quantity).quantize(COST4, rounding=ROUND_HALF_UP)
             StockCostLayer.objects.create(
                 company=company,
                 branch=branch,
                 warehouse=resolved,
                 product=product,
                 quantity=quantity,
-                unit_cost=unit_cost,
+                unit_cost=single_unit,
                 source_type=source_type,
                 source_id=str(source_id),
                 batch=batch,
+                serial=serial,
                 received_date=_movement_date(movement_date),
             )
     elif method == "AVG":
@@ -682,10 +936,18 @@ def receive_stock(
             )
         stock.average_cost_initialized = True
     elif method == "STD":
-        variance = ((unit_cost - standard_unit_cost(product)) * quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        # سعر المعيار الساري في تاريخ الاستلام لا سعر اليوم: استلام مؤرخ
+        # في الماضي كان يحسب فرق التكلفة بسعر لم يكن ساريًا حينها.
+        variance = (
+            (unit_cost - standard_unit_cost(product, on_date=_movement_date(movement_date))) * quantity
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
 
+    # L-040: القيمة الدفترية تزيد بالمبلغ المرحّل فعلًا على حساب المخزون
+    # (لا بالكمية × المتوسط المقرَّب)، فهي المرجع الذي يُصفّي فرق التقريب.
+    inventory_value = (quantity * unit_cost - variance).quantize(CENT, rounding=ROUND_HALF_UP)
     stock.quantity += quantity
-    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
+    stock.book_value = (stock.book_value + inventory_value).quantize(CENT, rounding=ROUND_HALF_UP)
+    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized", "book_value"])
     _log_movement(
         company=company,
         branch=branch,
@@ -700,8 +962,95 @@ def receive_stock(
         location=location,
         movement_date=movement_date,
     )
-    inventory_value = (quantity * unit_cost - variance).quantize(CENT, rounding=ROUND_HALF_UP)
     return {"variance": variance, "unit_cost": unit_cost, "inventory_value": inventory_value}
+
+
+@transaction.atomic
+def bind_received_layers_to_serials(
+    *, company, branch, product, serial_numbers, source_type, source_id, warehouse=None
+) -> int:
+    """توسيم طبقات استلام المنتج المتتبع بالسيريال بسيريالاتها (تكلفة بعينها).
+
+    استلام وحدة متتبعة بالسيريال يُنشئ طبقة بكمية الاستلام كلها؛ هنا تُقسَّم
+    الطبقات إلى طبقة لكل سيريال (كمية ١) موسومة بسيريالها، فتُصرف الطبقة
+    عند بيع ذلك السيريال وحده لا بترتيب FIFO على مستوى الصنف (CAR-1).
+
+    يُستدعى داخل معاملة ترحيل الاستلام نفسها بعد إنشاء السيريالات، فحذف
+    الطبقات وإعادة إنشائها لا يمسّ شريحة صُرفت بعد (لا صرف قبل انتهاء
+    الاستلام). مجموع قيم الطبقات يبقى كما هو بالقرش: فرق تقريب تكلفة
+    الوحدة يُحمَّل على الوحدة الأخيرة.
+
+    يعيد عدد الطبقات الموسومة. لا يفعل شيئًا (يعيد صفرًا) إذا لم تطابق
+    كمية الطبقات عدد السيريالات — بيانات قديمة أو مسار غير سيريالي.
+    """
+    from .models import ProductSerial, StockCostLayer
+
+    numbers = [str(number).strip() for number in (serial_numbers or []) if str(number).strip()]
+    if not numbers:
+        return 0
+    layers = list(
+        StockCostLayer.objects.select_for_update()
+        .filter(
+            company=company,
+            branch=branch,
+            product=product,
+            source_type=source_type,
+            source_id=str(source_id),
+            quantity__gt=0,
+        )
+        .order_by(_layer_date_expr(), "id")
+    )
+    if not layers:
+        return 0
+    total_quantity = sum((layer.quantity for layer in layers), Decimal("0"))
+    if total_quantity != Decimal(len(numbers)):
+        return 0
+    total_value = sum((layer.quantity * layer.unit_cost for layer in layers), Decimal("0")).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
+    # ترتيب الوحدات على السيريالات بترتيب الاستلام نفسه.
+    units = []
+    for layer in layers:
+        left = layer.quantity
+        while left > 0:
+            take = min(Decimal("1"), left)
+            units.append({"quantity": take, "unit_cost": layer.unit_cost, "layer": layer})
+            left -= take
+    if len(units) != len(numbers):
+        return 0
+    serials = {
+        row.serial_number: row
+        for row in ProductSerial.objects.select_for_update().filter(
+            company=company, branch=branch, product=product, serial_number__in=numbers
+        )
+    }
+    template = layers[0]
+    StockCostLayer.objects.filter(pk__in=[layer.pk for layer in layers]).delete()
+    running = Decimal("0")
+    bound = 0
+    for index, unit in enumerate(units):
+        unit_cost = unit["unit_cost"]
+        if index == len(units) - 1:
+            # الوحدة الأخيرة تحمل فرق التقريب فيبقى المجموع بالقرش.
+            unit_cost = ((total_value - running) / unit["quantity"]).quantize(COST4, rounding=ROUND_HALF_UP)
+        running += unit["quantity"] * unit_cost
+        serial = serials.get(numbers[index])
+        StockCostLayer.objects.create(
+            company=company,
+            branch=branch,
+            warehouse=template.warehouse,
+            product=product,
+            quantity=unit["quantity"],
+            unit_cost=unit_cost,
+            source_type=source_type,
+            source_id=str(source_id),
+            batch=template.batch,
+            serial=serial,
+            received_date=template.received_date,
+        )
+        if serial is not None:
+            bound += 1
+    return bound
 
 
 def _consume_detail(
@@ -718,7 +1067,9 @@ def _consume_detail(
     location=None,
     allow_inactive_warehouse=False,
     batch=None,
+    serials=None,
     layer_source=None,
+    layer_ids=None,
     strict_layers=False,
     entry_date=None,
     movement_date=None,
@@ -759,7 +1110,11 @@ def _consume_detail(
     chunks = []
     total = Decimal("0")
 
-    if method == "FIFO":
+    if method == "FIFO" or (method == "AVG" and layer_source is not None):
+        # AVG مع مصدر مستند (استلام تحويل/عكس): البضاعة القابلة للتبادل
+        # تُصرف بتكلفتها الدفترية المختلطة، لكن شحنةً بعينها تكلفتها
+        # معروفة في طبقاتها — صرفها بمتوسط المخزن العابر كان يحمّل تكلفة
+        # شحنة على أخرى (شحنتان ١٠٠ و٥٠٠ → الثانية تستلم بـ٣٠٠).
         remaining = quantity
         layers_qs = _layer_filter(
             company=company,
@@ -772,11 +1127,13 @@ def _consume_detail(
             # عكس مستند: الطبقات المقصودة هي طبقات المستند الأصلي
             # (source_type/source_id) لا أقدم طبقة في المخزن.
             layers_qs = layers_qs.filter(source_type=layer_source[0], source_id=str(layer_source[1]))
+        if layer_ids is not None:
+            layers_qs = layers_qs.filter(pk__in=layer_ids)
         layers = list(layers_qs.select_for_update().filter(quantity__gt=0).order_by(_layer_date_expr(), "id"))
-        for layer in layers:
-            if remaining <= 0:
-                break
-            take = min(layer.quantity, remaining)
+
+        def _take(layer, take, *, counts_towards_quantity=True):
+            """صرف جزء من طبقة وتسجيل شريحته (مع تشغيلتها وسيريالها)."""
+            nonlocal total, remaining
             chunk = {
                 "layer_id": layer.pk,
                 "warehouse_id": layer.warehouse_id,
@@ -785,11 +1142,46 @@ def _consume_detail(
             }
             if layer.batch_id is not None:
                 chunk["batch_id"] = layer.batch_id
+            if layer.serial_id is not None:
+                chunk["serial_id"] = layer.serial_id
             chunks.append(chunk)
             total += take * layer.unit_cost
             layer.quantity -= take
             layer.save(update_fields=["quantity"])
-            remaining -= take
+            if counts_towards_quantity:
+                remaining -= take
+
+        # تكلفة بعينها للمنتج المتتبع بالسيريال: طبقة كل سيريال تُصرف عند
+        # بيع سيريالها هو — لا أقدم طبقة في الصنف. بدونها كان بيع سيارة
+        # مستلمة بـ٧٠٠ ألف يستهلك طبقة سيارة أخرى بـ٥٠٠ ألف، فتقل 5000
+        # ويعلو المخزون بالفارق (CAR-1).
+        serial_ids = [row.pk for row in (serials or [])]
+        if serial_ids:
+            # سيريال واحد قد يحمل أكثر من طبقة (شراء + تكاليف واقعة عليه):
+            # كانت الخريطة تحتفظ بطبقة واحدة لكل سيريال فتُصرف واحدة وتبقى
+            # الأخرى بكمية على سيريال مباع. تُصرف طبقاته كلها لحد وحدة.
+            by_serial = {}
+            for layer in layers:
+                if layer.serial_id is not None:
+                    by_serial.setdefault(layer.serial_id, []).append(layer)
+            for serial_id in serial_ids:
+                if remaining <= 0:
+                    break
+                serial_layers = [layer for layer in by_serial.get(serial_id, []) if layer.quantity > 0]
+                if not serial_layers:
+                    continue
+                # طبقات السيريال تُصرف كاملة: طبقة الشراء وطبقة التكلفة الواقعة
+                # على نفس الوحدة ليستا وحدتين، بل تكلفتان لوحدة واحدة.
+                for layer in serial_layers:
+                    _take(layer, layer.quantity, counts_towards_quantity=False)
+                remaining -= Decimal("1")
+            # سيريال بلا طبقة موسومة (رصيد قديم قبل ربط الطبقة بالسيريال):
+            # يُصرف من الطبقات غير الموسومة وحدها، فلا يأخذ تكلفة سيريال آخر.
+            layers = [layer for layer in layers if layer.serial_id is None]
+        for layer in layers:
+            if remaining <= 0:
+                break
+            _take(layer, min(layer.quantity, remaining))
         if remaining > 0 and strict_layers:
             # مسار عكس مستند: لا سقوط على سعر الشراء — طبقات المستند
             # الأصلي لم تعد تغطي الكمية، فالتكلفة غير معروفة بدقة.
@@ -805,6 +1197,20 @@ def _consume_detail(
                 f"طبقات تكلفة التشغيلة {batch.batch_number} من {product.name} غير كافية "
                 f"(المتاح {quantity - remaining}، المطلوب {quantity})."
             )
+        if remaining > 0 and method == "AVG":
+            # AVG: الباقي بلا طبقة موسومة للمستند يُصرف بمتوسط المخزن —
+            # لا بسعر الشراء (البديل القديم خاص بالمخزون الذي لا طبقات له).
+            unit = _avg_unit_cost(stock, product)
+            chunks.append(
+                {
+                    "layer_id": None,
+                    "warehouse_id": resolved.pk if resolved else None,
+                    "quantity": remaining,
+                    "unit_cost": unit,
+                }
+            )
+            total += remaining * unit
+            remaining = Decimal("0")
         if remaining > 0:
             # مخزون قديم بلا طبقات (أُدخل يدويًا قبل نظام الطبقات):
             # يُصرَف بسعر الشراء في حدود الرصيد القديم فقط.
@@ -822,10 +1228,10 @@ def _consume_detail(
                     "layer_id": None,
                     "warehouse_id": resolved.pk if resolved else None,
                     "quantity": remaining,
-                    "unit_cost": product.purchase_price,
+                    "unit_cost": _legacy_unit_cost(product),
                 }
             )
-            total += remaining * product.purchase_price
+            total += remaining * _legacy_unit_cost(product)
     elif method == "AVG":
         unit = _avg_unit_cost(stock, product)
         chunks.append(
@@ -850,8 +1256,51 @@ def _consume_detail(
         total = quantity * unit
 
     total = total.quantize(CENT, rounding=ROUND_HALF_UP)
+    if method == "AVG" and stock.quantity == quantity and stock.book_value != total:
+        # L-040: نفاد الرصيد — يُصرف ما تبقّى في القيمة الدفترية بالضبط
+        # فيُصفّى فرق تقريب المتوسط بدل أن يبقى قرشًا معلّقًا.
+        total = stock.book_value
+        if chunks:
+            chunks[-1]["unit_cost"] = (
+                (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
+            )
+    elif (
+        method in ("FIFO", "STD")
+        and stock.quantity == quantity
+        and stock.book_value
+        and stock.book_value != total
+        # امتصاص فرق تقريب فقط: قرش واحد لكل طبقة مستهلكة كحد أقصى.
+        # أي فرق أكبر مبلغ حقيقي (قيمة دفترية متأخرة أو طبقة ناقصة)
+        # فلا يُحمَّل على القيمة الدفترية ولا يغيّر تكلفة الصرف.
+        and abs(stock.book_value - total) <= CENT * max(1, len(chunks))
+    ):
+        # FIFO/STD: نفاد الرصيد — يُصفّى فرق التقريب المتراكم بين القيمة
+        # الدفترية (تقريب لكل استلام) ومجموع الطبقات (أربع خانات).
+        # الفرق يُحمَّل على الشريحة الأخيرة في تكلفتها وحدها حتى يبقى مجموع
+        # الشرائح مساويًا للمبلغ المصروف فعلًا.
+        diff = stock.book_value - total
+        total = stock.book_value
+        if chunks:
+            last = chunks[-1]
+            last_quantity = Decimal(str(last["quantity"]))
+            if last_quantity:
+                last_amount = last_quantity * Decimal(str(last["unit_cost"])) + diff
+                last["unit_cost"] = (last_amount / last_quantity).quantize(COST4, rounding=ROUND_HALF_UP)
     stock.quantity -= quantity
-    stock.save(update_fields=["quantity"])
+    new_book_value = (
+        Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
+    )
+    _guard_book_value_floor(stock=stock, product=product, new_value=new_book_value, method=method)
+    stock.book_value = new_book_value
+    update_fields = ["quantity", "book_value"]
+    if method == "AVG" and stock.quantity == 0:
+        # L-040: مسار الصرف التفصيلي كان يُصفّر القيمة الدفترية عند النفاد
+        # ويترك متوسط التكلفة على آخر رقم (١٠٧ لرصيد صفري)، بخلاف مسار
+        # الصرف المجمّع الذي يُصفّره. رصيد صفري بمتوسط ١٠٧ يقرأه أي تقرير
+        # أو تخفيض NRV لاحق كأن للصف قيمة — يُصفَّر هنا كذلك.
+        stock.average_cost = Decimal("0")
+        update_fields.append("average_cost")
+    stock.save(update_fields=update_fields)
     avg_unit = (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP) if quantity else Decimal("0")
     _log_movement(
         company=company,
@@ -885,9 +1334,17 @@ def consume_stock(
     location=None,
     allow_inactive_warehouse=False,
     batch=None,
+    serials=None,
     movement_date=None,
+    layer_source=None,
+    strict_layers=False,
 ) -> Decimal:
-    """صرف كمية — يعيد إجمالي التكلفة (COGS) حسب طريقة المنتج."""
+    """صرف كمية — يعيد إجمالي التكلفة (COGS) حسب طريقة المنتج.
+
+    layer_source=(source_type, source_id): صرف من طبقات مستند بعينه لا من
+    أقدم طبقة في المخزن — مسار عكس الاستلام/المرتجع. strict_layers: بلا
+    سقوط على سعر الشراء إن لم تكفِ طبقات المستند.
+    """
     total, _ = _consume_detail(
         company=company,
         branch=branch,
@@ -901,6 +1358,9 @@ def consume_stock(
         location=location,
         allow_inactive_warehouse=allow_inactive_warehouse,
         batch=batch,
+        serials=serials,
+        layer_source=layer_source,
+        strict_layers=strict_layers,
         movement_date=movement_date,
     )
     return total
@@ -919,7 +1379,9 @@ def consume_stock_detail(
     created_by=None,
     warehouse=None,
     location=None,
+    allow_inactive_warehouse=False,
     batch=None,
+    serials=None,
     movement_date=None,
 ):
     """صرف كمية مع تفصيل الشرائح المستهلَكة — للعكس الدقيق لاحقًا.
@@ -940,7 +1402,9 @@ def consume_stock_detail(
         created_by=created_by,
         warehouse=warehouse,
         location=location,
+        allow_inactive_warehouse=allow_inactive_warehouse,
         batch=batch,
+        serials=serials,
         movement_date=movement_date,
     )
     breakdown = []
@@ -953,6 +1417,8 @@ def consume_stock_detail(
         }
         if chunk.get("batch_id") is not None:
             row["batch_id"] = chunk["batch_id"]
+        if chunk.get("serial_id") is not None:
+            row["serial_id"] = chunk["serial_id"]
         breakdown.append(row)
     return total, breakdown
 
@@ -976,6 +1442,7 @@ def consume_stock_at_cost(
     entry_date=None,
     layer_source=None,
     movement_date=None,
+    return_breakdown=False,
 ) -> Decimal:
     """صرف كمية بتكلفة وحدة محددة (عجز تشغيلة بعينها) — يعيد الإجمالي.
 
@@ -994,6 +1461,11 @@ def consume_stock_at_cost(
     movement_date = movement_date or entry_date
     quantity = Decimal(str(quantity))
     unit_cost = Decimal(str(unit_cost))
+    # تفصيل الشرائح بنفس شكل ``consume_stock_detail`` بالحرف
+    # ({layer_id, warehouse_id, quantity, unit_cost[, batch_id]}) حتى يقرأ
+    # العكس شكلًا واحدًا مهما كان مسار الصرف. بلا هذا التفصيل كان عجز
+    # التشغيلة يُصرف بلا أثر قابل للعكس، فيُرفض عكس التسوية نهائيًا.
+    chunks: list = []
     if quantity <= 0:
         raise ValueError("كمية الصرف يجب أن تكون أكبر من صفر.")
     if unit_cost < 0:
@@ -1039,6 +1511,15 @@ def consume_stock_at_cost(
                 break
             take = min(layer.quantity, remaining)
             removed_value += take * layer.unit_cost
+            chunk = {
+                "layer_id": layer.pk,
+                "warehouse_id": layer.warehouse_id,
+                "quantity": take,
+                "unit_cost": layer.unit_cost,
+            }
+            if layer.batch_id is not None:
+                chunk["batch_id"] = layer.batch_id
+            chunks.append(chunk)
             layer.quantity -= take
             layer.save(update_fields=["quantity"])
             remaining -= take
@@ -1054,7 +1535,15 @@ def consume_stock_at_cost(
                 layered_quantity=layered_before,
                 uncovered=remaining,
             )
-            removed_value += remaining * product.purchase_price
+            chunks.append(
+                {
+                    "layer_id": None,
+                    "warehouse_id": resolved.pk if resolved else None,
+                    "quantity": remaining,
+                    "unit_cost": _legacy_unit_cost(product),
+                }
+            )
+            removed_value += remaining * _legacy_unit_cost(product)
         diff = total - removed_value.quantize(CENT, rounding=ROUND_HALF_UP)
         if diff != 0:
             # فرق بين تكلفة الصرف والقيمة الدفترية المصروفة فعليًا:
@@ -1062,20 +1551,30 @@ def consume_stock_at_cost(
             # بقيت طبقات أو لأ — ولا تُعدَّل تكلفة طبقات استلامات أخرى.
             cost_variance = diff
     elif method == "AVG":
-        old_unit = _avg_unit_cost(stock, product)
         remaining_qty = stock.quantity - quantity
-        remaining_value = stock.quantity * old_unit - total
+        remaining_value = stock.book_value - total
         if remaining_qty > 0:
             if remaining_value < 0:
                 raise ValueError(f"تكلفة تشغيلة {product.name} ({unit_cost}) تتجاوز قيمة رصيده — راجع بيانات التشغيلة.")
             stock.average_cost = (remaining_value / remaining_qty).quantize(COST4, rounding=ROUND_HALF_UP)
-        elif remaining_value.quantize(CENT, rounding=ROUND_HALF_UP) != 0:
-            raise ValueError(f"تكلفة تشغيلة {product.name} ({unit_cost}) لا تتسق مع قيمة رصيده — راجع بيانات التشغيلة.")
-        else:
+        elif remaining_qty == 0:
+            # L-040: عند النفاد يُصرف ما تبقّى في القيمة الدفترية بالضبط،
+            # فيُصفّى فرق تقريب المتوسط ولا يبقى قرش معلّق بين 1200 والمخزون.
+            total = stock.book_value
             stock.average_cost = Decimal("0")
+        else:
+            raise ValueError(f"الكمية المتاحة من {product.name} غير كافية.")
 
     stock.quantity -= quantity
-    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
+    # L-040: القيمة الدفترية تنقص بالمبلغ المرحّل على 1200 في كل الطرق —
+    # كانت تنقص للمتوسط وحده، فيبقى book_value أعلى من رصيد 1200 بعد أي
+    # عجز/تسوية FIFO ويظهر فرق دائم في تقرير المطابقة.
+    new_book_value = (
+        Decimal("0") if stock.quantity == 0 else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
+    )
+    _guard_book_value_floor(stock=stock, product=product, new_value=new_book_value, method=method)
+    stock.book_value = new_book_value
+    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized", "book_value"])
     _log_movement(
         company=company,
         branch=branch,
@@ -1103,6 +1602,28 @@ def consume_stock_at_cost(
             created_by=created_by,
             entry_date=entry_date,
         )
+    if not chunks:
+        # AVG/STD: لا طبقات تُفكَّك، فالشريحة الواحدة تكفي للعكس (الكمية
+        # والمخزن وتكلفة الوحدة الفعلية المصروفة).
+        chunks.append(
+            {
+                "layer_id": None,
+                "warehouse_id": resolved.pk if resolved else None,
+                "quantity": quantity,
+                "unit_cost": (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP),
+            }
+        )
+    if return_breakdown:
+        return total, [
+            {
+                "layer_id": chunk["layer_id"],
+                "warehouse_id": chunk["warehouse_id"],
+                "quantity": str(chunk["quantity"]),
+                "unit_cost": str(chunk["unit_cost"]),
+                **({"batch_id": chunk["batch_id"]} if chunk.get("batch_id") is not None else {}),
+            }
+            for chunk in chunks
+        ]
     return total
 
 
@@ -1113,7 +1634,6 @@ def reverse_cost_variance_journals(*, company, source_type, source_id, created_b
     والفرع، فتُصفَّر فروق المستند في 5100 وتعود 1200 لقيمتها الدفترية.
     يُستدعى من مسارات عكس المستندات التي قد تكون أنشأت فرق تكلفة.
     """
-    from django.utils import timezone
 
     from accounting.models import JournalEntry
     from accounting.services import post_journal
@@ -1152,7 +1672,7 @@ def reverse_cost_variance_journals(*, company, source_type, source_id, created_b
         ]
         reversal = post_journal(
             company=company,
-            entry_date=entry_date or timezone.localdate(),
+            entry_date=entry_date or clock_today(),
             description=f"عكس فرق تكلفة صرف — {entry.description}",
             source_type="stock_cost_variance_reversal",
             source_id=entry.source_id,
@@ -1235,6 +1755,13 @@ def restore_stock_layers(
         unit_cost = Decimal(str(chunk["unit_cost"]))
         _assert_serial_whole(product, quantity)
         layer_id = chunk.get("layer_id")
+        # سيريال الشريحة (إن كانت موسومة): طبقة تُعاد إنشاؤها تحمل سيريالها
+        # فتُصرف وحدها في البيع التالي (تكلفة بعينها).
+        serial_arg = None
+        if chunk.get("serial_id") is not None:
+            from .models import ProductSerial
+
+            serial_arg = ProductSerial.objects.filter(pk=chunk["serial_id"], company=company).first()
         warehouse_arg, warehouse_stored = _breakdown_warehouse_arg(chunk)
         if warehouse is not None:
             # مخزن مستلم محدد: الاستلام فيه دائمًا، لا في مخزن الشريحة.
@@ -1259,6 +1786,10 @@ def restore_stock_layers(
                 created_by=created_by,
                 warehouse=warehouse,
                 batch=(ProductBatch.objects.filter(pk=original_batch_id).first() if original_batch_id else None),
+                # سيريال الشريحة يُمرَّر هنا أيضًا كما في فرعي الإرجاع الآخرين:
+                # إسقاطه كان يُنشئ طبقة بلا سيريال في المخزن المستلم، فتُصرف
+                # بترتيب FIFO لا بالتكلفة بعينها عند إعادة بيع نفس السيريال.
+                serial=serial_arg,
                 movement_date=movement_date,
             )
             # الطبقة أُنشئت في المخزن المستلم — تُحفظ الشريحة بلا معرّف طبقة
@@ -1291,6 +1822,7 @@ def restore_stock_layers(
                 created_by=created_by,
                 warehouse=warehouse or warehouse_arg,
                 allow_inactive_warehouse=warehouse_stored,
+                serial=serial_arg,
                 movement_date=movement_date,
             )
             restored.append(
@@ -1328,6 +1860,7 @@ def restore_stock_layers(
                 created_by=created_by,
                 warehouse=warehouse_arg,
                 allow_inactive_warehouse=warehouse_stored,
+                serial=serial_arg,
                 movement_date=movement_date,
             )
             restored.append(
@@ -1351,8 +1884,11 @@ def restore_stock_layers(
         else:
             layer.save(update_fields=["quantity"])
         stock = _get_stock(company, branch, product, warehouse=warehouse or layer.warehouse)
+        # L-040: القيمة الدفترية تعود بمقدار قيمة القيد المعكوس نفسه.
+        restored_value = (quantity * unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+        stock.book_value = (stock.book_value + restored_value).quantize(CENT, rounding=ROUND_HALF_UP)
         stock.quantity += quantity
-        stock.save(update_fields=["quantity"])
+        stock.save(update_fields=["quantity", "book_value"])
         _log_movement(
             company=company,
             branch=branch,
@@ -1436,6 +1972,9 @@ def transfer_stock(
     unit_cost_override=None,
     entry_date=None,
     movement_date=None,
+    trace_fifo=False,
+    fifo_reverse_trace=None,
+    partial_reverse_trace=False,
 ) -> Decimal:
     """نقل كمية + تكلفتها بين فرعين — أو بين مخزنين في نفس الفرع.
 
@@ -1453,7 +1992,11 @@ def transfer_stock(
         ):
             raise ValueError("مخزن المصدر والوجهة هما نفس المخزن.")
     method = resolve_cost_method(company, product)
-    if unit_cost_override is not None:
+    fifo_trace = trace_fifo and method == "FIFO"
+    if fifo_reverse_trace and not fifo_trace:
+        raise ValueError("لا يمكن عكس التحويل بعد تغيير طريقة تقييم المخزون.")
+    restore_by_id = {row["destination_layer_id"]: row for row in fifo_reverse_trace or []}
+    if unit_cost_override is not None and not restore_by_id:
         # عكس تحويل: القيمة المحفوظة في مستند التحويل (أو القيمة الدفترية
         # الأصلية عند وجود فرق تكلفة سابق) هي التكلفة، لا متوسط الوجهة
         # الحالي ولا أقدم طبقة فيها.
@@ -1493,16 +2036,75 @@ def transfer_stock(
             warehouse=resolved_from,
             batch=batch,
             layer_source=((from_source_type, from_source_id) if from_source_type else None),
-            strict_layers=strict_layers,
+            layer_ids=restore_by_id.keys() if restore_by_id else None,
+            strict_layers=strict_layers or bool(restore_by_id),
+            movement_date=movement_date if fifo_trace else None,
         )
+    if restore_by_id and partial_reverse_trace:
+        # إرجاع جزئي: الشرائح مجموعة فرعية من الدليل، كل واحدة بكمية لا
+        # تتجاوز كميتها في الدليل وبنفس التكلفة، والمجموع = الكمية المطلوبة.
+        used = {chunk["layer_id"] for chunk in chunks}
+        if (
+            not used
+            or not used <= restore_by_id.keys()
+            or any(
+                chunk["quantity"] > Decimal(restore_by_id[chunk["layer_id"]]["quantity"])
+                or chunk["unit_cost"] != Decimal(restore_by_id[chunk["layer_id"]]["unit_cost"])
+                for chunk in chunks
+            )
+        ):
+            raise ValueError("كمية أو تكلفة طبقات التحويل الأصلية تغيّرت — راجع الحركات اللاحقة قبل العكس.")
+        if sum((Decimal(str(chunk["quantity"])) for chunk in chunks), Decimal("0")) != Decimal(str(quantity)):
+            raise ValueError("إرجاع جزئي لا يغطي الكمية المطلوبة من طبقات التحويل الأصلية.")
+    elif restore_by_id:
+        # لا يكفي أن تتطابق الكمية الإجمالية: كل شريحة تعود بتكلفتها الأصلية.
+        used = {chunk["layer_id"] for chunk in chunks}
+        if used != restore_by_id.keys() or any(
+            chunk["quantity"] != Decimal(restore_by_id[chunk["layer_id"]]["quantity"])
+            or chunk["unit_cost"] != Decimal(restore_by_id[chunk["layer_id"]]["unit_cost"])
+            for chunk in chunks
+        ):
+            raise ValueError("كمية أو تكلفة طبقات التحويل الأصلية تغيّرت — راجع الحركات اللاحقة قبل العكس.")
+    source_layers = (
+        StockCostLayer.objects.in_bulk(chunk["layer_id"] for chunk in chunks if chunk["layer_id"] is not None)
+        if fifo_trace and not restore_by_id
+        else {}
+    )
     exact_total = sum(
         (Decimal(str(chunk["quantity"])) * Decimal(str(chunk["unit_cost"])) for chunk in chunks), Decimal("0")
     )
     dest_stock = _get_stock(company, to_branch, product, warehouse=resolved_to)
     # طبقة وجهة لكل شريحة دائمًا وبفرع/مخزن الوجهة — أيًا كانت
     # الطريقة، حتى لا يصل المخزون بلا طبقات تكلفة (ملحق 4.2).
+    layers_moved = []
     for chunk in chunks:
-        StockCostLayer.objects.create(
+        original = restore_by_id.get(chunk["layer_id"])
+        if original is not None and original["source_layer_id"] is not None:
+            # الاحتفاظ بمعرّف طبقة المصدر يعيد ترتيب الطبقات في اليوم نفسه أيضًا.
+            layer = (
+                StockCostLayer.objects.select_for_update()
+                .filter(
+                    pk=original["source_layer_id"],
+                    company=company,
+                    branch=to_branch,
+                    warehouse=resolved_to,
+                    product=product,
+                    batch_id=original["source_batch_id"],
+                    unit_cost=chunk["unit_cost"],
+                )
+                .first()
+            )
+            if (
+                layer is None
+                or (layer.received_date or timezone.localdate(layer.created_at)).isoformat()
+                != original["received_date"]
+            ):
+                raise ValueError("طبقة المصدر الأصلية تغيّرت أو لم تعد موجودة — لا يمكن عكس التحويل بدقة.")
+            layer.quantity += chunk["quantity"]
+            layer.save(update_fields=["quantity"])
+            continue
+        received_date = original["received_date"] if original is not None else movement_date
+        layer = StockCostLayer.objects.create(
             company=company,
             branch=to_branch,
             warehouse=resolved_to,
@@ -1512,23 +2114,33 @@ def transfer_stock(
             source_type=source_type,
             source_id=str(source_id),
             batch=to_batch,
-            received_date=_movement_date(movement_date),
+            received_date=_movement_date(received_date),
         )
-    # تكلفة تحويل واحدة دقيقة للطرفين: مجموع طبقات الوجهة يساوي
-    # القيمة المصروفة من المصدر تمامًا (بكسر القرش أيضًا)، وفرق
-    # التقريب عن القيمة المرحّلة بالقرش يُرجَع للمستدعي ليُرحَّل على
-    # 5100 فروق تكلفة عند بلوغه قرشًا — لا أن يضيع صامتًا في الأرصدة.
-    _align_layer_values(
-        StockCostLayer.objects.filter(
-            company=company,
-            branch=to_branch,
-            warehouse=resolved_to,
-            product=product,
-            source_type=source_type,
-            source_id=str(source_id),
-        ).order_by(_layer_date_expr(), "id"),
-        exact_total,
-    )
+        if fifo_trace and not restore_by_id:
+            source = source_layers.get(chunk["layer_id"])
+            effective = (source.received_date or timezone.localdate(source.created_at)) if source else None
+            layers_moved.append(
+                {
+                    "source_layer_id": chunk["layer_id"],
+                    "destination_layer_id": layer.pk,
+                    "source_batch_id": source.batch_id if source else None,
+                    "quantity": str(chunk["quantity"]),
+                    "unit_cost": str(chunk["unit_cost"]),
+                    "received_date": effective.isoformat() if effective else None,
+                }
+            )
+    if not fifo_trace:
+        _align_layer_values(
+            StockCostLayer.objects.filter(
+                company=company,
+                branch=to_branch,
+                warehouse=resolved_to,
+                product=product,
+                source_type=source_type,
+                source_id=str(source_id),
+            ).order_by(_layer_date_expr(), "id"),
+            exact_total,
+        )
     if method == "AVG":
         avg_unit = (total / Decimal(str(quantity))).quantize(COST4, rounding=ROUND_HALF_UP)
         old_qty = dest_stock.quantity
@@ -1539,8 +2151,11 @@ def transfer_stock(
                 COST4, rounding=ROUND_HALF_UP
             )
         dest_stock.average_cost_initialized = True
+    # L-040: النقل ينقل القيمة الدفترية مع الكمية — المصدر خُصم بالفعل
+    # داخل consume_stock_at_cost، والوجهة تزيد بالمبلغ المرحَّل نفسه.
+    dest_stock.book_value = (dest_stock.book_value + total).quantize(CENT, rounding=ROUND_HALF_UP)
     dest_stock.quantity += Decimal(str(quantity))
-    dest_stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
+    dest_stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized", "book_value"])
     _log_movement(
         company=company,
         branch=to_branch,
@@ -1559,6 +2174,7 @@ def transfer_stock(
             "total": total,
             "exact_total": exact_total,
             "rounding_difference": exact_total - total,
+            "fifo_trace": layers_moved,
         }
     return total
 
@@ -1716,8 +2332,16 @@ def remove_receipt_layers(
                 stock.average_cost = ((old_qty * old_avg - total) / new_qty).quantize(COST4, rounding=ROUND_HALF_UP)
                 if stock.average_cost < 0:
                     stock.average_cost = Decimal("0")
+    # L-040: القيمة تخرج بمبلغ القيد نفسه، وتُصفّى عند نفاد الرصيد.
+    new_book_value = (
+        Decimal("0")
+        if stock.quantity == quantity
+        else (stock.book_value - total).quantize(CENT, rounding=ROUND_HALF_UP)
+    )
+    _guard_book_value_floor(stock=stock, product=product, new_value=new_book_value, method=method)
+    stock.book_value = new_book_value
     stock.quantity -= quantity
-    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
+    stock.save(update_fields=["quantity", "average_cost", "average_cost_initialized", "book_value"])
     _log_movement(
         company=company,
         branch=branch,
@@ -1891,6 +2515,7 @@ def apply_nrv_write_down(
     product,
     nrv_per_unit,
     warehouse=None,
+    serial=None,
     source_type="nrv_assessment",
     source_id="",
     created_by=None,
@@ -1919,6 +2544,8 @@ def apply_nrv_write_down(
             "لأن تكلفته المعيارية ثابتة على مستوى المنتج في كل الفروع؛ "
             "عدّل التكلفة المعيارية للمنتج بدلًا من ذلك."
         )
+    if serial is not None and (serial.company_id != company.pk or serial.product_id != product.pk):
+        raise ValueError("سيريال التقييم لا ينتمي إلى هذا المنتج/الشركة.")
     resolved = _resolve_warehouse(company, branch, warehouse) if warehouse is not None else None
     stocks_qs = Stock.objects.select_for_update().filter(company=company, branch=branch, product=product)
     if warehouse is not None:
@@ -1936,11 +2563,19 @@ def apply_nrv_write_down(
         layers_qs = StockCostLayer.objects.select_for_update().filter(
             company=company, branch=branch, product=product, quantity__gt=0
         )
+        if serial is not None:
+            # نطاق الوحدة بعينها: طبقة سيريالها فقط، ولا طبقة مخترعة
+            # لكمية غير موسومة تخص وحدات أخرى.
+            layers_qs = layers_qs.filter(serial=serial)
         if warehouse is not None:
             layers_qs = layers_qs.filter(warehouse=resolved)
         layers = list(layers_qs.order_by(_layer_date_expr(), "id"))
         layer_qty = sum((layer.quantity for layer in layers), Decimal("0"))
-        if layer_qty < total_qty:
+        if serial is not None:
+            if layer_qty <= 0:
+                raise ValueError("السيريال بلا طبقة تكلفة موسومة — لا تقييم لوحدة بعينها بلا طبقتها.")
+            total_qty = layer_qty
+        if serial is None and layer_qty < total_qty:
             # رصيد قديم بلا طبقات كافية: طبقة بسعر الشراء للجزء غير
             # المغطى (في مخزن الرصيد نفسه) حتى يشمله التخفيض وتُحسب
             # تكلفته لاحقًا من طبقة حقيقية. تُسجَّل في اللقطة لحذفها
@@ -1984,8 +2619,10 @@ def apply_nrv_write_down(
                         "created_by_assessment": True,
                     }
                 )
+        stock_by_warehouse = {row.warehouse_id: row for row in stocks}
         for layer in layers:
             book_before += layer.quantity * layer.unit_cost
+            old_cost = layer.unit_cost
             if layer.unit_cost > nrv:
                 if not any(entry["layer_id"] == layer.pk for entry in snapshot["layers"]):
                     snapshot["layers"].append(
@@ -1996,10 +2633,24 @@ def apply_nrv_write_down(
                             "created_by_assessment": False,
                         }
                     )
+                # L-040: تخفيض القيمة الدفترية لصف المخزن الذي تحمله الطبقة
+                # بمقدار التخفيض نفسه، لا بالمتوسط وحده.
+                row = stock_by_warehouse.get(layer.warehouse_id)
+                if row is not None:
+                    written_down = (layer.quantity * (old_cost - nrv)).quantize(CENT, rounding=ROUND_HALF_UP)
+                    row.book_value = max(
+                        Decimal("0"), (row.book_value - written_down).quantize(CENT, rounding=ROUND_HALF_UP)
+                    )
+                    row.save(update_fields=["book_value"])
                 layer.unit_cost = nrv
                 layer.save(update_fields=["unit_cost"])
             book_after += layer.quantity * layer.unit_cost
     else:  # AVG
+        if serial is not None:
+            raise ValueError(
+                "تقييم وحدة بسيريال بعينها يحتاج تكلفة FIFO بطبقة موسومة — "
+                "المتوسط على مستوى المخزن لا يفصل وحدة عن أخواتها."
+            )
         for stock in stocks:
             effective_avg = _avg_unit_cost(stock, product)
             book_before += stock.quantity * effective_avg
@@ -2014,7 +2665,9 @@ def apply_nrv_write_down(
                 )
                 stock.average_cost = nrv
                 stock.average_cost_initialized = True
-                stock.save(update_fields=["average_cost", "average_cost_initialized"])
+                # L-040: قيمة الصف بعد التخفيض = الكمية × صافي القيمة البيعية.
+                stock.book_value = (stock.quantity * nrv).quantize(CENT, rounding=ROUND_HALF_UP)
+                stock.save(update_fields=["average_cost", "average_cost_initialized", "book_value"])
                 book_after += stock.quantity * nrv
             else:
                 book_after += stock.quantity * effective_avg
@@ -2027,6 +2680,25 @@ def apply_nrv_write_down(
         raise ValueError(
             f"صافي القيمة البيعية ({nrv}) لا يقل عن تكلفة مخزون {product.name} الحالية — لا يوجد تخفيض لتسجيله."
         )
+    # تكلفة التشغيلة تُخفَّض مع الطبقات/المتوسط: تسوية الزيادة اللاحقة على
+    # نفس التشغيلة تُقيَّم بـProductBatch.unit_cost، فبقاؤه على تكلفة ما قبل
+    # التخفيض يعيد قيمة مخزون أعلى من صافي القيمة البيعية (وبعكس قيد NRV).
+    from .models import ProductBatch
+
+    snapshot["batches"] = []
+    batch_qs = (
+        ProductBatch.objects.none()
+        if serial is not None
+        else ProductBatch.objects.select_for_update().filter(
+            company=company, branch=branch, product=product, quantity__gt=0
+        )
+    )
+    for batch in batch_qs:
+        if batch.unit_cost <= nrv:
+            continue
+        snapshot["batches"].append({"batch_id": batch.pk, "old_unit_cost": str(batch.unit_cost)})
+        batch.unit_cost = nrv
+        batch.save(update_fields=["unit_cost"])
     _log_movement(
         company=company,
         branch=branch,
@@ -2082,7 +2754,16 @@ def restore_nrv_write_down(*, company, branch, product, snapshot, nrv_per_unit) 
                 # يعيد الحالة الأصلية (رصيد بلا طبقة) بالضبط.
                 layer.delete()
             else:
-                layer.unit_cost = Decimal(str(entry["old_unit_cost"]))
+                old_cost = Decimal(str(entry["old_unit_cost"]))
+                # L-040: القيمة الدفترية ترجع بمقدار التخفيض نفسه.
+                row = Stock.objects.filter(
+                    company=company, branch=branch, product=product, warehouse_id=layer.warehouse_id
+                ).first()
+                if row is not None:
+                    restored = (layer.quantity * (old_cost - nrv)).quantize(CENT, rounding=ROUND_HALF_UP)
+                    row.book_value = (row.book_value + restored).quantize(CENT, rounding=ROUND_HALF_UP)
+                    row.save(update_fields=["book_value"])
+                layer.unit_cost = old_cost
                 layer.save(update_fields=["unit_cost"])
     elif method == "AVG":
         for entry in snapshot.get("stocks", []):
@@ -2098,11 +2779,32 @@ def restore_nrv_write_down(*, company, branch, product, snapshot, nrv_per_unit) 
                     f"تغيّرت كمية أو متوسط تكلفة {product.name} بعد التقييم — "
                     "لا يمكن عكس التخفيض بدقة؛ سجّل تقييمًا جديدًا بدلًا من العكس."
                 )
+            # L-040: القيمة الدفترية ترجع للكمية × المتوسط القديم.
+            old_avg = Decimal(str(entry["old_average_cost"]))
+            stock.book_value = (stock.quantity * old_avg).quantize(CENT, rounding=ROUND_HALF_UP)
+            stock.save(update_fields=["book_value"])
             stock.average_cost = Decimal(str(entry["old_average_cost"]))
             stock.average_cost_initialized = bool(entry.get("old_average_cost_initialized", stock.average_cost > 0))
             stock.save(update_fields=["average_cost", "average_cost_initialized"])
     else:
         raise ValueError("لقطة التقييم غير صالحة — لا يمكن عكس التخفيض.")
+    # إعادة تكلفة التشغيلات كما كانت قبل التخفيض: تخفيض NRV خفّض
+    # ProductBatch.unit_cost أيضًا، فبقاؤه على NRV بعد العكس يعيد قيمة
+    # مخزون أقل من الحقيقية في تسويات الزيادة اللاحقة.
+    from .models import ProductBatch
+
+    for entry in snapshot.get("batches", []):
+        batch = (
+            ProductBatch.objects.select_for_update()
+            .filter(pk=entry["batch_id"], company=company, branch=branch, product=product)
+            .first()
+        )
+        if batch is None:
+            raise ValueError("تشغيلة من لقطة التقييم لم تعد موجودة — لا يمكن عكس التخفيض بدقة.")
+        if batch.unit_cost != nrv:
+            raise ValueError(f"تغيّرت تكلفة تشغيلة من {product.name} بعد التقييم — لا يمكن عكس التخفيض بدقة.")
+        batch.unit_cost = Decimal(str(entry["old_unit_cost"]))
+        batch.save(update_fields=["unit_cost"])
 
 
 def _distribute_amount_over_layers(layers, amount):
@@ -2241,6 +2943,63 @@ def adjust_stock_value(
             for entry in distribution
         ]
     return result
+
+
+@transaction.atomic
+def reduce_stock_value(*, company, branch, product, amount, source_type="", source_id="", warehouse=None):
+    """تخفيض قيمة مخزون قائم بمبلغ (تكلفة وصول نقصت بعد الاستلام).
+
+    مقابل adjust_stock_value الذي يرفع فقط: تصحيح قيمة شحنة مستلمة بالنقص
+    كان يخفض 1200 ويترك رصيد المخزون على قيمته القديمة. التخفيض يوزَّع على
+    طبقات المصدر بنسبة كمياتها (FIFO) أو على المتوسط (AVG)، ولا ينزل
+    بتكلفة وحدة تحت الصفر ولا بقيمة دفترية تحت الصفر: ما لا يستوعبه
+    المخزون يعيده المستدعي ويُرحَّل على تكلفة المبيعات.
+
+    يعيد المبلغ المطبَّق فعلًا (موجب).
+    """
+    amount = Decimal(str(amount)).quantize(CENT, rounding=ROUND_HALF_UP)
+    if amount <= 0:
+        return Decimal("0")
+    method = resolve_cost_method(company, product)
+    if method == "STD":
+        return Decimal("0")
+    resolved = _resolve_warehouse(company, branch, warehouse)
+    stock = _get_stock(company, branch, product, warehouse=resolved)
+    if stock.quantity <= 0:
+        return Decimal("0")
+    target = min(amount, max(Decimal("0"), stock.book_value))
+    if target <= 0:
+        return Decimal("0")
+    if method == "AVG":
+        current = _avg_unit_cost(stock, product)
+        new_unit = current - (target / stock.quantity)
+        if new_unit < 0:
+            new_unit = Decimal("0")
+        applied = ((current - new_unit) * stock.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        stock.average_cost = new_unit.quantize(COST4, rounding=ROUND_HALF_UP)
+        stock.average_cost_initialized = True
+        stock.save(update_fields=["average_cost", "average_cost_initialized"])
+        return applied
+    layers = list(
+        _layer_filter(company=company, branch=branch, product=product, warehouse=resolved)
+        .select_for_update()
+        .filter(source_type=source_type, source_id=str(source_id), quantity__gt=0)
+        .order_by(_layer_date_expr(), "id")
+    )
+    if not layers:
+        return Decimal("0")
+    total_qty = sum((layer.quantity for layer in layers), Decimal("0"))
+    applied = Decimal("0")
+    for layer in layers:
+        share = (target * layer.quantity / total_qty).quantize(CENT, rounding=ROUND_HALF_UP)
+        unit_delta = (share / layer.quantity).quantize(COST4, rounding=ROUND_HALF_UP)
+        new_unit = layer.unit_cost - unit_delta
+        if new_unit < 0:
+            new_unit = Decimal("0")
+        applied += ((layer.unit_cost - new_unit) * layer.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        layer.unit_cost = new_unit
+        layer.save(update_fields=["unit_cost"])
+    return min(applied, target)
 
 
 @transaction.atomic
@@ -2484,8 +3243,15 @@ def consume_stock_layers(
         layer.quantity -= quantity
         layer.save(update_fields=["quantity"])
         stock = _get_stock(company, branch, product, warehouse=layer.warehouse)
+        # L-040: قيمة الشريحة تخرج معها، وتُصفّى عند نفاد الرصيد.
+        layer_value = (quantity * layer.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+        stock.book_value = (
+            Decimal("0")
+            if stock.quantity == quantity
+            else (stock.book_value - layer_value).quantize(CENT, rounding=ROUND_HALF_UP)
+        )
         stock.quantity -= quantity
-        stock.save(update_fields=["quantity"])
+        stock.save(update_fields=["quantity", "book_value"])
         _log_movement(
             company=company,
             branch=branch,

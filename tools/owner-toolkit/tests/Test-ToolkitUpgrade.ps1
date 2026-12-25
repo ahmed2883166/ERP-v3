@@ -9,11 +9,16 @@
 # ============================================================================
 
 $ErrorActionPreference = "Stop"
+
+# مفتاح Fernet صالح لملفات الاختبار فقط (بيانات وهمية، مش سر حقيقي):
+# التشفير في اللقطة بيرفض مفتاحًا غير صالح، فالاختبار لازم يحمل مفتاحًا سليمًا.
+$script:TestBackupKey = "ZmDfcTF7_60GrrY167zsiPd67pEvs0ouS9aoYx7pGd0="
 $ToolkitRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $ToolkitRoot "lib\Admrail-Common.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Postgres.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Backup.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Server.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-Installers.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Upgrade.ps1")
 
 $script:Failures = 0
@@ -126,7 +131,7 @@ try {
     $install = New-FakeInstall -Root (Join-Path $tempRoot "install") -Mark "old"
     $package = New-FakePackage -Root (Join-Path $tempRoot "package") -Mark "new"
     $envBefore = Get-Content -LiteralPath (Join-Path $install ".env") -Raw
-    $result = Update-ErpInstall -Target $install -Source $package -PgAdminPassword "test" -OnLine { param($line) }
+    $result = Update-ErpInstall -Target $install -Source $package -PgAdminPassword "test" -NoRestart -OnLine { param($line) }
     Check "الكود الجديد حل مكان القديم" {
         (Get-Content -LiteralPath (Join-Path $install "backend\settings.py") -Raw) -match "new"
     }
@@ -150,8 +155,9 @@ try {
         (-not (Test-Path -LiteralPath (Join-Path $result.Snapshot "install\backend\media"))) -and
         (-not (Test-Path -LiteralPath (Join-Path $result.Snapshot "install\backend\backups")))
     }
-    Check "اللقطة فيها .env والترخيص" {
-        (Test-Path -LiteralPath (Join-Path $result.Snapshot "install\.env")) -and
+    Check "اللقطة فيها .env (أو نسخته المشفّرة) والترخيص" {
+        ((Test-Path -LiteralPath (Join-Path $result.Snapshot "install\.env")) -or
+         (Test-Path -LiteralPath (Join-Path $result.Snapshot "install\.env.enc"))) -and
         (Test-Path -LiteralPath (Join-Path $result.Snapshot "install\license\license.json"))
     }
 
@@ -187,7 +193,7 @@ try {
     }
     Set-Content -LiteralPath (Join-Path $clientInstall "system\client.json") -Value '{"exe":"erp-backend.exe"}' -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $clientInstall "system\erp-backend.exe") -Value "MZ-old" -Encoding UTF8
-    Set-Content -LiteralPath (Join-Path $clientInstall "system\.env") -Value "SECRET_KEY=client`nBACKUP_ENCRYPTION_KEY=k`nDATABASE_URL=postgres://erp:pass@127.0.0.1:5432/erp_v3" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $clientInstall "system\.env") -Value "SECRET_KEY=client`nBACKUP_ENCRYPTION_KEY=$script:TestBackupKey`nDATABASE_URL=postgres://erp:pass@127.0.0.1:5432/erp_v3" -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $clientInstall "system\license\license.json") -Value "{}" -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $clientInstall "system\data\media\a.pdf") -Value "%PDF" -Encoding UTF8
     $clientPackage = Join-Path $tempRoot "client-package"
@@ -195,10 +201,13 @@ try {
     Set-Content -LiteralPath (Join-Path $clientPackage "system\client.json") -Value '{"exe":"erp-backend.exe"}' -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $clientPackage "system\erp-backend.exe") -Value "MZ-new" -Encoding UTF8
     $script:Events.Clear()
-    $clientResult = Update-ErpInstall -Target $clientInstall -Source $clientPackage -PgAdminPassword "test"
+    $clientResult = Update-ErpInstall -Target $clientInstall -Source $clientPackage -PgAdminPassword "test" -NoRestart
     Check "تحديث الحزمة عدّى الفحص (.env في system)" { $null -ne $clientResult }
     Check "system\.env باقٍ كما هو" { (Get-Content -LiteralPath (Join-Path $clientInstall "system\.env") -Raw) -match "SECRET_KEY=client" }
-    Check "اللقطة تحفظ system\.env" { Test-Path -LiteralPath (Join-Path $clientResult.Snapshot "install\system\.env") }
+    Check "اللقطة تحفظ system\.env (أو نسخته المشفّرة)" {
+        (Test-Path -LiteralPath (Join-Path $clientResult.Snapshot "install\system\.env")) -or
+        (Test-Path -LiteralPath (Join-Path $clientResult.Snapshot "install\system\.env.enc"))
+    }
     Check "المرفقات لم تدخل اللقطة" { -not (Test-Path -LiteralPath (Join-Path $clientResult.Snapshot "install\system\data")) }
     Set-Content -LiteralPath (Join-Path $clientInstall "system\erp-backend.exe") -Value "MZ-broken" -Encoding UTF8
     $null = Undo-ErpInstall -Target $clientInstall -Version $clientResult.Snapshot -PgAdminPassword "test"
@@ -210,7 +219,7 @@ try {
     $script:migrateExitCode = 1
     $script:Events.Clear()
     $migrateError = $null
-    try { $null = Update-ErpInstall -Target $failInstall -Source $failPackage -PgAdminPassword "test" } catch { $migrateError = $_.Exception.Message }
+    try { $null = Update-ErpInstall -Target $failInstall -Source $failPackage -PgAdminPassword "test" -NoRestart } catch { $migrateError = $_.Exception.Message }
     $script:migrateExitCode = 0
     Check "الرسالة تقول إن النسخة القديمة رجعت شغالة" { $migrateError -match "رجعت شغالة" }
     Check "الكود رجع للقديم تلقائيًا" { (Get-Content -LiteralPath (Join-Path $failInstall "backend\settings.py") -Raw) -match "old" }
@@ -223,7 +232,7 @@ try {
     $script:forceVerifyFail = $true
     $script:Events.Clear()
     $verifyError = $null
-    try { $null = Update-ErpInstall -Target $verifyInstall -Source $verifyPackage -PgAdminPassword "test" } catch { $verifyError = $_.Exception.Message }
+    try { $null = Update-ErpInstall -Target $verifyInstall -Source $verifyPackage -PgAdminPassword "test" -NoRestart } catch { $verifyError = $_.Exception.Message }
     $script:forceVerifyFail = $false
     Check "الكود رجع للقديم بعد فشل الفحص" { (Get-Content -LiteralPath (Join-Path $verifyInstall "backend\settings.py") -Raw) -match "old" }
     Check "الرسالة تشرح سبب فشل الفحص" { $verifyError -match "فحص ما بعد التحديث" }
@@ -246,7 +255,7 @@ try {
     $script:migrateExitCode = 1
     $script:Events.Clear()
     $cfError = $null
-    try { $null = Update-ErpInstall -Target $cfInstall -Source $cfPackage -PgAdminPassword "test" } catch { $cfError = $_.Exception.Message }
+    try { $null = Update-ErpInstall -Target $cfInstall -Source $cfPackage -PgAdminPassword "test" -NoRestart } catch { $cfError = $_.Exception.Message }
     $script:migrateExitCode = 0
     Check "تحديث الحزمة الفاشل رجّع الكود القديم" { (Get-Content -LiteralPath (Join-Path $cfInstall "system\erp-backend.exe") -Raw).Trim() -eq "MZ-old" }
     Check "system\.env سليم بعد الرجوع التلقائي" { (Get-Content -LiteralPath (Join-Path $cfInstall "system\.env") -Raw) -match "SECRET_KEY=client" }
@@ -256,7 +265,7 @@ try {
     Write-Host "6) حمايات الرجوع: لقطة تثبيت آخر + بقاء لقطة الرجوع في التدوير"
     $otherInstall = New-FakeInstall -Root (Join-Path $tempRoot "other-install") -Mark "other"
     $otherPackage = New-FakePackage -Root (Join-Path $tempRoot "other-package") -Mark "newer"
-    $otherResult = Update-ErpInstall -Target $otherInstall -Source $otherPackage -PgAdminPassword "test"
+    $otherResult = Update-ErpInstall -Target $otherInstall -Source $otherPackage -PgAdminPassword "test" -NoRestart
     $threwOther = $false
     $otherError = ""
     try { $null = Undo-ErpInstall -Target $install -Version $otherResult.Snapshot -PgAdminPassword "test" } catch { $threwOther = $true; $otherError = $_.Exception.Message }
@@ -277,7 +286,7 @@ try {
     }
     Set-Content -LiteralPath (Join-Path $cycleInstall "system\client.json") -Value '{"exe":"erp-backend.exe"}' -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $cycleInstall "system\erp-backend.exe") -Value "MZ-old" -Encoding UTF8
-    Set-Content -LiteralPath (Join-Path $cycleInstall "system\.env") -Value "SECRET_KEY=client`nBACKUP_ENCRYPTION_KEY=k`nDATABASE_URL=postgres://erp:pass@127.0.0.1:5432/erp_v3" -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $cycleInstall "system\.env") -Value "SECRET_KEY=client`nBACKUP_ENCRYPTION_KEY=$script:TestBackupKey`nDATABASE_URL=postgres://erp:pass@127.0.0.1:5432/erp_v3" -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $cycleInstall "system\license\license.json") -Value '{"id":"client-1"}' -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $cycleInstall "system\data\media\a.pdf") -Value "%PDF" -Encoding UTF8
     $envShaBefore = (Get-FileHash -LiteralPath (Join-Path $cycleInstall "system\.env") -Algorithm SHA256).Hash
@@ -285,7 +294,7 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $cyclePackage "system") | Out-Null
     Set-Content -LiteralPath (Join-Path $cyclePackage "system\client.json") -Value '{"exe":"erp-backend.exe"}' -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $cyclePackage "system\erp-backend.exe") -Value "MZ-new" -Encoding UTF8
-    $cycleResult = Update-ErpInstall -Target $cycleInstall -Source $cyclePackage -PgAdminPassword "test"
+    $cycleResult = Update-ErpInstall -Target $cycleInstall -Source $cyclePackage -PgAdminPassword "test" -NoRestart
     Check "تحديث Client نجح والكود اتغيّر" { ((Get-Content -LiteralPath (Join-Path $cycleInstall "system\erp-backend.exe") -Raw).Trim() -eq "MZ-new") }
     Check "بصمة system\.env ما اتغيّرتش بعد التحديث" { (Get-FileHash -LiteralPath (Join-Path $cycleInstall "system\.env") -Algorithm SHA256).Hash -eq $envShaBefore }
     Check "اللقطة فيها system\.env (أو نسخته المشفّرة)" {
@@ -295,7 +304,7 @@ try {
     $exeBeforeFailure = (Get-Content -LiteralPath (Join-Path $cycleInstall "system\erp-backend.exe") -Raw).Trim()
     $script:migrateExitCode = 1
     $cycleError = $null
-    try { $null = Update-ErpInstall -Target $cycleInstall -Source $cyclePackage -PgAdminPassword "test" } catch { $cycleError = $_.Exception.Message }
+    try { $null = Update-ErpInstall -Target $cycleInstall -Source $cyclePackage -PgAdminPassword "test" -NoRestart } catch { $cycleError = $_.Exception.Message }
     $script:migrateExitCode = 0
     Check "التحديث الفاشل رجّع تلقائيًا في وضع Client" { ($cycleError -match "رجعت شغالة") -and ((Get-Content -LiteralPath (Join-Path $cycleInstall "system\erp-backend.exe") -Raw).Trim() -eq $exeBeforeFailure) }
     Check "الرجوع أعاد system\.env ببصمته" { (Test-Path -LiteralPath (Join-Path $cycleInstall "system\.env")) -and ((Get-FileHash -LiteralPath (Join-Path $cycleInstall "system\.env") -Algorithm SHA256).Hash -eq $envShaBefore) }
@@ -308,7 +317,7 @@ try {
     Set-Content -LiteralPath (Join-Path $clientRoot "system\client.json") -Value '{"exe":"erp-backend.exe"}' -Encoding UTF8
     Check "يرفض تحديث مصدر بحزمة مترجمة" {
         $threw = $false
-        try { $null = Update-ErpInstall -Target $install -Source $clientRoot -PgAdminPassword "test" } catch { $threw = $true }
+        try { $null = Update-ErpInstall -Target $install -Source $clientRoot -PgAdminPassword "test" -NoRestart } catch { $threw = $true }
         $threw
     }
     Check "يرفض مجلدًا ليس تثبيتًا" {
@@ -324,6 +333,69 @@ try {
         $threw
     }
     Check "عدد الإصدارات الافتراضي 3" { (Get-ErpVersionKeep) -eq 3 }
+
+    Write-Host "4) مسار الحزمة كما يُدخله المالك"
+    # تثبيت مستقل: الخطوات اللي فوق بتستعيد لقطات قديمة على $install فتفضى كوده
+    $pathInstall = New-FakeInstall -Root (Join-Path $tempRoot "path-install") -Mark "path"
+    Check "يقبل جذر الحزمة كما هو" {
+        $resolved = Resolve-ErpPackageSource -Source $pathInstall
+        ($resolved.Kind -eq "folder") -and ($resolved.Root -eq $pathInstall)
+    }
+    Check "اختيار مجلد backend يصعد للجذر الصح" {
+        $resolved = Resolve-ErpPackageSource -Source (Join-Path $pathInstall "backend")
+        ($resolved.Root -eq $pathInstall) -and ($resolved.Note -ne "")
+    }
+    Check "ينظّف علامات التنصيص والمسافات" {
+        $resolved = Resolve-ErpPackageSource -Source ('  "' + $pathInstall + '"  ')
+        $resolved.Root -eq $pathInstall
+    }
+    Check "رسالة عربية واضحة للمسار الغلط (لا «حدث خطأ غير متوقع»)" {
+        $threw = ""
+        try { $null = Resolve-ErpPackageSource -Source (Join-Path $tempRoot "missing-package") } catch { $threw = $_.Exception.Message }
+        ($threw -match "المسار غير موجود") -and ($threw -match "ZIP")
+    }
+    Check "فشل المسار يقع قبل إيقاف البرنامج وأي تغيير" {
+        $state = [pscustomobject]@{ Step = ""; Snapshot = ""; Backup = ""; Ok = $false; Error = ""; Restarted = $false }
+        try { $null = Update-ErpInstall -Target $pathInstall -Source (Join-Path $tempRoot "missing-package") -State ([ref]$state) -NoRestart } catch { }
+        ($state.Step -eq "") -and ($state.Snapshot -eq "")
+    }
+    Write-Host "8) بوابة الواجهة: حزمة فيها dist = مفيش بناء ولا Node"
+    # تثبيت مستقل عن اللي فوق: الفحص هنا عن بوابة الواجهة مش عن أثر خطوات سابقة
+    $gateInstall = New-FakeInstall -Root (Join-Path $tempRoot "gate-install") -Mark "gate"
+    $pkgBuilt = New-FakePackage -Root (Join-Path $tempRoot "package-built") -Mark "built"
+    New-Item -ItemType Directory -Force -Path (Join-Path $pkgBuilt "frontend\dist") | Out-Null
+    Set-Content -LiteralPath (Join-Path $pkgBuilt "frontend\package.json") -Value '{ "engines": { "node": "^20.19.0 || >=22.12.0" } }' -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $pkgBuilt "frontend\dist\index.html") -Value "<html>built</html>" -Encoding UTF8
+    $script:buildCalls = 0
+    function Build-ErpFrontend {
+        param([string]$AppRoot = "", [scriptblock]$OnLine, [int]$TimeoutSec = 3600, [switch]$Force)
+        $script:buildCalls++
+        throw "البناء مش مسموح في الفحص ده"
+    }
+    $builtResult = $null
+    $builtError = ""
+    try { $builtResult = Update-ErpInstall -Target $gateInstall -Source $pkgBuilt -PgAdminPassword "test" -NoRestart } catch { $builtError = $_.Exception.Message }
+    Check "حزمة فيها dist: مفيش نداء للبناء خالص" { ($script:buildCalls -eq 0) -and ($builtError -eq "") }
+    Check "حزمة فيها dist: الواجهة الجاهزة وصلت التثبيت" {
+        (Test-Path -LiteralPath (Join-Path $gateInstall "frontend\dist\index.html")) -and
+        ((Get-Content -LiteralPath (Join-Path $gateInstall "frontend\dist\index.html") -Raw) -match "built")
+    }
+    Check "التقرير يقول الواجهة من الحزمة (مش مبنية الآن)" { ($builtResult) -and ($builtResult.FrontendBuilt -eq $false) }
+
+    Write-Host "9) فحص Node قبل أي تغيير (حزمة بلا dist)"
+    $pkgSource = New-FakePackage -Root (Join-Path $tempRoot "package-source") -Mark "src"
+    New-Item -ItemType Directory -Force -Path (Join-Path $pkgSource "frontend") | Out-Null
+    Set-Content -LiteralPath (Join-Path $pkgSource "frontend\package.json") -Value '{ "engines": { "node": "^20.19.0 || >=22.12.0" } }' -Encoding UTF8
+    # Node قديم على "الجهاز": الفحص المبكر لازم يوقّف قبل أي نسخة أو لقطة.
+    function Get-NodeRuntimeStatus {
+        param([string]$AppRoot)
+        return [pscustomobject]@{ Found = $true; NpmPath = ""; NodePath = ""; Version = "v18.20.4"; Root = "" }
+    }
+    $nodeState = [pscustomobject]@{ Step = ""; Snapshot = ""; Backup = ""; Ok = $false; Error = ""; Restarted = $false }
+    $nodeError = ""
+    try { $null = Update-ErpInstall -Target $gateInstall -Source $pkgSource -PgAdminPassword "test" -State ([ref]$nodeState) -NoRestart } catch { $nodeError = $_.Exception.Message }
+    Check "يتوقف في خطوة فحص Node برسالة فيها الرقم المطلوب" { ($nodeState.Step -eq "فحص Node قبل التحديث") -and ($nodeError -match "20\.19") }
+    Check "ولا ياخد نسخة قاعدة ولا لقطة قبل التوقف" { ($nodeState.Backup -eq "") -and ($nodeState.Snapshot -eq "") }
 } finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $script:VersionRoot -Recurse -Force -ErrorAction SilentlyContinue

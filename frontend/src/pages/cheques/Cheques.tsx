@@ -2,11 +2,13 @@ import { useState } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
+  apiPatch,
   apiPost,
   clearChequeWithEarlyConfirm,
   companyIdOf,
   fmtMoney,
   type Cheque,
+  type ChequeAllocation,
   type DueCheques,
   type Partner,
   type PurchaseInvoice,
@@ -14,14 +16,9 @@ import {
   type TreasuryAccount,
 } from "../../api";
 import { useAuth } from "../../auth";
+import { searchParam } from "../../deepLink";
 import { usePermissions } from "../../permissions";
-import {
-  Card,
-  ChequeStatusBadge,
-  ErrorBox,
-  Loading,
-  PageHeader,
-  useLoad, CreateLink, LoadError } from "../../components/ui";
+import { DataTable, Card, ChequeStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError,  } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
@@ -30,6 +27,51 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
+
+const CLOSED_STATUSES = new Set(["CLEARED", "BOUNCED", "CANCELLED"]);
+
+/** عدد الأيام من تاريخ إلى آخر (موجب = ماضٍ، سالب = مستقبل). */
+function daysBetween(from: string | null | undefined, to: string): number | null {
+  if (!from) return null;
+  const a = Date.parse(`${String(from).slice(0, 10)}T00:00:00`);
+  const b = Date.parse(`${to.slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(a) || Number.isNaN(b)) return null;
+  return Math.round((b - a) / 86400000);
+}
+
+/**
+ * أعمار الشيك في عمود التواريخ: عمره من الإصدار، وتأخره عن الاستحقاق.
+ * كان العمود يعرض تواريخ فقط، والورقة المتأخرة ٤٠ يومًا تبدو كالمتأخرة يومًا.
+ */
+function ChequeAging({
+  issueDate,
+  dueDate,
+  status,
+  today,
+}: {
+  issueDate: string;
+  dueDate: string;
+  status: string;
+  today: string;
+}) {
+  const age = daysBetween(issueDate, today);
+  const overdue = daysBetween(dueDate, today);
+  const closed = CLOSED_STATUSES.has(status);
+  return (
+    <>
+      {age != null && age >= 0 && (
+        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+          عمر {age} يوم
+        </div>
+      )}
+      {!closed && overdue != null && overdue > 0 && (
+        <div style={{ fontSize: "0.75rem", color: "var(--danger)" }}>
+          متأخر {overdue} يوم
+        </div>
+      )}
+    </>
+  );
+}
 
 /**
  * الشيكات الآجلة:
@@ -49,8 +91,12 @@ export default function ChequesPage() {
   const today = todayISO();
   const [kindFilter, setKindFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [dueFilter, setDueFilter] = useState("");
-  const [search, setSearch] = useState("");
+  // بطاقات لوحة التحكم تفتح الشاشة مفلترة: ?due=overdue أو ?due=soon.
+  const [dueFilter, setDueFilter] = useState(
+    () => new URLSearchParams(window.location.search).get("due") || "",
+  );
+  // فلتر جاهز من رابط البحث العام (Ctrl+K).
+  const [search, setSearch] = useState(() => searchParam());
   const debouncedSearch = useDebouncedValue(search);
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -71,11 +117,32 @@ export default function ChequesPage() {
   const [dueDate, setDueDate] = useState(today);
   const [partnerId, setPartnerId] = useState<number | "">("");
   const [accountId, setAccountId] = useState<number | "">("");
-  const [invoiceNumber, setInvoiceNumber] = useState("");
+  // خطة التوزيع: فاتورة ← مبلغ. الباقي غير الموزَّع يمشي على الحساب
+  // (دفعة مقدمة) عند التحصيل — مش خطأ؛ المرفوض مجموع أكبر من الشيك.
+  const [plan, setPlan] = useState<Record<number, number>>({});
+  // «الشيك على حساب العميل»: الشيك بلا خطة فواتير لازم يقول صراحةً أين
+  // يقع مبلغه، وإلا رفضه الخادم (cheques/services.py) بـ400.
+  // يُقفل تلقائيًا بمجرد إضافة سطر خطة — التوزيع هو الذي يحدد المصير.
+  const [allocateToBalance, setAllocateToBalance] = useState(true);
+  const [invoiceQuery, setInvoiceQuery] = useState("");
   const [notes, setNotes] = useState("");
   // تحصيل/صرف مع تخصيص على فواتير (الحزمة ب): الشيك قيد التحصيل + مبالغ التخصيص.
   const [clearing, setClearing] = useState<Cheque | null>(null);
+  // تعديل شيك قبل التحصيل (شيكات 11): رقم/بنك/مبلغ/استحقاق/ملاحظات.
+  const [editing, setEditing] = useState<Cheque | null>(null);
+  const [editForm, setEditForm] = useState({ cheque_number: "", bank_name: "", amount: "", due_date: "", notes: "" });
   const [clearAllocs, setClearAllocs] = useState<Record<number, number>>({});
+  // fix3-7: تاريخ التحصيل/الصرف الفعلي من الشاشة — كان يُرسل فارغًا
+  // فيقع القيد بتاريخ الإدخال لا بتاريخ البنك.
+  const [clearDate, setClearDate] = useState(today);
+  // سعر صرف يوم التحصيل للشيك الأجنبي (فارغ = سعر التسجيل بلا فرق).
+  const [clearRate, setClearRate] = useState<string>("");
+  // بند ٤٩: الجزء المحصَّل الآن (فارغ = كل المتبقي على الشيك).
+  const [clearAmount, setClearAmount] = useState<string>("");
+  // شيك مفتوح لنافذة إيقاف الصرف (سبب مكتوب إلزامي).
+  const [stopping, setStopping] = useState<Cheque | null>(null);
+  const [stopReason, setStopReason] = useState("");
+  const [stopDate, setStopDate] = useState(today);
 
   // فواتير مفتوحة (مرحّلة غير مسددة) لشريك الشيك قيد التحصيل.
   const clearInvoices = useLoad<(SalesInvoice | PurchaseInvoice)[]>(
@@ -98,9 +165,76 @@ export default function ChequesPage() {
     [clearing, companyId],
   );
 
+  // فواتير الطرف المفتوحة لخطة التوزيع: بيع للوارد وشراء للصادر.
+  const planInvoices = useLoad<(SalesInvoice | PurchaseInvoice)[]>(
+    async () => {
+      if (!partnerId) return [];
+      if (kind === "RECEIVED") {
+        const list = await apiGet<SalesInvoice[]>(
+          `/retail/invoices/?company=${companyId}&customer=${partnerId}&status=POSTED`,
+        );
+        return list.filter((i) => Number(i.remaining_amount ?? 0) > 0);
+      }
+      const list = await apiGet<PurchaseInvoice[]>(
+        `/purchasing/invoices/?company=${companyId}&supplier=${partnerId}&status=POSTED`,
+      );
+      return list.filter((i) => Number(i.remaining_amount ?? 0) > 0);
+    },
+    [partnerId, kind, companyId],
+  );
+
+  const planTotal = Object.values(plan).reduce((sum, value) => sum + Number(value || 0), 0);
+  const planRows = Object.entries(plan)
+    .filter(([, amount]) => Number(amount) > 0)
+    .map(([invoice, amount]) => ({ invoice: Number(invoice), amount: Number(amount) }));
+  const planOverAmount = planTotal > Number(amount || 0) + 0.009;
+
+  const openEdit = (cheque: Cheque) => {
+    setEditing(cheque);
+    setEditForm({
+      cheque_number: cheque.cheque_number,
+      bank_name: cheque.bank_name,
+      amount: String(cheque.amount),
+      due_date: String(cheque.due_date).slice(0, 10),
+      notes: cheque.notes ?? "",
+    });
+    setError(null);
+    setMsg(null);
+  };
+
+  const saveEdit = async () => {
+    if (!editing) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPatch(`/cheques/cheques/${editing.id}/?company=${companyId}`, {
+        cheque_number: editForm.cheque_number,
+        bank_name: editForm.bank_name,
+        amount: editForm.amount,
+        due_date: editForm.due_date,
+        notes: editForm.notes,
+      });
+      setMsg(`تم تعديل الشيك ${editForm.cheque_number}.`);
+      setEditing(null);
+      setReloadKey((k) => k + 1);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر تعديل الشيك.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const openClear = (cheque: Cheque) => {
     setClearing(cheque);
-    setClearAllocs({});
+    setClearDate(today);
+    // فارغ = كل المتبقي؛ يكتب المحاسب مبلغًا أقل فيصير تحصيلًا جزئيًا.
+    setClearAmount("");
+    setClearRate(cheque.exchange_rate ?? "");
+    // نافذة التحصيل تبدأ من خطة الشيك: المستخدم يرى ما اختاره عند الإصدار
+    // ويعدّله إن تغيّرت الفواتير قبل التحصيل.
+    setClearAllocs(
+      Object.fromEntries(((cheque.allocations ?? []) as ChequeAllocation[]).map((row) => [row.invoice_id, Number(row.amount)])),
+    );
     setError(null);
     setMsg(null);
   };
@@ -112,18 +246,53 @@ export default function ChequesPage() {
       .map(([invoice, amount]) => ({ invoice: Number(invoice), amount: Number(amount) }));
     const allocatedTotal = allocations.reduce((s, a) => s + a.amount, 0);
     const chequeAmount = Number(clearing.amount);
-    if (allocations.length > 0 && Math.abs(allocatedTotal - chequeAmount) > 0.009) {
-      setError(
-        `مجموع التخصيصات (${fmtMoney(allocatedTotal)}) يجب أن يساوي مبلغ الشيك (${fmtMoney(chequeAmount)}) — أو اترك كل الفواتير بلا تخصيص.`,
-      );
+    // الباقي غير الموزَّع يبقى على الحساب (دفعة مقدمة) — مسموح ومقصود.
+    if (allocatedTotal > chequeAmount + 0.009) {
+      setError(`مجموع التوزيع (${fmtMoney(allocatedTotal)}) أكبر من مبلغ الشيك (${fmtMoney(chequeAmount)}).`);
       return;
     }
-    if (!window.confirm(`تحصيل/صرف الشيك ${clearing.cheque_number} بمبلغ ${fmtMoney(chequeAmount)}؟ سيُرحَّل القيد فورًا.`)) return;
+    // الربط لا يُكتب فوقه: تحصيل على فواتير لا تشمل الفاتورة المربوطة
+    // يستحق تحذيرًا صريحًا قبل التنفيذ (الخادم يعلّم عدم التطابق).
+    if (
+      clearing.related_invoice_id &&
+      allocations.length > 0 &&
+      !allocations.some((row) => row.invoice === clearing.related_invoice_id)
+    ) {
+      if (
+        !window.confirm(
+          `الشيك مربوط بالفاتورة ${clearing.related_invoice_number ?? clearing.related_invoice_id} وهي ليست في التوزيع — التحصيل سيقع على فواتير أخرى. تكمل؟`,
+        )
+      )
+        return;
+    }
+    const portion = clearAmount.trim() ? Number(clearAmount) : chequeAmount;
+    if (!portion || portion <= 0) {
+      setError("المبلغ المحصَّل غير صحيح.");
+      return;
+    }
+    if (portion > chequeAmount + 0.009) {
+      setError(`المبلغ المحصَّل (${fmtMoney(portion)}) أكبر من المتبقي على الشيك (${fmtMoney(chequeAmount)}).`);
+      return;
+    }
+    if (
+      portion < chequeAmount - 0.009 &&
+      !window.confirm(
+        `تحصيل جزئي: ${fmtMoney(portion)} من ${fmtMoney(chequeAmount)}، ويبقى ${fmtMoney(chequeAmount - portion)} مستحقًا على الشيك. تكمل؟`,
+      )
+    )
+      return;
+    if (!window.confirm(`تحصيل/صرف الشيك ${clearing.cheque_number} بمبلغ ${fmtMoney(portion)}؟ سيُرحَّل القيد فورًا.`)) return;
     setBusy(true);
     setError(null);
     try {
       const updated = await clearChequeWithEarlyConfirm<Cheque>(clearing.id, {
-        allocations,
+        allocations: allocations.length > 0 ? allocations : undefined,
+        clear_date: clearDate || undefined,
+        // بند ٤٩: الجزء المحصَّل الآن — فارغ يعني كل المتبقي.
+        amount: clearAmount.trim() ? clearAmount.trim() : undefined,
+        // الشيك الأجنبي: سعر يوم التحصيل — الفرق بينه وبين سعر التسجيل
+        // يُرحَّل على فروق العملة المحققة لا على البنك.
+        clearance_rate: clearing.amount_fc && clearRate.trim() ? clearRate.trim() : undefined,
       });
       // رفض المستخدم التحصيل المبكر: لا تغيير ولا رسالة خطأ.
       if (updated === null) return;
@@ -180,10 +349,16 @@ export default function ChequesPage() {
       setError("أكمل بيانات الشيك: الرقم والبنك والمبلغ والشريك وحساب البنك.");
       return;
     }
+    if (planOverAmount) {
+      setError(
+        `مجموع التوزيع (${fmtMoney(planTotal)}) أكبر من مبلغ الشيك (${fmtMoney(Number(amount))}) — قلّل التوزيع.`,
+      );
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      await apiPost<Cheque>("/cheques/cheques/", {
+      const created = await apiPost<Cheque>("/cheques/cheques/", {
         kind,
         cheque_number: number,
         bank_name: bankName,
@@ -193,16 +368,26 @@ export default function ChequesPage() {
         customer: kind === "RECEIVED" ? partnerId : null,
         supplier: kind === "ISSUED" ? partnerId : null,
         treasury_account: accountId,
-        related_invoice_number: invoiceNumber,
+        // الحقلان يُرسلان دائمًا وبشكل صريح: خطة فواتير ⇒ توزيع بلا رصيد،
+        // وبلا خطة ⇒ الشيك على حساب العميل (أو رصيد حر إن ألغى المستخدم
+        // الخانة). إغفال الحقل كان يجعل الشيك الحر 400 بلا سبب مفهوم.
+        allocations: planRows.length > 0 ? planRows : undefined,
+        allocate_to_balance: planRows.length > 0 ? false : allocateToBalance,
         notes,
       });
       setNumber("");
       setBankName("");
       setAmount("");
       setPartnerId("");
-      setInvoiceNumber("");
+      setPlan({});
+      setAllocateToBalance(true);
+      setInvoiceQuery("");
       setNotes("");
-      setMsg("سُجّل الشيك — بلا أي قيد محاسبي حتى تحصيله.");
+      setMsg(
+        created.post_dated_posted
+          ? "سُجّل الشيك ورُحّل قيده المؤجل عند التسجيل (مفتاح الشيكات المؤجلة مفعّل)."
+          : "سُجّل الشيك — بلا أي قيد محاسبي حتى تحصيله.",
+      );
       reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/cheques");
@@ -215,17 +400,64 @@ export default function ChequesPage() {
 
   const runAction = async (
     cheque: Cheque,
-    actionName: "deposit" | "clear" | "bounce" | "cancel",
+    actionName: "deposit" | "clear" | "bounce" | "cancel" | "reverse_clearance" | "revert_action",
     confirmText: string,
   ) => {
     if (!window.confirm(confirmText)) return;
+    // الارتداد والإلغاء إجراءان يغيّران مصير ورقة الدفع: سبب مكتوب إلزامي
+    // (الخادم يرفضهما بلا سبب، فلا يُرسَل طلب سيرفض).
+    let reason = "";
+    if (
+      actionName === "bounce" ||
+      actionName === "cancel" ||
+      actionName === "reverse_clearance" ||
+      actionName === "revert_action"
+    ) {
+      const entered = window.prompt(
+        actionName === "bounce"
+          ? "سبب ارتداد الشيك (مطلوب):"
+          : actionName === "cancel"
+            ? "سبب إلغاء الشيك (مطلوب):"
+            : actionName === "revert_action"
+              ? "سبب عكس الإجراء (مطلوب):"
+              : "سبب عكس التحصيل (مطلوب — تصحيح خطأ، لا ارتداد):",
+      );
+      if (entered === null) return;
+      reason = entered.trim();
+      if (!reason) {
+        setError("السبب مطلوب — لم يُنفَّذ الإجراء.");
+        return;
+      }
+    }
+    // fix3-3/4: تاريخ الإجراء يحكم قيد العكس — الشاشة كانت لا ترسله
+    // أصلًا فيقع العكس بتاريخ الإدخال لا بتاريخ الحدث.
+    let actionDate = "";
+    if (actionName === "bounce" || actionName === "cancel" || actionName === "reverse_clearance" || actionName === "revert_action") {
+      const enteredDate = window.prompt("تاريخ الإجراء (YYYY-MM-DD) — اتركه فارغًا لليوم:", today);
+      if (enteredDate === null) return;
+      actionDate = enteredDate.trim();
+      if (actionDate && !/^\d{4}-\d{2}-\d{2}$/.test(actionDate)) {
+        setError("تاريخ الإجراء غير صحيح — استخدم YYYY-MM-DD.");
+        return;
+      }
+    }
     setBusy(true);
     setError(null);
     try {
       const updated =
         actionName === "clear"
           ? await clearChequeWithEarlyConfirm<Cheque>(cheque.id, {})
-          : await apiPost<Cheque>(`/cheques/cheques/${cheque.id}/${actionName}/`, {});
+          : await apiPost<Cheque>(
+              `/cheques/cheques/${cheque.id}/${actionName}/`,
+              {
+                ...(reason ? { reason } : {}),
+                ...(actionDate && actionName === "bounce" ? { bounce_date: actionDate } : {}),
+                ...(actionDate && actionName === "cancel" ? { cancel_date: actionDate } : {}),
+                ...(actionDate && (actionName === "reverse_clearance" || actionName === "revert_action")
+                  ? { action_date: actionDate }
+                  : {}),
+              },
+            );
       // رفض المستخدم التحصيل المبكر: لا تغيير ولا رسالة خطأ.
       if (updated === null) return;
       setMsg(
@@ -235,7 +467,11 @@ export default function ChequesPage() {
           ? `تم تحصيل/صرف الشيك ${cheque.cheque_number} (قيد ${updated.journal_entry_number ?? ""}).`
           : actionName === "bounce"
             ? `ارتد الشيك ${cheque.cheque_number}.`
-            : `أُلغي الشيك ${cheque.cheque_number}.`,
+            : actionName === "reverse_clearance"
+              ? `عُكس تحصيل الشيك ${cheque.cheque_number} وعاد للانتظار (بلا تسجيل ارتداد).`
+              : actionName === "revert_action"
+                ? `عُكس إجراء الشيك ${cheque.cheque_number} ورجع لحالته السابقة.`
+                : `أُلغي الشيك ${cheque.cheque_number}.`,
       );
       reload();
     } catch (e) {
@@ -243,6 +479,120 @@ export default function ChequesPage() {
     } finally {
       setBusy(false);
     }
+  };
+
+  // بند ٤٩: إيقاف الصرف وإلغاؤه وتقديم الشيك بعده.
+  const confirmStop = async () => {
+    if (!stopping) return;
+    if (!stopReason.trim()) {
+      setError("سبب إيقاف الصرف مطلوب — يُسجَّل في سجل التدقيق.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost(`/cheques/cheques/${stopping.id}/stop/`, {
+        reason: stopReason.trim(),
+        stop_date: stopDate || undefined,
+      });
+      setMsg(`أُوقف صرف الشيك ${stopping.cheque_number} — الالتزام ما زال قائمًا على المورّد.`);
+      setStopping(null);
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر إيقاف الصرف.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const liftStop = async (cheque: Cheque) => {
+    const entered = window.prompt("سبب إلغاء إيقاف الصرف (مطلوب):");
+    if (entered === null) return;
+    const reason = entered.trim();
+    if (!reason) {
+      setError("السبب مطلوب — لم يُنفَّذ الإجراء.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost(`/cheques/cheques/${cheque.id}/lift_stop/`, { reason });
+      setMsg(`أُلغي إيقاف الشيك ${cheque.cheque_number} — رجع كما كان (بإعادة قيده المؤجل إن وُجد).`);
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر إلغاء الإيقاف.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const presentAfterStop = async (cheque: Cheque) => {
+    const paid = window.confirm(
+      `الشيك ${cheque.cheque_number} قُدّم على البنك بعد الإيقاف وصُرف رغم الإيقاف؟ ` +
+        "موافق = صُرف فعلًا (يُسجَّل صرفًا بتاريخ اليوم). إلغاء = رُدّ بلا صرف (تُسجَّل الواقعة فقط).",
+    );
+    setBusy(true);
+    setError(null);
+    try {
+      await apiPost(`/cheques/cheques/${cheque.id}/stop_presented/`, { paid });
+      setMsg(
+        paid
+          ? `سُجّل صرف الشيك ${cheque.cheque_number} رغم الإيقاف (بتاريخ اليوم).`
+          : `سُجّل تقديم الشيك ${cheque.cheque_number} بعد الإيقاف ورُدّ — لا قيد.`,
+      );
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر تسجيل التقديم.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  // fix3-4/6: رسوم ارتداد واستبدال وتعديل — كانت API فقط بلا أزرار.
+  const chargeFee = async (cheque: Cheque) => {
+    const entered = window.prompt(`رسوم ارتداد الشيك ${cheque.cheque_number} التي خصمها البنك:`);
+    if (entered === null) return;
+    const feeAmount = Number(entered);
+    if (!feeAmount || feeAmount <= 0) { setError("مبلغ الرسوم غير صحيح."); return; }
+    const toCustomer =
+      cheque.kind === "RECEIVED" &&
+      window.confirm("تحميل الرسوم على العميل (تعود مستحقة عليه)؟ إلغاء = مصروف بنكي على الشركة.");
+    setBusy(true); setError(null);
+    try {
+      await apiPost(`/cheques/cheques/${cheque.id}/fee/`, { amount: feeAmount, charge_to_customer: toCustomer });
+      setMsg(`سُجّلت رسوم ارتداد الشيك ${cheque.cheque_number}${toCustomer ? " على العميل" : " مصروفًا بنكيًا"}.`);
+      reload();
+    } catch (e) { setError(e instanceof Error ? e.message : "تعذّر تسجيل الرسوم."); }
+    finally { setBusy(false); }
+  };
+  const replaceCheque = async (cheque: Cheque) => {
+    const newNumber = window.prompt(`رقم الشيك البديل عن المرتد ${cheque.cheque_number}:`);
+    if (!newNumber?.trim()) return;
+    const newDue = window.prompt("تاريخ استحقاق البديل (YYYY-MM-DD) — فارغ = نفس استحقاق الأصل:", cheque.due_date);
+    if (newDue === null) return;
+    setBusy(true); setError(null);
+    try {
+      await apiPost(`/cheques/cheques/${cheque.id}/replace/`, {
+        cheque_number: newNumber.trim(),
+        ...(newDue.trim() ? { due_date: newDue.trim() } : {}),
+      });
+      setMsg(`سُجّل بديل للشيك ${cheque.cheque_number}.`);
+      reload();
+    } catch (e) { setError(e instanceof Error ? e.message : "تعذّر الاستبدال."); }
+    finally { setBusy(false); }
+  };
+  const editCheque = async (cheque: Cheque) => {
+    const enteredAmount = window.prompt(`مبلغ الشيك ${cheque.cheque_number}:`, String(cheque.amount));
+    if (enteredAmount === null) return;
+    const enteredDue = window.prompt("تاريخ الاستحقاق (YYYY-MM-DD):", cheque.due_date);
+    if (enteredDue === null) return;
+    setBusy(true); setError(null);
+    try {
+      await apiPatch(`/cheques/cheques/${cheque.id}/`, {
+        amount: Number(enteredAmount),
+        due_date: enteredDue.trim(),
+      });
+      setMsg(`عُدّل الشيك ${cheque.cheque_number}.`);
+      reload();
+    } catch (e) { setError(e instanceof Error ? e.message : "تعذّر التعديل."); }
+    finally { setBusy(false); }
   };
 
   if (cheques.loading || due.loading) return <Loading />;
@@ -255,7 +605,75 @@ export default function ChequesPage() {
   };
   const dueToday = due.data?.due_today ?? [];
   const overdue = due.data?.overdue ?? [];
+  const depositedOverdue = due.data?.under_collection_overdue ?? [];
   const dueSoon = due.data?.due_soon ?? [];
+  // المودع للتحصيل ولم يُصفَّ بعد: الشيك خرج من الدرج ولم يدخل النقد —
+  // كان الخادم يرسله في مجموعة `under_collection` والشاشة تتجاهله تمامًا.
+  const underCollection = due.data?.under_collection ?? [];
+  // كل مجموعة مقسّمة على صفحات (١٠٠ صف)، فطول المصفوفة ليس العدد الحقيقي.
+  const groupCount = (key: string, rows: Cheque[]) =>
+    due.data?.counts?.[key] ?? rows.length;
+  const anyTruncated = Object.values(due.data?.has_next ?? {}).some(Boolean);
+
+  /** تواريخ الشيك وتفاصيله: كانت عمودًا في الجدول (8.5rem) يضغط بقية
+   *  الأعمدة عند 1024 فيتجاوز الجدول الحاوية. نزلت صف تفاصيل تحت السجل
+   *  حسب معيار الجداول: العمود الزايد ينزل تحت الصف، لا تمرير أفقي. */
+  const renderChequeDates = (c: Cheque) => (
+              <>
+  <div>{fmtDateDMY(c.issue_date)}</div>
+  <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+{fmtDateDMY(c.due_date)}
+{c.is_overdue ? " — متأخر" : ""}
+  </div>
+  {c.deposit_date && (
+<div className="text-muted" style={{ fontSize: "0.75rem" }}>
+  إيداع {fmtDateDMY(c.deposit_date)}
+  {c.first_deposit_date && c.first_deposit_date !== c.deposit_date
+    ? ` (أول إيداع ${fmtDateDMY(c.first_deposit_date)})`
+    : ""}
+</div>
+  )}
+  {c.first_deposit_date && c.first_deposit_date !== c.deposit_date && (
+<div className="text-muted" style={{ fontSize: "0.75rem" }}>
+  أول إيداع {fmtDateDMY(c.first_deposit_date)}
+</div>
+  )}
+  {c.cleared_date && (
+<div className="text-muted" style={{ fontSize: "0.75rem" }}>
+  تصفية {fmtDateDMY(c.cleared_date)}
+</div>
+  )}
+  {c.bounced_date && (
+<div style={{ fontSize: "0.75rem", color: "var(--danger)" }}>
+  ارتداد {fmtDateDMY(c.bounced_date)}
+</div>
+  )}
+  <ChequeAging
+issueDate={c.issue_date}
+dueDate={c.due_date}
+status={c.status}
+today={today}
+  />
+  {c.action_date && (
+<div className="text-muted" style={{ fontSize: "0.75rem" }}>
+  إجراء {fmtDateDMY(c.action_date)}
+  {c.bounce_reason ? ` — ${c.bounce_reason}` : ""}
+  {c.cancel_reason ? ` — ${c.cancel_reason}` : ""}
+</div>
+  )}
+  {(c.replaces_number || (c.replaced_by ?? []).length > 0) && (
+<div className="text-muted" style={{ fontSize: "0.75rem" }}>
+  {c.replaces_number ? `بديل عن ${c.replaces_number}` : ""}
+  {c.replaces_number && (c.replaced_by ?? []).length > 0 ? " · " : ""}
+  {(c.replaced_by ?? []).length > 0
+    ? `استُبدل بـ ${(c.replaced_by ?? [])
+        .map((r) => r.cheque_number)
+        .join("، ")}`
+    : ""}
+</div>
+  )}
+              </>
+  );
 
   return (
     <div>
@@ -277,24 +695,41 @@ export default function ChequesPage() {
 
       {!isNew && (
         <>
-      {(overdue.length > 0 || dueToday.length > 0) && (
+      {(overdue.length > 0 || dueToday.length > 0 || depositedOverdue.length > 0 || dueSoon.length > 0 || underCollection.length > 0) && (
         <Card title="شيكات مستحقة">
           {overdue.length > 0 && (
             <p style={{ color: "var(--danger)" }}>
-              متأخرة ({overdue.length}):{" "}
+              متأخرة ({groupCount("overdue", overdue)}):{" "}
               {overdue.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
+            </p>
+          )}
+          {depositedOverdue.length > 0 && (
+            <p style={{ color: "var(--danger)" }}>
+              منها مودعة للتحصيل وفات استحقاقها ({groupCount("under_collection_overdue", depositedOverdue)}):{" "}
+              {depositedOverdue.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
             </p>
           )}
           {dueToday.length > 0 && (
             <p>
-              تستحق اليوم ({dueToday.length}):{" "}
+              تستحق اليوم ({groupCount("due_today", dueToday)}):{" "}
               {dueToday.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
+            </p>
+          )}
+          {underCollection.length > 0 && (
+            <p>
+              مودعة للتحصيل ولم تُصفَّ بعد ({groupCount("under_collection", underCollection)}):{" "}
+              {underCollection.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
             </p>
           )}
           {dueSoon.length > 0 && (
             <p className="muted">
-              تستحق خلال 7 أيام ({dueSoon.length}):{" "}
+              تستحق خلال 7 أيام ({groupCount("due_soon", dueSoon)}):{" "}
               {dueSoon.map((c) => `${c.cheque_number} (${fmtDateDMY(c.due_date)})`).join("، ")}
+            </p>
+          )}
+          {anyTruncated && (
+            <p className="muted">
+              تُعرض أول صفحة من كل مجموعة — باقي الشيكات في السجل أدناه.
             </p>
           )}
         </Card>
@@ -376,13 +811,104 @@ export default function ChequesPage() {
               ))}
             </select>
           </label>
-          <label>
-            رقم الفاتورة المرتبطة (اختياري)
-            <input
-              value={invoiceNumber}
-              onChange={(e) => setInvoiceNumber(e.target.value)}
-            />
-          </label>
+          <div style={{ gridColumn: "1 / -1" }}>
+            <label style={{ display: "block", marginBottom: "0.35rem" }}>
+              <input
+                type="checkbox"
+                checked={planRows.length > 0 ? false : allocateToBalance}
+                disabled={planRows.length > 0}
+                onChange={(e) => setAllocateToBalance(e.target.checked)}
+              />{" "}
+              الشيك على حساب {kind === "RECEIVED" ? "العميل" : "المورّد"} (رصيد مفتوح)
+            </label>
+            <p className="muted" style={{ fontSize: "0.8rem", margin: "0 0 0.35rem" }}>
+              {planRows.length > 0
+                ? "موقوف: خطة الفواتير أدناه هي التي تحدد أين يقع المبلغ."
+                : allocateToBalance
+                  ? "المبلغ كله على حساب الطرف كدفعة مقدمة حتى التحصيل."
+                  : "المبلغ رصيد حر بلا ربط بحساب الطرف — يحتاج مراجعة المحاسب."}
+            </p>
+            <div className="card-subtitle">توزيع الشيك على فواتير (اختياري)</div>
+            <p className="muted" style={{ fontSize: "0.85rem", margin: "0.25rem 0" }}>
+              اختر الفواتير التي يسددها هذا الشيك واكتب المبلغ أمام كل واحدة. المجموع لا يتجاوز مبلغ الشيك،
+              والباقي غير الموزَّع يبقى على حساب الطرف (دفعة مقدمة) حتى التحصيل. الشيك لا يرحّل أي قيد
+              في هذه الخطوة.
+            </p>
+            {!partnerId ? (
+              <p className="muted">اختر {kind === "RECEIVED" ? "العميل" : "المورّد"} أولًا لعرض فواتيره المفتوحة.</p>
+            ) : planInvoices.loading ? (
+              <Loading />
+            ) : (planInvoices.data ?? []).length === 0 ? (
+              <p className="muted">لا توجد فواتير مفتوحة لهذا الطرف — يمكن تسجيل الشيك بلا توزيع.</p>
+            ) : (
+              <>
+                <input
+                  placeholder="ابحث برقم الفاتورة…"
+                  value={invoiceQuery}
+                  onChange={(e) => setInvoiceQuery(e.target.value)}
+                  style={{ marginBottom: "0.5rem", maxWidth: "22rem" }}
+                />
+                <div className="table-wrap">
+                  <table className="table table-dense">
+                    <thead>
+                      <tr>
+                        <th>توزيع</th>
+                        <th>الفاتورة</th>
+                        <th>التاريخ</th>
+                        <th className="num">المتبقي</th>
+                        <th className="num">المبلغ الموزَّع</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(planInvoices.data ?? [])
+                        .filter((inv) => !invoiceQuery.trim() || String(inv.number ?? "").includes(invoiceQuery.trim()))
+                        .map((inv) => {
+                          const remaining = Number(inv.remaining_amount ?? 0);
+                          const value = Number(plan[inv.id] ?? 0);
+                          return (
+                            <tr key={inv.id}>
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  checked={value > 0}
+                                  onChange={(e) =>
+                                    setPlan((prev) => ({
+                                      ...prev,
+                                      [inv.id]: e.target.checked ? remaining : 0,
+                                    }))
+                                  }
+                                />
+                              </td>
+                              <td className="nowrap">{inv.number ?? `#${inv.id}`}</td>
+                              <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
+                              <td className="num">{fmtMoney(remaining)}</td>
+                              <td className="num">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={value || ""}
+                                  onChange={(e) =>
+                                    setPlan((prev) => ({ ...prev, [inv.id]: Number(e.target.value) }))
+                                  }
+                                  style={{ width: "8.5rem" }}
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+                <p>
+                  مجموع التوزيع: <strong>{fmtMoney(planTotal)}</strong> من {fmtMoney(Number(amount || 0))}
+                  {planOverAmount && (
+                    <span style={{ color: "#b02a37" }}> — أكبر من مبلغ الشيك، قلّل التوزيع قبل الحفظ.</span>
+                  )}
+                </p>
+              </>
+            )}
+          </div>
           <label>
             ملاحظات
             <input value={notes} onChange={(e) => setNotes(e.target.value)} />
@@ -398,6 +924,70 @@ export default function ChequesPage() {
 
       {!isNew && (
         <>
+      {editing && (
+        <Card title={`تعديل الشيك ${editing.cheque_number}`}>
+          <p className="muted">
+            التعديل قبل التحصيل فقط (منتظر/مستحق/مودع). المرتد لا يُعدَّل — يُستبدل بشيك جديد.
+          </p>
+          <div className="form-grid">
+            <label>
+              رقم الشيك
+              <input value={editForm.cheque_number} onChange={(e) => setEditForm({ ...editForm, cheque_number: e.target.value })} />
+            </label>
+            <label>
+              البنك
+              <input value={editForm.bank_name} onChange={(e) => setEditForm({ ...editForm, bank_name: e.target.value })} />
+            </label>
+            <label>
+              المبلغ
+              <input type="number" min="0.01" step="0.01" value={editForm.amount} onChange={(e) => setEditForm({ ...editForm, amount: e.target.value })} />
+            </label>
+            <label>
+              تاريخ الاستحقاق
+              <DateInput value={editForm.due_date} onChange={(v) => setEditForm({ ...editForm, due_date: v })} />
+            </label>
+            <label>
+              ملاحظات
+              <input value={editForm.notes} onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })} />
+            </label>
+          </div>
+          <div className="form-actions">
+            <Button variant="primary" type="button" disabled={busy} onClick={() => void saveEdit()}>
+              {busy ? "جارٍ الحفظ…" : "حفظ التعديل"}
+            </Button>
+            <Button variant="outline-secondary" type="button" onClick={() => setEditing(null)}>
+              إلغاء
+            </Button>
+          </div>
+        </Card>
+      )}
+      {stopping && (
+        <Card title={`إيقاف صرف الشيك ${stopping.cheque_number} — ${fmtMoney(stopping.amount)}`}>
+          <p className="muted">
+            إيقاف الصرف تعليمة للمصرف، لا إلغاء ولا صرف: الالتزام على المورّد يبقى قائمًا،
+            وقيد الإصدار المؤجل (إن وُجد) يُعكس فترجع ذمة المورّد عادية وتُعاد فاتورته مفتوحة.
+            إلغاء الإيقاف يعيد الشيك كما كان.
+          </p>
+          <div className="form-grid">
+            <label>
+              سبب إيقاف الصرف
+              <input value={stopReason} onChange={(e) => setStopReason(e.target.value)} />
+            </label>
+            <label>
+              تاريخ التعليمة
+              <DateInput value={stopDate} onChange={setStopDate} />
+            </label>
+          </div>
+          <div className="form-actions">
+            <Button variant="primary" type="button" disabled={busy || !canBounce} onClick={() => void confirmStop()}>
+              {busy ? "جارٍ الإيقاف…" : "تأكيد إيقاف الصرف"}
+            </Button>
+            <Button variant="outline-secondary" type="button" onClick={() => setStopping(null)}>
+              إلغاء
+            </Button>
+          </div>
+        </Card>
+      )}
       {clearing && (
         <Card title={`تحصيل/صرف الشيك ${clearing.cheque_number} — ${fmtMoney(clearing.amount)}`}>
           <p className="muted">
@@ -405,6 +995,54 @@ export default function ChequesPage() {
             {clearing.partner_name ?? "—"} — خصّص المبلغ على فواتير مفتوحة، أو اتركها
             كلها بلا تخصيص ليُسجَّل المبلغ دفعة شريك عامة.
           </p>
+          <div className="form-grid">
+            <label>
+              تاريخ التحصيل/الصرف الفعلي
+              <DateInput value={clearDate} onChange={setClearDate} />
+            </label>
+            <label>
+              المبلغ المحصَّل الآن
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                placeholder={String(clearing.remaining_amount ?? clearing.amount)}
+                value={clearAmount}
+                onChange={(e) => setClearAmount(e.target.value)}
+              />
+            </label>
+            {clearing.amount_fc && (
+              <label>
+                سعر صرف التحصيل
+                <input
+                  type="number"
+                  step="0.000001"
+                  min="0"
+                  value={clearRate}
+                  onChange={(e) => setClearRate(e.target.value)}
+                />
+              </label>
+            )}
+          </div>
+          {clearing.amount_fc && (
+            <p className="muted">
+              الشيك بعملة أجنبية: {clearing.amount_fc} بعملة الشيك، سُجّل بسعر {clearing.exchange_rate ?? "—"}.
+              القيمة الدفترية {fmtMoney(clearing.amount)}. الفرق بين سعر التحصيل وسعر التسجيل يُرحَّل على
+              فروق العملة المحققة (4710/5710) لا على البنك.
+            </p>
+          )}
+          <p className="muted">
+            اترك «المبلغ المحصَّل الآن» فارغًا لتحصيل المتبقي كله. مبلغ أقل يعني تحصيلًا
+            جزئيًا: يُرحَّل قيد الجزء ويبقى الباقي مستحقًا على الشيك بحالة «محصّل جزئيًا».
+            التوزيع على الفواتير اختياري وباقيه يبقى على حساب الشريك.
+          </p>
+          {clearing.related_invoice_id &&
+            !(clearInvoices.data ?? []).some((inv) => inv.id === clearing.related_invoice_id) && (
+              <p className="muted">
+                الفاتورة المربوطة بالشيك ({clearing.related_invoice_number ?? clearing.related_invoice_id}) غير
+                مفتوحة الآن — التوزيع أدناه لا يشملها.
+              </p>
+            )}
           {clearInvoices.loading ? (
             <Loading />
           ) : (clearInvoices.data ?? []).length === 0 ? (
@@ -467,7 +1105,13 @@ export default function ChequesPage() {
             <strong>
               {fmtMoney(Object.values(clearAllocs).reduce((s, v) => s + Number(v || 0), 0))}
             </strong>{" "}
-            من {fmtMoney(clearing.amount)}
+            من {fmtMoney(clearing.remaining_amount ?? clearing.amount)}
+            {Number(clearing.collected_amount ?? 0) > 0 && (
+              <span className="muted">
+                {" "}
+                (محصَّل سابقًا {fmtMoney(clearing.collected_amount)} من {fmtMoney(clearing.amount)})
+              </span>
+            )}
           </p>
           <div className="form-actions">
             <Button variant="primary" type="button" disabled={busy} onClick={() => void confirmClear()}>
@@ -494,6 +1138,8 @@ export default function ChequesPage() {
             { value: "DUE", label: "مستحق" },
             { value: "CLEARED", label: "مصفّى" },
             { value: "BOUNCED", label: "مرتد" },
+            { value: "STOPPED", label: "إيقاف صرف" },
+            { value: "PARTIAL", label: "محصّل جزئيًا" },
             { value: "CANCELLED", label: "ملغى" },
           ]}
           status={statusFilter}
@@ -528,6 +1174,7 @@ export default function ChequesPage() {
               <option value="">الكل</option>
               <option value="today">يستحق اليوم</option>
               <option value="overdue">متأخر</option>
+              <option value="soon">تستحق خلال ٧ أيام</option>
             </select>
           </label>
         </div>
@@ -536,147 +1183,275 @@ export default function ChequesPage() {
         ) : (cheques.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد شيكات مطابقة للفلاتر." />
         ) : (
-          <div className="table-wrap">
-            <table className="table sticky-actions table-dense">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>النوع</th>
-                  <th>الشريك</th>
-                  <th>البنك</th>
-                  <th className="num">المبلغ</th>
-                  {/* تاريخان في عمود واحد ورقم القيد تحت الحالة: عشرة
-                      أعمدة + أزرار كانت تدفع الجدول 150 بكسل خارج الكارت. */}
-                  <th>الإصدار / الاستحقاق</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(cheques.data ?? []).map((c) => (
-                  <tr key={c.id}>
-                    <td>{c.cheque_number}</td>
-                    <td>{c.kind_display}</td>
-                    <td>{c.partner_name || "—"}</td>
-                    <td>{c.bank_name}</td>
-                    <td className="num">{fmtMoney(c.amount)}</td>
-                    <td className="nowrap">
-                      <div>{fmtDateDMY(c.issue_date)}</div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={cheques.data ?? []}
+            rowKey={(c) => c.id}
+            renderDetailRow={(c) => (
+              <div className="cheque-detail">
+                <div>
+                  <span className="muted">البنك: </span>
+                  {c.bank_name || "—"}
+                </div>
+                <div className="cheque-detail__dates">{renderChequeDates(c)}</div>
+              </div>
+            )}
+            columns={[
+              {
+                key: "c0",
+                header: "الرقم",
+                width: "7rem",
+                emphasis: "name",
+                render: (c) => c.cheque_number,
+                secondary: (c) => c.kind_display,
+              },
+              {
+                key: "c2",
+                header: "الشريك",
+                emphasis: "name",
+                width: "13rem",
+                render: (c) => c.partner_name || "—",
+                // عمود «الفواتير» نزل سطر تفاصيل تحت اسم الشريك بدل عمود
+                // ضيّق يقصّ الأسماء: معيار الجداول — بلا تمرير أفقي.
+                secondary: (c) =>
+                  (c.allocations ?? []).length === 0
+                    ? c.related_invoice_id
+                      ? `فاتورة #${c.related_invoice_id}`
+                      : "بلا فواتير"
+                    : (c.allocations ?? [])
+                        .map(
+                          (a) =>
+                            `${a.invoice_number ?? a.id}: ${fmtMoney(Number(a.amount))}`,
+                        )
+                        .join("، "),
+              },
+              {
+                key: "c4",
+                header: "المبلغ",
+                numeric: true,
+                render: (c) => (
+                  <>
+                    <div>{fmtMoney(c.amount)}</div>
+                    {Number(c.collected_amount ?? 0) > 0 && (
                       <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                        {fmtDateDMY(c.due_date)}
-                        {c.is_overdue ? " — متأخر" : ""}
+                        محصَّل {fmtMoney(c.collected_amount)} · الباقي {fmtMoney(c.remaining_amount ?? "0")}
                       </div>
-                    </td>
-                    <td>
-                      <ChequeStatusBadge status={c.status} />
-                      {c.deposit_date && (
-                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                          إيداع {fmtDateDMY(c.deposit_date)}
-                        </div>
-                      )}
-                      {c.journal_entry_number && (
-                        <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-                          قيد {c.journal_entry_number}
-                        </div>
-                      )}
-                    </td>
-                    <td className="row-actions">
-                      <PrintDocumentButton docType="cheque" id={c.id} />{" "}
-                      <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
-                      >
-                        {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
-                      </Button>{" "}
-                      <RowActions
-                        primary={
-                          <>
-                            {(c.status === "PENDING" || c.status === "DUE") && (
-                              <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
-                                  runAction(
-                                    c,
-                                    "deposit",
-                                    `إيداع الشيك ${c.cheque_number} في البنك للتحصيل؟ لا يُرحَّل أي قيد في هذه الخطوة.`,
-                                  )
-                                }
-                              >
-                                إيداع
-                              </Button>
-                            )}
-                            {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (
-                              <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}
-                              >
-                                تحصيل/صرف
-                              </Button>
-                            )}
-                          </>
-                        }
-                      >
-                      {(c.status === "PENDING" || c.status === "DUE") && (
-                        <>
-                          <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
-                              runAction(
-                                c,
-                                "bounce",
-                                `ارتداد الشيك ${c.cheque_number}؟`,
-                              )
-                            }
-                          >
-                            ارتداد
-                          </Button>
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
-                              runAction(
-                                c,
-                                "cancel",
-                                `إلغاء الشيك ${c.cheque_number}؟`,
-                              )
-                            }
-                          >
-                            إلغاء
-                          </Button>
-                        </>
-                      )}
-                      {c.status === "UNDER_COLLECTION" && (
-                        <>
-                          <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
-                              runAction(
-                                c,
-                                "bounce",
-                                `ارتداد الشيك المودع ${c.cheque_number}؟ لم يُرحَّل شيء بعد فلا قيد عكس.`,
-                              )
-                            }
-                          >
-                            ارتداد
-                          </Button>
-                          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
-                              runAction(
-                                c,
-                                "cancel",
-                                `سحب/إلغاء الشيك المودع ${c.cheque_number} من البنك؟`,
-                              )
-                            }
-                          >
-                            سحب/إلغاء
-                          </Button>
-                        </>
-                      )}
-                      {c.status === "CLEARED" && (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
-                            runAction(
-                              c,
-                              "bounce",
-                              `ارتداد الشيك المحصَّل ${c.cheque_number}؟ سيُعكَس قيد التحصيل ويعود المستحق كما كان.`,
-                            )
-                          }
-                        >
-                          ارتداد
-                        </Button>
-                      )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    )}
+                  </>
+                ),
+              },
+              {
+                key: "c7",
+                header: "الحالة",
+                text: true,
+                width: "8.5rem",
+                render: (c) => (
+                  <>
+  <ChequeStatusBadge status={c.status} />
+  {c.journal_entry_number && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      قيد {c.journal_entry_number}
+    </div>
+  )}
+  {c.reversal_entry_number && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      قيد عكسي {c.reversal_entry_number}
+    </div>
+  )}
+  {c.stop_date && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      إيقاف {fmtDateDMY(c.stop_date)}
+      {c.stop_presented_date ? ` · قُدّم ${fmtDateDMY(c.stop_presented_date)} ورُدّ` : ""}
+    </div>
+  )}
+  {Number(c.bounce_fees_total ?? 0) > 0 && (
+    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
+      رسوم ارتداد {fmtMoney(c.bounce_fees_total)}
+    </div>
+  )}
+                  </>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                width: "3.5rem",
+                render: (c) => (
+                  <>
+  <div className="row-actions-desktop-only row-actions-desktop-only--menu">
+    <PrintDocumentButton docType="cheque" id={c.id} />{" "}
+    <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
+    >
+      {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
+    </Button>{" "}
+  </div>
+  <RowActions
+    compact
+    menuOnly
+    mobileActions={
+      <>
+        <PrintDocumentButton docType="cheque" id={c.id} />
+        <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}>
+          {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
+        </Button>
+      </>
+    }
+    primary={
+      <>
+        {(c.status === "PENDING" || c.status === "DUE") && (
+          <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
+              runAction(
+                c,
+                "deposit",
+                `إيداع الشيك ${c.cheque_number} في البنك للتحصيل؟ لا يُرحَّل أي قيد في هذه الخطوة.`,
+              )
+            }
+          >
+            إيداع
+          </Button>
+        )}
+        {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (
+          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => openEdit(c)}>
+            تعديل
+          </Button>
+        )}
+        {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION" || c.status === "PARTIAL") && (
+          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}
+          >
+            {c.status === "PARTIAL" ? "تحصيل الباقي" : "تحصيل/صرف"}
+          </Button>
+        )}
+        {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION" || c.status === "PARTIAL") &&
+          Number(c.remaining_amount ?? c.amount) > 0 && (
+            <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}>
+              تحصيل جزئي
+            </Button>
+          )}
+        {/* بند ٤٩: إيقاف الصرف للشيك الصادر وحده — تعليمة للمصرف لا إلغاء. */}
+        {c.kind === "ISSUED" && (c.status === "PENDING" || c.status === "DUE") && (
+          <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() => { setStopping(c); setStopReason(""); setStopDate(today); }}>
+            إيقاف صرف
+          </Button>
+        )}
+      </>
+    }
+  >
+  {(c.status === "PENDING" || c.status === "DUE") && (
+    <>
+      <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+          runAction(
+            c,
+            "bounce",
+            `ارتداد الشيك ${c.cheque_number}؟`,
+          )
+        }
+      >
+        ارتداد
+      </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+          runAction(
+            c,
+            "cancel",
+            `إلغاء الشيك ${c.cheque_number}؟`,
+          )
+        }
+      >
+        إلغاء
+      </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => void editCheque(c)}>
+        تعديل
+      </Button>
+    </>
+  )}
+  {c.status === "STOPPED" && (
+    <>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() => void liftStop(c)}>
+        إلغاء الإيقاف
+      </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => void presentAfterStop(c)}>
+        تقديم بعد الإيقاف
+      </Button>
+    </>
+  )}
+  {c.status === "BOUNCED" && (
+    <>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() => void chargeFee(c)}>
+        رسوم ارتداد
+      </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => void replaceCheque(c)}>
+        استبدال
+      </Button>
+    </>
+  )}
+  {c.status === "UNDER_COLLECTION" && (
+    <>
+      <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+          runAction(
+            c,
+            "bounce",
+            `ارتداد الشيك المودع ${c.cheque_number}؟ لم يُرحَّل شيء بعد فلا قيد عكس.`,
+          )
+        }
+      >
+        ارتداد
+      </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
+          runAction(
+            c,
+            "cancel",
+            `سحب/إلغاء الشيك المودع ${c.cheque_number} من البنك؟`,
+          )
+        }
+      >
+        سحب/إلغاء
+      </Button>
+    </>
+  )}
+  {(c.status === "UNDER_COLLECTION" ||
+    c.status === "CANCELLED" ||
+    // المرتد بعد تحصيل له قيد عكس: مساره عكس الارتداد لا عكس الإجراء.
+    (c.status === "BOUNCED" && !c.reversal_entry_number)) && (
+    <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+        runAction(
+          c,
+          "revert_action",
+          `عكس إجراء الشيك ${c.cheque_number}؟ يرجّعه لحالته السابقة (انتظار الاستحقاق) بلا قيد محاسبي، بسبب مكتوب.`,
+        )
+      }
+    >
+      عكس الإجراء
+    </Button>
+  )}
+  {c.status === "CLEARED" && (
+    <>
+    <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+        runAction(
+          c,
+          "bounce",
+          `ارتداد الشيك المحصَّل ${c.cheque_number}؟ سيُعكَس قيد التحصيل ويعود المستحق كما كان.`,
+        )
+      }
+    >
+      ارتداد
+    </Button>
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+          runAction(
+            c,
+            "reverse_clearance",
+            `عكس تحصيل الشيك ${c.cheque_number} لتصحيح خطأ؟ سيُعكَس القيد وتعود الذمة والأعمار كما كانت، والشيك لا يُسجَّل مرتدًا.`,
+          )
+        }
+      >
+        عكس التحصيل
+      </Button>
+    </>
+  )}
+  </RowActions>
+                  </>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
       {attachFor && (

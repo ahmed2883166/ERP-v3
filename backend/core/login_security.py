@@ -121,6 +121,27 @@ def reserve_attempt(username, ip):
     return int(durations[0])
 
 
+def release_reserved(username, ip):
+    """يرجّع حجز المحاولة الذي أخذه reserve_attempt بعد صحة كلمة المرور.
+
+    الدخول بكلمة مرور صحيحة ثم المرور لخطوة ثانية (MFA) ليس محاولة فاشلة؛
+    بلا الإرجاع كان كل فتح للصفحة يزيد عدّاد الفشل، فخمس محاولات صحيحة
+    تحظر الحساب 429 قبل أن يكمل صاحبه المصادقة الثانية. لا يُصفَّر العدّاد
+    ولا يُخفَّض مستوى الحظر: يُنقص حجز هذه المحاولة وحدها.
+    """
+    now = timezone.now()
+    window = timedelta(seconds=_cfg("LOGIN_FAILURE_WINDOW_SECONDS", 900))
+    scope, key = _keys(username, ip)[0]
+    with transaction.atomic():
+        row = LoginThrottle.objects.select_for_update().filter(scope=scope, key=key).first()
+        if row is None or not row.failures:
+            return
+        if row.last_failure_at and now - row.last_failure_at > window:
+            return
+        row.failures = max(0, row.failures - 1)
+        row.save(update_fields=["failures"])
+
+
 def record_failure(username, ip, user=None, reserved=False):
     """يسجّل محاولة فاشلة؛ يحظر عند تجاوز الحد. يرجع قائمة النطاقات المحظورة الآن.
 
@@ -166,8 +187,12 @@ def record_blocked_attempt(username, ip, remaining):
     _audit("login_blocked_attempt", username=username, ip=ip, extra={"retry_after_seconds": remaining})
 
 
-def record_success(user, username, ip):
-    """نجاح الدخول: يصفّر عدّاد الحساب، ويسجّل النجاح المشبوه (بعد فشل متكرر)."""
+def record_success(user, username, ip, reserved=False):
+    """نجاح الدخول: يصفّر عدّاد الحساب، ويسجّل النجاح المشبوه (بعد فشل متكرر).
+
+    reserved=True: المحاولة الحالية محجوزة في العدّاد قبل الفحص، فلا تُحسب
+    فشلًا سابقًا في تقدير «النجاح بعد فشل متكرر».
+    """
     now = timezone.now()
     window = timedelta(seconds=_cfg("LOGIN_FAILURE_WINDOW_SECONDS", 900))
     suspicious_after = _cfg("LOGIN_SUSPICIOUS_SUCCESS_FAILURES", 3)
@@ -177,7 +202,7 @@ def record_success(user, username, ip):
         prior = 0
         if row:
             if row.last_failure_at and now - row.last_failure_at <= window:
-                prior = row.failures
+                prior = max(0, row.failures - (1 if reserved else 0))
             row.failures = 0
             row.lock_level = 0
             row.locked_until = None

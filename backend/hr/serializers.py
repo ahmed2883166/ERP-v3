@@ -7,11 +7,14 @@ from django.db.models import Q
 from core.clock import today as clock_today
 from core.country_features import CountryFeatureError, assert_item_country, is_feature_available
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from core.serializers import CompanyScopedRelatedFieldsMixin
+from permissions.services import user_has_permission_in_request
 
 from .models import (
     AttendanceRecord,
+    DeductionRule,
     Department,
     Employee,
     EmployeeBonus,
@@ -25,8 +28,12 @@ from .models import (
     LeavePolicy,
     LeaveRequest,
     LoanInstallment,
+    LoanRepayment,
     PayrollComponent,
     PayrollCycle,
+    InsuranceAuthority,
+    InsuranceSettlement,
+    InsuranceSettlementPayment,
     PayrollLiabilitySettlement,
     PayrollPosting,
     PayrollResult,
@@ -43,8 +50,10 @@ from .models import (
     RecruitmentInterview,
     RecruitmentOffer,
     RecruitmentRequest,
+    ComponentApplication,
     SalaryIncreaseDecision,
     SalaryIncreaseLine,
+    SalaryIncreaseSkip,
     TaxTable,
     TaxTableVersion,
 )
@@ -132,7 +141,78 @@ class JobPositionSerializer(ValidatedModelSerializer):
         read_only_fields = ["company"]
 
 
-class EmployeeSerializer(ValidatedModelSerializer):
+class PayrollFieldsHiddenMixin:
+    """يحذف حقول أجر الموظف من الرد لمن لا يملك مشاهدة المرتبات.
+
+    شاشة المرتبات صلاحية مستقلة (hr:view_payroll، قرار 16/12). صلاحية عرض
+    الموظفين تفتح الملف — الإدارة والمسمى والفرع والحضور — لا الراتب ولا
+    الرقم القومي ولا الحساب البنكي (بند 18/12 LM-003). الحقول تُحذف من الرد
+    نفسه، لا تُخفى في الواجهة فقط، فلا تُسرب ولو قرأ المستخدم الاستجابة.
+    """
+
+    PAYROLL_ONLY_FIELDS: tuple = ()
+    # حقول أجر/حساب لا تُكتب بلا مشاهدة المرتبات: من لا يرى المرتب لا يوجّه
+    # راتب موظف لحساب بنكي آخر ولا يغيّر أجر تأمينه (بند 18/12 LM-003).
+    PAYROLL_WRITE_FIELDS: tuple = ()
+
+    def _company_for(self, obj):
+        company = getattr(obj, "company", None)
+        if company is not None:
+            return company
+        # مسلسلات بلا حقل شركة مباشر: الشركة من الموظف أو المرشح.
+        for attr in ("employee", "candidate"):
+            related = getattr(obj, attr, None)
+            company = getattr(related, "company", None) if related is not None else None
+            if company is not None:
+                return company
+        return None
+
+    def _can_view_payroll(self, obj=None):
+        request = self.context.get("request")
+        if request is None:
+            return False
+        company = self._company_for(obj) if obj is not None else None
+        if company is None:
+            company = getattr(getattr(request, "user", None), "company", None)
+        if company is None:
+            return False
+        return user_has_permission_in_request(request, company, "hr", "view_payroll")
+
+    def assert_payroll_writable(self, attrs, instance=None):
+        """يمنع كتابة حقول الأجر/الحساب بلا صلاحية مشاهدة المرتبات."""
+        if not self.PAYROLL_WRITE_FIELDS or self._can_view_payroll(instance):
+            return
+        blocked = [field for field in self.PAYROLL_WRITE_FIELDS if field in attrs]
+        if blocked:
+            raise PermissionDenied(
+                "تعديل "
+                + "، ".join(blocked)
+                + " يحتاج صلاحية مشاهدة المرتبات (hr:view_payroll) — بيانات الأجر والحساب البنكي لا تُكتب بلا رؤيتها."
+            )
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not self._can_view_payroll(instance):
+            for field in self.PAYROLL_ONLY_FIELDS:
+                data.pop(field, None)
+        return data
+
+
+class EmployeeSerializer(PayrollFieldsHiddenMixin, ValidatedModelSerializer):
+    PAYROLL_ONLY_FIELDS = (
+        "national_id",
+        "basic_salary",
+        "insurance_wage",
+        "insurance_wage_warning",
+        "bank_name",
+        "bank_account",
+    )
+    # الراتب الأساسي خارج قائمة الكتابة المحظورة عمدًا: إنشاء موظف يحتاجه،
+    # وتعديله محظور أصلًا (يتم بإجراء تغيير الراتب). فصاحب hr:create بلا
+    # hr:view_payroll ينشئ موظفًا براتب يكتبه مرة واحدة، ثم لا يراه ولا
+    # يغيّره — متسق مع قرار فصل مشاهدة المرتبات عن إدارة ملف الموظف.
+    PAYROLL_WRITE_FIELDS = ("national_id", "insurance_wage", "bank_name", "bank_account")
+
     # كود جهاز البصمة اختياري في النموذج (blank=True)، والشاشة ترسله فارغًا
     # عندما يتركه المستخدم خاليًا. DRF يجعل أي حقل داخل UniqueConstraint
     # مطلوبًا، فيرفض طلبًا لا يحمل الحقل أصلًا بـ«هذا الحقل مطلوب» — نعلنه
@@ -144,12 +224,22 @@ class EmployeeSerializer(ValidatedModelSerializer):
     # تحذير أجر التأمين: يظهر في شاشة الموظف حين يقل أجر التأمين عن
     # الأساسي (سياسة «تحذير فقط») مع أثر التأمينات الشهري بالأرقام.
     insurance_wage_warning = serializers.SerializerMethodField()
+    # HR-17: مديونية صافي المرتب السالب على الموظف — تظهر في ملفه.
+    payroll_debt = serializers.SerializerMethodField()
+
+    def get_payroll_debt(self, obj):
+        """بيانات مرتّبات: لا تُعرض لمن لا يملك مشاهدة المرتبات."""
+        from .services import employee_payroll_debt
+
+        if obj is None or obj.pk is None or not self._can_view_payroll(obj):
+            return None
+        return str(employee_payroll_debt(obj))
 
     def get_insurance_wage_warning(self, obj):
         """التحذير يظهر في شهر المراجعة فقط — لا تحذير متكرر طول السنة."""
         from .services import insurance_wage_gap
 
-        if obj is None or obj.pk is None:
+        if obj is None or obj.pk is None or not self._can_view_payroll(obj):
             return None
         gap = insurance_wage_gap(obj)
         if gap is None or not gap["is_review_month"]:
@@ -182,6 +272,7 @@ class EmployeeSerializer(ValidatedModelSerializer):
             "is_insured",
             "insurance_wage",
             "insurance_wage_warning",
+            "payroll_debt",
             "is_saudi_national",
             "is_gosi_new_law",
             "employment_status",
@@ -196,11 +287,15 @@ class EmployeeSerializer(ValidatedModelSerializer):
             "cost_center",
             "position",
             "position_name",
+            "is_doctor",
+            "medical_specialty",
+            "consultation_fee",
             "manager",
             "contract_type",
             "hire_date",
             "contract_end_date",
             "termination_date",
+            "previous_employee",
             "status",
             "basic_salary",
             "currency",
@@ -221,6 +316,7 @@ class EmployeeSerializer(ValidatedModelSerializer):
         """
         attrs = super().validate(attrs)
         instance = self.instance
+        self.assert_payroll_writable(attrs, instance)
         company = attrs.get("company") or getattr(instance, "company", None)
         if company is None:
             request = self.context.get("request")
@@ -284,7 +380,10 @@ class EmployeeSerializer(ValidatedModelSerializer):
         return super().update(instance, validated_data)
 
 
-class EmployeeContractSerializer(ValidatedModelSerializer):
+class EmployeeContractSerializer(PayrollFieldsHiddenMixin, ValidatedModelSerializer):
+    # راتب العقد رقم أجر: يُعرض لمشاهدي المرتبات وحدهم.
+    PAYROLL_ONLY_FIELDS = ("salary",)
+
     class Meta:
         model = EmployeeContract
         fields = [
@@ -343,8 +442,11 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             "formula",
             "default_value",
             "affects_taxable_base",
+            "tax_exemption_reference",
             "affects_insurance_base",
             "pay_during_unpaid_leave",
+            "is_recurring",
+            "payout_mode",
             "is_active",
             "expense_account",
             "payable_account",
@@ -382,6 +484,51 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
         kind_value = attrs.get("kind", getattr(instance, "kind", None))
         method_value = attrs.get("method", getattr(instance, "method", None))
         code_value = str(attrs.get("code", getattr(instance, "code", "")) or "").strip().upper()
+        # الوعاء الضريبي (بند 18/12 M-047): استحقاق يُضاف بلا تحديد للعلم كان
+        # يأخذ «لا» فيخرج من وعاء ضريبة كسب العمل بصمت، فتقل ضريبة الموظف
+        # شهريًا وتظهر فروق عند التسوية السنوية. الافتراضي الآن «نعم» لكل
+        # استحقاق جديد، والإعفاء قرار صريح يُلغى به العلم؛ والاستقطاع وحصة
+        # صاحب العمل لا يدخلان وعاء الموظف فيُصفَّر العلم عليهما.
+        if kind_value == PayrollComponent.Kind.EARNING:
+            if instance is None and "affects_taxable_base" not in attrs:
+                attrs["affects_taxable_base"] = True
+        else:
+            # استقطاع أو حصة صاحب عمل — على الإنشاء والتعديل معًا: افتراضي
+            # العمود صار «خاضع» (للإعفاء بلا سند)، وإنشاء استقطاع بلا إرسال
+            # العلم كان يورّث «خاضع» فيدخل الوعاء الضريبي. الشرط القديم
+            # («المفتاح موجود أو القيمة الحالية True») لا يتحقق عند الإنشاء
+            # لأن attrs خالٍ وinstance = None.
+            attrs["affects_taxable_base"] = False
+        # قفل بنود النظام أولًا: تعديل النوع أو الكود أو الطريقة على بند نظامي
+        # يُرفض بحقل الحقل نفسه، قبل أي فحص آخر — وإلا سبقه خطأ حقل تاني
+        # (سند الإعفاء) فيضيع السبب الحقيقي على المستخدم.
+        if instance is not None and instance.method in self.SYSTEM_METHODS:
+            for field in ("code", "kind", "method"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError(
+                        {
+                            field: "بند مرتبط بالنظام: لا يمكن تغيير الكود أو النوع أو "
+                            "طريقة الحساب — عدّل الاسم أو القيمة أو الحسابات أو الحالة."
+                        }
+                    )
+        # إعفاء بلا سند مرفوض (قرار أحمد ٢٤/١٢/٢٠٢٦): المادة (٩) من قانون
+        # ٩١/٢٠٠٥ تخضع كل المستحقات أيًا كانت مسمياتها، والمادة (١٣) هي
+        # الاستثناء — فتعطيل العلم بلا مادة أو بند أو سبب مكتوب لا يُحفظ.
+        taxable_value = attrs.get("affects_taxable_base", getattr(instance, "affects_taxable_base", True))
+        reference_value = str(
+            attrs.get("tax_exemption_reference", getattr(instance, "tax_exemption_reference", "")) or ""
+        ).strip()
+        if kind_value == PayrollComponent.Kind.EARNING and not taxable_value and not reference_value:
+            raise serializers.ValidationError(
+                {
+                    "tax_exemption_reference": (
+                        "الإعفاء من ضريبة المرتبات يحتاج سندًا مكتوبًا (مادة/بند/سبب). "
+                        "اترك البند خاضعًا للضريبة، أو اكتب السند الذي يعفيه."
+                    )
+                }
+            )
+        if taxable_value:
+            attrs["tax_exemption_reference"] = ""
         required_kind = self.METHOD_KINDS.get(method_value)
         if required_kind is not None and kind_value != required_kind:
             raise serializers.ValidationError(
@@ -395,15 +542,6 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
                 raise serializers.ValidationError(
                     {"code": f"الكود «{code_value}» محجوز لمحرك احتساب المرتبات؛ اختر كودًا آخر."}
                 )
-        if instance is not None and instance.method in self.SYSTEM_METHODS:
-            for field in ("code", "kind", "method"):
-                if field in attrs and attrs[field] != getattr(instance, field):
-                    raise serializers.ValidationError(
-                        {
-                            field: "بند مرتبط بالنظام: لا يمكن تغيير الكود أو النوع أو "
-                            "طريقة الحساب — عدّل الاسم أو القيمة أو الحسابات أو الحالة."
-                        }
-                    )
         # كل بند مرتبط بحساب من دليل الحسابات: الاستحقاق على حساب مصروف،
         # والاستقطاع على حساب التزام، وحصة صاحب العمل تحتاج الاثنين.
         kind = attrs.get("kind", getattr(instance, "kind", None))
@@ -611,6 +749,9 @@ class AttendanceSerializer(ValidatedModelSerializer):
 
 class LeaveRequestSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
+    # عدد الأيام مشتق من أيام العمل في المدة، فليس مطلوبًا في الطلب:
+    # يُحسب على الخادم ولا يُقبل رقم مخالف (بند M-062).
+    days = serializers.DecimalField(max_digits=8, decimal_places=2, required=False)
 
     class Meta:
         model = LeaveRequest
@@ -626,9 +767,20 @@ class LeaveRequestSerializer(ValidatedModelSerializer):
             "status",
             "approved_by",
             "approved_at",
+            "cancelled_by",
+            "cancelled_at",
+            "cancellation_reason",
             "created_at",
         ]
-        read_only_fields = ["status", "approved_by", "approved_at", "created_at"]
+        read_only_fields = [
+            "status",
+            "approved_by",
+            "approved_at",
+            "cancelled_by",
+            "cancelled_at",
+            "cancellation_reason",
+            "created_at",
+        ]
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
@@ -663,21 +815,44 @@ class LeaveRequestSerializer(ValidatedModelSerializer):
                 ).exists()
             ):
                 raise serializers.ValidationError("لا يمكن تعديل إجازة تمس فترة مرتبات مرحّلة أو مصروفة.")
-        # عدد الأيام لازم يطابق مدة الطلب: إجازة 30 يومًا بـdays=0.5 كانت
-        # تستهلك رصيدًا شبه صفري بينما خصم المرتبات كامل.
+        # عدد الأيام مشتق من أيام العمل (بند M-062): إجازة 30 يومًا بـdays=0.5
+        # كانت تُقبل وتستهلك نصف يوم من الرصيد بينما الموظف غائب الشهر كله.
+        # الآن يُحسب على الخادم، وأي رقم مخالف يُرفض برسالة تحمل العدد الصحيح؛
+        # ونصف اليوم يبقى سجلًا بكسر (0.5) على طلب مدته يوم واحد.
         employee = attrs.get("employee", getattr(instance, "employee", None))
         start = attrs.get("start_date", getattr(instance, "start_date", None))
         end = attrs.get("end_date", getattr(instance, "end_date", None))
-        days = attrs.get("days", getattr(instance, "days", None))
-        if employee is not None and start and end and days is not None and end >= start:
-            declared = Decimal(str(days))
+        if employee is not None and start and end and end >= start:
+            from .services import leave_working_days
+
+            working_days = leave_working_days(employee, start, end)
             span = Decimal((end - start).days + 1)
-            if declared > span:
-                raise serializers.ValidationError({"days": f"عدد الأيام ({days}) يتجاوز مدة الطلب ({span}) يومًا."})
-            # عدد الأيام لا يتجاوز مدة الطلب. التقليل (30 يومًا بـdays=0.5)
-            # يُقصّ في حساب الرصيد عبر min(days, أيام العمل) — راجع تقرير
-            # البند 38: تسويته بقاعدة «أيام الإجازة = أيام العمل» تغيّر
-            # دلالة الحقل القائمة في كل الشاشات، فتُركت لقرار أحمد.
+            declared = Decimal(str(attrs["days"])) if attrs.get("days") is not None else None
+            if declared is not None and declared > span:
+                raise serializers.ValidationError({"days": f"عدد الأيام ({declared}) يتجاوز مدة الطلب ({span}) يومًا."})
+            if working_days <= 0:
+                raise serializers.ValidationError(
+                    {"end_date": "المدة المختارة كلها جُمَع أو عُطل مسجلة — لا أيام عمل فيها، فلا إجازة تُسجَّل."}
+                )
+            half_day = working_days == 1 and declared == Decimal("0.5")
+            if declared is None:
+                # حقل بلا رقم: يُشتق. في التعديل لا نكتب قيمة لم تُرسل —
+                # إلا إذا تغيّر الموظف أو التواريخ فأيام العمل نفسها تغيّرت.
+                identity_changed = instance is not None and (
+                    employee.pk != instance.employee_id or start != instance.start_date or end != instance.end_date
+                )
+                if instance is None or identity_changed:
+                    attrs["days"] = working_days
+            elif declared != working_days and not half_day:
+                raise serializers.ValidationError(
+                    {
+                        "days": (
+                            f"عدد أيام الطلب مشتق من أيام العمل: {working_days} يومًا "
+                            f"(المدة {span} يومًا تقويميًا بلا الجُمَع والعُطل). اكتب {working_days} "
+                            "أو عدّل التواريخ؛ نصف اليوم يُسجَّل 0.5 على طلب مدته يوم واحد."
+                        )
+                    }
+                )
         return attrs
 
 
@@ -693,13 +868,45 @@ class LoanInstallmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "paid_date",
             "status",
             "payroll_cycle",
+            "override_amount",
+            "override_reason",
+            "override_at",
         ]
-        read_only_fields = ["paid_amount", "paid_date", "status", "payroll_cycle"]
+        # تعديل مبلغ القسط له مساراه (installment-plan / cycle-override)
+        # بتدقيق وسبب وسقف الرصيد — لا يُكتب من الحفظ العام.
+        read_only_fields = [
+            "paid_amount",
+            "paid_date",
+            "status",
+            "payroll_cycle",
+            "override_amount",
+            "override_reason",
+            "override_at",
+        ]
+
+
+class LoanRepaymentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    class Meta:
+        model = LoanRepayment
+        fields = [
+            "id",
+            "loan",
+            "amount",
+            "payment_date",
+            "treasury_transaction",
+            "reversal_transaction",
+            "reversed_at",
+            "allocation",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = fields
 
 
 class EmployeeLoanSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     installments = LoanInstallmentSerializer(many=True, read_only=True)
+    repayments = LoanRepaymentSerializer(many=True, read_only=True)
     # HR-04: الأقساط تُبنى على قيم الصرف — لا تُعدَّل بعد الصرف.
     LOCKED_AFTER_DISBURSEMENT = (
         "employee",
@@ -728,8 +935,13 @@ class EmployeeLoanSerializer(ValidatedModelSerializer):
             "disbursed_by",
             "outstanding_balance",
             "status",
+            "is_frozen",
+            "frozen_at",
+            "frozen_reason",
+            "unfrozen_at",
             "notes",
             "installments",
+            "repayments",
         ]
         read_only_fields = [
             "company",
@@ -738,6 +950,12 @@ class EmployeeLoanSerializer(ValidatedModelSerializer):
             "disbursed_by",
             "outstanding_balance",
             "status",
+            # التجميد له مساراه الخاصان (freeze/unfreeze) بتدقيق وسبب؛
+            # تعديله من الحفظ العام يفتح تجميدًا بلا أثر.
+            "is_frozen",
+            "frozen_at",
+            "frozen_reason",
+            "unfrozen_at",
         ]
 
     # بعد الصرف لا تتغير حقول أساس القرض: الأقساط وقيد 1150 (أو الحساب
@@ -782,7 +1000,21 @@ class EmployeeLoanSerializer(ValidatedModelSerializer):
                 raise serializers.ValidationError(
                     "لا تُعدَّل بيانات السلفة المصروفة (الموظف/الأصل/الأقساط/تاريخ الإصدار/الحساب)؛ الأقساط المرحّلة مبنية عليها."
                 )
-        return super().update(instance, validated_data)
+        # قبل الصرف فقط، وعندما يتغير أساس الرصيد فعلًا (الأصل أو تاريخ
+        # الإصدار): تعديل الملاحظات أو غيره لا يعيد الرصيد إلى الأصل بعد
+        # أن خُصم منه قسط. سلفة ملغاة أو مسددة لا يُستعاد رصيدها أبدًا.
+        recompute = (
+            instance.status == EmployeeLoan.Status.ACTIVE
+            and not (instance.disbursed_at or instance.disbursement_transaction_id)
+            and any(name in validated_data for name in ("principal", "issue_date"))
+        )
+        instance = super().update(instance, validated_data)
+        if recompute:
+            issue_date = instance.issue_date
+            balance = Decimal("0") if issue_date is not None and issue_date > clock_today() else instance.principal
+            EmployeeLoan.objects.filter(pk=instance.pk).update(outstanding_balance=balance)
+            instance.outstanding_balance = balance
+        return instance
 
 
 class TaxTableSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -869,7 +1101,10 @@ class PayrollRuleSetSerializer(ValidatedModelSerializer):
 
         if obj.company_id is None:
             return ""
-        return insurance_pack_status(obj.company).get("message", "")
+        status = insurance_pack_status(obj.company)
+        # تنبيهان مختلفان على نفس الشاشة: قواعد قديمة (نسخة/أرقام) وحزمة
+        # انتهت صلاحيتها. كلاهما يعني «الأرقام المستخدمة مش محدَّثة».
+        return status.get("message") or status.get("expiry_message", "")
 
     def validate(self, attrs):
         company = attrs.get("company", getattr(self.instance, "company", None))
@@ -995,6 +1230,13 @@ class PayrollResultSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     employee_code = serializers.CharField(source="employee.code", read_only=True)
     lines = PayrollResultLineSerializer(many=True, read_only=True)
+    # السطر محسوب على حزمة تأمينات منتهية؟ الحساب يكمل، والكشف يقولها.
+    pack_note = serializers.SerializerMethodField()
+
+    def get_pack_note(self, obj):
+        from hr.services import payroll_pack_note
+
+        return payroll_pack_note(obj.cycle) if obj.cycle_id else ""
 
     class Meta:
         model = PayrollResult
@@ -1011,6 +1253,7 @@ class PayrollResultSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "net_pay",
             "company_cost",
             "calculation_snapshot",
+            "pack_note",
             "lines",
         ]
 
@@ -1169,6 +1412,93 @@ class PayrollCycleSerializer(ValidatedModelSerializer):
         return attrs
 
 
+class InsuranceAuthoritySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    class Meta:
+        model = InsuranceAuthority
+        fields = ["id", "company", "name", "code", "is_default", "is_active", "created_at"]
+        read_only_fields = ["company", "created_at"]
+
+
+class InsuranceSettlementPaymentSerializer(serializers.ModelSerializer):
+    """الدفعة تُقرأ فقط: تُنشأ بالسداد وتُلغى بالعكس، لا تُحرَّر يدويًا."""
+
+    class Meta:
+        model = InsuranceSettlementPayment
+        fields = [
+            "id",
+            "settlement",
+            "amount",
+            "payment_date",
+            "treasury_account",
+            "treasury_transaction",
+            "liability_settlement",
+            "reversal_transaction",
+            "cancelled_at",
+            "cancelled_by",
+            "cancel_reason",
+            "note",
+            "created_by",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class InsuranceSettlementSerializer(serializers.ModelSerializer):
+    authority_name = serializers.CharField(source="authority.name", read_only=True)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    remaining_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    payments = InsuranceSettlementPaymentSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = InsuranceSettlement
+        fields = [
+            "id",
+            "company",
+            "authority",
+            "authority_name",
+            "period_key",
+            "period_start",
+            "period_end",
+            "total_employee",
+            "total_employer",
+            "total_amount",
+            "amount_paid",
+            "remaining_amount",
+            "status",
+            "status_display",
+            "treasury_account",
+            "treasury_transaction",
+            "journal_entry",
+            "notes",
+            "settled_at",
+            "cancelled_at",
+            "cancelled_by",
+            "cancel_reason",
+            "created_by",
+            "created_at",
+            "payments",
+        ]
+        read_only_fields = [
+            "company",
+            "period_start",
+            "period_end",
+            "total_employee",
+            "total_employer",
+            "total_amount",
+            "amount_paid",
+            "status",
+            "treasury_account",
+            "treasury_transaction",
+            "journal_entry",
+            "settled_at",
+            "cancelled_at",
+            "cancelled_by",
+            "cancel_reason",
+            "created_by",
+            "created_at",
+        ]
+
+
 class PayrollLiabilitySettlementSerializer(ValidatedModelSerializer):
     class Meta:
         model = PayrollLiabilitySettlement
@@ -1199,15 +1529,66 @@ class PayrollLiabilitySettlementSerializer(ValidatedModelSerializer):
 class LeavePolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     class Meta:
         model = LeavePolicy
-        fields = ["id", "company", "annual_days", "sick_days", "emergency_days"]
-        read_only_fields = ["company"]
+        fields = [
+            "id",
+            "company",
+            "effective_from",
+            "annual_days",
+            "sick_days",
+            "emergency_days",
+            # M-053: تصاعد الاستحقاق السنوي مع الخدمة/السن.
+            "long_service_years",
+            "long_service_annual_days",
+            "long_service_age",
+            # M-057 (HR-13): حقلا الترحيل كانا في النموذج والخدمة وحدهما،
+            # وغائبين عن الـAPI — فترحيل الإجازة كان مستحيل التفعيل من
+            # الشاشة (الافتراضي صفر = لا ترحيل) ويبقى ميزة ميتة.
+            "carryover_max_days",
+            "carryover_start_year",
+            "cap_applies_to_settlement",
+            # بند ١٦: سقف المرضية يُطبَّق عند الاعتماد — والمفتاح من الشاشة.
+            "enforce_sick_cap",
+            # HR-19أ: شرائح أجر الإجازة المرضية (٧٥٪ / ٨٥٪ / بلا أجر).
+            "sick_paid_days_first",
+            "sick_first_rate",
+            "sick_paid_days_second",
+            "sick_second_rate",
+        ]
+        read_only_fields = ["company", "effective_from"]
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
-        for field in ("annual_days", "sick_days", "emergency_days"):
+        for field in (
+            "annual_days",
+            "sick_days",
+            "emergency_days",
+            "long_service_annual_days",
+            "sick_first_rate",
+            "sick_second_rate",
+        ):
             value = attrs.get(field, getattr(self.instance, field, None))
             if value is not None and value < 0:
                 raise serializers.ValidationError({field: "أيام الإجازة في السياسة لا يمكن أن تكون سالبة."})
+        # إجازات-7: نسبة مرضية فوق 100٪ استقطاعها سالب يزيد الصافي.
+        for field in ("sick_first_rate", "sick_second_rate"):
+            value = attrs.get(field, getattr(self.instance, field, None))
+            if value is not None and value > 100:
+                raise serializers.ValidationError({field: "نسبة أجر الإجازة المرضية لا تتجاوز 100٪ من الأجر."})
+        # M-053: استحقاق التصاعد لا يقل عن الاستحقاق الأساسي — سياسة تُخفّض
+        # الاستحقاق بعد عشر سنوات خدمة ليست تصاعدًا بل خطأ إدخال.
+        # HR-13: سقف الترحيل لا يكون سالبًا، وسنة البداية داخل نطاق معقول.
+        carryover = attrs.get("carryover_max_days", getattr(self.instance, "carryover_max_days", None))
+        if carryover is not None and carryover < 0:
+            raise serializers.ValidationError({"carryover_max_days": "سقف الترحيل لا يكون سالبًا."})
+        start_year = attrs.get("carryover_start_year", getattr(self.instance, "carryover_start_year", None))
+        if start_year is not None and not (2000 <= start_year <= 2100):
+            raise serializers.ValidationError({"carryover_start_year": "سنة بدء الترحيل غير منطقية."})
+        base = attrs.get("annual_days", getattr(self.instance, "annual_days", None))
+        higher = attrs.get("long_service_annual_days", getattr(self.instance, "long_service_annual_days", None))
+        if base is not None and higher is not None and higher < base:
+            raise serializers.ValidationError(
+                {"long_service_annual_days": "الاستحقاق بعد سنوات الخدمة لا يقل عن الاستحقاق السنوي الأساسي."}
+            )
         return attrs
 
 
@@ -1230,6 +1611,50 @@ class EmployeeBonusSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         employee = attrs.get("employee", getattr(self.instance, "employee", None))
         if company and employee and employee.company_id != company.id:
             raise serializers.ValidationError("الموظف يجب أن يتبع نفس الشركة.")
+        return attrs
+
+
+class DeductionRuleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    component_code = serializers.CharField(source="component.code", read_only=True)
+    component_name = serializers.CharField(source="component.name_ar", read_only=True)
+
+    class Meta:
+        model = DeductionRule
+        fields = [
+            "id",
+            "company",
+            "component",
+            "component_code",
+            "component_name",
+            "name_ar",
+            "source",
+            "method",
+            "value",
+            "is_system",
+            "insured_only",
+            "contract_type",
+            "department",
+            "grade",
+            "position",
+            "branch",
+            "is_active",
+        ]
+        read_only_fields = ["company"]
+
+    def validate(self, attrs):
+        component = attrs.get("component") or getattr(self.instance, "component", None)
+        if component is not None and component.kind != PayrollComponent.Kind.DEDUCTION:
+            raise serializers.ValidationError({"component": "قاعدة الاستقطاع تُبنى على بند من نوع «استقطاع موظف» فقط."})
+        source = attrs.get("source", getattr(self.instance, "source", "manual"))
+        is_system = attrs.get("is_system", getattr(self.instance, "is_system", False))
+        if is_system and source != "auto":
+            raise serializers.ValidationError({"source": "القاعدة النظامية تلقائية بالضرورة."})
+        # القاعدة النظامية لا تُوقف: تأمينات/ضريبة/قسط سلفة تُحسب دايمًا، وإيقافها
+        # يخرّب حسابًا قانونيًا. الإيقاف يخص القواعد اليدوية وحدها.
+        if is_system and attrs.get("is_active") is False:
+            raise serializers.ValidationError(
+                {"is_active": "القاعدة النظامية لا تُوقف — التأمينات والضريبة وقسط السلفة تُحسب دائمًا."}
+            )
         return attrs
 
 
@@ -1355,8 +1780,10 @@ class RecruitmentInterviewSerializer(ValidatedModelSerializer):
         read_only_fields = ["created_at"]
 
 
-class RecruitmentOfferSerializer(ValidatedModelSerializer):
+class RecruitmentOfferSerializer(PayrollFieldsHiddenMixin, ValidatedModelSerializer):
     candidate_name = serializers.CharField(source="candidate.full_name", read_only=True)
+    # الراتب المعروض للمرشح رقم أجر: يُعرض لمشاهدي المرتبات وحدهم.
+    PAYROLL_ONLY_FIELDS = ("salary",)
 
     class Meta:
         model = RecruitmentOffer
@@ -1397,8 +1824,65 @@ class SalaryIncreaseLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         read_only_fields = fields
 
 
+class ComponentApplicationSerializer(serializers.ModelSerializer):
+    """مستند تطبيق بند: البند والشهر والعدد والإجمالي والمستبعدين."""
+
+    component_name = serializers.CharField(source="component.name_ar", read_only=True)
+    component_kind = serializers.CharField(source="component.kind", read_only=True)
+    period_label = serializers.CharField(read_only=True)
+    created_by_name = serializers.CharField(source="created_by.full_name_ar", read_only=True, default="")
+
+    class Meta:
+        model = ComponentApplication
+        fields = [
+            "id",
+            "component",
+            "component_name",
+            "component_kind",
+            "year",
+            "month",
+            "period_label",
+            "mode",
+            "value",
+            "scope",
+            "department",
+            "grade",
+            "position",
+            "branch",
+            "contract_type",
+            "effective_from",
+            "effective_to",
+            "payout_mode",
+            "status",
+            "payment_transaction",
+            "payment_reversal_transaction",
+            "paid_at",
+            "applied_count",
+            "total_amount",
+            "tax_amount",
+            "net_amount",
+            "tax_journal",
+            "rows",
+            "skipped",
+            "created_by",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class SalaryIncreaseSkipSerializer(serializers.ModelSerializer):
+    """موظف استُثني من التطبيق: الاسم والكود لقطة وقت التطبيق."""
+
+    class Meta:
+        model = SalaryIncreaseSkip
+        fields = ["id", "decision", "employee", "code", "name", "reason"]
+        read_only_fields = fields
+
+
 class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
     lines = SalaryIncreaseLineSerializer(many=True, read_only=True)
+    skips = SalaryIncreaseSkipSerializer(many=True, read_only=True)
     effective_date = serializers.DateField(read_only=True)
 
     class Meta:
@@ -1410,8 +1894,13 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "increase_type",
             "value",
             "scope",
+            "apply_mode",
+            "component_name",
             "contract_type",
             "department",
+            "grade",
+            "position",
+            "branch",
             "employees",
             "excluded_employees",
             "effective_year",
@@ -1424,6 +1913,7 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "applied_by",
             "applied_at",
             "lines",
+            "skips",
             "created_at",
         ]
         read_only_fields = [
@@ -1448,6 +1938,14 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             raise serializers.ValidationError("قرار الزيادة لا يُعدَّل بعد اعتماده.")
         if company:
             self._validate_contract_type(attrs, company)
+        apply_mode = attrs.get("apply_mode", getattr(self.instance, "apply_mode", "merge_basic"))
+        name = (attrs.get("component_name") or getattr(self.instance, "component_name", "") or "").strip()
+        if apply_mode == "standalone" and not name:
+            raise serializers.ValidationError(
+                {"component_name": "اختر بند مستقل واكتب اسمه، أو اجعل التطبيق على الأساسي."}
+            )
+        if apply_mode == "merge_basic" and name:
+            attrs["component_name"] = ""
         return attrs
 
     def _validate_contract_type(self, attrs, company):
@@ -1490,8 +1988,26 @@ class SalaryIncreasePreviewSerializer(SalaryIncreaseDecisionSerializer):
 class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
     employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
     employee_code = serializers.CharField(source="employee.code", read_only=True)
+    # HR-14: «المتاح للاستخدام» (بعد سقف الترحيل) بجانب «المدفوع» —
+    # الرقمان قد يختلفان، والفرق مقصود ومعروض لا مخفي.
+    available_leave_days = serializers.SerializerMethodField()
+
+    def get_available_leave_days(self, obj):
+        from .services import eos_settlement_snapshot
+
+        try:
+            snapshot = eos_settlement_snapshot(
+                obj.employee,
+                termination_date=obj.termination_date,
+                reason=obj.reason,
+                unused_leave_days=obj.unused_leave_days,
+            )
+        except Exception:  # لقطة للعرض فقط: فشلها لا يُسقط المستند
+            return None
+        return str(snapshot["available_leave_days"])
+
     # HR-02: تغيير أي مدخل للمبلغ يعيد احتسابه من الخدمة نفسها.
-    RECALC_FIELDS = ("employee", "termination_date", "reason", "unused_leave_days")
+    RECALC_FIELDS = ("employee", "termination_date", "reason", "article_85_basis", "unused_leave_days")
 
     class Meta:
         model = EndOfServiceSettlement
@@ -1503,14 +2019,17 @@ class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
             "employee_code",
             "termination_date",
             "reason",
+            "article_85_basis",
             "status",
             "years_of_service",
             "months_due",
             "salary_snapshot",
             "eos_amount",
             "unused_leave_days",
+            "available_leave_days",
             "unused_leave_amount",
             "loan_deduction",
+            "loan_carryover",
             "net_amount",
             "expense_account",
             "journal_entry",
@@ -1532,6 +2051,7 @@ class EndOfServiceSettlementSerializer(ValidatedModelSerializer):
             "eos_amount",
             "unused_leave_amount",
             "loan_deduction",
+            "loan_carryover",
             "net_amount",
             "journal_entry",
             "reversal_journal_entry",
@@ -1711,7 +2231,17 @@ class BusinessTripSerializer(ValidatedModelSerializer):
         return attrs
 
 
-class EmployeeFamilyMemberSerializer(_CompanyEmployeeValidatedSerializer):
+class EmployeeFamilyMemberSerializer(PayrollFieldsHiddenMixin, _CompanyEmployeeValidatedSerializer):
+    # الرقم القومي لفرادى الأسرة بيانات هوية شخصية: لا يُعرض ولا يُكتب بلا
+    # صلاحية مشاهدة المرتبات، مثل رقم الموظف نفسه (قرار مراجعة 18/12).
+    PAYROLL_ONLY_FIELDS = ("national_id",)
+    PAYROLL_WRITE_FIELDS = ("national_id",)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        self.assert_payroll_writable(attrs, self.instance)
+        return attrs
+
     class Meta:
         model = EmployeeFamilyMember
         fields = [
@@ -1728,7 +2258,10 @@ class EmployeeFamilyMemberSerializer(_CompanyEmployeeValidatedSerializer):
         read_only_fields = ["created_at"]
 
 
-class EmployeeInsuranceEventSerializer(_CompanyEmployeeValidatedSerializer):
+class EmployeeInsuranceEventSerializer(PayrollFieldsHiddenMixin, _CompanyEmployeeValidatedSerializer):
+    # لقطة أجر التأمين رقم أجر: تُعرض لمشاهدي المرتبات وحدهم.
+    PAYROLL_ONLY_FIELDS = ("insurance_wage_snapshot",)
+
     class Meta:
         model = EmployeeInsuranceEvent
         fields = [

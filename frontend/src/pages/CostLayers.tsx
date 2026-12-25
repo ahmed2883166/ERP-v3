@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../api";
 import { useAuth } from "../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { fmtDateDMY } from "../dates";
@@ -177,55 +177,61 @@ export function CostLayersPage() {
                 <strong>{fmtMoney((totalValueCents / 100).toFixed(2))}</strong>
               </div>
             </div>
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>المنتج</th>
-                    <th>المخزن</th>
-                    <th>الفرع</th>
-                    <th className="num">الكمية المتبقية</th>
-                    <th className="num">تكلفة الوحدة</th>
-                    <th className="num">القيمة</th>
-                    <th style={{ minWidth: "10rem" }}>المصدر</th>
-                    <th>تاريخ الإنشاء</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {layers.map((layer) => (
-                    <tr key={layer.id}>
-                      <td>{layer.product_name || "—"}</td>
-                      <td>{layer.warehouse_name || "—"}</td>
-                      <td>{layer.branch_name || "—"}</td>
-                      <td className="num">
-                        {Number(layer.quantity).toFixed(3)}
-                      </td>
-                      <td className="num">
-                        {Number(layer.unit_cost).toFixed(4)}
-                      </td>
-                      <td className="num">
-                        {fmtMoney((layerValueCents(layer) / 100).toFixed(2))}
-                      </td>
-                      <td>
-                        {layer.source_id ? (
-                          <>
-                            <div className="nowrap">{layer.source_id}</div>
-                            {layer.source_type && (
-                              <div className="muted">
-                                {sourceLabel(layer.source_type)}
-                              </div>
-                            )}
-                          </>
-                        ) : (
-                          "—"
+            <DataTable<CostLayer>
+              rows={layers}
+              rowKey={(layer) => layer.id}
+              columns={[
+                {
+                  // «المخزن» و«الفرع» نزلوا سطرًا ثانويًا تحت اسم المنتج:
+                  // عمودان كانا يخرجان الجدول عن الحاوية عند 1024.
+                  key: "product",
+                  header: "المنتج",
+                  emphasis: "name",
+                  render: (layer) => layer.product_name || "—",
+                  secondary: (layer) =>
+                    [layer.warehouse_name, layer.branch_name].filter(Boolean).join(" · ") || "—",
+                },
+                {
+                  key: "quantity",
+                  header: "الكمية المتبقية",
+                  numeric: true,
+                  render: (layer) => Number(layer.quantity).toFixed(3),
+                },
+                {
+                  key: "unit_cost",
+                  header: "تكلفة الوحدة",
+                  numeric: true,
+                  render: (layer) => Number(layer.unit_cost).toFixed(4),
+                },
+                {
+                  key: "value",
+                  header: "القيمة",
+                  numeric: true,
+                  render: (layer) => fmtMoney((layerValueCents(layer) / 100).toFixed(2)),
+                },
+                {
+                  key: "source",
+                  header: "المصدر",
+                  render: (layer) =>
+                    layer.source_id ? (
+                      <>
+                        <div className="nowrap">{layer.source_id}</div>
+                        {layer.source_type && (
+                          <div className="muted">{sourceLabel(layer.source_type)}</div>
                         )}
-                      </td>
-                      <td className="nowrap">{layerDate(layer)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      </>
+                    ) : (
+                      "—"
+                    ),
+                },
+                {
+                  key: "created_at",
+                  header: "تاريخ الإنشاء",
+                  date: true,
+                  render: (layer) => layerDate(layer),
+                },
+              ]}
+            />
           </>
         )}
       </Card>

@@ -155,7 +155,11 @@ describe("قوائم الموارد البشرية على معيار التنا�
     await waitFor(() => expect(screen.getByText("منى إبراهيم عبد الله")).toBeInTheDocument());
     const table = screen.getByRole("table");
     expect(within(table).getByText("قيد المراجعة")).toHaveClass("badge");
-    expect(within(table).getByText("5")).toHaveClass("num");
+    // الأيام نزلت سطر التفاصيل تحت الصف (٦ أعمدة في الصف الأساسي)،
+    // والتفاصيل بقت عند الطلب: زر «التفاصيل» في منيو الصف بيفتحها.
+    fireEvent.click(screen.getByTitle("إجراءات أخرى"));
+    fireEvent.click(screen.getByRole("button", { name: "التفاصيل" }));
+    expect(screen.getByText(/الأيام:/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "اعتماد" })).toBeInTheDocument();
     expect(screen.getByTitle("إجراءات أخرى")).toBeInTheDocument();
   });
@@ -165,7 +169,7 @@ describe("قوائم الموارد البشرية على معيار التنا�
     await waitFor(() => expect(screen.getByText("LN-2026-004")).toBeInTheDocument());
     const table = screen.getByRole("table");
     expect(table.className).not.toMatch(/\bdense\b/);
-    expect(screen.getAllByRole("columnheader")).toHaveLength(8);
+    expect(screen.getAllByRole("columnheader")).toHaveLength(6);
     expect(screen.getByRole("columnheader", { name: "إجراءات" })).toBeInTheDocument();
     expect(within(table).getByText("نشطة")).toHaveClass("badge");
   });
@@ -174,6 +178,9 @@ describe("قوائم الموارد البشرية على معيار التنا�
     renderPage(<SalaryIncreasesPage />);
     await waitFor(() => expect(screen.getByText("زيادة سنوية يناير 2027")).toBeInTheDocument());
     expect(within(screen.getByRole("table")).getByText("مسودة")).toHaveClass("badge");
+    fireEvent.click(screen.getByTitle("إجراءات أخرى"));
+    // صف التفاصيل عند الطلب: «التفاصيل» بتفتحه، وبعدها «الأسطر» بتعرض البنود.
+    fireEvent.click(await screen.findByRole("button", { name: "التفاصيل" }));
     fireEvent.click(screen.getByTitle("إجراءات أخرى"));
     fireEvent.click(await screen.findByRole("button", { name: "الأسطر (1)" }));
     expect(screen.getByText(/18,000\.00/)).toBeInTheDocument();

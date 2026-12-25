@@ -30,6 +30,7 @@ const MENUS: MenuItem[] = [
   menu("restaurant", "/restaurant/orders", "طلبات المطعم"),
   menu("partners", "/partners", "الشركاء"),
   menu("reports", "/reports/income-statement", "قائمة الدخل"),
+  menu("reports", "/accounting/trial-balance", "ميزان المراجعة"),
   menu("alerts", "/alerts", "مركز التنبيهات"),
   menu("audit", "/audit-log", "سجل التدقيق"),
   menu("backup", "/backup", "النسخ الاحتياطي"),
@@ -56,6 +57,17 @@ describe("تجميع القائمة الجانبية", () => {
     expect(rolesMenu).toBeTruthy();
     expect(isMenuVisible(rolesMenu!, (permission) => permission === "permissions:view")).toBe(false);
     expect(isMenuVisible(rolesMenu!, (permission) => permission === "permissions:manage")).toBe(true);
+  });
+
+  it("ميزان المراجعة تحت القوائم المالية وبصلاحية التقارير فقط", () => {
+    const item = MENUS.find((entry) => entry.path === "/accounting/trial-balance");
+    expect(item).toBeTruthy();
+    const groups = groupMenus(MENUS);
+    const group = groups.find((entry) => entry.key === "partners");
+    const reports = group?.children?.find((entry) => entry.key === "reports");
+    expect(reports?.items).toContain(item);
+    expect(isMenuVisible(item!, (permission) => permission === "reports:view")).toBe(true);
+    expect(isMenuVisible(item!, (permission) => permission === "accounting:view")).toBe(false);
   });
 
   it("لا يترك أي بند نشط في قسم «أخرى»", () => {

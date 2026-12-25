@@ -10,7 +10,9 @@ import {
   type SubcontractorCertificate,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { StatusPill, today, useContractingLookups, useRowFilter } from "./shared";
 import { DateInput } from "../../components/DateInput";
@@ -40,7 +42,10 @@ export default function CertificatesPage() {
   const [contract, setContract] = useState("");
   const [certificateDate, setCertificateDate] = useState(today());
   const [amount, setAmount] = useState("");
+  const [taxRate, setTaxRate] = useState("");
+  const [withholdingRate, setWithholdingRate] = useState("");
   const [notes, setNotes] = useState("");
+  const [lineQty, setLineQty] = useState<Record<number, string>>({});
 
   const list = useLoad<SubcontractorCertificate[]>(
     () => contractingApi.certificates.list(companyId ?? 0),
@@ -54,12 +59,36 @@ export default function CertificatesPage() {
 
   const activeContracts = (subContracts.data ?? []).filter((c) => c.status === "ACTIVE");
   const selectedContract = activeContracts.find((c) => String(c.id) === contract);
+  // عقد مقاول الباطن ببنود: الشهادة تُعتمد ببنود مربوطة ببنود العقد لا
+  // بمبلغ إجمالي — فالكميات تُدخل هنا والمبلغ يُحسب منها.
+  // بنود العقد بمفتاح رقمي (id اختياري في نوع الـAPI): البنود بلا معرّف
+  // لا يمكن إدخال كمية لها، فتُستبعد.
+  const contractLines = (selectedContract?.lines ?? [])
+    .map((line) => ({ ...line, id: line.id ?? 0 }))
+    .filter((line) => line.id > 0);
+  const hasLines = contractLines.length > 0;
+  const lineTotal = contractLines.reduce(
+    (sum, line) => sum + Number(lineQty[line.id] || 0) * Number(line.unit_price || 0),
+    0,
+  );
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
     if (!contract) return setFormError("اختر عقد مقاول الباطن.");
-    const value = Number(amount);
+    const payloadLines = hasLines
+      ? contractLines
+          .filter((line) => Number(lineQty[line.id] || 0) > 0)
+          .map((line) => ({
+            contract_line: line.id,
+            description: line.description,
+            quantity: Number(lineQty[line.id]),
+            unit_price: Number(line.unit_price || 0),
+          }))
+      : [];
+    if (hasLines && payloadLines.length === 0)
+      return setFormError("أدخل الكمية المعتمدة في بند واحد على الأقل من بنود العقد.");
+    const value = hasLines ? lineTotal : Number(amount);
     if (!Number.isFinite(value) || value <= 0)
       return setFormError("قيمة الأعمال المعتمدة يجب أن تكون أكبر من صفر.");
     setFormError(null);
@@ -70,13 +99,19 @@ export default function CertificatesPage() {
         contract: Number(contract),
         certificate_date: certificateDate,
         amount: value,
+        tax_rate: taxRate ? Number(taxRate) : 0,
+        withholding_rate: withholdingRate ? Number(withholdingRate) : 0,
         notes: notes.trim(),
+        ...(hasLines ? { lines: payloadLines } : {}),
       };
       await contractingApi.certificates.create(payload);
       setContract("");
       setCertificateDate(today());
       setAmount("");
+      setTaxRate("");
+      setWithholdingRate("");
       setNotes("");
+      setLineQty({});
       await refresh();
       navigate("/contracting/sub-certificates");
     } catch (err) {
@@ -152,18 +187,81 @@ export default function CertificatesPage() {
                   type="number"
                   min="0"
                   step="0.01"
-                  value={amount}
+                  value={hasLines ? lineTotal : amount}
                   onChange={(e) => setAmount(e.target.value)}
+                  readOnly={hasLines}
                   required
                 />
                 {selectedContract && (
                   <small className="muted">
                     قيمة العقد: {fmtMoney(Number(selectedContract.amount))} — محجوز الضمان{" "}
                     {selectedContract.retention_rate}%
+                    {hasLines ? " — القيمة محسوبة من كميات بنود العقد" : ""}
                   </small>
                 )}
               </label>
+              <label className="field">
+                <span>نسبة ضريبة القيمة المضافة %</span>
+                <input type="number" min="0" max="100" step="0.01" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} />
+              </label>
+              <label className="field">
+                <span>نسبة الخصم من المنبع %</span>
+                <input type="number" min="0" max="100" step="0.01" value={withholdingRate} onChange={(e) => setWithholdingRate(e.target.value)} />
+              </label>
             </div>
+            {hasLines && (
+              <div className="table-wrap">
+                <DataTable
+                  columns={[
+                    { key: "c1", header: "بند العقد", render: (line) => line.description },
+                    { key: "c2", header: "الوحدة", render: (line) => line.unit },
+                    {
+                      key: "c3",
+                      header: "كمية العقد",
+                      numeric: true,
+                      className: "nowrap",
+                      render: (line) => line.quantity,
+                    },
+                    {
+                      key: "c4",
+                      header: "سعر الوحدة",
+                      numeric: true,
+                      className: "nowrap",
+                      render: (line) => fmtMoney(Number(line.unit_price || 0)),
+                    },
+                    {
+                      key: "c5",
+                      header: "الكمية المعتمدة",
+                      render: (line) => (
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.001"
+                          value={lineQty[line.id] ?? ""}
+                          onChange={(e) =>
+                            setLineQty((prev) => ({ ...prev, [line.id]: e.target.value }))
+                          }
+                          aria-label={`الكمية المعتمدة من بند ${line.description}`}
+                        />
+                      ),
+                    },
+                    {
+                      key: "c6",
+                      header: "القيمة",
+                      numeric: true,
+                      className: "nowrap",
+                      render: (line) => fmtMoney(Number(lineQty[line.id] || 0) * Number(line.unit_price || 0)),
+                    },
+                  ]}
+                  rows={contractLines}
+                  rowKey={(line) => line.id}
+  tableClassName="table--mobile-cards"
+/>
+                <p className="muted small">
+                  بنود الشهادة تُربط ببنود العقد، والاعتماد يرفض تجاوز الكمية المتعاقد عليها في أي بند.
+                </p>
+              </div>
+            )}
             <label className="field">
               <span>ملاحظات</span>
               <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
@@ -208,51 +306,60 @@ export default function CertificatesPage() {
               title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد شهادات بعد."}
             />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الرقم</th>
-                    <th>التاريخ</th>
-                    <th>العقد</th>
-                    <th>القيمة</th>
-                    <th>محجوز الضمان</th>
-                    <th>الحالة</th>
-                    <th>إجراءات</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtered.map((c) => (
-                    <tr key={c.id}>
-                      <td>{c.number || c.id}</td>
-                      <td className="nowrap">{fmtDateDMY(c.certificate_date)}</td>
-                      <td>{c.contract_number ?? "—"}</td>
-                      <td className="num nowrap">{fmtMoney(Number(c.amount))}</td>
-                      <td className="num nowrap">{fmtMoney(Number(c.retention_amount ?? 0))}</td>
-                      <td>
-                        <StatusPill status={c.status} labels={CERT_STATUS_AR} />
-                      </td>
-                      <td className="row-actions">
-                        <RowActions
-                          primary={
-                            canApprove && c.status === "DRAFT" ? (
-                              <Button variant="outline-primary" size="sm" type="button" disabled={busyId === c.id} onClick={() => void approve(c)}
-                              >
-                                {busyId === c.id ? "جارٍ…" : "اعتماد"}
-                              </Button>
-                            ) : null
-                          }
-                        >
-                          {/* المستخلص يُطبع في كل حالاته — كان الخادم يبني
-                              مستند subcontractor_certificate بلا أي زر في الواجهة. */}
-                          <PrintDocumentButton docType="subcontractor_certificate" id={c.id} />
-                        </RowActions>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الرقم", render: (c) => c.number || c.id },
+                {
+                  key: "c2",
+                  header: "التاريخ",
+                  className: "nowrap",
+                  render: (c) => fmtDateDMY(c.certificate_date),
+                },
+                { key: "c3", header: "العقد", render: (c) => c.contract_number ?? "—" },
+                {
+                  key: "c4",
+                  header: "القيمة",
+                  numeric: true,
+                  className: "nowrap",
+                  render: (c) => fmtMoney(Number(c.amount)),
+                },
+                {
+                  key: "c5",
+                  header: "محجوز الضمان",
+                  numeric: true,
+                  className: "nowrap",
+                  render: (c) => fmtMoney(Number(c.retention_amount ?? 0)),
+                },
+                {
+                  key: "c6",
+                  header: "الحالة",
+                  render: (c) => <StatusPill status={c.status} labels={CERT_STATUS_AR} />,
+                },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (c) => (
+                    <RowActions
+                      primary={
+                        canApprove && c.status === "DRAFT" ? (
+                          <Button variant="outline-primary" size="sm" type="button" disabled={busyId === c.id} onClick={() => void approve(c)}
+                          >
+                            {busyId === c.id ? "جارٍ…" : "اعتماد"}
+                          </Button>
+                        ) : null
+                      }
+                    >
+                      {/* المستخلص يُطبع في كل حالاته — كان الخادم يبني
+                          مستند subcontractor_certificate بلا أي زر في الواجهة. */}
+                      <PrintDocumentButton docType="subcontractor_certificate" id={c.id} />
+                    </RowActions>
+                  ),
+                },
+              ]}
+              rows={filtered}
+              rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
+/>
           )}
         </Card>
       )}

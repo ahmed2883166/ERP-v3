@@ -32,6 +32,9 @@ interface OpeningStatus {
   branch_id?: number | null;
   entries?: { branch_id: number | null; branch_name: string | null; journal_number: string }[];
   excluded_codes: string[];
+  /** فحص السنة المالية للتاريخ المختار — null/غائب = الخادم القديم. */
+  period_open?: boolean | null;
+  period_name?: string | null;
   covered: {
     customers_opening: string;
     suppliers_opening: string;
@@ -80,9 +83,9 @@ export function OpeningEntryPage() {
   const status = useLoad<OpeningStatus | null>(
     async () =>
       scope === null ? null : apiGet<OpeningStatus>(
-        `/accounting/opening-entry/?company=${companyId}&branch=${scope === "" ? "company" : scope}`,
+        `/accounting/opening-entry/?company=${companyId}&branch=${scope === "" ? "company" : scope}&date=${entryDate}`,
       ),
-    [companyId, refreshKey, scope],
+    [companyId, refreshKey, scope, entryDate],
   );
   const accounts = useLoad<Account[]>(
     async () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
@@ -111,6 +114,27 @@ export function OpeningEntryPage() {
     return { debit, credit, diff: debit - credit };
   }, [amounts, rows]);
 
+  // تغيير النطاق (فرع ↔ شركة) كان يُبقي المبالغ المكتوبة كما هي، فتُرحَّل
+  // أرصدة كُتبت لفرع على نطاق آخر بلا أي تحذير. المبالغ تُمسح مع تأكيد
+  // صريح إن كان فيها شيء.
+  const changeScope = (next: string) => {
+    if (next === (scope ?? "")) return;
+    const hasAmounts = Object.values(amounts).some(
+      (v) => Number(v.debit || 0) !== 0 || Number(v.credit || 0) !== 0,
+    );
+    if (
+      hasAmounts &&
+      !window.confirm(
+        "تغيير نطاق القيد يمسح المبالغ المكتوبة — المبالغ تُرحَّل على النطاق المعروض فقط. أكمل؟",
+      )
+    )
+      return;
+    setAmounts({});
+    setError(null);
+    setNote(null);
+    setScope(next);
+  };
+
   const setAmount = (code: string, side: "debit" | "credit", value: string) => {
     setAmounts((a) => ({
       ...a,
@@ -121,6 +145,9 @@ export function OpeningEntryPage() {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!canPost || scope === null) return;
+    // الشبكة الخلفية تبقى في الخادم (يرفض بـ400)؛ هنا نمنع الإرسال المحكوم
+    // بالفشل ونقول السبب قبل الضغط.
+    if (status.data?.period_open === false) return;
     setError(null);
     setNote(null);
     const lines: { account: string; debit: string; credit: string }[] = [];
@@ -227,7 +254,11 @@ export function OpeningEntryPage() {
               <div className="form-grid">
                 <label className="field">
                   <span>نطاق القيد</span>
-                  <select value={scope ?? ""} onChange={(e) => setScope(e.target.value)} disabled={!canPost || !companyWide}>
+                  <select
+                    value={scope ?? ""}
+                    onChange={(e) => changeScope(e.target.value)}
+                    disabled={!canPost || !companyWide}
+                  >
                     {companyWide && <option value="">قيد الشركة (بلا فرع) — أصول والتزامات مشتركة</option>}
                     {(branches.data ?? []).filter((b) => companyWide || String(b.id) === userBranch).map((b) => (
                       <option key={b.id} value={String(b.id)}>
@@ -303,8 +334,19 @@ export function OpeningEntryPage() {
               </div>
               {error && <ErrorBox message={error} />}
               {note && <div className="success-box">{note}</div>}
+              {status.data?.period_open === false && (
+                <p style={{ color: "var(--danger)" }}>
+                  السنة المالية مقفولة
+                  {status.data?.period_name ? ` (${status.data.period_name})` : ""} — اختر
+                  تاريخًا في فترة مفتوحة، أو افتح السنة من شاشة السنوات المالية.
+                </p>
+              )}
               <div className="form-actions">
-                <Button variant="primary" type="submit" disabled={!canPost || saving}>
+                <Button
+                  variant="primary"
+                  type="submit"
+                  disabled={!canPost || saving || status.data?.period_open === false}
+                >
                   {saving ? "جارٍ الترحيل…" : "ترحيل القيد الافتتاحي"}
                 </Button>
               </div>

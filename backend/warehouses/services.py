@@ -19,6 +19,7 @@ from audit.services import log_action, log_model_change
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 
 from .models import StorageLocation, Warehouse, WarehouseTransfer
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 DEFAULT_CODE = "MAIN"
@@ -37,6 +38,11 @@ def get_default_warehouse(company, branch):
 
 def ensure_default_warehouse(company, branch):
     """إنشاء/إرجاع المخزن الافتراضي للفرع (كود MAIN).
+
+    الكود فريد داخل الفرع لا داخل الشركة (قيد المخزن صار
+    company+branch+code): فرع ثانٍ له مخزنه الافتراضي MAIN بلا
+    IntegrityError — كان القيد (company, code) يُسقط تهيئة مخزن أي
+    فرع ثانٍ بخطأ قاعدة بيانات خام.
 
     يُستدعى عند أول حركة مخزون بلا مخزن محدد، وعند ترحيل البيانات
     القديمة — فلا فرع بلا مخزن افتراضي بعد أول استخدام للمخزون.
@@ -203,18 +209,27 @@ def _adopt_legacy_stock(company, branch, warehouse):
             )
             continue
         before_quantity = legacy.quantity
-        before_average = target.average_cost
+        # متوسط الصفين «الفعلي» لا الخام: رصيد قديم غير مهيأ قيمته سعر
+        # الشراء (_avg_unit_cost)، وقراءته صفرًا كانت تمحو قيمة المخزون
+        # عند الدمج (٢٠٠٠ تصير ١٠٠٠) بلا أي قيد.
+        from retail.costing import _avg_unit_cost
+
+        before_average = _avg_unit_cost(target, target.product)
+        legacy_average = _avg_unit_cost(legacy, legacy.product)
         total_qty = target.quantity + legacy.quantity
         if total_qty > 0:
             target.average_cost = (
-                (target.quantity * target.average_cost + legacy.quantity * legacy.average_cost) / total_qty
+                (target.quantity * before_average + legacy.quantity * legacy_average) / total_qty
             ).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         target.quantity = total_qty
         # علامة «المتوسط مهيأ» تنتقل مع الدمج: صفر مهيأ (مخزون خُفّض إلى
         # الصفر) ليس «غير مهيأ» — بلا نقلها يعود _avg_unit_cost() لسعر
         # الشراء بدل الصفر فتُقرأ تكلفة مخزون غير صحيحة. نفس أسلوب مسار
         # الدمج في هجرة 0028: any(row.average_cost_initialized ...).
-        target.average_cost_initialized = target.average_cost_initialized or legacy.average_cost_initialized
+        # العلم ينتقل مع الدمج ولا يُخترع: مهيّأ لو **أحد الطرفين** مهيّأ.
+        # ضبطه True دائمًا كان يعلّم مخزونًا لم يُستلم قط أنه محسوب المتوسط،
+        # فيتوقف المحرك عن الرجوع لسعر الشراء بلا أي استلام يبرر ذلك.
+        target.average_cost_initialized = bool(target.average_cost_initialized or legacy.average_cost_initialized)
         target.save(update_fields=["quantity", "average_cost", "average_cost_initialized"])
         _log_legacy_adoption(
             company=company,
@@ -320,19 +335,38 @@ def location_balance(*, company, warehouse, location, product) -> Decimal:
 
 
 def warehouse_stock_summary(*, company, warehouse):
-    """أرصدة مخزن: منتج + كمية + متوسط تكلفة + قيمة (من محرك التكلفة)."""
-    from retail.costing import stock_value
+    """أرصدة مخزن: منتج + كمية + متوسط تكلفة + قيمة (من محرك التكلفة).
+
+    بند ٢٠٦: الصف بيحمل كمان قيمة طبقاته والفرق بينها وبين قيمته الدفترية
+    وحالته (``book_value_state``)، والتقرير بيعدّ الحالات: قيمة موجبة تحت
+    الطبقات، وأصنافًا غير مُقيَّمة (كمية بلا قيمة وبلا طبقات). الحالة كانت
+    موجودة في القاعدة ولا تظهر في أي مخرج، فتُقرأ كأن كل شيء سليم.
+    """
+    from retail.costing import book_value_states, stock_values_for_rows
     from retail.models import Stock
 
-    rows = []
-    for stock in (
+    stocks = list(
         Stock.objects.filter(
             company=company,
             warehouse=warehouse,
         )
         .select_related("product")
         .order_by("product__name")
-    ):
+    )
+    # قيمة كل صف باستعلام مجمّع واحد بدل استعلامين لكل صنف (N+1): شاشة
+    # مخزن فيه مئات الأصناف كانت تفتح مئات الاستعلامات.
+    values = stock_values_for_rows(company=company, stocks=stocks)
+    states = book_value_states(company=company, stocks=stocks)
+    rows = []
+    below_layers = 0
+    unvalued = 0
+    for stock in stocks:
+        state = states.get(stock.pk) or {}
+        label = state.get("state", "OK")
+        if label == "BELOW_LAYERS":
+            below_layers += 1
+        elif label == "UNVALUED":
+            unvalued += 1
         rows.append(
             {
                 "product_id": stock.product_id,
@@ -342,10 +376,18 @@ def warehouse_stock_summary(*, company, warehouse):
                 "warehouse_code": warehouse.code,
                 "quantity": str(stock.quantity),
                 "average_cost": str(stock.average_cost),
-                "value": str(stock_value(company, warehouse.branch, stock.product, warehouse=warehouse)),
+                "value": str(values.get(stock.pk, Decimal("0"))),
+                "book_value": str(state.get("book_value", Decimal("0"))),
+                "layers_value": str(state.get("layers_value", Decimal("0"))),
+                "book_value_gap": str(state.get("gap", Decimal("0"))),
+                "book_value_state": label,
             }
         )
-    return rows
+    return {
+        "rows": rows,
+        "below_layers_count": below_layers,
+        "unvalued_count": unvalued,
+    }
 
 
 def _add_batch_quantity(batch, quantity, unit_cost):
@@ -414,7 +456,9 @@ def _reversal_unit_cost(*, transfer, line, reversal_source, reversal_line_costs,
 
 
 @transaction.atomic
-def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> WarehouseTransfer:
+def post_warehouse_transfer(
+    transfer: WarehouseTransfer, *, created_by=None, reversal_lines=None, _legacy_transit_reversal_of=None
+) -> WarehouseTransfer:
     """ترحيل تحويل مخازن: نقل الكمية والتكلفة بين المخزنين.
 
     - مخزنان في نفس الفرع: إجمالي الفرع لا يتغير؛ الطبقات والأرصدة
@@ -432,9 +476,28 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
         raise ValueError("لا يمكن ترحيل تحويل ليس مسودة.")
     if transfer.from_warehouse_id == transfer.to_warehouse_id:
         raise ValueError("مخزن المصدر والوجهة هما نفس المخزن.")
+    # المخزن العابر مخصص للبضاعة في الطريق بين مخزنين (تحويل شحن/استلام)؛
+    # تحويل مخازن إليه أو منه يحبس الكمية في العابر بلا مسار استلام.
+    if transfer.from_warehouse.is_transit or transfer.to_warehouse.is_transit:
+        # فقط مستند العكس الذي خلقته خدمة العكس داخليًا للأصل القديم
+        # المرحّل، بالاتجاه المعاكس نفسه. ربط reverses وحده لا يفتح العابر.
+        original = _legacy_transit_reversal_of
+        if not (
+            original is not None
+            and original.status == WarehouseTransfer.Status.POSTED
+            and not original.reverses_id
+            and transfer.reverses_id == original.pk
+            and transfer.company_id == original.company_id
+            and transfer.from_warehouse_id == original.to_warehouse_id
+            and transfer.to_warehouse_id == original.from_warehouse_id
+        ):
+            raise ValueError(
+                "المخزن العابر مخصص للبضاعة في الطريق — لا يُستخدم مصدرًا ولا وجهة في تحويل المخازن. "
+                "استخدم مسار الشحن والاستلام بين المخازن."
+            )
     if transfer.from_warehouse.branch_id != transfer.branch_id:
         raise ValueError("مخزن المصدر لا ينتمي إلى فرع التحويل.")
-    lines = list(transfer.lines.select_related("product").all())
+    lines = list(transfer.lines.select_related("product").order_by("pk"))
     if not lines:
         raise ValueError("التحويل بلا بنود.")
     for line in lines:
@@ -462,6 +525,9 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
     )
 
     total_all = Decimal("0")
+    # تكلفة كل بند على حدة: قيد التحويل بين الفرعين يُقيَّد على حساب
+    # مخزون كل صنف، لا على حساب واحد بمبلغ مجمّع.
+    line_totals = []
     reversal_source = None
     reversal_line_costs = {}
     reversal_variance = {}
@@ -488,7 +554,9 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             company=transfer.company, source_type="stock_cost_variance", source_id__startswith=prefix
         ):
             try:
-                product_id = int(entry.source_id.rsplit(":", 1)[-1])
+                # لاحقة #2 تميّز قيد فرق ثانٍ لنفس الصنف في نفس المستند؛
+                # معرّف الصنف يبقى المقطع الأخير قبلها.
+                product_id = int(entry.source_id.rsplit(":", 1)[-1].split("#", 1)[0])
             except (TypeError, ValueError):
                 continue
             net = sum(
@@ -526,7 +594,18 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                 )
             else:
                 dest_batch = line.batch
-        total = transfer_stock(
+        original_line = (reversal_lines or {}).get(line.pk)
+        trace = original_line.source_layer_dates if original_line else []
+        partial_trace = False
+        if trace and original_line is not None and Decimal(str(line.quantity)) < Decimal(str(original_line.quantity)):
+            # إرجاع جزئي: دليل مختصر بالكمية المطلوبة، والباقي يظل في الأصل.
+            trace = _partial_trace(trace, line.quantity)
+            partial_trace = True
+        # السجل القديم الذي يحفظ تواريخ فقط ليس دليلًا على الطبقات الفعلية.
+        if not all("destination_layer_id" in row for row in trace):
+            trace = []
+        trace_fifo = bool(trace) or reversal_source is None
+        costing = transfer_stock(
             company=transfer.company,
             from_branch=transfer.from_warehouse.branch,
             to_branch=transfer.to_warehouse.branch,
@@ -550,7 +629,13 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                 reversal_variance=reversal_variance,
             ),
             entry_date=transfer.transfer_date,
+            detail=True,
+            trace_fifo=trace_fifo,
+            fifo_reverse_trace=trace,
+            partial_reverse_trace=partial_trace,
         )
+        total = costing["total"]
+        layer_plan = costing["fifo_trace"]
         if cross_branch:
             tracking = line.product.tracking_mode
             if tracking == Product.TrackingMode.BATCH:
@@ -604,17 +689,47 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             if line.quantity
             else Decimal("0")
         )
-        line.save(update_fields=["unit_cost"])
+        if layer_plan:
+            line.source_layer_dates = layer_plan
+            line.save(update_fields=["unit_cost", "source_layer_dates"])
+        else:
+            line.save(update_fields=["unit_cost"])
+        line_totals.append((line.product, total))
         total_all += total
     if cross_branch and total_all > 0:
-        from accounting.services import get_account, get_or_create_account, post_journal
+        from accounting.services import get_or_create_account, post_journal
+        from retail.accounts import ProductAccountResolver
 
-        account = get_account(transfer.company, "1200")
+        amount = total_all.quantize(CENT, rounding=ROUND_HALF_UP)
+        # حساب مخزون الصنف من المحلّل (فئة/صنف) لا 1200 الثابت: منتج
+        # بفئة لها حساب مخزون خاص كان يُقيَّد على 1200 فيختلّ رصيد
+        # فئته في الدفتر عن قيمة طبقاته.
+        resolver = ProductAccountResolver(transfer.company)
+        # فرق التقريب (قرش) يُحمَّل على أكبر بند حتى يساوي مجموع سطور
+        # المخزون المبلغ المرحّل تمامًا فيبقى القيد متوازنًا.
+        inventory_entries = list(line_totals)
+        inventory_sum = sum((value for _product, value in inventory_entries), Decimal("0")).quantize(CENT)
+        residual = amount - inventory_sum
+        if residual != 0 and inventory_entries:
+            index = max(range(len(inventory_entries)), key=lambda i: inventory_entries[i][1])
+            product, value = inventory_entries[index]
+            inventory_entries[index] = (product, value + residual)
+        inventory_lines = resolver.lines(
+            inventory_entries,
+            field="inventory_account",
+            side="debit",
+            branch=transfer.to_warehouse.branch,
+        )
+        inventory_lines += resolver.lines(
+            inventory_entries,
+            field="inventory_account",
+            side="credit",
+            branch=transfer.from_warehouse.branch,
+        )
         # جاري بين الفروع (1900): بلا هذا الحساب كان الفرع المرسل يفقد
         # أصلًا بلا مقابل (ميزانيته غير متوازنة) والمستلم يكتسب أصلًا
         # بلا مقابل — نفس قيد تحويل المخزون بين الفرعين (A10).
         clearing = get_or_create_account(transfer.company, "1900")
-        amount = total_all.quantize(CENT, rounding=ROUND_HALF_UP)
         post_journal(
             company=transfer.company,
             entry_date=transfer.transfer_date,
@@ -622,13 +737,8 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
             source_type="warehouse_transfer",
             source_id=transfer.number,
             created_by=created_by,
-            lines=[
-                {
-                    "account": account,
-                    "branch": transfer.to_warehouse.branch,
-                    "debit": amount,
-                    "credit": Decimal("0"),
-                },
+            lines=inventory_lines
+            + [
                 {
                     "account": clearing,
                     "branch": transfer.to_warehouse.branch,
@@ -640,12 +750,6 @@ def post_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -> 
                     "branch": transfer.from_warehouse.branch,
                     "debit": amount,
                     "credit": Decimal("0"),
-                },
-                {
-                    "account": account,
-                    "branch": transfer.from_warehouse.branch,
-                    "debit": Decimal("0"),
-                    "credit": amount,
                 },
             ],
         )
@@ -707,8 +811,72 @@ def cancel_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None) -
     return transfer
 
 
+def _reversal_quantities(lines, quantities):
+    """المتبقي القابل للعكس لكل بند، مع احترام الكميات المطلوبة صراحةً."""
+    from .models import WarehouseTransferLine
+
+    requested = {}
+    if quantities:
+        for key, value in quantities.items():
+            requested[int(key)] = Decimal(str(value))
+        unknown = set(requested) - {line.pk for line in lines}
+        if unknown:
+            raise ValueError("كمية عكس لبند لا يخص هذا التحويل.")
+    result = {}
+    for line in lines:
+        reversed_qty = sum(
+            (
+                row.quantity
+                for row in WarehouseTransferLine.objects.filter(reverses_line=line, transfer__status="POSTED")
+            ),
+            Decimal("0"),
+        )
+        remaining = line.quantity - reversed_qty
+        if remaining <= 0:
+            continue
+        ask = requested.get(line.pk, remaining)
+        if ask <= 0:
+            continue
+        if ask > remaining:
+            raise ValueError(f"كمية العكس من {line.product.name} ({ask}) أكبر من المتبقي ({remaining}) — عدّل الكمية.")
+        result[line.pk] = ask
+    return result
+
+
+def _partial_trace(trace, wanted):
+    """شريحة من دليل التحويل الأصلي بكمية مطلوبة (إرجاع جزئي).
+
+    تُقرأ الطبقات الوجهة الحالية: الطبقة التي صُرف بعضها في إرجاع سابق
+    تعطي المتاح منها فقط، فلا يُدَّعى إرجاع كمية غير موجودة. ترتيب
+    الدليل محفوظ، والكمية المطلوبة يجب أن تُغطّى بالكامل.
+    """
+    from retail.models import StockCostLayer
+
+    remaining = Decimal(str(wanted))
+    plan = []
+    for row in trace:
+        if remaining <= 0:
+            break
+        layer = StockCostLayer.objects.filter(pk=row["destination_layer_id"]).values_list("quantity", flat=True).first()
+        if layer is None or layer <= 0:
+            continue
+        take = min(Decimal(str(row["quantity"])), layer, remaining)
+        if take <= 0:
+            continue
+        plan.append({**row, "quantity": str(take)})
+        remaining -= take
+    if remaining > 0:
+        raise ValueError(
+            "دليل طبقات التحويل الأصلي لا يغطي الكمية المطلوبة — صُرف جزء من الكمية في مخزن الوجهة؛ "
+            "اعكس الحركات اللاحقة أولًا أو اطلب كمية أقل."
+        )
+    return plan
+
+
 @transaction.atomic
-def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, reason="") -> WarehouseTransfer:
+def reverse_warehouse_transfer(
+    transfer: WarehouseTransfer, *, created_by=None, reason="", quantities=None
+) -> WarehouseTransfer:
     """عكس تحويل مخازن مرحّل بمستند عكسي مربوط بالأصل.
 
     المستند العكسي بنودُه معكوسة الاتجاه (من مخزن الوجهة إلى مخزن
@@ -716,8 +884,11 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
     التحويل الأصلي بعينها (source_type/source_id) لا من أقدم طبقة
     في الوجهة، فتعود الكمية بتكلفتها المنقولة نفسها.
 
-    يُرفض: تحويل غير مرحّل، تحويل معكوس من قبل، عكس بلا سبب، أو
-    تحويل صُرف جزء من كميته في الوجهة (الطبقات الأصلية لم تعد كافية).
+    quantities: {line_id: qty} لإرجاع جزء من بند — يُرجع الباقي لاحقًا
+    بمستند عكسي آخر على نفس البند، ولا يُحذف دليل الطبقات من الأصل.
+
+    يُرفض: تحويل غير مرحّل، تحويل معكوس بالكامل، عكس بلا سبب، كمية
+    أكبر من المتبقي، أو صرف جزء من الكمية في الوجهة.
     """
     locked = WarehouseTransfer.objects.select_for_update().get(pk=transfer.pk)
     transfer.__dict__.update(locked.__dict__)
@@ -726,11 +897,11 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
         raise ValueError("التحويل ملغي — لا شيء يُعكس.")
     if locked.status != WarehouseTransfer.Status.POSTED:
         raise ValueError("لا يُعكس إلا تحويل مرحّل.")
-    if WarehouseTransfer.objects.filter(reverses=locked).exists():
-        raise ValueError("هذا التحويل معكوس بالفعل — لا يُعكس مرتين.")
+    if locked.reverses_id:
+        raise ValueError("هذا المستند نفسه عكس — لا يُعكس.")
     if not (reason or "").strip():
         raise ValueError("سبب عكس التحويل مطلوب.")
-    lines = list(locked.lines.select_related("product").all())
+    lines = list(locked.lines.select_related("product").order_by("pk"))
     if not lines:
         raise ValueError("التحويل بلا بنود.")
     # طبقات التحويل الأصلي في مخزن الوجهة يجب أن تغطي كل بند بالكامل:
@@ -738,7 +909,12 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
     # على سعر الشراء القديم يفسد تقييم الوجهة والتسوية بين الفرعين.
     from retail.models import StockCostLayer
 
+    wanted = _reversal_quantities(lines, quantities)
+    if not wanted:
+        raise ValueError("التحويل معكوس بالكامل — لا كمية متبقية للعكس.")
     for line in lines:
+        if wanted.get(line.pk, Decimal("0")) <= 0:
+            continue
         if resolve_cost_method(locked.company, line.product) != "FIFO":
             continue
         available = sum(
@@ -756,13 +932,12 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
             ),
             Decimal("0"),
         )
-        if available < line.quantity:
+        if available < wanted[line.pk]:
             raise ValueError(
                 f"طبقات التحويل الأصلي من {line.product.name} غير كافية للعكس "
-                f"(المتاح {available}، المطلوب {line.quantity}) — صُرف جزء من الكمية في مخزن الوجهة؛ "
-                "اعكس الحركات اللاحقة أولًا أو أنشئ تحويلًا عكسيًا يدويًا بالكمية المتاحة."
+                f"(المتاح {available}، المطلوب {wanted[line.pk]}) — صُرف جزء من الكمية في مخزن الوجهة؛ "
+                "اعكس الحركات اللاحقة أولًا أو اطلب كمية أقل."
             )
-    from django.utils import timezone
 
     from .models import WarehouseTransferLine
 
@@ -774,19 +949,24 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
         branch=locked.to_warehouse.branch,
         from_warehouse=locked.to_warehouse,
         to_warehouse=locked.from_warehouse,
-        transfer_date=timezone.localdate(),
+        transfer_date=clock_today(),
         notes=reason.strip(),
         reverses=locked,
         created_by=created_by,
     )
+    reversal_lines = {}
     for line in lines:
-        WarehouseTransferLine.objects.create(
+        if wanted.get(line.pk, Decimal("0")) <= 0:
+            continue
+        reversal_line = WarehouseTransferLine.objects.create(
             transfer=reversal,
             product=line.product,
-            quantity=line.quantity,
+            quantity=wanted[line.pk],
             batch=line.batch,
             serial_numbers=list(line.serial_numbers or []),
+            reverses_line=line,
         )
+        reversal_lines[reversal_line.pk] = line
     log_action(
         user=created_by,
         company=locked.company,
@@ -797,4 +977,6 @@ def reverse_warehouse_transfer(transfer: WarehouseTransfer, *, created_by=None, 
         label=display_number(locked),
         details={"reason": reason.strip(), "reversal_id": reversal.pk},
     )
-    return post_warehouse_transfer(reversal, created_by=created_by)
+    return post_warehouse_transfer(
+        reversal, created_by=created_by, reversal_lines=reversal_lines, _legacy_transit_reversal_of=locked
+    )

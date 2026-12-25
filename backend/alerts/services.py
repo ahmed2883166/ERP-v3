@@ -12,6 +12,7 @@ from decimal import Decimal
 from django.db.models import Q
 from django.utils import timezone
 from core.dates_ar import fmt_date_ar
+from core.clock import today as clock_today
 
 DUE_SOON_DAYS = 7
 INSURANCE_SOON_DAYS = 30
@@ -96,7 +97,7 @@ def tax_due_periods(company, today=None):
     """فترات الإقرار غير المقدَّمة مع حالة كل منها (overdue/due_soon/ok)."""
     from .models import TaxFilingRecord, TaxFilingSetting
 
-    today = today or timezone.localdate()
+    today = today or clock_today()
     setting, _ = TaxFilingSetting.objects.get_or_create(company=company)
     if not setting.enabled:
         return {"setting": setting, "periods": []}
@@ -178,7 +179,7 @@ def collect_alerts(company, branch=None, today=None):
     from partners.models import Customer
     from retail.services import customer_outstanding
 
-    today = today or timezone.localdate()
+    today = today or clock_today()
     soon = today + datetime.timedelta(days=DUE_SOON_DAYS)
     alerts = []
 
@@ -516,6 +517,23 @@ def collect_alerts(company, branch=None, today=None):
                     "/backup",
                 )
             )
+        elif schedule.last_status == "PARTIAL":
+            # نسخة واحدة على نفس الجهاز ليست نسخة: فشل الوجهة الثانية
+            # يظهر تنبيهًا ظاهرًا ولو نجحت الأساسية.
+            alerts.append(
+                _alert(
+                    "backup_secondary_failed",
+                    "warning",
+                    "النسخة الاحتياطية الثانية (الخارجية) فشلت",
+                    (schedule.last_error or "النسخة الأساسية ناجحة، والنسخة الخارجية مفقودة.")
+                    + (
+                        f" — إعادة محاولة الثانية {timezone.localtime(schedule.next_retry_at):%Y-%m-%d %H:%M}"
+                        if schedule.next_retry_at
+                        else " — توقفت المحاولات، راجع الوجهة الثانية"
+                    ),
+                    "/backup",
+                )
+            )
         elif schedule.is_overdue():
             due = schedule.next_due_at()
             alerts.append(
@@ -540,4 +558,263 @@ def collect_alerts(company, branch=None, today=None):
             "info": sum(1 for a in alerts if a["severity"] == "info"),
         },
         "alerts": alerts,
+    }
+
+
+# ---------------------------------------------------------------------------
+# بطاقات تنبيهات لوحة التحكم — أعداد مجمَّعة فقط
+# ---------------------------------------------------------------------------
+CHEQUES_DUE_SOON_DAYS = 7
+SLOW_MOVEMENT_DAYS = 90
+BACKUP_STALE_DAYS = 7
+
+
+def _card(key, title, count, severity, link, permission, detail=""):
+    return {
+        "key": key,
+        "title": title,
+        "count": int(count),
+        "severity": severity,
+        "link": link,
+        "permission": list(permission),
+        "detail": detail,
+    }
+
+
+def _stock_quantity(company, branch):
+    """تعبير فرعي: كمية الصنف في نطاق الفرع (أو كل الفروع)."""
+    from django.db.models import OuterRef, Sum
+
+    from retail.models import Stock
+
+    rows = Stock.objects.filter(company=company, product=OuterRef("pk"))
+    if branch is not None:
+        rows = rows.filter(branch=branch)
+    return rows.values("product").annotate(total=Sum("quantity")).values("total")
+
+
+def _overdue_invoice_count(model, allocation_model, company, branch, today, *, payment_status):
+    """عدد الفواتير المرحّلة المستحقة قبل اليوم ولم تُسدد بالكامل.
+
+    السداد يُقرأ من التخصيصات المخزَّنة (ReceiptAllocation/
+    PaymentAllocation) في تعبير فرعي واحد — لا حلقة على الفواتير.
+    """
+    from django.db.models import DecimalField, F, OuterRef, Subquery, Sum
+    from django.db.models.functions import Coalesce
+
+    money = DecimalField(max_digits=18, decimal_places=2)
+    paid = (
+        allocation_model.objects.filter(**{"invoice": OuterRef("pk")}, **payment_status)
+        .values("invoice")
+        .annotate(total=Sum("amount"))
+        .values("total")
+    )
+    rows = model.objects.filter(
+        company=company,
+        status="POSTED",
+        due_date__lt=today,
+    )
+    if branch is not None:
+        rows = rows.filter(branch=branch)
+    rows = rows.annotate(paid=Coalesce(Subquery(paid, output_field=money), 0, output_field=money))
+    return rows.filter(total__gt=F("paid")).count()
+
+
+def dashboard_alert_cards(company, branch=None, today=None, allowed=None):
+    """بطاقات تنبيهات اللوحة: عدد + لينك الشاشة المفلترة، وبلا تنبيه صفره.
+
+    كل عدد استعلام تجميعي واحد (count/aggregate على تعبيرات فرعية) — لا
+    حلقة على السجلات، فاللوحة تفتح في زمن ثابت مهما كبر عدد الأصناف
+    والفواتير (٥٠٠٠ صنف و٢٠٠٠ فاتورة مقيسة في الاختبارات).
+
+    allowed: دالة (module, action) -> bool — بطاقة بلا صلاحية شاشتها لا
+    تظهر أصلًا، ولو كان عددها كبيرًا. None يعني بلا تصفية (للاختبارات
+    والاستخدام الداخلي).
+    """
+    from django.db.models import Count, Q
+
+    from backup.models import CompanyBackup
+    from cheques.models import Cheque
+    from purchasing.models import PaymentAllocation, PurchaseInvoice
+    from retail.models import Product, ReceiptAllocation, SalesInvoice, StockMovement
+
+    today = today or clock_today()
+    soon = today + datetime.timedelta(days=CHEQUES_DUE_SOON_DAYS)
+    cards = []
+
+    def permitted(permission):
+        return allowed is None or allowed(*permission)
+
+    # 1) الشيكات: متأخرة وقريبة الاستحقاق — استعلام واحد بعدّين مشروطين.
+    if permitted(("cheques", "view")):
+        cheques = Cheque.objects.filter(
+            company=company,
+            status__in=(Cheque.Status.PENDING, Cheque.Status.UNDER_COLLECTION, Cheque.Status.DUE),
+        )
+        if branch is not None:
+            cheques = cheques.filter(Q(branch=branch) | Q(branch__isnull=True))
+        counts = cheques.aggregate(
+            overdue=Count("id", filter=Q(due_date__lt=today)),
+            soon=Count("id", filter=Q(due_date__gte=today, due_date__lte=soon)),
+        )
+        cards.append(
+            _card(
+                "cheques_overdue",
+                "شيكات متأخرة",
+                counts["overdue"],
+                "danger",
+                "/cheques?due=overdue",
+                ("cheques", "view"),
+                "تجاوزت تاريخ الاستحقاق ولم تُحصَّل بعد.",
+            )
+        )
+        cards.append(
+            _card(
+                "cheques_due_soon",
+                "شيكات تستحق خلال ٧ أيام",
+                counts["soon"],
+                "warning",
+                "/cheques?due=soon",
+                ("cheques", "view"),
+                "جهّز التحصيل أو السداد قبل تاريخ الاستحقاق.",
+            )
+        )
+
+    # 2) فواتير بيع متأخرة (لم تُسدد بالكامل).
+    if permitted(("retail", "view")):
+        overdue_sales = _overdue_invoice_count(
+            SalesInvoice,
+            ReceiptAllocation,
+            company,
+            branch,
+            today,
+            payment_status={"receipt__status": "POSTED"},
+        )
+        cards.append(
+            _card(
+                "sales_invoices_overdue",
+                "فواتير عملاء متأخرة",
+                overdue_sales,
+                "danger",
+                "/retail/invoices?due=overdue",
+                ("retail", "view"),
+                "فواتير مرحّلة تجاوزت الاستحقاق وما زال عليها متبقٍّ.",
+            )
+        )
+
+    # 3) فواتير شراء متأخرة (لم تُسدد بالكامل).
+    if permitted(("purchasing", "view")):
+        overdue_purchases = _overdue_invoice_count(
+            PurchaseInvoice,
+            PaymentAllocation,
+            company,
+            branch,
+            today,
+            payment_status={"payment__status": "POSTED"},
+        )
+        cards.append(
+            _card(
+                "purchase_invoices_overdue",
+                "فواتير موردين متأخرة",
+                overdue_purchases,
+                "danger",
+                "/purchasing/invoices?due=overdue",
+                ("purchasing", "view"),
+                "فواتير شراء مرحّلة تجاوزت الاستحقاق وما زال عليها متبقٍّ.",
+            )
+        )
+
+    # 4) المخزون: تحت حد الطلب، وأصناف بلا حركة ٩٠ يومًا (استعلام لكل بطاقة).
+    if permitted(("retail", "view")):
+        from django.db.models import DecimalField, Exists, F, OuterRef
+        from django.db.models.functions import Coalesce
+
+        money = DecimalField(max_digits=18, decimal_places=3)
+        products = Product.objects.filter(company=company, is_service=False)
+        low_stock = (
+            products.filter(reorder_level__gt=0)
+            .annotate(qty=Coalesce(_stock_quantity(company, branch), 0, output_field=money))
+            .filter(qty__lt=F("reorder_level"))
+            .count()
+        )
+        cutoff = today - datetime.timedelta(days=SLOW_MOVEMENT_DAYS)
+        movements = StockMovement.objects.filter(company=company, product=OuterRef("pk"), movement_date__gte=cutoff)
+        if branch is not None:
+            movements = movements.filter(branch=branch)
+        slow = (
+            products.annotate(qty=Coalesce(_stock_quantity(company, branch), 0, output_field=money))
+            .filter(qty__gt=0)
+            .annotate(has_recent=Exists(movements))
+            .filter(has_recent=False)
+            .count()
+        )
+        cards.append(
+            _card(
+                "low_stock",
+                "أصناف تحت حد الطلب",
+                low_stock,
+                "warning",
+                "/retail/stock?low_stock=1",
+                ("retail", "view"),
+                "الكمية الحالية أقل من حد إعادة الطلب.",
+            )
+        )
+        cards.append(
+            _card(
+                "slow_moving_stock",
+                f"أصناف بلا حركة {SLOW_MOVEMENT_DAYS} يومًا",
+                slow,
+                "warning",
+                "/retail/stock?slow=90",
+                ("retail", "view"),
+                "لها رصيد ولم تتحرك منذ ٩٠ يومًا — راجع الشراء والتسعير.",
+            )
+        )
+
+    # 5) النسخ الاحتياطي: مفيش نسخة خالص، أو آخر نسخة أقدم من ٧ أيام.
+    if permitted(("backup", "view")):
+        from django.db.models import Max
+
+        last = CompanyBackup.objects.filter(company=company, status=CompanyBackup.STATUS_OK).aggregate(
+            last=Max("created_at")
+        )["last"]
+        if last is None:
+            cards.append(
+                _card(
+                    "backup_missing",
+                    "مفيش نسخة احتياطية",
+                    1,
+                    "danger",
+                    "/backup",
+                    ("backup", "view"),
+                    "لم تُنشأ نسخة احتياطية لهذه الشركة بعد.",
+                )
+            )
+        else:
+            age_days = (timezone.now() - last).days
+            if age_days > BACKUP_STALE_DAYS:
+                cards.append(
+                    _card(
+                        "backup_stale",
+                        "نسخة احتياطية قديمة",
+                        1,
+                        "warning",
+                        "/backup",
+                        ("backup", "view"),
+                        f"آخر نسخة ناجحة منذ {age_days} يومًا (الحد {BACKUP_STALE_DAYS} أيام).",
+                    )
+                )
+
+    # بلا تنبيه صفري، وخطر قبل تحذير، ثم الأكبر عددًا أولًا.
+    cards = [c for c in cards if c["count"] > 0]
+    order = {"danger": 0, "warning": 1, "info": 2}
+    cards.sort(key=lambda c: (order[c["severity"]], -c["count"], c["key"]))
+    return {
+        "as_of": str(today),
+        "total": len(cards),
+        "counts": {
+            "danger": sum(1 for c in cards if c["severity"] == "danger"),
+            "warning": sum(1 for c in cards if c["severity"] == "warning"),
+        },
+        "cards": cards,
     }

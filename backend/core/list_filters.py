@@ -46,3 +46,34 @@ def filter_by_date_range(qs, request, field="date"):
     if date_to is not None:
         qs = qs.filter(**{f"{field}__lte": date_to})
     return qs
+
+
+def filter_overdue_unpaid(qs, request, *, allocation_related, allocation_scope, total_field="total"):
+    """فلترة ?due=overdue — مرحّلة تجاوزت الاستحقاق وما زال عليها متبقٍّ.
+
+    السداد يُقرأ من التخصيصات المخزَّنة (تخصيص إيصال العميل/دفعة المورد)
+    بتجميع واحد — نفس تعريف بطاقة تنبيه لوحة التحكم، فلا يفتح الرابط
+    قائمة بعدد مختلف عن عدد البطاقة.
+
+    allocation_related: اسم العلاقة العكسية على الفاتورة (receipt_allocations /
+    payment_allocations)، وallocation_scope: شرط اعتماد الإيصال/الدفعة.
+    """
+    if (request.query_params.get("due") or "").strip() != "overdue":
+        return qs
+
+    from django.db.models import DecimalField, F, Sum
+    from django.db.models.functions import Coalesce
+
+    from core.clock import today as clock_today
+
+    money = DecimalField(max_digits=18, decimal_places=2)
+    paid = Coalesce(
+        Sum(f"{allocation_related}__amount", filter=allocation_scope),
+        0,
+        output_field=money,
+    )
+    return (
+        qs.filter(status="POSTED", due_date__lt=clock_today())
+        .annotate(_paid=paid)
+        .filter(**{f"{total_field}__gt": F("_paid")})
+    )

@@ -8,7 +8,7 @@ import {
   type Company,
 } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportEmpty } from "../../components/ReportEmpty";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
@@ -71,6 +71,15 @@ export function SocialInsurancePage() {
     return { report, country: company?.country ?? report.country };
   }, [companyId, applied.from, applied.to]);
   const report = rep.data?.report;
+  // سطر تفاصيل تحت الصف للأعمدة الزايدة (بلا تمرير أفقي).
+  const [openRows, setOpenRows] = useState<Set<number>>(new Set());
+  const toggleRow = (id: number) =>
+    setOpenRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const country = rep.data?.country;
   return (
     <div>
@@ -119,60 +128,109 @@ export function SocialInsurancePage() {
         ) : (
           <>
             <p className="muted">{report.system_name_ar}</p>
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الموظف</th>
-                    {country === "SA" && <th>الجنسية</th>}
-                    <th>الدورة</th>
-                    <th>الأجر التأميني</th>
-                    <th>الأجر الخاضع</th>
-                    <th>نسبة الموظف %</th>
-                    <th>نسبة صاحب العمل %</th>
-                    <th>حصة الموظف</th>
-                    <th>حصة صاحب العمل</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {report.rows.map((r) => (
-                    <tr key={`${r.cycle_id}-${r.employee_code}`}>
-                      <td>
-                        {r.employee_name} ({r.employee_code})
-                      </td>
-                      {country === "SA" && (
-                        <td>{r.is_saudi_national ? "سعودي" : "غير سعودي"}</td>
-                      )}
-                      <td>
-                        {r.period_start} ← {r.period_end}
-                      </td>
-                      <td className="num">{r.insurance_wage == null ? "—" : fmtMoney(r.insurance_wage)}</td>
-                      <td className="num">{r.insurance_base == null ? "—" : fmtMoney(r.insurance_base)}</td>
-                      <td>{r.employee_rate}</td>
-                      <td>{r.employer_rate}</td>
-                      <td className="num">{fmtMoney(r.employee_share)}</td>
-                      <td className="num">{fmtMoney(r.employer_share)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr>
-                    <td colSpan={country === "SA" ? 7 : 6}>
-                      <strong>
-                        الإجمالي ({report.totals.employee_count} موظف —{" "}
-                        {report.totals.cycle_count} دورة)
-                      </strong>
-                    </td>
-                    <td>
-                      <strong>{fmtMoney(report.totals.employee_share)}</strong>
-                    </td>
-                    <td>
-                      <strong>{fmtMoney(report.totals.employer_share)}</strong>
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+            <DataTable
+              searchable={false}
+              columns={[
+                {
+                  key: "employee",
+                  header: "الموظف",
+                  emphasis: "name",
+                  render: (r) => r.employee_name,
+                  secondary: (r) => r.employee_code,
+                },
+                ...(country === "SA"
+                  ? [
+                      {
+                        key: "nationality",
+                        header: "الجنسية",
+                        width: "7rem",
+                        render: (r: (typeof report.rows)[number]) =>
+                          r.is_saudi_national ? "سعودي" : "غير سعودي",
+                      },
+                    ]
+                  : []),
+                {
+                  key: "period",
+                  header: "الدورة",
+                  className: "nowrap",
+                  width: "9rem",
+                  render: (r) => `${r.period_start} ← ${r.period_end}`,
+                },
+                {
+                  key: "insurance_wage",
+                  header: "الأجر التأميني",
+                  numeric: true,
+                  render: (r) => (r.insurance_wage == null ? "—" : fmtMoney(r.insurance_wage)),
+                },
+                {
+                  key: "insurance_base",
+                  header: "الأجر الخاضع",
+                  numeric: true,
+                  render: (r) => (r.insurance_base == null ? "—" : fmtMoney(r.insurance_base)),
+                },
+                {
+                  key: "employee_share",
+                  header: "حصة الموظف",
+                  numeric: true,
+                  render: (r) => fmtMoney(r.employee_share),
+                },
+                {
+                  key: "employer_share",
+                  header: "حصة صاحب العمل",
+                  numeric: true,
+                  emphasis: "total",
+                  render: (r) => fmtMoney(r.employer_share),
+                },
+                {
+                  key: "details",
+                  header: "",
+                  width: "3.5rem",
+                  render: (r) => (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      aria-expanded={openRows.has(r.cycle_id)}
+                      aria-label={openRows.has(r.cycle_id) ? "إخفاء النسب" : "النسب"}
+                      onClick={() => toggleRow(r.cycle_id)}
+                    >
+                      {openRows.has(r.cycle_id) ? "▾" : "▸"}
+                    </button>
+                  ),
+                },
+              ]}
+              rows={report.rows}
+              rowKey={(r) => `${r.cycle_id}-${r.employee_code}`}
+              renderDetailRow={(r) =>
+                openRows.has(r.cycle_id) ? (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))",
+                      gap: "0.35rem 1.5rem",
+                    }}
+                  >
+                    <span>
+                      <span className="muted">نسبة الموظف: </span>
+                      <strong>{r.employee_rate}%</strong>
+                    </span>
+                    <span>
+                      <span className="muted">نسبة صاحب العمل: </span>
+                      <strong>{r.employer_rate}%</strong>
+                    </span>
+                  </div>
+                ) : null
+              }
+              footer={[
+                `الإجمالي (${report.totals.employee_count} موظف — ${report.totals.cycle_count} دورة)`,
+                ...(country === "SA" ? [null] : []),
+                null,
+                null,
+                null,
+                fmtMoney(report.totals.employee_share),
+                fmtMoney(report.totals.employer_share),
+                null,
+              ]}
+            />
             <p className="muted">
               {report.note_ar} الإجمالي الكلي: {fmtMoney(report.totals.total)}
             </p>

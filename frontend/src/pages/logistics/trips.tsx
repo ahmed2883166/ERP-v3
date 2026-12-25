@@ -139,12 +139,14 @@ const TRIP_COLUMNS = (onSelect: (row: Row) => void): DataTableColumn<Row>[] => [
   { key: "trip_date", label: "التاريخ", render: (r) => fmtDateDMY(r.trip_date as string) },
   { key: "vehicle_plate", label: "المركبة" },
   {
+    // «السائق» نزل سطرًا ثانويًا تحت الخط: عمودان كانا يخرجان الجدول عن
+    // الحاوية عند 1024.
     key: "route",
     label: "الخط",
-    wrap: true,
+    emphasis: "name",
     render: (t) => `${text(t.origin)} → ${text(t.destination)}`,
+    secondary: (t) => text(t.driver_display),
   },
-  { key: "driver_display", label: "السائق", wrap: true, render: (t) => text(t.driver_display) },
   { key: "revenue", label: "الإيراد", num: true, render: (t) => money(t.revenue) },
   { key: "distance_km", label: "المسافة (كم)", num: true, render: (t) => money(t.distance_km) },
   {
@@ -180,6 +182,12 @@ const EXPENSE_COLUMNS = (
     render: (row) => `${text(row.account_code)} — ${text(row.account_name)}`,
   },
   { key: "payment_source_display", label: "الدفع", wrap: true },
+  {
+    key: "owner_name",
+    label: "الصاحب (للربط فقط)",
+    wrap: true,
+    render: (row) => text(row.owner_name) || "—",
+  },
   { key: "odometer_km", label: "العداد (كم)", num: true, render: (row) => money(row.odometer_km) },
   {
     key: "status",
@@ -341,14 +349,19 @@ export function TripsPage() {
   const canPost = hasPerm("logistics:post");
   const canReverse = hasPerm("logistics:reverse");
 
-  const run = async (fn: () => Promise<unknown>, message: string, reload?: () => Promise<unknown>) => {
+  const run = async (
+    fn: () => Promise<unknown>,
+    message: string | (() => string),
+    reload?: () => Promise<unknown>,
+  ) => {
     setError(null);
     setNotice(null);
     setBusy(true);
     try {
       await fn();
       if (reload) await reload();
-      setNotice(message);
+      // الرسالة قد تعتمد على رد الخادم (تحذير owner_warning) فتُحسب بعده.
+      setNotice(typeof message === "function" ? message() : message);
     } catch (e) {
       setError(e instanceof Error ? e.message : "تعذّر الحفظ");
     } finally {
@@ -386,9 +399,11 @@ export function TripsPage() {
   const createExpense = (e: FormEvent) => {
     e.preventDefault();
     if (!selected) return;
+    // تحذير الخادم (مستحق بلا صاحب عربية) يُعرض مع رسالة النجاح بدل ما يضيع.
+    let warning = "";
     void run(
-      () =>
-        apiPost("/logistics/trip-expenses/", {
+      async () => {
+        const created = (await apiPost("/logistics/trip-expenses/", {
           trip: Number(selected.id),
           kind: expenseForm.kind,
           amount: expenseForm.amount,
@@ -401,8 +416,10 @@ export function TripsPage() {
               : null,
           account: expenseForm.account ? Number(expenseForm.account) : null,
           odometer_km: expenseForm.odometer_km || null,
-        }),
-      "تم تسجيل المصروف وترحيل قيده",
+        })) as Row;
+        warning = typeof created?.owner_warning === "string" ? created.owner_warning : "";
+      },
+      () => (warning ? `تم تسجيل المصروف وترحيل قيده — ${warning}` : "تم تسجيل المصروف وترحيل قيده"),
       async () => {
         await reloadExpenses();
         // إجمالي مصروفات الرحلة في الجدول الأعلى لا يتحدث إلا بإعادة تحميله.

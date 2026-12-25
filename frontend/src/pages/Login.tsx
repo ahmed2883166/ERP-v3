@@ -5,6 +5,7 @@ import { useAuth } from "../auth";
 import MfaEnrollment, { type MfaEnableResult } from "../components/MfaEnrollment";
 import { Card, ErrorBox, PageHeader } from "../components/ui";
 import { Button } from "../components/Button";
+import { Logo } from "../components/Logo";
 
 type Step =
   | { kind: "credentials" }
@@ -106,7 +107,7 @@ export default function LoginPage() {
   return (
     <div className="auth-wrap">
       <Card>
-        <PageHeader title="ERP-v3" subtitle={header()} />
+        <PageHeader title={<Logo height={38} />} subtitle={header()} />
         {step.kind === "enroll" ? (
           <MfaEnrollment enrollmentToken={step.enrollmentToken} onDone={finishEnrollment} />
         ) : step.kind === "mfa" ? (

@@ -178,6 +178,18 @@ class AlertsTests(TestCase):
 
         seed_asset_categories(self.company)
         category = AssetCategory.objects.filter(company=self.company).first()
+        # الوراثة من الجذر (١٩ ديسمبر): فئة بلا حسابات ترفض تسجيل أصل، فتُربط هنا.
+        if not category.asset_account_id:
+            from accounting.services import get_account
+
+            AssetCategory.objects.filter(pk=category.pk).update(
+                asset_account=get_account(self.company, "1400"),
+                accumulated_depreciation_account=get_account(self.company, "1410"),
+                depreciation_expense_account=get_account(self.company, "6400"),
+                disposal_gain_account=get_account(self.company, "4210"),
+                disposal_loss_account=get_account(self.company, "6401"),
+            )
+            category.refresh_from_db()
         accounts = resolve_asset_accounts(self.company, category=category)
         Asset.objects.create(
             company=self.company,
@@ -443,6 +455,18 @@ class BranchScopedAlertsTests(TestCase):
 
         seed_asset_categories(self.company)
         category = AssetCategory.objects.filter(company=self.company).first()
+        # الوراثة من الجذر (١٩ ديسمبر): فئة بلا حسابات ترفض تسجيل أصل، فتُربط هنا.
+        if not category.asset_account_id:
+            from accounting.services import get_account
+
+            AssetCategory.objects.filter(pk=category.pk).update(
+                asset_account=get_account(self.company, "1400"),
+                accumulated_depreciation_account=get_account(self.company, "1410"),
+                depreciation_expense_account=get_account(self.company, "6400"),
+                disposal_gain_account=get_account(self.company, "4210"),
+                disposal_loss_account=get_account(self.company, "6401"),
+            )
+            category.refresh_from_db()
         accounts = resolve_asset_accounts(self.company, category=category)
         Asset.objects.create(
             company=self.company,

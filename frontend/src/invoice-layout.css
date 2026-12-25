@@ -1,0 +1,290 @@
+/* Invoice create headers and form grids. Colors stay bound to the active theme. */
+.invoice-create-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.85rem 1.1rem;
+  margin: 0 0 0.85rem;
+  border: 1px solid var(--border);
+  border-inline-start: 4px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.invoice-create-header > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.invoice-create-caption {
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+.invoice-create-number {
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 700;
+}
+.invoice-create-status {
+  flex: 0 0 auto;
+  padding: 0.3rem 0.7rem;
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--surface-muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+.invoice-fields-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.85rem 1rem;
+  align-items: start;
+}
+.invoice-fields-grid .field { min-width: 0; }
+.invoice-fields-grid .field > span { font-size: 0.82rem; }
+.invoice-fields-grid .field input,
+.invoice-fields-grid .field select,
+.invoice-fields-grid .field textarea {
+  min-width: 0;
+  width: 100%;
+}
+.invoice-fields-grid:not(.purchase-invoice-fields) {
+  /* نفس قالب shape.css: ٦ صفوف، ومرجع أمر الشراء/قائمة الأسعار في قسم مطوي. */
+  grid-template-areas:
+    "number branch customer"
+    "date due payment"
+    "currency salesman cost-center"
+    "warehouse treasury withholding"
+    "customer-discount-percent customer-discount-fixed customer-discount-note"
+    "customer-meta customer-meta customer-meta";
+}
+.invoice-field-branch { grid-area: branch; }
+.invoice-field-customer { grid-area: customer; }
+.invoice-field-date { grid-area: date; }
+.invoice-field-payment { grid-area: payment; }
+.invoice-field-currency { grid-area: currency; }
+.invoice-field-due { grid-area: due; }
+.invoice-field-withholding { grid-area: withholding; }
+.invoice-field-customer-discount-percent { grid-area: customer-discount-percent; }
+.invoice-field-customer-discount-fixed { grid-area: customer-discount-fixed; }
+.invoice-field-customer-discount-note { grid-area: customer-discount-note; align-self: center; }
+.invoice-field-customer-meta { grid-area: customer-meta; }
+.invoice-field-price-list { grid-area: price-list; }
+.invoice-field-cost-center { grid-area: cost-center; }
+.invoice-field-treasury { grid-area: treasury; }
+.purchase-invoice-fields {
+  grid-template-areas:
+    "supplier branch date"
+    "order receipt number"
+    "warehouse currency due"
+    "withholding price-list price-list"
+    "notes notes notes";
+}
+.invoice-field-supplier { grid-area: supplier; }
+.invoice-field-order { grid-area: order; }
+.invoice-field-receipt { grid-area: receipt; }
+.invoice-field-number { grid-area: number; }
+.invoice-field-warehouse { grid-area: warehouse; }
+.invoice-field-notes { grid-area: notes; }
+/*
+ * شبكة فاتورة الشراء كانت تنهار: حقل «مخزن الاستلام» يحمل invoice-field-warehouse،
+ * وقاعدة الشكل في shape.css تعطيه grid-area: warehouse (منطقة خاصة بفاتورة البيع
+ * غير موجودة في قالب الشراء)، فكان المتصفح يخلق أعمدة ضمنية تُفرغ الأعمدة
+ * الثلاثة الأصلية في شريط ضيق وتكسر أسماء الحقول حرفًا تحت حرف.
+ * لذلك: (١) قالب الشراء يعرّف كل منطقة يستخدمها أي حقل فيه، (٢) قواعد
+ * فاتورة البيع في shape.css تُقيَّد بـ :not(.purchase-invoice-fields) حتى لا تتسرب.
+ */
+.invoice-fields-grid .muted[style*="grid-column"] { grid-column: 1 / -1; }
+
+.invoice-product-control {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.invoice-product-control select {
+  width: 100%;
+  min-width: 0;
+  height: var(--erp-table-control-height);
+  padding: 0.3rem 0.5rem;
+  font-size: var(--erp-table-product-text-size);
+}
+/* على شاشة ضيقة: خانة «باركود / كود» تنزل صف تفاصيل تحت السطر (تتحكم فيه
+   الشاشة عبر useNarrowLines) — العمود الواحد ما بيسعش اختيار صنف وخانة
+   باركود مع بعض. ومعاها بيختفي مربع صورة الصنف وعلامة تحذير المخزون من
+   الخلية: الاتنين زينة/تكرار (التحذير باقي في title على الاختيار وفي عمود
+   «متاح»)، وعرض الخلية يتفضّى لاختيار الصنف. */
+@media (max-width: 1200px) {
+  .invoice-product-cell .product-thumb,
+  .invoice-product-cell .invoice-stock-warning { display: none; }
+  .invoice-product-control select { min-width: 120px; }
+}
+.invoice-line-detail-row > td {
+  padding: 0.3rem 0.6rem;
+  background: var(--surface-muted);
+  border-bottom: 1px dashed var(--border);
+  text-align: start;
+}
+.invoice-line-detail-row .invoice-barcode-input,
+.invoice-product-barcode .invoice-barcode-input {
+  width: 100%;
+  max-width: 22rem;
+  margin-bottom: 0;
+}
+/* الشاشة الواسعة: الباركود تحت الاختيار في نفس الخلية، والاختيار ياخد العرض كله. */
+.invoice-product-barcode { margin-top: 0.25rem; }
+.invoice-product-control select { min-width: 120px; }
+.invoice-stock-warning {
+  display: inline-flex;
+  flex: 0 0 20px;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: help;
+}
+.invoice-line-delete {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0.35rem;
+}
+.invoice-line-delete svg { width: 15px; height: 15px; }
+
+.invoice-total-bar {
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 -6px 18px rgba(16, 24, 40, 0.08);
+  font-weight: 600;
+}
+.invoice-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0.65rem 1rem;
+}
+.invoice-summary-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.42rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.invoice-summary-row strong { font-variant-numeric: tabular-nums; }
+.invoice-summary-label {
+  display: block;
+  padding-top: 0.5rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+.invoice-tax-row { padding-inline-start: 0.65rem; }
+.invoice-tax-total { color: var(--text); font-weight: 700; }
+.invoice-summary-warning {
+  margin: 0.55rem 0 0;
+  color: var(--warning);
+  font-size: 0.8rem;
+}
+.invoice-summary-final {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 0.65rem;
+  padding: 0.8rem 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 1.12rem;
+  font-weight: 700;
+}
+.invoice-summary-final strong {
+  font-size: 1.35rem;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 700px) {
+  .invoice-fields-grid,
+  .invoice-fields-grid:not(.purchase-invoice-fields),
+  .purchase-invoice-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: none;
+  }
+  .invoice-fields-grid > * { grid-area: auto !important; }
+  .invoice-summary { padding-inline: 0.65rem; }
+  .invoice-summary-final { padding-inline: 0.75rem; }
+}
+@media (max-width: 460px) {
+  .invoice-fields-grid,
+  .invoice-fields-grid:not(.purchase-invoice-fields),
+  .purchase-invoice-fields { grid-template-columns: minmax(0, 1fr); }
+  .invoice-create-header { padding: 0.75rem; }
+}
+
+/* اسم الصنف الكامل تحت الاختيار على الشاشة الضيقة (الاختيار الأصلي بيقص بـ…). */
+.invoice-product-meta-name {
+  display: block;
+  color: var(--text);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+/* ---------- تقصير صفحة الفاتورة (شكوى أحمد: «طويلة أوى») ---------- */
+/* ١) ٣ أعمدة تفضل ٣ لحد ٩٠٠px: النزول لعمودين بيضاعف طول الصفحة. */
+@media (min-width: 901px) {
+  .invoice-fields-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+/* ٢) مسافات رأسية أقصر بين الصفوف («الخانات بينهم وبين بعض كبيرة أوى»). */
+.invoice-fields-grid {
+  gap: 0.5rem 0.9rem;
+}
+.invoice-fields-grid .field { margin-bottom: 0; }
+/* ٣) قسم «بيانات اختيارية» المطوي. */
+.invoice-optional {
+  margin-top: 0.5rem;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.35rem 0.6rem;
+}
+.invoice-optional > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+.invoice-optional-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 0.9rem;
+  margin-top: 0.5rem;
+}
+@media (max-width: 900px) {
+  .invoice-optional-grid { grid-template-columns: minmax(0, 1fr); }
+}
+/* ٤) كارت الإجمالي دخل جوّه كارت البنود بدل كارت منفصل تحت الصفحة. */
+.invoice-totals--inline {
+  width: 100%;
+  max-width: none;
+  margin: 0.6rem 0 0;
+  padding: 0.5rem 0.7rem;
+  box-shadow: none;
+}
+.invoice-totals--inline .invoice-summary-row { padding: 0.28rem 0; }
+.invoice-totals--inline .invoice-summary-final { margin-top: 0.45rem; padding: 0.55rem 0.7rem; }
+/* ٥) إجمالي الكمية في فوتر جدول البنود. */
+.invoice-qty-row > td {
+  background: var(--surface-muted);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.invoice-qty-row .invoice-qty-label { text-align: start; }
+.invoice-qty-row strong { margin-inline-start: 0.5rem; font-variant-numeric: tabular-nums; }

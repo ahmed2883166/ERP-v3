@@ -46,7 +46,7 @@ class PreviewPermissionTests(TestCase):
     """D8أ: معاينة الاستيراد بصلاحية الكيان لا import_export:create وحدها."""
 
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
+        self.company, self.branch, self.admin, self.roles = make_company(modules=("retail",))
         role = make_role(self.company, "importer-only", [("import_export", "create")])
         self.user = User.objects.create_user(
             username="importer-only", password="x123456", company=self.company, branch=self.branch
@@ -92,7 +92,7 @@ class ExportAuditTests(TestCase):
     """D8ب: تصدير ملف كيان يُسجَّل في سجل التدقيق."""
 
     def setUp(self):
-        self.company, self.branch, self.admin, self.roles = make_company()
+        self.company, self.branch, self.admin, self.roles = make_company(modules=("retail",))
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
 

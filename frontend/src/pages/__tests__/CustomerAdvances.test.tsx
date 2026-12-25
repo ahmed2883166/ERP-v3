@@ -213,6 +213,8 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
 
   it("عكس الدفعة وعكس الاعتراف يناديان إجراءاتهما", async () => {
     await renderPage();
+    // صف التفاصيل بقى عند الطلب: زر «التفاصيل» في منيو الصف يفتحه.
+    openRowAction("التفاصيل");
     fireEvent.click(screen.getByRole("button", { name: "عكس الاعتراف" }));
     await waitFor(() =>
       expect(apiPostNoBody).toHaveBeenCalledWith(
@@ -287,7 +289,7 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
   it("عكس التخصيص وعكس الرد من قسم التفاصيل يناديان مساريهما", async () => {
     list = [advanceWithLinks];
     await renderPage("/retail/customer-advances", "ADV-0008");
-    openRowAction("التخصيصات والردود");
+    openRowAction("التفاصيل");
     const reverseButtons = screen.getAllByRole("button", { name: "عكس" });
     expect(reverseButtons).toHaveLength(2);
     fireEvent.click(reverseButtons[0]);
@@ -305,7 +307,7 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
   it("سجل التدقيق يظهر في التفاصيل بحدث الدفعة نفسه", async () => {
     list = [advanceWithLinks];
     await renderPage("/retail/customer-advances", "ADV-0008");
-    openRowAction("التخصيصات والردود");
+    openRowAction("التفاصيل");
     expect(await screen.findByText("سجل التدقيق")).toBeInTheDocument();
     await waitFor(() =>
       expect(apiGet).toHaveBeenCalledWith("/audit/logs/?resource_type=customer_advance&object_id=8"),
@@ -319,7 +321,7 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
     perms.audit = false;
     list = [advanceWithLinks];
     await renderPage("/retail/customer-advances", "ADV-0008");
-    openRowAction("التخصيصات والردود");
+    openRowAction("التفاصيل");
     expect(screen.getByText("التخصيصات على الفواتير")).toBeInTheDocument();
     expect(screen.queryByText("سجل التدقيق")).toBeNull();
     expect(apiGet).not.toHaveBeenCalledWith(expect.stringContaining("/audit/logs/"));

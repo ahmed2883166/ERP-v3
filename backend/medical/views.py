@@ -7,7 +7,7 @@ import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -16,14 +16,21 @@ from rest_framework.response import Response
 
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
+from hr.models import Employee
 
 from .models import (
+    InsuranceOpeningReceivable,
     Appointment,
+    ClaimsProvision,
     InsuranceClaim,
     LabOrder,
     MedicalInvoiceAdjustment,
     MedicalInvoiceAdjustmentItem,
+    MedicalPackage,
     Patient,
+    PatientAdvance,
+    PatientAdvanceAllocation,
+    PatientPackage,
     Prescription,
     PrescriptionLine,
     Visit,
@@ -32,11 +39,23 @@ from .models import (
 )
 from .scoping import scope_patients
 from .serializers import (
+    ClaimsProvisionRequestSerializer,
+    ClaimsProvisionSerializer,
+    DoctorSerializer,
+    InsuranceOpeningReceivableSerializer,
     AppointmentSerializer,
     InsuranceClaimSerializer,
     LabOrderSerializer,
     MedicalInvoiceAdjustmentItemSerializer,
     MedicalInvoiceAdjustmentSerializer,
+    MedicalPackageSerializer,
+    PatientAdvanceAllocateRequestSerializer,
+    PatientAdvanceAllocationSerializer,
+    PatientAdvanceCreateSerializer,
+    PatientAdvanceRefundRequestSerializer,
+    PatientAdvanceSerializer,
+    PatientPackageSellSerializer,
+    PatientPackageSerializer,
     PatientSerializer,
     PrescriptionLineSerializer,
     PrescriptionSerializer,
@@ -45,26 +64,39 @@ from .serializers import (
     VisitSerializer,
 )
 from .services import (
+    allocate_patient_advance,
     cancel_appointment,
     cancel_lab_order,
     cancel_visit,
     ensure_visit_accepts_prescription,
     collect_visit_payment,
     confirm_appointment,
+    create_patient_advance,
     create_visit,
     create_visit_invoice,
     decide_insurance_claim,
     dispense_prescription,
     dispute_insurance_claim,
     mark_no_show,
+    pending_batch_layers_missing,
+    post_claims_provision,
     post_visit_invoice,
+    refund_patient_advance,
     refresh_visit_invoice_totals,
     record_lab_result,
     resubmit_insurance_claim,
+    reverse_patient_advance,
+    reverse_patient_advance_allocation,
+    reverse_patient_package,
     reverse_visit_invoice,
     reverse_visit_payment,
     settle_insurance_claim,
+    collect_insurance_opening_receivable,
+    create_insurance_opening_receivable,
+    reverse_insurance_opening_receivable,
+    sell_patient_package,
     submit_insurance_claim,
+    update_draft_invoice,
 )
 
 READ = ("medical", "view")
@@ -323,8 +355,20 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def create_invoice(self, request, pk=None):
         visit = self.get_object()
         examination_fee = request.data.get("examination_fee")
+        # بند ٥١: زيارة مغطاة بباقة — رسوم الكشف صفر لأنها مدفوعة مقدمًا،
+        # فلا تُطلب من الشاشة، والإيراد يُعترف به عند استهلاك الباقة.
+        package = None
+        package_id = request.data.get("package")
+        if package_id not in (None, "", "null"):
+            package = PatientPackage.objects.filter(
+                pk=package_id, company=self.get_company(), patient=visit.patient
+            ).first()
+            if package is None:
+                raise DRFValidationError("الباقة غير موجودة أو لمريض آخر.")
         if examination_fee is None:
-            raise DRFValidationError("رسوم الكشف مطلوبة.")
+            if package is None:
+                raise DRFValidationError("رسوم الكشف مطلوبة.")
+            examination_fee = 0
         invoice = create_visit_invoice(
             company=self.get_company(),
             branch=visit.branch,
@@ -335,6 +379,7 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
             user=request.user,
             adjustments=request.data.get("adjustments"),
             branch_scope=write_branch_from_request(request),
+            package=package,
         )
         return Response(VisitInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)
 
@@ -348,13 +393,20 @@ class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
     permission_map = {
         **EDIT,
         "dispense": ("medical", "post"),
+        # التحذير قبل الصرف والعدّاد قراءة فقط — لا صلاحية إجراء إضافية.
+        "dispense_precheck": ("medical", "view"),
+        "flagged_count": ("medical", "view"),
     }
     company_field = "visit__company"
 
     def get_queryset(self):
         qs = super().get_queryset()
         qs = filter_by_status(qs, self.request)
-        return self.apply_branch_filter(qs)
+        qs = self.apply_branch_filter(qs)
+        # فلتر «صرف بتشغيلة معلّمة»: روشتات فيها بنود صُرفت بلا طبقات تكلفة.
+        if self.request.query_params.get("flagged") in ("1", "true", "True"):
+            qs = qs.filter(lines__has_missing_batch_layers=True).distinct()
+        return qs
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
@@ -371,10 +423,47 @@ class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         self._check_draft(instance)
         instance.delete()
 
-    @_service_error
+    @action(detail=True, methods=["get"])
+    def dispense_precheck(self, request, pk=None):
+        """تحذير **قبل** الصرف: تشغيلات بلا طبقات تكلفة في هذه الروشتة."""
+        rx = self.get_object()
+        lines = list(rx.lines.select_related("product").order_by("id"))
+        batches = pending_batch_layers_missing(self.get_company(), rx.visit.branch, lines)
+        return Response({"requires_confirmation": bool(batches), "batches": batches})
+
+    @action(detail=False, methods=["get"])
+    def flagged_count(self, request, pk=None):
+        """عدد الروشتات اللي فيها تشغيلات صُرفت بلا طبقات — عدّاد الشاشة."""
+        qs = self.filter_queryset(self.get_queryset()).filter(lines__has_missing_batch_layers=True)
+        return Response({"count": qs.distinct().count()})
+
     @action(detail=True, methods=["post"])
     def dispense(self, request, pk=None):
-        rx = dispense_prescription(self.get_object().pk, company=self.get_company(), actor=request.user)
+        prescription = self.get_object()
+        # تحذير قبل الترحيل: تشغيلة بلا طبقات تكلفة لا تعدّي صامتة — تأكيد
+        # صريح بعد ما يشوف المستخدم أسماء التشغيلات.
+        lines = list(prescription.lines.select_related("product").order_by("id"))
+        missing = pending_batch_layers_missing(self.get_company(), prescription.visit.branch, lines)
+        if missing and not bool(request.data.get("confirm_missing_batch_layers")):
+            names = "، ".join(f"{row['batch_number']} ({row['medicine_name']})" for row in missing)
+            return Response(
+                {
+                    # الرسالة تقول السبب والإجراء، مش بس توقف الشغل: التشغيلة
+                    # اتستلمت قبل تسجيل تكلفتها، والحل إما مراجعة إيصال
+                    # الاستلام/تسجيل التكلفة، أو تأكيد الصرف مع تعليم الشريحة.
+                    "detail": (
+                        f"التشغيلات التالية اتستلمت قبل تسجيل طبقة تكلفتها: {names}. "
+                        "راجع إيصال الاستلام أو سجّل تكلفة التشغيلة، أو أكّد الصرف للمتابعة "
+                        "(هيتسجّل تعليم على البند للمراجعة)."
+                    ),
+                    "batches": missing,
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+        try:
+            rx = dispense_prescription(prescription.pk, company=self.get_company(), actor=request.user)
+        except (ValueError, DjangoValidationError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(rx).data)
 
 
@@ -555,7 +644,8 @@ class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         "collect": ("medical", "post"),
         "submit_claim": ("medical", "post"),
     }
-    http_method_names = ["get", "post", "delete", "head", "options"]
+    # L-029: تعديل المسودة قبل الترحيل (رسوم الكشف والملاحظة) — لا بعد الترحيل.
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
@@ -566,6 +656,18 @@ class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
             {"detail": "فاتورة الزيارة تُنشأ من الزيارة نفسها."},
             status=status.HTTP_400_BAD_REQUEST,
         )
+
+    @_service_error
+    def partial_update(self, request, *args, **kwargs):
+        """تعديل مسودة: رسوم الكشف و/أو الملاحظة، ثم إعادة حساب الإجمالي."""
+        invoice = update_draft_invoice(
+            self.get_object().pk,
+            company=self.get_company(),
+            examination_fee=request.data.get("examination_fee"),
+            notes=request.data.get("notes"),
+            actor=request.user,
+        )
+        return Response(self.get_serializer(invoice).data)
 
     def perform_destroy(self, instance):
         if instance.status != VisitInvoice.Status.DRAFT:
@@ -614,8 +716,92 @@ class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
     @_service_error
     @action(detail=True, methods=["post"])
     def submit_claim(self, request, pk=None):
-        claim = submit_insurance_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
+        claim = submit_insurance_claim(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            submitted_date=request.data.get("submitted_date"),
+        )
         return Response(InsuranceClaimSerializer(claim).data, status=status.HTTP_201_CREATED)
+
+
+class InsuranceOpeningReceivableViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """ذمم التأمين الافتتاحية (MED-M5) — 1120 بتفصيل مريض وشركة تأمين."""
+
+    queryset = InsuranceOpeningReceivable.objects.select_related("patient", "branch").all()
+    serializer_class = InsuranceOpeningReceivableSerializer
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": ("medical", "post"),
+        "update": ("medical", "edit"),
+        "partial_update": ("medical", "edit"),
+        "destroy": ("medical", "delete"),
+        "reverse": ("medical", "reverse"),
+        "collect": ("medical", "post"),
+    }
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        return self.apply_branch_filter(super().get_queryset())
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def collect(self, request, pk=None):
+        from treasury.models import TreasuryAccount
+
+        treasury = TreasuryAccount.objects.filter(
+            pk=request.data.get("treasury_account"), company=self.get_company()
+        ).first()
+        if treasury is None:
+            return Response({"detail": "حساب الخزينة مطلوب ومن نفس الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        row = collect_insurance_opening_receivable(
+            self.get_object().pk,
+            company=self.get_company(),
+            treasury_account=treasury,
+            amount=request.data.get("amount"),
+            payment_date=request.data.get("payment_date"),
+            actor=request.user,
+        )
+        return Response(self.get_serializer(row).data)
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        row = create_insurance_opening_receivable(
+            company=self.get_company(),
+            branch=data["branch"],
+            patient=data["patient"],
+            insurance_company=data.get("insurance_company", ""),
+            amount=data.get("amount"),
+            as_of_date=data.get("as_of_date"),
+            policy_number=data.get("policy_number", ""),
+            notes=data.get("notes", ""),
+            actor=request.user,
+        )
+        return Response(self.get_serializer(row).data, status=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        return Response(
+            {"detail": "الذمة الافتتاحية لا تُعدَّل — اعكسها وأدخل رصيدًا صحيحًا."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    def perform_destroy(self, instance):
+        raise DRFValidationError("لا يمكن حذف ذمة افتتاحية — اعكسها بقيد عكسي وسبب.")
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        row = reverse_insurance_opening_receivable(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            reason=request.data.get("reason"),
+        )
+        return Response(self.get_serializer(row).data)
 
 
 class VisitPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -694,6 +880,7 @@ class InsuranceClaimViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
             notes=request.data.get("decision_notes", ""),
             company=self.get_company(),
             actor=request.user,
+            decision_date=request.data.get("decision_date"),
         )
         return Response(self.get_serializer(claim).data)
 
@@ -711,11 +898,263 @@ class InsuranceClaimViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
     @_service_error
     @action(detail=True, methods=["post"])
     def resubmit(self, request, pk=None):
-        claim = resubmit_insurance_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
+        claim = resubmit_insurance_claim(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            submitted_date=request.data.get("submitted_date"),
+        )
         return Response(self.get_serializer(claim).data)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def settle(self, request, pk=None):
-        claim = settle_insurance_claim(self.get_object().pk, company=self.get_company(), actor=request.user)
+        claim = settle_insurance_claim(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            settlement_date=request.data.get("settlement_date"),
+        )
         return Response(self.get_serializer(claim).data)
+
+
+# ---------------------------------------------------------------------------
+# بند ٥١ — الباقات والسلف ومخصص المطالبات
+# ---------------------------------------------------------------------------
+
+
+class MedicalPackageViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """تعريفات الباقات — تُعدَّل بحرية ما دامت لم تُبع، والباقي بلقطات."""
+
+    queryset = MedicalPackage.objects.all()
+    serializer_class = MedicalPackageSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "description"]
+    permission_map = EDIT
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        active = (self.request.query_params.get("is_active") or "").strip().lower()
+        if active in ("1", "true", "yes"):
+            qs = qs.filter(is_active=True)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company(), created_by=self.request.user)
+
+    def perform_destroy(self, instance):
+        if instance.sales.exists():
+            raise DRFValidationError("الباقة مبيعة لمرضى — أوقفها بدل حذفها.")
+        instance.delete()
+
+
+class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """الباقات المشتراة: البيع والرصيد المتبقي للمريض وعكس البيع."""
+
+    queryset = PatientPackage.objects.select_related("patient", "package", "branch").prefetch_related("consumptions")
+    serializer_class = PatientPackageSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "patient__name", "patient__phone", "package__name"]
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": ("medical", "create"),
+        "reverse": ("medical", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        patient_id = self.request.query_params.get("patient")
+        if patient_id:
+            qs = qs.filter(patient_id=_int_param(patient_id, "patient"))
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param)
+        return qs
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        payload = PatientPackageSellSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        data = payload.validated_data
+        sale = sell_patient_package(
+            company=self.get_company(),
+            branch=data["branch"],
+            patient=data["patient"],
+            package=data["package"],
+            treasury_account=data["treasury_account"],
+            purchase_date=data.get("purchase_date"),
+            notes=data.get("notes", ""),
+            created_by=request.user,
+            confirm_negative_treasury=_flag(request.data.get("confirm_negative_treasury")),
+            ledger_account=data.get("ledger_account"),
+        )
+        return Response(PatientPackageSerializer(sale).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        sale = reverse_patient_package(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            reason=request.data.get("reason") or "",
+            confirm_negative_treasury=_flag(request.data.get("confirm_negative_treasury")),
+        )
+        return Response(self.get_serializer(sale).data)
+
+
+class PatientAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """سلف المرضى — نفس نمط سلف العملاء في retail: إنشاء وتخصيص ورد وعكس."""
+
+    queryset = PatientAdvance.objects.select_related("patient", "branch", "treasury_account").prefetch_related(
+        "allocations"
+    )
+    serializer_class = PatientAdvanceSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "patient__name", "patient__phone"]
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": ("medical", "create"),
+        "allocate": ("medical", "post"),
+        "refund": ("medical", "post"),
+        "reverse": ("medical", "reverse"),
+        "reverse_allocation": ("medical", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        patient_id = self.request.query_params.get("patient")
+        if patient_id:
+            qs = qs.filter(patient_id=_int_param(patient_id, "patient"))
+        status_param = self.request.query_params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param)
+        return qs
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        payload = PatientAdvanceCreateSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        data = payload.validated_data
+        advance = create_patient_advance(
+            company=self.get_company(),
+            branch=data["branch"],
+            patient=data["patient"],
+            treasury_account=data["treasury_account"],
+            amount=data["amount"],
+            advance_date=data.get("advance_date"),
+            notes=data.get("notes", ""),
+            created_by=request.user,
+            confirm_negative_treasury=_flag(request.data.get("confirm_negative_treasury")),
+            ledger_account=data.get("ledger_account"),
+        )
+        return Response(PatientAdvanceSerializer(advance).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def allocate(self, request, pk=None):
+        payload = PatientAdvanceAllocateRequestSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        data = payload.validated_data
+        allocation = allocate_patient_advance(
+            self.get_object(),
+            invoice=data["invoice"],
+            amount=data.get("amount"),
+            allocation_date=data.get("allocation_date"),
+            notes=data.get("notes", ""),
+            created_by=request.user,
+        )
+        return Response(PatientAdvanceAllocationSerializer(allocation).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def refund(self, request, pk=None):
+        payload = PatientAdvanceRefundRequestSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        data = payload.validated_data
+        refund = refund_patient_advance(
+            self.get_object(),
+            amount=data["amount"],
+            refund_date=data.get("refund_date"),
+            treasury_account=data.get("treasury_account"),
+            notes=data.get("notes", ""),
+            created_by=request.user,
+            confirm_negative_treasury=_flag(request.data.get("confirm_negative_treasury")),
+        )
+        return Response({"id": refund.pk, "amount": str(refund.amount)}, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        advance = reverse_patient_advance(
+            self.get_object().pk,
+            company=self.get_company(),
+            actor=request.user,
+            reason=request.data.get("reason") or "",
+            confirm_negative_treasury=_flag(request.data.get("confirm_negative_treasury")),
+        )
+        return Response(self.get_serializer(advance).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="allocations/(?P<allocation_id>[0-9]+)/reverse")
+    def reverse_allocation(self, request, pk=None, allocation_id=None):
+        allocation = PatientAdvanceAllocation.objects.filter(pk=allocation_id, advance=self.get_object()).first()
+        if allocation is None:
+            return Response({"detail": "التخصيص غير موجود على هذه السلفة."}, status=status.HTTP_404_NOT_FOUND)
+        allocation = reverse_patient_advance_allocation(
+            allocation,
+            created_by=request.user,
+            reason=request.data.get("reason") or "",
+        )
+        return Response(PatientAdvanceAllocationSerializer(allocation).data)
+
+
+class ClaimsProvisionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """مخصص مطالبات التأمين (2150): تقدير دوري بالفرق وحده."""
+
+    queryset = ClaimsProvision.objects.select_related("journal_entry").all()
+    serializer_class = ClaimsProvisionSerializer
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {"list": READ, "retrieve": READ, "create": ("medical", "post")}
+
+    @_service_error
+    def create(self, request, *args, **kwargs):
+        payload = ClaimsProvisionRequestSerializer(data=request.data)
+        payload.is_valid(raise_exception=True)
+        data = payload.validated_data
+        provision = post_claims_provision(
+            company=self.get_company(),
+            as_of_date=data.get("as_of_date"),
+            pct=data["pct"],
+            notes=data.get("notes", ""),
+            actor=request.user,
+        )
+        return Response(ClaimsProvisionSerializer(provision).data, status=status.HTTP_201_CREATED)
+
+    def perform_destroy(self, instance):
+        raise DRFValidationError("المخصص مستند مرحّل — لا يُحذف؛ أعِد التقدير بنسبة أقل.")
+
+
+class DoctorViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
+    """أطباء العيادة = موظفو HR بعلامة طبيب (بند ٥١).
+
+    لا جدول أطباء منفصل: العقد والمرتب والحضور في سجل الموظف نفسه، وهذا
+    المسار يعرض الأطباء مع عدد زياراتهم وتخصصهم للشاشة الطبية.
+    """
+
+    serializer_class = DoctorSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["full_name_ar", "full_name_en", "code", "medical_specialty"]
+    permission_map = {"list": READ, "retrieve": READ}
+
+    def get_queryset(self):
+        return (
+            self.apply_branch_filter(Employee.objects.filter(company=self.get_company(), is_doctor=True))
+            .select_related("branch", "department")
+            .annotate(visits_count=Count("medical_visits", distinct=True))
+            .order_by("full_name_ar")
+        )

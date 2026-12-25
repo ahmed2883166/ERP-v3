@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
+  apiDelete,
   apiGet,
+  apiPatch,
   apiPost,
   companyIdOf,
   fmtMoney,
@@ -12,7 +14,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { fmtDateDMY } from "../dates";
 import { plKindAr } from "../labels";
-import {
+import { DataTable,
   Card,
   DocumentStatusBadge,
   ErrorBox,
@@ -23,6 +25,7 @@ import {
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { RowActions } from "../components/RowActions";
 
 /**
  * السنوات المالية وإقفال السنة:
@@ -40,9 +43,18 @@ export default function FiscalYearsPage() {
   const canPreviewClose = hasPerm("accounting:view") && companyWide;
   const canClose = hasPerm("accounting:post") && companyWide;
   const canCreate = hasPerm("accounting:create") && companyWide;
+  // تعديل حدود سنة أو حذف سنة فاضية: صلاحيتا المحاسبة نفسيهما المستخدمتان
+  // في الخادم (accounting:edit / accounting:delete)، والخادم هو الحارس.
+  const canEdit = hasPerm("accounting:edit") && companyWide;
+  const canDelete = hasPerm("accounting:delete") && companyWide;
   const companyId = companyIdOf(user);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [preview, setPreview] = useState<ClosingPreview | null>(null);
+  // المعاينة المعروضة تخص أي سنة: الإقفال يتحقق منها قبل الإرسال، فلا
+  // يُقفل سنة بمعاينة سنة أخرى.
+  const [previewForId, setPreviewForId] = useState<number | null>(null);
+  // تسلسل طلبات المعاينة: رد متأخر لسنة سابقة كان يطمس معاينة السنة المختارة.
+  const previewSeq = useRef(0);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -52,6 +64,20 @@ export default function FiscalYearsPage() {
   const [createYearError, setCreateYearError] = useState<string | null>(null);
   const [createYearForm, setCreateYearForm] = useState({ name: "", start_date: "", end_date: "" });
   const [reloadKey, setReloadKey] = useState(0);
+  // تعديل سنة قائمة: الخادم يرفض التعديل لو فيه قيود مرحّلة خارج الحدود
+  // الجديدة أو فترة مقفلة، ويعيد بناء الفترات على المدى الجديد.
+  const [editId, setEditId] = useState<number | null>(null);
+  const [editForm, setEditForm] = useState({ name: "", start_date: "", end_date: "" });
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editBusy, setEditBusy] = useState(false);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  // إجازات-٦: تجاوزات صريحة مسجَّلة في API (أشهر بلا مرتبات على
+  // النظام، مخصص إجازات غير مرحَّل، بوالص/تأمين نقل مفتوح) — كانت
+  // موجودة خادميًا وغائبة عن الشاشة، فالمانع طريق مسدود من الواجهة.
+  const [confirmedMonths, setConfirmedMonths] = useState<string[]>([]);
+  const [confirmLeaveProvision, setConfirmLeaveProvision] = useState(false);
+  const [confirmWaybills, setConfirmWaybills] = useState(false);
+  const [confirmInsuranceDraft, setConfirmInsuranceDraft] = useState(false);
 
   // فترات الشهر: قفل الفترة يمنع أي ترحيل بتاريخ داخلها، فالتحكم فيه
   // من نفس شاشة السنوات المالية مع بيان الحالة لكل شهر.
@@ -139,40 +165,139 @@ export default function FiscalYearsPage() {
     }
   };
 
-  const loadPreview = async (id: number) => {
+  const startEdit = (year: FiscalYear) => {
+    setEditId(year.id);
+    setEditError(null);
+    setEditForm({ name: year.name, start_date: year.start_date, end_date: year.end_date });
+    setActionError(null);
+    setActionMsg(null);
+  };
+
+  const saveEdit = async () => {
+    if (!canEdit || editId === null || !companyId) return;
+    const name = editForm.name.trim();
+    const { start_date, end_date } = editForm;
+    setEditError(null);
+    if (!name) {
+      setEditError("اكتب اسم السنة المالية.");
+      return;
+    }
+    if (!start_date || !end_date) {
+      setEditError("اكتب تاريخي البداية والنهاية.");
+      return;
+    }
+    if (end_date < start_date) {
+      setEditError("تاريخ النهاية يجب أن يكون في تاريخ البداية أو بعده.");
+      return;
+    }
+    const overlap = (years.data ?? []).find(
+      (year) => year.id !== editId && start_date <= year.end_date && end_date >= year.start_date,
+    );
+    if (overlap) {
+      setEditError(
+        `الفترة تتداخل مع السنة المالية «${overlap.name}» (${fmtDateDMY(overlap.start_date)} – ${fmtDateDMY(overlap.end_date)}).`,
+      );
+      return;
+    }
+    setEditBusy(true);
+    try {
+      await apiPatch(`/core/fiscal-years/${editId}/?company=${companyId}`, { name, start_date, end_date });
+      setActionMsg(`تم تعديل السنة ${name}، وأُعيد بناء فتراتها الشهرية على المدى الجديد.`);
+      setEditId(null);
+      setReloadKey((k) => k + 1);
+      setPeriodsKey((k) => k + 1);
+    } catch (e) {
+      setEditError(e instanceof Error ? e.message : "تعذّر تعديل السنة المالية.");
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const deleteYear = async (year: FiscalYear) => {
+    if (!canDelete || !companyId) return;
+    const ok = window.confirm(
+      `حذف السنة المالية ${year.name}؟ مسموح لسنة بلا قيود مرحّلة وبلا فترات مقفلة فقط، ولا رجعة في الحذف.`,
+    );
+    if (!ok) return;
+    setDeletingId(year.id);
+    setActionError(null);
+    setActionMsg(null);
+    try {
+      await apiDelete(`/core/fiscal-years/${year.id}/?company=${companyId}`);
+      setActionMsg(`تم حذف السنة ${year.name}.`);
+      if (editId === year.id) setEditId(null);
+      setReloadKey((k) => k + 1);
+      setPeriodsKey((k) => k + 1);
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : "تعذّر حذف السنة المالية.");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const loadPreview = async (
+    id: number,
+    overrides?: {
+      months?: string[];
+      leaveProvision?: boolean;
+      waybills?: boolean;
+      insuranceDraft?: boolean;
+    },
+  ) => {
     if (!canPreviewClose) return;
+    const seq = ++previewSeq.current;
     setSelectedId(id);
-    setPreview(null);
     setPreviewError(null);
     setActionError(null);
     setActionMsg(null);
     setPreviewLoading(true);
+    const months = overrides?.months ?? confirmedMonths;
+    const leaveProvision = overrides?.leaveProvision ?? confirmLeaveProvision;
+    const waybills = overrides?.waybills ?? confirmWaybills;
+    const insuranceDraft = overrides?.insuranceDraft ?? confirmInsuranceDraft;
+    const params = new URLSearchParams({ company: String(companyId) });
+    months.forEach((month) => params.append("confirm_no_payroll_months", month));
+    if (leaveProvision) params.set("confirm_leave_provision_unposted", "1");
+    if (waybills) params.set("confirm_logistics_waybills_open", "1");
+    if (insuranceDraft) params.set("confirm_logistics_insurance_draft", "1");
     try {
       const data = await apiGet<ClosingPreview>(
-        `/core/fiscal-years/${id}/preview_close/?company=${companyId}`,
+        `/core/fiscal-years/${id}/preview_close/?${params.toString()}`,
       );
+      // رد لسنة لم تعد مختارة: يُهمل ولا يطمس المعاينة الحالية.
+      if (previewSeq.current !== seq) return;
       setPreview(data);
+      setPreviewForId(id);
     } catch (e) {
+      if (previewSeq.current !== seq) return;
       setPreviewError(e instanceof Error ? e.message : "تعذّر تحميل المعاينة.");
     } finally {
-      setPreviewLoading(false);
+      if (previewSeq.current === seq) setPreviewLoading(false);
     }
   };
 
   const doClose = async () => {
-    if (!canClose || !selected || !preview?.can_close) return;
+    // المعاينة لازم تكون لنفس السنة المختارة: معاينة سنة أخرى قد تكون
+    // «قابلة للإقفال» فتمرّر إقفال سنة لم تُفحص.
+    if (!canClose || !selected || !preview?.can_close || previewForId !== selected.id) return;
     setBusy(true);
     setActionError(null);
     setActionMsg(null);
     try {
       const data = await apiPost<FiscalYear & { closing_entry_number?: string }>(
         `/core/fiscal-years/${selected.id}/close/?company=${companyId}`,
-        {},
+        {
+          confirm_no_payroll_months: confirmedMonths,
+          confirm_leave_provision_unposted: confirmLeaveProvision,
+          confirm_logistics_waybills_open: confirmWaybills,
+          confirm_logistics_insurance_draft: confirmInsuranceDraft,
+        },
       );
       setActionMsg(
         `تم إقفال السنة ${selected.name} بنجاح — قيد الإقفال رقم ${data.closing_entry_number ?? "—"}.`,
       );
       setPreview(null);
+      setPreviewForId(null);
       setReloadKey((k) => k + 1);
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "تعذّر الإقفال.");
@@ -274,6 +399,75 @@ export default function FiscalYearsPage() {
           </form>
         </Card>
       )}
+      {editId !== null && canEdit && (
+        <Card title="تعديل سنة مالية">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void saveEdit();
+            }}
+          >
+            <div className="form-grid">
+              <label className="field">
+                <span>اسم السنة المالية</span>
+                <input
+                  type="text"
+                  value={editForm.name}
+                  required
+                  maxLength={32}
+                  onChange={(event) => {
+                    setEditError(null);
+                    setEditForm((form) => ({ ...form, name: event.target.value }));
+                  }}
+                />
+              </label>
+              <label className="field">
+                <span>تاريخ البداية</span>
+                <DateInput
+                  value={editForm.start_date}
+                  required
+                  onChange={(iso) => {
+                    setEditError(null);
+                    setEditForm((form) => ({ ...form, start_date: iso }));
+                  }}
+                />
+              </label>
+              <label className="field">
+                <span>تاريخ النهاية</span>
+                <DateInput
+                  value={editForm.end_date}
+                  required
+                  onChange={(iso) => {
+                    setEditError(null);
+                    setEditForm((form) => ({ ...form, end_date: iso }));
+                  }}
+                />
+              </label>
+            </div>
+            <p className="muted">
+              تُعاد فترات السنة على المدى الجديد. التعديل مرفوض لو فيه قيود مرحّلة تخرج عن الحدود الجديدة أو فترة
+              مقفلة.
+            </p>
+            <ErrorBox message={editError} />
+            <div className="form-actions">
+              <Button variant="primary" type="submit" disabled={editBusy}>
+                {editBusy ? "جارٍ الحفظ…" : "حفظ التعديل"}
+              </Button>
+              <Button
+                variant="outline-secondary"
+                type="button"
+                disabled={editBusy}
+                onClick={() => {
+                  setEditId(null);
+                  setEditError(null);
+                }}
+              >
+                إلغاء
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
       <Card>
         {years.loading ? (
           <Loading />
@@ -282,47 +476,104 @@ export default function FiscalYearsPage() {
         ) : (years.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد سنوات مالية بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>السنة</th>
-                  <th>من</th>
-                  <th>إلى</th>
-                  <th>الحالة</th>
-                  <th>قيد الإقفال</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(years.data ?? []).map((y) => (
-                  <tr key={y.id}>
-                    <td>{y.name}</td>
-                    <td className="nowrap">{fmtDateDMY(y.start_date)}</td>
-                    <td className="nowrap">{fmtDateDMY(y.end_date)}</td>
-                    <td>
-                      <DocumentStatusBadge status={y.is_closed ? "CLOSED" : "OPEN"} />
-                    </td>
-                    <td>{y.closing_entry_number ?? "—"}</td>
-                    <td className="row-actions">
-                      {canPreviewClose && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => void loadPreview(y.id)}
-                        >
-                          معاينة الإقفال
-                        </Button>
-                      )}
-                      {y.is_closed && canClose && (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => void doReopen(y)}
+          <DataTable
+            columns={[
+              { key: "name", header: "السنة", text: true, render: (y) => y.name },
+              { key: "start_date", header: "من", date: true, render: (y) => fmtDateDMY(y.start_date) },
+              { key: "end_date", header: "إلى", date: true, render: (y) => fmtDateDMY(y.end_date) },
+              {
+                key: "status",
+                header: "الحالة",
+                width: "8rem",
+                render: (y) => <DocumentStatusBadge status={y.is_closed ? "CLOSED" : "OPEN"} />,
+              },
+              {
+                key: "closing_entry_number",
+                header: "قيد الإقفال",
+                className: "nowrap",
+                width: "9rem",
+                render: (y) => y.closing_entry_number ?? "—",
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                width: "9rem",
+                // إجراءات الصف: الأساسي ظاهر، والباقي في «…». صف بلا أي
+                // إجراء متاح لصلاحيات المستخدم يعرض «—» بدل خانة فاضية.
+                render: (y) => {
+                  const canReopenRow = y.is_closed && canClose;
+                  const canEditRow = canEdit && !y.is_closed;
+                  if (!canPreviewClose && !canReopenRow && !canEditRow && !canDelete) return "—";
+                  return (
+                    <RowActions
+                      primary={
+                        canPreviewClose ? (
+                          <Button
+                            variant="outline-secondary"
+                            size="sm"
+                            type="button"
+                            onClick={() => {
+                              setConfirmedMonths([]);
+                              setConfirmLeaveProvision(false);
+                              setConfirmWaybills(false);
+                              setConfirmInsuranceDraft(false);
+                              setPreview(null);
+                              setPreviewForId(null);
+                              void loadPreview(y.id, {
+                                months: [],
+                                leaveProvision: false,
+                                waybills: false,
+                                insuranceDraft: false,
+                              });
+                            }}
+                          >
+                            معاينة الإقفال
+                          </Button>
+                        ) : null
+                      }
+                    >
+                      {canReopenRow && (
+                        <Button
+                          variant="outline-danger"
+                          size="sm"
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void doReopen(y)}
                         >
                           إعادة فتح
                         </Button>
                       )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                      {canEditRow && (
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          disabled={busy || editBusy}
+                          onClick={() => startEdit(y)}
+                        >
+                          تعديل
+                        </Button>
+                      )}
+                      {canDelete && (
+                        <Button
+                          variant="outline-danger"
+                          size="sm"
+                          type="button"
+                          disabled={deletingId === y.id || busy}
+                          onClick={() => void deleteYear(y)}
+                        >
+                          {deletingId === y.id ? "جارٍ الحذف…" : "حذف"}
+                        </Button>
+                      )}
+                    </RowActions>
+                  );
+                },
+              },
+            ]}
+            rows={years.data ?? []}
+            rowKey={(y) => y.id}
+            tableClassName="table--mobile-cards"
+          />
         )}
       </Card>
 
@@ -349,46 +600,41 @@ export default function FiscalYearsPage() {
         ) : (periods.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد فترات." />
         ) : (
-          <div className="table-wrap">
-            <table className="table table--compact">
-              <thead>
-                <tr>
-                  <th>الفترة</th>
-                  <th>من</th>
-                  <th>إلى</th>
-                  <th>الحالة</th>
-                  <th>إجراء</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(periods.data ?? []).map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.name}</td>
-                    <td className="nowrap">{fmtDateDMY(p.start_date)}</td>
-                    <td className="nowrap">{fmtDateDMY(p.end_date)}</td>
-                    <td>
-                      <DocumentStatusBadge status={p.is_closed ? "CLOSED" : "OPEN"} />
-                    </td>
-                    <td className="row-actions">
-                      {canClose && (
-                        <button type="button"
-                          className={
-                            p.is_closed
-                              ? "btn btn-sm btn-outline-danger"
-                              : "btn btn-sm btn-outline-secondary"
-                          }
-                          disabled={periodBusy}
-                          onClick={() => void togglePeriod(p, p.is_closed ? "reopen" : "close")}
-                        >
-                          {p.is_closed ? "إعادة فتح" : "قفل الفترة"}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "name", header: "الفترة", text: true, render: (p) => p.name },
+              { key: "start_date", header: "من", date: true, render: (p) => fmtDateDMY(p.start_date) },
+              { key: "end_date", header: "إلى", date: true, render: (p) => fmtDateDMY(p.end_date) },
+              {
+                key: "status",
+                header: "الحالة",
+                width: "8rem",
+                render: (p) => <DocumentStatusBadge status={p.is_closed ? "CLOSED" : "OPEN"} />,
+              },
+              {
+                key: "actions",
+                header: "إجراء",
+                width: "8rem",
+                render: (p) =>
+                  canClose ? (
+                    <Button
+                      variant={p.is_closed ? "outline-danger" : "outline-secondary"}
+                      size="sm"
+                      type="button"
+                      disabled={periodBusy}
+                      onClick={() => void togglePeriod(p, p.is_closed ? "reopen" : "close")}
+                    >
+                      {p.is_closed ? "إعادة فتح" : "قفل الفترة"}
+                    </Button>
+                  ) : (
+                    "—"
+                  ),
+              },
+            ]}
+            rows={periods.data ?? []}
+            rowKey={(p) => p.id}
+            tableClassName="table--mobile-cards"
+          />
         )}
       </Card>
 
@@ -410,14 +656,98 @@ export default function FiscalYearsPage() {
                       <strong>
                         {b.title} ({b.count}):
                       </strong>
+                      {b.path ? (
+                        <>
+                          {" "}
+                          <a href={b.path}>فتح الشاشة</a>
+                        </>
+                      ) : null}
+                      {b.hint ? <div className="muted">{b.hint}</div> : null}
                       <ul style={{ margin: "0.25rem 0 0", paddingInlineStart: "1.2rem" }}>
                         {b.items.map((it, i) => (
                           <li key={`${b.kind}-${i}`}>
                             {it.label} — {fmtDateDMY(it.date)}
                             {it.detail ? ` — ${it.detail}` : ""}
+                            {b.kind === "payroll_months_missing" ? (
+                              <label style={{ marginInlineStart: "0.5rem" }}>
+                                <input
+                                  type="checkbox"
+                                  checked={confirmedMonths.includes(it.label)}
+                                  onChange={(event) => {
+                                    const months = event.target.checked
+                                      ? [...confirmedMonths, it.label]
+                                      : confirmedMonths.filter((month) => month !== it.label);
+                                    setConfirmedMonths(months);
+                                    if (selected) void loadPreview(selected.id, { months });
+                                  }}
+                                />{" "}
+                                مرتبات الشهر ده مش على النظام — أكّد التجاوز
+                              </label>
+                            ) : null}
                           </li>
                         ))}
                       </ul>
+                      {b.kind === "leave_provision_due" ? (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={confirmLeaveProvision}
+                            onChange={(event) => {
+                              setConfirmLeaveProvision(event.target.checked);
+                              if (selected) void loadPreview(selected.id, { leaveProvision: event.target.checked });
+                            }}
+                          />{" "}
+                          أكّد الإقفال رغم مخصص الإجازات غير المرحَّل (يُسجَّل في التدقيق)
+                        </label>
+                      ) : null}
+                      {b.kind === "logistics_waybills_open" ? (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={confirmWaybills}
+                            onChange={(event) => {
+                              setConfirmWaybills(event.target.checked);
+                              if (selected) void loadPreview(selected.id, { waybills: event.target.checked });
+                            }}
+                          />{" "}
+                          أكّد الإقفال رغم البوالص المفتوحة (يُسجَّل في التدقيق)
+                        </label>
+                      ) : null}
+                      {b.kind === "logistics_insurance_draft" ? (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={confirmInsuranceDraft}
+                            onChange={(event) => {
+                              setConfirmInsuranceDraft(event.target.checked);
+                              if (selected) void loadPreview(selected.id, { insuranceDraft: event.target.checked });
+                            }}
+                          />{" "}
+                          أكّد الإقفال رغم مسودات صرف التأمين (يُسجَّل في التدقيق)
+                        </label>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(preview.notices ?? []).length > 0 && (
+                <div className="alert alert-warning" style={{ marginBottom: "1rem" }}>
+                  <strong>تنبيهات لا تمنع الإقفال:</strong>
+                  {(preview.notices ?? []).map((n) => (
+                    <div key={n.kind} style={{ marginTop: "0.5rem" }}>
+                      <strong>
+                        {n.title} ({n.count}):
+                      </strong>
+                      <ul style={{ margin: "0.25rem 0 0", paddingInlineStart: "1.2rem" }}>
+                        {n.items.map((it, i) => (
+                          <li key={`${n.kind}-${i}`}>
+                            {it.label} — {fmtDateDMY(it.date)}
+                            {it.detail ? ` — ${it.detail}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                      {n.hint && <div className="muted">{n.hint}</div>}
                     </div>
                   ))}
                 </div>
@@ -426,39 +756,38 @@ export default function FiscalYearsPage() {
               {preview.rows.length === 0 ? (
                 <EmptyState title="لا توجد أرصدة إيرادات أو مصروفات في هذه السنة — الإقفال سيغلق السنة دون قيد." />
               ) : (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>الحساب</th>
-                        <th>الاسم</th>
-                        <th>النوع</th>
-                        <th>الرصيد</th>
-                        <th>جهة الإقفال</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {preview.rows.map((r) => (
-                        <tr key={r.code}>
-                          <td>{r.code}</td>
-                          <td>{r.name}</td>
-                          <td>{plKindAr(r.kind)}</td>
-                          <td className="num">{fmtMoney(r.balance)}</td>
-                          <td>{r.kind?.toUpperCase() === "REVENUE" ? "مدين" : "دائن"}</td>
-                        </tr>
-                      ))}
-                      <tr>
-                        <td colSpan={3}>
-                          <strong>صافي ربح (خسارة) السنة → حساب «أرباح مرحلة» (3200)</strong>
-                        </td>
-                        <td>
-                          <strong>{fmtMoney(preview.net_profit)}</strong>
-                        </td>
-                        <td>—</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  tableClassName="table--mobile-cards"
+                  searchable={false}
+                  rowKey={(r) => r.code}
+                  columns={[
+                    { key: "code", header: "الحساب", width: "7rem", className: "nowrap", render: (r) => r.code },
+                    { key: "name", header: "الاسم", text: true, render: (r) => r.name },
+                    { key: "kind", header: "النوع", width: "7rem", render: (r) => plKindAr(r.kind) },
+                    {
+                      key: "balance",
+                      header: "الرصيد",
+                      align: "end",
+                      width: "9rem",
+                      numeric: true,
+                      render: (r) => fmtMoney(r.balance),
+                    },
+                    {
+                      key: "side",
+                      header: "جهة الإقفال",
+                      width: "6rem",
+                      render: (r) => (r.kind?.toUpperCase() === "REVENUE" ? "مدين" : "دائن"),
+                    },
+                  ]}
+                  rows={preview.rows}
+                  footer={[
+                    <strong key="net-label">الصافي</strong>,
+                    <strong key="net-text">صافي ربح (خسارة) السنة → حساب «أرباح مرحلة» (3200)</strong>,
+                    null,
+                    <strong key="net-value">{fmtMoney(preview.net_profit)}</strong>,
+                    "—",
+                  ]}
+                />
               )}
 
               <div className="form-actions">

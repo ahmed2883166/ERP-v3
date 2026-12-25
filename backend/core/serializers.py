@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import IntegrityError, transaction
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied
@@ -19,6 +21,32 @@ class DisplayNumberMixin:
         fields = super().get_fields()
         fields["display_number"] = serializers.CharField(read_only=True)
         return fields
+
+
+class DocumentNumberField(serializers.CharField):
+    """خانة رقم المستند: تُقرأ معروضةً («مسودة #١٢») وتُكتب يدويًا كنص خام.
+
+    القراءة تمر بـ``display_number`` كما كانت (المسودة بلا رقم تُعرض
+    «مسودة #المعرّف»، فلا خانة فارغة في أي شاشة)، والكتابة تقبل رقمًا
+    يدويًا اختياريًا؛ تفريغه يعني «خُذ الرقم التلقائي عند الترحيل».
+    """
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("allow_blank", True)
+        kwargs.setdefault("max_length", 32)
+        kwargs.setdefault("trim_whitespace", True)
+        super().__init__(**kwargs)
+
+    def get_attribute(self, instance):
+        # الحقل يحتاج كائن المستند كله لا قيمة العمود وحدها: عرض المسودة
+        # يستعمل معرّفها («مسودة #١٢»).
+        return instance
+
+    def to_representation(self, instance):
+        from core.numbering import display_number
+
+        return display_number(instance)
 
 
 class BlankableDateField(serializers.DateField):
@@ -134,6 +162,12 @@ class CompanyScopedRelatedFieldsMixin(OptionalTextFieldsMixin):
 
     company_lookups = {}
 
+    # حقول تُفحص شركتها صراحةً في validate() برسالة تسمّي السبب، فلا
+    # تُضيَّق بالاستعلام هنا: التضييق يجعل المفتاح «غير موجود» عند التحقق،
+    # فيقرأ المستخدم «معرف العنصر غير صالح» بدل «الحساب تابع لشركة أخرى».
+    # لا يفتح بابًا: الفحص الصريح يرفض نفس القيم، لكنه يقول السبب.
+    company_exempt_fields = ()
+
     def _company(self):
         # شركة المستند نفسه عند التعديل أولى من شركة الطلب،
         # وسياق company الصريح (تحقنه بعض الواجهات) قبل الطلب.
@@ -159,7 +193,10 @@ class CompanyScopedRelatedFieldsMixin(OptionalTextFieldsMixin):
         company = self._company()
         if company is None:
             return fields
-        for field in fields.values():
+        exempt = set(self.company_exempt_fields)
+        for name, field in fields.items():
+            if name in exempt:
+                continue
             # حقل مرجعي مفرد، أو متعدد عبر child_relation.
             target = getattr(field, "child_relation", field)
             qs = getattr(target, "queryset", None)
@@ -312,13 +349,27 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "currency",
             "currency_code",
             "country",
+            # شهر بداية السنة المالية: يُقرأ في شاشة الشركة ويُرسل مع الإنشاء
+            # لبناء أول سنة مالية على الشهر الصحيح.
+            "fiscal_year_start_month",
             "activities",
             "prevent_self_approval",
             "sales_invoice_approval_required",
+            "manual_journal_approval_threshold",
+            # بند ٣٢: مفتاح ترحيل الشيكات المؤجلة يُرجَع في إعدادات
+            # الشركة حتى تعرضه الشاشة (الواجهة لدى وكيل آخر).
+            "post_dated_cheques_enabled",
             "default_cost_method",
             "require_cost_center_on_expense",
+            "block_over_budget_expense",
+            # بند ٣٢: مفتاح الشيكات الصادرة المؤجلة كان في الموديل وحده، فلا
+            # سبيل لتفعيله من الشاشة. يُعرض ويُكتب كبقية إعدادات الشركة.
+            "post_dated_cheques_enabled",
             "insurance_wage_policy",
             "insurance_review_month",
+            # بند ١٣: حساب الرسوم الجمركية العابرة — يُربط افتراضيًا عند
+            # تفعيل الاستيراد، ويُغيَّر من هنا.
+            "customs_transit_account",
             "logo",
             "created_at",
         ]
@@ -431,7 +482,8 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         مستند (كل اعتماد يرفضه assert_not_self_approval) بلا تدخل مدير
         النظام — وهو إعداد شركة لا إعداد نظام.
         """
-        if "prevent_self_approval" not in attrs:
+        touched = [key for key in ("prevent_self_approval", "manual_journal_approval_threshold") if key in attrs]
+        if not touched:
             return attrs
         request = self.context.get("request")
         user = getattr(request, "user", None)
@@ -445,15 +497,25 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         ):
             # مدير الشركة على شركته: مسموح، ويُسجَّل في التدقيق.
             return attrs
-        new_value = bool(attrs["prevent_self_approval"])
-        if self.instance is None:
-            # الإنشاء: لا يُنشأ إعداد معطَّل إلا من مشرف عام.
-            allowed = new_value
-        else:
-            # التعديل: إرسال القيمة نفسها ليس تغييرًا فلا يُرفض.
-            allowed = new_value == self.instance.prevent_self_approval
-        if not allowed:
-            raise PermissionDenied("تغيير إعداد «منع اعتماد المنشئ لمستنده» متاح لمدير الشركة على شركته وللمشرف العام؛")
+        if "prevent_self_approval" in attrs:
+            new_value = bool(attrs["prevent_self_approval"])
+            if self.instance is None:
+                # الإنشاء: لا يُنشأ إعداد معطَّل إلا من مشرف عام.
+                allowed = new_value
+            else:
+                # التعديل: إرسال القيمة نفسها ليس تغييرًا فلا يُرفض.
+                allowed = new_value == self.instance.prevent_self_approval
+            if not allowed:
+                raise PermissionDenied(
+                    "تغيير إعداد «منع اعتماد المنشئ لمستنده» متاح لمدير الشركة على شركته وللمشرف العام؛"
+                )
+        if "manual_journal_approval_threshold" in attrs and self.instance is not None:
+            # نفس حارس prevent_self_approval: رفع حد اعتماد القيد اليدوي
+            # لمليون يُلغي الضابط، فلا يغيّره إلا مدير الشركة على شركته
+            # (ويُسجَّل في التدقيق) أو المشرف العام.
+            new_threshold = Decimal(str(attrs["manual_journal_approval_threshold"]))
+            if new_threshold != self.instance.manual_journal_approval_threshold:
+                raise PermissionDenied("تغيير «حد اعتماد القيد اليدوي» متاح لمدير الشركة على شركته وللمشرف العام؛")
         return attrs
 
 

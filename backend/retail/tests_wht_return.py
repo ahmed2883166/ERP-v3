@@ -172,9 +172,49 @@ class SalesReturnWhtTests(TestCase):
             )
             return account
 
-        company, customer, invoice = self._invoice_and_return(quantity="10", return_quantity="4", treasury_account=cash)
-        self._assert_all_views(company, customer, invoice, Decimal("6000.00"))
-        invoice.refresh_from_db()
-        from retail.models import SalesReturn as _SR
+        # الرد النقدي على فاتورة لم تُحصَّل يتوقف الآن على تأكيد صريح
+        # (بوابة 409)، فالمسار الافتراضي لا يخرج نقدًا ولا يمسّ الذمة.
+        from accounting.services import NegativeTreasuryConfirmationRequired
 
-        self.assertEqual(_SR.objects.get(sales_invoice=invoice).refund_cash_amount, Decimal("0.00"))
+        with self.assertRaises(NegativeTreasuryConfirmationRequired):
+            self._invoice_and_return(quantity="10", return_quantity="4", treasury_account=cash)
+
+    def test_confirmed_cash_return_on_uncollected_invoice_moves_ar_and_advance(self):
+        """بعد التأكيد الصريح: 1100 ينزل بالمرتجع كاملًا، والكاش الزيادة على 2140."""
+        from core.confirmations import reset_negative_treasury_confirmed, set_negative_treasury_confirmed
+
+        def cash(company):
+            account = TreasuryAccount.objects.create(
+                company=company,
+                name="الصندوق",
+                kind=TreasuryAccount.Kind.CASH,
+                account=get_account(company, "1000"),
+                current_balance=Decimal("10000"),
+            )
+            post_journal(
+                company=company,
+                entry_date=datetime.date.today(),
+                description="رصيد نقدية افتتاحي",
+                lines=[
+                    {"account": get_account(company, "1000"), "debit": Decimal("10000")},
+                    {"account": get_account(company, "3100"), "credit": Decimal("10000")},
+                ],
+            )
+            return account
+
+        token = set_negative_treasury_confirmed(True)
+        try:
+            company, customer, invoice = self._invoice_and_return(
+                quantity="10", return_quantity="4", treasury_account=cash
+            )
+        finally:
+            reset_negative_treasury_confirmed(token)
+        self._assert_all_views(company, customer, invoice, Decimal("6000.00"))
+        posted = SalesReturn.objects.get(sales_invoice=invoice)
+        self.assertEqual(posted.refund_cash_amount, Decimal("4000.00"))
+        self.assertEqual(posted.refund_ar_amount, Decimal("4000.00"))
+        gl_2140 = sum(
+            (row.debit - row.credit for row in effective_journal_lines(company).filter(account__code="2140")),
+            Decimal("0"),
+        )
+        self.assertEqual(gl_2140, Decimal("4000.00"))

@@ -1,5 +1,7 @@
 """واجهات المخازن ومواقع التخزين."""
 
+from decimal import Decimal, InvalidOperation
+
 from django.db import transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -516,8 +518,30 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
         transfer = self.get_object()
         self._assert_transfer_branch_scope(transfer)
         reason = str(request.data.get("reason") or "").strip()
+        # عكس جزئي: الخدمة تدعم quantities منذ M-091، لكن الأكشن ما كانش
+        # يمرّرها فكل عكس من الشاشة/الـAPI كان يعكس البند كله. المفتاح
+        # معرّف بند التحويل، والقيمة الكمية المطلوب إرجاعها.
+        raw_quantities = request.data.get("quantities")
+        quantities = None
+        if raw_quantities not in (None, "", {}):
+            if not isinstance(raw_quantities, dict):
+                return Response(
+                    {"detail": "quantities يجب أن تكون خريطة {معرّف البند: الكمية}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            quantities = {}
+            for line_key, line_quantity in raw_quantities.items():
+                try:
+                    quantities[int(line_key)] = Decimal(str(line_quantity))
+                except (TypeError, ValueError, InvalidOperation):
+                    return Response(
+                        {"detail": f"كمية غير صحيحة لبند التحويل {line_key}."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
         try:
-            reversal = reverse_warehouse_transfer(transfer, created_by=request.user, reason=reason)
+            reversal = reverse_warehouse_transfer(
+                transfer, created_by=request.user, reason=reason, quantities=quantities
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(

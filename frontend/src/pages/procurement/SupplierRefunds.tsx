@@ -12,7 +12,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { today, useDocAction, useLookups } from "../commercial";
 import { fmtDateDMY } from "../../dates";
@@ -289,57 +289,80 @@ export default function SupplierRefundsPage() {
         ) : (list.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد استردادات من الموردين بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>التاريخ</th>
-                  <th>المورّد</th>
-                  <th>المرتجع</th>
-                  <th>المبلغ</th>
-                  <th>المتبقي من المرتجع</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(list.data ?? []).map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.number ?? r.id}</td>
-                    <td className="nowrap">{fmtDateDMY(r.refund_date)}</td>
-                    <td>
-                      {r.supplier_name ?? "—"}
-                      <div className="muted small">
-                        {r.method === "BANK" ? "بنك" : "نقدي"} · {r.treasury_name ?? "—"}
-                      </div>
-                    </td>
-                    <td>{r.return_number ?? r.purchase_return}</td>
-                    <td className="num">{fmtMoney(r.amount)}</td>
-                    <td className="num">{r.return_remaining ? fmtMoney(r.return_remaining) : "—"}</td>
-                    <td><ProcStatusBadge status={r.status} /></td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          r.status === "DRAFT" && canPost ? (
-                            <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id, "post")} onClick={() => void doPost(r)}
-                            >
-                              ترحيل
-                            </Button>
-                          ) : r.status === "POSTED" && canReverse ? (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id, "reverse")} onClick={() => actions.act(r.id, "reverse", r.number)}
-                            >
-                              عكس
-                            </Button>
-                          ) : null
-                        }
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    <DataTable
+            tableClassName="table--mobile-cards"
+            rows={list.data ?? []}
+            rowKey={(r) => r.id}
+            columns={[
+              {
+                key: "c0",
+                header: "الرقم",
+                render: (r) => r.number ?? r.id,
+              },
+              {
+                key: "c1",
+                header: "التاريخ",
+                render: (r) => fmtDateDMY(r.refund_date),
+              },
+              {
+                key: "c2",
+                header: "المورّد",
+                render: (r) => (
+                  <>
+  {r.supplier_name ?? "—"}
+  <div className="muted small">
+    {r.method === "BANK" ? "بنك" : "نقدي"} · {r.treasury_name ?? "—"}
+  </div>
+                  </>
+                ),
+              },
+              {
+                key: "c3",
+                header: "المرتجع",
+                render: (r) => r.return_number ?? r.purchase_return,
+              },
+              {
+                key: "c4",
+                header: "المبلغ",
+                numeric: true,
+                render: (r) => fmtMoney(r.amount),
+              },
+              {
+                key: "c5",
+                header: "المتبقي من المرتجع",
+                numeric: true,
+                render: (r) => r.return_remaining ? fmtMoney(r.return_remaining) : "—",
+              },
+              {
+                key: "c6",
+                header: "الحالة",
+                render: (r) => <ProcStatusBadge status={r.status} />,
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  <>
+  <RowActions
+    primary={
+      r.status === "DRAFT" && canPost ? (
+        <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id, "post")} onClick={() => void doPost(r)}
+        >
+          ترحيل
+        </Button>
+      ) : r.status === "POSTED" && canReverse ? (
+        <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id, "reverse")} onClick={() => actions.act(r.id, "reverse", r.number)}
+        >
+          عكس
+        </Button>
+      ) : null
+    }
+  />
+                  </>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
         </>

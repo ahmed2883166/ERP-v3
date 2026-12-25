@@ -120,6 +120,9 @@ class UnlinkedReturnCapTests(_RetailBase):
             quantity=Decimal(qty),
             unit_price=Decimal(price),
             tax_rate=Decimal("0"),
+            # تكلفة صريحة: المرتجع غير المرتبط بسطر فاتورة لم يعد يخمّن
+            # التكلفة الحالية — وهذا التست يختبر سقف الكمية لا التكلفة.
+            unit_cost=Decimal("50"),
         )
         return ret
 
@@ -266,7 +269,7 @@ class ReverseInvoiceWithLineLinkedReturnTests(_RetailBase):
         self.assertEqual(self._gl("1200"), self.before_1200)
 
     def test_linked_path_reverses_return_then_invoice(self):
-        reverse_sales_invoice_and_returns(self.invoice, created_by=self.user)
+        reverse_sales_invoice_and_returns(self.invoice, created_by=self.user, reason="عكس مرتبط في اختبار")
         self.invoice.refresh_from_db()
         self.return_doc.refresh_from_db()
         self.assertEqual(self.invoice.status, SalesInvoice.Status.REVERSED)

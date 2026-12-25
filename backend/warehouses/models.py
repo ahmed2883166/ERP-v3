@@ -18,6 +18,7 @@ from core.models import NumberedDocumentMixin
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
@@ -54,7 +55,7 @@ class Warehouse(models.Model):
     class Meta:
         verbose_name = "مخزن"
         verbose_name_plural = "المخازن"
-        unique_together = [("company", "code")]
+        unique_together = [("company", "branch", "code")]
         ordering = ["branch__name", "name"]
 
     def __str__(self):
@@ -205,6 +206,20 @@ class WarehouseTransfer(NumberedDocumentMixin, models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    def clean(self):
+        super().clean()
+        # M-109: المخزن العابر محطة عبور لا مخزن وجهة — التحويل إليه
+        # يحبس المخزون في محطة لا يخرج منها تحويل عادي (لا مصدر لها).
+        if self.from_warehouse_id and self.to_warehouse_id:
+            if self.from_warehouse_id == self.to_warehouse_id:
+                raise ValidationError({"to_warehouse": "مخزن المصدر والوجهة هما نفس المخزن."})
+            if self.to_warehouse.is_transit:
+                raise ValidationError(
+                    {
+                        "to_warehouse": "المخزن العابر محطة عبور ولا يصلح وجهة تحويل — اختر مخزنًا فعليًا في فرع الوجهة.",
+                    }
+                )
+
     class Meta:
         verbose_name = "تحويل مخازن"
         verbose_name_plural = "تحويلات المخازن"
@@ -256,6 +271,23 @@ class WarehouseTransferLine(models.Model):
     )
     serial_numbers = models.JSONField(
         "أرقام السيريال المنقولة",
+        default=list,
+        blank=True,
+    )
+    # بند التحويل الأصلي الذي يعيده هذا البند (M-091): يسمح بإرجاع
+    # جزئي متكرر دون الخلط بين بنود الصنف نفسه، ويُحسب منه المتبقي.
+    reverses_line = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="بند التحويل المعكوس",
+        related_name="reversal_lines",
+    )
+    # دليل كل شريحة FIFO: طبقتا المصدر والوجهة والكمية والتكلفة وتاريخ
+    # المصدر. التحويل القديم بلا الدليل لا يعيد ترتيبًا غير قابل للإثبات.
+    source_layer_dates = models.JSONField(
+        "تواريخ طبقات المصدر المستهلكة",
         default=list,
         blank=True,
     )

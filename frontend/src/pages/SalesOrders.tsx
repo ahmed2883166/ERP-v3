@@ -13,6 +13,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import {
   Card,
+  DataTable,
   DocumentStatusBadge,
   ErrorBox,
   Loading,
@@ -71,6 +72,10 @@ export default function SalesOrdersPage() {
   // ملاحظات حرة على المستند — الخادم يقبلها، والشاشة كانت بلا خانة لها.
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<PricedLineDraft[]>([emptyPricedLine()]);
+  // نافذة التحويل الجزئي: الأمر المفتوح وكميات بنوده.
+  const [convertFor, setConvertFor] = useState<SalesOrder | null>(null);
+  const [convertQty, setConvertQty] = useState<Record<number, string>>({});
+  const [converting, setConverting] = useState(false);
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
@@ -95,12 +100,42 @@ export default function SalesOrdersPage() {
   };
   const actions = useDocAction("/retail/orders", reload);
 
-  const convert = async (o: SalesOrder) => {
-    const inv = await actions.act<SalesInvoice>(o.id, "convert_to_invoice");
-    if (inv)
-      setNotice(
-        `تم تحويل الأمر ${o.number ?? o.id} إلى فاتورة مسودة ${inv.number ?? inv.id}.`,
+  // تحويل جزئي: كميات البنود تُعدّل في نافذة، والافتراضي المتبقي كاملًا.
+  const openConvert = (o: SalesOrder) => {
+    const rows: Record<number, string> = {};
+    for (const line of o.lines ?? []) {
+      const remaining = Number(line.quantity) - Number(line.invoiced_quantity ?? 0);
+      if (line.id && remaining > 0) rows[line.id] = String(remaining);
+    }
+    setConvertFor(o);
+    setConvertQty(rows);
+    setFormError(null);
+  };
+
+  const submitConvert = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!convertFor) return;
+    const lines = Object.entries(convertQty)
+      .map(([id, quantity]) => ({ line: Number(id), quantity: quantity.trim() }))
+      .filter((row) => row.quantity !== "" && Number(row.quantity) > 0);
+    if (lines.length === 0) return setFormError("حدد كمية لبند واحد على الأقل.");
+    setConverting(true);
+    setFormError(null);
+    try {
+      const inv = await apiPost<SalesInvoice>(
+        `/retail/orders/${convertFor.id}/convert_to_invoice/`,
+        { lines },
       );
+      setNotice(
+        `تم تحويل الأمر ${convertFor.number ?? convertFor.id} إلى فاتورة مسودة ${inv.number ?? inv.id}.`,
+      );
+      setConvertFor(null);
+      await reload();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تحويل الأمر");
+    } finally {
+      setConverting(false);
+    }
   };
 
   const submit = async (e: FormEvent) => {
@@ -278,84 +313,87 @@ export default function SalesOrdersPage() {
           ) : (orders.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد أوامر بيع بعد." />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الرقم</th>
-                    <th>التاريخ</th>
-                    <th>العميل</th>
-                    <th className="num">الإجمالي</th>
-                    <th>الحالة</th>
-                    <th>مرفقات</th>
-                    {showActions && <th>إجراءات</th>}
-                  </tr>
-                </thead>
-                <tbody>
-                  {(orders.data ?? []).map((o) => (
-                    <tr key={o.id}>
-                      <td className="nowrap">{o.number ?? o.id}</td>
-                      <td className="nowrap">{fmtDateDMY(o.order_date)}</td>
-                      <td>{o.customer_name ?? "—"}</td>
-                      <td className="num">{fmtMoney(o.total ?? 0)}</td>
-                      <td>
-                        <DocumentStatusBadge status={o.status} />
-                      </td>
-                      <td>
-                        <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === o.id ? null : o)}
-                        >
-                          {attachFor?.id === o.id ? "إخفاء" : "مرفقات"}
-                        </Button>
-                        <Button variant="secondary" size="sm" type="button" onClick={() => setHistoryFor(historyFor?.id === o.id ? null : o)}
-                        >
-                          {historyFor?.id === o.id ? "إخفاء السجل" : "سجل"}
-                        </Button>
-                      </td>
-                      {showActions && (
-                        <td className="row-actions">
+            <DataTable<SalesOrder>
+              rows={orders.data ?? []}
+              rowKey={(o) => o.id}
+              searchable={false}
+              columns={[
+                { key: "number", header: "الرقم", className: "nowrap", render: (o) => o.number ?? o.id },
+                {
+                  key: "order_date",
+                  header: "التاريخ",
+                  date: true,
+                  render: (o) => fmtDateDMY(o.order_date),
+                },
+                {
+                  key: "customer",
+                  header: "العميل",
+                  emphasis: "name",
+                  render: (o) => o.customer_name ?? "—",
+                },
+                {
+                  key: "total",
+                  header: "الإجمالي",
+                  numeric: true,
+                  render: (o) => fmtMoney(o.total ?? 0),
+                },
+                {
+                  key: "status",
+                  header: "الحالة",
+                  render: (o) => <DocumentStatusBadge status={o.status} />,
+                },
+                {
+                  key: "attachments",
+                  header: "مرفقات",
+                  render: (o) => (
+                    <>
+                      <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === o.id ? null : o)}>
+                        {attachFor?.id === o.id ? "إخفاء" : "مرفقات"}
+                      </Button>
+                      <Button variant="secondary" size="sm" type="button" onClick={() => setHistoryFor(historyFor?.id === o.id ? null : o)}>
+                        {historyFor?.id === o.id ? "إخفاء السجل" : "سجل"}
+                      </Button>
+                    </>
+                  ),
+                },
+                ...(showActions
+                  ? [
+                      {
+                        key: "actions",
+                        header: "إجراءات",
+                        render: (o: SalesOrder) => (
                           <RowActions
                             primary={
-                              canView ? (
-                                <PrintDocumentButton docType="sales_order" id={o.id} />
-                              ) : null
+                              canView ? <PrintDocumentButton docType="sales_order" id={o.id} /> : null
                             }
                           >
-                          {canEdit && o.status === "DRAFT" && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "confirm")}
-                            >
-                              تأكيد
-                            </Button>
-                          )}
-                          {canCreate && o.status === "CONFIRMED" && (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void convert(o)}
-                            >
-                              تحويل لفاتورة
-                            </Button>
-                          )}
-                          {canCreate && o.status === "CONFIRMED" && (
-                            <Link
-                              className="btn btn-sm btn-outline-secondary"
-                              to="/retail/delivery-notes"
-                            >
-                              تسليم
-                            </Link>
-                          )}
-                          {canEdit &&
-                            (o.status === "DRAFT" ||
-                              o.status === "CONFIRMED") && (
-                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}
-                              >
+                            {canEdit && o.status === "DRAFT" && (
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "confirm")}>
+                                تأكيد
+                              </Button>
+                            )}
+                            {canCreate && o.status === "CONFIRMED" && (
+                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => openConvert(o)}>
+                                تحويل لفاتورة
+                              </Button>
+                            )}
+                            {canCreate && o.status === "CONFIRMED" && (
+                              <Link className="btn btn-sm btn-outline-secondary" to="/retail/delivery-notes">
+                                تسليم
+                              </Link>
+                            )}
+                            {canEdit && (o.status === "DRAFT" || o.status === "CONFIRMED") && (
+                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(o.id)} onClick={() => void actions.act(o.id, "cancel")}>
                                 إلغاء
                               </Button>
                             )}
                           </RowActions>
-                        </td>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        ),
+                      },
+                    ]
+                  : []),
+              ]}
+            />
           )}
         </Card>
       )}
@@ -370,6 +408,80 @@ export default function SalesOrdersPage() {
           objectId={attachFor.id}
           title={`مرفقات أمر البيع ${attachFor.number ?? attachFor.id}`}
         />
+      )}
+      {convertFor && (
+        <div className="erp-modal-backdrop" onClick={() => !converting && setConvertFor(null)}>
+          <div
+            className="erp-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="convert-order-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="erp-modal-head">
+              <div>
+                <h2 id="convert-order-title">
+                  تحويل الأمر {convertFor.number ?? convertFor.id} إلى فاتورة
+                </h2>
+                <p className="muted small">
+                  عدّل الكمية المطلوبة فوترةً الآن — الباقي يبقى في الأمر لفاتورة لاحقة.
+                </p>
+              </div>
+            </div>
+            <form className="form-col" onSubmit={submitConvert}>
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>الصنف</th>
+                      <th>المتبقي</th>
+                      <th>الكمية المفوترة الآن</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(convertFor.lines ?? []).map((line) => {
+                      const remaining =
+                        Number(line.quantity) - Number(line.invoiced_quantity ?? 0);
+                      if (!line.id || remaining <= 0) return null;
+                      return (
+                        <tr key={line.id}>
+                          <td>{line.product_name ?? line.product}</td>
+                          <td>{remaining}</td>
+                          <td>
+                            <input
+                              type="number"
+                              min="0"
+                              max={remaining}
+                              step="0.001"
+                              value={convertQty[line.id] ?? ""}
+                              onChange={(e) =>
+                                setConvertQty((rows) => ({ ...rows, [line.id as number]: e.target.value }))
+                              }
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <ErrorBox message={formError} />
+              <div className="erp-modal-actions">
+                <Button variant="primary" type="submit" disabled={converting}>
+                  {converting ? "جارٍ التحويل…" : "تحويل"}
+                </Button>
+                <Button
+                  variant="primary"
+                  type="button"
+                  disabled={converting}
+                  onClick={() => setConvertFor(null)}
+                >
+                  إلغاء
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

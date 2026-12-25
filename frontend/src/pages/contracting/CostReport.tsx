@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   contractingApi,
   fmtMoney,
@@ -6,6 +6,7 @@ import {
 } from "../../api";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { useContractingLookups } from "./shared";
+import { TablePrintPreview } from "../../components/TablePrint";
 
 function moneyRow(label: string, value: number | string | undefined, strong = false) {
   return (
@@ -42,10 +43,19 @@ export default function CostReportPage() {
   const profitValue = hasAdjustments ? r?.profit_after_adjustments : r?.gross_profit;
   const profitMarginPct = hasAdjustments ? adjMarginPct : marginPct;
 
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   return (
     <div>
       <PageHeader title="تقارير تكلفة المشاريع" subtitle="إيراد المستخلصات المعتمدة مقابل تكاليف المشروع — الربح الإجمالي والميزانية" />
 
+      <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+        <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+          طباعة / PDF
+        </button>
+      </div>
+      <div ref={printRef}>
       <Card title="اختر المشروع">
         <form className="form-grid" onSubmit={(e) => e.preventDefault()}>
           <label className="field">
@@ -130,6 +140,7 @@ export default function CostReportPage() {
                   {moneyRow("المحصَّل", r.collected)}
                   {moneyRow("المستحق المتبقي", r.outstanding, true)}
                   {moneyRow("تكلفة المواد (صرفيات مرحّلة)", r.materials_cost)}
+                  {moneyRow("إتلاف/فاقد مواد", r.material_losses_cost)}
                   {moneyRow("المصروفات المباشرة", r.direct_expenses)}
                   {moneyRow("تكلفة مقاولي الباطن (نقدي + محجوز)", r.subcontractor_cost)}
                   {moneyRow("إجمالي التكلفة", r.total_cost, true)}
@@ -158,6 +169,15 @@ export default function CostReportPage() {
             </p>
           </Card>
         </>
+      )}
+      </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="project_cost_report"
+          title="تقارير تكلفة المشاريع"
+          onClose={() => setShowPrint(false)}
+        />
       )}
     </div>
   );

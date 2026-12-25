@@ -22,7 +22,6 @@ from decimal import Decimal, InvalidOperation
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q, Sum
-from django.utils import timezone
 
 from audit.services import log_action
 from core.permissions import treasury_branch_mismatch
@@ -30,6 +29,7 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 from .models import CashCommitment, CashCommitmentPayment, _base
+from core.clock import today as clock_today
 
 ZERO = Decimal("0")
 
@@ -194,7 +194,7 @@ def pay_commitment(
                 raise ValidationError("تاريخ الدفع غير صحيح.") from None
         elif not isinstance(payment_date, datetime.date):
             raise ValidationError("تاريخ الدفع غير صحيح.")
-        if payment_date > timezone.localdate():
+        if payment_date > clock_today():
             raise ValidationError("تاريخ الدفع لا يمكن أن يكون في المستقبل.")
     remaining = locked.remaining_amount
     if amount > remaining:
@@ -235,7 +235,7 @@ def pay_commitment(
         counterpart_lines.append(
             {"account": get_or_create_account(locked.company, "4710"), "debit": ZERO, "credit": -fx_diff}
         )
-    payment_date = payment_date or timezone.localdate()
+    payment_date = payment_date or clock_today()
     txn = post_treasury_transaction(
         company=locked.company,
         treasury_account=treasury_account,
@@ -304,7 +304,7 @@ def reverse_payment(payment_id, *, actor=None, branch=None) -> CashCommitmentPay
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=clock_today(),
         description=f"عكس دفعة التزام {payment.commitment.title}",
         counterpart_account=payment.commitment.payable_account,
         counterpart_lines=counterpart_lines or None,
@@ -334,7 +334,7 @@ def monthly_planning(company, year=None, branch=None):
     مستحقة في ذلك الشهر) + متبقٍ. مع إجمالي السنة والمتأخر
     (مستحق قبل السنة ولم يُسدَّد) ورصيد النقدية المتاح في الخزائن.
     """
-    today = timezone.localdate()
+    today = clock_today()
     try:
         year = int(year or today.year)
     except (TypeError, ValueError):

@@ -1,5 +1,5 @@
-import { Fragment, useState, type FormEvent } from "react";
-import { Link, useMatch, useNavigate } from "react-router-dom";
+import { useState, type FormEvent } from "react";
+import { Link, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -12,18 +12,28 @@ import {
   type AccountingPeriod,
   type CostCenter,
   type Journal,
+  type Partner,
 } from "../api";
 import { useAuth } from "../auth";
+import { searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
-import { Card, CreateLink, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { DataTable, Card, CreateLink, CreatePermissionNotice, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../dates";
-import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
+import { journalSideLabel } from "../journalLines";
 import { DateInput } from "../components/DateInput";
 import { DocumentChatter } from "../components/DocumentChatter";
+import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { Button } from "../components/Button";
 import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
+import { TableSearch, filterRows } from "../components/TableSearch";
+import { JournalEntryDetail } from "../components/JournalEntryDetail";
+import { journalRowText, sourceDocumentUrl, sourceFilterValue } from "../journalSources";
+
+// مُعاد التصدير لبقية الشاشات واختباراتها: الرابط والفلتر صارا في وحدة
+// مستقلة لأن مكوّن تفاصيل القيد يستخدمهما أيضًا.
+export { sourceDocumentUrl, sourceFilterValue };
 
 interface DraftLine {
   account: string;
@@ -31,6 +41,18 @@ interface DraftLine {
   credit: number;
   // مركز التكلفة اختياري — يُعرض لسطور حسابات المصروفات فقط.
   cost_center?: string;
+  // طرف السطر (اختياري): "customer:12" أو "supplier:5" — عميل أو مورّد من
+  // دليل الأطراف. وصف للسطر لا حساب: لا يغيّر مبلغًا ولا توازنًا.
+  partner?: string;
+}
+
+// قيمة اختيار الطرف ← حقول الطلب: عميل واحد أو مورّد واحد، لا الاثنان.
+function partnerPayload(value?: string): { customer?: number; supplier?: number } {
+  if (!value) return {};
+  const [kind, rawId] = value.split(":");
+  const id = Number(rawId);
+  if (!id) return {};
+  return kind === "supplier" ? { supplier: id } : { customer: id };
 }
 
 // قيود المستندات تُعكس من شاشة مستندها لا من اليومية (CF-02)؛
@@ -58,7 +80,27 @@ const STATUS_OPTIONS = [
 ];
 
 export default function JournalsPage() {
-  const [openLines, setOpenLines] = useState<number | null>(null);
+  // معاينة طباعة القيد: الحالة في الصفحة لا في قائمة الصف (القائمة تُفكَّك
+  // بأي نقرة فتغلق المعاينة التي فتحها زرها).
+  const [printId, setPrintId] = useState<number | null>(null);
+  // القيد المفتوح يأتي من الرابط (?open=123): شاشة المستند الأصلي تصل
+  // إلى قيده مباشرة، والقائمة نفسها تفتحه بالضغط على الصف.
+  const [params, setParams] = useSearchParams();
+  const openParam = params.get("open");
+  const detailId = openParam && /^\d+$/.test(openParam) ? Number(openParam) : null;
+  const openEntry = (id: number) => {
+    const next = new URLSearchParams(params);
+    next.set("open", String(id));
+    setParams(next);
+  };
+  const closeEntry = () => {
+    const next = new URLSearchParams(params);
+    next.delete("open");
+    setParams(next, { replace: true });
+  };
+  // بحث محلي في الجدول: أسماء الحسابات وأرقام المستندات وأجزاء البيان،
+  // بلا رحلة للسيرفر مع كل حرف (فلتر الخادم في شريط الفلاتر كما هو).
+  const [rowSearch, setRowSearch] = useState("");
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -91,11 +133,15 @@ export default function JournalsPage() {
     { account: "", debit: 0, credit: 0 },
   ]);
 
-  const [search, setSearch] = useState("");
+  // فلتر جاهز من رابط البحث العام (Ctrl+K).
+  const [search, setSearch] = useState(() => searchParam());
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
-  // قيود كل وحدة وحدها: المجموعات تأتي من الخادم بعدد قيودها الفعلي.
-  const [sourceGroup, setSourceGroup] = useState("");
+  // فلتر المصدر المتعدد: كل نوع مصدر بتسميته وعدده من الخادم، واختيار
+  // أكثر من نوع في الطلب نفسه (‏?source_type=a,b).
+  const [sourceTypes, setSourceTypes] = useState<string[]>([]);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const sourceTypesKey = sourceTypes.join(",");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
 
@@ -103,16 +149,26 @@ export default function JournalsPage() {
     const q = new URLSearchParams({ company: String(companyId ?? "") });
     if (debouncedSearch) q.set("search", debouncedSearch);
     if (status) q.set("status", status);
-    if (sourceGroup) q.set("source_group", sourceGroup);
+    if (sourceTypes.length) q.set("source_type", sourceTypes.map(sourceFilterValue).join(","));
     if (dateFrom) q.set("date_from", dateFrom);
     if (dateTo) q.set("date_to", dateTo);
     return `/accounting/journals/?${q.toString()}`;
   };
   const journals = useLoad<Journal[]>(
     () => apiGet<Journal[]>(listUrl()),
-    [companyId, debouncedSearch, status, sourceGroup, dateFrom, dateTo],
+    [companyId, debouncedSearch, status, sourceTypesKey, dateFrom, dateTo],
   );
-  const sourceGroups = useLoad<{ groups: { key: string; label: string; count: number }[]; total: number }>(
+  // بحث محلي داخل الجدول: يفلتر الصفوف المحمّلة وحدها، فلا يمس طلب
+  // الخادم ولا الإجماليات التي يجلبها.
+  const sourceGroups = useLoad<{
+    groups: {
+      key: string;
+      label: string;
+      count: number;
+      types: { value: string; label: string; count: number }[];
+    }[];
+    total: number;
+  }>(
     () => apiGet(`/accounting/journals/source-groups/?company=${companyId}`),
     [companyId, journals.data],
   );
@@ -124,6 +180,25 @@ export default function JournalsPage() {
     () => costCentersApi.list(companyId ?? 0),
     [companyId],
   );
+  // دليل الأطراف لاختيار الطرف على السطر: يُقرأ في شاشة الإنشاء وحدها،
+  // لا في قائمة القيود (لا حاجة له هناك).
+  const customers = useLoad<Partner[]>(
+    () =>
+      isNew
+        ? apiGet<Partner[]>(`/partners/customers/?company=${companyId}`)
+        : Promise.resolve([] as Partner[]),
+    [companyId, isNew],
+  );
+  const suppliers = useLoad<Partner[]>(
+    () =>
+      isNew
+        ? apiGet<Partner[]>(`/partners/suppliers/?company=${companyId}`)
+        : Promise.resolve([] as Partner[]),
+    [companyId, isNew],
+  );
+
+  // الصفوف المعروضة بعد البحث المحلي — نفس ترتيب القادم من الخادم.
+  const visibleRows = filterRows(journals.data ?? [], rowSearch, journalRowText);
 
   const totalDebit = lines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
   const totalCredit = lines.reduce((s, l) => s + (Number(l.credit) || 0), 0);
@@ -166,6 +241,7 @@ export default function JournalsPage() {
           debit: Number(l.debit) || 0,
           credit: Number(l.credit) || 0,
           ...(l.cost_center ? { cost_center: Number(l.cost_center) } : {}),
+          ...partnerPayload(l.partner),
         })),
       });
       setDescription("");
@@ -194,6 +270,23 @@ export default function JournalsPage() {
       journals.setData(await apiGet<Journal[]>(listUrl()));
     } catch (err) {
       setRowError(err instanceof Error ? err.message : "تعذّر حذف المسودة");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const postDraft = async (j: Journal) => {
+    if (!window.confirm(`ترحيل القيد المسودة ${j.number || j.id}؟ سيُرقَّم ويظهر في الدفاتر.`)) return;
+    setBusyId(j.id);
+    setRowError(null);
+    try {
+      // البوابة على الخادم: قيد مسودة فوق حد الاعتماد لا يُرحَّل قبل
+      // اعتماد مالي من غير منشئه — الرسالة الراجعة هي سبب الرفض.
+      await apiPostNoBody(`/accounting/journals/${j.id}/post/`);
+      const fresh = await apiGet<Journal[]>(listUrl());
+      journals.setData(fresh);
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : "تعذّر ترحيل القيد");
     } finally {
       setBusyId(null);
     }
@@ -286,6 +379,36 @@ export default function JournalsPage() {
                     </option>
                   ))}
                 </select>
+                {l.account && (
+                  <select
+                    className="line-partner"
+                    value={l.partner ?? ""}
+                    onChange={(e) =>
+                      setLine(i, { partner: e.target.value || undefined })
+                    }
+                    title="الطرف (اختياري) — عميل أو مورّد"
+                  >
+                    <option value="">— الطرف —</option>
+                    {(customers.data ?? []).length > 0 && (
+                      <optgroup label="عملاء">
+                        {(customers.data ?? []).map((p) => (
+                          <option key={`c-${p.id}`} value={`customer:${p.id}`}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {(suppliers.data ?? []).length > 0 && (
+                      <optgroup label="موردون">
+                        {(suppliers.data ?? []).map((p) => (
+                          <option key={`s-${p.id}`} value={`supplier:${p.id}`}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                )}
                 {(accounts.data ?? []).find((a) => String(a.id) === l.account)
                   ?.kind === "expense" && (
                   <select
@@ -378,16 +501,74 @@ export default function JournalsPage() {
             )}
             <ErrorBox message={rowError} />
             {(sourceGroups.data?.groups ?? []).length > 0 && (
-              <div className="form-grid" style={{ marginBottom: "0.75rem", maxWidth: "22rem" }}>
-                <label className="field">
-                  <span>قيود وحدة معينة</span>
-                  <select value={sourceGroup} onChange={(e) => setSourceGroup(e.target.value)}>
-                    <option value="">كل الوحدات ({sourceGroups.data?.total ?? journals.data?.length ?? 0})</option>
+              <div style={{ marginBottom: "0.75rem" }}>
+                <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    aria-expanded={sourceOpen}
+                    onClick={() => setSourceOpen(!sourceOpen)}
+                  >
+                    المصدر: {sourceTypes.length ? `${sourceTypes.length} مختار` : "كل المصادر"} ▾
+                  </Button>
+                  {sourceTypes.length > 0 && (
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSourceTypes([])}>
+                      مسح الاختيار
+                    </Button>
+                  )}
+                </div>
+                {sourceOpen && (
+                  <div
+                    className="source-filter-panel"
+                    style={{
+                      marginTop: "0.5rem",
+                      padding: "0.6rem 0.75rem",
+                      border: "1px solid var(--erp-border, #dee2e6)",
+                      borderRadius: "0.5rem",
+                      maxHeight: "18rem",
+                      overflowY: "auto",
+                      background: "var(--erp-surface, #fff)",
+                      // مجموعات المصادر جنب بعضها في أعمدة بدل عمود واحد
+                      // طويل: الشاشة عربية RTL والمجموعة قصيرة.
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fill, minmax(15rem, 1fr))",
+                      gap: "0.75rem 1.25rem",
+                      alignItems: "start",
+                    }}
+                  >
                     {(sourceGroups.data?.groups ?? []).map((g) => (
-                      <option key={g.key} value={g.key}>{g.label} ({g.count})</option>
+                      <div key={g.key}>
+                        <div className="muted small" style={{ marginBottom: "0.25rem" }}>
+                          {g.label} ({g.count})
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "0.2rem" }}>
+                          {(g.types ?? []).map((t) => (
+                            <label
+                              key={t.value || "manual"}
+                              style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", whiteSpace: "nowrap" }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={sourceTypes.includes(t.value)}
+                                onChange={() =>
+                                  setSourceTypes((prev) =>
+                                    prev.includes(t.value)
+                                      ? prev.filter((v) => v !== t.value)
+                                      : [...prev, t.value],
+                                  )
+                                }
+                              />
+                              <span className="small">
+                                {t.label || "غير معروف"} ({t.count})
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
                     ))}
-                  </select>
-                </label>
+                  </div>
+                )}
               </div>
             )}
             <ListFilters
@@ -406,7 +587,7 @@ export default function JournalsPage() {
               onClear={() => {
                 setSearch("");
                 setStatus("");
-                setSourceGroup("");
+                setSourceTypes([]);
                 setDateFrom("");
                 setDateTo("");
               }}
@@ -418,144 +599,186 @@ export default function JournalsPage() {
             ) : (journals.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد قيود بعد." />
             ) : (
-              <div className="table-wrap">
-                {/* عمود الإجراءات مثبّت على الطرف (solo): الجدول أوسع من
-                    الكارت عند ١٢٨٠/١٣٦٦ فكانت أزرار الصف تخرج عن الحافة.
-                    العمود السابق «البنود» عريض، فممنوع تثبيته معه. */}
-                <table className="table sticky-actions-solo">
-                  <thead>
-                    <tr>
-                      <th>الرقم</th>
-                      <th>التاريخ</th>
-                      <th>البيان</th>
-                      <th>الحالة</th>
-                      <th>البنود</th>
-                      <th>إجراءات</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(journals.data ?? []).map((j) => (
-                      <Fragment key={j.id}>
-                      <tr>
-                        <td>{j.number ?? j.id}</td>
-                        <td className="nowrap">{fmtDateDMY(j.entry_date)}</td>
-                        <td className="cell-clip" title={j.description ?? "—"}>
-                          {j.description ?? "—"}
-                          {j.currency_code &&
-                            Number(j.exchange_rate ?? 1) !== 1 && (
-                              <div className="muted small">
-                                بعملة {j.currency_code} (سعر {j.exchange_rate})
-                              </div>
-                            )}
-                        </td>
-                        <td className="nowrap">
-                          <span className="badge">{labelOf(DOCUMENT_STATUS_AR, j.status)}</span>
-                        </td>
-                        <td style={{ overflow: "hidden", maxWidth: "16rem" }}>
-                          <div className="journal-lines-cell">
-                          {(j.lines ?? []).slice(0, 1).map((l, i) => {
-                            // سطر واحد قصير لكل حساب: الطرف اللي فيه مبلغ فقط
-                            // (مدين أو دائن)، والعملة الأجنبية لما تكون فعلية.
-                            const isDebit = Number(l.debit ?? 0) > 0;
-                            const amount = isDebit
-                              ? fmtMoney(l.debit)
-                              : fmtMoney(l.credit);
-                            const fc = isDebit
-                              ? Number(l.debit_fc ?? 0)
-                              : Number(l.credit_fc ?? 0);
-                            const showFc =
-                              !!j.currency_code &&
-                              Number(j.exchange_rate ?? 1) !== 1 &&
-                              fc > 0;
-                            const lineText = `${isDebit ? "مدين" : "دائن"} ${amount} — ${
-                              l.account_name ?? l.account
-                            }${showFc ? ` (${fmtMoney(fc)} ${j.currency_code})` : ""}${
-                              l.cost_center_code ? ` — مركز: ${l.cost_center_code}` : ""
-                            }`;
-                            return (
-                              <div
-                                key={i}
-                                className="small"
-                                title={lineText}
-                                style={{
-                                  minWidth: 0,
-                                  overflow: "hidden",
-                                  textOverflow: "ellipsis",
-                                  whiteSpace: "nowrap",
-                                  flex: "1 1 0",
-                                }}
-                              >
-                                {lineText}
-                              </div>
-                            );
-                          })}
-                          {(j.lines ?? []).length > 1 && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm journal-lines-toggle"
-                              aria-expanded={openLines === j.id}
-                              onClick={() => setOpenLines(openLines === j.id ? null : j.id)}
-                            >
-                              البنود ({(j.lines ?? []).length})
-                            </button>
-                          )}
-                          </div>
-                        </td>
-                        <td className="row-actions">
-                          <RowActions
-                            primary={
-                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
-                              >
-                                سجل
-                              </Button>
-                            }
+            <>
+            <TableSearch
+              value={rowSearch}
+              onChange={setRowSearch}
+              placeholder="ابحث برقم القيد أو المستند أو اسم الحساب أو البيان…"
+              shown={visibleRows.length}
+              total={(journals.data ?? []).length}
+              label="قيود اليومية"
+            />
+            {visibleRows.length === 0 ? (
+              <EmptyState title="لا توجد قيود مطابقة للبحث." />
+            ) : (
+              <DataTable
+                tableClassName="sticky-actions-solo"
+                searchable={false}
+                rowProps={(j) => ({
+                  onClick: () => openEntry(j.id),
+                  onKeyDown: (event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      openEntry(j.id);
+                    }
+                  },
+                  tabIndex: 0,
+                  role: "button",
+                  title: "اضغط لعرض القيد كاملًا",
+                  style: { cursor: "pointer" },
+                })}
+                columns={[
+                  {
+                    key: "number",
+                    header: "الرقم",
+                    className: "nowrap",
+                    width: "7rem",
+                    render: (j) => j.number ?? j.id,
+                  },
+                  {
+                    key: "source",
+                    header: "المصدر",
+                    width: "9rem",
+                    render: (j) => (
+                      <>
+                        <div className="small">{j.source_label || "—"}</div>
+                        {sourceDocumentUrl(j) && (
+                          <Link
+                            className="small"
+                            to={sourceDocumentUrl(j) ?? ""}
+                            title="فتح المستند الأصلي"
+                            onClick={(event) => event.stopPropagation()}
                           >
+                            {j.source_number || "فتح المستند"}
+                          </Link>
+                        )}
+                      </>
+                    ),
+                  },
+                  {
+                    key: "entry_date",
+                    header: "التاريخ",
+                    date: true,
+                    render: (j) => fmtDateDMY(j.entry_date),
+                  },
+                  {
+                    key: "description",
+                    header: "البيان",
+                    className: "cell-clip",
+                    text: true,
+                    render: (j) => (
+                      <>
+                        {j.description ?? "—"}
+                        {/* طرف القيد ومبلغه تحت البيان بدل عمود «البنود»
+                            الزايد: معيار الجداول — بلا تمرير أفقي، والتفاصيل
+                            تنزل تحت الصف. */}
+                        <div className="muted small">{journalSideLabel(j.lines)}</div>
+                        {j.currency_code && Number(j.exchange_rate ?? 1) !== 1 && (
+                          <div className="muted small">
+                            بعملة {j.currency_code} (سعر {j.exchange_rate})
+                          </div>
+                        )}
+                      </>
+                    ),
+                  },
+                  {
+                    key: "status",
+                    header: "الحالة",
+                    width: "8rem",
+                    render: (j) => (
+                      <DocumentStatusBadge status={j.status} />
+                    ),
+                  },
+                  {
+                    key: "actions",
+                    header: "إجراءات",
+                    render: (j) => (
+                      <div onClick={(event) => event.stopPropagation()}>
+                        <RowActions
+                          primary={
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              type="button"
+                              onClick={() => openEntry(j.id)}
+                            >
+                              عرض
+                            </Button>
+                          }
+                        >
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setPrintId(j.id)}>
+                            طباعة
+                          </Button>
+                          <Button
+                            variant="outline-secondary"
+                            size="sm"
+                            type="button"
+                            onClick={() => setHistoryDoc(historyDoc?.id === j.id ? null : j)}
+                          >
+                            سجل
+                          </Button>
+                          {canPost && j.status === "DRAFT" && (
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              disabled={busyId === j.id}
+                              onClick={() => void postDraft(j)}
+                            >
+                              {busyId === j.id ? "جارٍ…" : "ترحيل"}
+                            </Button>
+                          )}
                           {canDelete && j.status === "DRAFT" && (
-                            <Button variant="outline-danger" size="sm" type="button" disabled={busyId === j.id} onClick={() => void deleteDraft(j)}
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              disabled={busyId === j.id}
+                              onClick={() => void deleteDraft(j)}
                             >
                               {busyId === j.id ? "جارٍ…" : "حذف المسودة"}
                             </Button>
                           )}
                           {canReverse &&
-                            (JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(
-                              j.source_type ?? "",
-                            ) ? (
-                              <Button variant="outline-danger" size="sm" type="button" disabled={busyId === j.id} onClick={() => void reverse(j)}
+                            (JOURNAL_SCREEN_REVERSIBLE_SOURCES.has(j.source_type ?? "") ? (
+                              <Button
+                                variant="outline-danger"
+                                size="sm"
+                                type="button"
+                                disabled={busyId === j.id}
+                                onClick={() => void reverse(j)}
                               >
                                 عكس
                               </Button>
                             ) : (
-                              <span className="muted small">
-                                من شاشة المستند
-                              </span>
+                              <span className="muted small">من شاشة المستند</span>
                             ))}
-                          </RowActions>
-                        </td>
-                      </tr>
-                      {openLines === j.id && (
-                        <tr className="journal-lines-row">
-                          <td colSpan={5}>
-                            {(j.lines ?? []).map((l, i) => {
-                              const isDebit = Number(l.debit ?? 0) > 0;
-                              return (
-                                <div key={i} className="journal-lines-detail">
-                                  {isDebit ? "مدين" : "دائن"}{" "}
-                                  {isDebit ? fmtMoney(l.debit) : fmtMoney(l.credit)} —{" "}
-                                  {l.account_name ?? l.account}
-                                </div>
-                              );
-                            })}
-                          </td>
-                        </tr>
-                      )}
-                      </Fragment>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                        </RowActions>
+                      </div>
+                    ),
+                  },
+                ]}
+                rows={visibleRows}
+                rowKey={(j) => j.id}
+              />
+            )}
+            </>
             )}
           </Card>
         </>
+      )}
+      {detailId !== null && (
+        <div style={{ marginTop: "0.75rem" }}>
+          <JournalEntryDetail id={detailId} companyId={companyId} onClose={closeEntry} />
+        </div>
+      )}
+      {printId !== null && (
+        <PrintDocumentButton
+          docType="journal_entry"
+          id={printId}
+          open
+          onClose={() => setPrintId(null)}
+        />
       )}
       {historyDoc && (
         <Card title={`سجل القيد رقم ${historyDoc.number ?? historyDoc.id}`}>

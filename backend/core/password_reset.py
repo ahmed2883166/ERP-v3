@@ -49,6 +49,12 @@ GENERIC_FORGOT = (
 
 INVALID_LINK = "الرابط غير صالح أو منتهي الصلاحية. اطلب رابطًا جديدًا أو راجع مدير النظام."
 EXPIRED_SESSION = "انتهت جلسة الاستعادة أو استُخدمت من قبل. افتح الرابط من الرسالة مرة أخرى أو اطلب رابطًا جديدًا."
+TOO_MANY = "محاولات كثيرة في وقت قصير — حاول بعد قليل."
+
+# حد إساءة على مسارات الرموز: كل طلب يفتح استعلامًا على الجداول، ورموز
+# عشوائية لا تُخمَّن — الحد يمنع استنزاف القاعدة لا يمنع مستخدمًا حقيقيًا.
+RESET_EXCHANGE_LIMIT_PER_HOUR = 60
+RESET_PASSWORD_LIMIT_PER_HOUR = 60
 
 RESET_TOKEN_TTL = timedelta(hours=1)
 RESET_SESSION_TTL = timedelta(minutes=15)
@@ -133,6 +139,11 @@ def forgot_password(request):
         if user is not None and refusal and refusal != "unknown":
             # الرفض مسجَّل للمدير، والرد يبقى عامًا كما هو.
             _audit(user, "password_reset_refused", {"reason": refusal, "requested_by": identifier})
+        if user is not None and not refusal and smtp_unconfigured:
+            # كان الرد عامًا والفشل صامتًا تمامًا: المستخدم ينتظر رسالة لا
+            # تأتي، والمدير لا يجد أثرًا. السجل يقول السبب بلا كشف الحساب.
+            logger.error("بريد إعادة التعيين لم يُرسل: خادم SMTP غير مضبوط (المستخدم %s)", user.pk)
+            _audit(user, "password_reset_send_skipped", {"reason": "smtp_unconfigured"})
         if user is not None and not refusal and not smtp_unconfigured:
             raw_token = secrets.token_urlsafe(32)
             body = (
@@ -184,6 +195,8 @@ def exchange_reset_token(request):
     raw_token = (request.data.get("token") or "").strip()
     if not raw_token:
         return Response({"detail": INVALID_LINK}, status=status.HTTP_400_BAD_REQUEST)
+    if _rate_limited(f"reset-exchange:{_client_ip(request)}", RESET_EXCHANGE_LIMIT_PER_HOUR):
+        return Response({"detail": TOO_MANY}, status=status.HTTP_429_TOO_MANY_REQUESTS)
     now = timezone.now()
     raw_session = secrets.token_urlsafe(32)
     with transaction.atomic():
@@ -245,6 +258,8 @@ def reset_password(request):
     confirm_password = request.data.get("confirm_password")
     session_raw = (request.data.get("reset_session") or "").strip()
     token_raw = (request.data.get("token") or "").strip()
+    if _rate_limited(f"reset-password:{_client_ip(request)}", RESET_PASSWORD_LIMIT_PER_HOUR):
+        return Response({"detail": TOO_MANY}, status=status.HTTP_429_TOO_MANY_REQUESTS)
     if len(new_password) < 6:
         return Response({"detail": "كلمة المرور الجديدة 6 أحرف فأكثر."}, status=status.HTTP_400_BAD_REQUEST)
     if confirm_password is not None and confirm_password != new_password:

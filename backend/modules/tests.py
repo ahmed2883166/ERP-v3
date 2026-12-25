@@ -3,7 +3,7 @@
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.services import seed_default_chart
+from accounting.services import accounting_settings, get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
 from core.testing import unique_company_name
@@ -22,6 +22,12 @@ from permissions.services import assign_role, seed_default_roles
 def make_company():
     company = create_company_with_setup(name=unique_company_name())
     seed_default_chart(company)
+    # بند ٣٢: استلام الشيك الوارد المؤجل يُرحّل «مدين أوراق قبض (1120) /
+    # دائن العميل»، فالشركة الاختبارية تربط الحساب كأن دليل حساباتها اتظبط،
+    # وإلا كل تست بيفعّل الشيك المؤجل بيفشل على ربط لا يخصه.
+    settings_row = accounting_settings(company)
+    settings_row.notes_receivable_account = get_account(company, "1120")
+    settings_row.save(update_fields=["notes_receivable_account"])
     activate_core_modules(company)
     roles = seed_default_roles(company)
     branch = company.branches.filter(is_main=True).first()
@@ -62,6 +68,17 @@ class RegistryTests(TestCase):
         activity_codes = {a["code"] for a in ACTIVITIES}
         module_activities = {m["activity"] for m in REGISTRY if m["activity"]}
         self.assertEqual(module_activities, activity_codes)
+
+    def test_restaurant_activity_blurb_does_not_promise_cogs(self):
+        """RES-11: المطعم يرحّل بيعًا وضريبة وخزينة فقط — لا مخزون ولا تكلفة بضاعة.
+
+        وصف النشاط يصل للمالك عبر ``sync_registry`` ← ``ActivityType``، فادعاؤه
+        «تكلفة بضاعة في الدفاتر» كان يَعِد بقيد لا يُرحَّل أبدًا:
+        ``post_restaurant_order`` لا يمسّ 1200 ولا 5000.
+        """
+        blurb = next(a for a in ACTIVITIES if a["code"] == "restaurant")["description_ar"]
+        self.assertNotIn("تكلفة بضاعة في الدفاتر", blurb)
+        self.assertIn("بلا مخزون", REGISTRY_BY_CODE["restaurant"]["description_ar"])
 
 
 class ActivationTests(TestCase):
@@ -155,6 +172,9 @@ class ActivationTests(TestCase):
         resp = self.client.get("/api/modules/my-menus/")
         paths = {m["path"] for m in resp.data}
         self.assertNotIn("/retail/products", paths)  # التجزئة غير مفعّلة بعد
+        trial_balance_menus = [m for m in resp.data if m["path"] == "/accounting/trial-balance"]
+        self.assertEqual(len(trial_balance_menus), 1)
+        self.assertEqual(trial_balance_menus[0]["module"], "reports")
         # الأصول الثابتة من النواة (المرحلة 5): قوائمها ظاهرة لكل شركة.
         self.assertIn("/assets/register", paths)
         self.assertIn("/assets/depreciation", paths)

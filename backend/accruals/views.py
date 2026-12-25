@@ -3,6 +3,7 @@
 import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, transaction
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -11,7 +12,13 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from core.list_filters import filter_by_date_range, filter_by_status
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treasury_in_branch, branch_from_request
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    assert_treasury_in_branch,
+    branch_from_request,
+    can_view_all_branches,
+)
 from permissions.permissions import ModulePermission
 
 from .models import Accrual, AccrualPayment, Amortization, Prepayment
@@ -26,9 +33,14 @@ from .serializers import (
     AmortizeMonthSerializer,
     PrepaymentCreateSerializer,
     PrepaymentSerializer,
+    PrepaymentTerminateSerializer,
 )
 from .services import (
+    accrual_idempotency_payload_hash,
     accrual_installment_rows,
+    accrual_payment_idempotency_payload_hash,
+    prepayments_aging,
+    prepayments_reconciliation,
     amortize_prepayment,
     pay_accrual,
     record_accrual,
@@ -39,6 +51,7 @@ from .services import (
     reverse_prepayment,
     run_amortization,
     set_accrual_installments,
+    terminate_prepayment,
 )
 
 READ = ("accruals", "view")
@@ -118,31 +131,85 @@ class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
 
     @_service_error
     def create(self, request, *args, **kwargs):
-        """تسجيل مصروف مستحق (مدين المصروف / دائن 2120)."""
+        """تسجيل مصروف مستحق (مدين المصروف / دائن 2120).
+
+        بمفتاح ``idempotency_key`` يُعاد السجل القائم بدل تسجيل ثانٍ: ضغطتان
+        على الزر أو إعادة إرسال بعد انقطاع كانتا تنشئان استحقاقين وقيدين —
+        مصروفًا والتزامًا مضاعفين. نفس المفتاح ببيانات مختلفة طلب آخر لا
+        إعادة إرسال، فيُرفض 409 (نمط CustomerReceipt).
+        """
         company = self.get_company()
         # الحمولة تُفحص كمسلسل قبل الخدمة: مبلغ موجب، تاريخ استحقاق مطلوب،
         # وحساب المصروف من شركة الطلب (كان get بلا تضييق).
         serializer = AccrualCreateSerializer(data=request.data, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        accrual = record_accrual(
-            company=company,
-            expense_account=data["expense_account"],
-            amount=data["amount"],
-            description=data.get("description") or "",
-            due_date=data["due_date"],
-            record_date=data.get("record_date"),
-            created_by=request.user,
-            branch=_require_branch(request),
-            ledger_account=data.get("ledger_account"),
-            cost_center=data.get("cost_center"),
-        )
+        branch = _require_branch(request)
+        key = (data.get("idempotency_key") or "").strip()
+
+        def payload_hash(record_date):
+            return accrual_idempotency_payload_hash(
+                branch=branch,
+                expense_account=data["expense_account"],
+                ledger_account=data.get("ledger_account"),
+                cost_center=data.get("cost_center"),
+                amount=data["amount"],
+                description=data.get("description") or "",
+                due_date=data["due_date"],
+                record_date=record_date,
+            )
+
+        def replay_response(existing):
+            # تاريخ التسجيل الفارغ في إعادة الإرسال يعني «كما سُجّل»: الشاشة
+            # ترسل "" للحقل غير المعبأ، ومقارنته بتاريخ السجل كانت ترفض
+            # إعادة الإرسال كاذبًا بأن البيانات مختلفة.
+            if existing.idempotency_payload_hash != payload_hash(data.get("record_date") or existing.record_date):
+                return Response(
+                    {
+                        "detail": "مفتاح عدم التكرار مستخدم لاستحقاق آخر ببيانات مختلفة — "
+                        "استخدم مفتاحًا جديدًا للتسجيل الجديد، أو أعد الإرسال بنفس البيانات."
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
+
+        if key:
+            existing = Accrual.objects.filter(company=company, idempotency_key=key).first()
+            if existing is not None:
+                return replay_response(existing)
+        try:
+            # كتلة ذرية هنا لا في الخدمة: سباق المفتاح يظهر كـIntegrityError
+            # عند الالتزام، فنلتقطه ونعيد السجل الذي نجح بدل 500.
+            with transaction.atomic():
+                accrual = record_accrual(
+                    company=company,
+                    expense_account=data["expense_account"],
+                    amount=data["amount"],
+                    description=data.get("description") or "",
+                    due_date=data["due_date"],
+                    record_date=data.get("record_date"),
+                    created_by=request.user,
+                    branch=branch,
+                    ledger_account=data.get("ledger_account"),
+                    cost_center=data.get("cost_center"),
+                    idempotency_key=key,
+                    idempotency_payload_hash=payload_hash(data.get("record_date")) if key else "",
+                )
+        except IntegrityError:
+            existing = Accrual.objects.filter(company=company, idempotency_key=key).first() if key else None
+            if existing is None:
+                raise
+            return replay_response(existing)
         return Response(self.get_serializer(accrual).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
     def pay(self, request, pk=None):
-        """دفع (جزئي أو كامل) من الاستحقاق — مدين 2120 / دائن الخزينة."""
+        """دفع (جزئي أو كامل) من الاستحقاق — مدين 2120 / دائن الخزينة.
+
+        بمفتاح ``idempotency_key`` يُعاد السجل القائم: ضغطتان على «دفع»
+        كانتا تصرفان المبلغ مرتين من الخزينة.
+        """
         accrual = self.get_object()
         serializer = AccrualPaySerializer(data=request.data, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
@@ -151,14 +218,50 @@ class AccrualViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         # نطاق الفرع: مستخدم محدود بفرع لا يدفع استحقاقًا من خزينة فرع
         # آخر ولو عرف رقم حسابها (نفس قاعدة الخزينة والعهد والنثريات).
         assert_treasury_in_branch(treasury_account, branch_from_request(request))
-        payment = pay_accrual(
-            accrual,
-            treasury_account=treasury_account,
-            amount=data["amount"],
-            payment_date=data.get("payment_date"),
-            created_by=request.user,
-            branch=branch_from_request(request),
-        )
+        key = (data.get("idempotency_key") or "").strip()
+
+        def payload_hash(payment_date):
+            return accrual_payment_idempotency_payload_hash(
+                accrual=accrual.pk,
+                treasury_account=treasury_account,
+                amount=data["amount"],
+                payment_date=payment_date,
+            )
+
+        def replay_response(existing):
+            if existing.idempotency_payload_hash != payload_hash(data.get("payment_date") or existing.payment_date):
+                return Response(
+                    {
+                        "detail": "مفتاح عدم التكرار مستخدم لدفعة أخرى ببيانات مختلفة — "
+                        "استخدم مفتاحًا جديدًا، أو أعد الإرسال بنفس البيانات."
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            return Response(AccrualPaymentSerializer(existing).data, status=status.HTTP_200_OK)
+
+        if key:
+            existing = AccrualPayment.objects.filter(company=accrual.company, idempotency_key=key).first()
+            if existing is not None:
+                return replay_response(existing)
+        try:
+            with transaction.atomic():
+                payment = pay_accrual(
+                    accrual,
+                    treasury_account=treasury_account,
+                    amount=data["amount"],
+                    payment_date=data.get("payment_date"),
+                    created_by=request.user,
+                    branch=branch_from_request(request),
+                    idempotency_key=key,
+                    idempotency_payload_hash=payload_hash(data.get("payment_date")) if key else "",
+                )
+        except IntegrityError:
+            existing = (
+                AccrualPayment.objects.filter(company=accrual.company, idempotency_key=key).first() if key else None
+            )
+            if existing is None:
+                raise
+            return replay_response(existing)
         return Response(AccrualPaymentSerializer(payment).data, status=status.HTTP_201_CREATED)
 
     @_service_error
@@ -224,6 +327,75 @@ class AccrualPaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Read
         return Response(self.get_serializer(payment).data)
 
 
+IDEMPOTENT_PREPAYMENT_FIELDS = (
+    ("total_amount", "المبلغ"),
+    ("months", "عدد الشهور"),
+    ("start_month", "شهر البداية"),
+    ("record_date", "تاريخ الدفع"),
+    ("expense_account", "حساب المصروف"),
+    ("ledger_account", "حساب الدليل"),
+    ("treasury_account", "حساب الخزينة"),
+    ("supplier", "المورّد"),
+    ("currency", "العملة"),
+    ("cost_center", "مركز التكلفة"),
+    ("tax_amount", "الضريبة"),
+    ("tax_account", "حساب الضريبة"),
+    ("proration_start_date", "بداية التناسب"),
+    ("description", "البيان"),
+)
+
+
+def _assert_same_idempotent_payload(existing, data):
+    """نفس مفتاح عدم التكرار لا يُقبل إلا بنفس البيانات.
+
+    إعادة الإرسال الحقيقية (ضغطتان، إعادة محاولة بعد انقطاع) تحمل نفس
+    الحقول فتُعيد السجل القائم كما هو. اختلاف أي حقل مالي أو مرجعي يعني
+    طلبًا آخر بالمفتاح نفسه، وإعادة السجل القديم كانت تُسقط الطلب الجديد
+    بصمت. الرسالة تسمّي الحقول المختلفة فيصحّح المستخدم المفتاح.
+    """
+    changed = []
+    foreign_keys = {
+        "expense_account",
+        "ledger_account",
+        "treasury_account",
+        "supplier",
+        "currency",
+        "cost_center",
+        "tax_account",
+    }
+    for field, label in IDEMPOTENT_PREPAYMENT_FIELDS:
+        # الحقل غير المرسل يعني «الافتراضي» (حساب دليل مشتق، عملة الشركة…)
+        # فلا يُقارن بقيمة محسوبة في السجل القائم.
+        if field not in data:
+            continue
+        sent = data.get(field)
+        if field in foreign_keys:
+            sent = getattr(sent, "pk", None)
+            current = getattr(existing, f"{field}_id", None)
+        else:
+            current = getattr(existing, field, None)
+        # التاريخ غير المرسل يعني «اليوم» (الخدمة تشتقه)، فلا يُقارن بتاريخ
+        # محسوب في السجل القائم: إعادة الإرسال بشاشة لا ترسل record_date
+        # كانت تُرفض كاذبًا بأن البيانات مختلفة.
+        if sent is None and field in {"record_date", "proration_start_date"}:
+            continue
+        if field == "tax_amount" and sent is None:
+            sent = 0
+        if field == "description":
+            sent = (sent or "").strip()
+            current = (current or "").strip()
+        if sent is None and current is None:
+            continue
+        if sent != current:
+            changed.append(label)
+    if changed:
+        raise DRFValidationError(
+            "مفتاح عدم التكرار مستخدم لمصروف مقدم آخر ببيانات مختلفة ("
+            + "، ".join(changed)
+            + "). استخدم مفتاحًا جديدًا للتسجيل الجديد، أو أعد الإرسال بنفس البيانات."
+        )
+
+
 class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = Prepayment.objects.select_related("expense_account", "treasury_account", "company").prefetch_related(
         "amortizations"
@@ -239,7 +411,10 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         "create": ("accruals", "create"),
         "amortize": ("accruals", "post"),
         "schedule": READ,
+        "reconciliation": READ,
+        "aging": READ,
         "reverse": ("accruals", "reverse"),
+        "terminate": ("accruals", "post"),
     }
 
     def get_queryset(self):
@@ -254,17 +429,49 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
 
     @_service_error
     def create(self, request, *args, **kwargs):
-        """تسجيل مصروف مقدم (مدين 1300 / دائن الخزينة)."""
+        """تسجيل مصروف مقدم (مدين 1300 / دائن الخزينة).
+
+        بمفتاح ``idempotency_key`` يُعاد السجل القائم بدل تسجيل ثانٍ: ضغطتان
+        على الزر كانتا تنشئان مصروفين مقدمين وحركتي خزينة، ويصعب تمييز
+        الصف الصحيح بعدها.
+        """
         company = self.get_company()
         serializer = PrepaymentCreateSerializer(data=request.data, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        key = (data.get("idempotency_key") or "").strip()
+        if key:
+            existing = Prepayment.objects.filter(company=company, idempotency_key=key).first()
+            if existing is not None:
+                # نفس المفتاح ببيانات مختلفة = طلب آخر أُرسل بالخطأ بنفس
+                # المفتاح، لا إعادة إرسال: إعادة السجل القديم كانت تُخفي
+                # المقدم الجديد بصمت (L: مفتاح عدم التكرار يتجاهل اختلاف
+                # البيانات). نرفض ونسمّي الحقول المختلفة.
+                _assert_same_idempotent_payload(existing, data)
+                return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
         treasury_account = data["treasury_account"]
         # نطاق الفرع: صرف المصروف المقدم من خزينة فرع آخر مرفوض لمستخدم
         # محدود بفرع.
         branch = _require_branch(request)
         assert_treasury_in_branch(treasury_account, branch)
-        prep = record_prepayment(
+        try:
+            prep = self._record(company, data, treasury_account, branch, request, key)
+        except IntegrityError:
+            # سباق: طلبان بنفس المفتاح في اللحظة نفسها — القيد الفريد يمنع
+            # الثاني، فنعيد السجل الذي نجح بدل 500. البيانات سليمة أصلاً
+            # (المعاملة تراجعت)، لكن المستخدم يجب أن يرى نجاحًا لا خطأ.
+            existing = Prepayment.objects.filter(company=company, idempotency_key=key).first()
+            if existing is None:
+                raise
+            # نفس فحص المسار العادي: طلب بنفس المفتاح وبيانات مختلفة ليس
+            # إعادة إرسال، وإعادة السجل القائم هنا كانت تُسقط الطلب الجديد
+            # بصمت (سباق: كلٌّ مرّ من الفحص الأول قبل أن يلتزم الآخر).
+            _assert_same_idempotent_payload(existing, data)
+            return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
+        return Response(self.get_serializer(prep).data, status=status.HTTP_201_CREATED)
+
+    def _record(self, company, data, treasury_account, branch, request, key):
+        return record_prepayment(
             company=company,
             expense_account=data["expense_account"],
             total_amount=data["total_amount"],
@@ -276,8 +483,14 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             created_by=request.user,
             branch=branch,
             ledger_account=data.get("ledger_account"),
+            supplier=data.get("supplier"),
+            currency=data.get("currency"),
+            proration_start_date=data.get("proration_start_date"),
+            idempotency_key=key,
+            cost_center=data.get("cost_center"),
+            tax_amount=data.get("tax_amount") or 0,
+            tax_account=data.get("tax_account"),
         )
-        return Response(self.get_serializer(prep).data, status=status.HTTP_201_CREATED)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -310,6 +523,54 @@ class PrepaymentViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         )
 
     @_service_error
+    @action(detail=False, methods=["get"], url_path="reconciliation")
+    def reconciliation(self, request):
+        """مطابقة المقدمات: المدفوع/المستهلك/المتبقي مقابل دفتر الأصل (1300).
+
+        تقرير شركة لا تقرير فرع: بلا تصفية صفوف حتى تساوي الإجماليات، ومتاح
+        لمن يرى كل الفروع فقط (محاسب/مالك) — مستخدم فرع لا يرى مطابقة شركة.
+        """
+        company = self.get_company()
+        if not can_view_all_branches(request.user, company):
+            return Response(
+                {"detail": "تقرير مطابقة المقدمات متاح لمن يرى كل الفروع — راجع مدير النظام."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return Response(prepayments_reconciliation(company))
+
+    @action(detail=False, methods=["get"], url_path="aging")
+    def aging(self, request):
+        """أعمار المقدمات وفصل المتداول/غير المتداول — تقرير شركة."""
+        company = self.get_company()
+        if not can_view_all_branches(request.user, company):
+            return Response(
+                {"detail": "تقرير أعمار المقدمات متاح لمن يرى كل الفروع — راجع مدير النظام."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        return Response(prepayments_aging(company))
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def terminate(self, request, pk=None):
+        """إنهاء مبكر: رد ما ردّه المورّد + شطب المتبقي على حساب المصروف.
+
+        الجسم: {"termination_date": "2026-12-20", "refund_amount": 4000,
+        "treasury_account": 3, "write_off": true, "reason": "..."}.
+        """
+        prep = self.get_object()
+        data = _validated(PrepaymentTerminateSerializer, request)
+        prep = terminate_prepayment(
+            prep.pk,
+            termination_date=data["termination_date"],
+            refund_amount=data.get("refund_amount") or 0,
+            treasury_account=data.get("treasury_account"),
+            write_off=data.get("write_off", True),
+            reason=data.get("reason") or "",
+            actor=request.user,
+            branch=branch_from_request(request),
+        )
+        return Response(self.get_serializer(prep).data)
+
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
         """عكس تسجيل مصروف مقدم بلا أقساط (حركة خزينة مقابلة)."""

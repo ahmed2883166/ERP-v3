@@ -67,6 +67,16 @@ class Project(models.Model):
     start_date = models.DateField("تاريخ البداية", null=True, blank=True)
     end_date = models.DateField("تاريخ النهاية", null=True, blank=True)
     budget = models.DecimalField("الميزانية", max_digits=15, decimal_places=2, default=Decimal("0"))
+
+    class BudgetEnforcement(models.TextChoices):
+        INHERIT = "INHERIT", "حسب ضبط الشركة"
+        WARN = "WARN", "تحذير فقط"
+        BLOCK = "BLOCK", "منع التجاوز"
+
+    # مقاولات ١٠ (دفعة ٣): منع/تحذير الميزانية لكل مشروع لا للشركة كلها.
+    budget_enforcement = models.CharField(
+        "ضبط تجاوز الميزانية", max_length=8, choices=BudgetEnforcement.choices, default=BudgetEnforcement.INHERIT
+    )
     # مركز تكلفة المشروع (بند ٨٧): مصدر الوراثة لمستندات المصروف على
     # المشروع عندما لا يختار المستخدم مركزًا. اختياري.
     cost_center = models.ForeignKey(
@@ -119,7 +129,21 @@ class Contract(NumberedDocumentMixin, models.Model):
         default=Decimal("5.00"),
     )
     start_date = models.DateField("تاريخ البداية", null=True, blank=True)
-    end_date = models.DateField("تاريخ النهاية", null=True, blank=True)
+    end_date = models.DateField("تاريخ النهاية (التسليم المتفق عليه)", null=True, blank=True)
+    # M-019: غرامة التأخير — نسبة يومية من قيمة العقد بسقف نسبة، تُخصم من
+    # المستخلص (تخفيض إيراد العقد 4300) لا تُسجَّل إيرادًا مستقلًا.
+    # الافتراضي صفر: لا غرامة إلا إذا كتبها المستخدم في العقد صراحةً —
+    # 0.5% يوميًا كافتراضي كانت تخصم آلافًا من عقد لم يتفق طرفاه على غرامة.
+    late_penalty_rate = models.DecimalField(
+        "غرامة التأخير اليومية %", max_digits=5, decimal_places=2, default=Decimal("0")
+    )
+    late_penalty_cap_pct = models.DecimalField(
+        "سقف غرامة التأخير % من قيمة العقد", max_digits=5, decimal_places=2, default=Decimal("10.00")
+    )
+    # تاريخ التسليم الفعلي: به تُحسب أيام التأخير. فارغ = لم يُسلَّم بعد.
+    actual_delivery_date = models.DateField("تاريخ التسليم الفعلي", null=True, blank=True)
+    # مقاولات ١٣ (دفعة ٣): استحقاق إفراج محجوز الضمان — قبله لا إفراج.
+    retention_due_date = models.DateField("تاريخ استحقاق إفراج المحجوز", null=True, blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
 
     # فرع المستند للتدقيق: بلا حقل فرع مباشر، وفرعه فرع مشروعه
@@ -333,6 +357,7 @@ class SubcontractorCertificate(NumberedDocumentMixin, models.Model):
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         APPROVED = "APPROVED", "معتمَدة"
+        REVERSED = "REVERSED", "معكوسة"
 
     company = models.ForeignKey(
         "core.Company",
@@ -349,6 +374,14 @@ class SubcontractorCertificate(NumberedDocumentMixin, models.Model):
     number = models.CharField("رقم الشهادة", max_length=64, blank=True, default="")
     certificate_date = models.DateField("تاريخ الشهادة")
     amount = models.DecimalField("قيمة الأعمال المعتمَدة", **MONEY)
+    # ضريبة القيمة المضافة والخصم من المنبع على شهادة مقاول الباطن.
+    # صفر افتراضيًا = السلوك القديم بالحرف (شهادات قائمة بلا ضريبة ولا خصم).
+    tax_rate = models.DecimalField("نسبة ضريبة القيمة المضافة %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    withholding_rate = models.DecimalField(
+        "نسبة الخصم من المنبع %", max_digits=7, decimal_places=4, default=Decimal("0")
+    )
+    tax_amount = models.DecimalField("ضريبة القيمة المضافة", **MONEY, default=Decimal("0"))
+    withholding_amount = models.DecimalField("المخصوم من المنبع", **MONEY, default=Decimal("0"))
     retention_amount = models.DecimalField("محجوز الضمان المحتجَز", **MONEY, default=Decimal("0"))
     notes = models.TextField("ملاحظات", blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
@@ -387,6 +420,47 @@ class SubcontractorCertificate(NumberedDocumentMixin, models.Model):
 
     def __str__(self):
         return f"{self.display_number} — {self.amount}"
+
+
+class SubcontractorCertificateLine(models.Model):
+    """بند في شهادة أعمال مقاول باطن — مربوط ببند عقد مقاول الباطن (M-025).
+
+    قبل هذا الجدول كانت الشهادة مبلغًا إجماليًا واحدًا بلا بنود، فلا
+    يُعرف أي بند عقد استُهلك ولا يُمنع تجاوز كميته، ولا يمكن ربط
+    الشهادة ببنود العقد بندًا ببند.
+    """
+
+    certificate = models.ForeignKey(
+        SubcontractorCertificate,
+        on_delete=models.CASCADE,
+        verbose_name="الشهادة",
+        related_name="lines",
+    )
+    contract_line = models.ForeignKey(
+        SubcontractorContractLine,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="بند عقد مقاول الباطن",
+        related_name="certificate_lines",
+    )
+    description = models.CharField("البيان", max_length=500, blank=True)
+    quantity = models.DecimalField("الكمية المعتمدة", **QTY)
+    unit_price = models.DecimalField("سعر الوحدة", **MONEY, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "بند شهادة مقاول باطن"
+        verbose_name_plural = "بنود شهادات مقاولي الباطن"
+        ordering = ["certificate", "id"]
+
+    @property
+    def amount(self) -> Decimal:
+        return self.quantity * self.unit_price
+
+    def __str__(self):
+        return (
+            f"{self.description or (self.contract_line.description if self.contract_line_id else '')} × {self.quantity}"
+        )
 
 
 class SubcontractorPayment(NumberedDocumentMixin, models.Model):
@@ -577,6 +651,12 @@ class ProgressBilling(NumberedDocumentMixin, models.Model):
         PAID = "PAID", "مدفوع"
         REVERSED = "REVERSED", "معكوس"
 
+    class Kind(models.TextChoices):
+        """نوع المستخلص: جزئي أثناء التنفيذ، وختامي واحد يقفل حساب العقد (بند ٦٨)."""
+
+        PARTIAL = "PARTIAL", "مستخلص جزئي"
+        FINAL = "FINAL", "مستخلص ختامي"
+
     company = models.ForeignKey(
         "core.Company",
         on_delete=models.CASCADE,
@@ -598,6 +678,7 @@ class ProgressBilling(NumberedDocumentMixin, models.Model):
         related_name="billings",
     )
     number = models.CharField("رقم المستخلص", max_length=64, blank=True, default="")
+    kind = models.CharField("نوع المستخلص", max_length=8, choices=Kind.choices, default=Kind.PARTIAL)
     billing_date = models.DateField("التاريخ")
     retention_rate = models.DecimalField(
         "نسبة محجوز الضمان %",
@@ -618,6 +699,20 @@ class ProgressBilling(NumberedDocumentMixin, models.Model):
         "صافي الإضافات والخصومات", max_digits=15, decimal_places=2, default=Decimal("0")
     )
     tax_total = models.DecimalField("إجمالي الضريبة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # خصم منبع العميل على المستخلص (مقاولات ٥): خارج أساس VAT والربحية —
+    # العميل يخصمه من الصافي ويورّده، فيُقيَّد مدين 1140 لا بند خصم على الإيراد.
+    wht_rate = models.DecimalField("نسبة الخصم من المنبع %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    wht_amount = models.DecimalField("المخصوم من المنبع", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # M-019: غرامة التأخير المحسوبة عند الاعتماد من شروط العقد — بند ظاهر
+    # في كشف المستخلص، تُخصم من إيراد العقد قبل المحجوز والضريبة.
+    late_penalty_amount = models.DecimalField(
+        "غرامة التأخير المخصومة", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    # المسترد من الدفعات المقدمة على العقد داخل هذا المستخلص — مدين 2140
+    # ودائنه على ذمة العميل، فلا يُحصَّل ما استُرد من مقدمة سابقة.
+    advance_deducted = models.DecimalField(
+        "المسترد من الدفعات المقدمة", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
         on_delete=models.SET_NULL,
@@ -649,6 +744,13 @@ class ProgressBilling(NumberedDocumentMixin, models.Model):
                 fields=["company", "number"],
                 condition=~models.Q(number=""),
                 name="uniq_progress_billing_company_number",
+            ),
+            # بند ٦٨: مستخلص ختامي واحد لكل عقد — العقد لا يُغلق بمستخلصين
+            # ختاميين، والمعكوس لا يمنع إنشاء بديله.
+            models.UniqueConstraint(
+                fields=["contract"],
+                condition=models.Q(kind="FINAL") & ~models.Q(status="REVERSED") & models.Q(contract__isnull=False),
+                name="uniq_final_billing_per_contract",
             ),
         ]
 
@@ -820,6 +922,279 @@ class RetentionRelease(models.Model):
         return f"إفراج {self.amount} — {self.billing.display_number}"
 
 
+class ContractAdvance(NumberedDocumentMixin, models.Model):
+    """دفعة مقدمة من العميل على عقد مقاولات — التزام إيراد مقدم (2140).
+
+    قبض الدفعة: مدين الخزينة/البنك / دائن 2140، ولا يمس إيرادًا ولا ذمة.
+    تُسترد بنسبة من قيمة كل مستخلص يُعتمد (مدين 2140 / دائن 1100 داخل قيد
+    المستخلص) بسقف المتبقي منها، وعند المستخلص الختامي — بلوغ مجموع
+    المعتمد قيمة العقد — يُسترد المتبقي كله فلا يبقى رصيد عالقًا في 2140.
+    والعقد الذي يُنهى بمنفَّذ أقل من قيمته (أو يُلغى) لا يبلغ الختامي،
+    فيُصفّى فرق المقدمة بمستند رد/تسوية (ContractAdvanceRefund) نقدًا
+    للعميل، ولا يُقفل العقد وفي 2140 رصيد مقدمة غير مسوّى.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="contract_advances",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="contract_advances",
+    )
+    contract = models.ForeignKey(
+        Contract,
+        on_delete=models.PROTECT,
+        verbose_name="العقد",
+        related_name="advances",
+    )
+    number = models.CharField("رقم الدفعة المقدمة", max_length=64, blank=True, default="")
+    advance_date = models.DateField("التاريخ")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    # نسبة تُسترد من قيمة كل مستخلص معتمد. صفر = لا استرداد تدريجي،
+    # ويبقى الاسترداد كله للمستخلص الختامي.
+    recovery_rate = models.DecimalField(
+        "نسبة الاسترداد من كل مستخلص %", max_digits=5, decimal_places=2, default=Decimal("10.00")
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة/البنك",
+        related_name="contract_advances",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="contract_advance",
+    )
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    audit_branch_field = "branch"
+
+    class Meta:
+        verbose_name = "دفعة مقدمة على عقد مقاولات"
+        verbose_name_plural = "دفعات مقدمة على عقود المقاولات"
+        ordering = ["-advance_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_contract_advance_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.display_number} — {self.amount}"
+
+    @property
+    def recovered_amount(self):
+        """المسترد فعليًا من الدفعة (استردادات المستخلصات غير المعكوسة)."""
+        total = self.recoveries.filter(status=ContractAdvanceRecovery.Status.POSTED).aggregate(
+            total=models.Sum("amount")
+        )["total"] or Decimal("0")
+        return Decimal(total).quantize(Decimal("0.01"))
+
+    @property
+    def refunded_amount(self):
+        """المردود منها بمستندات رد غير معكوسة."""
+        total = self.refunds.filter(reversed=False).aggregate(total=models.Sum("amount"))["total"] or Decimal("0")
+        return Decimal(total).quantize(Decimal("0.01"))
+
+    @property
+    def remaining_amount(self):
+        if self.status == ContractAdvance.Status.REVERSED:
+            return Decimal("0.00")
+        remaining = Decimal(self.amount or 0) - self.recovered_amount - self.refunded_amount
+        if remaining < 0:
+            remaining = Decimal("0")
+        return remaining.quantize(Decimal("0.01"))
+
+
+class ContractAdvanceRecovery(models.Model):
+    """استرداد جزء من الدفعة المقدمة داخل قيد مستخلص: مدين 2140 / دائن 1100.
+
+    لا قيد مستقل: الاسترداد سطر داخل قيد المستخلص نفسه، والسجل يربط
+    المبلغ بالدفعة والمستخلص ليُعكس مع عكس المستخلص ويُقرأ المتبقي.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    advance = models.ForeignKey(
+        ContractAdvance,
+        on_delete=models.PROTECT,
+        verbose_name="الدفعة المقدمة",
+        related_name="recoveries",
+    )
+    billing = models.ForeignKey(
+        ProgressBilling,
+        on_delete=models.PROTECT,
+        verbose_name="المستخلص",
+        related_name="advance_recoveries",
+    )
+    amount = models.DecimalField("المبلغ المسترد", **MONEY)
+    recovery_date = models.DateField("تاريخ الاسترداد")
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "استرداد دفعة مقدمة"
+        verbose_name_plural = "استردادات الدفعات المقدمة"
+        ordering = ["-recovery_date", "-id"]
+
+    def __str__(self):
+        return f"{self.advance.display_number} ← {self.billing.display_number}: {self.amount}"
+
+
+class ContractAdvanceRefund(models.Model):
+    """رد/تسوية الجزء غير المسترد من دفعة مقدمة: مدين 2140 / دائن الخزينة.
+
+    المستخلصات تسترد نسبة من كل مستخلص معتمد، والمستخلص الختامي يسترد
+    المتبقي كله عند بلوغ المنفَّذ قيمة العقد. عقد يُنهى بمنفَّذ أقل من
+    قيمته — أو يُلغى — لا يبلغ الختامي، فيبقى فرق المقدمة عالقًا في 2140
+    بلا مسار. هذا المستند يُصفّي الفرق نقدًا للعميل، ويُعكس بحركة خزينة
+    عكسية فتعود الدفعة كما كانت.
+    """
+
+    advance = models.ForeignKey(
+        ContractAdvance,
+        on_delete=models.PROTECT,
+        verbose_name="الدفعة المقدمة",
+        related_name="refunds",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة/البنك",
+        related_name="contract_advance_refunds",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="contract_advance_refund",
+    )
+    amount = models.DecimalField("المبلغ", **MONEY)
+    refund_date = models.DateField("تاريخ الرد")
+    reversed = models.BooleanField("معكوس", default=False)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    audit_branch_field = "advance__branch"
+
+    class Meta:
+        verbose_name = "رد من دفعة مقدمة على عقد"
+        verbose_name_plural = "ردود الدفعات المقدمة على عقود المقاولات"
+        ordering = ["-refund_date", "-id"]
+
+    def __str__(self):
+        return f"{self.advance.display_number} — رد {self.amount}"
+
+
+class ContractPenaltySettlement(NumberedDocumentMixin, models.Model):
+    """تسوية غرامة تأخير تجاوزت قيمة المستخلصات: مدين 4300 / دائن 1100.
+
+    الغرامة التراكمية تُخصم من كل مستخلص بما لا يزيد على قيمة المنفَّذ
+    فيه، فما زاد لا يجد مستخلصًا يستوعبه. التسوية تُثبته تخفيضًا لإيراد
+    العقد مقابل رصيد دائن للعميل (يُرد أو يُخصم من مستحقات لاحقة) بدل أن
+    يبقى غير مسجَّل، وتُعكس بقيد عكسي.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّلة"
+        REVERSED = "REVERSED", "معكوسة"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="contract_penalty_settlements",
+    )
+    contract = models.ForeignKey(
+        Contract,
+        on_delete=models.PROTECT,
+        verbose_name="العقد",
+        related_name="penalty_settlements",
+    )
+    number = models.CharField("رقم التسوية", max_length=64, blank=True, default="")
+    settlement_date = models.DateField("التاريخ")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="contract_penalty_settlement",
+    )
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.POSTED)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    audit_branch_field = "contract__project__branch"
+
+    class Meta:
+        verbose_name = "تسوية غرامة تأخير"
+        verbose_name_plural = "تسويات غرامات التأخير"
+        ordering = ["-settlement_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_contract_penalty_settlement_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.display_number} — {self.amount}"
+
+
 class MaterialIssue(NumberedDocumentMixin, models.Model):
     """صرف مواد من المخزون لمشروع — بتكلفة محرك الجرد المستمر."""
 
@@ -853,6 +1228,17 @@ class MaterialIssue(NumberedDocumentMixin, models.Model):
         related_name="material_issues",
     )
     quantity = models.DecimalField("الكمية", **QTY)
+    # مخزن الصرف (اختياري): بلا تحديد يُصرف من المخزن الافتراضي للفرع.
+    # بتحديده يخرج الصنف وتكلفته من هذا المخزن وحده، ويُرفض الترحيل إن
+    # لم يكفِ رصيده — بلا سحب صامت من مخزن آخر.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الصرف",
+        related_name="material_issues",
+    )
     # شرائح الطبقات المستهلَكة عند الترحيل [{layer_id, quantity,
     # unit_cost}] — العكس يعيد الطبقات بعينها لا متوسطًا مخلوطًا.
     layer_breakdown = models.JSONField("تفصيل طبقات التكلفة", default=list, blank=True)
@@ -994,6 +1380,178 @@ class MaterialIssueReturn(NumberedDocumentMixin, models.Model):
         return f"{self.display_number} — {self.product.name} × {self.quantity}"
 
 
+class ProjectResourceCost(NumberedDocumentMixin, models.Model):
+    """تكلفة عمالة أو معدات على مشروع — ساعات × سعر (M-024/ب).
+
+    قبل هذا المستند كانت تكلفة المشروع تعرف المواد والمصروف المباشر
+    ومقاولي الباطن فقط؛ العمالة والمعدات كانت تُدفع من الخزينة كمصروف
+    عام بلا مشروع ولا تفصيل. هنا التكلفة مهيكلة: نوع (عمالة/معدات)،
+    بيان المورد، الساعات، سعر الساعة، وتاريخ، ومركز تكلفة اختياري.
+    """
+
+    class Kind(models.TextChoices):
+        LABOR = "LABOR", "عمالة"
+        EQUIPMENT = "EQUIPMENT", "معدات"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="project_resource_costs"
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع", related_name="project_resource_costs"
+    )
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, verbose_name="المشروع", related_name="resource_costs"
+    )
+    kind = models.CharField("النوع", max_length=12, choices=Kind.choices, default=Kind.LABOR)
+    description = models.CharField("البيان", max_length=500)
+    hours = models.DecimalField("الساعات", max_digits=12, decimal_places=2, default=Decimal("0"))
+    rate = models.DecimalField("سعر الساعة", max_digits=15, decimal_places=4, default=Decimal("0"))
+    amount = models.DecimalField("الإجمالي", max_digits=15, decimal_places=2, default=Decimal("0"))
+    cost_date = models.DateField("التاريخ")
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="project_resource_costs",
+    )
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="project_resource_costs",
+    )
+    treasury_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة الخزينة",
+        related_name="project_resource_costs",
+    )
+    reversal_transaction = models.ForeignKey(
+        "treasury.TreasuryTransaction",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة العكس",
+        related_name="project_resource_cost_reversals",
+    )
+    number = models.CharField("رقم المستند", max_length=64, blank=True, default="")
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تكلفة عمالة/معدات"
+        verbose_name_plural = "تكاليف العمالة والمعدات"
+        ordering = ["-cost_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_project_resource_cost_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} — {self.description} — {self.amount}"
+
+
+class MaterialLoss(NumberedDocumentMixin, models.Model):
+    """إتلاف أو فاقد مواد — خروج مخزون بتكلفته بسبب مصنَّف (M-024).
+
+    قبل هذا المستند كان لا سبيل لتسجيل تلف/فاقد: المخزون يُصرف للمشروع أو
+    يُباع، فأي نقص حقيقي كان يظهر كتسوية جرد بلا سبب. هنا الخروج له سبب
+    مكتوب (تلف · فاقد · سرقة · انتهاء صلاحية) وقيد: مدين 6300 لو مربوطًا
+    بمشروع (التكلفة تكلفة المشروع) أو 5200 «فروقات جرد المخزون» لو مستودع
+    عام، ودائن 1200 المخزون.
+    """
+
+    class Reason(models.TextChoices):
+        DAMAGE = "DAMAGE", "تلف"
+        LOSS = "LOSS", "فاقد"
+        THEFT = "THEFT", "سرقة"
+        EXPIRY = "EXPIRY", "انتهاء صلاحية"
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="material_losses"
+    )
+    branch = models.ForeignKey(
+        "core.Branch", on_delete=models.CASCADE, verbose_name="الفرع", related_name="material_losses"
+    )
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المشروع (إن كان الفاقد في الموقع)",
+        related_name="material_losses",
+    )
+    product = models.ForeignKey(
+        "retail.Product", on_delete=models.PROTECT, verbose_name="الصنف", related_name="material_losses"
+    )
+    quantity = models.DecimalField("الكمية", **QTY)
+    reason = models.CharField("السبب", max_length=12, choices=Reason.choices, default=Reason.DAMAGE)
+    loss_date = models.DateField("التاريخ")
+    unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=15, decimal_places=4, default=Decimal("0"))
+    total_cost = models.DecimalField("إجمالي التكلفة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # شرائح الطبقات المستهلَكة — العكس يعيدها بعينها لا بمتوسط مخلوط.
+    layer_breakdown = models.JSONField("تفصيل طبقات التكلفة", default=list, blank=True)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="material_loss",
+    )
+    number = models.CharField("رقم المستند", max_length=64, blank=True, default="")
+    notes = models.TextField("ملاحظات", blank=True)
+    status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إتلاف/فاقد مواد"
+        verbose_name_plural = "إتلاف وفاقد المواد"
+        ordering = ["-loss_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uniq_material_loss_company_number",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.display_number} — {self.product.name} × {self.quantity} ({self.get_reason_display()})"
+
+
 class DirectExpense(NumberedDocumentMixin, models.Model):
     """مصروف مباشر على مشروع — صرف خزينة مقابل تكاليف المشاريع (6300)."""
 
@@ -1125,6 +1683,9 @@ class ContractingInvoiceAdjustmentItem(models.Model):
         constraints = [
             models.CheckConstraint(condition=models.Q(value__gte=0), name="contracting_adj_item_value_nonneg"),
             models.CheckConstraint(condition=models.Q(tax_rate__gte=0), name="contracting_adj_item_tax_nonneg"),
+            # بند متوسط: نسبة الضريبة بلا حد أعلى كانت تقبل 150% و500% فتنفخ
+            # فاتورة العميل. النسبة بين 0 و100 كسائر نسب البرنامج.
+            models.CheckConstraint(condition=models.Q(tax_rate__lte=100), name="contracting_adj_item_tax_max"),
         ]
 
 

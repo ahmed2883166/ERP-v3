@@ -24,6 +24,7 @@ from cheques.services import (
     deposit_cheque,
     due_cheques,
     refresh_due_cheques,
+    revert_cheque_action,
 )
 from partners.services import create_customer_with_opening
 from reports.services import ar_aging
@@ -95,6 +96,7 @@ class UnderCollectionCycleTests(TestCase):
         return create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name="بنك مصر",
             amount=Decimal("300"),
@@ -107,11 +109,15 @@ class UnderCollectionCycleTests(TestCase):
             created_by=self.user,
         )
 
-    def _assert_books(self, bank, receivable):
+    def _assert_books(self, bank, receivable, outstanding):
+        # بند ٣٢: استلام الشيك الوارد المؤجل يقفل ذمة العميل على «أوراق
+        # قبض» (1120) — فـ1100 يبقى صفرًا حتى التحصيل، والأعمار تتبعه.
+        # المستحق الفاتوري (`customer_outstanding`) لا يتحرك لأن التسوية
+        # تعيش على خطة الشيك.
         self.assertEqual(self._gl("1010"), bank)
         self.assertEqual(self._gl("1100"), receivable)
-        self.assertEqual(customer_outstanding(self.company, self.customer), receivable)
         self.assertEqual(self._ar_report(), self._gl("1100"))
+        self.assertEqual(customer_outstanding(self.company, self.customer), outstanding)
 
     # -- الانتقالات -----------------------------------------------------------
     def test_deposit_moves_status_without_any_ledger_effect(self):
@@ -123,7 +129,8 @@ class UnderCollectionCycleTests(TestCase):
         self.assertIsNone(cheque.journal_entry)
         self.assertIsNone(cheque.cleared_at)
         # لا نقد ولا ذمة تحرّكت.
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        # بند ٣٢: الاستلام يقفل ذمة العميل على أوراق القبض ⇒ المستحق صفر.
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
 
     def test_deposited_cheque_is_neither_pending_nor_collected(self):
         # شيك استحق أمس (إصدار قبل أسبوع) ومودع اليوم.
@@ -136,15 +143,21 @@ class UnderCollectionCycleTests(TestCase):
         buckets = due_cheques(self.company)
         self.assertIn(cheque.pk, list(buckets["under_collection"].values_list("pk", flat=True)))
         self.assertNotIn(cheque.pk, list(buckets["due_today"].values_list("pk", flat=True)))
-        self.assertNotIn(cheque.pk, list(buckets["overdue"].values_list("pk", flat=True)))
         self.assertNotIn(cheque.pk, list(buckets["due_soon"].values_list("pk", flat=True)))
-        # متأخر متابعةً رغم إيداعه: المال لم يدخل بعد.
+        # متأخر متابعةً رغم إيداعه: المال لم يدخل بعد. صار يظهر في «المتأخر»
+        # وفي «منها» (under_collection_overdue)؛ قبل الإصلاح كان يختفي من
+        # «المتأخر» ومن كل خانة (لا معلّق ولا محصّل ولا متأخر) فلا يراه أحد.
+        # التست لسه بيقيس نفس الشيء المقصود: المودع ليس معلّقًا ولا محصّلًا
+        # ولا في due_today/due_soon، ودفتره سليم — والجديد ظهوره في المتأخر.
         self.assertTrue(cheque.is_overdue)
+        self.assertIn(cheque.pk, list(buckets["overdue"].values_list("pk", flat=True)))
+        self.assertIn(cheque.pk, list(buckets["under_collection_overdue"].values_list("pk", flat=True)))
 
     def test_collect_after_deposit_posts_the_usual_entry(self):
         cheque = self._cheque()
         deposit_cheque(cheque, user=self.user, deposit_date=self.today)
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        # بند ٣٢: الاستلام يقفل ذمة العميل على أوراق القبض ⇒ المستحق صفر.
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
         clear_cheque(
             cheque,
             user=self.user,
@@ -153,7 +166,8 @@ class UnderCollectionCycleTests(TestCase):
         )
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
-        self._assert_books(Decimal("300.00"), Decimal("0.00"))
+        # بعد التحصيل: البنك مدين، 1100 صفر، والمستحق صفر (الشيك سدّد الفاتورة).
+        self._assert_books(Decimal("300.00"), Decimal("0.00"), Decimal("0.00"))
 
     def test_bounce_after_deposit_reverses_nothing(self):
         cheque = self._cheque()
@@ -164,15 +178,23 @@ class UnderCollectionCycleTests(TestCase):
         # لم يُرحَّل شيء في الإيداع، فلا قيد عكس ولا أثر على الأرصدة.
         self.assertIsNone(cheque.journal_entry)
         self.assertIsNone(cheque.reversal_entry)
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        # بند ٣٢: الارتداد قبل التحصيل يمحو أثر الاستلام (undo_issue) فيرجع
+        # 1100 مدينًا بالذمة كما كان قبل الشيك.
+        self._assert_books(Decimal("0.00"), Decimal("300.00"), Decimal("300.00"))
 
     def test_withdraw_deposited_cheque_by_cancel(self):
+        # L-006: الشيك المودع لا يُلغى مباشرةً (يبقى في البنك والدفاتر
+        # تلغيه) — يُرجع إيداعه أولًا ثم يُلغى. التست لا يزال يقيس ما
+        # كُتب له: سحب شيك مودع ينتهي ملغى بلا أي أثر محاسبي.
         cheque = self._cheque()
         deposit_cheque(cheque, user=self.user, deposit_date=self.today)
+        revert_cheque_action(cheque, user=self.user, reason="سحب من البنك", active_branch=self.branch)
         cancel_cheque(cheque, user=self.user)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CANCELLED)
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        self.assertIsNone(cheque.deposit_date)
+        # الإلغاء يمحو أثر الاستلام كذلك — الذمة تعود على 1100.
+        self._assert_books(Decimal("0.00"), Decimal("300.00"), Decimal("300.00"))
 
     # -- الحراسة --------------------------------------------------------------
     def test_cannot_deposit_a_cleared_cheque(self):
@@ -218,7 +240,8 @@ class UnderCollectionCycleTests(TestCase):
             )
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.UNDER_COLLECTION)
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        # بند ٣٢: الاستلام يقفل ذمة العميل على أوراق القبض ⇒ المستحق صفر.
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
 
     # -- الواجهة --------------------------------------------------------------
     def test_api_deposit_endpoint_returns_under_collection(self):
@@ -235,4 +258,5 @@ class UnderCollectionCycleTests(TestCase):
         self.assertEqual(response.data["status_display"], "مودع للتحصيل")
         self.assertEqual(response.data["deposit_date"], str(self.today))
         self.assertIsNone(response.data["journal_entry"])
-        self._assert_books(Decimal("0.00"), Decimal("300.00"))
+        # بند ٣٢: الاستلام يقفل ذمة العميل على أوراق القبض ⇒ المستحق صفر.
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))

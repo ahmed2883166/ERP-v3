@@ -10,7 +10,10 @@ import {
   type Product,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+  type DataTableColumn,
+} from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { AdjustmentSelection, useAdjustmentSelection } from "../../components/InvoiceAdjustments";
 import { fmtDateDMY, fmtDateTimeDMY } from "../../dates";
@@ -332,43 +335,51 @@ export default function VisitsPage() {
         ) : (visits.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد زيارات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>رقم الزيارة</th>
-                  <th>المريض</th>
-                  <th>الطبيب</th>
-                  <th>التاريخ</th>
-                  <th>التشخيص</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(visits.data ?? []).map((v) => (
-                  <tr key={v.id}>
-                    <td>{docNumber(v)}</td>
-                    <td>{v.patient_name ?? `#${v.patient}`}</td>
-                    <td>{v.doctor_name ?? `#${v.doctor}`}</td>
-                    <td className="nowrap">{fmtDateDMY(v.visit_date)}</td>
-                    <td>{v.diagnosis || "—"}</td>
-                    <td><StatusPill status={v.status} labels={VISIT_STATUS_AR} /></td>
-                    <td>
-                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(v)}>
-                        التفاصيل
-                      </Button>{" "}
-                      {v.has_invoice && (
-                        <Link className="btn btn-sm btn-outline-secondary" to="/medical/invoices">
-                          الفاتورة
-                        </Link>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "رقم الزيارة", render: (v) => docNumber(v) },
+              {
+                // «الطبيب» و«التشخيص» نزلوا سطرًا ثانويًا تحت اسم المريض:
+                // عمودان كانا يخرجان الجدول عن الحاوية عند 1024.
+                key: "c2",
+                header: "المريض",
+                emphasis: "name",
+                render: (v) => v.patient_name || (v.patient != null ? `#${v.patient}` : "—"),
+                secondary: (v) =>
+                  [v.doctor_name || (v.doctor != null ? `#${v.doctor}` : null), v.diagnosis]
+                    .filter(Boolean)
+                    .join(" · ") || "—",
+              },
+              {
+                key: "c4",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (v) => fmtDateDMY(v.visit_date),
+              },
+
+              {
+                key: "c6",
+                header: "الحالة",
+                render: (v) => <StatusPill status={v.status} labels={VISIT_STATUS_AR} />,
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (v) => (
+                  <><Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(v)}>
+                    التفاصيل
+                  </Button>{" "}{v.has_invoice && (
+                    <Link className="btn btn-sm btn-outline-secondary" to="/medical/invoices">
+                      الفاتورة
+                    </Link>
+                  )}</>
+                ),
+              },
+            ]}
+            rows={visits.data ?? []}
+            rowKey={(v) => v.id}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
         </>
@@ -406,6 +417,13 @@ function VisitDetail({
   setDetailError: (v: string | null) => void;
   onRefresh: () => Promise<void>;
 }) {
+  // عدّاد الشاشة: روشتات فيها بنود صُرفت بتشغيلة بلا طبقات تكلفة — الحالة
+  // متسجّلة، والعدّاد بيخليها ظاهرة لحد ما تتصلح.
+  const flagged = useLoad<{ count: number }>(
+    () => medicalApi.prescriptions.flaggedCount(companyId ?? 0),
+    [companyId, rx?.id],
+  );
+
   const [rxProduct, setRxProduct] = useState("");
   const [rxQty, setRxQty] = useState("1");
   const [rxDosage, setRxDosage] = useState("");
@@ -499,26 +517,40 @@ function VisitDetail({
       )}
 
       <h3>الروشتة {rx && <StatusPill status={rx.status} labels={RX_STATUS_AR} />}</h3>
-      {(rx?.lines ?? []).length > 0 && (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr><th>الدواء</th><th>الجرعة</th><th>المدة</th><th>الكمية</th><th>التكلفة</th><th>الحالة</th></tr>
-            </thead>
-            <tbody>
-              {(rx?.lines ?? []).map((l) => (
-                <tr key={l.id}>
-                  <td>{l.medicine_name}</td>
-                  <td>{l.dosage || "—"}</td>
-                  <td>{l.duration || "—"}</td>
-                  <td>{String(l.quantity)}</td>
-                  <td>{l.total_cost != null ? String(l.total_cost) : "—"}</td>
-                  <td>{l.dispensed ? "تم الصرف" : l.external ? "خارجي" : "لم يُصرف"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {(flagged.data?.count ?? 0) > 0 && (
+        <div className="alert alert-warning py-2" role="alert">
+          {flagged.data?.count} روشتة فيها صرف بتشغيلة بلا طبقات تكلفة — راجع البنود المعلَّمة واصلّح التشغيلات.
         </div>
+      )}
+      {(rx?.lines ?? []).length > 0 && (
+        <DataTable
+          columns={[
+            { key: "c1", header: "الدواء", render: (l) => l.medicine_name },
+            { key: "c2", header: "الجرعة", render: (l) => l.dosage || "—" },
+            { key: "c3", header: "المدة", render: (l) => l.duration || "—" },
+            { key: "c4", header: "الكمية", render: (l) => String(l.quantity) },
+            {
+              key: "c5",
+              header: "التكلفة",
+              render: (l) => l.total_cost != null ? String(l.total_cost) : "—",
+            },
+            {
+              key: "c6",
+              header: "الحالة",
+              render: (l) => (
+                <>{l.dispensed ? "تم الصرف" : l.external ? "خارجي" : "لم يُصرف"}{l.has_missing_batch_layers && (
+                  <div className="text-warning small" role="status">
+                    ⚠ صُرف بلا طبقة تكلفة:{" "}
+                    {(l.batch_layers_missing ?? []).map((row) => row.batch_number).join("، ")}
+                  </div>
+                )}</>
+              ),
+            },
+          ]}
+          rows={rx?.lines ?? []}
+          rowKey={(l) => l.id}
+  tableClassName="table--mobile-cards"
+/>
       )}
       {visit.status === "OPEN" && (canCreate || (canPost && rx?.status === "DRAFT")) && (
         <div className="form-grid">
@@ -555,8 +587,28 @@ function VisitDetail({
             </Button>}
             {canPost && rx && rx.status === "DRAFT" && (
               <Button variant="primary" type="button" onClick={() => {
-                if (!window.confirm("صرف الوصفة من المخزون؟ سيُخصم الدواء من رصيد المخزن ويُسجَّل صرفه على الزيارة.")) return;
-                void wrap(() => medicalApi.prescriptions.dispense(rx.id));
+                void wrap(async () => {
+                  // تحذير قبل الصرف: الدواء لسه في المخزن، فالمستخدم يشوف
+                  // التشغيلات بلا طبقات ويأكّد قبل ما يخرج.
+                  const precheck = await medicalApi.prescriptions.dispensePrecheck(rx.id);
+                  const missing = precheck.batches ?? [];
+                  if (missing.length > 0) {
+                    const names = missing
+                      .map((row) => `${row.batch_number} (${row.medicine_name}) × ${row.quantity}`)
+                      .join("\n");
+                    if (
+                      !window.confirm(
+                        `تحذير: التشغيلات التالية بلا طبقات تكلفة:\n${names}\n\n` +
+                          "الصرف سيمرّ وتُسجَّل التشغيلة على البند للمراجعة. تأكد الصرف؟",
+                      )
+                    )
+                      return;
+                    await medicalApi.prescriptions.dispense(rx.id, { confirmMissingBatchLayers: true });
+                    return;
+                  }
+                  if (!window.confirm("صرف الوصفة من المخزون؟ سيُخصم الدواء من رصيد المخزن ويُسجَّل صرفه على الزيارة.")) return;
+                  await medicalApi.prescriptions.dispense(rx.id);
+                });
               }} disabled={busy}>
                 صرف الروشتة من المخزون
               </Button>
@@ -567,44 +619,45 @@ function VisitDetail({
 
       <h3>طلبات الفحوصات</h3>
       {labs.length > 0 && (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr><th>النوع</th><th>الفحص</th><th>السعر</th><th>الحالة</th><th>النتيجة</th>{canEdit && <th>إجراءات</th>}</tr>
-            </thead>
-            <tbody>
-              {labs.map((l) => (
-                <tr key={l.id}>
-                  <td>{LAB_KIND_AR[l.kind] ?? l.kind}</td>
-                  <td>{l.test_name}</td>
-                  <td>{String(l.price)}</td>
-                  <td><StatusPill status={l.status} labels={LAB_STATUS_AR} /></td>
-                  <td>{l.result_text || "—"}</td>
-                  {canEdit && <td>
-                    {l.status === "ORDERED" && (
-                      <>
-                        <Button variant="outline-primary" size="sm" type="button" onClick={() => {
-                          const r = window.prompt("نص النتيجة:", "");
-                          if (r != null && r.trim()) {
-                            void wrap(() => medicalApi.labOrders.recordResult(l.id, { result_text: r.trim() }));
-                          }
-                        }}>
-                          تسجيل النتيجة
-                        </Button>{" "}
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => {
-                          if (!window.confirm("إلغاء طلب الفحص؟ لن يُسجَّل له نتيجة بعد الإلغاء.")) return;
-                          void wrap(() => medicalApi.labOrders.cancel(l.id));
-                        }} disabled={busy}>
-                          إلغاء
-                        </Button>
-                      </>
-                    )}
-                  </td>}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          columns={[
+            { key: "c1", header: "النوع", render: (l) => LAB_KIND_AR[l.kind] ?? l.kind },
+            { key: "c2", header: "الفحص", text: true, render: (l) => l.test_name },
+            { key: "c3", header: "السعر", numeric: true, render: (l) => fmtMoney(Number(l.price)) },
+            { key: "c4", header: "الحالة", render: (l) => <StatusPill status={l.status} labels={LAB_STATUS_AR} /> },
+            { key: "c5", header: "النتيجة", text: true, render: (l) => l.result_text || "—" },
+            ...(canEdit
+              ? ([
+                  {
+                    key: "actions",
+                    header: "إجراءات",
+                    render: (l) =>
+                      l.status === "ORDERED" ? (
+                        <>
+                          <Button variant="outline-primary" size="sm" type="button" onClick={() => {
+                            const r = window.prompt("نص النتيجة:", "");
+                            if (r != null && r.trim()) {
+                              void wrap(() => medicalApi.labOrders.recordResult(l.id, { result_text: r.trim() }));
+                            }
+                          }}>
+                            تسجيل النتيجة
+                          </Button>{" "}
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => {
+                            if (!window.confirm("إلغاء طلب الفحص؟ لن يُسجَّل له نتيجة بعد الإلغاء.")) return;
+                            void wrap(() => medicalApi.labOrders.cancel(l.id));
+                          }} disabled={busy}>
+                            إلغاء
+                          </Button>
+                        </>
+                      ) : null,
+                  },
+                ] as DataTableColumn<LabOrder>[])
+              : []),
+          ] as DataTableColumn<typeof labs[number]>[]}
+          rows={labs}
+          rowKey={(l) => l.id}
+          tableClassName="table--mobile-cards"
+        />
       )}
       {visit.status === "OPEN" && canCreate && (
         <div className="form-grid">

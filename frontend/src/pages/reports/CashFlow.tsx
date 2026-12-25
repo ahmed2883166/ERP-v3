@@ -5,13 +5,16 @@ import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
-import { ReportPrint } from "../../components/ReportPrint";
-import { fmtPeriodArLong } from "../../datesAr";
+import { useCompanyHeader } from "../../components/PrintPreview";
+import { ReportPrintHost, useReportPrint } from "../../components/reportPrintHost";
+import { StatementSheet } from "../../components/StatementSheet";
+import { cashFlowRows } from "../../components/statementRows";
+import { fmtDateArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtPct as fmtPctShared } from "./format";
 import { DateInput } from "../../components/DateInput";
-import { fmtDateDMY } from "../../dates";
+import { fmtDateDMY, todayISO } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 
@@ -76,7 +79,9 @@ export function CashFlowPage() {
     to: today(),
     year: thisYear - 1,
   });
-  const [showPrint, setShowPrint] = useState(false);
+  const print = useReportPrint();
+  // ترويسة الورقة تُجلب مع فتح الشاشة لا وقت الطباعة.
+  const printHeader = useCompanyHeader(true);
   const rep = useLoad<CashFlowComparison>(
     () =>
       apiGet<CashFlowComparison>(
@@ -125,7 +130,7 @@ export function CashFlowPage() {
           path="/reports/cash-flow/"
           query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}&compare_year=${applied.year}`}
           disabled={!rep.data}
-          onPrint={() => setShowPrint(true)}
+          onPrint={print.start}
         />
         {rep.loading ? (
           <Loading />
@@ -252,27 +257,30 @@ export function CashFlowPage() {
         )}
       </Card>
 
-      {showPrint && rep.data && (
-        <ReportPrint
-          docType="cash_flow"
-          title="قائمة التدفقات النقدية"
-          period={fmtPeriodArLong(rep.data.date_from, rep.data.date_to)}
-          note={rep.data.current.method}
-          sections={[
-            {
-              columns: ["البند", "وارد", "صادر", "الصافي"],
-              rows: [
-                ["التدفقات التشغيلية", fmtMoney(rep.data.current.operating.inflows), fmtMoney(rep.data.current.operating.outflows), fmtMoney(rep.data.current.operating.net)],
-                ["التدفقات الاستثمارية", fmtMoney(rep.data.current.investing.inflows), fmtMoney(rep.data.current.investing.outflows), fmtMoney(rep.data.current.investing.net)],
-                ["التدفقات التمويلية", fmtMoney(rep.data.current.financing.inflows), fmtMoney(rep.data.current.financing.outflows), fmtMoney(rep.data.current.financing.net)],
-                ["رصيد النقدية أول الفترة", "", "", fmtMoney(rep.data.current.opening_cash)],
-                ["رصيد النقدية آخر الفترة", "", "", fmtMoney(rep.data.current.closing_cash)],
-              ],
-              totalRow: ["صافي التدفق النقدي", "", "", fmtMoney(rep.data.current.net_cash_flow)],
-            },
-          ]}
-          onClose={() => setShowPrint(false)}
-        />
+      {print.printing && rep.data && (
+        <ReportPrintHost paper="a4" onDone={print.stop}>
+          <StatementSheet
+            title="قائمة التدفقات النقدية"
+            header={{
+              companyName: printHeader?.name,
+              logo: printHeader?.logo,
+              address: printHeader?.address,
+              taxNumber: printHeader?.tax_number,
+              phone: printHeader?.phone,
+              email: printHeader?.email,
+            }}
+            period={`الفترة من ${fmtDateDMY(rep.data.date_from)} إلى ${fmtDateDMY(rep.data.date_to)}`}
+            printDate={fmtDateArLong(todayISO())}
+            columns={[
+              { label: "البيان" },
+              { label: "الفترة الحالية", numeric: true },
+              ...(rep.data.prior ? [{ label: "الفترة السابقة", numeric: true }] : []),
+            ]}
+            rows={cashFlowRows(rep.data.current, rep.data.prior ?? null)}
+            note={rep.data.current.method}
+            footerNote="قائمة التدفقات النقدية"
+          />
+        </ReportPrintHost>
       )}
     </div>
   );

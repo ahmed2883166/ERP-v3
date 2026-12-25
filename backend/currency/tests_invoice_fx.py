@@ -7,6 +7,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import effective_journal_lines, get_account
+from core.clock import today as clock_today
 from core.services import get_or_create_currency
 from partners.services import create_customer_with_opening, create_supplier_with_opening
 from purchasing.models import PurchaseInvoice
@@ -34,7 +35,7 @@ class InvoiceFxRevaluationTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        self.today = clock_today() - datetime.timedelta(days=10)
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(
@@ -177,7 +178,7 @@ class RealizedFxSettlementTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        self.today = clock_today() - datetime.timedelta(days=10)
         self.customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         self.supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
         self.cash = TreasuryAccount.objects.create(

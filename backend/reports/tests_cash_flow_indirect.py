@@ -84,9 +84,25 @@ class CashFlowIndirectTests(TestCase):
 
     def test_unclassified_difference_is_shown_not_hidden(self):
         self._full_cycle()
-        # حركة نقدية مقابل حساب احتياطي إعادة تقييم: ليست تشغيلية ولا استثمارية
-        # ولا تمويلية ولا تغير رأس مال عامل — يجب أن تظهر كفرق غير مصنف.
-        self._entry([("1000", "500", "0"), ("3210", "0", "500")])
+        # حركة نقدية مقابل حساب احتياطي **بلا تصنيف**: ليست تشغيلية ولا
+        # استثمارية ولا تمويلية ولا تغير رأس مال عامل — يجب أن تظهر كفرق
+        # غير مصنف. الحساب 3210 من الدليل الافتراضي لم يبق صالحًا لهذا
+        # الفحص: صار يأخذ تصنيف EQUITY عند البذر (statement_class)، فيُحسب
+        # تمويليًا في الطريقتين معًا ولا فرق أصلًا. الحساب هنا يُنشأ بلا
+        # تصنيف عن قصد — نفس حال أي حساب قديم لم يُصنَّف بعد.
+        from accounting.models import ChartOfAccount
+
+        unclassified = ChartOfAccount.objects.create(
+            company=self.company,
+            code="3299",
+            name_ar="احتياطي غير مصنّف",
+            kind=ChartOfAccount.Kind.EQUITY,
+        )
+        # الحساب الجديد يأخذ تصنيفًا من نوعه واسمه عند الحفظ، فالتصنيف
+        # يُمسح بعده ليُحاكي حسابًا قديمًا لم يُصنَّف (حال هجرة 0026):
+        # هذا هو الحساب الوحيد الذي يبقى خارج كل مجموعة.
+        ChartOfAccount.objects.filter(pk=unclassified.pk).update(statement_class=None, statement_class_estimated=False)
+        self._entry([("1000", "500", "0"), ("3299", "0", "500")])
         payload = cash_flow_indirect(self.company, self.today, self.today, branch=self.branch)
         self.assertEqual(Decimal(payload["unclassified"]), Decimal("500.00"))
         self.assertEqual(Decimal(payload["difference"]), Decimal("500.00"))
@@ -149,7 +165,9 @@ class CashFlowIndirectTests(TestCase):
 
     def test_non_cash_sub_account_rolls_into_its_root(self):
         # تسوية الإهلاك تمشي على شجرة 6400 كذلك: مصروف إهلاك على حساب فرعي
-        # (6405) يجب أن يظهر كتسوية غير نقدية لا كفرق غير مصنف.
+        # يجب أن يظهر كتسوية غير نقدية لا كفرق غير مصنف. 6405 حر في الدليل
+        # الافتراضي (مصروف مخصص المطالبات انتقل لـ6490)، فالتست ينشئه فرعيًا
+        # تحت 6400 كما كان.
         self._sub_account("6405", "6400", "إهلاك آلات المصنع")
         self._entry([("6405", "100", "0"), ("1410", "0", "100")])
 

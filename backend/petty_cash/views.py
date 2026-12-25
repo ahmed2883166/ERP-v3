@@ -38,6 +38,7 @@ from .services import (
     close_fund,
     count_fund,
     handover_fund,
+    petty_cash_ledger_summary,
     reverse_expense,
     reverse_settlement,
     settle_fund,
@@ -105,6 +106,7 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         "handover": ("petty_cash", "post"),
         "close": ("petty_cash", "post"),
         "cancel_funding": ("petty_cash", "post"),
+        "summary": READ,
     }
 
     def get_queryset(self):
@@ -134,6 +136,19 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
             _adjustments_total=Coalesce(
                 Subquery(
                     PettyCashCount.objects.filter(fund=OuterRef("pk"))
+                    .values("fund")
+                    .annotate(total=Sum("difference"))
+                    .values("total")[:1]
+                ),
+                0,
+                output_field=DecimalField(max_digits=15, decimal_places=2),
+            ),
+            # فروق التسليم بين الأمناء (عجز/زيادة) جزء من الرصيد مثل فروق
+            # الجرد: تجميع الجرد وحده كان يعرض في القائمة رصيدًا أكبر من
+            # النقد الموجود بعد تسليم فيه عجز (5,000 بدل 4,800) — M-082.
+            _handovers_total=Coalesce(
+                Subquery(
+                    PettyCashCustodianHandover.objects.filter(fund=OuterRef("pk"))
                     .values("fund")
                     .annotate(total=Sum("difference"))
                     .values("total")[:1]
@@ -265,6 +280,11 @@ class PettyCashFundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         )
         return Response(PettyCashCustodianHandoverSerializer(record).data, status=status.HTTP_201_CREATED)
 
+    @action(detail=False, methods=["get"])
+    def summary(self, request):
+        """ملخص الصناديق مقابل حساب 1020 في الدليل (بند ٢٢٨)."""
+        return Response(petty_cash_ledger_summary(self.get_company()))
+
     @_service_error
     @action(detail=True, methods=["post"], url_path="cancel-funding")
     def cancel_funding(self, request, pk=None):
@@ -319,7 +339,12 @@ class PettyCashExpenseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Re
     def reverse(self, request, pk=None):
         """عكس مصروف صندوق بقيد عكسي."""
         expense = self.get_object()
-        expense = reverse_expense(expense.pk, actor=request.user, branch=branch_from_request(request))
+        expense = reverse_expense(
+            expense.pk,
+            actor=request.user,
+            branch=branch_from_request(request),
+            entry_date=request.data.get("entry_date") or None,
+        )
         return Response(self.get_serializer(expense).data)
 
 

@@ -4,7 +4,9 @@
 فلا يوجد أي إنشاء مباشر لقيود مرحّلة خارج هذه الخدمة.
 """
 
-from datetime import date
+import calendar
+import logging
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
@@ -16,6 +18,8 @@ from core.models import Branch, Company, Currency, FiscalYear, Period
 from audit.services import log_action
 from core.cache_utils import bump_company_cache_version
 from core.confirmations import budget_overrun_confirmed, negative_treasury_confirmed
+from core.posting_dates import assert_not_future
+from core.clock import today as clock_today
 from core.services import next_number
 from cost_centers.models import CostCenter
 
@@ -56,6 +60,9 @@ SALES_COST_CENTER_SOURCES = ("sales_invoice", "sales_return")
 
 FILED_PERIOD_EXEMPT_SOURCES = frozenset(
     {
+        # نقل رصيد قبض غير مصنّف من 1990 إلى 2190 (M-015): إعادة تصنيف
+        # داخل الميزانية لا تمسّ أرقام إقرار القيمة المضافة.
+        "m015_reclass",
         "vat_settlement",
         "vat_adjustment",
         # تسوية خصم المنبع تخرج ما خُصم على فواتير الشراء (2130) ولا تمسّ
@@ -69,6 +76,12 @@ FILED_PERIOD_EXEMPT_SOURCES = frozenset(
         # فكانت تُحجب داخل فترة مقدَّمة رغم أنها تصحيح تقييم لا حركة تغيّر
         # أرقام الإقرار — نفس نية إعفاء revaluation.
         "fx_revaluation",
+        # إعادة تقييم الفواتير المفتوحة (عملاء/موردون) بمصدر
+        # fx_invoice_revaluation تُحرّك 1100/2000 مقابل 4720/5720 ولا تمسّ
+        # 2100 ولا أي رقم في الإقرار، فكان حجبها داخل فترة مقدَّمة يمنع
+        # إقفال فروق العملة غير المحققة عن شهر سبق تقديم إقراره — نفس
+        # نية إعفاء fx_revaluation تمامًا.
+        "fx_invoice_revaluation",
     }
 )
 
@@ -160,12 +173,26 @@ class NegativeTreasuryConfirmationRequired(Exception):
 
     def __init__(self, warnings):
         self.warnings = warnings
-        parts = [
-            f"حساب «{w['account_name']}» ({w['account_code']}) رصيده "
-            f"{w['current_balance']} وسيصبح {w['resulting_balance']}"
-            for w in warnings
-        ]
-        super().__init__("تحذير: هذا الترحيل سيُنزل رصيد الخزينة تحت الصفر — " + "؛ ".join(parts) + ". هل أنت متأكد؟")
+        parts = []
+        for w in warnings:
+            if isinstance(w, dict):
+                parts.append(
+                    f"حساب «{w['account_name']}» ({w['account_code']}) رصيده "
+                    f"{w['current_balance']} وسيصبح {w['resulting_balance']}"
+                )
+            else:
+                # (كود السبب، الرسالة) — بوابات الرد النقدي في المبيعات:
+                # لا حساب متأثر بعد، السبب هو ما يهم المستخدم.
+                parts.append(str(w[1]))
+        if all(not isinstance(w, dict) for w in warnings):
+            # بوابات الرد النقدي: السبب ليس رصيد الخزينة، بل ما حُصّل على
+            # الفاتورة. نص «سيُنزل رصيد الخزينة تحت الصفر» كان يضلّل
+            # المستخدم وخزينته مموّلة.
+            super().__init__("تأكيد مطلوب: " + "؛ ".join(parts) + " هل تريد المتابعة؟")
+        else:
+            super().__init__(
+                "تحذير: هذا الترحيل سيُنزل رصيد الخزينة تحت الصفر — " + "؛ ".join(parts) + ". هل أنت متأكد؟"
+            )
 
     def __reduce__(self):
         # قابلية التسلسل (مشغّل اختبارات متوازٍ/عمليات فرعية).
@@ -194,6 +221,36 @@ class BudgetOverrunConfirmationRequired(Exception):
 
     def __reduce__(self):
         return (self.__class__, (self.warnings,))
+
+
+class BudgetOverrunConfirmationForbidden(Exception):
+    """تأكيد تجاوز الموازنة بلا صلاحية `budgets:override` (بند ١٦٥).
+
+    التأكيد فعل صلاحية لا مجرد علم في الطلب: المستخدم يرى التحذير ثم يؤكده
+    — لكن من لا يملك `budgets:override` لا يتخطى سقف الموازنة بإرسال
+    `confirm_budget_overrun=true` أو الترويسة. التحذير للمستخدم، والتخطي
+    لصلاحية (نفس مبدأ اعتماد المستندات).
+    """
+
+    code = "budget_overrun_confirmation_forbidden"
+
+    def __init__(self, warnings):
+        self.warnings = warnings
+        super().__init__("تخطي تحذير تجاوز الموازنة يحتاج صلاحية «تجاوز الموازنة» — اطلبها من مدير الشركة.")
+
+
+def _budget_confirm_authorized(company, user) -> bool:
+    """هل يملك المستخدم صلاحية تخطي تحذير تجاوز الموازنة؟
+
+    المشرف العام يملك كل شيء (نفس قاعدة `user_has_permission`)، وبلا
+    مستخدم (مسار نظامي) لا صلاحية تُفحص — فيُرفض التأكيد القادم من طلب
+    بلا فاعل معروف.
+    """
+    from permissions.services import user_has_permission
+
+    if user is None or not getattr(user, "pk", None):
+        return False
+    return user_has_permission(user, company, "budgets", "override")
 
 
 def effective_journal_lines(company=None):
@@ -297,9 +354,16 @@ DEFAULT_CHART = [
     ("1010", "البنك", ChartOfAccount.Kind.ASSET),
     ("1100", "العملاء — ذمم مدينة", ChartOfAccount.Kind.ASSET),
     ("1200", "المخزون", ChartOfAccount.Kind.ASSET),
+    # أعمال تحت التنفيذ: خامة صُرفت لأمر شغل خدمة لم يُنجز بعد — أصل
+    # متداول لا مصروف، وإلا تحمّلت قائمة الدخل تكلفة عمل لم يُسلَّم.
+    ("1240", "أعمال تحت التنفيذ", ChartOfAccount.Kind.ASSET),
+    # هامش الاعتماد المستندي: نقد محجوز لدى البنك لصالح اعتماد مفتوح.
+    # أصل متداول لا مصروف — يُقفل عند التصفية أو يُرد عند الإلغاء.
+    ("1260", "هامش اعتماد مستندي", ChartOfAccount.Kind.ASSET),
     ("1300", "مصروفات مدفوعة مقدمًا", ChartOfAccount.Kind.ASSET),
     ("2000", "الموردون — ذمم دائنة", ChartOfAccount.Kind.LIABILITY),
     ("2100", "ضريبة مستحقة", ChartOfAccount.Kind.LIABILITY),
+    ("2105", "شيكات صادرة مستحقة", ChartOfAccount.Kind.LIABILITY),
     ("3000", "رأس المال", ChartOfAccount.Kind.EQUITY),
     ("3100", "رصيد افتتاحي", ChartOfAccount.Kind.EQUITY),
     ("3200", "أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
@@ -307,6 +371,9 @@ DEFAULT_CHART = [
     ("4000", "إيرادات المبيعات", ChartOfAccount.Kind.REVENUE),
     ("4100", "إيرادات الخدمات", ChartOfAccount.Kind.REVENUE),
     ("4200", "إيرادات أخرى", ChartOfAccount.Kind.REVENUE),
+    # فائدة تقسيط البيع (بند ٥٣): إيراد تمويل مستقل عن إيراد البيع — يُثبت
+    # عند تحصيل كل قسط، لا مع الفاتورة.
+    ("4230", "إيرادات فوائد التقسيط", ChartOfAccount.Kind.REVENUE),
     ("5000", "تكلفة البضاعة المباعة", ChartOfAccount.Kind.EXPENSE),
     ("5100", "فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     ("5200", "فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
@@ -317,11 +384,23 @@ DEFAULT_CHART = [
     # العجز على 5200 فروقات جرد المخزون — عجز النقد ليس فرق مخزون.
     ("5790", "فروقات جرد النقدية (عجز/زيادة)", ChartOfAccount.Kind.EXPENSE),
     ("6000", "مصروفات عمومية وإدارية", ChartOfAccount.Kind.EXPENSE),
+    # رسوم البنوك والعمولات: حساب مستقل عن المصروفات العمومية حتى يرى
+    # صاحب الشركة كام يدفع للبنوك في السنة (رقم بيتفاوض عليه).
+    ("6010", "مصروفات بنكية وعمولات", ChartOfAccount.Kind.EXPENSE),
     ("6100", "مصروفات النقل والشحن", ChartOfAccount.Kind.EXPENSE),
+    # مصروفات شحنة التصدير (شحن دولي/ميناء/تأمين): مصروف بيع وقت التسليم،
+    # لا تكلفة مخزون — البضاعة خرجت لعميل لا للحيازة.
+    ("6110", "مصروفات التصدير والشحن الخارجي", ChartOfAccount.Kind.EXPENSE),
     # حسابات الموارد البشرية والمرتبات (النواة).
     ("1150", "سلف الموظفين", ChartOfAccount.Kind.ASSET),
+    # عجز العهدة المحمَّل على الموظف: مديونية عليه لا مصروف، ومستقل عن
+    # سلف الموظفين حتى لا يختلط رصيد السلف برصيد العجز في كشف واحد.
+    ("1155", "عجز عهدة محمَّل على الموظف", ChartOfAccount.Kind.ASSET),
+    # HR-17: مديونية صافي المرتب السالب — تُنشأ مع الدليل لا عند الطلب.
+    ("1157", "ذمم الموظفين — صافي مرتب سالب", ChartOfAccount.Kind.ASSET),
     ("1160", "عهد الموظفين", ChartOfAccount.Kind.ASSET),
     ("2110", "ضريبة كسب العمل المستحقة", ChartOfAccount.Kind.LIABILITY),
+    ("2190", "قبض غير مصنّف", ChartOfAccount.Kind.LIABILITY),
     ("2200", "مستحقات المرتبات", ChartOfAccount.Kind.LIABILITY),
     ("2210", "اشتراكات تأمينات اجتماعية مستحقة", ChartOfAccount.Kind.LIABILITY),
     ("2120", "مصروفات مستحقة", ChartOfAccount.Kind.LIABILITY),
@@ -340,7 +419,21 @@ DEFAULT_CHART = [
     ("6401", "خسائر استبعاد الأصول الثابتة", ChartOfAccount.Kind.EXPENSE),
     # حسابات القطاع الطبي (المرحلة 6).
     ("1120", "ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
+    # أوراق قبض: شيكات في الدرج لم تدخل البنك بعد (بند ٣٦). حساب مستقل عن
+    # ذمم شركات التأمين حتى لا يختلط رصيد الشيكات برصيد المطالبات.
+    ("1125", "أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
     ("4310", "إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
+    # بند ٥١: مخصص مطالبات التأمين المشكوك في تحصيلها. التزام تقديري
+    # يقابل 1120 في الميزانية، فالمطالبة المرفوضة نهائيًا تُخصم منه بقيد
+    # صريح بدل شطب صامت يخفي الخسارة. ومصروف تكوينه في 6490 — آخر شريط
+    # 64xx وبرة تسلسل الإهلاك (6400/6401)، فيبقى 6405 و6415 حرين لحسابات
+    # إهلاك فرعية تنشئها الشركات.
+    ("2150", "مخصص مطالبات التأمين المشكوك في تحصيلها", ChartOfAccount.Kind.LIABILITY),
+    ("6490", "مصروف مخصص مطالبات مشكوك في تحصيلها", ChartOfAccount.Kind.EXPENSE),
+    # إيرادات مقدمة من المرضى (بند ٥١): باقات مدفوعة قبل تقديم الخدمة
+    # وسلف المرضى. حساب مستقل عن 2140 حتى لا يختلط رصيد المرضى برصيد
+    # عملاء المبيعات، فمطابقة 2140 مع دفتر سلف العملاء تبقى نظيفة.
+    ("2145", "إيرادات مقدمة من المرضى", ChartOfAccount.Kind.LIABILITY),
     # حسابات العملات الأجنبية وخصم المنبع (الحزمة أ — النواة المحاسبية).
     ("1140", "ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),
     ("2130", "ضريبة خصم منبع مستحقة", ChartOfAccount.Kind.LIABILITY),
@@ -360,7 +453,10 @@ DEFAULT_CHART = [
     ("1190", "دفعات مقدمة للموردين", ChartOfAccount.Kind.ASSET),
     ("1220", "تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
     ("1230", "ذمم غير مفوترة — بوالص مسلمة", ChartOfAccount.Kind.ASSET),
-    ("2320", "تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
+    ("2320", "تأمين أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
+    # ادخار صاحب العربية التزام مستقل عن التأمين (T-07): الخلط في حساب
+    # واحد كان يجعل رصيد التأمين في التقرير مجموع الاثنين.
+    ("2321", "ادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
     ("5300", "مصروفات خدمات مشتراة", ChartOfAccount.Kind.EXPENSE),
     ("4010", "إيرادات نقل غير مفوترة", ChartOfAccount.Kind.REVENUE),
     # إيداع خزينة بلا مصدر محدد: كان يُرحَّل افتراضيًا على 4200 «إيرادات
@@ -376,6 +472,10 @@ DEFAULT_CHART = [
 # يُربك المطابقة. السياسة المعتمدة: لا يُمنع القيد (تصحيح مكتوب قد يكون
 # مشروعًا) لكنه لا يمرّ صامتًا — يُسجَّل تحذير في سجل التدقيق باسم الحساب
 # والمبلغ والبيان، فيبقى الفرق قابلًا للتفسير عند المطابقة.
+# بند ٣٦: حساب أوراق القبض الافتراضي — مستقل عن ذمم شركات التأمين (1120)
+# حتى لا يختلط رصيد الشيكات في الدرج برصيد المطالبات التأمينية.
+NOTES_RECEIVABLE_CODE = "1125"
+
 CONTROL_ACCOUNT_CODES = {
     "1000": "الصندوق — مطابقة النقدية",
     "1010": "البنك — مطابقة كشف البنك",
@@ -384,6 +484,7 @@ CONTROL_ACCOUNT_CODES = {
     "1120": "ذمم شركات التأمين",
     "1140": "ضريبة خصم منبع مدينة",
     "1150": "سلف الموظفين",
+    "1155": "عجز عهدة محمَّل على الموظف",
     "1160": "عهد الموظفين",
     "1170": "عهد السائقين",
     "1180": "دفعات ومطالبات أصحاب العربيات",
@@ -400,10 +501,12 @@ CONTROL_ACCOUNT_CODES = {
     "2100": "ضريبة القيمة المضافة — الإقرار",
     "2110": "ضريبة كسب العمل المستحقة",
     "2130": "ضريبة خصم منبع مستحقة",
+    "2190": "قبض غير مصنّف",
     "2200": "مستحقات المرتبات",
     "2210": "اشتراكات تأمينات اجتماعية مستحقة",
     "2300": "محجوز ضمان مقاولي الباطن",
-    "2320": "تأمين وادخار أصحاب العربيات المحتجَز",
+    "2320": "تأمين أصحاب العربيات المحتجَز",
+    "2321": "ادخار أصحاب العربيات المحتجَز",
 }
 
 # نوع الحساب المتوقع لكل كود في الدليل الافتراضي. يُستخدم للتحقق أن الحساب
@@ -429,6 +532,8 @@ def control_account_reason(account) -> str | None:
 def seed_default_chart(company: Company):
     """إنشاء دليل الحسابات الافتراضي للشركة (إن لم يكن موجودًا)."""
     existing = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
+    from .statement_class import derive_statement_class as _derive
+
     to_create = [
         ChartOfAccount(
             company=company,
@@ -438,11 +543,28 @@ def seed_default_chart(company: Company):
             # الحسابات الرقابية تأخذ دورها من الدليل الافتراضي؛ الشركة تستطيع
             # تغييره أو ضبطه على حسابات أخرى بدليلها المخصص.
             control_role=code if code in CONTROL_ACCOUNT_CODES else "",
+            # تصنيف القوائم يُبذر مع الحساب: حساب جديد بلا تصنيف كان يظهر
+            # في قسم «بنود تحتاج تصنيف» في الميزانية، فشركة جديدة تُفتح على
+            # ميزانية بلا تقسيم. القاعدة نفسها التي تملأ بها الهجرة الحسابات
+            # القائمة (0026) ونفس الدالة، فلا يختلف حساب جديد عن قديم.
+            statement_class=_derive(kind, [name], [code])[0],
         )
         for code, name, kind in DEFAULT_CHART
         if code not in existing
     ]
     ChartOfAccount.objects.bulk_create(to_create)
+    # بند ٣٦: ربط أوراق القبض جاهزًا من إنشاء الشركة. قبل هذا كان الشيك
+    # الوارد المؤجل يُرفض على شركة جديدة حتى يُربط الحساب يدويًا من
+    # «ربط الحسابات المحاسبية»، وشيك التأمين كان يُقيَّد على «ذمم شركات
+    # التأمين» (1120) نفسه. الربط الافتراضي 1125 (أوراق قبض) لا يمسّ
+    # ربطًا اختاره المستخدم: يُكتب فقط إن كان الحقل فارغًا.
+    # نفس مسار accounting_settings() بدل تكرار get_or_create محليًا.
+    settings_row = accounting_settings(company)
+    if settings_row.notes_receivable_account_id is None:
+        notes_account = ChartOfAccount.objects.filter(company=company, code=NOTES_RECEIVABLE_CODE).first()
+        if notes_account is not None:
+            settings_row.notes_receivable_account = notes_account
+            settings_row.save(update_fields=["notes_receivable_account"])
     # خريطة الزكاة تُبذر بعد الدليل: لا تُبذر إلا إذا كان الدليل مطابقًا
     # تمامًا للدليل الافتراضي (راجع integrations.services.seed_zakat_roles)،
     # فلا تُخمّن دورًا لحساب في دليل مخصص.
@@ -471,6 +593,8 @@ _KNOWN_ACCOUNTS = {
     # الفرع غير متوازنة (والشركة متوازنة لأن القيد على 1200 وحده).
     "1900": ("حساب جاري بين الفروع", ChartOfAccount.Kind.ASSET),
     "2020": ("بضاعة مستلمة لم تُفوتر", ChartOfAccount.Kind.LIABILITY),
+    # بند 44: الشيك الصادر المؤجل يُدان به المورد ويُقيَّد الوسيط حتى التحصيل.
+    "2105": ("شيكات صادرة مستحقة", ChartOfAccount.Kind.LIABILITY),
     "5100": ("فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     "5200": ("فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
     "5700": ("شطب أدوية مصروفة", ChartOfAccount.Kind.EXPENSE),
@@ -486,12 +610,22 @@ _KNOWN_ACCOUNTS = {
     "5720": ("خسائر فروق عملة غير محققة", ChartOfAccount.Kind.EXPENSE),
     "5790": ("فروقات جرد النقدية (عجز/زيادة)", ChartOfAccount.Kind.EXPENSE),
     "1150": ("سلف الموظفين", ChartOfAccount.Kind.ASSET),
+    "1155": ("عجز عهدة محمَّل على الموظف", ChartOfAccount.Kind.ASSET),
+    # رسوم جمركية عابرة: أصل يُدين وقت البيان ويُصفَّر عند الاستلام بالمبلغ
+    # المرحّل فعلًا — حتى لا تظهر الرسوم مصروفًا في قائمة الدخل قبل الاستلام.
+    # رسوم جمركية عابرة: كود مستقل (1235) لا 1230 — و1230 في الدليل
+    # الافتراضي «ذمم غير مفوترة — بوالص مسلمة» (حساب رقابي)، فاستخدامه
+    # عابرًا للجمارك كان يخلط رسومًا بأصل آخر ويسمّي الحساب باسم لا يخصه.
+    "1235": ("رسوم جمركية عابرة (أصل)", ChartOfAccount.Kind.ASSET),
     # حصة التأمينات التي يتحملها الموظف في شهر بلا أجر (أو في أيام لم
     # يعملها): التزام كامل للمصلحة (2210) ومقابله مديونية عليه لا مصروف.
     "1156": ("مديونية تأمينات الموظف", ChartOfAccount.Kind.ASSET),
+    # HR-17: صافي مرتب سالب = مديونية على الموظف (أصل)، لا التزام سالب.
+    "1157": ("ذمم الموظفين — صافي مرتب سالب", ChartOfAccount.Kind.ASSET),
     "1160": ("عهد الموظفين", ChartOfAccount.Kind.ASSET),
     "2110": ("ضريبة كسب العمل المستحقة", ChartOfAccount.Kind.LIABILITY),
     "2120": ("مصروفات مستحقة", ChartOfAccount.Kind.LIABILITY),
+    "2190": ("قبض غير مصنّف", ChartOfAccount.Kind.LIABILITY),
     "2200": ("مستحقات المرتبات", ChartOfAccount.Kind.LIABILITY),
     "2210": ("اشتراكات تأمينات اجتماعية مستحقة", ChartOfAccount.Kind.LIABILITY),
     "6200": ("مصروفات المرتبات والأجور", ChartOfAccount.Kind.EXPENSE),
@@ -510,12 +644,17 @@ _KNOWN_ACCOUNTS = {
     "1420": ("ذمم تعويضات تأمين الأصول", ChartOfAccount.Kind.ASSET),
     "4220": ("تعويضات تأمين الأصول", ChartOfAccount.Kind.REVENUE),
     "1120": ("ذمم شركات التأمين", ChartOfAccount.Kind.ASSET),
+    "1125": ("أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
+    "4230": ("إيرادات فوائد التقسيط", ChartOfAccount.Kind.REVENUE),
     "3200": ("أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
     "3210": ("احتياطي إعادة تقييم", ChartOfAccount.Kind.EQUITY),
     "1140": ("ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),
     "2130": ("ضريبة خصم منبع مستحقة", ChartOfAccount.Kind.LIABILITY),
     "2140": ("إيرادات مقدمة من العملاء", ChartOfAccount.Kind.LIABILITY),
+    "2145": ("إيرادات مقدمة من المرضى", ChartOfAccount.Kind.LIABILITY),
+    "2150": ("مخصص مطالبات التأمين المشكوك في تحصيلها", ChartOfAccount.Kind.LIABILITY),
+    "6490": ("مصروف مخصص مطالبات مشكوك في تحصيلها", ChartOfAccount.Kind.EXPENSE),
     "4710": ("أرباح فروق عملة", ChartOfAccount.Kind.REVENUE),
     "5710": ("خسائر فروق عملة", ChartOfAccount.Kind.EXPENSE),
     "1210": ("بضاعة مسلّمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
@@ -523,7 +662,9 @@ _KNOWN_ACCOUNTS = {
     "1180": ("دفعات ومطالبات أصحاب العربيات", ChartOfAccount.Kind.ASSET),
     "1190": ("دفعات مقدمة للموردين", ChartOfAccount.Kind.ASSET),
     "1220": ("تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر", ChartOfAccount.Kind.ASSET),
-    "2320": ("تأمين وادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
+    "1240": ("أعمال تحت التنفيذ", ChartOfAccount.Kind.ASSET),
+    "2320": ("تأمين أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
+    "2321": ("ادخار أصحاب العربيات المحتجَز", ChartOfAccount.Kind.LIABILITY),
     # خدمات مشتراة من موردين (بنود منتج خدمة في فاتورة الشراء): مصروف
     # مباشر — لا تدخل المخزون ولا طبقات التكلفة.
     "5300": ("مصروفات خدمات مشتراة", ChartOfAccount.Kind.EXPENSE),
@@ -544,7 +685,13 @@ def get_or_create_account(company: Company, code: str) -> ChartOfAccount:
     account, _ = ChartOfAccount.objects.get_or_create(
         company=company,
         code=code,
-        defaults={"name_ar": name_ar, "kind": kind},
+        # control_role مثل المزروع: بدونه الحساب المنشأ عند الطلب لا يُسجّل
+        # تحذير الحساب الرقابي عند القيد اليدوي عليه (مراجعة 0054).
+        defaults={
+            "name_ar": name_ar,
+            "kind": kind,
+            "control_role": code if code in CONTROL_ACCOUNT_CODES else "",
+        },
     )
     return account
 
@@ -556,7 +703,20 @@ ACCOUNT_SETTING_LABELS = {
     "transport_cost_account": "تكلفة النقل",
     "owner_payable_account": "مستحق صاحب العربية",
     "accrued_expense_account": "المصروفات المستحقة",
+    "lc_margin_account": "هامش الاعتماد المستندي",
+    "export_cost_account": "مصروفات التصدير",
     "trip_expense_account": "مصروفات الرحلات",
+    "realized_fx_gain_account": "أرباح فروق عملة محققة",
+    "realized_fx_loss_account": "خسائر فروق عملة محققة",
+    "bank_income_account": "إيرادات/فروق بنكية",
+    "input_vat_account": "ضريبة القيمة المضافة على المدخلات",
+    "withholding_tax_account": "الخصم من المنبع",
+    "eos_provision_account": "مخصص نهاية الخدمة",
+    "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
+    "leave_provision_account": "مخصص الإجازات (الالتزام)",
+    "leave_provision_expense_account": "مصروف مخصص الإجازات (تقديري)",
+    "notes_receivable_account": "أوراق قبض",
+    "medical_claims_provision_account": "مخصص مطالبات التأمين",
 }
 
 
@@ -608,6 +768,7 @@ def _lock_period_rows(company, dates):
     return fiscal_years, periods
 
 
+@transaction.atomic
 def _check_period_open(company: Company, entry_date):
     """التأكد أن تاريخ القيد داخل فترة مفتوحة (إن وُجدت فترات أصلًا).
 
@@ -702,6 +863,25 @@ def period_open_for(company: Company, entry_date) -> bool:
         # لا فترة تغطي التاريخ: مفتوح فقط إن لم تكن للشركة فترات أصلًا.
         return not Period.objects.filter(fiscal_year__company=company).exists()
     return all(not period.is_closed and not period.fiscal_year.is_closed for period in periods)
+
+
+def first_open_entry_date(company: Company, preferred):
+    """أول يوم مفتوح من تاريخ مفضّل: قيد لا يُرحَّل في فترة مقفلة.
+
+    عكس فاتورة مجمعة يعيد إثبات الإيراد غير المفوتر بتاريخ قيد العكس؛ لو
+    كانت فترته أُقفلت بعد ذلك، يُؤرَّخ القيد بأول يوم مفتوح — لا يُترك
+    الإيراد بلا إثبات ولا يُرحَّل في فترة مقفلة. القاعدة نفسها المستخدمة
+    في ``period_open_for`` (تاريخ غير مغطّى بأي فترة والشركة عندها فترات
+    = مقفول).
+    """
+    day = preferred
+    if isinstance(day, str):
+        day = date.fromisoformat(day)
+    for _ in range(370):
+        if period_open_for(company, day):
+            return day
+        day += timedelta(days=1)
+    raise ValueError("لا توجد فترة محاسبية مفتوحة بعد تاريخ العكس — افتح الفترة ثم أعد إثبات الإيراد غير المفوتر.")
 
 
 # حسابات الخزينة في الدليل: النقدية والبنك افتراضيًا، وأي حساب مربوط
@@ -884,28 +1064,70 @@ def _lock_period_month(company, entry_date):
         cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [company.pk, entry_date.year * 100 + entry_date.month])
 
 
-def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
+def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None, entry_branch=None):
     """حسابات مصروف سيتجاوز بها هذا القيد سطر موازنة شهره المعتمد.
 
-    الفعلي محسوب داخل شهر القيد فقط (سطر الموازنة شهري) من السطور
-    الفعّالة حتى تاريخ القيد، مستبعدًا قيود الإقفال. حساب بلا سطر
-    موازنة لشهره لا تحذير عليه، وقيد يُنقص المصروف (عكس/تسوية)
-    لا تحذير عليه.
+    الفعلي يُقاس على **الشهر كله** (من أوله إلى آخره) لا من أوله حتى تاريخ
+    القيد: قيد مؤرَّخ رجعيًا في شهر له قيود لاحقة كان يقرأ فعليًا حتى تاريخه
+    وحده فيمرّ بلا تحذير، ثم يصبح مجموع الشهر فوق الموازنة بلا أي تحذير
+    (بند ١٦١). سطر الموازنة شهري، فسقفه يقابله مجموع الشهر لا جزء منه.
+
+    حساب أب له سطر موازنة يحكم على **مجموع شجرته**: الصرف على الأبناء
+    والأحفاد يدخل تحت سقفه (بند ١٦٣)، وإلا كان سطر الأب بلا معنى لأن
+    القيود تُرحَّل على الحسابات الفرعية. حساب فرعي له سطره الخاص يبقى
+    محكومًا بسطره أيضًا (الأخص أولًا) — الفحصان مستقلان.
+
+    الأنواع المشمولة (بند ١٦٦): **المصروف والأصول** تلقائيًا. المصروف
+    سقفه حركة الشهر، والأصل سقفه **الرصيد الختامي** (موازنة رأس المال
+    هدف رصيد لا حركة: شراء ٨٠٬٠٠٠ مقابل سقف ٥٠٬٠٠٠ ليس تجاوزًا لو
+    الرصيد تحت السقف). الإيراد والالتزام وحقوق الملكية خارج الحارس
+    افتراضيًا، وتُفعَّل اختيارًا بسطر `guard_mode=on` (م-9): الإيراد
+    حركة كالمصروف، والالتزام/الحقوق رصيد ختامي كالأصل، وكلها باتجاهها
+    الطبيعي. وأساس الرقابة شهري أو تراكمي أو سنوي بسطر الموازنة (م-7).
+
+    حساب بلا سطر موازنة لشهره لا تحذير عليه، وقيد يُنقص الرصيد
+    (عكس/تسوية/استبعاد) لا تحذير عليه.
     """
-    from django.db.models import Sum
+    from django.db.models import Exists, OuterRef, Sum
 
     from budgets.models import BudgetLine
+    from budgets.services import governing_budget_lines
 
     if isinstance(entry_date, str):
         entry_date = date.fromisoformat(entry_date)
+    # نطاق سطر الموازنة (بند ١٥٣): فراغ = مستوى الشركة، وفرع/مركز = نطاقه.
+    # لذلك تُجمع حركات القيد على أربعة مفاتيح: الحساب، (الحساب، الفرع)،
+    # (الحساب، المركز)، (الحساب، الفرع، المركز) — كل مفتاح يُبنى فقط لو
+    # احتاجه سطر موازنة فعلي.
+    entry_branch_id = getattr(entry_branch, "pk", entry_branch)
     deltas = {}
-    accounts = {}
-    for account, debit, credit, *_rest in prepared:
-        if account.kind != "expense":
-            continue
-        deltas[account.pk] = deltas.get(account.pk, ZERO) + debit - credit
-        accounts[account.pk] = account
-    deltas = {pk: d for pk, d in deltas.items() if d > 0}
+    deltas_by_branch = {}
+    deltas_by_center = {}
+    deltas_by_scope = {}
+    for prepared_line in prepared:
+        account, debit, credit = prepared_line[0], prepared_line[1], prepared_line[2]
+        # كل الطبيعات تُجمع باتجاهها الطبيعي؛ أيّها يُحرس يقرره سطر
+        # الموازنة (`guard_mode`، م-9) لا نوع الحساب وحده.
+        amount = debit - credit if account.kind in ("expense", "asset") else credit - debit
+        line_branch = prepared_line[7] if len(prepared_line) > 7 else None
+        line_center = prepared_line[4] if len(prepared_line) > 4 else None
+        scope_branch_id = getattr(line_branch, "pk", line_branch) or entry_branch_id
+        scope_center_id = getattr(line_center, "pk", line_center)
+        deltas[account.pk] = deltas.get(account.pk, ZERO) + amount
+        if scope_branch_id is not None:
+            key = (account.pk, scope_branch_id)
+            deltas_by_branch[key] = deltas_by_branch.get(key, ZERO) + amount
+        if scope_center_id is not None:
+            key = (account.pk, scope_center_id)
+            deltas_by_center[key] = deltas_by_center.get(key, ZERO) + amount
+        if scope_branch_id is not None and scope_center_id is not None:
+            key = (account.pk, scope_branch_id, scope_center_id)
+            deltas_by_scope[key] = deltas_by_scope.get(key, ZERO) + amount
+    # لا يُستبعد حساب صافي حركته في القيد سالب: تسوية دائنة على حساب فرعي
+    # تحت أب له موازنة تُخفّض صافي الشجرة، واستبعادها قبل الجمع كان يحسب
+    # الشجرة بالحركات الموجبة وحدها فيصدر تحذير تجاوز أكبر من الحقيقي
+    # (١٠٠ مصروف − ٨٠ تسوية = ٢٠، لا ١٠٠). الاستبعاد الصحيح بعد الجمع:
+    # شجرة صافي حركتها ≤ صفر لا تحذير عليها (`delta <= 0` أدناه).
     if not deltas:
         return []
     if fiscal_years is None:
@@ -923,45 +1145,243 @@ def _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=None):
     month = (entry_date.year - fiscal_year.start_date.year) * 12 + entry_date.month - fiscal_year.start_date.month + 1
     if not 1 <= month <= 12:
         return []
-    lines = {
-        line.account_id: line.amount
-        for line in BudgetLine.objects.filter(
-            company=company, fiscal_year=fiscal_year, month=month, account_id__in=list(deltas)
-        )
-    }
-    if not lines:
+    # سطور الموازنة كلها — لا سطور حسابات القيد وحدها: سطر على حساب أب
+    # يحكم على أبنائه، والقيد يُرحَّل على ابن لا على الأب.
+    # `has_children` يُحسب مع نفس الاستعلام: أكثر الحسابات بلا أبناء، فقراءة
+    # شجرة الحسابات كلها (استعلام إضافي في كل ترحيل) لا تُدفع إلا حين يوجد
+    # سطر على حساب أب فعلًا.
+    # السطور الحاكمة (م-1): آخر نسخة معتمدة إن اعتُمدت الموازنة، وإلا
+    # المسودة — رفع سطر مسودة أثناء مراجعة لا يرفع السقف الحاكم.
+    budget_lines = list(
+        # السطور الحاكمة (م-1) مع سطور الأساس السنوي من أي شهر (م-7):
+        # سقف السنة يحرس شهرًا بلا سطر شهري.
+        governing_budget_lines(company, fiscal_year, months=[month], include_annual=True)
+        .select_related("account")
+        .annotate(has_children=Exists(ChartOfAccount.objects.filter(parent=OuterRef("account"))))
+    )
+    # الحارس بسطر الموازنة (م-9): تلقائي مصروف/أصول، ومفعَّل يمدّه
+    # للإيراد/الالتزام/الحقوق، وموقوف يوقف السطر.
+    budget_lines = [line for line in budget_lines if line.guard_enabled]
+    if not budget_lines:
         return []
+    # أساس الرقابة (م-7): سطر الشهر الحالي يقرر الأساس، وبلا سطر شهر
+    # يحرس السطر السنوي وحده. التراكمي/السنوي يحتاج سطور الشهور الأخرى
+    # لنفس الحساب والنطاق — تُقرأ مرة واحدة لتلك المجموعات فقط.
+    groups = {}
+    for line in budget_lines:
+        groups.setdefault((line.account_id, line.branch_id, line.cost_center_id), []).append(line)
+    needs_history = any(
+        (line.month == month and line.control_basis != BudgetLine.ControlBasis.MONTHLY)
+        or line.control_basis == BudgetLine.ControlBasis.ANNUAL
+        for line in budget_lines
+    )
+    history = {}
+    if needs_history:
+        # التاريخ من السطور الحاكمة (م-1): سقف التراكمي/السنوي من النسخة
+        # المعتمدة إن وُجدت، لا من مسودة مراجعة مفتوحة.
+        for line in governing_budget_lines(company, fiscal_year).select_related("account"):
+            key = (line.account_id, line.branch_id, line.cost_center_id)
+            if key in groups:
+                history.setdefault(key, []).append(line)
+    guard_lines = []  # (سطر ممثل، سقف، أساس)
+    for key, lines in groups.items():
+        current = next((line for line in lines if line.month == month), None)
+        annual = [line for line in lines if line.control_basis == BudgetLine.ControlBasis.ANNUAL]
+        if current is not None:
+            representative, basis = current, current.control_basis
+        elif annual:
+            representative, basis = max(annual, key=lambda line: line.month), BudgetLine.ControlBasis.ANNUAL
+        else:
+            continue
+        all_lines = sorted(history.get(key, lines), key=lambda line: line.month)
+        movement = representative.account.kind in ("expense", "revenue")
+        if basis == BudgetLine.ControlBasis.MONTHLY:
+            cap = representative.amount
+        elif basis == BudgetLine.ControlBasis.CUMULATIVE:
+            cap = (
+                sum((line.amount for line in all_lines if line.month <= month), ZERO)
+                if movement
+                else representative.amount
+            )
+        else:  # سنوي: حركة = مجموع السنة، رصيد = هدف آخر شهر
+            cap = sum((line.amount for line in all_lines), ZERO) if movement else all_lines[-1].amount
+        guard_lines.append((representative, cap, basis))
+    if not guard_lines:
+        return []
+    budget_lines = [line for line, _cap, _basis in guard_lines]
+    subtrees = {}
+    if any(line.has_children for line in budget_lines):
+        children = {}
+        for account_id, parent_id in ChartOfAccount.objects.filter(company=company).values_list("id", "parent"):
+            if parent_id is not None:
+                children.setdefault(parent_id, []).append(account_id)
+        for line in budget_lines:
+            if not line.has_children:
+                subtrees[line.account_id] = {line.account_id}
+                continue
+            found = {line.account_id}
+            stack = list(children.get(line.account_id, ()))
+            while stack:
+                node = stack.pop()
+                if node in found:
+                    continue
+                found.add(node)
+                stack.extend(children.get(node, ()))
+            subtrees[line.account_id] = found
+    else:
+        for line in budget_lines:
+            subtrees[line.account_id] = {line.account_id}
+    subtree_ids = set()
+    for ids in subtrees.values():
+        subtree_ids |= ids
     month_index = (fiscal_year.start_date.month - 1) + (month - 1)
     month_start = date(fiscal_year.start_date.year + month_index // 12, month_index % 12 + 1, 1)
-    actuals = {
-        row["account_id"]: (row["debit"] or ZERO) - (row["credit"] or ZERO)
-        for row in effective_journal_lines(company)
-        .filter(
-            account_id__in=list(lines),
-            entry__entry_date__gte=month_start,
-            entry__entry_date__lte=entry_date,
-        )
-        .exclude(entry__source_type="closing")
-        .values("account_id")
-        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    # م-12: الشهر الأول مقصوص عند بداية السنة المالية (15 يوليو لا 1 يوليو).
+    if month_start < fiscal_year.start_date:
+        month_start = fiscal_year.start_date
+    last_day = calendar.monthrange(month_start.year, month_start.month)[1]
+    month_end = date(month_start.year, month_start.month, last_day)
+    if month_end > fiscal_year.end_date:
+        month_end = fiscal_year.end_date
+    # أساسان مختلفان: حركة لفترة الرقابة (مصروف/إيراد)، ورصيد ختامي
+    # لحسابات الميزانية. كل أساس يُقرأ باستعلام واحد لحسابات نوعه فقط.
+    movement_ids = set()
+    balance_ids = set()
+    for line in budget_lines:
+        if line.account.kind in ("expense", "revenue"):
+            movement_ids |= subtrees[line.account_id]
+        else:
+            balance_ids |= subtrees[line.account_id]
+    windows = {
+        BudgetLine.ControlBasis.MONTHLY: (month_start, month_end),
+        BudgetLine.ControlBasis.CUMULATIVE: (fiscal_year.start_date, month_end),
+        BudgetLine.ControlBasis.ANNUAL: (fiscal_year.start_date, fiscal_year.end_date),
     }
-    warnings = []
-    for pk in sorted(lines, key=lambda p: accounts[p].code):
-        before = actuals.get(pk, ZERO)
-        after = before + deltas[pk]
-        if after > lines[pk]:
-            warnings.append(
-                {
-                    "account_code": accounts[pk].code,
-                    "account_name": accounts[pk].name_ar,
-                    "month": month,
-                    "budget_amount": _to_cents(lines[pk]),
-                    "actual_before": _to_cents(before),
-                    "actual_after": _to_cents(after),
-                    "overrun_amount": _to_cents(after - lines[pk]),
-                    "entry_date": entry_date,
-                }
+    needed_bases = {basis for line, _cap, basis in guard_lines if line.account.kind in ("expense", "revenue")}
+
+    def _natural(row):
+        net = (row["debit"] or ZERO) - (row["credit"] or ZERO)
+        return net if row["account__kind"] in ("expense", "asset") else -net
+
+    def _movement_map(base, basis):
+        if not movement_ids:
+            return {}
+        window_start, window_end = windows[basis]
+        # ن-2: الافتتاحي رصيد بداية لا حركة أداء — إدخاله كان يحذّر
+        # بتجاوز وهمي (افتتاحي 12,000 + صرف 1,000 على موازنة 10,000)
+        # بينما التقرير يعرض فعلي 1,000 ضمن المخطط.
+        return {
+            row["account_id"]: _natural(row)
+            for row in base.filter(
+                account_id__in=list(movement_ids),
+                entry__entry_date__gte=window_start,
+                entry__entry_date__lte=window_end,
             )
+            # ن-2: الافتتاحي ليس حركة مصروف — إدخاله تجاوز وهمي يناقض التقرير.
+            .exclude(entry__source_type__in=("closing", "opening"))
+            .values("account_id", "account__kind")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        }
+
+    def _balance_map(base):
+        if not balance_ids:
+            return {}
+        # الرصيد الختامي = كل الحركة حتى آخر الشهر (الافتتاحي جزء من
+        # الرصيد، بخلاف حساب الأداء) — نفس أساس التقرير.
+        return {
+            row["account_id"]: _natural(row)
+            for row in base.filter(account_id__in=list(balance_ids), entry__entry_date__lte=month_end)
+            .values("account_id", "account__kind")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        }
+
+    actuals_by_basis = {basis: _movement_map(effective_journal_lines(company), basis) for basis in needed_bases}
+    balances = _balance_map(effective_journal_lines(company))
+    # قراءات نطاقية عند الطلب فقط: كل نطاق (فرع/مركز) يُقرأ مرة واحدة
+    # ويُخزَّن — ترحيل بلا سطور نطاقية لا يدفع أي استعلام إضافي.
+    scoped_cache = {}
+
+    def _scoped_maps(branch_id, center_id):
+        key = (branch_id, center_id)
+        if key in scoped_cache:
+            return scoped_cache[key]
+        base = effective_journal_lines(company)
+        if branch_id is not None:
+            base = base.filter(branch_line_q(Branch.objects.get(pk=branch_id)))
+        if center_id is not None:
+            base = base.filter(cost_center_id=center_id)
+        scoped_cache[key] = (
+            {basis: _movement_map(base, basis) for basis in needed_bases},
+            _balance_map(base),
+        )
+        return scoped_cache[key]
+
+    warnings = []
+    for line, cap, basis in sorted(guard_lines, key=lambda item: item[0].account.code):
+        ids = subtrees[line.account_id]
+        line_branch_id = line.branch_id
+        line_center_id = line.cost_center_id
+        if line_branch_id is None and line_center_id is None:
+            delta = sum((deltas.get(pk, ZERO) for pk in ids), ZERO)
+        elif line_center_id is None:
+            delta = sum((deltas_by_branch.get((pk, line_branch_id), ZERO) for pk in ids), ZERO)
+        elif line_branch_id is None:
+            delta = sum((deltas_by_center.get((pk, line_center_id), ZERO) for pk in ids), ZERO)
+        else:
+            delta = sum((deltas_by_scope.get((pk, line_branch_id, line_center_id), ZERO) for pk in ids), ZERO)
+        budget_amount = _to_cents(cap or ZERO)
+        # موازنة سالبة عكسية (م-13): التجاوز أكثر سلبية من المخطط،
+        # وحركة القيد في ذلك الاتجاه وحدها تحذّر.
+        if budget_amount < 0:
+            if delta >= 0:
+                continue
+        elif delta <= 0:
+            continue
+        if line_branch_id is None and line_center_id is None:
+            scope_actuals, scope_balances = actuals_by_basis, balances
+        else:
+            scope_actuals, scope_balances = _scoped_maps(line_branch_id, line_center_id)
+        if line.account.kind in ("expense", "revenue"):
+            before = sum((scope_actuals.get(basis, {}).get(pk, ZERO) for pk in ids), ZERO)
+            basis_ar = {
+                BudgetLine.ControlBasis.MONTHLY: "حركة الشهر",
+                BudgetLine.ControlBasis.CUMULATIVE: "الحركة التراكمية من أول السنة",
+                BudgetLine.ControlBasis.ANNUAL: "حركة السنة",
+            }[basis]
+        else:
+            before = sum((scope_balances.get(pk, ZERO) for pk in ids), ZERO)
+            basis_ar = "الرصيد الختامي"
+        after = before + delta
+        if budget_amount < 0:
+            if after >= budget_amount:
+                continue
+        elif after <= budget_amount:
+            continue
+        warning = {
+            "account_code": line.account.code,
+            "account_name": line.account.name_ar,
+            "month": month,
+            "budget_amount": budget_amount,
+            "actual_before": _to_cents(before),
+            "actual_after": _to_cents(after),
+            "overrun_amount": _to_cents(abs(after - budget_amount)),
+            "control_basis": basis,
+            "basis_ar": basis_ar,
+            "scope": (
+                "company"
+                if line_branch_id is None and line_center_id is None
+                else (
+                    "branch"
+                    if line_center_id is None
+                    else ("cost_center" if line_branch_id is None else "branch_cost_center")
+                )
+            ),
+            "entry_date": entry_date,
+        }
+        if len(ids) > 1:
+            # سطر على حساب أب: الرقم مجموع شجرته لا حركة الحساب وحده.
+            warning["includes_children"] = True
+        warnings.append(warning)
     return warnings
 
 
@@ -1001,6 +1421,116 @@ def _notify_budget_overrun(company, entry, warnings, created_by):
 
 
 @transaction.atomic
+def post_draft_journal(
+    entry,
+    *,
+    created_by=None,
+    confirm_negative_treasury=None,
+    confirm_budget_overrun=None,
+) -> JournalEntry:
+    """ترحيل قيد يدوي مسودة: بوابة الاعتماد ثم الترقيم ثم نفس بوابات الترحيل.
+
+    القيد اليدوي كان يتعمل مرحّلًا في خطوة واحدة، فماكانش ممكن إنه يبقى
+    مسودة تُعتمد (M-035). دلوقتي القيد اللي مدين مصروفاته فوق حد الشركة
+    يُتحفظ مسودة، ويُرقَّم ويُرحَّل من هنا بعد اعتماد معتمد من غير منشئه.
+    """
+    from approvals.models import FinancialApprovalRequest
+    from approvals.services import assert_manual_journal_approval
+
+    locked = JournalEntry.objects.select_for_update().get(pk=entry.pk)
+    if locked.status != JournalEntry.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل قيد ليس مسودة.")
+    prepared = [
+        (
+            line.account,
+            line.debit or Decimal("0"),
+            line.credit or Decimal("0"),
+            line.description or "",
+            line.cost_center,
+            line.debit_fc or Decimal("0"),
+            line.credit_fc or Decimal("0"),
+            line.branch,
+        )
+        for line in locked.lines.select_related("account", "cost_center", "branch")
+    ]
+    if not prepared:
+        raise ValueError("القيد بلا سطور.")
+    # البوابة أولًا: لا ترقيم ولا أثر قبل اعتماد معتمد من غير المنشئ.
+    assert_manual_journal_approval(
+        locked,
+        doc_type=FinancialApprovalRequest.DocType.MANUAL_JOURNAL,
+        created_by_id=locked.created_by_id or getattr(created_by, "pk", None),
+    )
+    # الفترة قد تُقفل بين إنشاء المسودة وترحيلها: الفحص وقت الترحيل لا وقت الإنشاء.
+    _check_period_open(locked.company, locked.entry_date)
+    # اتساق العملة الأجنبية: سعر الصرف على القيد هو أساس كل سطوره، فأي
+    # تغيير له بعد الإنشاء يُكتشف هنا قبل الترقيم (M-035).
+    rate = locked.exchange_rate or Decimal("1")
+    for line in locked.lines.all():
+        for base, foreign in ((line.debit, line.debit_fc), (line.credit, line.credit_fc)):
+            # سماحية متناسبة مع المبلغ: سعر الصرف مخزّن بـ6 منازل، فأقصى خطأ
+            # من تقريب السعر نفسه = المبلغ الأجنبي × 0.0000005. سماحية 2 قرش
+            # ثابتة كانت ترفض قيدًا سليمًا بمبلغ أجنبي كبير (M-035).
+            tolerance = max(Decimal("0.02"), abs(Decimal(foreign or 0)) * Decimal("0.000001"))
+            if foreign and abs(Decimal(base or 0) - _to_cents(Decimal(foreign) * rate)) > tolerance:
+                raise ValueError("سعر صرف القيد لا يطابق سطوره — لا يُرحَّل قيد عُدّل سعر صرفه بعد إنشائه. أنشئ قيدًا جديدًا.")
+    _assert_reconciliation_period_not_closed(locked.company, locked.entry_date, prepared)
+    negative_warnings = _negative_treasury_warnings(locked.company, locked.entry_date, prepared)
+    confirmed = negative_treasury_confirmed() if confirm_negative_treasury is None else bool(confirm_negative_treasury)
+    if negative_warnings and not confirmed:
+        raise NegativeTreasuryConfirmationRequired(negative_warnings)
+    _lock_period_month(locked.company, locked.entry_date)
+    budget_warnings = _budget_overrun_warnings(locked.company, locked.entry_date, prepared, entry_branch=locked.branch)
+    budget_confirmed = budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
+    if budget_warnings and budget_confirmed and confirm_budget_overrun is None:
+        # التأكيد جاء من الطلب نفسه (ترويسة/جسم): صلاحية مستقلة عن الترحيل.
+        if not _budget_confirm_authorized(locked.company, created_by):
+            raise BudgetOverrunConfirmationForbidden(budget_warnings)
+    if budget_warnings and not budget_confirmed:
+        raise BudgetOverrunConfirmationRequired(budget_warnings)
+    locked.number = next_number(locked.company, "journal_counter", "JE")
+    locked.status = JournalEntry.Status.POSTED
+    locked.save(update_fields=["number", "status"])
+    # أرصدة الفترة تُحسب من القيود المرحّلة: قيد يتحول من مسودة إلى مرحّل
+    # يجب أن يدخل AccountPeriodBalance وإلا غاب عن ميزان المراجعة.
+    recompute_balances_for_entry(locked)
+    log_action(
+        user=created_by,
+        company=locked.company,
+        action="post",
+        resource_type="journal_entry",
+        object_id=locked.pk,
+        label=locked.number,
+        details={"description": locked.description, "from_draft": True},
+    )
+    return locked
+
+
+def _resolve_line_partner(value, model, by_pk, company, label, missing_message):
+    """طرف سطر القيد: كائن أو معرّف أو None — ومن شركة القيد نفسها.
+
+    الطرف وصف للسطر لا حساب: لا يدخل في التوازن ولا في أي قاعدة ترحيل،
+    لكن سطرًا يشير إلى عميل شركة أخرى يخلط كشوف الشركاء، فيُرفض كما
+    تُرفض الحسابات والفروع من شركة أخرى.
+    """
+    if value is None:
+        return None
+    if isinstance(value, model):
+        if value.company_id != company.pk:
+            raise ValueError(f"{label} لا ينتمي إلى هذه الشركة.")
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        partner = by_pk.get(value)
+        if partner is None:
+            raise ValueError(missing_message)
+        return partner
+    try:
+        return model.objects.get(pk=value, company=company)
+    except (model.DoesNotExist, ValueError, TypeError):
+        raise ValueError(missing_message) from None
+
+
+@transaction.atomic
 def post_journal(
     *,
     company,
@@ -1021,6 +1551,7 @@ def post_journal(
     branch=None,
     reversal_of=None,
     allow_inactive=False,
+    as_draft=False,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
 
@@ -1144,6 +1675,40 @@ def post_journal(
     )
     if line_branch_ids:
         branches_by_pk = {b.pk: b for b in Branch.objects.filter(company=company, pk__in=line_branch_ids)}
+    # طرف السطور من المستند الأصلي: فاتورة البيع تورّث عميلها لسطورها،
+    # والشراء مورّدها. استعلام واحد لكل قيد مستند، ولا يُكتب فوق طرف
+    # صريح على السطر. (الطرف وصف السطر: لا يغيّر مبلغًا ولا رصيدًا.)
+    inherited_partner = None
+    if source_type and not any(raw.get("customer") or raw.get("supplier") for raw in lines):
+        from .journal_sources import line_partner_for
+
+        inherited_partner = line_partner_for(source_type, source_id, company)
+    from partners.models import Customer, Supplier
+
+    customers_by_pk = {}
+    suppliers_by_pk = {}
+    partner_ids = {
+        "customer": {
+            raw["customer"]
+            for raw in lines
+            if isinstance(raw.get("customer"), int) and not isinstance(raw.get("customer"), bool)
+        },
+        "supplier": {
+            raw["supplier"]
+            for raw in lines
+            if isinstance(raw.get("supplier"), int) and not isinstance(raw.get("supplier"), bool)
+        },
+    }
+    if inherited_partner is not None:
+        partner_ids[inherited_partner[0]].add(inherited_partner[1])
+    if partner_ids["customer"]:
+        customers_by_pk = {
+            c.pk: c for c in Customer.objects.filter(company=company, pk__in=sorted(partner_ids["customer"]))
+        }
+    if partner_ids["supplier"]:
+        suppliers_by_pk = {
+            s.pk: s for s in Supplier.objects.filter(company=company, pk__in=sorted(partner_ids["supplier"]))
+        }
 
     total_debit = Decimal("0")
     total_credit = Decimal("0")
@@ -1151,6 +1716,7 @@ def post_journal(
     total_credit_fc = Decimal("0")
     prepared = []
     derived_base = False
+    derived_fc = False
     for raw in lines:
         account = raw["account"]
         if isinstance(account, str):
@@ -1174,10 +1740,25 @@ def post_journal(
         credit = Decimal(str(raw.get("credit") or "0"))
         debit_fc = Decimal(str(raw.get("debit_fc") or "0"))
         credit_fc = Decimal(str(raw.get("credit_fc") or "0"))
+        # Decimal("NaN") لا يقارن بأصغر ولا بأكبر (كل المقارنات False)، فيمرّ
+        # من فحصي السالب/المدين-الدائن ثم يُفسد مجموع القيد بلا رسالة.
+        # الحارس نفسه مطبَّق في assets/services.py؛ يُوحَّد هنا للنواة.
+        if not all(value.is_finite() for value in (debit, credit, debit_fc, credit_fc)):
+            raise ValueError("مبالغ السطر يجب أن تكون أرقامًا منتهية — لا NaN ولا ما لا نهاية.")
         if debit < 0 or credit < 0 or debit_fc < 0 or credit_fc < 0:
             raise ValueError("المبالغ لا يمكن أن تكون سالبة.")
         if (debit > 0 and credit > 0) or (debit_fc > 0 and credit_fc > 0):
             raise ValueError("السطر الواحد لا يكون مدينًا ودائنًا معًا.")
+        # 1990 «إيداعات في الطريق» أصل بطبيعته: لا يُقيَّد دائنًا في قيد
+        # جديد. القبض غير المصنّف له حساب التزام مستقل 2190 (M-015)، وإلا
+        # ظهر الرصيد أصولًا سالبة. الاستثناء الوحيد قيد العكس (reversal_of
+        # موجود): يعكس قيدًا قديمًا سجّل على 1990 بأي اتجاه، ومنعُه يتركه
+        # بلا مقابل. لا استثناء افتتاحي: لا مسار إنتاج يمرّره، ونقل الرصيد
+        # القديم (1990 مدين / 2190 دائن) لا يحتاجه.
+        # الفحص يشمل credit_fc أيضًا: سطر بعملة أجنبية قد يحمل الدائن في
+        # المبلغ الأجنبي وحده قبل اشتقاق الأساسي.
+        if account.code == "1990" and reversal_of is None and (credit > 0 or credit_fc > 0):
+            raise ValueError("1990 «إيداعات في الطريق» لا يُقيَّد دائنًا — القبض غير المصنّف على 2190 «قبض غير مصنّف».")
         if is_base:
             debit_fc, credit_fc = debit, credit
         elif has_fc and has_base:
@@ -1194,6 +1775,7 @@ def post_journal(
         else:
             debit_fc = _to_cents(debit / rate) if debit else Decimal("0")
             credit_fc = _to_cents(credit / rate) if credit else Decimal("0")
+            derived_fc = True
         # كل مبلغ يُقرَّب للقرش قبل جمع التوازن: جمع قيم بأكثر من منزلتين
         # ثم تقريبها عند الحفظ كان يُرحّل قيدًا غير متوازن بقرش
         # (مدين 200.02 مقابل دائن 200.01) بعد أن مرّ فحص التوازن.
@@ -1260,13 +1842,73 @@ def post_journal(
                     raise ValueError("فرع سطر القيد غير موجود في هذه الشركة.") from None
         elif isinstance(line_branch, Branch) and line_branch.company_id != company.pk:
             raise ValueError("فرع سطر القيد لا ينتمي إلى هذه الشركة.")
+        # طرف السطر (اختياري): عميل أو مورّد، كائن أو معرّف. طرف واحد
+        # لا اثنان، ومن شركة القيد نفسها — وإلا صار السطر يشير إلى شريك
+        # شركة أخرى. وفي غياب طرف صريح يُورَّث طرف المستند الأصلي.
+        line_customer = raw.get("customer") or None
+        line_supplier = raw.get("supplier") or None
+        if line_customer is None and line_supplier is None and inherited_partner is not None:
+            if inherited_partner[0] == "customer":
+                line_customer = inherited_partner[1]
+            else:
+                line_supplier = inherited_partner[1]
+        if line_customer is not None and line_supplier is not None:
+            raise ValueError("السطر يحمل عميلًا ومورّدًا معًا — طرف واحد لكل سطر.")
+        line_customer = _resolve_line_partner(
+            line_customer,
+            Customer,
+            customers_by_pk,
+            company,
+            "العميل",
+            "العميل غير موجود في هذه الشركة.",
+        )
+        line_supplier = _resolve_line_partner(
+            line_supplier,
+            Supplier,
+            suppliers_by_pk,
+            company,
+            "المورّد",
+            "المورّد غير موجود في هذه الشركة.",
+        )
         total_debit += debit
         total_credit += credit
         total_debit_fc += debit_fc
         total_credit_fc += credit_fc
         prepared.append(
-            [account, debit, credit, raw.get("description") or "", cost_center, debit_fc, credit_fc, line_branch]
+            [
+                account,
+                debit,
+                credit,
+                raw.get("description") or "",
+                cost_center,
+                debit_fc,
+                credit_fc,
+                line_branch,
+                line_customer,
+                line_supplier,
+            ]
         )
+    if not is_base and derived_fc and total_debit_fc != total_credit_fc:
+        # الأجنبي مشتق من الأساسي سطرًا سطرًا: كل سطر يُقرَّب لأقرب قرش،
+        # فمجموع الأجنبي قد ينحرف قرشًا لكل سطر عن الطرف المقابل (سبعة
+        # سطور 10.01 بسعر 3: 23.38 مدينًا مقابل 23.36 دائنًا). كان ذلك
+        # يرفض قيدًا متوازنًا بالأساسي برسالة «غير متوازن بالعملة الأجنبية».
+        # الفرق يُضاف إلى أكبر سطر على الجانب **الناقص** ما دام في حدود
+        # قرش لكل سطر — نظير امتصاص الأساسي المشتق أدناه.
+        diff_fc = total_debit_fc - total_credit_fc
+        if abs(diff_fc) <= Decimal("0.01") * max(1, len(prepared)):
+            if diff_fc > 0:
+                candidates = [p for p in prepared if p[6] > 0]
+                if candidates:
+                    target = max(candidates, key=lambda p: p[6])
+                    target[6] = _to_cents(target[6] + diff_fc)
+                    total_credit_fc = total_debit_fc
+            else:
+                candidates = [p for p in prepared if p[5] > 0]
+                if candidates:
+                    target = max(candidates, key=lambda p: p[5])
+                    target[5] = _to_cents(target[5] - diff_fc)
+                    total_debit_fc = total_credit_fc
     if not is_base and abs(total_debit_fc - total_credit_fc) > Decimal("0.02"):
         raise ValueError(f"القيد غير متوازن بالعملة الأجنبية: مدين {total_debit_fc} ≠ دائن {total_credit_fc}.")
     # التوازن محمي هنا وحده: لا قيد قاعدة بيانات على مجموع السطور
@@ -1318,14 +1960,20 @@ def post_journal(
         # فيمرّان معًا بلا تأكيد. القفل هو نفسه الذي تأخذه إعادة حساب
         # أرصدة الشهر، فلا ترتيب أقفال جديد.
         _lock_period_month(company, entry_date)
-        budget_warnings = _budget_overrun_warnings(company, entry_date, prepared, fiscal_years=fiscal_years)
+        budget_warnings = _budget_overrun_warnings(
+            company, entry_date, prepared, fiscal_years=fiscal_years, entry_branch=branch
+        )
         budget_confirmed = (
             budget_overrun_confirmed() if confirm_budget_overrun is None else bool(confirm_budget_overrun)
         )
+        if budget_warnings and budget_confirmed and confirm_budget_overrun is None:
+            # التأكيد من الطلب نفسه يحتاج `budgets:override` (بند ١٦٥).
+            if not _budget_confirm_authorized(company, created_by):
+                raise BudgetOverrunConfirmationForbidden(budget_warnings)
         if budget_warnings and not budget_confirmed:
             raise BudgetOverrunConfirmationRequired(budget_warnings)
 
-    number = next_number(company, "journal_counter", "JE")
+    number = "" if as_draft else next_number(company, "journal_counter", "JE")
 
     # حد الحقل 500 حرف: بيان أطول (وصف مستند طويل، أو بيان قيد عكسي
     # يضم بيان الأصل) كان يصل للقاعدة فيفشل الترحيل بخطأ 500. يُقصّ
@@ -1336,7 +1984,7 @@ def post_journal(
         branch=branch,
         number=number,
         entry_date=entry_date,
-        status=JournalEntry.Status.POSTED,
+        status=JournalEntry.Status.DRAFT if as_draft else JournalEntry.Status.POSTED,
         description=description,
         source_type=source_type,
         source_id=str(source_id),
@@ -1352,26 +2000,29 @@ def post_journal(
         [
             JournalLine(
                 entry=entry,
-                account=acc,
-                debit=d,
-                credit=c,
-                description=(desc or "")[:500],
-                cost_center=cc,
-                debit_fc=dfc,
-                credit_fc=cfc,
-                branch=lb,
+                account=p[0],
+                debit=p[1],
+                credit=p[2],
+                description=(p[3] or "")[:500],
+                cost_center=p[4],
+                debit_fc=p[5],
+                credit_fc=p[6],
+                branch=p[7],
+                # الطرفان في آخر السطر: سطر قديم/داخلي قد يصل بلا خانة طرف.
+                customer=p[8] if len(p) > 8 else None,
+                supplier=p[9] if len(p) > 9 else None,
             )
-            for acc, d, c, desc, cc, dfc, cfc, lb in prepared
+            for p in prepared
         ]
     )
     log_action(
         user=created_by,
         company=company,
-        action="post",
+        action="create" if as_draft else "post",
         resource_type="journal_entry",
         object_id=entry.pk,
-        label=entry.number,
-        details={"description": description},
+        label=entry.display_number,
+        details={"description": description, "draft": True} if as_draft else {"description": description},
     )
     if not source_type:
         # قيد يدوي (بلا مستند مصدر) على حساب رقابي: مسموح — لكن يُسجَّل
@@ -1445,7 +2096,7 @@ def post_journal(
     return entry
 
 
-def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
+def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None, cheque_bounce=False):
     """يرجّع المستندات المرتبطة بالقيد إلى الحالة التي يقولها الدليل.
 
     العكس يحرّك الأرصدة دائمًا، فالمستند المرتبط بقيد معكوس يجب أن يتحرك
@@ -1504,10 +2155,21 @@ def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
     cheque = Cheque.objects.select_for_update().filter(journal_entry=root).first()
     if cheque is not None:
         linked = True
-        cheque.status = Cheque.Status.BOUNCED if applied else Cheque.Status.CLEARED
+        # حالة الشيك تتغير فقط في عكس **ارتداد**: كل عكس آخر (تصحيح خطأ،
+        # عكس مستند) لا يجعل الشيك مرتدًا. كان العكس العام يكتب BOUNCED
+        # على أي شيك مرتبط بقيد معكوس، فيُسجَّل الشيك مرتدًا وهو لم يرتد
+        # ويتلوث تقرير المرتدّات.
         cheque.reversal_entry = reversal_entry if applied else None
-        cheque.bounced_at = timezone.now() if applied else None
-        cheque.save(update_fields=["status", "reversal_entry", "bounced_at"])
+        # عكس عكس الارتداد (إلغاء الارتداد) إرجاعٌ للشيك المصفّى، فيُعامل
+        # معاملة الارتداد حتى لو جاء النداء من مسار عام: الشيك المرتد هو
+        # وحده الذي يُرجَع CLEARED، ولا يُسجَّل BOUNCED من عكس تصحيح.
+        bounce_semantics = cheque_bounce or (not applied and cheque.status == Cheque.Status.BOUNCED)
+        if bounce_semantics:
+            cheque.status = Cheque.Status.BOUNCED if applied else Cheque.Status.CLEARED
+            cheque.bounced_at = timezone.now() if applied else None
+            cheque.save(update_fields=["status", "reversal_entry", "bounced_at"])
+        else:
+            cheque.save(update_fields=["reversal_entry"])
         log_action(
             user=user,
             company=root.company,
@@ -1565,34 +2227,13 @@ def _sync_documents_with_reversal(root, *, applied, reversal_entry, user=None):
         # الإقرار قابلًا للتسوية من جديد، وعكس العكس يعيدها.
         vat_return.settlement_entry = None if applied else root
         vat_return.save(update_fields=["settlement_entry"])
-        # قيد التسوية اليدوية جزء من التسوية نفسها: عكس قيد التسوية
-        # وحده كان يترك قيد التسوية اليدوية فعّالًا في الدفتر بينما
-        # الإقرار لم يعد مسوَّى (1,400 في الدفتر مقابل صافي 1,500).
-        adjustment_entry = (
-            JournalEntry.objects.select_for_update()
-            .filter(
-                company=root.company,
-                source_type="vat_adjustment",
-                source_id=str(vat_return.pk),
-                status=JournalEntry.Status.POSTED,
-            )
-            .first()
-        )
-        if adjustment_entry is not None and applied:
-            reverse_journal(adjustment_entry, created_by=user, _document_reversal=True)
-            vat_return.adjustment = Decimal("0")
-            vat_return.adjustment_reason = ""
-            # الصافي المخزَّن يتبع التسوية: صفره بلا إعادة حسابه كان يبقي
-            # 860 مستحقة على 2100 صار رصيده −140.
-            from tax.services import vat_net_payable
-
-            vat_return.net_payable = vat_net_payable(
-                vat_return.output_tax,
-                vat_return.input_tax,
-                vat_return.opening_balance,
-                vat_return.adjustment + vat_return.other_movements,
-            )
-            vat_return.save(update_fields=["adjustment", "adjustment_reason", "net_payable"])
+        # التسوية اليدوية جزء من **الإقرار المقدَّم** لا من السداد: عكس
+        # السداد يرد النقد ويفتح الإقرار للتسوية من جديد، ولا يمسّ ما
+        # أُعلن للمصلحة. تصفيرها هنا كان يغيّر صافي إقرار مقدَّم بأثر
+        # رجعي (800 → 700 في سيناريو ٢٠ ديسمبر) ويُلغي قيد التسوية
+        # اليدوية من الدفتر بلا مستند. التصحيح يكون بإقرار معدّل أو
+        # تسوية الشهر التالي — لا بإعادة كتابة الماضي. (تغيير سلوك
+        # مقصود، ٢٠ ديسمبر ٢٠٢٦، بقرار المالك.)
         log_action(
             user=user,
             company=root.company,
@@ -1640,6 +2281,13 @@ def document_owned_journal_screen(entry):
     return None
 
 
+logger = logging.getLogger(__name__)
+
+# ماذا يقع حين يقع تاريخ العكس داخل فترة مقفلة (reverse_journal).
+CLOSED_PERIOD_REJECT = "reject"
+CLOSED_PERIOD_NEXT_OPEN = "next_open"
+
+
 @transaction.atomic
 def reverse_journal(
     entry: JournalEntry,
@@ -1649,6 +2297,12 @@ def reverse_journal(
     confirm_negative_treasury=None,
     _asset_replacement_reversal=False,
     _document_reversal=False,
+    _cheque_bounce_reversal=False,
+    _allow_future_date=False,
+    on_closed_period: str = CLOSED_PERIOD_REJECT,
+    closed_period_shift_reason: str = "",
+    allow_earlier_than_original: bool = False,
+    confirm_budget_overrun=None,
 ) -> JournalEntry:
     """عكس قيد مرحّل: قيد جديد معكوس + القيد الأصلي يصبح REVERSED.
 
@@ -1671,6 +2325,28 @@ def reverse_journal(
     تاريخ الأصل أو اليوم، أيهما أبعد). إعادة فتح سنة مالية تمرّر
     تاريخ نهاية السنة عمدًا حتى يلغي قيد العكس قيد الإقفال داخل
     السنة نفسها فتعود أرصدة الإيرادات والمصروفات ظاهرة فيها.
+
+    on_closed_period: ماذا يقع حين يكون تاريخ العكس داخل فترة مقفلة.
+    ``CLOSED_PERIOD_REJECT`` (الافتراضي) يرفض برسالة تسمّي تاريخ العكس
+    وأقرب فترة مفتوحة، فيختار المستخدم: تاريخًا داخل فترة مفتوحة، أو
+    فتح الفترة. ``CLOSED_PERIOD_NEXT_OPEN`` ينقل العكس إلى أول يوم مفتوح،
+    ولا يُقبل إلا بسبب مكتوب في closed_period_shift_reason، ويُكتب النقل
+    وسببه في وصف قيد العكس ليُقرأ في الدفتر. النقل الصامت كان يُخفي العكس
+    في شهر آخر: عكس فاتورة أو دفعة أو شيك في شهر مقفول يُرحَّل في الشهر
+    التالي بلا إشارة، فلا يتغيّر تقرير الشهر المقفول ويتلوّث تقرير الشهر
+    الذي بعده.
+
+    allow_earlier_than_original: تاريخ عكس صريح يسبق تاريخ القيد الأصلي
+    مرفوض افتراضيًا — لا يُعكس قيد بتاريخ قبل وقوعه. يُمرَّر فقط في
+    مسار يعرف ما يفعل ويسمّيه (مثل إعادة فتح سنة تكتب تاريخًا أقدم).
+
+    confirm_negative_treasury: تحذير رصيد الخزينة السالب لقيد العكس —
+    يُمرَّر من مسار يعرف ما يفعل (تأكيد المستخدم في الطلب).
+
+    confirm_budget_overrun: تأكيد تجاوز الموازنة لقيد العكس نفسه. يبقى
+    None في كل المسارات العادية فيقرأ تأكيد الطلب ويفحص صلاحية
+    `budgets:override` كما هو؛ ويُمرَّر True من مسار إداري صريح (إعادة
+    فتح سنة مالية) يتحقق من صلاحية أعلى بنفسه.
     """
     # ترتيب الأقفال موحّد مع الإقفال وإعادة فتح السنة (سنة ← فترات ←
     # قيد): العكس كان يقفل القيد أولًا ثم يطلب قفل السنة في
@@ -1679,6 +2355,16 @@ def reverse_journal(
     # بلا قفل لمعرفة الصفوف المطلوبة، ثم تُقفل السنة والفترات، ثم يُقفل
     # القيد ويُقرأ من جديد قبل الحكم على حالته (عكسان متزامنان كانا
     # يقرآن POSTED معًا فيُنشآن قيدي عكس لأصل واحد).
+    # تاريخ العكس قد يصل نصًا من الـAPI: يُطبَّع هنا مرة واحدة، فقيمة
+    # غير صالحة ترفع ValueError (٤٠٠ عند الشاشة) لا TypeError لاحقًا في
+    # مقارنة نص بتاريخ.
+    if isinstance(entry_date, str):
+        entry_date = date.fromisoformat(entry_date.strip()) if entry_date.strip() else None
+    if on_closed_period not in (CLOSED_PERIOD_REJECT, CLOSED_PERIOD_NEXT_OPEN):
+        raise ValueError(
+            f"قيمة on_closed_period غير معروفة: {on_closed_period!r} — المسموح "
+            f"{CLOSED_PERIOD_REJECT!r} (رفض) أو {CLOSED_PERIOD_NEXT_OPEN!r} (نقل لأول فترة مفتوحة)."
+        )
     prefetch = JournalEntry.objects.filter(pk=entry.pk).values("entry_date", "reversal_of_id").first()
     if prefetch is None:
         raise ValueError("القيد غير موجود.")
@@ -1700,7 +2386,28 @@ def reverse_journal(
         .order_by("pk")
         .first()
     )
-    _lock_period_rows(entry.company, [prefetch["entry_date"], timezone.localdate()])
+    # تاريخ العكس المطلوب يدخل قفل الصفوف قبل قفل القيد: قفل فترة بعد قفل
+    # القيد يخالف ترتيب الأقفال المعلن (سنة ← فترات ← قيد) ويفتح باب جمود
+    # مع الإقفال/إعادة فتح السنة حين يقع تاريخ صريح في شهر آخر.
+    requested_reversal_date = entry_date
+    if isinstance(requested_reversal_date, str):
+        requested_reversal_date = date.fromisoformat(requested_reversal_date)
+    if requested_reversal_date is None:
+        requested_reversal_date = max(clock_today(), prefetch["entry_date"])
+    # مسار النقل الصريح: هدف النقل يُحسب بقرواءة بلا أقفال ويُقفل هو
+    # الآخر في نفس النداء — وإلا قُفلت سنة/فترة الهدف بعد قفل القيد،
+    # وذلك يخالف ترتيب الأقفال (سنة ← فترات ← قيد).
+    shift_target = None
+    if on_closed_period == CLOSED_PERIOD_NEXT_OPEN and not period_open_for(entry.company, requested_reversal_date):
+        try:
+            shift_target = first_open_entry_date(entry.company, max(requested_reversal_date, prefetch["entry_date"]))
+        except ValueError:
+            shift_target = None
+    _lock_period_rows(
+        entry.company,
+        [prefetch["entry_date"], clock_today(), requested_reversal_date]
+        + ([shift_target] if shift_target is not None else []),
+    )
     entry = JournalEntry.objects.select_for_update().get(pk=entry.pk)
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("لا يمكن عكس قيد غير مرحّل.")
@@ -1724,6 +2431,14 @@ def reverse_journal(
             confirm_negative_treasury=confirm_negative_treasury,
             _asset_replacement_reversal=_asset_replacement_reversal,
             _document_reversal=_document_reversal,
+            # الشيك: ارتداد ثانٍ يمرّ من هنا (عكس قيد الإعادة). إسقاط العَلم
+            # كان يُبقي الشيك «محصَّلًا» بعد ارتداده الثاني في الشيكات القديمة
+            # غير المربوطة بإيصال/دفعة، لأن _sync_documents_with_reversal
+            # يعتمد على العَلم وحده حين لا مستند خزينة يربط القيد.
+            _cheque_bounce_reversal=_cheque_bounce_reversal,
+            on_closed_period=on_closed_period,
+            closed_period_shift_reason=closed_period_shift_reason,
+            allow_earlier_than_original=allow_earlier_than_original,
         )
     if depth % 2 == 1 and cheque is not None and cheque.journal_entry_id != root_id:
         raise ValueError("لا يمكن إعادة أثر تحصيل شيك قديم بعد تحصيله مرة أخرى. صحّح التحصيل الحالي من سجل الشيكات.")
@@ -1820,17 +2535,74 @@ def reverse_journal(
         # فيُرفض بتحذير رصيد سالب وهمي؛ واعتراف دفعة مقدمة عُكس في
         # يناير لا يُؤرَّخ بتاريخ اعترافه في ديسمبر فيغيّر كشف ديسمبر
         # وميزانه بعد إصدارهما.
-        reversal_date = max(timezone.localdate(), entry.entry_date)
-    # إقفال فترة التاريخ المطلوب لا يحبس العكس: عكس مستند قديم بعد إقفال
-    # فترته كان يرجع بخطأ «الفترة مقفلة» فيستحيل عكس المستند أو تصحيحه.
-    # القاعدة: يُؤرَّخ العكس في أول يوم مفتوح (اليوم) بدل تاريخ الأصل،
-    # إلا إذا طلب المستدعي تاريخًا صريحًا مختلفًا عن تاريخ الأصل (إعادة
-    # فتح سنة تمرّر نهاية السنة عمدًا).
+        # مصدر «النهاردة» الواحد (core/clock): يحترم TEST_TODAY فتستطيع
+        # سيناريوهات الاختبار التاريخية عكس قيودها داخل سنتها.
+        reversal_date = max(clock_today(), entry.entry_date)
+    # تاريخ العكس مستقبلًا مرفوض: كانت الشاشات لا تستطيع تمرير تاريخ أصلًا،
+    # وبعد فتح entry_date في الـendpoints صار بإمكان أي حامل صلاحية عكس أن
+    # يؤرّخ قيدًا في سنة لم تأت — وهو ما تمنعه كل مسارات الترحيل الأخرى عبر
+    # assert_not_future (core/posting_dates).
+    #
+    # الاستثناء الداخلي الوحيد: إعادة فتح سنة مالية أُقفلت إقفالًا مبكرًا
+    # (نقل نشاط/تصفية). قيد الإقفال مرحّل بتاريخ fiscal_year.end_date، وهو
+    # تاريخ مستقبلي في الإقفال المبكر، فلازم أن يقع عكسه في التاريخ نفسه
+    # داخل السنة حتى تعود أرصدة 4xxx/5xxx ظاهرة فيها. بلا هذا الاستثناء
+    # كانت السنة المقفلة مبكرًا غير قابلة لإعادة الفتح حتى نهاية سنتها.
+    # المعامل خاص (_) ولا يمرّره أي مسار خارجي أو endpoint.
+    if not _allow_future_date:
+        assert_not_future(entry_date, label="تاريخ العكس")
+    # تاريخ عكس صريح يسبق تاريخ القيد الأصلي: رفض افتراضي. عكس قيد بتاريخ
+    # قبل وقوعه يقلب ترتيب الأثر في الأستاذ (يظهر العكس قبل الأصل) ويُفسد
+    # رصيد الخزينة كما في ذلك التاريخ. المسار الذي يحتاجه فعلًا يمرّر
+    # allow_earlier_than_original ويسمّي سببه.
+    if reversal_date < entry.entry_date and not allow_earlier_than_original:
+        raise ValueError(
+            f"تاريخ العكس ({fmt_date_ar(reversal_date)}) يسبق تاريخ القيد الأصلي "
+            f"({fmt_date_ar(entry.entry_date)}) — لا يمكن ترحيل عكس قيد بتاريخ قبل وقوعه. "
+            "اختر تاريخًا مساويًا لتاريخ القيد أو لاحقًا."
+        )
+    shifted_from = None
+    shift_reason = ""
+    # إقفال فترة تاريخ العكس: الافتراضي رفض صريح، لا نقل صامت. العكس بلا
+    # تاريخ كان ينزلق تلقائيًا لأول يوم مفتوح (بند ١٤: إقفال الشهر الجاري
+    # كان يحبس كل عكس)، لكن الانزلاق الصامت كان يُخفي العكس في شهر آخر:
+    # عكس فاتورة أو دفعة أو شيك في شهر مقفول يُرحَّل في الشهر التالي بلا
+    # إشارة، فلا يتغيّر تقرير الشهر المقفول ويتلوّث تقرير الشهر الذي بعده.
+    # فصار النقل اختيارًا معلَنًا: المستدعي يطلبه بـon_closed_period="next_open"
+    # ويقول سببه؛ وإلا رُفض العكس برسالة تسمّي التاريخ وتترك للمستخدم
+    # القرار: تاريخ داخل فترة مفتوحة، أو فتح الفترة.
     if not period_open_for(entry.company, reversal_date):
-        today = timezone.localdate()
-        if period_open_for(entry.company, today) and (entry_date is None or entry_date == entry.entry_date):
-            candidate = max(today, entry.entry_date)
-            reversal_date = candidate if period_open_for(entry.company, candidate) else today
+        if on_closed_period == CLOSED_PERIOD_REJECT:
+            # الرسالة تعطي المستخدم اختيارًا عمليًا: تاريخ داخل الفترة
+            # المفتوحة التالية (إن وُجدت)، أو فتح الفترة.
+            try:
+                suggestion = first_open_entry_date(entry.company, max(reversal_date, entry.entry_date))
+            except ValueError:
+                suggestion = None
+            raise ValueError(
+                f"فترة تاريخ العكس ({fmt_date_ar(reversal_date)}) مقفلة — لا يمكن ترحيل عكس داخل فترة مقفلة. "
+                + (
+                    f"أقرب فترة مفتوحة تبدأ في {fmt_date_ar(suggestion)}: اختر تاريخًا داخلها، "
+                    "أو افتح الفترة ثم أعد المحاولة."
+                    if suggestion is not None
+                    else "افتح الفترة ثم أعد المحاولة."
+                )
+            )
+        shift_reason = (closed_period_shift_reason or "").strip()
+        if not shift_reason:
+            raise ValueError(
+                "نقل تاريخ العكس إلى أول يوم مفتوح يحتاج سببًا مكتوبًا — "
+                'مرّر closed_period_shift_reason مع on_closed_period="next_open".'
+            )
+        # أول يوم مفتوح ≥ (تاريخ العكس المطلوب أو تاريخ الأصل): لا يسبق
+        # العكس أصله ولا يقع في فترة مقفلة. النقل يُكتب في وصف قيد العكس
+        # بسببه، فيُقرأ في الدفتر لماذا وقع العكس في شهر غير شهر المستند.
+        shifted_from = reversal_date
+        # الهدف يُحسب هنا مرة ثانية بعد الأقفال (كان حُسب قبلها ليدخل في
+        # قفل الصفوف). نافذة ضيقة: لو وقع إقفال بين الحسابين قد يختلف
+        # التاريخ عن المقفل — والتحقق النهائي في _check_period_open يرفض
+        # أي تاريخ مقفل، فلا يُرحَّل في فترة مقفلة بأي حال.
+        reversal_date = first_open_entry_date(entry.company, max(reversal_date, entry.entry_date))
     _check_period_open(entry.company, reversal_date)
 
     reversed_lines = [
@@ -1850,6 +2622,12 @@ def reverse_journal(
             # نطاق التقرير حينها — وقابلية عكسه لا تُسقط بالتقادم.
             "cost_center": line.cost_center,
             "branch": line.branch,
+            # طرف السطر يُنسخ معه: العكس يلغي أثر السطر في الدفتر، وطرف
+            # السطر جزء من السطر نفسه — قيد عكس بلا طرف كان يفتح فجوة
+            # في كشف الطرف لا يقفلها إلا التعبئة اليدوية. يُمرَّر بالمعرّف
+            # (لا الكائن) فتُقرأ الأطراف في استعلام واحد داخل الترحيل.
+            "customer": line.customer_id,
+            "supplier": line.supplier_id,
         }
         for line in entry.lines.all()
     ]
@@ -1858,18 +2636,52 @@ def reverse_journal(
     # يُمتص في أكبر سطر ليبقى العكس قابلًا للترحيل وتُصفَّر المحصلة.
     rev_debit = sum((Decimal(str(l["debit"] or 0)) for l in reversed_lines), Decimal("0"))
     rev_credit = sum((Decimal(str(l["credit"] or 0)) for l in reversed_lines), Decimal("0"))
+    rounding_note = None
     if rev_debit != rev_credit:
         diff = rev_debit - rev_credit
-        if diff > 0:
-            target = max(reversed_lines, key=lambda l: Decimal(str(l["credit"] or 0)))
-            target["credit"] = Decimal(str(target["credit"] or 0)) + diff
-        else:
-            target = max(reversed_lines, key=lambda l: Decimal(str(l["debit"] or 0)))
-            target["debit"] = Decimal(str(target["debit"] or 0)) - diff
+        # الفرق فرق في العملة الأساسية. يُوضع في أكبر سطر على الجهة
+        # الناقصة، ويُفضَّل سطر بلا مبلغ عملة أجنبية: إضافة فرق أساسي
+        # إلى مبلغ بعملة أجنبية تكسر علاقة الأساسي بالأجنبي في السطر
+        # نفسه وتجعل العكس غير مطابق للأصل في العملتين. وأي امتصاص
+        # يُسجَّل في تفاصيل التدقيق بمبلغه وسطره — قيد غير متوازن
+        # يُعكس بامتصاص صامت كان يمرّ بلا أثر يُراجَع.
+        side = "credit" if diff > 0 else "debit"
+        opposite = "debit" if side == "credit" else "credit"
+        # السطر المرشح لا يحمل مبلغًا على الجهة المقابلة، وإلا صار مدينًا
+        # ودائنًا معًا ورفضه post_journal؛ ويُفضَّل ما لا يحمل مبلغ عملة
+        # أجنبية على الجهة المضاف إليها.
+        candidates = [
+            line for line in reversed_lines if Decimal(str(line[opposite] or 0)) == 0 and not line.get(f"{side}_fc")
+        ]
+        if not candidates:
+            candidates = [line for line in reversed_lines if Decimal(str(line[opposite] or 0)) == 0]
+        target = max(candidates or reversed_lines, key=lambda line: Decimal(str(line[side] or 0)))
+        before = Decimal(str(target[side] or 0))
+        target[side] = before + diff if side == "credit" else before - diff
+        rounding_note = {
+            "imbalance": str(diff),
+            "absorbed_side": side,
+            "absorbed_account": getattr(target["account"], "code", str(target["account"])),
+            "amount_before": str(before),
+            "amount_after": str(target[side]),
+            "line_had_foreign_currency": bool(target.get(f"{side}_fc")),
+        }
     new_entry = post_journal(
         company=entry.company,
         entry_date=reversal_date,
-        description=f"عكس قيد {entry.number} بتاريخ {fmt_date_ar(entry.entry_date)}: {entry.description}",
+        # سطر النقل يُكتب **قبل** بيان الأصل لا بعده: post_journal يقصّ
+        # البيان عند ٥٠٠ حرف، وبيان أصلي طويل كان يقصّ سطر النقل فيرجع
+        # النقل صامتًا كما كان قبل الإصلاح. والسبب محدود الطول ليبقى
+        # السطر كاملًا داخل الحد.
+        description=(
+            (
+                f"نُقل تاريخ العكس من {fmt_date_ar(shifted_from)} إلى {fmt_date_ar(reversal_date)} "
+                f"لأن الفترة مقفلة: {shift_reason[:180]} — "
+                if shifted_from is not None
+                else ""
+            )
+            + f"عكس قيد {entry.number} بتاريخ {fmt_date_ar(entry.entry_date)}: {entry.description}"
+        ),
         lines=reversed_lines,
         source_type=entry.source_type,
         source_id=entry.source_id,
@@ -1877,6 +2689,9 @@ def reverse_journal(
         currency=entry.currency,
         exchange_rate=entry.exchange_rate,
         confirm_negative_treasury=confirm_negative_treasury,
+        # عكس إداري (إعادة فتح سنة) يمرّر تأكيد تجاوز الموازنة صراحةً؛
+        # بقية مسارات العكس تتركه None فيبقى حاجز الموازنة كما هو.
+        confirm_budget_overrun=confirm_budget_overrun,
         branch=entry.branch,
         check_cost_center=False,
         reversal_of=entry,
@@ -1907,10 +2722,14 @@ def reverse_journal(
         sender = locked[transfer.from_account_id]
         receiver = locked[transfer.to_account_id]
         applied = depth % 2 == 0
-        delta = transfer.amount if applied else -transfer.amount
-        sender.current_balance += delta
+        # طرفا التحويل بعملتين مختلفتين ليسا بالمبلغ نفسه (بند ٥٠): المرسل خرج
+        # بقيمته الدفترية والمستلم دخل بقيمة سعر التحويل. ردّ مبلغ واحد للطرفين
+        # كان يترك فرقًا دائمًا في المطابقة بعد العكس.
+        out_amount = transfer.amount
+        in_amount = transfer.to_base_amount if transfer.to_base_amount is not None else transfer.amount
+        sender.current_balance += out_amount if applied else -out_amount
         sender.save(update_fields=["current_balance"])
-        receiver.current_balance -= delta
+        receiver.current_balance += -in_amount if applied else in_amount
         receiver.save(update_fields=["current_balance"])
         transfer.status = TreasuryTransfer.Status.REVERSED if applied else TreasuryTransfer.Status.POSTED
         transfer.reversal_entry = new_entry if applied else None
@@ -1928,13 +2747,57 @@ def reverse_journal(
         collection.reversal_journal = new_entry if applied else None
         collection.save(update_fields=["reversal_journal"])
         claim.collected_amount += -collection.amount if applied else collection.amount
-        if claim.collected_amount == 0:
-            claim.status = AssetInsuranceClaim.Status.APPROVED
-        elif claim.approved_amount is not None and claim.collected_amount >= claim.approved_amount:
-            claim.status = AssetInsuranceClaim.Status.COLLECTED
+        # الحالة لا تُشتق من مجموع المال: صفر ليس معناه «معتمدة»، ومطالبة
+        # مرفوضة أو مسوَّاة كانت تعود APPROVED بمجرد وصول المحصل للصفر.
+        # عكس التحصيل يستعيد الحالة المخزّنة قبل التحصيل؛ وإعادة تطبيق
+        # التحصيل تلتقط الحالة الحالية كلقطة جديدة ثم تصبح محصّلة.
+        if applied:
+            if claim.collected_amount <= 0:
+                # آخر تحصيل أُعيد: تعود المطالبة لحالتها قبل التحصيل بالحرف
+                # (معتمدة أو مسوَّاة أو مرفوضة)، لا «معتمدة» بحكم أن المبلغ صفر.
+                if claim.status_before_collection:
+                    claim.status = claim.status_before_collection
+                    claim.status_before_collection = ""
+                else:
+                    # بيانات قديمة بلا لقطة: لا تخمين — تُترك الحالة كما هي.
+                    logger.warning("عكس تحصيل بلا status_before_collection — حالة المطالبة %s لم تُغيَّر", claim.pk)
+            elif claim.status_before_collection in (
+                AssetInsuranceClaim.Status.SETTLED_PARTIAL,
+                AssetInsuranceClaim.Status.SETTLED_FULL,
+            ):
+                # التحصيل ما زال قائمًا جزئيًا، لكن المستند **مسوَّى**:
+                # تُستعاد حالة التسوية بدل وصف التحصيل، فلا يمحو عكسُ تحصيلٍ
+                # أثرَ التسوية. المبلغ المحصل يوصف في التقارير.
+                claim.status = claim.status_before_collection
+            else:
+                # استثناء مقصود لقاعدة «لا حالة من مبلغ»: هنا المبلغ يصف
+                # **التحصيلات القائمة نفسها** (عُكس تحصيل من اثنين وما زال
+                # هناك تحصيل)، فالحالة تصف واقع التحصيل لا تستنتج حكمًا عن
+                # المطالبة. الحالة التي قبل التحصيل محفوظة في اللقطة ولا
+                # تُمسّ إلا عند صفر المحصل.
+                #
+                # وحالة التسوية (SETTLED_PARTIAL/SETTLED_FULL) مستثناة: التحصيل
+                # مسموح عليها صراحةً، وهي تصف **المستند** لا التحصيل، فكتابة
+                # «محصّلة جزئيًا» فوقها عند عكس تحصيل من اثنين تمحو أثر
+                # التسوية حتى يصل المحصل للصفر. تبقى كما هي، والمبلغ يوصف
+                # في التقارير.
+                claim.status = (
+                    AssetInsuranceClaim.Status.COLLECTED
+                    if claim.approved_amount is not None and claim.collected_amount >= claim.approved_amount
+                    else AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
+                )
         else:
-            claim.status = AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
-        claim.save(update_fields=["collected_amount", "status", "updated_at"])
+            # إعادة تطبيق تحصيل: اللقطة تُحفظ في **أول** تحصيل فقط، وإلا
+            # كتبت فوق نفسها عند كل إعادة (تحصيل أ ثم ب ثم عكس ب ثم عكس أ
+            # كان يرجع PARTIALLY بدل APPROVED).
+            if not claim.status_before_collection:
+                claim.status_before_collection = claim.status
+            claim.status = (
+                AssetInsuranceClaim.Status.COLLECTED
+                if claim.approved_amount is not None and claim.collected_amount >= claim.approved_amount
+                else AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
+            )
+        claim.save(update_fields=["collected_amount", "status", "status_before_collection", "updated_at"])
     entitlement_claim = root.asset_insurance_entitlements.first()
     if entitlement_claim is not None:
         claim = AssetInsuranceClaim.objects.select_for_update().get(pk=entitlement_claim.pk)
@@ -2115,7 +2978,13 @@ def reverse_journal(
                 account.save(update_fields=["current_balance"])
     # المستندات المرتبطة (إيصال، دفعة، شيك، تسوية إقرار) تتحرك مع القيد
     # في المعاملة نفسها — عكس ناقص يترك الدفاتر متناقضة مع المستندات.
-    _sync_documents_with_reversal(root, applied=depth % 2 == 0, reversal_entry=new_entry, user=created_by)
+    _sync_documents_with_reversal(
+        root,
+        applied=depth % 2 == 0,
+        reversal_entry=new_entry,
+        user=created_by,
+        cheque_bounce=_cheque_bounce_reversal,
+    )
     log_action(
         user=created_by,
         company=entry.company,
@@ -2123,7 +2992,22 @@ def reverse_journal(
         resource_type="journal_entry",
         object_id=entry.pk,
         label=entry.number,
-        details={"reversed_by": new_entry.number},
+        details={
+            "reversed_by": new_entry.number,
+            **(
+                {
+                    "closed_period_shift": {
+                        "from": shifted_from.isoformat(),
+                        "to": reversal_date.isoformat(),
+                        "reason": shift_reason,
+                        "on_closed_period": on_closed_period,
+                    }
+                }
+                if shifted_from is not None
+                else {}
+            ),
+            **({"rounding_absorbed": rounding_note} if rounding_note is not None else {}),
+        },
     )
     return new_entry
 

@@ -9,7 +9,9 @@ import {
   type DirectExpense,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import {
   POSTED_STATUS_AR,
@@ -230,41 +232,40 @@ export default function ExpensesPage() {
             title={search.trim() ? "لا نتائج مطابقة للبحث." : "لا توجد مصروفات بعد."}
           />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>المشروع</th>
-                  <th>البيان</th>
-                  <th className="num">المبلغ</th>
-                  <th>التاريخ</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((ex) => (
-                  <tr key={ex.id}>
-                    <td>{ex.number ?? "—"}</td>
-                    <td>{ex.project_name ?? "—"}</td>
-                    <td>{ex.description}</td>
-                    <td className="num">{fmtMoney(ex.amount)}</td>
-                    <td className="nowrap">{fmtDateDMY(ex.expense_date)}</td>
-                    <td><StatusPill status={ex.status} labels={POSTED_STATUS_AR} /></td>
-                    <td>
-                      {canReverse && ex.status === "POSTED" && (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={busyId === ex.id} onClick={() => void reverse(ex)}
-                        >
-                          {busyId === ex.id ? "جارٍ العكس…" : "عكس"}
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الرقم", render: (ex) => ex.number ?? "—" },
+              { key: "c2", header: "المشروع", render: (ex) => ex.project_name ?? "—" },
+              { key: "c3", header: "البيان", render: (ex) => ex.description },
+              { key: "c4", header: "المبلغ", numeric: true, render: (ex) => fmtMoney(ex.amount) },
+              {
+                key: "c5",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (ex) => fmtDateDMY(ex.expense_date),
+              },
+              {
+                key: "c6",
+                header: "الحالة",
+                render: (ex) => <StatusPill status={ex.status} labels={POSTED_STATUS_AR} />,
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (ex) => (
+                  canReverse && ex.status === "POSTED" && (
+                   <Button variant="outline-danger" size="sm" type="button" disabled={busyId === ex.id} onClick={() => void reverse(ex)}
+                   >
+                     {busyId === ex.id ? "جارٍ العكس…" : "عكس"}
+                   </Button>
+                 )
+                ),
+              },
+            ]}
+            rows={filtered}
+            rowKey={(ex) => ex.id}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
         </>

@@ -8,7 +8,7 @@
 //   /budgets       القائمة: فلاتر السنة + تقرير «مخطط مقابل فعلي».
 //   /budgets/grid  الفورم: شبكة الإدخال (12 شهرًا لكل حساب) والحفظ.
 // السنة المالية المختارة في المسار (`?fy=`) حتى تبقى عند التنقل بين الشاشتين.
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import {
   apiGet,
@@ -25,12 +25,31 @@ import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { TablePrintPreview } from "../../components/TablePrint";
+
+interface BudgetPlanState {
+  status: string;
+  status_ar: string;
+  approved_version: number;
+  approved_by: string | null;
+  approved_at: string | null;
+  revision_reason: string;
+  governing: string;
+  locked: boolean;
+}
 
 interface BudgetRow {
   account_code: string;
   account_name: string;
   kind: string;
   section: string;
+  scope?: string;
+  branch?: number;
+  branch_name?: string;
+  cost_center?: number;
+  cost_center_name?: string;
+  cap_only?: boolean;
+  comparable?: boolean;
   has_budget: boolean;
   budgeted: string;
   actual: string;
@@ -64,6 +83,8 @@ interface BudgetReport {
   comparable?: boolean;
   /** شرح عربي يوضح سبب إلغاء المقارنة — يُعرض كما هو من الخادم. */
   scope_note?: string | null;
+  budget_plan?: BudgetPlanState;
+  net_note_ar?: string;
   rows: BudgetRow[];
   totals: Record<string, BudgetSectionTotals>;
 }
@@ -124,6 +145,7 @@ export function BudgetsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canManage = hasPerm("budgets:manage") && hasPerm("core:branch_all");
+  const canApprove = hasPerm("budgets:approve") && hasPerm("core:branch_all");
   const companyId = companyIdOf(user);
 
   // الشاشتان منفصلتان: القائمة/التقرير وشبكة الإدخال.
@@ -135,30 +157,38 @@ export function BudgetsPage() {
 
   const [upToMonth, setUpToMonth] = useState("");
   const [accountId, setAccountId] = useState("");
-  const [amounts, setAmounts] = useState<Record<string, string>>({});
+  // حالة الشبكة لكل سنة مالية على حدة (دفعة ٤): تغيير ?fy= من رابط أو
+  // زر رجوع كان يُبقي مبالغ السنة السابقة في الحالة فتُحفظ في السنة
+  // الجديدة. الآن كل سنة تحمل تعديلاتها وحدها، والرجوع لها يجدها كما هي.
+  const [amountsByYear, setAmountsByYear] = useState<Record<string, Record<string, string>>>({});
+  const amounts = amountsByYear[fyId] ?? {};
+  const setAmounts = (
+    updater: Record<string, string> | ((prev: Record<string, string>) => Record<string, string>),
+  ) =>
+    setAmountsByYear((prev) => ({
+      ...prev,
+      [fyId]: typeof updater === "function" ? updater(prev[fyId] ?? {}) : updater,
+    }));
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
-  // صفوف محلية لحسابات أُضيفت ولم تُحفظ بعد.
-  const [localRows, setLocalRows] = useState<{ account: number; months: Record<number, string> }[]>([]);
+  // صفوف محلية لحسابات أُضيفت ولم تُحفظ بعد — لكل سنة أيضًا.
+  type LocalRow = { account: number; months: Record<number, string> };
+  const [localRowsByYear, setLocalRowsByYear] = useState<Record<string, LocalRow[]>>({});
+  const localRows = localRowsByYear[fyId] ?? [];
+  const setLocalRows = (updater: LocalRow[] | ((prev: LocalRow[]) => LocalRow[])) =>
+    setLocalRowsByYear((prev) => ({
+      ...prev,
+      [fyId]: typeof updater === "function" ? updater(prev[fyId] ?? []) : updater,
+    }));
 
   // تعديلات غير محفوظة على الشبكة: مبالغ مكتوبة أو حسابات مضافة.
   const hasUnsavedEdits = Object.keys(amounts).length > 0 || localRows.length > 0;
 
-  // تبديل السنة المالية: الشبكة المعروضة للسنة الجديدة، فما لم يُحفظ من
-  // تعديلات السنة الحالية يخص سنة أخرى ولا يجوز أن يبقى في الحالة — كان
-  // يبقى فيُحفظ في السنة الجديدة (مبلغ سنة يُكتب في سنة). التبديل
-  // بتعديلات غير محفوظة يسأل أولًا، والرفض يُبقي السنة الحالية.
+  // تبديل السنة المالية: تعديلات كل سنة محفوظة في حالتها وحدها، فالتبديل
+  // لا يلغيها ولا ينقلها لسنة أخرى — الحفظ يكتب في سنة الشاشة المعروضة فقط.
   const changeYear = (value: string) => {
     if (value === fyId) return;
-    if (
-      hasUnsavedEdits &&
-      !window.confirm("فيه تعديلات على الشبكة لم تُحفظ — التبديل يلغيها. أكمل؟")
-    ) {
-      return;
-    }
-    setAmounts({});
-    setLocalRows([]);
     setFormError(null);
     const next = new URLSearchParams(params);
     if (value) next.set("fy", value);
@@ -209,6 +239,61 @@ export function BudgetsPage() {
     [companyId, fyId, upToMonth, refreshKey, isGrid],
   );
 
+  // حالة الاعتماد/القفل (م-1): المعتمدة مقفلة، والمراجعة بسبب وتبقى
+  // النسخة المعتمدة حاكمة حتى اعتماد المراجعة.
+  const plan = useLoad<BudgetPlanState | null>(
+    async () =>
+      fyId
+        ? apiGet<BudgetPlanState>(`/budgets/plan/?company=${companyId}&fiscal_year=${fyId}`)
+        : null,
+    [companyId, fyId, refreshKey],
+  );
+  const planLocked = Boolean(plan.data?.locked);
+  const [planBusy, setPlanBusy] = useState(false);
+  const approvePlan = async () => {
+    if (!fyId) return;
+    if (!window.confirm("اعتماد الموازنة وقفلها؟ بعد الاعتماد لا تُعدَّل إلا بمراجعة مرقمة بسبب.")) return;
+    setPlanBusy(true);
+    setFormError(null);
+    try {
+      await apiPost("/budgets/plan/approve/", { company: companyId, fiscal_year: Number(fyId) });
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر اعتماد الموازنة");
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+  const revisePlan = async () => {
+    if (!fyId) return;
+    const reason = window.prompt("سبب فتح مراجعة على الموازنة المعتمدة (إلزامي):") ?? "";
+    if (!reason.trim()) return;
+    setPlanBusy(true);
+    setFormError(null);
+    try {
+      await apiPost("/budgets/plan/revise/", {
+        company: companyId,
+        fiscal_year: Number(fyId),
+        reason: reason.trim(),
+      });
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر فتح المراجعة");
+    } finally {
+      setPlanBusy(false);
+    }
+  };
+  const planNote = plan.data ? (
+    <p className="muted">
+      حالة الموازنة: {plan.data.status_ar}
+      {plan.data.approved_version ? ` — النسخة المعتمدة ${plan.data.approved_version}` : ""}
+      {plan.data.status === "revising"
+        ? ` — مراجعة مفتوحة (${plan.data.revision_reason})، والنسخة المعتمدة ما زالت حاكمة حتى اعتماد المراجعة.`
+        : ""}
+      {planLocked ? " — التعديل مقفل حتى فتح مراجعة." : ""}
+    </p>
+  ) : null;
+
   const grouped = useMemo(() => {
     const map = new Map<number, { account: BudgetLine; months: Record<number, string> }>();
     for (const l of lines.data ?? []) {
@@ -221,6 +306,14 @@ export function BudgetsPage() {
     }
     return [...map.values()];
   }, [lines.data]);
+
+  // نافذة الأشهر المعروضة في الشبكة: ٤ أشهر في المرة بدل ١٢ عمودًا.
+  // الشاشة 1024 تعطي ~666px للجدول؛ ١٢ شهرًا + الحساب + الإجمالي = 1904px
+  // تمرير أفقي. الشبكة بطبيعتها عريضة، فالحل تقليل الأعمدة الظاهرة مع
+  // تنقّل بين الأشهر — والبيانات والحفظ كما هي لكل السنة.
+  const GRID_WINDOW = 4;
+  const [windowStart, setWindowStart] = useState(1);
+  const visibleMonths = FY_MONTHS.slice(windowStart - 1, windowStart - 1 + GRID_WINDOW);
 
   const setAmount = (account: number, month: number, value: string) => {
     setAmounts((a) => ({ ...a, [`${account}:${month}`]: value }));
@@ -277,7 +370,7 @@ export function BudgetsPage() {
       }
       if (
         !window.confirm(
-          `حفظ ${payload.length} خلية موازنة؟ الحفظ يستبدل الأرقام المحفوظة لهذه الخلايا، والمبلغ صفر يحذف سطر الشهر.`,
+          `حفظ ${payload.length} خلية في موازنة ${fy ? fy.name : "السنة المختارة"}؟ الحفظ يستبدل الأرقام المحفوظة لهذه الخلايا في هذه السنة وحدها، والمبلغ صفر يحذف سطر الشهر.`,
         )
       ) {
         setSaving(false);
@@ -344,6 +437,11 @@ export function BudgetsPage() {
         <Card title="السنة المالية">
           <div className="form-grid">{yearField}</div>
           {fy && <p className="muted">فترة السنة: {fyRangeLabel(fy)}</p>}
+          {planNote}
+          {hasUnsavedEdits && (
+            <p className="muted">فيه تعديلات غير محفوظة على موازنة هذه السنة — تبقى محفوظة لها وحدها حتى تحفظها.</p>
+          )}
+          {formError && <ErrorBox message={formError} />}
         </Card>
         {fy && (
           <Card title="شبكة الموازنة — مبلغ مخطط لكل شهر">
@@ -359,7 +457,7 @@ export function BudgetsPage() {
                     <select
                       value={accountId}
                       onChange={(e) => setAccountId(e.target.value)}
-                      disabled={!canManage}
+                      disabled={!canManage || planLocked}
                     >
                       <option value="">اختر حسابًا…</option>
                       {accounts.map((a) => (
@@ -370,7 +468,7 @@ export function BudgetsPage() {
                     </select>
                   </label>
                   <div className="form-actions">
-                    <Button variant="primary" type="button" onClick={addAccount} disabled={!canManage || !accountId}>
+                    <Button variant="primary" type="button" onClick={addAccount} disabled={!canManage || planLocked || !accountId}>
                       إضافة
                     </Button>
                   </div>
@@ -383,29 +481,30 @@ export function BudgetsPage() {
                       <thead>
                         <tr>
                           <th>الحساب</th>
-                          {FY_MONTHS.map((m) => (
+                          {visibleMonths.map((m) => (
                             <th key={m}>{monthLabel(fy, m)}</th>
                           ))}
-                          <th className="num">الإجمالي</th>
+                          <th className="num">إجمالي السنة</th>
                         </tr>
                       </thead>
                       <tbody>
                         {allRows.map((g) => (
                           <tr key={g.account.account}>
-                            <td>
+                            <td className="name" style={{ maxWidth: "11rem" }}>
                               {g.account.account_code} — {g.account.account_name}
                             </td>
-                            {FY_MONTHS.map((m) => (
+                            {visibleMonths.map((m) => (
                               <td key={m} className="num">
                                 <input
                                   type="number"
                                   min="0"
                                   step="0.01"
+                                  style={{ width: "4.25rem", paddingInline: "0.3rem", textAlign: "center" }}
                                   value={getAmount(g.account.account, m)}
                                   onChange={(e) =>
                                     setAmount(g.account.account, m, e.target.value)
                                   }
-                                  disabled={!canManage}
+                                  disabled={!canManage || planLocked}
                                 />
                               </td>
                             ))}
@@ -423,13 +522,36 @@ export function BudgetsPage() {
                     </table>
                   </div>
                 )}
+                <div className="form-actions" style={{ justifyContent: "flex-start", gap: "0.5rem" }}>
+                  <Button
+                    plain
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    disabled={windowStart <= 1}
+                    onClick={() => setWindowStart(Math.max(1, windowStart - GRID_WINDOW))}
+                  >
+                    ‹ الأشهر السابقة
+                  </Button>
+                  <span className="muted small">
+                    الأشهر {windowStart}–{Math.min(12, windowStart + GRID_WINDOW - 1)} من ١٢
+                  </span>
+                  <Button
+                    plain
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    disabled={windowStart + GRID_WINDOW > 12}
+                    onClick={() => setWindowStart(Math.min(12 - GRID_WINDOW + 1, windowStart + GRID_WINDOW))}
+                  >
+                    الأشهر التالية ›
+                  </Button>
+                </div>
                 <p className="muted">
-                  الشبكة تمتد أفقيًا لبقية أشهر السنة — عمود الحساب يبقى ثابتًا
-                  أثناء السحب.
+                  الشبكة تعرض ٤ أشهر في المرة (تنقّل بالأزرار فوق) — عمود الحساب
+                  ثابت، وعمود «إجمالي السنة» يجمع الاثني عشر شهرًا كلها.
                 </p>
                 {formError && <ErrorBox message={formError} />}
                 <div className="form-actions">
-                  <Button variant="primary" type="submit" disabled={!canManage || saving}>
+                  <Button variant="primary" type="submit" disabled={!canManage || planLocked || saving}>
                     {saving ? "جارٍ الحفظ…" : "حفظ الموازنة"}
                   </Button>
                   <Link
@@ -452,8 +574,12 @@ export function BudgetsPage() {
   }
 
   // ---------- شاشة القائمة: مخطط مقابل فعلي ----------
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   return (
-    <div>
+    <>
+    <div ref={printRef}>
       <PageHeader
         title="موازنات الشركة"
         subtitle="مبلغ مخطط لكل حساب ولكل شهر من السنة المالية — ترحيل يتجاوز موازنة شهره يوقف حتى تأكيد صريح"
@@ -475,16 +601,28 @@ export function BudgetsPage() {
           </label>
         </div>
         {fy && <p className="muted">فترة السنة: {fyRangeLabel(fy)}</p>}
-        {canManage && (
-          <div className="form-actions">
+        {planNote}
+        {formError && <ErrorBox message={formError} />}
+        <div className="form-actions">
+          {canManage && (
             <Link
               className="btn btn-primary"
               to={fyId ? `/budgets/grid?fy=${fyId}` : "/budgets/grid"}
             >
-              تعديل شبكة الموازنة
+              {planLocked ? "عرض شبكة الموازنة (مقفلة)" : "تعديل شبكة الموازنة"}
             </Link>
-          </div>
-        )}
+          )}
+          {canApprove && fy && !planLocked && (
+            <Button variant="primary" type="button" onClick={approvePlan} disabled={planBusy}>
+              {plan.data?.status === "revising" ? "اعتماد المراجعة وقفلها" : "اعتماد الموازنة وقفلها"}
+            </Button>
+          )}
+          {canApprove && fy && planLocked && (
+            <Button variant="primary" type="button" onClick={revisePlan} disabled={planBusy}>
+              فتح مراجعة بسبب
+            </Button>
+          )}
+        </div>
       </Card>
       {fy && (
         <Card title="مخطط مقابل فعلي">
@@ -492,6 +630,7 @@ export function BudgetsPage() {
             path="/budgets/report/"
             query={`company=${companyId}&fiscal_year=${fyId}${upToMonth ? `&month=${upToMonth}` : ""}`}
             disabled={!report.data}
+          onPrint={() => setShowPrint(true)}
           />
           {report.loading ? (
             <Loading />
@@ -513,6 +652,7 @@ export function BudgetsPage() {
                   {report.data.scope_note}
                 </div>
               ) : null}
+              {report.data.net_note_ar ? <p className="muted">{report.data.net_note_ar}</p> : null}
               <div className="table-wrap">
                 <table className="table">
                   <thead>
@@ -527,9 +667,15 @@ export function BudgetsPage() {
                   </thead>
                   <tbody>
                     {report.data.rows.map((r) => (
-                      <tr key={r.account_code} className={r.unfavorable ? "row-danger" : undefined}>
+                      <tr
+                        key={`${r.account_code}:${r.branch ?? ""}:${r.cost_center ?? ""}`}
+                        className={r.unfavorable ? "row-danger" : undefined}
+                      >
                         <td>
                           {r.account_code} — {r.account_name}
+                          {r.branch_name ? ` — فرع ${r.branch_name}` : ""}
+                          {r.cost_center_name ? ` — مركز ${r.cost_center_name}` : ""}
+                          {r.cap_only ? " — سقف شركة" : ""}
                         </td>
                         <td className="num">{fmtMoney(r.budgeted)}</td>
                         <td className="num">{fmtMoney(r.actual)}</td>
@@ -576,5 +722,14 @@ export function BudgetsPage() {
         </Card>
       )}
     </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="budgets_report"
+          title="الموازنة: مخطط مقابل فعلي"
+          onClose={() => setShowPrint(false)}
+        />
+      )}
+    </>
   );
 }

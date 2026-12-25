@@ -15,6 +15,7 @@ MODULE_META = {
     "menus": [
         {"key": "income-statement", "label_ar": "قائمة الدخل", "path": "/reports/income-statement", "icon": "chart"},
         {"key": "balance-sheet", "label_ar": "الميزانية العمومية", "path": "/reports/balance-sheet", "icon": "chart"},
+        {"key": "trial-balance", "label_ar": "ميزان المراجعة", "path": "/accounting/trial-balance", "icon": "scale"},
         {"key": "ar-aging", "label_ar": "أعمار الذمم المدينة", "path": "/reports/ar-aging", "icon": "clock"},
         {"key": "ap-aging", "label_ar": "أعمار الذمم الدائنة", "path": "/reports/ap-aging", "icon": "clock"},
         {
@@ -60,6 +61,20 @@ MODULE_META = {
             "icon": "warehouse",
         },
         {
+            "key": "dead-stock",
+            "label_ar": "المخزون الراكد",
+            "path": "/reports/dead-stock",
+            "activity": "retail",
+            "icon": "warehouse",
+        },
+        {
+            "key": "inventory-turnover",
+            "label_ar": "دوران المخزون",
+            "path": "/reports/inventory-turnover",
+            "activity": "retail",
+            "icon": "gauge",
+        },
+        {
             "key": "batch-reconciliation",
             "label_ar": "مطابقة المخزون والتشغيلات",
             "path": "/reports/batch-reconciliation",
@@ -81,6 +96,18 @@ MODULE_META = {
             "icon": "chart",
         },
         {"key": "ratios", "label_ar": "النسب المالية", "path": "/reports/ratios", "icon": "gauge"},
+        {
+            "key": "working-capital",
+            "label_ar": "رأس المال العامل",
+            "path": "/reports/working-capital",
+            "icon": "wallet",
+        },
+        {
+            "key": "period-comparison",
+            "label_ar": "مقارنة فترة بفترة",
+            "path": "/reports/period-comparison",
+            "icon": "chart",
+        },
         # التقارير الضريبية حسب البلد.
         {"key": "payroll-tax", "label_ar": "ضريبة كسب العمل", "path": "/reports/payroll-tax", "icon": "receipt"},
         {
@@ -96,6 +123,19 @@ MODULE_META = {
             "key": "partner-statement",
             "label_ar": "كشف حساب عميل/مورد",
             "path": "/reports/partner-statement",
+            "icon": "user",
+        },
+        {
+            "key": "partners-movements",
+            "label_ar": "حركات العملاء والموردين",
+            "path": "/reports/partners-movements",
+            "icon": "book",
+        },
+        {
+            "key": "patient-statement",
+            "label_ar": "كشف حساب مريض",
+            "path": "/reports/patient-statement",
+            "activity": "medical",
             "icon": "user",
         },
         {
@@ -118,6 +158,34 @@ MODULE_META = {
             "path": "/reports/subcontractor-payables",
             "activity": "contracting",
             "icon": "layers",
+        },
+        {
+            "key": "project-profitability",
+            "label_ar": "ربحية المشاريع",
+            "path": "/reports/project-profitability",
+            "activity": "contracting",
+            "icon": "chart",
+        },
+        {
+            "key": "subcontractor-statement",
+            "label_ar": "كشف حساب مقاول باطن",
+            "path": "/reports/subcontractor-statement",
+            "activity": "contracting",
+            "icon": "book",
+        },
+        {
+            "key": "service-contract-profitability",
+            "label_ar": "ربحية العقود الخدمية",
+            "path": "/reports/service-contract-profitability",
+            "activity": "services",
+            "icon": "chart",
+        },
+        {
+            "key": "owner-profitability",
+            "label_ar": "ربحية أصحاب العربيات",
+            "path": "/reports/owner-profitability",
+            "activity": "logistics",
+            "icon": "chart",
         },
         {
             "key": "purchase-price-variance",

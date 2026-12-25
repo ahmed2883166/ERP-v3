@@ -3,12 +3,14 @@
 from decimal import Decimal, InvalidOperation
 import datetime
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 
 from accounting.models import JournalEntry
 from accounting.services import (
     NegativeTreasuryConfirmationRequired,
+    control_account_reason,
     entry_active_as_of,
     journal_reversal_flips,
     get_account,
@@ -21,7 +23,8 @@ from audit.services import log_action
 from core.confirmations import negative_treasury_confirmed
 
 from .models import TreasuryAccount, TreasuryTransaction, TreasuryTransfer
-from core.clock import today as clock_today
+from core.clock import today as clock_today, local_date
+from core.posting_dates import assert_not_future
 from django.utils import timezone
 
 
@@ -36,7 +39,7 @@ def _treasury_balance_prefetch(company, day=None):
     """
     from collections import defaultdict
 
-    from django.db.models import Q, Sum
+    from django.db.models import Q
 
     from accounting.models import JournalEntry
 
@@ -71,30 +74,28 @@ def _treasury_balance_prefetch(company, day=None):
         [row["entry_id"] for group in adjustments.values() for row in group if row["entry_id"]]
     )
 
-    future_in = defaultdict(lambda: Decimal("0"))
-    for row in (
+    # تحويلات الخزينة: نفس مجموعة `available_balance_as_of` بالحرف —
+    # التحويلات المؤرخة بعد اليوم أو المعكوسة (أثرها اليوم يختلف عن
+    # أثرها في ذلك اليوم). كان التحميل المسبق يجمع التحويلات المستقبلية
+    # غير المعكوسة فقط، فظلّ حساب «المتاح» يستعلم التحويلات لكل خزينة
+    # على حِدة رغم التحميل (N+1). المجموعة هنا مطابقة تمامًا لمجموعة
+    # المسار المفرد، فلا يختلف الرقم بين القائمة والشاشة المفردة.
+    transfers = defaultdict(list)
+    for transfer in (
         TreasuryTransfer.objects.filter(
-            to_account__company=company,
-            transfer_date__gt=day,
-            status=TreasuryTransfer.Status.POSTED,
-            reversal_entry__isnull=True,
+            Q(to_account__company=company) | Q(from_account__company=company),
+            status__in=[TreasuryTransfer.Status.POSTED, TreasuryTransfer.Status.REVERSED],
         )
-        .values("to_account_id")
-        .annotate(total=Sum("amount"))
+        .filter(Q(transfer_date__gt=day) | Q(reversal_entry__isnull=False))
+        .select_related("reversal_entry", "journal_entry")
+        .distinct()
     ):
-        future_in[row["to_account_id"]] += row["total"] or Decimal("0")
-    future_out = defaultdict(lambda: Decimal("0"))
-    for row in (
-        TreasuryTransfer.objects.filter(
-            from_account__company=company,
-            transfer_date__gt=day,
-            status=TreasuryTransfer.Status.POSTED,
-            reversal_entry__isnull=True,
-        )
-        .values("from_account_id")
-        .annotate(total=Sum("amount"))
-    ):
-        future_out[row["from_account_id"]] += row["total"] or Decimal("0")
+        transfers[transfer.from_account_id].append(transfer)
+        if transfer.to_account_id != transfer.from_account_id:
+            transfers[transfer.to_account_id].append(transfer)
+    transfer_flips = journal_reversal_flips(
+        [t.journal_entry_id for group in transfers.values() for t in group if t.journal_entry_id]
+    )
 
     return {
         "balances": balances,
@@ -102,8 +103,8 @@ def _treasury_balance_prefetch(company, day=None):
         "flips": flips,
         "adjustments": adjustments,
         "adjustment_flips": adjustment_flips,
-        "future_in": future_in,
-        "future_out": future_out,
+        "transfers": transfers,
+        "transfer_flips": transfer_flips,
     }
 
 
@@ -191,19 +192,24 @@ def available_balance_as_of(account, day=None, prefetched=None):
     # الحركات. التحويل المعكوس لاحقًا كان فعّالًا في تاريخ أسبق لعكسه،
     # فاستثناؤه كله (reversal_entry__isnull) كان يجعل «المتاح كما في تاريخ»
     # ينسى تحويلًا وقع فعلًا في ذلك التاريخ.
-    transfers = list(
-        TreasuryTransfer.objects.filter(
-            Q(to_account=account) | Q(from_account=account),
-            status__in=[TreasuryTransfer.Status.POSTED, TreasuryTransfer.Status.REVERSED],
+    if prefetched is None:
+        transfers = list(
+            TreasuryTransfer.objects.filter(
+                Q(to_account=account) | Q(from_account=account),
+                status__in=[TreasuryTransfer.Status.POSTED, TreasuryTransfer.Status.REVERSED],
+            )
+            .filter(Q(transfer_date__gt=day) | Q(reversal_entry__isnull=False))
+            .select_related("reversal_entry", "journal_entry")
         )
-        .filter(Q(transfer_date__gt=day) | Q(reversal_entry__isnull=False))
-        .select_related("reversal_entry")
-    )
-    if transfers:
         # الفعّالية تُقرأ من سلسلة عكس قيد التحويل نفسه (journal_entry):
         # عُكس لاحقًا كان فعّالًا قبل تاريخ العكس، وعُكس ثم أُعيد عاد فعّالًا
         # من تاريخ الإعادة — نفس دلالة الحركات.
         transfer_flips = journal_reversal_flips([t.journal_entry_id for t in transfers if t.journal_entry_id])
+    else:
+        # نفس القائمة محمّلة مسبقًا لكل خزائن الشركة — بلا استعلام هنا.
+        transfers = prefetched["transfers"].get(account.pk, [])
+        transfer_flips = prefetched["transfer_flips"]
+    if transfers:
         today = clock_today()
         for transfer in transfers:
             effect = transfer.amount if transfer.to_account_id == account.pk else -transfer.amount
@@ -267,6 +273,52 @@ def _root_codes(account):
     return codes
 
 
+# الحسابان الرقابيان الوحيدان اللذان يصح ربط الخزينة بهما: 1000 الصندوق
+# و1010 البنك — هما وجه الخزينة التشغيلي نفسه، ومطابقتهما على الحركات لا
+# على دفتر مستندات آخر. أي حساب رقابي غيرهما (1100 ذمم، 1020 نثريات،
+# 1160 عهد، 2000 موردون…) دفتر فرعي لمستنداته، فربط خزينة به يخلط رصيدًا
+# نقديًا مع ذمم وينقسم رصيده بين مسارين.
+_TREASURY_CONTROL_ROLES = frozenset({"1000", "1010"})
+
+
+def _assert_not_foreign_control_account(account):
+    """حساب رقابي غير نقدي/بنكي لا يُربط بخزينة (بند ٤٨)."""
+    role = (getattr(account, "control_role", "") or "").strip()
+    if not role or role in _TREASURY_CONTROL_ROLES:
+        return
+    reason = control_account_reason(account) or role
+    raise TreasuryLinkError(
+        "account",
+        f"حساب {account.code} ({account.name_ar}) حساب رقابي لدفتر {reason} — لا يُربط كحساب خزينة: "
+        "ربطه يخلط رصيدًا نقديًا مع دفتر فرعي لمستنداته فينقسم رصيده بين الاثنين. "
+        "اربط الخزينة بحساب نقدية/بنك (1000 أو 1010 أو فرع منهما).",
+    )
+
+
+def assert_manual_counterpart_allowed(account):
+    """خ-١١ / fix3-خ11: الحساب المقابل في حركة يدوية لا يكون
+    حسابًا رقابيًا لدفتر فرعي.
+
+    قبض يدوي مقابل 1100 بلا مستند عميل يفصل دفتر الذمم الفرعي عن
+    الأستاذ. مسارات المستندات (إيصال/دفعة/عهدة/نثريات/شيك) تمرّ من
+    خدماتها الخاصة لا من الإدخال اليدوي، فلا يمسّها هذا الحارس.
+    الصندوق/البنك (1000/1010) وجه الخزينة نفسه لا دفتر مستندات آخر،
+    فيُستثنيان كما في ربط الخزينة.
+    """
+    if account is None:
+        return
+    role = (getattr(account, "control_role", "") or "").strip()
+    if not role or role in _TREASURY_CONTROL_ROLES:
+        return
+    reason = control_account_reason(account) or role
+    raise ValueError(
+        f"الحساب المقابل {account.code} ({account.name_ar}) حساب رقابي لدفتر {reason} — "
+        "لا يُستخدم مقابلًا لحركة خزينة يدوية بلا مستند، فحركة يدوية "
+        "مقابله تفصل الدفتر الفرعي عن مستنداته؛ سجّل العملية من "
+        "مستندها (إيصال عميل/دفعة مورد/عهدة/شيك) أو اختر حسابًا غير رقابي."
+    )
+
+
 def validate_treasury_account_links(*, company, kind, account, branch, instance=None):
     """التحقق من ترابط حساب الخزينة قبل الإنشاء أو التعديل.
 
@@ -281,6 +333,7 @@ def validate_treasury_account_links(*, company, kind, account, branch, instance=
         raise TreasuryLinkError("branch", "الفرع لا ينتمي إلى هذه الشركة.")
     if account is None:
         return
+    _assert_not_foreign_control_account(account)
     if account.kind != "asset":
         raise TreasuryLinkError("account", "حساب الدليل يجب أن يكون حساب أصول مناسبًا للخزينة.")
     codes = _root_codes(account)
@@ -410,6 +463,30 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
         TreasuryAccount.objects.select_for_update(of=("self",)).select_related("account", "branch").get(pk=account.pk)
     )
     opening = Decimal(locked.opening_balance or 0)
+    foreign = locked.currency_id is not None and locked.currency_id != locked.company.currency_id
+    if foreign and (opening != 0 or locked.opening_amount_fc is not None or locked.opening_rate is not None):
+        # ب-1: الافتتاحي الأجنبي يُلزم بمبلغه الأجنبي الفعلي وسعره الفعلي.
+        # الاشتقاق السابق من سعر جدول الصرف في تاريخ الافتتاح كان يخترع
+        # مبلغًا أجنبيًا لم يملكه المستخدم (30,000 جنيه هي 1,000$ بسعر 30
+        # لكن الجدول 31 فيُشتق 967.74$ وينقص فرق إعادة التقييم 1,065
+        # صامتًا). بلا الرقمين الفعليين لا يُرحَّل شيء.
+        if locked.opening_amount_fc is None or locked.opening_rate is None:
+            raise ValidationError(
+                "الرصيد الافتتاحي لهذه الخزينة بعملة أجنبية: أدخل «الرصيد الافتتاحي بالعملة الأجنبية» "
+                "الفعلي و«سعر صرف الرصيد الافتتاحي» الفعلي — لا يُشتق المبلغ الأجنبي من سعر جدول الصرف، "
+                "لأنه قد يخالف ما تملكه فعلًا ويشوّه فرق إعادة التقييم."
+            )
+        if Decimal(locked.opening_amount_fc) == 0 or Decimal(locked.opening_rate) <= 0:
+            raise ValidationError("المبلغ الأجنبي الافتتاحي وسعر صرفه يجب أن يكونا أكبر من صفر — صحّحهما قبل الترحيل.")
+        computed = (Decimal(locked.opening_amount_fc) * Decimal(locked.opening_rate)).quantize(Decimal("0.01"))
+        if opening != 0 and abs(opening - computed) > Decimal("0.01"):
+            raise ValidationError(
+                f"الرصيد الافتتاحي ({opening}) لا يساوي المبلغ الأجنبي × السعر ({computed}) — صحّح أحدهما قبل الترحيل."
+            )
+        if opening == 0:
+            locked.opening_balance = computed
+            locked.save(update_fields=["opening_balance"])
+            opening = computed
     if opening == 0:
         return None
     # القيد القائم وحده (POSTED وأصلي) يمنع ترحيل ثانٍ: قيد معكوس لا
@@ -435,9 +512,19 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
         "debit": amount if opening < 0 else Decimal("0"),
         "credit": amount if opening > 0 else Decimal("0"),
     }
+    # تاريخ مستقبلي يفتح رصيدًا تشغيليًا لم يقع بعد (TRE-7)، و
+    # timezone.localdate() ممنوعة بقاعدة الساعة الموحّدة.
+    entry_date = assert_not_future(
+        entry_date or clock_today(), label="تاريخ القيد الافتتاحي للخزينة", today=clock_today()
+    )
+    # يوم مقفول لا يقبل قيدًا افتتاحيًا: الإقفال حُسب بلا هذا الرصيد،
+    # فإضافته بعده تكذّب أرقامه الموقّعة.
+    from .daily_closing import assert_treasury_day_open
+
+    assert_treasury_day_open(locked, entry_date)
     entry = post_journal(
         company=locked.company,
-        entry_date=entry_date or timezone.localdate(),
+        entry_date=entry_date,
         description=f"رصيد افتتاحي — {locked.name}",
         lines=[cash_line, equity_line],
         source_type="treasury_opening",
@@ -503,6 +590,7 @@ def post_treasury_transaction(
     journal_source_type=None,
     journal_source_id=None,
     cost_center=None,
+    manual_counterpart=False,
 ) -> TreasuryTransaction:
     """إنشاء حركة خزينة + ترحيل قيدها + تحديث الرصيد.
 
@@ -526,6 +614,12 @@ def post_treasury_transaction(
     """
     amount = _money(amount)
     transaction_date = _require_date(transaction_date, "تاريخ الحركة")
+    # حارس مركزي واحد لكل حركة خزينة مباشرة (قبض/صرف): القبض والصرف نقد
+    # حقيقي، فلا يُسجَّل بتاريخ لم يأتِ — الرصيد ينقص/يزيد اليوم وحدث لم يقع
+    # بعد. كان الحارس مكررًا في المستدعِين واحدًا واحدًا، فأي مسار جديد يفتح
+    # الثغرة. لا يمس هذا post_journal ولا القيود المولّدة في نهاية فترة:
+    # تلك لا تمرّ من هنا أصلًا.
+    transaction_date = assert_not_future(transaction_date, label="تاريخ حركة الخزينة", today=clock_today())
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     # حساب الخزينة يجب أن ينتمي إلى الشركة نفسها: بلا هذا التحقق كان
@@ -554,14 +648,24 @@ def post_treasury_transaction(
     # أُوقف بعد تحميله. الرفض قبل أي قيد أو حركة أو تغيير رصيد.
     if not locked.is_active:
         raise ValueError(f"حساب الخزينة «{locked.name}» غير نشط.")
-    counterpart = counterpart_account or get_account(
-        company, "1990" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
+    # قبض بلا مقابل: «قبض غير مصنّف» 2190 التزامًا. 1990 «إيداعات في
+    # الطريق» أصل، وكان القبض غير المصنّف يُقيَّد عليه دائنًا فيظهر
+    # أصولًا سالبة بدل التزام (M-015).
+    counterpart = counterpart_account or (
+        get_or_create_account(company, "2190")
+        if kind == TreasuryTransaction.Kind.RECEIPT
+        else get_account(company, "6000")
     )
     # الحساب المقابل لا يكون حساب الخزينة نفسه — الفحص قبل إنشاء
     # الحركة، ويُعاد في _execute_treasury_posting لمسار الحركة القائمة.
     _assert_counterpart_differs_from_treasury_account(
         treasury_gl_account=locked.account, counterpart=counterpart, counterpart_lines=counterpart_lines
     )
+    if manual_counterpart:
+        # خ-11: حركة يدوية بمقابل رقابي (1100 ذمم مثلًا) تفصل الدفتر
+        # الفرعي عن مستنداته — قبض بلا إيصال عميل. مسارات المستندات
+        # (إيصال/دفعة/شيك/مرتبات) لا تمرّر هذا العلم فتبقى مستثناة.
+        _assert_manual_counterpart_not_control(counterpart, counterpart_lines)
     # تُنشأ الحركة أولًا بلا قيد ثم تُرحَّل بدالة الترحيل نفسها،
     # فبوابة الاعتماد داخل الدالة لا على إشارة pre_save. أي فشل
     # (بوابة/رصيد سالب/قيد) يتراجع بالصف كله داخل المعاملة.
@@ -655,6 +759,23 @@ def _assert_counterpart_differs_from_treasury_account(*, treasury_gl_account, co
         )
 
 
+def _assert_manual_counterpart_not_control(counterpart=None, counterpart_lines=None):
+    """المقابل اليدوي لا يكون حسابًا رقابيًا لدفتر مستندات (خ-11)."""
+    candidates = [counterpart] if counterpart is not None else []
+    candidates += [line.get("account") for line in counterpart_lines or []]
+    for account in candidates:
+        if account is None or isinstance(account, str):
+            continue
+        reason = control_account_reason(account)
+        if reason is None:
+            continue
+        raise ValueError(
+            f"الحساب المقابل {account.code} ({account.name_ar}) حساب رقابي لدفتر {reason} — "
+            "الحركة اليدوية عليه تفصل الدفتر الفرعي عن مستنداته. "
+            "سجّلها من مستندها (إيصال عميل/دفعة مورّد/شيك) أو اختر حسابًا غير رقابي."
+        )
+
+
 def _execute_treasury_posting(
     txn,
     locked,
@@ -676,13 +797,20 @@ def _execute_treasury_posting(
     amount = txn.amount
     transaction_date = txn.transaction_date
     description = txn.description
+    # اليوم المقفول: الحركة المتأخرة على يوم أقفله المحاسب تُرفض من هنا —
+    # نقطة واحدة يمرّ منها كل مسار ترحيل (حركة جديدة أو مسودة قائمة).
+    from .daily_closing import assert_treasury_day_open
+
+    assert_treasury_day_open(locked, transaction_date)
     if not gate_checked:
         from approvals.models import FinancialApprovalRequest
         from approvals.services import assert_approval_gate
 
         assert_approval_gate(txn, FinancialApprovalRequest.DocType.TREASURY_MOVEMENT)
-    counterpart = txn.counterpart_account or get_account(
-        company, "1990" if kind == TreasuryTransaction.Kind.RECEIPT else "6000"
+    counterpart = txn.counterpart_account or (
+        get_or_create_account(company, "2190")
+        if kind == TreasuryTransaction.Kind.RECEIPT
+        else get_account(company, "6000")
     )
     _assert_counterpart_differs_from_treasury_account(
         treasury_gl_account=locked.account, counterpart=counterpart, counterpart_lines=counterpart_lines
@@ -810,7 +938,10 @@ def treasury_reconciliation(company, branch=None):
     rows = []
     for accounts in groups.values():
         gl_account = accounts[0].account
-        lines = effective_journal_lines(company).filter(account=gl_account)
+        # بند ٢١٠: قيد مؤرخ في المستقبل على حساب البنك يدخل جانب الدليل ولا
+        # يدخل الرصيد التشغيلي (المعروض حتى اليوم)، فيظهر فرق وهمي بقدره.
+        # المطابقة تقرأ الدفاتر حتى اليوم لا حتى آخر قيد مرحّل.
+        lines = effective_journal_lines(company).filter(account=gl_account, entry__entry_date__lte=clock_today())
         if branch is not None:
             lines = lines.filter(branch_line_q(branch))
         agg = lines.aggregate(debit=Sum("debit"), credit=Sum("credit"))
@@ -849,10 +980,12 @@ def post_treasury_transfer(
     company,
     from_account,
     to_account,
-    amount,
+    amount=None,
     transfer_date,
     amount_fc=None,
     exchange_rate=None,
+    from_amount=None,
+    to_amount=None,
     description="",
     created_by=None,
     confirm_negative_treasury=None,
@@ -860,10 +993,11 @@ def post_treasury_transfer(
     """تحويل بين حسابي خزينة: قيد واحد + تحريك الرصيدين ذريًا.
 
     مدين حساب دليل المستقبِل / دائن حساب دليل المرسِل. الحسابان من
-    الشركة نفسها وبعملة واحدة (الأرصدة بالعملة الأساسية، وتحويل
-    عملة لعملة يحتاج سعر صرف فلا يُخمَّن). نزول المرسِل تحت الصفر
-    يحتاج تأكيد رصيد سالب صريحًا كالصرف تمامًا. قفل الحسابين
-    بترتيب المعرّف يمنع جمود تحويلين متعاكسين متزامنين.
+    الشركة نفسها. تحويل بعملتين مختلفتين مدعوم (بند ٥٠): سعر الصرف
+    إلزامي، والمصدر الأجنبي يُستهلك بسعر دفتره، والفرق بينه وبين سعر
+    التحويل فرق عملة محقق على حسابه. نزول المرسِل تحت الصفر يحتاج
+    تأكيد رصيد سالب صريحًا كالصرف تمامًا. قفل الحسابين بترتيب المعرّف
+    يمنع جمود تحويلين متعاكسين متزامنين.
     """
     transfer = create_treasury_transfer_draft(
         company=company,
@@ -873,6 +1007,8 @@ def post_treasury_transfer(
         transfer_date=transfer_date,
         amount_fc=amount_fc,
         exchange_rate=exchange_rate,
+        from_amount=from_amount,
+        to_amount=to_amount,
         description=description,
         created_by=created_by,
         audit=False,
@@ -884,60 +1020,193 @@ def post_treasury_transfer(
     return posted
 
 
+def _transfer_book_rate(account, as_of):
+    """سعر دفتر الخزينة الأجنبية حتى تاريخ، و(رصيدها الأجنبي).
+
+    سعر الدفتر = القيمة الدفترية ÷ الرصيد الأجنبي — نفس مكوّنات إعادة
+    التقييم (`_fx_book_state`)، فتُستهلك الخزينة بما تحمله في الدفاتر
+    لا بسعر اليوم. `None` حين لا يكون للحساب رصيد أجنبي مُسجَّل (حساب
+    مُموَّل بالعملة الأساسية وحدها): لا سعر دفتر له فلا فرق يُحسب.
+    """
+    fc_balance, book_value = _fx_book_state(account, as_of)
+    if fc_balance <= 0 or book_value <= 0:
+        return None, fc_balance
+    return (book_value / fc_balance).quantize(Decimal("0.000001")), fc_balance
+
+
+def resolve_transfer_legs(
+    *,
+    company,
+    from_account,
+    to_account,
+    amount=None,
+    amount_fc=None,
+    exchange_rate=None,
+    from_amount=None,
+    to_amount=None,
+    transfer_date=None,
+):
+    """أطراف التحويل ومبالغها الأساسية وفرق العملة المحقق (بند ٥٠).
+
+    عملة واحدة: كما كان بالحرف — لا سعر ولا فرق، والطرفان بالمبلغ نفسه.
+
+    عملتان مختلفتان: سعر الصرف إلزامي وأكبر من صفر، ومعناه بعملة الشركة
+    لكل وحدة من الطرف الأجنبي (عملة الوجهة إن كانت أجنبية، وإلا عملة
+    المصدر):
+    • الوجهة بعملة الشركة: المستلم = مبلغ المصدر × السعر.
+    • الوجهة أجنبية والمصدر بعملة الشركة: المستلم = مبلغ المصدر ÷ السعر
+      (لا فرق: الشركة تشتري عملة بما دفعته بالضبط).
+    • عملتان أجنبيتان مختلفتان: المستلم يُدخل بعملته، وقيمته الأساسية
+      بسعر الوجهة.
+    المصدر الأجنبي يُستهلك بسعر دفتره لا بسعر التحويل، والفرق بين قيمة
+    المستلم (سعر التحويل) وقيمة الخارج (سعر الدفتر) فرق عملة محقق على
+    حساب فروق العملة. مصدر بلا رصيد أجنبي مُسجَّل لا سعر دفتر له: يُستهلك
+    بسعر التحويل نفسه فلا فرق — نفس سلوك ما قبل بند ٥٠.
+    """
+    base_currency = company.currency_id
+    from_currency = from_account.currency_id or base_currency
+    to_currency = to_account.currency_id or base_currency
+    same_currency = from_currency == to_currency
+    amount = _money(amount) if amount not in (None, "") else None
+    amount_fc = _money(amount_fc) if amount_fc not in (None, "") else None
+    rate = _money(exchange_rate) if exchange_rate not in (None, "") else None
+    from_native = _money(from_amount) if from_amount not in (None, "") else None
+    to_native = _money(to_amount) if to_amount not in (None, "") else None
+    if same_currency:
+        # تحويل أحد طرفيه بعملة أجنبية: المبلغ الأجنبي وسعر الصرف إلزاميان.
+        # المبلغ الأساسي وحده لا يُقيَّم لاحقًا بسعر الإقفال فيبقى خارج
+        # إعادة التقييم ويصير الفرق بين الدفاتر والرصيد الأجنبي صامتًا.
+        if from_currency != base_currency:
+            # المساران: إنشاء بمسودة تحمل المبلغ الأجنبي (amount_fc)، أو ترحيل
+            # مسودة تحمل طرفيها (from_amount/to_amount). كلاهما يعني المبلغ الأجنبي.
+            if amount_fc is None:
+                amount_fc = from_native if from_native is not None else to_native
+            if amount_fc is None or rate is None:
+                raise ValueError(
+                    "تحويل بعملة أجنبية يحتاج المبلغ الأجنبي وسعر الصرف — المبلغ الأساسي وحده لا يمكن تقييمه."
+                )
+            if amount_fc <= 0 or rate <= 0:
+                raise ValueError("المبلغ الأجنبي وسعر الصرف يجب أن يكونا أكبر من صفر.")
+            expected = (amount_fc * rate).quantize(Decimal("0.01"))
+            if amount is not None and expected != amount:
+                raise ValueError(f"المبلغ الأساسي ({amount}) لا يساوي المبلغ الأجنبي × سعر الصرف ({expected}).")
+            return {
+                "amount": expected,
+                "amount_fc": amount_fc,
+                "exchange_rate": rate.quantize(Decimal("0.000001")),
+                "from_amount": amount_fc,
+                "to_amount": amount_fc,
+                "to_base_amount": expected,
+                "fx_difference": Decimal("0.00"),
+            }
+        if amount_fc is not None or rate is not None:
+            raise ValueError("المبلغ الأجنبي وسعر الصرف للتحويلات التي أحد طرفيها بعملة أجنبية فقط.")
+        if amount is None:
+            amount = from_native if from_native is not None else to_native
+        if amount is None or amount <= 0:
+            raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
+        return {
+            "amount": amount,
+            "amount_fc": None,
+            "exchange_rate": None,
+            "from_amount": amount,
+            "to_amount": amount,
+            "to_base_amount": amount,
+            "fx_difference": Decimal("0.00"),
+        }
+    # ——— عملتان مختلفتان ———
+    if rate is None:
+        raise ValueError("التحويل بين عملتين مختلفتين يحتاج سعر الصرف.")
+    rate = rate.quantize(Decimal("0.000001"))
+    if rate <= 0:
+        raise ValueError("سعر الصرف يجب أن يكون أكبر من صفر.")
+    if from_native is None:
+        from_native = amount_fc if (from_currency != base_currency and amount_fc is not None) else amount
+    if from_native is None or from_native <= 0:
+        raise ValueError("مبلغ الحساب المصدر يجب أن يكون أكبر من صفر.")
+    to_foreign = to_currency != base_currency
+    if to_foreign:
+        if to_native is None:
+            if from_currency == base_currency:
+                to_native = (from_native / rate).quantize(Decimal("0.01"))
+            else:
+                raise ValueError("التحويل بين عملتين أجنبيتين مختلفتين يحتاج مبلغ الحساب المستلم بعملته.")
+        if to_native <= 0:
+            raise ValueError("المبلغ المستلم يجب أن يكون أكبر من صفر.")
+        to_base = (to_native * rate).quantize(Decimal("0.01"))
+    else:
+        expected = (from_native * rate).quantize(Decimal("0.01"))
+        if to_native is None:
+            to_native = expected
+        elif to_native != expected:
+            raise ValueError(f"المبلغ المستلم ({to_native}) لا يساوي مبلغ المصدر × سعر الصرف ({expected}).")
+        to_base = to_native
+    book_rate = None
+    if from_currency != base_currency:
+        book_rate, fc_balance = _transfer_book_rate(from_account, transfer_date)
+        if book_rate is not None and from_native > fc_balance:
+            raise ValueError(
+                f"الرصيد الأجنبي في خزينة «{from_account.name}» لا يكفي: المتاح {fc_balance} والمطلوب {from_native} — "
+                "لا يُسحب أكثر من المتاح."
+            )
+    # لا سعر دفتر مُسجَّل: التحويل نفسه هو التقييم، فلا فرق يُختلق.
+    amount_out = to_base if book_rate is None else (from_native * book_rate).quantize(Decimal("0.01"))
+    return {
+        "amount": amount_out,
+        "amount_fc": from_native if from_currency != base_currency else to_native,
+        "exchange_rate": rate,
+        "from_amount": from_native,
+        "to_amount": to_native,
+        "to_base_amount": to_base,
+        "fx_difference": (to_base - amount_out).quantize(Decimal("0.01")),
+    }
+
+
 def create_treasury_transfer_draft(
     *,
     company,
     from_account,
     to_account,
-    amount,
+    amount=None,
     transfer_date,
     amount_fc=None,
     exchange_rate=None,
+    from_amount=None,
+    to_amount=None,
     description="",
     created_by=None,
     audit=True,
 ) -> TreasuryTransfer:
     """مسودة تحويل بلا قيد ولا تحريك رصيد — عليها يُنشأ طلب
     الاعتماد المالي (TREASURY_TRANSFER) قبل الترحيل."""
-    amount = _money(amount)
     transfer_date = _require_date(transfer_date, "تاريخ التحويل")
-    if amount <= 0:
-        raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     if from_account.pk == to_account.pk:
         raise ValueError("لا يمكن التحويل من الحساب إلى نفسه.")
     for account in (from_account, to_account):
         if account.company_id != company.pk:
             raise ValueError("حساب الخزينة لا ينتمي إلى هذه الشركة.")
-    from_currency = from_account.currency_id or company.currency_id
-    to_currency = to_account.currency_id or company.currency_id
-    if from_currency != to_currency:
-        raise ValueError("التحويل بين حسابين بعملتين مختلفتين غير مدعوم؛ سجّله قبضًا وصرفًا بسعر الصرف.")
-    # تحويل أحد طرفيه بعملة أجنبية: المبلغ الأجنبي وسعر الصرف إلزاميان.
-    # المبلغ الأساسي وحده لا يُقيَّم لاحقًا بسعر الإقفال فيبقى خارج
-    # إعادة التقييم ويصير الفرق بين الدفاتر والرصيد الأجنبي صامتًا.
-    foreign = from_currency != company.currency_id
-    if foreign:
-        if amount_fc in (None, "") or exchange_rate in (None, ""):
-            raise ValueError("تحويل بعملة أجنبية يحتاج المبلغ الأجنبي وسعر الصرف — المبلغ الأساسي وحده لا يمكن تقييمه.")
-        amount_fc = _money(amount_fc)
-        exchange_rate = _money(exchange_rate)
-        if amount_fc <= 0 or exchange_rate <= 0:
-            raise ValueError("المبلغ الأجنبي وسعر الصرف يجب أن يكونا أكبر من صفر.")
-        expected = (amount_fc * exchange_rate).quantize(Decimal("0.01"))
-        if expected != amount:
-            raise ValueError(f"المبلغ الأساسي ({amount}) لا يساوي المبلغ الأجنبي × سعر الصرف ({expected}).")
-    else:
-        if amount_fc not in (None, "") or exchange_rate not in (None, ""):
-            raise ValueError("المبلغ الأجنبي وسعر الصرف للتحويلات التي أحد طرفيها بعملة أجنبية فقط.")
-        amount_fc = None
-        exchange_rate = None
-    draft = TreasuryTransfer.objects.create(
+    legs = resolve_transfer_legs(
         company=company,
         from_account=from_account,
         to_account=to_account,
         amount=amount,
         amount_fc=amount_fc,
         exchange_rate=exchange_rate,
+        from_amount=from_amount,
+        to_amount=to_amount,
+        transfer_date=transfer_date,
+    )
+    draft = TreasuryTransfer.objects.create(
+        company=company,
+        from_account=from_account,
+        to_account=to_account,
+        amount=legs["amount"],
+        amount_fc=legs["amount_fc"],
+        exchange_rate=legs["exchange_rate"],
+        from_amount=legs["from_amount"],
+        to_amount=legs["to_amount"],
+        to_base_amount=legs["to_base_amount"],
+        fx_difference=legs["fx_difference"],
         transfer_date=transfer_date,
         description=description or "",
         status=TreasuryTransfer.Status.DRAFT,
@@ -962,11 +1231,78 @@ def post_existing_treasury_transfer(transfer, *, created_by=None, confirm_negati
     return posted
 
 
+def _transfer_entry_lines(sender, receiver, amount, to_base_amount, fx_difference, company):
+    """أسطر قيد التحويل بين خزينتين.
+
+    مدين المستقبِل بقيمة ما استلمه بعملة الشركة، ودائن المرسِل بقيمة ما خرج
+    من دفتره. عملتان مختلفتان: القيمتان تختلفان بمقدار الفرق بين سعر التحويل
+    وسعر الدفتر، وهذا الفرق فرق عملة محقق يُقيَّد على حساب فروق العملة
+    (ربحًا 4710 أو خسارة 5710 حسب الربط) — لا إيراد ولا مصروف تشغيلي.
+    """
+    lines = [
+        # كل سطر على فرع حسابه: التحويل بين فرعين لا يُسند كله
+        # لفرع المرسِل في تقارير الفروع.
+        {"account": receiver.account, "debit": to_base_amount, "credit": Decimal("0"), "branch": receiver.branch},
+        {"account": sender.account, "debit": Decimal("0"), "credit": amount, "branch": sender.branch},
+    ]
+    if fx_difference:
+        from accounting.services import linked_account
+
+        if fx_difference > 0:
+            lines.append(
+                {
+                    "account": linked_account(company, "realized_fx_gain_account"),
+                    "debit": Decimal("0"),
+                    "credit": fx_difference,
+                    "branch": sender.branch,
+                }
+            )
+        else:
+            lines.append(
+                {
+                    "account": linked_account(company, "realized_fx_loss_account"),
+                    "debit": abs(fx_difference),
+                    "credit": Decimal("0"),
+                    "branch": sender.branch,
+                }
+            )
+    return lines
+
+
 def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, created_by=None) -> TreasuryTransfer:
     company = transfer.company
-    amount = transfer.amount
-    transfer_date = transfer.transfer_date
+    transfer_date = assert_not_future(transfer.transfer_date, label="تاريخ تحويل الخزينة", today=clock_today())
     description = transfer.description
+    # الأطراف والمبالغ الأساسية وفرق العملة تُحسب عند الترحيل لا في المسودة:
+    # سعر دفتر المصدر الأجنبي يتحرك بإعادة التقييم بين المسودة والترحيل،
+    # فحسابه وقت القيد هو الصحيح. نفس مدخلات المسودة محفوظة عليها.
+    legs = resolve_transfer_legs(
+        company=company,
+        from_account=transfer.from_account,
+        to_account=transfer.to_account,
+        # المسودة المحفوظة مباشرة (بلا الخدمة) قد تحمل المبلغ الأساسي وحده —
+        # فيبقى مقبولًا كما كان، والمسودة الجديدة تحمل طرفيها بعملتيهما.
+        amount=transfer.amount,
+        amount_fc=transfer.amount_fc,
+        from_amount=transfer.from_amount,
+        to_amount=transfer.to_amount,
+        exchange_rate=transfer.exchange_rate,
+        transfer_date=transfer_date,
+    )
+    amount = legs["amount"]
+    to_base_amount = legs["to_base_amount"]
+    fx_difference = legs["fx_difference"]
+    if (
+        legs["amount"] != transfer.amount
+        or transfer.to_base_amount != to_base_amount
+        or transfer.fx_difference != fx_difference
+    ):
+        transfer.amount = legs["amount"]
+        transfer.to_base_amount = to_base_amount
+        transfer.fx_difference = fx_difference
+        transfer.from_amount = legs["from_amount"]
+        transfer.to_amount = legs["to_amount"]
+        transfer.save(update_fields=["amount", "to_base_amount", "fx_difference", "from_amount", "to_amount"])
     # بوابة الاعتماد قبل أي قيد أو تحريك رصيد: طلب مفتوح/مرفوض
     # بلا اعتماد يغطي المبلغ يحظر الترحيل (بلا طلب = لا بوابة،
     # كحركة الخزينة تمامًا).
@@ -987,6 +1323,12 @@ def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, crea
     for account in (sender, receiver):
         if not account.is_active:
             raise ValueError(f"حساب الخزينة «{account.name}» غير نشط.")
+    # طرفا التحويل كلاهما لا يقبلان حركة في يوم مقفول: التحويل يخرج من
+    # صندوق مقفول ويدخل آخر، فكلا الدفترين يتغيّر.
+    from .daily_closing import assert_treasury_day_open
+
+    for account in (sender, receiver):
+        assert_treasury_day_open(account, transfer_date)
 
     confirmed_negative = None
     # رصيد الأستاذ حتى تاريخ التحويل لا الحقل المخزَّن (الذي يشمل حركات
@@ -1021,12 +1363,7 @@ def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, crea
         company=company,
         entry_date=transfer_date,
         description=description or f"تحويل من {sender.name} إلى {receiver.name}",
-        lines=[
-            # كل سطر على فرع حسابه: التحويل بين فرعين لا يُسند كله
-            # لفرع المرسِل في تقارير الفروع.
-            {"account": receiver.account, "debit": amount, "credit": Decimal("0"), "branch": receiver.branch},
-            {"account": sender.account, "debit": Decimal("0"), "credit": amount, "branch": sender.branch},
-        ],
+        lines=_transfer_entry_lines(sender, receiver, amount, to_base_amount, fx_difference, company),
         source_type="treasury_transfer",
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
@@ -1037,7 +1374,7 @@ def _execute_treasury_transfer(transfer, *, confirm_negative_treasury=None, crea
     transfer.save(update_fields=["journal_entry", "status"])
     sender.current_balance -= amount
     sender.save(update_fields=["current_balance"])
-    receiver.current_balance += amount
+    receiver.current_balance += to_base_amount
     receiver.save(update_fields=["current_balance"])
     if confirmed_negative:
         log_action(
@@ -1306,6 +1643,11 @@ def _log_treasury_transfer(transfer, user, action):
             "from_account": transfer.from_account_id,
             "to_account": transfer.to_account_id,
             "transfer_date": str(transfer.transfer_date),
+            "from_amount": str(transfer.from_amount) if transfer.from_amount is not None else None,
+            "to_amount": str(transfer.to_amount) if transfer.to_amount is not None else None,
+            "exchange_rate": str(transfer.exchange_rate) if transfer.exchange_rate is not None else None,
+            "to_base_amount": str(transfer.to_base_amount) if transfer.to_base_amount is not None else None,
+            "fx_difference": str(transfer.fx_difference),
         },
     )
 
@@ -1352,17 +1694,23 @@ def weekly_negative_treasury_report(company, *, days=7, end=None, branch=None) -
     حركة بلا فرع معروف لا تظهر إلا في تقرير الشركة كلها (None).
     """
 
-    from django.utils import timezone
-
     from audit.models import AuditLog
 
     end = end or timezone.now()
     start = end - datetime.timedelta(days=days)
+    # بند ٢١٣: التقرير عن الحركات التي وقعت في الأسبوع، لا عن التأكيدات التي
+    # سُجّلت فيه. نافذة السجل تُوسَّع (تأكيد متأخر لحركة داخل الأسبوع) ثم
+    # يُرشَّح كل سطر بتاريخ الحركة نفسه.
+    scan_start = start - datetime.timedelta(days=30)
+    # حدود النافذة بالتاريخ المحلي لا UTC: بين منتصف الليل المحلي وتوقيت
+    # UTC يعطي end.date() يوم الأمس، فتُستبعد حركات «اليوم» من التقرير.
+    window_from = timezone.localtime(start).date().isoformat()
+    window_to = timezone.localtime(end).date().isoformat()
     logs = (
         AuditLog.objects.filter(
             company=company,
             action="confirm_negative_treasury",
-            created_at__gte=start,
+            created_at__gte=scan_start,
             created_at__lte=end,
         )
         .select_related("user")
@@ -1385,6 +1733,13 @@ def weekly_negative_treasury_report(company, *, days=7, end=None, branch=None) -
         for warning in (log.details or {}).get("warnings", []):
             branch_ids = _negative_log_branch_ids(log, warning)
             if branch is not None and branch.pk not in branch_ids:
+                continue
+            entry_date = warning.get("entry_date")
+            if entry_date:
+                if not (window_from <= str(entry_date) <= window_to):
+                    continue
+            elif not (window_from <= local_date(log.created_at).isoformat() <= window_to):
+                # سجل قديم بلا تاريخ حركة محفوظ: يُحكم بوقت التأكيد كما كان.
                 continue
             rows.append(
                 {
@@ -1454,7 +1809,7 @@ def preview_treasury_fx(
         "exchange_rate": str(rate),
         "currency_code": currency.code,
         "kind": kind,
-        "transaction_date": str(transaction_date or timezone.localdate()),
+        "transaction_date": str(transaction_date or clock_today()),
         "balance_before": str(balance_before),
         "balance_after": str(balance_after),
         "negative_warning": balance_after < 0,
@@ -1493,6 +1848,7 @@ def create_treasury_fx(
     description="",
     counterpart_account,
     created_by=None,
+    counterpart_book_amount=None,
 ):
     """ينشئ مسودة حركة بعملة أجنبية — لا حركة خزينة ولا قيد قبل الترحيل."""
     from .models import TreasuryFxTransaction
@@ -1513,6 +1869,16 @@ def create_treasury_fx(
         raise ValueError("الحساب المقابل لا ينتمي إلى هذه الشركة.")
     if kind not in (TreasuryTransaction.Kind.RECEIPT, TreasuryTransaction.Kind.PAYMENT):
         raise ValueError("نوع الحركة غير صحيح.")
+    # ب-2: القيمة الدفترية للمقابل لقبض يُقفل ذمة أجنبية فقط — على
+    # الصرف الفرق المحقق يُقاس من سعر دفتر الخزينة (بند ٥٠) فلا معنى لها.
+    if counterpart_book_amount not in (None, ""):
+        if kind != TreasuryTransaction.Kind.RECEIPT:
+            raise ValueError("القيمة الدفترية للطرف المقابل تُدخل على القبض فقط — فرق الصرف يُقاس من سعر دفتر الخزينة.")
+        counterpart_book_amount = _money(counterpart_book_amount)
+        if counterpart_book_amount <= 0:
+            raise ValueError("القيمة الدفترية للطرف المقابل يجب أن تكون أكبر من صفر.")
+    else:
+        counterpart_book_amount = None
     transaction_date = _require_date(transaction_date, "تاريخ الحركة")
     doc = TreasuryFxTransaction.objects.create(
         company=company,
@@ -1525,6 +1891,7 @@ def create_treasury_fx(
         transaction_date=transaction_date,
         description=description,
         counterpart_account=counterpart_account,
+        counterpart_book_amount=counterpart_book_amount,
         created_by=created_by,
     )
     _log_treasury_fx(doc, created_by, "create")
@@ -1533,7 +1900,16 @@ def create_treasury_fx(
 
 @transaction.atomic
 def post_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None):
-    """ترحيل مسودة بعملة أجنبية: حركة خزينة بالمبلغ الأساسي وقيدها."""
+    """ترحيل مسودة بعملة أجنبية: حركة خزينة بالمبلغ الأساسي وقيدها.
+
+    فرق العملة المحقق يُقيَّد عند الصرف لأن الخزينة تُستهلك بسعر دفترها
+    لا بسعر اليوم (بند ٥٠)، وعند القبض الذي يُقفل ذمة أجنبية (ب-2) إذا
+    أُدخلت قيمة الذمة الدفترية على المستند: المقابل يُقفل بها والفرق
+    عن المبلغ الأساسي ربح/خسارة محققة. قبض بلا قيمة دفترية (لا ذمة
+    مقفلة) يبقى مدين الخزينة = دائن الطرف = المبلغ الأساسي. فروق الذمم
+    المتتبَّعة بفاتورة تُعالَج أيضًا في مسار الفاتورة والسداد
+    (`currency.services`).
+    """
     from .models import TreasuryFxTransaction
 
     doc = (
@@ -1541,15 +1917,69 @@ def post_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None):
     )
     if doc.status != TreasuryFxTransaction.Status.DRAFT:
         raise ValueError("لا يُرحَّل إلا مستند مسودة.")
+    amount = doc.base_amount
+    counterpart_lines = None
+    if doc.kind == TreasuryTransaction.Kind.PAYMENT:
+        # بند ٥٠: الصرف من خزينة أجنبية يستهلك القيمة الدفترية بسعر الدفتر
+        # لا بسعر الصرف، والفرق بينهما فرق عملة محقق يُقيَّد الآن على ربط
+        # «أرباح/خسائر فروق عملة محققة» — وإلا بقي الربح المحقق ممحوًا في
+        # القيمة الدفترية وضخّم الفرق غير المحقق.
+        fc_balance, book_value = _fx_book_state(doc.treasury_account, doc.transaction_date)
+        if fc_balance <= 0:
+            raise ValueError("لا رصيد أجنبي في الخزينة قبل هذا الصرف — لا يمكن تحديد سعر الدفتر.")
+        book_rate = (book_value / fc_balance).quantize(Decimal("0.000001"))
+        book_amount = (doc.amount_fc * book_rate).quantize(Decimal("0.01"))
+        difference = _money(doc.base_amount - book_amount)
+        if difference != 0:
+            from accounting.services import linked_account
+
+            field = "realized_fx_gain_account" if difference > 0 else "realized_fx_loss_account"
+            fx_account = linked_account(doc.company, field)
+            counterpart_lines = [
+                {"account": doc.counterpart_account, "debit": doc.base_amount, "credit": Decimal("0")},
+                {
+                    "account": fx_account,
+                    "debit": Decimal("0") if difference > 0 else abs(difference),
+                    "credit": abs(difference) if difference > 0 else Decimal("0"),
+                },
+            ]
+            amount = book_amount
+    if doc.kind == TreasuryTransaction.Kind.RECEIPT and doc.counterpart_book_amount is not None:
+        # ب-2: قبض 1,000$ بسعر 46 يُقفل ذمة دفتريتها 45,000: مدين
+        # الخزينة 46,000 / دائن الذمة 45,000 / دائن ربح محقق 1,000.
+        # بلا هذا كان الفرق يُدفن في الذمة فتبقى دائنة 1,000 للأبد.
+        book_amount = _money(doc.counterpart_book_amount)
+        difference = _money(doc.base_amount - book_amount)
+        if difference != 0:
+            from accounting.services import linked_account
+
+            field = "realized_fx_gain_account" if difference > 0 else "realized_fx_loss_account"
+            fx_account = linked_account(doc.company, field)
+            counterpart_lines = [
+                {"account": doc.counterpart_account, "debit": Decimal("0"), "credit": book_amount},
+                {
+                    "account": fx_account,
+                    "debit": Decimal("0") if difference > 0 else abs(difference),
+                    "credit": abs(difference) if difference > 0 else Decimal("0"),
+                },
+            ]
+    # TRE-2: لا سحب أجنبي يفوق المتاح — رصيد سالب خطأ مستخدم لا فرق تقييم.
+    fc_available, _book = _fx_book_state(doc.treasury_account, doc.transaction_date)
+    if doc.kind == TreasuryTransaction.Kind.PAYMENT and doc.amount_fc > fc_available:
+        raise ValueError(
+            f"الرصيد الأجنبي في خزينة «{doc.treasury_account.name}» بعملة {doc.currency.code} لا يكفي: "
+            f"المتاح {fc_available} والمطلوب {doc.amount_fc} — لا يُسحب أكثر من المتاح."
+        )
     txn = post_treasury_transaction(
         company=doc.company,
         treasury_account=doc.treasury_account,
         kind=doc.kind,
-        amount=doc.base_amount,
+        amount=amount,
         transaction_date=doc.transaction_date,
         description=doc.description
         or f"{doc.get_kind_display()} {doc.amount_fc} {doc.currency.code} بسعر {doc.exchange_rate}",
         counterpart_account=doc.counterpart_account,
+        counterpart_lines=counterpart_lines,
         created_by=created_by or doc.created_by,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=doc.treasury_account.branch,
@@ -1576,14 +2006,28 @@ def reverse_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None)
         if doc.kind == TreasuryTransaction.Kind.RECEIPT
         else TreasuryTransaction.Kind.RECEIPT
     )
+    # العكس مرآة القيد الأصلي كاملًا: سطور المقابل (بما فيها فرق العملة
+    # المحقق قبضًا ب-2 أو صرفًا بند ٥٠) تنعكس مدينًا/دائنًا، لا سطر
+    # مقابل واحد بالمبلغ — وإلا بقي الربح/الخسارة المحققة بعد العكس.
+    counterpart_lines = None
+    original_entry = doc.treasury_transaction.journal_entry if doc.treasury_transaction_id else None
+    if original_entry is not None:
+        mirror = [
+            {"account": line.account, "debit": line.credit, "credit": line.debit}
+            for line in original_entry.lines.select_related("account")
+            if line.account_id != doc.treasury_account.account_id
+        ]
+        if len(mirror) > 1:
+            counterpart_lines = mirror
     txn = post_treasury_transaction(
         company=doc.company,
         treasury_account=doc.treasury_account,
         kind=opposite,
-        amount=doc.base_amount,
-        transaction_date=timezone.localdate(),
+        amount=_fx_book_amount(doc),
+        transaction_date=clock_today(),
         description=f"عكس {doc.get_kind_display()} بعملة أجنبية — {doc.description}"[:500],
         counterpart_account=doc.counterpart_account,
+        counterpart_lines=counterpart_lines,
         created_by=created_by or doc.created_by,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=doc.treasury_account.branch,
@@ -1631,6 +2075,111 @@ def _fx_adjustment_active_as_of(row, flips, as_of):
     if row.entry_id is None:
         return True
     return entry_active_as_of(row.entry_id, flips, as_of, row.entry.status)
+
+
+def _fx_cross_transfers(account, as_of):
+    """تحويلات بعملتين مختلفتين مسّت الخزينة وفعّالة في التاريخ (بند ٥٠).
+
+    التحويل بين عملتين كان ممنوعًا، فلا مستندات قديمة تُغيّر حسابها. تحويل
+    العملة الواحدة يبقى خارج مكوّنات التقييم كما كان (يُعرض في الجزء غير
+    المُعاد تقييمه)، فلا يتغيّر سلوك مستندات موجودة.
+    """
+    base_currency_id = account.company.currency_id
+    if not account.currency_id or account.currency_id == base_currency_id:
+        return []
+    qs = (
+        TreasuryTransfer.objects.filter(company_id=account.company_id, transfer_date__lte=as_of)
+        .filter(Q(from_account=account) | Q(to_account=account))
+        .exclude(status=TreasuryTransfer.Status.DRAFT)
+        .select_related("from_account", "to_account", "journal_entry", "reversal_entry")
+    )
+    rows = []
+    for transfer in qs:
+        if transfer.from_account.currency_id == transfer.to_account.currency_id:
+            continue
+        if transfer.journal_entry_id is None:
+            continue
+        # عكس بعد التاريخ لا يُسقط المستند من ماضيه: كان فعّالًا في as_of.
+        if transfer.status == TreasuryTransfer.Status.REVERSED:
+            reversal = transfer.reversal_entry
+            if reversal is None or reversal.entry_date <= as_of:
+                continue
+        rows.append(transfer)
+    return rows
+
+
+def _fx_transfer_position(account, transfer):
+    """(حركة الرصيد الأجنبي، حركة القيمة الدفترية) للخزانة من تحويل بعملتين.
+
+    المستلم: يدخل بعملته ومبلغه الأساسي (سعر التحويل). المرسل: يخرج بعملته
+    وبقيمته الدفترية (سعر الدفتر) — والفرق بينهما هو فرق العملة المحقق الذي
+    رُحّل على حسابه، فمجموع القيمتين لا يساوي صفرًا وهذا هو المقصود.
+    """
+    if transfer.to_account_id == account.pk:
+        return Decimal(transfer.to_amount or 0), Decimal(transfer.to_base_amount or transfer.amount)
+    return -Decimal(transfer.from_amount or 0), -Decimal(transfer.amount)
+
+
+def _fx_book_state(account, as_of):
+    """(الرصيد الأجنبي، القيمة الدفترية) لخزينة حتى تاريخ — مكوّنات التقييم نفسها.
+
+    القيمة الدفترية تُبنى من المستندات الأجنبية الفعّالة (بمبلغ الخزينة
+    المرحّل، وهو ما استُهلك من الدفتر فعلًا) زائد تسويات إعادة التقييم
+    الفعّالة. تُستخدم لمعرفة سعر الدفتر لحظة الصرف (بند ٥٠).
+    """
+    from .models import TreasuryFxRevaluationAdjustment, TreasuryFxTransaction
+
+    docs = list(
+        TreasuryFxTransaction.objects.filter(
+            company=account.company_id, treasury_account=account, transaction_date__lte=as_of
+        )
+        .exclude(status=TreasuryFxTransaction.Status.DRAFT)
+        .select_related("treasury_transaction__journal_entry", "reversal_transaction")
+    )
+    prior_adjustments = list(
+        TreasuryFxRevaluationAdjustment.objects.filter(
+            treasury_account=account, entry__company=account.company_id, entry__entry_date__lte=as_of
+        )
+        .exclude(entry__status=JournalEntry.Status.DRAFT)
+        .select_related("entry")
+    )
+    flips = journal_reversal_flips(
+        [doc.treasury_transaction.journal_entry_id for doc in docs if doc.treasury_transaction_id]
+        + [row.entry_id for row in prior_adjustments]
+    )
+    fc_balance = Decimal("0")
+    book_value = Decimal("0")
+    for doc in docs:
+        if not _fx_document_active_as_of(doc, flips, as_of):
+            continue
+        sign = Decimal("1") if doc.kind == TreasuryTransaction.Kind.RECEIPT else Decimal("-1")
+        fc_balance += sign * doc.amount_fc
+        book_value += sign * _fx_book_amount(doc)
+    for transfer in _fx_cross_transfers(account, as_of):
+        fc_delta, book_delta = _fx_transfer_position(account, transfer)
+        fc_balance += fc_delta
+        book_value += book_delta
+    book_value += sum(
+        (row.amount for row in prior_adjustments if _fx_adjustment_active_as_of(row, flips, as_of)),
+        Decimal("0"),
+    )
+    if account.opening_amount_fc is not None and account.opening_rate is not None:
+        opening_fc = Decimal(account.opening_amount_fc)
+        if opening_fc != 0:
+            fc_balance += opening_fc
+            book_value += (opening_fc * Decimal(account.opening_rate)).quantize(Decimal("0.01"))
+    return fc_balance, book_value
+
+
+def _fx_book_amount(doc):
+    """القيمة الدفترية التي استهلكها/أضافها المستند الأجنبي.
+
+    للقبض: المبلغ الأساسي وقت الشراء. للصرف: المبلغ المرحّل على الخزينة،
+    وهو سعر الدفتر × المبلغ الأجنبي بعد إصلاح بند ٥٠ (بند الفرق المحقق).
+    """
+    if doc.treasury_transaction_id is not None:
+        return _money(doc.treasury_transaction.amount)
+    return _money(doc.base_amount)
 
 
 def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
@@ -1701,6 +2250,26 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
             [doc.treasury_transaction.journal_entry_id for doc in docs if doc.treasury_transaction_id]
             + [row.entry_id for row in prior_adjustments]
         )
+        # TRE-2 (٢): مركز سُوّي بقيد صريح لا يُعلَّم مرة أخرى — صفّ التسوية
+        # يغيّر book_value فيبقى unrevalued_base ظاهرًا بعدها، والعلم كان
+        # سيطلب تسوية ثانية أبدًا.
+        # خامسًا-٣ / fix3-new3: تسوية سابقة لا تصمّت العلم للأبد —
+        # العلم يصمت بمقدار ما سُوّي فقط، فبقية جديدة بعد إعادة فتح
+        # المركز وإغلاقه (بحركات أجنبية أو بالأساسي) تُعلَّم من جديد،
+        # وبتاريخ التقرير وحده لا بتسويات لاحقة له.
+        settled_residual = -sum(
+            (
+                row.amount
+                for row in TreasuryFxRevaluationAdjustment.objects.filter(
+                    treasury_account=account,
+                    entry__source_type="fx_settlement",
+                    entry__status=JournalEntry.Status.POSTED,
+                    entry__reversal_of__isnull=True,
+                    entry__entry_date__lte=as_of,
+                )
+            ),
+            Decimal("0"),
+        )
         fc_balance = Decimal("0")
         book_value = Decimal("0")
         for doc in docs:
@@ -1708,11 +2277,25 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
                 continue
             sign = Decimal("1") if doc.kind == TreasuryTransaction.Kind.RECEIPT else Decimal("-1")
             fc_balance += sign * doc.amount_fc
-            book_value += sign * doc.base_amount
+            book_value += sign * _fx_book_amount(doc)
+        # بند ٥٠: تحويل بعملتين يحرّك رصيد الخزينة الأجنبي وقيمته الدفترية،
+        # فبلا إدخاله في طرفي المقارنة تُقرأ قيمة بلا رصيد أو رصيد بلا قيمة.
+        for transfer in _fx_cross_transfers(account, as_of):
+            fc_delta, book_delta = _fx_transfer_position(account, transfer)
+            fc_balance += fc_delta
+            book_value += book_delta
         book_value += sum(
             (row.amount for row in prior_adjustments if _fx_adjustment_active_as_of(row, flips, as_of)),
             Decimal("0"),
         )
+        # بند ٤٩: الرصيد الافتتاحي بالعملة الأجنبية يدخل طرفي المقارنة
+        # (مبلغًا أجنبيًا وقيمة دفترية بسعر افتتاحه)، فيُعاد تقييمه ويخرج
+        # من الجزء غير المُعاد تقييمه بدل أن يبقى خارجه للأبد.
+        if account.opening_amount_fc is not None and account.opening_rate is not None:
+            opening_fc = Decimal(account.opening_amount_fc)
+            if opening_fc != 0:
+                fc_balance += opening_fc
+                book_value += (opening_fc * Decimal(account.opening_rate)).quantize(Decimal("0.01"))
         ledger_balance = available_balance_as_of(account, as_of)
         unrevalued_base = (ledger_balance - book_value).quantize(Decimal("0.01"))
         # التخطي لا يكون إلا لخزينة فارغة تمامًا. إسقاط الصف بمجرد أن
@@ -1756,6 +2339,10 @@ def unrealized_fx_summary(company, as_of, rate_by_currency=None, branch=None):
                 "difference": str(difference),
                 "ledger_balance": str(ledger_balance),
                 "unrevalued_base": str(unrevalued_base),
+                # TRE-2 (٢): مركز أُغلق (صفر أجنبي) وبقيت قيمة في الأستاذ
+                # لا تدخل طرفي المقارنة. إعادة التقييم تقفل book_value
+                # وحدها؛ هذا العلم يقول للمستخدم إن هناك ما يُسوّى صريحًا.
+                "needs_settlement": fc_balance == 0 and (unrevalued_base - settled_residual) != 0,
             }
         )
         total += difference
@@ -1779,7 +2366,6 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
     مبالغ القيد مع خزائن الفرع الذي يُرحَّل بفرعه.
     """
     summary = unrealized_fx_summary(company, as_of, branch=branch)
-    total = Decimal(summary["total_difference"])
     rows = [row for row in summary["rows"] if Decimal(row["difference"]) != 0]
     # إعادة الضغط على «ترحيل الفرق» كانت تُرحّل الفرق نفسه مرة أخرى:
     # الحساب يقارن القيمة الدفترية الأصلية بسعر الإقفال ولا يرى القيد
@@ -1805,8 +2391,13 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
     # «ترحيل الفرق» في تاريخ سبق ترحيله ينتهي بلا أثر.
     if not rows:
         return summary
-    gain_account = get_or_create_account(company, FX_GAIN_UNREALIZED) if total > 0 else None
-    loss_account = get_or_create_account(company, FX_LOSS_UNREALIZED) if total < 0 else None
+    # بند ٥١: المكسب والخسارة لا يُقاصّان في سطر واحد. كان الإجمالي الصافي
+    # وحده هو ما يُرحَّل على 4720 أو 5720، فخسارة 500 داخل مكسب صافٍ 500
+    # كانت تختفي تمامًا من حساب الخسائر ويظهر الربح 500 بدل 1,000. الآن
+    # يُرحَّل مجمّع المكاسب على 4720 ومجمّع الخسائر على 5720 — والقيد يظل
+    # متوازنًا لأن أسطر الخزائن تحمل الفروق نفسها بالاتجاه المعاكس.
+    gain_total = sum((Decimal(row["difference"]) for row in rows if Decimal(row["difference"]) > 0), Decimal("0"))
+    loss_total = sum((-Decimal(row["difference"]) for row in rows if Decimal(row["difference"]) < 0), Decimal("0"))
     lines = []
     for row in rows:
         difference = Decimal(row["difference"])
@@ -1815,10 +2406,22 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
             lines.append({"account": account.account, "debit": difference, "credit": Decimal("0")})
         else:
             lines.append({"account": account.account, "debit": Decimal("0"), "credit": -difference})
-    if total > 0:
-        lines.append({"account": gain_account, "debit": Decimal("0"), "credit": total})
-    elif total < 0:
-        lines.append({"account": loss_account, "debit": -total, "credit": Decimal("0")})
+    if gain_total > 0:
+        lines.append(
+            {
+                "account": get_or_create_account(company, FX_GAIN_UNREALIZED),
+                "debit": Decimal("0"),
+                "credit": gain_total,
+            }
+        )
+    if loss_total > 0:
+        lines.append(
+            {
+                "account": get_or_create_account(company, FX_LOSS_UNREALIZED),
+                "debit": loss_total,
+                "credit": Decimal("0"),
+            }
+        )
     entry = post_journal(
         company=company,
         entry_date=as_of,
@@ -1852,3 +2455,144 @@ def post_unrealized_fx(company, as_of, *, user=None, branch=None):
         details={"total_difference": summary["total_difference"], "as_of": str(as_of)},
     )
     return summary
+
+
+@transaction.atomic
+def settle_closed_fx_position(company, treasury_account, *, reason, as_of=None, user=None, dry_run=False):
+    """TRE-2 (٢): تسوية مستقلة لبقية مركز أجنبي أُغلق.
+
+    خزينة أجنبية رصيدها الأجنبي صفر (مركز أُغلق) وبين رصيد الأستاذ
+    وقيمتها الدفترية فرق: هذا الجزء لا يحمل مبلغًا أجنبيًا محفوظًا، فلا
+    تدخله إعادة التقييم في طرفي المقارنة ويبقى في الأستاذ أبدًا
+    (`unrevalued_base`). إعادة التقييم تقفل `book_value` وحدها؛ هذه
+    الدالة تقفل الجزء الآخر على فروق العملة المحققة بسبب مكتوب.
+
+    لا تُنادى تلقائيًا من إعادة التقييم: الترحيل التلقائي يغطي خطأ بيانات
+    بدل أن يظهره. إعادة التقييم تعلّم الحساب (`needs_settlement`)
+    والمستخدم يقرر.
+    """
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("سبب التسوية مطلوب — قيد بلا سبب لا يُراجع لاحقًا.")
+    as_of = _require_date(as_of, "تاريخ التسوية") if as_of else clock_today()
+    if as_of > clock_today():
+        raise ValueError(
+            f"تاريخ التسوية {as_of} في المستقبل — سجّلها بتاريخ إغلاق المركز الفعلي، فالتسوية تقع بتاريخ حدوثها."
+        )
+    account = (
+        TreasuryAccount.objects.select_for_update(of=("self",))
+        .select_related("account", "currency")
+        .filter(pk=treasury_account.pk, company=company)
+        .first()
+    )
+    if account is None:
+        raise ValueError("حساب الخزينة لا يتبع الشركة.")
+    if account.currency_id is None or account.currency_id == company.currency_id:
+        raise ValueError(f"خزينة «{account.name}» بعملة الشركة الأساسية — لا مركز أجنبي يُسوّى.")
+    fc_balance, book_value = _fx_book_state(account, as_of)
+    if fc_balance != 0:
+        raise ValueError(
+            f"خزينة «{account.name}» ({account.currency.code}) مركزها لم يُغلق بعد: الرصيد الأجنبي "
+            f"{fc_balance} بتاريخ {as_of} — التسوية للمركز المقفول (صفر) وحده."
+        )
+    residual = _money(available_balance_as_of(account, as_of) - book_value)
+    # صفّ التعديل يغيّر book_value بالمقدار نفسه، فيبقى `unrevalued_base`
+    # ظاهرًا بعد التسوية — ولهذا تُحرس التسوية بالقيود السابقة لا
+    # بالبقية وحدها: تُخصم التسويات السابقة من البقية الكلية أدناه،
+    # وإلا رحّل تشغيل ثانٍ قيدًا ثانيًا للبقية نفسها.
+    from .models import TreasuryFxRevaluationAdjustment
+
+    # خامسًا-٣: الحارس لكل إغلاق لا مرة واحدة للأبد. صف التسوية يبقي
+    # البقية ظاهرة في unrevalued_base (يغيّر book_value بمقدارها)،
+    # فالبقية الجديدة وحدها = البقية الكلية ناقص ما سُوّي قبلًا
+    # (مجموع بواقي التسويات السابقة = سالب مجموع صفوف تعديلها).
+    # مركز أُعيد فتحه وأُغلق ببقية 700 بعد تسوية سابقة يُسوّى بـ700
+    # فقط، وتشغيل ثانٍ بلا بقية جديدة يُرفض.
+    prior_settlements = list(
+        TreasuryFxRevaluationAdjustment.objects.filter(
+            treasury_account=account,
+            entry__company=company,
+            entry__source_type="fx_settlement",
+            entry__status=JournalEntry.Status.POSTED,
+            entry__reversal_of__isnull=True,
+            entry__entry_date__lte=as_of,
+        ).select_related("entry")
+    )
+    # fix3-new3 بالمقدار لا بوجود حركة أجنبية لاحقة: مركز أُعيد فتحه
+    # وأُغلق ببقية جديدة يُسوّى بالبقية الجديدة وحدها (ولو نشأت من
+    # حركة بالأساسي أو في يوم التسوية نفسه)، وتشغيل ثانٍ بلا بقية
+    # جديدة يُرفض فلا تتكرر البقية مرتين.
+    settled_residual = -sum((row.amount for row in prior_settlements), Decimal("0"))
+    residual = _money(residual - settled_residual)
+    if residual == 0 and not dry_run:
+        previous = prior_settlements[-1] if prior_settlements else None
+        raise ValueError(
+            f"مركز خزينة «{account.name}» ({account.currency.code}) سُوّي بالفعل"
+            + (f" في القيد {previous.entry.number}" if previous else "")
+            + " ولا بقية جديدة بعد آخر إغلاق — اعكس قيد التسوية أولًا إن أردت إعادة التسوية، وإلا تكررت البقية مرتين."
+        )
+    amount = abs(residual)
+    # المركز أُغلق فالفرق محقق: يُقيَّد على أرباح/خسائر فروق العملة المحققة.
+    # رصيد أستاذ أقل من الدفتري (بقية سالبة) يعني قيمة ناقصة تُضاف: مدين
+    # الخزينة / دائن الأرباح. وأكثر منه يعني قيمة زائدة تُشطب: مدين الخسائر.
+    field = "realized_fx_gain_account" if residual < 0 else "realized_fx_loss_account"
+    from accounting.services import linked_account
+
+    fx_account = linked_account(company, field)
+    lines = [
+        {
+            "account": account.account,
+            "debit": amount if residual < 0 else Decimal("0"),
+            "credit": Decimal("0") if residual < 0 else amount,
+        },
+        {
+            "account": fx_account,
+            "debit": Decimal("0") if residual < 0 else amount,
+            "credit": amount if residual < 0 else Decimal("0"),
+        },
+    ]
+    result = {
+        "treasury_account_id": account.pk,
+        "treasury_account": account.name,
+        "currency": account.currency.code,
+        "as_of": str(as_of),
+        "unrevalued_base": str(residual),
+        "amount": str(amount),
+        "realized_fx_account": fx_account.code,
+        "reason": reason,
+    }
+    if dry_run:
+        return {**result, "posted": False}
+    entry = post_journal(
+        company=company,
+        entry_date=as_of,
+        description=(f"تسوية مركز أجنبي مقفول — {account.name} ({account.currency.code}) {amount}: {reason}"),
+        lines=lines,
+        source_type="fx_settlement",
+        created_by=user,
+        branch=account.branch,
+    )
+    # الرصيد التشغيلي يتحرك مع الدليل مثل إعادة التقييم: قيد على حساب
+    # الخزينة وحده كان يترك شاشة المطابقة على فرق دائم لا يُغلق.
+    account.current_balance -= residual
+    account.save(update_fields=["current_balance"])
+    # صفّ التعديل هو مصدر `available_balance_as_of` التاريخي: بلا كتابته
+    # يتحرك الرصيد التشغيلي وحده ويبقى «المتاح حتى تاريخ» قبل التسوية
+    # غلطًا بمقدار البقية. نفس ما يفعله post_unrealized_fx.
+    TreasuryFxRevaluationAdjustment.objects.create(entry=entry, treasury_account=account, amount=-residual)
+    log_action(
+        user=user,
+        company=company,
+        action="post",
+        resource_type="treasury_fx_settlement",
+        object_id=entry.pk,
+        label=f"تسوية مركز أجنبي مقفول — {account.name}",
+        details={
+            "treasury_account_id": account.pk,
+            "currency": account.currency.code,
+            "unrevalued_base": str(residual),
+            "reason": reason,
+            "as_of": str(as_of),
+        },
+    )
+    return {**result, "posted": True, "journal_entry_id": entry.pk, "journal_entry": entry.number}

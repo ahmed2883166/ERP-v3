@@ -68,6 +68,7 @@ class FxInvoiceRevaluationSerializer(CompanyScopedRelatedFieldsMixin, serializer
             "invoice_kind",
             "sales_invoice",
             "purchase_invoice",
+            "shipment",
             "invoice_number",
             "as_of_date",
             "rate",
@@ -86,5 +87,7 @@ class FxInvoiceRevaluationSerializer(CompanyScopedRelatedFieldsMixin, serializer
         read_only_fields = fields
 
     def get_invoice_number(self, obj):
+        if obj.shipment_id:
+            return obj.shipment.display_number
         inv = obj.sales_invoice or obj.purchase_invoice
         return inv.number if inv else None

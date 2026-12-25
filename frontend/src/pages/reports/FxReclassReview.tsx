@@ -1,16 +1,19 @@
 // مراجعة قيود إعادة تصنيف فروق العملة القديمة بلا رابط مستند.
 // قراءة فقط؛ العكس يدوي من اليومية بعد مراجعة المستند الأصلي.
 import { useState } from "react";
+import { DetailLine, WideTableToggle, useWideTable } from "../../components/WideTable";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import {
   Card,
+  DataTable,
   ErrorBox,
   Loading,
   PageHeader,
   StatusBadge,
   useLoad,
   type BadgeTone,
+  type DataTableColumn,
 } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
@@ -96,6 +99,57 @@ export function FxReclassReviewPage() {
         ) / 100
       ).toFixed(2)
     : "0.00";
+  // نفس الأعمدة الثمانية وبنفس الترتيب، عبر الجدول الموحّد DataTable.
+  const { wide, toggle } = useWideTable();
+  const allColumns: DataTableColumn<FxReclassReviewRow>[] = [
+    {
+      key: "number",
+      header: "الرقم",
+      className: "nowrap",
+      width: "6.5rem",
+      render: (row) => row.number,
+    },
+    {
+      key: "entry_date",
+      header: "التاريخ",
+      date: true,
+      render: (row) => fmtDateDMY(row.entry_date),
+    },
+    { key: "description", header: "البيان", text: true, render: (row) => row.description },
+    {
+      key: "status",
+      header: "الحالة",
+      width: "9rem",
+      render: (row) => (
+        <StatusBadge tone={statusTone(row.status)} dot>
+          {statusLabel(row.status)}
+        </StatusBadge>
+      ),
+    },
+    {
+      key: "counts_in_balances",
+      header: "في الميزان؟",
+      width: "6rem",
+      render: (row) => (row.counts_in_balances ? "نعم" : "لا"),
+    },
+    {
+      key: "unrealized_side",
+      header: "جانب 4720/5720",
+      numeric: true,
+      render: (row) => fmtMoney(row.unrealized_side),
+    },
+    {
+      key: "realized_side",
+      header: "جانب 4710/5710",
+      numeric: true,
+      render: (row) => fmtMoney(row.realized_side),
+    },
+    { key: "note", header: "ملاحظة", text: true, render: (row) => row.note },
+  ];
+  // القاعدة: «مين / إمتى / كام» على الشاشة، والوسطاء في سطر تحت السجل.
+  const columns = allColumns.filter((column) =>
+    ["number", "entry_date", "description", "status"].includes(column.key),
+  );
 
   return (
     <div>
@@ -161,44 +215,28 @@ export function FxReclassReviewPage() {
               <p className="muted">لا قيود إعادة تصنيف في هذه الفترة.</p>
             ) : (
               <>
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>الرقم</th>
-                        <th>التاريخ</th>
-                        <th>البيان</th>
-                        <th>الحالة</th>
-                        <th>في الميزان؟</th>
-                        <th className="num">جانب 4720/5720</th>
-                        <th className="num">جانب 4710/5710</th>
-                        <th>ملاحظة</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {report.rows.map((row) => (
-                        <tr key={row.entry_id}>
-                          <td className="nowrap">{row.number}</td>
-                          <td className="nowrap">{fmtDateDMY(row.entry_date)}</td>
-                          <td>{row.description}</td>
-                          <td>
-                            <StatusBadge tone={statusTone(row.status)} dot>
-                              {statusLabel(row.status)}
-                            </StatusBadge>
-                          </td>
-                          <td>{row.counts_in_balances ? "نعم" : "لا"}</td>
-                          <td className="num">
-                            {fmtMoney(row.unrealized_side)}
-                          </td>
-                          <td className="num">
-                            {fmtMoney(row.realized_side)}
-                          </td>
-                          <td>{row.note}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <WideTableToggle wide={wide} onToggle={toggle} />
+                <DataTable
+                  columns={wide ? allColumns : columns}
+                  rows={report.rows}
+                  rowKey={(row) => row.entry_id}
+                  searchable={false}
+                  wrapClassName={wide ? "table-wrap--wide" : undefined}
+                  renderDetailRow={
+                    wide
+                      ? undefined
+                      : (row) => (
+                          <DetailLine
+                            items={[
+                              ["في الميزان؟", row.counts_in_balances ? "نعم" : "لا"],
+                              ["جانب 4720/5720", fmtMoney(row.unrealized_side)],
+                              ["جانب 4710/5710", fmtMoney(row.realized_side)],
+                              ["ملاحظة", row.note || "—"],
+                            ]}
+                          />
+                        )
+                  }
+                />
               </>
             )}
           </>

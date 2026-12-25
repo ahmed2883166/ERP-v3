@@ -38,7 +38,9 @@ class LineDiscountTotalTests(TestCase):
                 "branch": self.branch.pk,
                 "customer": self.customer.pk,
                 "invoice_date": str(datetime.date.today()),
-                "payment_method": "CASH",
+                # آجلة: الاختبار عن خصم البند لا عن مسار النقد، والفاتورة
+                # النقدية بقت تطلب حساب خزينة صريحًا (تغيير #719).
+                "payment_method": "CREDIT",
                 "discount_total": "20",
                 "lines": [{"product": self.product.pk, "quantity": "5", "price": "100", "discount_amount": "50"}],
             },

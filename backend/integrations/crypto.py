@@ -33,12 +33,12 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from xml.sax.saxutils import escape
 
-from django.utils import timezone
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.x509.oid import NameOID
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 
@@ -554,7 +554,7 @@ def test_qr_payload(invoice, record) -> str:
     signed_xml = stamp_zatca_invoice(xml, key_pem, cert_pem, signed=signed)
     digest = signed["invoice_digest"]
     signature = signed["signature_b64"]
-    issued = datetime.combine(invoice.invoice_date or timezone.localdate(), time.min)
+    issued = datetime.combine(invoice.invoice_date or clock_today(), time.min)
     qr = build_zatca_qr_phase2(
         seller_name=invoice.company.name or "",
         vat_number=record.seller_tax_number or "",

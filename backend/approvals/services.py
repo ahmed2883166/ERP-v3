@@ -15,7 +15,8 @@
 """
 
 import zlib
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from datetime import timedelta
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 
 from django.db import connection, transaction
 from django.utils import timezone
@@ -56,6 +57,11 @@ DISCOUNT_POLICY_AUDIT_FIELDS = (
     "order_max_discount_amount",
     "payment_max_discount_pct",
     "payment_max_discount_amount",
+    "sales_manager_discount_pct",
+    "sales_manager_discount_amount",
+    "line_max_discount_pct",
+    "approval_validity_mode",
+    "approval_validity_hours",
     "is_active",
 )
 
@@ -88,27 +94,218 @@ def _to_cents(value: Decimal) -> Decimal:
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _to_cents_up(value: Decimal) -> Decimal:
+    """تقريب لأعلى: النسبة التي تُقارَن بحد الخصم لا تُبخس أبدًا.
+
+    تقريب نصف-لأعلى كان يخفض 10.004% إلى 10.00% فتمرّ تحت حد 10% — كل
+    مستند يبخس أقل من 0.005%، والقاعدة أن الحد لا يُتجاوز لا أن يُقارَب.
+    """
+    return Decimal(value).quantize(CENT, rounding=ROUND_CEILING)
+
+
 # ------------------------------------------------------------- حساب الخصم
+def discount_percentage(discount, gross) -> Decimal:
+    """نسبة الخصم % بتقريب واحد موحّد: لأعلى، قرشين.
+
+    البوابة في نقطة البيع كانت تقرّب لأقرب قرشين والفاتورة/المرتجع لأعلى،
+    فالسلة الواحدة (15.004%) تُحسب 15.00% عند الكاشير و15.01% عند الاعتماد
+    والمرتجع (L-017). التقريب هنا واحد للجميع: لأعلى، فلا تُخفَّض نسبة
+    تجاوزت الحد ولو بكسر، ولا تُرفض نسبة مساوية له بالضبط.
+    """
+    gross = Decimal(gross or 0)
+    if gross <= 0:
+        return Decimal("0")
+    return (Decimal(discount or 0) / gross * Decimal("100")).quantize(CENT, rounding=ROUND_CEILING)
+
+
+def invoice_max_line_discount_pct(document) -> Decimal:
+    """أعلى نسبة خصم على سطر واحد في المستند.
+
+    سياسة الخصم تُقاس على إجمالي المستند، فخصم كبير على سطر صغير كان يمرّ
+    تحت الحد لأن باقي السطور تكبر المقام. هذا المقياس يُقارن بحد خصم
+    السطر في السياسة مستقلاً عن إجمالي المستند.
+    """
+    best = Decimal("0")
+    for line in document.lines.all():
+        price = getattr(line, "unit_price", None)
+        if price is None:
+            continue
+        gross = (line.quantity or Decimal("0")) * (price or Decimal("0"))
+        if gross <= 0:
+            continue
+        pct = discount_percentage(line.discount_amount or Decimal("0"), gross)
+        if pct > best:
+            best = pct
+    return best
+
+
+# ------------------------------------------------- صلاحية الاعتماد (انتهاء)
+def active_discount_policy(company):
+    """سياسة الخصم المفعّلة للشركة — أو None (بلا حد)."""
+    return DiscountApprovalPolicy.objects.filter(company=company, is_active=True).first()
+
+
+def approval_validity_window(policy, at=None):
+    """نهاية صلاحية اعتماد يُمنح الآن — None = بلا انتهاء.
+
+    SAME_DAY: آخر لحظة في يوم الاعتماد. HOURS: لحظة الاعتماد + ساعات
+    السياسة.
+    """
+    at = at or timezone.now()
+    if policy is None:
+        return None
+    mode = policy.approval_validity_mode
+    if mode == DiscountApprovalPolicy.ValidityMode.SAME_DAY:
+        local = timezone.localtime(at)
+        return local.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    if mode == DiscountApprovalPolicy.ValidityMode.HOURS and policy.approval_validity_hours:
+        return at + timedelta(hours=policy.approval_validity_hours)
+    return None
+
+
+def approval_is_live(request, at=None) -> bool:
+    """اعتماد معتمد وصلاحيته لم تنتهِ بعد."""
+    return request.status == FinancialApprovalRequest.Status.APPROVED and not request.is_expired(at)
+
+
+def invoice_discount_components(invoice):
+    """(إجمالي البنود قبل الخصم، إجمالي الخصم) بعملة الفاتورة — مصدر واحد.
+
+    الإجمالي قبل الخصم = Σ(كمية × سعر البند) + فرق السعر اليدوي، والخصم =
+    Σ خصم البند + خصم المستند + فرق السعر اليدوي. `subtotal` **لا** يصلح
+    أساسًا للإجمالي قبل الخصم: هو بعد خصومات البنود، فإضافة خصم المستند
+    وحده إليه تُسقط خصم البند (بند 10×100 بخصم 100 وخصم مستند 50 كان
+    يُحسب 950 والصحيح 1000). النسبة والإجمالي قبل الخصم يُقرآن من هنا.
+
+    بنود الإضافة/الخصم المرنة خارج الحسابين: ليست قيمة بيع ولا خصمًا على
+    السعر (بند إضافة كان يكبر المقام فيُخفّض النسبة — L-017).
+    """
+    lines = list(invoice.lines.all())
+    line_gross_fc = sum(
+        ((line.quantity or Decimal("0")) * (line.unit_price or Decimal("0")) for line in lines), Decimal("0")
+    )
+    line_discount_fc = sum((line.discount_amount or Decimal("0")) for line in lines)
+    # خصم تعديل السعر اليدوي (نقطة البيع): الفرق عن سعر الكتالوج، لا يظهر
+    # في أي حقل خصم لأن السعر نفسه هو المخفَّض (LM-001).
+    manual_fc = invoice.manual_price_discount or Decimal("0")
+    # بنود الخصم المرنة للعميل خصم فعلي أيضًا (تُطرح من الإجمالي الفرعي في
+    # compute_invoice_totals) — كانت خارج الحساب هنا بينما فحص نقطة البيع
+    # يضمّها، فتختلف نسبة المعاينة عن نسبة الفاتورة لنفس السلة.
+    adjustment_discount_fc = sum(
+        (
+            -adjustment.signed_amount
+            for adjustment in invoice.adjustments.all()
+            if (adjustment.signed_amount or Decimal("0")) < 0
+        ),
+        Decimal("0"),
+    )
+    gross_fc = line_gross_fc + manual_fc
+    discount_fc = line_discount_fc + (invoice.discount_total_fc or Decimal("0")) + manual_fc + adjustment_discount_fc
+    return gross_fc, discount_fc
+
+
+def invoice_gross_before_discount(invoice) -> Decimal:
+    """الإجمالي قبل الخصم بالعملة الأساسية — من نفس مكوّنات النسبة."""
+    gross_fc, _discount_fc = invoice_discount_components(invoice)
+    rate = invoice.exchange_rate or Decimal("1")
+    return (gross_fc * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 def sales_invoice_discount(invoice):
     """خصم فاتورة بيع: (نسبة %، مبلغ بالعملة الأساسية).
 
-    الخصم = خصم البنود (discount_amount) + خصم المستند
-    (discount_total). النسبة من إجمالي البنود قبل أي خصم؛ المبلغ
-    بالعملة الأساسية (خصم البنود بعملة الفاتورة يُحوَّل بسعر صرفها).
+    الخصم = خصم البنود (discount_amount) + خصم المستند (discount_total) +
+    فرق السعر اليدوي + بنود الخصم المرن. النسبة من إجمالي البنود قبل أي
+    خصم (بلا بنود الإضافة: الإضافة لا تُخفّف النسبة)، والمبلغ بالعملة
+    الأساسية (خصم البنود بعملة الفاتورة يُحوَّل بسعر صرفها).
     """
+    gross_fc, discount_fc = invoice_discount_components(invoice)
+    # خصم قائمة الأسعار سياسة معتمدة على القائمة نفسها (تُحرَّر بصلاحية
+    # تعديل القوائم وتُدقَّق)، لا خصمًا يدويًا على الفاتورة — يُطرح من
+    # الفحص حتى لا تحتاج كل فاتورة بخصم قائمة فوق الحد اعتمادًا ماليًا.
+    list_discount_fc = getattr(invoice, "price_list_discount_fc", None) or Decimal("0")
+    policy_discount_fc = max(Decimal("0"), discount_fc - list_discount_fc)
+    pct = discount_percentage(policy_discount_fc, gross_fc)
+    rate = invoice.exchange_rate or Decimal("1")
     lines = list(invoice.lines.all())
     line_discount_fc = sum((line.discount_amount or Decimal("0")) for line in lines)
-    header_fc = invoice.discount_total_fc or Decimal("0")
-    gross_fc = (invoice.subtotal_fc or Decimal("0")) + line_discount_fc
-    pct = Decimal("0")
-    if gross_fc > 0:
-        pct = _to_cents((line_discount_fc + header_fc) / gross_fc * Decimal("100"))
-    rate = invoice.exchange_rate or Decimal("1")
-    # بنود الخصم بعملة الفاتورة: تحويلها للأساسي _ضرب_ في السعر، لا
-    # قسمة عليه. القسمة كانت تُظهر خصم 100 دولار بسعر 50 كأنه 2 جنيه،
-    # فيمر خصم كبير تحت حد الاعتماد المالي بلا اعتماد.
-    amount_base = _to_cents((invoice.discount_total or Decimal("0")) + line_discount_fc * rate)
+    manual_fc = invoice.manual_price_discount or Decimal("0")
+    adjustment_discount_fc = sum(
+        (
+            -adjustment.signed_amount
+            for adjustment in invoice.adjustments.all()
+            if (adjustment.signed_amount or Decimal("0")) < 0
+        ),
+        Decimal("0"),
+    )
+    amount_base = _to_cents(
+        (invoice.discount_total or Decimal("0")) + (line_discount_fc + manual_fc + adjustment_discount_fc) * rate
+    )
+    # مبلغ السياسة بعد طرح نصيب قائمة الأسعار (بالعملة الأساسية).
+    list_discount_base = (list_discount_fc * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+    amount_base = max(Decimal("0"), amount_base - list_discount_base)
     return pct, amount_base
+
+
+def sales_return_discount(sales_return):
+    """خصم المرتجع وردّه النقدي: (نسبة %، المبلغ الذي تحكمه سياسة الشركة).
+
+    المرتجع عكس البيع، فحدوده من سياسة خصم فاتورة البيع نفسها بلا إعداد
+    جديد. والمبلغ الذي تحكمه السياسة هو الأكبر بين مبلغ الخصم والرد النقدي:
+    كلاهما مال يخرج من الخزينة أو يقلّل الإيراد بلا بيع جديد يقابله، وكان
+    الرد النقدي وحده (مرتجع بلا أي خصم) يمر بلا اعتماد (M-035).
+    """
+    lines = list(sales_return.lines.all())
+    line_discount = sum((line.discount_amount or Decimal("0")) for line in lines)
+    header = sales_return.discount_total or Decimal("0")
+    gross = (sales_return.subtotal or Decimal("0")) + line_discount
+    pct = discount_percentage(line_discount + header, gross)
+    amount = _to_cents(line_discount + header)
+    refund_cash = _to_cents(sales_return.refund_cash_amount or Decimal("0"))
+    return pct, max(amount, refund_cash)
+
+
+def restaurant_order_discount(order):
+    """خصم طلب المطعم: (نسبة %، مبلغ).
+
+    المطعم لا يخزّن حقل خصم: البند يُباع بأقل من سعر القائمة بسبب مكتوب
+    (``price_override_reason``)، وهذا خصم فعلي كخصم فاتورة البيع تمامًا.
+    المقياس = فرق سعر القائمة عن سعر البيع × الكمية. البند بلا صنف (سطر
+    حر قديم) لا سعر قائمة له، فلا خصم يُقاس عليه ولا يُخترع.
+    """
+    gross = Decimal("0")
+    discount = Decimal("0")
+    for line in order.lines.select_related("menu_item"):
+        if line.menu_item_id is None:
+            continue
+        quantity = line.quantity or Decimal("0")
+        listed = Decimal(line.menu_item.price or 0) * quantity
+        charged = Decimal(line.unit_price or 0) * quantity
+        gross += listed
+        if listed > charged:
+            discount += listed - charged
+    return discount_percentage(discount, gross), _to_cents(discount)
+
+
+def restaurant_order_max_line_discount_pct(order) -> Decimal:
+    """أعلى نسبة خصم على بند واحد في طلب المطعم.
+
+    نفس منطق ``invoice_max_line_discount_pct``: خصم بند واحد كبير لا
+    يمرّ لأن باقي البنود تكبر المقام. حدود الخصم للسطر هي حدود البيع.
+    """
+    best = Decimal("0")
+    for line in order.lines.select_related("menu_item"):
+        if line.menu_item_id is None:
+            continue
+        quantity = line.quantity or Decimal("0")
+        listed = Decimal(line.menu_item.price or 0) * quantity
+        charged = Decimal(line.unit_price or 0) * quantity
+        if listed <= 0 or charged >= listed:
+            continue
+        pct = discount_percentage(listed - charged, listed)
+        if pct > best:
+            best = pct
+    return best
 
 
 def _zero_discount(invoice):
@@ -120,6 +317,9 @@ def _zero_discount(invoice):
 
 _DISCOUNT_CALCULATORS = {
     DOC.SALES_INVOICE: sales_invoice_discount,
+    DOC.SALES_RETURN: sales_return_discount,
+    DOC.RESTAURANT_ORDER: restaurant_order_discount,
+    DOC.MANUAL_JOURNAL: _zero_discount,
     DOC.PURCHASE_INVOICE: _zero_discount,
     DOC.PURCHASE_ORDER: _zero_discount,
     DOC.SUPPLIER_PAYMENT: _zero_discount,
@@ -133,15 +333,60 @@ _DISCOUNT_CALCULATORS = {
 def resolve_document(company, doc_type: str, document_id: int):
     """المستند + لقطته + المبلغ المطلوب + خصمه — ValueError إن لم يوجد
     أو لم ينتمِ إلى الشركة."""
+    from accounting.models import JournalEntry
     from assets.models import Asset
     from purchasing.models import (
         PurchaseInvoice,
         PurchaseOrder,
         SupplierPayment,
     )
-    from retail.models import SalesInvoice
+    from retail.models import SalesInvoice, SalesReturn
     from treasury.models import TreasuryTransaction, TreasuryTransfer
 
+    if doc_type == DOC.OWNER_CLAIM_SETTLEMENT:
+        # المطالبة المستحقة للشركة المشحون لها: الشطب وصرف التسوية يمرّان
+        # ببوابة اعتماد إلزامية فوق الحد، فالمبلغ المحلول هو مبلغ المطالبة.
+        from logistics.models import InsuranceRelease, OwnerAdvance, OwnerClaim
+
+        doc = OwnerClaim.objects.filter(company=company, pk=document_id).select_related("owner").first()
+        if doc is None:
+            raise ValueError("المطالبة غير موجودة.")
+        snapshot = {
+            "number": getattr(doc, "number", "") or f"مطالبة #{doc.pk}",
+            "owner": doc.owner.name if doc.owner_id else None,
+            "kind": doc.get_kind_display(),
+            "amount": str(doc.amount),
+            "amount_applied": str(doc.amount_applied),
+            "status": doc.status,
+            "claim_date": str(doc.claim_date),
+        }
+        return doc, snapshot, doc.amount, Decimal("0"), Decimal("0")
+    if doc_type == DOC.INSURANCE_RELEASE:
+        from logistics.models import InsuranceRelease
+
+        doc = InsuranceRelease.objects.filter(company=company, pk=document_id).select_related("owner").first()
+        if doc is None:
+            raise ValueError("مستند صرف التأمين غير موجود.")
+        snapshot = {
+            "owner": doc.owner.name if doc.owner_id else None,
+            "amount": str(doc.amount),
+            "release_date": str(doc.release_date),
+            "status": doc.status,
+        }
+        return doc, snapshot, doc.amount, Decimal("0"), Decimal("0")
+    if doc_type == DOC.OWNER_ADVANCE:
+        from logistics.models import OwnerAdvance
+
+        doc = OwnerAdvance.objects.filter(company=company, pk=document_id).select_related("owner").first()
+        if doc is None:
+            raise ValueError("الدفعة المقدمة غير موجودة.")
+        snapshot = {
+            "owner": doc.owner.name if doc.owner_id else None,
+            "amount": str(doc.amount),
+            "advance_date": str(doc.advance_date),
+            "status": doc.status,
+        }
+        return doc, snapshot, doc.amount, Decimal("0"), Decimal("0")
     if doc_type == DOC.SALES_INVOICE:
         doc = (
             SalesInvoice.objects.filter(company=company, pk=document_id)
@@ -152,6 +397,9 @@ def resolve_document(company, doc_type: str, document_id: int):
         if doc is None:
             raise ValueError("فاتورة البيع غير موجودة.")
         pct, amount = sales_invoice_discount(doc)
+        # النسبة المحفوظة على الطلب = الأشد بين نسبة المستند وأعلى نسبة
+        # سطر، وإلا اعتماد يغطي ٥٪ مستند بينما سطر واحد ٤٠٪.
+        pct = max(pct, invoice_max_line_discount_pct(doc))
         snapshot = {
             "number": doc.number,
             "customer": doc.customer.name if doc.customer else None,
@@ -165,6 +413,68 @@ def resolve_document(company, doc_type: str, document_id: int):
             "payment_method": doc.payment_method,
         }
         return doc, snapshot, doc.total, pct, amount
+    if doc_type == DOC.SALES_RETURN:
+        doc = (
+            SalesReturn.objects.filter(company=company, pk=document_id)
+            .select_related("customer")
+            .prefetch_related("lines")
+            .first()
+        )
+        if doc is None:
+            raise ValueError("مرتجع البيع غير موجود.")
+        pct, amount = sales_return_discount(doc)
+        pct = max(pct, invoice_max_line_discount_pct(doc))
+        snapshot = {
+            "number": doc.display_number,
+            "customer": doc.customer.name if doc.customer else None,
+            "return_date": str(doc.return_date),
+            "status": doc.status,
+            "subtotal": str(doc.subtotal),
+            "discount_total": str(doc.discount_total),
+            "discount_pct": str(pct),
+            "refund_cash_amount": str(doc.refund_cash_amount or 0),
+            "tax_total": str(doc.tax_total),
+            "total": str(doc.total),
+        }
+        return doc, snapshot, doc.total, pct, amount
+    if doc_type == DOC.RESTAURANT_ORDER:
+        from restaurant.models import RestaurantOrder
+
+        doc = (
+            RestaurantOrder.objects.filter(company=company, pk=document_id)
+            .select_related("branch")
+            .prefetch_related("lines__menu_item")
+            .first()
+        )
+        if doc is None:
+            raise ValueError("طلب المطعم غير موجود.")
+        pct, amount = restaurant_order_discount(doc)
+        # النسبة المحفوظة على الطلب = الأشد بين نسبة المستند وأعلى نسبة
+        # بند، وإلا اعتماد يغطي ٥٪ مستند بينما بند واحد ٥٠٪.
+        pct = max(pct, restaurant_order_max_line_discount_pct(doc))
+        snapshot = {
+            "number": f"طلب #{doc.pk}",
+            "table_number": doc.table_number,
+            "status": doc.status,
+            "subtotal": str(doc.subtotal),
+            "discount_pct": str(pct),
+            "tax_total": str(doc.tax_total),
+            "total": str(doc.total_amount),
+        }
+        return doc, snapshot, doc.total_amount, pct, amount
+    if doc_type == DOC.MANUAL_JOURNAL:
+        doc = JournalEntry.objects.filter(company=company, pk=document_id).prefetch_related("lines__account").first()
+        if doc is None:
+            raise ValueError("القيد اليدوي غير موجود.")
+        debit_total = sum((line.debit or Decimal("0")) for line in doc.lines.all())
+        snapshot = {
+            "number": doc.display_number,
+            "entry_date": str(doc.entry_date),
+            "description": doc.description,
+            "status": doc.status,
+            "debit_total": str(_to_cents(debit_total)),
+        }
+        return doc, snapshot, _to_cents(debit_total), Decimal("0"), Decimal("0")
     if doc_type == DOC.PURCHASE_INVOICE:
         doc = PurchaseInvoice.objects.filter(company=company, pk=document_id).select_related("supplier").first()
         if doc is None:
@@ -274,18 +584,62 @@ def _branch_sources():
     """(نوع المستند، النموذج، مسار الفرع من المستند) — استيراد مؤجل
     لنماذج المستندات (تجنّب دورات الاستيراد)."""
     from assets.models import Asset
+    from logistics.models import InsuranceRelease, OwnerAdvance, OwnerClaim
+    from accounting.models import JournalEntry
     from purchasing.models import PurchaseInvoice, PurchaseOrder, SupplierPayment
-    from retail.models import SalesInvoice
+    from restaurant.models import RestaurantOrder
+    from retail.models import SalesInvoice, SalesReturn
     from treasury.models import TreasuryTransaction, TreasuryTransfer
 
     return (
         (DOC.SALES_INVOICE, SalesInvoice, "branch"),
+        (DOC.SALES_RETURN, SalesReturn, "branch"),
+        (DOC.RESTAURANT_ORDER, RestaurantOrder, "branch"),
+        (DOC.MANUAL_JOURNAL, JournalEntry, "branch"),
         (DOC.PURCHASE_INVOICE, PurchaseInvoice, "branch"),
         (DOC.PURCHASE_ORDER, PurchaseOrder, "branch"),
         (DOC.SUPPLIER_PAYMENT, SupplierPayment, "branch"),
         (DOC.TREASURY_MOVEMENT, TreasuryTransaction, "treasury_account__branch"),
         (DOC.TREASURY_TRANSFER, TreasuryTransfer, "from_account__branch"),
         (DOC.ASSET_PURCHASE, Asset, "branch"),
+        (DOC.OWNER_CLAIM_SETTLEMENT, OwnerClaim, "branch"),
+        (DOC.INSURANCE_RELEASE, InsuranceRelease, "branch"),
+        (DOC.OWNER_ADVANCE, OwnerAdvance, "branch"),
+    )
+
+
+def assert_branch_scope_for_decision(req, user, doc=None):
+    """L-019: مستند بلا فرع لا يقرّره معتمِد مقيّد بفرع.
+
+    المستند بلا فرع مستند على مستوى الشركة كلها (حركة خزينة على حساب بلا
+    فرع مثلًا)، وكان معتمِد فرع واحد يعتمده أو يرفضه من داخل فرعه — فيُتخذ
+    قرار على مال الشركة كلها بصلاحية فرع. صاحب «كل الفروع» وحده يقرر فيه.
+
+    الحارس هنا في الخدمة لا في العرض وحده: كان في `approvals/views.py`
+    فقط، فأي مسار آخر ينادي الخدمة (أمر إداري، سكربت، إجراء جماعي جديد)
+    يتجاوزه — نفس قاعدة `assert_document_branch` في بقية الموديولات.
+
+    مستند غير موجود لا حكم له هنا: الدالة ترجع بلا اعتراض (كما كان حارس
+    العرض يفعل). مسار الاعتماد يرفضه بعدها بـ«المستند غير موجود» عند حلّ
+    المستند أصلًا، والرفض لا يعتمد مالًا ولا يمرّر شيئًا — فلا معنى لحجب
+    قرار بسبب مستند لا وجود له، وحجب `reject` هنا كان يمنع إغلاق طلب
+    معلّق على مستند محذوف.
+    """
+    from rest_framework.exceptions import PermissionDenied
+
+    from core.permissions import can_view_all_branches
+
+    if doc is None:
+        try:
+            doc, _snapshot, _total, _pct, _amount = resolve_document(req.company, req.doc_type, req.document_id)
+        except ValueError:
+            return
+    if document_branch(doc, req.doc_type) is not None:
+        return
+    if can_view_all_branches(user, req.company):
+        return
+    raise PermissionDenied(
+        "المستند بلا فرع (على مستوى الشركة) — اعتماده يحتاج صلاحية «كل الفروع»؛ اطلب من مدير الشركة قراره."
     )
 
 
@@ -307,35 +661,90 @@ def approval_branch_q(branch):
 
 
 # ------------------------------------------------------------ سياسة الخصم
-def check_discount_policy(company, doc_type: str, discount_pct: Decimal, discount_amount: Decimal):
-    """هل الخصم يتجاوز حد السياسة؟ يعيد (محظور؟، رسالة السبب أو None).
+def _over(value: Decimal, cap) -> bool:
+    return cap is not None and value > cap
 
-    بلا سياسة (أو غير مفعّلة) = بلا حد. تجاوز أيٍّ من الحدين (نسبة أو
-    مبلغ) يحظر — الرسالة تذكر الحد المتجاوَز بالأرقام.
+
+def discount_approval_level(company, doc_type: str, discount_pct: Decimal, discount_amount: Decimal, line_pct=None):
+    """درجة الاعتماد اللازمة: NONE / WITHIN / APPROVER / MANAGER.
+
+    NONE: لا سياسة مفعّلة. WITHIN: داخل الحدود فلا اعتماد. APPROVER: تجاوز
+    حد الاعتماد العادي فيكفي حامل approvals:approve. MANAGER: تجاوز حد
+    المدير الأعلى فلا يعتمده إلا حامل approvals:approve_high.
     """
-    policy = DiscountApprovalPolicy.objects.filter(company=company, is_active=True).first()
+    policy = active_discount_policy(company)
     if policy is None:
-        return False, None
-    max_pct, max_amount = policy.caps_for(doc_type)
+        return "NONE"
     pct = Decimal(discount_pct or 0)
     amount = Decimal(discount_amount or 0)
-    if max_pct is not None and pct > max_pct:
-        return True, (f"نسبة الخصم {pct}% تتجاوز الحد المسموح {max_pct}% — يلزم اعتماد مالي معتمد قبل الترحيل.")
-    if max_amount is not None and amount > max_amount:
-        return True, (f"مبلغ الخصم {amount} يتجاوز الحد المسموح {max_amount} — يلزم اعتماد مالي معتمد قبل الترحيل.")
-    return False, None
+    line = Decimal(line_pct or 0)
+    max_pct, max_amount = policy.caps_for(doc_type)
+    line_cap = policy.line_cap_pct(doc_type)
+    if not (_over(pct, max_pct) or _over(amount, max_amount) or _over(line, line_cap)):
+        return "WITHIN"
+    manager_pct, manager_amount = policy.manager_caps_for(doc_type)
+    if manager_pct is None and manager_amount is None:
+        return "APPROVER"
+    if _over(pct, manager_pct) or _over(amount, manager_amount) or _over(line, manager_pct):
+        return "MANAGER"
+    return "APPROVER"
+
+
+def check_discount_policy(company, doc_type: str, discount_pct: Decimal, discount_amount: Decimal, line_pct=None):
+    """هل الخصم يتجاوز حد السياسة؟ يعيد (محظور؟، رسالة السبب أو None).
+
+    بلا سياسة (أو غير مفعّلة) = بلا حد. تجاوز حد النسبة أو المبلغ أو حد
+    خصم السطر يحظر — الرسالة تذكر الحد المتجاوَز بالأرقام، وتقول هل يكفي
+    اعتماد عادي أم يلزم اعتماد مدير.
+    """
+    policy = active_discount_policy(company)
+    if policy is None:
+        return False, None
+    pct = Decimal(discount_pct or 0)
+    amount = Decimal(discount_amount or 0)
+    line = Decimal(line_pct or 0)
+    max_pct, max_amount = policy.caps_for(doc_type)
+    line_cap = policy.line_cap_pct(doc_type)
+    level = discount_approval_level(company, doc_type, pct, amount, line_pct)
+    if level in ("NONE", "WITHIN"):
+        return False, None
+    if _over(pct, max_pct):
+        reason = f"نسبة الخصم {pct}% تتجاوز الحد المسموح {max_pct}% — يلزم اعتماد مالي معتمد قبل الترحيل."
+    elif _over(amount, max_amount):
+        reason = f"مبلغ الخصم {amount} يتجاوز الحد المسموح {max_amount} — يلزم اعتماد مالي معتمد قبل الترحيل."
+    else:
+        reason = f"خصم السطر {line}% يتجاوز حد خصم السطر {line_cap}% — يلزم اعتماد مالي معتمد قبل الترحيل."
+    if level == "MANAGER":
+        reason += " الخصم فوق حد المدير: لا يعتمده إلا حامل صلاحية «اعتماد فوق حد المدير» (approvals:approve_high)."
+    return True, reason
 
 
 def discount_approval_exists(
-    company, doc_type: str, document_id: int, discount_pct: Decimal, discount_amount: Decimal
+    company,
+    doc_type: str,
+    document_id: int,
+    discount_pct: Decimal,
+    discount_amount: Decimal,
+    *,
+    document_created_by_id=None,
+    at=None,
 ) -> bool:
-    """هل يوجد طلب اعتماد معتمد يغطي هذا الخصم؟ الاعتماد يغطي خصمًا
-    حتى قيمه وقت الطلب؛ زيادة الخصم بعد الاعتماد تحتاج طلبًا جديدًا."""
+    """هل يوجد طلب اعتماد معتمد يغطي هذا الخصم؟
+
+    الاعتماد يغطي خصمًا حتى قيمه وقت الطلب؛ زيادة الخصم بعد الاعتماد
+    تحتاج طلبًا جديدًا. واعتماد **منشئ المستند لنفسه لا يُحتسب** ولو
+    أنشأ الطلب شخص ثالث: maker-checker يسقط لو اعتمد الصانع نفسه
+    (M-035) — كانت الثغرة قائمة لفواتير البيع والشراء وللمرتجع."""
     pct = Decimal(discount_pct or 0)
     amount = Decimal(discount_amount or 0)
     for req in FinancialApprovalRequest.objects.filter(
         company=company, doc_type=doc_type, document_id=document_id, status=FinancialApprovalRequest.Status.APPROVED
     ):
+        if req.is_expired(at):
+            # اعتماد انتهت صلاحيته لا يغطي شيئًا — كأنه لم يكن.
+            continue
+        if document_created_by_id is not None and req.approved_by_id == document_created_by_id:
+            continue
         approved_pct = req.discount_pct or Decimal("0")
         approved_amount = req.discount_amount or Decimal("0")
         if pct <= approved_pct and amount <= approved_amount:
@@ -369,7 +778,9 @@ def lock_document_approvals(company, doc_type: str, document_id: int) -> None:
         cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
 
 
-def enforce_approval_gate(company, doc_type: str, document_id: int, amount, label: str = "") -> None:
+def enforce_approval_gate(
+    company, doc_type: str, document_id: int, amount, label: str = "", *, document_created_by_id=None
+) -> None:
     """بوابة التنفيذ العامة: إن وُجد طلب اعتماد مالي على المستند فلا
     يُنفَّذ (ترحيل/اعتماد/صرف/اقتناء) قبل اعتماده.
 
@@ -381,6 +792,9 @@ def enforce_approval_gate(company, doc_type: str, document_id: int, amount, labe
       أقل من مبلغ المستند (زاد بعد الاعتماد) أو طلب مرفوض بلا
       اعتماد يغطي يحظر.
     """
+    # document_created_by_id: منشئ المستند — تمريره يعني أن اعتماد المنشئ
+    # لنفسه لا يُحتسب تغطية (M-035): طلب ينشئه شخص ثالث ويعتمده المنشئ
+    # يمرّ بالوكالة، والاعتماد الذاتي ممنوع.
     # القفل قبل القراءة: إنشاء طلب اعتماد متزامن على المستند نفسه ينتظر
     # حتى تنتهي هذه المعاملة (أو العكس)، فلا يمرّ ترحيل وطلب مفتوح معًا.
     lock_document_approvals(company, doc_type, document_id)
@@ -401,17 +815,141 @@ def enforce_approval_gate(company, doc_type: str, document_id: int, amount, labe
     _, _, current_total, _, _ = resolve_document(company, doc_type, document_id)
     doc_amount = max(Decimal(amount or 0), Decimal(current_total or 0))
     if any(
-        req.status == FinancialApprovalRequest.Status.APPROVED and (req.requested_amount or Decimal("0")) >= doc_amount
+        req.status == FinancialApprovalRequest.Status.APPROVED
+        and not req.is_expired()
+        and (req.requested_amount or Decimal("0")) >= doc_amount
+        and (document_created_by_id is None or req.approved_by_id != document_created_by_id)
         for req in requests
     ):
         return
+    expired = [req for req in requests if req.status == FinancialApprovalRequest.Status.APPROVED and req.is_expired()]
+    if expired:
+        last = max(expired, key=lambda req: req.valid_until or timezone.now())
+        raise ValueError(
+            f"تنفيذ {name} مرفوض: الاعتماد المالي الموجود انتهت صلاحيته في "
+            f"{timezone.localtime(last.valid_until):%Y-%m-%d %H:%M} — أنشئ طلب اعتماد جديدًا واعتمده أولًا."
+        )
     raise ValueError(
         f"تنفيذ {name} مرفوض: لا يوجد اعتماد مالي معتمد يغطي مبلغ المستند {doc_amount} — "
         "أنشئ طلب اعتماد مالي على هذا المستند واعتمده المدير أولًا."
     )
 
 
-def assert_approval_gate(doc, doc_type: str, amount=None) -> None:
+def approved_request_covers(company, doc_type, document_id, amount, *, document_created_by_id=None) -> bool:
+    """هل يوجد طلب معتمد يغطي المبلغ ومن غير منشئ المستند؟"""
+    wanted = _to_cents(amount or Decimal("0"))
+    for req in FinancialApprovalRequest.objects.filter(
+        company=company,
+        doc_type=doc_type,
+        document_id=document_id,
+        status=FinancialApprovalRequest.Status.APPROVED,
+    ):
+        if req.is_expired():
+            continue
+        if (req.requested_amount or Decimal("0")) < wanted:
+            continue
+        if document_created_by_id is not None and req.approved_by_id == document_created_by_id:
+            continue
+        return True
+    return False
+
+
+P_AND_L_ACCOUNT_KINDS = ("expense", "revenue")
+
+
+def manual_journal_expense_debits(entry) -> Decimal:
+    """مدين القيد اليدوي على حسابات قائمة الدخل (مصروفات وإيرادات).
+
+    بند M-035 بيتكلم عن «قيد خصم يدوي»: الخصم والتكلفة في دليل الحسابات
+    حسابات قائمة دخل، والخصم التجاري قد يُسجَّل مدينًا على حساب إيراد
+    مقابل. فالحد يُقاس بمدين قائمة الدخل كلها، لا بالمصروفات وحدها
+    (حسابات الميزانية لا تدخل: تحريك أصل/التزام ليس خصمًا).
+    """
+    total = Decimal("0")
+    for line in entry.lines.select_related("account"):
+        if line.account.kind in P_AND_L_ACCOUNT_KINDS:
+            total += line.debit or Decimal("0")
+    return _to_cents(total)
+
+
+def assert_manual_journal_approval(entry, *, doc_type=None, created_by_id=None) -> None:
+    """بوابة القيد اليدوي: إعداد الشركة + منع اعتماد المنشئ لنفسه.
+
+    - طلب مفتوح على القيد يحظر الترحيل دائمًا (نفس قاعدة بقية المستندات).
+    - مدين المصروفات/الخصم فوق `Company.manual_journal_approval_threshold`
+      يحتاج طلب اعتماد معتمد من غير منشئ القيد؛ وما دونه يمر بلا طلب.
+    """
+    doc_type = doc_type or DOC.MANUAL_JOURNAL
+    company = entry.company
+    amount = manual_journal_expense_debits(entry)
+    label = getattr(entry, "display_number", None) or str(entry.pk)
+    enforce_approval_gate(company, doc_type, entry.pk, amount, label, document_created_by_id=created_by_id)
+    threshold = getattr(company, "manual_journal_approval_threshold", None)
+    if threshold is None or amount <= threshold:
+        return
+    if approved_request_covers(company, doc_type, entry.pk, amount, document_created_by_id=created_by_id):
+        return
+    raise ValueError(
+        f"ترحيل القيد {label} مرفوض: مدين المصروفات/الخصم {amount} يتجاوز حد الاعتماد {threshold} — "
+        "أنشئ طلب اعتماد مالي على القيد واعتمده من غير منشئ القيد أولًا."
+    )
+
+
+def approved_request_covering(company, doc_type: str, document_id: int, amount):
+    """أعلى طلب اعتماد مالي معتمد يغطي المبلغ — أو None.
+
+    الغطاء بمبلغ الطلب المعتمد: اعتماد بمبلغ أقل من المطلوب لا يغطيه.
+    """
+    return (
+        FinancialApprovalRequest.objects.filter(
+            company=company,
+            doc_type=doc_type,
+            document_id=document_id,
+            status=FinancialApprovalRequest.Status.APPROVED,
+            requested_amount__gte=_to_cents(amount or Decimal("0")),
+        )
+        .exclude(valid_until__lte=timezone.now())
+        .order_by("-requested_amount", "-id")
+        .first()
+    )
+
+
+def require_approved_request(company, doc_type: str, document_id: int, amount, label: str = "", threshold=None):
+    """بوابة اعتماد إلزامية: لا تنفيذ بمبلغ فوق الحد إلا بطلب معتمد يغطيه.
+
+    ترجع الطلب المعتمد الذي غطّى التنفيذ، أو ترفع PermissionDenied (403)
+    برسالة تسمّي المبلغ والحد والصلاحية التي تفتح البوابة.
+    """
+    from rest_framework.exceptions import PermissionDenied
+
+    lock_document_approvals(company, doc_type, document_id)
+    name = label or str(document_id)
+    open_requests = FinancialApprovalRequest.objects.filter(
+        company=company,
+        doc_type=doc_type,
+        document_id=document_id,
+        status__in=(FinancialApprovalRequest.Status.DRAFT, FinancialApprovalRequest.Status.PENDING),
+    )
+    if open_requests.exists():
+        raise PermissionDenied(
+            f"تنفيذ {name} مرفوض: يوجد طلب اعتماد مالي على المستند لم يُعتمد بعد — يعتمده المدير أولًا."
+        )
+    request = approved_request_covering(company, doc_type, document_id, amount)
+    if request is None:
+        limit = f" (الحد {threshold})" if threshold is not None else ""
+        raise PermissionDenied(
+            f"تنفيذ {name} بمبلغ {amount}{limit} يحتاج موافقة شخص آخر: "
+            "أنشئ طلب اعتماد مالي على المستند بمبلغ يغطيه واعتمده مستخدم آخر بصلاحية «اعتماد الطلبات المالية» "
+            "(approvals:approve) ثم أعد التنفيذ. "
+            "ولو إنت الوحيد في الشركة: اسمح بالاعتماد الذاتي من «إعدادات الشركة ← فصل الأدوار»، "
+            "أو عدّل «حد اعتماد صرف النقل» من «إعدادات المحاسبة»."
+        )
+    return request
+
+
+def assert_approval_gate(
+    doc, doc_type: str, amount=None, *, require_independent_approver=False, document_created_by_id=None
+) -> None:
     """بوابة الاعتماد داخل دالة الترحيل نفسها — لا تعتمد على إشارة
     pre_save وحدها (تخطّي الإنشاء بالحالة النهائية وqueryset.update).
     تشمل حد الخصم وبوابة طلب الاعتماد بمبلغ المستند الحالي."""
@@ -430,7 +968,15 @@ def assert_approval_gate(doc, doc_type: str, amount=None) -> None:
         or getattr(doc, "code", None)
         or str(doc.pk)
     )
-    enforce_approval_gate(doc.company, doc_type, doc.pk, amount, label)
+    creator_id = document_created_by_id if document_created_by_id is not None else getattr(doc, "created_by_id", None)
+    enforce_approval_gate(
+        doc.company,
+        doc_type,
+        doc.pk,
+        amount,
+        label,
+        document_created_by_id=(creator_id if require_independent_approver else None),
+    )
 
 
 def enforce_discount_cap(invoice, doc_type: str) -> None:
@@ -442,12 +988,42 @@ def enforce_discount_cap(invoice, doc_type: str) -> None:
     if calc is None:
         return
     pct, amount = calc(invoice)
-    blocked, reason = check_discount_policy(invoice.company, doc_type, pct, amount)
+    # حد السطر للبيع والمرتجع وطلب المطعم: بقية المستندات بلا حقل خصم سطر أصلًا.
+    if doc_type in (DOC.SALES_INVOICE, DOC.SALES_RETURN):
+        line_pct = invoice_max_line_discount_pct(invoice)
+    elif doc_type == DOC.RESTAURANT_ORDER:
+        line_pct = restaurant_order_max_line_discount_pct(invoice)
+    else:
+        line_pct = None
+    blocked, reason = check_discount_policy(invoice.company, doc_type, pct, amount, line_pct)
     if not blocked:
         return
-    if discount_approval_exists(invoice.company, doc_type, invoice.pk, pct, amount):
+    if discount_approval_exists(
+        invoice.company,
+        doc_type,
+        invoice.pk,
+        pct,
+        amount,
+        document_created_by_id=getattr(invoice, "created_by_id", None),
+    ):
         return
     label = getattr(invoice, "display_number", None) or getattr(invoice, "number", None) or str(invoice.pk)
+    expired = [
+        req
+        for req in FinancialApprovalRequest.objects.filter(
+            company=invoice.company,
+            doc_type=doc_type,
+            document_id=invoice.pk,
+            status=FinancialApprovalRequest.Status.APPROVED,
+        )
+        if req.is_expired()
+    ]
+    if expired:
+        last = max(expired, key=lambda req: req.valid_until or timezone.now())
+        raise ValueError(
+            f"ترحيل {label} مرفوض: اعتماد الخصم الموجود انتهت صلاحيته في "
+            f"{timezone.localtime(last.valid_until):%Y-%m-%d %H:%M} — أنشئ طلب اعتماد جديدًا واعتمده أولًا."
+        )
     raise ValueError(f"ترحيل {label} مرفوض: {reason} أنشئ طلب اعتماد مالي على هذا المستند واعتمده المدير أولًا.")
 
 
@@ -647,6 +1223,50 @@ def _sync_request(original: FinancialApprovalRequest, locked: FinancialApprovalR
 
 
 @transaction.atomic
+def cancel_approval_request(req: FinancialApprovalRequest, *, user=None, reason=""):
+    """إلغاء طلب مسودة أو معلَّق — لا حكم على المستند، بل سحب الطلب نفسه.
+
+    بلا إلغاء كان طلب PENDING عالقًا يحظر مستنده للأبد إن غاب المدير:
+    لا يُعدَّل (ليس مسودة) ولا يُرفض (ليس بانتظار قرار أحد) ولا يُحذف.
+    يُلغي الطلب منشئه (سحب طلبه) أو حامل صلاحية الاعتماد (إغلاق طلب
+    عالق). السبب إلزامي ويُسجَّل، والطلب الملغى لا يغطي تنفيذًا ولا
+    يحظر مستنده.
+
+    لا انتهاء تلقائي للاعتماد: الطلب المعتمد يبقى معتمدًا حتى يُنفَّذ
+    مستنده أو يُلغى — الانتهاء بالوقت كان سيجعل اعتمادًا قديمًا يعود
+    صالحًا بلا قرار من أحد.
+    """
+    original = req
+    req = _lock_approval_request(req)
+    if req.status not in (
+        FinancialApprovalRequest.Status.DRAFT,
+        FinancialApprovalRequest.Status.PENDING,
+    ):
+        raise ValueError("لا يمكن إلغاء طلب معتمد أو مرفوض أو ملغى — الإلغاء للمسودة والمعلَّق فقط.")
+    if user is None or not getattr(user, "pk", None):
+        raise ValueError("الإلغاء يحتاج مستخدمًا مسجلًا.")
+    if req.requested_by_id != user.pk:
+        _require_approver(user, req.company)
+    reason = str(reason or "").strip()
+    if not reason:
+        raise ValueError("سبب الإلغاء مطلوب.")
+    req.status = FinancialApprovalRequest.Status.CANCELLED
+    req.rejection_reason = reason[:500]
+    req.save(update_fields=["status", "rejection_reason"])
+    log_action(
+        user=user,
+        company=req.company,
+        action="cancel",
+        resource_type="financial_approval_request",
+        object_id=req.pk,
+        label=req.document_number,
+        details={"doc_type": req.doc_type, "reason": req.rejection_reason},
+    )
+    _sync_request(original, req)
+    return req
+
+
+@transaction.atomic
 def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     """اعتماد طلب بانتظار الاعتماد — المعتمِد فقط، وليس منشئ الطلب.
 
@@ -662,8 +1282,14 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     if req.status != FinancialApprovalRequest.Status.PENDING:
         raise ValueError("لا يمكن اعتماد طلب ليس بانتظار الاعتماد.")
     _require_approver(user, req.company)
-    if req.requested_by_id is not None and req.requested_by_id == user.pk:
-        raise ValueError("لا يجوز أن يعتمد منشئ الطلب طلبه.")
+    # L-019: القرار على مستند بلا فرع (على مستوى الشركة) لصاحب «كل الفروع» وحده.
+    assert_branch_scope_for_decision(req, user)
+    # نفس حارس بقية الموديولات (يقرأ إعداد الشركة prevent_self_approval):
+    # كان هنا شرطًا مكتوبًا يدويًا يتجاهل الإعداد، فشركة أوقفت فصل الأدوار
+    # تعتمد فواتيرها ولا تعتمد طلباتها.
+    from core.services import assert_not_self_approval
+
+    assert_not_self_approval(req.company_id, req.requested_by_id, user, "لا يجوز أن يعتمد منشئ الطلب طلبه.")
     # قفل المستند نفسه قبل قراءته: تعديل متزامن بين الحل والاعتماد يمرّ
     # بأرقام لم تُعتمد.
     lock_document_approvals(req.company, req.doc_type, req.document_id)
@@ -682,6 +1308,19 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
             f"خصم المستند الآن {pct}% / {amount} أكبر من الخصم المطلوب "
             f"{approved_pct}% / {approved_amount} — زاد بعد الطلب؛ أنشئ طلب اعتماد جديدًا."
         )
+    # طبقة المدير: خصم فوق الحد الأعلى لا يعتمده إلا حامل
+    # approvals:approve_high — وإلا صار كل حامل approvals:approve قادرًا
+    # على تمرير أي خصم بمجرد إنشاء طلب.
+    level = discount_approval_level(req.company, req.doc_type, pct, amount)
+    if level == "MANAGER":
+        from permissions.services import user_has_permission
+
+        if not user_has_permission(user, req.company, "approvals", "approve_high"):
+            raise PermissionDenied(
+                f"خصم {pct}% / {amount} فوق حد المدير — لا يعتمده إلا حامل صلاحية "
+                "«اعتماد فوق حد المدير» (approvals:approve_high)."
+            )
+    policy = active_discount_policy(req.company)
     req.requested_amount = current_total
     req.discount_pct = pct
     req.discount_amount = amount
@@ -689,6 +1328,7 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
     req.status = FinancialApprovalRequest.Status.APPROVED
     req.approved_by = user
     req.approved_at = timezone.now()
+    req.valid_until = approval_validity_window(policy)
     req.save(
         update_fields=[
             "status",
@@ -698,6 +1338,7 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
             "discount_pct",
             "discount_amount",
             "snapshot",
+            "valid_until",
         ]
     )
     log_action(
@@ -707,7 +1348,11 @@ def approve_approval_request(req: FinancialApprovalRequest, *, user=None):
         resource_type="financial_approval_request",
         object_id=req.pk,
         label=req.document_number,
-        details={"doc_type": req.doc_type, "amount": str(req.requested_amount)},
+        details={
+            "doc_type": req.doc_type,
+            "amount": str(req.requested_amount),
+            "valid_until": req.valid_until.isoformat() if req.valid_until else None,
+        },
     )
     _sync_request(original, req)
     return req
@@ -721,8 +1366,11 @@ def reject_approval_request(req: FinancialApprovalRequest, *, user=None, reason=
     if req.status != FinancialApprovalRequest.Status.PENDING:
         raise ValueError("لا يمكن رفض طلب ليس بانتظار الاعتماد.")
     _require_approver(user, req.company)
-    if req.requested_by_id is not None and req.requested_by_id == user.pk:
-        raise ValueError("لا يجوز أن يرفض منشئ الطلب طلبه.")
+    # L-019: الرفض قرار أيضًا — مستند بلا فرع لا يرفضه معتمِد مقيّد بفرع.
+    assert_branch_scope_for_decision(req, user)
+    from core.services import assert_not_self_approval
+
+    assert_not_self_approval(req.company_id, req.requested_by_id, user, "لا يجوز أن يرفض منشئ الطلب طلبه.")
     reason = str(reason or "").strip()
     if not reason:
         raise ValueError("سبب الرفض مطلوب.")

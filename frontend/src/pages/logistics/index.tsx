@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
@@ -29,6 +29,7 @@ import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { TableEmpty } from "../../components/TableEmpty";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
+import { TablePrintPreview } from "../../components/TablePrint";
 
 type Row = Record<string, any>;
 const today = () => todayISO();
@@ -604,10 +605,12 @@ export function OwnerSettlementsPage() {
   const custodies=useLoad<Row[]>(()=>owner?apiGet(`/logistics/driver-custodies/?company=${common.companyId ?? 0}&owner=${owner}`):Promise.resolve([]),[common.companyId,owner]);
   const advances=useLoad<Row[]>(()=>owner?apiGet(`/logistics/owner-advances/?company=${common.companyId ?? 0}&owner=${owner}`):Promise.resolve([]),[common.companyId,owner]);
   const settlements=useLoad<Row[]>(()=>apiGet(`/logistics/owner-settlements/?company=${common.companyId ?? 0}`),[common.companyId]);
+  const releases=useLoad<Row[]>(()=>owner?apiGet(`/logistics/insurance-releases/?company=${common.companyId ?? 0}&owner=${owner}`):Promise.resolve([]),[common.companyId,owner]);
   const reports=useLoad<Row>(()=>apiGet(`/logistics/reports/?company=${common.companyId ?? 0}`),[common.companyId]);
   const [custody,setCustody]=useState<Row>({waybill:"",driver:"",amount:"",custody_date:today(),treasury_account:""});
   const [advance,setAdvance]=useState<Row>({amount:"",advance_date:today(),treasury_account:""});
-  const [release,setRelease]=useState<Row>({amount:"",release_date:today(),treasury_account:""});
+  // T-07: صرف تأمين (2320) أو ادخار (2321) — كلٌّ من رصيده؛ والمسودة تُرحَّل لاحقًا.
+  const [release,setRelease]=useState<Row>({amount:"",release_date:today(),treasury_account:"",kind:"INSURANCE",as_draft:false});
   const toggle=(ids:number[],set:(v:number[])=>void,id:number,checked:boolean)=>set(checked?[...ids,id]:ids.filter((x)=>x!==id));
   // مبلغ موجب قبل الصرف: الحقل الفارغ كان يُرسل صفرًا فيرفضه الخادم برسالة بعيدة.
   const requirePositive=(label:string,raw:unknown):number|null=>{const text=String(raw??"").trim();const n=text===""?NaN:Number(text);if(!Number.isFinite(n)||n<=0){setError(`${label}: أدخل مبلغًا أكبر من صفر.`);return null;}return n;};
@@ -651,8 +654,18 @@ export function OwnerSettlementsPage() {
       <Button plain type="button" className="btn btn-outline-primary" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ الدفعة المقدمة",advance.amount);if(amount===null)return;if(!window.confirm(`صرف دفعة مقدمة بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/owner-advances/",{owner:Number(owner),amount:advance.amount,advance_date:advance.advance_date,treasury_account:Number(advance.treasury_account)}),"تم صرف الدفعة المقدمة");}}>صرف دفعة مقدمة</Button>
       <Field label="صرف تأمين/ادخار محتجَز" type="number" value={release.amount} onChange={(v)=>setRelease({...release,amount:v})}/>
       <Select label="خزينة صرف التأمين" value={release.treasury_account} onChange={(v)=>setRelease({...release,treasury_account:v})} options={(common.treasury.data??[]).map((t)=>({id:t.id,name:t.name}))}/>
-      <Button plain type="button" className="btn btn-outline-success" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ إفراج التأمين",release.amount);if(amount===null)return;if(!window.confirm(`صرف تأمين/ادخار بمبلغ ${money(amount)}؟ سيُرحَّل قيد خزينة.`))return;void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account)}),"تم صرف التأمين/الادخار");}}>صرف التأمين</Button>
+      <Select label="نوع الإفراج" value={release.kind} onChange={(v)=>setRelease({...release,kind:v})} options={[{id:"INSURANCE",name:"تأمين محتجَز (2320)"},{id:"SAVINGS",name:"ادخار (2321)"}]}/>
+      <label className="field"><span>حفظ كمسودة</span><input type="checkbox" checked={Boolean(release.as_draft)} onChange={(e)=>setRelease({...release,as_draft:e.target.checked})}/></label>
+      <Button plain type="button" className="btn btn-outline-success" disabled={!canPost} onClick={()=>{const amount=requirePositive("مبلغ إفراج التأمين",release.amount);if(amount===null)return;if(!window.confirm(`${release.as_draft?"حفظ مسودة صرف":"صرف"} ${release.kind==="SAVINGS"?"ادخار":"تأمين"} بمبلغ ${money(amount)}؟${release.as_draft?"":" سيُرحَّل قيد خزينة."}`))return;void run(()=>apiPost("/logistics/insurance-releases/",{owner:Number(owner),amount:release.amount,release_date:release.release_date,treasury_account:Number(release.treasury_account),kind:release.kind,as_draft:Boolean(release.as_draft)}),release.as_draft?"تم حفظ مسودة صرف التأمين/الادخار":"تم صرف التأمين/الادخار");}}>صرف التأمين</Button>
     </div></Card>
+    <Card title="قائمة صرف التأمين/الادخار">
+      <p className="muted small">الصرف المرحّل يُعكس من هنا: يردّ حركة الخزينة وقيدها ويعيد المستند «معكوسًا» فلا يُحسب في رصيد التأمين/الادخار.</p>
+      {!owner?<p className="muted">اختر صاحب العربية لعرض صرف التأمين/الادخار.</p>:
+        releases.loading?<Loading/>:(releases.data??[]).length===0?<p className="muted">لا صرف تأمين/ادخار لهذا الصاحب.</p>:
+        <div className="table-wrap"><table className="table"><thead><tr><th>التاريخ</th><th>النوع</th><th>المبلغ</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>
+          {(releases.data??[]).map((r)=><tr key={r.id}><td>{fmtDateDMY(r.release_date)}</td><td>{r.kind==="SAVINGS"?"ادخار":"تأمين"}</td><td className="num">{money(r.amount)}</td><td><StatusBadge tone={tone(r.status)}>{r.status_display}</StatusBadge></td><td>{canReverse&&r.status==="POSTED"&&<ReverseButton onClick={()=>{if(!window.confirm(`عكس صرف التأمين بمبلغ ${money(r.amount)}؟ سيُعكس قيد الخزينة. لا يمكن التراجع.`))return;void run(async()=>{await apiPost(`/logistics/insurance-releases/${r.id}/reverse/`,{});releases.setData(await apiGet(`/logistics/insurance-releases/?company=${common.companyId ?? 0}&owner=${owner}`));},"تم عكس صرف التأمين");}}/>}</td></tr>)}
+        </tbody></table></div>}
+    </Card>
     <Card title="عكس عهدة سائق أو دفعة مقدمة">
       <p className="muted small">العكس يردّ حركة الخزينة وقيدها ويعيد المستند «معكوسًا» فلا يُحسب في التسويات. المستند المخصوم في تسوية لا يُعكس — اعكس التسوية أولًا.</p>
       {!owner?<p className="muted">اختر صاحب العربية لعرض عهده ودفعاته المقدمة.</p>:<>
@@ -854,16 +867,19 @@ export function VehiclesDriversPage() {
       setError(e instanceof Error ? e.message : "تعذّر الحفظ");
     }
   };
+  // الحمولة والعداد ودورية الصيانة أرقام في الموديل default=0 وnull=False:
+  // إرسال null صريح للحقل الفارغ يردّه المسلسل 400 فيتعذّر حفظ العربية.
+  // undefined يُسقط المفتاح من JSON فيطبق الخادم الافتراضي 0.
   const vehiclePayload = () => ({
     ...vehicle,
     owner: vehicle.owner ? Number(vehicle.owner) : null,
     branch: vehicle.branch ? Number(vehicle.branch) : null,
-    capacity_kg: vehicle.capacity_kg || null,
+    capacity_kg: vehicle.capacity_kg || undefined,
     license_expiry: vehicle.license_expiry || null,
     insurance_expiry: vehicle.insurance_expiry || null,
-    odometer_km: vehicle.odometer_km || null,
-    maintenance_interval_km: vehicle.maintenance_interval_km || null,
-    last_maintenance_km: vehicle.last_maintenance_km || null,
+    odometer_km: vehicle.odometer_km || undefined,
+    maintenance_interval_km: vehicle.maintenance_interval_km || undefined,
+    last_maintenance_km: vehicle.last_maintenance_km || undefined,
   });
   const driverPayload = () => ({
     ...driver,
@@ -944,8 +960,11 @@ export function LogisticsReportsPage() {
               {cols.length === 0 && (
                 <TableEmpty colSpan={1} text="لا توجد بيانات بعد." />
               )}{(rows??[]).map((r,i)=><tr key={i}>{cols.map(([key])=><td key={key}>{cell(key,r[key])}</td>)}</tr>)}</tbody></table></div></Card>;
-  return <div><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
-    <Card title="الفترة"><div className="form-grid"><DateField label="من" value={dateFrom} onChange={setDateFrom}/><DateField label="إلى" value={dateTo} onChange={setDateTo}/></div><ReportToolbar path="/logistics/reports/" query={query} disabled={!report.data}/></Card>
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
+  return <div ref={printRef}><PageHeader title="تقارير النقل" subtitle="بوالص وربح وتحصيل شركات وأرصدة أصحاب عربيات وعهد سائقين."/>
+    <Card title="الفترة"><div className="form-grid"><DateField label="من" value={dateFrom} onChange={setDateFrom}/><DateField label="إلى" value={dateTo} onChange={setDateTo}/></div><ReportToolbar path="/logistics/reports/" query={query} disabled={!report.data} onPrint={() => setShowPrint(true)}/></Card>
     {report.loading?<Loading/>:<>
       {table("حسب الشركة المشحون لها",report.data?.by_shipper,[["name","الشركة"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["adjustments_total","إضافات/خصومات"],["returns_total","مرتجعات"],["in_transit_client_total","في الطريق"],["uninvoiced_client_total","مسلم غير مفوتر"],["deferred_cost","تكلفة مؤجلة"],["profit","الربح"]])}
       {table("حسب المندوب",report.data?.by_delegate,[["name","المندوب"],["waybills","بوالص"],["client_total","صافي إيراد مفوتر"],["returns_total","مرتجعات"],["in_transit_client_total","في الطريق"],["profit","الربح"]])}
@@ -968,5 +987,13 @@ export function LogisticsReportsPage() {
       {table("أرصدة أصحاب العربيات",report.data?.owner_balances,[["name","صاحب العربية"],["insurance_balance","تأمين/ادخار"],["claims_remaining","مطالبات"],["custody_remaining","عهد"],["advances_remaining","دفعات مقدمة"]])}
       {table("عهد السائقين",report.data?.driver_custody_balances,[["name","السائق"],["owner_name","صاحب العربية"],["balance","رصيد العهدة"]])}
     </>}
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="logistics_report"
+          title="تقارير النقل"
+          onClose={() => setShowPrint(false)}
+        />
+      )}
   </div>;
 }

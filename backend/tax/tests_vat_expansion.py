@@ -4,7 +4,7 @@ import calendar
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from audit.models import AuditLog
 from core.services import create_fiscal_year
@@ -73,6 +73,9 @@ class VatReturnPeriodValidationTests(TestCase):
         self.assertEqual(resp.data["period_key"], "2026-01")
 
 
+# ساعة مثبتة: التسويات تُؤرَّخ بنهاية الشهر التالي، وبعضها يقع بعد اليوم الحقيقي
+# فيرفضه حارس «لا مستند مالي في المستقبل». تثبيت الساعة يجعل الفترات ماضية.
+@override_settings(TEST_TODAY=datetime.date(2027, 6, 30))
 class VatReturnExpansionTests(TestCase):
     def setUp(self):
         VatReturnTests.setUp(self)

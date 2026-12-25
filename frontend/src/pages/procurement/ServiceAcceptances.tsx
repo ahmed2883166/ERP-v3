@@ -1,7 +1,7 @@
 // استلام خدمة من المورّد (البند 10): تأكيد أن الخدمة قُدِّمت فعلًا
 // قبل ترحيل فاتورتها. إن وُجد استلام على أمر الشراء فلا تُرحَّل
 // فاتورته إلا باستلام معتمد يغطي كمياتها.
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -11,7 +11,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { today, useDocAction, useLookups } from "../commercial";
 import {
@@ -301,41 +301,40 @@ export default function ServiceAcceptancesPage() {
         ) : (list.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد استلامات خدمات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>التاريخ</th>
-                  <th>أمر الشراء</th>
-                  <th>المورّد</th>
-                  <th>المستلِم</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(list.data ?? []).map((a) => (
-                  <Fragment key={a.id}>
-                    <tr>
-                      <td>{a.number ?? a.id}</td>
-                      <td className="nowrap">{fmtDateDMY(a.acceptance_date)}</td>
-                      <td>{a.order_number ?? a.purchase_order}</td>
-                      <td>{a.supplier_name ?? "—"}</td>
-                      <td>{a.received_by_name ?? "—"}</td>
-                      <td><ProcStatusBadge status={a.status} /></td>
-                      <td className="row-actions">
-                        <RowActions
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={list.data ?? []}
+            rowKey={(r) => r.id}
+            columns={[
+              { key: "c0", header: "الرقم", width: "9rem", render: (r) => r.number ?? r.id },
+              { key: "c1", header: "التاريخ", date: true, render: (r) => fmtDateDMY(r.acceptance_date) },
+              { key: "c2", header: "أمر الشراء", width: "9rem", render: (r) => r.order_number ?? r.purchase_order },
+              {
+                // «المستلِم» نزل سطرًا ثانويًا تحت المورّد: عمود 8rem كان
+                // يخرج الجدول عن الحاوية عند 1024.
+                key: "c3",
+                header: "المورّد",
+                emphasis: "name",
+                render: (r) => r.supplier_name ?? "—",
+                secondary: (r) => r.received_by_name ?? "—",
+              },
+              { key: "c5", header: "الحالة", render: (r) => <ProcStatusBadge status={r.status} /> },
+              {
+                key: "c6",
+                header: "إجراءات",
+                render: (r) => (
+                  <>
+<RowActions
                           primary={
                             <>
-                              {a.status === "DRAFT" && canApprove && (
-                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(a.id, "accept")} onClick={() => void doAccept(a)}
+                              {r.status === "DRAFT" && canApprove && (
+                                <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(r.id, "accept")} onClick={() => void doAccept(r)}
                                 >
                                   اعتماد الاستلام
                                 </Button>
                               )}
-                              {a.status === "DRAFT" && canEdit && (
-                                <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(a.id, "cancel")} onClick={() => actions.act(a.id, "cancel")}
+                              {r.status === "DRAFT" && canEdit && (
+                                <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(r.id, "cancel")} onClick={() => actions.act(r.id, "cancel")}
                                 >
                                   إلغاء
                                 </Button>
@@ -343,17 +342,18 @@ export default function ServiceAcceptancesPage() {
                             </>
                           }
                         >
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === a.id ? null : a.id)}
+                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
                           >
-                            {expandedId === a.id ? "إخفاء البنود" : "البنود"}
+                            {expandedId === r.id ? "إخفاء البنود" : "البنود"}
                           </Button>
                         </RowActions>
-                      </td>
-                    </tr>
-                    {expandedId === a.id && (
-                      <tr>
-                        <td colSpan={7}>
-                          <div className="table-wrap">
+                  </>
+                ),
+              },
+            ]}
+            renderDetailRow={(r) =>
+              expandedId === r.id ? (
+<div className="table-wrap">
                           <table className="table">
                             <thead>
                               <tr>
@@ -362,7 +362,7 @@ export default function ServiceAcceptancesPage() {
                               </tr>
                             </thead>
                             <tbody>
-                              {(a.lines ?? []).map((l) => (
+                              {(r.lines ?? []).map((l) => (
                                 <tr key={l.id}>
                                   <td>{l.product_name ?? l.purchase_order_line}</td>
                                   <td>{l.quantity_accepted}</td>
@@ -371,14 +371,9 @@ export default function ServiceAcceptancesPage() {
                             </tbody>
                           </table>
                           </div>
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
+              ) : null
+            }
+          />
         )}
       </Card>
         </>

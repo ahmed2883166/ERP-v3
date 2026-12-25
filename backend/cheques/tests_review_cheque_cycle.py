@@ -2,11 +2,11 @@
 
 شيك وارد من عميل: تسجيل (وعد بلا قيد) → تحصيل → ارتداد.
 شيك صادر لمورّد: إصدار → صرف → إلغاء.
-شيكات مؤجلة: لا تُحصَّل قبل تاريخ استحقاقها، ولا تدخل الذمة ولا البنك
-قبل التحصيل.
+شيكات مؤجلة: لا تُحصَّل قبل تاريخ استحقاقها، ولا تلمس البنك قبل
+التحصيل — واستلامها الوارد يُرَحّل «أوراق قبض» بند ٣٢ لا إيصال عميل.
 
-الشرط في كل خطوة: لا قيد ولا حركة على 1100/1010/2000 إلا عند التحصيل
-أو الصرف، والذمة تُقرأ من الفواتير لا من الشيك المعلّق.
+الشرط في كل خطوة: لا حركة على 1010/2000 إلا عند التحصيل أو الصرف،
+و1100 يُقفل عند الاستلام (1120) ثم يُغلق التحصيل ورقة القبض وحدها.
 """
 
 import datetime
@@ -90,16 +90,17 @@ class ChequeCycleTests(TestCase):
         lines = effective_journal_lines(self.company).filter(account=get_account(self.company, code))
         return sum((line.debit - line.credit for line in lines), Decimal("0")).quantize(Decimal("0.01"))
 
-    def test_post_dated_cheque_is_a_promise_not_a_collection(self):
-        """شيك مؤجل: التسجيل وعد بلا قيد — لا بنك ولا ذمة.
+    def test_post_dated_cheque_posts_notes_receivable_without_bank(self):
+        """شيك مؤجل: التسجيل يرحّل «أوراق قبض / العميل» بلا بنك — بند ٣٢.
 
-        الأثر المحاسبي يقع عند التحصيل فقط، والتحصيل بتاريخ مستقبلي
-        مرفوض، فلا يُقيَّد تحصيل قبل حدوثه فعلًا.
+        الشيك ورقة في الدرج لم تلمس البنك بعد، فقيد الاستلام يقفل ذمة
+        العميل على حساب أوراق القبض (1120)؛ والتحصيل وحده يدخل البنك.
         """
         due = self.today + datetime.timedelta(days=30)
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="123456",
             bank_name="البنك التجاري",
             amount=Decimal("300"),
@@ -114,8 +115,12 @@ class ChequeCycleTests(TestCase):
         self.assertEqual(cheque.status, Cheque.Status.PENDING)
         self.assertIsNone(cheque.journal_entry)
         self.assertEqual(self._gl("1010"), Decimal("0.00"))
-        self.assertEqual(self._gl("1100"), Decimal("300.00"))
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("300.00"))
+        # بند ٣٢: ذمة العميل أُقفلت على أوراق القبض عند الاستلام.
+        self.assertEqual(self._gl("1100"), Decimal("0.00"))
+        self.assertEqual(self._gl("1120"), Decimal("300.00"))
+        # التسوية تعيش على خطة الشيك، والمستحق يتحرك مع 1100 (مصدر واحد):
+        # فاتورة 300 سُدّدت بشيك 300 ⇒ صفر.
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("0.00"))
         self.assertEqual(self._ar_report(), self._gl("1100"))
 
         # تحصيل بتاريخ الاستحقاق (مستقبلي) مرفوض: لا قيد في فترة لم تحدث.
@@ -124,7 +129,7 @@ class ChequeCycleTests(TestCase):
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.PENDING)
         self.assertEqual(self._gl("1010"), Decimal("0.00"))
-        self.assertEqual(self._gl("1100"), Decimal("300.00"))
+        self.assertEqual(self._gl("1100"), Decimal("0.00"))
 
         # التحصيل الفعلي وحده يرحّل: مدين البنك / دائن العملاء.
         clear_cheque(
@@ -137,7 +142,10 @@ class ChequeCycleTests(TestCase):
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
         self.assertEqual(self._gl("1010"), Decimal("300.00"))
         self.assertEqual(self._gl("1100"), Decimal("0.00"))
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("0.00"))
+        # ورقة القبض أُغلقت بالتحصيل، والأعمار صفر — والتسوية على خطة
+        # الشيك، فلا يتحرك المستحق الفاتوري (بند ٣٢).
+        self.assertEqual(self._gl("1120"), Decimal("0.00"))
+        self.assertEqual(self._ar_report(), Decimal("0.00"))
         self.assertEqual(self._ar_report(), self._gl("1100"))
 
     def test_due_cheque_clears_and_closes_receivable(self):
@@ -145,6 +153,7 @@ class ChequeCycleTests(TestCase):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="654321",
             bank_name="البنك التجاري",
             amount=Decimal("300"),
@@ -166,12 +175,14 @@ class ChequeCycleTests(TestCase):
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
         self.assertEqual(self._gl("1010"), Decimal("300.00"))
         self.assertEqual(self._gl("1100"), Decimal("0.00"))
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("0.00"))
+        self.assertEqual(self._gl("1120"), Decimal("0.00"))
+        self.assertEqual(self._ar_report(), Decimal("0.00"))
 
     def test_bounced_cheque_restores_receivable_and_bank(self):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="777",
             bank_name="بنك مصر",
             amount=Decimal("300"),
@@ -231,9 +242,10 @@ class ChequeCycleTests(TestCase):
             branch=self.branch,
             created_by=self.user,
         )
-        # الإصدار وحده لا يصرف شيئًا.
+        # fix3-5: الشيك المستحق اليوم يُرحَّل عند الإصدار (دفعة مورد +
+        # قيد وسيط)، فيصير صافي البنك صفرًا والمورد مسدَّدًا قبل التحصيل.
         self.assertEqual(self._gl("1010"), Decimal("0.00"))
-        self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("200.00"))
+        self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("0.00"))
 
         clear_cheque(
             cheque,

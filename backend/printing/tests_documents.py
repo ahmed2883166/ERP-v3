@@ -11,7 +11,8 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.services import seed_default_chart
+from accounting.models import JournalEntry, JournalLine
+from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
 from modules.services import activate_core_modules, activate_module
@@ -393,7 +394,31 @@ class PrintDocumentTests(TestCase):
             status="DRAFT",
         )
 
+        # قيد يومية للطباعة: الورقة الرسمية للقيد تحتاج قيدًا متوازنًا
+        # (المبلغ بالحروف يُكتب للمتوازن وحده).
+        cls.journal_entry = JournalEntry.objects.create(
+            company=cls.company,
+            branch=cls.branch,
+            number="JV-PRINT-1",
+            entry_date=TODAY,
+            description="قيد اختبار الطباعة",
+        )
+        JournalLine.objects.create(
+            entry=cls.journal_entry,
+            account=get_account(cls.company, "1000"),
+            debit=Decimal("1000"),
+            credit=Decimal("0"),
+            description="نقدية",
+        )
+        JournalLine.objects.create(
+            entry=cls.journal_entry,
+            account=get_account(cls.company, "3100"),
+            debit=Decimal("0"),
+            credit=Decimal("1000"),
+            description="رأس المال",
+        )
         cls.objects = {
+            "journal_entry": cls.journal_entry,
             "sales_invoice": cls.invoice,
             "sales_quotation": cls.quotation,
             "sales_order": cls.sales_order,
@@ -409,6 +434,7 @@ class PrintDocumentTests(TestCase):
             "waybill": cls.waybill,
         }
         cls.expected_total = {
+            "journal_entry": Decimal("1000"),
             "sales_invoice": Decimal("1083"),
             "sales_quotation": Decimal("570"),
             "sales_order": Decimal("285"),

@@ -14,6 +14,7 @@ from core.permissions import default_branch_for_create
 from partners.models import Supplier
 from treasury.models import TreasuryAccount
 from .models import (
+    CustodyAdvanceRefund,
     City,
     CommissionType,
     Driver,
@@ -386,8 +387,45 @@ class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             return "معفى"
         return f"خاضع للضريبة {code.rate}%"
 
+    # حقول الواقعة المالية للشحنة: بعد وجود بوليصة عليها صارت هذه القيم
+    # منسوخة في مستند مرحّل، فتعديلها يجعل الشحنة والبوليصة تختلفان.
+    _LOCKED_WHEN_WAYBILLED = {
+        "customer",
+        "from_city",
+        "to_city",
+        "origin",
+        "destination",
+        "product",
+        "price",
+        "weight",
+    }
+
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        inst = self.instance
+        if inst is not None:
+            if inst.status in (Shipment.Status.DELIVERED, Shipment.Status.CANCELLED):
+                # القفل شامل حتى الملاحظات: الشحنة المنتهية واقعة مسجّلة،
+                # وأي تعديل عليها (ولو نصيًا) يغيّر مستندًا مُثبتًا.
+                raise serializers.ValidationError(
+                    "شحنة مسلَّمة أو ملغاة لا تُعدَّل — حتى ملاحظاتها؛ أنشئ شحنة جديدة بدل تغيير واقعة منتهية."
+                )
+            # البوليصة الملغاة لا تُقفل الشحنة: شحنة أُلغيت بوليصتها تبقى
+            # قابلة للتصحيح بدل قفل أبدي. والمقارنة على القيمة المتغيّرة
+            # فعلًا، فحفظ النموذج كاملًا بعد إصدار البوليصة لا يفشل.
+            has_waybill = Waybill.objects.filter(shipment=inst).exclude(status=Waybill.Status.CANCELLED).exists()
+            if has_waybill:
+                changed = [
+                    field
+                    for field in self._LOCKED_WHEN_WAYBILLED
+                    if field in attrs
+                    and getattr(attrs[field], "pk", attrs[field])
+                    != getattr(getattr(inst, field), "pk", getattr(inst, field))
+                ]
+                if changed:
+                    raise serializers.ValidationError(
+                        "الشحنة صدرت لها بوليصة: لا تُعدَّل بياناتها (العميل/المسار/السعر/المنتج/الوزن)."
+                    )
         from_city = attrs.get("from_city", getattr(self.instance, "from_city", None))
         to_city = attrs.get("to_city", getattr(self.instance, "to_city", None))
         if from_city is not None and to_city is not None and from_city.pk == to_city.pk:
@@ -402,6 +440,21 @@ class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             attrs["product_name"] = product.name
         return attrs
 
+    # الحقول التي تنسخها البوليصة من الشحنة لحظة إنشائها (الشحنة مصدرها).
+    # تعديلها بعد وجود بوليصة يجعل مستندين يتكلمان عن واقعة واحدة برقمين
+    # مختلفين، والبوليصة هي التي تحمل الإيراد والتكلفة.
+    WAYBILL_COPIED_FIELDS = (
+        "customer",
+        "from_city",
+        "to_city",
+        "origin",
+        "destination",
+        "product",
+        "product_name",
+        "weight",
+        "price",
+    )
+
     def _save_shipment(self, save):
         try:
             with transaction.atomic():
@@ -415,6 +468,22 @@ class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
         return self._save_shipment(lambda: super(ShipmentSerializer, self).create(validated_data))
 
     def update(self, instance, validated_data):
+        from .models import Waybill
+
+        # البوليصة الملغاة لا تُقفل الشحنة: الإلغاء يُفرج الواقعة، والبوليصة
+        # الملغاة لا تحمل إيرادًا ولا تكلفة — إبقاؤها قفلًا يمنع تصحيح الشحنة
+        # أو إصدار بوليصة جديدة لها بلا أي مستند يمنع.
+        if Waybill.objects.filter(shipment=instance).exclude(status=Waybill.Status.CANCELLED).exists():
+            changed = [
+                field
+                for field in self.WAYBILL_COPIED_FIELDS
+                if field in validated_data and validated_data[field] != getattr(instance, field)
+            ]
+            if changed:
+                raise serializers.ValidationError(
+                    "هذه الشحنة لها بوليصة — لا تُعدَّل بياناتها المنسوخة في البوليصة. "
+                    "عدّل البوليصة، أو احذفها وهي مسودة ثم عدّل الشحنة."
+                )
         return self._save_shipment(lambda: super(ShipmentSerializer, self).update(instance, validated_data))
 
 
@@ -569,6 +638,7 @@ class OwnerAgreementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "withholding_fixed",
             "release_month",
             "release_day",
+            "enforce_release_date",
             "notes",
             "is_active",
             "insurance_balance",
@@ -676,8 +746,35 @@ class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         end = attrs.get("effective_to", getattr(self.instance, "effective_to", None))
         if start and end and end < start:
             raise serializers.ValidationError({"effective_to": "تاريخ انتهاء السعر قبل بدايته."})
+        # نطاق السعر: صفر أو سالب يعني بوليصة بسعر بلا معنى تُرحَّل بلا إيراد.
+        # الفحص على القيمة المُرسَلة فقط: صف قديم مخزَّن بسعر صفر يبقى قابلًا
+        # لتعديل اسمه أو تعطيله — البيانات القديمة ما تتحبسش.
+        sent = self.initial_data if hasattr(self.initial_data, "get") else {}
+        price = attrs.get("price", getattr(self.instance, "price", None))
+        if "price" in sent and price is not None and price <= 0:
+            raise serializers.ValidationError({"price": "سعر الخط يجب أن يكون أكبر من صفر."})
+        self._reject_priced_waybills(attrs)
         self._reject_overlap(attrs, c, start, end)
         return attrs
+
+    # حقول هوية السعر: البوليصة تحمل مفتاح هذا الصف و«سعر الخط» الذي سُعّرت
+    # به. تعديلها على صف استُخدم يغيّر أساس بوالص صادرة بأثر رجعي — الرقم
+    # في البوليصة يبقى والرقم في سعر الخط يتغيّر، فيظهر «سعر معدّل» لم يحدث.
+    PRICING_IDENTITY_FIELDS = ("price", "shipper", "from_city", "to_city", "vehicle_type", "effective_from")
+
+    def _reject_priced_waybills(self, attrs):
+        if self.instance is None:
+            return
+        changed = [field for field in self.PRICING_IDENTITY_FIELDS if field in attrs]
+        if not changed:
+            return
+        from .models import Waybill
+
+        if Waybill.objects.filter(route_price=self.instance).exists():
+            raise serializers.ValidationError(
+                "سعر الخط مستخدم في بوالص صادرة — لا تُعدَّل قيمته أو هويته. "
+                "أنهِ سريانه بتاريخ («ساري إلى») أو أضف سعرًا جديدًا بتاريخ سريان لاحق."
+            )
 
     def _reject_overlap(self, attrs, company, start, end):
         """سعران ساريان لنفس الخط في نفس الوقت: 400 برسالة عربية."""
@@ -689,7 +786,12 @@ class RoutePriceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
         from_city = attrs.get("from_city", getattr(self.instance, "from_city", None))
         to_city = attrs.get("to_city", getattr(self.instance, "to_city", None))
         vehicle_type = attrs.get("vehicle_type", getattr(self.instance, "vehicle_type", ""))
+        # مفتاح التداخل يشمل الفرع والنوع: سعران لفرعين مختلفين على نفس الخط
+        # ليسا تداخلًا (كل فرع يسعّر خطه، وlookup_route_price يختار بفرعه)،
+        # وكان الحارس يرفض الثاني بلا سبب.
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
         rows = RoutePrice.objects.filter(company=company, shipper=shipper, is_active=True)
+        rows = rows.filter(branch=branch) if branch is not None else rows.filter(branch__isnull=True)
         if vehicle_type:
             rows = rows.filter(vehicle_type=vehicle_type)
         if self.instance is not None:
@@ -789,6 +891,26 @@ class WaybillExtraChargeSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             )
         if bearer == WaybillExtraCharge.Bearer.OWNER and reimburse != "NONE":
             raise serializers.ValidationError({"reimburse_to": "الإضافة على صاحب العربية خصم موثق بلا تعويض."})
+        # مصفوفة «من يتحمل × من دفع»: المحرك يعالج فقط التركيبات التي
+        # يعرف لها من يُفوتر ومن يُعوَّض وهل خرج نقد. التركيبات الأخرى
+        # (دفعناها عن الشركة/علينا، أو دفعت الشركة إضافة على المالك) كانت
+        # تُقيَّد كأن غير الدافع دفعها فيضيع النقد أو يُدفع مرتين.
+        paid_by = attrs.get("paid_by", getattr(self.instance, "paid_by", "DRIVER"))
+        supported = {
+            WaybillExtraCharge.Bearer.CLIENT: {"DRIVER", "OWNER"},
+            WaybillExtraCharge.Bearer.USER: {"DRIVER", "OWNER"},
+            WaybillExtraCharge.Bearer.OWNER: {"OWNER", "DRIVER", "USER"},
+        }
+        if paid_by not in supported[bearer]:
+            raise serializers.ValidationError(
+                {
+                    "paid_by": (
+                        "التركيبة غير مدعومة محاسبيًا: «يتحمله» مع «دفعها» بهذا الشكل لا يعرف النظام "
+                        "لمن تُفوتر ولا من يُعوَّض. سجّل الإضافة بمن دفعها فعلًا، أو سدّدها في الخزينة "
+                        "بمستند مستقل."
+                    )
+                }
+            )
         if (
             attrs.get("kind", getattr(self.instance, "kind", None)) == WaybillExtraCharge.Kind.OTHER
             and not (attrs.get("description", getattr(self.instance, "description", "")) or "").strip()
@@ -1133,7 +1255,20 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             # السعر جاء من الشحنة لا من سعر الخط: لا يُستبدل بسعر الخط أدناه،
             # ويُعلَّم «معدّلًا» فقط إن خالف سعر الخط (سعر الشحنة هو الحاكم).
             explicit = True
-        if company is not None and vals["shipper"] is not None and vals["origin"] and vals["destination"]:
+        frozen_financials = inst is not None and inst.status in (
+            Waybill.Status.CONFIRMED,
+            Waybill.Status.IN_TRANSIT,
+        )
+        if frozen_financials:
+            # السعر المتفق عليه مجمّد: تعديل تاريخ التحميل (أو غيره من
+            # بيانات التشغيل) لا يعيد اشتقاق سعر الخط ولا يغيّر السعر.
+            # وإرسال route_price صريحًا يُرفض برسالة، لا يُشال بصمت فيرجع
+            # 200 بلا أثر ويظن العميل أن السعر تغيّر.
+            if "route_price" in attrs:
+                raise serializers.ValidationError(
+                    {"route_price": "سعر الخط مجمّد بعد تأكيد البوليصة — ألغِ البوليصة أو أنشئ بوليصة جديدة."}
+                )
+        elif company is not None and vals["shipper"] is not None and vals["origin"] and vals["destination"]:
             route = lookup_route_price(
                 company=company,
                 shipper=vals["shipper"],
@@ -1154,7 +1289,7 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             elif explicit:
                 attrs["route_price"] = None
                 attrs["price_overridden"] = True
-        if price_from_shipment:
+        if price_from_shipment and not frozen_financials:
             # سعر الشحنة هو الحاكم: لا يوصف بأنه «معدّل يدويًا» إلا إذا خالف
             # سعر خط مسجّلًا فعليًا.
             route_price = attrs.get("route_price")
@@ -1226,15 +1361,48 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         "withholding_amount",
         "shipper",
         "owner",
+        # المندوب: عمولات المندوب تُنسب إليه وتُحسب من البوليصة، فتغييره
+        # بعد التأكيد ينقل عمولة مستند مؤكد إلى مندوب آخر بلا أثر.
+        "delegate",
+        # الفرع: نقله بعد التأكيد يغيّر قيده وتقرير فرعه وفاتورته.
+        "branch",
+        # الشحنة مصدر بيانات البوليصة المالية (العميل/المسار/السعر).
+        "shipment",
     )
 
+    def _changed_fields(self, instance, validated_data):
+        """الحقول التي أرسلها العميل فعلًا وتغيّرت قيمتها.
+
+        المقارنة على `self.initial_data` لا على `validated_data`: الأخير
+        يحتوي حقولًا مشتقة (سعر الخط يُعاد حسابه من تاريخ التحميل) فكان
+        يرفض تعديلًا مشروعًا بحجة تغيير مالي لم يرسله العميل. والمقارنة
+        بالقيمة الفعلية تسمح بحفظ النموذج كاملًا بلا تغيير.
+        """
+        sent = self.initial_data if hasattr(self.initial_data, "get") else {}
+        changed = []
+        for field in self._FINANCIAL_FIELDS:
+            if field not in sent:
+                continue
+            new_value = validated_data.get(field, getattr(instance, field))
+            current = getattr(instance, field)
+            if getattr(new_value, "pk", new_value) != getattr(current, "pk", current):
+                changed.append(field)
+        return changed
+
     def update(self, instance, validated_data):
+        # قفل مالي من التأكيد: بعد التأكيد صار على الشركة التزام بسعر متفق
+        # عليه مع صاحب العربية، وتعديل السعر/العمولة/الاحتجاز/الطرف المالي
+        # أو الفرع/الشحنة عبر الـAPI كان يغيّر مستندًا مؤكدًا حتى التسليم.
+        # بيانات التشغيل (ومنها تاريخ التحميل) تبقى قابلة للتعديل، لكن سعر
+        # الخط نفسه مجمّد فلا يُعاد اشتقاقه من التاريخ الجديد.
+        if instance.status in (Waybill.Status.CONFIRMED, Waybill.Status.IN_TRANSIT):
+            if self._changed_fields(instance, validated_data):
+                raise serializers.ValidationError(
+                    "البوليصة مؤكدة — لا تُعدَّل قيمها المالية أو فرعها أو شحنتها بعد التأكيد. "
+                    "ألغِ البوليصة أو أنشئ بوليصة جديدة."
+                )
         if instance.status in self._CLOSED_STATUSES:
-            changed = [
-                field
-                for field in self._FINANCIAL_FIELDS
-                if field in validated_data and validated_data[field] != getattr(instance, field)
-            ]
+            changed = self._changed_fields(instance, validated_data)
             if changed:
                 raise serializers.ValidationError(
                     f"البوليصة {instance.get_status_display()} — لا تُعدَّل قيمها المالية بعد الإغلاق."
@@ -1416,6 +1584,16 @@ class OwnerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     remaining = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
 
+    def validate(self, attrs):
+        # مبلغ المستند المرحّل لا يُعدَّل: الأثر المحاسبي وقع بالمبلغ الأصلي،
+        # وأي تغيير لاحق يمرّ بالعكس ثم مستند جديد — لا بتعديل صامت.
+        instance = self.instance
+        if instance is not None and instance.status != OwnerAdvance.Status.DRAFT:
+            for field in ("amount", "owner", "advance_date", "treasury_account"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError({field: "لا يُعدَّل مستند مرحّل — اعكسه ثم أنشئ مستندًا جديدًا."})
+        return attrs
+
     class Meta:
         model = OwnerAdvance
         fields = [
@@ -1472,6 +1650,19 @@ class OwnerSettlementCreateSerializer(CompanyScopedRelatedFieldsMixin, serialize
     custodies = serializers.ListField(child=serializers.JSONField(), required=False, allow_empty=True)
     advances = serializers.ListField(child=serializers.JSONField(), required=False, allow_empty=True)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
+    # سقف الخصم: ما لم يُخصم كاملًا يُبلَّغ صراحةً؛ ولا يمرّ ترحيل بمبالغ
+    # أقل من المطلوب إلا بتأكيد صريح. والترتيب اختياري (كامل بلا تكرار).
+    allow_partial_deductions = serializers.BooleanField(required=False, allow_null=True, default=None)
+    deduction_priority = serializers.ListField(
+        child=serializers.ChoiceField(choices=["claims", "custodies", "advances"]),
+        required=False,
+        allow_empty=False,
+    )
+
+    def validate_deduction_priority(self, value):
+        if sorted(value) != sorted({"claims", "custodies", "advances"}):
+            raise serializers.ValidationError("ترتيب الأولوية يشمل المطالبات والعهد والدفعات مرة واحدة لكل نوع.")
+        return value
 
     def validate_waybill_ids(self, value):
         if not value:
@@ -1520,6 +1711,12 @@ class InsuranceReleaseCreateSerializer(CompanyScopedRelatedFieldsMixin, serializ
     amount = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
     release_date = serializers.DateField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True, default="")
+    # صرف التأمين كمسودة: نفس حقل الدفعة المقدمة، وكان الفرع في الشاشة
+    # يقرأه قبل التحقق فلا يصل إليه أبدًا (مسار ميت). إعلانه هنا يجعله
+    # مقبولًا ويُرحَّل عبر post_document بعد المراجعة.
+    as_draft = serializers.BooleanField(required=False, default=False)
+    # T-07: صرف تأمين (2320) أو ادخار (2321) — كلٌّ من رصيده.
+    kind = serializers.ChoiceField(choices=["INSURANCE", "SAVINGS"], required=False, default="INSURANCE")
 
     def validate(self, attrs):
         company = self._company()
@@ -1584,6 +1781,7 @@ class OwnerSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
                 "withholding": str(l.withholding),
                 "owner_extras": str(l.owner_extras),
                 "additions_subtotal": str(compute_waybill_amounts(l.waybill)["additions_subtotal"]),
+                "reversed": l.reversed_at is not None,
             }
             for l in obj.lines.select_related("waybill__shipper").all()
         ]
@@ -1597,15 +1795,50 @@ class OwnerSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
                 "claim": d.claim_id,
                 "custody": d.custody_id,
                 "advance": d.advance_id,
+                "reversed": d.reversed_at is not None,
             }
             for d in obj.deductions.all()
         ]
+
+
+class CustodyAdvanceRefundSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    kind_display = serializers.CharField(source="get_kind_display", read_only=True)
+
+    class Meta:
+        model = CustodyAdvanceRefund
+        fields = [
+            "id",
+            "branch",
+            "kind",
+            "kind_display",
+            "custody",
+            "advance",
+            "amount",
+            "refund_date",
+            "treasury_account",
+            "status",
+            "status_display",
+            "reversed_at",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["status", "reversed_at", "created_at"]
 
 
 class InsuranceReleaseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     insurance_balance = serializers.SerializerMethodField()
+
+    def validate(self, attrs):
+        # نفس قاعدة الدفعة المقدمة: مستند صرف التأمين المرحّل لا يُعدَّل مبلغه.
+        instance = self.instance
+        if instance is not None and instance.status != InsuranceRelease.Status.DRAFT:
+            for field in ("amount", "owner", "release_date", "treasury_account"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError({field: "لا يُعدَّل مستند مرحّل — اعكسه ثم أنشئ مستندًا جديدًا."})
+        return attrs
 
     class Meta:
         model = InsuranceRelease
@@ -1615,6 +1848,7 @@ class InsuranceReleaseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "branch",
             "owner",
             "owner_name",
+            "kind",
             "amount",
             "release_date",
             "treasury_account",
@@ -1663,6 +1897,20 @@ class TransportInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, 
         ]
         read_only_fields = ["company", "created_at", "updated_at"]
 
+    # نوع الحساب المسموح بحسب نوع البند: إضافة على الفاتورة إيراد أو خصم
+    # (تخفيض التزام)، وخصم منها يخفّض إيرادًا أو يحمّل مصروفًا. حساب أصل أو
+    # حقوق ملكية هنا يقيّد بند الفاتورة على حساب لا علاقة له بها.
+    _ALLOWED_ACCOUNT_KINDS = {
+        TransportInvoiceAdjustmentItem.Kind.ADDITION: {
+            ChartOfAccount.Kind.REVENUE,
+            ChartOfAccount.Kind.LIABILITY,
+        },
+        TransportInvoiceAdjustmentItem.Kind.DEDUCTION: {
+            ChartOfAccount.Kind.REVENUE,
+            ChartOfAccount.Kind.EXPENSE,
+        },
+    }
+
     def validate(self, attrs):
         c = _company(self, attrs)
         _check(c, "customer", attrs.get("customer", getattr(self.instance, "customer", None)))
@@ -1670,6 +1918,30 @@ class TransportInvoiceAdjustmentItemSerializer(CompanyScopedRelatedFieldsMixin, 
         value = attrs.get("value", getattr(self.instance, "value", 0))
         if value is not None and value < 0:
             raise serializers.ValidationError({"value": "القيمة لا يمكن أن تكون سالبة."})
+        kind = attrs.get("kind", getattr(self.instance, "kind", None))
+        calc_type = attrs.get("calc_type", getattr(self.instance, "calc_type", None))
+        account = attrs.get("account", getattr(self.instance, "account", None))
+        # قاعدة الصفر على القيمة القادمة في الطلب أو عند الإنشاء فقط: صف
+        # قديم مخزَّن بصفر (من قبل الضابط) لازم يبقى قابلًا لتعديل اسمه،
+        # وإلا استحال إصلاحه من الشاشة.
+        sent = self.initial_data if hasattr(self.initial_data, "get") else {}
+        if value is not None and value == 0 and (self.instance is None or "value" in sent):
+            raise serializers.ValidationError(
+                {"value": "قيمة البند لا تكون صفرًا — صحّح القيمة المخزَّنة أو أدخل قيمة أكبر من صفر."}
+            )
+        # سقف النسبة: نسبة من قيمة النقل لا تتجاوز 100%، والنسبة غير الرقمية
+        # أو السالبة مرفوضة أصلًا أعلاه.
+        if calc_type == TransportInvoiceAdjustmentItem.CalcType.PERCENT and value is not None and value > 100:
+            raise serializers.ValidationError({"value": "نسبة البند لا تتجاوز 100% من قيمة النقل."})
+        tax_rate = attrs.get("tax_rate", getattr(self.instance, "tax_rate", 0))
+        if tax_rate is not None and not (0 <= tax_rate <= 100):
+            raise serializers.ValidationError({"tax_rate": "نسبة الضريبة بين 0 و100."})
+        if kind in self._ALLOWED_ACCOUNT_KINDS and account is not None:
+            if account.kind not in self._ALLOWED_ACCOUNT_KINDS[kind]:
+                allowed = "، ".join(sorted(self._ALLOWED_ACCOUNT_KINDS[kind]))
+                raise serializers.ValidationError(
+                    {"account": f"حساب البند يجب أن يكون من نوع: {allowed} — لا {account.get_kind_display()}."}
+                )
         return attrs
 
 
@@ -1687,13 +1959,26 @@ class TransportInvoiceAdjustmentSerializer(CompanyScopedRelatedFieldsMixin, seri
             "kind",
             "kind_display",
             "amount",
+            "calc_type",
+            "value",
             "account",
             "account_name",
             "tax_rate",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["invoice", "item", "name", "kind", "account", "tax_rate", "created_at", "updated_at"]
+        read_only_fields = [
+            "invoice",
+            "item",
+            "name",
+            "kind",
+            "calc_type",
+            "value",
+            "account",
+            "tax_rate",
+            "created_at",
+            "updated_at",
+        ]
 
 
 class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -1710,6 +1995,16 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     payment_source_display = serializers.CharField(source="get_payment_source_display", read_only=True)
     account_code = serializers.CharField(source="account.code", read_only=True)
+    owner_warning = serializers.SerializerMethodField()
+
+    def get_owner_warning(self, obj) -> str:
+        """تحذير ظاهر: التزام مستحق بلا صاحب لن يظهر في أي تسوية مع مالك."""
+        if obj.payment_source == TripExpense.PaymentSource.ACCRUED and obj.owner_id is None:
+            return (
+                "المصروف مستحق بلا صاحب عربية — للربط والتقارير فقط، ولا يُخصم في تسوية أي مالك؛ اربطه بصاحبه عند توفره."
+            )
+        return ""
+
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True, default=None)
     trip_route = serializers.SerializerMethodField()
@@ -1721,6 +2016,8 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         required=False,
         allow_null=True,
     )
+
+    owner_name = serializers.CharField(source="owner.name", read_only=True)
 
     class Meta:
         model = TripExpense
@@ -1742,9 +2039,12 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "odometer_km",
             "account",
             "account_code",
+            "owner",
+            "owner_name",
             "account_name",
             "payment_source",
             "payment_source_display",
+            "owner_warning",
             "treasury_account",
             "treasury_account_name",
             "journal_entry",
@@ -1777,6 +2077,13 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
         odometer = attrs.get("odometer_km", getattr(self.instance, "odometer_km", None))
         if odometer is not None and odometer < 0:
             raise serializers.ValidationError({"odometer_km": "قراءة العداد لا تكون سالبة."})
+        # صاحب المصروف يخصّ المستحق فقط: «دفعه» على مصروف مدفوع من الخزينة
+        # ادعاء كاذب بأن أحدهم دفع. مصروف مستحق بلا صاحب صريح يأخذ صاحب
+        # عربية الرحلة، وإن كانت المركبة بلا صاحب يُسجّل بلا صاحب مع تحذير
+        # في `owner_warning` (لا يُقفل المسار على مركبات بلا صاحب).
+        payment_source = attrs.get("payment_source", TripExpense.PaymentSource.TREASURY)
+        if attrs.get("owner") and payment_source != TripExpense.PaymentSource.ACCRUED:
+            raise serializers.ValidationError({"owner": "صاحب المصروف يُحدَّد للمصروف المستحق فقط."})
         return attrs
 
     def create(self, validated_data):
@@ -1802,6 +2109,7 @@ class TripExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             odometer_km=validated_data.get("odometer_km"),
             notes=validated_data.get("notes", ""),
             actor=actor,
+            owner=validated_data.get("owner"),
         )
         return expense
 

@@ -38,6 +38,7 @@ from .services import (
     create_wht_settlement,
     pay_wht_settlement,
     pay_vat_return,
+    reopen_vat_return_by_offset,
     reverse_vat_settlement,
     refresh_vat_return,
     seed_tax_codes,
@@ -277,6 +278,9 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
         "pay": MANAGE,
         "cancel_payment": MANAGE,
         "offset": MANAGE,
+        # فتح إقرار مقفل مقابل رصيد دائن: صلاحية مستقلة عن manage — إلغاء
+        # قرار محاسبي سبق الإقرار عنه.
+        "reopen_offset": ("tax", "vat_reopen_offset"),
     }
 
     def create(self, request, *args, **kwargs):
@@ -445,6 +449,22 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(instance).data)
+
+    @action(detail=True, methods=["post"])
+    def reopen_offset(self, request, pk=None):
+        """فتح إقرار أُقفل مقابل رصيد دائن (OFFSET) بسبب مكتوب.
+
+        لا يُرحّل قيدًا ولا يمسّ 2100: المقاصة قرار لا سداد، ففتحها إلغاء
+        قرار وإعادة الحالة المشتقة من الدفعات الحيّة.
+        """
+        self._assert_company_wide_settings("فتح إقرار مقفل مقابل رصيد دائن")
+        instance = self.get_object()
+        try:
+            reopen_vat_return_by_offset(instance, reason=request.data.get("reason"), user=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        instance.refresh_from_db()
         return Response(self.get_serializer(instance).data)
 
     @action(detail=True, methods=["post"])

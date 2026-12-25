@@ -14,6 +14,10 @@ function Get-ErpEnvironment {
     foreach ($key in $values.Keys) { $envMap[$key] = [string]$values[$key] }
     $envMap["PYTHONUTF8"] = "1"
     $envMap["PYTHONIOENCODING"] = "utf-8"
+    # الخرج بيُحوَّل لملف، وPython في الحالة دي بيخزّن السطور في ذاكرة مؤقتة
+    # فتتأخر أو تنقص — واللي يشوف اللوج يفتكر العملية واقفة. ده بيخليه سطرًا
+    # بسطر فعلًا.
+    $envMap["PYTHONUNBUFFERED"] = "1"
     # وضع العميل: مسارات الحزمة صريحة، فلا تعتمد على BASE_DIR وقت التشغيل.
     if (Test-Path -LiteralPath (Join-Path $appRoot "client.json") -PathType Leaf) {
         $envMap["ENV_FILE"] = (Get-EnvFilePath -AppRoot $appRoot)
@@ -87,6 +91,67 @@ function Get-ErpLogFile {
     return (Join-Path $logs ($Name + "-" + (Get-Date -Format "yyyyMMdd") + ".log"))
 }
 
+function Get-ErpProcessFailureDetail {
+    <#
+      آخر سطور سجل العملية: stdout + stderr. الخطأ الحقيقي عند الإقلاع
+      (استثناء، قاعدة مش متاحة، إعداد ناقص) بيتكتب في stderr، وكانت رسالة
+      المهلة بتعرض stdout بس فيبقى آخر سطر «Performing system checks» بلا سبب.
+    #>
+    param([Parameter(Mandatory = $true)][string]$LogFile)
+    $errLog = $LogFile -replace '\.log$', '.err.log'
+    $lines = @()
+    $err = @(Get-Content -LiteralPath $errLog -Tail 25 -ErrorAction SilentlyContinue)
+    if ($err.Count -gt 0) {
+        $lines += ("— أخطاء (stderr): " + $errLog)
+        $lines += $err
+    }
+    $out = @(Get-Content -LiteralPath $LogFile -Tail 25 -ErrorAction SilentlyContinue)
+    if ($out.Count -gt 0) {
+        $lines += ("— الخرج (stdout): " + $LogFile)
+        $lines += $out
+    }
+    if ($lines.Count -eq 0) { return "مفيش أي سطر في السجل — العملية غالبًا لم تبدأ أصلًا." }
+    return ($lines -join "`n")
+}
+
+function Get-ErpRestartWarmupFile {
+    return (Join-Path (Get-ToolkitStateRoot) "restart-warmup.json")
+}
+
+function Set-ErpRestartWarmup {
+    <#
+      علامة «لسه خارج من تحديث أو رجوع»: التحديث/الرجوع بيعيد كتابة الشجرة
+      كلها (نحو ٣٢ ألف ملف)، فأول إقلاع بعدها بياخد وقت أطول (فحص مضاد
+      فيروسات لكل ملف + إعادة تحويل pyc). العلامة بتدي محاولة إضافية واحدة
+      للبرنامج بدل ما نفشل من أول مرة.
+    #>
+    param([string]$Reason = "")
+    try {
+        $null = Write-FileAtomic -Path (Get-ErpRestartWarmupFile) -Text ([pscustomobject]@{
+                at     = (Get-Date -Format "yyyy-MM-ddTHH:mm:ss")
+                reason = $Reason
+            } | ConvertTo-Json)
+    } catch {
+        Write-ToolkitLog ("تعذّر كتابة علامة الإقلاع بعد التحديث: " + $_.Exception.Message) "WARN"
+    }
+}
+
+function Test-ErpRestartWarmup {
+    <# العلامة موجودة وحديثة (٦ ساعات) => أول إقلاع بعد تحديث/رجوع #>
+    try {
+        $path = Get-ErpRestartWarmupFile
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+        $data = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+        $when = [datetime]::MinValue
+        if (-not [datetime]::TryParse([string]$data.at, [ref]$when)) { return $false }
+        return (((Get-Date) - $when).TotalHours -lt 6)
+    } catch { return $false }
+}
+
+function Clear-ErpRestartWarmup {
+    try { Remove-Item -LiteralPath (Get-ErpRestartWarmupFile) -Force -ErrorAction SilentlyContinue } catch { }
+}
+
 function Get-ErpBackendUrl {
     $config = Get-ToolkitConfig
     return ("http://127.0.0.1:" + $config.BackendPort)
@@ -119,16 +184,8 @@ function Invoke-ErpManage {
     } else {
         $result = Invoke-Process -FilePath $python -Arguments $all -WorkingDirectory $backend -Environment (Get-ErpEnvironment) -TimeoutSec $TimeoutSec
     }
-    if ($null -eq $result) {
-        return [pscustomobject]@{ ExitCode = -3; Output = ""; Error = "لم يرجع الأمر أي نتيجة — تحقق من مسار بايثون ومن مجلد المشروع." }
-    }
-    if ($null -eq $result.PSObject.Properties["Output"]) {
-        $result | Add-Member -NotePropertyName Output -NotePropertyValue "" -Force
-    }
-    if ($null -eq $result.PSObject.Properties["Error"]) {
-        $result | Add-Member -NotePropertyName Error -NotePropertyValue "" -Force
-    }
-    return $result
+    # عقد واحد للنتيجة (ExitCode/Output/Error) — نفس اللي مسار التحديث بيستخدمه.
+    return (Complete-ErpProcessResult -Result $result)
 }
 
 function Test-FrontendBuilt {
@@ -138,12 +195,15 @@ function Test-FrontendBuilt {
 }
 
 function Build-ErpFrontend {
-    <# بناء واجهة React (npm ci ثم npm run build) — يحتاج Node.js على جهاز البناء #>
-    param([scriptblock]$OnLine, [int]$TimeoutSec = 3600)
-    $appRoot = Get-AppRoot
+    <# بناء واجهة React (npm ci ثم npm run build) — يحتاج Node.js على جهاز البناء
+       $AppRoot يسمح ببناء واجهة تثبيت غير مجلد الأداة (حالة التحديث). #>
+    param([string]$AppRoot = "", [scriptblock]$OnLine, [int]$TimeoutSec = 3600, [switch]$Force)
+    $appRoot = if ($AppRoot) { $AppRoot } else { Get-AppRoot }
     $frontend = Join-Path $appRoot "frontend"
     # dist جاهز يعني لا بناء ولا Node ولا npm — نتخطى الخطوة كلها ونقولها صريحة.
-    if (Test-FrontendBuilt -AppRoot $appRoot) {
+    # إلا مع -Force: التحديث ينسخ `src` جديدًا فوق `dist` قديم، فتخطي البناء
+    # هناك يعني واجهة قديمة مع باك إند جديد — وهو بالضبط ما نمنعه.
+    if (-not $Force -and (Test-FrontendBuilt -AppRoot $appRoot)) {
         if ($OnLine) { & $OnLine "الواجهة موجودة — تخطي البناء." }
         Write-ToolkitLog "الواجهة موجودة — تخطي البناء."
         $existingConfig = Get-ToolkitConfig
@@ -152,14 +212,16 @@ function Build-ErpFrontend {
         return
     }
     # قبل أي محاولة: لو Node قديم أو ناقص نقول السبب ونتوقف، بدل رسالة فشل عامة.
-    $nodeProblem = Get-NodeVersionProblem
+    # الحد من frontend\package.json نفسه (engines.node) لا من ثابت في الأداة.
+    $nodeStatus = Get-NodeRuntimeStatus
+    $nodeMinimum = Get-FrontendNodeMinimum -PackageRoot $appRoot
+    $nodeProblem = Get-NodeVersionProblem -Status $nodeStatus -Minimum $nodeMinimum
     if ($nodeProblem) { throw ($nodeProblem + " البناء لم يُحاول.") }
-    $npm = Get-Command "npm.cmd" -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $npm) { $npm = Get-Command "npm" -ErrorAction SilentlyContinue | Select-Object -First 1 }
-    if (-not $npm) {
-        throw ("npm غير موجود على هذا الجهاز — ثبّت Node 18 أو أحدث، أو ضع مجلد frontend\dist جاهزًا.")
+    # npm من نسخة الأداة المحمولة أولًا ثم PATH — نفس اللي الفحص لاقاه
+    $npmPath = Get-ErpNpmPath -Status $nodeStatus
+    if ([string]::IsNullOrWhiteSpace($npmPath)) {
+        throw ("npm غير موجود على هذا الجهاز — ثبّت Node " + $nodeMinimum + " أو أحدث، أو استخدم حزمة فيها واجهة مبنية.")
     }
-    $npmPath = $npm.Source
     # عنوان الـ API يُبنى نسبيًا (/api) حتى يعمل من أي جهاز على الشبكة:
     # أي VITE_API_URL عالق في بيئة الأداة سيجعل الواجهة تنادي localhost:8000
     $staleApi = [Environment]::GetEnvironmentVariable("VITE_API_URL", "Process")
@@ -170,11 +232,11 @@ function Build-ErpFrontend {
         if ($install.ExitCode -ne 0) {
             if ($OnLine) { & $OnLine "npm ci فشل — المحاولة بـ npm install ..." }
             $install = Invoke-ProcessLive -FilePath $npmPath -Arguments @("install", "--no-audit", "--no-fund") -WorkingDirectory $frontend -OnLine $OnLine -TimeoutSec $TimeoutSec
-            if ($install.ExitCode -ne 0) { throw "فشل تثبيت حزم الواجهة — راجع السجل أعلاه." }
+            if ($install.ExitCode -ne 0) { throw (Format-ErpStepFailure -Step "فشل تثبيت حزم الواجهة (npm install)" -Result $install) }
         }
         if ($OnLine) { & $OnLine "بناء الواجهة (npm run build) ..." }
         $build = Invoke-ProcessLive -FilePath $npmPath -Arguments @("run", "build") -WorkingDirectory $frontend -OnLine $OnLine -TimeoutSec $TimeoutSec
-        if ($build.ExitCode -ne 0) { throw "فشل بناء الواجهة — راجع السجل أعلاه." }
+        if ($build.ExitCode -ne 0) { throw (Format-ErpStepFailure -Step "فشل بناء الواجهة (npm run build)" -Result $build) }
     } finally {
         if (-not [string]::IsNullOrEmpty($staleApi)) { [Environment]::SetEnvironmentVariable("VITE_API_URL", $staleApi, "Process") }
     }
@@ -187,7 +249,14 @@ function Build-ErpFrontend {
 }
 
 function Start-ErpBackend {
-    param([scriptblock]$OnLine, [int]$WaitSeconds = 90)
+    <#
+      تشغيل الخلفية والانتظار حتى ترد. المهلة ١٨٠ ثانية: أول إقلاع بعد تحديث
+      أو رجوع بيمر بفحص كل ملفات الشجرة، والـ٩٠ القديمة كانت بتفشل وتبقى
+      العملية عايشة بلا رد (فتقول المحاولة التالية «تعمل بالفعل»).
+      -RetryOnce: محاولة إضافية واحدة؛ وبتتفعّل تلقائيًا لو العلامة
+      (Set-ErpRestartWarmup) موجودة من تحديث/رجوع قريب.
+    #>
+    param([scriptblock]$OnLine, [int]$WaitSeconds = 180, [switch]$RetryOnce)
     $appRoot = Get-AppRoot
     $python = Get-PythonExe
     if (-not $python) { throw "بايثون غير موجود — شغّل «فحص المتطلبات»." }
@@ -202,7 +271,6 @@ function Start-ErpBackend {
     if (-not (Test-PortFree -Port $config.BackendPort -BindAddress "127.0.0.1")) {
         throw ("المنفذ " + $config.BackendPort + " مشغول بعملية أخرى — أغلقها أو غيّر منفذ الخلفية من الإعدادات.")
     }
-    if ($OnLine) { & $OnLine ("تشغيل الخلفية على المنفذ " + $config.BackendPort + " ...") }
     $isClient = Test-Path -LiteralPath (Join-Path $appRoot "client.json") -PathType Leaf
     if ($isClient) {
         # وضع العميل: الملف التنفيذي يخدم الواجهة والـAPI معًا، وأوامر التشغيل من client.json
@@ -215,14 +283,35 @@ function Start-ErpBackend {
         $arguments = @("manage.py", "runserver", ("127.0.0.1:" + $config.BackendPort), "--noreload")
         $workingDir = $backend
     }
-    $process = Start-ErpProcess -FilePath $python -Arguments $arguments -WorkingDirectory $workingDir -LogFile $log -Environment (Get-ErpEnvironment)
-    Save-ErpPidFile -Name "backend" -ProcessId $process.Id -Port $config.BackendPort
-    $ready = Wait-HttpReady -Url ((Get-ErpBackendUrl) + "/api/modules/activities/") -TimeoutSec $WaitSeconds
-    if (-not $ready) {
-        $tail = Get-Content -LiteralPath $log -Tail 25 -ErrorAction SilentlyContinue
-        throw ("الخلفية لم ترد خلال " + $WaitSeconds + " ثانية. آخر سطور السجل:`n" + (($tail -join "`n")))
+    $warmup = Test-ErpRestartWarmup
+    $attempts = if ($RetryOnce -or $warmup) { 2 } else { 1 }
+    for ($attempt = 1; $attempt -le $attempts; $attempt++) {
+        if ($OnLine) {
+            $suffix = if ($attempts -gt 1) { " (محاولة " + $attempt + " من " + $attempts + ")" } else { "" }
+            & $OnLine ("تشغيل الخلفية على المنفذ " + $config.BackendPort + $suffix + " ...")
+        }
+        $process = Start-ErpProcess -FilePath $python -Arguments $arguments -WorkingDirectory $workingDir -LogFile $log -Environment (Get-ErpEnvironment)
+        Save-ErpPidFile -Name "backend" -ProcessId $process.Id -Port $config.BackendPort
+        $ready = Wait-HttpReady -Url ((Get-ErpBackendUrl) + "/api/modules/activities/") -TimeoutSec $WaitSeconds
+        if ($ready) {
+            if ($OnLine) { & $OnLine "الخلفية جاهزة." }
+            Clear-ErpRestartWarmup
+            return
+        }
+        # مردّتش: نقفل العملية ونمسح الـpid قبل أي محاولة تانية أو أي زر
+        # تشغيل بعدها. من غير كده Get-ErpProcessState بيلاقي العملية عايشة
+        # فيقول «تعمل بالفعل» ويرجع نجاح من غير أي فحص HTTP.
+        $detail = Get-ErpProcessFailureDetail -LogFile $log
+        try { if ($process -and -not $process.HasExited) { $process.Kill() } } catch { }
+        try { if ($process) { $null = $process.WaitForExit(5000) } } catch { }
+        Clear-ErpPidFile -Name "backend"
+        if ($attempt -lt $attempts) {
+            if ($OnLine) { & $OnLine "الخلفية لم ترد في الوقت المتوقع — محاولة أخيرة ..." }
+            Start-Sleep -Seconds 3
+            continue
+        }
+        throw ("الخلفية لم ترد خلال " + $WaitSeconds + " ثانية. آخر سطور السجل:`n" + $detail)
     }
-    if ($OnLine) { & $OnLine "الخلفية جاهزة." }
 }
 
 function Start-ErpFrontend {
@@ -259,8 +348,13 @@ function Start-ErpFrontend {
     Save-ErpPidFile -Name "frontend" -ProcessId $process.Id -Port $config.FrontendPort
     $ready = Wait-HttpReady -Url ("http://127.0.0.1:" + $config.FrontendPort + "/") -TimeoutSec $WaitSeconds
     if (-not $ready) {
-        $tail = Get-Content -LiteralPath $log -Tail 25 -ErrorAction SilentlyContinue
-        throw ("الواجهة لم ترد خلال " + $WaitSeconds + " ثانية. آخر سطور السجل:`n" + (($tail -join "`n")))
+        # نفس درس الخلفية: العملية اللي مردّتش تتقفل والـpid يتمسح، وإلا زر
+        # التشغيل بعدها يقول «الواجهة تعمل بالفعل» وهي مش شغالة.
+        $detail = Get-ErpProcessFailureDetail -LogFile $log
+        try { if ($process -and -not $process.HasExited) { $process.Kill() } } catch { }
+        try { if ($process) { $null = $process.WaitForExit(5000) } } catch { }
+        Clear-ErpPidFile -Name "frontend"
+        throw ("الواجهة لم ترد خلال " + $WaitSeconds + " ثانية. آخر سطور السجل:`n" + $detail)
     }
     if ($OnLine) { & $OnLine "الواجهة جاهزة." }
 }

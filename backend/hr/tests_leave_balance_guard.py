@@ -40,11 +40,32 @@ class LeaveBalanceGuardTests(TestCase):
     def setUp(self):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
+        # هذه التستات عن الحارس لا عن الترحيل (M-057): السقف صفر لعزل الرصيد
+        # على استحقاق السنة وحدها، وإلا دخل المُرحَّل من 2025 و2026 في الحساب.
+        from hr.services import leave_policy_for
 
-    def _request(self, days, start="2027-03-01", end="2027-03-31"):
+        policy = leave_policy_for(self.company)
+        policy.carryover_max_days = Decimal("0")
+        policy.save(update_fields=("carryover_max_days",))
+
+    def _span_for(self, working_days, start=datetime.date(2027, 3, 1)):
+        """(بداية، نهاية) فترة فيها ``working_days`` يوم عمل بالضبط — الجمعة راحة."""
+        remaining = working_days
+        day = start
+        while True:
+            if day.weekday() != 4:
+                remaining -= 1
+                if remaining == 0:
+                    return start.isoformat(), day.isoformat()
+            day += datetime.timedelta(days=1)
+
+    def _request(self, days, kind="annual"):
+        # عدد الأيام مشتق من أيام العمل (M-062): الفترة تُبنى لتساوي العدد
+        # المطلوب بدل كتابة رقم مخالف.
+        start, end = self._span_for(days)
         resp = self.client.post(
             "/api/hr/leave-requests/",
-            {"employee": self.employee.pk, "kind": "annual", "start_date": start, "end_date": end, "days": days},
+            {"employee": self.employee.pk, "kind": kind, "start_date": start, "end_date": end},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.content)
@@ -103,7 +124,6 @@ class LeaveBalanceGuardTests(TestCase):
                 "kind": "unpaid",
                 "start_date": "2027-03-01",
                 "end_date": "2027-04-30",
-                "days": 61,
             },
             format="json",
         )

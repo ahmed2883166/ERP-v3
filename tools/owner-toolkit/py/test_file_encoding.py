@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""ترميز ملفات ويندوز: BOM للنصوص العربية، وCRLF لملفات الأوامر.
+"""ترميز ملفات ويندوز: BOM للنصوص العربية، وCRLF لملفات الأوامر — وتفسيرها.
 
 PowerShell 5.1 يقرأ `.ps1` بلا BOM بترميز النظام (ANSI)، فالنص العربي يتشوّه
 ويُفسد المسارات والرسائل. و`cmd.exe` مع سطر LF فقط قد يقرأ الأمر ناقصًا.
 الفحص هنا يمنع رجوع المشكلة بصمت.
+
+والترميز السليم مش كفاية: ملف ممكن يكون UTF-8 بـBOM ومش بيتفسر — قوس `}`
+ناقص، أو `$var:` بيتقري كمتغيّر بـscope، أو `\"` جوه نص مزدوج. PowerShell
+بيوقف عند أول خطأ Parse قبل ما ينفّذ سطر واحد، فالسكربت «موجود وسليم الترميز»
+وهو ميت. حصل فعلًا: مثبّت حزمة العميل (‎#418) وباني حزمة أداة المالك. الفحص
+الأخير بيسأل محلّل PowerShell نفسه عن كل ملف.
 
 التشغيل:
     python tools/owner-toolkit/py/test_file_encoding.py
@@ -11,6 +17,10 @@ PowerShell 5.1 يقرأ `.ps1` بلا BOM بترميز النظام (ANSI)، ف�
 
 from __future__ import annotations
 
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -79,6 +89,67 @@ class EncodingTests(unittest.TestCase):
                 if "\ufffd" in text:
                     damaged.append(str(path.relative_to(ROOT)))
         self.assertEqual(damaged, [], "ملفات فيها نص تالف")
+
+
+# ---------------------------------------------------------------------------
+# التفسير: محلّل PowerShell نفسه هو الحكم — أي فحص نصي بديل هيكرر قواعده ويغلط.
+
+# المسارات تتنقل في ملف مش على سطر الأوامر: سطر ويندوز محدود الطول، والقايمة
+# بتكبر مع المستودع.
+PARSER_SCRIPT = r"""
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
+$bad = 0
+foreach ($path in (Get-Content -LiteralPath $env:ERP_PS_LIST -Encoding UTF8)) {
+    if (-not $path) { continue }
+    $tokens = $null
+    $errors = $null
+    [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors) | Out-Null
+    foreach ($item in $errors) {
+        $bad++
+        Write-Output ($path + ":" + $item.Extent.StartLineNumber + ": " + $item.Message)
+    }
+}
+exit $bad
+"""
+
+
+def _powershell() -> str:
+    """pwsh (7) أو powershell (5.1) — اللي موجود."""
+    for name in ("pwsh", "powershell"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return ""
+
+
+class ScriptSyntaxTests(unittest.TestCase):
+    def test_every_powershell_file_parses(self):
+        """كل `.ps1`/`.psm1` في المستودع بيتفسر بلا أخطاء Parse."""
+        shell = _powershell()
+        if not shell:
+            self.skipTest(
+                "مفيش PowerShell على هذا الجهاز — الفحص بيتشغّل في CI "
+                "(ubuntu-latest عليه pwsh، ورنرات ويندوز عليها powershell)."
+            )
+        files = [str(path) for suffix in (".ps1", ".psm1") for path in _files(suffix)]
+        self.assertTrue(files, "مفيش ملفات PowerShell في المستودع؟")
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = Path(tmp) / "powershell-files.txt"
+            listing.write_text("\n".join(files), encoding="utf-8")
+            environment = dict(os.environ, ERP_PS_LIST=str(listing))
+            result = subprocess.run(
+                [shell, "-NoProfile", "-NonInteractive", "-Command", PARSER_SCRIPT],
+                capture_output=True,
+                env=environment,
+                check=False,
+            )
+        output = result.stdout.decode("utf-8", errors="replace")
+        problems = [line for line in output.splitlines() if line.strip()]
+        self.assertEqual(
+            result.returncode,
+            0,
+            "ملفات PowerShell مش بتتفسر (PowerShell بيوقف قبل أول سطر):\n" + "\n".join(problems),
+        )
 
 
 if __name__ == "__main__":

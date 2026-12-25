@@ -109,6 +109,9 @@ function ConvertTo-ArabicError {
     #>
     param([string]$Message)
     if ([string]::IsNullOrWhiteSpace($Message)) { return "خطأ غير معروف." }
+    # رسائلنا العربية تُعرض كما هي. تحويلها إلى «حدث خطأ غير متوقع» كان يخفي
+    # السبب الحقيقي عن المالك — ده اللي حصل فعلًا في خطوة اختيار الحزمة.
+    if ($Message -match "[\u0600-\u06FF]") { return $Message.Trim() }
     $rules = @(
         @{ Pattern = 'Cannot overwrite variable (\S+) because it is read-only or constant'; Arabic = 'تعذّر تخصيص قيمة لمتغيّر محجوز في PowerShell باسم {0}؛ المتغيّر ده داخلي للقراءة فقط.' },
         @{ Pattern = "The property '([^']+)' cannot be found on this object"; Arabic = 'الخاصية {0} غير موجودة على هذا العنصر في هذه النسخة من ويندوز.' },
@@ -649,18 +652,16 @@ function Show-InputDialog {
     return $script:__inputResult
 }
 
-function Show-BackupKeyNoteUi {
+function Show-PackagePicker {
     <#
-      نافذة ملاحظة مفتاح النسخ: النص كامل (المفتاح + التحذير) في مربع للقراءة فقط،
-      وزر «نسخ» وزر «حفظ في ملف». القيمة لا تُكتب في السجل — المسار فقط.
+      اختيار حزمة التحديث بالنقر لا بالكتابة: خانة مسار + «اختار ملف ZIP…»
+      (OpenFileDialog) + «اختار مجلد…» (FolderBrowserDialog)، والمسار يتكتب
+      في الخانة تلقائيًا. نفس خط ونفس اتجاه واجهة الأداة.
     #>
-    param([string]$Key)
-    if ([string]::IsNullOrWhiteSpace($Key)) { $Key = Get-BackupKeyForNote }
-    $script:__backupKeyNote = $Key
-    $noteText = New-BackupKeyNoteText -Key $Key
+    param([string]$Title = "تحديث البرنامج", [string]$Default = "")
     $dialog = New-Object System.Windows.Forms.Form
-    $dialog.Text = "مفتاح النسخ الاحتياطي"
-    $dialog.ClientSize = New-Object System.Drawing.Size(640, 420)
+    $dialog.Text = $Title
+    $dialog.ClientSize = New-Object System.Drawing.Size(660, 260)
     $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
     $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
     $dialog.MaximizeBox = $false
@@ -676,7 +677,90 @@ function Show-BackupKeyNoteUi {
     $layout.Padding = New-Object System.Windows.Forms.Padding(16)
     [void](Set-UiProp $layout 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
 
-    $warning = "المفتاح ده بيفك كل النسخ الاحتياطية. خليه بعيد عن مجلد البرنامج، ومتبعتوش في أي محادثة. الملاحظة محفوظة على سطح المكتب."
+    $pathBox = New-UiTextBox -X 0 -Y 0 -Text $Default
+    $layout.Controls.Add((New-FormRow -Label "مسار الحزمة (ZIP أو مجلد مفكوك):" -InputBox $pathBox), 0, 0)
+
+    $pickers = New-Object System.Windows.Forms.FlowLayoutPanel
+    $pickers.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $pickers.Height = 52
+    $pickers.FlowDirection = [System.Windows.Forms.FlowDirection]::RightToLeft
+    $pickers.WrapContents = $false
+    $pickers.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $pickFile = New-UiButton -Text "اختار ملف ZIP…" -X 0 -Y 0 -W 200 -H 40 -BackColor "#d8f0d8"
+    $pickFile.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+    $pickFile.Add_Click({
+            $browser = New-Object System.Windows.Forms.OpenFileDialog
+            $browser.Title = "اختر حزمة التحديث (ZIP)"
+            $browser.Filter = "حزمة التحديث (*.zip)|*.zip|كل الملفات (*.*)|*.*"
+            if ($browser.ShowDialog($dialog) -eq [System.Windows.Forms.DialogResult]::OK) { $pathBox.Text = $browser.FileName }
+        })
+    $pickFolder = New-UiButton -Text "اختار مجلد…" -X 0 -Y 0 -W 200 -H 40
+    $pickFolder.Add_Click({
+            $browser = New-Object System.Windows.Forms.FolderBrowserDialog
+            $browser.Description = "اختر مجلد الحزمة (الذي فيه backend\manage.py)"
+            if ($browser.ShowDialog($dialog) -eq [System.Windows.Forms.DialogResult]::OK) { $pathBox.Text = $browser.SelectedPath }
+        })
+    $pickers.Controls.Add($pickFile)
+    $pickers.Controls.Add($pickFolder)
+    $layout.Controls.Add($pickers, 0, 1)
+
+    $noteLabel = New-UiLabel -Text "الحزمة الجديدة لا تحتاج .env ولا ترخيصًا — بيانات التثبيت الحالي تبقى كما هي. أول خطوة في التحديث: نسخة مشفرة من قاعدة البيانات." -X 0 -Y 0 -W 620 -H 44 -Size 9 -Color "#555555"
+    $noteLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $noteLabel.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $layout.Controls.Add($noteLabel, 0, 2)
+
+    $script:__packageResult = $null
+    $buttons = New-Object System.Windows.Forms.FlowLayoutPanel
+    $buttons.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $buttons.FlowDirection = [System.Windows.Forms.FlowDirection]::RightToLeft
+    $buttons.WrapContents = $false
+    $buttons.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $ok = New-UiButton -Text "تحديث" -X 0 -Y 0 -W 140 -H 40 -BackColor "#d8f0d8"
+    $ok.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+    $ok.Add_Click({ $script:__packageResult = $pathBox.Text; $dialog.Close() })
+    $cancel = New-UiButton -Text "إلغاء" -X 0 -Y 0 -W 140 -H 40
+    $cancel.Add_Click({ $script:__packageResult = $null; $dialog.Close() })
+    $buttons.Controls.Add($ok)
+    $buttons.Controls.Add($cancel)
+    $layout.Controls.Add($buttons, 0, 3)
+
+    $dialog.Controls.Add($layout)
+    $dialog.AcceptButton = $ok
+    $dialog.CancelButton = $cancel
+    [void]$dialog.ShowDialog($script:Form)
+    $dialog.Dispose()
+    return $script:__packageResult
+}
+
+function Show-BackupKeyNoteUi {
+    <#
+      نافذة ملاحظة مفتاح النسخ: النص كامل (المفتاح + التحذير) في مربع للقراءة فقط،
+      وزر «نسخ» وزر «حفظ في ملف». القيمة لا تُكتب في السجل — المسار فقط.
+    #>
+    param([string]$Key)
+    if ([string]::IsNullOrWhiteSpace($Key)) { $Key = Get-BackupKeyForNote }
+    $script:__backupKeyNote = $Key
+    $noteText = New-BackupKeyNoteText -Key $Key
+    $dialog = New-Object System.Windows.Forms.Form
+    $dialog.Text = "مفتاح النسخ الاحتياطي"
+    $dialog.ClientSize = New-Object System.Drawing.Size(640, 480)
+    $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
+    $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $dialog.MaximizeBox = $false
+    $dialog.MinimizeBox = $false
+    $dialog.RightToLeft = [System.Windows.Forms.RightToLeft]::Yes
+    $dialog.RightToLeftLayout = $true
+    $dialog.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"))
+
+    $layout = New-Object System.Windows.Forms.TableLayoutPanel
+    $layout.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $layout.ColumnCount = 1
+    # صف لكل زر: العمود واحد هنا، فأي إضافتين في نفس الخلية بيتراكبوا فوق بعض.
+    $layout.RowCount = 6
+    $layout.Padding = New-Object System.Windows.Forms.Padding(16)
+    [void](Set-UiProp $layout 'RightToLeft' ([System.Windows.Forms.RightToLeft]::Yes))
+
+    $warning = "المفتاح ده بيفك كل النسخ الاحتياطية. الملاحظة اللي على سطح المكتب مفيش فيها المفتاح نفسه — فيها مكانه وخطوات الاستعادة. احفظ المفتاح في ملف بره مجلد البرنامج وبره مجلد النسخ."
     $warnLabel = New-UiLabel -Text $warning -X 0 -Y 0 -W 580 -H 44 -Size 9 -Color "#a33"
     $warnLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
     $layout.Controls.Add($warnLabel, 0, 0)
@@ -717,13 +801,36 @@ function Show-BackupKeyNoteUi {
             Show-UiError $_.Exception.Message "ملاحظة المفتاح"
         }
     })
-    $layout.Controls.Add($save, 0, 2)
+    $layout.Controls.Add($save, 0, 3)
+
+    # المفتاح نفسه يتكتب مرة واحدة في مسار يختاره المستخدم، والتحقق بعده فعلي:
+    # قراءة الملف ومقارنة محتواه بالمفتاح، مش checkbox.
+    $saveKey = New-UiButton -Text "حفظ المفتاح في مكان أختاره" -X 0 -Y 0
+    $saveKey.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    $saveKey.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
+    $saveKey.Add_Click({
+        try {
+            # الافتراضي لازم يعدّي نفس حارس الحفظ، وإلا أول ضغطة تترفض
+            $default = Get-BackupKeySuggestedPath
+            $target = Show-InputDialog -Title "مكان حفظ مفتاح النسخ" -Prompt "مسار ملف المفتاح:" -Default $default -Note "لازم يكون بره مجلد البرنامج وبره مجلد النسخ (فلاشة أو مجلد مستندات منفصل). الملف ده بيفك كل النسخ — خد منه نسخة على فلاشة."
+            if ([string]::IsNullOrWhiteSpace($target)) { return }
+            $savedKey = Save-BackupKeyToUserPath -Path $target.Trim() -Key $script:__backupKeyNote
+            $null = Set-EnvValues -Values @{ BACKUP_ENCRYPTION_KEY_FILE = $savedKey }
+            $script:__backupKeyNoteText = New-BackupKeyNoteText -Key $script:__backupKeyNote -KeyFilePath $savedKey
+            if ($box) { $box.Text = $script:__backupKeyNoteText }
+            Write-Ui ("حُفظ المفتاح في: " + $savedKey + " — والمسار اتسجل في .env. اتأكدنا إن الملف موجود ومقروء ومحتواه هو المفتاح.")
+            Show-UiInfo ("حُفظ المفتاح في:" + [Environment]::NewLine + $savedKey + [Environment]::NewLine + [Environment]::NewLine + "الملف ده هو اللي بيفك كل النسخ، والنسخ مش هتشتغل من غيره." + [Environment]::NewLine + "خد نسخة منه على فلاشة أو مكان تاني.") "مفتاح النسخ"
+        } catch {
+            Show-UiError $_.Exception.Message "حفظ مفتاح النسخ"
+        }
+    })
+    $layout.Controls.Add($saveKey, 0, 4)
 
     $close = New-UiButton -Text "إغلاق" -X 0 -Y 0
     $close.Anchor = [System.Windows.Forms.AnchorStyles]::Right
     $close.Margin = New-Object System.Windows.Forms.Padding(0, 8, 0, 0)
     $close.Add_Click({ $dialog.Close() })
-    $layout.Controls.Add($close, 0, 3)
+    $layout.Controls.Add($close, 0, 5)
 
     $script:__backupKeyNoteText = $noteText
     $dialog.Controls.Add($layout)
@@ -1015,17 +1122,79 @@ function Set-ActiveDatabase {
 }
 
 function Invoke-UpdateInstallUi {
-    <# تحديث البرنامج لإصدار جديد: نسخة قاعدة + لقطة إصدار + كود جديد + migrate #>
+    <#
+      تحديث بضغطة واحدة: نسخة قاعدة إجبارية ← لقطة إصدار ← كود جديد ← فحص ←
+      migrate ← بناء الواجهة ← إعادة تشغيل. أي فشل يقول الخطوة بالاسم ويعرض
+      الرجوع فورًا (كود + .env + ترخيص + قاعدة البيانات من نسخة ما قبل التحديث).
+    #>
     Invoke-Ui {
-        $package = Show-InputDialog -Title "تحديث البرنامج" -Prompt "مجلد الحزمة الجديدة (المجلد الذي فيه backend\manage.py):" -Note "الحزمة الجديدة لا تحتاج .env ولا ترخيصًا — بيانات التثبيت الحالي تبقى كما هي."
+        $package = Show-PackagePicker -Title "تحديث البرنامج"
         if ([string]::IsNullOrWhiteSpace($package)) { return }
-        $package = $package.Trim().Trim('"')
-        if (-not (Test-Path -LiteralPath $package -PathType Container)) { throw ("المجلد غير موجود: " + $package) }
-        if (-not (Confirm-Ui ("هيتعمل تحديث البرنامج من:`n" + $package + "`n`nقبلها: نسخة مشفرة من قاعدة البيانات ولقطة إصدار كاملة، فالرجوع متاح.`nالبرنامج هيقف أثناء التحديث، وبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "تحديث البرنامج")) { return }
+        # المسار كما اختاره المالك قد يكون مجلد `backend` أو عليه علامات تنصيص
+        # من «نسخ كمسار». يُفسَّر مرة واحدة (بايثون، مختبَر) ويُعرض الجذر الصح
+        # قبل التأكيد — بدل رفضه بـ«المجلد غير موجود».
+        $resolved = Resolve-ErpPackageSource -Source $package
+        $packagePath = if ($resolved.Kind -eq "zip") { [string]$resolved.Path } else { [string]$resolved.Root }
+        $detected = ""
+        if ($resolved.Note) { $detected = "`n(" + [string]$resolved.Note + ")" }
+        if (-not (Confirm-Ui ("هيتعمل تحديث البرنامج من:`n" + $packagePath + $detected + "`n`nأول خطوة: نسخة مشفرة من قاعدة البيانات — ولو فشلت، التحديث مش هيكمل.`nبعدها: كود جديد ← فحص ← ترحيلات ← بناء الواجهة ← إعادة التشغيل.`nالبرنامج هيقف أثناء التحديث، وبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "تحديث البرنامج")) { return }
         if (-not (Get-PgAdminFromUi)) { return }
-        $result = Update-ErpInstall -Target (Get-AppRoot) -Source $package -PgAdminPassword $script:PgAdminPassword -OnLine { param($line) Write-Ui $line }
+        $state = [pscustomobject]@{ Step = ""; Snapshot = ""; Backup = ""; Ok = $false; Error = ""; Restarted = $false }
+        $result = $null
+        try {
+            $result = Update-ErpInstall -Target (Get-AppRoot) -Source $packagePath -PgAdminPassword $script:PgAdminPassword -State ([ref]$state) -OnLine { param($line) Write-Ui $line }
+        } catch {
+            $reason = $_.Exception.Message
+            $where = if ($state.Step) { $state.Step } else { "بداية التحديث" }
+            Write-Ui ("توقف التحديث في خطوة: " + $where)
+            Show-UiError ($reason) ("التحديث وقف في خطوة: " + $where)
+            if ($state.Snapshot) {
+                $answer = Confirm-Ui ("تحب ترجع للنسخة السابقة الآن؟`n`nالكود و.env والترخيص هيرجعوا من: " + $state.Snapshot + "`nوقاعدة البيانات من النسخة اللي اتاخدت قبل التحديث." + $(if ($state.Backup) { "`n" + $state.Backup } else { "" })) "رجوع للنسخة السابقة"
+                if ($answer) {
+                    try {
+                        $undo = Undo-ErpInstall -Target (Get-AppRoot) -Version $state.Snapshot -PgAdminPassword $script:PgAdminPassword -OnLine { param($line) Write-Ui $line }
+                        Update-VersionsText
+                        Show-UiInfo ("تم الرجوع للنسخة السابقة.`n`nقاعدة البيانات: " + $undo.Database + "`nالقاعدة السابقة محفوظة باسم: " + $undo.SetAsideDb + "`n`nشغّل البرنامج من تبويب «الحالة والتشغيل».") "رجوع تم"
+                    } catch {
+                        Show-UiError ($_.Exception.Message) "الرجوع لم يكتمل"
+                    }
+                }
+            } else {
+                Show-UiInfo "التحديث وقف قبل أي تغيير في البرنامج — مفيش حاجة محتاجة رجوع." "مفيش تغيير"
+            }
+            return
+        }
         Update-VersionsText
-        Show-UiInfo ("اكتمل التحديث.`n`nالإصدار: " + $result.Version + "`nملفات تغيّرت: " + $result.Copied + "`nنسخة قاعدة البيانات: " + $result.Backup + "`nلقطة الرجوع: " + $result.Snapshot + "`n`nشغّل البرنامج من تبويب «الحالة والتشغيل».") "تحديث البرنامج"
+        $lines = @(
+            "اكتمل التحديث.",
+            "",
+            ("الإصدار: " + $result.Version),
+            ("ملفات تغيّرت: " + $result.Copied),
+            ("الواجهة: " + $(if ($result.FrontendBuilt) { "اتبنيت الآن" } else { "مبنية داخل الحزمة — لا بناء" })),
+            $(if ($result.Migrations) { [string]$result.Migrations.Line } else { "الترحيلات: تعذّر قراءة العدد" }),
+            ("ميزان المراجعة: " + $(if ($result.TrialBalance -and $result.TrialBalance.Available) { $result.TrialBalance.Detail } else { "لم تتوفر المقارنة" })),
+            ("التشغيل: " + $(if ($result.Restarted) { "البرنامج شغال الآن" } else { "البرنامج واقف — شغّله من «الحالة والتشغيل»" })),
+            ("نسخة قاعدة البيانات: " + $result.Backup),
+            ("لقطة الرجوع: " + $result.Snapshot)
+        )
+        if ($result.LogPath) { $lines += ("لوج التحديث: " + $result.LogPath) }
+        if ($result.TrialBalance -and $result.TrialBalance.Available -and $result.TrialBalance.Changed) {
+            $lines += ""
+            $lines += "تحذير: أرقام الميزان تغيّرت — راجعها قبل تسليم العميل (الرجوع متاح من نفس التبويب)."
+        }
+        Show-UiInfo ($lines -join "`n") "تحديث البرنامج"
+    }
+}
+
+function Show-LastUpdateReportUi {
+    <# تقرير آخر تحديث من الملف المحفوظ في مجلد الإصدارات — بلا فتح تبويب آخر #>
+    Invoke-Ui {
+        $entry = Get-LastUpdateReport
+        if (-not $entry) {
+            Show-UiInfo "مفيش تحديث محفوظ لسه. أول تحديث هيكتب تقريره هنا تلقائيًا." "آخر تحديث"
+            return
+        }
+        Show-UiInfo (Format-UpdateReport -Entry $entry) "آخر تحديث"
     }
 }
 
@@ -1042,6 +1211,25 @@ function Invoke-UndoInstallUi {
         $result = Undo-ErpInstall -Target (Get-AppRoot) -Version $latest.path -PgAdminPassword $script:PgAdminPassword -OnLine { param($line) Write-Ui $line }
         Update-VersionsText
         Show-UiInfo ("تم الرجوع إلى: " + $latest.name + "`n`nقاعدة البيانات: " + $result.Database + "`nالقاعدة السابقة محفوظة باسم: " + $result.SetAsideDb + "`nلقطة الحالة قبل الرجوع: " + $result.Snapshot) "الرجوع لإصدار سابق"
+    }
+}
+
+function Invoke-RecoverInterruptedUi {
+    <#
+      استرجاع تحديث انقطع في منتصف النسخ. قبل كده كان الحل الوحيد سطر أوامر
+      بايثون يدوي (apply بيرفض ويطلب `erp_upgrade.py recover`) — طريق مسدود
+      للمالك. هنا زرار واحد: نقرأ السجل، نعرض اللقطة، ونرجّع الكود منها.
+    #>
+    Invoke-Ui {
+        $layout = Get-ErpTargetLayout -Target (Get-AppRoot)
+        $journal = Get-ErpUpdateJournal -Layout $layout
+        if (-not $journal) { Show-UiInfo "مفيش تحديث منقطع في هذا التثبيت — مفيش سجل تحديث محفوظ." "استرجاع تحديث انقطع"; return }
+        $state = [string]$journal.state
+        if ($state -eq "done" -or $state -eq "recovered") { Show-UiInfo ("آخر تحديث حالته «" + $state + "» — مفيش حاجة تسترجعها.") "استرجاع تحديث انقطع"; return }
+        if (-not (Confirm-Ui ("فيه تحديث انقطع في منتصف النسخ (الحالة: " + $state + ").`n`nهرجّع الكود من اللقطة:`n" + [string]$journal.snapshot + "`n`nبياناتك (.env والترخيص والمرفقات والنسخ) مش هتتلمس.`n`nنكمّل؟") "استرجاع تحديث انقطع")) { return }
+        $result = Repair-ErpInterruptedUpdate -Layout $layout -OnLine { param($line) Write-Ui $line }
+        if (-not $result) { Show-UiInfo "مفيش حاجة اتغيرت." "استرجاع تحديث انقطع"; return }
+        Show-UiInfo ("اترجّع الكود من اللقطة." + "`n`nملفات مستعادة: " + $result.restored + "`nملفات محذوفة: " + $result.removed_count + "`n`nالبرنامج مشتغلش لوحده — ابدأه من زرار «تشغيل».") "استرجاع تحديث انقطع"
     }
 }
 
@@ -1103,6 +1291,43 @@ function Invoke-SeedDemoUi {
         }
         Show-UiInfo (($result.Output).Trim() + "`n`nالدخول: owner أو sales. كلمة السر: " + $password) "بيانات تجريبية"
         Update-DbGrid
+    }
+}
+
+function Invoke-UpdateDefaultChartUi {
+    <# تحديث الدليل الافتراضي للشركات القائمة: معاينة أولًا، والتنفيذ بعد موافقة المستخدم #>
+    Invoke-Ui {
+        Write-Ui "معاينة تحديث الدليل الافتراضي (الخطوة دي مابتكتبش أي حاجة) ..."
+        $preview = Invoke-ErpManage -Arguments @("update_default_chart") -OnLine { param($line) Write-Ui $line }
+        if ($preview.ExitCode -ne 0) {
+            $detail = ($preview.Error + " " + $preview.Output).Trim()
+            Write-Ui "المعاينة لم تكتمل — مفيش أي تغيير اتعمل." "ERROR"
+            Write-Ui $detail
+            throw $detail
+        }
+        $previewText = ($preview.Output).Trim()
+        if ([string]::IsNullOrWhiteSpace($previewText)) { $previewText = "مفيش شركات تحتاج تحديثًا." }
+        # المعاينة في نافذة مستقلة: المستخدم يقرأها كاملة قبل أي قرار.
+        [void][System.Windows.Forms.MessageBox]::Show(
+            ($previewText + [Environment]::NewLine + [Environment]::NewLine + "دي معاينة بس — مفيش أي تغيير اتعمل. التنفيذ بيحتاج موافقتك في الخطوة اللي بعدها."),
+            "معاينة تحديث الدليل الافتراضي",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Information,
+            [System.Windows.Forms.MessageBoxDefaultButton]::Button1,
+            [System.Windows.Forms.MessageBoxOptions]::RtlReading)
+        $question = "تنفيذ تحديث الدليل الافتراضي الآن؟" + [Environment]::NewLine + [Environment]::NewLine + "هيضيف الحسابات الغائبة بس، ويربط فئات الأصول الناقصة. مفيش حساب موجود هيتغيّر اسمه أو كوده أو يتمسح، ومفيش ربط يدوي هيتلمس."
+        if (-not (Confirm-Ui $question "تحديث الدليل الافتراضي")) {
+            Write-Ui "أُلغي التحديث — مفيش أي تغيير."
+            return
+        }
+        $result = Invoke-ErpManage -Arguments @("update_default_chart", "--apply") -OnLine { param($line) Write-Ui $line }
+        if ($result.ExitCode -ne 0) {
+            $detail = ($result.Error + " " + $result.Output).Trim()
+            Write-Ui "التحديث لم يكتمل. الشركة اتلغى تعديلها مع بعضه (معاملة واحدة)، والدليل زي ما كان." "ERROR"
+            Write-Ui $detail
+            throw $detail
+        }
+        Show-UiInfo (($result.Output).Trim()) "تحديث الدليل الافتراضي"
     }
 }
 
@@ -1701,6 +1926,9 @@ function Build-ToolkitWindowCore {
     Add-StackItem -Key 'db' -StackHost $stackDb -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "البيانات التجريبية"))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiButton -Text "املا البرنامج ببيانات تجريبية" -X 20 -Y 292 -W 320 -H 36 -OnClick { Invoke-SeedDemoUi }))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiLabel -Text "بيانات العرض تشتغل على قاعدة فاضية فقط. لو فيه شركة أو قيود، ترفض ولا تلمس شيء." -X 20 -Y 336 -W 420 -H 44 -Size 9 -Color "#555555"))
+    Add-StackItem -Key 'db' -StackHost $stackDb -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "تحديث الدليل الافتراضي"))
+    Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiButton -Text "تحديث الدليل الافتراضي للشركات" -X 20 -Y 380 -W 340 -H 36 -OnClick { Invoke-UpdateDefaultChartUi }))
+    Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiLabel -Text "الحسابات اللي اتضافت للقالب بعد إنشاء الشركة مش بتوصل للشركات القديمة، وفئات الأصول بتفضل بلا ربط فيرفض قيد الإهلاك. الزر بيعرض الناقص الأول (معاينة)، وبعد موافقتك يضيفه — بلا حذف وبلا تغيير لأي ربط يدوي." -X 20 -Y 424 -W 620 -H 60 -Size 9 -Color "#555555"))
 
     # ---------------- تبويب 4: الأدوار ----------------
     $tabRoles = New-Object System.Windows.Forms.TabPage
@@ -1924,10 +2152,11 @@ function Build-ToolkitWindowCore {
     $stackUpgrade = New-StackPanel -Key 'upgrade'
     $tabUpgrade.Controls.Add($stackUpgrade)
     Reset-Stack 'upgrade'
-    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiLabel -Text "التحديث يغيّر الكود فقط: .env والترخيص والمرفقات والنسخ الاحتياطية تبقى في مكانها. وقبل أي تغيير تُؤخذ نسخة قاعدة ولقطة إصدار، فالرجوع متاح." -X 20 -Y 12 -W 900 -H 44 -Size 9 -Color "#555555"))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiLabel -Text "زرار واحد: نسخة قاعدة إجبارية ← كود جديد ← فحص ← ترحيلات ← بناء الواجهة ← إعادة تشغيل. التحديث يغيّر الكود فقط: .env والترخيص والمرفقات والنسخ تبقى في مكانها. لو فشل أي خطوة، الرسالة تقول فشلت فين، وزرار الرجوع يرجّع الكود و.env والترخيص وقاعدة البيانات من نسخة ما قبل التحديث. هيتطلب كلمة سر postgres قبل النسخة." -X 20 -Y 12 -W 900 -H 60 -Size 9 -Color "#555555"))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "تحديث البرنامج"))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "تحديث لإصدار جديد من حزمة" -X 800 -Y 60 -W 280 -H 44 -BackColor "#d8f0d8" -OnClick { Invoke-UpdateInstallUi }))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "الرجوع لآخر إصدار محفوظ" -X 800 -Y 110 -W 280 -H 44 -BackColor "#f6dcdc" -OnClick { Invoke-UndoInstallUi }))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "استرجاع تحديث انقطع" -X 500 -Y 110 -W 290 -H 44 -BackColor "#fdf3d8" -OnClick { Invoke-RecoverInterruptedUi }))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "الإصدارات المحفوظة"))
     $script:VersionsText = New-Object System.Windows.Forms.TextBox
     $script:VersionsText.Multiline = $true
@@ -1938,6 +2167,7 @@ function Build-ToolkitWindowCore {
     $script:VersionsText.Size = New-Object System.Drawing.Size(900, 120)
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ($script:VersionsText)
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "تحديث القائمة" -X 800 -Y 200 -W 220 -H 34 -OnClick { Invoke-Ui { Update-VersionsText; Write-Ui "حُدّثت قائمة الإصدارات." } }))
+    Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-UiButton -Text "آخر تحديث — عرض التقرير" -X 660 -Y 60 -W 280 -H 44 -OnClick { Show-LastUpdateReportUi }))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "الإعداد"))
     $script:VersionKeepBox = New-UiTextBox -X 0 -Y 0 -Text ([string](Get-ErpVersionKeep))
     Add-StackItem -Key 'upgrade' -StackHost $stackUpgrade -Control ((New-FormRow -Label "عدد الإصدارات المحفوظة للرجوع:" -InputBox $script:VersionKeepBox))
@@ -2165,6 +2395,7 @@ function Update-InstallTabText {
 
 function Invoke-Headless {
     param([string]$Mode)
+    $script:HeadlessFailed = $false
     if ($Mode -eq "Start") {
         try {
             $status = Get-ErpStatus
@@ -2176,12 +2407,13 @@ function Invoke-Headless {
             $url = Open-ErpBrowser
             Write-Host ("ERP-v3 يعمل: " + $url)
         } catch {
+            $script:HeadlessFailed = $true
             [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, "تعذّر تشغيل ERP-v3", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error, [System.Windows.Forms.MessageBoxDefaultButton]::Button1, [System.Windows.Forms.MessageBoxOptions]::RtlReading)
         }
         return
     }
     if ($Mode -eq "Stop") {
-        try { Stop-ErpServer } catch { Write-Host $_.Exception.Message }
+        try { Stop-ErpServer } catch { $script:HeadlessFailed = $true; Write-Host $_.Exception.Message }
         return
     }
     if ($Mode -eq "SelfTest") {
@@ -2194,9 +2426,19 @@ function Invoke-Headless {
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-if ($StartServer) { Invoke-Headless -Mode "Start"; exit 0 }
-if ($StopServer) { Invoke-Headless -Mode "Stop"; exit 0 }
-if ($SelfTest) { Invoke-Headless -Mode "SelfTest"; exit 0 }
+# قفل نسخة واحدة: نسختان متوازيتان على نفس التثبيت = قاعدة بيانات متضاربة
+$instanceLock = Enter-ToolkitSingleInstance -Name "owner-toolkit"
+if (-not $instanceLock) {
+    Write-Host "أداة المالك تعمل بالفعل على هذا التثبيت. أقفل النسخة التانية الأول." -ForegroundColor Yellow
+    exit 2
+}
+try {
+    if ($StartServer) { Invoke-Headless -Mode "Start"; exit (Get-HeadlessExitCode -Failed $script:HeadlessFailed) }
+    if ($StopServer) { Invoke-Headless -Mode "Stop"; exit (Get-HeadlessExitCode -Failed $script:HeadlessFailed) }
+    if ($SelfTest) { Invoke-Headless -Mode "SelfTest"; exit (Get-HeadlessExitCode -Failed $script:HeadlessFailed) }
+} finally {
+    Exit-ToolkitSingleInstance -Lock $instanceLock
+}
 
 try {
     $window = Build-ToolkitWindow

@@ -7,6 +7,8 @@
 // تطوير (Vite proxy) + شبكة محلية (Caddy) + سحابة (Caddy + HTTPS).
 // إن كان الـ API على أصل آخر، اضبط VITE_API_URL (مثال: http://192.168.1.10:8000/api)
 // — والكوكي يُرسل عبر CORS لأن الخادم يضبط CORS_ALLOW_CREDENTIALS مع أصل صريح.
+import { humanizeError } from "./errors";
+
 const BASE: string =
   (import.meta.env.VITE_API_URL as string | undefined) ?? "/api";
 
@@ -214,7 +216,10 @@ export function localizeDetail(detail: string): string {
   if (/^Unsupported media type/i.test(text)) return "نوع البيانات المرسل غير مدعوم.";
   if (/^Invalid page/i.test(text)) return "رقم الصفحة المطلوب غير صالح.";
   if (/^JSON parse error/i.test(text)) return "تعذّر قراءة بيانات الطلب.";
-  return text;
+  // بقية الأشكال التقنية المعروفة من التعريب المركزي (دفعة ٤)؛ أي نص
+  // آخر — عربي من الخادم أو غير معروف — يمر كما هو.
+  const human = humanizeError(text);
+  return human !== text ? human : text;
 }
 
 async function handle<T>(res: Response): Promise<T> {
@@ -245,13 +250,17 @@ async function handle<T>(res: Response): Promise<T> {
     else if (d && typeof d === "object") {
       const parts: string[] = [];
       for (const [k, v] of Object.entries(d)) {
-        const text = Array.isArray(v) ? v.map(flattenErrorValue).join(", ") : flattenErrorValue(v);
+        // الكود المنظم للبرنامج لا للمستخدم: كان يظهر «code: xxx» خامًا.
+        if (k === "code") continue;
+        const text = Array.isArray(v)
+          ? v.map((item) => localizeDetail(flattenErrorValue(item))).join("، ")
+          : localizeDetail(flattenErrorValue(v));
         // أخطاء النموذج العامة (non_field_errors) تُعرض كنص مباشر —
         // اسم الحقل لا يعني شيئًا للمستخدم.
         parts.push(
           k === "non_field_errors" || k === "detail"
             ? localizeDetail(text)
-            : `${fieldLabel(k)}: ${text}`,
+            : `${fieldLabel(k)}: ${localizeDetail(text)}`,
         );
       }
       if (parts.length) msg = parts.join(" | ");
@@ -426,10 +435,17 @@ export async function apiGet<T>(
 export const NEGATIVE_TREASURY_CODE =
   "negative_treasury_confirmation_required";
 export const BUDGET_OVERRUN_CODE = "budget_overrun_confirmation_required";
+export const NEGATIVE_PROFIT_CODE = "negative_profit_confirmation_required";
+
+// كود الخصم الجزئي في تسوية صاحب العربية: المستحق المتاح لا يكفي كل
+// الخصومات، فيُعرض النقص في نافذة تأكيد ويُعاد الطلب بالترويسة نفسها.
+export const PARTIAL_DEDUCTION_CODE = "partial_deduction_confirmation_required";
 
 const CONFIRM_HEADERS: Record<string, string> = {
   [NEGATIVE_TREASURY_CODE]: "X-Confirm-Negative-Treasury",
   [BUDGET_OVERRUN_CODE]: "X-Confirm-Budget-Overrun",
+  [NEGATIVE_PROFIT_CODE]: "X-Confirm-Negative-Profit",
+  [PARTIAL_DEDUCTION_CODE]: "X-Confirm-Partial-Deductions",
 };
 
 async function withNegativeTreasuryConfirm<T>(
@@ -536,13 +552,14 @@ export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
   );
 }
 
-export async function apiDelete<T>(path: string): Promise<T> {
+export async function apiDelete<T>(path: string, body?: unknown): Promise<T> {
   clearApiCache();
   return withNegativeTreasuryConfirm<T>((extra) =>
     fetch(`${base()}${path}`, {
       method: "DELETE",
       headers: headers(extra),
       credentials: "include",
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     }),
   );
 }
@@ -557,6 +574,68 @@ export async function apiUploadForm<T>(path: string, form: FormData): Promise<T>
       credentials: "include",
       body: form,
     });
+  });
+}
+
+export interface ApiPage<T> {
+  count: number;
+  next: string | null;
+  previous: string | null;
+  results: T[];
+}
+
+/**
+ * صفحة واحدة من قائمة مرقّمة خادميًا كما هي — بلا فكّ الغلاف ولا تتبّع
+ * next. apiGet يفك الترقيم ويجلب كل الصفحات، وهو ما لا تريده شاشة
+ * سجل طويل (سجل تشغيل النسخ): صفحة واحدة بعددها الكلي تكفي (بند ٤٠).
+ */
+export async function apiGetPage<T>(path: string): Promise<ApiPage<T>> {
+  const res = await fetch(`${base()}${path}`, {
+    headers: headers(),
+    credentials: "include",
+  });
+  return handle<ApiPage<T>>(res);
+}
+
+export type TransferProgress = { loaded: number; total: number | null };
+
+/**
+ * رفع FormData مع تقدم فعلي (بند ٣٨): fetch لا يبلّغ تقدم الرفع، ورفع
+ * نسخة ٢ غيغابايت كان يقف صامتًا حتى ينتهي أو يفشل. XMLHttpRequest
+ * يبلّغ loaded/total أثناء الإرسال.
+ */
+export async function apiUploadFormProgress<T>(
+  path: string,
+  form: FormData,
+  onProgress?: (progress: TransferProgress) => void,
+): Promise<T> {
+  clearApiCache();
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${base()}${path}`);
+    xhr.withCredentials = true;
+    for (const [name, value] of Object.entries(authHeaders())) {
+      xhr.setRequestHeader(name, value);
+    }
+    xhr.upload.onprogress = (event) => {
+      onProgress?.({ loaded: event.loaded, total: event.lengthComputable ? event.total : null });
+    };
+    xhr.onerror = () => reject(new Error("تعذّر الاتصال بالخادم أثناء الرفع."));
+    xhr.onload = () => {
+      let data: unknown = null;
+      try {
+        data = JSON.parse(xhr.responseText) as unknown;
+      } catch {
+        data = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(data as T);
+        return;
+      }
+      const detail = (data as { detail?: string } | null)?.detail;
+      reject(new Error(detail ? localizeDetail(detail) : `خطأ ${xhr.status}`));
+    };
+    xhr.send(form);
   });
 }
 
@@ -589,6 +668,17 @@ export async function apiBlobUrl(path: string): Promise<string> {
   return URL.createObjectURL(new Blob([html], { type: "text/html; charset=utf-8" }));
 }
 
+/** رابط كائن لصورة من الـAPI بترويسات المصادقة (صورة الصنف).
+ *  <img src> مباشرة لا يحمل التوكن فيرد الخادم 401 في وضع التوكن. */
+export async function apiImageObjectUrl(path: string): Promise<string> {
+  const res = await fetch(`${base()}${path}`, {
+    headers: authHeaders(),
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error(`خطأ ${res.status}`);
+  return URL.createObjectURL(await res.blob());
+}
+
 /** يفتح صفحة HTML بترويسات المصادقة في تبويب جديد (طباعة/معاينة). */
 export async function apiOpenHtml(path: string): Promise<void> {
   const url = await apiBlobUrl(path);
@@ -596,54 +686,85 @@ export async function apiOpenHtml(path: string): Promise<void> {
 }
 
 /** تنزيل ملف — يحفظه المتصفح بالاسم المعطى. */
-/** تنزيل رابط مطلق يرجعه الخادم (مثل receipt_download_url) بترويسات الجلسة.
- *  الرابط المطلق لا يصلح مع apiDownload لأنها تسبقه بـ base(). */
-export async function apiDownloadFrom(url: string, filename: string): Promise<void> {
-  const res = await fetch(url, {
-    headers: authHeaders(),
-    credentials: "include",
-  });
-  if (!res.ok) {
-    let msg = `خطأ ${res.status}`;
-    try {
-      const d = (await res.json()) as { detail?: string };
-      if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
-    } catch {
-      /* تجاهل — الرسالة الافتراضية كافية */
-    }
-    throw new Error(msg);
+/**
+ * حفظ رد تنزيل بتدفق مع تقدم (بند ٣٨): res.blob() كان يحمل الملف كله
+ * (نسخة قد تتجاوز غيغابايت) في ذاكرة التبويب بلا أي مؤشر. هنا تُقرأ
+ * القطع تباعًا: إن دعم المتصفح showSaveFilePicker تُكتب على القرص
+ * مباشرة، وإلا تُجمّع قطعًا مع إبلاغ التقدم في الحالتين.
+ */
+async function saveDownloadResponse(
+  res: Response,
+  filename: string,
+  onProgress?: (progress: TransferProgress) => void,
+): Promise<number> {
+  const totalHeader = Number(res.headers.get("Content-Length") ?? "0") || null;
+  if (!res.body) {
+    const blob = await res.blob();
+    triggerBlobDownload(blob, filename);
+    onProgress?.({ loaded: blob.size, total: blob.size });
+    return blob.size;
   }
-  const blob = await res.blob();
-  const objectUrl = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = objectUrl;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(objectUrl);
+  type SavePicker = (options: {
+    suggestedName: string;
+  }) => Promise<{
+    createWritable: () => Promise<{
+      write: (chunk: Uint8Array) => Promise<void>;
+      close: () => Promise<void>;
+      abort: () => Promise<void>;
+    }>;
+  }>;
+  const picker = (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
+  const reader = res.body.getReader();
+  let loaded = 0;
+  if (picker) {
+    let writable: Awaited<ReturnType<Awaited<ReturnType<SavePicker>>["createWritable"]>> | null = null;
+    try {
+      const handle = await picker({ suggestedName: filename });
+      writable = await handle.createWritable();
+    } catch (err) {
+      // إلغاء المستخدم لاختيار الملف ليس خطأ تنزيل: يُمرَّر كما هو.
+      if (err instanceof DOMException && err.name === "AbortError") throw err;
+      // المنتقي يحتاج تفعيل مستخدم حديثًا: تنزيل بعد await (إنشاء نسخة
+      // ثم تنزيلها) قد يُرفض — نرجع لتجميع القطع بدل موت التنزيل.
+      writable = null;
+    }
+    if (writable) {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            await writable.write(value);
+            loaded += value.byteLength;
+            onProgress?.({ loaded, total: totalHeader });
+          }
+        }
+        await writable.close();
+        return loaded;
+      } catch (err) {
+        await writable.abort().catch(() => undefined);
+        throw err;
+      }
+    }
+  }
+  const chunks: Uint8Array[] = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      loaded += value.byteLength;
+      onProgress?.({ loaded, total: totalHeader });
+    }
+  }
+  triggerBlobDownload(
+    new Blob(chunks as BlobPart[], { type: res.headers.get("Content-Type") ?? "application/octet-stream" }),
+    filename,
+  );
+  return loaded;
 }
 
-export async function apiDownload(
-  path: string,
-  filename: string,
-  opts?: { branch?: string | null },
-): Promise<void> {
-  const res = await fetch(`${base()}${path}`, {
-    headers: authHeaders(undefined, true, opts?.branch),
-    credentials: "include",
-  });
-  if (!res.ok) {
-    let msg = `خطأ ${res.status}`;
-    try {
-      const d = (await res.json()) as { detail?: string };
-      if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
-    } catch {
-      /* تجاهل — الرسالة الافتراضية كافية */
-    }
-    throw new Error(msg);
-  }
-  const blob = await res.blob();
+function triggerBlobDownload(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -652,40 +773,81 @@ export async function apiDownload(
   a.click();
   a.remove();
   URL.revokeObjectURL(url);
+}
+
+async function assertDownloadOk(res: Response): Promise<void> {
+  if (res.ok) return;
+  let msg = `خطأ ${res.status}`;
+  try {
+    const d = (await res.json()) as { detail?: string };
+    if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
+  } catch {
+    /* تجاهل — الرسالة الافتراضية كافية */
+  }
+  throw new Error(msg);
+}
+
+/** تنزيل رابط مطلق يرجعه الخادم (مثل receipt_download_url) بترويسات الجلسة.
+ *  الرابط المطلق لا يصلح مع apiDownload لأنها تسبقه بـ base(). */
+export async function apiDownloadFrom(
+  url: string,
+  filename: string,
+  opts?: { onProgress?: (progress: TransferProgress) => void },
+): Promise<void> {
+  const res = await fetch(url, {
+    headers: authHeaders(),
+    credentials: "include",
+  });
+  await assertDownloadOk(res);
+  await saveDownloadResponse(res, filename, opts?.onProgress);
+}
+
+export async function apiDownload(
+  path: string,
+  filename: string,
+  opts?: { branch?: string | null; onProgress?: (progress: TransferProgress) => void },
+): Promise<void> {
+  const res = await fetch(`${base()}${path}`, {
+    headers: authHeaders(undefined, true, opts?.branch),
+    credentials: "include",
+  });
+  await assertDownloadOk(res);
+  await saveDownloadResponse(res, filename, opts?.onProgress);
+}
+
+/** رفع نموذج (multipart) ثم حفظ رد الملف نفسه — لملف أخطاء الاستيراد
+ *  الذي يُبنى من الملف المرفوع، فلا يمكن طلبه بـGET. */
+export async function apiUploadFormDownload(
+  path: string,
+  form: FormData,
+  filename: string,
+): Promise<void> {
+  const res = await fetch(`${base()}${path}`, {
+    method: "POST",
+    headers: authHeaders(),
+    credentials: "include",
+    body: form,
+  });
+  await assertDownloadOk(res);
+  await saveDownloadResponse(res, filename);
 }
 
 /** تنزيل ملف باسم يحدده الخادم (من ترويسة X-Backup-Filename) —
  *  يُستخدم للنسخة الاحتياطية التي يُنشئ الخادم اسمها. */
 export async function apiDownloadServerNamed(
   path: string,
+  opts?: { onProgress?: (progress: TransferProgress) => void },
 ): Promise<{ filename: string; size: number }> {
   const res = await fetch(`${base()}${path}`, {
     headers: authHeaders(),
     credentials: "include",
   });
-  if (!res.ok) {
-    let msg = `خطأ ${res.status}`;
-    try {
-      const d = (await res.json()) as { detail?: string };
-      if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
-    } catch {
-      /* تجاهل — الرسالة الافتراضية كافية */
-    }
-    throw new Error(msg);
-  }
+  await assertDownloadOk(res);
   const filename =
     res.headers.get("X-Backup-Filename") ?? "erp-v3-backup.dump";
-  const size = Number(res.headers.get("X-Backup-Size") ?? "0") || 0;
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-  return { filename, size };
+  const declared = Number(res.headers.get("X-Backup-Size") ?? "0") || 0;
+  const size = await saveDownloadResponse(res, filename, opts?.onProgress);
+  return { filename, size: declared || size };
 }
 
 /** رد مسارات الاعتماد: الوضع يحدد هل الواجهة تخزّن رمزًا أم تعتمد على الكوكي. */
@@ -730,10 +892,16 @@ export interface Company {
   address?: string;
   currency_code?: string;
   country?: string;
+  /** شهر بداية السنة المالية (١..١٢) — يُستخدم عند إنشاء الشركة فقط. */
+  fiscal_year_start_month?: number;
   prevent_self_approval?: boolean;
   sales_invoice_approval_required?: boolean;
   // بند ٨٧: إلزام مركز التكلفة على مستندات المصروف (إعداد شركة، مطفّي افتراضيًا).
   require_cost_center_on_expense?: boolean;
+  // بند ٣٢: ترحيل الشيكات الصادرة المؤجلة عند الإصدار (مطفّي افتراضيًا).
+  post_dated_cheques_enabled?: boolean;
+  /** شعار الشركة (رابط الملف) — يُطبع في ترويسة كل مستند وتقرير. */
+  logo?: string;
 }
 
 export interface Activity {
@@ -817,6 +985,9 @@ export interface ClosingBlockerItem {
 export interface ClosingBlocker {
   kind: string;
   title: string;
+  // مسار شاشة المانع وحلّه المكتوب — كانا يصلان من API ولا تعرضهما الشاشة.
+  path?: string;
+  hint?: string;
   count: number;
   items: ClosingBlockerItem[];
 }
@@ -833,6 +1004,8 @@ export interface ClosingPreview {
   fiscal_year_name?: string;
   can_close: boolean;
   blockers: ClosingBlocker[];
+  /** تنبيهات غير مانعة (شيكات مفتوحة/مرتدة/مودعة) — تُعرض ولا تمنع الإقفال. */
+  notices?: (ClosingBlocker & { hint?: string; path?: string })[];
   rows: ClosingRow[];
   net_profit: string;
   total_debit?: string;
@@ -859,18 +1032,30 @@ export interface Account {
   kind?: string;
   parent?: number | null;
   is_active?: boolean;
+  statement_class?: string | null;
+  statement_class_estimated?: boolean;
+  control_role?: string;
 }
 
 export interface JournalLine {
   account?: number;
+  /** كود الحساب واسمه — يُعرضان معًا في تفاصيل القيد. */
+  account_code?: string;
   account_name?: string;
   debit: number | string;
   credit: number | string;
   debit_fc?: number | string;
   credit_fc?: number | string;
+  description?: string;
   cost_center?: number | null;
   cost_center_code?: string | null;
   cost_center_name?: string | null;
+  /** طرف السطر (عميل/مورّد): وصف السطر لا حسابه — لا يغيّر مبلغًا. */
+  customer?: number | null;
+  supplier?: number | null;
+  partner_kind?: "customer" | "supplier" | "";
+  partner_id?: number | null;
+  partner_name?: string | null;
 }
 
 export interface Journal {
@@ -881,10 +1066,23 @@ export interface Journal {
   description?: string;
   source_type?: string;
   source_id?: string;
+  /** عمود «المصدر»: تسمية عربية + نوع المستند الأصلي ورقمه (رابط لفتحه). */
+  source_label?: string;
+  source_document_type?: string;
+  source_number?: string;
+  /** طرف القيد (عميل/مورّد) من مستنده الأصلي — null إن لم يكن له طرف. */
+  partner_name?: string | null;
   /** عملة القيد (فارغة = عملة الشركة) + سعر الصرف. */
   currency?: number | null;
   currency_code?: string | null;
   exchange_rate?: string | number;
+  /** إجمالي الطرفين كما يحسبه الخادم (الشاشة تتحقق منه من السطور). */
+  total_debit?: number | string;
+  total_credit?: number | string;
+  /** القيد الذي هذا عكسه، إن كان قيد عكس. */
+  reversal_of?: number | null;
+  created_by?: number | null;
+  created_at?: string;
   lines: JournalLine[];
 }
 
@@ -986,6 +1184,18 @@ export interface ReconciliationBookItem {
   carried_from?: string | null;
 }
 
+/** فاتورة سُدِّدت بالمستند المطابَق ببند الكشف (إيصال أو دفعة). */
+export interface StatementLineInvoice {
+  source: "receipt" | "payment";
+  document_id: number;
+  document_number: string;
+  amount: string;
+  invoice_id: number;
+  invoice_number: string;
+  invoice_status: string;
+  invoice_side: "sales" | "purchase";
+}
+
 export interface ReconciliationStatementLine {
   id: number;
   line_date: string;
@@ -993,6 +1203,8 @@ export interface ReconciliationStatementLine {
   amount: string;
   matched_entry?: number | null;
   matched_entry_number?: string | null;
+  /** فواتير البند — فاضية لقيد يدوي بلا مستند سداد. */
+  invoices?: StatementLineInvoice[];
 }
 
 export interface ReconciliationBlockerItem {
@@ -1023,6 +1235,7 @@ export interface ReconciliationSummary {
   statement_lines: ReconciliationStatementLine[];
   unmatched_statement_lines: ReconciliationStatementLine[];
   blockers: ReconciliationBlocker[];
+  exceptions?: { kind: string; document: string; date: string; amount: string; detail: string }[];
   can_complete: boolean;
 }
 
@@ -1055,6 +1268,19 @@ export interface BankReconciliation {
   carried_items?: CarriedOutstanding[];
 }
 
+/**
+ * سطر سداد على فاتورة: بماذا سُدِّدت (شيك / سند قبض أو دفعة مورّد /
+ * دفعة على الفاتورة / دفعة مقدمة) — رقم المستند وتاريخ سداده الفعلي.
+ */
+export interface InvoiceSettlement {
+  source: "cheque" | "receipt" | "payment" | "advance";
+  source_id: number;
+  number: string;
+  date: string;
+  amount: string;
+  method?: string;
+}
+
 export interface Cheque {
   id: number;
   kind: string;
@@ -1062,6 +1288,11 @@ export interface Cheque {
   cheque_number: string;
   bank_name: string;
   amount: string;
+  /** بند ٣٣/٨: عملة الشيك وسعر تسجيله وقيمته بعملته، وسعر يوم التحصيل. */
+  currency?: number | null;
+  exchange_rate?: string | null;
+  amount_fc?: string | null;
+  clearance_rate?: string | null;
   issue_date: string;
   due_date: string;
   customer?: number | null;
@@ -1069,6 +1300,14 @@ export interface Cheque {
   partner_name?: string;
   related_invoice_id?: number | null;
   related_invoice_number?: string;
+  /** خطة التوزيع على فواتير محددة — لا أثر محاسبي حتى التحصيل. */
+  allocations?: ChequeAllocation[];
+  /** التحصيل لم يقع على الفاتورة المربوطة — تحذير للعرض فقط. */
+  invoice_link_mismatch?: boolean | null;
+  /** علم ترحيل الشيكات المؤجلة في الشركة (مطفأ افتراضيًا). */
+  post_dated_posting_enabled?: boolean;
+  /** تحذير محاسبي صريح: شيك مؤجل بلا قيد أوراق قبض/مستحقة لأن العلم موقوف. */
+  accounting_warning_ar?: string;
   status: string;
   status_display?: string;
   is_overdue?: boolean;
@@ -1078,16 +1317,57 @@ export interface Cheque {
   journal_entry_number?: string | null;
   reversal_entry_number?: string | null;
   notes?: string;
+  /** تواريخ الإقفال/الارتداد الفعلية (يوم التحصيل أو الارتداد) — سجل تاريخي. */
+  cleared_date?: string | null;
+  bounced_date?: string | null;
+  first_deposit_date?: string | null;
   cleared_at?: string | null;
   deposit_date?: string | null;
   bounced_at?: string | null;
+  bounce_reason?: string;
+  cancel_reason?: string;
+  /** مجموع رسوم الارتداد المسجَّلة على الشيك (من حركات الخزينة). */
+  bounce_fees_total?: string;
+  /** قيد مؤجل رُحّل عند التسجيل (مفتاح الشركة مفعّل). */
+  post_dated_posted?: boolean;
+  /** بند ٤٩: التحصيل الجزئي مدعوم — الجزء المحصَّل يُرحَّل والباقي يبقى. */
+  partial_collection_supported?: boolean;
+  /** مجموع ما حُصّل/صُرف من الورقة، والمتبقي عليها. */
+  collected_amount?: string;
+  remaining_amount?: string;
+  /** إيقاف الصرف: تعليمة المصرف وتاريخها، وتاريخ تقديم الشيك بعدها. */
+  stop_date?: string | null;
+  stop_reason?: string;
+  stop_presented_date?: string | null;
+  /** سلسلة الاستبدال: الشيك الذي حلّ محل هذا، أو البديل الذي حلّ محله. */
+  replaces_number?: string | null;
+  replaced_by?: { id: number; cheque_number: string; status: string; amount: string }[];
+  action_date?: string | null;
   created_at?: string;
+}
+
+export interface ChequeAllocation {
+  id: number;
+  invoice_id: number;
+  invoice_number: string;
+  amount: string;
+  /** حالة سداد الفاتورة وقت العرض: paid · partial · unpaid · paid_with_return. */
+  invoice_payment_status?: string | null;
 }
 
 export interface DueCheques {
   due_today: Cheque[];
   overdue: Cheque[];
   due_soon: Cheque[];
+  /** مودع للتحصيل وفات تاريخ استحقاقه — يحتاج سؤالًا للبنك. */
+  under_collection_overdue?: Cheque[];
+  /** مودع للتحصيل ولم يُصفَّ بعد — خرج من الدرج ولم يدخل النقد. */
+  under_collection?: Cheque[];
+  /** عدد كل مجموعة على الخادم: القوائم مقسّمة على صفحات فطولها ليس العدد. */
+  counts?: Record<string, number>;
+  has_next?: Record<string, boolean>;
+  page?: number;
+  page_size?: number;
 }
 
 export interface TreasuryTransfer {
@@ -1096,7 +1376,16 @@ export interface TreasuryTransfer {
   from_account_name?: string;
   to_account: number;
   to_account_name?: string;
+  /** القيمة بالعملة الأساسية للطرف المصدر (قيمة الدفتر عند المصدر الأجنبي). */
   amount: number;
+  /** بند ٥٠: مبلغ كل طرف بعملته، وقيمة المستلم بالعملة الأساسية، وفرق العملة المحقق. */
+  from_amount?: number | null;
+  to_amount?: number | null;
+  to_base_amount?: number | null;
+  exchange_rate?: number | null;
+  fx_difference?: number | null;
+  from_currency_code?: string | null;
+  to_currency_code?: string | null;
   transfer_date: string;
   description?: string;
   status: string;
@@ -1171,6 +1460,24 @@ export interface AlertsResponse {
   alerts: AlertItem[];
 }
 
+/** بطاقة تنبيه في لوحة التحكم: عدد + لينك الشاشة المفلترة. */
+export interface DashboardAlertCard {
+  key: string;
+  title: string;
+  count: number;
+  severity: "danger" | "warning" | "info";
+  link: string;
+  permission: string[];
+  detail: string;
+}
+
+export interface DashboardAlertCards {
+  as_of: string;
+  total: number;
+  counts: { danger: number; warning: number };
+  cards: DashboardAlertCard[];
+}
+
 export interface TaxFilingSetting {
   id: number;
   company?: number;
@@ -1190,14 +1497,27 @@ export interface TaxDuePeriod {
 export interface ApAgingSupplierRow extends ArAgingBuckets {
   supplier_name: string;
   total: number;
+  advances?: number;
+  net_total?: number;
   overdue?: number;
+}
+
+/** افتتاحي بلا فرع خارج تقرير الفرع — إفصاح لا يدخل الإجماليات. */
+export interface BranchlessOpeningExcluded {
+  count: number;
+  total: string;
+  note_ar: string;
 }
 
 export interface ApAging {
   buckets: ArAgingBuckets;
   total: number;
+  advances?: number;
+  ledger_advance_balance_1190?: number;
+  net_total?: number;
   overdue: number;
   suppliers: ApAgingSupplierRow[];
+  branchless_opening_excluded?: BranchlessOpeningExcluded | null;
 }
 
 export interface Role {
@@ -1233,11 +1553,33 @@ export interface Category {
   missing_accounts?: string[];
 }
 
+export interface UnitOfMeasure {
+  id: number;
+  company?: number;
+  name: string;
+  is_active?: boolean;
+}
+
+export interface ProductUnit {
+  id: number;
+  product: number;
+  unit: number;
+  unit_name?: string;
+  factor: string | number;
+  purchase_price?: string | number | null;
+  sale_price?: string | number | null;
+  barcode?: string | null;
+  is_active?: boolean;
+}
+
 export interface Product {
   id: number;
   name: string;
   sku?: string;
   unit?: string;
+  /** الوحدة الأساسية للصنف (id) — كل الأرصدة والطبقات بها. */
+  base_unit?: number | null;
+  base_unit_name?: string;
   is_service?: boolean;
   barcode?: string;
   sale_price: number;
@@ -1251,6 +1593,8 @@ export interface Product {
   standard_cost?: number;
   /** تتبع المخزون: NONE | BATCH | SERIAL */
   tracking_mode?: string;
+  /** للصنف صورة مرفوعة — تُقرأ من /retail/products/{id}/image/ */
+  has_image?: boolean;
   tax_code?: number | null;
 }
 
@@ -1264,18 +1608,28 @@ export interface StockRow {
 }
 
 export interface InvoiceLine {
+  id?: number;
   product?: number;
   product_name?: string;
+  /** الوحدة التي أُدخل بها البند (id) — تُعاد عند تحميل المسودة للتعديل. */
+  unit?: number | null;
+  unit_name?: string;
   quantity: number;
   /** سعر الوحدة كما يرجعه الخادم (unit_price). price للطلب فقط (write-only). */
   unit_price?: number;
   price: number;
   total?: number;
+  tax_rate?: number;
+  discount_amount?: number;
+  line_total?: number;
+  batch?: number | null;
+  serial_numbers?: string[];
 }
 
 export interface Invoice {
   id: number;
   number?: string;
+  branch?: number | null;
   invoice_date: string;
   due_date?: string | null;
   status?: string;
@@ -1310,11 +1664,24 @@ export interface Invoice {
   /** حالة الفاتورة الإلكترونية الاختيارية — فارغة إن لا ربط. */
   einvoice_status?: string | null;
   paid_amount?: string | number;
+  /** مخصوم بمقاصة مطالبة (سداد غير نقدي) — منفصل عن المدفوع نقدًا. */
+  discount_amount?: string | number;
   remaining_amount?: string | number;
   /** المرتجع المرحّل على الفاتورة (يخفّض المستحق). */
   returned_amount?: string | number;
   /** ما دُفع فوق المستحق بعد المرتجع = رصيد دائن للعميل. */
   excess_amount?: string | number;
+  notes?: string;
+  /** شروط مكتوبة للعميل + مرجع أمر شرائه + البائع المسؤول. */
+  terms?: string;
+  po_reference?: string;
+  salesman?: number | null;
+  salesman_name?: string | null;
+  /** حقول المستند كما يخزّنها الخادم — تُستخدم عند تحميل المسودة للتعديل. */
+  treasury_account?: number | null;
+  price_list?: number | null;
+  warehouse?: number | null;
+  cost_center?: number | null;
 }
 
 export interface AuditLogChange {
@@ -1370,11 +1737,50 @@ export interface DocumentNoteEntry {
 
 // ---------- Backup & Reset ----------
 
+/**
+ * حزمة نسخة محفوظة: ما شملته فعلًا (قاعدة/مرفقات/مفاتيح/ترخيص) وما غاب.
+ * تأتي من السطر الثاني في ملف بصمة النسخة — بلا فك تشفير.
+ */
+export interface BackupPackageSummary {
+  format: string;
+  version?: number;
+  created_at?: string | null;
+  /** هوية النسخة قبل تأكيد الاستعادة: قاعدتها وشركتها وإصدار برنامجها. */
+  database?: string;
+  company_id?: number | null;
+  app_version?: string;
+  complete: boolean;
+  parts: Record<string, { included: boolean; files: number; bytes: number }>;
+  missing: string[];
+  backup_key_included?: boolean;
+  notes?: string[];
+  legacy?: boolean;
+}
+
+/**
+ * جاهزية النسخة القادمة كما يحسبها الخادم من حالة السيرفر: هل المرفقات
+ * موجودة، هل مفتاح الحقول مضبوط، هل الترخيص موجود. `warning` يجمع كل
+ * ناقص في نص عربي صريح تعرضه الشاشة كما هو.
+ */
+export interface BackupPackageReadiness {
+  format: string;
+  includes: { database: boolean; media: boolean; keys: boolean; license: boolean };
+  media: { files: number; bytes: number };
+  complete: boolean;
+  missing: string[];
+  warning: string | null;
+  backup_key_included: boolean;
+  backup_key_note: string;
+  media_root?: string;
+  license_file?: string;
+}
+
 export interface AutoBackupInfo {
   filename: string;
   size: number;
   created_at: string;
   download_url: string;
+  package?: BackupPackageSummary | null;
 }
 
 export interface SecondaryBackupInfo {
@@ -1389,6 +1795,12 @@ export interface BackupSchedulerStatus {
   configured: boolean;
   active_schedules: number;
   setup_ok: boolean;
+  /** الأساسية نجحت والوجهة الثانية فشلت (PARTIAL) — ليست إعدادًا سليمًا. */
+  secondary_failed?: boolean;
+  /** آخر تجربة استعادة دورية في قاعدة مؤقتة (بند ٥٦)، أو null إن لم تُجرَ. */
+  last_restore_trial_at?: string | null;
+  last_restore_trial_ok?: boolean | null;
+  last_restore_trial_file?: string;
   overdue: boolean;
   failed_schedules: number;
   last_run_at: string | null;
@@ -1422,6 +1834,18 @@ export interface BackupStatus {
   } | null;
   secondary?: SecondaryBackupInfo | null;
   scheduler?: BackupSchedulerStatus | null;
+  /** ما ستحتويه النسخة القادمة وما سيبقى خارجها (لمدير النسخ على مستوى الشركة). */
+  package?: BackupPackageReadiness | null;
+  /** مؤشر تقدم عملية نسخ/استعادة جارية على الخادم (طور + زمن منقضٍ). */
+  progress?: {
+    running: boolean;
+    phase: string;
+    label: string;
+    elapsed_seconds: number;
+    filename?: string;
+    kind?: string;
+    detail?: string;
+  } | null;
 }
 
 export interface BackupSchedule {
@@ -1454,8 +1878,20 @@ export interface BackupRun {
   attempts?: number;
   secondary_status?: string;
   secondary_error?: string;
+  /** محتوى الحزمة التي أنتجها هذا التشغيل وما غاب منها. */
+  package?: BackupPackageSummary | null;
   started_at: string;
   finished_at: string | null;
+  duration_seconds?: number | null;
+}
+
+export interface ResetCompanyBackupInfo {
+  filename: string;
+  size?: number;
+  created_at?: string;
+  download_url: string;
+  one_time_password?: string;
+  password_notice?: string;
 }
 
 export interface ResetRequestData {
@@ -1463,6 +1899,8 @@ export interface ResetRequestData {
   company_name: string;
   company_id: number;
   backup: AutoBackupInfo;
+  /** نسخة شركة المدير (تصدير مشفّر) — للمدير غير المالك، وكلمة سرها تُعرض مرة واحدة. */
+  company_backup?: ResetCompanyBackupInfo | null;
   counts: { by_model: Record<string, number>; total_rows: number };
   active_sessions: number;
   expires_at: string;
@@ -1485,6 +1923,10 @@ export interface SalesInvoiceLine {
   id?: number;
   product: number;
   product_name?: string;
+  /** الوحدة التي أُدخل بها البند — تُعرض في وضع العرض وتُعاد عند التعديل. */
+  unit?: number | null;
+  unit_name?: string;
+  description?: string;
   quantity: number;
   remaining_return_quantity?: string;
   unit_price: number;
@@ -1535,6 +1977,8 @@ export interface SalesInvoice {
   branch_name?: string;
   sales_order?: number | null;
   treasury_account?: number | null;
+  /** مخزن الصرف (اختياري) — بلا تحديد يُصرف من المخزن الافتراضي للفرع. */
+  warehouse?: number | null;
   price_list?: number | null;
   lines: SalesInvoiceLine[];
   payments?: SalesPayment[];
@@ -1548,6 +1992,19 @@ export interface SalesInvoice {
   remaining_amount?: string | number;
   /** المرتجع المرحّل على الفاتورة (يخفّض المستحق). */
   returned_amount?: string | number;
+  /** تاريخ الاستحقاق — يظهر في صفحة التفاصيل. */
+  due_date?: string | null;
+  /** قيد الترحيل — في صفحة التفاصيل فقط. */
+  journal_number?: string | null;
+  journal_entry?: number | null;
+  reversal_journal_entry?: number | null;
+  /** بماذا سُدِّدت الفاتورة (صفحة التفاصيل فقط). */
+  allocations?: InvoiceSettlement[];
+  notes?: string;
+  terms?: string;
+  po_reference?: string;
+  salesman?: number | null;
+  salesman_name?: string | null;
 }
 
 export interface PurchaseOrderLine {
@@ -1555,6 +2012,13 @@ export interface PurchaseOrderLine {
   product: number;
   product_name?: string;
   quantity: number;
+  /** وحدة الإدخال (id) — بلا وحدة = الوحدة الأساسية. */
+  unit?: number | null;
+  unit_name?: string;
+  /** الوحدة الأساسية للصنف (للعرض والاستلام بالوحدة الأساسية). */
+  base_unit?: number | null;
+  base_unit_name?: string;
+  unit_factor?: string | number | null;
   received_quantity?: number;
   /** المفوتر تراكميًا من بنود فواتير شراء مرحّلة على هذا البند. */
   invoiced_quantity?: string;
@@ -1586,6 +2050,9 @@ export interface PurchaseInvoiceLine {
   id?: number;
   product: number;
   product_name?: string;
+  /** الوحدة التي أُدخل بها البند — تُعاد عند التعديل. */
+  unit?: number | null;
+  unit_name?: string;
   purchase_order_line?: number | null;
   quantity: number;
   unit_cost: number;
@@ -1607,7 +2074,12 @@ export interface PurchaseInvoice {
   /** فرع الفاتورة — شاشة مرتجع الشراء تختاره تلقائيًا. */
   branch?: number | null;
   purchase_order?: number | null;
+  /** فاتورة مبنية على إذن استلام — بنودها لقطات منه ولا تُعدَّل. */
+  goods_receipt?: number | null;
   branch_name?: string;
+  /** مخزن الاستلام (MH-007): فارغ = المخزن الافتراضي للفرع. */
+  warehouse?: number | null;
+  warehouse_name?: string;
   subtotal?: number;
   tax_total?: number;
   total?: number;
@@ -1623,11 +2095,14 @@ export interface PurchaseInvoice {
   wht_amount_fc?: string | number;
   journal_number?: string | null;
   price_list?: number | null;
+  notes?: string;
   lines: PurchaseInvoiceLine[];
   /** حالة السداد للعرض فقط (مسدد/جزئي/غير مسدد/مرتجعة/معكوسة). */
   payment_status?: string | null;
   paid_amount?: string | number;
   remaining_amount?: string | number;
+  /** بماذا سُدِّدت الفاتورة (صفحة التفاصيل فقط). */
+  allocations?: InvoiceSettlement[];
 }
 
 export interface PurchaseReturnLine {
@@ -1671,6 +2146,8 @@ export interface SupplierPayment {
   notes?: string;
   status?: "DRAFT" | "POSTED" | "REVERSED";
   reversal_entry?: number | null;
+  /** قيد حركة الخزينة التي أنشأتها الدفعة — للعرض والربط. */
+  journal_number?: string | null;
   allocations?: Allocation[];
 }
 
@@ -1703,6 +2180,8 @@ export interface Quotation {
 }
 
 export interface SalesOrderLine extends QuotationLine {
+  // الكمية المفوترة من البند — المتبقي = quantity − invoiced_quantity.
+  invoiced_quantity?: number;
   delivered_quantity?: number;
   delivered_cost?: number;
   delivered_invoiced_quantity?: number;
@@ -1723,6 +2202,17 @@ export interface SalesOrder {
   total?: number;
   price_list?: number | null;
   lines: SalesOrderLine[];
+}
+
+/** مخزن داخل فرع — لمنتقي مخزن الصرف في شاشات البيع. */
+export interface WarehouseOption {
+  id: number;
+  code: string;
+  name: string;
+  branch?: number;
+  is_default?: boolean;
+  is_active?: boolean;
+  is_transit?: boolean;
 }
 
 export interface SalesReturnLine {
@@ -1758,6 +2248,10 @@ export interface SalesReturn {
   adjustments_detail?: { name: string; kind: string; return_policy: string; amount: string; tax: string }[];
   tax_total?: number;
   total?: number;
+  /** قيد الترحيل — صفحة العرض تربط به قيد اليومية. */
+  journal_entry?: number | null;
+  journal_number?: string | null;
+  notes?: string;
   lines: SalesReturnLine[];
 }
 
@@ -1774,6 +2268,10 @@ export interface CustomerReceipt {
   treasury_account_name?: string;
   branch_name?: string;
   notes?: string;
+  /** قيد حركة الخزينة التي أنشأها الإيصال — للعرض والربط. */
+  journal_number?: string | null;
+  reversal_entry?: number | null;
+  created_at?: string;
   allocations?: Allocation[];
 }
 
@@ -1971,6 +2469,8 @@ export interface ZReport {
 
 export interface IncomeStatement {
   revenue: number;
+  activity_revenue?: number;
+  other_revenue?: number;
   cogs: number;
   gross_profit: number;
   project_costs: number;
@@ -1978,6 +2478,39 @@ export interface IncomeStatement {
   stock_difference: number;
   other_expenses: number;
   net_income: number;
+  /** بنود القائمة بمجموعاتها — ورقة الطباعة تعرضها سطرًا لكل حساب. */
+  sections?: BalanceSheetSection[];
+}
+
+/** سطر بند في الميزانية: الحساب واسمه ومدينه ودائنه ورصيده. */
+export interface BalanceSheetLine {
+  code: string;
+  name: string;
+  debit: string;
+  credit: string;
+  balance: string;
+  /** مستوى الحساب في شجرة الحسابات: 0 رئيسي، 1 فرعي… */
+  level?: number;
+  /** رصيده صفر: يُخفى في الطباعة افتراضيًا. */
+  is_zero?: boolean;
+  /** أكواد مجمعات هذا الأصل (من فئات الأصول) — تُطبع تحته بالسالب. */
+  contra_codes?: string[];
+  /** هذا الحساب مجمع لأصل آخر: يُطبع تحت أصله لا مستقبلًا. */
+  contra_of?: string | null;
+}
+
+/** مجموعة بنود (أصول متداولة، خصوم طويلة الأجل، حقوق الملكية…). */
+export interface BalanceSheetSection {
+  key: string;
+  label: string;
+  total: string;
+  /** الإجمالي قبل المجمعات (الحسابات الموجبة). */
+  cost_total?: string;
+  /** المجمعات (سالبة، مثل مجمع الإهلاك). */
+  contra_total?: string;
+  /** صافي المجموعة = قبل المجمعات + المجمعات. */
+  net_total?: string;
+  lines: BalanceSheetLine[];
 }
 
 export interface BalanceSheet {
@@ -1988,6 +2521,8 @@ export interface BalanceSheet {
   total_equity: number;
   balanced: boolean;
   difference: number;
+  /** بنود الميزانية بمجموعاتها — ورقة الطباعة تعرضها سطرًا لكل حساب. */
+  sections?: BalanceSheetSection[];
 }
 
 export interface ArAgingBuckets {
@@ -2001,14 +2536,20 @@ export interface ArAgingBuckets {
 export interface ArAgingCustomerRow extends ArAgingBuckets {
   customer_name: string;
   total: number;
+  advances?: number;
+  net_total?: number;
   overdue?: number;
 }
 
 export interface ArAging {
   buckets: ArAgingBuckets;
   total: number;
+  advances?: number;
+  ledger_advance_balance_2140?: number;
+  net_total?: number;
   overdue?: number;
   customers: ArAgingCustomerRow[];
+  branchless_opening_excluded?: BranchlessOpeningExcluded | null;
 }
 
 export interface SalesByProductRow {
@@ -2049,6 +2590,9 @@ export interface StockReportRow {
   value: number;
   reorder_level?: number;
   low_stock?: boolean;
+  last_movement_date?: string | null;
+  days_since_last_movement?: number | null;
+  slow_moving?: boolean;
 }
 
 // ---------- Human Resources (core module) ----------
@@ -2113,6 +2657,10 @@ export interface Employee {
   department_name?: string;
   position?: number | null;
   position_name?: string;
+  /** بند ٥١: الطبيب موظف بعلامة — تخصصه وقيمة كشفه الافتراضية. */
+  is_doctor?: boolean;
+  medical_specialty?: string;
+  consultation_fee?: number | string;
   manager?: number | null;
   contract_type?: string;
   hire_date: string;
@@ -2170,6 +2718,26 @@ export interface LeavePolicy {
   annual_days: number | string;
   sick_days: number | string;
   emergency_days: number | string;
+  // M-053: تصاعد الاستحقاق السنوي مع الخدمة/السن (٢١ ← ٣٠).
+  long_service_years?: number | string;
+  long_service_annual_days?: number | string;
+  long_service_age?: number | string;
+  // HR-13: ترحيل الإجازة السنوية — فراغ السقف = بلا سقف (يُرسَل null،
+  // وليس صفرًا الذي يعني «لا ترحيل»).
+  carryover_max_days?: number | string | null;
+  carryover_start_year?: number | string | null;
+  // HR-14: هل سقف الترحيل يمسّ بدل نهاية الخدمة؟ مقفول افتراضيًا —
+  // تفعيله يقلّل مستحقات الموظف عند نهاية الخدمة.
+  cap_applies_to_settlement?: boolean | null;
+  // إجازات-7: شرائح أجر الإجازة المرضية (أيام/نسبة لكل شريحة) —
+  // كانت في الـAPI بلا حقول في الشاشة فلا تُعدَّل منها.
+  sick_paid_days_first?: number | string;
+  sick_first_rate?: number | string;
+  sick_paid_days_second?: number | string;
+  sick_second_rate?: number | string;
+  enforce_sick_cap?: boolean | null;
+  // تحذيرات تغيير السياسة (رفع/خفض) من رد الحفظ — تُعرض ولا تُبتلع.
+  warnings?: string[];
 }
 
 export interface EmployeeContract {
@@ -2206,9 +2774,12 @@ export interface PayrollComponent {
   formula?: string;
   default_value?: number;
   affects_taxable_base?: boolean;
+  tax_exemption_reference?: string;
   affects_insurance_base?: boolean;
   used_in_bonus_runs?: boolean;
   pay_during_unpaid_leave?: boolean;
+  is_recurring?: boolean;
+  payout_mode?: "payroll" | "separate";
   is_active?: boolean;
   expense_account?: number | null;
   payable_account?: number | null;
@@ -2314,6 +2885,14 @@ export interface InsurancePreview {
   employer_rate: string;
   employee_share: string;
   employer_share: string;
+  // بند ١١: فرق البدلات المستمرة خارج أجر الاشتراك — يُعرض في الشاشة.
+  wage_warning?: {
+    allowances: string;
+    expected_wage: string;
+    wage_gap: string;
+    monthly_gap: string;
+    is_review_month?: boolean;
+  } | null;
 }
 
 export interface EmployeeComponentBulkRow {
@@ -2404,8 +2983,26 @@ export interface EmployeeLoan {
   disbursed_by?: number | null;
   outstanding_balance?: number;
   status?: string;
+  // تجميد الخصم من المرتب: السلفة تبقى نشطة ورصيدها قائمًا.
+  is_frozen?: boolean;
+  frozen_at?: string | null;
+  frozen_reason?: string;
+  unfrozen_at?: string | null;
   notes?: string;
   installments?: LoanInstallment[];
+  repayments?: LoanRepayment[];
+}
+
+export interface LoanRepayment {
+  id: number;
+  loan: number;
+  amount: string;
+  payment_date: string;
+  treasury_transaction?: number | null;
+  reversal_transaction?: number | null;
+  reversed_at?: string | null;
+  notes?: string;
+  created_at?: string;
 }
 
 export interface TaxTable {
@@ -2438,6 +3035,7 @@ export interface PayrollRuleSet {
   retirement_age: number;
   is_active?: boolean;
   created_at?: string;
+  insurance_pack_warning?: string;
 }
 
 export interface PayrollResultLine {
@@ -2448,6 +3046,8 @@ export interface PayrollResultLine {
   kind_snapshot: string;
   amount: number;
   display_only?: boolean;
+  /** مصدر السطر جزاء (خصم) — يُلغى من الدورة ويبقى في سجل الجزاء. */
+  disciplinary?: number | null;
   calculation_snapshot?: Record<string, unknown>;
 }
 
@@ -2464,6 +3064,7 @@ export interface PayrollResult {
   net_pay: number;
   company_cost: number;
   calculation_snapshot?: Record<string, unknown>;
+  pack_note?: string;
   lines?: PayrollResultLine[];
 }
 
@@ -2620,6 +3221,80 @@ export interface BankTransferPreview {
   currency: string;
 }
 
+
+export interface InsuranceAuthority {
+  id: number;
+  company?: number;
+  name: string;
+  code?: string;
+  is_default: boolean;
+  is_active: boolean;
+}
+
+export interface InsuranceSettlementPayment {
+  id: number;
+  settlement: number;
+  amount: number;
+  payment_date: string;
+  treasury_account: number;
+  treasury_transaction?: number | null;
+  liability_settlement?: number | null;
+  reversal_transaction?: number | null;
+  cancelled_at?: string | null;
+  cancel_reason?: string;
+  note?: string;
+  created_at?: string;
+}
+
+export interface InsuranceSettlement {
+  id: number;
+  company?: number;
+  authority: number;
+  authority_name: string;
+  period_key: string;
+  period_start: string;
+  period_end: string;
+  total_employee: number | string;
+  total_employer: number | string;
+  total_amount: number | string;
+  amount_paid: number | string;
+  remaining_amount: number | string;
+  status: string;
+  status_display?: string;
+  treasury_account?: number | null;
+  treasury_transaction?: number | null;
+  journal_entry?: number | null;
+  notes?: string;
+  settled_at?: string | null;
+  cancelled_at?: string | null;
+  cancel_reason?: string;
+  created_at?: string;
+  payments?: InsuranceSettlementPayment[];
+}
+
+export interface InsuranceSettlementPreview {
+  period_key: string;
+  authority: number | null;
+  authority_name: string;
+  period_start: string;
+  period_end: string;
+  total_amount: string;
+  total_employee: string;
+  total_employer: string;
+  has_document: boolean;
+  document_status: string;
+  document_remaining: string;
+  cycles: number[];
+}
+
+export interface InsuranceDues {
+  account_code: string;
+  ledger_due: string;
+  documented_due: string;
+  undocumented_due: string;
+  by_authority: { authority_id: number; authority_name: string; remaining: string }[];
+}
+
 export interface PayrollLiabilitySettlement {
   id: number;
   company?: number;
@@ -2637,6 +3312,17 @@ export interface PayrollLiabilitySettlement {
 
 export interface LiabilityBalance {
   available_balance: string | number;
+}
+
+export interface EntityDue {
+  account_code: string;
+  label_ar: string;
+  due: string;
+}
+
+export interface EntityDues {
+  tax: EntityDue;
+  insurance: EntityDue;
 }
 
 function qs(params: Record<string, string | number | undefined>): string {
@@ -2687,6 +3373,9 @@ export const hrApi = {
       change_type: string;
       reason?: string;
     }) => apiPost<SalaryHistoryEntry>(`/hr/employees/${id}/change_salary/`, body),
+    // إعادة تعيين: سجل موظف **جديد** بفترة خدمة جديدة، لا فتح للسجل القديم.
+    rehire: (id: number, body: { hire_date: string; basic_salary?: number }) =>
+      apiPost<Employee>(`/hr/employees/${id}/rehire/`, body),
   },
   contracts: {
     list: (employee: number) =>
@@ -2784,6 +3473,29 @@ export const hrApi = {
     // إلغاء الصرف: عكس حركة الخزينة وقيدها وإلغاء الأقساط غير المخصومة.
     cancelDisbursement: (id: number) =>
       apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/cancel_disbursement/`, {}),
+    // تجميد الخصم من المرتب (الموظف يسددها خارج المرتب).
+    freeze: (id: number, body: { reason?: string; frozen_at?: string }) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/freeze/`, body),
+    // فك التجميد: الخصم يعود من الشهر التالي بأقساط معاد جدولتها.
+    unfreeze: (id: number, body: { unfrozen_at?: string }) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/unfreeze/`, body),
+    // سداد مباشر من الخزينة/البنك: يقفل من رصيد السلفة لا إيرادًا.
+    repay: (id: number, body: { treasury_account: number; amount: number; payment_date?: string; notes?: string }) =>
+      apiPost<{ repayment: LoanRepayment; treasury_transaction_id: number; loan: EmployeeLoan }>(
+        `/hr/employee-loans/${id}/repay/`,
+        body,
+      ),
+    // تعديل القسط الشهري — يسري من الشهر التالي.
+    installmentPlan: (id: number, body: { amount: number; effective_from?: string; reason?: string }) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/installment-plan/`, body),
+    // تعديل قسط دورة واحدة بسقف الرصيد الباقي.
+    cycleOverride: (id: number, body: { installment: number; amount: number; reason?: string }) =>
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/cycle-override/`, body),
+    reverseRepayment: (id: number, repayment: number) =>
+      apiPost<{ repayment: LoanRepayment; loan: EmployeeLoan }>(
+        `/hr/employee-loans/${id}/reverse-repayment/`,
+        { repayment },
+      ),
   },
   taxTables: {
     list: () => apiGet<TaxTable[]>("/hr/tax-tables/"),
@@ -2809,8 +3521,12 @@ export const hrApi = {
     get: (id: number) => apiGet<PayrollCycle>(`/hr/payroll-cycles/${id}/`),
     create: (body: unknown) => apiPost<PayrollCycle>("/hr/payroll-cycles/", body),
     remove: (id: number) => apiDelete(`/hr/payroll-cycles/${id}/`),
-    calculate: (id: number) =>
-      apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/calculate/`),
+    calculate: (id: number, confirmCarriedForwardInsurance = false) =>
+      confirmCarriedForwardInsurance
+        ? apiPost<PayrollCycle>(`/hr/payroll-cycles/${id}/calculate/`, {
+            confirm_carried_forward_insurance: true,
+          })
+        : apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/calculate/`),
     preview: (id: number) =>
       apiPostNoBody<PayrollPreview>(`/hr/payroll-cycles/${id}/preview/`),
     sendToReview: (id: number) =>
@@ -2843,6 +3559,9 @@ export const hrApi = {
       ),
     availableBalance: () =>
       apiGet<LiabilityBalance>("/hr/payroll-liability-settlements/available-balance/"),
+    // مستحق الجهة لكل حساب على حدة (2110/2210) — سقف سداد الجهة.
+    entityDues: () =>
+      apiGet<EntityDues>("/hr/payroll-liability-settlements/dues/"),
     create: (body: unknown) =>
       apiPost<PayrollLiabilitySettlement>("/hr/payroll-liability-settlements/", body),
     remove: (id: number) => apiDelete(`/hr/payroll-liability-settlements/${id}/`),
@@ -2850,6 +3569,22 @@ export const hrApi = {
       apiPostNoBody<PayrollLiabilitySettlement>(
         `/hr/payroll-liability-settlements/${id}/reverse/`,
       ),
+  },
+  insuranceSettlements: {
+    list: (company: number) =>
+      apiGet<InsuranceSettlement[]>(`/hr/insurance-settlements/${qs({ company })}`),
+    authorities: (company: number) =>
+      apiGet<InsuranceAuthority[]>(`/hr/insurance-authorities/${qs({ company })}`),
+    preview: (periodKey: string, authority?: number) =>
+      apiGet<InsuranceSettlementPreview>(
+        `/hr/insurance-settlements/preview/${qs({ period_key: periodKey, authority })}`,
+      ),
+    dues: () => apiGet<InsuranceDues>("/hr/insurance-settlements/dues/"),
+    create: (body: unknown) => apiPost<InsuranceSettlement>("/hr/insurance-settlements/", body),
+    pay: (id: number, body: unknown) =>
+      apiPost<InsuranceSettlement>(`/hr/insurance-settlements/${id}/pay/`, body),
+    cancel: (id: number, reason: string) =>
+      apiPost<InsuranceSettlement>(`/hr/insurance-settlements/${id}/cancel/`, { reason }),
   },
 };
 
@@ -2955,6 +3690,17 @@ export interface SubcontractorCertificate {
   notes?: string;
   status: "DRAFT" | "APPROVED";
   journal_entry?: number | null;
+  lines?: SubcontractorCertificateLine[];
+}
+
+export interface SubcontractorCertificateLine {
+  id: number;
+  contract_line?: number | null;
+  contract_line_description?: string;
+  description?: string;
+  quantity: number | string;
+  unit_price: number | string;
+  amount?: number | string;
 }
 
 export interface SubcontractorContract {
@@ -3030,10 +3776,14 @@ export interface ProgressBilling {
   contract_number?: string;
   number: string;
   display_number?: string;
+  /** نوع المستخلص: PARTIAL جزئي / FINAL ختامي (إنهاء العقد يشترط ختاميًا معتمدًا). */
+  kind?: "PARTIAL" | "FINAL";
   billing_date: string;
   retention_rate: number;
   tax_rate?: number;
   amount: number;
+  /** غرامة التأخير المخصومة عند الاعتماد (M-019). */
+  late_penalty_amount?: number | string;
   retention_amount: number;
   net_amount: number;
   adjustments_total?: number;
@@ -3089,6 +3839,8 @@ export interface MaterialIssue {
   project_name?: string;
   product: number;
   product_name?: string;
+  /** مخزن الصرف (اختياري) — بلا تحديد يُصرف من المخزن الافتراضي للفرع. */
+  warehouse?: number | null;
   quantity: number;
   unit_cost?: number;
   total_cost?: number;
@@ -3096,6 +3848,48 @@ export interface MaterialIssue {
   returned_quantity?: number;
   remaining_quantity?: number;
   issue_date: string;
+  number?: string;
+  notes?: string;
+  status?: string;
+}
+
+export interface MaterialLoss {
+  id: number;
+  company?: number;
+  branch: number;
+  project?: number | null;
+  project_name?: string | null;
+  product: number;
+  product_name?: string;
+  quantity: number | string;
+  reason: string;
+  reason_display?: string;
+  loss_date: string;
+  unit_cost?: number | string;
+  total_cost?: number | string;
+  number?: string;
+  notes?: string;
+  status?: string;
+  journal_entry?: number | null;
+}
+
+export interface ProjectResourceCost {
+  id: number;
+  company?: number;
+  branch: number;
+  project: number;
+  project_name?: string;
+  kind: string;
+  kind_display?: string;
+  description: string;
+  hours: number | string;
+  rate: number | string;
+  amount?: number | string;
+  cost_date: string;
+  cost_center?: number | null;
+  treasury_account: number;
+  treasury_transaction?: number | null;
+  reversal_transaction?: number | null;
   number?: string;
   notes?: string;
   status?: string;
@@ -3157,6 +3951,8 @@ export interface ProjectCostReport {
   collected: number;
   outstanding: number;
   materials_cost: number;
+  // CON-8: إتلاف/فاقد المواد على المشروع — سطر مستقل عشان زيادة التكلفة تبان بسببها.
+  material_losses_cost?: number;
   direct_expenses: number;
   subcontractor_cost: number;
   total_cost: number;
@@ -3329,6 +4125,26 @@ export const contractingApi = {
         body,
       ),
   },
+  materialLosses: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<MaterialLoss[]>(`/contracting/material-losses/${qs({ company, project: opts?.project })}`),
+    create: (body: unknown) => apiPost<MaterialLoss>("/contracting/material-losses/", body),
+    remove: (id: number) => apiDelete(`/contracting/material-losses/${id}/`),
+    post: (id: number) => apiPostNoBody<MaterialLoss>(`/contracting/material-losses/${id}/post/`),
+    reverse: (id: number) => apiPostNoBody<MaterialLoss>(`/contracting/material-losses/${id}/reverse/`),
+  },
+  resourceCosts: {
+    list: (company: number, opts?: { project?: number }) =>
+      apiGet<ProjectResourceCost[]>(
+        `/contracting/project-resource-costs/${qs({ company, project: opts?.project })}`,
+      ),
+    create: (body: unknown) => apiPost<ProjectResourceCost>("/contracting/project-resource-costs/", body),
+    remove: (id: number) => apiDelete(`/contracting/project-resource-costs/${id}/`),
+    post: (id: number) =>
+      apiPostNoBody<ProjectResourceCost>(`/contracting/project-resource-costs/${id}/post/`),
+    reverse: (id: number) =>
+      apiPostNoBody<ProjectResourceCost>(`/contracting/project-resource-costs/${id}/reverse/`),
+  },
   materialIssueReturns: {
     list: (company: number, opts?: { material_issue?: number }) =>
       apiGet<MaterialIssueReturn[]>(
@@ -3354,6 +4170,14 @@ export interface AssetCategory {
   id: number;
   code: string;
   name_ar: string;
+  /** شجرة التصنيفات: الفئة الأعلى (null للجذر). */
+  parent?: number | null;
+  /** مسار الشجرة كاملًا: «سيارات / سيارات ركوب». */
+  path_label?: string;
+  /** فيها فئات فرعية ⇒ تجميع فقط، ما تختارش كأصل. */
+  has_children?: boolean;
+  /** حسابات موروثة من فئة أعلى: {الحقل: {code, name_ar, from_name}}. */
+  inherited_accounts?: Record<string, { account: number; code: string; name_ar: string; from_name: string }>;
   is_active?: boolean;
   /** حسابات الفئة الخمسة — الأصل يرثها وقت الإنشاء. */
   asset_account?: number | null;
@@ -3414,6 +4238,14 @@ export interface Asset {
   accumulated_depreciation: number;
   net_book_value: number;
   monthly_amount: number;
+  /** حسابات الأصل الخمسة: موروثة من الفئة أو مخصصة على الأصل نفسه. */
+  asset_account?: number | null;
+  accumulated_depreciation_account?: number | null;
+  depreciation_expense_account?: number | null;
+  disposal_gain_account?: number | null;
+  disposal_loss_account?: number | null;
+  /** MANUAL = اختارها المستخدم على الأصل، CATEGORY = موروثة من الفئة. */
+  accounts_source?: string;
   components?: AssetComponent[];
 }
 
@@ -3642,9 +4474,14 @@ export const assetsApi = {
     create: (body: unknown) => apiPost<AssetComponent>("/assets/components/", body),
   },
   depreciations: {
-    list: (company: number, opts?: { asset?: number }) =>
+    list: (company: number, opts?: { asset?: number; periodFrom?: string; periodTo?: string }) =>
       apiGet<AssetDepreciation[]>(
-        `/assets/depreciations/${qs({ company, asset: opts?.asset })}`,
+        `/assets/depreciations/${qs({
+          company,
+          asset: opts?.asset,
+          period_from: opts?.periodFrom,
+          period_to: opts?.periodTo,
+        })}`,
       ),
   },
   disposals: {
@@ -3733,6 +4570,15 @@ export interface PrescriptionLine {
   total_cost?: number | string;
   dispensed?: boolean;
   external?: boolean;
+  /** تشغيلات صُرفت بلا طبقات تكلفة — تُعرض كتحذير على البند. */
+  batch_layers_missing?: {
+    line: number;
+    medicine_name: string;
+    batch_id: number;
+    batch_number: string;
+    quantity: string;
+  }[];
+  has_missing_batch_layers?: boolean;
 }
 
 export interface Prescription {
@@ -3784,6 +4630,10 @@ export interface VisitInvoice {
   journal_entry?: number | null;
   status: string;
   notes?: string;
+  /** L-029: المطالبة التأمينية المرتبطة — يرسلها الخادم (VisitInvoiceSerializer). */
+  claim_id?: number | null;
+  claim_status?: string | null;
+  claim_number?: string | null;
   lines?: VisitInvoiceLine[];
 }
 
@@ -3855,13 +4705,28 @@ export const medicalApi = {
       apiPost<VisitInvoice>(`/medical/visits/${id}/create_invoice/`, body),
   },
   prescriptions: {
-    list: (company: number) =>
-      apiGet<Prescription[]>(`/medical/prescriptions/${qs({ company })}`),
+    list: (company: number, opts?: { flagged?: boolean }) =>
+      apiGet<Prescription[]>(
+        `/medical/prescriptions/${qs({ company, flagged: opts?.flagged ? 1 : undefined })}`,
+      ),
     get: (id: number) => apiGet<Prescription>(`/medical/prescriptions/${id}/`),
     create: (body: unknown) => apiPost<Prescription>("/medical/prescriptions/", body),
     remove: (id: number) => apiDelete(`/medical/prescriptions/${id}/`),
-    dispense: (id: number) =>
-      apiPostNoBody<Prescription>(`/medical/prescriptions/${id}/dispense/`),
+    /** تحذير قبل الصرف: تشغيلات بلا طبقات تكلفة في هذه الروشتة. */
+    dispensePrecheck: (id: number) =>
+      apiGet<{ requires_confirmation: boolean; batches: PrescriptionLine["batch_layers_missing"] }>(
+        `/medical/prescriptions/${id}/dispense_precheck/`,
+      ),
+    /** صرف: بلا تأكيد يرد الخادم 409 لو فيه تشغيلة بلا طبقات. */
+    dispense: (id: number, opts?: { confirmMissingBatchLayers?: boolean }) =>
+      opts?.confirmMissingBatchLayers
+        ? apiPost<Prescription>(`/medical/prescriptions/${id}/dispense/`, {
+            confirm_missing_batch_layers: true,
+          })
+        : apiPostNoBody<Prescription>(`/medical/prescriptions/${id}/dispense/`),
+    /** عدّاد: روشتات فيها صرف بتشغيلة معلّمة. */
+    flaggedCount: (company: number) =>
+      apiGet<{ count: number }>(`/medical/prescriptions/flagged_count/${qs({ company })}`),
   },
   prescriptionLines: {
     create: (body: unknown) =>
@@ -3905,7 +4770,152 @@ export const medicalApi = {
     decide: (id: number, body: unknown) =>
       apiPost<InsuranceClaim>(`/medical/insurance-claims/${id}/decide/`, body),
   },
+  // بند ٥١ — الباقات والسلف ومخصص المطالبات والأطباء.
+  packages: {
+    list: (company: number, opts?: { activeOnly?: boolean }) =>
+      apiGet<MedicalPackage[]>(
+        `/medical/packages/${qs({ company, is_active: opts?.activeOnly ? 1 : undefined })}`,
+      ),
+    create: (body: unknown) => apiPost<MedicalPackage>("/medical/packages/", body),
+    update: (id: number, body: unknown) =>
+      apiPut<MedicalPackage>(`/medical/packages/${id}/`, body),
+    remove: (id: number) => apiDelete(`/medical/packages/${id}/`),
+  },
+  patientPackages: {
+    list: (company: number, opts?: { patient?: number; status?: string }) =>
+      apiGet<PatientPackage[]>(
+        `/medical/patient-packages/${qs({ company, patient: opts?.patient, status: opts?.status })}`,
+      ),
+    sell: (body: unknown) => apiPost<PatientPackage>("/medical/patient-packages/", body),
+    reverse: (id: number, reason: string) =>
+      apiPost<PatientPackage>(`/medical/patient-packages/${id}/reverse/`, { reason }),
+  },
+  patientAdvances: {
+    list: (company: number, opts?: { patient?: number; status?: string }) =>
+      apiGet<PatientAdvance[]>(
+        `/medical/patient-advances/${qs({ company, patient: opts?.patient, status: opts?.status })}`,
+      ),
+    create: (body: unknown) => apiPost<PatientAdvance>("/medical/patient-advances/", body),
+    allocate: (id: number, body: unknown) =>
+      apiPost<PatientAdvanceAllocation>(`/medical/patient-advances/${id}/allocate/`, body),
+    refund: (id: number, body: unknown) =>
+      apiPost<{ id: number; amount: string }>(`/medical/patient-advances/${id}/refund/`, body),
+    reverse: (id: number, reason: string) =>
+      apiPost<PatientAdvance>(`/medical/patient-advances/${id}/reverse/`, { reason }),
+    reverseAllocation: (id: number, allocationId: number) =>
+      apiPost<PatientAdvanceAllocation>(
+        `/medical/patient-advances/${id}/allocations/${allocationId}/reverse/`,
+        {},
+      ),
+  },
+  claimsProvisions: {
+    list: (company: number) =>
+      apiGet<ClaimsProvision[]>(`/medical/claims-provisions/${qs({ company })}`),
+    create: (body: unknown) => apiPost<ClaimsProvision>("/medical/claims-provisions/", body),
+  },
+  doctors: {
+    list: (company: number) => apiGet<MedicalDoctor[]>(`/medical/doctors/${qs({ company })}`),
+  },
 };
+
+export interface MedicalPackage {
+  id: number;
+  name: string;
+  description?: string;
+  visits_included: number;
+  price: number | string;
+  validity_days?: number | null;
+  revenue_account?: number | null;
+  revenue_account_code?: string | null;
+  is_active: boolean;
+}
+
+export interface PatientPackageConsumption {
+  id: number;
+  sequence: number;
+  visit?: number | null;
+  invoice?: number | null;
+  consumption_date: string;
+  amount: number | string;
+  reversed: boolean;
+}
+
+export interface PatientPackage {
+  id: number;
+  branch: number;
+  patient: number;
+  patient_name?: string;
+  package: number;
+  package_name?: string;
+  number: string;
+  purchase_date: string;
+  price: number | string;
+  visits_included: number;
+  visits_used: number;
+  remaining_visits: number;
+  remaining_value: number | string;
+  consumed_value: number | string;
+  expires_on?: string | null;
+  treasury_account: number;
+  status: string;
+  notes?: string;
+  consumptions: PatientPackageConsumption[];
+}
+
+export interface PatientAdvanceAllocation {
+  id: number;
+  advance: number;
+  invoice: number;
+  invoice_number?: string;
+  amount: number | string;
+  allocation_date: string;
+  origin: string;
+  reversed: boolean;
+  notes?: string;
+}
+
+export interface PatientAdvance {
+  id: number;
+  branch: number;
+  patient: number;
+  patient_name?: string;
+  number: string;
+  advance_date: string;
+  amount: number | string;
+  allocated_amount: number | string;
+  refunded_amount: number | string;
+  remaining_amount: number | string;
+  treasury_account: number;
+  status: string;
+  notes?: string;
+  allocations: PatientAdvanceAllocation[];
+}
+
+export interface ClaimsProvision {
+  id: number;
+  as_of_date: string;
+  basis_amount: number | string;
+  pct: number | string;
+  target_amount: number | string;
+  posted_amount: number | string;
+  notes?: string;
+}
+
+export interface MedicalDoctor {
+  id: number;
+  code: string;
+  full_name_ar: string;
+  full_name_en?: string;
+  is_doctor: boolean;
+  medical_specialty?: string;
+  consultation_fee?: number | string;
+  branch_name?: string;
+  department_name?: string;
+  phone?: string;
+  email?: string;
+  status?: string;
+  visits_count?: number;
+}
 
 export interface CustodySettlementLine {
   id: number;
@@ -3927,6 +4937,9 @@ export interface CustodySettlement {
   covered_expense: number;
   payable_amount: number;
   returned_amount: number;
+  /** العجز المحمّل على الموظف (1150) وسببه. */
+  shortage_amount: number;
+  shortage_reason?: string;
   status: string;
   lines: CustodySettlementLine[];
 }
@@ -4020,6 +5033,8 @@ export interface Prepayment {
   treasury_account: number;
   status: string;
   monthly_amount: number;
+  /** قيمة أول شهر متناسبة بالأيام (M-006) — للعرض فقط؛ القسط المستوي يفضل monthly_amount. */
+  first_amount?: string | number;
   amortized_amount: number;
   remaining_balance: number;
   months_amortized: number;
@@ -4064,6 +5079,62 @@ export const custodyApi = {
   },
 };
 
+/** صف مطابقة المقدمات (GET /accruals/prepayments/reconciliation/). */
+export interface PrepaymentReconciliationRow {
+  id: number;
+  description: string;
+  record_date: string;
+  start_month: string;
+  months: number;
+  months_amortized: number;
+  total_amount: string;
+  amortized_amount: string;
+  remaining_balance: string;
+  status: string;
+  tied_out: boolean;
+}
+
+/** مطابقة المقدمات: المتبقي مقابل رصيد دفتر الأصل — الأرقام من الخادم لا تُحسب هنا. */
+export interface PrepaymentReconciliation {
+  company: number;
+  rows: PrepaymentReconciliationRow[];
+  totals: {
+    total_amount: string;
+    amortized_amount: string;
+    remaining_balance: string;
+    reversed_amount: string;
+    open_count: number;
+    reversed_count: number;
+  };
+  ledger_balance: string;
+  difference: string;
+  balanced: boolean;
+  tie_scope: string;
+  note_ar: string;
+}
+
+/** صف أعمار المقدمات (GET /accruals/prepayments/aging/). */
+export interface PrepaymentAgingRow {
+  id: number;
+  description: string;
+  start_month: string;
+  months: number;
+  months_left: number;
+  remaining_balance: string;
+  current_amount: string;
+  non_current_amount: string;
+}
+
+/** أعمار المقدمات + فصل المتداول/غير المتداول. */
+export interface PrepaymentAging {
+  company: number;
+  as_of: string;
+  rows: PrepaymentAgingRow[];
+  totals: { remaining_balance: string; current_amount: string; non_current_amount: string };
+  buckets: Record<"0_3" | "3_6" | "6_12" | "over_12", string>;
+  note_ar: string;
+}
+
 export const accrualsApi = {
   accruals: {
     list: (company: number, opts?: { status?: string }) =>
@@ -4097,6 +5168,10 @@ export const accrualsApi = {
       }>(`/accruals/prepayments/${id}/schedule/`),
     reverse: (id: number) =>
       apiPostNoBody<Prepayment>(`/accruals/prepayments/${id}/reverse/`),
+    // تقريران على مستوى الشركة (403 لمن لا يملك branch:all).
+    reconciliation: () =>
+      apiGet<PrepaymentReconciliation>("/accruals/prepayments/reconciliation/"),
+    aging: () => apiGet<PrepaymentAging>("/accruals/prepayments/aging/"),
   },
   amortizations: {
     reverse: (id: number) =>
@@ -4133,6 +5208,7 @@ export interface ImportRowError {
 export interface ImportPreview {
   total_rows: number;
   valid_rows: number;
+  valid_invoices?: number | null;
   invalid_rows: number;
   preview: { row_no: number; values: Record<string, string> }[];
   errors: ImportRowError[];
@@ -4140,6 +5216,7 @@ export interface ImportPreview {
 
 export interface ImportResult {
   created: number;
+  created_rows?: number;
   skipped: number;
   errors: ImportRowError[];
 }
@@ -4178,7 +5255,109 @@ export const importExportApi = {
     apiDownload(`/import_export/template/?entity=${entity}`, `${entity}-template.xlsx`),
 };
 
+// ---------- الأرصدة الافتتاحية: معاينة إلزامية قبل أي حفظ ----------
+export interface OpeningImportEntity {
+  key: string;
+  label_ar: string;
+  fields: ImportExportField[];
+}
+
+export interface OpeningRowMessage {
+  field: string;
+  column: string;
+  message: string;
+}
+
+export type OpeningRowStatus = "ok" | "warning" | "error";
+
+export interface OpeningPreviewRow {
+  row_no: number;
+  status: OpeningRowStatus;
+  messages: OpeningRowMessage[];
+}
+
+export interface OpeningPreview {
+  entity: string;
+  label_ar: string;
+  branch: string;
+  summary: { total: number; ok: number; warning: number; error: number };
+  rows: OpeningPreviewRow[];
+  totals: { debit: string; credit: string };
+  balancing: { code: string; amount: string; side: string; note_ar: string } | null;
+  blocking: string;
+  can_import: boolean;
+}
+
+export interface OpeningImportResult {
+  created: number;
+  rows: number[];
+  rolled_back: boolean;
+  errors: ImportRowError[];
+}
+
+function openingForm(entity: string, file: File, mapping: Record<string, number>) {
+  const form = new FormData();
+  form.append("entity", entity);
+  form.append("file", file);
+  form.append("mapping", JSON.stringify(mapping));
+  return form;
+}
+
+export const openingImportApi = {
+  entities: () =>
+    apiGet<{ entities: OpeningImportEntity[] }>("/import_export/opening/entities/"),
+  upload: (entity: string, file: File) => {
+    const form = new FormData();
+    form.append("entity", entity);
+    form.append("file", file);
+    return apiUploadForm<{
+      entity: string;
+      columns: ImportColumn[];
+      total_rows: number;
+      sample_rows: { row_no: number; values: unknown[] }[];
+    }>("/import_export/opening/upload/", form);
+  },
+  preview: (entity: string, file: File, mapping: Record<string, number>) =>
+    apiUploadForm<OpeningPreview>(
+      "/import_export/opening/preview/",
+      openingForm(entity, file, mapping),
+    ),
+  run: (
+    entity: string,
+    file: File,
+    mapping: Record<string, number>,
+    opts?: { branch?: string | null },
+  ) => {
+    const form = openingForm(entity, file, mapping);
+    // الحفظ لا يحدث إلا بتأكيد صريح بعد المعاينة — يصل للخادم كعلم
+    // مستقل، فطلب بلا تأكيد يُرفض ولا يُحفظ منه شيء.
+    form.append("confirm", "true");
+    if (opts?.branch) form.append("branch", opts.branch);
+    return apiUploadForm<OpeningImportResult>("/import_export/opening/import/", form);
+  },
+  errorsFile: (entity: string, file: File, mapping: Record<string, number>) =>
+    apiUploadFormDownload(
+      "/import_export/opening/errors-file/",
+      openingForm(entity, file, mapping),
+      `${entity}-errors.xlsx`,
+    ),
+  template: (entity: string) =>
+    apiDownload(`/import_export/opening/template/?entity=${entity}`, `${entity}-template.xlsx`),
+};
+
 // ---------- الحزمة (ب): التجارة والمخزون ----------
+
+export type PriceListDiscountType = "" | "PERCENT" | "AMOUNT";
+
+export interface PriceListTier {
+  id?: number;
+  /** بداية نطاق الكمية (شاملة). */
+  min_quantity: number | string;
+  /** نهاية النطاق (غير شاملة) — فارغة = بلا حد أعلى. */
+  max_quantity?: number | string | null;
+  discount_type: "PERCENT" | "AMOUNT";
+  discount_value: number | string;
+}
 
 export interface PriceListLine {
   id?: number;
@@ -4186,37 +5365,65 @@ export interface PriceListLine {
   product_name?: string;
   product_sku?: string;
   price: number;
-  min_quantity?: number;
+  min_quantity?: number | string;
+  discount_type?: PriceListDiscountType;
+  discount_value?: number | string;
   valid_from?: string | null;
   valid_to?: string | null;
+  /** شرائح كمية البند: خصم لمن اشترى كمية في النطاق. */
+  tiers?: PriceListTier[];
 }
 
 export interface PriceList {
   id: number;
   name: string;
   kind: "SALE" | "PURCHASE";
+  currency?: number | null;
+  currency_code?: string | null;
   is_default?: boolean;
-  target_display?: string;
-  customer?: number | null;
-  supplier?: number | null;
   is_active?: boolean;
+  customer?: number | null;
+  customer_name?: string | null;
+  supplier?: number | null;
+  supplier_name?: string | null;
+  target_display?: string | null;
+  /** خصم مستوى القائمة: نسبة أو مبلغ على إجمالي المستند. */
+  discount_type?: PriceListDiscountType;
+  discount_value?: number | string;
+  discount_display?: string | null;
+  valid_from?: string | null;
+  valid_to?: string | null;
+  notes?: string;
   lines?: PriceListLine[];
   lines_count?: number;
   created_at?: string;
+}
+
+export interface ResolvedLinePricing {
+  /** سعر الوحدة من القائمة — null يعني لا قائمة سارية (سعر الصنف). */
+  price: number | null;
+  price_list: number | null;
+  price_list_name: string | null;
+  /** خصم السطر كاملًا (خصم البند + شريحة الكمية) للكمية المطلوبة. */
+  discount_amount: number;
+  line_discount: number;
+  tier_discount: number;
+  tier: PriceListTier | null;
+  currency_mismatch?: string | null;
 }
 
 /** حلّ سعر منتج من قوائم الأسعار (مع شريك اختياري) — يعيد السعر
  *  المحلول أو null إن لم يوجد سعر في القائمة (فيبقى سعر المنتج).
  *  بلا priceListId يحلّ الخادم من قائمة العميل ثم الافتراضية — نفس
  *  ترتيب الترحيل، فلا تخمّن الواجهة السعر. */
-export async function resolvePrice(
+export async function resolveLinePricing(
   kind: "SALE" | "PURCHASE",
   productId: string | number,
   priceListId?: string | number,
   partner?: { id: string | number; kind: "customer" | "supplier" },
   quantity?: string | number,
   onDate?: string,
-): Promise<number | null> {
+): Promise<ResolvedLinePricing | null> {
   const params = new URLSearchParams({
     kind,
     product: String(productId),
@@ -4236,13 +5443,48 @@ export async function resolvePrice(
     params.set("partner", String(partner.id));
     params.set("partner_kind", partner.kind);
   }
-  const resolved = await apiGet<{ price?: string | number }>(
-    `/price_lists/price-lists/resolve/?${params.toString()}`,
-    { cache: false },
-  );
-  if (resolved.price == null || resolved.price === "") return null;
-  const price = Number(resolved.price);
-  return Number.isFinite(price) ? price : null;
+  const resolved = await apiGet<{
+    price?: string | number | null;
+    discount_amount?: string | number | null;
+    line_discount?: string | number | null;
+    tier_discount?: string | number | null;
+    list_discount?: string | number | null;
+    price_list?: number | null;
+    price_list_name?: string | null;
+    tier?: PriceListTier | null;
+    currency_mismatch?: string | null;
+  }>(`/price_lists/price-lists/resolve/?${params.toString()}`, { cache: false });
+  const num = (value: unknown): number => {
+    const parsed = Number(value ?? 0);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const price = resolved.price == null || resolved.price === "" ? null : Number(resolved.price);
+  return {
+    price: price != null && Number.isFinite(price) ? price : null,
+    price_list: resolved.price_list ?? null,
+    price_list_name: resolved.price_list_name ?? null,
+    discount_amount: num(resolved.discount_amount),
+    line_discount: num(resolved.line_discount),
+    tier_discount: num(resolved.tier_discount),
+    tier: resolved.tier ?? null,
+    currency_mismatch: resolved.currency_mismatch ?? null,
+  };
+}
+
+/** حلّ سعر منتج من قوائم الأسعار (مع شريك اختياري) — يعيد السعر
+ *  المحلول أو null إن لم يوجد سعر في القائمة (فيبقى سعر المنتج).
+ *  بلا priceListId يحلّ الخادم من قائمة العميل ثم الافتراضية — نفس
+ *  ترتيب الترحيل، فلا تخمّن الواجهة السعر. */
+export async function resolvePrice(
+  kind: "SALE" | "PURCHASE",
+  productId: string | number,
+  priceListId?: string | number,
+  partner?: { id: string | number; kind: "customer" | "supplier" },
+  quantity?: string | number,
+  onDate?: string,
+): Promise<number | null> {
+  const pricing = await resolveLinePricing(kind, productId, priceListId, partner, quantity, onDate);
+  return pricing?.price ?? null;
 }
 
 export interface ProductBatch {
@@ -4316,6 +5558,8 @@ export interface StockCountSession {
   count_date: string;
   status?: string;
   adjustment?: number | null;
+  adjustment_number?: string | null;
+  adjustment_status?: string | null;
   notes?: string;
   lines?: StockCountLine[];
   created_at?: string;
@@ -4364,6 +5608,8 @@ export interface Allocation {
   invoice: number;
   invoice_number?: string;
   amount: number;
+  /** حالة سداد الفاتورة وقت العرض — مشتقة من التخصيصات لا من حقل. */
+  invoice_payment_status?: string | null;
 }
 
 export interface Attachment {

@@ -7,12 +7,13 @@ import {
   subscribeActiveBranch,
   type AlertsResponse,
   type ArAging,
+  type DashboardAlertCard,
   type SalesByProductRow,
   type StockReportRow,
 } from "../api";
 import { useAuth } from "../auth";
 import { Link } from "react-router-dom";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { EmptyState } from "../components/EmptyState";
 import { Button } from "../components/Button";
 
@@ -33,6 +34,8 @@ interface DashboardSummary {
   month_expenses: number | string;
   month_net: number | string;
   ar_total: number | string;
+  ar_advances?: number | string;
+  ar_net_total?: number | string;
   ar_buckets: ArAging["buckets"];
   chart: { key: string; label: string; revenue: number | string; expenses: number | string }[];
   active: { retail: boolean; medical: boolean; contracting: boolean };
@@ -42,6 +45,7 @@ interface DashboardSummary {
   medical_today: { appointments: number; visit_revenue: number | string } | null;
   contracting_month: {
     billings: number | string;
+    advances_received?: number | string;
     open_amount: number | string;
     open_count: number;
   } | null;
@@ -63,6 +67,7 @@ interface DashData {
   monthExpenses: number | null;
   monthNet: number | null;
   arTotal: number | null;
+  arNetTotal: number | null;
   arBuckets: ArAging["buckets"] | null;
   chart: MonthPoint[];
   active: { retail: boolean; medical: boolean; contracting: boolean };
@@ -72,6 +77,7 @@ interface DashData {
   medicalToday: { appointments: number; visitRevenue: number } | null;
   contractingMonth: {
     billings: number;
+    advancesReceived: number;
     openAmount: number;
     openCount: number;
   } | null;
@@ -135,17 +141,30 @@ function MonthlyChart({ months }: { months: MonthPoint[] }) {
     (s, m) => ({ revenue: s.revenue + m.revenue, expenses: s.expenses + m.expenses }),
     { revenue: 0, expenses: 0 },
   );
-  const max = Math.max(1, ...months.flatMap((m) => [m.revenue, m.expenses]));
+  const rawMax = Math.max(1, ...months.flatMap((m) => [m.revenue, m.expenses]));
+  // سلم المحور: أربع خطوات «مستديرة» فوق أعلى قيمة، بدل ضرب الأعلى في
+  // 0.25/0.5/0.75 وتقريب الناتج — التقريب كان بيكرّر نفس الرقم على المحور
+  // لما القيم تبقى صغيرة، وبيطلع أرقام مكسورة زي 412,500.
+  const niceStep = (v: number) => {
+    const p = Math.pow(10, Math.floor(Math.log10(v)));
+    const n = v / p;
+    const m = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
+    return m * p;
+  };
+  const step = niceStep(rawMax / 4);
+  const max = step * 4;
   const W = 680;
   const H = 280;
   const PAD_T = 26;
   const PAD_B = 30;
   const plotH = H - PAD_T - PAD_B;
-  const plotW = W - 20;
+  // هامش يمين للأرقام على المحور: الأعمدة كانت بتوصل لحد الحافة فيتقص
+  // آخر رقم على المحور.
+  const plotW = W - 80;
   const groupW = plotW / months.length;
   const barW = 30;
   const axis = (f: number) =>
-    (max * f).toLocaleString("en-US", { maximumFractionDigits: 0 });
+    (max * f).toLocaleString("en-US", { maximumFractionDigits: max < 10 ? 1 : 0 });
   const compact = (v: number) =>
     v.toLocaleString("en-US", { maximumFractionDigits: 0 });
   const allZero = months.every((m) => m.revenue === 0 && m.expenses === 0);
@@ -388,6 +407,9 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<DashData | null>(null);
+  // بطاقات تنبيهات اللوحة: أعداد مجمَّعة على الخادم + لينك الشاشة المفلترة.
+  // بطاقة عددها صفر لا يرسلها الخادم أصلًا، وبطاقة بلا صلاحية شاشتها لا تظهر.
+  const [alertCards, setAlertCards] = useState<DashboardAlertCard[]>([]);
   const [reloadKey, setReloadKey] = useState(0);
   // الفرع النشط جزء من الطلب صراحةً (لا ترويسة فقط): كل مؤشرات اللوحة —
   // ومنها رصيد النقدية — تتبع الفرع المعروض في الترويسة. وكانت النقدية
@@ -423,6 +445,7 @@ export default function DashboardPage() {
           monthExpenses: num(summary.month_expenses),
           monthNet: num(summary.month_net),
           arTotal: num(summary.ar_total),
+          arNetTotal: num(summary.ar_net_total ?? summary.ar_total),
           arBuckets: summary.ar_buckets,
           chart: (summary.chart ?? []).map((m) => ({
             key: m.key,
@@ -446,6 +469,7 @@ export default function DashboardPage() {
           contractingMonth: summary.contracting_month
             ? {
                 billings: num(summary.contracting_month.billings),
+                advancesReceived: num(summary.contracting_month.advances_received ?? 0),
                 openAmount: num(summary.contracting_month.open_amount),
                 openCount: summary.contracting_month.open_count,
               }
@@ -456,6 +480,28 @@ export default function DashboardPage() {
           setError(e instanceof Error ? e.message : "تعذّر تحميل لوحة التحكم");
       } finally {
         if (alive) setLoading(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [companyId, branch, reloadKey]);
+
+  // بطاقات التنبيهات: طلب منفصل خفيف (أعداد فقط)؛ فشله لا يُسقط اللوحة
+  // كلها — الأرقام الأساسية أهم من شريط التنبيهات.
+  useEffect(() => {
+    if (!companyId) return;
+    let alive = true;
+    (async () => {
+      try {
+        const q = new URLSearchParams({ company: String(companyId) });
+        if (branch) q.set("branch", branch);
+        const res = await apiGet<{ cards: DashboardAlertCard[] }>(
+          `/alerts/dashboard-cards/?${q.toString()}`,
+        );
+        if (alive) setAlertCards(res.cards ?? []);
+      } catch {
+        if (alive) setAlertCards([]);
       }
     })();
     return () => {
@@ -476,6 +522,45 @@ export default function DashboardPage() {
         subtitle={`مرحبًا ${user?.first_name || user?.username || ""} — نظرة عامة على نشاط الشركة`}
       />
       <ErrorBox message={error} />
+      {alertCards.length > 0 && (
+        <div style={{ marginBottom: "1.25rem" }}>
+          <h3 style={{ marginBottom: "0.6rem" }}>تنبيهات تحتاج تصرّف</h3>
+          <div className="stat-grid" style={{ gap: "0.75rem" }}>
+            {alertCards.map((c) => (
+              <Link
+                key={c.key}
+                to={c.link}
+                style={{
+                  display: "block",
+                  textDecoration: "none",
+                  color: "inherit",
+                  border: "1px solid var(--border, #d9d9d9)",
+                  borderInlineStartWidth: "4px",
+                  borderInlineStartColor: c.severity === "danger" ? "#c62828" : "#ef6c00",
+                  borderRadius: "8px",
+                  padding: "0.7rem 0.9rem",
+                  background: c.severity === "danger" ? "#fdf1f1" : "#fff8ec",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                  <span style={{ fontWeight: 600 }}>{c.title}</span>
+                  <strong
+                    style={{
+                      fontSize: "1.35rem",
+                      color: c.severity === "danger" ? "#c62828" : "#ef6c00",
+                    }}
+                  >
+                    {c.count}
+                  </strong>
+                </div>
+                <div className="muted" style={{ fontSize: "0.8rem", marginTop: "0.2rem" }}>
+                  {c.detail}
+                </div>
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
       {error && !data ? (
         // فشل التحميل كان يترك «جارٍ التحميل…» للأبد بلا زر إعادة — وهي
         // صفحة الهبوط التي يفتحها المستخدم أول ما يدخل.
@@ -552,28 +637,36 @@ export default function DashboardPage() {
                 ) : data.topProducts.length === 0 ? (
                   <EmptyState title="لا توجد مبيعات مرحّلة في هذا الشهر." />
                 ) : (
-                  <div className="table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>المنتج</th>
-                          <th className="dash-num">الكمية</th>
-                          <th className="dash-num">الإيراد</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.topProducts.map((r) => (
-                          <tr key={r.product_name}>
-                            <td style={{ fontWeight: 600 }}>{r.product_name}</td>
-                            <td className="dash-num">
-                              {num(r.quantity).toLocaleString("en-US")}
-                            </td>
-                            <td className="dash-num">{fmtMoney(r.revenue)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <DataTable
+                    tableClassName="table--mobile-cards"
+                    searchable={false}
+                    rowKey={(r) => r.product_name}
+                    rows={data.topProducts}
+                    columns={[
+                      {
+                        key: "product",
+                        header: "المنتج",
+                        text: true,
+                        render: (r) => <strong>{r.product_name}</strong>,
+                      },
+                      {
+                        key: "quantity",
+                        header: "الكمية",
+                        align: "end",
+                        numeric: true,
+                        width: "7rem",
+                        render: (r) => num(r.quantity).toLocaleString("en-US"),
+                      },
+                      {
+                        key: "revenue",
+                        header: "الإيراد",
+                        align: "end",
+                        numeric: true,
+                        width: "9rem",
+                        render: (r) => fmtMoney(r.revenue),
+                      },
+                    ]}
+                  />
                 )}
               </Card>
             )}
@@ -628,6 +721,16 @@ export default function DashboardPage() {
                     <span>الإجمالي</span>
                     <strong>{fmtMoney(data.arTotal)}</strong>
                   </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      paddingTop: "0.35rem",
+                    }}
+                  >
+                    <span>الصافي بعد مقدمات العملاء</span>
+                    <strong>{fmtMoney(data.arNetTotal ?? data.arTotal)}</strong>
+                  </div>
                 </div>
               )}
             </Card>
@@ -643,46 +746,67 @@ export default function DashboardPage() {
                 <EmptyState title="لا توجد أصناف عند حد إعادة الطلب أو دونه." />
               ) : (
                 <>
-                  <div className="table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>المنتج</th>
-                          <th>الفرع</th>
-                          {showWarehouseColumn && <th>المخزن</th>}
-                          <th className="dash-num">كمية المخزن</th>
-                          <th className="dash-num">إجمالي الفرع</th>
-                          <th className="dash-num">حد إعادة الطلب</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.lowStock.slice(0, 10).map((r) => (
-                          <tr key={`${r.product_id ?? r.product_name}-${r.branch_id ?? ""}-${r.warehouse_id ?? "none"}`}>
-                            <td style={{ fontWeight: 600 }}>{r.product_name}</td>
-                            <td className="muted">{r.branch_name ?? "—"}</td>
-                            {showWarehouseColumn && (
-                              <td className="muted">
-                                {r.warehouse_name}
-                                {r.warehouse_name && r.warehouse_code ? ` (${r.warehouse_code})` : ""}
-                              </td>
-                            )}
-                            <td className="dash-num">
-                              {num(r.quantity).toLocaleString("en-US")}
-                            </td>
-                            <td
-                              className="dash-num"
-                              style={{ color: "#dc2626", fontWeight: 700 }}
-                            >
-                              {num(r.branch_quantity ?? r.quantity).toLocaleString("en-US")}
-                            </td>
-                            <td className="dash-num">
-                              {num(r.reorder_level).toLocaleString("en-US")}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <DataTable
+                    tableClassName="table--mobile-cards"
+                    searchable={false}
+                    rowKey={(r) => `${r.product_id ?? r.product_name}-${r.branch_id ?? ""}-${r.warehouse_id ?? "none"}`}
+                    rows={data.lowStock.slice(0, 10)}
+                    columns={[
+                      {
+                        key: "product",
+                        header: "المنتج",
+                        text: true,
+                        render: (r) => <strong>{r.product_name}</strong>,
+                      },
+                      {
+                        key: "branch",
+                        header: "الفرع",
+                        width: "9rem",
+                        render: (r) => r.branch_name ?? "—",
+                      },
+                      ...(showWarehouseColumn
+                        ? [
+                            {
+                              key: "warehouse",
+                              header: "المخزن",
+                              text: true,
+                              render: (r: StockReportRow) =>
+                                `${r.warehouse_name ?? ""}${
+                                  r.warehouse_name && r.warehouse_code ? ` (${r.warehouse_code})` : ""
+                                }`,
+                            },
+                          ]
+                        : []),
+                      {
+                        key: "quantity",
+                        header: "كمية المخزن",
+                        align: "end",
+                        numeric: true,
+                        width: "7.5rem",
+                        render: (r) => num(r.quantity).toLocaleString("en-US"),
+                      },
+                      {
+                        key: "branch_quantity",
+                        header: "إجمالي الفرع",
+                        align: "end",
+                        numeric: true,
+                        width: "8rem",
+                        render: (r) => (
+                          <span style={{ color: "#dc2626", fontWeight: 700 }}>
+                            {num(r.branch_quantity ?? r.quantity).toLocaleString("en-US")}
+                          </span>
+                        ),
+                      },
+                      {
+                        key: "reorder_level",
+                        header: "حد إعادة الطلب",
+                        align: "end",
+                        numeric: true,
+                        width: "8.5rem",
+                        render: (r) => num(r.reorder_level).toLocaleString("en-US"),
+                      },
+                    ]}
+                  />
                   {data.lowStock.length > 10 && (
                     <p className="muted">
                       + {data.lowStock.length - 10} صنف آخر منخفض.
@@ -744,6 +868,12 @@ export default function DashboardPage() {
                           {fmtMoney(data.contractingMonth.billings)}
                         </div>
                         <div className="muted">مستخلصات الشهر</div>
+                      </div>
+                      <div>
+                        <div className="stat-num">
+                          {fmtMoney(data.contractingMonth.advancesReceived)}
+                        </div>
+                        <div className="muted">مقدمات مستلمة (ليست إيرادًا)</div>
                       </div>
                       <div>
                         <div className="stat-num">

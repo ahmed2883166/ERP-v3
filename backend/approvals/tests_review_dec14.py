@@ -14,8 +14,14 @@ from approvals.services import sales_invoice_discount
 
 
 class _Line:
-    def __init__(self, discount):
+    """بند فاتورة: الكمية وسعر الوحدة لازم وجودهما — حساب الخصم يقرأ
+    إجمالي البنود من (الكمية × السعر)، وستَب بلا `quantity` يرمي
+    AttributeError بدل أن يقيس التحويل في السعر."""
+
+    def __init__(self, discount, quantity=Decimal("1"), unit_price=Decimal("0")):
         self.discount_amount = discount
+        self.quantity = quantity
+        self.unit_price = unit_price
 
 
 class _Manager:
@@ -31,10 +37,16 @@ class _Invoice:
 
     def __init__(self):
         self.exchange_rate = Decimal("50")
-        self.lines = _Manager([_Line(Decimal("100"))])
+        # الكمية ٢ × ٥٥٠ = ١١٠٠ دولار إجمالي البنود: كمية أكبر من ١ حتى
+        # يقيس التست ضرب الخصم في الكمية والسعر، لا بندًا واحدًا بكمية ١.
+        self.lines = _Manager([_Line(Decimal("100"), quantity=Decimal("2"), unit_price=Decimal("550"))])
         self.subtotal_fc = Decimal("1000")
         self.discount_total_fc = Decimal("0")
         self.discount_total = Decimal("0")
+        # خصم تعديل السعر اليدوي وبنود الخصم المرنة: الحساب يقرأهما، وستَب
+        # بلا أحدهما يرمي AttributeError بدل أن يقيس ما سُمّي له.
+        self.manual_price_discount = Decimal("0")
+        self.adjustments = _Manager([])
 
 
 class ForeignInvoiceDiscountTests(SimpleTestCase):
@@ -42,5 +54,8 @@ class ForeignInvoiceDiscountTests(SimpleTestCase):
         pct, amount_base = sales_invoice_discount(_Invoice())
         # 100 دولار × 50 = 5000 جنيه، لا 2 جنيه.
         self.assertEqual(amount_base, Decimal("5000.00"))
-        # النسبة من إجمالي البنود قبل الخصم: 100 ÷ 1100.
-        self.assertEqual(pct, Decimal("9.09"))
+        # النسبة من إجمالي البنود قبل الخصم: 100 ÷ 1100 = 9.0909%.
+        # كانت تُقرَّب نصف-لأعلى فتصير 9.09، وبعد L-017 تُقرَّب **لأعلى**
+        # (الحد لا يُبخس) فتصير 9.10. التست يقيس الضرب في السعر لا التقريب،
+        # فالرقم يتحدّث مع القاعدة الجديدة.
+        self.assertEqual(pct, Decimal("9.10"))

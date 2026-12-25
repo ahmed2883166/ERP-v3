@@ -15,12 +15,21 @@ from core.permissions import BranchScopedMixin, CompanyScopedMixin, assert_treas
 from .models import Custody, CustodySettlement
 from .serializers import (
     CustodyCreateSerializer,
+    CustodyPayablePaymentSerializer,
     CustodyReversalDateSerializer,
     CustodySerializer,
     CustodySettlementSerializer,
     CustodySettleSerializer,
 )
-from .services import issue_custody, reverse_issue, reverse_settlement, settle_custody
+from .services import (
+    custody_aging,
+    custody_ledger,
+    issue_custody,
+    pay_employee_payable,
+    reverse_issue,
+    reverse_settlement,
+    settle_custody,
+)
 
 
 def _validated(serializer_class, request, context=None):
@@ -70,6 +79,8 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         "retrieve": READ,
         "create": ("custody", "create"),
         "settle": ("custody", "post"),
+        "ledger": READ,
+        "aging": READ,
         "reverse_issue": ("custody", "reverse"),
     }
 
@@ -112,10 +123,11 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
     @_service_error
     @action(detail=True, methods=["post"])
     def settle(self, request, pk=None):
-        """تسوية عهدة بسطور مصروفات موثقة و/أو مرتجع نقدي.
+        """تسوية عهدة بسطور مصروفات موثقة و/أو مرتجع نقدي و/أو عجز محمّل.
 
         body: {lines: [{expense_account, amount, receipt_ref}],
-               returned_amount, treasury_account, settlement_date}
+               returned_amount, shortage_amount, shortage_reason,
+               treasury_account, settlement_date}
         """
         custody = self.get_object()
         branch = branch_from_request(request)
@@ -138,12 +150,46 @@ class CustodyViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
                 for line in data.get("lines") or []
             ],
             returned_amount=data.get("returned_amount") or "0",
+            shortage_amount=data.get("shortage_amount") or "0",
+            shortage_reason=data.get("shortage_reason") or "",
             treasury_account=treasury_account,
             settlement_date=data.get("settlement_date"),
             created_by=request.user,
             branch=branch,
         )
         return Response(CustodySettlementSerializer(settlement).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=False, methods=["get"])
+    def ledger(self, request):
+        """كشف حساب العهدة لموظف: عهده ومصروفها ومرتجعها وعجزها ومستحقها ومسدَّده."""
+        company = self.get_company()
+        employee_id = request.query_params.get("employee")
+        if not employee_id:
+            raise DRFValidationError({"employee": "حدّد الموظف."})
+        try:
+            employee_id = int(employee_id)
+        except (TypeError, ValueError):
+            raise DRFValidationError({"employee": "قيمة الموظف غير صالحة."}) from None
+        from hr.models import Employee
+
+        employee = Employee.objects.filter(pk=employee_id, company=company).first()
+        if employee is None:
+            raise DRFValidationError({"employee": "الموظف غير موجود في هذه الشركة."})
+        return Response(custody_ledger(company, employee, branch=self.get_active_branch()))
+
+    @_service_error
+    @action(detail=False, methods=["get"])
+    def aging(self, request):
+        """أعمار العهد المفتوحة بشرائح حتى تاريخ (بند ٢٢٨)."""
+        company = self.get_company()
+        return Response(
+            custody_aging(
+                company,
+                as_of_date=request.query_params.get("as_of") or None,
+                branch=self.get_active_branch(),
+            )
+        )
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -171,11 +217,37 @@ class CustodySettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.R
     permission_map = {
         "list": READ,
         "retrieve": READ,
+        "pay_payable": ("custody", "post"),
         "reverse": ("custody", "reverse"),
     }
 
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="pay-payable")
+    def pay_payable(self, request, pk=None):
+        """سداد مستحق الموظف من زيادة مصروفات العهدة (M-041).
+
+        body: {treasury_account, amount?, payment_date?}
+        """
+        settlement = self.get_object()
+        branch = branch_from_request(request)
+        serializer = CustodyPayablePaymentSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        treasury_account = data["treasury_account"]
+        assert_treasury_in_branch(treasury_account, branch)
+        pay_employee_payable(
+            settlement,
+            treasury_account=treasury_account,
+            amount=data.get("amount"),
+            payment_date=data.get("payment_date"),
+            created_by=request.user,
+            branch=branch,
+        )
+        settlement.refresh_from_db()
+        return Response(self.get_serializer(settlement).data)
 
     @_service_error
     @action(detail=True, methods=["post"])

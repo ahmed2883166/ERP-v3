@@ -7,7 +7,8 @@
 كل الحركات قيود مرحّلة، والتصحيح بقيد عكسي لا بحذف.
 """
 
-from decimal import Decimal, ROUND_HALF_UP
+from calendar import monthrange
+from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 
 from django.conf import settings
 from django.db import models
@@ -75,6 +76,12 @@ class Accrual(models.Model):
     amount = models.DecimalField("مبلغ الاستحقاق", **MONEY)
     due_date = models.DateField("تاريخ الاستحقاق")
     record_date = models.DateField("تاريخ التسجيل")
+    # مفتاح عدم التكرار (بند ٢٧ في مسار الاستحقاق): ضغطتان على «تسجيل» أو
+    # إعادة إرسال بعد انقطاع كانتا تنشئان استحقاقين وقيدين — مصروفًا
+    # والتزامًا مضاعفين في الدفاتر. البصمة تفرّق إعادة الإرسال الحقيقية عن
+    # طلب آخر وصل بالمفتاح نفسه (نفس نمط CustomerReceipt في المبيعات).
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
+    idempotency_payload_hash = models.CharField("بصمة حمولة المفتاح", max_length=64, blank=True, default="")
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.OPEN)
     record_journal = models.ForeignKey(
         "accounting.JournalEntry",
@@ -99,6 +106,13 @@ class Accrual(models.Model):
         ordering = ["-record_date", "-id"]
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_accrual_amount_positive"),
+            # المفتاح فريد داخل الشركة؛ الفارغ (طلب قديم أو عميل لا يرسل
+            # مفتاحًا) لا يدخل في القيد فلا يمنع أي سجل قائم.
+            models.UniqueConstraint(
+                fields=["company", "idempotency_key"],
+                condition=~Q(idempotency_key=""),
+                name="uniq_accrual_idempotency_key",
+            ),
         ]
 
     def __str__(self):
@@ -112,6 +126,11 @@ class Accrual(models.Model):
 
     @property
     def remaining_balance(self) -> Decimal:
+        # المعكوس لا متبقي عليه: قيد العكس ألغى الاستحقاق من الدفاتر،
+        # فإرجاع amount - paid_amount كان يعرض المبلغ كاملًا متبقيًا في
+        # الشاشة والتقرير. الرقم المشتق يتبع الحالة، ولا يُحذف السجل.
+        if self.status == self.Status.REVERSED:
+            return Decimal("0.00")
         return self.amount - self.paid_amount
 
 
@@ -142,6 +161,10 @@ class AccrualPayment(models.Model):
     )
     amount = models.DecimalField("المبلغ", **MONEY)
     payment_date = models.DateField("تاريخ الدفع")
+    # مفتاح عدم التكرار للدفعة: ضغطتان على «دفع» كانتا تصرفان المبلغ مرتين
+    # من الخزينة وتخفضان الالتزام مرتين.
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
+    idempotency_payload_hash = models.CharField("بصمة حمولة المفتاح", max_length=64, blank=True, default="")
     transaction = models.OneToOneField(
         "treasury.TreasuryTransaction",
         on_delete=models.PROTECT,
@@ -174,6 +197,11 @@ class AccrualPayment(models.Model):
         ordering = ["-payment_date", "-id"]
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_accrual_payment_positive"),
+            models.UniqueConstraint(
+                fields=["company", "idempotency_key"],
+                condition=~Q(idempotency_key=""),
+                name="uniq_accrual_payment_idempotency_key",
+            ),
         ]
 
     def __str__(self):
@@ -219,10 +247,64 @@ class Prepayment(models.Model):
         verbose_name="حساب الدليل",
         related_name="prepayment_ledger_accounts",
     )
+    # مركز التكلفة (M-007): بُعد تحليلي على سطر المصروف في قيد الاستهلاك
+    # وفي شطب الإنهاء المبكر — كان المقدم بلا مركز تكلفة فلا يظهر في تقرير
+    # المصروفات التحليلية ولا في تكلفة قسم/عقد. فارغ = بلا مركز.
+    cost_center = models.ForeignKey(
+        "cost_centers.CostCenter",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مركز التكلفة",
+        related_name="prepayments",
+    )
+    # ضريبة المدخلات المدفوعة مع المقدم (M-007): جزء من المبلغ المدفوع
+    # للمورّد ليس مصروفًا مقدمًا بل ضريبة مدخلات تُخصم، فلا تُرسمل على 1300
+    # ولا تُستهلك شهريًا. total_amount = الصافي، والمبلغ المدفوع = الصافي +
+    # الضريبة. صفر = لا ضريبة (كل السجلات القديمة).
+    tax_amount = models.DecimalField("ضريبة المدخلات المدفوعة", **MONEY, default=Decimal("0"))
+    tax_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الضريبة",
+        related_name="prepayment_tax_accounts",
+    )
+    # المورّد والعملة: مرجع خارجي على المقدم لمطابقة كشف المورد ومعرفة عملة
+    # الالتزام. فارغان للسجلات القديمة (بلا هجرة بيانات)، وعملة فارغة = عملة
+    # الشركة. لا تحويل عملات هنا — القيد يُرحَّل بمبلغ المستند كما هو.
+    supplier = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المورّد",
+        related_name="prepayments",
+    )
+    currency = models.ForeignKey(
+        "core.Currency",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="العملة",
+        related_name="prepayments",
+    )
     total_amount = models.DecimalField("إجمالي المبلغ المقدم", **MONEY)
     months = models.PositiveIntegerField("عدد الشهور")
     start_month = models.DateField("شهر البداية (أول يوم في الشهر)")
+    # تناسب الشهر الأول بالأيام (اختياري): لو محدد، أول شهر يتحمّل بأيام
+    # من هذا التاريخ لآخر الشهر، والباقي يوزَّع على الشهور التالية بنفس
+    # الإجمالي. فارغ = السلوك القديم (شهر كامل) فلا يتغير أي سجل قائم.
+    proration_start_date = models.DateField(
+        "بداية التناسب بالأيام (اختياري)",
+        null=True,
+        blank=True,
+    )
     record_date = models.DateField("تاريخ الدفع")
+    # مفتاح من الواجهة يمنع التسجيل المكرر (ضغطتان أو إعادة إرسال): نفس
+    # المفتاح يعيد نفس المصروف المقدم بدل صف ثانٍ وحركة خزينة ثانية.
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",
         on_delete=models.PROTECT,
@@ -254,6 +336,13 @@ class Prepayment(models.Model):
         constraints = [
             models.CheckConstraint(condition=Q(total_amount__gt=0), name="ck_prepayment_total_positive"),
             models.CheckConstraint(condition=Q(months__gte=1), name="ck_prepayment_months_positive"),
+            # مفتاح عدم التكرار فريد داخل الشركة؛ المفتاح الفارغ (طلب قديم أو
+            # عميل لا يرسل مفتاحًا) لا يدخل في القيد.
+            models.UniqueConstraint(
+                fields=["company", "idempotency_key"],
+                condition=~Q(idempotency_key=""),
+                name="uniq_prepayment_idempotency_key",
+            ),
         ]
 
     def __str__(self):
@@ -261,8 +350,38 @@ class Prepayment(models.Model):
 
     @property
     def monthly_amount(self) -> Decimal:
-        """قسط الشهر (مستوٍ) — الشهر الأخير يأخذ الباقي بالقرش."""
+        """قسط الشهر المستوي — يبقى بمعناه الحسابي (total ÷ months).
+
+        لا يُخلط بالشهر الأول المتناسب: ``amount_for_index`` تعتمد عليه
+        كقسط، فتحويله لرقم متناسب يغيّر حسابًا في مكان آخر بصمت. العرض
+        يستخدم ``first_amount``.
+        """
         return _q(self.total_amount / Decimal(self.months))
+
+    @property
+    def first_amount(self) -> Decimal:
+        """مبلغ الشهر الأول فعليًا (المتناسب إن طُلب، وإلا القسط المستوي) — للعرض."""
+        first = self.prorated_first_amount
+        return first if first is not None else self.monthly_amount
+
+    @property
+    def prorated_first_amount(self):
+        """قسط الشهر الأول بأيام البداية الفعلية — None إن لم يُطلب التناسب.
+
+        المبلغ = القسط الشهري × (أيام من تاريخ البداية لآخر الشهر ÷ أيام
+        الشهر). الباقي يُوزَّع على الشهور التالية، فمجموع الأقساط يظل مساويًا
+        للإجمالي تمامًا (حارس الشهر الأخير كما هو).
+        """
+        start = self.proration_start_date
+        if start is None:
+            return None
+        days_in_month = monthrange(self.start_month.year, self.start_month.month)[1]
+        used_days = days_in_month - start.day + 1
+        if used_days <= 0:
+            return Decimal("0")
+        flat = _q(self.total_amount / Decimal(self.months))
+        amount = _q(flat * Decimal(used_days) / Decimal(days_in_month))
+        return amount if amount <= self.total_amount else self.total_amount
 
     def amount_for_index(self, index: int) -> Decimal:
         """قسط الشهر رقم index (صفر-based) — الأخير = الباقي بحد أدنى صفر.
@@ -273,6 +392,23 @@ class Prepayment(models.Model):
         """
         if index < 0 or index >= self.months:
             raise ValueError("رقم الشهر خارج مدة المصروف المقدم.")
+        prorated = self.prorated_first_amount
+        if prorated is not None:
+            if index == 0:
+                # شهر واحد: لا شيء يُوزَّع بعده — الإجمالي كله في شهره،
+                # وإلا بقي الجزء غير المتناسب على 1300 للأبد.
+                return self.total_amount if self.months == 1 else prorated
+            rest = self.total_amount - prorated
+            rest_months = self.months - 1
+            if rest_months <= 0:
+                return Decimal("0")
+            # تقريب لأسفل لكل شهر، والباقي كله للشهر الأخير: يضمن أن
+            # مجموع الأقساط = الإجمالي بالقرش (تقريب لأعلى كان يزيد قرشًا).
+            per = (rest / Decimal(rest_months)).quantize(CENT, rounding=ROUND_DOWN)
+            if index == self.months - 1:
+                last = rest - per * (rest_months - 1)
+                return last if last > 0 else Decimal("0")
+            return per if per <= rest else rest
         monthly = self.monthly_amount
         remaining = self.total_amount - monthly * index
         if index == self.months - 1:
@@ -307,6 +443,12 @@ class Prepayment(models.Model):
 
     @property
     def remaining_balance(self) -> Decimal:
+        # المعكوس لا متبقي عليه — نفس قاعدة الاستحقاق: قيد العكس أعاد
+        # المبلغ للخزينة، فالمتبقي صفر لا المبلغ كاملًا.
+        # والمنتهي مبكرًا كذلك: المتبقي شُطب أو رُدّ، فلا أصل قائم عليه
+        # (وإلا ظهر في الأعمار والمطابقة أصلًا وهميًا بعد الإنهاء — M-005).
+        if self.status in (self.Status.REVERSED, self.Status.COMPLETED):
+            return Decimal("0.00")
         return self.total_amount - self.amortized_amount
 
     @property
@@ -437,6 +579,9 @@ class AccrualInstallment(models.Model):
 
     @property
     def remaining_balance(self) -> Decimal:
+        # قسط تحت استحقاق معكوس لا متبقي عليه — نفس قاعدة الأب.
+        if self.accrual.status == Accrual.Status.REVERSED:
+            return Decimal("0.00")
         return self.amount - self.paid_amount
 
     @property

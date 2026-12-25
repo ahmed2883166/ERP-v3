@@ -12,8 +12,9 @@
   (integrations.services.build_qr_payload)، فيُعاد استخدامها بدل نسخة ثانية.
 
 كل باني يُرجع القاموس نفسه (title/company/branch/currency/meta/columns/
-rows/totals/amount_in_words/qr_svg)، فتقرأ الواجهة شكلًا واحدًا لكل
-المستندات.
+rows/charges/totals/amount_in_words/qr_svg)، فتقرأ الواجهة شكلًا واحدًا
+لكل المستندات. `charges` بنود الإضافة/الخصم المرنة المطبقة على المستند
+(فارغة لغير فاتورة البيع).
 """
 
 import base64
@@ -47,6 +48,18 @@ def fmt_qty(value) -> str:
     if normalized == normalized.to_integral_value():
         return f"{int(normalized)}"
     return f"{normalized:f}"
+
+
+def fmt_percent(value) -> str:
+    """نسبة على الورقة بلا أصفار زائدة («14» لا «14.0000»)."""
+    rate = Decimal(value or 0)
+    if rate == rate.to_integral_value():
+        return f"{int(rate)}"
+    return f"{rate.normalize():f}"
+
+
+# نوع بند الإضافة/الخصم كما يُطبع على الورقة.
+CHARGE_KIND_LABELS = {"ADDITION": "إضافة", "DEDUCTION": "خصم"}
 
 
 # طرق الدفع كما تُطبع على الورقة (القيم المخزّنة إنجليزية).
@@ -216,7 +229,14 @@ def _base(company, doc_type: str, title: str, branch, currency, template: str) -
         "currency": currency_block(currency),
         "meta": [],
         "columns": [],
+        # عرض الأعمدة بالنسبة المئوية (اختياري): بطول عدد الأعمدة، فيُثبَّت
+        # الجدول (table-layout: fixed) ولا يخرج عمود عن عرض الورقة. أنواع
+        # لا تضبطه تبقى بعرض تلقائي كما كانت.
+        "column_widths": [],
+        # فهارس أعمدة الأرقام: تُحاذى في عمود واحد بأرقام جدولية.
+        "numeric_columns": [],
         "rows": [],
+        "charges": [],
         "totals": [],
         "amount_in_words": "",
         "qr_svg": "",
@@ -233,6 +253,78 @@ def _invoice_currency(invoice, company):
 # ---------------------------------------------------------------------------
 # المبيعات
 # ---------------------------------------------------------------------------
+
+
+def _applied_charges(invoice):
+    """بنود الإضافة/الخصم المطبقة على الفاتورة: بيع/خدمة ثم نقل.
+
+    كلاهما بنود مرنة مطبقة بعملة الفاتورة، ومجمولهما داخل الإجمالي
+    الفرعي المحفوظ (retail.services.compute_invoice_totals) — فتُطبع
+    سطورًا مستقلة ويُطرح صافيها من الفرعي، فلا ازدواج ولا انحراف عن
+    الإجمالي المحفوظ.
+    """
+    return list(invoice.transport_adjustments.all()) + list(invoice.adjustments.all())
+
+
+def _charge_row(adj) -> dict:
+    """سطر بند إضافة/خصم على الورقة بعملة الفاتورة.
+
+    اللقطة تحفظ الاسم والنوع والمبلغ ونسبة الضريبة وطريقة الحساب وقيمة
+    التعريف وقت التطبيق؛ فالورقة تطبع «2%» التي حُسب بها المبلغ فعلًا، لا
+    نسبة تعريف قد تغيّر بعد الفاتورة.
+    """
+    return {
+        "name": _text(adj.name),
+        "kind": adj.kind,
+        "kind_label": CHARGE_KIND_LABELS.get(adj.kind, adj.kind),
+        # النسبة تُعرض لبند نسبي فقط؛ البند المقطوع قيمته بالعملة الأساسية
+        # وقت التعريف فلا تُطبع كنسبة.
+        "percent": fmt_percent(adj.value) if adj.calc_type == "PERCENT" else "",
+        "amount": fmt_money(adj.signed_amount),
+        "tax_rate": fmt_percent(adj.tax_rate),
+        "tax_amount": fmt_money(adj.signed_tax),
+    }
+
+
+def _sales_invoice_totals(invoice, company, charges, net_charges) -> list[tuple]:
+    """سطور إجماليات فاتورة البيع بعملة الفاتورة، مرتّبة كما تُقرأ محاسبيًا.
+
+    الترتيب: الإجمالي الفرعي للأصناف، ثم صافي بنود الإضافة/الخصم، ثم خصم
+    المستند، ثم الضريبة، ثم الإجمالي. مجموع سطور الورقة يساوي الإجمالي
+    المطبوع بالحرف: أصناف + صافي البنود = الإجمالي الفرعي المحفوظ، ثم
+    − الخصم + الضريبة = الإجمالي.
+    """
+    foreign = bool(invoice.currency_id and invoice.currency_id != company.currency_id)
+    if foreign and invoice.total_fc is not None:
+        # الورقة بعملة الفاتورة: سطور الأصناف والبنود بها، فالإجماليات
+        # أيضًا؛ والإجمالي بالأساسي يبقى سطرًا مستقلًا للقراءة المحاسبية.
+        subtotal = invoice.subtotal_fc
+        discount = invoice.discount_total_fc
+        tax = invoice.tax_total_fc
+        wht = invoice.wht_amount_fc
+        total = invoice.total_fc
+        base_total = invoice.total
+    else:
+        subtotal = invoice.subtotal
+        discount = invoice.discount_total
+        tax = invoice.tax_total
+        wht = invoice.wht_amount
+        total = invoice.total
+        base_total = None
+    # بلا بنود تبقى الورقة كما هي اليوم («الإجمالي الفرعي»)؛ ومع البنود
+    # يتضح أن السطر للأصناف وحدها لأن صافي البنود صار سطرًا مستقبلًا.
+    subtotal_label = "الإجمالي الفرعي للأصناف" if charges else "الإجمالي الفرعي"
+    totals = [(subtotal_label, subtotal - net_charges, False)]
+    if charges:
+        totals.append(("صافي الإضافات والخصومات", net_charges, False))
+    totals.append(("الخصم", discount, False))
+    totals.append(("الضريبة", tax, False))
+    if wht:
+        totals.append(("خصم ضريبة الخصم والإضافة", wht, False))
+    totals.append(("الإجمالي", total, True))
+    if base_total is not None:
+        totals.append(("الإجمالي بالأساسي", base_total, True))
+    return totals
 
 
 def build_sales_invoice(invoice, company, template: str) -> dict:
@@ -256,6 +348,8 @@ def build_sales_invoice(invoice, company, template: str) -> dict:
     if invoice.currency_id and invoice.currency_id != company.currency_id:
         doc["meta"].append({"label": "سعر الصرف", "value": f"{invoice.exchange_rate}"})
     doc["columns"] = ["المنتج", "الكمية", "السعر", "الخصم", "الضريبة %", "الإجمالي"]
+    doc["column_widths"] = [34, 10, 15, 12, 10, 19]
+    doc["numeric_columns"] = [1, 2, 3, 4, 5]
     doc["rows"] = [
         _row(
             _text(line.description or (line.product.name if line.product_id else "")),
@@ -267,19 +361,10 @@ def build_sales_invoice(invoice, company, template: str) -> dict:
         )
         for line in invoice.lines.all()
     ]
-    totals = [
-        ("الإجمالي الفرعي", invoice.subtotal, False),
-        ("الخصم", invoice.discount_total, False),
-        ("الضريبة", invoice.tax_total, False),
-    ]
-    if invoice.wht_amount:
-        totals.append(("خصم ضريبة الخصم والإضافة", invoice.wht_amount, False))
-    totals.append(("الإجمالي", invoice.total, True))
-    if invoice.currency_id and invoice.currency_id != company.currency_id:
-        # `invoice.total` أساسي أصلًا (والأجنبي في `total_fc`)؛ ضربه في سعر
-        # الصرف مرة ثانية كان يُظهر 5,700 × 50 = 285,000 في ورقة العميل.
-        totals.append(("الإجمالي بالأساسي", invoice.total, True))
-    doc["totals"] = _totals(totals)
+    applied = _applied_charges(invoice)
+    doc["charges"] = [_charge_row(adj) for adj in applied]
+    net_charges = sum((adj.signed_amount for adj in applied), Decimal("0"))
+    doc["totals"] = _totals(_sales_invoice_totals(invoice, company, doc["charges"], net_charges))
     doc["amount_in_words"] = amount_in_words(words_total, currency)
     doc["qr_svg"], doc["qr_note"] = _einvoice_qr(invoice)
     return doc
@@ -385,6 +470,8 @@ def build_sales_return(sales_return, company, template: str) -> dict:
         {"label": "الحالة", "value": _text(sales_return.get_status_display())},
     ]
     doc["columns"] = ["المنتج", "الكمية", "السعر", "الضريبة %", "الإجمالي"]
+    doc["column_widths"] = [36, 12, 18, 12, 22]
+    doc["numeric_columns"] = [1, 2, 3, 4]
     doc["rows"] = [
         _row(
             _text(line.product.name if line.product_id else ""),
@@ -430,6 +517,8 @@ def build_customer_receipt(receipt, company, template: str) -> dict:
     allocations = list(receipt.allocations.all())
     if allocations:
         doc["columns"] = ["الفاتورة", "المبلغ المسدد"]
+        doc["column_widths"] = [62, 38]
+        doc["numeric_columns"] = [1]
         doc["rows"] = [
             _row(_text(allocation.invoice.number if allocation.invoice_id else ""), fmt_money(allocation.amount))
             for allocation in allocations
@@ -469,6 +558,8 @@ def build_purchase_invoice(invoice, company, template: str) -> dict:
     if invoice.currency_id and invoice.currency_id != company.currency_id:
         doc["meta"].append({"label": "سعر الصرف", "value": f"{invoice.exchange_rate}"})
     doc["columns"] = ["المنتج", "الكمية", "تكلفة الوحدة", "الضريبة %", "الإجمالي"]
+    doc["column_widths"] = [36, 12, 20, 12, 20]
+    doc["numeric_columns"] = [1, 2, 3, 4]
     doc["rows"] = [
         _row(
             _text(line.product.name if line.product_id else ""),
@@ -595,6 +686,8 @@ def build_purchase_return(purchase_return, company, template: str) -> dict:
         {"label": "الحالة", "value": _text(purchase_return.get_status_display())},
     ]
     doc["columns"] = ["المنتج", "الكمية", "سعر الوحدة", "الضريبة %", "الإجمالي"]
+    doc["column_widths"] = [36, 12, 20, 12, 20]
+    doc["numeric_columns"] = [1, 2, 3, 4]
     doc["rows"] = [
         _row(
             _text(line.product.name if line.product_id else ""),
@@ -637,12 +730,149 @@ def build_supplier_payment(payment, company, template: str) -> dict:
     allocations = list(payment.allocations.all())
     if allocations:
         doc["columns"] = ["الفاتورة", "المبلغ المسدد"]
+        doc["column_widths"] = [62, 38]
+        doc["numeric_columns"] = [1]
         doc["rows"] = [
             _row(_text(allocation.invoice.number if allocation.invoice_id else ""), fmt_money(allocation.amount))
             for allocation in allocations
         ]
     doc["totals"] = _totals([("المبلغ المصروف", payment.amount, True)])
     doc["amount_in_words"] = amount_in_words(payment.amount, company.currency)
+    return doc
+
+
+# ---------------------------------------------------------------------------
+# المحاسبة
+# ---------------------------------------------------------------------------
+
+
+def _account_cell(line) -> str:
+    """الحساب على سطر القيد: «الكود — الاسم».
+
+    الكود أولًا لأنه ما يقرأه المحاسب في الدليل، والاسم وحده لا يميّز
+    حسابين متشابهين (مصروفات إدارية/مصروفات بيع).
+    """
+    account = getattr(line, "account", None)
+    if account is None:
+        return _text(getattr(line, "account_name", ""), "")
+    code = str(getattr(account, "code", "") or "").strip()
+    name = str(getattr(account, "name", "") or "").strip()
+    if code and name:
+        return f"{code} — {name}"
+    return name or code or "—"
+
+
+def _cost_center_cell(line) -> str:
+    """مركز التكلفة على السطر (فارغ لسطور الميزانية التي لا مركز لها)."""
+    center = getattr(line, "cost_center", None)
+    if center is None:
+        return ""
+    code = str(getattr(center, "code", "") or "").strip()
+    name = str(getattr(center, "name", "") or "").strip()
+    if code and name:
+        return f"{code} — {name}"
+    return name or code or ""
+
+
+def _creator_name(entry) -> str:
+    """اسم منشئ القيد كما يُطبع في الورقة (فارغ لو حُذف المستخدم)."""
+    user = getattr(entry, "created_by", None)
+    if user is None:
+        return ""
+    full_name = getattr(user, "full_name", "") or ""
+    if not full_name:
+        getter = getattr(user, "get_full_name", None)
+        if callable(getter):
+            full_name = getter() or ""
+    return str(full_name or getattr(user, "username", "") or "").strip()
+
+
+def build_journal_entry(entry, company, template: str) -> dict:
+    """قيد يومية — الورقة الرسمية للقيد: رقمه وتاريخه وبيانه، ثم سطوره
+    (حساب/مدين/دائن/مركز تكلفة/بيان السطر)، ثم إجمالي المدين والدائن.
+
+    لا رمز QR: القيد ليس مستندًا ضريبيًا صادرًا، والرمز الرسمي للفاتورة
+    وحدها. والمبلغ بالحروف يُكتب للقيد المتوازن فقط — قيد غير متوازن (مسودة)
+    لا مبلغ واحد له يُكتب بالحروف، فطبعه بالحروف سيكون ادعاءً غير صحيح.
+    """
+    # استيراد موضعي: الطباعة لا تعتمد على المحاسبة عند التحميل، والقيد هو
+    # الوحيد الذي يحتاج تسمية مصدره العربية.
+    from accounting.journal_sources import source_label
+
+    doc = _base(
+        company,
+        "journal_entry",
+        f"قيد يومية رقم {entry.display_number}",
+        entry.branch,
+        company.currency,
+        template,
+    )
+    meta = [
+        {"label": "التاريخ", "value": _date(entry.entry_date)},
+        {"label": "البيان", "value": _text(entry.description)},
+        {"label": "الحالة", "value": _text(entry.get_status_display())},
+    ]
+    label = source_label(entry.source_type)
+    if label:
+        meta.append({"label": "المصدر", "value": label})
+    if entry.reversal_of_id:
+        meta.append({"label": "عكس القيد", "value": _text(entry.reversal_of.display_number)})
+    if entry.currency_id and entry.currency_id != company.currency_id:
+        # المبالغ على الورقة بعملة الشركة الأساسية (كما في الدفاتر)، وعملة
+        # القيد الأصلية وسعرها يُذكران للتوضيح لا للتحويل.
+        meta.append({"label": "عملة القيد", "value": f"{entry.currency.code} (سعر {entry.exchange_rate})"})
+    creator = _creator_name(entry)
+    if creator:
+        meta.append({"label": "أنشأه", "value": creator})
+    doc["meta"] = meta
+
+    # عمود «الطرف» يُضاف فقط حين يحمله سطر واحد على الأقل: الورقة التي
+    # لا أطراف فيها تبقى كما هي (خمسة أعمدة) بلا عمود فارغ.
+    entry_lines = list(entry.lines.all())
+    partner_names = {(line.partner_name or "").strip() for line in entry_lines}
+    partner_names.discard("")
+    has_partner = bool(partner_names)
+    if len(partner_names) == 1:
+        # طرف واحد للقيد كله (فاتورة، إيصال، قيد يدوي على حساب طرف):
+        # يُكتب في ترويسة الورقة كما في المستندات الأخرى.
+        doc["meta"] = [*doc["meta"], {"label": "الطرف", "value": next(iter(partner_names))}]
+    if has_partner:
+        doc["columns"] = ["الحساب", "الطرف", "مدين", "دائن", "مركز التكلفة", "البيان"]
+        doc["column_widths"] = [32, 18, 12, 12, 14, 12]
+        doc["numeric_columns"] = [2, 3]
+    else:
+        doc["columns"] = ["الحساب", "مدين", "دائن", "مركز التكلفة", "البيان"]
+        doc["column_widths"] = [38, 14, 14, 16, 18]
+        doc["numeric_columns"] = [1, 2]
+    rows = []
+    total_debit = Decimal("0")
+    total_credit = Decimal("0")
+    for line in entry_lines:
+        debit = _money(line.debit)
+        credit = _money(line.credit)
+        total_debit += debit
+        total_credit += credit
+        cells = [
+            _account_cell(line),
+            _text(line.partner_name, ""),
+            fmt_money(debit),
+            fmt_money(credit),
+            _cost_center_cell(line),
+            _text(line.description, ""),
+        ]
+        if not has_partner:
+            # بلا عمود طرف: نفس الخمس خانات السابقة بلا خانة فارغة.
+            cells = [cells[0], cells[2], cells[3], cells[4], cells[5]]
+        rows.append(_row(*cells))
+    doc["rows"] = rows
+    doc["totals"] = _totals(
+        [
+            ("إجمالي المدين", total_debit, True),
+            ("إجمالي الدائن", total_credit, True),
+        ]
+    )
+    if total_debit > 0 and total_debit == total_credit:
+        doc["amount_in_words"] = amount_in_words(total_debit, company.currency)
     return doc
 
 
@@ -849,6 +1079,12 @@ DOCUMENTS = {
         ("purchasing", "view"),
         build_supplier_payment,
     ),
+    "journal_entry": DocumentSpec(
+        "قيد يومية",
+        "accounting.JournalEntry",
+        ("accounting", "view"),
+        build_journal_entry,
+    ),
     "cheque": DocumentSpec(
         "شيك",
         "cheques.Cheque",
@@ -882,6 +1118,9 @@ def fetch_document(doc_type: str, company, pk: int):
     spec = DOCUMENTS[doc_type]
     model = spec.model()
     queryset = _select_related(model, _SELECT_RELATED.get(doc_type, ()))
+    prefetch = _PREFETCH.get(doc_type, ())
+    if prefetch:
+        queryset = queryset.prefetch_related(*prefetch)
     return queryset.filter(pk=pk, company=company).first()
 
 
@@ -900,4 +1139,16 @@ _SELECT_RELATED = {
     "cheque": ("branch", "customer", "supplier"),
     "subcontractor_certificate": ("contract__project__branch", "contract__subcontractor"),
     "waybill": ("branch", "shipper", "vehicle", "driver"),
+    "journal_entry": ("branch", "currency", "reversal_of", "created_by"),
+}
+
+# سطور مستندات تُجلب مع المستند في استعلام واحد بدل استعلام لكل سطر
+# (القيد قد يحمل عشرات السطور، وكل سطر يقرأ حسابه ومركز تكلفته).
+_PREFETCH = {
+    "journal_entry": (
+        "lines__account",
+        "lines__cost_center",
+        "lines__customer",
+        "lines__supplier",
+    ),
 }

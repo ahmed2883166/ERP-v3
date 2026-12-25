@@ -1,5 +1,21 @@
-from django.db import transaction
-from django.db.models import Case, DecimalField, F, OuterRef, Prefetch, Q, Subquery, Sum, When
+import datetime
+from decimal import Decimal
+
+from django.db import IntegrityError, transaction
+from django.db.models import (
+    Case,
+    DecimalField,
+    Exists,
+    F,
+    OuterRef,
+    Prefetch,
+    ProtectedError,
+    Q,
+    Subquery,
+    Sum,
+    When,
+)
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from django.db.models.lookups import IsNull
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -9,7 +25,7 @@ from rest_framework.views import APIView
 
 from audit.history import DocumentHistoryMixin
 from audit.services import audit_values, log_action, log_model_change
-from core.list_filters import filter_by_date_range, filter_by_status
+from core.list_filters import filter_by_date_range, filter_by_status, filter_overdue_unpaid
 from core.numbering import assign_number, display_number
 from core.models import Branch
 from core.permissions import (
@@ -30,6 +46,7 @@ from .models import (
     CustomerAdvance,
     CustomerAdvanceAllocation,
     CustomerAdvanceRecognition,
+    CustomerAdvanceScheduleLine,
     CustomerAdvanceRefund,
     CustomerReceipt,
     DeliveryNote,
@@ -39,6 +56,7 @@ from .models import (
     Product,
     ProductBatch,
     ProductSerial,
+    ProductUnit,
     SalesInvoice,
     SalesInvoiceAdjustment,
     SalesInvoiceAdjustmentItem,
@@ -52,6 +70,7 @@ from .models import (
     StockMovement,
     StockTransfer,
     StockTransferReceipt,
+    UnitOfMeasure,
 )
 from .serializers import (
     CategorySerializer,
@@ -59,6 +78,8 @@ from .serializers import (
     CustomerAdvanceAutoAllocationLockSerializer,
     CustomerAdvanceRecognizeSerializer,
     CustomerAdvanceRefundRequestSerializer,
+    CustomerAdvanceScheduleLineSerializer,
+    CustomerAdvanceSchedulePostSerializer,
     CustomerAdvanceSerializer,
     CustomerReceiptSerializer,
     DeliveryNoteSerializer,
@@ -90,11 +111,14 @@ from .serializers import (
     StockCostLayerSerializer,
     StockTransferPostSerializer,
     StockTransferReceiveSerializer,
+    StockTransferReverseSerializer,
     StockTransferShipSerializer,
     StockMovementSerializer,
     StockSerializer,
     StockTransferReceiptSerializer,
     StockTransferSerializer,
+    UnitOfMeasureSerializer,
+    ProductUnitSerializer,
 )
 from .services import (
     accept_quotation,
@@ -103,7 +127,9 @@ from .services import (
     cancel_count_session,
     cancel_delivery_note,
     close_pos_session,
+    customer_receipt_idempotency_payload_hash,
     compute_invoice_totals,
+    copy_sales_invoice,
     create_opening_stock,
     reverse_opening_stock,
     convert_order_to_invoice,
@@ -133,7 +159,7 @@ from .services import (
     cancel_approved_sales_invoice,
     return_sales_invoice_to_draft,
 )
-from django.utils import timezone
+from core.clock import today as clock_today
 
 RETAIL_READ = ("retail", "view")
 
@@ -251,11 +277,45 @@ class CategoryViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
 
 
-class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = Product.objects.all()
-    serializer_class = ProductSerializer
+class UnitOfMeasureViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """وحدات القياس للشركة — الشاشة التي يُدخَل فيها القياس.
+
+    الحذف ممنوع لوحدة مستخدمة (صنف أساسي/بديل أو مستند مرحّل): الإيقاف
+    بديله، فالمستندات القديمة تظل تحمل اسم الوحدة ومعاملها.
+    """
+
+    queryset = UnitOfMeasure.objects.all()
+    serializer_class = UnitOfMeasureSerializer
     filter_backends = [SearchFilter]
-    search_fields = ["name", "sku", "barcode"]
+    search_fields = ["name"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+    }
+
+    def perform_destroy(self, instance):
+        try:
+            super().perform_destroy(instance)
+        except ProtectedError as exc:
+            raise DRFValidationError(
+                {"detail": "الوحدة مستخدمة في صنف أو مستند ولا يمكن حذفها — أوقفها بدلًا من ذلك."}
+            ) from exc
+
+
+class ProductUnitViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """الوحدات البديلة للأصناف: وحدة + معامل تحويل + سعر لكل وحدة."""
+
+    # الشركة تُشتق من الصنف: ProductUnit نفسها بلا حقل company (الوحدة
+    # والصنف كلاهما داخل شركة واحدة)، فالفلترة عبر مسار الصنف.
+    company_field = "product__company"
+    queryset = ProductUnit.objects.select_related("product", "unit").all()
+    serializer_class = ProductUnitSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["product__name", "unit__name"]
     permission_map = {
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
@@ -267,10 +327,137 @@ class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
+        product = self.request.query_params.get("product")
+        if product:
+            qs = qs.filter(product_id=product)
+        return qs
+
+
+class ProductViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    queryset = Product.objects.select_related("category", "base_unit").all()
+    serializer_class = ProductSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "sku", "barcode"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        # الصورة: القراءة بصلاحية العرض، والرفع/الحذف يُفحصان داخل
+        # الإجراء بصلاحية التعديل (خريطة الصلاحيات قيمة واحدة لكل إجراء).
+        "image": RETAIL_READ,
+        "item_card": RETAIL_READ,
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
         barcode = self.request.query_params.get("barcode")
         if barcode:
             qs = qs.filter(barcode=barcode)
         return qs
+
+    # صيغ الصورة المقبولة تُحدَّد من بايتات الملف لا ترويسته (نفس قاعدة
+    # شعار الشركة): SVG مستبعد لأنه قابل للتنفيذ لا صورة.
+    IMAGE_MAX_BYTES = 2 * 1024 * 1024
+    IMAGE_SIGNATURES = (
+        (b"\x89PNG\r\n\x1a\n", "image/png", ".png"),
+        (b"\xff\xd8\xff", "image/jpeg", ".jpg"),
+    )
+
+    @classmethod
+    def _sniff_image(cls, upload):
+        head = upload.read(32)
+        upload.seek(0)
+        if b"<svg" in head.lower() or head.lstrip().startswith((b"<?xml", b"<")):
+            return None
+        for signature, content_type, extension in cls.IMAGE_SIGNATURES:
+            if head.startswith(signature):
+                return content_type, extension
+        if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+            return "image/webp", ".webp"
+        return None
+
+    @action(detail=True, methods=["get", "post", "delete"], url_path="image")
+    def image(self, request, pk=None):
+        """صورة الصنف: GET يعرضها، POST يرفعها (multipart: file)، DELETE يحذفها."""
+        from django.http import FileResponse, Http404
+        from rest_framework.exceptions import PermissionDenied
+
+        product = self.get_object()
+        if request.method == "GET":
+            if not product.image:
+                raise Http404("لا صورة لهذا الصنف.")
+            extension = product.image.name.rsplit(".", 1)[-1].lower()
+            content_type = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}.get(
+                extension, "application/octet-stream"
+            )
+            return FileResponse(product.image.open("rb"), content_type=content_type)
+        if not user_has_permission_in_request(request, self.get_company(), "retail", "edit"):
+            raise PermissionDenied("رفع صورة الصنف يحتاج صلاحية تعديل الأصناف (retail:edit).")
+        if request.method == "DELETE":
+            if product.image:
+                product.image.delete(save=True)
+            return Response({"has_image": False})
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response({"detail": "أرسل الصورة في الحقل file."}, status=status.HTTP_400_BAD_REQUEST)
+        sniffed = self._sniff_image(upload)
+        if sniffed is None:
+            return Response(
+                {"detail": "صيغة غير مدعومة — الصور المقبولة PNG أو JPG أو WEBP (SVG غير مقبول)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        content_type, extension = sniffed
+        declared = (getattr(upload, "content_type", "") or "").split(";")[0].strip().lower()
+        if declared and declared != content_type:
+            return Response(
+                {"detail": "محتوى الملف لا يطابق نوعه — أرسل صورة PNG أو JPG أو WEBP."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if upload.size > self.IMAGE_MAX_BYTES:
+            return Response({"detail": "حجم الصورة أكبر من 2 ميجابايت."}, status=status.HTTP_400_BAD_REQUEST)
+        if product.image:
+            product.image.delete(save=False)
+        product.image.save(f"product-{product.pk}{extension}", upload, save=True)
+        log_action(
+            user=request.user,
+            company=self.get_company(),
+            action="update",
+            resource_type="product_image",
+            object_id=product.pk,
+            label=f"صورة الصنف {product.name}",
+            details={"content_type": content_type, "bytes": upload.size},
+        )
+        return Response({"has_image": True})
+
+    @action(detail=True, methods=["get"], url_path="item-card")
+    def item_card(self, request, pk=None):
+        """كارت الصنف: مخزون كل مخزن + حركات + مشترون/موردون + ربحية.
+
+        فلاتر: date_from/date_to/warehouse/direction=in|out/partner (بحث).
+        النطاق فرعي: صاحب كل الفروع يرى الشركة كلها، وغيره فرعه وحده.
+        التكلفة والقيمة والربحية لمن يملك retail:view_cost وحده.
+        """
+        from .item_card import item_card as build_item_card
+
+        product = self.get_object()
+        company = self.get_company()
+        params = request.query_params
+        return Response(
+            build_item_card(
+                company,
+                product,
+                branch=branch_read_scope(request),
+                date_from=params.get("date_from") or None,
+                date_to=params.get("date_to") or None,
+                warehouse_id=params.get("warehouse") or None,
+                direction=params.get("direction") or None,
+                partner_query=params.get("partner") or "",
+                can_view_cost=user_has_permission_in_request(request, company, "retail", "view_cost"),
+            )
+        )
 
 
 class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModelViewSet):
@@ -326,6 +513,21 @@ class StockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOnlyModel
                 product__reorder_level__gt=0,
                 branch_quantity__lte=F("product__reorder_level"),
             )
+        # ?slow=90 — أصناف لها رصيد ولم تتحرك منذ ٩٠ يومًا (نفس تعريف بطاقة
+        # لوحة التحكم)، بتعبير فرعي واحد بدل حلقة على الأصناف.
+        slow = self.request.query_params.get("slow")
+        if slow:
+            try:
+                days = max(1, min(int(slow), 3650))
+            except (TypeError, ValueError):
+                days = 90
+            recent = StockMovement.objects.filter(
+                company_id=OuterRef("company_id"),
+                branch_id=OuterRef("branch_id"),
+                product_id=OuterRef("product_id"),
+                movement_date__gte=clock_today() - datetime.timedelta(days=days),
+            )
+            qs = qs.filter(quantity__gt=0).annotate(_has_recent=Exists(recent)).filter(_has_recent=False)
         warehouse = self.request.query_params.get("warehouse")
         if warehouse:
             qs = qs.filter(warehouse_id=warehouse)
@@ -342,6 +544,33 @@ def _validated(serializer_class, request, context=None):
     serializer = serializer_class(data=request.data, context=context or {})
     serializer.is_valid(raise_exception=True)
     return serializer.validated_data
+
+
+def _resolve_posting_warehouse(company, branch, warehouse, location):
+    """مخزن/موقع الصرف لترحيل بيع: المحدد صراحةً، وإلا (None, None) = الافتراضي.
+
+    المخزن المحدد يجب أن يكون من شركة المستند وفرعه — وإلا خرجت الحركة
+    من مخزن فرع آخر أو من شركة أخرى. والموقع يجب أن يتبع المخزن نفسه.
+    """
+    from warehouses.services import resolve_warehouse
+
+    if location is not None and warehouse is None:
+        warehouse = location.warehouse
+    if warehouse is None:
+        return None, None
+    if branch is None:
+        raise ValueError("حدد فرع المستند قبل اختيار مخزن الصرف.")
+    warehouse = resolve_warehouse(company, branch, warehouse)
+    if location is not None and (location.company_id != company.pk or location.warehouse_id != warehouse.pk):
+        raise ValueError("موقع الصرف لا يتبع مخزن الصرف المحدد.")
+    return warehouse, location
+
+
+def _posting_warehouse_and_location(invoice, payload):
+    """مخزن/موقع ترحيل فاتورة بيع من حمولة الطلب."""
+    return _resolve_posting_warehouse(
+        invoice.company, invoice.branch, payload.get("warehouse"), payload.get("location")
+    )
 
 
 class OpeningStockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -691,6 +920,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
+        "copy": ("retail", "create"),
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
@@ -705,7 +935,60 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         "pending_approval": ("retail", "approve"),
         "history": RETAIL_READ,
         "receipt": RETAIL_READ,
+        "salesmen": RETAIL_READ,
+        "next_number": RETAIL_READ,
     }
+
+    @action(detail=False, methods=["get"], url_path="salesmen")
+    def salesmen(self, request):
+        """بائعو الشركة لخانة «البائع» في الفاتورة — اسم ومعرّف فقط.
+
+        قائمة المستخدمين الكاملة تحتاج core:view؛ كاشير المبيعات لا
+        يملكها، فهذه القائمة الخفيفة بصلاحية عرض المبيعات وحدها.
+        """
+        from django.contrib.auth import get_user_model
+
+        users = (
+            get_user_model()
+            .objects.filter(company=self.get_company(), is_active=True)
+            .order_by("first_name", "last_name", "username")
+        )
+        return Response(
+            [{"id": user.pk, "name": (user.get_full_name() or "").strip() or user.username} for user in users]
+        )
+
+    @action(detail=False, methods=["get"], url_path="next-number")
+    def next_number(self, request):
+        """الرقم التالي المتوقع لفاتورة البيع — للعرض في الترويسة فقط.
+
+        لا يُحجز ولا يُستهلك: الرقم الفعلي يُمنح عند الترحيل (قرار
+        المالك: المسودة بلا رقم)، ففاتورة أخرى تُرحَّل قبل هذه تأخذ
+        الرقم نفسه. يُحسب من العدّاد وأعلى رقم موجود (يدوي عالٍ).
+        """
+        import re
+
+        from core.models import Sequence
+
+        company = self.get_company()
+        counter = (
+            Sequence.objects.filter(company=company, doc_type="invoice_counter").values_list("value", flat=True).first()
+            or 0
+        )
+        highest = counter
+        pattern = re.compile(r"^INV-(\d+)$")
+        for value in SalesInvoice.objects.filter(company=company).exclude(number="").values_list("number", flat=True):
+            match = pattern.match((value or "").strip())
+            if match:
+                highest = max(highest, int(match.group(1)))
+        return Response({"next_number": f"INV-{highest + 1:05d}"})
+
+    def get_serializer_class(self):
+        # صفحة التفاصيل وحدها تحتاج «بماذا سُدِّدت» — القائمة تبقى خفيفة.
+        if self.action == "retrieve":
+            from .serializers import SalesInvoiceDetailSerializer
+
+            return SalesInvoiceDetailSerializer
+        return super().get_serializer_class()
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -714,6 +997,12 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         customer = self.request.query_params.get("customer")
         if customer:
             qs = qs.filter(customer_id=customer)
+        qs = filter_overdue_unpaid(
+            qs,
+            self.request,
+            allocation_related="receipt_allocations",
+            allocation_scope=Q(receipt_allocations__receipt__status="POSTED"),
+        )
         return qs
 
     def list(self, request, *args, **kwargs):
@@ -768,6 +1057,22 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
                 label=display_number(invoice),
                 details={"changes": changes},
             )
+
+    @action(detail=True, methods=["post"])
+    def copy(self, request, pk=None):
+        """نسخ الفاتورة مسودة جديدة برقم جديد وتاريخ جهاز المستخدم."""
+        from datetime import date as _date
+
+        raw_date = (request.data or {}).get("invoice_date")
+        try:
+            invoice_date = _date.fromisoformat(raw_date) if raw_date else None
+        except (TypeError, ValueError):
+            return Response({"detail": "تاريخ النسخ غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            clone = copy_sales_invoice(self.get_object(), user=request.user, invoice_date=invoice_date)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(clone).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):
@@ -845,13 +1150,21 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         invoice = self.get_object()
         # التجاوز الصريح لحد الائتمان: يحتاج إذن اعتماد المبيعات
         # (retail:approve) + إقرار واضح من المستخدم.
-        allow_over_limit = _validated(SalesInvoicePostSerializer, request).get("allow_over_limit", False)
+        payload = _validated(SalesInvoicePostSerializer, request)
+        allow_over_limit = payload.get("allow_over_limit", False)
         if allow_over_limit and not user_has_permission(request.user, invoice.company, "retail", "approve"):
             return Response(
                 {"detail": "تجاوز حد الائتمان يحتاج صلاحية اعتماد المبيعات."}, status=status.HTTP_403_FORBIDDEN
             )
         try:
-            post_sales_invoice(invoice, created_by=request.user, allow_over_limit=allow_over_limit)
+            warehouse, location = _posting_warehouse_and_location(invoice, payload)
+            post_sales_invoice(
+                invoice,
+                created_by=request.user,
+                allow_over_limit=allow_over_limit,
+                warehouse=warehouse,
+                location=location,
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)
@@ -860,7 +1173,8 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
     def reverse(self, request, pk=None):
         # العكس قرار خطير: سبب مكتوب مطلوب ويُسجَّل في التدقيق (الترحيل
         # نفسه يطلب تأكيدًا؛ العكس كان يمرّ بلا سبب ولا أثر في السجل).
-        reason = str(_validated(SalesInvoiceReasonSerializer, request).get("reason") or "").strip()
+        payload = _validated(SalesInvoiceReasonSerializer, request)
+        reason = str(payload.get("reason") or "").strip()
         if not reason:
             return Response(
                 {"detail": "عكس الفاتورة يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق."},
@@ -868,7 +1182,13 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             )
         invoice = self.get_object()
         try:
-            reverse_sales_invoice(invoice, created_by=request.user, reason=reason)
+            reverse_sales_invoice(
+                invoice,
+                created_by=request.user,
+                reason=reason,
+                unit_cost_override=payload.get("unit_cost"),
+                entry_date=request.data.get("entry_date") or None,
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)
@@ -878,9 +1198,28 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         """عكس فاتورة مع مرتجعاتها المرحّلة في مسار واحد."""
         from .services import reverse_sales_invoice_and_returns
 
+        # L-020: نفس شرط العكس المفرد — هذا المسار يعكس المرتجعات أيضًا.
+        reason = str(_validated(SalesInvoiceReasonSerializer, request).get("reason") or "").strip()
+        if not reason:
+            return Response(
+                {"detail": "عكس الفاتورة مع مرتجعاتها يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         invoice = self.get_object()
+        payload = _validated(SalesInvoiceReasonSerializer, request)
+        reason = str(payload.get("reason") or "").strip()
+        if not reason:
+            return Response(
+                {"detail": "عكس الفاتورة مع مرتجعاتها يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
-            reverse_sales_invoice_and_returns(invoice, created_by=request.user)
+            reverse_sales_invoice_and_returns(
+                invoice,
+                created_by=request.user,
+                reason=reason,
+                unit_cost_override=payload.get("unit_cost"),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(invoice).data)
@@ -917,6 +1256,9 @@ class PosSaleView(APIView):
         if not can_view_all_branches(request.user, company) and branch.pk != request.user.branch_id:
             return Response({"detail": "ليس لديك صلاحية البيع في هذا الفرع."}, status=status.HTTP_403_FORBIDDEN)
         try:
+            warehouse, location = _resolve_posting_warehouse(
+                company, branch, payload.get("warehouse"), payload.get("location")
+            )
             invoice = pos_sale(
                 company=company,
                 branch=branch,
@@ -927,8 +1269,11 @@ class PosSaleView(APIView):
                 customer=payload.get("customer"),
                 invoice_discount=payload.get("invoice_discount") or "0",
                 created_by=request.user,
+                warehouse=warehouse,
+                location=location,
                 can_override_price=user_has_permission(request.user, company, "retail", "approve"),
                 price_overrides=payload.get("price_overrides"),
+                override_reason=payload.get("override_reason"),
             )
         except (ValueError, Product.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1227,12 +1572,16 @@ class SalesOrderViewSet(
     def convert_to_invoice(self, request, pk=None):
         order = self.get_object()
         previous = order.status
+        payload = _validated(SalesOrderConvertSerializer, request)
+        # تحويل جزئي: {lines: [{line, quantity}]} — الغائب يعني كل المتبقي.
+        line_quantities = {row["line"]: row["quantity"] for row in (payload.get("lines") or [])}
         try:
             invoice = convert_order_to_invoice(
                 order,
                 created_by=request.user,
-                invoice_date=_validated(SalesOrderConvertSerializer, request).get("invoice_date") or None,
+                invoice_date=payload.get("invoice_date") or None,
                 branch=self.get_active_branch(),
+                line_quantities=line_quantities or None,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1303,15 +1652,47 @@ class SalesReturnViewSet(
     def reverse(self, request, pk=None):
         sales_return = self.get_object()
         try:
-            reverse_sales_return(sales_return, created_by=request.user, branch=self.get_active_branch())
+            reverse_sales_return(
+                sales_return,
+                created_by=request.user,
+                branch=self.get_active_branch(),
+                entry_date=request.data.get("entry_date") or None,
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(sales_return).data)
 
 
 class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    def _with_invoice_status(self, data):
+        """حالة سداد كل فاتورة مخصَّصة على السند — نداء واحد للصفحة."""
+        from core.settlement_status import attach_status, invoice_payment_statuses
+
+        items = data.get("results") if isinstance(data, dict) and "results" in data else data
+        if not isinstance(items, list):
+            items = [data]
+        ids = {row.get("invoice") for item in items for row in item.get("allocations") or []}
+        if not ids:
+            return data
+        statuses = invoice_payment_statuses(self.get_company(), "sales", ids)
+        for item in items:
+            attach_status(item.get("allocations"), statuses, id_key="invoice")
+        return data
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        response.data = self._with_invoice_status(response.data)
+        return response
+
+    def retrieve(self, request, *args, **kwargs):
+        response = super().retrieve(request, *args, **kwargs)
+        response.data = self._with_invoice_status(response.data)
+        return response
+
     history_resource_type = "customer_receipt"
-    queryset = CustomerReceipt.objects.select_related("customer", "branch", "treasury_account").all()
+    queryset = CustomerReceipt.objects.select_related(
+        "customer", "branch", "treasury_account", "treasury_transaction__journal_entry"
+    ).all()
     serializer_class = CustomerReceiptSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "customer__name"]
@@ -1329,10 +1710,59 @@ class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
         qs = filter_by_date_range(qs, self.request, "receipt_date")
         return self.apply_branch_filter(qs)
 
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        fill_branch(serializer, self)
+        company = self.get_company()
+        self._idempotent_replay = False
+        data = serializer.validated_data
+        key = (data.get("idempotency_key") or "").strip()
+
+        def replay_response(existing):
+            expected_hash = customer_receipt_idempotency_payload_hash(
+                branch=data.get("branch"),
+                customer=data["customer"],
+                treasury_account=data["treasury_account"],
+                amount=data["amount"],
+                receipt_date=data.get("receipt_date"),
+                notes=data.get("notes", ""),
+                allocations=data.get("allocations_input"),
+                manual_allocations=data.get("manual_allocations", False),
+            )
+            if existing.idempotency_payload_hash != expected_hash:
+                return Response(
+                    {"detail": "مفتاح عدم التكرار مستخدم لإيصال ببيانات مختلفة."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
+
+        if key:
+            existing = CustomerReceipt.objects.filter(company=company, idempotency_key=key).first()
+            if existing is not None:
+                return replay_response(existing)
+        try:
+            self.perform_create(serializer)
+        except IntegrityError:
+            # طلبان متزامنان بالمفتاح نفسه: قيد الشركة/المفتاح هو الحارس.
+            existing = CustomerReceipt.objects.filter(company=company, idempotency_key=key).first() if key else None
+            if existing is None:
+                raise
+            return replay_response(existing)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if self._idempotent_replay:
+            return Response(serializer.data, status=status.HTTP_200_OK)
+        headers = self.get_success_headers(serializer.data)
+        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
+
     def perform_create(self, serializer):
         fill_branch(serializer, self)
         company = self.get_company()
         receipt = serializer.save(company=company)
+        if getattr(receipt, "_idempotent_replay", False):
+            self._idempotent_replay = True
+            return
         log_action(
             user=self.request.user,
             company=company,
@@ -1354,16 +1784,6 @@ class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(receipt).data)
-
-    def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        try:
-            self.perform_create(serializer)
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        headers = self.get_success_headers(serializer.data)
-        return Response(serializer.data, status=status.HTTP_201_CREATED, headers=headers)
 
 
 # ---------------------------------------------------------------------------
@@ -1533,6 +1953,7 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         "post": ("retail", "post"),
         "ship": ("retail", "post"),
         "receive": ("retail", "post"),
+        "reverse": ("retail", "reverse"),
         "receipts": RETAIL_READ,
     }
 
@@ -1632,6 +2053,24 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         return Response(self.get_serializer(self.get_object()).data)
 
     @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس تحويل مرحّل/مستلم بمستند عكسي مرتبط (بند ٩)."""
+        transfer = self.get_object()
+        # العكس يعيد البضاعة من الوجهة إلى المصدر: من يملك الوجهة
+        # (حائز البضاعة الآن) أو كل الفروع.
+        denied = self._branch_guard(request, transfer.to_branch_id, "عكس التحويل من فرع الوجهة فقط.")
+        if denied is not None:
+            return denied
+        body = _validated(StockTransferReverseSerializer, request)
+        from .services import reverse_stock_transfer
+
+        try:
+            reversal = reverse_stock_transfer(transfer, created_by=request.user, reason=body.get("reason") or "")
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(reversal).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
     def receive(self, request, pk=None):
         """استلام التحويل المشحون (خطوة ثانية): تأكيد كميات الوجهة.
 
@@ -1719,6 +2158,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "partial_update": ("retail", "edit"),
         "destroy": ("retail", "delete"),
         "post": ("retail", "approve"),
+        "reverse": ("retail", "approve"),
     }
 
     def get_queryset(self):
@@ -1813,6 +2253,20 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(adjustment).data)
 
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس تسوية مرحّلة بمستند عكسي مرتبط (M-089)."""
+        from .serializers import StockAdjustmentReverseSerializer
+        from .services import reverse_stock_adjustment
+
+        adjustment = self.get_object()
+        try:
+            reason = _validated(StockAdjustmentReverseSerializer, request).get("reason", "")
+            reversal = reverse_stock_adjustment(adjustment, user=request.user, reason=reason)
+        except (TypeError, ValueError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(reversal).data, status=status.HTTP_201_CREATED)
+
 
 class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     queryset = PosSession.objects.select_related("branch", "treasury_account").all()
@@ -1839,12 +2293,35 @@ class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
             # قفل الفرع يُسلسل فتح ورديتين متزامنتين: الثانية ترى الأولى
             # بعد الالتزام فتُرفض (لا فحص بلا قفل ولا قيد فريد جزئي).
             Branch.objects.select_for_update().get(pk=branch.pk)
-            if PosSession.objects.filter(
-                company=company,
-                branch_id=branch.pk,
-                status=PosSession.Status.OPEN,
-            ).exists():
-                raise ValidationError("توجد جلسة مفتوحة بالفعل لهذا الفرع.")
+            # وردية لكل درج: القيد على (الفرع، حساب الخزينة) لا على الفرع
+            # وحده — فرع فيه كاشيرين يفتح ورديتين على درجين مختلفين، وتقرير
+            # Z لكل درج (M-037).
+            account = serializer.validated_data.get("treasury_account")
+            if (
+                account is not None
+                and PosSession.objects.filter(
+                    company=company,
+                    branch_id=branch.pk,
+                    treasury_account=account,
+                    status=PosSession.Status.OPEN,
+                ).exists()
+            ):
+                raise ValidationError("يوجد درج مفتوح بالفعل على هذا الحساب في هذا الفرع — أقفله أولًا.")
+            # حساب الوردية على فرعها نفسه: حساب بلا فرع يظهر في كل الفروع
+            # فيُعدّ درجه في كل وردية (عدّ مزدوج) — M-037.
+            if account is not None and account.branch_id != branch.pk:
+                # استثناء الإعداد الأول: شركة بفرع واحد وحساب درج بلا فرع
+                # ولم تُستخدم في وردية قبلها — يُقبل بدل إقفال الشاشة.
+                single_branch_setup = (
+                    account.branch_id is None
+                    and company.branches.count() == 1
+                    and not PosSession.objects.filter(treasury_account=account).exists()
+                )
+                if not single_branch_setup:
+                    raise ValidationError(
+                        "حساب خزينة الوردية يجب أن يكون على فرع الوردية نفسه — الحساب بلا فرع يُعدّ في كل "
+                        "الفروع فيتضاعف عدّ النقدية. اربط الحساب بالفرع أو اختر حسابًا عليه."
+                    )
             serializer.save(company=company, opened_by=self.request.user)
 
     @action(detail=True, methods=["post"])
@@ -1852,6 +2329,23 @@ class PosSessionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelVie
 
         session = self.get_object()
         counted = _validated(PosSessionCloseSerializer, request)["counted_cash"]
+        # إقفال وردية فتحها غيرك بلا ضابط: أي مستخدم يملك retail:post كان
+        # يقفل درج غيره ويعدّل مطابقته (M-037). الحارس هنا.
+        if session.opened_by_id and session.opened_by_id != request.user.pk:
+            from core.permissions import can_view_all_branches
+            from permissions.services import user_has_permission
+
+            if not (
+                user_has_permission(request.user, session.company, "retail", "approve")
+                or can_view_all_branches(request.user, session.company)
+            ):
+                return Response(
+                    {
+                        "detail": "إقفال وردية فتحها غيرك يحتاج صلاحية اعتماد المبيعات (retail:approve) — "
+                        "اطلب من مدير الفرع إقفالها أو عدّها."
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
         try:
             close_pos_session(session, counted_cash=counted, closed_by=request.user, branch=self.get_active_branch())
         except ValueError as exc:
@@ -1870,6 +2364,27 @@ class ZReportView(APIView):
         company = company_from_request(request)
         if company is None:
             return Response({"detail": "الشركة مطلوبة."}, status=status.HTTP_400_BAD_REQUEST)
+        # تقرير وردية (M-038): ?session=<id> يقرأ لقطة الإقفال المحفوظة على
+        # الجلسة — نفس أرقام الإقفال، ولا تتغير بعكس مستند لاحق.
+        session_id = request.query_params.get("session")
+        if session_id:
+            from core.permissions import can_view_all_branches
+
+            session = PosSession.objects.filter(company=company, pk=session_id).select_related("branch").first()
+            if session is None:
+                return Response({"detail": "الجلسة غير موجودة."}, status=status.HTTP_404_NOT_FOUND)
+            if not can_view_all_branches(request.user, company) and session.branch_id != getattr(
+                request.user, "branch_id", None
+            ):
+                return Response({"detail": "ليس لديك صلاحية عرض وردية فرع آخر."}, status=status.HTTP_403_FORBIDDEN)
+            if session.status != PosSession.Status.CLOSED or not session.z_report:
+                return Response(
+                    {"detail": "الوردية لم تُقفل بعد — تقرير Z يُقرأ بعد الإقفال."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            data = dict(session.z_report)
+            data.update({"session": session.pk, "branch_name": session.branch.name, "closed_by": session.closed_by_id})
+            return Response(data)
         branch_id = request.query_params.get("branch")
         if not branch_id:
             return Response({"detail": "الفرع مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
@@ -1884,7 +2399,7 @@ class ZReportView(APIView):
             from rest_framework.exceptions import PermissionDenied
 
             raise PermissionDenied("ليس لديك صلاحية عرض بيانات فرع آخر.")
-        date_str = request.query_params.get("date") or str(timezone.localdate())
+        date_str = request.query_params.get("date") or str(clock_today())
         try:
             report_date = datetime.date.fromisoformat(date_str)
         except ValueError:
@@ -1922,7 +2437,7 @@ class ProductBatchViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ReadOn
             qs = qs.filter(
                 quantity__gt=0,
                 expiry_date__isnull=False,
-                expiry_date__lte=timezone.localdate() + datetime.timedelta(days=30),
+                expiry_date__lte=clock_today() + datetime.timedelta(days=30),
             )
         return qs.order_by("expiry_date", "id")
 
@@ -1995,7 +2510,7 @@ class DeliveryNoteViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
     def cancel(self, request, pk=None):
         note = self.get_object()
         try:
-            cancel_delivery_note(note, created_by=request.user)
+            cancel_delivery_note(note, created_by=request.user, entry_date=request.data.get("entry_date") or None)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(note).data)
@@ -2023,6 +2538,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
         "submit_count": ("retail", "edit"),
         "approve": ("retail", "approve"),
         "cancel": ("retail", "edit"),
+        "reverse": ("retail", "approve"),
         "variances": RETAIL_READ,
         "add_line": ("retail", "edit"),
     }
@@ -2194,6 +2710,23 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
         )
 
     @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس جلسة جرد معتمدة: التسوية الناتجة + أرصدة التشغيلات معًا."""
+        session = self.get_object()
+        from .services import reverse_count_session
+
+        try:
+            reverse_count_session(
+                session,
+                user=request.user,
+                reason=str(_validated(StockCountApproveSerializer, request).get("reason") or "").strip(),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        session.refresh_from_db()
+        return Response(self.get_serializer(session).data)
+
+    @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         session = self.get_object()
         try:
@@ -2252,10 +2785,58 @@ class InventoryValuationAssessmentViewSet(CompanyScopedMixin, BranchScopedMixin,
     def reverse(self, request, pk=None):
         assessment = self.get_object()
         try:
-            reverse_nrv_assessment(assessment, created_by=request.user, branch=self.get_active_branch())
+            reverse_nrv_assessment(
+                assessment,
+                created_by=request.user,
+                branch=self.get_active_branch(),
+                entry_date=request.data.get("entry_date") or None,
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(assessment).data)
+
+
+def _assert_same_advance_payload(existing, data):
+    """نفس مفتاح عدم التكرار لا يُقبل إلا بنفس البيانات (بند ٢٧).
+
+    إعادة الإرسال الحقيقية (ضغطتان، إعادة محاولة بعد انقطاع) تحمل نفس
+    الحقول فتُعيد السجل القائم. اختلاف أي حقل مرجعي أو مالي يعني طلبًا
+    آخر بالمفتاح نفسه، وإعادة السجل القديم تُسقط الطلب الجديد بصمت.
+    """
+    checks = (
+        ("customer", "العميل", True),
+        ("treasury_account", "حساب الخزينة", True),
+        ("ledger_account", "حساب الالتزام", True),
+        ("contract", "عقد الخدمة", True),
+        ("amount", "المبلغ", False),
+        ("notes", "الملاحظات", False),
+        ("service_start_date", "بداية مدة الخدمة", False),
+        ("service_months", "عدد شهور الخدمة", False),
+    )
+    changed = []
+    for field, label, is_fk in checks:
+        # الحقل غير المرسل يعني «الافتراضي» فلا يُقارن بقيمة محسوبة.
+        if field not in data:
+            continue
+        sent = data.get(field)
+        if is_fk:
+            sent = getattr(sent, "pk", None)
+            current = getattr(existing, f"{field}_id", None)
+        else:
+            current = getattr(existing, field, None)
+        if field == "notes":
+            sent = (sent or "").strip()
+            current = (current or "").strip()
+        if sent is None and current is None:
+            continue
+        if sent != current:
+            changed.append(label)
+    if changed:
+        raise DRFValidationError(
+            "المفتاح نفسه مستخدم ببيانات مختلفة ("
+            + "، ".join(changed)
+            + ") — طلبان مختلفان لا يحملان مفتاحًا واحدًا؛ صحّح المفتاح أو البيانات."
+        )
 
 
 class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
@@ -2283,6 +2864,8 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
         "create": ("retail", "create"),
+        "schedule": RETAIL_READ,
+        "post_line": ("retail", "post"),
         "recognize": ("retail", "post"),
         "allocate": ("retail", "post"),
         "refund": ("retail", "post"),
@@ -2315,8 +2898,23 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        company = self.get_company()
+        key = (serializer.validated_data.get("idempotency_key") or "").strip()
+        if key:
+            existing = CustomerAdvance.objects.filter(company=company, idempotency_key=key).first()
+            if existing is not None:
+                _assert_same_advance_payload(existing, serializer.validated_data)
+                return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
         try:
             self.perform_create(serializer)
+        except IntegrityError:
+            # سباق: طلبان بنفس المفتاح في اللحظة نفسها — القيد الفريد يمنع
+            # الثاني فتُلغى حركته ومعاملته، ونُعيد السجل الذي نجح بدل 500.
+            existing = CustomerAdvance.objects.filter(company=company, idempotency_key=key).first() if key else None
+            if existing is None:
+                raise
+            _assert_same_advance_payload(existing, serializer.validated_data)
+            return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         headers = self.get_success_headers(serializer.data)
@@ -2342,7 +2940,55 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 created_by=request.user,
                 sales_invoice=invoice,
                 allow_unlinked=allow_unlinked,
+                tax_rate=payload.get("tax_rate"),
             )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["get"])
+    def schedule(self, request, pk=None):
+        """جدول إطفاء الدفعة المقدمة: السطور بحالتها وإجمالياتها (بند ٢٦)."""
+        advance = self.get_object()
+        lines = list(advance.schedule_lines.order_by("sequence"))
+        data = CustomerAdvanceScheduleLineSerializer(lines, many=True).data
+        posted = [line for line in lines if line.status == CustomerAdvanceScheduleLine.Status.POSTED]
+        pending = [line for line in lines if line.status == CustomerAdvanceScheduleLine.Status.PENDING]
+        return Response(
+            {
+                "advance": advance.pk,
+                "number": advance.number,
+                "service_start_date": advance.service_start_date,
+                "service_months": advance.service_months,
+                "lines": data,
+                "totals": {
+                    "lines": len(lines),
+                    "posted_lines": len(posted),
+                    "pending_lines": len(pending),
+                    "posted_amount": str(sum((line.amount for line in posted), Decimal("0"))),
+                    "pending_amount": str(sum((line.amount for line in pending), Decimal("0"))),
+                },
+            }
+        )
+
+    @action(detail=True, methods=["post"], url_path="post-line")
+    def post_line(self, request, pk=None):
+        """ترحيل سطر إطفاء: يعترف بإيراد شهره فقط (مدين 2140 / دائن الإيراد)."""
+        from .services import post_advance_schedule_line
+
+        advance = self.get_object()
+        try:
+            payload = _validated(CustomerAdvanceSchedulePostSerializer, request, context=self.get_serializer_context())
+            lines = advance.schedule_lines.order_by("sequence")
+            if payload.get("line_id") is not None:
+                line = lines.filter(pk=payload["line_id"]).first()
+            else:
+                line = lines.filter(period_year=payload["period_year"], period_month=payload["period_month"]).first()
+            if line is None:
+                return Response(
+                    {"detail": "سطر الإطفاء غير موجود في جدول هذه الدفعة."}, status=status.HTTP_404_NOT_FOUND
+                )
+            post_advance_schedule_line(line, created_by=request.user)
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
@@ -2414,7 +3060,9 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         if allocation is None:
             return Response({"detail": "التخصيص غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         try:
-            reverse_customer_advance_allocation(allocation, created_by=request.user)
+            reverse_customer_advance_allocation(
+                allocation, created_by=request.user, entry_date=request.data.get("entry_date") or None
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
@@ -2428,7 +3076,9 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         if refund is None:
             return Response({"detail": "الرد غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         try:
-            reverse_customer_advance_refund(refund, created_by=request.user)
+            reverse_customer_advance_refund(
+                refund, created_by=request.user, entry_date=request.data.get("entry_date") or None
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
@@ -2439,7 +3089,9 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
         advance = self.get_object()
         try:
-            reverse_customer_advance(advance, created_by=request.user)
+            reverse_customer_advance(
+                advance, created_by=request.user, entry_date=request.data.get("entry_date") or None
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
@@ -2453,7 +3105,9 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         if recognition is None:
             return Response({"detail": "الاعتراف غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         try:
-            reverse_customer_advance_recognition(recognition, created_by=request.user)
+            reverse_customer_advance_recognition(
+                recognition, created_by=request.user, entry_date=request.data.get("entry_date") or None
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)

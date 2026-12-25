@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
+import { usePermissions } from "../../permissions";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -21,10 +22,12 @@ import {
   PageHeader,
   StatusBadge,
   useLoad,
+  DataTable,
 } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { isoToDMYInput } from "../../dates";
 import { useBusyGuard } from "../../hooks/useBusyGuard";
+import { labelOfStatus } from "../../labels";
 
 type Row = Record<string, any>;
 
@@ -33,6 +36,8 @@ const VEHICLE_STATUS: Record<string, string> = {
   RESERVED: "محجوزة",
   SOLD: "مباعة",
   CANCELLED: "ملغاة",
+  DAMAGED: "تالفة (مشطوبة)",
+  RETURNED: "مرتجعة للمورّد",
 };
 
 const EXPENSE_KINDS: Record<string, string> = {
@@ -303,6 +308,11 @@ function useLookups() {
 /** السيارات: القائمة + إضافة عربية + استلام شراء + بيع. */
 export function CartradeVehiclesPage() {
   const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  // بند ٤١: «مشاهدة فقط» كان يشوف نماذج التعديل (إضافة/استلام/بيع/حجز)
+  // ويرسلها فيرتد 403. النماذج تُخفى بلا صلاحية، والـAPI يبقى الحارس.
+  const canEdit = hasPerm("cartrade:edit");
+  const canCreate = hasPerm("cartrade:create");
   const { companyId, branches, products, customers, suppliers, accounts } =
     useLookups();
   const vehicles = useLoad<Row[]>(
@@ -426,6 +436,39 @@ export function CartradeVehiclesPage() {
       }
     });
 
+  // شطب عربية تالفة: الباك إند يشترط سببًا مكتوبًا ويصرف طبقة السيريال
+  // بقيد خسارة 5200/1200 (كان الشطب مسار API بلا أي زر في الشاشة).
+  const writeOffVehicle = (id: number) =>
+    guard(async () => {
+      const reason = window.prompt("سبب شطب العربية (إلزامي)؟")?.trim();
+      if (!reason) return;
+      setError(null);
+      setNotice(null);
+      try {
+        await apiPost(`/cartrade/vehicles/${id}/write-off/`, { reason });
+        setNotice("تم شطب العربية التالفة.");
+        vehicles.retry();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+
+  // عكس الشطب: بصلاحية عكس (cartrade:reverse) وسبب مكتوب إلزامي.
+  const reverseWriteOffVehicle = (id: number) =>
+    guard(async () => {
+      const reason = window.prompt("سبب عكس الشطب (إلزامي)؟")?.trim();
+      if (!reason) return;
+      setError(null);
+      setNotice(null);
+      try {
+        await apiPost(`/cartrade/vehicles/${id}/reverse-write-off/`, { reason });
+        setNotice("تم عكس شطب العربية — عادت متاحة.");
+        vehicles.retry();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+
   // إلغاء العربية: الباك إند يرفضه لو محجوزة أو مستلمة بفاتورة مرحّلة.
   const cancelVehicle = (id: number) =>
     guard(async () => {
@@ -472,6 +515,7 @@ export function CartradeVehiclesPage() {
       <ErrorBox message={error} />
       {notice ? <div className="success-box">{notice}</div> : null}
 
+      {canCreate ? (
       <Card title="إضافة عربية">
         <div className="form-grid form-grid-4">
           <Picker
@@ -535,6 +579,7 @@ export function CartradeVehiclesPage() {
           </Button>
         </div>
       </Card>
+      ) : null}
 
       <Card title="قائمة السيارات">
         <ListFilters
@@ -560,116 +605,132 @@ export function CartradeVehiclesPage() {
         ) : filtered.length === 0 ? (
           <EmptyState title="لا توجد سيارات مطابقة." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الشاسيه</th>
-                  <th>الماركة/الموديل</th>
-                  <th>الحالة</th>
-                  <th className="num">التكلفة</th>
-                  <th className="num">سعر البيع المطلوب</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((v) => (
-                  <tr
-                    key={v.id}
-                    className={Number(v.id) === selected ? "selected" : undefined}
+          <DataTable
+            columns={[
+              { key: "c1", header: "الشاسيه", className: "nowrap", render: (v) => v.chassis_number },
+              { key: "c2", header: "الماركة/الموديل", render: (v) => <>{v.make} {v.model_name}</> },
+              {
+                key: "c3",
+                header: "الحالة",
+                render: (v) => (
+                  <StatusBadge tone={VEHICLE_TONE[v.status] ?? "grey"}>
+                    {labelOfStatus(VEHICLE_STATUS, v.status)}
+                  </StatusBadge>
+                ),
+              },
+              { key: "c4", header: "التكلفة", numeric: true, render: (v) => fmtMoney(v.total_cost) },
+              {
+                key: "c5",
+                header: "سعر البيع المطلوب",
+                numeric: true,
+                render: (v) => fmtMoney(v.sale_price_asked),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (v) => (canEdit ? (
+                  <RowActions
+                    primary={
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        onClick={() => setSelected(Number(v.id))}
+                      >
+                        اختيار
+                      </Button>
+                    }
                   >
-                    <td className="nowrap">{v.chassis_number}</td>
-                    <td>
-                      {v.make} {v.model_name}
-                    </td>
-                    <td>
-                      <StatusBadge tone={VEHICLE_TONE[v.status] ?? "grey"}>
-                        {VEHICLE_STATUS[v.status] ?? v.status}
-                      </StatusBadge>
-                    </td>
-                    <td className="num">{fmtMoney(v.total_cost)}</td>
-                    <td className="num">{fmtMoney(v.sale_price_asked)}</td>
-                    <td>
-                      <RowActions
-                        primary={
-                          <Button
-                            size="sm"
-                            variant="outline-secondary"
-                            onClick={() => setSelected(Number(v.id))}
-                          >
-                            اختيار
-                          </Button>
+                    {v.status === "AVAILABLE" ? (
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        disabled={busy}
+                        onClick={() => {
+                          setSelected(Number(v.id));
+                          setReserving(true);
+                        }}
+                      >
+                        حجز
+                      </Button>
+                    ) : null}
+                    {v.status === "RESERVED" && v.active_reservation ? (
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          void releaseReservation(
+                            Number(v.active_reservation.id),
+                          )
                         }
                       >
-                        {v.status === "AVAILABLE" ? (
-                          <Button
-                            size="sm"
-                            variant="outline-secondary"
-                            disabled={busy}
-                            onClick={() => {
-                              setSelected(Number(v.id));
-                              setReserving(true);
-                            }}
-                          >
-                            حجز
-                          </Button>
-                        ) : null}
-                        {v.status === "RESERVED" && v.active_reservation ? (
-                          <Button
-                            size="sm"
-                            variant="outline-secondary"
-                            disabled={busy}
-                            onClick={() =>
-                              void releaseReservation(
-                                Number(v.active_reservation.id),
-                              )
-                            }
-                          >
-                            تحرير الحجز
-                          </Button>
-                        ) : null}
-                        {v.status === "AVAILABLE" || v.status === "RESERVED" ? (
-                          <Button
-                            size="sm"
-                            variant="outline-secondary"
-                            disabled={busy}
-                            onClick={() => {
-                              setSelected(Number(v.id));
-                              setReserving(false);
-                              setTimeout(() => {
-                                document
-                                  .getElementById("cartrade-sell-card")
-                                  ?.scrollIntoView({
-                                    behavior: "smooth",
-                                    block: "start",
-                                  });
-                              }, 0);
-                            }}
-                          >
-                            بيع
-                          </Button>
-                        ) : null}
-                        {v.status === "AVAILABLE" ? (
-                          <Button
-                            size="sm"
-                            variant="outline-danger"
-                            disabled={busy}
-                            onClick={() => void cancelVehicle(Number(v.id))}
-                          >
-                            إلغاء
-                          </Button>
-                        ) : null}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                        تحرير الحجز
+                      </Button>
+                    ) : null}
+                    {v.status === "AVAILABLE" || v.status === "RESERVED" ? (
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        disabled={busy}
+                        onClick={() => {
+                          setSelected(Number(v.id));
+                          setReserving(false);
+                          setTimeout(() => {
+                            document
+                              .getElementById("cartrade-sell-card")
+                              ?.scrollIntoView({
+                                behavior: "smooth",
+                                block: "start",
+                              });
+                          }, 0);
+                        }}
+                      >
+                        بيع
+                      </Button>
+                    ) : null}
+                    {v.status === "AVAILABLE" ? (
+                      <Button
+                        size="sm"
+                        variant="outline-danger"
+                        disabled={busy}
+                        onClick={() => void writeOffVehicle(Number(v.id))}
+                      >
+                        شطب (تالف)
+                      </Button>
+                    ) : null}
+                    {v.status === "DAMAGED" ? (
+                      <Button
+                        size="sm"
+                        variant="outline-secondary"
+                        disabled={busy}
+                        onClick={() => void reverseWriteOffVehicle(Number(v.id))}
+                      >
+                        عكس الشطب
+                      </Button>
+                    ) : null}
+                    {v.status === "AVAILABLE" ? (
+                      <Button
+                        size="sm"
+                        variant="outline-danger"
+                        disabled={busy}
+                        onClick={() => void cancelVehicle(Number(v.id))}
+                      >
+                        إلغاء
+                      </Button>
+                    ) : null}
+                  </RowActions>
+                ) : null),
+              },
+            ]}
+            rows={filtered}
+            rowKey={(v) => v.id}
+            rowClassName={(v) => Number(v.id) === selected ? "selected" : undefined}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
 
-      {current ? (
+      {current && canEdit ? (
         <>
           {reserving ? (
             <Card title={`حجز — ${current.chassis_number}`}>
@@ -785,6 +846,8 @@ export function CartradeVehiclesPage() {
 /** المصاريف: قائمة + إضافة + ترحيل. */
 export function CartradeExpensesPage() {
   const { user } = useAuth();
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("cartrade:create");
   const { companyId, branches } = useLookups();
   const vehicles = useLoad<Row[]>(
     () => apiGet(`/cartrade/vehicles/?company=${companyId ?? 0}`),
@@ -863,6 +926,7 @@ export function CartradeExpensesPage() {
       <ErrorBox message={error} />
       {notice ? <div className="success-box">{notice}</div> : null}
 
+      {canCreate ? (
       <Card title="مصروف جديد">
         <div className="form-grid form-grid-3">
           <Picker
@@ -921,6 +985,7 @@ export function CartradeExpensesPage() {
           </Button>
         </div>
       </Card>
+      ) : null}
 
       <Card title="المصاريف">
         <ListFilters
@@ -946,56 +1011,58 @@ export function CartradeExpensesPage() {
         ) : filtered.length === 0 ? (
           <EmptyState title="لا توجد مصاريف مطابقة." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>العربية</th>
-                  <th>النوع</th>
-                  <th className="num">المبلغ</th>
-                  <th>التاريخ</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((e) => (
-                  <tr key={e.id}>
-                    <td className="nowrap">{e.display_number ?? e.number}</td>
-                    <td>
-                      {e.vehicle_code ??
-                        e.vehicle_label ??
-                        e.vehicle_chassis ??
-                        e.vehicle}
-                    </td>
-                    <td>{EXPENSE_KINDS[e.kind] ?? e.kind}</td>
-                    <td className="num">{fmtMoney(e.amount)}</td>
-                    <td className="nowrap">{isoToDMYInput(e.expense_date) || "—"}</td>
-                    <td>
-                      <DocumentStatusBadge status={e.status} />
-                    </td>
-                    <td>
-                      {e.status === "DRAFT" ? (
-                        <RowActions
-                          primary={
-                            <Button
-                              size="sm"
-                              variant="outline-secondary"
-                              disabled={busy}
-                              onClick={() => void postExpense(Number(e.id))}
-                            >
-                              ترحيل
-                            </Button>
-                          }
-                        />
-                      ) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              {
+                key: "c1",
+                header: "الرقم",
+                className: "nowrap",
+                render: (e) => e.display_number ?? e.number,
+              },
+              {
+                key: "c2",
+                header: "العربية",
+                render: (e) => (
+                  e.vehicle_code ??
+                   e.vehicle_label ??
+                   e.vehicle_chassis ??
+                   e.vehicle
+                ),
+              },
+              { key: "c3", header: "النوع", render: (e) => EXPENSE_KINDS[e.kind] ?? e.kind },
+              { key: "c4", header: "المبلغ", numeric: true, render: (e) => fmtMoney(e.amount) },
+              {
+                key: "c5",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (e) => isoToDMYInput(e.expense_date) || "—",
+              },
+              { key: "c6", header: "الحالة", render: (e) => <DocumentStatusBadge status={e.status} /> },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (e) => (
+                  e.status === "DRAFT" ? (
+                   <RowActions
+                     primary={
+                       <Button
+                         size="sm"
+                         variant="outline-secondary"
+                         disabled={busy}
+                         onClick={() => void postExpense(Number(e.id))}
+                       >
+                         ترحيل
+                       </Button>
+                     }
+                   />
+                 ) : null
+                ),
+              },
+            ]}
+            rows={filtered}
+            rowKey={(e) => e.id}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
     </>
@@ -1004,6 +1071,11 @@ export function CartradeExpensesPage() {
 
 /** الحجوزات: حجز جديد + تحويل حجز فعّال لبيع + إلغاء. */
 export function CartradeReservationsPage() {
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const { hasPerm } = usePermissions();
+  const canCreate = hasPerm("cartrade:create");
+  const canEdit = hasPerm("cartrade:edit");
   const { companyId, customers, accounts } = useLookups();
   const vehicles = useLoad<Row[]>(
     () => apiGet(`/cartrade/vehicles/?company=${companyId ?? 0}`),
@@ -1101,6 +1173,7 @@ export function CartradeReservationsPage() {
       <ErrorBox message={error} />
       {notice ? <div className="success-box">{notice}</div> : null}
 
+      {canCreate ? (
       <Card title="حجز جديد">
         <ReservationForm
           vehicles={vehicles.data ?? []}
@@ -1112,6 +1185,7 @@ export function CartradeReservationsPage() {
           }}
         />
       </Card>
+      ) : null}
 
       {converting ? (
         <Card
@@ -1199,66 +1273,90 @@ export function CartradeReservationsPage() {
         ) : filtered.length === 0 ? (
           <EmptyState title="لا توجد حجوزات مطابقة." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>العربية</th>
-                  <th>العميل</th>
-                  <th className="num">العربون</th>
-                  <th>من</th>
-                  <th>حتى</th>
-                  <th>الحالة</th>
-                  <th>فاتورة البيع</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((r) => (
-                  <tr key={r.id}>
-                    <td className="nowrap">{r.display_number ?? r.number}</td>
-                    <td>{r.vehicle_code ?? r.vehicle_label ?? r.vehicle}</td>
-                    <td>{r.customer_name ?? r.customer}</td>
-                    <td className="num">{fmtMoney(r.deposit_amount)}</td>
-                    <td className="nowrap">{isoToDMYInput(r.reserved_from) || "—"}</td>
-                    <td className="nowrap">{isoToDMYInput(r.reserved_until) || "—"}</td>
-                    <td>
-                      <StatusBadge tone={RESERVATION_TONE[r.status] ?? "grey"}>
-                        {RESERVATION_STATUS[r.status] ?? r.status}
-                      </StatusBadge>
-                    </td>
-                    <td className="nowrap">{r.sale_invoice_number || "—"}</td>
-                    <td>
-                      {r.status === "ACTIVE" ? (
-                        <RowActions
-                          primary={
-                            <Button
-                              size="sm"
-                              variant="outline-primary"
-                              disabled={busy}
-                              onClick={() => startConvert(r)}
-                            >
-                              تحويل لبيع
-                            </Button>
-                          }
-                        >
-                          <Button
-                            size="sm"
-                            variant="outline-danger"
-                            disabled={busy}
-                            onClick={() => void cancel(Number(r.id))}
-                          >
-                            إلغاء
-                          </Button>
-                        </RowActions>
-                      ) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <DataTable
+            columns={[
+                       {
+                key: "c1",
+                header: "الرقم",
+                className: "nowrap",
+                render: (r) => r.display_number ?? r.number,
+              },
+                       {
+                key: "c2",
+                header: "العربية",
+                render: (r) => r.vehicle_code ?? r.vehicle_label ?? r.vehicle,
+              },
+                       { key: "c3", header: "العميل", render: (r) => r.customer_name ?? r.customer },
+                       {
+                key: "c5",
+                header: "من",
+                className: "nowrap",
+                render: (r) => isoToDMYInput(r.reserved_from) || "—",
+              },
+                       {
+                key: "c7",
+                header: "الحالة",
+                render: (r) => (
+                  <StatusBadge tone={RESERVATION_TONE[r.status] ?? "grey"}>
+                    {labelOfStatus(RESERVATION_STATUS, r.status)}
+                  </StatusBadge>
+                ),
+              },
+                       {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  <>
+                  {canEdit && r.status === "ACTIVE" ? (
+                   <RowActions
+                     primary={
+                       <Button
+                         size="sm"
+                         variant="outline-primary"
+                         disabled={busy}
+                         onClick={() => startConvert(r)}
+                       >
+                         تحويل لبيع
+                       </Button>
+                     }
+                   >
+                     <Button
+                       size="sm"
+                       variant="outline-danger"
+                       disabled={busy}
+                       onClick={() => void cancel(Number(r.id))}
+                     >
+                       إلغاء
+                     </Button>
+                   </RowActions>
+                 ) : (
+                   "—"
+                 )}{" "}
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                  >
+                    {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                  </Button>
+                  </>
+                ),
+              },
+                     ]}
+            rows={filtered}
+        renderDetailRow={(r) =>
+          expandedId === r.id ? (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>العربون: <strong>{fmtMoney(r.deposit_amount)}</strong></span>
+            <span>حتى: <strong>{isoToDMYInput(r.reserved_until) || "—"}</strong></span>
+            <span>فاتورة البيع: <strong>{r.sale_invoice_number || "—"}</strong></span>
           </div>
+          ) : null
+        }
+            rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
     </>
@@ -1304,14 +1402,41 @@ export function CartradeProfitabilityPage() {
       : [];
 
   // صف الإجماليات: مجموع أرقام الشاشة نفسها، فلا يُقرأ التقرير سطرًا سطرًا.
-  const num = (value: unknown) => Number(value ?? 0) || 0;
+  // أرقام الشاشة قد تصل منسّقة بفواصل آلاف — تُقرأ كرقم صحيح بدل صفر.
+  const num = (value: unknown) => {
+    const n = Number(String(value ?? 0).replace(/,/g, ""));
+    return Number.isFinite(n) ? n : 0;
+  };
+  // صف الإجماليات (بند ٤٣): ربح البيع يُجمع على المباع وحده. إدخال تكلفة
+  // عربية لم تُبع في إجمالي التكلفة كان يعطي 2,895,000 مقابل بيع 1,080,000
+  // وربح 180,000 — صف لا يجمع حسابيًا (البيع − التكلفة ≠ الربح).
+  // تكلفة المخزون غير المباع رصيد أصول لا بند في قائمة الدخل، وخسارة شطب
+  // التالف نتيجة شطب لا بيع، فكلاهما سطر منفصل لا يدخل إجمالي البيع.
+  const rowKind = (r: Row) => {
+    if (r.status === "DAMAGED" || r.write_off_loss != null) return "writeoff";
+    // مرتجعة للمورّد (RETURNED): مرتجع الشراء عكس تكلفتها في الدفاتر،
+    // فليست مخزونًا ولا بيعًا — وإدخال تكلفتها في سطر المخزون كان يضيف
+    // رقمًا لعربية خرجت من المخزن أصلًا.
+    if (r.status === "RETURNED") return "returned";
+    if (r.sale_invoice_status === "POSTED" || num(r.sale_price ?? r.revenue) !== 0) return "sold";
+    return "inventory";
+  };
   const totals = rows.reduce(
-    (acc, r) => ({
-      cost: acc.cost + num(r.total_cost ?? r.cost),
-      sale: acc.sale + num(r.sale_price ?? r.revenue),
-      profit: acc.profit + num(r.profit ?? r.margin),
-    }),
-    { cost: 0, sale: 0, profit: 0 },
+    (acc, r) => {
+      const kind = rowKind(r);
+      const cost = num(r.total_cost ?? r.cost);
+      if (kind === "sold") {
+        acc.cost += cost;
+        acc.sale += num(r.sale_price ?? r.revenue);
+        acc.profit += num(r.profit ?? r.margin);
+      } else if (kind === "writeoff") {
+        acc.writeoff += num(r.write_off_loss ?? -num(r.profit ?? r.margin));
+      } else if (kind === "inventory") {
+        acc.inventory += cost;
+      }
+      return acc;
+    },
+    { cost: 0, sale: 0, profit: 0, inventory: 0, writeoff: 0 },
   );
   const query = new URLSearchParams({ company: String(companyId ?? 0) });
   if (from) query.set("date_from", from);
@@ -1353,37 +1478,25 @@ export function CartradeProfitabilityPage() {
         ) : rows.length === 0 ? (
           <EmptyState title="لا توجد بيانات في الفترة." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>العربية</th>
-                  <th className="num">التكلفة</th>
-                  <th className="num">سعر البيع</th>
-                  <th className="num">الربح</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, i) => (
-                  <tr key={r.id ?? i}>
-                    <td>{r.chassis_number ?? r.vehicle ?? r.label ?? "—"}</td>
-                    <td className="num">{fmtMoney(r.total_cost ?? r.cost)}</td>
-                    <td className="num">{fmtMoney(r.sale_price ?? r.revenue)}</td>
-                    <td className="num">{fmtMoney(r.profit ?? r.margin)}</td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr>
-                  <th>الإجمالي</th>
-                  <th className="num">{fmtMoney(totals.cost)}</th>
-                  <th className="num">{fmtMoney(totals.sale)}</th>
-                  <th className="num">{fmtMoney(totals.profit)}</th>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "العربية", text: true, render: (r) => r.chassis_number ?? r.vehicle ?? r.label ?? "—" },
+              { key: "c2", header: "التكلفة", numeric: true, render: (r) => fmtMoney(r.total_cost ?? r.cost) },
+              { key: "c3", header: "سعر البيع", numeric: true, render: (r) => fmtMoney(r.sale_price ?? r.revenue) },
+              { key: "c4", header: "الربح", numeric: true, render: (r) => fmtMoney(r.profit ?? r.margin) },
+            ]}
+            rows={rows}
+            rowKey={(r, i) => r.id ?? i}
+            footer={["الإجمالي (المباعة)", fmtMoney(totals.cost), fmtMoney(totals.sale), fmtMoney(totals.profit)]}
+            tableClassName="table--mobile-cards"
+          />
         )}
+        {rows.length > 0 && (totals.inventory > 0 || totals.writeoff > 0) ? (
+          <p style={{ marginTop: "0.5rem" }}>
+            تكلفة المخزون غير المباع (رصيد أصول لا يدخل نتيجة البيع): {fmtMoney(totals.inventory)}
+            {totals.writeoff > 0 ? ` · خسارة شطب التالف: ${fmtMoney(totals.writeoff)}` : ""}
+          </p>
+        ) : null}
       </Card>
       {showPrint ? (
         <ReportPrint
@@ -1394,7 +1507,12 @@ export function CartradeProfitabilityPage() {
               ? `${isoToDMYInput(from) || "البداية"} ← ${isoToDMYInput(to) || "الآن"}`
               : undefined
           }
-          note="سعر البيع ناقص تكلفة العربية والمصاريف المرسملة."
+          note={
+            "سعر البيع ناقص تكلفة العربية والمصاريف المرسملة. الإجمالي للمباعة وحدها"
+            + (totals.inventory > 0 ? `؛ تكلفة المخزون غير المباع ${fmtMoney(totals.inventory)}` : "")
+            + (totals.writeoff > 0 ? `؛ خسارة شطب التالف ${fmtMoney(totals.writeoff)}` : "")
+            + "."
+          }
           sections={[
             {
               columns: ["العربية", "التكلفة", "سعر البيع", "الربح"],
@@ -1405,7 +1523,7 @@ export function CartradeProfitabilityPage() {
                 fmtMoney(r.profit ?? r.margin),
               ]),
               totalRow: [
-                "الإجمالي",
+                "الإجمالي (المباعة)",
                 fmtMoney(totals.cost),
                 fmtMoney(totals.sale),
                 fmtMoney(totals.profit),

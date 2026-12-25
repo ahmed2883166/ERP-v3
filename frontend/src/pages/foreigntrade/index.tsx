@@ -78,6 +78,9 @@ interface TradeShipment {
   landed_total: string;
   total_quantity: string;
   lines_count: number;
+  goods_in_transit_recognized?: boolean;
+  supplier_advance_supported?: boolean;
+  accounting_recognition_ar?: string;
   received_at: string | null;
 }
 
@@ -96,6 +99,10 @@ interface TradeLine {
   landed_total: string;
   sold_quantity: string;
   remaining_quantity: string;
+  // بيانات التشغيلة: تُدخل للأصناف المتتبعة بالتشغيلة، ويُنشأ منها رصيد التشغيلة عند الاستلام.
+  batch_number: string;
+  production_date: string | null;
+  expiry_date: string | null;
 }
 
 interface TradeCost {
@@ -136,9 +143,16 @@ interface CustomsDeclaration {
   vat_amount: string;
   paid_duty: string;
   paid_vat: string;
+  treasury_account?: number | null;
   duty_difference: string;
   status: string;
   status_display: string;
+}
+
+interface TreasuryAccountOption {
+  id: number;
+  name: string;
+  kind?: string;
 }
 
 interface Profitability {
@@ -157,6 +171,9 @@ interface Profitability {
   sold_quantity: string;
   remaining_quantity: string;
   customs_difference: string;
+  as_of?: string | null;
+  cogs_snapshot_difference?: string;
+  cost_basis_ar?: string;
 }
 
 interface WarehouseOption {
@@ -328,6 +345,7 @@ export function TradeShipmentsPage() {
             rows={shipments.data ?? []}
             rowKey={(row) => row.id}
             emptyMessage="لا توجد شحنات بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
       </Card>
@@ -611,9 +629,17 @@ export function TradeShipmentDetailPage() {
   const [lineProduct, setLineProduct] = useState("");
   const [lineQuantity, setLineQuantity] = useState("");
   const [linePrice, setLinePrice] = useState("");
+  const [lineBatchNumber, setLineBatchNumber] = useState("");
+  const [lineProductionDate, setLineProductionDate] = useState("");
+  const [lineExpiryDate, setLineExpiryDate] = useState("");
   const [costKind, setCostKind] = useState("FREIGHT");
   const [costAmount, setCostAmount] = useState("");
   const [costReference, setCostReference] = useState("");
+
+  // الصنف المختار في نموذج البند: حقول التشغيلة تظهر له وحده.
+  const selectedLineProduct = (products.data ?? []).find(
+    (product) => String(product.id) === lineProduct,
+  );
 
   const refresh = () => setRefreshKey((key) => key + 1);
 
@@ -632,17 +658,25 @@ export function TradeShipmentDetailPage() {
 
   const addLine = async (event: FormEvent) => {
     event.preventDefault();
+    // حقول التشغيلة تُرسل للأصناف المتتبعة فقط — الخادم يرفضها على صنف غير متتبّع.
+    const tracked = selectedLineProduct?.tracking_mode === "BATCH";
     await runAction("add-line", () =>
       apiPost("/foreigntrade/shipment-lines/", {
         shipment: shipmentId,
         product: Number(lineProduct),
         quantity: lineQuantity,
         unit_price: linePrice,
+        batch_number: tracked ? lineBatchNumber : "",
+        production_date: tracked ? lineProductionDate || null : null,
+        expiry_date: tracked ? lineExpiryDate || null : null,
       }),
     );
     setLineProduct("");
     setLineQuantity("");
     setLinePrice("");
+    setLineBatchNumber("");
+    setLineProductionDate("");
+    setLineExpiryDate("");
   };
 
   const addCost = async (event: FormEvent) => {
@@ -691,7 +725,28 @@ export function TradeShipmentDetailPage() {
   const canCancel = canEdit && !isReceived && !isCancelled;
 
   const lineColumns: DataTableColumn<TradeLine>[] = [
-    { key: "product", header: "الصنف", render: (item) => textCell(item.product_name) },
+    {
+      key: "product",
+      header: "الصنف",
+      // التشغيلة تظهر تحت اسم الصنف نفسه: الحقول الخاصة بالمتتبّع تبقى
+      // في صفّه وحده، ولا تضيف عمودين فارغين لكل بند عادي.
+      render: (item) =>
+        item.batch_number || item.expiry_date ? (
+          <div>
+            <div>{textCell(item.product_name)}</div>
+            <div className="muted">
+              {[
+                item.batch_number ? `تشغيلة ${item.batch_number}` : "",
+                item.expiry_date ? `تنتهي ${fmtDateDMY(item.expiry_date)}` : "",
+              ]
+                .filter(Boolean)
+                .join(" — ")}
+            </div>
+          </div>
+        ) : (
+          textCell(item.product_name)
+        ),
+    },
     { key: "quantity", header: "الكمية", numeric: true, render: (item) => fmtMoney(item.quantity) },
     {
       key: "unit_price",
@@ -830,6 +885,11 @@ export function TradeShipmentDetailPage() {
             <div className="num">{fmtMoney(row.landed_total)}</div>
           </div>
         </div>
+        {row.accounting_recognition_ar ? (
+          <p className="muted" style={{ marginTop: "0.5rem" }}>
+            {row.accounting_recognition_ar}
+          </p>
+        ) : null}
         <div className="form-actions">
           {canEditData && (
             <Link
@@ -924,6 +984,7 @@ export function TradeShipmentDetailPage() {
             rows={lines.data ?? []}
             rowKey={(item) => item.id}
             emptyMessage="لا توجد بنود بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
         {isDraft && canEdit && (
@@ -961,6 +1022,26 @@ export function TradeShipmentDetailPage() {
                 required
               />
             </label>
+            {selectedLineProduct?.tracking_mode === "BATCH" && (
+              <>
+                <label className="field">
+                  <span>رقم التشغيلة *</span>
+                  <input
+                    value={lineBatchNumber}
+                    onChange={(e) => setLineBatchNumber(e.target.value)}
+                    required
+                  />
+                </label>
+                <label className="field">
+                  <span>تاريخ الإنتاج</span>
+                  <DateInput value={lineProductionDate} onChange={setLineProductionDate} />
+                </label>
+                <label className="field">
+                  <span>تاريخ الصلاحية *</span>
+                  <DateInput value={lineExpiryDate} onChange={setLineExpiryDate} required />
+                </label>
+              </>
+            )}
             <div className="form-actions">
               <Button type="submit" disabled={busy === "add-line"}>
                 إضافة بند
@@ -979,6 +1060,7 @@ export function TradeShipmentDetailPage() {
             rows={costs.data ?? []}
             rowKey={(item) => item.id}
             emptyMessage="لا توجد بنود تكلفة بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
         {isDraft && canEdit && (
@@ -1227,6 +1309,7 @@ export function TradeLettersOfCreditPage() {
             rows={letters.data ?? []}
             rowKey={(row) => row.id}
             emptyMessage="لا توجد اعتمادات بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
       </Card>
@@ -1246,6 +1329,7 @@ const EMPTY_CUSTOMS_FORM: Record<string, string> = {
   vat_amount: "",
   paid_duty: "",
   paid_vat: "",
+  treasury_account: "",
 };
 
 export function TradeCustomsPage() {
@@ -1256,6 +1340,11 @@ export function TradeCustomsPage() {
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<Record<string, string>>(EMPTY_CUSTOMS_FORM);
+  // خزائن الشركة (صندوق/بنك) لاختيار حساب سداد البيان — لا حساب مخمَّن.
+  const treasuryAccounts = useLoad<TreasuryAccountOption[]>(
+    () => apiGet<TreasuryAccountOption[]>(`/treasury/accounts/?company=${companyId ?? 0}`),
+    [companyId],
+  );
 
   const declarations = useLoad<CustomsDeclaration[]>(
     () => apiGet<CustomsDeclaration[]>(`/foreigntrade/customs/?company=${companyId ?? 0}`),
@@ -1283,6 +1372,8 @@ export function TradeCustomsPage() {
         vat_amount: form.vat_amount || "0",
         paid_duty: form.paid_duty || "0",
         paid_vat: form.paid_vat || "0",
+        // حساب السداد: المدفوع فعلًا يُقيَّد على هذه الخزينة/البنك تحديدًا.
+        treasury_account: form.treasury_account ? Number(form.treasury_account) : null,
       });
       setForm(EMPTY_CUSTOMS_FORM);
       setRefreshKey((key) => key + 1);
@@ -1348,7 +1439,7 @@ export function TradeCustomsPage() {
     <div>
       <PageHeader
         title="البيانات الجمركية"
-        subtitle="الرسم المستحق يدخل تكلفة الشحنة، وضريبة الاستيراد على حساب الضريبة، والفرق الجمركي على فروقات التسوية"
+        subtitle="الرسم المستحق يدخل تكلفة الشحنة، والمدفوع فعلًا (رسم وضريبة) يُقيَّد نقدًا من حساب السداد المختار، والباقي يبقى مستحقًا"
       />
       <ErrorBox message={error} />
       <Card title="بيان جديد">
@@ -1439,6 +1530,21 @@ export function TradeCustomsPage() {
               onChange={(e) => set("paid_vat", e.target.value)}
             />
           </label>
+          <label className="field">
+            <span>حساب السداد (خزينة/بنك)</span>
+            <select
+              value={form.treasury_account}
+              onChange={(e) => set("treasury_account", e.target.value)}
+            >
+              <option value="">— بلا سداد —</option>
+              {(treasuryAccounts.data ?? []).map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.name}
+                </option>
+              ))}
+            </select>
+            <small>مطلوب عند الترحيل لو فيه مبلغ مدفوع.</small>
+          </label>
           <div className="form-actions">
             <Button type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : "حفظ البيان"}
@@ -1457,6 +1563,7 @@ export function TradeCustomsPage() {
             rows={declarations.data ?? []}
             rowKey={(row) => row.id}
             emptyMessage="لا توجد بيانات جمركية بعد."
+            tableClassName="table--mobile-cards"
           />
         )}
         {hasPerm("foreigntrade:post") && draftRows.length > 0 && (
@@ -1486,6 +1593,7 @@ export function TradeProfitabilityPage() {
   const [searchParams] = useSearchParams();
   // الشحنة تصل من رابط شاشة التفاصيل (?shipment=12)، والاختيار اليدوي يغلبها بعدها.
   const [shipmentId, setShipmentId] = useState(searchParams.get("shipment") ?? "");
+  const [asOf, setAsOf] = useState("");
 
   const shipments = useLoad<TradeShipment[]>(
     () => apiGet<TradeShipment[]>(`/foreigntrade/shipments/?company=${companyId ?? 0}`),
@@ -1494,9 +1602,11 @@ export function TradeProfitabilityPage() {
   const report = useLoad<Profitability | null>(
     () =>
       shipmentId
-        ? apiGet<Profitability>(`/foreigntrade/shipments/${shipmentId}/profitability/`)
+        ? apiGet<Profitability>(
+            `/foreigntrade/shipments/${shipmentId}/profitability/${asOf ? `?as_of=${asOf}` : ""}`,
+          )
         : Promise.resolve(null),
-    [shipmentId],
+    [shipmentId, asOf],
   );
 
   const data = report.data;
@@ -1522,6 +1632,10 @@ export function TradeProfitabilityPage() {
               </option>
             ))}
           </select>
+        </label>
+        <label className="field">
+          <span>تاريخ قطع الربحية (اختياري)</span>
+          <DateInput value={asOf} onChange={(v) => setAsOf(v)} />
         </label>
         {/* قائمة فاضية بلا تفسير كانت تُقرأ كعيب: تحميل فاشل أو لا شحنات —
             كل حالة لها نصها بدل خانة اختيار صامتة. */}
@@ -1585,7 +1699,12 @@ export function TradeProfitabilityPage() {
               <span className="muted">فواتير البيع المسودة</span>
               <div className="num">{Number(data.draft_invoices).toLocaleString("en-US")}</div>
             </div>
+            <div>
+              <span className="muted">فرق لقطة التكلفة عن الواقعة الحالية</span>
+              <div className="num">{fmtMoney(data.cogs_snapshot_difference ?? "0")}</div>
+            </div>
           </div>
+          {data.cost_basis_ar ? <p className="muted">{data.cost_basis_ar}</p> : null}
           <div className="form-actions">
             <Link
               className="btn btn-outline-secondary"

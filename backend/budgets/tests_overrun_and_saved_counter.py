@@ -6,9 +6,12 @@
    `has_budget` بالفعل، فبقيت العلامتان متسقتين.
 
 2) عدّاد الرد في `save_grid` كان يحسب السطور المكتوبة وحدها ويغفل
-   المحذوفة (مبلغ صفر يحذف سطر الشهر)، فلا يقول للمستخدم ما حدث فعلًا.
-   الرد الآن: `saved` (سطور مكتوبة) و`deleted` (سطور حُذفت فعلًا في
-   القاعدة — صفر على خلية لم يكن لها سطر).
+   المحذوفة، فلا يقول للمستخدم ما حدث فعلًا. الرد الآن: `saved` (سطور
+   مكتوبة) و`deleted` (سطور حُذفت فعلًا) و`frozen` (سطور بصفر).
+
+   **تحديث ٢٠ ديسمبر ٢٠٢٦ (بند ١٦٢):** المبلغ صفر لم يبق حذفًا — صار سطرًا
+   حقيقيًا يقفل الصرف على الحساب في الشهر، والحذف بزر الحذف وحده. اختبارات
+   هذا الملف تحدَّثت على القرار الجديد.
 """
 
 import datetime
@@ -118,7 +121,9 @@ class SaveGridCountersTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         return resp.data
 
-    def test_deleted_rows_are_counted(self):
+    def test_zero_rows_are_frozen_not_deleted(self):
+        # قرار ٢٠ ديسمبر ٢٠٢٦: صفر يقفل الصرف على الحساب في الشهر، ولا
+        # يحذف السطر. `deleted` يبقى صفرًا لأن الشبكة لا تحذف أصلًا.
         self._grid(
             [
                 {"account": "6000", "month": 1, "amount": "100"},
@@ -134,19 +139,22 @@ class SaveGridCountersTests(TestCase):
             ]
         )
 
-        self.assertEqual(data["saved"], 1)
-        self.assertEqual(data["deleted"], 2)
+        self.assertEqual(data["saved"], 3)
+        self.assertEqual(data["frozen"], 2)
+        self.assertEqual(data["deleted"], 0)
         self.assertEqual(
             list(BudgetLine.objects.filter(company=self.company, fiscal_year=self.fy).values_list("month", "amount")),
-            [(3, Decimal("300.00"))],
+            [(1, Decimal("0.00")), (2, Decimal("0.00")), (3, Decimal("300.00"))],
         )
 
-    def test_zero_on_missing_row_deletes_nothing(self):
+    def test_zero_on_missing_row_freezes_it(self):
         data = self._grid([{"account": "6000", "month": 5, "amount": "0"}])
 
-        self.assertEqual(data["saved"], 0)
+        self.assertEqual(data["saved"], 1)
+        self.assertEqual(data["frozen"], 1)
         self.assertEqual(data["deleted"], 0)
-        self.assertFalse(BudgetLine.objects.filter(company=self.company, fiscal_year=self.fy).exists())
+        line = BudgetLine.objects.get(company=self.company, fiscal_year=self.fy)
+        self.assertEqual(line.amount, Decimal("0.00"))
 
     def test_overwrite_is_saved_not_deleted(self):
         self._grid([{"account": "6000", "month": 1, "amount": "100"}])

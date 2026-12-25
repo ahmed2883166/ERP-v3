@@ -17,7 +17,7 @@ from warehouses.models import Warehouse
 
 from . import services
 from .exporting import export_response, requested_format
-from django.utils import timezone
+from core.clock import today as clock_today
 
 
 def _get_company(request):
@@ -82,16 +82,48 @@ class _ReportView(APIView):
     def _period(self, request):
         date_from = _parse_date(
             request.query_params.get("date_from"),
-            timezone.localdate().replace(day=1),
+            clock_today().replace(day=1),
         )
-        date_to = _parse_date(request.query_params.get("date_to"), timezone.localdate())
+        date_to = _parse_date(request.query_params.get("date_to"), clock_today())
         if date_from is None or date_to is None:
             return (
                 None,
                 None,
                 Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST),
             )
+        if date_from > date_to:
+            # فترة معكوسة: أيامها سالبة فتُحسب نسب وأرقام بلا معنى (٣١ ديسمبر
+            # ← ١ يناير = ‎−٣٦٣‎ يومًا). الرفض صريح بدل رقم صامت خاطئ.
+            return (
+                None,
+                None,
+                Response(
+                    {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                ),
+            )
         return date_from, date_to, None
+
+    def _compare_mode(self, request):
+        """وضع المقارنة: `compare=previous` = الفترة السابقة مباشرة.
+
+        ولا يُجمع مع `compare_year`: طلبان متضادان في نفس الاستدعاء
+        يُرفضان صراحةً بدل أن يفوز أحدهما صامتًا على الآخر.
+        """
+        raw = (request.query_params.get("compare") or "").strip()
+        if not raw:
+            return None, None
+        if raw != "previous":
+            return None, Response(
+                {"detail": "قيمة compare غير مدعومة — المدعوم: previous (الفترة السابقة)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if (request.query_params.get("compare_year") or "").strip():
+            return None, Response(
+                {"detail": "اختر مقارنة واحدة: compare=previous أو compare_year، لا الاثنين."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return "previous", None
 
     def _compare_year(self, request):
         """سنة المقارنة الاختيارية (compare_year) — عدد صحيح 1900..2100."""
@@ -122,6 +154,96 @@ class SubcontractorPayablesView(_ReportView):
             return err
         payload = services.subcontractor_payables_report(company, branch=self._branch(request))
         return Response(payload)
+
+
+class SubcontractorStatementView(_ReportView):
+    """كشف حساب مقاول باطن — حركة ذمّته ومطابقة رصيد 2000.
+
+    GET ?company=&subcontractor=<id>&contract=<id>&date_from=&date_to=
+    بلا date_from = كل حركات المقاول (نفس قاعدة كشف حساب الشريك)."""
+
+    required_activity = "contracting"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        raw_subcontractor = (request.query_params.get("subcontractor") or "").strip()
+        if not raw_subcontractor:
+            return Response({"detail": "حدد مقاول الباطن (subcontractor)."}, status=status.HTTP_400_BAD_REQUEST)
+        from contracting.models import Subcontractor, SubcontractorContract
+
+        subcontractor = Subcontractor.objects.filter(company=company, pk=raw_subcontractor).first()
+        if subcontractor is None:
+            return Response({"detail": "مقاول الباطن غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        contract = None
+        raw_contract = (request.query_params.get("contract") or "").strip()
+        if raw_contract:
+            contract = SubcontractorContract.objects.filter(
+                company=company, pk=raw_contract, subcontractor=subcontractor
+            ).first()
+            if contract is None:
+                return Response({"detail": "العقد غير موجود لهذا المقاول."}, status=status.HTTP_404_NOT_FOUND)
+        raw_from = (request.query_params.get("date_from") or "").strip()
+        raw_to = (request.query_params.get("date_to") or "").strip()
+        date_to = _parse_date(raw_to, clock_today())
+        date_from = _parse_date(raw_from, None) if raw_from else None
+        if date_to is None or (raw_from and date_from is None):
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        # بلا تاريخ بداية: من أول حركة — الكشف لا يفتح فاضيًا لمقاول حركاته أقدم.
+        if date_from is None:
+            date_from = datetime.date(1900, 1, 1)
+        if date_from > date_to:
+            return Response(
+                {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        payload = services.subcontractor_statement(
+            company, subcontractor, date_from, date_to, branch=self._branch(request), contract=contract
+        )
+        return self._respond(request, "subcontractor-statement", payload)
+
+
+class ServiceContractProfitabilityView(_ReportView):
+    """ربحية العقد الخدمي — إيراد مفوتر ناقص الخامات وعمالة الفنيين."""
+
+    required_activity = "services"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        contract = None
+        raw_contract = (request.query_params.get("contract") or "").strip()
+        if raw_contract:
+            from services.models import ServiceContract
+
+            contract = ServiceContract.objects.filter(company=company, pk=raw_contract).first()
+            if contract is None:
+                return Response({"detail": "العقد غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        payload = services.service_contract_profitability(
+            company, date_from, date_to, branch=self._branch(request), contract=contract
+        )
+        return self._respond(request, "service-contract-profitability", payload)
+
+
+class OwnerProfitabilityView(_ReportView):
+    """ربحية صاحب العربية — الإيراد وربح الشركة وصافي التسوية لكل صاحب."""
+
+    required_activity = "logistics"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.owner_profitability_report(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "owner-profitability", payload)
 
 
 class FxReclassReviewView(_ReportView):
@@ -159,7 +281,9 @@ class StockLedgerView(_ReportView):
         warehouse = None
         warehouse_id = (request.query_params.get("warehouse") or "").strip()
         if warehouse_id:
-            warehouse = Warehouse.objects.filter(pk=warehouse_id).first()
+            # المخزن يُقرأ داخل شركة التقرير: مخزن شركة أخرى كان يرد
+            # 200 بدفتر فارغ، فيُستدل بوجود المخزن من فرق الرد عن 404.
+            warehouse = Warehouse.objects.filter(company=company, pk=warehouse_id).first()
             if warehouse is None:
                 return Response({"detail": "المخزن غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         # التصدير يحتاج كل السطور؛ الشاشة تحتاج صفحة واحدة.
@@ -190,9 +314,12 @@ class IncomeStatementView(_ReportView):
         compare_year, err = self._compare_year(request)
         if err:
             return err
-        if compare_year is not None:
+        compare, err = self._compare_mode(request)
+        if err:
+            return err
+        if compare_year is not None or compare == "previous":
             payload = services.income_statement_comparison(
-                company, date_from, date_to, compare_year, branch=self._branch(request)
+                company, date_from, date_to, compare_year, branch=self._branch(request), compare=compare
             )
         else:
             payload = services.income_statement(company, date_from, date_to, branch=self._branch(request))
@@ -204,14 +331,19 @@ class BalanceSheetView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        as_of = _parse_date(request.query_params.get("as_of"), timezone.localdate())
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         compare_year, err = self._compare_year(request)
         if err:
             return err
-        if compare_year is not None:
-            payload = services.balance_sheet_comparison(company, as_of, compare_year, branch=self._branch(request))
+        compare, err = self._compare_mode(request)
+        if err:
+            return err
+        if compare_year is not None or compare == "previous":
+            payload = services.balance_sheet_comparison(
+                company, as_of, compare_year, branch=self._branch(request), compare=compare
+            )
         else:
             payload = services.balance_sheet(company, as_of, branch=self._branch(request))
         return self._respond(request, "balance-sheet", payload)
@@ -239,18 +371,26 @@ class TrialBalanceComparisonView(_ReportView):
         if err:
             return err
         date_from = _parse_date(request.query_params.get("date_from"), None)
-        date_to = _parse_date(request.query_params.get("date_to"), timezone.localdate())
+        date_to = _parse_date(request.query_params.get("date_to"), clock_today())
         if date_from is None and request.query_params.get("date_from"):
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         if date_to is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        if date_from is not None and date_from > date_to:
+            return Response(
+                {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         compare_year, err = self._compare_year(request)
         if err:
             return err
-        if compare_year is None:
-            compare_year = date_to.year - 1
+        # بلا compare_year تحدد الخدمة السنة المالية السابقة نفسها؛ سنة
+        # التقويم السابقة (date_to.year - 1) كانت تعطي مدى مقلوبًا لسنة ١/٧.
+        compare, err = self._compare_mode(request)
+        if err:
+            return err
         payload = services.trial_balance_comparison(
-            company, date_from, date_to, compare_year, branch=self._branch(request)
+            company, date_from, date_to, compare_year, branch=self._branch(request), compare=compare
         )
         return self._respond(request, "trial-balance", payload)
 
@@ -268,9 +408,12 @@ class CashFlowView(_ReportView):
         compare_year, err = self._compare_year(request)
         if err:
             return err
-        if compare_year is not None:
+        compare, err = self._compare_mode(request)
+        if err:
+            return err
+        if compare_year is not None or compare == "previous":
             payload = services.cash_flow_comparison(
-                company, date_from, date_to, compare_year, branch=self._branch(request)
+                company, date_from, date_to, compare_year, branch=self._branch(request), compare=compare
             )
         else:
             payload = services.cash_flow(company, date_from, date_to, branch=self._branch(request))
@@ -304,8 +447,7 @@ class RatiosView(_ReportView):
         compare_year, err = self._compare_year(request)
         if err:
             return err
-        if compare_year is None:
-            compare_year = date_from.year - 1
+        # بلا compare_year تحدد الخدمة السنة المالية السابقة نفسها.
         payload = services.financial_ratios(company, date_from, date_to, compare_year, branch=self._branch(request))
         return self._respond(request, "ratios", payload)
 
@@ -315,11 +457,91 @@ class ArAgingView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        as_of = _parse_date(request.query_params.get("as_of"), timezone.localdate())
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         payload = services.ar_aging(company, as_of, branch=self._branch(request))
         return self._respond(request, "ar-aging", payload)
+
+
+class UnifiedAgingView(_ReportView):
+    """أعمار موحدة — العملاء والموردون بسطر تسوية 1100/2000.
+
+    كل جانب يعرض شرائحه وصافيه كما في تقريره المستقل، ثم سطر «غير
+    مُوزَّع» يربط الدفتري الفرعي برصيد الحساب الرقابي في الدفتر، فمجموع
+    الجانب = رصيد الحساب بالقرش. الفرق يُعرض ولا يُسوّى (قرار معتمد).
+    """
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
+        if as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.unified_aging(company, as_of, branch=self._branch(request))
+        return self._respond(request, "unified-aging", payload)
+
+
+class CustodyPettyCashAgingView(_ReportView):
+    """أعمار العهد والنثريات — 1160/1020 بسطر تسوية لكل حساب.
+
+    العهدة تُعمر من تاريخ صرفها، ورصيد الصندوق من تاريخ آخر تمويل أو
+    إعادة تعبئة. الفرق بين الدفتري الفرعي والحساب الرقابي يُعرض ولا
+    يُسوّى (نفس قرار الأعمار الموحدة).
+    """
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
+        if as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.custody_petty_cash_aging(company, as_of, branch=self._branch(request))
+        return self._respond(request, "custody-petty-cash-aging", payload)
+
+
+class ActivityProfitabilityView(_ReportView):
+    """ربحية النشاط الموحدة — إيراد وتكلفة مباشرة لكل نشاط + غير مُوزَّع."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.activity_profitability(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "activity-profitability", payload)
+
+
+class AsOfSnapshotView(_ReportView):
+    """لقطة بتاريخ معيّن: ميزانية + ميزان + أعمار + مخزون + نقدية."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
+        if as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.as_of_snapshot(company, as_of, branch=self._branch(request))
+        return self._respond(request, "as-of-snapshot", payload)
+
+
+class PeriodDepreciationView(_ReportView):
+    """إهلاك الفترة ومطابقة 1400/1410 مع سجل الأصول — قراءة فقط."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.period_depreciation(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "period-depreciation", payload)
 
 
 class MedicalReceivablesAgingView(_ReportView):
@@ -331,11 +553,25 @@ class MedicalReceivablesAgingView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        as_of = _parse_date(request.query_params.get("as_of"), timezone.localdate())
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         payload = services.medical_receivables_aging(company, as_of, branch=self._branch(request))
         return self._respond(request, "medical-receivables-aging", payload)
+
+
+class ControlAccountGapsView(_ReportView):
+    """أرصدة رقابية بلا تفصيل — رصيد الدفتر مقابل الدفتر الفرعي (MED-M5ب)."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
+        if as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.control_account_gaps(company, as_of, branch=self._branch(request))
+        return self._respond(request, "control-account-gaps", payload)
 
 
 class ApAgingView(_ReportView):
@@ -345,7 +581,7 @@ class ApAgingView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        as_of = _parse_date(request.query_params.get("as_of"), timezone.localdate())
+        as_of = _parse_date(request.query_params.get("as_of"), clock_today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
         payload = services.ap_aging(company, as_of, branch=self._branch(request))
@@ -380,6 +616,29 @@ class SalesByCustomerView(_ReportView):
         return self._respond(request, "sales-by-customer", payload)
 
 
+class SalesByInvoiceView(_ReportView):
+    """ربحية كل فاتورة بيع مرحّلة (صافي قبل الضريبة − تكلفة بنودها)."""
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        # التكلفة والهامش خلف retail:view_cost: بلا الصلاحية يعمل التقرير
+        # بالإيراد وحده، ولا يُصفَّر رقم التكلفة (الصفر يعني «بلا تكلفة»).
+        from permissions.services import user_has_permission_in_request
+
+        with_cost = user_has_permission_in_request(request, company, "retail", "view_cost")
+        payload = services.sales_by_invoice(
+            company, date_from, date_to, branch=self._branch(request), with_cost=with_cost
+        )
+        return self._respond(request, "sales-by-invoice", payload)
+
+
 class SalesByPeriodView(_ReportView):
     required_activity = "retail"
 
@@ -405,8 +664,208 @@ class StockReportView(_ReportView):
         if err:
             return err
         branch = self._branch(request)
-        payload = services.stock_report(company, branch_id=branch.pk if branch else None)
+        # قيمة المخزون ومتوسط التكلفة خلف صلاحية retail:view_cost —
+        # الكميات تبقى ظاهرة، والأرقام ترجع None لغير المصرح لا صفرًا.
+        from permissions.services import user_has_permission_in_request
+
+        with_cost = user_has_permission_in_request(request, company, "retail", "view_cost")
+        # تاريخ التقرير: بدونه رصيد اليوم؛ وبتاريخ ماضٍ رصيد ذلك التاريخ من
+        # دفتر الحركة. تاريخ بصيغة خاطئة يرد 400 لا يُتجاهل ويُقرأ اليوم.
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = _parse_date(raw_as_of, None)
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.stock_report(
+            company, branch_id=branch.pk if branch else None, with_cost=with_cost, as_of=as_of
+        )
         return self._respond(request, "stock", payload)
+
+
+class ReorderSuggestionsView(_ReportView):
+    """كمية الطلب المقترحة — صف واحد لكل (صنف، فرع) تحت حد الطلب."""
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        branch = self._branch(request)
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = _parse_date(raw_as_of, None)
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        from permissions.services import user_has_permission_in_request
+
+        with_cost = user_has_permission_in_request(request, company, "retail", "view_cost")
+        payload = services.reorder_suggestions_report(
+            company,
+            branch_id=branch.pk if branch else None,
+            with_cost=with_cost,
+            as_of=as_of,
+        )
+        return self._respond(request, "reorder-suggestions", payload)
+
+
+class DeadStockView(_ReportView):
+    """المخزون الراكد — أصناف لم تتحرك منذ عدد أيام يختاره المستخدم."""
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        branch = self._branch(request)
+        raw_days = (request.query_params.get("days") or "").strip()
+        days = 90
+        if raw_days:
+            try:
+                days = int(raw_days)
+            except (TypeError, ValueError):
+                return Response(
+                    {"detail": "عدد الأيام (days) يجب أن يكون رقمًا صحيحًا."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if days < 1 or days > services.DEAD_STOCK_MAX_DAYS:
+                return Response(
+                    {"detail": f"عدد الأيام يجب أن يكون بين 1 و{services.DEAD_STOCK_MAX_DAYS}."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = _parse_date(raw_as_of, None)
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        from permissions.services import user_has_permission_in_request
+
+        with_cost = user_has_permission_in_request(request, company, "retail", "view_cost")
+        payload = services.dead_stock_report(
+            company,
+            days=days,
+            as_of=as_of,
+            branch_id=branch.pk if branch else None,
+            with_cost=with_cost,
+        )
+        return self._respond(request, "dead-stock", payload)
+
+
+class InventoryTurnoverView(_ReportView):
+    """دوران المخزون لكل صنف — تكلفة المبيعات ÷ متوسط قيمة المخزون."""
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.inventory_turnover_report(company, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "inventory-turnover", payload)
+
+
+class WorkingCapitalView(_ReportView):
+    """رأس المال العامل كقائمة بنود — مع تاريخ مقارنة اختياري."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = _parse_date(raw_as_of, clock_today())
+        if as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        raw_compare = (request.query_params.get("compare_as_of") or "").strip()
+        compare_as_of = _parse_date(raw_compare, None)
+        if raw_compare and compare_as_of is None:
+            return Response(
+                {"detail": "صيغة تاريخ المقارنة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        payload = services.working_capital_report(
+            company, as_of, branch=self._branch(request), compare_as_of=compare_as_of
+        )
+        return self._respond(request, "working-capital", payload)
+
+
+class PeriodComparisonView(_ReportView):
+    """مقارنة فترة بفترة — بلا تواريخ مقارنة تُقارن بالفترة السابقة بنفس الطول."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        raw_from = (request.query_params.get("compare_from") or "").strip()
+        raw_to = (request.query_params.get("compare_to") or "").strip()
+        compare_from = _parse_date(raw_from, None)
+        compare_to = _parse_date(raw_to, None)
+        if (raw_from and compare_from is None) or (raw_to and compare_to is None):
+            return Response(
+                {"detail": "صيغة تواريخ المقارنة غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        if compare_from is None or compare_to is None:
+            # الفترة السابقة مباشرة بنفس عدد الأيام — الأساس المعتاد للمقارنة.
+            length = (date_to - date_from).days + 1
+            compare_to = date_from - datetime.timedelta(days=1)
+            compare_from = compare_to - datetime.timedelta(days=length - 1)
+        if compare_from > compare_to:
+            return Response(
+                {"detail": f"فترة المقارنة معكوسة: البداية {compare_from} بعد النهاية {compare_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        payload = services.period_comparison(
+            company,
+            date_from,
+            date_to,
+            compare_from,
+            compare_to,
+            branch=self._branch(request),
+        )
+        return self._respond(request, "period-comparison", payload)
+
+
+class PatientStatementView(_ReportView):
+    """كشف حساب مريض — زيارات وفواتير وتحصيلات ورصيد جاري."""
+
+    required_activity = "medical"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        raw_patient = (request.query_params.get("patient") or "").strip()
+        if not raw_patient:
+            return Response({"detail": "حدد المريض (patient)."}, status=status.HTTP_400_BAD_REQUEST)
+        from medical.models import Patient
+
+        patient = Patient.objects.filter(company=company, pk=raw_patient).first()
+        if patient is None:
+            return Response({"detail": "المريض غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.patient_statement(company, patient, date_from, date_to, branch=self._branch(request))
+        return self._respond(request, "patient-statement", payload)
+
+
+class ProjectProfitabilityView(_ReportView):
+    """ربحية كل المشاريع في تقرير واحد — من تقرير تكلفة المشروع نفسه."""
+
+    required_activity = "contracting"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        raw_date_to = (request.query_params.get("date_to") or "").strip()
+        date_to = _parse_date(raw_date_to, None)
+        if raw_date_to and date_to is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.project_profitability_report(company, date_to=date_to, branch=self._branch(request))
+        return self._respond(request, "project-profitability", payload)
 
 
 class BatchReconciliationView(_ReportView):
@@ -423,6 +882,26 @@ class BatchReconciliationView(_ReportView):
         return self._respond(request, "batch-reconciliation", payload)
 
 
+class InventoryBookValueReconciliationView(_ReportView):
+    """مطابقة قيمة المخزون الدفترية مع رصيد 1200 لكل فرع.
+
+    `inventory_book_value_reconciliation` كانت معرَّفة ومختبَرة بلا أي
+    مستدعٍ: لا مسار API ولا شاشة، فالفرق بين قيمة صفوف المخزون ورصيد
+    حساب المخزون (حركة رُحّلت على 1200 بلا تحديث قيمة الصف أو العكس)
+    لا يراه أحد. هنا يُعرض الفرق لكل فرع مع عدد الفروع التي تحتاج مراجعة.
+    """
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        branch = self._branch(request)
+        payload = services.inventory_book_value_reconciliation(company, branch_id=branch.pk if branch else None)
+        return self._respond(request, "inventory-book-value", payload)
+
+
 class DashboardSummaryView(_ReportView):
     """ملخص لوحة التحكم — أعداد وإجماليات فقط من الخادم، بلا تحميل
     قوائم كاملة في المتصفح. الفرع من الترويسة/?branch= كغيره."""
@@ -431,7 +910,11 @@ class DashboardSummaryView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        payload = services.dashboard_summary(company, branch=self._branch(request))
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = _parse_date(raw_as_of, None)
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.dashboard_summary(company, branch=self._branch(request), as_of=as_of)
         return self._respond(request, "dashboard-summary", payload)
 
 
@@ -546,9 +1029,20 @@ class PartnerStatementView(_ReportView):
         company, err = _get_company(request)
         if err:
             return err
-        date_from, date_to, err = self._period(request)
-        if err:
-            return err
+        # الفترة هنا ليست إلزامية: غياب date_from يعني «كل حركات الطرف» من
+        # أول حركة، لا الشهر الحالي. الافتراضي القديم (أول الشهر) كان يجعل
+        # الكشف يفتح فاضيًا لمن حركاته أقدم، فيظن أن الشاشة لا تعمل.
+        raw_from = (request.query_params.get("date_from") or "").strip()
+        raw_to = (request.query_params.get("date_to") or "").strip()
+        date_to = _parse_date(raw_to, clock_today())
+        date_from = _parse_date(raw_from, None) if raw_from else None
+        if date_to is None or (raw_from and date_from is None):
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        if date_from is not None and date_from > date_to:
+            return Response(
+                {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         partner_type = request.query_params.get("partner_type")
         if partner_type not in ("customer", "supplier"):
             return Response(
@@ -567,6 +1061,65 @@ class PartnerStatementView(_ReportView):
             company, partner_type, partner, date_from, date_to, branch=self._branch(request)
         )
         return self._respond(request, "partner-statement", payload)
+
+
+class PartnersMovementsView(_ReportView):
+    """حركات كل العملاء والموردين في جدول واحد.
+    GET ?company=&partner_type=customer|supplier|all&partner=<id>&date_from=&date_to=&doc_types=a,b
+    بلا date_from = كل الحركات (نفس قاعدة كشف الحساب)."""
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        raw_from = (request.query_params.get("date_from") or "").strip()
+        raw_to = (request.query_params.get("date_to") or "").strip()
+        date_to = _parse_date(raw_to, clock_today())
+        date_from = _parse_date(raw_from, None) if raw_from else None
+        if date_to is None or (raw_from and date_from is None):
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        if date_from is not None and date_from > date_to:
+            return Response(
+                {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        partner_type = (request.query_params.get("partner_type") or "all").strip()
+        if partner_type not in ("customer", "supplier", "all"):
+            return Response(
+                {"detail": "partner_type يجب أن تكون customer أو supplier أو all."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        partner = None
+        raw_partner = (request.query_params.get("partner") or "").strip()
+        if raw_partner:
+            from partners.models import Customer, Supplier
+
+            try:
+                partner_id = int(raw_partner)
+            except (TypeError, ValueError):
+                return Response({"detail": "معرّف الشريك يجب أن يكون رقمًا."}, status=status.HTTP_400_BAD_REQUEST)
+            models = []
+            if partner_type in ("customer", "all"):
+                models.append(Customer)
+            if partner_type in ("supplier", "all"):
+                models.append(Supplier)
+            for model in models:
+                partner = model.objects.filter(company=company, pk=partner_id).first()
+                if partner is not None:
+                    break
+            if partner is None:
+                return Response({"detail": "الشريك غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        doc_types = [part.strip() for part in (request.query_params.get("doc_types") or "").split(",") if part.strip()]
+        payload = services.partners_movements(
+            company,
+            date_from,
+            date_to,
+            partner_type=None if partner_type == "all" else partner_type,
+            partner=partner,
+            doc_types=doc_types or None,
+            branch=self._branch(request),
+        )
+        return self._respond(request, "partners-movements", payload)
 
 
 class AnalyticalExpensesView(_ReportView):

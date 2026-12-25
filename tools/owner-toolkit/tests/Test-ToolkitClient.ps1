@@ -225,6 +225,19 @@ try {
         $result = Assert-ClientPackageOutputPath -Path $clean
         $result -eq ([System.IO.Path]::GetFullPath($clean))
     }
+    Check "داخل المستودع: dist-package/ERP-v3 فقط مسموح" {
+        $appRoot = Get-AppRoot
+        $expected = [System.IO.Path]::GetFullPath((Join-Path (Join-Path $appRoot "dist-package") "ERP-v3"))
+        $allowed = Assert-ClientPackageOutputPath -Path $expected
+        $threwDocs = $false
+        try { $null = Assert-ClientPackageOutputPath -Path (Join-Path $appRoot "docs") } catch { $threwDocs = $true }
+        $threwOther = $false
+        try { $null = Assert-ClientPackageOutputPath -Path (Join-Path (Join-Path $appRoot "dist-package") "other") } catch { $threwOther = $true }
+        $separator = [System.IO.Path]::DirectorySeparatorChar
+        $threwTrailing = $false
+        try { $null = Assert-ClientPackageOutputPath -Path ((Join-Path $appRoot "docs") + $separator) } catch { $threwTrailing = $true }
+        ($allowed -eq $expected) -and $threwDocs -and $threwOther -and $threwTrailing
+    }
     Check "حزمة سابقة تعدي (إعادة بناء)" {
         $previous = Join-Path $tempRoot "ERP-v3"
         New-Item -ItemType Directory -Force -Path (Join-Path $previous "system") | Out-Null

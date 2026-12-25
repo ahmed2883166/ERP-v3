@@ -4,7 +4,6 @@ import datetime
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
-from django.utils import timezone
 
 from accounting.services import get_account, post_journal
 from audit.decorators import audited
@@ -13,6 +12,7 @@ from core.models import Company
 
 from .audit_trail import CUSTOMER_AUDIT_FIELDS, SUPPLIER_AUDIT_FIELDS, opening_balance_created
 from .models import Customer, Supplier
+from core.clock import today as clock_today
 
 # شروط السداد الافتراضية لأي شركة جديدة: نقدي + آجل 7/15/30/60 يومًا.
 DEFAULT_PAYMENT_TERMS = [
@@ -76,7 +76,7 @@ def due_date_for(partner, invoice_date):
     الشريك بلا شرط محفوظ يأخذ الافتراضي؛ وإن لم يوجد افتراضي فاليوم نفسه.
     """
     if invoice_date is None:
-        invoice_date = timezone.localdate()
+        invoice_date = clock_today()
     if partner is None:
         # بلا شريك لا مهلة: تاريخ الاستحقاق هو تاريخ الفاتورة.
         return invoice_date
@@ -115,6 +115,59 @@ def _validate_payment_term_company(company, fields):
         raise ValueError("شرط السداد تابع لشركة أخرى.")
 
 
+def _opening_entry_date(company, opening_date):
+    """تاريخ قيد الرصيد الافتتاحي: يُمرَّر صراحةً وإلا اليوم.
+
+    الرصيد الافتتاحي كان يُرحَّل دائمًا بتاريخ اليوم (M-001)، فعميل قديم له
+    رصيد منذ بداية السنة يظهر في الدفاتر بتاريخ فتح الملف: تقارير الأعمار
+    والحركة تحمّل الرصيد على شهر خاطئ. الآن يُقبل تاريخ صريح (لا مستقبلي،
+    وداخل فترة محاسبية مفتوحة) ويُستخدم تاريخًا لقيد الافتتاحي.
+    """
+    if opening_date in (None, ""):
+        # سيارات ٦: رصيد افتتاحي غير صفري بلا تاريخ كان يقع بتاريخ اليوم
+        # فيظهر رصيد منذ بداية السنة بتاريخ فتح الملف. الافتراضي أول
+        # السنة المالية الحالية، وبلا سنة مالية يُطلب التاريخ صراحة.
+        from core.models import FiscalYear
+
+        fy = (
+            FiscalYear.objects.filter(company=company, start_date__lte=clock_today(), end_date__gte=clock_today())
+            .order_by("-start_date")
+            .first()
+        )
+        if fy is None:
+            raise ValueError("تاريخ الرصيد الافتتاحي إلزامي عند رصيد غير صفري — أدخل تاريخ نشأة الرصيد.")
+        opening_date = fy.start_date
+    if isinstance(opening_date, datetime.datetime):
+        day = opening_date.date()
+    elif isinstance(opening_date, datetime.date):
+        day = opening_date
+    elif isinstance(opening_date, str) and opening_date.strip():
+        try:
+            day = datetime.date.fromisoformat(opening_date.strip()[:10])
+        except ValueError as exc:
+            raise ValueError("تاريخ الرصيد الافتتاحي غير صحيح.") from exc
+    else:
+        raise ValueError("تاريخ الرصيد الافتتاحي غير صحيح.")
+    if day > clock_today():
+        raise ValueError("تاريخ الرصيد الافتتاحي لا يمكن أن يكون في المستقبل.")
+    from accounting.services import period_open_for
+
+    if not period_open_for(company, day):
+        raise ValueError(f"تاريخ الرصيد الافتتاحي ({day}) خارج فترة محاسبية مفتوحة — اختر تاريخًا داخل فترة مفتوحة.")
+    return day
+
+
+def _explicit_opening_date(company, opening_date):
+    """(التاريخ، صريح؟) — بند ٢٣: التمييز يُحفظ على الشريك.
+
+    تاريخ القيد وحده لا يكفي: الافتراضي هو أول السنة المالية، فافتتاحي
+    صريح بتاريخ ١ يناير كان يُقرأ افتراضيًا في تقرير الأعمار ويُستبدل
+    بتاريخ إنشاء الملف فيسقط الرصيد من كل السنوات السابقة لإنشاء الملف.
+    """
+    explicit = opening_date not in (None, "")
+    return _opening_entry_date(company, opening_date), explicit
+
+
 @transaction.atomic
 @audited(
     action="create",
@@ -125,13 +178,22 @@ def _validate_payment_term_company(company, fields):
     label_field="name",
     details=opening_balance_created,
 )
-def create_customer_with_opening(*, company: Company, name, opening_balance=Decimal("0"), **fields):
+def create_customer_with_opening(*, company: Company, name, opening_balance=Decimal("0"), opening_date=None, **fields):
     """عميل + قيد افتتاحي: مدين العملاء (1100) / دائن رصيد افتتاحي (3100)."""
     from .models import Customer
 
     _validate_payment_term_company(company, fields)
-    customer = Customer.objects.create(company=company, name=name, opening_balance=opening_balance, **fields)
     opening = Decimal(str(opening_balance or "0"))
+    opening_day = explicit = None
+    if opening != 0:
+        opening_day, explicit = _explicit_opening_date(company, opening_date)
+    customer = Customer.objects.create(
+        company=company,
+        name=name,
+        opening_balance=opening_balance,
+        opening_date=opening_day if explicit else None,
+        **fields,
+    )
     if opening != 0:
         # رصيد دائن (سالب: دفعة مقدمة/مستحق رد للعميل) يقلب الجانبين
         # بدل مبلغ سالب يرفضه post_journal.
@@ -149,7 +211,7 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
         )
         post_journal(
             company=company,
-            entry_date=timezone.localdate(),
+            entry_date=opening_day,
             description=f"رصيد افتتاحي — عميل {name}",
             lines=lines,
             source_type="customer_opening",
@@ -168,13 +230,22 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
     label_field="name",
     details=opening_balance_created,
 )
-def create_supplier_with_opening(*, company: Company, name, opening_balance=Decimal("0"), **fields):
+def create_supplier_with_opening(*, company: Company, name, opening_balance=Decimal("0"), opening_date=None, **fields):
     """مورّد + قيد افتتاحي: مدين رصيد افتتاحي (3100) / دائن الموردون (2000)."""
     from .models import Supplier
 
     _validate_payment_term_company(company, fields)
-    supplier = Supplier.objects.create(company=company, name=name, opening_balance=opening_balance, **fields)
     opening = Decimal(str(opening_balance or "0"))
+    opening_day = explicit = None
+    if opening != 0:
+        opening_day, explicit = _explicit_opening_date(company, opening_date)
+    supplier = Supplier.objects.create(
+        company=company,
+        name=name,
+        opening_balance=opening_balance,
+        opening_date=opening_day if explicit else None,
+        **fields,
+    )
     if opening != 0:
         # رصيد مدين (سالب: دفعة مقدمة للمورّد) يقلب الجانبين.
         magnitude = abs(opening)
@@ -191,7 +262,7 @@ def create_supplier_with_opening(*, company: Company, name, opening_balance=Deci
         )
         post_journal(
             company=company,
-            entry_date=timezone.localdate(),
+            entry_date=opening_day,
             description=f"رصيد افتتاحي — مورّد {name}",
             lines=lines,
             source_type="supplier_opening",
@@ -219,7 +290,7 @@ def _parse_new_opening_balance(value) -> Decimal:
 
 
 @transaction.atomic
-def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, actor=None):
+def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, actor=None, entry_date=None):
     """قلب تعديل الرصيد الافتتاحي — مشترك بين العميل والمورّد.
 
     kind: "customer" (حساب 1100) أو "supplier" (حساب 2000).
@@ -272,7 +343,7 @@ def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, 
         )
     journal = post_journal(
         company=locked.company,
-        entry_date=timezone.localdate(),
+        entry_date=entry_date or clock_today(),
         description=f"تعديل رصيد افتتاحي — {partner_label} {locked.name}: {old_balance} ← {new_balance} — {reason}",
         lines=lines,
         source_type=f"{resource_type}_opening_adjustment",
@@ -320,4 +391,22 @@ def adjust_supplier_opening_balance(*, supplier, new_opening_balance, reason, ac
         new_opening_balance=new_opening_balance,
         reason=reason,
         actor=actor,
+    )
+
+
+@transaction.atomic
+def set_opening_balance(*, partner, kind: str, new_opening_balance, reason, entry_date=None, actor=None):
+    """رصيد افتتاحي لشريك من مسار غير شاشة الشركاء (استيراد Excel) بتاريخ محدد.
+
+    نفس مسار التعديل اليدوي بالحرف (`_adjust_opening_balance`): قيد فرق على
+    1100/2000 مقابل 3100 مع سبب محفوظ في سجل التدقيق — فلا ينفصل دفتر
+    الشريك عن الأستاذ العام لأن المبلغ جاء من ملف.
+    """
+    return _adjust_opening_balance(
+        partner=partner,
+        kind=kind,
+        new_opening_balance=new_opening_balance,
+        reason=reason,
+        actor=actor,
+        entry_date=entry_date,
     )

@@ -23,7 +23,14 @@ from core.permissions import (
     report_branch_from_request,
 )
 
-from .journal_sources import GROUP_TYPES, KNOWN_TYPES, SOURCE_GROUPS
+from .journal_sources import (
+    GROUP_TYPES,
+    KNOWN_TYPES,
+    SOURCE_GROUPS,
+    resolve_source_numbers,
+    source_label,
+    source_types_for_document,
+)
 from .models import ChartOfAccount, JournalEntry
 from .opening import opening_entry_status, post_opening_entry
 from .serializers import (
@@ -35,12 +42,14 @@ from .serializers import (
 from .services import (
     accounting_settings,
     journal_screen_reversal_allowed,
+    post_draft_journal,
     post_journal,
     reverse_journal,
     trial_balance,
 )
 from cost_centers.models import CostCenter
-from django.utils import timezone
+from django.db.models import Q
+from core.clock import today as clock_today
 
 
 class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -54,7 +63,100 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "update": ("accounting", "edit"),
         "partial_update": ("accounting", "edit"),
         "destroy": ("accounting", "delete"),
+        "confirm_estimated": ("accounting", "edit"),
     }
+
+    @action(detail=False, methods=["post"], url_path="confirm-estimated")
+    def confirm_estimated(self, request):
+        """تأكيد جماعي موجّه لتصنيف تقديري (ق-5).
+
+        {items: [{id, statement_class}]} لاختيار صريح لكل حساب، أو
+        {confirm_suggested: true} لتأكيد المقترح من كلمات المدة الصريحة
+        فقط — حساب بلا اقتراح (كلمة تمويل وحدها) يبقى تقديريًا ويُعدّ في
+        `skipped_no_suggestion`، فلا يتحرك رقم بلا اختيار مستخدم.
+        كل تأكيد حدث تدقيق قبل/بعد.
+        """
+        from django.db import transaction
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        from .statement_class import suggested_statement_class
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        assert_company_wide_admin(request.user, company, action="تأكيد تصنيف الحسابات")
+        estimated = list(
+            ChartOfAccount.objects.filter(company=company, statement_class_estimated=True).select_related("parent")
+        )
+        by_id = {account.pk: account for account in estimated}
+        valid_by_kind = {
+            "asset": {"CURRENT_ASSET", "NON_CURRENT_ASSET"},
+            "liability": {"CURRENT_LIABILITY", "NON_CURRENT_LIABILITY"},
+            "equity": {"EQUITY"},
+            "revenue": {"REVENUE"},
+            "expense": {"EXPENSE"},
+        }
+        decisions = {}
+        if request.data.get("confirm_suggested"):
+            for account in estimated:
+                names, node, seen = [], account, set()
+                while node is not None and node.pk not in seen:
+                    seen.add(node.pk)
+                    names.append(node.name_ar or "")
+                    node = node.parent
+                suggestion = suggested_statement_class(account.kind, names)
+                if suggestion:
+                    decisions[account.pk] = suggestion
+        items = request.data.get("items") or []
+        if not isinstance(items, list):
+            raise DRFValidationError({"detail": "items يجب أن تكون قائمة."})
+        for item in items:
+            if not isinstance(item, dict) or item.get("id") not in by_id:
+                raise DRFValidationError({"detail": "حساب غير موجود في قائمة التصنيف التقديري لهذه الشركة."})
+            account = by_id[item["id"]]
+            if item.get("statement_class") not in valid_by_kind.get(account.kind, set()):
+                raise DRFValidationError({"detail": f"تصنيف غير صالح لحساب {account.code} ({account.kind})."})
+            decisions[account.pk] = item["statement_class"]
+        if not decisions:
+            return Response(
+                {
+                    "confirmed": 0,
+                    "skipped_no_suggestion": len(estimated),
+                    "detail": "لا حساب له اقتراح من كلمات مدة صريحة — اختر تصنيف كل حساب بنفسك.",
+                }
+            )
+        with transaction.atomic():
+            for pk, new_class in sorted(decisions.items()):
+                account = ChartOfAccount.objects.select_for_update().get(pk=pk, company=company)
+                if not account.statement_class_estimated:
+                    continue
+                old_class = account.statement_class
+                account.statement_class = new_class
+                account.statement_class_estimated = False
+                account.save(update_fields=["statement_class", "statement_class_estimated"])
+                log_action(
+                    user=request.user,
+                    company=company,
+                    action="update",
+                    resource_type="chart_of_account",
+                    object_id=account.pk,
+                    label=f"{account.code} — {account.name_ar}",
+                    details={
+                        "event": "statement_class_confirmed",
+                        "changes": [
+                            {"field": "statement_class", "key": "statement_class", "old": old_class, "new": new_class}
+                        ],
+                    },
+                )
+        return Response(
+            {
+                "confirmed": len(decisions),
+                "skipped_no_suggestion": len(estimated) - len(decisions),
+                "remaining_estimated": ChartOfAccount.objects.filter(
+                    company=company, statement_class_estimated=True
+                ).count(),
+            }
+        )
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -74,6 +176,10 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             from .services import tree_account_ids
 
             qs = qs.filter(pk__in=tree_account_ids(company_from_request(self.request), tree_root))
+        # ?estimated=1: الحسابات التي جاء تصنيفها من تخمين الاسم — شاشة
+        # دليل الحسابات تعرضها في قائمة «تصنيف تقديري — أكّده».
+        if self.request.query_params.get("estimated") in ("1", "true"):
+            qs = qs.filter(statement_class_estimated=True)
         return qs
 
     def perform_create(self, serializer):
@@ -102,11 +208,8 @@ class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
         from rest_framework.exceptions import ValidationError as DRFValidationError
 
-        # حذف حساب عليه قيود يرمي ProtectedError (500) بدل رسالة عربية.
-        if instance.journal_lines.exists():
-            raise DRFValidationError("لا يمكن حذف حساب عليه قيود مرحّلة.")
-        if instance.children.exists():
-            raise DRFValidationError("لا يمكن حذف حساب له حسابات فرعية.")
+        # الفحوص نفسها في ChartOfAccount.delete (كل المسارات لا الشاشة وحدها)؛
+        # هنا يبقى تحويل ProtectedError من بقية المفاتيح إلى رسالة عربية.
         try:
             instance.delete()
         except ProtectedError:
@@ -123,6 +226,9 @@ _ACCOUNTING_SETTINGS_AUDIT_FIELDS = (
     "owner_payable_account_id",
     "accrued_expense_account_id",
     "trip_expense_account_id",
+    "lc_margin_account_id",
+    "medical_claims_provision_account_id",
+    "export_cost_account_id",
 )
 
 
@@ -178,7 +284,15 @@ class AccountingSettingsView(APIView):
 
 class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     history_resource_type = "journal_entry"
-    queryset = JournalEntry.objects.select_related("company", "currency").prefetch_related("lines__account")
+    queryset = JournalEntry.objects.select_related("company", "currency").prefetch_related(
+        # السطور تُجلب مع حساباتها وأطرافها ومراكز تكلفتها في استعلامات
+        # الصفحة وحدها: عمود الطرف في التفاصيل واسم طرف القيد لا يفتحان
+        # استعلامًا لكل سطر.
+        "lines__account",
+        "lines__cost_center",
+        "lines__customer",
+        "lines__supplier",
+    )
     serializer_class = JournalEntrySerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "description", "source_id"]
@@ -187,9 +301,11 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         "list": ("accounting", "view"),
         "retrieve": ("accounting", "view"),
         "history": ("accounting", "view"),
+        "for_document": ("accounting", "view"),
         "create": ("accounting", "post"),
         "destroy": ("accounting", "delete"),
         "reverse": ("accounting", "reverse"),
+        "post_draft": ("accounting", "post"),
         "source_groups": ("accounting", "view"),
     }
 
@@ -220,23 +336,74 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         return self.apply_branch_filter(qs)
 
     def _filter_source(self, qs):
-        """قيود وحدة واحدة: ?source_group=sales، أو نوع محدد ?source_type=…"""
-        source_type = (self.request.query_params.get("source_type") or "").strip()
-        if source_type:
-            return qs.filter(source_type=source_type)
-        group = (self.request.query_params.get("source_group") or "").strip()
-        if not group:
+        """قيود مصادر محددة: ?source_type=sales_invoice,purchase_invoice،
+        أو ?source_group=sales,purchases — اختيار أكثر من مصدر في الطلب نفسه.
+
+        القيمة المفردة تعمل كما كانت (‏?source_group=sales).
+        """
+        types = self._multi_values("source_type")
+        # ?source_id=123 — قيود مستند واحد بعينه (شاشة المستند تعرض قيودها).
+        source_id = (self.request.query_params.get("source_id") or "").strip()
+        if source_id:
+            qs = qs.filter(source_id=source_id)
+        if types:
+            # القيد اليدوي يُخزَّن بلا مصدر ("")، وتمرّره الشاشة باسم
+            # manual — فيُطابق الاثنين بدل أن يختلط الفراغ بغياب الفلتر.
+            if "manual" in types and "" not in types:
+                types = [*types, ""]
+            return qs.filter(source_type__in=types)
+        groups = self._multi_values("source_group")
+        if not groups:
             return qs
-        if group == "other":
-            return qs.exclude(source_type__in=sorted(KNOWN_TYPES))
-        types = GROUP_TYPES.get(group)
-        if not types:
+        selected: set[str] = set()
+        include_other = False
+        for group in groups:
+            if group == "other":
+                include_other = True
+                continue
+            group_types = GROUP_TYPES.get(group)
+            if not group_types:
+                return qs.none()
+            selected.update(group_types)
+        if not selected and not include_other:
             return qs.none()
-        return qs.filter(source_type__in=types)
+        condition = Q(source_type__in=sorted(selected)) if selected else Q(pk__in=[])
+        if include_other:
+            condition |= ~Q(source_type__in=sorted(KNOWN_TYPES))
+        return qs.filter(condition)
+
+    def _multi_values(self, key):
+        """قيم معامل متعدد: مكرر (?k=a&k=b) أو مفصول بفواصل (?k=a,b)."""
+        values: list[str] = []
+        for raw in self.request.query_params.getlist(key):
+            for part in (raw or "").split(","):
+                value = part.strip()
+                if value and value not in values:
+                    values.append(value)
+        return values
+
+    def list(self, request, *args, **kwargs):
+        """قائمة القيود — أرقام المستندات الأصلية تُقرأ دفعة واحدة للصفحة.
+
+        استعلام لكل نوع مصدر حاضر في الصفحة، لا استعلام لكل صف: صفحة
+        ١٠٠ قيد من فواتير البيع تُكلّف استعلامًا واحدًا إضافيًا.
+        """
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        rows = page if page is not None else list(queryset)
+        context = self.get_serializer_context()
+        context["source_numbers"] = resolve_source_numbers(rows)
+        serializer = self.get_serializer(rows, many=True, context=context)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
     @action(detail=False, methods=["get"], url_path="source-groups")
     def source_groups(self, request):
-        """مجموعات المصادر المتاحة فعليًا لهذه الشركة، بعدد قيود كل مجموعة."""
+        """مجموعات المصادر المتاحة فعليًا لهذه الشركة، وكل نوع داخلها بعدده.
+
+        `types` تُغذّي الفلتر المتعدد في الشاشة (تسمية عربية + عدد لكل نوع)،
+        والمجموعة تجمعها. المجموعة الفارغة لا تُعاد."""
         from django.db.models import Count
 
         qs = self.apply_branch_filter(self.get_company_queryset())
@@ -244,15 +411,64 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         groups = []
         for key, label, types in SOURCE_GROUPS:
             total = sum(counts.get(t, 0) for t in types)
-            if total:
-                groups.append({"key": key, "label": label, "count": total})
-        other = sum(total for source, total in counts.items() if source not in KNOWN_TYPES)
+            if not total:
+                continue
+            groups.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "count": total,
+                    "types": [
+                        {"value": t, "label": source_label(t), "count": counts.get(t, 0)}
+                        for t in types
+                        if counts.get(t, 0)
+                    ],
+                }
+            )
+        other_types = [
+            {"value": source, "label": source_label(source), "count": total}
+            for source, total in sorted(counts.items())
+            if source not in KNOWN_TYPES
+        ]
+        other = sum(row["count"] for row in other_types)
         if other:
-            groups.append({"key": "other", "label": "مصادر أخرى", "count": other})
+            groups.append({"key": "other", "label": "مصادر أخرى", "count": other, "types": other_types})
         return Response({"groups": groups, "total": sum(counts.values())})
 
     def get_company_queryset(self):
         return JournalEntry.objects.filter(company=self.get_company())
+
+    @action(detail=False, methods=["get"], url_path="for-document")
+    def for_document(self, request):
+        """قيود مستند أصلي واحد — الربط العكسي من المستند إلى قيده.
+
+        تُستدعى من صفحة المستند (‏/documents/<نوع الورقة>/<المعرّف>) بنوع
+        ورقة الطباعة نفسه؛ الخريطة «نوع الورقة ← نوع المصدر» هنا فيبقى
+        المصدر واحدًا في الخادم لا نسخة ثانية في الواجهة. مستند بلا قيد
+        (مسودة لم تُرحّل، أو ورقة ليست مستندًا محاسبيًا) يرجع قائمة فارغة.
+        """
+        doc_type = (request.query_params.get("doc_type") or "").strip()
+        doc_id = (request.query_params.get("doc_id") or "").strip()
+        source_types = source_types_for_document(doc_type)
+        if not source_types or not doc_id.isdigit():
+            return Response({"entries": [], "source_types": source_types})
+        qs = (
+            self.apply_branch_filter(self.get_company_queryset())
+            .filter(source_type__in=source_types, source_id=doc_id)
+            .order_by("entry_date", "id")
+        )
+        entries = [
+            {
+                "id": entry.pk,
+                "number": entry.number or "",
+                "entry_date": entry.entry_date,
+                "status": entry.status,
+                "source_type": entry.source_type,
+                "source_label": source_label(entry.source_type),
+            }
+            for entry in qs[:50]
+        ]
+        return Response({"entries": entries, "source_types": source_types})
 
     def create(self, request, *args, **kwargs):
         """قيد يدوي — يمر عبر post_journal (متوازن + فترة مفتوحة)."""
@@ -277,24 +493,39 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
                     status=status.HTTP_403_FORBIDDEN,
                 )
         try:
+            payload_lines = [
+                {
+                    "account": ChartOfAccount.objects.get(pk=line["account"], company=company),
+                    "debit": line["debit"],
+                    "credit": line["credit"],
+                    "description": line.get("description") or "",
+                    "cost_center": (
+                        CostCenter.objects.get(pk=line["cost_center"], company=company)
+                        if line.get("cost_center")
+                        else None
+                    ),
+                    # طرف السطر يُمرَّر بمعرّفه، وpost_journal يتحقق من
+                    # أنه من شركة القيد (كائن أو معرّف).
+                    "customer": line.get("customer"),
+                    "supplier": line.get("supplier"),
+                }
+                for line in data["lines"]
+            ]
+            # حد اعتماد القيد اليدوي (M-035): مدين المصروفات/الخصم فوق حد
+            # الشركة يُحفظ مسودة ولا يُرحَّل حتى يُعتمد من غير منشئه.
+            from approvals.services import P_AND_L_ACCOUNT_KINDS
+
+            # نفس مجموعة البوابة (قائمة الدخل: مصروفات وإيرادات) — وإلا فقيد
+            # مدينه على حساب إيراد يمرّ بلا مسودة وبلا بوابة أصلًا.
+            expense_debits = sum(
+                (line["debit"] or 0) for line in payload_lines if line["account"].kind in P_AND_L_ACCOUNT_KINDS
+            )
+            needs_approval = expense_debits > (company.manual_journal_approval_threshold or 0)
             entry = post_journal(
                 company=company,
                 entry_date=data["entry_date"],
                 description=data.get("description") or "",
-                lines=[
-                    {
-                        "account": ChartOfAccount.objects.get(pk=line["account"], company=company),
-                        "debit": line["debit"],
-                        "credit": line["credit"],
-                        "description": line.get("description") or "",
-                        "cost_center": (
-                            CostCenter.objects.get(pk=line["cost_center"], company=company)
-                            if line.get("cost_center")
-                            else None
-                        ),
-                    }
-                    for line in data["lines"]
-                ],
+                lines=payload_lines,
                 source_type="",
                 source_id="",
                 created_by=request.user,
@@ -302,10 +533,37 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
                 # اختيار) حتى يظهر في ميزان/تقارير الفرع نفسه؛ اختيار
                 # «كل الفروع» يجعله قيدًا على مستوى الشركة (بلا فرع).
                 branch=branch_from_request(request),
+                as_draft=needs_approval,
             )
         except (ValueError, ChartOfAccount.DoesNotExist, CostCenter.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if entry.status == JournalEntry.Status.DRAFT:
+            payload = JournalEntrySerializer(entry).data
+            payload["approval_required"] = True
+            payload["detail"] = (
+                "القيد محفوظ كمسودة: مدين المصروفات/الخصم يتجاوز حد اعتماد الشركة. "
+                "أنشئ طلب اعتماد مالي عليه واعتمده من غير منشئ القيد، ثم رحّله من زر الترحيل."
+            )
+            return Response(payload, status=status.HTTP_201_CREATED)
         return Response(JournalEntrySerializer(entry).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"], url_path="post")
+    def post_draft(self, request, pk=None):
+        """ترحيل قيد مسودة بعد اعتماده (M-035) — يُرقَّم ويُرحَّل."""
+        entry = self.get_object()
+        try:
+            posted = post_draft_journal(
+                entry,
+                created_by=request.user,
+                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+                # تأكيد تجاوز الموازنة لا يُمرَّر من الجسم مباشرة: الوسيط
+                # يلتقطه من الترويسة/الجسم ويضعه في سياق الطلب، فيُفحص
+                # معه شرط الصلاحية `budgets:override` (بند ١٦٥).
+                confirm_budget_overrun=None,
+            )
+        except (ValueError, ChartOfAccount.DoesNotExist, CostCenter.DoesNotExist) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(JournalEntrySerializer(posted).data)
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
@@ -317,7 +575,9 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            new_entry = reverse_journal(entry, created_by=request.user)
+            new_entry = reverse_journal(
+                entry, created_by=request.user, entry_date=request.data.get("entry_date") or None
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(JournalEntrySerializer(new_entry).data)
@@ -326,7 +586,22 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
 class TrialBalanceView(APIView):
     """ميزان المراجعة: GET ?company=<id>&date_from=&date_to="""
 
-    required_permission = ("accounting", "view")
+    required_permission = ("reports", "view")
+
+    @staticmethod
+    def _date_param(value):
+        """نص تاريخ الواجهة ← date أو None؛ False للنص غير الصحيح.
+
+        كان النص الخام يُمرَّر إلى `trial_balance` بلا تحليل: صيغة خاطئة
+        تصل إلى `date.fromisoformat` داخل الخدمة فترجع 500، وفترة معكوسة
+        تمرّ بلا اعتراض.
+        """
+        if not value:
+            return None
+        try:
+            return datetime.date.fromisoformat(str(value))
+        except ValueError:
+            return False
 
     def get(self, request):
         # الشركة من الطلب وحده: لا احتياطي ?company=<id> يتيح قراءة ميزان
@@ -338,8 +613,19 @@ class TrialBalanceView(APIView):
         # ترحيل/عكس قيد — فلا يرى المستخدم رصيدًا قديمًا بعد ترحيله.
         from django.core.cache import cache
 
-        date_from = request.query_params.get("date_from")
-        date_to = request.query_params.get("date_to")
+        date_from = self._date_param(request.query_params.get("date_from"))
+        date_to = self._date_param(request.query_params.get("date_to"))
+        if date_from is False or date_to is False:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        if date_from is not None and date_to is not None and date_from > date_to:
+            # فترة معكوسة: يوم واحد (من = إلى) مقبول، والمعكوس يُرفض صراحةً
+            # بدل ميزان بأرقام لا معنى لها.
+            return Response(
+                {"detail": f"الفترة معكوسة: تاريخ البداية {date_from} بعد تاريخ النهاية {date_to}."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        date_from = date_from.isoformat() if date_from else None
+        date_to = date_to.isoformat() if date_to else None
         # نطاق الفرع كما في تقارير /reports: الاختيار الصريح، وإلا فرع
         # المستخدم — فمستخدم محدود بفرع لا يقرأ ميزان فرع آخر؛ وكل
         # الفروع (شاملة القيود بلا فرع) لمدير الشركة/حامل branch:all.
@@ -393,7 +679,15 @@ class OpeningEntryView(APIView):
             ):
                 return Response({"detail": "الفرع خارج نطاقك."}, status=status.HTTP_403_FORBIDDEN)
             branch = requested
-        return Response(opening_entry_status(company, branch))
+        # ?date=YYYY-MM-DD: فحص السنة المالية المختارة قبل الإرسال (period_open).
+        raw_date = request.query_params.get("date")
+        entry_date = None
+        if raw_date:
+            try:
+                entry_date = datetime.date.fromisoformat(str(raw_date))
+            except ValueError:
+                return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(opening_entry_status(company, branch, entry_date=entry_date))
 
     def post(self, request):
         from permissions.services import user_has_permission
@@ -406,7 +700,7 @@ class OpeningEntryView(APIView):
         raw_lines = request.data.get("lines") or []
         raw_date = request.data.get("entry_date")
         try:
-            entry_date = datetime.date.fromisoformat(raw_date) if raw_date else timezone.localdate()
+            entry_date = datetime.date.fromisoformat(raw_date) if raw_date else clock_today()
         except ValueError:
             return Response({"detail": "التاريخ غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
         lines = []

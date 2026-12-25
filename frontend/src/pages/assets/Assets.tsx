@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -6,6 +6,7 @@ import {
   assetsApi,
   companyIdOf,
   fmtMoney,
+  type Account,
   type Asset,
   type AssetCategory,
   type Branch,
@@ -14,9 +15,12 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { AssetCategoryAccounts } from "../../components/CategoryAccountLinks";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { RowActions } from "../../components/RowActions";
 import {
   IMPAIRMENT_REVERSAL_STATUS_LABELS,
   estimateChangesApi,
@@ -27,6 +31,8 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { AttachmentsCard } from "../../components/Attachments";
+import { TablePrintPreview } from "../../components/TablePrint";
+import { labelOfStatus } from "../../labels";
 
 function today(): string {
   return todayISO();
@@ -37,15 +43,23 @@ const STATUS_LABELS: Record<string, string> = {
   DISPOSED: "مستبعد",
 };
 
-const SOURCE_LABELS: Record<string, string> = {
-  NONE: "لم يُقتنَ بعد",
-  CASH: "نقدي (خزينة/بنك)",
-  SUPPLIER_INVOICE: "فاتورة مورّد",
-};
+/** حسابات الأصل الخمسة: الفئة تحدد الافتراضي، والأصل يقدر يتجاوزه.
+ *  نفس أدوار السيرفر ونفس أسمائها — كل حقل يُرسل باسمه في الـpayload. */
+const ASSET_ACCOUNT_ROLES: { field: string; label: string; kind: string }[] = [
+  { field: "asset_account", label: "حساب الأصل", kind: "asset" },
+  { field: "accumulated_depreciation_account", label: "مجمع الإهلاك", kind: "asset" },
+  { field: "depreciation_expense_account", label: "مصروف الإهلاك", kind: "expense" },
+  { field: "disposal_gain_account", label: "أرباح الاستبعاد", kind: "revenue" },
+  { field: "disposal_loss_account", label: "خسائر الاستبعاد", kind: "expense" },
+];
+
+const ACCOUNT_KIND_LABEL: Record<string, string> = { asset: "أصل", expense: "مصروف", revenue: "إيراد" };
 
 export default function RegisterPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("assets:create");
   const canPost = hasPerm("assets:post");
   const canEdit = hasPerm("assets:edit");
@@ -58,13 +72,16 @@ export default function RegisterPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   const [saving, setSaving] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [filterStatus, setFilterStatus] = useState("");
 
-  const [name, setName] = useState("");
+  const [distinguisher, setDistinguisher] = useState("");
   const [branch, setBranch] = useState("");
   const [category, setCategory] = useState("");
   const [acqDate, setAcqDate] = useState(today());
@@ -78,12 +95,33 @@ export default function RegisterPage() {
   const [insurancePolicy, setInsurancePolicy] = useState("");
   const [insuranceExpiry, setInsuranceExpiry] = useState("");
   // فئة أصل جديدة: POST /assets/categories/ كان بلا أي مدخل في الشاشة.
+  // حسابات الأصل: ما يغيّره المستخدم فقط يُرسل، والباقي يرث الفئة على
+  // السيرفر — إرسال القيمة الموروثة كان يعلّمها «مخصصة» بلا داعٍ فيتوقف
+  // الأصل عن مزامنة الفئة لاحقًا.
+  const [accountOverrides, setAccountOverrides] = useState<Record<string, string>>({});
   const [newCatCode, setNewCatCode] = useState("");
   const [newCatName, setNewCatName] = useState("");
   const [savingCategory, setSavingCategory] = useState(false);
   const [categoryError, setCategoryError] = useState<string | null>(null);
   const [location, setLocation] = useState("");
   const [custodian, setCustodian] = useState("");
+  // مكوّنات الأصل وقت الإنشاء: الخادم يدعم إضافتها (/assets/components/)
+  // وكانت الشاشة تعرض الاستبدال فقط، فلا سبيل لتعريف أصل بمكوناته من البداية.
+  // تكلفة المكوّن تقسيم لتكلفة الأصل القائمة (الجزء الأساسي ينقص بها).
+  const [componentRows, setComponentRows] = useState<
+    { code: string; name_ar: string; cost: string; life: string }[]
+  >([]);
+  const componentRowsTotal = componentRows.reduce((sum, r) => sum + Number(r.cost || 0), 0);
+  const addComponentRow = () =>
+    setComponentRows((rows) => [...rows, { code: "", name_ar: "", cost: "", life: "60" }]);
+  const updateComponentRow = (
+    index: number,
+    field: "code" | "name_ar" | "cost" | "life",
+    value: string,
+  ) =>
+    setComponentRows((rows) => rows.map((row, i) => (i === index ? { ...row, [field]: value } : row)));
+  const removeComponentRow = (index: number) =>
+    setComponentRows((rows) => rows.filter((_, i) => i !== index));
 
   // اقتناء نقدي / فاتورة
   const [acqTreasury, setAcqTreasury] = useState("");
@@ -94,12 +132,14 @@ export default function RegisterPage() {
   // انخفاض قيمة / إعادة تقييم / إنتاج
   const [impairAmount, setImpairAmount] = useState("");
   const [impairDate, setImpairDate] = useState(today());
+  const [impairComponent, setImpairComponent] = useState("");
   const [recoverableValue, setRecoverableValue] = useState("");
   const [reversalDate, setReversalDate] = useState(today());
   const [reversalComponent, setReversalComponent] = useState("");
   const [reversalsReloadKey, setReversalsReloadKey] = useState(0);
   const [revalueAmount, setRevalueAmount] = useState("");
   const [revalueDate, setRevalueDate] = useState(today());
+  const [revalueComponent, setRevalueComponent] = useState("");
   const [prodUnits, setProdUnits] = useState("");
   const [prodDate, setProdDate] = useState(today());
   // الإنتاج يُسجَّل على الجزء الأساسي أو على مكوّن بعينه، ومعه ملاحظة الوردية.
@@ -144,6 +184,60 @@ export default function RegisterPage() {
     () => assetsApi.categories.list(companyId ?? 0),
     [companyId],
   );
+
+  // شجرة التصنيفات: الجذور أولًا ثم الأبناء بالكود، والعمق لكل عقدة —
+  // الفئة اللي ليها فروع تجميع فقط، فبتظهر معطّلة في المنتقي.
+  const categoryTree = useMemo(() => {
+    const list = categories.data ?? [];
+    const byParent = new Map<number | null, AssetCategory[]>();
+    for (const c of list) {
+      const key = c.parent ?? null;
+      const bucket = byParent.get(key) ?? [];
+      bucket.push(c);
+      byParent.set(key, bucket);
+    }
+    const rows: { category: AssetCategory; level: number; hasChildren: boolean }[] = [];
+    const walk = (parent: number | null, level: number) => {
+      const children = (byParent.get(parent) ?? [])
+        .slice()
+        .sort((a, b) => a.code.localeCompare(b.code, "ar", { numeric: true }));
+      for (const child of children) {
+        const hasChildren = (byParent.get(child.id) ?? []).length > 0;
+        rows.push({ category: child, level, hasChildren });
+        if (level < 10) walk(child.id, level + 1);
+      }
+    };
+    walk(null, 0);
+    const seen = new Set(rows.map((row) => row.category.id));
+    for (const c of list) {
+      if (!seen.has(c.id)) rows.push({ category: c, level: 0, hasChildren: false });
+    }
+    return rows;
+  }, [categories.data]);
+
+  const selectedCategory = useMemo(
+    () => (categories.data ?? []).find((c) => String(c.id) === category),
+    [categories.data, category],
+  );
+  // دليل حسابات الشركة وحدها: اختيار حساب من دليل شركة أخرى يرفضه
+  // السيرفر («تابع لشركة أخرى»)، فلا معنى لعرضه في المنتقي.
+  const accounts = useLoad<Account[]>(
+    () => apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`),
+    [companyId],
+  );
+  // حساب الفئة الفعلي للحقل: المباشر، أو الموروث من فئة أعلى.
+  const categoryAccountId = (field: string): number | null => {
+    const cat = selectedCategory;
+    if (!cat) return null;
+    const direct = (cat as unknown as Record<string, number | null | undefined>)[field];
+    if (direct) return direct;
+    return cat.inherited_accounts?.[field]?.account ?? null;
+  };
+  const accountName = (id: number | null | undefined): string => {
+    const found = (accounts.data ?? []).find((a) => a.id === id);
+    return found ? `${found.code} ${found.name_ar}` : "";
+  };
+
   const branches = useLoad<Branch[]>(
     () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),
     [companyId],
@@ -183,6 +277,7 @@ export default function RegisterPage() {
   // بلا أي واجهة، فلا سبيل لتصحيح اسم أو موقع بعد الإنشاء.
   const [editAsset, setEditAsset] = useState<Asset | null>(null);
   const [editForm, setEditForm] = useState({ name_ar: "", location: "", custodian: "", description: "" });
+  const [editAccounts, setEditAccounts] = useState<Record<string, string>>({});
   const [editError, setEditError] = useState<string | null>(null);
   const [editSaving, setEditSaving] = useState(false);
   const startEdit = (a: Asset) => {
@@ -193,6 +288,14 @@ export default function RegisterPage() {
       custodian: a.custodian ?? "",
       description: a.description ?? "",
     });
+    setEditAccounts(
+      Object.fromEntries(
+        ASSET_ACCOUNT_ROLES.map((role) => {
+          const value = (a as unknown as Record<string, number | null | undefined>)[role.field];
+          return [role.field, value ? String(value) : ""];
+        }),
+      ),
+    );
     setEditError(null);
   };
   const saveEdit = async (e: FormEvent) => {
@@ -204,12 +307,23 @@ export default function RegisterPage() {
     }
     setEditSaving(true);
     setEditError(null);
+    // الحسابات المقفولة بعد الاقتناء لا تُرسل أصلًا: السيرفر يرفضها،
+    // وتصحيحها بقيد تسوية لا بتعديل البطاقة.
+    const accountChanges = editAsset.is_acquired
+      ? {}
+      : Object.fromEntries(
+          ASSET_ACCOUNT_ROLES.filter((role) => {
+            const current = (editAsset as unknown as Record<string, number | null | undefined>)[role.field];
+            return (current ? String(current) : "") !== (editAccounts[role.field] ?? "");
+          }).map((role) => [role.field, editAccounts[role.field] ? Number(editAccounts[role.field]) : null]),
+        );
     try {
       await assetsApi.assets.update(editAsset.id, {
         name_ar: editForm.name_ar.trim(),
         location: editForm.location.trim(),
         custodian: editForm.custodian.trim(),
         description: editForm.description.trim(),
+        ...accountChanges,
       });
       setEditAsset(null);
       await refresh();
@@ -253,6 +367,29 @@ export default function RegisterPage() {
       setFormError("القيمة التخريدية لا تكون أكبر من تكلفة الأصل.");
       return;
     }
+    // سطر مكوّن ببعض البيانات فقط لا يُحفظ صامتًا: إما يُكمل أو يُحذف.
+    const filled = componentRows.filter(
+      (r) => r.code.trim() || r.name_ar.trim() || r.cost.trim(),
+    );
+    const incomplete = filled.find(
+      (r) =>
+        !r.code.trim() ||
+        !r.name_ar.trim() ||
+        !(Number(r.cost) > 0) ||
+        !(Number(r.life) > 0),
+    );
+    if (incomplete) {
+      setFormError("أكمل كل مكوّن: الكود والاسم والتكلفة والعمر بالأشهر (أو احذف السطر).");
+      return;
+    }
+    // المكوّنات جزء من تكلفة الأصل لا زيادة عليها: مجموعها لا يتجاوزها.
+    const componentsTotal = filled.reduce((sum, r) => sum + Number(r.cost), 0);
+    if (componentsTotal > Number(cost || "0")) {
+      setFormError(
+        `مجموع تكلفة المكونات (${fmtMoney(componentsTotal)}) أكبر من تكلفة الأصل — المكونات تقسيم للتكلفة القائمة لا تكلفة إضافية.`,
+      );
+      return;
+    }
     setFormError(null);
     setSaving(true);
     try {
@@ -260,25 +397,55 @@ export default function RegisterPage() {
         company: companyId,
         branch: Number(branch),
         category: Number(category),
-        name_ar: name,
+        // الاسم مولّد في السيرفر من مسار الفئة + الكود + التمييز.
+        distinguisher: distinguisher.trim(),
         acquisition_date: acqDate,
         original_cost: Number(cost),
         salvage_value: Number(salvage || "0"),
         useful_life_months: Number(life),
         depreciation_method: method,
         declining_rate: method === "DECLINING_BALANCE" ? Number(decliningRate || "200") : undefined,
-        total_units: method === "UNITS_OF_PRODUCTION" && totalUnits ? Number(totalUnits) : null,
+        // null صريح كان يرفضه السيرفر 400 على أصل القسط الثابت/المتناقص
+        // (الحقل null=False في الموديل) — الغياب يستخدم default الصفر.
+        total_units: method === "UNITS_OF_PRODUCTION" && totalUnits ? Number(totalUnits) : undefined,
         insurance_company: insuranceCompany || "",
         insurance_policy_no: insurancePolicy || "",
         insurance_expiry: insuranceExpiry || null,
         location,
         custodian,
+        // الحسابات المخصصة فقط: الباقي يرثه السيرفر من الفئة. إرسال
+        // الموروث كان يعلّم الأصل «حسابات مخصصة» فيتوقف عن مزامنة الفئة.
+        ...Object.fromEntries(
+          Object.entries(accountOverrides)
+            .filter(([, value]) => Boolean(value))
+            .map(([field, value]) => [field, Number(value)]),
+        ),
+        // المكوّنات تُنشأ مع الأصل في الطلب نفسه (`components_data`)، لا
+        // بطلبات تالية على معرّفه: الخادم يتحقق من مجموعها، يقتطعها من
+        // الجزء الأساسي، ويكتبها في المعاملة نفسها — فأصل بمكوّنات ناقصة
+        // لا يوجد إطلاقًا (الطلب كله ينجح أو يُرفض برسالة تسمّي السبب).
+        ...(filled.length > 0
+          ? {
+              components_data: filled.map((row) => ({
+                code: row.code.trim(),
+                name_ar: row.name_ar.trim(),
+                original_cost: Number(row.cost),
+                useful_life_months: Number(row.life),
+              })),
+            }
+          : {}),
       });
-      setSuccess(`أُنشئ الأصل ${created.code} — سجّل اقتناءه من بطاقته أدناه.`);
-      setName("");
+      setSuccess(
+        filled.length === 0
+          ? `أُنشئ الأصل ${created.code} — سجّل اقتناءه من بطاقته أدناه.`
+          : `أُنشئ الأصل ${created.code} بـ${filled.length} مكوّنًا — سجّل اقتناءه من بطاقته أدناه.`,
+      );
+      setDistinguisher("");
+      setAccountOverrides({});
       setCost("");
       setLocation("");
       setCustodian("");
+      setComponentRows([]);
       await refresh();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للسجل.
       navigate("/assets/register");
@@ -315,7 +482,13 @@ export default function RegisterPage() {
             : "الأصول ومكوناتها، الاقتناء نقدًا من أي حساب خزينة أو بنك أو بفاتورة مورّد، والاستبعاد والاستبدال"
         }
       />
-      {success && <div className="alert alert-success">{success}</div>}
+
+      <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+        <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+          طباعة / PDF
+        </button>
+      </div>
+      <div ref={printRef}>      {success && <div className="alert alert-success">{success}</div>}
 
       {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>
@@ -327,8 +500,16 @@ export default function RegisterPage() {
           <ErrorBox message={formError} />
           <form onSubmit={submitAsset} className="form-grid">
             <label>
-              اسم الأصل
-              <input value={name} onChange={(e) => setName(e.target.value)} required />
+              اسم الأصل (مولّد من الشجرة)
+              <output className="form-control" aria-live="polite">
+                {selectedCategory?.path_label ?? "— اختر الفئة —"}
+                {" — كود تلقائي"}
+                {distinguisher.trim() ? ` — ${distinguisher.trim()}` : ""}
+              </output>
+            </label>
+            <label>
+              التمييز (لوحة/سيريال) — اختياري
+              <input value={distinguisher} onChange={(e) => setDistinguisher(e.target.value)} />
             </label>
             <label>
               الفرع
@@ -340,14 +521,69 @@ export default function RegisterPage() {
               </select>
             </label>
             <label>
-              الفئة
+              الفئة (من شجرة التصنيفات)
               <select value={category} onChange={(e) => setCategory(e.target.value)} required>
                 <option value="">— اختر —</option>
-                {(categories.data ?? []).map((c) => (
-                  <option key={c.id} value={c.id}>{c.name_ar}</option>
+                {categoryTree.map((node) => (
+                  <option key={node.category.id} value={node.category.id} disabled={node.hasChildren}>
+                    {`${"\u00A0\u00A0".repeat(node.level)}${node.category.name_ar}`}
+                    {node.hasChildren ? " (فئة أعلى)" : ""}
+                  </option>
                 ))}
               </select>
             </label>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <h3>حسابات الأصل</h3>
+              <p className="muted" style={{ marginTop: 0 }}>
+                الفئة تحدد الحسابات والأصل يرثها. غيّر اللي تحبه هنا فيُسجَّل على الأصل نفسه ويصير «مخصص»؛
+                ولو تركته «من الفئة» بيتابع الفئة لو اتغيّرت بعد كده.
+              </p>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(13rem, 1fr))",
+                  gap: "0.5rem 0.75rem",
+                }}
+              >
+                {ASSET_ACCOUNT_ROLES.map((role) => {
+                  const inherited = categoryAccountId(role.field);
+                  const custom = Boolean(accountOverrides[role.field]);
+                  return (
+                    <label className="field" key={role.field} title={`${role.label} — ${ACCOUNT_KIND_LABEL[role.kind]}`}>
+                      <span>
+                        {role.label}{" "}
+                        <em className="cell-sub" data-account-source={custom ? "manual" : "category"}>
+                          {custom ? "مخصص" : inherited ? "من الفئة" : "غير مربوط في الفئة"}
+                        </em>
+                      </span>
+                      <select
+                        value={accountOverrides[role.field] ?? (inherited ? String(inherited) : "")}
+                        data-testid={`asset-account-${role.field}`}
+                        onChange={(event) =>
+                          setAccountOverrides((current) => {
+                            const next = { ...current };
+                            if (event.target.value) next[role.field] = event.target.value;
+                            else delete next[role.field];
+                            return next;
+                          })
+                        }
+                      >
+                        <option value="">
+                          {inherited ? `من الفئة — ${accountName(inherited)}` : "— غير مربوط —"}
+                        </option>
+                        {(accounts.data ?? [])
+                          .filter((account) => !role.kind || account.kind === role.kind)
+                          .map((account) => (
+                            <option key={account.id} value={String(account.id)}>
+                              {account.code} {account.name_ar}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
             <label>
               تاريخ الاقتناء
               <DateInput value={acqDate} onChange={setAcqDate} required />
@@ -404,6 +640,90 @@ export default function RegisterPage() {
               العهدة / المسؤول
               <input value={custodian} onChange={(e) => setCustodian(e.target.value)} />
             </label>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <h3>مكوّنات الأصل (اختياري)</h3>
+              <p className="muted" style={{ marginTop: 0 }}>
+                المكوّن جزء من تكلفة الأصل: مجموع تكاليفه يُقتطع من الجزء الأساسي،
+                فالتكلفة الإجمالية تبقى كما كتبتها. عرّف هنا الأجزاء الكبيرة التي
+                تُهلَك أو تُستبدل منفصلة (محرك، صندوق، مكيّف).
+              </p>
+              {componentRows.length > 0 && (
+                <div className="table-wrap">
+                  <table className="table table--dense">
+                    <thead>
+                      <tr>
+                        <th>الكود</th>
+                        <th>الاسم</th>
+                        <th>التكلفة</th>
+                        <th>العمر (شهر)</th>
+                        <th></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {componentRows.map((row, i) => (
+                        <tr key={i}>
+                          <td>
+                            <input
+                              aria-label={`كود المكوّن ${i + 1}`}
+                              value={row.code}
+                              onChange={(e) => updateComponentRow(i, "code", e.target.value)}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              aria-label={`اسم المكوّن ${i + 1}`}
+                              value={row.name_ar}
+                              onChange={(e) => updateComponentRow(i, "name_ar", e.target.value)}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              aria-label={`تكلفة المكوّن ${i + 1}`}
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={row.cost}
+                              onChange={(e) => updateComponentRow(i, "cost", e.target.value)}
+                            />
+                          </td>
+                          <td>
+                            <input
+                              aria-label={`عمر المكوّن ${i + 1}`}
+                              type="number"
+                              min="1"
+                              value={row.life}
+                              onChange={(e) => updateComponentRow(i, "life", e.target.value)}
+                            />
+                          </td>
+                          <td>
+                            <Button variant="outline-danger" size="sm" type="button" onClick={() => removeComponentRow(i)}>
+                              حذف
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              <Button variant="outline-primary" type="button" onClick={addComponentRow}>
+                + إضافة مكوّن
+              </Button>
+              {componentRows.length > 0 && (
+                <p className="muted">
+                  الموزّع على المكونات: {fmtMoney(componentRowsTotal)} —{" "}
+                  {Number(cost || 0) - componentRowsTotal < 0 ? (
+                    // الزيادة تُقال صريحة: «الباقي (٥٠٠٫٠٠)» قوسان يقرأهما
+                    // المستخدم ٥٠٠ موجبة وهي سالب.
+                    <span style={{ color: "var(--danger)" }}>
+                      المكونات تزيد {fmtMoney(componentRowsTotal - Number(cost || 0))} عن تكلفة الأصل
+                    </span>
+                  ) : (
+                    <>الباقي للجزء الأساسي: {fmtMoney(Number(cost || 0) - componentRowsTotal)}</>
+                  )}
+                </p>
+              )}
+            </div>
             <Button variant="primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : "إنشاء الأصل"}
             </Button>
@@ -472,53 +792,41 @@ export default function RegisterPage() {
         ) : (assets.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد أصول بعد — اضغط «+ أصل جديد» لإنشاء أول أصل." />
         ) : (
-          <div className="table-wrap">
-            <table className="table sticky-actions">
-              <thead>
-                <tr>
-                  <th>الكود</th>
-                  <th>الاسم</th>
-                  <th>الفئة</th>
-                  <th>التكلفة</th>
-                  <th>مجمع الإهلاك</th>
-                  <th>القيمة الدفترية</th>
-                  <th>القسط الشهري</th>
-                  <th>الاقتناء</th>
-                  <th>الحالة</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                {(assets.data ?? []).map((a) => (
-                  <tr key={a.id} className={selectedId === a.id ? "row-selected" : ""}>
-                    <td>{a.code}</td>
-                    <td>{a.name_ar}</td>
-                    <td>{a.category_name}</td>
-                    <td className="num">{fmtMoney(a.original_cost)}</td>
-                    <td className="num">{fmtMoney(a.accumulated_depreciation)}</td>
-                    <td className="num">{fmtMoney(a.net_book_value)}</td>
-                    <td className="num">{fmtMoney(a.monthly_amount)}</td>
-                    <td title={SOURCE_LABELS[a.acquisition_source] ?? ""}>
-                      {fmtDateDMY(a.acquisition_date)}
-                    </td>
-                    <td>{STATUS_LABELS[a.status] ?? a.status}</td>
-                    <td>
-                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(a.id)}
-                      >
-                        التفاصيل
-                      </Button>{" "}
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(a)}
-                        >
-                          تعديل
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الكود", render: (a) => a.code },
+              { key: "c2", header: "الاسم", text: true, render: (a) => a.name_ar },
+              { key: "c3", header: "الفئة", text: true, render: (a) => a.category_name },
+              {
+                key: "c6",
+                header: "القيمة الدفترية",
+                numeric: true,
+                render: (a) => fmtMoney(a.net_book_value),
+              },
+              { key: "c9", header: "الحالة", render: (a) => labelOfStatus(STATUS_LABELS, a.status) },
+              {
+                key: "actions",
+                header: "",
+                // زرّان ظاهران كانا يخرجان الجدول عن الحاوية عند 1024؛ بقوا في «…»
+                render: (a) => (
+                  <RowActions compact menuOnly>
+                    <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(a.id)}>
+                      التفاصيل
+                    </Button>
+                    {canEdit && (
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(a)}>
+                        تعديل
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+            ]}
+            rows={assets.data ?? []}
+            rowKey={(a) => a.id}
+            rowClassName={(a) => selectedId === a.id ? "row-selected" : ""}
+            tableClassName="table--mobile-cards"
+          />
         )}
       </Card>
 
@@ -541,6 +849,51 @@ export default function RegisterPage() {
               <span>الوصف</span>
               <input value={editForm.description} onChange={(e) => setEditForm({ ...editForm, description: e.target.value })} />
             </label>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <h3>حسابات الأصل</h3>
+              <p className="muted" style={{ marginTop: 0 }}>
+                {editAsset.is_acquired
+                  ? "الحسابات مقفولة بعد الاقتناء — القيد مرحّل بالفعل؛ صحّح بقيد تسوية."
+                  : editAsset.accounts_source === "MANUAL"
+                    ? "حسابات مخصصة على الأصل: لا تتبع الفئة."
+                    : "حسابات موروثة من الفئة — أي تغيير هنا يجعلها مخصصة على الأصل."}
+              </p>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(13rem, 1fr))",
+                  gap: "0.5rem 0.75rem",
+                }}
+              >
+                {ASSET_ACCOUNT_ROLES.map((role) => (
+                  <label className="field" key={role.field} title={`${role.label} — ${ACCOUNT_KIND_LABEL[role.kind]}`}>
+                    <span>
+                      {role.label}{" "}
+                      <em className="cell-sub" data-account-source={editAsset.accounts_source === "MANUAL" ? "manual" : "category"}>
+                        {editAsset.accounts_source === "MANUAL" ? "مخصص" : "من الفئة"}
+                      </em>
+                    </span>
+                    <select
+                      value={editAccounts[role.field] ?? ""}
+                      disabled={editAsset.is_acquired}
+                      data-testid={`asset-edit-account-${role.field}`}
+                      onChange={(event) =>
+                        setEditAccounts((current) => ({ ...current, [role.field]: event.target.value }))
+                      }
+                    >
+                      <option value="">— غير مربوط —</option>
+                      {(accounts.data ?? [])
+                        .filter((account) => !role.kind || account.kind === role.kind)
+                        .map((account) => (
+                          <option key={account.id} value={String(account.id)}>
+                            {account.code} {account.name_ar}
+                          </option>
+                        ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </div>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={editSaving}>
                 {editSaving ? "جارٍ الحفظ…" : "حفظ التعديل"}
@@ -832,30 +1185,28 @@ export default function RegisterPage() {
                     : "قسط ثابت"}
                 {selected.insurance_expiry ? ` — انتهاء التأمين: ${fmtDateDMY(selected.insurance_expiry)}` : ""}
               </p>
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الوحدة</th>
-                      <th>التكلفة</th>
-                      <th>القسط الشهري</th>
-                      <th>المجمع</th>
-                      <th>المتبقي القابل للإهلاك</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {schedule.data.units.map((u) => (
-                      <tr key={u.component ?? "base"}>
-                        <td>{u.component_name}</td>
-                        <td className="num">{fmtMoney(u.cost)}</td>
-                        <td className="num">{fmtMoney(u.monthly_amount)}</td>
-                        <td className="num">{fmtMoney(u.accumulated)}</td>
-                        <td className="num">{fmtMoney(u.remaining_depreciable)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                columns={[
+                  { key: "c1", header: "الوحدة", render: (u) => u.component_name },
+                  { key: "c2", header: "التكلفة", numeric: true, render: (u) => fmtMoney(u.cost) },
+                  {
+                    key: "c3",
+                    header: "القسط الشهري",
+                    numeric: true,
+                    render: (u) => fmtMoney(u.monthly_amount),
+                  },
+                  { key: "c4", header: "المجمع", numeric: true, render: (u) => fmtMoney(u.accumulated) },
+                  {
+                    key: "c5",
+                    header: "المتبقي للإهلاك",
+                    numeric: true,
+                    render: (u) => fmtMoney(u.remaining_depreciable),
+                  },
+                ]}
+                rows={schedule.data.units}
+                rowKey={(u) => u.component ?? "base"}
+  tableClassName="table--mobile-cards"
+/>
             </div>
           ) : null}
 
@@ -931,36 +1282,61 @@ export default function RegisterPage() {
                 تسجيل تغيير التقدير
               </Button>
               {(estimateChanges.data ?? []).length > 0 && (
-                <div className="table-wrap" style={{ gridColumn: "1 / -1" }}>
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>السريان</th>
-                        <th>الوحدة</th>
-                        <th>السبب</th>
-                        <th>التخريدية قبل/بعد</th>
-                        <th>المتبقي قبل/بعد</th>
-                        <th>القيمة الدفترية</th>
-                        <th>القسط قبل/بعد</th>
-                        <th>سجّلها</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(estimateChanges.data ?? []).map((r) => (
-                        <tr key={r.id}>
-                          <td className="nowrap">{fmtDateDMY(r.effective_date)}</td>
-                          <td>{r.component_code ?? "الجزء الأساسي"}</td>
-                          <td>{r.reason}</td>
-                          <td className="num">{fmtMoney(r.old_salvage_value)} ← {fmtMoney(r.new_salvage_value)}</td>
-                          <td>{r.old_remaining_life_months} ← {r.new_remaining_life_months} شهر</td>
-                          <td className="num">{fmtMoney(r.book_value_at_effective)}</td>
-                          <td className="num">{fmtMoney(r.previous_monthly_amount)} ← {fmtMoney(r.new_monthly_amount)}</td>
-                          <td>{r.created_by_name ?? "—"}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={[
+                             {
+                      key: "c1",
+                      header: "السريان",
+                      className: "nowrap",
+                      render: (r) => fmtDateDMY(r.effective_date),
+                    },
+                             { key: "c2", header: "الوحدة", render: (r) => r.component_code ?? "الجزء الأساسي" },
+                             { key: "c3", header: "السبب", render: (r) => r.reason },
+                             {
+                      key: "c4",
+                      header: "التخريدية قبل/بعد",
+                      numeric: true,
+                      render: (r) => <>{fmtMoney(r.old_salvage_value)} ← {fmtMoney(r.new_salvage_value)}</>,
+                    },
+                             {
+                      key: "c6",
+                      header: "القيمة الدفترية",
+                      numeric: true,
+                      render: (r) => fmtMoney(r.book_value_at_effective),
+                    },
+                             {
+                      key: "c7",
+                      header: "القسط قبل/بعد",
+                      numeric: true,
+                      render: (r) => <>{fmtMoney(r.previous_monthly_amount)} ← {fmtMoney(r.new_monthly_amount)}</>,
+                    },
+                    {
+                      key: "actions",
+                      header: "",
+                      render: (r) => (
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                        >
+                          {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                        </Button>
+                      ),
+                    },
+                           ]}
+                  rows={estimateChanges.data ?? []}
+        renderDetailRow={(r) =>
+          expandedId === r.id ? (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>المتبقي قبل/بعد: <strong>{<>{r.old_remaining_life_months ?? "—"} ← {r.new_remaining_life_months} شهر</>}</strong></span>
+            <span>سجّلها: <strong>{r.created_by_name ?? "—"}</strong></span>
+          </div>
+          ) : null
+        }
+                  rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
+/>
               )}
 
               <h3>انخفاض قيمة (اضمحلال)</h3>
@@ -968,6 +1344,19 @@ export default function RegisterPage() {
                 قيد: مدين مصروف الإهلاك / دائن مجمع الإهلاك — يخفض القيمة
                 الدفترية دون تغيير التكلفة.
               </p>
+              <label>
+                الوحدة
+                <select value={impairComponent} onChange={(e) => setImpairComponent(e.target.value)}>
+                  <option value="">الجزء الأساسي</option>
+                  {(selected.components ?? [])
+                    .filter((c) => c.status === "ACTIVE")
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} — {c.name_ar}
+                      </option>
+                    ))}
+                </select>
+              </label>
               <label>
                 مبلغ الانخفاض
                 <input type="number" min="0" step="0.01" value={impairAmount} onChange={(e) => setImpairAmount(e.target.value)} />
@@ -982,6 +1371,7 @@ export default function RegisterPage() {
                       assetsApi.assets.impair(selected.id, {
                         amount: Number(impairAmount),
                         event_date: impairDate,
+                        component: impairComponent ? Number(impairComponent) : null,
                       }),
                     "تم تسجيل انخفاض القيمة وترحيل قيده.",
                   )
@@ -1038,82 +1428,99 @@ export default function RegisterPage() {
               </Button>
               </>}
               {(impairmentReversals.data ?? []).length > 0 && (
-                <div className="table-wrap" style={{ gridColumn: "1 / -1" }}>
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>التاريخ</th>
-                        <th>الوحدة</th>
-                        <th>القابلة للاسترداد</th>
-                        <th>قبل العكس</th>
-                        <th>الافتراضية بلا اضمحلال</th>
-                        <th>مبلغ العكس</th>
-                        <th>بعد العكس</th>
-                        <th>الحالة</th>
-                        <th>القيد</th>
-                        <th></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(impairmentReversals.data ?? []).map((r) => (
-                        <tr key={r.id}>
-                          <td className="nowrap">{fmtDateDMY(r.event_date)}</td>
-                          <td>{r.component_code ?? "الجزء الأساسي"}</td>
-                          <td className="num">{fmtMoney(r.recoverable_value)}</td>
-                          <td className="num">{fmtMoney(r.carrying_amount_before)}</td>
-                          <td>
-                            {fmtMoney(r.hypothetical_book_value)}
-                            {r.is_capped ? " (سقف)" : ""}
-                          </td>
-                          <td className="num">{fmtMoney(r.reversal_amount)}</td>
-                          <td className="num">{fmtMoney(r.carrying_amount_after)}</td>
-                          <td>{r.status_label ?? IMPAIRMENT_REVERSAL_STATUS_LABELS[r.status] ?? r.status}</td>
-                          <td>{r.reversal_journal_number ?? r.journal_number ?? "—"}</td>
-                          <td>
-                            {r.status === "DRAFT" && canPost && (
-                              <Button variant="primary" size="sm" type="button" onClick={() => {
-                                  if (
-                                    !window.confirm(
-                                      `ترحيل عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
-                                        ` بمبلغ ${fmtMoney(r.reversal_amount)}؟ سيُرحَّل قيد دخل بعكس الاضمحلال.`,
-                                    )
-                                  )
-                                    return;
-                                  runAction(
-                                    () => impairmentReversalsApi.post(r.id),
-                                    "تم ترحيل عكس الاضمحلال وقيد دخله.",
-                                  );
-                                }}
-                              >
-                                ترحيل
-                              </Button>
-                            )}
-                            {r.status === "POSTED" && canReverse && (
-                              <Button variant="outline-danger" size="sm" type="button" onClick={() => {
-                                  if (
-                                    !window.confirm(
-                                      `إلغاء عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
-                                        ` بمبلغ ${fmtMoney(r.reversal_amount)}` +
-                                        (r.reversal_journal_number ? ` — القيد ${r.reversal_journal_number}` : "") +
-                                        "؟ سيُرحَّل قيد عكسي.",
-                                    )
-                                  )
-                                    return;
-                                  runAction(
-                                    () => impairmentReversalsApi.reverse(r.id),
-                                    "أُلغي عكس الاضمحلال بقيد عكسي.",
-                                  );
-                                }}
-                              >
-                                إلغاء العكس
-                              </Button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={[
+                             {
+                      key: "c1",
+                      header: "التاريخ",
+                      className: "nowrap",
+                      render: (r) => fmtDateDMY(r.event_date),
+                    },
+                             { key: "c2", header: "الوحدة", render: (r) => r.component_code ?? "الجزء الأساسي" },
+                             {
+                      key: "c3",
+                      header: "القابلة للاسترداد",
+                      numeric: true,
+                      render: (r) => fmtMoney(r.recoverable_value),
+                    },
+                             {
+                      key: "c4",
+                      header: "قبل العكس",
+                      numeric: true,
+                      render: (r) => fmtMoney(r.carrying_amount_before),
+                    },
+                             {
+                      key: "c8",
+                      header: "الحالة",
+                      render: (r) => r.status_label ?? labelOfStatus(IMPAIRMENT_REVERSAL_STATUS_LABELS, r.status),
+                    },
+                             {
+                      key: "actions",
+                      header: "",
+                      render: (r) => (
+                        <>{r.status === "DRAFT" && canPost && (
+                          <Button variant="primary" size="sm" type="button" onClick={() => {
+                              if (
+                                !window.confirm(
+                                  `ترحيل عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
+                                    ` بمبلغ ${fmtMoney(r.reversal_amount)}؟ سيُرحَّل قيد دخل بعكس الاضمحلال.`,
+                                )
+                              )
+                                return;
+                              runAction(
+                                () => impairmentReversalsApi.post(r.id),
+                                "تم ترحيل عكس الاضمحلال وقيد دخله.",
+                              );
+                            }}
+                          >
+                            ترحيل
+                          </Button>
+                        )}{r.status === "POSTED" && canReverse && (
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => {
+                              if (
+                                !window.confirm(
+                                  `إلغاء عكس الاضمحلال للأصل ${r.asset_code ?? r.asset} (${fmtDateDMY(r.event_date)})` +
+                                    ` بمبلغ ${fmtMoney(r.reversal_amount)}` +
+                                    (r.reversal_journal_number ? ` — القيد ${r.reversal_journal_number}` : "") +
+                                    "؟ سيُرحَّل قيد عكسي.",
+                                )
+                              )
+                                return;
+                              runAction(
+                                () => impairmentReversalsApi.reverse(r.id),
+                                "أُلغي عكس الاضمحلال بقيد عكسي.",
+                              );
+                            }}
+                          >
+                            إلغاء العكس
+                          </Button>
+                        )}{" "}
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                        >
+                          {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                        </Button>
+                      </>
+                      ),
+                    },
+                           ]}
+                  rows={impairmentReversals.data ?? []}
+        renderDetailRow={(r) =>
+          expandedId === r.id ? (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>الافتراضية بلا اضمحلال: <strong>{<>{fmtMoney(r.hypothetical_book_value)}{r.is_capped ? " (سقف)" : ""}</>}</strong></span>
+            <span>مبلغ العكس: <strong>{fmtMoney(r.reversal_amount)}</strong></span>
+            <span>بعد العكس: <strong>{fmtMoney(r.carrying_amount_after)}</strong></span>
+            <span>القيد: <strong>{r.reversal_journal_number ?? r.journal_number ?? "—"}</strong></span>
+          </div>
+          ) : null
+        }
+                  rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
+/>
               )}
 
               {canPost && <>
@@ -1122,6 +1529,19 @@ export default function RegisterPage() {
                 الزيادة: مدين الأصل / دائن احتياطي إعادة التقييم (3210).
                 النقص: من الاحتياطي أولًا ثم مصروف الإهلاك.
               </p>
+              <label>
+                الوحدة
+                <select value={revalueComponent} onChange={(e) => setRevalueComponent(e.target.value)}>
+                  <option value="">الجزء الأساسي</option>
+                  {(selected.components ?? [])
+                    .filter((c) => c.status === "ACTIVE")
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.code} — {c.name_ar}
+                      </option>
+                    ))}
+                </select>
+              </label>
               <label>
                 القيمة الدفترية الجديدة
                 <input type="number" min="0" step="0.01" value={revalueAmount} onChange={(e) => setRevalueAmount(e.target.value)} />
@@ -1136,6 +1556,7 @@ export default function RegisterPage() {
                       assetsApi.assets.revalue(selected.id, {
                         new_book_value: Number(revalueAmount),
                         event_date: revalueDate,
+                        component: revalueComponent ? Number(revalueComponent) : null,
                       }),
                     "تمت إعادة التقييم وترحيل قيدها.",
                   )
@@ -1200,6 +1621,15 @@ export default function RegisterPage() {
       )}
 
         </>
+      )}
+      </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="assets_register"
+          title="سجل الأصول الثابتة"
+          onClose={() => setShowPrint(false)}
+        />
       )}
     </div>
   );
@@ -1288,67 +1718,57 @@ export function AssetCountCard({ companyId, canCreate, canPost }: { companyId: n
       ) : (counts.data ?? []).length === 0 ? (
         <EmptyState title="لا توجد جردات بعد." />
       ) : (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>التاريخ</th>
-                <th>الحالة</th>
-                <th>الإجمالي</th>
-                <th>المفقود</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {(counts.data ?? []).map((c) => (
-                <tr key={c.id}>
-                  <td className="nowrap">{fmtDateDMY(c.count_date)}</td>
-                  <td>{c.status === "COMPLETED" ? "مكتمل" : "مسودة"}</td>
-                  <td>{c.lines.length}</td>
-                  <td>{c.missing_count ?? c.lines.filter((l) => !l.found).length}</td>
-                  <td>
-                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setOpenId(openId === c.id ? null : c.id)}
-                    >
-                      {openId === c.id ? "إخفاء الأسطر" : "الأسطر"}
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          columns={[
+            { key: "c1", header: "التاريخ", className: "nowrap", render: (c) => fmtDateDMY(c.count_date) },
+            { key: "c2", header: "الحالة", render: (c) => c.status === "COMPLETED" ? "مكتمل" : "مسودة" },
+            { key: "c3", header: "الإجمالي", render: (c) => (c.lines ?? []).length },
+            {
+              key: "c4",
+              header: "المفقود",
+              render: (c) => c.missing_count ?? (c.lines ?? []).filter((l) => !l.found).length,
+            },
+            {
+              key: "actions",
+              header: "",
+              render: (c) => (
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() => setOpenId(openId === c.id ? null : c.id)}
+                >
+                  {openId === c.id ? "إخفاء الأسطر" : "الأسطر"}
+                </Button>
+              ),
+            },
+          ]}
+          rows={counts.data ?? []}
+          rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
+/>
       )}
       {open && (
         <div style={{ marginTop: "1rem" }}>
           <h3 className="card-subtitle">أسطر الجرد — {fmtDateDMY(open.count_date)}</h3>
           <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الكود</th>
-                  <th>الأصل</th>
-                  <th>موجود؟</th>
-                  {open.status === "DRAFT" && canPost && <th></th>}
-                </tr>
-              </thead>
-              <tbody>
-                {open.lines.map((line) => (
-                  <tr key={line.id}>
-                    <td>{line.asset_code}</td>
-                    <td>{line.asset_name}</td>
-                    <td>{line.found ? "نعم" : "مفقود"}</td>
-                    {open.status === "DRAFT" && canPost && (
-                      <td>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الكود", className: "nowrap", render: (line) => line.asset_code },
+                { key: "c2", header: "الأصل", text: true, render: (line) => line.asset_name },
+                { key: "c3", header: "موجود؟", render: (line) => (line.found ? "نعم" : "مفقود") },
+                ...(open.status === "DRAFT" && canPost
+                  ? [{
+                      key: "actions",
+                      render: (line: (typeof open.lines)[number]) => (
                         <Button variant="outline-secondary" size="sm" type="button" onClick={() => void mark(open.id, line.id, !line.found)}
                         >
                           {line.found ? "تعليم كمفقود" : "تعليم كموجود"}
                         </Button>
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      ),
+                    }]
+                  : []),
+              ]}
+              rows={open.lines ?? []}
+              rowKey={(line) => line.id}
+              tableClassName="table--mobile-cards"
+            />
           </div>
           {open.status === "DRAFT" && canPost && (
             <div className="form-actions">

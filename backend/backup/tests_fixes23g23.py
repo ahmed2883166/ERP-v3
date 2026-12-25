@@ -11,7 +11,7 @@ from django.test import TransactionTestCase
 from django.utils import timezone
 
 from backup.models import ResetRequest
-from backup.services import BackupError, confirm_reset
+from backup.services import BackupError, backup_dir, confirm_reset
 from contracting.tests_concurrency import run_concurrent
 from core.models import Company, User
 from retail.tests import make_company
@@ -27,6 +27,9 @@ class ResetTokenLockTests(TransactionTestCase):
         self.company, self.branch, self.user = make_company()
         self.user.set_password(ADMIN_PASSWORD)
         self.user.save(update_fields=["password"])
+        # البند 92: المسح يشترط وجود نسخة الطلب على القرص بحجمها المسجّل.
+        (backup_dir() / "auto.dump").write_bytes(b"x")
+        self.addCleanup((backup_dir() / "auto.dump").unlink, True)
         self.req = ResetRequest.objects.create(
             user=self.user,
             token_hash=hashlib.sha256(TOKEN.encode("utf-8")).hexdigest(),

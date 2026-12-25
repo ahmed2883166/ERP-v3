@@ -46,6 +46,8 @@ from .models import (
     AssetReplacement,
 )
 from .serializers import (
+    AssetAdjustmentReversalDocumentSerializer,
+    AssetAdjustmentReversalSerializer,
     AssetAcquireInvoiceSerializer,
     AssetAdjustmentSerializer,
     AssetCategorySerializer,
@@ -101,6 +103,7 @@ from .services import (
     create_impairment_reversal,
     create_insurance_claim,
     complete_asset_movement,
+    reverse_asset_movement,
     complete_physical_inventory,
     count_summary,
     create_asset_count,
@@ -117,9 +120,11 @@ from .services import (
     record_production,
     reject_insurance_claim,
     record_revaluation,
+    register_reconciliation,
     register_report,
     replace_component,
     reverse_disposal,
+    reverse_asset_adjustment,
     reverse_impairment_reversal,
     reverse_insurance_approval,
     reverse_insurance_collection,
@@ -280,7 +285,7 @@ class AssetCategoryViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.M
             if field not in ASSET_ACCOUNT_ROOTS:
                 return Response({"detail": "حدّد الحقل الذي يُربط به الحساب."}, status=status.HTTP_400_BAD_REQUEST)
             rows = [{"id": account.pk, "code": account.code, "name_ar": account.name_ar, "field": field}]
-        created = []
+        created, linked, already, payload = [], [], [], []
         for row in rows:
             account = ChartOfAccount.objects.get(pk=row["id"])
             category, is_new = AssetCategory.objects.get_or_create(
@@ -297,10 +302,37 @@ class AssetCategoryViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.M
                     user=request.user,
                     label=f"{category.code} — {category.name_ar}",
                 )
-            created.append(AssetCategorySerializer(category, context=self.get_serializer_context()).data)
-        if not created:
+                created.append(category)
+            elif getattr(category, f"{row['field']}_id", None) != account.pk:
+                # الفئة موجودة بالكود من قبل (فئة أنشأها المستخدم بنفس الكود،
+                # أو حسابان يتساويان بعد قص الكود على ٣٢ حرفًا). الحقل يُربط
+                # فعلاً هنا بدل ما الطلب يقول «تم الربط» وهو لم يربط شيئًا.
+                before = audit_values(category, _ASSET_CATEGORY_AUDIT_FIELDS)
+                setattr(category, row["field"], account)
+                category.save(update_fields=[row["field"]])
+                log_model_change(
+                    instance=category,
+                    fields=_ASSET_CATEGORY_AUDIT_FIELDS,
+                    action="update",
+                    resource_type="asset_category",
+                    user=request.user,
+                    label=f"{category.code} — {category.name_ar}",
+                    before=before,
+                )
+                linked.append(category)
+            else:
+                already.append(category)
+            payload.append(AssetCategorySerializer(category, context=self.get_serializer_context()).data)
+        if not payload:
             return Response({"detail": "لا توجد حسابات غير مربوطة."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(created, status=status.HTTP_201_CREATED)
+        if not linked and not created:
+            # كل الصفوف كانت مربوطة بالحساب نفسه بالفعل: لا تغيير حدث، ولا
+            # يصح أن يقرأ المستخدم «تم ربط الحساب» على لا شيء.
+            return Response(
+                {"detail": ("الحساب مربوط بالفئة «" + already[0].name_ar + "» بالفعل — مفيش حاجة اتغيرت.")},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(payload, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"], url_path="sync-accounts")
     def sync_accounts(self, request, pk=None):
@@ -638,7 +670,13 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
     def schedule(self, request, pk=None):
         """جدول إهلاك الأصل (وحداته + إسقاط شهري)."""
         asset = self.get_object()
-        return Response(depreciation_schedule(asset))
+        from django.utils.dateparse import parse_date
+
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = parse_date(raw_as_of) if raw_as_of else None
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(depreciation_schedule(asset, as_of=as_of))
 
     @action(detail=True, methods=["get"])
     def movements(self, request, pk=None):
@@ -796,6 +834,15 @@ class AssetDepreciationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet
         asset_id = self.request.query_params.get("asset")
         if asset_id:
             qs = qs.filter(asset_id=asset_id)
+        # فلتر الفترة على الخادم: تقرير «حركة الإهلاك للفترة» كان يجيب كل
+        # أقساط الشركة ويفلتر الشهر في المتصفح — حمل لا داعي له على شركة
+        # بآلاف الأقساط.
+        period_from = self.request.query_params.get("period_from")
+        period_to = self.request.query_params.get("period_to")
+        if period_from:
+            qs = qs.filter(period_date__gte=period_from)
+        if period_to:
+            qs = qs.filter(period_date__lte=period_to)
         return qs
 
 
@@ -813,7 +860,10 @@ class AssetDisposalViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     def reverse(self, request, pk=None):
         """عكس الاستبعاد بقيد عكسي وإعادة حالة الأصل/المكوّن."""
         disposal = reverse_disposal(
-            self.get_object(), user=request.user, branch=write_branch_from_request(self.request)
+            self.get_object(),
+            user=request.user,
+            branch=write_branch_from_request(self.request),
+            entry_date=request.data.get("entry_date") or None,
         )
         return Response(AssetDisposalSerializer(disposal).data)
 
@@ -840,8 +890,22 @@ class AssetReplacementViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet)
 class AssetAdjustmentViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     queryset = AssetAdjustment.objects.select_related("asset", "component", "journal_entry")
     serializer_class = AssetAdjustmentSerializer
-    permission_map = {"list": READ, "retrieve": READ}
+    permission_map = {"list": READ, "retrieve": READ, "reverse": ("assets", "edit")}
     company_field = "asset__company"
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس تعديل إعادة تقييم/اضمحلال بمستند عكس مرحّل — سبب مكتوب."""
+        serializer = AssetAdjustmentReversalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reversal = reverse_asset_adjustment(
+            self.get_object(),
+            user=request.user,
+            reason=serializer.validated_data["reason"],
+            event_date=serializer.validated_data.get("event_date") or None,
+        )
+        return Response(AssetAdjustmentReversalDocumentSerializer(reversal).data, status=status.HTTP_201_CREATED)
 
     def get_queryset(self):
         qs = scope_branch_read(self.request, super().get_queryset(), "asset__branch")
@@ -1065,8 +1129,36 @@ class RegisterReportView(APIView):
         if company is None:
             return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         branch = branch_read_scope(request)
-        payload = register_report(company, branch=branch)
+        from django.utils.dateparse import parse_date
+
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = parse_date(raw_as_of) if raw_as_of else None
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = register_report(company, branch=branch, as_of=as_of)
         exported = export_response(request, payload, "asset-register", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
+
+
+class RegisterReconciliationView(APIView):
+    """مطابقة سجل الأصول بأرصدة حسابات الفئات في الأستاذ (بند ٢٢٤)."""
+
+    permission_classes = [ModulePermission]
+    required_permission = ("assets", "view")
+
+    def get(self, request):
+        company = getattr(request.user, "company", None)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_read_scope(request)
+        from django.utils.dateparse import parse_date
+
+        raw_as_of = (request.query_params.get("as_of") or "").strip()
+        as_of = parse_date(raw_as_of) if raw_as_of else None
+        if raw_as_of and as_of is None:
+            return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = register_reconciliation(company, branch=branch, as_of=as_of)
+        exported = export_response(request, payload, "asset-register-reconciliation", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
 
 
@@ -1082,6 +1174,7 @@ class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "destroy": ("assets", "delete"),
         "complete": ("assets", "post"),
         "cancel": ("assets", "post"),
+        "reverse": ("assets", "post"),
     }
 
     def get_queryset(self):
@@ -1148,6 +1241,18 @@ class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     def cancel(self, request, pk=None):
         movement = cancel_asset_movement(
             self.get_object(), user=request.user, branch=write_branch_from_request(request)
+        )
+        return Response(AssetMovementSerializer(movement).data)
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس نقل مكتمل: يعيد الأصل لحالته قبل النقل ويبقي المستند في السجل."""
+        movement = reverse_asset_movement(
+            self.get_object(),
+            user=request.user,
+            branch=write_branch_from_request(request),
+            reason=(request.data.get("reason") or "").strip(),
         )
         return Response(AssetMovementSerializer(movement).data)
 
@@ -1354,7 +1459,10 @@ class AssetInsuranceClaimViewSet(
     @action(detail=True, methods=["post"], url_path="reverse-approval")
     def reverse_approval(self, request, pk=None):
         claim = reverse_insurance_approval(
-            self.get_object(), user=request.user, branch=write_branch_from_request(request)
+            self.get_object(),
+            user=request.user,
+            branch=write_branch_from_request(request),
+            entry_date=request.data.get("entry_date") or None,
         )
         return Response(AssetInsuranceClaimSerializer(claim).data)
 
@@ -1367,7 +1475,12 @@ class AssetInsuranceClaimViewSet(
         collection = claim.collections.filter(pk=serializer.validated_data["collection"]).first()
         if collection is None:
             return Response({"detail": "التحصيل غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
-        reverse_insurance_collection(collection, user=request.user, branch=write_branch_from_request(request))
+        reverse_insurance_collection(
+            collection,
+            user=request.user,
+            branch=write_branch_from_request(request),
+            entry_date=request.data.get("entry_date") or None,
+        )
         claim = self.get_queryset().get(pk=pk)
         return Response(AssetInsuranceClaimSerializer(claim).data)
 

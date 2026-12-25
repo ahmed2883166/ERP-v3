@@ -49,6 +49,13 @@ class ChequePayloadTests(TestCase):
             account=get_account(cls.company, "1000"),
         )
         cls.today = datetime.date.today()
+        # بند ٣٢: كل شيك وارد مؤجل يُرَحّل «أوراق قبض» عند الاستلام، فربط
+        # الحساب شرط لقيام الشيك أصلًا (الحارس يرفض بلا ربط).
+        from accounting.services import accounting_settings
+
+        settings_row = accounting_settings(cls.company)
+        settings_row.notes_receivable_account = get_account(cls.company, "1120")
+        settings_row.save(update_fields=["notes_receivable_account"])
 
     def setUp(self):
         self.client = APIClient()
@@ -67,6 +74,8 @@ class ChequePayloadTests(TestCase):
             "treasury_account": self.bank.pk,
             "related_invoice_number": "",
             "notes": "",
+            # بند ٢٢٧: الشيك الوارد يُعلن تصنيفه — هنا رصيد العميل.
+            "allocate_to_balance": True,
         }
         body.update(overrides)
         return body
@@ -134,10 +143,14 @@ class ChequePayloadTests(TestCase):
 
     def test_partial_update_rejects_unknown_field(self):
         cheque_id = self._create().data["id"]
+        # `amount` كان مثالًا على «حقل غير قابل للتعديل» — وبقى **مسموحًا**
+        # بقرار TRE-11 (تعديل قبل التحصيل مع سطر تدقيق، مغطّى في
+        # tests_dec20_tre11). الحقن هنا بحقل غير موجود فعلًا، فيبقى التست
+        # على معناه: الحقل المجهول يُرفض.
         resp = self.client.patch(
             f"/api/cheques/cheques/{cheque_id}/",
-            {"amount": "9999"},
+            {"bogus": 1},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("amount", resp.data)
+        self.assertIn("bogus", resp.data)

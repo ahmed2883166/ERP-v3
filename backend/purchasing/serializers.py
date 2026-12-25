@@ -5,10 +5,12 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from rest_framework import serializers
 
-from core.serializers import CompanyScopedRelatedFieldsMixin, NonNegativeLineMixin
+from core.serializers import CompanyScopedRelatedFieldsMixin, DocumentNumberField, NonNegativeLineMixin
+from core.numbering import manual_number_error, manual_number_problem, number_in_use
 
 from core.permissions import default_branch_for_create, write_branch_from_request
 from core.validation import line_tax_rate_error
+from permissions.services import user_has_permission_in_request
 
 from .models import (
     BranchPurchasePolicy,
@@ -29,7 +31,8 @@ from .models import (
     SupplierRFQLine,
 )
 from .services import assert_rfq_in_branch, purchase_invoice_payment_for
-from django.utils import timezone
+from retail.uom import resolve_line_unit
+from core.clock import today as clock_today
 
 
 def _purchase_price_from_list(company, supplier, price_list, product, on_date, quantity=None):
@@ -74,6 +77,11 @@ class DocumentNumberMixin:
 
 class PurchaseOrderLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
+    # وحدة الإدخال ومعاملها — يُحسب المعامل في الخادم ويُحفظ لقطةً على السطر.
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
+    # الوحدة الأساسية للصنف: شاشة إذن الاستلام تعرض بها المتبقي وتستلم بها.
+    base_unit = serializers.IntegerField(source="product.base_unit_id", read_only=True)
+    base_unit_name = serializers.CharField(source="product.base_unit.name", read_only=True)
     # المتبقي للفوترة = كمية الأمر − المفوتر، لا − المستلم: بضاعة
     # استُلمت بإذن ولم تُفوتر بعد كان «كمية − مستلم» صفرًا فلا تُفوتر
     # أبدًا (بند ٣/٤). تُحسب من بنود فواتير الشراء المرحّلة المرتبطة بالبند.
@@ -87,6 +95,11 @@ class PurchaseOrderLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFiel
             "product",
             "product_name",
             "quantity",
+            "unit",
+            "unit_name",
+            "base_unit",
+            "base_unit_name",
+            "unit_factor",
             "received_quantity",
             "invoiced_quantity",
             "uninvoiced_quantity",
@@ -98,29 +111,54 @@ class PurchaseOrderLineSerializer(NonNegativeLineMixin, CompanyScopedRelatedFiel
             "received_quantity",
             "invoiced_quantity",
             "uninvoiced_quantity",
+            "unit_factor",
             "line_total",
         ]
         # التكلفة اختيارية: تُحلّ من قائمة أسعار الشراء عند الإنشاء.
         extra_kwargs = {"unit_cost": {"required": False}}
 
+    def validate(self, attrs):
+        """الوحدة تُتحقق مرة واحدة هنا: وحدة غير معرَّفة على الصنف تُرفض
+        برسالة عربية، والمعامل يُحسب في الخادم لا يُقبل من الواجهة."""
+        attrs = super().validate(attrs)
+        product = attrs.get("product", getattr(self.instance, "product", None))
+        unit = attrs.get("unit", getattr(self.instance, "unit", None))
+        if product is not None:
+            try:
+                unit_obj, factor = resolve_line_unit(product, unit)
+            except ValueError as exc:
+                raise serializers.ValidationError({"unit": str(exc)}) from None
+            if unit_obj is not None:
+                attrs["unit_factor"] = factor
+        return attrs
+
     @staticmethod
-    def _invoiced(obj):
-        """المفوتر تراكميًا من بنود فواتير الشراء المرحّلة المرتبطة بالبند."""
+    def _invoiced_base(obj):
+        """المفوتر تراكميًا **بالوحدة الأساسية** من فواتير الشراء المرحّلة.
+
+        بنود الفواتير قد تكون بوحدات مختلفة (كرتونة/قطعة)، فالجمع يكون على
+        `base_quantity()` ثم يُردّ لوحدة البند — جمع الكميات الخام كان يخلط
+        الوحدات فيظهر المفوتر ١٢٠ على أمر بـ١٠ كراتين.
+        """
         annotated = getattr(obj, "invoiced_total", None)
         if annotated is not None:
             return Decimal(annotated)
         # invoice_lines محمّلة مسبقًا في شاشة الأوامر (Prefetch)، وإلا
         # استعلام واحد لهذا البند.
         return sum(
-            (line.quantity for line in obj.invoice_lines.all() if line.invoice.status == PurchaseInvoice.Status.POSTED),
+            (
+                line.base_quantity()
+                for line in obj.invoice_lines.all()
+                if line.invoice.status == PurchaseInvoice.Status.POSTED
+            ),
             Decimal("0"),
         )
 
     def get_invoiced_quantity(self, obj):
-        return self._invoiced(obj)
+        return obj.to_order_unit(self._invoiced_base(obj))
 
     def get_uninvoiced_quantity(self, obj):
-        return Decimal(obj.quantity) - self._invoiced(obj)
+        return Decimal(obj.quantity) - self.get_invoiced_quantity(obj)
 
 
 class PurchaseOrderSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -227,6 +265,8 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
 
     product_name = serializers.CharField(source="product.name", read_only=True)
     tax_code_name = serializers.CharField(source="tax_code.name", read_only=True)
+    # وحدة الإدخال ومعاملها (يُحسب في الخادم ويُحفظ لقطةً على السطر).
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.0001"))
     unit_cost = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"))
 
@@ -239,6 +279,9 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "purchase_order_line",
             "goods_receipt_line",
             "quantity",
+            "unit",
+            "unit_name",
+            "unit_factor",
             "unit_cost",
             "tax_rate",
             "tax_code",
@@ -248,7 +291,7 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "expiry_date",
             "serial_numbers",
         ]
-        read_only_fields = ["line_total"]
+        read_only_fields = ["line_total", "unit_factor"]
 
     def validate_purchase_order_line(self, pol):
         company = self._company()
@@ -267,15 +310,24 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
         # اختيار كود ضريبي يملأ النسبة المخزنة على البند إن لم تُرسل
         # نسبة صريحة — النسبة الصريحة دائمًا تتغلب، والمخزنة بعدها
         # مصدر الحقيقة للتقارير والإقرار.
-        if data.get("tax_code") and "tax_rate" not in data:
+        if data.get("tax_code"):
             from tax.models import TaxCode
+            from tax.services import assert_tax_rate_matches_code
 
             try:
                 code = TaxCode.objects.get(pk=data["tax_code"])
             except (TaxCode.DoesNotExist, ValueError, TypeError):
                 pass  # يرفضه تحقق حقل tax_code نفسه برسالة واضحة.
             else:
-                data["tax_rate"] = str(code.rate)
+                # نسبة صريحة تخالف نسبة الكود = تصنيف مغلوط (كود «معفاة»
+                # بنسبة 14% كان يُرحّل ضريبة تحت تصنيف معفاة). النسبة
+                # تُؤخذ من الكود أو يُحذف الكود.
+                try:
+                    assert_tax_rate_matches_code(code, data.get("tax_rate"))
+                except ValueError as exc:
+                    raise serializers.ValidationError({"tax_rate": str(exc)}) from None
+                if "tax_rate" not in data:
+                    data["tax_rate"] = str(code.rate)
         return super().to_internal_value(data)
 
     def validate(self, attrs):
@@ -287,6 +339,14 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
         error = line_tax_rate_error(attrs.get("tax_rate"))
         if error:
             raise serializers.ValidationError({"tax_rate": error})
+        # وحدة السطر ومعاملها من وحدات الصنف نفسها — لا رقم من الواجهة.
+        if "unit" in attrs or self.instance is None:
+            product = attrs.get("product", getattr(self.instance, "product", None))
+            try:
+                unit_obj, factor = resolve_line_unit(product, attrs.get("unit"))
+            except ValueError as exc:
+                raise serializers.ValidationError({"unit": str(exc)}) from exc
+            attrs["unit"] = unit_obj
         return attrs
 
 
@@ -302,8 +362,10 @@ def _line_duplicate_signature(line):
     batch = ""
     if getattr(product, "tracking_mode", None) == "BATCH":
         batch = (line.get("batch_number") or "").strip()
+    unit = line.get("unit")
     return (
         getattr(product, "pk", product),
+        getattr(unit, "pk", unit),
         Decimal(str(line.get("unit_cost") or 0)),
         Decimal(str(line.get("tax_rate") or 0)),
         batch,
@@ -311,7 +373,9 @@ def _line_duplicate_signature(line):
 
 
 class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
-    number = serializers.SerializerMethodField()
+    # خانة الرقم: تُقرأ معروضةً وتُكتب يدويًا (رقم يكتبه المستخدم بنفسه،
+    # بصلاحية الترحيل، ويُفحص تكراره عند الترحيل).
+    number = DocumentNumberField()
     lines = PurchaseInvoiceLineSerializer(
         many=True, allow_empty=False, error_messages={"empty": "فاتورة الشراء تحتاج بندًا واحدًا على الأقل."}
     )
@@ -321,10 +385,22 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
     # حالة السداد — محسوبة للعرض فقط (تخصيص مدفوعات المورّد FIFO)؛
     # انظر purchasing/services.py::purchase_invoice_payment_map.
     goods_receipt_number = serializers.CharField(source="goods_receipt.number", read_only=True)
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
     payment_status = serializers.SerializerMethodField()
     paid_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
     excess_amount = serializers.SerializerMethodField()
+
+    def validate_wht_rate(self, value):
+        """نسبة خصم المنبع 0–100 برسالة على الحقل نفسه.
+
+        بلا الفحص: −٣٪ تُرحّل صفرًا بصمت و١٥٠٪ تُرجع خطأ قيد غير متوازن
+        لا يدل على السبب. القاعدة نفسها في الموديل وقيد قاعدة البيانات.
+        """
+        rate = Decimal(str(value or "0"))
+        if rate < 0 or rate > 100:
+            raise serializers.ValidationError("نسبة خصم المنبع بين 0 و 100.")
+        return value
 
     class Meta:
         model = PurchaseInvoice
@@ -338,11 +414,15 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "purchase_order",
             "goods_receipt",
             "goods_receipt_number",
+            "warehouse",
+            "warehouse_name",
             "number",
             "invoice_date",
             "due_date",
             "status",
             "subtotal",
+            "discount_amount",
+            "discount_amount_fc",
             "tax_total",
             "total",
             "currency",
@@ -409,20 +489,37 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             from core.permissions import company_from_request
 
             company = company_from_request(self.context["request"])
+        if "number" in attrs and company is not None:
+            self._validate_manual_number(attrs, company)
         # مورّد موقوف لا يُشترى منه (بند محتمل من مراجعة 15 ديسمبر).
         supplier_obj = attrs.get("supplier", getattr(self.instance, "supplier", None))
         if supplier_obj is not None and not supplier_obj.is_active:
             raise serializers.ValidationError(
                 {"supplier": f"المورّد {supplier_obj.name} موقوف — لا تُسجَّل له فاتورة شراء."}
             )
+        # مخزن الاستلام (MH-007): من شركة الفاتورة وفرعها، ونشط. الحكم
+        # النهائي عند الترحيل (post_purchase_invoice) حتى لا تمر مسودة
+        # قديمة بمخزن فُصل عن الفرع بعد حفظها.
+        warehouse_obj = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
+        if warehouse_obj is not None:
+            branch_obj = attrs.get("branch", getattr(self.instance, "branch", None))
+            if company is not None and warehouse_obj.company_id != company.pk:
+                raise serializers.ValidationError({"warehouse": "مخزن الاستلام لا يتبع شركة الفاتورة."})
+            if branch_obj is not None and warehouse_obj.branch_id != branch_obj.pk:
+                raise serializers.ValidationError({"warehouse": "مخزن الاستلام لا يتبع فرع الفاتورة."})
+            if not warehouse_obj.is_active:
+                raise serializers.ValidationError({"warehouse": "مخزن الاستلام غير نشط."})
+            grn_obj = attrs.get("goods_receipt", getattr(self.instance, "goods_receipt", None))
+            if grn_obj is not None and grn_obj.warehouse_id != warehouse_obj.pk:
+                raise serializers.ValidationError(
+                    {"warehouse": "مخزن الاستلام لا يطابق مخزن إذن الاستلام المرتبط بالفاتورة."}
+                )
         if company is not None:
             invoice_date = attrs.get("invoice_date")
             if invoice_date is None and self.instance is not None:
                 invoice_date = self.instance.invoice_date
             if invoice_date is None:
-                from django.utils import timezone
-
-                invoice_date = timezone.localdate()
+                invoice_date = clock_today()
             for line in attrs.get("lines", []):
                 # PP-02: بنود الأمر/الإذن لا تحمل company مباشرة
                 # فيتخطاها تضييق الحقول المرجعية — تُفحص عبر رأسها.
@@ -451,6 +548,37 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             seen_lines[signature] = index
         return attrs
 
+    def _validate_manual_number(self, attrs, company):
+        """رقم فاتورة الشراء اليدوي: بصلاحية الترحيل، وعلى مسودة، وبلا تكرار.
+
+        الكتابة اليدوية ليست صلاحية جديدة: من يملك ترحيل فواتير الشراء يكتب
+        الرقم، وغيره تُرفض كتابته برسالة صريحة. الفحص هنا مبكر، والحكم النهائي
+        في claim_manual_number عند الترحيل.
+        """
+        manual = (attrs.get("number") or "").strip()
+        attrs["number"] = manual
+        if not manual:
+            return
+        request = self.context.get("request")
+        if not user_has_permission_in_request(request, company, "purchasing", "post"):
+            raise serializers.ValidationError(
+                {"number": "كتابة رقم فاتورة الشراء يدويًا تحتاج صلاحية ترحيل فواتير الشراء."}
+            )
+        if self.instance is not None and self.instance.status != PurchaseInvoice.Status.DRAFT:
+            raise serializers.ValidationError(
+                {"number": "رقم فاتورة شراء صادرة من الترحيل لا يُعدَّل — اعكسها وأصدر غيرها."}
+            )
+        problem = manual_number_problem("PI", manual, "فاتورة الشراء")
+        if problem is not None:
+            raise serializers.ValidationError({"number": problem})
+        if number_in_use(PurchaseInvoice, company.pk, manual, exclude_pk=getattr(self.instance, "pk", None)):
+            raise serializers.ValidationError({"number": manual_number_error("فاتورة الشراء", manual)})
+
+    def validate_discount_amount(self, value):
+        if value is not None and Decimal(str(value)) < 0:
+            raise serializers.ValidationError("خصم المورّد لا يكون سالبًا.")
+        return value
+
     def create(self, validated_data):
         _check_purchase_policy(validated_data["company"], validated_data.get("branch"), validated_data.get("supplier"))
         lines_data = validated_data.pop("lines")
@@ -471,7 +599,7 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 _, rate = resolve_rate_for_invoice(
                     validated_data["company"],
                     currency,
-                    validated_data.get("invoice_date", timezone.localdate()),
+                    validated_data.get("invoice_date", clock_today()),
                     validated_data.get("exchange_rate"),
                 )
             except ValueError as exc:
@@ -485,10 +613,15 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             line.save()
         from .services import apply_invoice_currency_totals
 
-        apply_invoice_currency_totals(invoice)
+        try:
+            apply_invoice_currency_totals(invoice)
+        except ValueError as exc:
+            raise serializers.ValidationError({"discount_amount": str(exc)})
         invoice.save(
             update_fields=[
                 "subtotal",
+                "discount_amount",
+                "discount_amount_fc",
                 "tax_total",
                 "total",
                 "subtotal_fc",
@@ -536,9 +669,30 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
                 line.save()
         from .services import apply_invoice_currency_totals
 
-        apply_invoice_currency_totals(instance)
+        try:
+            apply_invoice_currency_totals(instance)
+        except ValueError as exc:
+            raise serializers.ValidationError({"discount_amount": str(exc)})
         instance.save()
         return instance
+
+
+class PurchaseInvoiceDetailSerializer(PurchaseInvoiceSerializer):
+    """فاتورة الشراء بصفحة التفاصيل: بماذا سُدِّدت (شيك صادر / دفعة مورّد).
+
+    allocations سطر لكل سداد فعّال برقمه وتاريخه ومبلغه — الشاشة تعرضه
+    كرابط، والمتبقي هو الفرق عن إجمالي الفاتورة.
+    """
+
+    allocations = serializers.SerializerMethodField()
+
+    class Meta(PurchaseInvoiceSerializer.Meta):
+        fields = [*PurchaseInvoiceSerializer.Meta.fields, "allocations"]
+
+    def get_allocations(self, obj):
+        from .services import purchase_invoice_settlements
+
+        return purchase_invoice_settlements(obj)
 
 
 class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -546,6 +700,7 @@ class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     company_lookups = {"invoice_line": "invoice"}
 
     product_name = serializers.CharField(source="product.name", read_only=True)
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
 
     class Meta:
         model = PurchaseReturnLine
@@ -555,6 +710,9 @@ class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "product_name",
             "invoice_line",
             "quantity",
+            "unit",
+            "unit_name",
+            "unit_factor",
             "unit_cost",
             "tax_rate",
             "line_total",
@@ -562,7 +720,17 @@ class PurchaseReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "batch",
             "serial_numbers",
         ]
-        read_only_fields = ["line_total", "removed_cost"]
+        read_only_fields = ["line_total", "removed_cost", "unit_factor"]
+
+    def validate(self, attrs):
+        if "unit" in attrs or self.instance is None:
+            product = attrs.get("product", getattr(self.instance, "product", None))
+            try:
+                unit_obj, factor = resolve_line_unit(product, attrs.get("unit"))
+            except ValueError as exc:
+                raise serializers.ValidationError({"unit": str(exc)}) from exc
+            attrs["unit"] = unit_obj
+        return attrs
 
 
 class PurchaseReturnSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -720,9 +888,13 @@ class SupplierPaymentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         write_only=True,
         required=False,
     )
+    # توزيع يدوي: الباقي غير الموزَّع يبقى على حساب المورّد بدل FIFO تلقائي.
+    manual_allocations = serializers.BooleanField(write_only=True, required=False, default=False)
     # مسودة بلا حركة خزينة/قيد حتى يُعتمد طلب الاعتماد المالي عليها،
     # ثم تُرحَّل بإجراء post. غيابه = السلوك القائم (ترحيل فوري).
     draft = serializers.BooleanField(write_only=True, required=False, default=False)
+    # قيد الدفعة هو قيد حركة الخزينة التي أنشأتها؛ رقمه للعرض والربط فقط.
+    journal_number = serializers.SerializerMethodField()
 
     class Meta:
         model = SupplierPayment
@@ -738,6 +910,7 @@ class SupplierPaymentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "treasury_transaction",
             "status",
             "reversal_entry",
+            "journal_number",
             "number",
             "payment_date",
             "amount",
@@ -745,10 +918,23 @@ class SupplierPaymentSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "created_at",
             "allocations",
             "allocations_input",
+            "manual_allocations",
             "draft",
         ]
-        read_only_fields = ["company", "number", "treasury_transaction", "status", "reversal_entry", "created_at"]
+        read_only_fields = [
+            "company",
+            "number",
+            "treasury_transaction",
+            "status",
+            "reversal_entry",
+            "journal_number",
+            "created_at",
+        ]
         extra_kwargs = {"branch": {"required": False}}
+
+    def get_journal_number(self, obj):
+        entry = getattr(getattr(obj, "treasury_transaction", None), "journal_entry", None)
+        return getattr(entry, "number", None)
 
     def validate(self, attrs):
         # عزل الفروع: تخصيص الدفعة لا يعبر إلى فاتورة فرع آخر،
@@ -955,6 +1141,16 @@ class GoodsReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
 
     product_name = serializers.CharField(source="product.name", read_only=True)
     uninvoiced_quantity = serializers.DecimalField(max_digits=14, decimal_places=3, read_only=True)
+    # وحدة الاستلام: قد تخالف وحدة أمر الشراء (استلام بالقطعة على أمر بالكرتونة).
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
+    # الوحدة الأساسية وتكلفتها: شاشة الفاتورة تُفوتر المتبقي (بالأساس) بها
+    # وبسعرها، فلا تُطبَّق تكلفة وحدة الاستلام على كمية أساسية.
+    base_unit = serializers.IntegerField(source="product.base_unit_id", read_only=True)
+    base_unit_name = serializers.CharField(source="product.base_unit.name", read_only=True)
+    base_unit_cost = serializers.SerializerMethodField()
+
+    def get_base_unit_cost(self, obj):
+        return obj.base_unit_cost()
 
     class Meta:
         model = GoodsReceiptLine
@@ -964,16 +1160,41 @@ class GoodsReceiptLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "product",
             "product_name",
             "received_quantity",
+            "unit",
+            "unit_name",
+            "unit_factor",
             "unit_cost",
+            "base_unit",
+            "base_unit_name",
+            "base_unit_cost",
             "invoiced_quantity",
             "uninvoiced_quantity",
             "batch_number",
             "expiry_date",
             "serial_numbers",
         ]
-        read_only_fields = ["invoiced_quantity", "uninvoiced_quantity"]
+        read_only_fields = ["invoiced_quantity", "uninvoiced_quantity", "unit_factor"]
         # المنتج والتكلفة يُشتقان من بند أمر الشراء إن لم يُرسلا.
         extra_kwargs = {"product": {"required": False}, "unit_cost": {"required": False}}
+
+    def validate(self, attrs):
+        """الوحدة: تُورَّث من بند أمر الشراء إن لم تُرسل، والمعامل يُحسب هنا."""
+        attrs = super().validate(attrs)
+        pol = attrs.get("purchase_order_line", getattr(self.instance, "purchase_order_line", None))
+        product = attrs.get("product") or (pol.product if pol is not None else getattr(self.instance, "product", None))
+        unit = attrs.get("unit", getattr(self.instance, "unit", None))
+        if unit is None and pol is not None:
+            unit = pol.unit
+            if unit is not None:
+                attrs["unit"] = unit
+        if product is not None:
+            try:
+                unit_obj, factor = resolve_line_unit(product, unit)
+            except ValueError as exc:
+                raise serializers.ValidationError({"unit": str(exc)}) from None
+            if unit_obj is not None:
+                attrs["unit_factor"] = factor
+        return attrs
 
 
 class GoodsReceiptNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -1044,7 +1265,22 @@ class GoodsReceiptNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFields
             pol = line_data["purchase_order_line"]
             line_data.setdefault("product", pol.product)
             if line_data.get("unit_cost") is None:
-                line_data["unit_cost"] = pol.unit_cost
+                # التكلفة الافتراضية تكلفة بند الأمر **بوحدة الاستلام**: أمر
+                # بـ١٠٠ للكرتونة يُستلم بالقطعة = ١٠٠ ÷ ١٢ = ٨٫٣٣ للقطعة.
+                # أخذ ١٠٠ كما هي على ١٢٠ قطعة كان يقيمة المخزون ١٢٠٠٠ بدل ١٠٠٠.
+                unit = line_data.get("unit") or pol.unit
+                factor = line_data.get("unit_factor")
+                if factor is None:
+                    try:
+                        _, factor = resolve_line_unit(pol.product, unit)
+                    except ValueError:
+                        factor = Decimal("1")
+                po_factor = pol.resolve_unit_factor() or Decimal("1")
+                # تكلفة الأساس بدقة ٦ منازل تُحفظ لقطةً، وسعر وحدة الاستلام
+                # للعرض/الطباعة فقط — القيمة تُقرَّب على إجمالي الاستلام.
+                base_cost = pol.unit_cost / po_factor
+                line_data["base_cost"] = base_cost.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+                line_data["unit_cost"] = (base_cost * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             GoodsReceiptLine.objects.create(goods_receipt=grn, **line_data)
 
     @transaction.atomic
@@ -1117,6 +1353,7 @@ class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     consumptions = SupplierAdvanceConsumptionSerializer(many=True, read_only=True)
     ledger_account_code = serializers.SerializerMethodField()
     ledger_account_name = serializers.SerializerMethodField()
+    idempotency_key = serializers.CharField(max_length=64, required=False, allow_blank=True, default="")
 
     class Meta:
         model = SupplierAdvance
@@ -1142,6 +1379,7 @@ class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "notes",
             "created_at",
             "consumptions",
+            "idempotency_key",
         ]
         read_only_fields = [
             "company",
@@ -1175,6 +1413,7 @@ class SupplierAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             notes=validated_data.get("notes", ""),
             user=self.context["request"].user,
             ledger_account=validated_data.get("ledger_account"),
+            idempotency_key=validated_data.get("idempotency_key") or "",
         )
 
 

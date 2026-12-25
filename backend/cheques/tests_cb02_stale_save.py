@@ -16,7 +16,6 @@ from accounting.models import ChartOfAccount
 from accounting.services import get_account
 from modules.tests import make_company
 from partners.models import Customer
-from retail.models import CustomerReceipt
 from treasury.models import TreasuryAccount
 
 from .models import Cheque
@@ -64,6 +63,7 @@ class StaleSaveTests(TestCase):
         return create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name="بنك مصر",
             amount=Decimal("100"),
@@ -92,9 +92,11 @@ class StaleSaveTests(TestCase):
         self.assertEqual(res.status_code, 400)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
-        self.assertIsNotNone(cheque.clearance_receipt_id)
+        # بند ٣٢: تحصيل الشيك الوارد المؤجل قيد خزينة مباشر (مدين البنك /
+        # دائن أوراق قبض) بلا إيصال عميل — الذمة سُدّدت عند الاستلام.
+        self.assertIsNone(cheque.clearance_receipt_id)
+        self.assertIsNotNone(cheque.journal_entry_id)
         self.assertEqual(TreasuryAccount.objects.get(pk=self.bank.pk).current_balance, before)
-        self.assertEqual(CustomerReceipt.objects.filter(company=self.company, customer=self.customer).count(), 1)
 
     def test_second_collection_after_stale_save_is_rejected(self):
         cheque = self._cheque()
@@ -107,7 +109,7 @@ class StaleSaveTests(TestCase):
         self.assertEqual(res.status_code, 400)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
-        self.assertEqual(CustomerReceipt.objects.filter(company=self.company, customer=self.customer).count(), 1)
+        self.assertIsNone(cheque.clearance_receipt_id)
 
     def test_pending_cheque_edits_still_pass(self):
         cheque = self._cheque(number="CH-CB2-PENDING", due_in_days=30)
@@ -117,7 +119,6 @@ class StaleSaveTests(TestCase):
                 "bank_name": "بنك القاهرة",
                 "notes": "ملاحظة معدّلة",
                 "related_invoice_number": "INV-9",
-                "treasury_account": self.other_bank.pk,
             },
             format="json",
         )
@@ -126,7 +127,16 @@ class StaleSaveTests(TestCase):
         self.assertEqual(cheque.bank_name, "بنك القاهرة")
         self.assertEqual(cheque.notes, "ملاحظة معدّلة")
         self.assertEqual(cheque.related_invoice_number, "INV-9")
-        self.assertEqual(cheque.treasury_account_id, self.other_bank.pk)
+        # حساب الخزينة شرط من شروط الشيك المؤجل المرحَّل: تغييره بعد
+        # الترحيل مرفوض ولا يمسّ الحساب الأصلي.
+        res = self.client.patch(
+            self._url(cheque),
+            {"treasury_account": self.other_bank.pk},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400, res.content)
+        cheque.refresh_from_db()
+        self.assertEqual(cheque.treasury_account_id, self.bank.pk)
         # الحالة ليست حقلًا قابلًا للتعديل من الطلب: كانت تُسقَط بصمت،
         # والآن المسلسل يرفضها صراحةً (لا قبول صامت لمدخل لا يُحفظ).
         self.assertEqual(cheque.status, Cheque.Status.PENDING)

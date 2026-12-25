@@ -24,6 +24,7 @@ BACKUP_ENCRYPTION_KEY_PREVIOUS (يفصل بينها فاصلة) فتبقى ال�
 
 import base64
 import binascii
+import logging
 import hashlib
 import hmac
 import os
@@ -36,6 +37,8 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from django.conf import settings
+
+logger = logging.getLogger(__name__)
 
 MAGIC = b"ERPBKENC"
 VERSION = 1
@@ -155,8 +158,12 @@ def load_keys():
     text = (getattr(settings, "BACKUP_ENCRYPTION_KEY", "") or "").strip()
     key_file = (getattr(settings, "BACKUP_ENCRYPTION_KEY_FILE", "") or "").strip()
     if not text and key_file:
+        # المفتاح القديم داخل مجلد النسخ: يُنقل مرة واحدة إلى مكانه الجديد،
+        # وأي مسار مخصص جوّه مجلد النسخ يُرفض بصراحة (بند ١٢٩).
+        key_path = _relocate_legacy_configured_key(Path(key_file))
+        assert_key_outside_backups(key_path)
         try:
-            text = Path(key_file).read_text(encoding="utf-8").strip()
+            text = key_path.read_text(encoding="utf-8").strip()
         except OSError:
             raise BackupCryptoError("تعذّرت قراءة ملف مفتاح النسخ الاحتياطي (BACKUP_ENCRYPTION_KEY_FILE).")
     if not text:
@@ -178,12 +185,155 @@ def load_keys():
     return current, keys
 
 
+# مجلد مفاتيح مستقل عن مجلد النسخ (بند ١٢٩): المفتاح جوّه مجلد النسخ يعني
+# أن أي نسخة من المجلد — أو أي مشترك على الشبكة — تاخد النسخ المشفّرة
+# ومفتاحها مع بعض، فيسقط التشفير كله بلا أي خطأ ظاهر.
+KEY_DIR_NAME = "keys"
+KEY_FILE_NAME = "backup_encryption.key"
+# المسار القديم (داخل مجلد النسخ) — يُنقل تلقائيًا مرة واحدة عند أول استخدام.
+LEGACY_KEY_RELATIVE = ("backups", "backup_encryption.key")
+
+
+def backup_dirs():
+    """مجلدات النسخ الفعلية: الافتراضي وBACKUP_DIR وجذر الوجهة الثانية.
+
+    الوجهة الثانية تحمل نسخًا مشفّرة أيضًا (بند ٤١): مفتاح داخل جذرها
+    يسافر مع أي نسخ للمجلد كما يسافر من مجلد النسخ الأساسي تمامًا.
+    """
+    base = Path(getattr(settings, "BASE_DIR", ".") or ".")
+    dirs = {(base / "backups")}
+    for setting in ("BACKUP_DIR", "BACKUP_SECONDARY_ROOT"):
+        configured = str(getattr(settings, setting, "") or "").strip()
+        if configured:
+            dirs.add(Path(configured))
+    resolved = set()
+    for directory in dirs:
+        try:
+            resolved.add(directory.resolve())
+        except OSError:
+            continue
+    return resolved
+
+
+def assert_key_outside_backups(path):
+    """يرفض مفتاحًا داخل مجلد النسخ — التشفير مع مفتاحه في مكان واحد لا يشفّر."""
+    target = Path(path)
+    try:
+        resolved = target.resolve()
+    except OSError:
+        return target
+    for directory in backup_dirs():
+        if resolved == directory or directory in resolved.parents:
+            raise BackupCryptoError(
+                f"ملف مفتاح النسخ داخل مجلد النسخ نفسه ({target}) — أي نسخة من المجلد تحمل المفتاح "
+                "مع النسخ المشفّرة، والتشفير بلا معنى. انقل المفتاح خارج مجلد النسخ وحدّث "
+                "BACKUP_ENCRYPTION_KEY_FILE."
+            )
+    return target
+
+
 def key_file_path():
-    """مسار ملف المفتاح: BACKUP_ENCRYPTION_KEY_FILE أو backups/backup_encryption.key."""
+    """مسار ملف المفتاح: BACKUP_ENCRYPTION_KEY_FILE أو keys/backup_encryption.key."""
     configured = (getattr(settings, "BACKUP_ENCRYPTION_KEY_FILE", "") or "").strip()
     if configured:
         return Path(configured)
-    return Path(getattr(settings, "BASE_DIR", ".") or ".") / "backups" / "backup_encryption.key"
+    base = Path(getattr(settings, "BASE_DIR", ".") or ".")
+    return base / KEY_DIR_NAME / KEY_FILE_NAME
+
+
+def _relocate_legacy_configured_key(configured_path):
+    """مسار مفتاح مضبوط في .env يشير للمكان القديم داخل مجلد النسخ → يُنقل.
+
+    `record_key_file_in_env` كان يكتب المسار القديم في .env، فكل تثبيت قائم
+    يحمله صريحًا. النقل مرة واحدة يحفظ قابلية فك النسخ القديمة (نفس المفتاح)
+    ويخرج به من مجلد النسخ.
+    """
+    base = Path(getattr(settings, "BASE_DIR", ".") or ".")
+    legacy = base.joinpath(*LEGACY_KEY_RELATIVE)
+    try:
+        if Path(configured_path).resolve() != legacy.resolve():
+            return Path(configured_path)
+    except OSError:
+        return Path(configured_path)
+    moved = migrate_legacy_key_file(force=True)
+    return moved or key_file_path()
+
+
+def migrate_legacy_key_file(*, force=False):
+    """ينقل المفتاح القديم من مجلد النسخ إلى مكانه الجديد (مرة واحدة).
+
+    الترقية لا تكسر التثبيتات القائمة: المفتاح نفسه ينتقل كما هو (فيبقى
+    فك النسخ القديمة ممكنًا)، ويُسجَّل مساره الجديد في .env.
+    """
+    if not force and (getattr(settings, "BACKUP_ENCRYPTION_KEY_FILE", "") or "").strip():
+        return None
+    base = Path(getattr(settings, "BASE_DIR", ".") or ".")
+    legacy = base.joinpath(*LEGACY_KEY_RELATIVE)
+    # المكان الجديد الافتراضي بغض النظر عن المسار المضبوط (هو نفسه القديم هنا).
+    target = base / KEY_DIR_NAME / KEY_FILE_NAME
+    if not legacy.is_file():
+        return None
+    if target.exists():
+        try:
+            legacy_text = legacy.read_text(encoding="utf-8").strip()
+            same = target.read_text(encoding="utf-8").strip() == legacy_text
+        except OSError:
+            # تعذّرت القراءة: لا حذف ولا نقل على عمى — يبقى ويُحذَّر.
+            logger.warning("تعذّرت قراءة مفتاح النسخ القديم داخل مجلد النسخ: %s", legacy)
+            return None
+        if same:
+            # نسخة مكررة من المفتاح نفسه داخل مجلد النسخ: حذفها لا يفقد
+            # شيئًا، وبقاؤها يعني أن نسخ المجلد يحمل المفتاح مع النسخ.
+            try:
+                legacy.unlink()
+            except OSError:
+                logger.warning("تعذّر حذف نسخة المفتاح المكررة داخل مجلد النسخ: %s", legacy)
+            return None
+        # مفتاحان مختلفان (بند ٤١): القديم لا يبقى داخل مجلد النسخ
+        # بتحذير سجل فقط — يُنقل لمجلد المفاتيح باسم مميّز ببصمته،
+        # فيبقى متاحًا لضبط BACKUP_ENCRYPTION_KEY_PREVIOUS بلا أن
+        # يسافر مع أي نسخ لمجلد النسخ.
+        import hashlib
+
+        digest = hashlib.sha256(legacy_text.encode("utf-8")).hexdigest()[:8]
+        preserved = target.parent / f"backup_encryption.legacy-{digest}.key"
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            suffix = 0
+            while preserved.exists() and preserved.read_text(encoding="utf-8").strip() != legacy_text:
+                # اسم محجوز بمفتاح مختلف آخر: لا كتابة فوقه أبدًا.
+                suffix += 1
+                preserved = target.parent / f"backup_encryption.legacy-{digest}-{os.getpid()}-{suffix}.key"
+            os.replace(legacy, preserved)
+            try:
+                os.chmod(preserved, 0o600)
+            except OSError:
+                pass
+        except OSError:
+            logger.warning(
+                "مفتاحا نسخ مختلفان وتعذّر نقل القديم من مجلد النسخ: %s. انقله يدويًا خارج مجلد النسخ فورًا.",
+                legacy,
+            )
+            return None
+        logger.warning(
+            "مفتاحا نسخ مختلفان: %s (الجديد) والقديم نُقل إلى %s خارج مجلد النسخ. "
+            "الترقية تستخدم الجديد، والنسخ المشفّرة بالقديم لن تُفك إلا بضبط "
+            "BACKUP_ENCRYPTION_KEY_PREVIOUS بمحتوى الملف المنقول.",
+            target,
+            preserved,
+        )
+        return None
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(target.parent, 0o700)
+    except OSError:
+        pass
+    os.replace(legacy, target)
+    try:
+        record_key_file_in_env(target)
+    except OSError:
+        pass
+    return target
 
 
 def generate_key_text():
@@ -206,7 +356,18 @@ def ensure_backup_key(*, path=None, env_path=None):
         # مفتاح البيئة هو الذي يقرأه البرنامج فعلًا، فوجود ملف آخر لا يعني مفتاحًا آخر.
         _decode_key(from_env, "BACKUP_ENCRYPTION_KEY")
         return from_env, False
-    target = Path(path) if path else key_file_path()
+    if path is not None:
+        target = Path(path)
+    else:
+        # نفس مسار load_keys: التثبيت القائم يحمل المسار القديم صريحًا في .env،
+        # فلازم يُنقل هنا كمان — وإلا أول لمسة من هنا تفشل بخطأ بينما الترقية
+        # من load_keys تنجح (الترقية كانت تقف حسب مين لمس المفتاح الأول).
+        configured = str(getattr(settings, "BACKUP_ENCRYPTION_KEY_FILE", "") or "").strip()
+        if configured:
+            target = _relocate_legacy_configured_key(Path(configured))
+        else:
+            target = migrate_legacy_key_file() or key_file_path()
+    assert_key_outside_backups(target)
     if target.exists():
         existing = target.read_text(encoding="utf-8").strip()
         if existing:

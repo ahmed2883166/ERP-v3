@@ -33,7 +33,6 @@ from contracting.serializers import (
 from logistics.serializers import (
     DriverCustodySerializer,
     DriverSerializer,
-    InsuranceReleaseSerializer,
     OwnerAdvanceSerializer,
     OwnerClaimSerializer,
     ShipmentSerializer,
@@ -477,7 +476,6 @@ SCREENS = [
     ("logistics/index.tsx", ("apiPost", "/logistics/claims/"), OwnerClaimSerializer, frozenset()),
     ("logistics/index.tsx", ("apiPost", "/logistics/driver-custodies/"), DriverCustodySerializer, frozenset()),
     ("logistics/index.tsx", ("apiPost", "/logistics/owner-advances/"), OwnerAdvanceSerializer, frozenset()),
-    ("logistics/index.tsx", ("apiPost", "/logistics/insurance-releases/"), InsuranceReleaseSerializer, frozenset()),
     (
         "logistics/index.tsx",
         ("apiPost", "/logistics/invoice-adjustment-items/"),
@@ -490,6 +488,9 @@ SCREENS = [
         OwnerSettlementCreateSerializer,
         frozenset(),
     ),
+    # صرف التأمين/الادخار يُنشأ عبر InsuranceReleaseCreateSerializer وحده؛
+    # `as_draft` و`kind` حقول إنشاء بطبيعتها وليست في مسلسل القراءة، فلا
+    # تُضاف إليه لأجل الاختبار.
     (
         "logistics/index.tsx",
         ("apiPost", "/logistics/insurance-releases/"),
@@ -528,12 +529,25 @@ SCREENS = [
 # الاستثناء الصامت ممنوع: الاستثناء بلا سبب يُفشل الاختبار، والاستثناء الذي
 # صار حرفه للقراءة فقط (أو اختفى) يُفشل الاختبار أيضًا حتى يُحذف.
 NOT_SENT = {
+    ("contracting/Certificates.tsx", "SubcontractorCertificateSerializer"): {
+        "lines": (
+            "الشاشة ترسلها فعلًا لكن عبر spread شرطي (`...(hasLines ? { lines } : {})`)، "
+            "والمحلّل الساكن هنا يقرأ المفاتيح المباشرة فقط. البنود تُرسل مع الشهادة "
+            "لما يكون العقد مختارًا وفيه بنود."
+        ),
+    },
     ("Partners.tsx", "CustomerSerializer"): {
         "is_active": "تعطيل/تفعيل العميل إجراء مستقل في القائمة، لا خيار في فورم الإنشاء.",
     },
     ("Partners.tsx", "SupplierSerializer"): {
         "is_active": "تعطيل/تفعيل المورد إجراء مستقل في القائمة، لا خيار في فورم الإنشاء.",
         "confirm_duplicate_name": "يُرسل من نافذة تأكيد تحذير تكرار الاسم بعد رفض الخادم الأول، لا من الحفظ الأول.",
+    },
+    ("Adjustments.tsx", "StockAdjustmentSerializer"): {
+        "warehouse": (
+            "مخزن التسوية اختياري بقصد: بلا تحديد فالجرد على مستوى الفرع ويُوزَّع العجز "
+            "على مخازنه — وهي الحالة التي تبنيها الشاشة. تحديد مخزن واحد مسار API متقدم."
+        ),
     },
     ("Products.tsx", "ProductSerializer"): {
         "is_active": "تفعيل/تعطيل الصنف إجراء مستقل في القائمة.",
@@ -542,6 +556,11 @@ NOT_SENT = {
         "revenue_account": "يرثه الصنف من فئة المنتج ثم الحساب الافتراضي 4000؛ التجاوز لكل صنف إداري لا من شاشة المنتج.",
     },
     ("Invoices.tsx", "SalesInvoiceSerializer"): {
+        "manual_price_discount": (
+            "محسوب في الخادم من فرق سعر الكتالوج — لا يُدخله المستخدم: كتابته بيده تسمح "
+            "بتصفيره مع خصم حقيقي في السطور فيمرّ الخصم بلا اعتماد (الحقل يدخل سياسة الخصم). "
+            "غير محسوب حاليًا — بند مفتوح."
+        ),
         "discount_total": "محسوب من خصومات البنود في الخادم — إرساله يفتح باب تلاعب في الإجمالي.",
         "discount_total_fc": "محسوب بالعملة الأجنبية في الخادم مثل discount_total.",
         "exchange_rate": "يُحدَّد من سعر صرف تاريخ الفاتورة في الخادم، لا يُدخل يدويًا من الشاشة.",
@@ -560,6 +579,15 @@ NOT_SENT = {
     },
     ("PurchaseInvoices.tsx", "PurchaseInvoiceSerializer"): {
         "exchange_rate": "يُحدَّد من سعر صرف تاريخ الفاتورة في الخادم، لا يُدخل يدويًا من الشاشة.",
+        "discount_amount": (
+            "خصم المورّد على مستوى الفاتورة دخل الخادم أولًا (بند ٣، ٢٣ ديسمبر) "
+            "وحقله في الشاشة مرحلة تانية بقرار المالك: شاشة الفاتورة هتاخده في "
+            "نفس دفعة الشراء النقدي."
+        ),
+        "discount_amount_fc": (
+            "نظير الخصم بالعملة الأجنبية: يُشتق من discount_amount وسعر الصرف، "
+            "والشاشة مش بترسله زي amount_fc في باقي المستندات."
+        ),
     },
     ("PriceLists.tsx", "PriceListSerializer"): {
         "lines": "بنود القائمة تُضاف بعد حفظ الهيدر من صفحة القائمة نفسها (سعر وسريان لكل بند).",
@@ -579,8 +607,6 @@ NOT_SENT = {
     },
     ("Journals.tsx", "JournalEntrySerializer"): {
         "created_by": "المُنشئ يُسجَّل من المستخدم في الخادم.",
-        "currency": "القيد اليدوي بعملة الشركة؛ القيود بعملة أجنبية تأتي من مستنداتها.",
-        "exchange_rate": "سعر الصرف يأتي مع القيد الأجنبي من مستنده، لا يُدخل يدويًا.",
         "reversal_of": "يُملأ في القيد المعاكس الذي يولّده الخادم.",
         "source_type": "مصدر القيد يُسجَّل من المستند المُرحَّل، لا من شاشة القيد اليدوي.",
         "source_id": "رقم المصدر يُسجَّل من المستند المُرحَّل.",
@@ -619,6 +645,7 @@ NOT_SENT = {
     },
     ("logistics/trips.tsx", "TripExpenseSerializer"): {
         "notes": "ملاحظات المصروف تُضاف من صفحة الرحلة بعد تسجيل المصروف.",
+        "owner": "يُشتق في الخدمة من صاحب عربية الرحلة عند غيابه؛ الشاشة لا ترسله، والغياب يُسجّل بتحذير ظاهر بدل منع التسجيل.",
     },
     ("logistics/index.tsx", "WaybillSerializer"): {
         "delegate": "المندوب يُملأ عند إسناد البوليصة للسائق من شاشة الإسناد.",
@@ -640,14 +667,19 @@ NOT_SENT = {
     },
     ("logistics/index.tsx", "OwnerSettlementCreateSerializer"): {
         "notes": "ملاحظات التسوية تُضاف بعد إنشائها من صفحة التسوية.",
+        "allow_partial_deductions": (
+            "تأكيد الخصم الجزئي يُرسل كترويسة X-Confirm-Partial-Deductions من غلاف الطلب الموحّد "
+            "(frontend/src/api.ts — CONFIRM_HEADERS) بعد نافذة التأكيد التي تعرض بنود النقص، لا كحقل في الحمولة؛ "
+            "والخادم يقرأ الترويسة في _partial_deductions_allowed."
+        ),
+        "deduction_priority": (
+            "ترتيب الخصم الافتراضي في الخادم (مطالبات ← عهد ← دفعات) هو المعتمد، وشاشة التسوية لا تعرض اختيار "
+            "ترتيب؛ الترتيب الصريح متاح عبر الـAPI لمن يحتاجه."
+        ),
     },
     ("logistics/index.tsx", "InsuranceReleaseCreateSerializer"): {
         "branch": "الفرع يُشتق من مستخدم الإنشاء في الخادم (الخدمة تفرضه).",
         "notes": "ملاحظات الإفراج تُضاف بعد تسجيله من صفحة الإفراج.",
-    },
-    ("logistics/index.tsx", "InsuranceReleaseSerializer"): {
-        "branch": "الفرع يُشتق من مستخدم الإنشاء في الخادم.",
-        "notes": "ملاحظات الإفراج تُضاف من صفحة الإفراج بعد تسجيله.",
     },
     ("procurement/GoodsReceipts.tsx", "GoodsReceiptNoteSerializer"): {
         "received_by": "رابط مستخدم؛ الشاشة تسجّل الاسم الحر received_by_name.",
@@ -684,7 +716,23 @@ NOT_SENT = {
         "notes": "ملاحظات العرض تُضاف من صفحة عرض السعر بعد حفظه، لا من فورم الإضافة السريع.",
     },
     ("cheques/Cheques.tsx", "ChequeCreateSerializer"): {
-        "related_invoice_id": "ربط الشيك بالفاتورة يتم من إجراء التوريد/التحصيل، لا عند إنشاء الشيك.",
+        "related_invoice_id": "الفاتورة الأساسية تُشتق من أول سطر في خطة التوزيع، لا تُرسل منفصلة.",
+        "replaces": (
+            "الاستبدال إجراء مستقل على الشيك المرتد (POST /cheques/{id}/replace/) ينشئ الورقة البديلة، "
+            "لا حقل في فورم الشيك الجديد؛ الحقل يخدم تسجيل ورقة بديلة مباشرة عبر الـAPI."
+        ),
+        "related_invoice_number": "حقل قديم للعرض فقط (شيكات ما قبل التوزيع): الشاشة لا ترسله والخادم لا يكتب فيه جديدًا — التوزيع هو المصدر.",
+        "party_type": (
+            "نوع الطرف (عميل/مريض/شركة تأمين): شاشة الشيكات العامة تنشئ شيكات عملاء فقط، "
+            "وشيك المريض/التأمين يُسجَّل من مسار الشيك الطبي عبر الـAPI مع فاتورة الزيارة."
+        ),
+        "medical_invoice_id": "فاتورة الزيارة تُرسل مع الشيك الطبي من مسار الطبي، لا من شاشة الشيكات العامة.",
+        "currency": (
+            "عملة الشيك: الشاشة تسجّل الشيك بالعملة المحلية (المبلغ المحلي أساس القيود والتقارير)، "
+            "والشيك الأجنبي يُسجَّل عبر الـAPI بعملته وسعره."
+        ),
+        "exchange_rate": "سعر صرف الشيك الأجنبي يُرسل مع عملته عبر الـAPI؛ شاشة الشيكات لا تعرض عملات أجنبية بعد.",
+        "amount_fc": "المبلغ بعملة الشيك الأجنبي يُرسل مع العملة عبر الـAPI؛ الشاشة لا تعرض عملات أجنبية بعد.",
     },
 }
 

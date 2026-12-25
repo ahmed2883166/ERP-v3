@@ -34,6 +34,7 @@ from retail.serializers import SalesInvoiceSerializer
 from treasury.models import TreasuryAccount
 
 from .models import (
+    CustodyAdvanceRefund,
     City,
     CommissionType,
     Driver,
@@ -57,6 +58,7 @@ from .models import (
     WaybillExtraCharge,
 )
 from .serializers import (
+    CustodyAdvanceRefundSerializer,
     CitySerializer,
     CommissionTypeSerializer,
     DriverCustodySerializer,
@@ -81,12 +83,19 @@ from .serializers import (
     WaybillSerializer,
 )
 from .services import (
+    create_insurance_release_draft,
+    create_owner_advance_draft,
+    post_insurance_release,
+    post_owner_advance,
     approve_claim,
     create_invoice_from_waybills,
     create_owner_settlement,
     issue_driver_custody,
     issue_owner_advance,
     logistics_reports,
+    post_legacy_savings_reclassification,
+    preview_legacy_savings_reclassification,
+    shipper_collections_report,
     reject_claim,
     release_insurance,
     release_waybill_invoice,
@@ -94,16 +103,20 @@ from .services import (
     reverse_insurance_release,
     reverse_owner_advance,
     settle_owner_claim,
+    create_custody_advance_refund,
+    reverse_custody_advance_refund,
     reverse_owner_claim,
     reverse_owner_claim_settlement,
     reverse_owner_settlement,
     reverse_trip_expense,
+    reverse_waybill_delivery,
     transition_waybill,
     trip_expense_default_account,
     trip_profitability_report,
     waybill_profit_report,
     unbilled_revenue_report,
     vehicle_alerts,
+    owners_aging_report,
 )
 
 READ = ("logistics", "view")
@@ -114,6 +127,15 @@ POST = ("logistics", "post")
 REVERSE = ("logistics", "reverse")
 APPROVE = ("logistics", "approve")
 BASE = {"list": READ, "retrieve": READ, "create": CREATE, "update": EDIT, "partial_update": EDIT, "destroy": DELETE}
+
+
+def _explicit_confirmation(value) -> bool:
+    """تأكيد صريح فقط: 1/true/yes (بعد trim وتصغير الحروف).
+
+    أي قيمة أخرى — «false»، «0»، نص فارغ، أو غياب القيمة — تعني «لا تأكيد»،
+    فلا يتحول التأكيد إلى نقيضه بقيمة نصية غير فاضية.
+    """
+    return str(value or "").strip().lower() in {"1", "true", "yes"}
 
 
 def _err(fn):
@@ -384,6 +406,7 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
         "start_transit": EDIT,
         "deliver": POST,
         "cancel": EDIT,
+        "reverse_delivery": EDIT,
         "create_invoice": POST,
         "release_invoice": POST,
         "history": READ,
@@ -488,7 +511,12 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
                 actor=request.user,
                 delivery_date=_date(request.data.get("delivery_date"), "delivery_date"),
                 treasury_account=treasury_id,
-                confirm_negative_treasury=bool(request.data.get("confirm_negative_treasury")),
+                # لا نحوّلها إلى bool هنا: None تعني «اقرأ تأكيد الطلب» كما في
+                # بقية مسارات الصرف، وbool(None)=False كانت تلغي الترويسة (L-027).
+                confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+                confirm_negative_profit=_explicit_confirmation(
+                    request.data.get("confirm_negative_profit") or request.headers.get("X-Confirm-Negative-Profit")
+                ),
             )
         )
 
@@ -498,6 +526,20 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
         return self._response(
             transition_waybill(
                 self.get_object().pk, Waybill.Status.CANCELLED, company=self.get_company(), actor=request.user
+            )
+        )
+
+    @action(detail=True, methods=["post"], url_path="reverse-delivery")
+    @_err
+    def reverse_delivery(self, request, pk=None):
+        """T-04: عكس تسليم بوليصة سُلّمت بالخطأ — يعكس قيود التسليم ويعيدها «في الطريق»."""
+        return self._response(
+            reverse_waybill_delivery(
+                self.get_object().pk,
+                company=self.get_company(),
+                actor=request.user,
+                reason=request.data.get("reason"),
+                entry_date=_date(request.data.get("entry_date"), "entry_date"),
             )
         )
 
@@ -686,18 +728,23 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
             ).first()
             if treasury is None:
                 raise DRFValidationError({"treasury_account": "حساب الخزينة غير موجود أو غير نشط."})
-        settlement = settle_owner_claim(
-            claim.pk,
-            company=company,
-            method=request.data.get("method"),
-            amount=request.data.get("amount"),
-            settlement_date=request.data.get("settlement_date"),
-            treasury_account=treasury,
-            invoice=invoice,
-            write_off=bool(request.data.get("write_off")),
-            notes=request.data.get("notes") or "",
-            actor=request.user,
-        )
+        try:
+            settlement = settle_owner_claim(
+                claim.pk,
+                company=company,
+                method=request.data.get("method"),
+                amount=request.data.get("amount"),
+                settlement_date=request.data.get("settlement_date"),
+                treasury_account=treasury,
+                invoice=invoice,
+                write_off=bool(request.data.get("write_off")),
+                notes=request.data.get("notes") or "",
+                actor=request.user,
+            )
+        except PermissionDenied as exc:
+            # بوابة الاعتماد سجّلت قرار الرفض في التدقيق قبل الرفع؛ الردّ هنا
+            # بدل تمرير الاستثناء يثبّت سطر التدقيق مع رفض الطلب (403).
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
         claim.refresh_from_db()
         return Response(
             {
@@ -777,7 +824,13 @@ class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     queryset = OwnerAdvance.objects.select_related("branch", "owner", "treasury_account").all()
     serializer_class = OwnerAdvanceSerializer
     http_method_names = ["get", "post", "head", "options"]
-    permission_map = {"list": READ, "retrieve": READ, "create": POST, "reverse": REVERSE}
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": POST,
+        "post_document": POST,
+        "reverse": REVERSE,
+    }
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -794,6 +847,21 @@ class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         ).first()
         if owner is None or treasury is None:
             raise DRFValidationError("اختر صاحب العربية وحساب الخزينة.")
+        create = create_owner_advance_draft if request.data.get("as_draft") else None
+        if create is not None:
+            # مسودة صريحة: تُنشأ بلا حركة خزينة ولا أثر محاسبي، وتُرحَّل لاحقًا
+            # بصلاحية وفصل أدوار (الصرف فوق الحد يحتاج اعتمادًا قبل الترحيل).
+            draft = create(
+                company=company,
+                branch=branch_from_request(request) or getattr(request.user, "branch", None),
+                owner=owner,
+                amount=request.data.get("amount"),
+                advance_date=_date(request.data.get("advance_date"), "advance_date"),
+                treasury_account=treasury,
+                notes=request.data.get("notes") or "",
+                actor=request.user,
+            )
+            return Response(self.get_serializer(draft).data, status=status.HTTP_201_CREATED)
         advance = issue_owner_advance(
             company=company,
             branch=branch_from_request(request) or getattr(request.user, "branch", None),
@@ -808,9 +876,32 @@ class OwnerAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
 
     @action(detail=True, methods=["post"])
     @_err
+    def post_document(self, request, pk=None):
+        """ترحيل مسودة الدفعة المقدمة — فصل الأدوار وبوابة الحد."""
+        try:
+            advance = post_owner_advance(self.get_object().pk, company=self.get_company(), actor=request.user)
+        except PermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        return Response(self.get_serializer(advance).data)
+
+    @action(detail=True, methods=["post"])
+    @_err
     def reverse(self, request, pk=None):
         advance = reverse_owner_advance(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(advance).data)
+
+
+def _partial_deductions_allowed(request, data):
+    """تأكيد الخصم الجزئي: من حقل الطلب أو من ترويسة نافذة التأكيد.
+
+    الحقل None يعني «لم يُرسل» — لا يُترجم إلى False صريح، وإلا صار كل
+    عميل لا يعرف الحقل ممنوعًا من الترحيل الجزئي بلا نافذة تأكيد.
+    """
+    value = data.get("allow_partial_deductions")
+    if value is not None:
+        return bool(value)
+    header = str(request.headers.get("X-Confirm-Partial-Deductions", "")).strip().lower()
+    return header in {"1", "true", "yes"}
 
 
 class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -864,9 +955,14 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             advance_items=data.get("advances"),
             notes=data.get("notes") or "",
             actor=request.user,
+            allow_partial_deductions=_partial_deductions_allowed(request, data),
+            deduction_priority=data.get("deduction_priority"),
         )
         fresh = self.get_queryset().get(pk=settlement.pk)
-        return Response(self.get_serializer(fresh).data, status=status.HTTP_201_CREATED)
+        payload = self.get_serializer(fresh).data
+        # البنود التي لم تُخصم كاملًا تُعاد صراحةً مع التسوية (لا صامتة).
+        payload["deduction_shortfalls"] = getattr(settlement, "deduction_shortfalls", [])
+        return Response(payload, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     @_err
@@ -875,11 +971,64 @@ class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         return Response(self.get_serializer(settlement).data)
 
 
+class CustodyAdvanceRefundViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """رد نقدي لعهدة سائق أو دفعة مقدمة (BUG-M067) — إنشاء وعكس فقط.
+
+    المستند عليه فرع (فرع العهدة/الدفعة المقدمة)، فقائمته تُصفّى بالفرع:
+    بلا التصفية كان مستخدم فرع يقرأ ردودًا نقدية لفرع آخر بمبالغها وسائقيها
+    وأصحاب عربياتها.
+    """
+
+    serializer_class = CustodyAdvanceRefundSerializer
+    permission_map = {"list": READ, "retrieve": READ, "create": CREATE, "reverse": CREATE}
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        qs = CustodyAdvanceRefund.objects.filter(company=self.get_company())
+        qs = self.apply_branch_filter(qs)
+        return qs.select_related("custody__driver", "advance__owner", "treasury_account").order_by("-id")
+
+    @_err
+    def create(self, request, *args, **kwargs):
+        data = request.data
+        treasury = TreasuryAccount.objects.filter(
+            pk=data.get("treasury_account"), company=self.get_company(), is_active=True
+        ).first()
+        if treasury is None:
+            raise DRFValidationError({"treasury_account": "حساب الخزينة غير موجود أو غير نشط."})
+        refund = create_custody_advance_refund(
+            company=self.get_company(),
+            kind=data.get("kind"),
+            amount=data.get("amount"),
+            refund_date=_date(data.get("refund_date"), "refund_date"),
+            treasury_account=treasury,
+            custody_id=data.get("custody"),
+            advance_id=data.get("advance"),
+            notes=data.get("notes") or "",
+            actor=request.user,
+        )
+        return Response(self.get_serializer(refund).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def reverse(self, request, pk=None):
+        refund = reverse_custody_advance_refund(self.get_object().pk, company=self.get_company(), actor=request.user)
+        return Response(self.get_serializer(refund).data)
+
+
 class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = InsuranceRelease.objects.select_related("branch", "owner", "treasury_account").all()
     serializer_class = InsuranceReleaseSerializer
     http_method_names = ["get", "post", "head", "options"]
-    permission_map = {"list": READ, "retrieve": READ, "create": POST, "reverse": REVERSE}
+    permission_map = {
+        "list": READ,
+        "retrieve": READ,
+        "create": POST,
+        "post_document": POST,
+        "reverse": REVERSE,
+        "legacy_savings_preview": READ,
+        "legacy_savings_reclassify": POST,
+    }
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -907,6 +1056,19 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
             and branch.pk != getattr(request.user, "branch_id", None)
         ):
             raise PermissionDenied("ليس لديك صلاحية العمل في فرع آخر.")
+        if request.data.get("as_draft"):
+            draft = create_insurance_release_draft(
+                company=company,
+                branch=branch,
+                owner=data["owner"],
+                amount=data["amount"],
+                release_date=data.get("release_date"),
+                treasury_account=treasury,
+                notes=data.get("notes") or "",
+                actor=request.user,
+                kind=data.get("kind") or "INSURANCE",
+            )
+            return Response(self.get_serializer(draft).data, status=status.HTTP_201_CREATED)
         release = release_insurance(
             company=company,
             branch=branch,
@@ -916,14 +1078,67 @@ class InsuranceReleaseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
             treasury_account=treasury,
             notes=data.get("notes") or "",
             actor=request.user,
+            kind=data.get("kind") or "INSURANCE",
         )
         return Response(self.get_serializer(release).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    @_err
+    def post_document(self, request, pk=None):
+        """ترحيل مسودة صرف التأمين — فصل الأدوار وبوابة الحد."""
+        try:
+            release = post_insurance_release(self.get_object().pk, company=self.get_company(), actor=request.user)
+        except PermissionDenied as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        return Response(self.get_serializer(release).data)
 
     @action(detail=True, methods=["post"])
     @_err
     def reverse(self, request, pk=None):
         release = reverse_insurance_release(self.get_object().pk, company=self.get_company(), actor=request.user)
         return Response(self.get_serializer(release).data)
+
+    @action(detail=False, methods=["get"], url_path="legacy-savings/preview")
+    @_err
+    def legacy_savings_preview(self, request):
+        """بند ٦٥: معاينة إعادة تصنيف ادخار ما قبل فصل ٢٣٢٠/٢٣٢١ — بلا ترحيل."""
+        company = self.get_company()
+        owner = None
+        owner_id = request.query_params.get("owner")
+        if owner_id:
+            from partners.models import Supplier
+
+            owner = Supplier.objects.filter(pk=owner_id, company=company).first()
+            if owner is None:
+                raise DRFValidationError({"owner": "صاحب العربية غير موجود في هذه الشركة."})
+        as_of = _date(request.query_params.get("as_of"), "as_of")
+        return Response(preview_legacy_savings_reclassification(company, owner=owner, as_of=as_of))
+
+    @action(detail=False, methods=["post"], url_path="legacy-savings/reclassify")
+    @_err
+    def legacy_savings_reclassify(self, request):
+        """بند ٦٥: ترحيل قيد إعادة التصنيف بعد تأكيد صريح، بالمبلغ المعروض."""
+        company = self.get_company()
+        row = request.data.get("row") or {}
+        if not isinstance(row, dict) or not row.get("owner_id"):
+            raise DRFValidationError(
+                {"row": "أرسل صف المعاينة كما هو (فيه owner_id والمبلغ والاتجاه) — الترحيل لا يعيد حساب المبلغ."}
+            )
+        confirmed = request.data.get("confirmed") is True
+        entry = post_legacy_savings_reclassification(
+            company,
+            row=row,
+            actor=request.user,
+            entry_date=_date(request.data.get("entry_date"), "entry_date"),
+            confirmed=confirmed,
+        )
+        amount = "0"
+        if entry.lines.exists():
+            amount = str(entry.lines.first().debit)
+        return Response(
+            {"journal_entry_id": entry.pk, "entry_date": str(entry.entry_date), "amount": amount},
+            status=status.HTTP_201_CREATED,
+        )
 
 
 class TripExpenseViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -1034,6 +1249,46 @@ class LogisticsReportsView(CompanyScopedMixin, APIView):
             date_to=_date(request.query_params.get("date_to"), "date_to"),
         )
         exported = export_response(request, payload, "logistics-reports", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
+
+
+class ShipperCollectionsView(CompanyScopedMixin, APIView):
+    """تحصيل الشركات المشحون لها: أعمار وكشف ومطابقة 2120 (M-064)."""
+
+    permission_map = {"get": READ}
+
+    def get(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_from_request(request)
+        payload = shipper_collections_report(
+            company,
+            branch=branch,
+            date_from=_date(request.query_params.get("date_from"), "date_from"),
+            date_to=_date(request.query_params.get("date_to"), "date_to"),
+        )
+        exported = export_response(request, payload, "shipper-collections", company=company, branch=branch)
+        return exported if exported is not None else Response(payload)
+
+
+class OwnersAgingView(CompanyScopedMixin, APIView):
+    """أعمار أصحاب العربيات: رصيد 2120 وشرائحه لكل صاحب (قراءة فقط)."""
+
+    permission_map = {"get": READ}
+
+    def get(self, request):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_from_request(request)
+        payload = owners_aging_report(
+            company,
+            branch=branch,
+            date_from=_date(request.query_params.get("date_from"), "date_from"),
+            date_to=_date(request.query_params.get("date_to"), "date_to"),
+        )
+        exported = export_response(request, payload, "owners-aging", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
 
 

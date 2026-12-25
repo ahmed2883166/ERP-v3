@@ -1,0 +1,83 @@
+# مصفوفة السيناريوهات — تشغيل يدوي على رأس محدد
+#
+# تشغيل: Actions → Scenario matrix → Run workflow (اختر الفرع، واختياريًا بصمة الرأس).
+# يرفع summary-<sha>.md ونتائج كل فحص كـartifact.
+name: Scenario matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "الفرع أو بصمة الرأس المطلوب تشغيل المصفوفة عليه"
+        required: false
+        default: "main"
+
+# نفس قاعدة ci.yml: main لا يُلغى وهو شغّال، وفرع محدد يجوز إلغاء رنّه.
+concurrency:
+  group: scenario-matrix-${{ github.ref }}
+  # نفس قاعدة ci.yml: `false` حرفيًا — لا تعبيرات في هذا الموضع.
+  cancel-in-progress: false
+
+env:
+  DEBUG: "true"
+  SECRET_KEY: ci-only-insecure-key
+  LICENSE_ENFORCEMENT: "off"
+  DATABASE_URL: postgres://erp:erp_dev_local@localhost:5432/erp_v3
+
+jobs:
+  matrix:
+    name: Scenario matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp_dev_local
+          POSTGRES_DB: erp_v3
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U erp" --health-interval 10s
+          --health-timeout 5s --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        working-directory: backend
+        run: python -m pip install -r ../requirements.txt
+      - name: Install PostgreSQL client (pg_dump must match server 19)
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+            https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client-19
+      - name: Migrate
+        working-directory: backend
+        run: python manage.py migrate --noinput
+      - name: Run scenario matrix
+        id: run
+        run: |
+          set -o pipefail
+          SHA=$(git rev-parse --short HEAD)
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          python tools/scenario-matrix/run.py --sha "$SHA" | tee matrix.log
+      - name: Upload summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scenario-matrix-${{ steps.run.outputs.sha || github.sha }}
+          path: |
+            tools/scenario-matrix/summary-*.md
+            tools/scenario-matrix/out/**
+            matrix.log
+          if-no-files-found: warn

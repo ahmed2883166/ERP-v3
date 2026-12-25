@@ -13,14 +13,16 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
+import { rowLinkProps } from "../components/DocumentView";
 import { Button } from "../components/Button";
+import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 
 export default function SupplierPaymentsPage() {
@@ -52,6 +54,26 @@ export default function SupplierPaymentsPage() {
   const [outstandingError, setOutstandingError] = useState<string | null>(null);
   // سداد مجموعة فواتير (الحزمة ب): تخصيص مخزَّن على فواتير محددة.
   const [allocations, setAllocations] = useState<Record<number, number>>({});
+  // المبلغ الأجنبي المسدد من كل فاتورة أجنبية (amount_fc): الخادم يبني به
+  // القيمة الدفترية للجزء المسدد؛ بلا إرساله يُقيَّم السداد بسعر تاريخ
+  // الدفع لا بسعر الفاتورة.
+  const [allocationsFc, setAllocationsFc] = useState<Record<number, string>>({});
+  const currencies = useLoad<{
+    base_currency: { id: number; code: string };
+    currencies: { id: number; code: string }[];
+  }>(
+    () =>
+      apiGet<{ base_currency: { id: number; code: string }; currencies: { id: number; code: string }[] }>(
+        `/currency/list/?company=${companyId}`,
+      ),
+    [companyId],
+  );
+  const baseCurrencyId = currencies.data?.base_currency?.id ?? null;
+  const currencyCode = (id: number | null | undefined) =>
+    (currencies.data?.currencies ?? []).find((c) => Number(c.id) === Number(id))?.code ?? "";
+  /** فاتورة بعملة غير عملة الشركة — تحتاج المبلغ الأجنبي مع التخصيص. */
+  const isForeignInvoice = (inv: PurchaseInvoice) =>
+    baseCurrencyId != null && inv.currency != null && Number(inv.currency) !== Number(baseCurrencyId);
 
   const openInvoices = useLoad<PurchaseInvoice[]>(
     () =>
@@ -73,6 +95,18 @@ export default function SupplierPaymentsPage() {
       const next = { ...prev };
       if (checked) {
         next[inv.id] = Number(inv.remaining_amount ?? 0);
+      } else {
+        delete next[inv.id];
+      }
+      return next;
+    });
+    setAllocationsFc((prev) => {
+      const next = { ...prev };
+      if (checked && isForeignInvoice(inv)) {
+        const total = Number(inv.total ?? 0);
+        const totalFc = Number(inv.total_fc ?? 0);
+        const remaining = Number(inv.remaining_amount ?? 0);
+        next[inv.id] = total > 0 ? (totalFc * remaining / total).toFixed(2) : "";
       } else {
         delete next[inv.id];
       }
@@ -161,6 +195,7 @@ export default function SupplierPaymentsPage() {
     // تخصيصات الفواتير تخص المورد المختار: تغييره يمسحها، وإلا بقيت
     // تخصيصات فواتير المورد السابق مخفية عن العين ومُرسلة مع الدفعة.
     setAllocations({});
+    setAllocationsFc({});
     if (!supplier || !companyId) {
       setOutstanding(null);
       setOutstandingError(null);
@@ -197,13 +232,21 @@ export default function SupplierPaymentsPage() {
     if (!branch) return setFormError("اختر الفرع.");
     if (!treasuryAccount) return setFormError("اختر حساب الخزينة / البنك.");
     if (!(amountNum > 0)) return setFormError("أدخل مبلغًا صحيحًا أكبر من صفر.");
-    if (exceeds) return setFormError(`المبلغ أكبر من المستحق على المورد (${fmtMoney(outstanding ?? 0)}).`);
     // مقارنة كسرية بتسامح: 0.10 + 0.20 لا تساوي 0.30 بالحرف في الفاصلة
-    // العائمة، فكانت دفعة صحيحة تُرفض.
-    if (hasAllocations && Math.abs(amountNum - allocatedTotal) > 0.005) {
-      return setFormError(
-        `مبلغ الدفعة (${amountNum}) يجب أن يساوي مجموع التخصيصات (${allocatedTotal}).`,
-      );
+    // العائمة، فكانت دفعة صحيحة تُرفض. والباقي غير الموزَّع يبقى على حساب
+    // المورّد (سلفة) — مسموح؛ المرفوض أن يتجاوز التوزيع مبلغ الدفعة.
+    if (allocatedTotal > amountNum + 0.005) {
+      return setFormError(`مجموع التخصيصات (${allocatedTotal}) أكبر من مبلغ الدفعة (${amountNum}).`);
+    }
+    // تجاوز المستحق يقرره الخادم: مسموح مع توزيع يدوي، ومرفوض بدونه.
+    if (exceeds && !hasAllocations) {
+      return setFormError(`المبلغ أكبر من المستحق على المورد (${fmtMoney(outstanding ?? 0)}).`);
+    }
+    const missingFc = openList.find(
+      (inv) => inv.id in allocations && isForeignInvoice(inv) && !(Number(allocationsFc[inv.id]) > 0),
+    );
+    if (missingFc) {
+      return setFormError(`أدخل المبلغ الأجنبي المسدد من الفاتورة ${missingFc.number ?? missingFc.id}.`);
     }
     setFormError(null);
     setSaving(true);
@@ -221,12 +264,16 @@ export default function SupplierPaymentsPage() {
           ? Object.entries(allocations).map(([invoice, amt]) => ({
               invoice: invoice ? Number(invoice) : null,
               amount: amt,
+              amount_fc: allocationsFc[Number(invoice)] ? Number(allocationsFc[Number(invoice)]) : null,
             }))
           : undefined,
+        // المستخدم وزّع بنفسه: الباقي على حساب المورّد لا FIFO صامت.
+        manual_allocations: hasAllocations,
       });
       setAmount("");
       setNotes("");
       setAllocations({});
+      setAllocationsFc({});
       setOutstanding(null);
       payments.setData(await apiGet<SupplierPayment[]>(listUrl()));
     } catch (err) {
@@ -316,7 +363,19 @@ export default function SupplierPaymentsPage() {
                   <EmptyState title="لا توجد فواتير شراء مرحّلة مفتوحة لهذا المورّد." />
                 ) : (
                   <div className="table-wrap">
-                    <table className="table">
+                    <table className="table table--dense">
+                  <colgroup>
+                    <col className="col-code" />
+                    <col className="col-date" />
+                    <col />
+                    <col />
+                    <col className="col-money" />
+                    <col className="col-status" />
+                    <col />
+                    <col />
+                    <col className="col-actions" />
+                    <col className="col-actions" />
+                  </colgroup>
                       <thead>
                         <tr>
                           <th></th>
@@ -345,19 +404,38 @@ export default function SupplierPaymentsPage() {
                               <td className="num">{fmtMoney(Number(inv.remaining_amount ?? 0))}</td>
                               <td>
                                 {checked && (
-                                  <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0"
-                                    max={Number(inv.remaining_amount ?? 0)}
-                                    value={allocations[inv.id] ?? ""}
-                                    onChange={(e) =>
-                                      setAllocations((prev) => ({
-                                        ...prev,
-                                        [inv.id]: Number(e.target.value),
-                                      }))
-                                    }
-                                  />
+                                  <div style={{ display: "grid", gap: "0.25rem" }}>
+                                    <input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      max={Number(inv.remaining_amount ?? 0)}
+                                      value={allocations[inv.id] ?? ""}
+                                      onChange={(e) =>
+                                        setAllocations((prev) => ({
+                                          ...prev,
+                                          [inv.id]: Number(e.target.value),
+                                        }))
+                                      }
+                                    />
+                                    {isForeignInvoice(inv) && (
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="0"
+                                        required
+                                        aria-label={`المبلغ الأجنبي للفاتورة ${inv.number ?? inv.id}`}
+                                        placeholder={`المبلغ بالأجنبي ${currencyCode(inv.currency)} *`}
+                                        value={allocationsFc[inv.id] ?? ""}
+                                        onChange={(e) =>
+                                          setAllocationsFc((prev) => ({
+                                            ...prev,
+                                            [inv.id]: e.target.value,
+                                          }))
+                                        }
+                                      />
+                                    )}
+                                  </div>
                                 )}
                               </td>
                             </tr>
@@ -431,61 +509,102 @@ export default function SupplierPaymentsPage() {
         ) : (payments.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مدفوعات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>حساب الخزينة</th><th>المبلغ</th><th>الحالة</th><th>الفواتير المسددة</th><th>ملاحظات</th><th>طباعة / سجل</th>{canReverse && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(payments.data ?? []).map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.number ?? p.id}</td>
-                    <td className="nowrap">{fmtDateDMY(p.payment_date)}</td>
-                    <td>{p.supplier_name ?? "—"}</td>
-                    <td>{p.treasury_name ?? "—"}</td>
-                    <td className="num">{fmtMoney(p.amount)}</td>
-                    <td><DocumentStatusBadge status={p.status ?? "POSTED"} /></td>
-                    <td>
-                      {(p.allocations ?? []).length > 0
-                        ? (p.allocations ?? [])
-                            .map((a) => `${a.invoice_number ?? a.invoice}: ${fmtMoney(a.amount)}`)
-                            .join("، ")
-                        : "—"}
-                    </td>
-                    <td>{p.notes ?? "—"}</td>
-                    <td className="row-actions">
-                      {canDelete && p.status === "DRAFT" && (
-                        <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === p.id} onClick={() => void deleteDraft(p)}
-                        >
-                          {deletingId === p.id ? "جارٍ…" : "حذف المسودة"}
+          <DataTable<SupplierPayment>
+            tableClassName="table--mobile-cards"
+            rows={payments.data ?? []}
+            rowKey={(p) => p.id}
+            searchable={false}
+            rowProps={(p) => rowLinkProps(`/purchasing/payments/${p.id}`, navigate)}
+            columns={[
+              {
+                key: "number",
+                header: "الرقم",
+                width: "8.5rem",
+                render: (p) => <Link to={`/purchasing/payments/${p.id}`}>{p.number ?? p.id}</Link>,
+              },
+              {
+                key: "payment_date",
+                header: "التاريخ",
+                date: true,
+                render: (p) => fmtDateDMY(p.payment_date),
+              },
+              {
+                key: "supplier",
+                header: "المورد",
+                emphasis: "name",
+                render: (p) => p.supplier_name ?? "—",
+                // حساب الخزينة والفواتير المسددة والملاحظات في سطر تفاصيل تحت
+                // اسم المورد بدل أعمدة في الصف: معيار الجداول — بلا تمرير أفقي.
+                secondary: (p) => {
+                  const allocations = p.allocations ?? [];
+                  return (
+                    <span className="muted small">
+                      {p.treasury_name ?? "—"}
+                      {" · "}
+                      {allocations.length > 0
+                        ? allocations.map((a, index) => (
+                            <span key={a.id ?? index}>
+                              {index > 0 ? "، " : ""}
+                              <Link to={`/purchasing/invoices/${a.invoice}`}>
+                                {a.invoice_number ?? a.invoice}
+                              </Link>
+                              : {fmtMoney(a.amount)}{" "}
+                              <PaymentStatusBadge status={a.invoice_payment_status} />
+                            </span>
+                          ))
+                        : "بلا فواتير مسددة"}
+                      {p.notes ? ` — ${p.notes}` : ""}
+                    </span>
+                  );
+                },
+              },
+              {
+                key: "amount",
+                header: "المبلغ",
+                numeric: true,
+                render: (p) => fmtMoney(p.amount),
+              },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (p) => <DocumentStatusBadge status={p.status ?? "POSTED"} />,
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                width: "9.5rem",
+                // الطباعة والسجل وحذف المسودة جوه قائمة إجراءات الصف: عمود
+                // أزرار منفصل كان يضيّق عمود المورد ويكسر الصف.
+                render: (p) => (
+                  <RowActions
+                    primary={
+                      canReverse && p.status === "DRAFT" ? (
+                        <Button variant="primary" size="sm" type="button" disabled={reversingId === p.id} onClick={() => void post(p)}>
+                          {reversingId === p.id ? "جارٍ الترحيل…" : "ترحيل"}
                         </Button>
-                      )}
-                      <PrintDocumentButton docType="supplier_payment" id={p.id} />
-                      <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === p.id ? null : p)}>سجل</button>
-                    </td>
-                    {canReverse && (
-                      <td>
-                        {p.status === "DRAFT" && (
-                          <Button variant="primary" size="sm" type="button" disabled={reversingId === p.id} onClick={() => void post(p)}
-                          >
-                            {reversingId === p.id ? "جارٍ الترحيل…" : "ترحيل"}
-                          </Button>
-                        )}
-                        {(p.status ?? "POSTED") === "POSTED" && (
-                          <Button variant="outline-danger" size="sm" type="button" disabled={reversingId === p.id} onClick={() => void reverse(p)}
-                          >
-                            {reversingId === p.id ? "جارٍ العكس…" : "عكس"}
-                          </Button>
-                        )}
-                      </td>
+                      ) : (
+                        <PrintDocumentButton docType="supplier_payment" id={p.id} />
+                      )
+                    }
+                  >
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === p.id ? null : p)}>
+                      سجل
+                    </Button>
+                    {canReverse && (p.status ?? "POSTED") === "POSTED" && (
+                      <Button variant="outline-danger" size="sm" type="button" disabled={reversingId === p.id} onClick={() => void reverse(p)}>
+                        {reversingId === p.id ? "جارٍ العكس…" : "عكس"}
+                      </Button>
                     )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    {canDelete && p.status === "DRAFT" && (
+                      <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === p.id} onClick={() => void deleteDraft(p)}>
+                        {deletingId === p.id ? "جارٍ…" : "حذف المسودة"}
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
         </>

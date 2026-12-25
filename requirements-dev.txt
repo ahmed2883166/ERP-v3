@@ -1,3 +1,8 @@
 # ERP-v3 — أدوات التطوير فقط (لا تُثبَّت في الإنتاج).
 #   pip install -r requirements-dev.txt
 ruff==0.17.6
+# tblib: Django يفعّل pickling support للـtracebacks لما يلاقيه، فتكمّل الشظية
+# الموازية بعد أول فشل وتعدّ كل الفاشلين. بلا tblib الرنر يرمي
+# TypeError: cannot pickle "traceback" object ويموت عند أول فشل — فيخفي كل
+# اللي بعده (٢٢ فشل في import_export ظهروا كواحد، وشظايا كاملة ما وصلتش لحكم).
+tblib==3.2.2

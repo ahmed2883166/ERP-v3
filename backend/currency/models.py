@@ -70,6 +70,10 @@ class FxInvoiceRevaluation(models.Model):
     class InvoiceKind(models.TextChoices):
         SALES = "SALES", "فاتورة بيع (ذمم مدينة 1100)"
         PURCHASE = "PURCHASE", "فاتورة شراء (ذمم دائنة 2000)"
+        # ذمة مورد شحنة استيراد مستلمة (FT-2): ليست فاتورة شراء،
+        # فكانت خارج إعادة التقييم كلها ويظهر فرقها عند السداد في
+        # سنة تالية. تُعامل كالتزام شراء على 2000.
+        SHIPMENT = "SHIPMENT", "شحنة استيراد (ذمم دائنة 2000)"
 
     class Status(models.TextChoices):
         POSTED = "POSTED", "مرحّلة"
@@ -102,6 +106,14 @@ class FxInvoiceRevaluation(models.Model):
         null=True,
         blank=True,
         verbose_name="فاتورة الشراء",
+        related_name="fx_revaluations",
+    )
+    shipment = models.ForeignKey(
+        "foreigntrade.Shipment",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="شحنة الاستيراد",
         related_name="fx_revaluations",
     )
     as_of_date = models.DateField("تاريخ إعادة التقييم")
@@ -144,11 +156,23 @@ class FxInvoiceRevaluation(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    models.Q(invoice_kind="SALES", sales_invoice__isnull=False, purchase_invoice__isnull=True)
+                    models.Q(
+                        invoice_kind="SALES",
+                        sales_invoice__isnull=False,
+                        purchase_invoice__isnull=True,
+                        shipment__isnull=True,
+                    )
                     | models.Q(
                         invoice_kind="PURCHASE",
                         purchase_invoice__isnull=False,
                         sales_invoice__isnull=True,
+                        shipment__isnull=True,
+                    )
+                    | models.Q(
+                        invoice_kind="SHIPMENT",
+                        shipment__isnull=False,
+                        sales_invoice__isnull=True,
+                        purchase_invoice__isnull=True,
                     )
                 ),
                 name="ck_fx_invoice_reval_one_invoice",
@@ -171,8 +195,15 @@ class FxInvoiceRevaluation(models.Model):
                 condition=models.Q(status="POSTED", purchase_invoice__isnull=False),
                 name="uq_fx_reval_purchase_invoice_date_posted",
             ),
+            models.UniqueConstraint(
+                fields=["shipment", "as_of_date"],
+                condition=models.Q(status="POSTED", shipment__isnull=False),
+                name="uq_fx_reval_shipment_date_posted",
+            ),
         ]
 
     def __str__(self):
+        if self.shipment_id:
+            return f"إعادة تقييم شحنة {self.shipment.display_number}: {self.difference} في {self.as_of_date}"
         inv = self.sales_invoice or self.purchase_invoice
         return f"إعادة تقييم {inv.number if inv else '?'}: {self.difference} في {self.as_of_date}"

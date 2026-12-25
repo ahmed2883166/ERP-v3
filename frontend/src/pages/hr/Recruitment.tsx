@@ -1,13 +1,16 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, companyIdOf, fmtMoney, type Branch } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { fmtDateDMY, fmtDateTimeDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { labelOfStatus } from "../../labels";
 
 // التوظيف: طلب ← مرشح ← مقابلة ← عرض ← تعيين (فجوة HR 5).
 
@@ -143,35 +146,41 @@ export default function RecruitmentPage() {
         {requests.loading ? <Loading /> : requests.error ? <ErrorBox message={requests.error} /> : (requests.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد طلبات توظيف بعد." />
         ) : (
-          <div className="table-wrap"><table className="table">
-            <thead><tr><th>العنوان</th><th>العدد</th><th>تم تعيينه</th><th>الحالة</th><th>إجراءات</th></tr></thead>
-            <tbody>
-              {(requests.data ?? []).map((r) => (
-                <tr key={r.id} className={selectedRequest === r.id ? "row-selected" : undefined}>
-                  <td>{r.title}</td><td>{r.headcount}</td><td>{r.hired_count}</td>
-                  <td>{REQUEST_STATUS[r.status] ?? r.status}</td>
-                  <td>
-                    <button type="button" className="btn btn-sm" onClick={() => { setSelectedRequest(r.id); setSelectedCandidate(null); }}>المرشحون</button>{" "}
-                    {r.status === "draft" && canApprove && (
-                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
-                        if (!window.confirm(`اعتماد طلب التوظيف «${r.title}»؟`)) return;
-                        void run(() => apiPost(`/hr/recruitment-requests/${r.id}/approve/`, {}));
-                      }}>اعتماد</button>
-                    )}{" "}
-                    {r.status === "approved" && canEdit && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/open/`, {}))}>فتح للترشيح</button>}{" "}
-                    {(r.status === "draft" || r.status === "approved" || r.status === "open") && canEdit && (
-                      // الخادم يشترط hr:edit للإلغاء: بوابة canCreate كانت
-                      // تُظهر الزر لمن لا يملكها (403) وتخفيه عمن يملكها.
-                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
-                        if (!window.confirm(`إلغاء طلب التوظيف «${r.title}»؟`)) return;
-                        void run(() => apiPost(`/hr/recruitment-requests/${r.id}/cancel/`, {}));
-                      }}>إلغاء</button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table></div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "العنوان", render: (r) => r.title },
+              { key: "c2", header: "العدد", render: (r) => r.headcount },
+              { key: "c3", header: "تم تعيينه", render: (r) => r.hired_count },
+              {
+                key: "c4",
+                header: "الحالة",
+                render: (r) => labelOfStatus(REQUEST_STATUS, r.status),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  <><button type="button" className="btn btn-sm" onClick={() => { setSelectedRequest(r.id); setSelectedCandidate(null); }}>المرشحون</button>{" "}{r.status === "draft" && canApprove && (
+                    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
+                      if (!window.confirm(`اعتماد طلب التوظيف «${r.title}»؟`)) return;
+                      void run(() => apiPost(`/hr/recruitment-requests/${r.id}/approve/`, {}));
+                    }}>اعتماد</button>
+                  )}{" "}{r.status === "approved" && canEdit && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-requests/${r.id}/open/`, {}))}>فتح للترشيح</button>}{" "}{(r.status === "draft" || r.status === "approved" || r.status === "open") && canEdit && (
+                    // الخادم يشترط hr:edit للإلغاء: بوابة canCreate كانت
+                    // تُظهر الزر لمن لا يملكها (403) وتخفيه عمن يملكها.
+                    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
+                      if (!window.confirm(`إلغاء طلب التوظيف «${r.title}»؟`)) return;
+                      void run(() => apiPost(`/hr/recruitment-requests/${r.id}/cancel/`, {}));
+                    }}>إلغاء</button>
+                  )}</>
+                ),
+              },
+            ]}
+            rows={requests.data ?? []}
+            rowKey={(r) => r.id}
+            rowClassName={(r) => selectedRequest === r.id ? "row-selected" : undefined}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
 
@@ -186,26 +195,34 @@ export default function RecruitmentPage() {
             </form>
           )}
           {candidates.loading ? <Loading /> : (
-            <div className="table-wrap"><table className="table">
-              <thead><tr><th>الاسم</th><th>الهاتف</th><th>الحالة</th><th>إجراءات</th></tr></thead>
-              <tbody>
-                {(candidates.data ?? []).map((c) => (
-                  <tr key={c.id} className={selectedCandidate === c.id ? "row-selected" : undefined}>
-                    <td>{c.full_name}</td><td>{c.phone || "—"}</td><td>{CANDIDATE_STATUS[c.status] ?? c.status}</td>
-                    <td>
-                      <button type="button" className="btn btn-sm" onClick={() => setSelectedCandidate(c.id)}>المقابلات والعروض</button>{" "}
-                      {c.status !== "hired" && c.status !== "rejected" && canEdit && (
-                        // بوابة الخادم هنا hr:edit لا hr:create.
-                        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
-                          if (!window.confirm(`رفض المرشح ${c.full_name}؟`)) return;
-                          void run(() => apiPost(`/hr/recruitment-candidates/${c.id}/reject/`, {}));
-                        }}>رفض</button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الاسم", render: (c) => c.full_name },
+                { key: "c2", header: "الهاتف", render: (c) => c.phone || "—" },
+                {
+                  key: "c3",
+                  header: "الحالة",
+                  render: (c) => labelOfStatus(CANDIDATE_STATUS, c.status),
+                },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (c) => (
+                    <><button type="button" className="btn btn-sm" onClick={() => setSelectedCandidate(c.id)}>المقابلات والعروض</button>{" "}{c.status !== "hired" && c.status !== "rejected" && canEdit && (
+                      // بوابة الخادم هنا hr:edit لا hr:create.
+                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => {
+                        if (!window.confirm(`رفض المرشح ${c.full_name}؟`)) return;
+                        void run(() => apiPost(`/hr/recruitment-candidates/${c.id}/reject/`, {}));
+                      }}>رفض</button>
+                    )}</>
+                  ),
+                },
+              ]}
+              rows={candidates.data ?? []}
+              rowKey={(c) => c.id}
+              rowClassName={(c) => selectedCandidate === c.id ? "row-selected" : undefined}
+  tableClassName="table--mobile-cards"
+/>
           )}
         </Card>
       )}
@@ -214,73 +231,69 @@ export default function RecruitmentPage() {
         <Card title="مقابلات وعروض المرشح">
           <h3 className="card-subtitle">المقابلات</h3>
           {interviews.loading ? <Loading /> : (
-            <div className="table-wrap"><table className="table">
-              <thead><tr><th>الموعد</th><th>المقابِل</th><th>التقييم</th><th>الدرجة</th><th>النتيجة</th><th>إجراءات</th></tr></thead>
-              <tbody>
-                {(interviews.data ?? []).map((i) => (
-                  <Fragment key={i.id}>
-                    <tr>
-                      <td className="nowrap">{fmtDateTimeDMY(i.scheduled_at)}</td><td>{i.interviewer_name || "—"}</td>
-                      <td>{i.evaluation || "—"}</td><td>{i.score ?? "—"}</td>
-                      <td>{i.result === "passed" ? "اجتاز" : i.result === "failed" ? "لم يجتز" : "لم تُقيَّم بعد"}</td>
-                      <td>
-                        {canEdit && i.result === "pending" && (
-                          <Button variant="outline-primary" size="sm" type="button" onClick={() => {
-                              setEvaluatingId(evaluatingId === i.id ? null : i.id);
-                              setEvalScore(i.score == null ? "" : String(i.score));
-                              setEvalResult("passed");
-                              setEvalNotes(i.evaluation ?? "");
-                            }}
-                          >
-                            {evaluatingId === i.id ? "إخفاء" : "تقييم"}
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                    {evaluatingId === i.id && (
-                      <tr>
-                        <td colSpan={6}>
-                          <div className="form-grid">
-                            <label className="field">
-                              <span>الدرجة (من 100)</span>
-                              <input type="number" min="0" max="100" step="0.01" value={evalScore} onChange={(e) => setEvalScore(e.target.value)} />
-                            </label>
-                            <label className="field">
-                              <span>النتيجة *</span>
-                              <select value={evalResult} onChange={(e) => setEvalResult(e.target.value)}>
-                                <option value="passed">اجتاز</option>
-                                <option value="failed">لم يجتز</option>
-                              </select>
-                            </label>
-                            <label className="field">
-                              <span>ملاحظات التقييم</span>
-                              <input value={evalNotes} onChange={(e) => setEvalNotes(e.target.value)} />
-                            </label>
-                            <div className="form-actions">
-                              <Button variant="primary" type="button" disabled={busy} onClick={() => {
-                                  if (!window.confirm("حفظ تقييم المقابلة؟ لا يُعدَّل التقييم بعد الحفظ.")) return;
-                                  void run(async () => {
-                                    await apiPost(`/hr/recruitment-interviews/${i.id}/evaluate/`, {
-                                      evaluation: evalNotes,
-                                      score: evalScore === "" ? null : Number(evalScore),
-                                      result: evalResult,
-                                    });
-                                    setEvaluatingId(null);
-                                    interviews.setData(await apiGet(`/hr/recruitment-interviews/?candidate=${selectedCandidate}`));
-                                  });
-                                }}
-                              >
-                                حفظ التقييم
-                              </Button>
-                            </div>
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الموعد", className: "nowrap", render: (i) => fmtDateTimeDMY(i.scheduled_at) },
+                { key: "c2", header: "المقابِل", render: (i) => i.interviewer_name || "—" },
+                { key: "c3", header: "التقييم", text: true, render: (i) => i.evaluation || "—" },
+                { key: "c4", header: "الدرجة", numeric: true, render: (i) => i.score ?? "—" },
+                { key: "c5", header: "النتيجة", render: (i) => (i.result === "passed" ? "اجتاز" : i.result === "failed" ? "لم يجتز" : "لم تُقيَّم بعد") },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (i) => canEdit && i.result === "pending" ? (
+                    <Button variant="outline-primary" size="sm" type="button" onClick={() => {
+                        setEvaluatingId(evaluatingId === i.id ? null : i.id);
+                        setEvalScore(i.score == null ? "" : String(i.score));
+                        setEvalResult("passed");
+                        setEvalNotes(i.evaluation ?? "");
+                      }}
+                    >
+                      {evaluatingId === i.id ? "إخفاء" : "تقييم"}
+                    </Button>
+                  ) : null,
+                },
+              ]}
+              rows={interviews.data ?? []}
+              rowKey={(i) => i.id}
+              renderDetailRow={(i) => (evaluatingId === i.id ? (
+                <div className="form-grid">
+                  <label className="field">
+                    <span>الدرجة (من 100)</span>
+                    <input type="number" min="0" max="100" step="0.01" value={evalScore} onChange={(e) => setEvalScore(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span>النتيجة *</span>
+                    <select value={evalResult} onChange={(e) => setEvalResult(e.target.value)}>
+                      <option value="passed">اجتاز</option>
+                      <option value="failed">لم يجتز</option>
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>ملاحظات التقييم</span>
+                    <input value={evalNotes} onChange={(e) => setEvalNotes(e.target.value)} />
+                  </label>
+                  <div className="form-actions">
+                    <Button variant="primary" type="button" disabled={busy} onClick={() => {
+                        if (!window.confirm("حفظ تقييم المقابلة؟ لا يُعدَّل التقييم بعد الحفظ.")) return;
+                        void run(async () => {
+                          await apiPost(`/hr/recruitment-interviews/${i.id}/evaluate/`, {
+                            evaluation: evalNotes,
+                            score: evalScore === "" ? null : Number(evalScore),
+                            result: evalResult,
+                          });
+                          setEvaluatingId(null);
+                          interviews.setData(await apiGet(`/hr/recruitment-interviews/?candidate=${selectedCandidate}`));
+                        });
+                      }}
+                    >
+                      حفظ التقييم
+                    </Button>
+                  </div>
+                </div>
+              ) : null)}
+              tableClassName="table--mobile-cards"
+            />
           )}
           {canCreate && (
             <form className="form-grid" onSubmit={(e) => {
@@ -299,26 +312,42 @@ export default function RecruitmentPage() {
           )}
           <h3 className="card-subtitle">العروض</h3>
           {offers.loading ? <Loading /> : (
-            <div className="table-wrap"><table className="table">
-              <thead><tr><th>الراتب</th><th>بدء العمل</th><th>الحالة</th><th>إجراءات</th></tr></thead>
-              <tbody>
-                {(offers.data ?? []).map((o) => (
-                  <tr key={o.id}>
-                    <td className="num">{fmtMoney(o.salary)}</td><td>{fmtDateDMY(o.start_date)}</td><td>{OFFER_STATUS[o.status] ?? o.status}</td>
-                    <td>
-                      {o.status === "sent" && canApprove && (
-                        <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("قبول العرض سيُنشئ ملف موظف للمرشح. متابعة؟")) void run(() => apiPost(`/hr/recruitment-offers/${o.id}/accept/`, {})); }}>
-                          قبول وتحويل لموظف
-                        </Button>
-                      )}{" "}
-                      {o.status === "sent" && canCreate && (
-                        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-offers/${o.id}/decline/`, {}))}>رفض المرشح</button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "الراتب",
+                  numeric: true,
+                  render: (o) => fmtMoney(o.salary),
+                },
+                {
+                  key: "c2",
+                  header: "بدء العمل",
+                  render: (o) => fmtDateDMY(o.start_date),
+                },
+                {
+                  key: "c3",
+                  header: "الحالة",
+                  render: (o) => labelOfStatus(OFFER_STATUS, o.status),
+                },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (o) => (
+                    <>{o.status === "sent" && canApprove && (
+                      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("قبول العرض سيُنشئ ملف موظف للمرشح. متابعة؟")) void run(() => apiPost(`/hr/recruitment-offers/${o.id}/accept/`, {})); }}>
+                        قبول وتحويل لموظف
+                      </Button>
+                    )}{" "}{o.status === "sent" && canCreate && (
+                      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void run(() => apiPost(`/hr/recruitment-offers/${o.id}/decline/`, {}))}>رفض المرشح</button>
+                    )}</>
+                  ),
+                },
+              ]}
+              rows={offers.data ?? []}
+              rowKey={(o) => o.id}
+  tableClassName="table--mobile-cards"
+/>
           )}
           {canCreate && (
             <form className="form-grid" onSubmit={(e) => {

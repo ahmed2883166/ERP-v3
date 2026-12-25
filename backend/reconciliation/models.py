@@ -164,6 +164,32 @@ class StatementLine(models.Model):
     def __str__(self):
         return f"{self.line_date} — {self.amount} ({self.description})"
 
+    @property
+    def matched_total(self):
+        """مجموع ما طُوبق من البند (موقَّع): التوزيعات + المطابقة المفردة.
+
+        البند القديم ذو matched_entry مطابَق بالكامل كما كان، فلا يُقرأ
+        كجزئي بعد هذا التغيير (بلا أي هجرة بيانات).
+        """
+        from decimal import Decimal
+
+        if self.matched_entry_id:
+            return Decimal(self.amount)
+        total = Decimal("0")
+        for alloc in self.match_allocations.all():
+            total += alloc.amount
+        return total.quantize(Decimal("0.01"))
+
+    @property
+    def match_status(self):
+        """حالة المطابقة المشتقة: غير مطابَق / جزئي / كامل."""
+        total = self.matched_total
+        if total == 0:
+            return "UNMATCHED"
+        if abs(total) >= abs(self.amount):
+            return "MATCHED"
+        return "PARTIALLY_MATCHED"
+
 
 class CarriedOutstanding(models.Model):
     """بند معلّق مرحّل: قيد دفتري لم يُطابَق عند إكمال مطابقة،

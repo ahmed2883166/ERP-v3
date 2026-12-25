@@ -224,7 +224,9 @@ class ComparisonTests(TestCase):
         result = financial_ratios(self.company, self.jan_from, self.jan_to, self.prior_year)
         ratios = {r["key"]: r for r in result["ratios"]}
         averaging = result["averaging"]
-        self.assertEqual(len(result["ratios"]), 11)
+        # النسب صارت ١٦: أُضيفت معدلات الدوران الثلاثة (المخزون، الذمم
+        # المدينة، الذمم الدائنة) بعد كتابة التست على ١٣.
+        self.assertEqual(len(result["ratios"]), 16)
         # آخر الفترة كما كانت: أصول متداولة 25000، حقوق ملكية 16000.
         self.assertEqual(result["components"]["current_assets"], "25000.00")
         self.assertEqual(result["components"]["total_equity"], "16000.00")
@@ -253,10 +255,12 @@ class ComparisonTests(TestCase):
         self.assertEqual(ratios["roe"]["value"], "1.0476")
         self.assertEqual(ratios["roa"]["basis_ar"], "متوسط أول وآخر الفترة")
         self.assertEqual(ratios["roe"]["basis_ar"], "متوسط أول وآخر الفترة")
-        # 31 يومًا: تحصيل 6000/12000، مخزون 5000/1000، سداد 4500/1000.
+        # 31 يومًا: تحصيل 6000/12000، مخزون 5000/1000، سداد 4500/9000.
+        # مقام السداد هو المشتريات (تكلفة 1000 + مخزون آخر 9000 - أول 1000
+        # = 9000) لا تكلفة المبيعات 1000، وإلا ظهر السداد 139.5 يومًا.
         self.assertEqual(ratios["receivables_days"]["value"], "15.5000")
         self.assertEqual(ratios["inventory_days"]["value"], "155.0000")
-        self.assertEqual(ratios["payables_days"]["value"], "139.5000")
+        self.assertEqual(ratios["payables_days"]["value"], "15.5000")
         self.assertEqual(ratios["inventory_days"]["basis_ar"], "متوسط أول وآخر الفترة")
         # لا نشاط في السنة السابقة: كل قيم المقارنة None، وأساسها إعلان
         # غياب الرصيد الافتتاحي لا رقم مضلل.
@@ -366,7 +370,8 @@ class ComparisonTests(TestCase):
         }
         resp = self.client.get("/api/reports/ratios/", base)
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.data["ratios"]), 11)
+        # ١٦ نسبة بعد إضافة معدلات الدوران الثلاثة (انظر التست أعلاه).
+        self.assertEqual(len(resp.data["ratios"]), 16)
         # القيود بلا فرع (على مستوى الشركة) — تُطلب المقارنة صراحة
         # بكل الفروع، فبلا ترويسة يكون النطاق فرع المستخدم.
         resp = self.client.get(

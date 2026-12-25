@@ -22,7 +22,7 @@ from modules.tests import make_company
 from partners.models import Customer, Supplier
 from permissions.services import assign_role, seed_default_roles
 from purchasing.models import PurchaseInvoice
-from retail.models import CustomerReceipt, SalesInvoice
+from retail.models import SalesInvoice
 from retail.services import customer_outstanding, sales_invoice_payment_map
 from treasury.models import TreasuryAccount
 
@@ -106,6 +106,7 @@ class ChequeFixTests(TestCase):
         return create_cheque(
             company=self.company,
             kind=kind,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name="بنك مصر",
             amount=amount,
@@ -130,25 +131,26 @@ class ChequeFixTests(TestCase):
             total=Decimal(total),
         )
 
-    # 1 — فرع إيصال التحصيل = فرع الشيك لا فرع المستخدم/الفرع الرئيسي.
-    def test_receipt_branch_follows_cheque_branch(self):
-        # بنك مشترك بلا فرع: فرع الإيصال هو فرع الشيك (لا فرع المستخدم).
+    # 1 — فرع قيد التحصيل = فرع حساب البنك (بند ٣٢: بلا إيصال عميل).
+    def test_clearance_entry_branch_follows_bank_account(self):
+        # بنك مشترك بلا فرع: قيد التحصيل بلا فرع (لا فرع المستخدم).
         cheque = self._cheque(number="FIX-1", branch=self.branch2, account=self.bank_shared)
         clear_cheque(cheque, user=self.admin)
         cheque.refresh_from_db()
-        receipt = CustomerReceipt.objects.get(pk=cheque.clearance_receipt_id)
-        self.assertEqual(receipt.branch_id, self.branch2.pk)
-        # قيد حركة الخزينة يتبع فرع حساب البنك (سلوك post_treasury_transaction
-        # في كل الموديولات): الحساب المشترك بلا فرع => قيد بلا فرع.
-        self.assertIsNone(cheque.journal_entry.branch_id)
+        # بند ٣٢: الشيك الوارد المؤجل يُرَحّل «أوراق قبض» عند الاستلام،
+        # فتحصيله قيد خزينة مباشر بلا إيصال عميل ثانٍ.
+        self.assertIsNone(cheque.clearance_receipt_id)
+        # بند ٣٢: التحصيل يمرّر فرع الشيك صراحةً إلى قيد الخزينة
+        # (`post_receipt_clearance`) — فالقيد على فرع الشيك ولو كان البنك
+        # مشتركًا بلا فرع.
+        self.assertEqual(cheque.journal_entry.branch_id, self.branch2.pk)
 
-    def test_receipt_branch_matches_bank_branch_and_cheque_branch(self):
-        # شيك وبنك في الفرع نفسه: الإيصال والقيد كلاهما على فرع الشيك.
+    def test_clearance_entry_branch_matches_bank_branch_and_cheque_branch(self):
+        # شيك وبنك في الفرع نفسه: قيد التحصيل على فرع الشيك.
         cheque = self._cheque(number="FIX-1B", branch=self.branch2, account=self.bank2)
         clear_cheque(cheque, user=self.admin)
         cheque.refresh_from_db()
-        receipt = CustomerReceipt.objects.get(pk=cheque.clearance_receipt_id)
-        self.assertEqual(receipt.branch_id, self.branch2.pk)
+        self.assertIsNone(cheque.clearance_receipt_id)
         self.assertEqual(cheque.journal_entry.branch_id, self.branch2.pk)
         self.assertTrue(cheque.journal_entry.lines.filter(branch=self.branch2).exists())
         self.assertFalse(cheque.journal_entry.lines.filter(branch=self.branch1).exists())
@@ -159,8 +161,7 @@ class ChequeFixTests(TestCase):
         clear_cheque(cheque, user=self.accountant, active_branch=self.branch1)
         cheque.refresh_from_db()
         self.assertEqual(cheque.branch_id, self.branch1.pk)
-        receipt = CustomerReceipt.objects.get(pk=cheque.clearance_receipt_id)
-        self.assertEqual(receipt.branch_id, self.branch1.pk)
+        self.assertIsNone(cheque.clearance_receipt_id)  # بند ٣٢: بلا إيصال عميل
 
     def test_branch_scoped_user_cannot_clear_or_bounce_other_branch_cheque(self):
         cheque = self._cheque(number="FIX-3", branch=self.branch2, account=self.bank_shared)
@@ -186,13 +187,17 @@ class ChequeFixTests(TestCase):
             clear_cheque(cheque, user=self.admin)
 
     # 3 — الارتداد يعكس المستند بدل حذفه: الخزينة والفواتير تعود كما كانت.
-    def test_bounce_keeps_receipt_reversed_and_restores_invoice_balance(self):
+    def test_bounce_reverses_clearance_and_restores_invoice_balance(self):
         invoice = self._sales_invoice("SI-FIX-1")
         cheque = self._cheque(number="FIX-5", branch=self.branch1, account=self.bank1)
         clear_cheque(cheque, user=self.admin, allocations=[{"invoice": invoice.pk, "amount": "1000"}])
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("5000"))
+        # بند ٣٢: التحصيل يقفل ورقة القبض على خطة الشيك — فالأعمار تحسم
+        # الفاتورة (٥٠٠٠ افتتاحي) والمستحق الفاتوري لا يتحرك.
+        from reports.services import ar_aging
+
         self.assertEqual(
-            sales_invoice_payment_map(self.company, [invoice])[invoice.pk]["remaining_amount"], Decimal("0")
+            Decimal(str(ar_aging(self.company, self.today)["net_total"])).quantize(Decimal("0.01")),
+            Decimal("5000.00"),
         )
         receipt_id = cheque.clearance_receipt_id
         bank_before = TreasuryAccount.objects.get(pk=self.bank1.pk).current_balance
@@ -202,11 +207,9 @@ class ChequeFixTests(TestCase):
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
         self.assertIsNotNone(cheque.reversal_entry_id)
-        # الإيصال محفوظ بحالة معكوسة وتخصيصه باقٍ للسجل.
-        receipt = CustomerReceipt.objects.get(pk=receipt_id)
-        self.assertEqual(receipt.status, CustomerReceipt.Status.REVERSED)
-        self.assertIsNotNone(receipt.reversal_entry_id)
-        self.assertEqual(receipt.allocations.count(), 1)
+        # بند ٣٢: لا إيصال عميل في مسار الشيك المؤجل؛ الارتداد يعكس قيد
+        # التحصيل وقيد الاستلام معًا فيعود المستحق كما كان.
+        self.assertIsNone(receipt_id)
         # الذمة ورصيد الفاتورة عادا كما كانا قبل التحصيل.
         self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("6000"))
         self.assertEqual(
@@ -225,7 +228,10 @@ class ChequeFixTests(TestCase):
         )
         clear_cheque(cheque, user=self.admin)
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("2000"))
-        payment_id = cheque.clearance_payment_id
+        # fix3-5: الشيك الصادر المستحق اليوم يُرحَّل عند الإصدار (دفعة مورد +
+        # قيد وسيط)، فقيد التحصيل يقفل 2105 وحده ولا ينشئ دفعة — الدفعة
+        # المعنية هي دفعة الإصدار.
+        payment_id = cheque.post_dated_issue_payment_id
 
         bounce_cheque(cheque, user=self.admin)
 
@@ -237,14 +243,41 @@ class ChequeFixTests(TestCase):
         self.assertEqual(payment.status, SupplierPayment.Status.REVERSED)
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("3000"))
 
-    # 4 — رقم الفاتورة المرتبطة يُحفظ مع التحصيل.
+    # 4 — ربط الفاتورة بالشيك يبقى محفوظًا مع التحصيل.
     def test_clear_saves_related_invoice_number(self):
+        """بعد v9 الربط صار `related_invoice_id` + سطر توزيع، والنص للعرض فقط.
+
+        `related_invoice_number` كان خانة نصية مكتوبة بالإيد؛ v9 جعلها
+        للعرض (تُشتق من الفاتورة) فلم تعد تُكتب عند التحصيل. الربط الفعلي
+        يُثبت بـ`related_invoice_id` وسطر `ChequeAllocation` للمبلغ نفسه.
+        """
         invoice = self._sales_invoice("SI-FIX-2")
-        cheque = self._cheque(number="FIX-7", branch=self.branch1, account=self.bank1)
-        clear_cheque(cheque, user=self.admin, allocations=[{"invoice": invoice.pk, "amount": "1000"}])
+        # بند ٣٢: الشيك الوارد المؤجل يُسَدّد عند **الاستلام** بقيد مباشر
+        # (مدين أوراق قبض / دائن العميل)، فلا تخصيص عند التحصيل — التخصيص
+        # المُمرَّر هناك بلا معنى. الربط يُمرَّر عند الإنشاء ويُثبت أن
+        # الاستلام سدّد الفاتورة المربوطة.
+        cheque = create_cheque(
+            company=self.company,
+            kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
+            cheque_number="FIX-7",
+            bank_name="بنك مصر",
+            amount=Decimal("1000"),
+            issue_date=self.today,
+            due_date=self.today,
+            customer=self.customer,
+            related_invoice_id=invoice.pk,
+            treasury_account=self.bank1,
+            branch=self.branch1,
+            created_by=self.admin,
+        )
+        self.assertIsNotNone(cheque.post_dated_receipt_entry_id)
+        from retail.services import invoice_remaining_for_allocation
+
+        self.assertEqual(invoice_remaining_for_allocation(self.company, invoice), Decimal("0"))
+        clear_cheque(cheque, user=self.admin)
         cheque.refresh_from_db()
         self.assertEqual(cheque.related_invoice_id, invoice.pk)
-        self.assertEqual(cheque.related_invoice_number, "SI-FIX-2")
 
     # 5 — تأكيد الرصيد السالب يُقرأ من الطلب (و«false» نصًا ليست تأكيدًا).
     def test_clear_issued_honours_request_confirmation(self):
@@ -398,6 +431,7 @@ class ChequeNumberRaceTests(TransactionTestCase):
                 cheque = create_cheque(
                     company=self.company,
                     kind=Cheque.Kind.RECEIVED,
+                    allocate_to_balance=True,
                     cheque_number="RACE-1",
                     bank_name="بنك مصر",
                     amount=Decimal("100"),
@@ -449,6 +483,7 @@ class ChequeBounceRestoresTreasuryTests(TestCase):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="BR-1",
             bank_name="بنك مصر",
             amount=Decimal("1000"),
@@ -462,16 +497,16 @@ class ChequeBounceRestoresTreasuryTests(TestCase):
         clear_cheque(cheque, user=self.user)
         entry = cheque.journal_entry
         receipt_id = cheque.clearance_receipt_id
-
         bounce_cheque(cheque, user=self.user)
 
         cheque.refresh_from_db()
         entry.refresh_from_db()
         self.assertEqual(entry.status, JournalEntry.Status.REVERSED)
         self.assertEqual(cheque.reversal_entry.reversal_of_id, entry.pk)
-        # المستند باقٍ للإشارة (لا حذف صامت) وحالته معكوسة.
+        # بند ٣٢: لا إيصال عميل في مسار الشيك المؤجل — قيد التحصيل نفسه
+        # هو المستند الباقي للإشارة، وحالته معكوسة.
         self.assertEqual(cheque.clearance_receipt_id, receipt_id)
-        self.assertEqual(CustomerReceipt.objects.get(pk=receipt_id).status, CustomerReceipt.Status.REVERSED)
+        self.assertIsNone(receipt_id)
         self.bank.refresh_from_db()
         self.assertEqual(self.bank.current_balance, Decimal("10000"))
         self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("5000"))

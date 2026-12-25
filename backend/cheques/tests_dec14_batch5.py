@@ -51,6 +51,7 @@ class ChequeBatch5Tests(TestCase):
         return create_cheque(
             company=self.company,
             kind=kind,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name=bank_name,
             amount=Decimal("300"),
@@ -109,14 +110,19 @@ class ChequeBatch5Tests(TestCase):
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
         self.assertIsNotNone(cheque.journal_entry_id)
 
-    def test_bounced_cheque_can_be_cleared_without_deposit_step(self):
+    def test_bounced_cheque_cannot_be_cleared_without_deposit_step(self):
+        # L-007: كان التحصيل من BOUNCED مباشرةً يمرّ فيتخطى الإيداع الثاني
+        # (الشيك الوارد يُقدَّم للبنك بورقة، والتحصيل بلا تقديم يترك
+        # deposit_date قديمًا). المسار المشروع يبقى مفتوحًا ومقاسًا في
+        # الاختبار السابق (إيداع ثانٍ ثم تحصيل) — الباب لم يُقفل.
         cheque = self._cheque(number="B-RE2")
         bounce_cheque(cheque, user=self.user)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
-        clear_cheque(cheque, user=self.user, treasury_account=self.bank, clear_date=self.today)
+        with self.assertRaisesMessage(ValueError, "إيداع ثانٍ"):
+            clear_cheque(cheque, user=self.user, treasury_account=self.bank, clear_date=self.today)
         cheque.refresh_from_db()
-        self.assertEqual(cheque.status, Cheque.Status.CLEARED)
+        self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
 
     # -- (2) الإيداع للشيكات الواردة فقط --------------------------------------
     def test_issued_cheque_cannot_be_deposited_for_collection(self):

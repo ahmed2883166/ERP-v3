@@ -25,6 +25,7 @@ from django.utils import timezone
 from django.utils.decorators import method_decorator
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -37,7 +38,7 @@ from permissions.services import permission_is_company_wide
 from . import services
 from .models import BackupRun, BackupSchedule, CompanyBackup
 from .serializers import BackupRunSerializer, BackupScheduleSerializer, CompanyBackupSerializer
-from .services import BackupError, backup_dir, is_test_database
+from .services import ACTION_DOWNLOAD, ACTION_RESTORE, BackupError, backup_dir, is_test_database, safe_backup_path
 
 # اسم ملف نسخة محفوظة: معرّف الشركة (c<id>) اختياري لأن الملفات القديمة
 # سابقة له، والملكية تُتحقق من السجل على أي حال.
@@ -172,8 +173,26 @@ class BackupStatusView(_BackupBase):
                     if company_wide
                     else []
                 ),
+                # مؤشر التقدم: شاشة النسخ تقرأه فتعرف أن العملية ما زالت
+                # شغالة بدل ما تقف ساكتة ثم تبدأ نسخة ثانية. اسم ملف
+                # النسخة وتفاصيلها بيانات إدارة (حزمة ٥٢): لمدير النسخ
+                # على مستوى الشركة وحده، وحامل backup:view الفرعي يرى
+                # أن عملية جارية فقط.
+                "progress": (
+                    services.read_backup_progress()
+                    if company_wide
+                    else {
+                        key: value
+                        for key, value in services.read_backup_progress().items()
+                        if key not in {"filename", "detail"}
+                    }
+                ),
                 "secondary": _secondary_payload(request) if company_wide else None,
                 "scheduler": services.scheduler_status(_admin_company(request)) if company_wide else None,
+                # ماذا ستحتوي النسخة القادمة وما سيبقى خارجها (مرفقات،
+                # مفاتيح، ترخيص) — مع تحذير صريح لو ناقصة. المسارات
+                # (MEDIA_ROOT/ملف الترخيص) لمدير النسخ على مستوى الشركة وحده.
+                "package": services.package_snapshot(include_paths=company_wide) if company_wide else None,
             }
         )
 
@@ -329,7 +348,7 @@ class AutoBackupDownloadView(_SystemBackupBase):
             owner_company_id = services.verify_backup_file_owner(request.user, filename)
         except BackupError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
-        path = backup_dir() / filename
+        path = safe_backup_path(filename)
         if not path.exists():
             return Response({"detail": "ملف النسخة غير موجود."}, status=status.HTTP_404_NOT_FOUND)
         # تنزيل نسخة كاملة عملية إدارية حساسة: لا ملف بلا سجل محفوظ.
@@ -346,6 +365,150 @@ class AutoBackupDownloadView(_SystemBackupBase):
             as_attachment=True,
             filename=filename,
             content_type="application/octet-stream",
+        )
+
+
+class ResetCompanyBackupDownloadView(_BackupBase):
+    """تحميل نسخة شركة المدير التي أُخذت لطلب تصفير — لصاحب الطلب وحده.
+
+    مدير الشركة لا ينزّل النسخة الكاملة (فيها كل الشركات، وهي لمالك
+    التنصيب)، فكان يخرج من التصفير بلا نسخة يستعيد منها شركته. هنا
+    نسخة شركته وحدها (تصدير مشفّر في مجلد شركته)، وطلب التصفير يبقى في
+    القاعدة بعد المسح (لا يُمحى بالتصفير)، فالسجل دليل الملكية.
+
+    الملف يُقرأ من مجلد الشركة وحدها، ولا مسار آخر حتى للمشرف العام:
+    هذه النسخة نسخة شركة لا نسخة قاعدة.
+    """
+
+    # لا صلاحية موديول هنا: بعد التصفير لا تبقى للمستخدم شركة يُقاس
+    # عليها الدور (تُصفَّر الشركة ويصير company=NULL)، وصاحب الطلب نفسه
+    # هو دليل الملكية. المصادقة وحدها + مطابقة صاحب الطلب تكفيان، والملف
+    # نسخة شركة واحدة لا نسخة قاعدة.
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        from .models import ResetRequest
+
+        req = ResetRequest.objects.filter(pk=pk).first()
+        if req is None:
+            return Response({"detail": "طلب التصفير غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        if not getattr(request.user, "is_superuser", False) and req.user_id != request.user.pk:
+            return Response({"detail": "هذه النسخة تخص طلب تصفير آخر."}, status=status.HTTP_403_FORBIDDEN)
+        # صلاحية الرابط مستقلة عن مهلة رمز التأكيد: الرمز للتأكيد (دقائق)،
+        # والرابط لتنزيل نسخة يستعيد منها المدير بعد المسح (أيام). كان
+        # الرابط يورث مهلة الرمز فيموت بعد 10 دقائق ويبقى المدير بعد المسح
+        # بلا مسار إلى نسخته. الطلبات القديمة بلا مدة مستقلة تبقى على مهلة
+        # الرمز (الأضيق)، وتأكيد الاستلام يُغلق الرابط فورًا.
+        if req.company_backup_received_at is not None:
+            return Response(
+                {"detail": "تم تأكيد استلام هذه النسخة — رابطها مغلق. النسخة نفسها تبقى على السيرفر."},
+                status=status.HTTP_410_GONE,
+            )
+        link_expires_at = req.company_backup_expires_at or req.expires_at
+        if timezone.now() > link_expires_at:
+            return Response(
+                {"detail": "انتهت صلاحية رابط النسخة — اطلب تصفيرًا جديدًا يأخذ نسخة أحدث."},
+                status=status.HTTP_410_GONE,
+            )
+        filename = str(req.company_backup_filename or "")
+        if not filename:
+            return Response(
+                {"detail": "طلب التصفير هذا لا يحمل نسخة شركة (أُخذ قبل تفعيلها) — اطلب تصفيرًا جديدًا."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        if filename != Path(filename).name or not req.company_id:
+            return Response({"detail": "اسم ملف النسخة غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
+        folder = (backup_dir() / "companies" / f"c{req.company_id}").resolve()
+        path = folder / filename
+        # رابط رمزي داخل مجلد الشركة كان يُتبع ويُسلَّم ملف خارجها.
+        if path.is_symlink():
+            return Response({"detail": "ملف النسخة رابط رمزي — مرفوض."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            resolved = path.resolve()
+        except OSError:
+            resolved = path
+        if not resolved.is_relative_to(folder) or not resolved.is_file():
+            return Response(
+                {"detail": "ملف نسخة الشركة لم يعد موجودًا على السيرفر."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        path = resolved
+        # تسجيل آخر تنزيل: دليل استلام، وشرط لتأكيد الاستلام الذي يُغلق الرابط.
+        downloaded_at = timezone.now()
+        ResetRequest.objects.filter(pk=req.pk).update(company_backup_downloaded_at=downloaded_at)
+        log_action(
+            user=request.user,
+            company=_admin_company(request),
+            action=ACTION_DOWNLOAD,
+            resource_type="backup",
+            label=filename,
+            details={"reset_request_id": req.pk, "company_id": req.company_id, "scope": "company"},
+        )
+        response = FileResponse(
+            open(path, "rb"),
+            as_attachment=True,
+            filename=filename,
+            content_type="application/octet-stream",
+        )
+        response["X-Company-Backup-Expires"] = link_expires_at.isoformat()
+        return response
+
+
+class ResetCompanyBackupReceivedView(APIView):
+    """تأكيد استلام نسخة الشركة — يُغلق رابطها بعد أن وصلت لصاحبها.
+
+    الملف نسخة مشفّرة كاملة لشركة واحدة، فبقاء رابطها مفتوحًا أيامًا بعد
+    الاستلام مفتاح بلا داعٍ. التأكيد لا يحذف الملف (يُستعاد منه بعد
+    المسح) — يغلق الرابط وحده.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        from .models import ResetRequest
+
+        req = ResetRequest.objects.filter(pk=pk).first()
+        if req is None:
+            return Response({"detail": "طلب التصفير غير موجود."}, status=status.HTTP_404_NOT_FOUND)
+        if not getattr(request.user, "is_superuser", False) and req.user_id != request.user.pk:
+            return Response({"detail": "هذه النسخة تخص طلب تصفير آخر."}, status=status.HTTP_403_FORBIDDEN)
+        if req.company_backup_received_at is not None:
+            return Response(
+                {
+                    "detail": "الاستلام مؤكّد من قبل — الرابط مغلق.",
+                    "received_at": req.company_backup_received_at.isoformat(),
+                }
+            )
+        if not req.company_backup_filename:
+            return Response({"detail": "طلب التصفير هذا لا يحمل نسخة شركة."}, status=status.HTTP_404_NOT_FOUND)
+        # تأكيد بلا تنزيل مسجّل يغلق الرابط على نسخة لم تُستلم بعد.
+        if req.company_backup_downloaded_at is None:
+            return Response(
+                {"detail": "لم يُسجّل تنزيل لهذه النسخة — نزّلها أولًا ثم أكّد استلامها."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        # وإغلاق الرابط بلا تأكيد حفظ كلمة السر المعروضة مرة واحدة
+        # يترك صاحبها بملف لا يُفتح ولا رابط (بند ٢٥).
+        if not bool(request.data.get("password_saved")):
+            return Response(
+                {"detail": "أكّد حفظ كلمة سر فك النسخة خارج البرنامج أولًا — بلا هذه الكلمة لا تُفتح الحزمة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        now = timezone.now()
+        ResetRequest.objects.filter(pk=req.pk).update(company_backup_received_at=now, company_backup_expires_at=now)
+        log_action(
+            user=request.user,
+            company=_admin_company(request),
+            action=ACTION_DOWNLOAD,
+            resource_type="backup",
+            label=req.company_backup_filename,
+            details={"reset_request_id": req.pk, "company_id": req.company_id, "stage": "received"},
+        )
+        return Response(
+            {
+                "detail": "تم تأكيد استلام النسخة وأُغلق رابطها. الملف يبقى على السيرفر للاستعادة.",
+                "received_at": now.isoformat(),
+            }
         )
 
 
@@ -394,6 +557,23 @@ class BackupRestoreView(_SystemBackupBase):
         )
 
 
+class BackupRestoreCancelView(_SystemBackupBase):
+    """إلغاء طلب استعادة معلّق خادميًا: إبطال الرمز وحذف المحجوز."""
+
+    required_permission = ("backup", "restore")
+    system_admin_denied_message = services.system_admin_message(services.ACTION_RESTORE)
+
+    def post(self, request):
+        try:
+            services.assert_restore_superuser(request.user)
+            result = services.cancel_restore(request.user, request.data.get("token") or "")
+        except services.RestoreNotAllowed as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"detail": "أُلغي طلب الاستعادة وحُذف الملف المحجوز.", **result})
+
+
 @method_decorator(transaction.non_atomic_requests, name="dispatch")
 class BackupRestoreConfirmView(_SystemBackupBase):
     """الخطوة 2 من الاستعادة: رمز + كلمة سر المشرف العام + كتابة اسم القاعدة.
@@ -438,6 +618,13 @@ class BackupRestoreConfirmView(_SystemBackupBase):
                 "restored_from": result["restored_from"],
                 "encrypted": result["encrypted"],
                 "legacy_unencrypted": result["legacy_unencrypted"],
+                # ماذا استُعيد فعلًا: القاعدة، والمرفقات، وما غاب من الحزمة.
+                "package": result.get("package"),
+                "media": result.get("media"),
+                "extras": result.get("extras"),
+                "warnings": result.get("warnings") or [],
+                "open_items": result.get("open_items") or {},
+                "admin_passwords_flagged": result.get("admin_passwords_flagged") or 0,
                 "warning": (
                     "الملف نسخة قديمة غير مشفرة — أُخذت قبل تفعيل التشفير. خذ نسخة جديدة مشفرة واحذف القديمة من كل مكان."
                     if result["legacy_unencrypted"]
@@ -445,6 +632,45 @@ class BackupRestoreConfirmView(_SystemBackupBase):
                 ),
             }
         )
+
+
+class PreviousDatabasesView(_SystemBackupBase):
+    """قواعد الرجوع بعد الاستعادة: عرض أحجامها وحذفها من البرنامج (٣٣).
+
+    كانت الشاشة تقول «احذفها يدويًا» لقاعدة قد تكون ٤ غيغابايت بلا أي
+    مسار حذف. الحذف للمشرف العام وحده وبكتابة اسم القاعدة حرفيًا،
+    ويُدوَّن في سجل التدقيق قبل التنفيذ.
+    """
+
+    required_permission = ("backup", "restore")
+    system_admin_denied_message = services.system_admin_message(ACTION_RESTORE)
+
+    def get(self, request):
+        if not getattr(request.user, "is_superuser", False):
+            return Response({"detail": "قواعد الرجوع للمشرف العام وحده."}, status=status.HTTP_403_FORBIDDEN)
+        return Response({"previous_databases": services.list_previous_databases()})
+
+    def delete(self, request, name):
+        if not getattr(request.user, "is_superuser", False):
+            return Response({"detail": "حذف قاعدة رجوع للمشرف العام وحده."}, status=status.HTTP_403_FORBIDDEN)
+        if (request.data.get("confirmation") or "") != name:
+            return Response(
+                {"detail": "اكتب اسم قاعدة الرجوع حرفيًا لتأكيد حذفها."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        log_action(
+            user=request.user,
+            company=_admin_company(request),
+            action="delete",
+            resource_type="previous_database",
+            label=name,
+            details={"database": name},
+        )
+        try:
+            services.delete_previous_database(name)
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"detail": "حُذفت قاعدة الرجوع.", "previous_databases": services.list_previous_databases()})
 
 
 class ResetRequestView(_SystemBackupBase):
@@ -489,6 +715,7 @@ class ResetConfirmView(_SystemBackupBase):
                 token=request.data.get("token") or "",
                 password=request.data.get("password") or "",
                 confirmation=request.data.get("confirmation") or "",
+                company_backup_acknowledged=bool(request.data.get("company_backup_acknowledged")),
             )
         except services.BackupNotAllowed as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
@@ -576,7 +803,33 @@ class BackupRunViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
     permission_map = {
         "list": ("backup", "view"),
         "retrieve": ("backup", "view"),
+        "destroy": ("backup", "manage"),
     }
+    http_method_names = ["get", "delete", "head", "options"]
+
+    def get_queryset(self):
+        # فلتر خادمي (بند ٤٠): فشل قبل ٢٥ تشغيلًا كان يختفي خلف slice في
+        # الشاشة. الحالة والجدول والفترة تُفلتر هنا، والترقيم الافتراضي
+        # (page/page_size) يقسم النتيجة.
+        queryset = super().get_queryset()
+        params = self.request.query_params
+        status_value = (params.get("status") or "").strip()
+        if status_value:
+            queryset = queryset.filter(status=status_value)
+        schedule_id = (params.get("schedule") or "").strip()
+        if schedule_id.isdigit():
+            queryset = queryset.filter(schedule_id=int(schedule_id))
+        for param, lookup in (("date_from", "started_at__date__gte"), ("date_to", "started_at__date__lte")):
+            value = (params.get(param) or "").strip()
+            if value:
+                queryset = queryset.filter(**{lookup: value})
+        return queryset
+
+    def perform_destroy(self, instance):
+        try:
+            services.delete_backup_run(instance, actor=self.request.user)
+        except ValueError as exc:
+            raise DRFValidationError(str(exc)) from exc
 
 
 # ---------------------------------------------------- نسخ الشركة الواحدة
@@ -616,7 +869,25 @@ class CompanyBackupViewSet(viewsets.GenericViewSet):
             record, _path = services.create_company_backup(company, actor=request.user)
         except services.BackupError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(self.get_serializer(record).data, status=status.HTTP_201_CREATED)
+        data = self.get_serializer(record).data
+        one_time = getattr(record, "one_time_password", "")
+        if one_time:
+            # تُعرض مرة واحدة فقط: لا تُحفظ في قاعدة البيانات ولا في أي سجل.
+            data["one_time_password"] = one_time
+            data["password_notice"] = (
+                "كلمة سر فك الحزمة تُعرض الآن مرة واحدة. أرسلها للعميل بقناة منفصلة عن "
+                "ملف الحزمة، ولا تُحفظ في أي مكان — بلا هذه الكلمة لا تُفتح الحزمة."
+            )
+        return Response(data, status=status.HTTP_201_CREATED)
+
+    def destroy(self, request, pk=None):
+        """حذف نسخة شركة (بند ٢٦) — محمية إن اعتمد عليها تصفير معلّق."""
+        record = self.get_object()
+        try:
+            services.delete_company_backup(record, actor=request.user)
+        except BackupError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=True, methods=["get"])
     def download(self, request, pk=None):
@@ -668,8 +939,12 @@ def _run_company_restore(request, path, *, record=None):
             status=status.HTTP_400_BAD_REQUEST,
         )
     company = company_from_request(request)
+    # الحزمة مشفرة: كلمة السر تصل في الطلب ولا تُخزَّن ولا تُسجَّل.
+    password = str(request.data.get("password") or "")
+    temporary_package = None
     try:
-        package = company_restore.BackupPackage(path)
+        plain_path, temporary_package = company_restore.open_encrypted(path, password)
+        package = company_restore.BackupPackage(plain_path)
     except company_restore.CompanyBackupError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     try:
@@ -679,11 +954,13 @@ def _run_company_restore(request, path, *, record=None):
                 {"detail": "هذه النسخة لا تخص شركتك — استرجاع نسخة شركة أخرى مقصور على المشرف العام."},
                 status=status.HTTP_403_FORBIDDEN,
             )
-        report = company_restore.restore_company(path, target="new", actor=request.user)
+        report = company_restore.restore_company(path, target="new", actor=request.user, password=password)
     except company_restore.CompanyBackupError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     finally:
         package.close()
+        if temporary_package is not None:
+            Path(temporary_package).unlink(missing_ok=True)
     if record is not None:
         record.restored_at = timezone.now()
         record.save(update_fields=["restored_at"])

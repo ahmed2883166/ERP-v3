@@ -12,6 +12,7 @@ from partners.models import Supplier
 from treasury.models import TreasuryAccount
 
 from .models import (
+    AssetAdjustmentReversal,
     Asset,
     AssetAdjustment,
     AssetCategory,
@@ -32,6 +33,8 @@ from .models import (
 )
 from .services import (
     ASSET_ACCOUNT_FIELDS,
+    category_subtree_has_assets,
+    inherited_asset_accounts,
     missing_asset_category_accounts,
     monthly_amount,
     resolve_asset_accounts,
@@ -53,13 +56,26 @@ _ASSET_ACCOUNT_KINDS = {
 
 
 def validate_asset_account_kinds(attrs, instance, company):
-    """يرفض حسابًا من نوع غير مناسب في أي من حسابات الأصل الخمسة."""
+    """يرفض حسابًا من نوع غير مناسب في أي من حسابات الأصل الخمسة.
+
+    الشركة تُفحص هنا صراحةً (لا بتضييق الاستعلام) حتى تخرج الرسالة بسببها:
+    «الحساب تابع لشركة أخرى»، لا «معرف العنصر غير صالح» — وهو ما كان يقرأه
+    المستخدم حين يختار حسابًا من دليل شركة ثانية، فيظن أن الحقل لا يعرفه
+    الـAPI. تسمية الحقل والحساب تجعل السبب ظاهرًا بلا سؤال.
+    """
     for field, (kind, label) in _ASSET_ACCOUNT_KINDS.items():
         account = attrs.get(field, getattr(instance, field, None))
         if account is None:
             continue
         if company is not None and account.company_id != company.id:
-            raise serializers.ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
+            raise serializers.ValidationError(
+                {
+                    field: (
+                        f"{label}: الحساب «{account.code} {account.name_ar}» تابع لشركة أخرى — "
+                        "اختر حسابًا من دليل حسابات هذه الشركة."
+                    )
+                }
+            )
         if account.kind != kind:
             expected = {"asset": "أصل", "expense": "مصروف", "revenue": "إيراد"}[kind]
             raise serializers.ValidationError(
@@ -69,9 +85,35 @@ def validate_asset_account_kinds(attrs, instance, company):
 
 
 class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # حسابات الفئة الخمسة تُفحص شركتها في validate برسالة تسمّي السبب،
+    # فلا تُضيَّق بالاستعلام (وإلا صارت «معرف العنصر غير صالح»).
+    company_exempt_fields = tuple(_ASSET_ACCOUNT_KINDS)
+
     # الحسابات غير المضبوطة على الفئة: تُعرض في الشاشة كتنبيه صريح،
     # فلا يبقى الأصل على الحساب الافتراضي بلا أن يعرف أحد.
     missing_accounts = serializers.SerializerMethodField()
+    # مسار الشجرة كاملًا ووجود فئات فرعية: الشاشة بتبني منها المنتقي،
+    # والفئة اللي ليها فروع مش بتتختار كأصل.
+    path_label = serializers.CharField(read_only=True)
+    has_children = serializers.BooleanField(read_only=True)
+    # الحسابات الموروثة من فئة أعلى: الشاشة بتعرض «موروث من: <الأب>»
+    # بدل ما تخلّي المستخدم يفتكر إن الفرع مربوط وهو مش مربوط.
+    inherited_accounts = serializers.SerializerMethodField()
+
+    def get_inherited_accounts(self, obj):
+        from .services import inherited_asset_accounts
+
+        return {
+            field: {
+                "account": account.pk,
+                "code": account.code,
+                "name_ar": account.name_ar,
+                "from_id": source.pk,
+                "from_name": source.name_ar,
+            }
+            for field, (account, source) in inherited_asset_accounts(obj).items()
+        }
+
     # نتيجة مزامنة حسابات الفئة على أصولها بعد التعديل (تُملأ عند التحديث).
     accounts_sync = serializers.SerializerMethodField()
 
@@ -82,6 +124,10 @@ class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "company",
             "code",
             "name_ar",
+            "parent",
+            "path_label",
+            "has_children",
+            "inherited_accounts",
             "asset_account",
             "accumulated_depreciation_account",
             "depreciation_expense_account",
@@ -92,7 +138,7 @@ class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "is_active",
             "created_at",
         ]
-        read_only_fields = ["company", "created_at"]
+        read_only_fields = ["company", "created_at", "path_label", "has_children"]
 
     def get_missing_accounts(self, obj) -> list[str]:
         return missing_asset_category_accounts(obj)
@@ -101,16 +147,60 @@ class AssetCategorySerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         return getattr(obj, "_accounts_sync", None)
 
     def validate(self, attrs):
-        company = self.context.get("company")
+        # شركة الطلب أو شركة الفئة عند التعديل — نفس مرجع التضييق، وإلا
+        # مرّ حساب شركة ثانية بلا فحص حين لا يحمل السياق شركة.
+        company = self.context.get("company") or self._company()
         instance = getattr(self, "instance", None)
+        parent = attrs.get("parent", getattr(instance, "parent", None))
+        if parent is not None:
+            probe = instance if instance is not None else AssetCategory(company=company or parent.company)
+            probe.company = company or parent.company
+            # الدورة تُرفض هنا كمان: clean() لا تُنادى من مسار الحفظ في
+            # السيريالايزر، ودورة واحدة تحوّل الشجرة لحلقة لا نهائية.
+            probe.assert_no_cycle(parent, error=lambda message: serializers.ValidationError({"parent": message}))
+        self._refuse_orphaning_clear(attrs, instance, parent)
         return validate_asset_account_kinds(attrs, instance, company)
+
+    def _refuse_orphaning_clear(self, attrs, instance, parent):
+        """مسح حساب من فئة وعليها أصول مسموح فقط لو فيه حساب أعلى يورّثها.
+
+        المسح بلا وارث يترك الأصول القديمة على الحساب القديم والأصول الجديدة
+        مرفوضة (فئة غير مربوطة) — أي نفس النوع بمعالجة محاسبية مختلفة. هنا
+        يُرفض المسح برسالة تسمّي الحساب والفئة بدل ما يمرّ صامتًا.
+        """
+        if instance is None:
+            return
+        cleared = [
+            field
+            for field in ASSET_ACCOUNT_FIELDS
+            if field in attrs and attrs[field] is None and getattr(instance, f"{field}_id", None) is not None
+        ]
+        if not cleared or not category_subtree_has_assets(instance):
+            return
+        probe = AssetCategory(company=instance.company, parent=parent)
+        for field in ASSET_ACCOUNT_FIELDS:
+            setattr(probe, field, attrs.get(field, getattr(instance, field)))
+        inherited = inherited_asset_accounts(probe)
+        for field in cleared:
+            if field in inherited:
+                continue
+            label = _ASSET_ACCOUNT_KINDS[field][1]
+            raise serializers.ValidationError(
+                {
+                    field: f"مش ممكن تمسح «{label}» من الفئة «{instance.name_ar}»: "
+                    "مفيش حساب أعلى يورّثها، وفيه أصول مسجّلة عليها هتفضل على الحساب القديم — "
+                    "اربط حسابًا بديلًا أو اربط الفئة الأعلى الأول."
+                }
+            )
 
     def update(self, instance, validated_data):
         """تعديل حسابات الفئة يُزامن الأصول التي ورثتها (لا المحددة يدويًا)."""
         before = {field: getattr(instance, f"{field}_id", None) for field in ASSET_ACCOUNT_FIELDS}
         category = super().update(instance, validated_data)
         changed = any(before[field] != getattr(category, f"{field}_id", None) for field in ASSET_ACCOUNT_FIELDS)
-        if changed and category.assets.exists():
+        if changed:
+            # المزامنة تنزل على الشجرة كلها: فرع بلا حساب خاص بيرث من الأب،
+            # فتغيير حساب الأب لازم يوصل لأصول الفروع الوارثة كمان.
             category._accounts_sync = sync_category_accounts_to_assets(category)
         return category
 
@@ -194,6 +284,9 @@ class AssetComponentSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # نفس قاعدة الفئة: حسابات الأصل تُفحص صراحةً برسالة تسمّي السبب.
+    company_exempt_fields = tuple(_ASSET_ACCOUNT_KINDS)
+
     category_name = serializers.CharField(source="category.name_ar", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     accumulated_depreciation = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
@@ -215,6 +308,7 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             "category_name",
             "code",
             "name_ar",
+            "distinguisher",
             "description",
             "location",
             "custodian",
@@ -254,6 +348,9 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         read_only_fields = [
             "company",
             "code",
+            # الاسم مولّد عند الإنشاء (مسار الفئة + الكود + التمييز)، وقابل
+            # للتعديل بعد كده: المستخدم يسمّي أصله كما يريد، والاسم المولّد
+            # يعود وحده لو غيّر الفئة أو التمييز (انظر update).
             "base_cost",
             "acquisition_source",
             "acquisition_journal",
@@ -268,6 +365,13 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         # مطلوبة في الطلب (التحقق يسبق create()).
         extra_kwargs = {
             "depreciation_start_date": {"required": False},
+            # الاسم يُولَّد عند الإنشاء (لا يُطلب من الشاشة)، ويُقبل عند
+            # التعديل فيسمّي المستخدم أصله كما يريد.
+            "name_ar": {"required": False, "allow_blank": True},
+            # الشاشة ترسل total_units: null لكل طريقة إهلاك غير وحدات الإنتاج،
+            # والموديل null=False بقيمة افتراضية صفر — فيُقبل null ويُحوَّل
+            # إلى صفر في to_internal_value بدل رفض الحفظ كله.
+            "total_units": {"required": False, "allow_null": True},
             "asset_account": {"required": False},
             "accumulated_depreciation_account": {"required": False},
             "depreciation_expense_account": {"required": False},
@@ -281,9 +385,40 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             total += monthly_amount(cost, salvage, life)
         return total
 
+    def to_internal_value(self, data):
+        # `name_ar` عند الإنشاء: القيمة المرسلة تُتجاهل بصمت (لا تُرفض).
+        # الاسم مولّد من الفئة والمميّز والكود، والرفض بـ400 كان بيكسر أي
+        # عميل لسه بيبعت الـpayload القديم. التعديل يقبل الاسم كما هو.
+        if getattr(self, "instance", None) is None and hasattr(data, "items"):
+            data = {key: value for key, value in data.items() if key != "name_ar"}
+        attrs = super().to_internal_value(data)
+        if "total_units" in attrs and attrs["total_units"] is None:
+            # null صريح = «لا وحدات متوقعة» لغير طريقة وحدات الإنتاج: صفر،
+            # وهو نفسه default الموديل لو غاب الحقل أصلًا.
+            attrs["total_units"] = Decimal("0")
+        return attrs
+
     def validate(self, attrs):
         instance = getattr(self, "instance", None)
-        validate_asset_account_kinds(attrs, instance, self.context.get("company"))
+        validate_asset_account_kinds(attrs, instance, self.context.get("company") or self._company())
+        category = attrs.get("category", getattr(instance, "category", None))
+        if category is not None and category.has_children:
+            raise serializers.ValidationError(
+                {"category": f"«{category.name_ar}» فئة أعلى فيها فئات فرعية — اختر الفئة الفرعية (الورقة) للأصل."}
+            )
+        distinguisher = (attrs.get("distinguisher", getattr(instance, "distinguisher", "")) or "").strip()
+        if distinguisher and category is not None:
+            company = self.context.get("company") or getattr(instance, "company", None)
+            clash = Asset.objects.filter(company=company, category=category, distinguisher=distinguisher)
+            if instance is not None:
+                clash = clash.exclude(pk=instance.pk)
+            if clash.exists():
+                raise serializers.ValidationError(
+                    {
+                        "distinguisher": f"«{distinguisher}» مستخدم بالفعل في فئة «{category.name_ar}» — "
+                        "التمييز فريد داخل الفئة."
+                    }
+                )
         if instance is not None and instance.is_acquired:
             for field in (
                 "original_cost",
@@ -393,6 +528,23 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
                         )
                     }
                 )
+        # طريقة وحدات الإنتاج بلا إجمالي وحدات: الأصل كان يُحفظ بإجمالي صفر
+        # ثم يفشل أول إهلاك برسالة خدمة متأخرة (services: «تحتاج إجمالي
+        # وحدات متوقعة أكبر من صفر»). التحقق هنا يسمّي الحقل وقت الحفظ.
+        # يُفحص عند الإنشاء أو عند تغيير الحقل/الطريقة: أصل قديم بإجمالي
+        # صفر يبقى قابلًا لتعديل اسمه، أو لإعادة إرسال طريقته نفسها بلا تغيير.
+        method_changed = (
+            instance is not None
+            and "depreciation_method" in attrs
+            and attrs["depreciation_method"] != instance.depreciation_method
+        )
+        if instance is None or "total_units" in attrs or method_changed:
+            method = attrs.get("depreciation_method", getattr(instance, "depreciation_method", None))
+            units = attrs.get("total_units", getattr(instance, "total_units", None))
+            if method == Asset.Method.UNITS_OF_PRODUCTION and (units is None or Decimal(str(units)) <= 0):
+                raise serializers.ValidationError(
+                    {"total_units": "أدخل إجمالي الوحدات المتوقعة — طريقة وحدات الإنتاج تحتاج رقمًا أكبر من صفر."}
+                )
         return attrs
 
     def update(self, instance, validated_data):
@@ -404,6 +556,14 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         if any(field in validated_data for field in ASSET_ACCOUNT_FIELDS):
             # اختيار صريح لحساب على الأصل: لا تُبدّله مزامنة الفئة بعدها.
             validated_data.setdefault("accounts_source", Asset.AccountsSource.MANUAL)
+        if "category" in validated_data or "distinguisher" in validated_data:
+            # الاسم مولّد: يتحسب **قبل** الحفظ حتى يسجّل التدقيق الاسم الجديد.
+            probe = Asset(
+                code=instance.code,
+                category=validated_data.get("category", instance.category),
+                distinguisher=validated_data.get("distinguisher", instance.distinguisher),
+            )
+            validated_data["name_ar"] = probe.composed_name()
         new_cost = validated_data.get("original_cost")
         if new_cost is not None and Decimal(str(new_cost)) != instance.original_cost:
             from decimal import Decimal as _Decimal
@@ -440,7 +600,11 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
         total_cost = validated_data["original_cost"]
         comp_total = sum((Decimal(str(c.get("original_cost", "0"))) for c in components_data), Decimal("0"))
         validated_data["base_cost"] = total_cost - comp_total
+        # الاسم مولّد من مسار الفئة + الكود (+ التمييز) — يُحسب بعد الكود.
+        validated_data["name_ar"] = ""
         asset = Asset.objects.create(**validated_data)
+        asset.name_ar = asset.composed_name()
+        asset.save(update_fields=["name_ar"])
         for comp in components_data:
             AssetComponent.objects.create(
                 asset=asset,
@@ -780,6 +944,7 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "status_label",
             "created_at",
             "completed_at",
+            "reversed_at",
         ]
         read_only_fields = [
             "company",
@@ -791,6 +956,7 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "status",
             "created_at",
             "completed_at",
+            "reversed_at",
         ]
 
     def validate(self, attrs):
@@ -1228,6 +1394,43 @@ class AssetReversalDateSerializer(CompanyScopedRelatedFieldsMixin, serializers.S
     """تاريخ عكس اختياري (وإلا تاريخ اليوم) — يقبل "" كما ترسله الشاشة."""
 
     reversal_date = BlankableDateField()
+
+
+class AssetAdjustmentReversalSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """عكس تعديل قيمة أصل: سبب إلزامي وتاريخ عكس اختياري."""
+
+    reason = serializers.CharField(max_length=255, allow_blank=False, trim_whitespace=True)
+    event_date = BlankableDateField()
+
+
+class AssetAdjustmentReversalDocumentSerializer(serializers.ModelSerializer):
+    """مستند عكس تعديل قيمة أصل — للعرض بعد الإنشاء (لا للحمولة)."""
+
+    journal_entry_number = serializers.CharField(source="journal_entry.number", read_only=True)
+    reversal_journal_number = serializers.SerializerMethodField()
+    kind = serializers.CharField(source="adjustment.kind", read_only=True)
+
+    class Meta:
+        model = AssetAdjustmentReversal
+        fields = (
+            "id",
+            "adjustment",
+            "asset",
+            "component",
+            "status",
+            "event_date",
+            "amount",
+            "reason",
+            "kind",
+            "journal_entry",
+            "journal_entry_number",
+            "reversal_journal",
+            "reversal_journal_number",
+            "created_at",
+        )
+
+    def get_reversal_journal_number(self, obj):
+        return obj.reversal_journal.number if obj.reversal_journal_id else None
 
 
 class AssetInsuranceClaimCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

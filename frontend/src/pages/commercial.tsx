@@ -10,12 +10,15 @@ import {
   type Partner,
   type PriceList,
   type Product,
+  type ProductUnit,
   type TreasuryAccount,
 } from "../api";
 import { useLoad } from "../components/ui";
 import { monthEndISO, monthStartISO, todayISO } from "../dates";
 import { DateInput } from "../components/DateInput";
-import { Button } from "../components/Button";
+import { Button, IconButton } from "../components/Button";
+import { DocumentTable } from "../components/DocumentTable";
+import { BarcodeLineInput } from "../components/BarcodeLineInput";
 
 export function today(): string {
   return todayISO();
@@ -40,10 +43,18 @@ export interface Lookups {
   treasury: LoadResult<TreasuryAccount[]>;
 }
 
-export function useLookups(companyId: number | null): Lookups {
+export interface LookupOptions {
+  /** طلب أصناف التجزئة: يُطفأ لنشاط لا يملك وحدة التجزئة (بند ٢٧) —
+   *  الطلب كان يرد 403 «الوحدة غير مفعّلة» فيظهر شريط خطأ أحمر في كل
+   *  شاشات النشاط الطبي الخالص. */
+  products?: boolean;
+}
+
+export function useLookups(companyId: number | null, options: LookupOptions = {}): Lookups {
+  const wantProducts = options.products ?? true;
   const products = useLoad<Product[]>(
-    () => apiGet<Product[]>(`/retail/products/?company=${companyId}`),
-    [companyId],
+    () => (wantProducts ? apiGet<Product[]>(`/retail/products/?company=${companyId}`) : Promise.resolve([])),
+    [companyId, wantProducts],
   );
   const branches = useLoad<Branch[]>(
     () => apiGet<Branch[]>(`/core/branches/?company=${companyId}`),
@@ -67,6 +78,8 @@ export function useLookups(companyId: number | null): Lookups {
 /** One editable document line: price = sale price or unit cost. */
 export interface PricedLineDraft {
   product: string;
+  /** الوحدة التي أُدخل بها السطر (id) — تُملأ أوتوماتيك من الصنف. */
+  unit?: string;
   quantity: number;
   unit_price: number;
   tax_rate: number;
@@ -176,6 +189,10 @@ export function PricedLinesEditor({
   priceList,
   partner,
   onDate,
+  tableLayout = false,
+  showTotal = true,
+  units,
+  barcodeEntry,
 }: {
   lines: PricedLineDraft[];
   onChange: (lines: PricedLineDraft[]) => void;
@@ -192,6 +209,16 @@ export function PricedLinesEditor({
   partner?: { id: string; kind: "customer" | "supplier" };
   /** تاريخ المستند: شريحة السعر وقائمته تُحلّ بتاريخه لا بتاريخ اليوم. */
   onDate?: string;
+  /** Render compact form lines as a shared table, for invoice screens. */
+  tableLayout?: boolean;
+  /** Hide the line editor's rollup when a detailed document summary follows. */
+  showTotal?: boolean;
+  /** وحدات الأصناف: عند تمريرها يظهر عمود «الوحدة» (فاتورة الشراء).
+   *  الشاشات التي لا تمررها (أوامر/عروض) تبقى بلا عمود ولا تُرسل وحدة. */
+  units?: ProductUnit[];
+  /** إدخال بالباركود/الكود + حقول مُعلَّمة لاختصارات الكيبورد (فاتورة الشراء).
+   *  لا يُمرَّر في أوامر/عروض/مرتجعات، فتبقى شاشاتها كما هي. */
+  barcodeEntry?: { companyId: number | null; onError: (message: string) => void };
 }) {
   // آخر نسخة من البنود: حلّ السعر غير متزامن، وكتابة سطر من نسخة قديمة
   // كانت تمحو سطرًا أُضيف في الأثناء (ضغطة «إضافة سطر» أثناء انتظار الخادم).
@@ -231,12 +258,39 @@ export function PricedLinesEditor({
     }
   };
 
+  // وحدات الصنف: الأساسية أولًا ثم البديلة (كرتونة بمعاملها).
+  const unitOptionsFor = (productId: string) => {
+    const product = products.find((x) => String(x.id) === productId);
+    if (!product) return [] as { id: number; name: string; factor: number }[];
+    const options: { id: number; name: string; factor: number }[] = [];
+    if (product.base_unit) {
+      options.push({ id: product.base_unit, name: product.base_unit_name ?? product.unit ?? "", factor: 1 });
+    }
+    for (const row of (units ?? []).filter((r) => r.product === product.id && r.is_active !== false)) {
+      options.push({ id: row.unit, name: row.unit_name ?? String(row.unit), factor: Number(row.factor) });
+    }
+    return options;
+  };
+
+  // سعر الوحدة: سعرها الخاص إن حُدِّد، وإلا سعر الأساس × المعامل.
+  const priceForUnit = (productId: string, unitId: string): number | null => {
+    const product = products.find((x) => String(x.id) === productId);
+    if (!product || !unitId) return null;
+    const row = (units ?? []).find((r) => r.product === product.id && r.unit === Number(unitId));
+    if (!row) return saleMode ? Number(product.sale_price ?? 0) : Number(product.purchase_price ?? 0);
+    const own = saleMode ? row.sale_price : row.purchase_price;
+    if (own != null && own !== "") return Number(own);
+    const base = saleMode ? Number(product.sale_price ?? 0) : Number(product.purchase_price ?? 0);
+    return Number((base * Number(row.factor)).toFixed(2));
+  };
+
   const pickProduct = (i: number, productId: string) => {
     const p = products.find((x) => String(x.id) === productId);
     // سعر الكتالوج يُكتب فورًا (استجابة الشاشة)، ثم يُستبدل بسعر القائمة أو
     // الشريك حين يصل من الخادم — بلا انتظار يعطّل الكتابة في السطر.
     setLine(i, {
       product: productId,
+      unit: p?.base_unit ? String(p.base_unit) : "",
       unit_price: catalogPrice(productId),
       tax_rate: p ? Number(p.tax_rate ?? 0) : 0,
       price_manual: false,
@@ -289,6 +343,221 @@ export function PricedLinesEditor({
     // يُعاد الحلّ عند تغيير القائمة/الشريك/التاريخ فقط — لا عند كل تعديل سطر.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [priceList, partner?.id, partner?.kind, onDate]);
+
+  if (tableLayout) {
+    const columns = [
+      { key: "product", label: "المنتج" },
+      ...(units ? [{ key: "unit", label: "الوحدة" }] : []),
+      { key: "quantity", label: "الكمية" },
+      { key: "price", label: priceLabel },
+      { key: "tax", label: "ضريبة %" },
+      ...(showDiscount ? [{ key: "discount", label: "خصم" }] : []),
+      { key: "total", label: "الإجمالي" },
+      { key: "action", label: "حذف" },
+    ];
+    return (
+      <div>
+        <DocumentTable
+          columns={columns}
+          className="purchase-invoice-lines-table"
+          label="بنود فاتورة الشراء"
+        >
+          {lines.map((l, i) => {
+            const product = products.find((p) => String(p.id) === l.product);
+            return (
+              <tr key={i} className="invoice-line-row">
+                <td className="erp-table-product-cell">
+                  {barcodeEntry && (
+                    <BarcodeLineInput
+                      companyId={barcodeEntry.companyId}
+                      lineIndex={i}
+                      onPick={(picked) => pickProduct(i, String(picked.id))}
+                      onError={barcodeEntry.onError}
+                    />
+                  )}
+                  <select
+                    className="erp-table-product-name"
+                    data-kbd="product"
+                    data-line={i}
+                    aria-label="المنتج"
+                    title={l.linkLabel}
+                    value={l.product}
+                    onChange={(e) => pickProduct(i, e.target.value)}
+                  >
+                    <option value="">— اختر المنتج —</option>
+                    {products.map((p) => (
+                      <option key={p.id} value={String(p.id)}>
+                        {p.name} — {fmtMoney(saleMode ? p.sale_price : (p.purchase_price ?? p.cost_price ?? 0))}
+                      </option>
+                    ))}
+                  </select>
+                  {tracking && product?.tracking_mode === "BATCH" && (
+                    <details className="erp-table-tracking-details">
+                      <summary>التشغيلة والصلاحية</summary>
+                      <label>
+                        <span>رقم التشغيلة *</span>
+                        <input
+                          value={l.batch_number ?? ""}
+                          onChange={(e) => setLine(i, { batch_number: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        <span>تاريخ الصلاحية</span>
+                        <DateInput
+                          value={l.expiry_date ?? ""}
+                          onChange={(v) => setLine(i, { expiry_date: v })}
+                        />
+                      </label>
+                    </details>
+                  )}
+                  {tracking && product?.tracking_mode === "SERIAL" && (
+                    <details className="erp-table-tracking-details">
+                      <summary>أرقام السيريال</summary>
+                      <label>
+                        <span>أرقام السيريال (مفصولة بفاصلة) *</span>
+                        <input
+                          value={l.serial_numbers ?? ""}
+                          onChange={(e) => setLine(i, { serial_numbers: e.target.value })}
+                        />
+                      </label>
+                    </details>
+                  )}
+                </td>
+                {units && (
+                  <td className="erp-table-unit-cell">
+                    <select
+                      className="erp-table-unit"
+                      data-kbd="unit"
+                      data-line={i}
+                      aria-label="الوحدة"
+                      value={l.unit ?? ""}
+                      disabled={!l.product || unitOptionsFor(l.product).length <= 1}
+                      title="الوحدة تُملأ أوتوماتيك من الصنف؛ تغييرها يغيّر السعر ويحوّل الكمية للمخزون."
+                      onChange={(e) => {
+                        const nextUnit = e.target.value;
+                        const unitPrice = priceForUnit(l.product, nextUnit);
+                        setLine(i, {
+                          unit: nextUnit,
+                          unit_price: unitPrice != null ? unitPrice : l.unit_price,
+                          price_manual: false,
+                        });
+                      }}
+                    >
+                      {l.product && unitOptionsFor(l.product).length === 0 && <option value="">—</option>}
+                      {unitOptionsFor(l.product).map((u) => (
+                        <option key={u.id} value={String(u.id)}>
+                          {u.name}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                )}
+                <td className="erp-table-number-cell">
+                  <input
+                    className="erp-table-numeric"
+                    data-kbd="qty"
+                    data-line={i}
+                    type="number"
+                    min="0"
+                    step="0.001"
+                    aria-label="الكمية"
+                    value={inputValue(l.quantity)}
+                    onChange={(e) => {
+                      const quantity = readInput(e.target.value);
+                      setLine(i, { quantity });
+                      if (!l.price_manual && Number.isFinite(quantity)) {
+                        void resolveLinePrice(l.product, quantity).then((price) => {
+                          if (price != null) setLine(i, { unit_price: price });
+                        });
+                      }
+                    }}
+                  />
+                </td>
+                <td className="erp-table-number-cell">
+                  <input
+                    className="erp-table-numeric"
+                    data-kbd="price"
+                    data-line={i}
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    aria-label={priceLabel}
+                    value={inputValue(l.unit_price)}
+                    onChange={(e) =>
+                      setLine(i, {
+                        unit_price: readInput(e.target.value),
+                        price_manual: true,
+                      })
+                    }
+                  />
+                </td>
+                <td className="erp-table-number-cell">
+                  <input
+                    className="erp-table-numeric"
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    aria-label="نسبة الضريبة"
+                    value={inputValue(l.tax_rate)}
+                    onChange={(e) => setLine(i, { tax_rate: readInput(e.target.value) })}
+                  />
+                </td>
+                {showDiscount && (
+                  <td className="erp-table-number-cell">
+                    <input
+                      className="erp-table-numeric"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      aria-label="خصم البند"
+                      value={inputValue(l.discount_amount)}
+                      onChange={(e) => setLine(i, { discount_amount: readInput(e.target.value) })}
+                    />
+                  </td>
+                )}
+                <td className="erp-table-total-value erp-table-numeric">
+                  {fmtMoney(pricedLineTotal(l))}
+                </td>
+                <td className="erp-table-action-cell">
+                  <IconButton
+                    label="حذف السطر"
+                    size="sm"
+                    className="erp-table-delete"
+                    type="button"
+                    onClick={() => onChange(lines.filter((_, idx) => idx !== i))}
+                    disabled={lines.length === 1}
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path
+                        d="M5.5 2.5h5m-7 2h9m-8 0 .55 8h4.9l.55-8M6.5 6.5v4m3-4v4"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth="1.3"
+                      />
+                    </svg>
+                  </IconButton>
+                </td>
+              </tr>
+            );
+          })}
+        </DocumentTable>
+        <Button
+          variant="outline-secondary"
+          type="button"
+          onClick={() => onChange([...lines, emptyPricedLine()])}
+        >
+          + إضافة سطر
+        </Button>
+        {showTotal && (
+          <div className="total-bar">
+            الإجمالي: <strong>{fmtMoney(pricedLinesTotal(lines))}</strong>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -430,9 +699,11 @@ export function PricedLinesEditor({
       >
         + إضافة سطر
       </Button>
-      <div className="total-bar">
-        الإجمالي: <strong>{fmtMoney(pricedLinesTotal(lines))}</strong>
-      </div>
+      {showTotal && (
+        <div className="total-bar">
+          الإجمالي: <strong>{fmtMoney(pricedLinesTotal(lines))}</strong>
+        </div>
+      )}
     </div>
   );
 }
@@ -559,12 +830,16 @@ export function formatQty(value: number | string | null | undefined): string {
 
 /** One-line summary of document lines, e.g. "صنف أ × 2، صنف ب × 1". */
 export function linesSummary(
-  lines: { product_name?: string; quantity: number }[],
+  lines: { product_name?: string; quantity: number; unit_name?: string }[],
 ): string {
   if (!lines || lines.length === 0) return "—";
   // الكمية بلا أصفار زائدة: «2» لا «2.000» (والنقطة في سياق عربي تُقرأ فاصل آلاف).
+  // ووحدة البند تظهر بجانب الكمية إن وُجدت: «١٠ كرتونة» لا «١٠» فقط.
   return lines
-    .map((l) => `${l.product_name ?? "?"} × ${formatQty(l.quantity)}`)
+    .map(
+      (l) =>
+        `${l.product_name ?? "?"} × ${formatQty(l.quantity)}${l.unit_name ? ` ${l.unit_name}` : ""}`,
+    )
     .join("، ");
 }
 

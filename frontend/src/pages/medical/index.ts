@@ -3,4 +3,8 @@ export { default as AppointmentsPage } from "./Appointments";
 export { default as VisitsPage } from "./Visits";
 export { default as InvoicesPage } from "./Invoices";
 export { default as ClaimsPage } from "./Claims";
+export { default as PackagesPage } from "./Packages";
+export { default as PatientPackagesPage } from "./PatientPackages";
+export { default as PatientAdvancesPage } from "./PatientAdvances";
+export { default as ClaimsProvisionsPage } from "./ClaimsProvisions";
 export * from "./shared";

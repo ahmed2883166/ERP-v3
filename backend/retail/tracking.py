@@ -16,14 +16,14 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 
 
-from .models import Product, ProductBatch, ProductSerial
-from django.utils import timezone
+from .models import Product, ProductBatch, ProductSerial, StockCostLayer
+from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
 
 
 def _today():
-    return timezone.localdate()
+    return clock_today()
 
 
 def _clean_serials(raw):
@@ -131,6 +131,10 @@ def adjust_batch_unit_cost(*, company, branch, product, batch_number, unit_delta
     (تكلفة المنتج الحالية). يعيد True إن عُدّلت تشغيلة فعلًا.
     """
     unit_delta = Decimal(str(unit_delta))
+    if not unit_delta.is_finite():
+        # تأكيد على مستوى الدالة: قسمة على كمية توزيع صفرية تُنتج NaN/Infinity
+        # فتُحفظ تكلفة وحدة تالفة في التشغيلة بدل رفض واضح.
+        raise ValueError("مقدار تعديل تكلفة وحدة التشغيلة غير صالح (ليس رقمًا منتهيًا).")
     if not batch_number or unit_delta == 0:
         return False
     batch = (
@@ -163,7 +167,7 @@ def validate_batch_for_sale(batch, *, product, branch, quantity, on_date=None):
     if batch.is_expired_on(on_date):
         raise ValueError(
             f"التشغيلة {batch.batch_number} منتهية الصلاحية ({batch.expiry_date}) بتاريخ المستند "
-            f"({on_date or timezone.localdate()}) — لا يمكن البيع منها."
+            f"({on_date or clock_today()}) — لا يمكن البيع منها."
         )
     if batch.quantity < Decimal(str(quantity)):
         raise ValueError(f"كمية التشغيلة {batch.batch_number} غير كافية (المتاح {batch.quantity}، المطلوب {quantity}).")
@@ -196,14 +200,24 @@ def consume_batch(batch, quantity, *, product=None, branch=None, company=None):
     return locked
 
 
-def consume_batch_fifo(*, company, branch, product, quantity, skip_expired=False):
+def consume_batch_fifo(*, company, branch, product, quantity, skip_expired=False, on_date=None, warehouse=None):
     """خصم كمية من تشغيلات المنتج بأقدم صلاحية أولًا (لمرتجع شراء/
     تحويل بلا تشغيلة محددة) — يعيد [(batch, qty)] المستهلكة.
+
+    ``warehouse`` مخزن الصرف: رصيد التشغيلة محفوظ على مستوى الفرع، أما
+    الطبقات (الكمية المخزنية والتكلفة) فمقيَّدة بالمخزن. بلا هذا الفلتر
+    تختار الدالة تشغيلة من مخزن آخر ثم تُطلب طبقتها من مخزن الصرف فتُوقف
+    الصرفية — أو تُصرف من مخزن غير المحدد. التشغيلة القديمة بلا أي طبقة
+    (بيانات ما قبل الطبقات) تبقى مؤهلة، فحارس المخزن لا يعطّل بيانات قديمة.
 
     الصلاحية لا تُستبعد افتراضيًا: مرتجع المورد والتحويل الداخلي ليسا بيعًا،
     ولازم يقدروا يخرجوا بضاعة منتهية من المخزن (رد للمورد أو نقل بين
     مخزنين). ``skip_expired=True`` لمسارات الصرف/البيع (صرف دواء من روشتة،
     صرف مواد لمشروع) فلا تُصرف منتهية أبدًا.
+
+    ``on_date`` تاريخ المستند الذي يُحاكم به انتهاء الصلاحية (لا تاريخ
+    اليوم): صرف بأثر رجعي في يوم كان فيه الدواء ساريًا يُقبل، وصرف بتاريخ
+    لاحق بعد الانتهاء يُرفض — نفس قاعدة ``validate_batch_for_sale``.
     """
     quantity = Decimal(str(quantity))
     remaining = quantity
@@ -218,10 +232,15 @@ def consume_batch_fifo(*, company, branch, product, quantity, skip_expired=False
         )
         .order_by("expiry_date", "id")
     )
+    if warehouse is not None:
+        layers = StockCostLayer.objects.filter(company=company, branch=branch, product=product, batch__isnull=False)
+        in_warehouse = set(layers.filter(warehouse=warehouse, quantity__gt=0).values_list("batch_id", flat=True))
+        with_layers = set(layers.values_list("batch_id", flat=True))
+        batches = [b for b in batches if b.pk in in_warehouse or b.pk not in with_layers]
     # فحص الكفاية قبل أي خصم: الرفض لا يغيّر رصيد أي تشغيلة
     # حتى لو استُدعي خارج معاملة ذرية.
     if skip_expired:
-        batches = [b for b in batches if not b.is_expired]
+        batches = [b for b in batches if not b.is_expired_on(on_date)]
     available = sum((b.quantity for b in batches), Decimal("0"))
     if available < quantity:
         raise ValueError(f"رصيد تشغيلات {product.name} غير كافٍ (المطلوب {quantity}، المتاح {available}).")
@@ -353,6 +372,35 @@ def return_serials_to_supplier(*, company, branch, product, serial_numbers):
     return rows
 
 
+def sync_vehicle_branch(*, company, product, serial_numbers, to_branch):
+    """سيارات 11 / NCAR-2: فرع سجل السيارة يتبع سيريالها عند التحويل.
+
+    السيريال كان ينتقل لفرع الوجهة و``Vehicle.branch`` يبقى في فرع
+    المصدر، فيرفض حارس البيع بيعها من فاتورة الوجهة «مسجلة في فرع
+    آخر». المطابقة بالشركة والصنف ورقم الشاسيه (= السيريال)،
+    والمباعة/الملغاة/التالفة لا تُنقل: سجلها تاريخي لا مخزون قائم.
+    استيراد كسول عبر apps حتى لا تدور retail على cartrade.
+    """
+    serials = _clean_serials(serial_numbers)
+    if not serials:
+        return 0
+    from django.apps import apps
+
+    vehicle_model = apps.get_model("cartrade", "Vehicle")
+    if vehicle_model is None:
+        return 0
+    return (
+        vehicle_model.objects.filter(
+            company=company,
+            product=product,
+            chassis_number__in=serials,
+            status__in=("AVAILABLE", "RESERVED"),
+        )
+        .exclude(branch=to_branch)
+        .update(branch=to_branch)
+    )
+
+
 def move_serials(*, to_branch, serial_numbers, company, product, from_branch=None):
     """نقل سيريالات متاحة إلى فرع آخر (تحويل مخزون).
 
@@ -378,10 +426,44 @@ def move_serials(*, to_branch, serial_numbers, company, product, from_branch=Non
     for row in rows:
         row.branch = to_branch
         row.save(update_fields=["branch"])
+    sync_vehicle_branch(company=company, product=product, serial_numbers=serials, to_branch=to_branch)
     return rows
 
 
-def consume_tracked_stock(*, company, branch, product, quantity):
+def pick_batch_fefo(*, company, branch, product, quantity, on_date=None):
+    """تشغيلة واحدة تكفي الكمية، بأقدم صلاحية أولًا (FEFO) — للبيع.
+
+    البيع يخصّ بندًا واحدًا بتشغيلة واحدة (البند يحمل مفتاح تشغيلة واحدًا)،
+    فالتوزيع التلقائي على أكثر من تشغيلة يعني شقّ البند — لا يُفعل صامتًا.
+    ترجع التشغيلة أو ترفع ValueError يسمّي التشغيلات المتاحة بترتيب FEFO
+    حتى يختار المستخدم ويشقّ البند بنفسه.
+    """
+    quantity = Decimal(str(quantity))
+    if quantity <= 0:
+        raise ValueError("كمية الصرف يجب أن تكون أكبر من صفر.")
+    batches = list(
+        ProductBatch.objects.filter(company=company, branch=branch, product=product, quantity__gt=0).order_by(
+            "expiry_date", "id"
+        )
+    )
+    usable = [b for b in batches if not b.is_expired_on(on_date)]
+    for batch in usable:
+        if batch.quantity >= quantity:
+            return batch
+    available = sum((b.quantity for b in usable), Decimal("0"))
+    detail = "، ".join(f"{b.batch_number}: {b.quantity}" for b in usable) or "لا تشغيلة سارية"
+    if available < quantity:
+        raise ValueError(
+            f"رصيد تشغيلات {product.name} غير كافٍ (المطلوب {quantity}، المتاح {available}) — "
+            f"المتاح بترتيب أقدم صلاحية: {detail}."
+        )
+    raise ValueError(
+        f"لا تشغيلة واحدة من {product.name} تكفي الكمية {quantity} (المتاح بترتيب أقدم صلاحية: {detail}) — "
+        "اقسم البند على تشغيلتين أو أكثر ثم رحّل."
+    )
+
+
+def consume_tracked_stock(*, company, branch, product, quantity, on_date=None, warehouse=None):
     """صرف داخلي لكمية من منتج متتبع (صرف دواء من روشتة، صرف مواد لمشروع).
 
     المنتج المتتبع بالتشغيلة يُصرف من تشغيلات الفرع بأقدم صلاحية أولًا
@@ -398,7 +480,15 @@ def consume_tracked_stock(*, company, branch, product, quantity):
     if mode == Product.TrackingMode.BATCH:
         # صرف داخلي (دواء من روشتة، مواد لمشروع) ليس نقلًا ولا ردًّا للمورد:
         # لا يُصرف من تشغيلة منتهية.
-        consume_batch_fifo(company=company, branch=branch, product=product, quantity=quantity, skip_expired=True)
+        consume_batch_fifo(
+            company=company,
+            branch=branch,
+            product=product,
+            quantity=quantity,
+            skip_expired=True,
+            on_date=on_date,
+            warehouse=warehouse,
+        )
         return []
     if mode == Product.TrackingMode.SERIAL:
         if quantity != quantity.to_integral_value():

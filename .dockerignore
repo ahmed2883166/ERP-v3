@@ -1,0 +1,14 @@
+# لا تُخبز بيانات عميل أو أسرار في صورة Docker
+.git
+.env
+.env.*
+!.env.example
+backend/media/
+backend/backups/
+backend/data/
+media/
+backups/
+**/__pycache__/
+**/*.pyc
+frontend/node_modules/
+frontend/dist/

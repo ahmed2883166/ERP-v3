@@ -1,10 +1,12 @@
 """خدمات المشتريات — ترحيل فواتير الشراء والمرتجعات ومدفوعات الموردين."""
 
-from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
+import datetime
+import hashlib
+import json
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import transaction
 from django.db.models import Q
-from django.utils import timezone
 
 from accounting.services import (
     EFFECTIVE_STATUSES,
@@ -19,14 +21,16 @@ from accounting.services import (
     treasury_journal_is_effective,
 )
 from audit.services import log_action, log_model_change
-from core.numbering import assign_number, assert_not_before_last_numbered, display_number
+from core.numbering import assign_number, assert_not_before_last_numbered, claim_manual_number, display_number
 from core.services import assert_not_self_approval, next_number
 from partners.models import Supplier
+from retail.models import StockMovement
 from retail.tracking import serial_units
 
 from retail.costing import (
     _resolve_warehouse,
     adjust_stock_value,
+    bind_received_layers_to_serials,
     consume_stock,
     receive_stock,
     remove_receipt_layers,
@@ -56,6 +60,8 @@ from .models import (
     SupplierQuote,
     SupplierRFQ,
 )
+from core.clock import today as clock_today
+from django.utils import timezone
 
 CENT = Decimal("0.01")
 
@@ -135,19 +141,40 @@ def _adopt_locked(obj, locked):
     return obj
 
 
-def compute_totals(lines) -> dict:
-    """إجماليات مستند شراء من بنوده (صافي + ضريبة لكل بند)."""
+def compute_totals(lines, discount=Decimal("0")) -> dict:
+    """إجماليات مستند شراء من بنوده (صافي + ضريبة لكل بند).
+
+    discount: خصم المورّد على الفاتورة (بعملة الفاتورة). يُوزَّع على
+    البنود نسبيًا بصافي كل بند، **ثم** تُحسب ضريبته على الصافي بعد
+    الخصم — فأساس الضريبة صحيح، ومجموع البنود يظل مساويًا للمستند.
+    """
+    lines = list(lines)
     subtotal = Decimal("0")
-    tax_total = Decimal("0")
+    nets = []
     for line in lines:
         net = (line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
-        tax = (net * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+        nets.append(net)
         subtotal += net
-        tax_total += tax
+    subtotal = subtotal.quantize(CENT, rounding=ROUND_HALF_UP)
+    discount = Decimal(str(discount or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+    if discount < 0:
+        raise ValueError("خصم المورّد لا يكون سالبًا.")
+    if discount > subtotal:
+        raise ValueError(f"خصم المورّد ({discount}) أكبر من إجمالي البنود ({subtotal}).")
+    if discount:
+        shares = distribute_total(nets, discount)
+    else:
+        shares = [Decimal("0") for _ in nets]
+    tax_total = Decimal("0")
+    for line, net, share in zip(lines, nets, shares):
+        taxable = net - share
+        tax_total += (taxable * line.tax_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+    tax_total = tax_total.quantize(CENT, rounding=ROUND_HALF_UP)
     return {
-        "subtotal": subtotal.quantize(CENT, rounding=ROUND_HALF_UP),
-        "tax_total": tax_total.quantize(CENT, rounding=ROUND_HALF_UP),
-        "total": (subtotal + tax_total).quantize(CENT, rounding=ROUND_HALF_UP),
+        "subtotal": subtotal,
+        "discount_total": discount,
+        "tax_total": tax_total,
+        "total": (subtotal - discount + tax_total).quantize(CENT, rounding=ROUND_HALF_UP),
     }
 
 
@@ -206,7 +233,8 @@ def refresh_order_receipt_status(order: PurchaseOrder, user=None) -> None:
     lines = list(locked_lines.values())
     if not lines or order.status in (PurchaseOrder.Status.DRAFT, PurchaseOrder.Status.CANCELLED):
         return
-    if all(line.received_quantity >= line.quantity for line in lines):
+    # المقارنة بالوحدة الأساسية: بند بـ١٠ كراتين استُلم منه ١٢٠ قطعة مكتمل.
+    if all(line.base_received_quantity() >= line.base_quantity() for line in lines):
         status = PurchaseOrder.Status.RECEIVED
     elif any(line.received_quantity > 0 for line in lines):
         status = PurchaseOrder.Status.PARTIAL
@@ -309,16 +337,25 @@ def apply_invoice_currency_totals(invoice: PurchaseInvoice) -> PurchaseInvoice:
     """
     from currency.services import compute_wht_amounts, split_invoice_totals
 
-    totals = compute_totals(invoice.lines.all())
+    # الخصم يُدخل بعملة الفاتورة: فاتورة بالأساسي خصمها بالأساسي نفسه،
+    # وفاتورة أجنبية خصمها بالأجنبي (والأساسي محسوب من سعر الصرف).
+    currency = invoice.currency or invoice.company.currency
+    if currency.pk == invoice.company.currency_id:
+        discount_fc = Decimal(str(invoice.discount_amount_fc or invoice.discount_amount or "0"))
+    else:
+        discount_fc = Decimal(str(invoice.discount_amount_fc or "0"))
+    totals = compute_totals(invoice.lines.all(), discount=discount_fc)
     split = split_invoice_totals(
         invoice.company,
         invoice.currency,
         invoice.exchange_rate,
         totals["subtotal"],
-        Decimal("0"),
+        totals["discount_total"],
         totals["tax_total"],
         totals["total"],
     )
+    invoice.discount_amount = split["discount_total"]
+    invoice.discount_amount_fc = split["discount_total_fc"]
     invoice.subtotal = split["subtotal"]
     invoice.tax_total = split["tax_total"]
     invoice.total = split["total"]
@@ -364,6 +401,9 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     # الرقم يُمنح عند الترحيل، بلا حارس ترتيب تاريخ: فاتورة المورّد تصل
     # متأخرة وبحمل تاريخها الحقيقي، ومنع ترحيلها لأن قيدًا أحدث سبقها
     # يخالف واقع المستند.
+    # رقم كتبه المستخدم بيده يُثبَّت هنا: فحص تكراره في الشركة لنفس نوع
+    # المستند وتقديم العدّاد عليه حتى لا يصطدم الرقم التلقائي التالي به.
+    claim_manual_number(invoice, "purchase_invoice_counter", "PI", label="فاتورة الشراء")
     assign_number(invoice, "purchase_invoice_counter", "PI")
     from approvals.models import FinancialApprovalRequest
     from approvals.services import assert_approval_gate
@@ -371,6 +411,21 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     assert_approval_gate(invoice, FinancialApprovalRequest.DocType.PURCHASE_INVOICE)
     if invoice.asset_id and invoice.goods_receipt_id:
         raise ValueError("فاتورة اقتناء أصل لا تُربط بإذن استلام بضاعة — افصل أحدهما عن الفاتورة.")
+    # مخزن الاستلام (MH-007): فاتورة مباشرة تستلم في مخزنها المحدد؛
+    # وفاتورة إذن استلام لا تستلم شيئًا فمخزنها يجب أن يطابق مخزن الإذن
+    # إن حُدد، وإلا كان الحقل زينة تُوهم بمخزن غير الذي استُلم فيه.
+    if invoice.warehouse_id is not None:
+        if invoice.warehouse.company_id != invoice.company_id:
+            raise ValueError("مخزن الاستلام لا يتبع شركة الفاتورة.")
+        if invoice.branch_id is not None and invoice.warehouse.branch_id != invoice.branch_id:
+            raise ValueError("مخزن الاستلام لا يتبع فرع الفاتورة — اختر مخزنًا من نفس الفرع.")
+        if not invoice.warehouse.is_active:
+            raise ValueError(f"مخزن الاستلام {invoice.warehouse.code} غير نشط.")
+        if invoice.goods_receipt_id is not None and invoice.goods_receipt.warehouse_id != invoice.warehouse_id:
+            raise ValueError(
+                f"مخزن الاستلام ({invoice.warehouse.code}) لا يطابق مخزن إذن الاستلام "
+                f"({invoice.goods_receipt.warehouse.code}) — البضاعة استُلمت في مخزن الإذن."
+            )
     if invoice.asset_id:
         # فاتورة اقتناء أصل: بلا بنود مخزون — القيد مدين حساب الأصل
         # (1400 أو حساب الأصل نفسه) / دائن الموردين (2000) بإجمالي الفاتورة.
@@ -493,12 +548,12 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         ).order_by("pk")
         for candidate in candidates:
             grls = list(candidate.lines.all())
-            available = {grl.pk: grl.received_quantity - grl.invoiced_quantity for grl in grls}
+            available = {grl.pk: grl.base_quantity() - grl.invoiced_quantity for grl in grls}
             matched = {}
             for line in lines:
                 match = None
                 for grl in grls:
-                    if available[grl.pk] < line.quantity:
+                    if available[grl.pk] < line.base_quantity():
                         continue
                     if line.purchase_order_line_id and grl.purchase_order_line_id != line.purchase_order_line_id:
                         continue
@@ -509,7 +564,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 if match is None:
                     matched = None
                     break
-                available[match.pk] -= line.quantity
+                available[match.pk] -= line.base_quantity()
                 matched[line.pk] = match
             if matched is not None:
                 invoice.goods_receipt = candidate
@@ -568,13 +623,15 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 # الفاتورة بالأمر كاملًا قبل فحص الكمية والترحيل.
                 line.purchase_order_line_id = grl.purchase_order_line_id
                 line.save(update_fields=["purchase_order_line"])
-            total_for_grl = invoiced_by_grl.get(grl.pk, Decimal("0")) + line.quantity
+            # الكميات تُقارن بالوحدة الأساسية: بند الفاتورة قد يكون بكرتونة
+            # والإذن بقطعة، وجمع الكميات الخام كان يخلط الوحدتين.
+            total_for_grl = invoiced_by_grl.get(grl.pk, Decimal("0")) + line.base_quantity()
             invoiced_by_grl[grl.pk] = total_for_grl
-            uninvoiced = grl.received_quantity - grl.invoiced_quantity
+            uninvoiced = grl.base_quantity() - grl.invoiced_quantity
             if total_for_grl > uninvoiced:
                 raise ValueError(
                     f"الكمية المفوترة من {line.product.name} ({total_for_grl}) تتجاوز "
-                    f"المستلم غير المفوتر بإذن الاستلام ({uninvoiced} من {grl.received_quantity}) — "
+                    f"المستلم غير المفوتر بإذن الاستلام ({uninvoiced} من {grl.base_quantity()}) — "
                     "لا فوترة لما لم يُستلم."
                 )
     locked_pols = {}
@@ -627,15 +684,15 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             line.purchase_order_line = pol
             if pol.product_id != line.product_id:
                 raise ValueError(f"بند أمر الشراء المرتبط لا يخص المنتج {line.product.name}.")
-            total_for_pol = quantity_by_pol.get(pol.pk, Decimal("0")) + line.quantity
+            total_for_pol = quantity_by_pol.get(pol.pk, Decimal("0")) + line.base_quantity()
             quantity_by_pol[pol.pk] = total_for_pol
-            if total_for_pol > pol.quantity:
+            if total_for_pol > pol.base_quantity():
                 raise ValueError(
                     f"الكمية المفوترة من {line.product.name} ({total_for_pol}) تتجاوز "
-                    f"كمية بند أمر الشراء ({pol.quantity})."
+                    f"كمية بند أمر الشراء ({pol.base_quantity()})."
                 )
             if grn is None:
-                remaining = pol.quantity - pol.received_quantity
+                remaining = pol.base_quantity() - pol.base_received_quantity()
                 if total_for_pol > remaining:
                     raise ValueError(
                         f"الكمية المستلمة من {line.product.name} تتجاوز المتبقي من أمر الشراء ({remaining})."
@@ -662,7 +719,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if grn is None:
         net_raw = [(line.quantity * line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP) * rate for line in lines]
         nonrec_raw = [line_non_recoverable_tax(line) * rate for line in lines]
-        net_costs = _allocate_base_cents(net_raw, totals["total"] - totals["tax_total"])
+        net_target = (totals["total"] - totals["tax_total"]).quantize(CENT, rounding=ROUND_HALF_UP)
+        if net_target == sum(net_raw, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP):
+            # بلا خصم: توزيع فرق تقريب القرش كما كان.
+            net_costs = _allocate_base_cents(net_raw, net_target)
+        else:
+            # خصم المورّد: قيمة المخزون بعد الخصم تُوزَّع نسبيًا على البنود،
+            # فتنزل قيمة طبقة كل بند بنصيبها (لا يُحمَّل الخصم على بند واحد).
+            net_costs = distribute_total(net_raw, net_target)
         nonrec_costs = _allocate_base_cents(
             nonrec_raw, sum(nonrec_raw, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
         )
@@ -680,10 +744,17 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             line.nonrec_tax_applied_quantity = Decimal("0")
             line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
             continue
+        # كمية المخزون بالوحدة الأساسية (الطبقات والتقييم بها دائمًا)؛
+        # والمال يبقى على كمية الإدخال × سعرها أعلاه.
+        base_qty = line.base_quantity()
+        base_unit_cost = line.base_unit_cost()
         if grn is not None:
             # لا استلام مخزون هنا: القيمة التي دخلت 2020 عند إذن
             # الاستلام (تكلفة الإذن × الكمية المفوترة) هي ما يُقفل.
-            grni_clearing += (line.quantity * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            # تكلفة الاستلام الأساسية بدقتها الكاملة: قيمة 2020 كما رُحّلت.
+            grni_clearing += (base_qty * line.goods_receipt_line.base_unit_cost()).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
             # الضريبة غير القابلة للاسترداد تكلفة: تُضاف لقيمة
             # طبقة/متوسط الاستلام حتى يساوي دفتر المخزون 1200 —
             # في مخزن إذن الاستلام نفسه لا المخزن الافتراضي.
@@ -712,8 +783,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             # 5100 — يُربط بالبند (وبند الإذن) ليعكس المرتجع نصيبه.
             _rate = Decimal(str(invoice.exchange_rate)) if invoice.exchange_rate else Decimal("1")
             line.price_variance = (
-                (line.quantity * line.unit_cost * _rate).quantize(CENT, rounding=ROUND_HALF_UP)
-                - (line.quantity * line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+                (base_qty * base_unit_cost * _rate).quantize(CENT, rounding=ROUND_HALF_UP)
+                - (base_qty * line.goods_receipt_line.base_unit_cost()).quantize(CENT, rounding=ROUND_HALF_UP)
             ).quantize(CENT, rounding=ROUND_HALF_UP)
             line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
             continue
@@ -721,9 +792,11 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         # يأخذان نفس مبلغ البند الموزَّع، بما فيه الضريبة المرسملة.
         line_nonrec_base = nonrec_costs[index]
         allocated_cost = net_costs[index] + line_nonrec_base
-        unit_cost_base = line.unit_cost * rate + line_nonrec_base / line.quantity
-        if (unit_cost_base * line.quantity).quantize(CENT, rounding=ROUND_HALF_UP) != allocated_cost:
-            unit_cost_base = allocated_cost / line.quantity
+        # تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب
+        # مبكر)، والضريبة المرسملة تُوزَّع على الكمية الأساسية.
+        unit_cost_base = base_unit_cost * rate + line_nonrec_base / base_qty
+        if (unit_cost_base * base_qty).quantize(CENT, rounding=ROUND_HALF_UP) != allocated_cost:
+            unit_cost_base = allocated_cost / base_qty
         # المطبَّق فعليًا على المخزون: كامل الضريبة موزعة على كمية
         # البند (STD: لا رسملة، الفرق على 5100) — للمرتجع لاحقًا.
         if resolve_cost_method(invoice.company, line.product) == "STD":
@@ -731,7 +804,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             line.nonrec_tax_applied_quantity = Decimal("0")
         else:
             line.nonrec_tax_applied_to_stock = line_nonrec_base
-            line.nonrec_tax_applied_quantity = line.quantity
+            line.nonrec_tax_applied_quantity = base_qty
         # فاتورة مباشرة: المخزون دخل بسعر الفاتورة نفسه فلا فرق سعر.
         line.price_variance = Decimal("0")
         line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
@@ -755,12 +828,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             company=invoice.company,
             branch=invoice.branch,
             product=line.product,
-            quantity=line.quantity,
+            quantity=base_qty,
             unit_cost=unit_cost_base,
             source_type="purchase_invoice_line",
             source_id=str(line.pk),
             created_by=user,
             batch=receipt_batch,
+            # مخزن الفاتورة المحدد، وإلا المخزن الافتراضي للفرع (MH-007).
+            warehouse=invoice.warehouse,
             movement_date=invoice.invoice_date,
         )
         inventory_value += result["inventory_value"]
@@ -774,17 +849,34 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
                 product=line.product,
                 batch_number=line.batch_number.strip(),
                 expiry_date=line.expiry_date,
-                quantity=line.quantity,
+                quantity=base_qty,
                 unit_cost=unit_cost_base,
             )
         elif tracking == "SERIAL":
-            serials = list(line.serial_numbers or [])
-            if len(serials) != serial_units(line.product, line.quantity):
+            serials = [str(number).strip() for number in (line.serial_numbers or [])]
+            # رقم مكرر في نفس البند يمرّ فحص العدد (سيريالان بكمية ٢) ثم
+            # يُنشئ سيريالًا واحدًا ويترك الآخر بلا تتبع — يُرفض صراحةً.
+            duplicates = sorted({number for number in serials if serials.count(number) > 1})
+            if duplicates:
+                raise ValueError(
+                    f"أرقام سيريال مكررة في البند: {', '.join(duplicates[:5])} — كل سيريال يُذكر مرة واحدة."
+                )
+            if len(serials) != serial_units(line.product, base_qty):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "
-                    f"({len(serials)}) لا يساوي الكمية المستلمة ({line.quantity})."
+                    f"({len(serials)}) لا يساوي الكمية المستلمة بالوحدة الأساسية ({base_qty})."
                 )
             create_serials(company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=serials)
+            # طبقة كل سيريال موسومة بسيريالها: تكلفة بعينها عند البيع (CAR-1).
+            bind_received_layers_to_serials(
+                company=invoice.company,
+                branch=invoice.branch,
+                product=line.product,
+                serial_numbers=serials,
+                source_type="purchase_invoice_line",
+                source_id=str(line.pk),
+                warehouse=invoice.warehouse,
+            )
 
     if grn is not None:
         # إقفال 2020 بقيمة الاستلام؛ وفرق سعر الفاتورة عن تكلفة
@@ -946,13 +1038,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if grn is not None:
         for line in lines:
             grl = line.goods_receipt_line
-            grl.invoiced_quantity += line.quantity
+            grl.invoiced_quantity += line.base_quantity()
             grl.save(update_fields=["invoiced_quantity"])
     elif invoice.purchase_order_id:
         for line in lines:
             if line.purchase_order_line_id:
                 pol = line.purchase_order_line
-                pol.received_quantity += line.quantity
+                # التخزين بوحدة البند: ١٢٠ قطعة على أمر بالكرتونة = ١٠ كراتين.
+                pol.received_quantity += pol.to_order_unit(line.base_quantity())
                 pol.save(update_fields=["received_quantity"])
         refresh_order_receipt_status(invoice.purchase_order, user=user)
     consume_supplier_advances(invoice, user=user)
@@ -989,6 +1082,64 @@ def _invoice_payments_policy(invoice: PurchaseInvoice):
             "ثم اعكس الفاتورة. عكسها الآن يترك التخصيص على فاتورة ملغاة ويفصل الموردين (2000) عن مستحق المورّد."
         )
     return allocations
+
+
+@transaction.atomic
+def copy_purchase_invoice(invoice: PurchaseInvoice, *, user=None, invoice_date=None) -> PurchaseInvoice:
+    """نسخ فاتورة شراء إلى مسودة جديدة برقم جديد وتاريخ اليوم (الجهاز).
+
+    تُنسخ كل البيانات والبنود، ولا تُنسخ آثار التنفيذ: القيد وأمر
+    الشراء وإذن الاستلام والأصل والسيريالات المستلمة وفرق السعر —
+    النسخة فاتورة مباشرة مسودة لم تستلم شيئًا بعد. الرقم الجديد يُمنح
+    فورًا من العدّاد ويُثبَّت عند الترحيل كما هو.
+    """
+    from partners.services import due_date_for
+
+    source = PurchaseInvoice.objects.select_related("supplier").get(pk=invoice.pk)
+    new_date = invoice_date or clock_today()
+    clone = PurchaseInvoice(
+        company=source.company,
+        branch=source.branch,
+        supplier=source.supplier,
+        warehouse=source.warehouse,
+        invoice_date=new_date,
+        price_list=source.price_list,
+        due_date=due_date_for(source.supplier, new_date),
+        status=PurchaseInvoice.Status.DRAFT,
+        currency=source.currency,
+        exchange_rate=source.exchange_rate,
+        wht_rate=source.wht_rate,
+        notes=source.notes,
+        created_by=user,
+    )
+    clone.save()
+    assign_number(clone, "purchase_invoice_counter", "PI")
+    for line in source.lines.all().order_by("id"):
+        PurchaseInvoiceLine.objects.create(
+            invoice=clone,
+            product=line.product,
+            quantity=line.quantity,
+            unit=line.unit,
+            unit_factor=line.unit_factor,
+            unit_cost=line.unit_cost,
+            tax_rate=line.tax_rate,
+            tax_code=line.tax_code,
+            batch_number=line.batch_number,
+            expiry_date=line.expiry_date,
+        )
+    apply_invoice_currency_totals(clone)
+    clone.save()
+    log_action(
+        user=user,
+        company=clone.company,
+        action="create",
+        resource_type="purchase_invoice",
+        object_id=clone.pk,
+        branch=clone.branch,
+        label=display_number(clone),
+        details={"copied_from": source.pk, "copied_from_number": source.number, "total": str(clone.total)},
+    )
+    return clone
 
 
 @transaction.atomic
@@ -1091,12 +1242,12 @@ def reverse_purchase_invoice(
             grl = locked_grls.get(line.goods_receipt_line_id)
             if grl is None:
                 raise ValueError("بند إذن الاستلام غير موجود — لا يمكن عكس الفاتورة.")
-            if grl.invoiced_quantity < line.quantity:
+            if grl.invoiced_quantity < line.base_quantity():
                 raise ValueError(
-                    f"المفوتر على بند الإذن ({grl.invoiced_quantity}) أقل من كمية العكس ({line.quantity}) — "
-                    "راجع المرتجعات أو العكس السابق على هذا البند."
+                    f"المفوتر على بند الإذن ({grl.invoiced_quantity}) أقل من كمية العكس "
+                    f"({line.base_quantity()}) — راجع المرتجعات أو العكس السابق على هذا البند."
                 )
-            grl.invoiced_quantity -= line.quantity
+            grl.invoiced_quantity -= line.base_quantity()
             grl.save(update_fields=["invoiced_quantity"])
         reverse_journal(invoice.journal_entry, created_by=user)
         invoice.status = PurchaseInvoice.Status.REVERSED
@@ -1127,10 +1278,12 @@ def reverse_purchase_invoice(
         # المخزون أعلى من 1200 بعد عكس الفاتورة.
         from currency.services import convert_to_base
 
-        unit_cost_base = convert_to_base(line.unit_cost, invoice.exchange_rate)
+        # السحب من المخزون بالوحدة الأساسية — نفس ما استُلم عند الترحيل.
+        reverse_base_qty = line.base_quantity()
+        unit_cost_base = convert_to_base(line.base_unit_cost(), invoice.exchange_rate)
         applied_tax = line.nonrec_tax_applied_to_stock or Decimal("0")
-        if applied_tax > 0 and line.quantity > 0:
-            unit_cost_base = (unit_cost_base + applied_tax / line.quantity).quantize(
+        if applied_tax > 0 and reverse_base_qty > 0:
+            unit_cost_base = (unit_cost_base + applied_tax / reverse_base_qty).quantize(
                 Decimal("0.0001"), rounding=ROUND_HALF_UP
             )
         if line.product.is_service:
@@ -1142,7 +1295,7 @@ def reverse_purchase_invoice(
             company=invoice.company,
             branch=invoice.branch,
             product=line.product,
-            quantity=line.quantity,
+            quantity=reverse_base_qty,
             unit_cost=unit_cost_base,
             source_type="purchase_invoice_line",
             source_id=str(line.pk),
@@ -1158,7 +1311,7 @@ def reverse_purchase_invoice(
                 source_id=line.pk,
             ),
             # يوم عكس الفاتورة لا تاريخ الترحيل.
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
         # عكس التتبع: خصم الكمية من التشغيلة المستلمة (يُرفض إن
         # صُرف جزء منها بالفعل)، وحذف السيريالات المنشأة عند الاستلام
@@ -1174,9 +1327,9 @@ def reverse_purchase_invoice(
                 batch_number=line.batch_number.strip(),
             ).first()
             if batch is not None:
-                if batch.quantity < line.quantity:
+                if batch.quantity < reverse_base_qty:
                     raise ValueError(f"تم صرف جزء من تشغيلة {batch.batch_number} — لا يمكن عكس فاتورة الشراء.")
-                batch.quantity -= line.quantity
+                batch.quantity -= reverse_base_qty
                 batch.save(update_fields=["quantity"])
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
@@ -1220,7 +1373,7 @@ def reverse_purchase_invoice(
         for line in lines:
             if line.purchase_order_line_id in locked_pols:
                 pol = locked_pols[line.purchase_order_line_id]
-                pol.received_quantity -= line.quantity
+                pol.received_quantity -= pol.to_order_unit(line.base_quantity())
                 pol.save(update_fields=["received_quantity"])
         invoice.purchase_order = po
         refresh_order_receipt_status(po, user=user)
@@ -1398,7 +1551,9 @@ def _validate_return_quantities(pr, lines):
         invoice_line = resolved[line.pk]
         if invoice_line is not None:
             resolved[line.pk] = locked[invoice_line.pk]
-            requested[invoice_line.pk] = requested.get(invoice_line.pk, Decimal("0")) + line.quantity
+            # السقف بالوحدة الأساسية: بند الفاتورة والمرتجع قد يكونان
+            # بوحدتين مختلفتين (كرتونة شراء/قطعة إرجاع).
+            requested[invoice_line.pk] = requested.get(invoice_line.pk, Decimal("0")) + line.base_quantity()
     for invoice_line_id, quantity in requested.items():
         invoice_line = locked[invoice_line_id]
         prior = Decimal("0")
@@ -1417,20 +1572,20 @@ def _validate_return_quantities(pr, lines):
         )
         for prior_line in prior_lines:
             if prior_line.invoice_line_id == invoice_line_id:
-                prior += prior_line.quantity
+                prior += prior_line.quantity * prior_line.resolve_unit_factor()
                 continue
             # مرتجع قديم مرتبط بالفاتورة بلا بند صريح: يُحسب فقط إن
             # كان يُحلّ إلى بند الفاتورة نفسه بقاعدة الربط نفسها.
             try:
                 if _return_invoice_line(prior_line.purchase_return, prior_line).pk == invoice_line_id:
-                    prior += prior_line.quantity
+                    prior += prior_line.quantity * prior_line.resolve_unit_factor()
             except ValueError:
                 continue
-        returnable = invoice_line.quantity - prior
+        returnable = invoice_line.base_quantity() - prior
         if quantity > returnable:
             raise ValueError(
                 f"كمية مرتجع {invoice_line.product.name} ({quantity}) تتجاوز المتبقي القابل للإرجاع "
-                f"من بند فاتورة الشراء الأصلية ({returnable} من أصل {invoice_line.quantity}، "
+                f"من بند فاتورة الشراء الأصلية ({returnable} من أصل {invoice_line.base_quantity()}، "
                 f"بعد مرتجعات مرحّلة سابقة {prior})."
             )
     return resolved
@@ -1448,9 +1603,10 @@ def _applied_nonrec_share(invoice_line, return_quantity):
     applied_qty = invoice_line.nonrec_tax_applied_quantity or Decimal("0")
     if applied <= 0 or applied_qty <= 0:
         return Decimal("0")
+    # الكميات بالوحدة الأساسية — نفس أساس كمية التوزيع المحفوظة.
     prior_qty = sum(
         (
-            rl.quantity
+            rl.quantity * rl.resolve_unit_factor()
             for rl in PurchaseReturnLine.objects.filter(
                 invoice_line=invoice_line, purchase_return__status=PurchaseReturn.Status.POSTED
             )
@@ -1477,15 +1633,21 @@ def _price_variance_share(invoice_line, return_quantity, prior_quantity=Decimal(
     if invoice_line is None or not invoice_line.goods_receipt_line_id:
         return Decimal("0")
     total_variance = invoice_line.price_variance
+    # كل الكميات هنا بالوحدة الأساسية — نفس أساس ترحيل الفاتورة.
+    invoice_base_qty = invoice_line.base_quantity()
     if total_variance is None:
         from currency.services import posted_invoice_exchange_rate
 
         rate = posted_invoice_exchange_rate(invoice_line.invoice)
         total_variance = (
-            (invoice_line.quantity * invoice_line.unit_cost * Decimal(str(rate))).quantize(CENT, rounding=ROUND_HALF_UP)
-            - (invoice_line.quantity * invoice_line.goods_receipt_line.unit_cost).quantize(CENT, rounding=ROUND_HALF_UP)
+            (invoice_base_qty * invoice_line.base_unit_cost() * Decimal(str(rate))).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
+            - (invoice_base_qty * invoice_line.goods_receipt_line.base_unit_cost()).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
         ).quantize(CENT, rounding=ROUND_HALF_UP)
-    if total_variance == 0 or invoice_line.quantity <= 0:
+    if total_variance == 0 or invoice_base_qty <= 0:
         return Decimal("0")
     prior_posted = Decimal("0")
     for rl in (
@@ -1501,19 +1663,19 @@ def _price_variance_share(invoice_line, return_quantity, prior_quantity=Decimal(
         .select_related("purchase_return")
     ):
         if rl.invoice_line_id == invoice_line.pk:
-            prior_posted += rl.quantity
+            prior_posted += rl.quantity * rl.resolve_unit_factor()
             continue
         try:
             if _return_invoice_line(rl.purchase_return, rl).pk == invoice_line.pk:
-                prior_posted += rl.quantity
+                prior_posted += rl.quantity * rl.resolve_unit_factor()
         except ValueError:
             continue
     prior = prior_posted + prior_quantity
 
     def _cumulative(qty):
-        if qty >= invoice_line.quantity:
+        if qty >= invoice_base_qty:
             return total_variance
-        return (total_variance * qty / invoice_line.quantity).quantize(CENT, rounding=ROUND_HALF_UP)
+        return (total_variance * qty / invoice_base_qty).quantize(CENT, rounding=ROUND_HALF_UP)
 
     return (_cumulative(prior + return_quantity) - _cumulative(prior)).quantize(CENT, rounding=ROUND_HALF_UP)
 
@@ -1682,6 +1844,31 @@ def _return_line_invoice(lines, resolved_invoice_lines):
     return None
 
 
+def _invoice_unrealized_fx_balance(company, invoice):
+    """صافي الفرق غير المحقق المسجَّل على 4720/5720 لهذه الفاتورة.
+
+    موجب = خسارة غير محققة (رصيد مدين على 5720)، سالب = ربح (دائن 4720).
+    صفر يعني أن إعادة التقييم لم تُرحَّل على حسابي غير المحقق (أو لم تحدث)،
+    فما يظهر عند الارتجاع فرق محقق لا يُردّ من رصيد غير موجود.
+    """
+    if invoice is None:
+        return Decimal("0")
+    from accounting.models import JournalLine
+    from currency.models import FxInvoiceRevaluation
+
+    entry_ids = [
+        row
+        for row in FxInvoiceRevaluation.objects.filter(company=company, purchase_invoice=invoice).values_list(
+            "journal_entry_id", flat=True
+        )
+        if row
+    ]
+    if not entry_ids:
+        return Decimal("0")
+    rows = JournalLine.objects.filter(entry_id__in=entry_ids, account__code__in=("4720", "5720"))
+    return sum((row.debit - row.credit for row in rows), Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
 @transaction.atomic
 def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     """ترحيل مرتجع مورّد: خصم المخزون وتخفيض الذمم بسعر الفاتورة.
@@ -1767,7 +1954,19 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # يُستنتج من بنوده لو المرتجع بلا فاتورة صريحة (بند ٣).
     is_fc = bool(invoice is not None and invoice.currency_id not in (None, pr.company.currency_id))
     rate = posted_invoice_exchange_rate(invoice) if is_fc else Decimal("1")
-    totals_fc = compute_totals(lines)
+    # فاتورة أصل عليها خصم مورّد: المرتجع يخرج بنفس نسبة الخصم — وإلا
+    # رجع بسعر البند قبل الخصم فسحب من المخزون أكثر مما دخل به، وخفّض
+    # ذمة المورّد بأكثر من قيمتها.
+    discount_ratio = Decimal("1")
+    if invoice is not None and invoice.subtotal and invoice.discount_amount:
+        discount_ratio = (invoice.subtotal - invoice.discount_amount) / invoice.subtotal
+    totals_gross = compute_totals(lines)
+    totals_fc = compute_totals(
+        lines,
+        discount=(totals_gross["subtotal"] * (Decimal("1") - discount_ratio)).quantize(CENT, rounding=ROUND_HALF_UP)
+        if discount_ratio != Decimal("1")
+        else Decimal("0"),
+    )
     totals = {k: (v * rate).quantize(CENT, rounding=ROUND_HALF_UP) for k, v in totals_fc.items()}
     pr.subtotal = totals["subtotal"]
     pr.tax_total = totals["tax_total"]
@@ -1795,6 +1994,9 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             line.removed_layers = []
             line.save(update_fields=["removed_cost", "removed_layers"])
             continue
+        # كمية المخزون المرتجعة بالوحدة الأساسية (المرتجع قد يكون بكرتونة
+        # والشراء بالقطعة أو العكس)؛ والمال يبقى على كمية الإدخال وسعرها.
+        ret_base_qty = line.base_quantity()
         applied_share = None
         removed_layers = []
         # فرق سعر الاستلام عن متوسط المخزون (AVG) — يُملأ من محرك التكلفة.
@@ -1805,20 +2007,21 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             # إن استلمت البضاعة بإذن وفُوترت بعده.
             if invoice_line.goods_receipt_line_id:
                 source_type, source_id = "goods_receipt_line", str(invoice_line.goods_receipt_line_id)
-                receipt_unit_cost = invoice_line.goods_receipt_line.unit_cost
+                receipt_unit_cost = invoice_line.goods_receipt_line.base_unit_cost()
             else:
                 source_type, source_id = "purchase_invoice_line", str(invoice_line.pk)
-                # طبقة الاستلام بالأساسي: سعر بند الفاتورة الأجنبي × سعرها.
-                receipt_unit_cost = invoice_line.unit_cost * rate
+                # طبقة الاستلام بالأساسي: سعر بند الفاتورة الأجنبي × سعرها،
+                # بعد نصيب الوحدة من خصم المورّد (الطبقة سُجّلت بالصافي).
+                receipt_unit_cost = invoice_line.unit_cost * rate * discount_ratio
             # تكلفة الاستلام شاملة نصيب الوحدة من الضريبة غير القابلة
             # المطبَّقة فعليًا على المخزون — بفاتورة إذن بعد بيع جزئي
             # وُزّعت الضريبة على المتبقي، فنصيب وحدة المرتجع أكبر من
             # ضريبة الوحدة الأصلية؛ وبند قديم بلا حفظ يرجع للأصلية.
-            applied_share = _applied_nonrec_share(invoice_line, line.quantity)
+            applied_share = _applied_nonrec_share(invoice_line, ret_base_qty)
             if applied_share is not None:
                 nonrec_per_unit = (
-                    (applied_share / line.quantity).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-                    if line.quantity
+                    (applied_share / ret_base_qty).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+                    if ret_base_qty
                     else Decimal("0")
                 )
             else:
@@ -1838,7 +2041,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 company=pr.company,
                 branch=pr.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=ret_base_qty,
                 unit_cost=unit_cost,
                 source_type=source_type,
                 source_id=source_id,
@@ -1853,7 +2056,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 movement_date=pr.return_date,
                 insufficient_layer_message=(
                     f"الكمية المتبقية في طبقة فاتورة الشراء من {line.product.name} "
-                    f"لا تكفي لمرتجع {line.quantity} — صُرف جزء منها بالفعل، "
+                    f"لا تكفي لمرتجع {ret_base_qty} — صُرف جزء منها بالفعل، "
                     "فلا يُسحب الباقي من طبقات أخرى بسعر مختلف."
                 ),
             )
@@ -1862,7 +2065,10 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 company=pr.company,
                 branch=pr.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=ret_base_qty,
+                # مرتجع مشتريات صريح: كان الافتراضي SALE، فظهرت الحركة في
+                # دفتر المخزون بيعًا وخرجت من فلتر «مرتجع مشتريات».
+                kind=StockMovement.Kind.PURCHASE_RETURN,
                 source_type="purchase_return",
                 source_id=str(line.pk),
                 created_by=user,
@@ -1877,7 +2083,10 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         # وباقي الحسابات تبقى على أساس تكلفة الاستلام كما كانت.
         average_price_diff = sum((entry["amount"] for entry in price_difference), Decimal("0"))
         removed_at_receipt = removed - average_price_diff
-        line_subtotal = (line.quantity * line.unit_cost * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+        # قيمة البند بسعر الفاتورة بعد نصيبه من خصم المورّد — الطبقة
+        # سُجّلت بالصافي، فمقارنتها بسعر البند قبل الخصم كانت تخلق
+        # «فرق سعر» وهميًا على 5100 في كل مرتجع من فاتورة مخصومة.
+        line_subtotal = (line.quantity * line.unit_cost * rate * discount_ratio).quantize(CENT, rounding=ROUND_HALF_UP)
         line_nonrec = (line_non_recoverable_tax(line) * rate).quantize(CENT, rounding=ROUND_HALF_UP)
         # المتوقع إزالته = الصافي + غير القابلة للاسترداد (داخلة
         # في الطبقة). طبقة قديمة بلا ضريبة: النقص يُعكَس من 1200
@@ -1901,11 +2110,11 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             if invoice_line is not None and invoice_line.goods_receipt_line_id:
                 share = _price_variance_share(
                     invoice_line,
-                    line.quantity,
+                    ret_base_qty,
                     prior_quantity=variance_prior_qty.get(invoice_line.pk, Decimal("0")),
                 )
                 variance_prior_qty[invoice_line.pk] = (
-                    variance_prior_qty.get(invoice_line.pk, Decimal("0")) + line.quantity
+                    variance_prior_qty.get(invoice_line.pk, Decimal("0")) + ret_base_qty
                 )
             # فرق القيمة المسحوبة عن تكلفة الاستلام + نصيب فرق سعر
             # الفاتورة الأصلي: كلاهما على 5100. موجب = خرجت البضاعة بأعلى
@@ -1925,15 +2134,22 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         if tracking == "BATCH":
             if line.batch_id is None:
                 raise ValueError(f"المنتج {line.product.name} متتبع بالتشغيلة — حدّد التشغيلة المرتجعة في بند المرتجع.")
-            consume_batch(line.batch, line.quantity, product=line.product, branch=pr.branch, company=pr.company)
+            consume_batch(line.batch, ret_base_qty, product=line.product, branch=pr.branch, company=pr.company)
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
-            if len(serials) != serial_units(line.product, line.quantity):
+            if len(serials) != serial_units(line.product, ret_base_qty):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "
-                    f"({len(serials)}) لا يساوي الكمية المرتجعة ({line.quantity})."
+                    f"({len(serials)}) لا يساوي الكمية المرتجعة بالوحدة الأساسية ({ret_base_qty})."
                 )
             return_serials_to_supplier(
+                company=pr.company, branch=pr.branch, product=line.product, serial_numbers=serials
+            )
+            # سجل العربية يتبع سيريالها: مرتجع شراء سيارة كان يخرجها من
+            # المخزون وسجلها يبقى «متاحة» قابلًا للحجز والبيع.
+            from cartrade.services import mark_vehicles_returned_to_supplier
+
+            mark_vehicles_returned_to_supplier(
                 company=pr.company, branch=pr.branch, product=line.product, serial_numbers=serials
             )
 
@@ -2002,6 +2218,11 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     # من 2100، وغير القابلة للاسترداد (كانت مرسملة على 1200) تُعكَس
     # من 1200 — لا من 2100.
     return_tax_split = split_tax_totals(lines)
+    # ضريبة المرتجع على نفس أساسه بعد الخصم (totals محسوبة بالخصم) —
+    # تقسيمها إلى قابل/غير قابل للاسترداد يبقى بنسبة الضريبة الأصلية.
+    return_tax_split = {
+        key: (value * discount_ratio).quantize(CENT, rounding=ROUND_HALF_UP) for key, value in return_tax_split.items()
+    }
     return_nonrec_base = (return_tax_split["non_recoverable"] * rate).quantize(CENT, rounding=ROUND_HALF_UP)
     return_rec_base = (totals["tax_total"] - return_nonrec_base).quantize(CENT, rounding=ROUND_HALF_UP)
     if return_rec_base > 0:
@@ -2033,6 +2254,32 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             - std_diff
             - variance_diff
         ).quantize(CENT)
+        # نصيب إعادة التقييم من الفرق = ما خرجت به الذمة فوق/دون قيمتها
+        # بسعر الفاتورة الأصلي. هذا النصيب يقفل 4720/5720 (ربح/خسارة
+        # غير محققة سابقة على الذمة) — وتركه كله على 4710/5710 كان يُبقي
+        # نصيب الجزء المرتجع معلّقًا في 4720/5720 للأبد (٢٠٠ في السيناريو)
+        # ويحوّل ربحًا غير محقق إلى محقق.
+        return_owed_base = (return_owed_fc * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+        fx_reval_share = (ap_debit - return_owed_base).quantize(CENT, rounding=ROUND_HALF_UP)
+        # لا يُردّ من 4720/5720 إلا بقدر ما هو مسجَّل عليهما فعلًا لهذه
+        # الفاتورة: فرق نشأ عن قيد محقَّق (5710/4710) ليس رصيدًا غير محقق
+        # فيبقى محققًا.
+        unrealized_pool = _invoice_unrealized_fx_balance(pr.company, invoice)
+        if not unrealized_pool or (fx_reval_share > 0) != (unrealized_pool > 0):
+            fx_reval_share = Decimal("0")
+        elif abs(fx_reval_share) > abs(unrealized_pool):
+            fx_reval_share = unrealized_pool
+        if fx_reval_share:
+            # عكسُ ما سُجّل على الذمة: ربح غير محقق (4720 دائن) يُردّ مدينًا،
+            # وخسارة غير محققة (5720 مدين) تُردّ دائنة.
+            entry_lines.append(
+                {
+                    "account": get_or_create_account(pr.company, "4720" if fx_reval_share < 0 else "5720"),
+                    "debit": -fx_reval_share if fx_reval_share < 0 else Decimal("0"),
+                    "credit": fx_reval_share if fx_reval_share > 0 else Decimal("0"),
+                }
+            )
+        fx_diff = (fx_diff - fx_reval_share).quantize(CENT)
         if fx_diff > 0:
             entry_lines.append({"account": get_account(pr.company, "4710"), "debit": Decimal("0"), "credit": fx_diff})
         elif fx_diff < 0:
@@ -2149,13 +2396,16 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     from retail.costing import restore_stock
 
     # يوم العكس نفسه: الحركة والقيود في الفترة نفسها.
-    reversal_date = timezone.localdate()
+    reversal_date = clock_today()
     lines = list(
         pr.lines.select_related("product", "invoice_line", "invoice_line__goods_receipt_line__goods_receipt").all()
     )
     for line in lines:
         invoice_line = _return_invoice_line(pr, line)
-        unit_cost = line.removed_cost / line.quantity if line.quantity else Decimal("0")
+        # الكمية بالوحدة الأساسية: التكلفة المسحوبة وُزّعت على الكمية
+        # الأساسية وقت الترحيل، فالعكس يعيدها بنفس الأساس.
+        reverse_ret_qty = line.base_quantity()
+        unit_cost = line.removed_cost / reverse_ret_qty if reverse_ret_qty else Decimal("0")
         if invoice_line is not None:
             if invoice_line.goods_receipt_line_id:
                 source_type, source_id = "goods_receipt_line", str(invoice_line.goods_receipt_line_id)
@@ -2165,7 +2415,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 company=pr.company,
                 branch=pr.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=reverse_ret_qty,
                 unit_cost=unit_cost,
                 source_type=source_type,
                 source_id=source_id,
@@ -2179,7 +2429,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 company=pr.company,
                 branch=pr.branch,
                 product=line.product,
-                quantity=line.quantity,
+                quantity=reverse_ret_qty,
                 unit_cost=unit_cost,
                 source_type="purchase_return_reversal",
                 source_id=str(line.pk),
@@ -2196,7 +2446,7 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         tracking = line.product.tracking_mode
         if tracking == "BATCH" and line.batch_id:
             batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)
-            batch.quantity += line.quantity
+            batch.quantity += reverse_ret_qty
             batch.save(update_fields=["quantity"])
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
@@ -2206,6 +2456,12 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                     serial_number__in=serials,
                     status=ProductSerial.Status.RETURNED,
                 ).update(status=ProductSerial.Status.AVAILABLE)
+                # عكس المرتجع يعيد سجل العربية «متاحة» بعد أن كان مرتجعًا.
+                from cartrade.services import restore_vehicles_on_purchase_return_reversal
+
+                restore_vehicles_on_purchase_return_reversal(
+                    company=pr.company, product=line.product, serial_numbers=serials
+                )
     reverse_journal(pr.journal_entry, created_by=user)
     pr.status = PurchaseReturn.Status.REVERSED
     pr.save(update_fields=["status"])
@@ -2307,6 +2563,97 @@ def _invoice_active_as_of_q(model, as_of_date):
     )
 
 
+def landed_docs_as_of(company, *, supplier=None, branch=None, as_of_date=None):
+    """مستندات التكاليف الإضافية الفعّالة حتى تاريخ — قائمة مرتبة.
+
+    بند ١٨٢ (التكاليف): مستند عُكس لاحقًا كان يسقط من كل التواريخ
+    (`status=POSTED`)، فيختفي التزامه من تقرير يسبق العكس. فعّال حتى
+    تاريخ عكس قيده ثم يسقط — نفس قاعدة المرتجعات والإيصالات.
+    """
+    from django.db.models import Q
+
+    from procurement.models import LandedCostDocument
+
+    qs = LandedCostDocument.objects.filter(company=company, **({"supplier": supplier} if supplier else {}))
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    if as_of_date is None:
+        return list(
+            qs.filter(status=LandedCostDocument.Status.POSTED)
+            .filter(effective_linked_journal_q("journal_entry"))
+            .order_by("document_date", "id")
+        )
+    candidates = list(
+        qs.filter(
+            status__in=(LandedCostDocument.Status.POSTED, LandedCostDocument.Status.REVERSED),
+            document_date__lte=as_of_date,
+        )
+        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+        .select_related("journal_entry")
+        .order_by("document_date", "id")
+    )
+    flips = journal_reversal_flips([doc.journal_entry_id for doc in candidates])
+    return [
+        doc
+        for doc in candidates
+        if entry_active_as_of(
+            doc.journal_entry_id,
+            flips,
+            as_of_date,
+            entry_status=doc.journal_entry.status if doc.journal_entry_id else None,
+        )
+    ]
+
+
+def advance_consumptions_active_as_of(consumption_qs, as_of_date):
+    """صفوف استهلاك مقدمات المورّدين الفعّالة حتى تاريخ — قائمة مرتبة.
+
+    بند ١٨٢: صف عُكس لاحقًا كان يُستبعد من كل التواريخ (`reversed=False`)،
+    فيختفي من كشف مورّد تاريخي يسبق العكس. فعّال حتى تاريخ عكس قيده ثم
+    يسقط — نفس قاعدة المرتجعات والإيصالات.
+    """
+    from django.db.models import Q
+
+    if as_of_date is None:
+        return list(
+            consumption_qs.filter(reversed=False)
+            .filter(effective_linked_journal_q("journal_entry"))
+            .order_by("consumption_date", "id")
+        )
+    candidates = list(
+        consumption_qs.filter(consumption_date__lte=as_of_date)
+        .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
+        .select_related("journal_entry")
+        .order_by("consumption_date", "id")
+    )
+    flips = journal_reversal_flips([row.journal_entry_id for row in candidates])
+    return [
+        row
+        for row in candidates
+        if entry_active_as_of(
+            row.journal_entry_id,
+            flips,
+            as_of_date,
+            entry_status=row.journal_entry.status if row.journal_entry_id else None,
+        )
+    ]
+
+
+def _advance_consumption_as_of(consumption_qs, as_of_date):
+    """استهلاك مقدمات الموردين الفعّال حتى تاريخ — {invoice_id: مبلغ}.
+
+    بند ١٨٢: استهلاك عُكس لاحقًا كان يُستبعد من كل التواريخ (`reversed=False`)،
+    فتُعاد فاتورة المورّد مفتوحة في تقرير تاريخي يسبق العكس. فعّال حتى
+    تاريخ العكس ثم يسقط — نفس قاعدة المرتجعات والإيصالات.
+    """
+    from collections import defaultdict
+
+    out = defaultdict(Decimal)
+    for row in advance_consumptions_active_as_of(consumption_qs, as_of_date):
+        out[row.invoice_id] += row.settled_base if row.settled_base is not None else row.amount
+    return out
+
+
 def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None, opening_balance=None, prefetched=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
 
@@ -2320,8 +2667,6 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     """
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
-
-    from procurement.models import LandedCostDocument
 
     if prefetched is not None:
         return _carrying_from_parts(
@@ -2439,18 +2784,12 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     # استهلاك الدفعات المقدمة تسوية للفاتورة كالدفع تمامًا، وإلا ظهرت
     # الفاتورة غير مسددة وسُمح بدفعها نقدًا مرة ثانية.
     consumption_qs = SupplierAdvanceConsumption.objects.filter(
-        effective_linked_journal_q("journal_entry"),
         invoice__supplier_id=supplier.pk,
         invoice__company=company,
-        reversed=False,
         **({"advance__branch": branch} if branch is not None else {}),
     )
-    if as_of_date is not None:
-        consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
-    for row in consumption_qs.annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))).values(
-        "invoice_id", "total"
-    ):
-        stored[row["invoice_id"]] = stored.get(row["invoice_id"], Decimal("0")) + (row["total"] or Decimal("0"))
+    for invoice_id, amount in _advance_consumption_as_of(consumption_qs, as_of_date).items():
+        stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
     allocated_qs = PaymentAllocation.objects.filter(
         payment__company=company,
         payment__supplier_id=supplier.pk,
@@ -2473,15 +2812,7 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     # تدخل المستحق والأعمار، ويستهلكها فائض تجمع الدفعات بعد
     # الفواتير FIFO بتاريخ المستند. المعكوسة/غير الفعّالة القيد
     # مستبعدة، فعكس المستند يزيلها من الذمة كما يزيلها من الدفتر.
-    landed_qs = LandedCostDocument.objects.filter(
-        company=company,
-        supplier=supplier,
-        status=LandedCostDocument.Status.POSTED,
-        **({"branch": branch} if branch is not None else {}),
-    ).filter(effective_linked_journal_q("journal_entry"))
-    if as_of_date is not None:
-        landed_qs = landed_qs.filter(document_date__lte=as_of_date)
-    landed = list(landed_qs.order_by("document_date", "id"))
+    landed = landed_docs_as_of(company, supplier=supplier, branch=branch, as_of_date=as_of_date)
     return _carrying_from_parts(
         company,
         supplier,
@@ -2511,8 +2842,6 @@ def _purchase_carrying_prefetch(company, as_of_date=None, branch=None):
 
     from django.db.models import F, Sum
     from django.db.models.functions import Coalesce
-
-    from procurement.models import LandedCostDocument
 
     posted = defaultdict(list)
     posted_qs = (
@@ -2610,17 +2939,11 @@ def _purchase_carrying_prefetch(company, as_of_date=None, branch=None):
     for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))):
         stored[row["invoice_id"]] += row["total"] or Decimal("0")
     consumption_qs = SupplierAdvanceConsumption.objects.filter(
-        effective_linked_journal_q("journal_entry"),
         invoice__company=company,
-        reversed=False,
         **({"advance__branch": branch} if branch is not None else {}),
     )
-    if as_of_date is not None:
-        consumption_qs = consumption_qs.filter(consumption_date__lte=as_of_date)
-    for row in consumption_qs.annotate(total=Sum(Coalesce(F("settled_base"), F("amount")))).values(
-        "invoice_id", "total"
-    ):
-        stored[row["invoice_id"]] += row["total"] or Decimal("0")
+    for invoice_id, amount in _advance_consumption_as_of(consumption_qs, as_of_date).items():
+        stored[invoice_id] += amount
 
     allocated_qs = PaymentAllocation.objects.filter(
         payment__company=company, **({"payment__branch": branch} if branch is not None else {})
@@ -2638,14 +2961,7 @@ def _purchase_carrying_prefetch(company, as_of_date=None, branch=None):
         pool[pay.supplier_id] += pay.settled_base if pay.settled_base is not None else pay.amount
 
     landed = defaultdict(list)
-    landed_qs = LandedCostDocument.objects.filter(
-        company=company,
-        status=LandedCostDocument.Status.POSTED,
-        **({"branch": branch} if branch is not None else {}),
-    ).filter(effective_linked_journal_q("journal_entry"))
-    if as_of_date is not None:
-        landed_qs = landed_qs.filter(document_date__lte=as_of_date)
-    for doc in landed_qs.order_by("document_date", "id"):
+    for doc in landed_docs_as_of(company, branch=branch, as_of_date=as_of_date):
         landed[doc.supplier_id].append(doc)
 
     return {
@@ -2791,9 +3107,28 @@ def supplier_outstanding(company, supplier) -> Decimal:
     ).filter(effective_linked_journal_q("treasury_transaction__journal_entry")).aggregate(total=Sum("amount"))[
         "total"
     ] or Decimal("0")
-    return (supplier.opening_balance - opening_consumed + remaining - unlinked_returns + refunds).quantize(
-        CENT, rounding=ROUND_HALF_UP
+    # شحنات الاستيراد المستلمة: قيد الاستلام يفتح 2000 دائنًا بقيمة البضاعة،
+    # والشحنة ليست فاتورة شراء فلا تدخل `remaining` أعلاه — فكان المستحق
+    # صفرًا والدفتر دائنًا بمئة ألف. تُقرأ من مستند الشحنة نفسه.
+    from foreigntrade.services import shipment_supplier_liabilities
+
+    shipments_remaining = sum(
+        (row["remaining"] for row in shipment_supplier_liabilities(company) if row["supplier_id"] == supplier.pk),
+        Decimal("0"),
     )
+    # مقاصة مبادلة عربية (بند ٥٤): مدين 2000 / دائن 1100 بلا دفعة مورّد،
+    # فلا يراها حساب الفواتير — تُخصم ليطابق مستحق المورّد رصيد 2000.
+    from cartrade.services import tradein_supplier_offsets
+
+    return (
+        supplier.opening_balance
+        - opening_consumed
+        + remaining
+        - unlinked_returns
+        + refunds
+        + shipments_remaining
+        - tradein_supplier_offsets(company, supplier)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 # ---------------------------------------------------------------------------
@@ -3280,8 +3615,12 @@ def _supplier_opening_left(company, supplier, as_of_date):
     return left if left > 0 else Decimal("0")
 
 
-def _validate_payment_allocations(company, branch, supplier, allocations, amount, payment_date=None):
+def _validate_payment_allocations(company, branch, supplier, allocations, amount, payment_date=None, manual=False):
     """تحقق من تخصيصات دفعة مورّد — مجموعها يساوي مبلغ الدفعة تمامًا.
+
+    manual=True: المستخدم حدّد الفواتير بنفسه، فيجوز أن يقل المجموع عن
+    مبلغ الدفعة والباقي يبقى على حساب المورّد (سلفة/رصيد دائن) بدل
+    توزيع FIFO صامت على فواتير لم يخترها.
 
     يعيد [(invoice, amount, fx)] حيث fx نتيجة settled_invoice_fx
     لفاتورة أجنبية (فرق عملة محقق) أو None. فاتورة أجنبية بلا سعر
@@ -3291,6 +3630,9 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
     from currency.services import settled_invoice_fx
 
     allocations = list(allocations or [])
+    if not allocations and manual:
+        # توزيع يدوي بلا فواتير: الدفعة كلها على حساب المورّد.
+        return []
     if not allocations:
         # تخصيص تلقائي FIFO: سند الدفعة بلا تخصيص صريح كان يُرحَّل بلا ربط
         # بأي فاتورة، فيظهر عمود «الفواتير المسددة» «—» وتبقى الفاتورة
@@ -3365,12 +3707,18 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
             raise ValueError(f"تخصيص {alloc_amount} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}).")
         total += alloc_amount
         checked.append((invoice, alloc_amount, fx))
+    if manual:
+        if total > Decimal(str(amount)):
+            raise ValueError(f"مجموع التخصيصات ({total}) أكبر من مبلغ الدفعة ({amount}).")
+        return checked
     if total != Decimal(str(amount)):
         raise ValueError(f"مجموع التخصيصات ({total}) يجب أن يساوي مبلغ الدفعة ({amount}).")
     return checked
 
 
-def _validate_supplier_payment(company, branch, supplier, treasury_account, payment_date, amount, allocations):
+def _validate_supplier_payment(
+    company, branch, supplier, treasury_account, payment_date, amount, allocations, manual_allocations=False
+):
     """تحقق مشترك لإنشاء مسودة دفعة مورّد وترحيلها: فرع/خزينة/مورّد
     من الشركة، تخصيصات سليمة، والمبلغ لا يتجاوز المستحق الحالي.
     يقفل صف المورّد (RISK-011) ويعيد (supplier, checked, settled_total)."""
@@ -3389,17 +3737,128 @@ def _validate_supplier_payment(company, branch, supplier, treasury_account, paym
     if supplier.company_id != company.pk:
         raise ValueError("المورّد لا يتبع هذه الشركة — لا يمكن تسجيل دفعة له عليها.")
     checked_allocations = _validate_payment_allocations(
-        company, branch, supplier, allocations, amount, payment_date=payment_date
+        company, branch, supplier, allocations, amount, payment_date=payment_date, manual=manual_allocations
     )
     settled_total = sum(
         (fx["settled_original_base"] if fx else alloc for _inv, alloc, fx in checked_allocations),
         Decimal("0"),
     )
     outstanding = supplier_outstanding(company, supplier)
-    guard_amount = settled_total if checked_allocations else amount
-    if guard_amount > outstanding:
-        raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق للمورّد ({outstanding}).")
+    # نظير حارس العميل: مع توزيع يدوي (أو مورّد لا مستحق عليه) تمرّ الدفعة
+    # والباقي يبقى رصيدًا دائنًا/سلفة تُستهلك في أول فاتورة.
+    if not manual_allocations and outstanding > 0:
+        guard_amount = settled_total if checked_allocations else amount
+        if guard_amount > outstanding:
+            raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق للمورّد ({outstanding}).")
     return supplier, checked_allocations, settled_total
+
+
+def record_supplier_advance_from_payment(payment, amount, *, user=None):
+    """الجزء غير الموزَّع من دفعة مورّد ⇒ سلفة مستندية قابلة للاستهلاك.
+
+    الدفعة دائنت ذمة المورّد (2000) بالمبلغ كله؛ الباقي غير الموزَّع يُعاد
+    تصنيفه إلى دفعات مقدمة للموردين (مدين 1190 / دائن 2000) بلا حركة نقدية
+    جديدة، فيستهلكه ترحيل فاتورة شراء قادمة بنفس مسار السلف القائم.
+    """
+    from accounting.services import post_journal
+
+    amount = Decimal(str(amount)).quantize(CENT)
+    if amount <= 0:
+        return None
+    company = payment.company
+    advance_account = resolve_tree_account(company, SUPPLIER_ADVANCE_CODE, None, label="الدفعة المقدمة: ")
+    number = next_number(company, "supplier_advance_counter", "SADV")
+    advance = SupplierAdvance.objects.create(
+        company=company,
+        branch=payment.branch,
+        supplier=payment.supplier,
+        treasury_account=payment.treasury_account,
+        ledger_account=advance_account,
+        source_payment=payment,
+        number=number,
+        advance_date=payment.payment_date,
+        amount=amount,
+        notes=f"رصيد دائن من دفعة المورّد {payment.number or payment.pk}",
+        created_by=user,
+    )
+    post_journal(
+        company=company,
+        entry_date=payment.payment_date,
+        description=f"دفعة مقدمة للمورّد {payment.supplier.name} — {number} (من دفعة {payment.number or payment.pk})",
+        lines=[
+            {"account": advance_account, "debit": amount, "credit": Decimal("0")},
+            {"account": get_account(company, "2000"), "debit": Decimal("0"), "credit": amount},
+        ],
+        source_type="supplier_advance",
+        source_id=str(advance.pk),
+        created_by=user,
+        branch=payment.branch,
+    )
+    log_action(
+        user=user,
+        company=company,
+        action="create",
+        resource_type="supplier_advance",
+        object_id=advance.pk,
+        branch=payment.branch,
+        label=number,
+        details={
+            "amount": str(amount),
+            "supplier": payment.supplier.name,
+            "source_payment": payment.number or payment.pk,
+        },
+    )
+    return advance
+
+
+def purchase_invoice_settlements(invoice):
+    """بماذا سُدِّدت فاتورة الشراء: شيك صادر / دفعة مورّد — بالرقم والتاريخ والمبلغ.
+
+    تاريخ السداد هو تاريخ الصرف/الدفعة الفعلي لا تاريخ الفاتورة،
+    والمستندات المعكوسة مستبعدة لأن أثرها المحاسبي ملغًى.
+    """
+    from cheques.models import Cheque
+
+    rows = []
+    allocations = list(
+        PaymentAllocation.objects.filter(invoice=invoice)
+        .exclude(payment__status=SupplierPayment.Status.REVERSED)
+        .select_related("payment")
+    )
+    payment_ids = [row.payment_id for row in allocations]
+    cheques = {
+        cheque.clearance_payment_id: cheque for cheque in Cheque.objects.filter(clearance_payment_id__in=payment_ids)
+    }
+    for row in allocations:
+        payment = row.payment
+        cheque = cheques.get(payment.pk)
+        if cheque is not None:
+            # نفس سبب نظيره في retail: `cleared_at` مخزَّن UTC، و`.date()`
+            # عليه يعطي تاريخ الأمس لدقيقة ما بعد منتصف الليل بالقاهرة.
+            settled_on = timezone.localtime(cheque.cleared_at).date() if cheque.cleared_at else payment.payment_date
+            rows.append(
+                {
+                    "source": "cheque",
+                    "source_id": cheque.pk,
+                    "number": cheque.cheque_number,
+                    "date": str(settled_on),
+                    "amount": str(row.amount),
+                    "method": "",
+                }
+            )
+            continue
+        rows.append(
+            {
+                "source": "payment",
+                "source_id": payment.pk,
+                "number": payment.number or "",
+                "date": str(payment.payment_date),
+                "amount": str(row.amount),
+                "method": payment.treasury_account.kind.lower() if payment.treasury_account_id else "",
+            }
+        )
+    rows.sort(key=lambda row: (row["date"], row["source_id"]))
+    return rows
 
 
 @transaction.atomic
@@ -3416,6 +3875,9 @@ def create_supplier_payment(
     allocations=None,
     confirm_negative_treasury=None,
     draft=False,
+    manual_allocations=False,
+    journal_source_type=None,
+    journal_source_id=None,
 ) -> SupplierPayment:
     """دفعة لمورّد عبر الخزينة — مرفوضة عند تجاوز المستحق.
 
@@ -3435,7 +3897,14 @@ def create_supplier_payment(
     """
     amount = Decimal(str(amount))
     supplier, checked_allocations, settled_total = _validate_supplier_payment(
-        company, branch, supplier, treasury_account, payment_date, amount, allocations
+        company,
+        branch,
+        supplier,
+        treasury_account,
+        payment_date,
+        amount,
+        allocations,
+        manual_allocations=manual_allocations,
     )
     payment = SupplierPayment.objects.create(
         company=company,
@@ -3447,6 +3916,7 @@ def create_supplier_payment(
         settled_base=settled_total if checked_allocations else None,
         notes=notes,
         created_by=user,
+        manual_allocations=manual_allocations,
         status=SupplierPayment.Status.DRAFT,
     )
     for invoice, alloc_amount, fx in checked_allocations:
@@ -3470,11 +3940,23 @@ def create_supplier_payment(
     )
     if draft:
         return payment
-    return post_supplier_payment(payment, user=user, confirm_negative_treasury=confirm_negative_treasury)
+    return post_supplier_payment(
+        payment,
+        user=user,
+        confirm_negative_treasury=confirm_negative_treasury,
+        journal_source_type=journal_source_type,
+        journal_source_id=journal_source_id,
+    )
 
 
 @transaction.atomic
-def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_treasury=None) -> SupplierPayment:
+def post_supplier_payment(
+    payment: SupplierPayment,
+    user=None,
+    confirm_negative_treasury=None,
+    journal_source_type=None,
+    journal_source_id=None,
+) -> SupplierPayment:
     """ترحيل مسودة دفعة مورّد: بوابة الاعتماد أولًا (طلب مفتوح/مرفوض
     أو اعتماد لا يغطي المبلغ يرفض قبل أي حركة خزينة أو قيد)، ثم
     إعادة التحقق من المستحق والتخصيصات تحت قفل المورّد، ثم حركة
@@ -3506,6 +3988,9 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         {"invoice": alloc.invoice_id, "amount": alloc.amount, "amount_fc": alloc.amount_fc}
         for alloc in payment.allocations.all()
     ]
+    # مسودة وُزِّعت توزيعًا يدويًا جزئيًا: الباقي يبقى على حساب المورّد عند
+    # الترحيل أيضًا، فلا تُرفض مسودة سليمة لأن مجموعها أقل من المبلغ.
+    manual_allocations = payment.manual_allocations
     supplier, checked_allocations, settled_total = _validate_supplier_payment(
         payment.company,
         payment.branch,
@@ -3514,6 +3999,7 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         payment.payment_date,
         payment.amount,
         stored_allocations or None,
+        manual_allocations=manual_allocations,
     )
     counterpart_lines = None
     settled_carrying = None
@@ -3556,6 +4042,8 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=payment.branch,
+        journal_source_type=journal_source_type,
+        journal_source_id=journal_source_id,
     )
     # الجزء غير المحقق الذي خرج مع هذه الدفعة يُنقل إلى المحقق: الرصيد
     # المسدد خرج من الميزانية، فلا يجوز أن يبقى فرقه في 4720/5720.
@@ -3586,6 +4074,12 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
     payment.settled_carrying = settled_carrying
     payment.status = SupplierPayment.Status.POSTED
     payment.save(update_fields=["number", "treasury_transaction", "settled_base", "settled_carrying", "status"])
+    # الجزء غير الموزَّع (توزيع يدوي) يصير سلفة مستندية تُستهلك في فاتورة
+    # قادمة — لا رصيد دائن قاعد بلا مستند.
+    allocated_total = sum((alloc for _inv, alloc, _fx in checked_allocations), Decimal("0"))
+    unallocated = Decimal(str(payment.amount)) - allocated_total
+    if payment.manual_allocations and unallocated > 0:
+        record_supplier_advance_from_payment(payment, unallocated, user=user)
     log_action(
         user=user,
         company=payment.company,
@@ -3600,7 +4094,35 @@ def post_supplier_payment(payment: SupplierPayment, user=None, confirm_negative_
 
 
 @transaction.atomic
-def reverse_supplier_payment(payment: SupplierPayment, user=None) -> SupplierPayment:
+def _reverse_payment_advance(advance, *, user=None):
+    """عكس سلفة وُلدت من دفعة مورّد: عكس قيد إعادة التصنيف 1190/2000."""
+    from accounting.models import JournalEntry
+    from accounting.services import reverse_journal
+
+    entry = JournalEntry.objects.filter(
+        company=advance.company,
+        source_type="supplier_advance",
+        source_id=str(advance.pk),
+        status=JournalEntry.Status.POSTED,
+    ).first()
+    if entry is not None:
+        reverse_journal(entry, created_by=user)
+    advance.status = SupplierAdvance.Status.REVERSED
+    advance.save(update_fields=["status"])
+    log_action(
+        user=user,
+        company=advance.company,
+        action="reverse",
+        resource_type="supplier_advance",
+        object_id=advance.pk,
+        branch=getattr(advance, "branch", None),
+        label=advance.number,
+        details={"amount": str(advance.amount), "reason": "reversal_of_source_payment"},
+    )
+    return advance
+
+
+def reverse_supplier_payment(payment: SupplierPayment, user=None, entry_date=None) -> SupplierPayment:
     """عكس مترابط لدفعة مورّد: الأصل محفوظ، وقيد العكس يلغي القيد
     وحركة الخزينة (reverse_journal يردّ رصيد الخزينة التشغيلي)،
     فتعود المستحقات والتخصيصات كما كانت لأن كل حسابات المستحق
@@ -3642,10 +4164,21 @@ def reverse_supplier_payment(payment: SupplierPayment, user=None) -> SupplierPay
         or entry.carried_reconciliations.exists()
     ):
         raise ValueError("قيد الدفعة مطابَق في تسوية بنكية — فكّ المطابقة أولًا قبل عكس الدفعة.")
-    reversal = reverse_journal(entry, created_by=user)
+    # السلفة المولودة من الجزء غير الموزَّع تُعكس مع الدفعة — وإلا بقيت
+    # قابلة للاستهلاك بفلوس رجعت وللمورّد.
+    advances = list(payment.advances.exclude(status=SupplierAdvance.Status.REVERSED))
+    for advance in advances:
+        consumed = advance.amount - advance.remaining_amount if hasattr(advance, "remaining_amount") else Decimal("0")
+        if consumed > 0:
+            raise ValueError(
+                f"السلفة {advance.number} المولودة من هذه الدفعة مستخدمة — اعكس استهلاكها أولًا ثم اعكس الدفعة."
+            )
+    reversal = reverse_journal(entry, created_by=user, entry_date=entry_date)
     from currency.services import reverse_settled_unrealized_fx
 
     reverse_settled_unrealized_fx(entry, reversal, user=user)
+    for advance in advances:
+        _reverse_payment_advance(advance, user=user)
     payment.status = SupplierPayment.Status.REVERSED
     payment.reversal_entry = reversal
     payment.save(update_fields=["status", "reversal_entry"])
@@ -3773,7 +4306,7 @@ def award_rfq(rfq: SupplierRFQ, *, quote_id, user=None) -> PurchaseOrder:
         raise ValueError("العرض غير موجود في هذا الطلب.")
     if quote.status != SupplierQuote.Status.SENT:
         raise ValueError("لا يمكن الترسية إلا على عرض مُرسل من المورد.")
-    if quote.valid_until is not None and quote.valid_until < timezone.localdate():
+    if quote.valid_until is not None and quote.valid_until < clock_today():
         raise ValueError("انتهت صلاحية هذا العرض — لا يمكن الترسية عليه.")
     rfq_lines = list(rfq.lines.all())
     quote_lines = {l.rfq_line_id: l for l in quote.lines.all()}
@@ -3946,9 +4479,11 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
             raise ValueError(f"بند أمر الشراء لا يخص المنتج {line.product.name}.")
         if line.received_quantity <= 0:
             raise ValueError(f"الكمية المستلمة من {line.product.name} يجب أن تكون أكبر من صفر.")
-        total_for_pol = received_by_pol.get(pol.pk, Decimal("0")) + line.received_quantity
+        # المقارنة كلها بالوحدة الأساسية: أمر بالكرتونة (١٠) واستلام بالقطعة
+        # (١٢٠) مكتمل، و١٣٠ يتجاوز المتبقي — لا خلط بين الوحدتين.
+        total_for_pol = received_by_pol.get(pol.pk, Decimal("0")) + line.base_quantity()
         received_by_pol[pol.pk] = total_for_pol
-        remaining = pol.quantity - pol.received_quantity
+        remaining = pol.base_quantity() - pol.base_received_quantity()
         if total_for_pol > remaining:
             raise ValueError(
                 f"الكمية المستلمة من {line.product.name} ({total_for_pol}) تتجاوز المتبقي من أمر الشراء ({remaining})."
@@ -3979,12 +4514,15 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                 batch_number=line.batch_number.strip(),
                 expiry_date=line.expiry_date,
             )
+        # المخزون والطبقات بالوحدة الأساسية: الكمية × المعامل، والتكلفة ÷ المعامل.
+        received_base = line.base_quantity()
+        base_cost = line.base_unit_cost()
         result = receive_stock(
             company=grn.company,
             branch=grn.branch,
             product=line.product,
-            quantity=line.received_quantity,
-            unit_cost=line.unit_cost,
+            quantity=received_base,
+            unit_cost=base_cost,
             source_type="goods_receipt_line",
             source_id=str(line.pk),
             created_by=user,
@@ -4003,17 +4541,26 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                 product=line.product,
                 batch_number=line.batch_number.strip(),
                 expiry_date=line.expiry_date,
-                quantity=line.received_quantity,
-                unit_cost=line.unit_cost,
+                quantity=received_base,
+                unit_cost=base_cost,
             )
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
-            if len(serials) != serial_units(line.product, line.received_quantity):
+            if len(serials) != serial_units(line.product, received_base):
                 raise ValueError(
                     f"عدد السيريالات للمنتج {line.product.name} "
-                    f"({len(serials)}) لا يساوي الكمية المستلمة ({line.received_quantity})."
+                    f"({len(serials)}) لا يساوي الكمية المستلمة ({received_base})."
                 )
             create_serials(company=grn.company, branch=grn.branch, product=line.product, serial_numbers=serials)
+            bind_received_layers_to_serials(
+                company=grn.company,
+                branch=grn.branch,
+                product=line.product,
+                serial_numbers=serials,
+                source_type="goods_receipt_line",
+                source_id=str(line.pk),
+                warehouse=getattr(grn, "warehouse", None),
+            )
 
     entry_lines = list(
         ProductAccountResolver(grn.company).lines(inventory_entries, field="inventory_account", side="debit")
@@ -4044,7 +4591,8 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
     grn.save(update_fields=["number", "journal_entry", "status"])
     for line in lines:
         pol = line.purchase_order_line
-        pol.received_quantity += line.received_quantity
+        # المستلم يُخزَّن بوحدة بند الأمر: ١٢٠ قطعة = ١٠ كراتين.
+        pol.received_quantity += pol.to_order_unit(line.base_quantity())
         pol.save(update_fields=["received_quantity"])
     refresh_order_receipt_status(order, user=user)
     log_action(
@@ -4083,8 +4631,8 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
             company=grn.company,
             branch=grn.branch,
             product=line.product,
-            quantity=line.received_quantity,
-            unit_cost=line.unit_cost,
+            quantity=line.base_quantity(),
+            unit_cost=line.base_unit_cost(),
             source_type="goods_receipt_line",
             source_id=str(line.pk),
             created_by=user,
@@ -4102,7 +4650,7 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                 )
             ),
             # يوم عكس الإذن لا تاريخ الترحيل.
-            movement_date=timezone.localdate(),
+            movement_date=clock_today(),
         )
         from retail.models import ProductBatch, ProductSerial
 
@@ -4115,9 +4663,9 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                 batch_number=line.batch_number.strip(),
             ).first()
             if batch is not None:
-                if batch.quantity < line.received_quantity:
+                if batch.quantity < line.base_quantity():
                     raise ValueError(f"تم صرف جزء من تشغيلة {batch.batch_number} — لا يمكن عكس إذن الاستلام.")
-                batch.quantity -= line.received_quantity
+                batch.quantity -= line.base_quantity()
                 batch.save(update_fields=["quantity"])
         elif tracking == "SERIAL":
             serials = list(line.serial_numbers or [])
@@ -4144,12 +4692,13 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         pol = locked_pols.get(line.purchase_order_line_id, line.purchase_order_line)
         # كفاية قبل الطرح: عكس مزدوج أو استلام مُعدَّل كان ينزل
         # received_quantity تحت الصفر فيسمح باستلام أكثر من المطلوب.
-        if pol.received_quantity < line.received_quantity:
+        reversal_in_order_unit = pol.to_order_unit(line.base_quantity())
+        if pol.received_quantity < reversal_in_order_unit:
             raise ValueError(
                 f"المستلم على بند الأمر ({pol.received_quantity}) أقل من كمية عكس الإذن "
-                f"({line.received_quantity}) — راجع الاستلامات أو العكس السابق."
+                f"({reversal_in_order_unit}) — راجع الاستلامات أو العكس السابق."
             )
-        pol.received_quantity -= line.received_quantity
+        pol.received_quantity -= reversal_in_order_unit
         pol.save(update_fields=["received_quantity"])
     refresh_order_receipt_status(order, user=user)
     log_action(
@@ -4180,6 +4729,40 @@ def _supplier_advance_status(advance) -> str:
     return SupplierAdvance.Status.PARTIALLY_CONSUMED
 
 
+def supplier_advance_idempotency_payload_hash(
+    *, branch, supplier, treasury_account, amount, advance_date=None, notes="", ledger_account=None
+):
+    """بصمة الحقول المؤثرة في الدفعة المقدمة، لمقارنة إعادة الإرسال بنفس المفتاح."""
+
+    def _pk(value):
+        return getattr(value, "pk", value)
+
+    def _money(value):
+        if value is None:
+            return None
+        try:
+            return format(Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP), "f")
+        except (InvalidOperation, TypeError, ValueError):
+            # البصمة لا تستبدل تحقق الخدمة: اجعل المدخل غير الصحيح قابلاً للبصم
+            # ثم دع الخدمة تعيده كخطأ طلب واضح.
+            return str(value)
+
+    day = advance_date
+    if isinstance(day, str):
+        day = datetime.date.fromisoformat(day)
+    payload = {
+        "branch": _pk(branch),
+        "supplier": _pk(supplier),
+        "treasury_account": _pk(treasury_account),
+        "ledger_account": _pk(ledger_account),
+        "amount": _money(amount),
+        "advance_date": day.isoformat() if day else None,
+        "notes": (notes or "").strip(),
+    }
+    serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
 @transaction.atomic
 def create_supplier_advance(
     *,
@@ -4193,6 +4776,7 @@ def create_supplier_advance(
     user=None,
     confirm_negative_treasury=None,
     ledger_account=None,
+    idempotency_key="",
 ) -> SupplierAdvance:
     """دفعة قبل الفاتورة: مدين 1190 / دائن الخزينة، بلا مساس بـ2000."""
     amount = Decimal(str(amount)).quantize(CENT)
@@ -4207,7 +4791,27 @@ def create_supplier_advance(
     supplier = Supplier.objects.select_for_update().get(pk=supplier.pk)
     if supplier.company_id != company.pk:
         raise ValueError("المورّد لا يتبع هذه الشركة — لا يمكن تسجيل دفعة مقدمة له عليها.")
-    advance_date = advance_date or timezone.localdate()
+    # إعادة إرسال بنفس المفتاح (ضغطة مزدوجة أو retry شبكة) لا تُنشئ دفعة ثانية
+    # ولا حركة خزينة ثانية: نرجّع الدفعة القائمة إن كانت البصمة هي نفسها.
+    idempotency_key = (idempotency_key or "").strip()
+    idempotency_payload_hash = ""
+    if idempotency_key:
+        idempotency_payload_hash = supplier_advance_idempotency_payload_hash(
+            branch=branch,
+            supplier=supplier,
+            treasury_account=treasury_account,
+            amount=amount,
+            advance_date=advance_date,
+            notes=notes,
+            ledger_account=ledger_account,
+        )
+        existing = SupplierAdvance.objects.filter(company=company, idempotency_key=idempotency_key).first()
+        if existing is not None:
+            if existing.idempotency_payload_hash != idempotency_payload_hash:
+                raise ValueError("مفتاح عدم التكرار مستخدم لدفعة مقدمة ببيانات مختلفة.")
+            existing._idempotent_replay = True
+            return existing
+    advance_date = advance_date or clock_today()
     number = next_number(company, "supplier_advance_counter", "SADV")
     # حساب الدفعة المقدمة داخل شجرة 1190 (المختار، وإلا الجذر).
     advance_account = resolve_tree_account(company, SUPPLIER_ADVANCE_CODE, ledger_account, label="الدفعة المقدمة: ")
@@ -4235,6 +4839,8 @@ def create_supplier_advance(
         amount=amount,
         notes=notes,
         created_by=user,
+        idempotency_key=idempotency_key,
+        idempotency_payload_hash=idempotency_payload_hash,
     )
     log_action(
         user=user,

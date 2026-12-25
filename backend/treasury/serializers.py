@@ -8,7 +8,13 @@ from core.serializers import BlankableDateField, CompanyScopedRelatedFieldsMixin
 
 from core.permissions import company_from_request
 
-from .models import TreasuryAccount, TreasuryFxTransaction, TreasuryTransaction, TreasuryTransfer
+from .models import (
+    TreasuryAccount,
+    TreasuryDailyClosing,
+    TreasuryFxTransaction,
+    TreasuryTransaction,
+    TreasuryTransfer,
+)
 from .services import (
     TreasuryLinkError,
     treasury_balance_as_of,
@@ -45,6 +51,8 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "branch",
             "branch_name",
             "opening_balance",
+            "opening_amount_fc",
+            "opening_rate",
             "current_balance",
             "posted_balance",
             "is_active",
@@ -65,6 +73,14 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             raise serializers.ValidationError(
                 {"opening_balance": "الرصيد الافتتاحي مرحّل بقيد ولا يُعدَّل — استخدم حركة خزينة أو قيدًا."}
             )
+        # ب-1: المبلغ الأجنبي الفعلي وسعره جزء من قيد الافتتاح وإعادة
+        # التقييم — لا يُعدَّلان بعد الإنشاء مثل الافتتاحي نفسه.
+        if instance is not None:
+            for field in ("opening_amount_fc", "opening_rate"):
+                if field in attrs and attrs[field] != getattr(instance, field):
+                    raise serializers.ValidationError(
+                        {field: "الرصيد الافتتاحي بالعملة الأجنبية وسعره مرحّلان بقيد ولا يُعدَّلان."}
+                    )
         company = instance.company if instance is not None else None
         if company is None:
             request = self.context.get("request")
@@ -128,6 +144,9 @@ class TreasuryTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
     from_account_name = serializers.CharField(source="from_account.name", read_only=True)
     to_account_name = serializers.CharField(source="to_account.name", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    # عملة كل طرف (فارغة = عملة الشركة) — الشاشة تُظهر بها سعر الصرف والفرق.
+    from_currency_code = serializers.CharField(source="from_account.currency.code", read_only=True)
+    to_currency_code = serializers.CharField(source="to_account.currency.code", read_only=True)
 
     class Meta:
         model = TreasuryTransfer
@@ -141,6 +160,12 @@ class TreasuryTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "amount",
             "amount_fc",
             "exchange_rate",
+            "from_amount",
+            "to_amount",
+            "to_base_amount",
+            "fx_difference",
+            "from_currency_code",
+            "to_currency_code",
             "transfer_date",
             "description",
             "status",
@@ -149,7 +174,15 @@ class TreasuryTransferSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "reversal_entry",
             "created_at",
         ]
-        read_only_fields = ["company", "status", "journal_entry", "reversal_entry", "created_at"]
+        read_only_fields = [
+            "company",
+            "status",
+            "journal_entry",
+            "reversal_entry",
+            "created_at",
+            "to_base_amount",
+            "fx_difference",
+        ]
 
 
 class TreasuryFxTransactionSerializer(OptionalTextFieldsMixin, serializers.ModelSerializer):
@@ -177,6 +210,7 @@ class TreasuryFxTransactionSerializer(OptionalTextFieldsMixin, serializers.Model
             "description",
             "counterpart_account",
             "counterpart_account_name",
+            "counterpart_book_amount",
             "status",
             "status_display",
             "treasury_transaction",
@@ -218,6 +252,13 @@ class TreasuryTransactionCreateSerializer(CompanyScopedRelatedFieldsMixin, seria
         # إعادة التقييم ويصير الفرق بين الدفاتر والرصيد الأجنبي صامتًا.
         # الحركة اليدوية تحمل مبلغًا أساسيًا فقط، فتُرفض ويُوجَّه المستخدم
         # لمستند العملة الأجنبية الذي يحفظ المبلغ الأجنبي وسعر الصرف.
+        # fix3-خ11: مقابل يدوي رقابي مرفوض (مسارات المستندات مستثناة).
+        from .services import assert_manual_counterpart_allowed
+
+        try:
+            assert_manual_counterpart_allowed(attrs.get("counterpart_account"))
+        except ValueError as exc:
+            raise serializers.ValidationError({"counterpart_account": str(exc)}) from exc
         account = attrs.get("treasury_account")
         company_currency_id = getattr(account.company, "currency_id", None) if account is not None else None
         if account is not None and account.currency_id and company_currency_id:
@@ -237,7 +278,18 @@ class TreasuryTransferCreateSerializer(CompanyScopedRelatedFieldsMixin, serializ
     company = serializers.PrimaryKeyRelatedField(read_only=True)
     from_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     to_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
-    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    # بند ٥٠: بعملتين مختلفتين يُرسل مبلغ المصدر بعملته (from_amount)، والمبلغ
+    # المستلم عند اختلاف العملتين الأجنبيتين. `amount` (بالعملة الأساسية) يبقى
+    # مقبولًا للتوافق وللتحويل بعملة واحدة.
+    amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True
+    )
+    from_amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True
+    )
+    to_amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True
+    )
     # إلزاميان حين يكون أحد الطرفين بعملة أجنبية (يُفحص في الخدمة برسالة
     # عربية واضحة)، ويُرفضان على تحويل بين حسابين بالعملة الأساسية.
     amount_fc = serializers.DecimalField(max_digits=18, decimal_places=2, required=False, allow_null=True)
@@ -266,6 +318,20 @@ class TreasuryFxCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     transaction_date = BlankableDateField()
     description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
     counterpart_account = serializers.PrimaryKeyRelatedField(queryset=ChartOfAccount.objects.all())
+    # ب-2: قيمة الذمة الدفترية التي يقفلها القبض (اختيارية).
+    counterpart_book_amount = serializers.DecimalField(
+        max_digits=18, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.01")
+    )
+
+    def validate(self, attrs):
+        # fix3-خ11: حركة أجنبية يدوية مقابل حساب رقابي تفصل دفتره الفرعي.
+        from .services import assert_manual_counterpart_allowed
+
+        try:
+            assert_manual_counterpart_allowed(attrs.get("counterpart_account"))
+        except ValueError as exc:
+            raise serializers.ValidationError({"counterpart_account": str(exc)}) from exc
+        return attrs
 
 
 class TreasuryAccountOpeningDateSerializer(serializers.Serializer):
@@ -302,3 +368,66 @@ class UnrealizedAsOfSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seri
 
     as_of = BlankableDateField()
     date = BlankableDateField()
+
+
+class TreasuryDailyClosingSerializer(serializers.ModelSerializer):
+    """إقفال يوم خزينة — قراءة فقط: الإقفال فعل واحد لا نموذج يُحرَّر."""
+
+    treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
+    treasury_account_kind = serializers.CharField(source="treasury_account.kind", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True, default=None)
+    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    journal_entry_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+    reversal_entry_number = serializers.CharField(source="reversal_entry.number", read_only=True, default=None)
+    created_by_name = serializers.CharField(source="created_by.username", read_only=True, default=None)
+
+    class Meta:
+        model = TreasuryDailyClosing
+        fields = [
+            "id",
+            "company",
+            "treasury_account",
+            "treasury_account_name",
+            "treasury_account_kind",
+            "branch",
+            "branch_name",
+            "closing_date",
+            "status",
+            "status_display",
+            "opening_balance",
+            "receipts_total",
+            "payments_total",
+            "transfers_in_total",
+            "transfers_out_total",
+            "fx_adjustments_total",
+            "other_adjustments",
+            "expected_balance",
+            "counted_balance",
+            "difference",
+            "difference_reason",
+            "notes",
+            "journal_entry",
+            "journal_entry_number",
+            "reversal_entry",
+            "reversal_entry_number",
+            "reversed_at",
+            "reversal_reason",
+            "created_by_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+
+class TreasuryDailyClosingCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
+    """حمولة الإقفال: الخزينة واليوم والمعدود وسبب الفرق.
+
+    المتوقع لا يُرسَل من الشاشة — يُحسب في الخادم من الأستاذ، فإقفال
+    بأرقام عميل مُلفَّقة لا يمرّ.
+    """
+
+    company = serializers.PrimaryKeyRelatedField(read_only=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    closing_date = serializers.DateField()
+    counted_balance = serializers.DecimalField(max_digits=15, decimal_places=2, min_value=Decimal("0"))
+    difference_reason = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
+    notes = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)

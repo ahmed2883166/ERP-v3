@@ -2,10 +2,20 @@ from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin
 
+from .journal_sources import document_type, resolve_source_numbers, resolve_source_partners, source_label
 from .models import AccountingSettings, ChartOfAccount, JournalEntry, JournalLine
 
 
 class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # مقترح التأكيد الجماعي (ق-5): ما سيصير إليه التصنيف إن أكّد
+    # المستخدم قاعدة الاسم — معروض بجانب العلامة التقديرية، لا مطبَّق.
+    suggested_statement_class = serializers.SerializerMethodField()
+
+    def get_suggested_statement_class(self, obj):
+        if not obj.statement_class_estimated:
+            return obj.statement_class
+        return obj.suggested_statement_class()
+
     def _company(self):
         # عند many=True يمرر DRF QuerySet لا عنصرًا واحدًا، وقراءة
         # .company منه كانت تُسقط الطلب بـ 500. نقرأ الشركة من العنصر
@@ -59,6 +69,10 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             kind = attrs.get("kind", getattr(self.instance, "kind", None))
             if parent is not None and kind and parent.kind != kind:
                 raise serializers.ValidationError({"kind": "نوع الحساب الفرعي لازم يطابق نوع الحساب الأب."})
+        # تصنيف اختاره المستخدم بنفسه: يمسح علامة «تقديري»، فالقاعدة
+        # المستنتجة من الاسم لم تعد هي المصدر.
+        if "statement_class" in attrs:
+            attrs["statement_class_estimated"] = False
         return attrs
 
     def validate_parent(self, value):
@@ -77,8 +91,21 @@ class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
     class Meta:
         model = ChartOfAccount
-        fields = ["id", "company", "code", "name_ar", "name_en", "kind", "parent", "is_active"]
-        read_only_fields = ["company"]
+        fields = [
+            "id",
+            "company",
+            "code",
+            "name_ar",
+            "name_en",
+            "kind",
+            "parent",
+            "is_active",
+            "statement_class",
+            "statement_class_estimated",
+            "suggested_statement_class",
+            "control_role",
+        ]
+        read_only_fields = ["company", "statement_class_estimated", "suggested_statement_class", "control_role"]
 
 
 class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -114,9 +141,22 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     accrued_expense_account_name = serializers.CharField(
         source="accrued_expense_account.name_ar", read_only=True, default=None
     )
+    lc_margin_account_code = serializers.CharField(source="lc_margin_account.code", read_only=True, default=None)
+    lc_margin_account_name = serializers.CharField(source="lc_margin_account.name_ar", read_only=True, default=None)
+    medical_claims_provision_account_code = serializers.CharField(
+        source="medical_claims_provision_account.code", read_only=True, default=None
+    )
+    medical_claims_provision_account_name = serializers.CharField(
+        source="medical_claims_provision_account.name_ar", read_only=True, default=None
+    )
+    export_cost_account_code = serializers.CharField(source="export_cost_account.code", read_only=True, default=None)
+    export_cost_account_name = serializers.CharField(source="export_cost_account.name_ar", read_only=True, default=None)
     trip_expense_account_code = serializers.CharField(source="trip_expense_account.code", read_only=True, default=None)
     trip_expense_account_name = serializers.CharField(
         source="trip_expense_account.name_ar", read_only=True, default=None
+    )
+    interest_expense_accounts = serializers.PrimaryKeyRelatedField(
+        many=True, required=False, queryset=ChartOfAccount.objects.all()
     )
 
     class Meta:
@@ -139,11 +179,27 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "accrued_expense_account",
             "accrued_expense_account_code",
             "accrued_expense_account_name",
+            "lc_margin_account",
+            "lc_margin_account_code",
+            "lc_margin_account_name",
+            "medical_claims_provision_account",
+            "medical_claims_provision_account_code",
+            "medical_claims_provision_account_name",
+            "export_cost_account",
+            "export_cost_account_code",
+            "export_cost_account_name",
             "trip_expense_account",
             "trip_expense_account_code",
             "trip_expense_account_name",
+            # حسابات مصروف الفائدة لتغطية الفائدة (مفتاح interest_expense_accounts):
+            # فارغة = مطابقة بالاسم في التقارير.
+            "interest_expense_accounts",
+            "leave_provision_account",
+            "leave_provision_expense_account",
+            "shortage_receivable_account",
             "default_payment_terms_days",
             "max_line_discount_pct",
+            "logistics_payout_approval_threshold",
             "updated_at",
         ]
         read_only_fields = ["company", "updated_at"]
@@ -161,6 +217,22 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
                 raise serializers.ValidationError(
                     {field: f"الحساب {account.code} نوعه {account.get_kind_display()} — المطلوب حساب {label}."}
                 )
+        # حسابات مصروف الفائدة: كلها مصروفات من نفس الشركة. الربط هو مصدر
+        # المقام في تغطية الفائدة، فحساب إيراد أو أصل هنا يقلب النسبة.
+        for account in attrs.get("interest_expense_accounts", []):
+            if company is not None and account.company_id != company.pk:
+                raise serializers.ValidationError(
+                    {"interest_expense_accounts": "الحساب المحاسبي يجب أن يتبع نفس الشركة."}
+                )
+            if account.kind != ChartOfAccount.Kind.EXPENSE:
+                raise serializers.ValidationError(
+                    {
+                        "interest_expense_accounts": (
+                            f"الحساب {account.code} نوعه {account.get_kind_display()} — "
+                            "مصروف الفائدة يُربط بحسابات المصروفات فقط."
+                        )
+                    }
+                )
         return attrs
 
 
@@ -169,6 +241,11 @@ class JournalLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     cost_center_code = serializers.CharField(source="cost_center.code", read_only=True)
     cost_center_name = serializers.CharField(source="cost_center.name", read_only=True)
+    # طرف السطر: عمودان في القاعدة (عميل/مورّد) وثلاثة حقول للقراءة —
+    # الشاشة تحتاج نوع الطرف ومعرّفه واسمه معًا بلا معرفة الجدول.
+    partner_kind = serializers.CharField(read_only=True)
+    partner_id = serializers.IntegerField(read_only=True, allow_null=True)
+    partner_name = serializers.CharField(read_only=True)
 
     class Meta:
         model = JournalLine
@@ -185,6 +262,11 @@ class JournalLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "cost_center",
             "cost_center_code",
             "cost_center_name",
+            "customer",
+            "supplier",
+            "partner_kind",
+            "partner_id",
+            "partner_name",
         ]
 
 
@@ -193,6 +275,15 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
     total_debit = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     total_credit = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     currency_code = serializers.CharField(source="currency.code", read_only=True)
+    # عمود «المصدر» في شاشة القيود: التسمية العربية لنوع المصدر (لا الكود
+    # الخام)، ونوع المستند الأصلي، ورقمه ليُفتح برابط. الأنواع بلا مستند
+    # (قيد يدوي/إقفال/إعادة تقييم) ترجع تسميتها بلا رقم ولا نوع مستند.
+    source_label = serializers.SerializerMethodField()
+    source_document_type = serializers.SerializerMethodField()
+    source_number = serializers.SerializerMethodField()
+    # طرف القيد (عميل/مورّد) من مستنده الأصلي: السطر لا يحمل طرفًا،
+    # والمستند هو مصدر النسبة. None حين لا مستند أو لا طرف له.
+    partner_name = serializers.SerializerMethodField()
 
     class Meta:
         model = JournalEntry
@@ -205,6 +296,10 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
             "description",
             "source_type",
             "source_id",
+            "source_label",
+            "source_document_type",
+            "source_number",
+            "partner_name",
             "reversal_of",
             "created_by",
             "created_at",
@@ -215,7 +310,48 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
             "currency_code",
             "exchange_rate",
         ]
-        read_only_fields = ["id", "company", "number", "status", "created_at"]
+        # العملة وسعر الصرف لا يُعدّلان بعد الإنشاء: تعديلهما يغيّر أساس
+        # كل سطور القيد بلا إعادة فحص اتساق المدين/الدائن بالعملة الأجنبية
+        # (M-035). القيد المسودة يُرحَّل بأسعاره التي أُنشئ بها.
+        read_only_fields = ["id", "company", "number", "status", "created_at", "currency", "exchange_rate"]
+
+    def get_source_label(self, obj):
+        return source_label(obj.source_type)
+
+    def get_source_document_type(self, obj):
+        return document_type(obj.source_type)
+
+    def get_source_number(self, obj):
+        """رقم المستند الأصلي: من دفعة الصفحة إن حُسبت، وإلا لقيد واحد."""
+        numbers = self.context.get("source_numbers")
+        if numbers is None:
+            numbers = resolve_source_numbers([obj])
+        return numbers.get((obj.source_type, obj.source_id), "")
+
+    def get_partner_name(self, obj):
+        """طرف القيد: من مستنده الأصلي، أو من سطوره حين لا مستند.
+
+        تُقرأ أطراف الصفحة كلها باستعلام واحد لكل نوع مصدر (نمط
+        `resolve_source_numbers`) وتُحفظ على المُسلسِل، فلا استعلام لكل صف.
+        وإن لم يكن للمستند طرف (قيد يدوي، أو مصدر بلا طرف) يُعرض طرف
+        السطور إن كان واحدًا لا لبس فيه.
+        """
+        cache = getattr(self, "_partner_names", None)
+        if cache is None:
+            parent = getattr(self, "parent", None)
+            page = parent.instance if parent is not None and getattr(parent, "many", False) else None
+            cache = resolve_source_partners(page if page is not None else [obj])
+            self._partner_names = cache
+        key = ((obj.source_type or "").strip(), (obj.source_id or "").strip())
+        return cache.get(key) or self._line_partner_name(obj)
+
+    @staticmethod
+    def _line_partner_name(obj):
+        """اسم طرف السطور إن كان طرفًا واحدًا فقط؛ تعدد الأطراف يرجع None
+        (الشاشة تعرض طرف كل سطر بنفسه، فلا يُختار اسم من بينها)."""
+        names = {(line.partner_name or "").strip() for line in obj.lines.all()}
+        names.discard("")
+        return names.pop() if len(names) == 1 else None
 
 
 class JournalLineInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
@@ -225,6 +361,15 @@ class JournalLineInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
     # مركز التكلفة اختياري — يُعرض في نموذج القيد اليدوي لخطوط المصروفات.
     cost_center = serializers.IntegerField(required=False, allow_null=True, default=None)
+    # طرف السطر (اختياري): عميل أو مورّد من دليل الأطراف — طرف واحد لا اثنان.
+    customer = serializers.IntegerField(required=False, allow_null=True, default=None)
+    supplier = serializers.IntegerField(required=False, allow_null=True, default=None)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if attrs.get("customer") and attrs.get("supplier"):
+            raise serializers.ValidationError("السطر يحمل عميلًا ومورّدًا معًا — طرف واحد لكل سطر.")
+        return attrs
 
 
 class JournalCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

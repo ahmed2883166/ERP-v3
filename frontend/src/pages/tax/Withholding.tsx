@@ -2,7 +2,7 @@
 // استخدام: توريدات 1%، خدمات 3%، مهن حرة واستشارات 5%)، وتقرير
 // المبالغ المخصومة لكل مورّد ولكل عميل في فترة (من الفواتير المرحّلة
 // فقط). خصم المنبع نسبة على الصافي قبل الضريبة، ويخفّض المستحق.
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import {
   apiDelete,
   apiGet,
@@ -19,6 +19,7 @@ import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { TablePrintPreview } from "../../components/TablePrint";
 
 interface WhtSettlementLine {
   id: number;
@@ -275,8 +276,12 @@ export function WithholdingPage() {
     }
   };
 
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   return (
-    <div>
+    <>
+    <div ref={printRef}>
       <PageHeader
         title="خصم المنبع"
         subtitle="نسبة على الصافي قبل الضريبة — تُخصم من المستحق للمورّد (2130)، ويخصمها العميل منا في البيع الآجل (1140)"
@@ -571,7 +576,8 @@ export function WithholdingPage() {
           path="/tax/wht-report/"
           query={`company=${companyId}&date_from=${applied.from}&date_to=${applied.to}`}
           disabled={!report.data}
-        />
+        onPrint={() => setShowPrint(true)}
+          />
         <div className="form-grid">
           <label className="field">
             <span>من</span>
@@ -673,5 +679,14 @@ export function WithholdingPage() {
         )}
       </Card>
     </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="withholding_tax"
+          title="تقرير خصم المنبع"
+          onClose={() => setShowPrint(false)}
+        />
+      )}
+    </>
   );
 }

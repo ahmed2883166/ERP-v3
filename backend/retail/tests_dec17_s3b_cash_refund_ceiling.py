@@ -153,15 +153,42 @@ class CashRefundCeilingTests(TestCase):
         self.cash.refresh_from_db()
         before = self.cash.current_balance
 
-        sales_return = self._posted_cash_return(invoice)
+        # فاتورة لم يُحصَّل منها شيء: ردّ نقدي كامل كان يُخرج 100,000 من
+        # الخزينة مقابل بضاعة لم يُقبض ثمنها. الحماية الآن بوابة تأكيد
+        # صريح — الترحيل يتوقف برد 409 ولا يخرج نقد.
+        resp = self.client.post(
+            "/api/retail/returns/",
+            {
+                "branch": self.branch.pk,
+                "customer": self.customer.pk,
+                "sales_invoice": invoice.pk,
+                "treasury_account": self.cash.pk,
+                "return_date": RETURN_DAY.isoformat(),
+                "lines": [
+                    {
+                        "product": self.product.pk,
+                        "invoice_line": invoice.lines.first().pk,
+                        "quantity": "1000",
+                        "unit_price": "100",
+                        "tax_rate": "0",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return_id = resp.data["id"]
+        resp = self.client.post(f"/api/retail/returns/{return_id}/post/", {}, format="json")
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
+        self.assertEqual(SalesReturn.objects.get(pk=return_id).status, SalesReturn.Status.DRAFT)
 
         self.cash.refresh_from_db()
-        # لا نقد خرج: لم يُحصّل شيء على الفاتورة أصلًا.
         self.assertEqual(self.cash.current_balance, before)
-        self.assertEqual(sales_return.refund_cash_amount, Decimal("0.00"))
-        # والباقي خفّض الذمة، فما بقي للعميل مستحق.
-        self.assertEqual(gl(self.company, "1100"), Decimal("0.00"))
-        self.assertEqual(Decimal(ar_aging(self.company, RETURN_DAY)["total"]), Decimal("0.00"))
+        self.assertEqual(gl(self.company, "1100"), Decimal("100000.00"))
+
+        # ولا يبقى شيء نصف مُرحَّل: الذمة كما كانت، والمرتجع مسودة.
+        self.assertEqual(Decimal(ar_aging(self.company, RETURN_DAY)["total"]), Decimal("100000.00"))
         rows = trial_balance(self.company, date_to=RETURN_DAY)["rows"]
         self.assertTrue(any(row["code"] == "1100" for row in rows))
 

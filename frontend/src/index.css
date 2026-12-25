@@ -236,6 +236,14 @@ h3 {
   color: #fff;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
+/* اللوجو داخل الشريط الجانبي (Admrail ERP): النقطة الزخرفية قبل الاسم
+   تحل محلها أيقونة اللوجو نفسها، فلا نقطتين ولا تكرار للاسم. */
+.brand.brand-logo::before {
+  content: none;
+}
+.brand.brand-logo {
+  padding: 1.05rem 1.15rem;
+}
 .brand::before {
   content: "";
   display: inline-block;
@@ -1059,6 +1067,11 @@ textarea:focus {
 
 /* سطر البند: كل حقول السطر على خط واحد ومتحاذية من أسفل، وكل خانة على قد
    محتواها (كمية ضيقة، سعر متوسط، اسم/وصف واسع) — لا خانة بعرض الصفحة. */
+/* خانة الطرف على سطر القيد: ضيقة على قد اسم الشريك، فلا تزحم السطر ولا
+   تدفع عمودًا خارج الشاشة (قاعدة الجداول: بلا تمرير أفقي). */
+.line-row select.line-partner {
+  max-width: 11rem;
+}
 .line-row {
   display: flex;
   flex-wrap: wrap;
@@ -1668,6 +1681,28 @@ textarea:focus {
 .print-area th {
   background: #f2f2f2;
 }
+/* جدول بأعمدة ثابتة (column_widths من الخادم): لا عمود يخرج عن عرض
+   الورقة ولا تمرير أفقي، والنص الطويل يلتف داخل خانته. */
+.print-area table.print-table-fixed {
+  table-layout: fixed;
+}
+.print-area table.print-table-fixed th,
+.print-area table.print-table-fixed td {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+/* أعمدة الأرقام: عمود واحد متحاذٍ بأرقام جدولية ثابتة العرض، فلا تتزحزح
+   الفواصل العشرية من سطر لسطر (‏direction: ltr حتى لا ينقلب «1,234.50»). */
+.print-area td.num {
+  white-space: nowrap;
+  direction: ltr;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.print-area th.num {
+  text-align: center;
+  direction: rtl;
+}
 .print-totals {
   margin-top: 1rem;
   margin-inline-start: auto;
@@ -1678,6 +1713,27 @@ textarea:focus {
   justify-content: space-between;
   padding: 0.3rem 0;
   border-bottom: 1px solid #ddd;
+}
+/* قسم بنود الإضافة والخصم في الفاتورة المطبوعة: جدول صغير أسفل جدول
+   الأصناف وقبل الإجماليات، بنفس نمط جدول الورقة (بلا ألوان ثيم). */
+.print-charges {
+  margin-top: 0.75rem;
+}
+.print-charges-title {
+  font-weight: 700;
+  font-size: 0.9rem;
+  margin-bottom: 0.35rem;
+}
+.print-charges table {
+  font-size: 0.88rem;
+}
+/* على ورق الكاشير الضيق يبقى القسم داخل عرض الورقة. */
+.print-area.paper-roll80 .print-charges table {
+  font-size: 0.8rem;
+}
+.print-area.paper-roll80 .print-charges th,
+.print-area.paper-roll80 .print-charges td {
+  padding: 0.25rem 0.3rem;
 }
 .print-foot {
   display: flex;
@@ -1783,6 +1839,83 @@ textarea:focus {
     width: auto;
     border: 0;
   }
+}
+/* ورقة الميزانية: الأصول في عمود والخصوم وحقوق الملكية في العمود الثاني،
+   كل بند بسطر مدين/دائن/رصيد — شكل الميزانية المتعارف عليه لا جدول مسطّح. */
+/* جدول منسوخ من الشاشة: يطبع بعرض الورقة كاملًا وبلا أزرار الشاشة. */
+.print-cloned .table-wrap {
+  overflow: visible;
+}
+.print-cloned .btn,
+.print-cloned .no-print {
+  display: none !important;
+}
+.print-cloned table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+.print-cloned th,
+.print-cloned td {
+  border-bottom: 1px solid #ddd;
+  padding: 2px 4px;
+}
+.print-cloned h3,
+.print-cloned .card-title {
+  font-size: 0.85rem;
+  margin: 0.4rem 0 0.2rem;
+}
+.print-bs-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+  align-items: start;
+}
+.print-bs-grid table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+.print-bs-grid th,
+.print-bs-grid td {
+  border-bottom: 1px solid #ddd;
+  padding: 2px 4px;
+}
+.print-bs-grid .print-bs-group td {
+  background: #f1f3f5;
+  font-weight: 700;
+}
+.print-bs-grid .print-bs-total td {
+  border-top: 1.5px solid #333;
+  font-weight: 700;
+}
+.print-bs-equal {
+  margin-top: 0.4rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+/* شريط خيارات الورقة داخل نافذة المعاينة (لا يُطبع). */
+.print-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: flex-end;
+  margin: 0.5rem 0;
+  padding: 0.5rem;
+  border: 1px solid #e3e6ea;
+  border-radius: 6px;
+  background: #fafbfc;
+}
+.print-options .field {
+  margin: 0;
+}
+.print-options select {
+  min-width: 10rem;
+}
+.print-options .checkbox-field {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
 }
 .print-branch {
   display: block;
@@ -1957,6 +2090,15 @@ textarea:focus {
 
 /* ---- الطباعة: يُطبع المستند فقط، بلا واجهة التطبيق ---- */
 @media print {
+  /* رؤوس الجداول تتكرر أعلى كل صفحة، والسطر لا يُقطع بين صفحتين —
+     ورقة متعددة الصفحات كانت تفقد العنوان بعد الصفحة الأولى. */
+  .print-area thead {
+    display: table-header-group;
+  }
+  .print-area tr,
+  .print-area .print-total-row {
+    break-inside: avoid;
+  }
   /* إخفاء هيكل التطبيق: القائمة الجانبية والشريط العلوي وأدوات المعاينة. */
   .sidebar,
   .sidebar-backdrop,
@@ -2691,4 +2833,169 @@ textarea:focus {
   color: var(--muted);
   margin: 0 0 0.7rem;
   letter-spacing: 0.01em;
+}
+
+/* — اختصارات الفاتورة والبحث العام — */
+[data-kbd]:focus {
+  outline: 2px solid var(--accent, #2563eb);
+  outline-offset: 1px;
+}
+.invoice-line-row:focus-within,
+.invoice-lines-table tbody tr:focus-within {
+  background: var(--accent-soft, rgba(37, 99, 235, 0.08));
+}
+.invoice-barcode-input {
+  width: 100%;
+  max-width: 11rem;
+  margin-bottom: 0.25rem;
+  padding: 0.15rem 0.4rem;
+  font-size: 0.8rem;
+  border: 1px dashed var(--border, #cbd5e1);
+  border-radius: 0.35rem;
+  background: var(--surface, #fff);
+}
+.invoice-barcode-input:focus {
+  border-style: solid;
+}
+.kbd-help-backdrop,
+.global-search-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 8vh;
+  z-index: 1200;
+}
+.kbd-help {
+  background: var(--surface, #fff);
+  border-radius: 0.75rem;
+  padding: 1rem 1.25rem;
+  width: min(34rem, 92vw);
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.25);
+}
+.kbd-help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.5rem;
+}
+.kbd-help-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.kbd-help-table th {
+  text-align: start;
+  width: 9rem;
+  padding: 0.25rem 0;
+}
+.kbd-help-table td {
+  padding: 0.25rem 0;
+}
+.kbd-help-close {
+  border: 0;
+  background: transparent;
+  font-size: 1.4rem;
+  line-height: 1;
+  cursor: pointer;
+}
+kbd {
+  display: inline-block;
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 0.3rem;
+  font-size: 0.75rem;
+  background: var(--surface-muted, #f1f5f9);
+  /* Bootstrap يلوّن نص kbd بلون خلفية الصفحة (أبيض)، فيختفي على خلفية فاتحة. */
+  color: var(--text, #1e293b);
+}
+/* زر البحث في الترويسة: طريق ظاهر بلا اختصار — أيقونة عدسة + كلمة + المفتاح. */
+.global-search-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex: 0 0 auto;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--surface-muted, #f1f4f9);
+  color: var(--text, #1e293b);
+  border-radius: 0.5rem;
+  padding: 0.4rem 0.65rem;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+.global-search-hint:hover,
+.global-search-hint:focus-visible {
+  border-color: var(--accent, #4f46e5);
+  color: var(--accent, #4f46e5);
+}
+.global-search-icon {
+  width: 1.05rem;
+  height: 1.05rem;
+  flex: 0 0 auto;
+}
+@media (max-width: 720px) {
+  .global-search-hint-text,
+  .global-search-hint kbd {
+    display: none;
+  }
+  .global-search-hint {
+    padding: 0.5rem;
+  }
+}
+.global-search {
+  background: var(--surface, #fff);
+  border-radius: 0.75rem;
+  width: min(44rem, 94vw);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.3);
+  overflow: hidden;
+}
+.global-search-input {
+  border: 0;
+  border-bottom: 1px solid var(--border, #e2e8f0);
+  padding: 0.9rem 1rem;
+  font-size: 1rem;
+  width: 100%;
+}
+.global-search-results {
+  overflow-y: auto;
+  padding: 0.5rem 0.75rem;
+}
+.global-search-group h4 {
+  font-size: 0.75rem;
+  color: var(--muted, #64748b);
+  margin: 0.5rem 0 0.25rem;
+}
+.global-search-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.1rem;
+  width: 100%;
+  text-align: start;
+  border: 0;
+  background: transparent;
+  padding: 0.4rem 0.5rem;
+  border-radius: 0.4rem;
+  cursor: pointer;
+}
+.global-search-item.is-active,
+.global-search-item:hover {
+  background: var(--accent-soft, rgba(37, 99, 235, 0.1));
+}
+.global-search-error {
+  color: var(--danger, #dc2626);
+  font-size: 0.85rem;
+}
+.global-search-foot {
+  display: flex;
+  gap: 1rem;
+  padding: 0.4rem 1rem;
+  border-top: 1px solid var(--border, #e2e8f0);
 }

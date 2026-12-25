@@ -10,11 +10,12 @@ import {
   type ProductBatch,
   type ProductSerial,
   type SalesInvoice,
+  type WarehouseOption,
   type ZReport,
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { statusAr, today, useLookups } from "./commercial";
 import {
   buildPosItems,
@@ -64,6 +65,8 @@ export default function PosPage() {
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState<CartLine[]>([]);
   const [invoiceDiscount, setInvoiceDiscount] = useState(0);
+  // سبب تعديل السعر/الخصم: إلزامي على الخادم لأي تعديل ويُسجَّل في التدقيق (LM-001).
+  const [overrideReason, setOverrideReason] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("CASH");
   const [customer, setCustomer] = useState("");
   const [bankAccount, setBankAccount] = useState("");
@@ -122,6 +125,24 @@ export default function PosPage() {
   const pickedSession = openSessions.find((session) => String(session.id) === pickedSessionId);
   const openSession = pickedSession ?? (openSessions.length === 1 ? openSessions[0] : null);
 
+  // مخزن الصرف: الافتراضي للفرع، أو مخزن آخر لنفس الفرع. بلا اختيار
+  // يرحّل الخادم من الافتراضي — ووجود أرصدة في مخزن ثانٍ يجعل البيع منه ضروريًا.
+  const [warehouseId, setWarehouseId] = useState("");
+  const warehouses = useLoad<WarehouseOption[]>(
+    () => apiGet<WarehouseOption[]>(`/warehouses/warehouses/?company=${companyId}`),
+    [companyId],
+  );
+  const branchWarehouses = useMemo(
+    () =>
+      (warehouses.data ?? []).filter(
+        (w) =>
+          w.is_active !== false &&
+          !w.is_transit &&
+          (!openSession || String(w.branch) === String(openSession.branch)),
+      ),
+    [warehouses.data, openSession],
+  );
+
   const products = lookups.products.data ?? [];
   const searchResults = useMemo(() => {
     const q = search.trim();
@@ -143,6 +164,9 @@ export default function PosPage() {
   // بمبلغ المعاينة القديم مع بنود جديدة.
   const [previewStale, setPreviewStale] = useState(false);
   const canOverridePrice = hasPerm("retail:approve");
+  // أي تعديل سعر/ضريبة أو خصم بند أو خصم فاتورة يحتاج سببًا مكتوبًا.
+  const needsOverrideReason =
+    cart.some((l) => l.override_price !== undefined || Number(l.discount_amount) > 0) || invoiceDiscount > 0;
 
   useEffect(() => {
     if (!companyId || cart.length === 0) {
@@ -159,6 +183,7 @@ export default function PosPage() {
         items: buildPosPreviewItems(cart),
         price_overrides: buildPriceOverrides(cart),
         invoice_discount: invoiceDiscount || 0,
+        warehouse: warehouseId ? Number(warehouseId) : null,
       })
         .then((data) => {
           if (cancelled) return;
@@ -386,6 +411,9 @@ export default function PosPage() {
     if (cart.length === 0) return setError("أضف منتجًا واحدًا على الأقل.");
     if (!preview || previewStale) return setError("انتظر تحديث الإجماليات من الخادم قبل إتمام البيع.");
     if (total <= 0) return setError("الإجمالي يجب أن يكون أكبر من صفر.");
+    if (needsOverrideReason && overrideReason.trim().length < 3) {
+      return setError("اكتب سبب تعديل السعر/الخصم (٣ أحرف على الأقل) — يُسجَّل في سجل التدقيق.");
+    }
 
     const sessionTreasury = openSession.treasury_account;
     let payments: { treasury_account: number; method: string; amount: number }[] = [];
@@ -433,6 +461,8 @@ export default function PosPage() {
         price_overrides: buildPriceOverrides(cart),
         payments,
         invoice_discount: invoiceDiscount || 0,
+        warehouse: warehouseId ? Number(warehouseId) : null,
+        override_reason: needsOverrideReason ? overrideReason.trim() : null,
       });
       // Receipt data with company header for printing.
       try {
@@ -443,6 +473,7 @@ export default function PosPage() {
       }
       setCart([]);
       setInvoiceDiscount(0);
+      setOverrideReason("");
       setCashAmount("");
       setBankAmount("");
       setCustomer("");
@@ -470,10 +501,14 @@ export default function PosPage() {
     if (pick) setSessTreasury(String(pick.id));
   }, [sessBranch, sessTreasury, lookups.treasury.data]);
 
-  const treasuryOptions = (value: string, onChange: (v: string) => void, placeholder: string) => (
+  // excludeId: حساب مستبعد من القائمة — في الدفع المختلط يُستبعد حساب
+  // خزينة الجلسة لأنه درج النقدية نفسه؛ اختياره كحساب بنك كان يُرفض بـ400.
+  const treasuryOptions = (value: string, onChange: (v: string) => void, placeholder: string, excludeId?: string) => (
     <select value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">{placeholder}</option>
-      {(lookups.treasury.data ?? []).map((t) => (
+      {(lookups.treasury.data ?? [])
+        .filter((t) => !excludeId || String(t.id) !== excludeId)
+        .map((t) => (
         <option key={t.id} value={String(t.id)}>
           {t.name} ({t.kind})
         </option>
@@ -517,6 +552,22 @@ export default function PosPage() {
               {" — "}الخزينة: <strong>{openSession.treasury_account_name ?? "—"}</strong>
               {" — "}رصيد الافتتاح: <strong>{fmtMoney(openSession.opening_balance)}</strong>
             </p>
+            {branchWarehouses.length > 1 && (
+              <div className="form-grid">
+                <label className="field">
+                  <span>مخزن الصرف</span>
+                  <select value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)}>
+                    <option value="">المخزن الافتراضي للفرع</option>
+                    {branchWarehouses.map((w) => (
+                      <option key={w.id} value={String(w.id)}>
+                        {w.name}
+                        {w.is_default ? " (افتراضي)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
             {canSell && (
               <div className="form-grid">
                 <label className="field">
@@ -805,6 +856,17 @@ export default function PosPage() {
                     }}
                   />
                 </label>
+                {needsOverrideReason && (
+                  <label className="field">
+                    <span>سبب تعديل السعر/الخصم *</span>
+                    <input
+                      value={overrideReason}
+                      maxLength={500}
+                      placeholder="مثال: عرض خاص بموافقة المدير"
+                      onChange={(e) => setOverrideReason(e.target.value)}
+                    />
+                  </label>
+                )}
                 <label className="field">
                   <span>العميل (اختياري)</span>
                   <select value={customer} onChange={(e) => setCustomer(e.target.value)}>
@@ -832,7 +894,12 @@ export default function PosPage() {
                 {(paymentMethod === "BANK" || paymentMethod === "MIXED") && (
                   <label className="field">
                     <span>حساب البنك {paymentMethod === "BANK" ? "(افتراضي: خزينة الجلسة)" : "*"}</span>
-                    {treasuryOptions(bankAccount, setBankAccount, paymentMethod === "BANK" ? "— خزينة الجلسة —" : "— اختر الحساب —")}
+                    {treasuryOptions(
+                      bankAccount,
+                      setBankAccount,
+                      paymentMethod === "BANK" ? "— خزينة الجلسة —" : "— اختر الحساب —",
+                      paymentMethod === "MIXED" ? String(openSession?.treasury_account ?? "") : undefined,
+                    )}
                   </label>
                 )}
                 {paymentMethod === "MIXED" && (
@@ -928,26 +995,53 @@ export default function PosPage() {
         ) : (sessions.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد جلسات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr><th>الفرع</th><th>الخزينة</th><th>الحالة</th><th>رصيد الافتتاح</th><th>المتوقع</th><th>المعدود</th><th>الفرق</th></tr>
-              </thead>
-              <tbody>
-                {(sessions.data ?? []).slice(0, 10).map((s) => (
-                  <tr key={s.id}>
-                    <td>{s.branch_name ?? s.branch}</td>
-                    <td>{s.treasury_account_name ?? "—"}</td>
-                    <td>{statusAr(s.status)}</td>
-                    <td className="num">{fmtMoney(s.opening_balance)}</td>
-                    <td className="num">{s.expected_cash != null ? fmtMoney(s.expected_cash) : "—"}</td>
-                    <td className="num">{s.counted_cash != null ? fmtMoney(s.counted_cash) : "—"}</td>
-                    <td className="num">{s.cash_difference != null ? fmtMoney(s.cash_difference) : "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rowKey={(s) => s.id}
+            emptyMessage="لا توجد جلسات بعد."
+            columns={[
+              {
+                // «الخزينة» نزلت سطرًا ثانويًا تحت الفرع: عمود 9rem كان يخرج
+                // الجدول عن الحاوية عند 1024.
+                key: "branch",
+                header: "الفرع",
+                emphasis: "name",
+                render: (s) => s.branch_name ?? s.branch,
+                secondary: (s) => `${s.treasury_account_name ?? "—"} · ${statusAr(s.status)}`,
+              },
+
+              {
+                key: "opening",
+                header: "رصيد الافتتاح",
+                align: "end",
+                width: "8.5rem",
+                render: (s) => fmtMoney(s.opening_balance),
+              },
+              {
+                key: "expected",
+                header: "المتوقع",
+                align: "end",
+                width: "8rem",
+                render: (s) => (s.expected_cash != null ? fmtMoney(s.expected_cash) : "—"),
+              },
+              {
+                key: "counted",
+                header: "المعدود",
+                align: "end",
+                width: "8rem",
+                render: (s) => (s.counted_cash != null ? fmtMoney(s.counted_cash) : "—"),
+              },
+              {
+                key: "difference",
+                header: "الفرق",
+                align: "end",
+                width: "7.5rem",
+                emphasis: "total",
+                render: (s) => (s.cash_difference != null ? fmtMoney(s.cash_difference) : "—"),
+              },
+            ]}
+            rows={(sessions.data ?? []).slice(0, 10)}
+          />
         )}
             </Card>
       {trackingFor && (

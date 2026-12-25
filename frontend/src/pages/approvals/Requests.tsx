@@ -19,6 +19,7 @@ import {
   Loading,
   PageHeader,
   StatusBadge,
+  DataTable,
   useLoad, CreateLink } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -37,6 +38,8 @@ interface ApprovalRequest {
   rejection_reason: string;
   requested_by_name: string | null;
   approved_by_name: string | null;
+  valid_until: string | null;
+  is_expired: boolean;
   created_at: string;
 }
 
@@ -48,6 +51,7 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   TREASURY_MOVEMENT: "حركة خزينة",
   TREASURY_TRANSFER: "تحويل خزينة",
   ASSET_PURCHASE: "شراء أصول",
+  RESTAURANT_ORDER: "طلب مطعم",
 };
 
 const STATUS_BADGE: Record<string, { label: string; tone: "grey" | "blue" | "green" | "amber" | "red" }> = {
@@ -268,89 +272,104 @@ export function RequestsPage() {
         ) : !requests.data || requests.data.length === 0 ? (
           <EmptyState title="لا توجد طلبات اعتماد بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>المستند</th>
-                  <th>النوع</th>
-                  <th>المبلغ</th>
-                  <th>الخصم وقت الطلب</th>
-                  <th>الحالة</th>
-                  <th>طلبه</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {requests.data.map((r) => {
-                  const badge = STATUS_BADGE[r.status] ?? {
-                    label: r.status,
-                    tone: "grey" as const,
-                  };
-                  return (
-                    <tr key={r.id}>
-                      <td>
+          <DataTable
+            columns={[
+              {
+                key: "document",
+                header: "المستند",
+                className: "nowrap",
+                width: "8rem",
+                render: (r) => (
+                  <button
+                    className="btn btn-ghost"
+                    type="button"
+                    onClick={() => setSelectedId(selectedId === r.id ? null : r.id)}
+                  >
+                    {r.document_number}
+                  </button>
+                ),
+              },
+              {
+                key: "doc_type",
+                header: "النوع",
+                width: "9rem",
+                render: (r) => DOC_TYPE_LABELS[r.doc_type] ?? r.doc_type,
+              },
+              {
+                key: "requested_amount",
+                header: "المبلغ",
+                numeric: true,
+                render: (r) => fmtMoney(r.requested_amount),
+              },
+
+              {
+                key: "status",
+                header: "الحالة",
+                width: "8.5rem",
+                render: (r) => {
+                  const badge = STATUS_BADGE[r.status] ?? { label: r.status, tone: "grey" as const };
+                  return <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>;
+                },
+              },
+              {
+                key: "requested_by",
+                header: "طلبه",
+                width: "8rem",
+                render: (r) => r.requested_by_name ?? "—",
+              },
+              {
+                key: "actions",
+                header: "",
+                render: (r) => (
+                  <>
+                    {r.status === "DRAFT" && canCreate && (
+                      <button className="btn btn-ghost" type="button" onClick={() => act(r.id, "submit")}>
+                        إرسال للاعتماد
+                      </button>
+                    )}
+                    {r.status === "PENDING" && canApprove && (
+                      <>
+                        <Button
+                          variant="primary"
+                          type="button"
+                          onClick={() => void act(r.id, "approve", { confirmText: approveConfirmText(r) })}
+                        >
+                          اعتماد
+                        </Button>{" "}
                         <button
                           className="btn btn-ghost"
                           type="button"
-                          onClick={() =>
-                            setSelectedId(selectedId === r.id ? null : r.id)
-                          }
+                          onClick={() => setRejectingId(rejectingId === r.id ? null : r.id)}
                         >
-                          {r.document_number}
+                          رفض
                         </button>
-                      </td>
-                      <td>{DOC_TYPE_LABELS[r.doc_type] ?? r.doc_type}</td>
-                      <td className="num">{fmtMoney(r.requested_amount)}</td>
-                      <td>
-                        {r.discount_pct != null
-                          ? `${r.discount_pct}% (${fmtMoney(r.discount_amount)})`
-                          : "—"}
-                      </td>
-                      <td>
-                        <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>
-                      </td>
-                      <td>{r.requested_by_name ?? "—"}</td>
-                      <td>
-                        {r.status === "DRAFT" && canCreate && (
-                          <button
-                            className="btn btn-ghost"
-                            type="button"
-                            onClick={() => act(r.id, "submit")}
-                          >
-                            إرسال للاعتماد
-                          </button>
-                        )}
-                        {r.status === "PENDING" && canApprove && (
-                          <>
-                            <Button variant="primary" type="button" onClick={() =>
-                                void act(r.id, "approve", {
-                                  confirmText: approveConfirmText(r),
-                                })
-                              }
-                            >
-                              اعتماد
-                            </Button>{" "}
-                            <button
-                              className="btn btn-ghost"
-                              type="button"
-                              onClick={() =>
-                                setRejectingId(
-                                  rejectingId === r.id ? null : r.id,
-                                )
-                              }
-                            >
-                              رفض
-                            </button>
-                          </>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                      </>
+                    )}
+                  </>
+                ),
+              },
+            ]}
+            rows={requests.data ?? []}
+              renderDetailRow={(r) => (
+                <div className="report-detail-row">
+                  <span>
+                    <span className="muted">الخصم وقت الطلب: </span>
+                    {r.discount_pct != null ? `${r.discount_pct}% (${fmtMoney(r.discount_amount)})` : "—"}
+                  </span>
+                  <span>
+                    <span className="muted">صلاحية الاعتماد: </span>
+                    {r.status !== "APPROVED"
+                      ? "—"
+                      : r.is_expired
+                        ? "انتهت الصلاحية"
+                        : r.valid_until
+                          ? `صالح حتى ${r.valid_until.slice(0, 16).replace("T", " ")}`
+                          : "بلا انتهاء"}
+                  </span>
+                </div>
+              )}
+            rowKey={(r) => r.id}
+          />
         )}
         {rejectingId != null && (
           <form
@@ -392,18 +411,18 @@ export function RequestsPage() {
                 {selected.rejection_reason}
               </p>
             )}
-            <div className="table-wrap">
-              <table className="table">
-                <tbody>
-                  {Object.entries(selected.snapshot).map(([k, v]) => (
-                    <tr key={k}>
-                      <td>{k}</td>
-                      <td>{v == null ? "—" : String(v)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "field", header: "الحقل", width: "12rem", render: (row) => row.field },
+                { key: "value", header: "القيمة", text: true, render: (row) => row.value },
+              ]}
+              rows={Object.entries(selected.snapshot).map(([field, value]) => ({
+                field,
+                value: value == null ? "—" : String(value),
+              }))}
+              rowKey={(row) => row.field}
+              searchable={false}
+            />
           </div>
         )}
       </Card>

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   apiGet,
   companyIdOf,
@@ -11,7 +11,9 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, StatusBadge } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink, StatusBadge,
+  DataTable,
+} from "../../components/ui";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { fmtDateDMY, todayISO } from "../../dates";
 import { DateInput } from "../../components/DateInput";
@@ -80,17 +82,43 @@ export default function RulesPage() {
   );
   const taxTables = useLoad<TaxTable[]>(() => hrApi.taxTables.list());
   const taxVersions = useLoad<TaxTableVersion[]>(() => hrApi.taxTableVersions.list());
+  // نسخة الشرائح السارية اليوم — للعرض في بند الضريبة داخل قواعد المرتبات.
+  const activeTaxVersion =
+    (taxVersions.data ?? []).find((version) => {
+      const today = todayISO();
+      return version.valid_from <= today && (!version.valid_to || version.valid_to >= today);
+    }) ??
+    (taxVersions.data ?? [])[0] ??
+    null;
 
   const companyCountry = company.data?.find((c) => c.id === companyId)?.country ?? "EG";
+
+  // إصدار جديد يرث نسب التأمينات من المجموعة السارية لحظة وصول البيانات —
+  // النسب مش بتتعدل هنا، فإصدار بلا تأمينات كان ينزل المرتب بلا تأمين.
+  useEffect(() => {
+    if (editing) return;
+    const list = ruleSets.data ?? [];
+    if (!list.length) return;
+    if (insurance.employeeRate !== "" || insurance.employerRate !== "") return;
+    const active = list.find((rs) => !rs.effective_to || rs.effective_to >= today());
+    const activeCfg = (active?.configuration ?? {}) as Record<string, unknown>;
+    setInsurance({
+      minBase: cfgNum(activeCfg, "insurance", "min_base"),
+      maxBase: cfgNum(activeCfg, "insurance", "max_base"),
+      employeeRate: cfgNum(activeCfg, "insurance", "employee_rate"),
+      employerRate: cfgNum(activeCfg, "insurance", "employer_rate"),
+    });
+    setInsuranceExpat({
+      minBase: cfgNum(activeCfg, "insurance_expat", "min_base"),
+      maxBase: cfgNum(activeCfg, "insurance_expat", "max_base"),
+      employeeRate: cfgNum(activeCfg, "insurance_expat", "employee_rate"),
+      employerRate: cfgNum(activeCfg, "insurance_expat", "employer_rate"),
+    });
+  }, [editing, ruleSets.data, insurance.employeeRate, insurance.employerRate]);
 
   const refreshRules = async () => {
     ruleSets.setData(await hrApi.ruleSets.list(companyId ?? 0));
   };
-
-  const setIns = (key: keyof InsuranceFields, value: string) =>
-    setInsurance((prev) => ({ ...prev, [key]: value }));
-  const setInsEx = (key: keyof InsuranceFields, value: string) =>
-    setInsuranceExpat((prev) => ({ ...prev, [key]: value }));
 
   const buildConfiguration = (): Record<string, unknown> => {
     // الضريبة لا تعيش هنا أبدًا — مصدرها جداول ضريبية مؤرخة الإصدار.
@@ -144,8 +172,24 @@ export default function RulesPage() {
     setEffectiveTo("");
     setRetirementAge("60");
     setDivisor("");
-    setInsurance(EMPTY_INS);
-    setInsuranceExpat(EMPTY_INS);
+    // النسب مش بتتعدل هنا، فإصدار جديد يبدأ بنسب المجموعة السارية بدل ما
+    // يتعمل بلا تأمينات — وإلا ينزل المرتب بلا تأمين بلا ما حد ياخد باله.
+    const active = (ruleSets.data ?? []).find(
+      (rs) => !rs.effective_to || rs.effective_to >= today(),
+    );
+    const activeCfg = (active?.configuration ?? {}) as Record<string, unknown>;
+    setInsurance({
+      minBase: cfgNum(activeCfg, "insurance", "min_base"),
+      maxBase: cfgNum(activeCfg, "insurance", "max_base"),
+      employeeRate: cfgNum(activeCfg, "insurance", "employee_rate"),
+      employerRate: cfgNum(activeCfg, "insurance", "employer_rate"),
+    });
+    setInsuranceExpat({
+      minBase: cfgNum(activeCfg, "insurance_expat", "min_base"),
+      maxBase: cfgNum(activeCfg, "insurance_expat", "max_base"),
+      employeeRate: cfgNum(activeCfg, "insurance_expat", "employee_rate"),
+      employerRate: cfgNum(activeCfg, "insurance_expat", "employer_rate"),
+    });
     setFormError(null);
   };
 
@@ -240,46 +284,31 @@ export default function RulesPage() {
               <span>قاسم الشهر/اليوم (اختياري)</span>
               <input type="number" step="0.0001" min="0" value={divisor} onChange={(e) => setDivisor(e.target.value)} placeholder="مثال: 30" />
             </label>
-            <h3 className="card-subtitle">التأمينات — الحدود والنسب %</h3>
-            <label className="field">
-              <span>الحد الأدنى لأجر التأمين</span>
-              <input type="number" step="0.01" min="0" value={insurance.minBase} onChange={(e) => setIns("minBase", e.target.value)} />
-            </label>
-            <label className="field">
-              <span>الحد الأقصى لأجر التأمين</span>
-              <input type="number" step="0.01" min="0" value={insurance.maxBase} onChange={(e) => setIns("maxBase", e.target.value)} />
-            </label>
-            <label className="field">
-              <span>نسبة الموظف %</span>
-              <input type="number" step="0.01" min="0" max="100" value={insurance.employeeRate} onChange={(e) => setIns("employeeRate", e.target.value)} />
-            </label>
-            <label className="field">
-              <span>نسبة صاحب العمل %</span>
-              <input type="number" step="0.01" min="0" max="100" value={insurance.employerRate} onChange={(e) => setIns("employerRate", e.target.value)} />
-            </label>
-            {companyCountry === "SA" && (
-              <h3 className="card-subtitle">تأمينات الوافدين — insurance_expat (السعودية — GOSI)</h3>
-            )}
-            {companyCountry === "SA" && (
-              <>
-                <label className="field">
-                  <span>الحد الأدنى لأجر التأمين</span>
-                  <input type="number" step="0.01" min="0" value={insuranceExpat.minBase} onChange={(e) => setInsEx("minBase", e.target.value)} />
-                </label>
-                <label className="field">
-                  <span>الحد الأقصى لأجر التأمين</span>
-                  <input type="number" step="0.01" min="0" value={insuranceExpat.maxBase} onChange={(e) => setInsEx("maxBase", e.target.value)} />
-                </label>
-                <label className="field">
-                  <span>نسبة الموظف %</span>
-                  <input type="number" step="0.01" min="0" max="100" value={insuranceExpat.employeeRate} onChange={(e) => setInsEx("employeeRate", e.target.value)} />
-                </label>
-                <label className="field">
-                  <span>نسبة صاحب العمل %</span>
-                  <input type="number" step="0.01" min="0" max="100" value={insuranceExpat.employerRate} onChange={(e) => setInsEx("employerRate", e.target.value)} />
-                </label>
-              </>
-            )}
+            <h3 className="card-subtitle">بند التأمينات — حصة العامل وحصة صاحب العمل</h3>
+            <div className="field" style={{ gridColumn: "1 / -1" }}>
+              <div className="muted small">
+                النسب المحفوظة في قواعد هذه المجموعة — والمحرك يقرأ إصدار الحزمة المؤكد الأحدث إن وُجد له إصدار ساري، فالمصدر النهائي دائمًا «التأمينات الاجتماعية»:
+                {" "}حصة العامل <strong>{insurance.employeeRate || "—"}%</strong>
+                {" · "}حصة صاحب العمل <strong>{insurance.employerRate || "—"}%</strong>
+                {" · "}أجر التأمين من <strong>{insurance.minBase || "—"}</strong> إلى <strong>{insurance.maxBase || "—"}</strong>
+              </div>
+              <div className="small" style={{ marginTop: "0.25rem" }}>
+                <strong>التعديل من «التأمينات الاجتماعية»</strong> — هنا عرض فقط، لا تعديل.
+              </div>
+            </div>
+            <h3 className="card-subtitle">بند الضريبة</h3>
+            <div className="field" style={{ gridColumn: "1 / -1" }}>
+              <div className="muted small">
+                {activeTaxVersion
+                  ? <>الشرائح السارية: <strong>{activeTaxVersion.table_code ?? "—"}</strong> من <strong>{fmtDateDMY(activeTaxVersion.valid_from)}</strong>
+                    {activeTaxVersion.valid_to ? <> حتى <strong>{fmtDateDMY(activeTaxVersion.valid_to)}</strong></> : " — بلا نهاية"}
+                    {" · "}الإعفاء الشخصي السنوي <strong>{fmtMoney(activeTaxVersion.annual_personal_exemption)}</strong></>
+                  : "لا توجد شرائح ضريبية سارية — عرّفها من «ضريبة المرتبات»."}
+              </div>
+              <div className="small" style={{ marginTop: "0.25rem" }}>
+                <strong>التعديل من «ضريبة المرتبات»</strong> — هنا عرض فقط، لا تعديل.
+              </div>
+            </div>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إنشاء مجموعة القواعد"}
@@ -328,48 +357,52 @@ export default function RulesPage() {
         ) : (ruleSets.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مجموعات قواعد بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الاسم</th>
-                  <th>البلد</th>
-                  <th>سارية من</th>
-                  <th>سارية حتى</th>
-                  <th>سن التقاعد</th>
-                  <th>نشطة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.name}</td>
-                    <td>{r.country === "SA" ? "السعودية" : "مصر"}</td>
-                    <td className="nowrap">{fmtDateDMY(r.effective_from)}</td>
-                    <td className="nowrap">{r.effective_to ? fmtDateDMY(r.effective_to) : "—"}</td>
-                    <td className="num">{r.retirement_age}</td>
-                    <td>
-                      <StatusBadge tone={r.is_active ? "green" : "grey"} dot>
-                        {r.is_active ? "نشطة" : "موقوفة"}
-                      </StatusBadge>
-                    </td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          canEdit ? (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(r)}>
-                              تعديل
-                            </Button>
-                          ) : undefined
-                        }
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الاسم", render: (r) => r.name },
+              { key: "c2", header: "البلد", render: (r) => r.country === "SA" ? "السعودية" : "مصر" },
+              {
+                key: "c3",
+                header: "سارية من",
+                className: "nowrap",
+                render: (r) => fmtDateDMY(r.effective_from),
+              },
+              {
+                key: "c4",
+                header: "سارية حتى",
+                className: "nowrap",
+                render: (r) => r.effective_to ? fmtDateDMY(r.effective_to) : "—",
+              },
+              { key: "c5", header: "سن التقاعد", numeric: true, render: (r) => r.retirement_age },
+              {
+                key: "c6",
+                header: "نشطة",
+                render: (r) => (
+                  <StatusBadge tone={r.is_active ? "green" : "grey"} dot>
+                    {r.is_active ? "نشطة" : "موقوفة"}
+                  </StatusBadge>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  <RowActions
+                    primary={
+                      canEdit ? (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(r)}>
+                          تعديل
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                ),
+              },
+            ]}
+            rows={filtered}
+            rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
 
@@ -384,28 +417,17 @@ export default function RulesPage() {
         ) : (taxTables.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد جداول ضريبية." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الكود</th>
-                  <th>البلد</th>
-                  <th>الاسم</th>
-                  <th>مرجع القانون</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(taxTables.data ?? []).map((t) => (
-                  <tr key={t.id}>
-                    <td>{t.code}</td>
-                    <td>{t.country === "SA" ? "السعودية" : "مصر"}</td>
-                    <td>{t.name_ar}</td>
-                    <td>{t.law_reference ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الكود", render: (t) => t.code },
+              { key: "c2", header: "البلد", render: (t) => t.country === "SA" ? "السعودية" : "مصر" },
+              { key: "c3", header: "الاسم", render: (t) => t.name_ar },
+              { key: "c4", header: "مرجع القانون", render: (t) => t.law_reference ?? "—" },
+            ]}
+            rows={taxTables.data ?? []}
+            rowKey={(t) => t.id}
+  tableClassName="table--mobile-cards"
+/>
         )}
 
         <h3 className="card-subtitle">إصدارات الجداول الضريبية</h3>
@@ -416,28 +438,32 @@ export default function RulesPage() {
         ) : (taxVersions.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد إصدارات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الجدول</th>
-                  <th>سارٍ من</th>
-                  <th>سارٍ حتى</th>
-                  <th>الإعفاء الشخصي السنوي</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(taxVersions.data ?? []).map((v) => (
-                  <tr key={v.id}>
-                    <td>{v.table_code ?? v.tax_table}</td>
-                    <td className="nowrap">{fmtDateDMY(v.valid_from)}</td>
-                    <td className="nowrap">{v.valid_to ? fmtDateDMY(v.valid_to) : "—"}</td>
-                    <td className="num">{fmtMoney(v.annual_personal_exemption)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الجدول", render: (v) => v.table_code ?? v.tax_table },
+              {
+                key: "c2",
+                header: "سارٍ من",
+                className: "nowrap",
+                render: (v) => fmtDateDMY(v.valid_from),
+              },
+              {
+                key: "c3",
+                header: "سارٍ حتى",
+                className: "nowrap",
+                render: (v) => v.valid_to ? fmtDateDMY(v.valid_to) : "—",
+              },
+              {
+                key: "c4",
+                header: "الإعفاء الشخصي السنوي",
+                numeric: true,
+                render: (v) => fmtMoney(v.annual_personal_exemption),
+              },
+            ]}
+            rows={taxVersions.data ?? []}
+            rowKey={(v) => v.id}
+  tableClassName="table--mobile-cards"
+/>
         )}
 
       </Card>

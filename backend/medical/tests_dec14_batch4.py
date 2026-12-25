@@ -12,8 +12,9 @@ from django.utils import timezone
 
 from medical.models import Appointment, PrescriptionLine
 from medical.tests import MedicalBase
-from retail.models import Product, ProductBatch, ProductSerial
-from retail.tracking import create_serials
+from retail.models import Product, ProductSerial
+from retail.costing import receive_stock
+from retail.tracking import create_serials, receive_batch
 
 
 class DispenseTrackedMedicineTests(MedicalBase):
@@ -23,24 +24,39 @@ class DispenseTrackedMedicineTests(MedicalBase):
         product.save(update_fields=["tracking_mode"])
         return product
 
+    def _receive_batch(self, product, number, expiry, qty, cost="50"):
+        """تشغيلة مستلمة بالمسار الكامل: كمية + طبقة تكلفة.
+
+        تشغيلة بكمية بلا طبقة = بضاعة بلا تكلفة، وصرفها يُرفض بحق
+        (المتاح 0) — فالاستلام هنا يمر على `receive_stock` كمان.
+        """
+        batch = receive_batch(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            batch_number=number,
+            expiry_date=expiry,
+            quantity=Decimal(str(qty)),
+            unit_cost=Decimal(cost),
+        )
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=product,
+            quantity=Decimal(str(qty)),
+            unit_cost=Decimal(cost),
+            source_type="test",
+            source_id=f"rx-{number}",
+            batch=batch,
+        )
+        return batch
+
     def test_batch_tracked_dispense_never_takes_from_expired_batch(self):
         product = self._tracked_product(Product.TrackingMode.BATCH)
-        expired = ProductBatch.objects.create(
-            company=self.company,
-            branch=self.branch,
-            product=product,
-            batch_number="EXP-1",
-            expiry_date=timezone.localdate() - datetime.timedelta(days=30),
-            quantity=Decimal("5"),
-        )
-        valid = ProductBatch.objects.create(
-            company=self.company,
-            branch=self.branch,
-            product=product,
-            batch_number="OK-1",
-            expiry_date=timezone.localdate() + datetime.timedelta(days=365),
-            quantity=Decimal("5"),
-        )
+        # الاستلام عبر مسار التشغيلة نفسه: تشغيلة بكمية بلا طبقة تكلفة
+        # بضاعة بلا تكلفة، وصرفها يُرفض بحق (المتاح 0).
+        expired = self._receive_batch(product, "EXP-1", timezone.localdate() - datetime.timedelta(days=30), 5)
+        valid = self._receive_batch(product, "OK-1", timezone.localdate() + datetime.timedelta(days=365), 5)
         visit = self._make_visit()
         rx = self._make_prescription(visit["id"], product, qty="2")
         self._dispense(rx["id"])
@@ -52,14 +68,7 @@ class DispenseTrackedMedicineTests(MedicalBase):
 
     def test_batch_tracked_dispense_refused_when_only_expired_stock_remains(self):
         product = self._tracked_product(Product.TrackingMode.BATCH)
-        ProductBatch.objects.create(
-            company=self.company,
-            branch=self.branch,
-            product=product,
-            batch_number="EXP-ONLY",
-            expiry_date=timezone.localdate() - datetime.timedelta(days=1),
-            quantity=Decimal("10"),
-        )
+        self._receive_batch(product, "EXP-ONLY", timezone.localdate() - datetime.timedelta(days=1), 10)
         visit = self._make_visit()
         rx = self._make_prescription(visit["id"], product, qty="2")
         resp = self.client.post(f"/api/medical/prescriptions/{rx['id']}/dispense/", {}, format="json")

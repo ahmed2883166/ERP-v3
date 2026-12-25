@@ -1,10 +1,11 @@
-"""بند وكيل C — استلام شحنة استيراد لصنف متتبع بالتشغيلة.
+"""حارس بيانات التشغيلة عند استلام شحنة استيراد.
 
-بند الشحنة لا يحمل رقم تشغيلة ولا تاريخ صلاحية، فالاستلام كان يزيد
-المخزون العام والطبقات ويترك رصيد التشغيلات صفرًا: مخزون فعلي بلا
-تتبع. الاستلام يُرفض قبل أي حركة، ولا يتغيّر شيء.
+الاستلام لم يكن يستلم الصنف المتتبّع بالتشغيلة أصلًا (كان يرفض الشحنة كلها).
+الآن البند يحمل رقم تشغيلته وتاريخ صلاحيتها، والحارس يرفض البند الناقص قبل
+أي حركة مخزون برسالة تسمّي الصنف والناقص — لا يرفض الشحنة لوجود صنف متتبّع.
 """
 
+import datetime
 from decimal import Decimal
 
 from foreigntrade.models import Shipment, ShipmentLine
@@ -25,8 +26,17 @@ class ShipmentBatchGuardTests(TradeBase):
             tax_rate=Decimal("0"),
             tracking_mode=Product.TrackingMode.BATCH,
         )
+        self.serial_product = Product.objects.create(
+            company=self.company,
+            name="صنف مستورد بسيريال",
+            sku="IMP-SERIAL-1",
+            purchase_price=Decimal("500"),
+            sale_price=Decimal("700"),
+            tax_rate=Decimal("0"),
+            tracking_mode=Product.TrackingMode.SERIAL,
+        )
 
-    def _shipment_with(self, product):
+    def _shipment_with(self, product, **line_fields):
         shipment = self.make_shipment()
         shipment.lines.all().delete()
         ShipmentLine.objects.create(
@@ -34,13 +44,14 @@ class ShipmentBatchGuardTests(TradeBase):
             product=product,
             quantity=Decimal("10"),
             unit_price=Decimal("10"),
+            **line_fields,
         )
         return shipment
 
-    def test_receipt_of_batch_tracked_product_is_rejected_before_any_movement(self):
+    def test_receipt_of_tracked_line_without_batch_data_is_rejected_before_any_movement(self):
         shipment = self._shipment_with(self.batch_product)
 
-        with self.assertRaisesMessage(ValueError, "أصناف متتبعة بالتشغيلة"):
+        with self.assertRaisesMessage(ValueError, "صنف مستورد بتشغيلة"):
             receive_shipment(shipment.pk, company=self.company, actor=self.admin)
 
         shipment.refresh_from_db()
@@ -58,3 +69,31 @@ class ShipmentBatchGuardTests(TradeBase):
         self.assertIsNotNone(shipment.received_at)
         stock = Stock.objects.get(company=self.company, product=self.product, branch=self.branch)
         self.assertEqual(stock.quantity, Decimal("10.000"))
+
+    def test_serial_tracked_line_is_refused_with_the_reason(self):
+        # بند الشحنة لا يحمل أرقام سيريال: استلامه كان يزيد مخزونًا بلا سجل
+        # تتبع ولا طريقة لبيعه. الرفض الصريح أصدق من رصيد بلا تتبّع.
+        shipment = self._shipment_with(self.serial_product)
+
+        # الرسالة اتوسّعت في بند ٣٧ (سيريالات إلزامية لكل بند متتبَّع): بقت تسمّي
+        # البند وتقول إن أرقام السيريال ناقصة أو غير مطابقة — نفس الرفض بلفظ أدق.
+        with self.assertRaisesMessage(ValueError, "بيانات سيريال ناقصة أو غير مطابقة في الشحنة"):
+            receive_shipment(shipment.pk, company=self.company, actor=self.admin)
+
+        self.assertFalse(Stock.objects.filter(company=self.company, product=self.serial_product).exists())
+
+    def test_full_batch_data_passes_the_guard(self):
+        shipment = self._shipment_with(
+            self.batch_product,
+            batch_number="B-77",
+            production_date=datetime.date(2026, 3, 1),
+            expiry_date=datetime.date(2027, 3, 1),
+        )
+
+        shipment = receive_shipment(shipment.pk, company=self.company, actor=self.admin)
+
+        self.assertIsNotNone(shipment.received_at)
+        self.assertEqual(
+            ProductBatch.objects.get(product=self.batch_product, batch_number="B-77").quantity,
+            Decimal("10.000"),
+        )

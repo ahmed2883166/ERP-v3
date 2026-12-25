@@ -5,7 +5,22 @@
 # قاعدة البيانات PostgreSQL 19 — منفذها مقيد على السيرفر نفسه فقط (127.0.0.1).
 services:
   db:
-    image: postgres:19-alpine
+    logging:
+      # تدوير سجلات Docker (بند ١٤٢): بلا حد، سجل الحاوية ينمو بلا سقف
+      # حتى يملأ قرص السيرفر وتتوقف القاعدة والبرنامج.
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    restart: unless-stopped
+    # صورة postgres الرسمية تشحن contrib، و`btree_gist` منه — وهو شرط
+    # هجرة hr.0027 (قيد منع تداخل فترات الخدمة). لو استبدلت الصورة بصورة
+    # بلا contrib، الهجرة تفشل برسالة عربية وتوقف التشغيل بدل ما تكمّل
+    # بقاعدة نص-مرحّلة. للتأكد: SELECT * FROM pg_available_extensions
+    # WHERE name = 'btree_gist';
+    # ثبّت POSTGRES_IMAGE على digest مجرّب في الإنتاج بدل وسم عائم.
+    # ثبّت الصورة بـdigest عند العميل عبر POSTGRES_IMAGE=postgres:19-alpine@sha256:... (بند ٢٧)
+    image: ${POSTGRES_IMAGE:-postgres:19-alpine}
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-erp}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD مطلوب في .env}
@@ -19,16 +34,37 @@ services:
       # مع `docker compose down` ثم `up` (قاعدة فاضية).
       - pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-erp}"]
+      # فحصان في اختبار واحد: جاهزية القاعدة **و** توفّر امتداد btree_gist
+      # (شرط هجرة hr.0027). الفحص الثاني يقيس ولا يفترض: لو الصورة بلا contrib
+      # أو المزوّد المُدار مش مسموح له بالامتداد، الحاوية تُعلَن unhealthy و
+      # الـbackend لا يبدأ (depends_on: service_healthy) — بدل ما يبدأ ويكسر
+      # الهجرة في منتصفها. للتشغيل اليدوي: psql -tAc "SELECT 1 FROM
+      # pg_available_extensions WHERE name = 'btree_gist'"
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-erp} && psql -U ${POSTGRES_USER:-erp} -d ${POSTGRES_DB:-erp_v3} -tAc \"SELECT 1 FROM pg_available_extensions WHERE name = 'btree_gist'\" | grep -q 1",
+        ]
       interval: 5s
       timeout: 5s
       retries: 10
 
   backend:
+    logging:
+      # تدوير سجلات Docker (بند ١٤٢): بلا حد، سجل الحاوية ينمو بلا سقف
+      # حتى يملأ قرص السيرفر وتتوقف القاعدة والبرنامج.
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    restart: unless-stopped
     build:
       context: .
       dockerfile: backend/Dockerfile
-    command: sh -c "python manage.py migrate && gunicorn -c gunicorn.conf.py erp_v3.wsgi:application"
+    # نسخة قبل migrate إن وُجدت هجرات معلّقة على قاعدة قائمة (بند ٢٧):
+    # ترقية تكسر هجرة بلا نسخة قبلية لا رجوع منها. فشل النسخة يوقف الإقلاع.
+    # backup_before_migrate يكنس يتامى النسخ عند الإقلاع أيضًا قبل النسخة.
+    command: sh -c "python manage.py backup_before_migrate && python manage.py migrate && gunicorn -c gunicorn.conf.py erp_v3.wsgi:application"
     environment:
       ERP_DOCKER_LAN: "true"
       DEBUG: "false"
@@ -38,20 +74,55 @@ services:
       ERP_LICENSE_FILE: /app/client-license/license.json
       ERP_MACHINE_ID: ${ERP_MACHINE_ID:-}
       DATABASE_URL: postgres://${POSTGRES_USER:-erp}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-erp_v3}
-      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:-}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?BACKUP_ENCRYPTION_KEY مطلوب في .env — النسخ الاحتياطي لا يُكتب بلا تشفير}
       BACKUP_ENCRYPTION_KEY_PREVIOUS: ${BACKUP_ENCRYPTION_KEY_PREVIOUS:-}
+      # الوجهة الثانية داخل حجم دائم مستقل: بلا هذا كانت مضبوطة في الشاشة
+      # لكنها تضيع داخل الحاوية مع كل إعادة إنشاء. اضبط مجلدها في الشاشة
+      # على /app/backup-secondary أو مجلد فرعي منه.
+      BACKUP_SECONDARY_ROOT: /app/backup-secondary
       ALLOWED_HOSTS: "localhost,127.0.0.1,${LAN_ALLOWED_HOSTS:-}"
-      CORS_ALLOWED_ORIGINS: ""
+      CORS_ALLOWED_ORIGINS: ${LAN_CORS_ORIGINS:-http://localhost}
       SECURE_COOKIES: ${LAN_SECURE_COOKIES:-true}
+      # البريد: بلا تمريره هنا يبقى الافتراضي localhost:587 داخل الحاوية،
+      # فلا تخرج رسالة واحدة (إشعار، إعادة تعيين كلمة سر، فاتورة بالبريد).
+      EMAIL_BACKEND: ${EMAIL_BACKEND:-}
+      EMAIL_HOST: ${EMAIL_HOST:-localhost}
+      EMAIL_PORT: ${EMAIL_PORT:-587}
+      EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+      EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+      EMAIL_USE_TLS: ${EMAIL_USE_TLS:-true}
+      EMAIL_USE_SSL: ${EMAIL_USE_SSL:-false}
+      DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-ERP-v3 <noreply@localhost>}
     volumes:
       # النسخ الاحتياطية التلقائية (قبل التصفير) تبقى بعد إعادة إنشاء الحاوية.
       - backups:/app/backups
       - client_license:/app/client-license
+      # المرفقات (MEDIA_ROOT = /app/media): بلا هذا الحجم تُمسح كل مرفقات
+      # الشركات مع `docker compose down` ثم `up` أو مع كل إعادة بناء.
+      - media:/app/media
+      - backup_secondary:/app/backup-secondary
+    # فحص الصحة: يميّز «الترخيص قراءة فقط» (يخدم — 200) من «عطل» (503).
+    # بلا هذا الفحص تظهر الحاوية «قيد التشغيل» وهي لا تخدم، أو العكس.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/health/ -o /dev/null"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # المهلة تترك migrate ينتهي قبل أول فحص.
+      start_period: 60s
     depends_on:
       db:
         condition: service_healthy
 
   web:
+    logging:
+      # تدوير سجلات Docker (بند ١٤٢): بلا حد، سجل الحاوية ينمو بلا سقف
+      # حتى يملأ قرص السيرفر وتتوقف القاعدة والبرنامج.
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+    restart: unless-stopped
     build:
       context: ./frontend
       dockerfile: Dockerfile.prod
@@ -66,3 +137,5 @@ volumes:
   pgdata:
   backups:
   client_license:
+  media:
+  backup_secondary:

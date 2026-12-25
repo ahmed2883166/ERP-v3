@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
+  apiDelete,
   apiGet,
   apiPost,
   companyIdOf,
@@ -13,7 +14,7 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { DataTable, Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { fmtDateDMY, fmtDateTimeDMY, todayISO } from "../dates";
 import { TREASURY_KIND_AR, labelOf } from "../labels";
@@ -21,7 +22,7 @@ import { DateInput } from "../components/DateInput";
 import { TreasuryReconciliation } from "../components/TreasuryReconciliation";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
-import { TableEmpty } from "../components/TableEmpty";
+import { RowActions } from "../components/RowActions";
 
 type FxDoc = {
   id: number;
@@ -80,6 +81,7 @@ export default function TreasuryPage() {
   const canPostTx = hasPerm("treasury:post");
   const canViewTx = hasPerm("treasury:view");
   const canReverse = hasPerm("treasury:reverse");
+  const canDelete = hasPerm("treasury:delete");
   const companyId = companyIdOf(user);
   // الخزينة ثلاث شاشات مستقلة بدل ثلاث كروت في صفحة واحدة.
   // نداءان منفصلان بلا اختصار: النداء الثاني داخل `||` كان يُتخطّى على
@@ -107,6 +109,8 @@ export default function TreasuryPage() {
   // حساب الدليل مطلوب عند السيرفر: بلا اختياره يفشل الإنشاء 400.
   const [accAccount, setAccAccount] = useState("");
   const [accOpening, setAccOpening] = useState("");
+  const [accOpeningFc, setAccOpeningFc] = useState("");
+  const [accOpeningRate, setAccOpeningRate] = useState("");
 
   const [txAccount, setTxAccount] = useState("");
   const [txKind, setTxKind] = useState("RECEIPT");
@@ -120,6 +124,9 @@ export default function TreasuryPage() {
   const [trAmount, setTrAmount] = useState("");
   // تحويل أحد طرفيه بعملة أجنبية: المبلغ الأجنبي وسعر الصرف إلزاميان.
   const [trAmountFc, setTrAmountFc] = useState("");
+  // بند ٥٠: التحويل بين عملتين مختلفتين — المبلغ المستلم بعملة الحساب الوجهة
+  // يُدخل صراحة فقط حين تكون العملتان أجنبيتين ومختلفتين (لا سعر واحد يربطهما).
+  const [trToAmount, setTrToAmount] = useState("");
   const [trRate, setTrRate] = useState("");
   const [trDate, setTrDate] = useState(today());
   const [trDesc, setTrDesc] = useState("");
@@ -133,6 +140,8 @@ export default function TreasuryPage() {
   const [fxDate, setFxDate] = useState(today());
   const [fxDesc, setFxDesc] = useState("");
   const [fxCounterpart, setFxCounterpart] = useState("");
+  // القيمة الدفترية للذمة المقابلة (اختياري): فرقها عن المقبوض ربح/خسارة محقق.
+  const [fxCounterpartBook, setFxCounterpartBook] = useState("");
   const [fxError, setFxError] = useState<string | null>(null);
   // مستند قيد الترحيل/العكس: يمنع الضغط المزدوج الذي يُنشئ مستندين.
   const [fxBusyId, setFxBusyId] = useState<number | null>(null);
@@ -174,6 +183,42 @@ export default function TreasuryPage() {
     () => apiGet<TreasuryAccount[]>(accountsQuery()),
     [companyId, debouncedAccSearch],
   );
+  // M-108: وجهات التحويل = كل حسابات الشركة بلا فلترة فرع (الخدمة تسمح
+  // بالتحويل بين الفروع، والمصدر وحده مقيّد بفرع المستخدم). لو فشل النداء
+  // نرجع لقائمة الخزائن المعتادة بدل تعطيل الشاشة.
+  type TreasuryDestination = {
+    id: number;
+    name: string;
+    kind: string;
+    branch_name: string;
+    /** عملة الحساب (فارغة = عملة الشركة) — بها يظهر سعر الصرف ويُحسب الفرق. */
+    currency?: string | null;
+  };
+  const trDestinations = useLoad<TreasuryDestination[]>(
+    () => apiGet<TreasuryDestination[]>(`/treasury/accounts/transfer-destinations/?company=${companyId}`),
+    [companyId],
+  );
+  // عملة كل حساب (فارغة = عملة الشركة): بها تُعرف الحاجة لسعر الصرف، والفرق
+  // بين سعر التحويل وسعر الدفتر. القائمة تشمل كل حسابات الشركة.
+  const trCurrencyOf = (id: string): string => {
+    if (!id) return "";
+    const row = (trDestinations.data ?? []).find((a) => a.id === Number(id));
+    return row?.currency ?? "";
+  };
+  const trCrossCurrency = Boolean(trFrom && trTo && trFrom !== trTo && trCurrencyOf(trFrom) !== trCurrencyOf(trTo));
+  const trFromForeign = trCurrencyOf(trFrom) !== "";
+  const trToForeign = trCurrencyOf(trTo) !== "";
+  const trBothForeign = trCrossCurrency && trFromForeign && trToForeign;
+  // المبلغ المستلم كما سيحسبه السيرفر (المستلم بعملة الشركة: المصدر × السعر،
+  // والمستلم بعملة أجنبية: المصدر ÷ السعر).
+  const trReceivedAmount = (): number | null => {
+    if (!trCrossCurrency) return null;
+    if (trBothForeign) return Number(trToAmount) > 0 ? Number(trToAmount) : null;
+    const amount = Number(trAmount);
+    const rate = Number(trRate);
+    if (!(amount > 0) || !(rate > 0)) return null;
+    return trToForeign ? amount / rate : amount * rate;
+  };
   // حسابات نقدية/بنكية في دليل الحسابات بلا سجل خزينة — حساب أُنشئ قبل
   // الربط التلقائي. تُعرض هنا بزر واحد بدل إعادة إدخال البنك مرتين.
   const unlinked = useLoad<{ id: number; code: string; name_ar: string; kind: string }[]>(
@@ -291,6 +336,11 @@ export default function TreasuryPage() {
       return setTrError("أدخل مبلغ تحويل أكبر من صفر.");
     if (!trFrom || !trTo) return setTrError("اختر حسابي التحويل.");
     if (trFrom === trTo) return setTrError("لا يمكن التحويل إلى نفس الحساب.");
+    // بند ٥٠: سعر الصرف إلزامي وأكبر من صفر بين عملتين مختلفتين.
+    if (trCrossCurrency && !(Number(trRate) > 0))
+      return setTrError("سعر الصرف مطلوب وأكبر من صفر للتحويل بين عملتين مختلفتين.");
+    if (trBothForeign && !(Number(trToAmount) > 0))
+      return setTrError("أدخل المبلغ المستلم بعملة الحساب الوجهة.");
     setTrError(null);
     setSavingTr(true);
     try {
@@ -298,16 +348,22 @@ export default function TreasuryPage() {
         company: companyId,
         from_account: trFrom ? Number(trFrom) : null,
         to_account: trTo ? Number(trTo) : null,
-        amount: Number(trAmount),
+        // بين عملتين مختلفتين: مبلغ المصدر بعملته، والسعر، والمبلغ المستلم عند
+        // اختلاف العملتين الأجنبيتين. بعملة واحدة: المبلغ الأساسي (والمبلغ
+        // الأجنبي إن كان الطرفان بعملة أجنبية واحدة) كما كان بالحرف.
+        amount: trCrossCurrency ? null : Number(trAmount),
+        from_amount: Number(trAmount),
         // الحقلان يُرسلان دائمًا (بقيمة null عند عدم إدخالهما) لأن عقد شاشات الإنشاء
         // يقرأ المفاتيح من الحمولة نصًّا؛ الخادم يرفض أحدهما بلا الآخر برسالته.
-        amount_fc: trAmountFc ? Number(trAmountFc) : null,
+        amount_fc: !trCrossCurrency && trAmountFc ? Number(trAmountFc) : null,
         exchange_rate: trRate ? Number(trRate) : null,
+        to_amount: trBothForeign && trToAmount ? Number(trToAmount) : null,
         transfer_date: trDate,
         description: trDesc,
       });
       setTrAmount("");
       setTrAmountFc("");
+      setTrToAmount("");
       setTrRate("");
       setTrDesc("");
       await refreshTransfers();
@@ -319,6 +375,19 @@ export default function TreasuryPage() {
       setTrError(err instanceof Error ? err.message : "تعذّر تنفيذ التحويل");
     } finally {
       setSavingTr(false);
+    }
+  };
+
+  // fix3-خ10: حذف مسودة تحويل/عملة كان API فقط بلا زر — مسودة في سنة
+  // تُقفل تُحبس للأبد.
+  const deleteDraft = async (path: string, refresh: () => Promise<void>) => {
+    if (!window.confirm("حذف هذه المسودة؟ لا قيد لها ولا حركة، والحذف نهائي.")) return;
+    setTrError(null);
+    try {
+      await apiDelete(path);
+      await refresh();
+    } catch (err) {
+      setTrError(err instanceof Error ? err.message : "تعذّر حذف المسودة");
     }
   };
 
@@ -354,11 +423,17 @@ export default function TreasuryPage() {
         account: Number(accAccount),
         currency: accCurrency ? Number(accCurrency) : null,
         opening_balance: accOpening ? Number(accOpening) : 0,
+        // ب-1: الافتتاحي الأجنبي بمبلغه الفعلي وسعره الفعلي — الخادم
+        // يرفض الاشتقاق من سعر الجدول.
+        opening_amount_fc: accOpeningFc ? Number(accOpeningFc) : null,
+        opening_rate: accOpeningRate ? Number(accOpeningRate) : null,
       });
       setAccName("");
       setAccCurrency("");
       setAccAccount("");
       setAccOpening("");
+      setAccOpeningFc("");
+      setAccOpeningRate("");
       await refreshAccounts();
       await refreshRecon();
       // العنوان بيوعد بالرجوع للقائمة بعد الحفظ — نرجع فعلاً للقائمة.
@@ -462,8 +537,10 @@ export default function TreasuryPage() {
         transaction_date: fxDate,
         description: fxDesc,
         counterpart_account: fxCounterpart ? Number(fxCounterpart) : null,
+        counterpart_book_amount: fxCounterpartBook ? Number(fxCounterpartBook) : null,
       });
       setFxAmountFc("");
+      setFxCounterpartBook("");
       setFxDesc("");
       setFxPreview(null);
       await refreshFx();
@@ -633,38 +710,43 @@ export default function TreasuryPage() {
         ) : (accounts.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد حسابات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الاسم</th>
-                  <th>النوع</th>
-                  <th>حساب الدليل</th>
-                  <th>العملة</th>
-                  <th className="num">الرصيد الحالي</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(accounts.data ?? []).map((a) => (
-                  <tr key={a.id}>
-                    <td>{a.name}</td>
-                    <td>{labelOf(TREASURY_KIND_AR, a.kind)}</td>
-                    <td className="nowrap">
-                      {a.account_code ? `${a.account_code} — ${a.account_name ?? ""}` : "—"}
-                    </td>
-                    <td>
-                      {(currencies.data?.currencies ?? []).find(
-                        (c) => c.id === a.currency,
-                      )?.code ??
-                        currencies.data?.base_currency?.code ??
-                        "—"}
-                    </td>
-                    <td className="num nowrap">{fmtMoney(a.current_balance)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={accounts.data ?? []}
+            rowKey={(a) => a.id}
+            columns={[
+              {
+                // «النوع» و«حساب الدليل» نزلوا سطرًا ثانويًا تحت الاسم: عمودان
+                // كانا يخرجان الجدول عن الحاوية عند 1024.
+                key: "c0",
+                header: "الاسم",
+                emphasis: "name",
+                render: (a) => a.name,
+                secondary: (a) =>
+                  `${labelOf(TREASURY_KIND_AR, a.kind)} · ${
+                    a.account_code ? `${a.account_code} — ${a.account_name ?? ""}` : "—"
+                  }`,
+              },
+              {
+                key: "c3",
+                header: "العملة",
+                render: (a) => (
+                  <>
+  {(currencies.data?.currencies ?? []).find(
+    (c) => c.id === a.currency,
+  )?.code ??
+    currencies.data?.base_currency?.code ??
+    "—"}
+                  </>
+                ),
+              },
+              {
+                key: "c4",
+                header: "الرصيد الحالي",
+                render: (a) => fmtMoney(a.current_balance),
+              },
+            ]}
+          />
         )}
         <ErrorBox message={accError} />
       </Card>
@@ -753,6 +835,30 @@ export default function TreasuryPage() {
                   ))}
               </select>
             </label>
+            {accCurrency && (
+              <>
+                <label className="field">
+                  <span>الرصيد الافتتاحي بالعملة الأجنبية (الفعلي) *</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={accOpeningFc}
+                    onChange={(e) => setAccOpeningFc(e.target.value)}
+                    placeholder="0.00"
+                  />
+                </label>
+                <label className="field">
+                  <span>سعر صرف الرصيد الافتتاحي (الفعلي) *</span>
+                  <input
+                    type="number"
+                    step="0.000001"
+                    value={accOpeningRate}
+                    onChange={(e) => setAccOpeningRate(e.target.value)}
+                    placeholder="0.00"
+                  />
+                </label>
+              </>
+            )}
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={savingAcc}>
                 {savingAcc ? "جارٍ الحفظ…" : "إضافة حساب"}
@@ -818,7 +924,8 @@ export default function TreasuryPage() {
                   onChange={(e) => setTxCounterpart(e.target.value)}
                 >
                   <option value="">— بدون حساب مقابل —</option>
-                  {(counterpartAccounts.data ?? []).map((a) => (
+                  {/* خ-11: الحسابات الرقابية لدفاتر المستندات لا تُختار مقابلًا يدويًا */}
+                  {(counterpartAccounts.data ?? []).filter((a) => !a.control_role).map((a) => (
                     <option key={a.id} value={String(a.id)}>
                       {a.code} — {a.name_ar}
                     </option>
@@ -859,9 +966,14 @@ export default function TreasuryPage() {
                   required
                 >
                   <option value="">— اختر الحساب —</option>
-                  {(accounts.data ?? []).map((a) => (
+                  {((trDestinations.data ?? []).length
+                    ? (trDestinations.data ?? [])
+                    : (accounts.data ?? []).map((a) => ({ id: a.id, name: a.name, kind: a.kind, branch_name: "" }))
+                  ).map((a) => (
                     <option key={a.id} value={String(a.id)}>
-                      {a.name} ({labelOf(TREASURY_KIND_AR, a.kind)})
+                      {a.branch_name
+                        ? `${a.name} — ${a.branch_name}`
+                        : `${a.name} (${labelOf(TREASURY_KIND_AR, a.kind)})`}
                     </option>
                   ))}
                 </select>
@@ -882,7 +994,7 @@ export default function TreasuryPage() {
                 </select>
               </label>
               <label className="field">
-                <span>المبلغ *</span>
+                <span>المبلغ {trCrossCurrency ? "بعملة الحساب المصدر" : ""} *</span>
                 <input
                   type="number"
                   step="0.01"
@@ -892,26 +1004,52 @@ export default function TreasuryPage() {
                   required
                 />
               </label>
-              <label className="field">
-                <span>المبلغ الأجنبي (إن كان أحد الطرفين بعملة أجنبية) *</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={trAmountFc}
-                  onChange={(e) => setTrAmountFc(e.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span>سعر الصرف (مع الأجنبي) *</span>
-                <input
-                  type="number"
-                  step="0.000001"
-                  min="0"
-                  value={trRate}
-                  onChange={(e) => setTrRate(e.target.value)}
-                />
-              </label>
+              {!trCrossCurrency && (
+                <label className="field">
+                  <span>المبلغ الأجنبي (إن كان أحد الطرفين بعملة أجنبية) *</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={trAmountFc}
+                    onChange={(e) => setTrAmountFc(e.target.value)}
+                  />
+                </label>
+              )}
+              {(trCrossCurrency || trFromForeign || trToForeign) && (
+                <label className="field">
+                  <span>سعر الصرف {trCrossCurrency ? "(عملة الشركة لكل وحدة من الطرف الأجنبي) *" : "(مع الأجنبي) *"}</span>
+                  <input
+                    type="number"
+                    step="0.000001"
+                    min="0"
+                    value={trRate}
+                    onChange={(e) => setTrRate(e.target.value)}
+                    required={trCrossCurrency}
+                  />
+                </label>
+              )}
+              {trBothForeign ? (
+                <label className="field">
+                  <span>المبلغ المستلم بعملة الحساب الوجهة *</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={trToAmount}
+                    onChange={(e) => setTrToAmount(e.target.value)}
+                    required
+                  />
+                </label>
+              ) : (
+                trCrossCurrency &&
+                trReceivedAmount() !== null && (
+                  <div className="field">
+                    <span>المبلغ المستلم</span>
+                    <strong>{fmtMoney(trReceivedAmount() as number)}</strong>
+                  </div>
+                )
+              )}
               <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={trDate} onChange={(v) => setTrDate(v)} required />
@@ -945,39 +1083,84 @@ export default function TreasuryPage() {
           {(transfers.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد تحويلات بعد." />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>التاريخ</th>
-                    <th>من</th>
-                    <th>إلى</th>
-                    <th className="num">المبلغ</th>
-                    <th>الحالة</th>
-                    <th>إجراءات</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(transfers.data ?? []).map((t) => (
-                    <tr key={t.id}>
-                      <td className="nowrap">{fmtDateDMY(t.transfer_date)}</td>
-                      <td>{t.from_account_name ?? t.from_account}</td>
-                      <td>{t.to_account_name ?? t.to_account}</td>
-                      <td className="num">{fmtMoney(t.amount)}</td>
-                      <td>{t.status_display ?? t.status}</td>
-                      <td>
-                        {canReverse && t.status === "POSTED" && (
-                          <Button variant="danger" type="button" onClick={() => reverseTransfer(t.id)}
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={transfers.data ?? []}
+            rowKey={(t) => t.id}
+            columns={[
+              {
+                key: "c0",
+                header: "التاريخ",
+                render: (t) => fmtDateDMY(t.transfer_date),
+              },
+              {
+                // «إلى» نزل سطرًا ثانويًا تحت «من»: عمودان كانا يخرجان جدول
+                // التحويلات عن الحاوية عند 1024.
+                key: "c1",
+                header: "من",
+                emphasis: "name",
+                render: (t) => t.from_account_name ?? t.from_account,
+                // بند ٥٠: سجل التحويل بين عملتين — المصدر × السعر = المستلم،
+                // والفرق إن وُجد — في السطر الثانوي المخصص للحقول الزايدة.
+                secondary: (t) =>
+                  `إلى ${t.to_account_name ?? t.to_account}` +
+                  (t.exchange_rate
+                    ? // المعادلة معزولة LTR (U+2066/U+2069): بلا العزل يقرأها
+                      // المتصفح من اليمين فيقلب ترتيب المبلغ والسعر.
+                      ` · \u2066${fmtMoney(t.from_amount ?? t.amount)} × ${Number(t.exchange_rate)} = ${fmtMoney(
+                        t.to_amount ?? t.amount,
+                      )}\u2069${Number(t.fx_difference) ? ` · فرق ${fmtMoney(t.fx_difference)}` : ""}`
+                    : ""),
+              },
+              {
+                key: "c3",
+                header: "المبلغ",
+                numeric: true,
+                render: (t) => fmtMoney(t.amount),
+              },
+              {
+                key: "c4",
+                header: "الحالة",
+                render: (t) => t.status_display ?? t.status,
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                width: "9rem",
+                render: (t) => {
+                  const canDeleteRow = canDelete && t.status === "DRAFT";
+                  const canReverseRow = canReverse && t.status === "POSTED";
+                  if (!canDeleteRow && !canReverseRow) return "—";
+                  return (
+                    <RowActions
+                      primary={
+                        canDeleteRow ? (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            type="button"
+                            onClick={() => deleteDraft(`/treasury/transfers/${t.id}/`, refreshTransfers)}
                           >
+                            حذف المسودة
+                          </Button>
+                        ) : canReverseRow ? (
+                          <Button variant="danger" size="sm" type="button" onClick={() => reverseTransfer(t.id)}>
                             عكس
                           </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        ) : null
+                      }
+                    >
+                      {canDeleteRow && canReverseRow && (
+                        <Button variant="danger" size="sm" type="button" onClick={() => reverseTransfer(t.id)}>
+                          عكس
+                        </Button>
+                      )}
+                    </RowActions>
+                  );
+                },
+              },
+            ]}
+          />
           )}
         </Card>
       )}
@@ -1018,34 +1201,42 @@ export default function TreasuryPage() {
         ) : (transactions.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد حركات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>التاريخ</th>
-                  <th>النوع</th>
-                  <th className="num">المبلغ</th>
-                  <th>البيان</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(transactions.data ?? []).map((t) => (
-                  <tr key={t.id}>
-                    <td className="nowrap">{fmtDateDMY(t.transaction_date)}</td>
-                    <td>
-                      {t.kind === "RECEIPT"
-                        ? "قبض"
-                        : t.kind === "PAYMENT"
-                          ? "صرف"
-                          : t.kind}
-                    </td>
-                    <td className="num">{fmtMoney(t.amount)}</td>
-                    <td>{t.description ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={transactions.data ?? []}
+            rowKey={(t) => t.id}
+            columns={[
+              {
+                key: "c0",
+                header: "التاريخ",
+                render: (t) => fmtDateDMY(t.transaction_date),
+              },
+              {
+                key: "c1",
+                header: "النوع",
+                render: (t) => (
+                  <>
+  {t.kind === "RECEIPT"
+    ? "قبض"
+    : t.kind === "PAYMENT"
+      ? "صرف"
+      : t.kind}
+                  </>
+                ),
+              },
+              {
+                key: "c2",
+                header: "المبلغ",
+                numeric: true,
+                render: (t) => fmtMoney(t.amount),
+              },
+              {
+                key: "c3",
+                header: "البيان",
+                render: (t) => t.description ?? "—",
+              },
+            ]}
+          />
         )}
       </Card>
       <Card title="الحركات السالبة المؤكدة — آخر أسبوع">
@@ -1056,32 +1247,45 @@ export default function TreasuryPage() {
         ) : (negativeWeekly.data?.rows ?? []).length === 0 ? (
           <p className="muted">لا حركات سالبة مؤكدة في آخر أسبوع.</p>
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>وقت التأكيد</th>
-                  <th>أكّدها</th>
-                  <th>القيد</th>
-                  <th>الحساب</th>
-                  <th className="num">الرصيد قبل</th>
-                  <th className="num">الرصيد بعد</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(negativeWeekly.data?.rows ?? []).map((r, i) => (
-                  <tr key={i}>
-                    <td className="nowrap">{fmtDateTimeDMY(r.confirmed_at)}</td>
-                    <td>{r.confirmed_by ?? "—"}</td>
-                    <td>{r.journal_label}</td>
-                    <td>{r.account_name}</td>
-                    <td className="num">{fmtMoney(r.current_balance)}</td>
-                    <td className="num">{fmtMoney(r.resulting_balance)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={negativeWeekly.data?.rows ?? []}
+            rowKey={(r, i) => `${r.confirmed_at}-${i}`}
+            columns={[
+              {
+                key: "c0",
+                header: "وقت التأكيد",
+                render: (r) => fmtDateTimeDMY(r.confirmed_at),
+              },
+              {
+                key: "c1",
+                header: "أكّدها",
+                render: (r) => r.confirmed_by ?? "—",
+              },
+              {
+                key: "c2",
+                header: "القيد",
+                render: (r) => r.journal_label,
+              },
+              {
+                key: "c3",
+                header: "الحساب",
+                render: (r) => r.account_name,
+              },
+              {
+                key: "c4",
+                header: "الرصيد قبل",
+                numeric: true,
+                render: (r) => fmtMoney(r.current_balance),
+              },
+              {
+                key: "c5",
+                header: "الرصيد بعد",
+                numeric: true,
+                render: (r) => fmtMoney(r.resulting_balance),
+              },
+            ]}
+          />
         )}
       </Card>
         </>
@@ -1100,58 +1304,91 @@ export default function TreasuryPage() {
             ) : (fxDocs.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد حركات بعملات أجنبية بعد." />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>التاريخ</th>
-                      <th>الحساب</th>
-                      <th>النوع</th>
-                      <th className="num">المبلغ الأجنبي</th>
-                      <th className="num">سعر الصرف</th>
-                      <th className="num">المبلغ الأساسي</th>
-                      <th>الحالة</th>
-                      <th>إجراء</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(fxDocs.data ?? []).map((d) => (
-                      <tr key={d.id}>
-                        <td className="nowrap">{fmtDateDMY(d.transaction_date)}</td>
-                        <td>{d.treasury_account_name}</td>
-                        <td>{d.kind_display}</td>
-                        <td className="nowrap">{d.amount_fc} {d.currency_code}</td>
-                        <td className="nowrap">{d.exchange_rate}</td>
-                        <td className="nowrap num">{fmtMoney(d.base_amount)}</td>
-                        <td>{d.status_display}</td>
-                        <td className="nowrap">
-                          {canPostTx && d.status === "DRAFT" && (
-                            <Button
-                              variant="primary"
-                              type="button"
-                              disabled={fxBusyId === d.id}
-                              onClick={() => postFxDoc(d.id)}
-                            >
-                              ترحيل
-                            </Button>
-                          )}
-                          {canReverse && d.status === "POSTED" && (
-                            <Button
-                              variant="danger"
-                              type="button"
-                              disabled={fxBusyId === d.id}
-                              onClick={() => reverseFxDoc(d.id)}
-                            >
-                              عكس
-                            </Button>
-                          )}
-                          {d.status !== "DRAFT" && d.status !== "POSTED" && "—"}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={fxDocs.data ?? []}
+            rowKey={(d) => d.id}
+            renderDetailRow={(d) => (
+              <div className="report-detail-row">
+                <span><span className="muted">النوع: </span>{d.kind_display}</span>
+                <span><span className="muted">الحالة: </span>{d.status_display}</span>
+                <span><span className="muted">سعر الصرف: </span>{d.exchange_rate}</span>
               </div>
+            )}
+            columns={[
+              {
+                key: "c0",
+                header: "التاريخ",
+                render: (d) => fmtDateDMY(d.transaction_date),
+              },
+              {
+                key: "c1",
+                header: "الحساب",
+                render: (d) => d.treasury_account_name,
+              },
+              {
+                key: "c3",
+                header: "المبلغ الأجنبي",
+                render: (d) => `${d.amount_fc} ${d.currency_code}`,
+              },
+
+              {
+                key: "c5",
+                header: "المبلغ الأساسي",
+                render: (d) => fmtMoney(d.base_amount),
+              },
+              {
+                key: "c7",
+                header: "إجراء",
+                width: "9rem",
+                render: (d) => {
+                  const canDeleteRow = canDelete && d.status === "DRAFT";
+                  const canPostRow = canPostTx && d.status === "DRAFT";
+                  const canReverseRow = canReverse && d.status === "POSTED";
+                  if (!canDeleteRow && !canPostRow && !canReverseRow) return "—";
+                  return (
+                    <RowActions
+                      primary={
+                        canPostRow ? (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            type="button"
+                            disabled={fxBusyId === d.id}
+                            onClick={() => postFxDoc(d.id)}
+                          >
+                            ترحيل
+                          </Button>
+                        ) : canReverseRow ? (
+                          <Button
+                            variant="danger"
+                            size="sm"
+                            type="button"
+                            disabled={fxBusyId === d.id}
+                            onClick={() => reverseFxDoc(d.id)}
+                          >
+                            عكس
+                          </Button>
+                        ) : null
+                      }
+                    >
+                      {canDeleteRow && (
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          type="button"
+                          disabled={fxBusyId === d.id}
+                          onClick={() => deleteDraft(`/treasury/fx-transactions/${d.id}/`, refreshFx)}
+                        >
+                          حذف المسودة
+                        </Button>
+                      )}
+                    </RowActions>
+                  );
+                },
+              },
+            ]}
+          />
             )}
             <ErrorBox message={fxError} />
           </Card>
@@ -1177,53 +1414,82 @@ export default function TreasuryPage() {
             <ErrorBox message={unrealizedError} />
             {unrealized && (
               <>
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>الحساب</th>
-                        <th>العملة</th>
-                        <th className="num">الرصيد الأجنبي</th>
-                        <th className="num">القيمة الدفترية</th>
-                        <th className="num">سعر الإقفال</th>
-                        <th className="num">القيمة المعدّلة</th>
-                        <th className="num">الفرق</th>
-                        <th>غير قابل للتقييم</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {unrealized.rows.length === 0 ? (
-                        <TableEmpty colSpan={8} text="لا أرصدة بعملات أجنبية حتى هذا التاريخ." />
-                      ) : (
-                        unrealized.rows.map((r) => (
-                          <tr key={r.treasury_account + r.currency}>
-                            <td>{r.treasury_account}</td>
-                            <td>{r.currency}</td>
-                            <td className="nowrap">{r.fc_balance}</td>
-                            <td className="nowrap num">{fmtMoney(r.book_value)}</td>
-                            <td className="nowrap">{r.rate}</td>
-                            <td className="nowrap num">{fmtMoney(r.revalued)}</td>
-                            <td className="nowrap num">{fmtMoney(r.difference)}</td>
-                            <td className="nowrap num">
-                              {Number(r.unrevalued_base ?? 0) !== 0 ? fmtMoney(r.unrevalued_base) : "—"}
-                            </td>
-                          </tr>
-                        ))
-                      )}
-                    </tbody>
-                    <tfoot>
-                      <tr>
-                        <th colSpan={7}>الإجمالي</th>
-                        <th className="nowrap">{fmtMoney(unrealized.total_difference)}</th>
-                        <th className="nowrap">
-                          {Number(unrealized.total_unrevalued_base ?? 0) !== 0
-                            ? fmtMoney(unrealized.total_unrevalued_base)
-                            : "—"}
-                        </th>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
+                <DataTable
+                  tableClassName="table--mobile-cards"
+                  rowKey={(r) => `${r.treasury_account}-${r.currency}`}
+                  emptyMessage="لا أرصدة بعملات أجنبية حتى هذا التاريخ."
+                  columns={[
+                    { key: "account", header: "الحساب", width: "6rem", className: "nowrap", render: (r) => r.treasury_account },
+                    { key: "currency", header: "العملة", width: "5rem", render: (r) => r.currency },
+                    {
+                      key: "fc_balance",
+                      header: "الرصيد الأجنبي",
+                      align: "end",
+                      numeric: true,
+                      width: "8rem",
+                      render: (r) => r.fc_balance,
+                    },
+                    {
+                      key: "book_value",
+                      header: "القيمة الدفترية",
+                      align: "end",
+                      numeric: true,
+                      width: "8.5rem",
+                      render: (r) => fmtMoney(r.book_value),
+                    },
+                    {
+                      key: "rate",
+                      header: "سعر الإقفال",
+                      align: "end",
+                      width: "7rem",
+                      className: "nowrap",
+                      render: (r) => r.rate,
+                    },
+                    {
+                      key: "revalued",
+                      header: "القيمة المعدّلة",
+                      align: "end",
+                      numeric: true,
+                      width: "8.5rem",
+                      render: (r) => fmtMoney(r.revalued),
+                    },
+                    {
+                      key: "difference",
+                      header: "الفرق",
+                      align: "end",
+                      numeric: true,
+                      width: "8.5rem",
+                      render: (r) => fmtMoney(r.difference),
+                    },
+                    {
+                      key: "unrevalued",
+                      header: "غير قابل للتقييم",
+                      align: "end",
+                      numeric: true,
+                      width: "7.5rem",
+                      render: (r) =>
+                        Number(r.unrevalued_base ?? 0) !== 0 ? fmtMoney(r.unrevalued_base) : "—",
+                    },
+                  ]}
+                  rows={unrealized.rows}
+                  // صف الإجمالي كان في الجدول اليدوي بـcolSpan=7 وخلية زيادة،
+                  // فالإجماليان كانوا بيقعوا عمودًا لليمين. هنا كل إجمالي تحت
+                  // عموده: الفرق تحت «الفرق»، وغير القابل للتقييم تحته.
+                  footer={[
+                    <strong key="total-label">الإجمالي</strong>,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    <strong key="total-diff">{fmtMoney(unrealized.total_difference)}</strong>,
+                    <strong key="total-unrevalued">
+                      {Number(unrealized.total_unrevalued_base ?? 0) !== 0
+                        ? fmtMoney(unrealized.total_unrevalued_base)
+                        : "—"}
+                    </strong>,
+                  ]}
+                />
                 {unrealized.rows
                   .filter((r) => Number(r.unrevalued_base ?? 0) !== 0)
                   .map((r) => (
@@ -1293,6 +1559,11 @@ export default function TreasuryPage() {
                     <option key={a.id} value={a.id}>{a.code} — {a.name_ar}</option>
                   ))}
                 </select>
+              </label>
+              <label className="field">
+                <span>القيمة الدفترية للمقابل (اختياري)</span>
+                <input type="number" step="0.01" min="0.01" value={fxCounterpartBook} onChange={(e) => setFxCounterpartBook(e.target.value)} />
+                <small className="muted">قيمة الذمة بالدفاتر؛ فرقها عن المقبوض ربح/خسارة عملة محقق.</small>
               </label>
               <label className="field">
                 <span>البيان</span>

@@ -98,7 +98,8 @@ class ContractingBranchDocumentTests(TestCase):
             kind=ContractingInvoiceAdjustmentItem.Kind.ADDITION,
             calc_type=ContractingInvoiceAdjustmentItem.CalcType.FIXED,
             value=Decimal("100"),
-            account=get_account(self.company, "6300"),
+            # بند الإضافة يُقيَّد على حساب إيرادات (حارس نوع الحساب).
+            account=get_account(self.company, "4000"),
         )
         self.docs = {}
         self.docs["own"] = self._documents(self.branch, "A")
@@ -193,7 +194,8 @@ class ContractingBranchDocumentTests(TestCase):
             name="نقل",
             kind=ContractingInvoiceAdjustmentItem.Kind.ADDITION,
             amount=Decimal("500"),
-            account=get_account(self.company, "6300"),
+            # بند الإضافة يُقيَّد على حساب إيرادات (حارس نوع الحساب).
+            account=get_account(self.company, "4000"),
         )
         collection = BillingCollection.objects.create(
             company=self.company,

@@ -9,7 +9,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from hr import tax_packs
@@ -21,11 +21,25 @@ from hr.tests_leftovers import make_company
 
 
 class FutureCashDateTests(HrTestBase):
+    def _today(self):
+        from core.clock import today as clock_today
+
+        return clock_today()
+
+    def _last_month(self):
+        today = self._today()
+        end = today.replace(day=1) - datetime.timedelta(days=1)
+        return end.replace(day=1), end
+
     def test_payroll_payment_with_future_date_is_refused(self):
         self._employee(code="E970", basic="10000", insured=False, insurance_wage="0")
         self._fund("100000")
-        # دورة يناير 2027 وتاريخ صرفها 2027-02-05 — مستقبلي بالنسبة لتاريخ اليوم.
-        cycle_id = self._cycle(period=(datetime.date(2027, 1, 1), datetime.date(2027, 1, 31)))
+        # دورة الشهر الماضي، وتاريخ صرفها بعد اليوم — مستقبلي فعلًا مهما كان اليوم.
+        period_start, period_end = self._last_month()
+        cycle_id = self._cycle(
+            period=(period_start, period_end),
+            payment=str(self._today() + datetime.timedelta(days=5)),
+        )
         self._run_cycle_to(cycle_id, "posted")
         balance_before = TreasuryAccount.objects.get(pk=self.cash.pk).current_balance
         resp = self.client.post(
@@ -55,7 +69,7 @@ class FutureCashDateTests(HrTestBase):
                 loan,
                 self.cash,
                 actor=self.user,
-                disbursement_date=datetime.date(2027, 6, 1),
+                disbursement_date=self._today() + datetime.timedelta(days=30),
             )
         loan.refresh_from_db()
         self.assertIsNone(loan.disbursement_transaction_id)
@@ -105,6 +119,9 @@ class InsurancePackStalenessTests(TestCase):
 
         return PayrollRuleSet.objects.get(company=self.company)
 
+    # تاريخ مثبَّت داخل سنة الحزمة: الحزمة تنتهي ٣١ ديسمبر ٢٠٢٦، وبعدها
+    # التنبيه يظهر بحق ويصير التست كاذبًا على نفسه.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
     def test_fresh_ruleset_has_no_warning(self):
         rule_set = self._rule_set()
         status = insurance_pack_status(self.company)

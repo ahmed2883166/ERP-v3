@@ -44,6 +44,12 @@ export function ListFilters(props: ListFiltersProps) {
   } = props;
   const hasActiveFilter =
     search !== "" || status !== "" || dateFrom !== "" || dateTo !== "";
+  // انقلاب الفترة يُرفض في الشاشة نفسها (دفعة ٤) بدل إرساله للخادم
+  // فيرد ٤٠٠ بلا تفسير ظاهر في القائمة.
+  const dateError =
+    showDates && dateFrom && dateTo && dateFrom > dateTo
+      ? "تاريخ «من» أكبر من تاريخ «إلى» — صحّح الفترة أولًا."
+      : null;
   // خمس شيبس كحد أقصى في الصف؛ الباقي في قائمة «المزيد…» فلا يلتف الصف
   // إلى سطر ثانٍ بشيب وحيد.
   const MAX_CHIPS = 5;
@@ -94,6 +100,11 @@ export function ListFilters(props: ListFiltersProps) {
           <button type="button" className="btn btn-sm btn-outline-secondary" onClick={onClear}>
             مسح الفلاتر
           </button>
+        )}
+        {dateError && (
+          <span className="error-box small" role="alert">
+            {dateError}
+          </span>
         )}
         {extra}
         {count !== undefined && count !== null && (

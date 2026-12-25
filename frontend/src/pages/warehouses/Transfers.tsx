@@ -5,7 +5,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, companyIdOf, type Branch } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { fmtDateDMY } from "../../dates";
 import {
@@ -363,98 +363,94 @@ export default function WarehouseTransfersPage() {
         ) : (transfers.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد تحويلات مخازن بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>التاريخ</th>
-                  <th>من مخزن</th>
-                  <th>إلى مخزن</th>
-                  <th>البنود</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(transfers.data ?? [])
-                  .filter(
-                    (t) =>
-                      !debouncedSearch ||
-                      t.number.toLowerCase().includes(debouncedSearch.toLowerCase()),
-                  )
-                  .map((t) => (
-                    <tr key={t.id}>
-                      <td>{t.number}</td>
-                      <td className="nowrap">{fmtDateDMY(t.transfer_date)}</td>
-                      <td>{t.from_warehouse_name ?? t.from_warehouse}</td>
-                      <td>{t.to_warehouse_name ?? t.to_warehouse}</td>
-                      <td>
-                        {t.lines
-                          .map((l) => `${l.product_name ?? l.product} × ${l.quantity}`)
-                          .join("، ")}
-                      </td>
-                      <td>
-                        <DocStatusBadge status={t.status} label={statusAr(t.status)} />
-                        {t.reverses ? (
-                          <div className="muted">عكس للتحويل {t.reverses}</div>
-                        ) : null}
-                        {t.is_reversed ? (
-                          <div className="muted">
-                            معكوس بالمستند {t.reversal_number ?? ""}
-                          </div>
-                        ) : null}
-                      </td>
-                      <td className="row-actions">
-                        <RowActions
-                          primary={
-                            canEdit && t.status === "DRAFT" ? (
-                            <Button variant="outline-primary" size="sm" type="button" onClick={async () => {
-                                setFormError(null);
-                                setNotice(null);
-                                try {
-                                  await warehousesApi.postTransfer(t.id);
-                                  setNotice(`تم ترحيل التحويل ${t.number}.`);
-                                } catch (err) {
-                                  setFormError(
-                                    `تعذّر ترحيل التحويل ${t.number}: ` +
-                                      `${err instanceof Error ? err.message : "خطأ غير متوقع"}`,
-                                  );
-                                } finally {
-                                  await reload();
-                                }
-                              }}
-                            >
-                              ترحيل
-                            </Button>
-                            ) : canPost && t.status === "POSTED" && !t.is_reversed ? (
-                              <Button
-                                variant="outline-danger"
-                                size="sm"
-                                type="button"
-                                onClick={() => setReverseTarget(t)}
-                              >
-                                عكس التحويل
-                              </Button>
-                            ) : null
-                          }
-                        >
-                          {canEdit && t.status === "DRAFT" && (
-                            <Button variant="outline-danger" size="sm" type="button" onClick={async () => {
-                                await warehousesApi.cancelTransfer(t.id);
-                                await reload();
-                              }}
-                            >
-                              إلغاء
-                            </Button>
-                          )}
-                        </RowActions>
-                      </td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rowKey={(t) => t.id}
+            rows={(transfers.data ?? []).filter(
+              (t) => !debouncedSearch || t.number.toLowerCase().includes(debouncedSearch.toLowerCase()),
+            )}
+            emptyMessage="لا توجد تحويلات مخازن بعد."
+            columns={[
+              { key: "number", header: "الرقم", width: "8rem", render: (t) => t.number },
+              { key: "date", header: "التاريخ", width: "7rem", render: (t) => fmtDateDMY(t.transfer_date) },
+              { key: "from", header: "من مخزن", text: true, render: (t) => t.from_warehouse_name ?? t.from_warehouse },
+              { key: "to", header: "إلى مخزن", text: true, render: (t) => t.to_warehouse_name ?? t.to_warehouse },
+              {
+                key: "lines",
+                header: "البنود",
+                render: (t) =>
+                  t.lines.map((l) => `${l.product_name ?? l.product} × ${l.quantity}`).join("، "),
+              },
+              {
+                key: "status",
+                header: "الحالة",
+                width: "9rem",
+                render: (t) => (
+                  <>
+                    <DocStatusBadge status={t.status} label={statusAr(t.status)} />
+                    {t.reverses ? <div className="muted">عكس للتحويل {t.reverses}</div> : null}
+                    {t.is_reversed ? (
+                      <div className="muted">معكوس بالمستند {t.reversal_number ?? ""}</div>
+                    ) : null}
+                  </>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                width: "12rem",
+                render: (t) =>
+                  (canEdit && t.status === "DRAFT") ||
+                  (canPost && t.status === "POSTED" && !t.is_reversed) ? (
+                    <RowActions
+                                    primary={
+                                      canEdit && t.status === "DRAFT" ? (
+                                      <Button variant="outline-primary" size="sm" type="button" onClick={async () => {
+                                          setFormError(null);
+                                          setNotice(null);
+                                          try {
+                                            await warehousesApi.postTransfer(t.id);
+                                            setNotice(`تم ترحيل التحويل ${t.number}.`);
+                                          } catch (err) {
+                                            setFormError(
+                                              `تعذّر ترحيل التحويل ${t.number}: ` +
+                                                `${err instanceof Error ? err.message : "خطأ غير متوقع"}`,
+                                            );
+                                          } finally {
+                                            await reload();
+                                          }
+                                        }}
+                                      >
+                                        ترحيل
+                                      </Button>
+                                      ) : canPost && t.status === "POSTED" && !t.is_reversed ? (
+                                        <Button
+                                          variant="outline-danger"
+                                          size="sm"
+                                          type="button"
+                                          onClick={() => setReverseTarget(t)}
+                                        >
+                                          عكس التحويل
+                                        </Button>
+                                      ) : null
+                                    }
+                                  >
+                                    {canEdit && t.status === "DRAFT" && (
+                                      <Button variant="outline-danger" size="sm" type="button" onClick={async () => {
+                                          await warehousesApi.cancelTransfer(t.id);
+                                          await reload();
+                                        }}
+                                      >
+                                        إلغاء
+                                      </Button>
+                                    )}
+                    </RowActions>
+                  ) : (
+                    "—"
+                  ),
+              },
+            ]}
+          />
         )}
       </Card>
         </>

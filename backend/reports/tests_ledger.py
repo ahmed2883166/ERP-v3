@@ -23,6 +23,7 @@ from accounting.services import (
     post_journal,
     reverse_journal,
 )
+from core.services import create_fiscal_year
 from cost_centers.models import CostCenter
 from partners.services import (
     create_customer_with_opening,
@@ -71,6 +72,10 @@ class LedgerBase(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.today = datetime.date.today()
+        # حدود السنة: القيود في هذا الملف تُؤرَّخ بعد اليوم بعشرة أيام، وقد
+        # تقع في السنة المالية التالية. تُنشأ سنتها أيضًا وإلا رفض الحارس
+        # الترحيل بـ«لا توجد فترة محاسبية مفتوحة تغطي هذا التاريخ».
+        create_fiscal_year(self.company, self.today.year + 1)
         self.first = self.today.replace(day=1)
         self.prev = self.first - datetime.timedelta(days=10)
         self.prev2 = self.prev + datetime.timedelta(days=4)
@@ -332,13 +337,16 @@ class PartnerStatementTests(LedgerBase):
         self._sell("INV-CASH", "10", self.first + datetime.timedelta(days=3), method="CASH")
         result = partner_statement(self.company, "customer", self.customer, self.first, self.today)
         self.assertEqual(Decimal(result["opening_balance"]), Decimal("400.00"))
-        self.assertEqual(len(result["lines"]), 3)
+        # الرصيد الافتتاحي سطر أول في الكشف (لا صندوق منفصل) — من #720.
+        self.assertEqual(len(result["lines"]), 4)
         self.assertEqual(
-            [line["doc_type"] for line in result["lines"]], ["فاتورة مبيعات", "مرتجع مبيعات", "إيصال تحصيل"]
+            [line["doc_type"] for line in result["lines"]],
+            ["رصيد ما قبل الفترة", "فاتورة مبيعات", "مرتجع مبيعات", "إيصال تحصيل"],
         )
-        self.assertEqual(Decimal(result["lines"][0]["balance"]), Decimal("700.00"))
-        self.assertEqual(Decimal(result["lines"][1]["balance"]), Decimal("600.00"))
-        self.assertEqual(Decimal(result["lines"][2]["balance"]), Decimal("450.00"))
+        self.assertEqual(Decimal(result["lines"][0]["balance"]), Decimal("400.00"))
+        self.assertEqual(Decimal(result["lines"][1]["balance"]), Decimal("700.00"))
+        self.assertEqual(Decimal(result["lines"][2]["balance"]), Decimal("600.00"))
+        self.assertEqual(Decimal(result["lines"][3]["balance"]), Decimal("450.00"))
         self.assertEqual(Decimal(result["totals"]["debit"]), Decimal("300.00"))
         self.assertEqual(Decimal(result["totals"]["credit"]), Decimal("250.00"))
         self.assertEqual(Decimal(result["closing_balance"]), Decimal("450.00"))
@@ -385,11 +393,15 @@ class PartnerStatementTests(LedgerBase):
         )
         result = partner_statement(self.company, "supplier", self.supplier, self.first, self.today)
         self.assertEqual(Decimal(result["opening_balance"]), Decimal("1300.00"))
-        self.assertEqual(len(result["lines"]), 3)
-        self.assertEqual([line["doc_type"] for line in result["lines"]], ["فاتورة شراء", "مرتجع مورّد", "دفعة لمورّد"])
-        self.assertEqual(Decimal(result["lines"][0]["balance"]), Decimal("1700.00"))
-        self.assertEqual(Decimal(result["lines"][1]["balance"]), Decimal("1600.00"))
-        self.assertEqual(Decimal(result["lines"][2]["balance"]), Decimal("1400.00"))
+        self.assertEqual(len(result["lines"]), 4)
+        self.assertEqual(
+            [line["doc_type"] for line in result["lines"]],
+            ["رصيد ما قبل الفترة", "فاتورة شراء", "مرتجع مورّد", "دفعة لمورّد"],
+        )
+        self.assertEqual(Decimal(result["lines"][0]["balance"]), Decimal("1300.00"))
+        self.assertEqual(Decimal(result["lines"][1]["balance"]), Decimal("1700.00"))
+        self.assertEqual(Decimal(result["lines"][2]["balance"]), Decimal("1600.00"))
+        self.assertEqual(Decimal(result["lines"][3]["balance"]), Decimal("1400.00"))
         self.assertEqual(Decimal(result["totals"]["debit"]), Decimal("300.00"))
         self.assertEqual(Decimal(result["totals"]["credit"]), Decimal("400.00"))
         self.assertEqual(Decimal(result["closing_balance"]), Decimal("1400.00"))

@@ -7,19 +7,32 @@ import {
   hrApi,
   type PayrollCycle,
   type PayrollLiabilitySettlement,
+  type EntityDues,
   type TreasuryAccount,
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { labelOfStatus } from "../../labels";
 
 function today(): string {
   return todayISO();
 }
+
+const SETTLEMENT_STATUS_AR: Record<string, string> = {
+  draft: "مسودة",
+  DRAFT: "مسودة",
+  posted: "مرحّلة",
+  POSTED: "مرحّلة",
+  reversed: "معكوسة",
+  REVERSED: "معكوسة",
+};
 
 export default function SettlementsPage() {
   const { user } = useAuth();
@@ -35,6 +48,8 @@ export default function SettlementsPage() {
   const [saving, setSaving] = useState(false);
   const [acting, setActing] = useState<number | null>(null);
 
+  // نوع الالتزام: صافي الموظفين (2200) أو مستحق الجهة (2110/2210).
+  const [liability, setLiability] = useState<"net" | "tax" | "insurance">("net");
   const [cycle, setCycle] = useState("");
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [amount, setAmount] = useState("");
@@ -42,10 +57,16 @@ export default function SettlementsPage() {
   const [description, setDescription] = useState("");
 
   const balance = useLoad(() => hrApi.settlements.availableBalance());
+  const entityDues = useLoad<EntityDues>(() => hrApi.settlements.entityDues());
   const settlements = useLoad<PayrollLiabilitySettlement[]>(
     () => hrApi.settlements.list(companyId ?? 0),
     [companyId],
   );
+  // عمود الإجراءات يظهر فقط لو فيه صف فعلًا ليه إجراء — عمود فاضي على الموبايل
+  // بيبان كحقل بعنوان «إجراءات» وقيمة فاضية.
+  const canAct =
+    canReverse &&
+    (settlements.data ?? []).some((row) => String(row.status).toLowerCase() === "posted");
   const cycles = useLoad<PayrollCycle[]>(
     () => hrApi.cycles.list(companyId ?? 0),
     [companyId],
@@ -66,6 +87,9 @@ export default function SettlementsPage() {
     setSaving(true);
     try {
       await hrApi.settlements.create({
+        liability,
+        // جديد-م3: تخصيص السداد على دورة/شهر متاح للجهة أيضًا (2110/2210)
+        // لا لصافي الموظفين وحده — بلا تخصيص لا يُعرف سداد أي شهر.
         cycle: cycle ? Number(cycle) : null,
         treasury_account: Number(treasuryAccount),
         amount: Number(amount),
@@ -73,6 +97,7 @@ export default function SettlementsPage() {
         description: description || "",
       });
       setCycle("");
+      setLiability("net");
       setAmount("");
       setDescription("");
       await refresh();
@@ -103,7 +128,11 @@ export default function SettlementsPage() {
     <div>
       <PageHeader
         title={isNew ? "تسوية التزامات جديدة" : "تسويات الالتزامات"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للسجل تلقائيًا" : "سداد مستحقات المرتبات من الخزينة وعكس التسويات"}
+        subtitle={
+          isNew
+            ? "املأ البيانات واحفظ — ترجع للسجل تلقائيًا"
+            : "سداد أي التزام مرتب (مرتبات · تأمينات · ضريبة) لجهة من الخزينة. سداد التأمينات شهرًا بشهر له شاشته الخاصة: «سداد تأمينات الموظفين»"
+        }
       />
 
       {!isNew && (
@@ -116,12 +145,44 @@ export default function SettlementsPage() {
           <p className="big-amount">{fmtMoney(balance.data?.available_balance ?? 0)}</p>
         )}
         <p className="muted small">إجمالي التزامات المرتبات المرحّلة وغير المسددة بعد.</p>
+        {!entityDues.loading && !entityDues.error && entityDues.data && (
+          <>
+          <DataTable
+            columns={[
+              { key: "c1", header: "مستحق الجهة", text: true, render: (row) => row.label_ar },
+              { key: "c2", header: "الحساب", render: (row) => row.account_code },
+              { key: "c3", header: "المستحق", numeric: true, render: (row) => fmtMoney(row.due) },
+            ]}
+            rows={(["tax", "insurance"] as const)
+              .map((key) => entityDues.data?.[key])
+              .filter((row): row is NonNullable<typeof row> => Boolean(row))}
+            rowKey={(row) => row.account_code}
+            tableClassName="table--mobile-cards"
+          />
+            <p className="muted small">
+              مستحق الجهة يُسدَّد من شاشة «تسوية جديدة» باختيار نوع الالتزام، وبسقف المستحق المعروض هنا.
+            </p>
+          </>
+        )}
       </Card>
       )}
 
       {isNew && canPost && (
         <Card title="بيانات التسوية">
           <form className="form-grid" onSubmit={submit}>
+            <label className="field">
+              <span>نوع الالتزام *</span>
+              <select value={liability} onChange={(e) => setLiability(e.target.value as "net" | "tax" | "insurance")}>
+                <option value="net">صافي الموظفين (2200)</option>
+                <option value="tax">ضريبة كسب العمل للجهة (2110)</option>
+                <option value="insurance">التأمينات الاجتماعية للجهة (2210)</option>
+              </select>
+              {liability !== "net" && entityDues.data && (
+                <span className="muted small">
+                  المستحق الحالي: {fmtMoney(entityDues.data[liability].due)} — لا يُقبل أكثر منه.
+                </span>
+              )}
+            </label>
             <label className="field">
               <span>الدورة (اختياري)</span>
               <select value={cycle} onChange={(e) => setCycle(e.target.value)}>
@@ -180,39 +241,40 @@ export default function SettlementsPage() {
         ) : (settlements.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد تسويات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>التاريخ</th>
-                  <th className="num">المبلغ</th>
-                  <th>الدورة</th>
-                  <th>البيان</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(settlements.data ?? []).map((s) => (
-                  <tr key={s.id}>
-                    <td className="nowrap">{fmtDateDMY(s.settlement_date)}</td>
-                    <td className="num">{fmtMoney(s.amount)}</td>
-                    <td>{s.cycle ?? "—"}</td>
-                    <td>{s.description ?? "—"}</td>
-                    <td>{s.status === "reversed" ? "معكوسة" : s.status === "posted" ? "مرحّلة" : s.status ?? "—"}</td>
-                    <td>
-                      {canReverse && s.status === "posted" && (
+          <DataTable
+            columns={[
+              {
+                key: "c1",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (s) => fmtDateDMY(s.settlement_date),
+              },
+              { key: "c2", header: "المبلغ", numeric: true, render: (s) => fmtMoney(s.amount) },
+              { key: "c3", header: "الدورة", render: (s) => s.cycle ?? "—" },
+              { key: "c4", header: "البيان", render: (s) => s.description ?? "—" },
+              {
+                key: "c5",
+                header: "الحالة",
+                render: (s) => labelOfStatus(SETTLEMENT_STATUS_AR, s.status),
+              },
+              ...(canAct
+                ? [{
+                    key: "actions",
+                    header: "إجراءات",
+                    render: (s: PayrollLiabilitySettlement) =>
+                      String(s.status).toLowerCase() === "posted" ? (
                         <Button variant="outline-danger" size="sm" type="button" disabled={acting === s.id} onClick={() => void reverse(s)}
                         >
                           عكس التسوية
                         </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                      ) : null,
+                  }]
+                : []),
+            ]}
+            rows={settlements.data ?? []}
+            rowKey={(s) => s.id}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
         </>

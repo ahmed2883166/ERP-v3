@@ -45,7 +45,9 @@ export function DocumentChatter({
     setHistoryFailed(false);
     apiGet<DocumentChatterEntry[]>(endpoint)
       .then((rows) => {
-        if (!cancelled) setEntries(rows);
+        // رد غير مصفوفة (خادم قديم أو مسار خطأ) لا يُسقِط صفحة المستند:
+        // السجل اختياري، وتُعامَل الإجابة غير المتوقعة كسجل فارغ.
+        if (!cancelled) setEntries(Array.isArray(rows) ? rows : []);
       })
       .catch(() => {
         // السجل اختياري: فشل تحميله لا يمنع عرض المستند، لكنه يُقال صراحةً
@@ -67,7 +69,7 @@ export function DocumentChatter({
     let cancelled = false;
     apiGet<DocumentNoteEntry[]>(notesEndpoint)
       .then((rows) => {
-        if (!cancelled) setNotes(rows);
+        if (!cancelled) setNotes(Array.isArray(rows) ? rows : []);
       })
       .catch(() => {
         if (!cancelled) setNotes([]);

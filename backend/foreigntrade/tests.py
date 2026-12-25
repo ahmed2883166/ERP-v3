@@ -13,7 +13,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry, JournalLine
-from accounting.services import seed_default_chart
+from accounting.services import get_account, get_or_create_account, post_journal, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
@@ -23,6 +23,7 @@ from permissions.services import assign_role, seed_default_roles
 from retail.costing import stock_value
 from retail.models import Product, SalesInvoice
 from retail.services import post_sales_invoice
+from treasury.models import TreasuryAccount
 
 from .models import CustomsDeclaration, LetterOfCredit, Shipment, ShipmentCost, ShipmentLine
 from .services import (
@@ -49,12 +50,50 @@ class TradeBase(TestCase):
         self.company = create_company_with_setup(name="شركة استيراد الاختبار")
         seed_default_chart(self.company)
         activate_core_modules(self.company)
+        # حساب أصل عابر مربوط على الشركة للرسوم الجمركية — بدونه البيان يُرفض
+        # بقصد، فالرسم ما يمرّش على حساب مصروف ويشوّه قائمة الدخل.
+        self.transit = get_or_create_account(self.company, "1230")
+        self.company.customs_transit_account = self.transit
+        self.company.save(update_fields=["customs_transit_account"])
+        # رصيد نقدي افتتاحي: سداد الجمارك صار يُقيَّد نقدًا (بند مراجعة التجارة
+        # الخارجية ١)، وترحيل مدين للنقدية على رصيد صفري يرفضه حارس الخزينة.
+        post_journal(
+            company=self.company,
+            entry_date=datetime.date(2026, 12, 1),
+            description="رصيد نقدي افتتاحي للاختبارات",
+            lines=[
+                {
+                    "account": get_account(self.company, "1000"),
+                    "debit": Decimal("100000"),
+                    "credit": Decimal("0"),
+                },
+                {
+                    "account": get_account(self.company, "3000"),
+                    "debit": Decimal("0"),
+                    "credit": Decimal("100000"),
+                },
+            ],
+        )
         activate_activity(self.company, "foreigntrade")
         self.roles = seed_default_roles(self.company)
         # المحاسب لا يأخذ صلاحيات الموديول افتراضيًا — تُمنح هنا لاختبار المنطق.
         for permission in Permission.objects.filter(module__code="foreigntrade"):
             RolePermission.objects.get_or_create(role=self.roles["accountant"], permission=permission)
         self.branch = self.company.branches.filter(is_main=True).first()
+        # خزينة الصندوق: البيان الجمركي يسدد من حساب محدد على المستند،
+        # ولا يوجد حساب سداد افتراضي مخمَّن في الخدمة.
+        # الرصيد التشغيلي يطابق قيد الرصيد الافتتاحي أعلاه: بلا تهيئته
+        # كان حارس الخزينة يرى صفرًا بينما الدفتر 100,000 — والسداد والجمارك
+        # صارا يمرّان على الخزينة (بند ٥) فيلزم أن يكون الرصيد صحيحًا.
+        self.treasury = TreasuryAccount.objects.create(
+            company=self.company,
+            name="صندوق الجمارك",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(self.company, "1000"),
+            branch=self.branch,
+            opening_balance=Decimal("100000"),
+            current_balance=Decimal("100000"),
+        )
         self.admin = User.objects.create_user(
             username="trade-admin",
             password="pass12345",
@@ -194,11 +233,14 @@ class CustomsTests(TradeBase):
             duty_amount=Decimal(duty),
             paid_duty=Decimal(paid),
             vat_amount=Decimal(vat),
+            treasury_account=self.treasury,
         )
 
-    def test_customs_difference_goes_to_5990_and_vat_to_2100(self):
+    # بند مراجعة التجارة الخارجية ١ (حرج): المدفوع فعلًا كان لا يُقيَّد نقدًا،
+    # وفرق الرسم كان يُرحَّل مصروفًا فوق رسملته، فيبقى 2120 دائنًا بلا مقابل.
+    def test_customs_posting_records_cash_paid_and_remaining_liability(self):
         shipment = self.make_shipment()
-        declaration = self._declaration(shipment)
+        declaration = self._declaration(shipment)  # مستحق 500، مدفوع 450، ضريبة 1000 غير مدفوعة
 
         declaration = post_customs_declaration(declaration.pk, company=self.company, actor=self.admin)
 
@@ -208,9 +250,130 @@ class CustomsTests(TradeBase):
             entry.lines.aggregate(total=Sum("debit"))["total"],
             entry.lines.aggregate(total=Sum("credit"))["total"],
         )
+        # ٤٥٠ نقدًا خرجت فعلًا (الرصيد الافتتاحي ١٠٠٬٠٠٠ ← ٩٩٬٥٥٠).
+        self.assertEqual(_balances(self.company, "1000"), Decimal("99550.00"))
+        # ضريبة المدخلات كاملة ١٠٠٠ مدين على 2100 — لا تُقاصّ بالالتزام.
         self.assertEqual(_balances(self.company, "2100"), Decimal("1000.00"))
-        self.assertEqual(_balances(self.company, "5990"), Decimal("50.00"))
+        # الرسم لا يلمس 2120 وقت البيان: مدين على الحساب العابر 6100 (يُقاصّه
+        # الاستلام)، والالتزام على 2120 هو غير المدفوع فقط: ٥٠ رسم + ١٠٠٠ ضريبة.
         self.assertEqual(_balances(self.company, "2120"), Decimal("-1050.00"))
+        self.assertEqual(_balances(self.company, "1230"), Decimal("500.00"))
+        # لا شيء على 5990: الرسم لا يُرحَّل مصروفًا ثم يُرسمل مرة أخرى.
+        self.assertEqual(_balances(self.company, "5990"), Decimal("0.00"))
+
+        # بعد الاستلام: الرسم كله دخل المخزون، والباقي غير المدفوع (٥٠ رسمًا
+        # + ١٠٠٠ ضريبة) يبقى ظاهرًا دائنًا على 2120 — لا يختفي.
+        receive_shipment(shipment.pk, company=self.company, actor=self.admin)
+        self.assertEqual(_balances(self.company, "2120"), Decimal("-1050.00"))
+        self.assertEqual(_balances(self.company, "2100"), Decimal("1000.00"))
+        # الحساب العابر صفر بعد الاستلام — الرسم انتقل للمخزون مرة واحدة.
+        self.assertEqual(_balances(self.company, "1230"), Decimal("0.00"))
+
+    def test_fully_paid_declaration_leaves_no_liability_after_receipt(self):
+        shipment = self.make_shipment()
+        declaration = self._declaration(shipment, paid="500", vat="1000")
+        declaration.paid_vat = Decimal("1000")
+        declaration.save(update_fields=["paid_vat"])
+        post_customs_declaration(declaration.pk, company=self.company, actor=self.admin)
+
+        self.assertEqual(_balances(self.company, "1000"), Decimal("98500.00"))
+        self.assertEqual(_balances(self.company, "2100"), Decimal("1000.00"))
+
+        receive_shipment(shipment.pk, company=self.company, actor=self.admin)
+
+        # بعد الاستلام: الرسم كله رسمل داخل المخزون ولا يبقى التزام جمركي،
+        # والحساب العابر يُقاصّ فيرجع صفرًا.
+        self.assertEqual(_balances(self.company, "2120"), Decimal("0.00"))
+        self.assertEqual(_balances(self.company, "1230"), Decimal("0.00"))
+
+    def test_unpaid_declaration_posts_no_cash_and_full_liability(self):
+        shipment = self.make_shipment()
+        declaration = self._declaration(shipment, duty="500", paid="0", vat="1000")
+        declaration.paid_vat = Decimal("0")
+        declaration.save(update_fields=["paid_vat"])
+
+        post_customs_declaration(declaration.pk, company=self.company, actor=self.admin)
+
+        # لا نقد خرج: الرصيد الافتتاحي كما هو.
+        self.assertEqual(_balances(self.company, "1000"), Decimal("100000.00"))
+        # الالتزام على 2120: غير مدفوع ١٥٠٠ (٥٠٠ رسم + ١٠٠٠ ضريبة) — والرسم
+        # مدين على الحساب العابر 6100 لا على 2120.
+        self.assertEqual(_balances(self.company, "2120"), Decimal("-1500.00"))
+        self.assertEqual(_balances(self.company, "1230"), Decimal("500.00"))
+        # ضريبة المدخلات كاملة مدينًا على 2100.
+        self.assertEqual(_balances(self.company, "2100"), Decimal("1000.00"))
+
+    def test_duty_is_posted_to_2120_once_across_declaration_and_receipt(self):
+        """الرسم على 2120 مرة واحدة: كان يُدائن وقت البيان ووقت الاستلام معًا،
+        فيتضاعف المستحق على المخلص بضعف الرسم."""
+        shipment = self.make_shipment()
+        declaration = self._declaration(shipment, duty="500", paid="0", vat="0")
+        post_customs_declaration(declaration.pk, company=self.company, actor=self.admin)
+
+        # بعد البيان: التزام ٥٠٠ فقط، والحساب العابر شايل الرسم.
+        self.assertEqual(_balances(self.company, "2120"), Decimal("-500.00"))
+        self.assertEqual(_balances(self.company, "1230"), Decimal("500.00"))
+
+        shipment = receive_shipment(shipment.pk, company=self.company, actor=self.admin)
+
+        # بعد الاستلام: المخزون شايل ٥٠٠، والالتزام ٥٠٠ كما هو (مش ١٠٠٠)،
+        # والحساب العابر صفر.
+        self.assertEqual(_balances(self.company, "2120"), Decimal("-500.00"))
+        self.assertEqual(_balances(self.company, "1230"), Decimal("0.00"))
+        self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("50500.00"))
+        entry = shipment.journal_entry
+        self.assertEqual(
+            entry.lines.aggregate(total=Sum("debit"))["total"],
+            entry.lines.aggregate(total=Sum("credit"))["total"],
+        )
+
+    def test_transit_account_keeps_duty_out_of_the_income_statement(self):
+        """الرسم على حساب أصل عابر: قائمة الدخل ما تتغيرش بين البيان والاستلام."""
+        shipment = self.make_shipment()
+        declaration = self._declaration(shipment, duty="500", paid="0", vat="1000")
+        declaration.paid_vat = Decimal("0")
+        declaration.save(update_fields=["paid_vat"])
+        post_customs_declaration(declaration.pk, company=self.company, actor=self.admin)
+
+        # قبل الاستلام: الرسم على 1230 (أصل)، ومفيش أي مصروف جمركي في قائمة الدخل.
+        self.assertEqual(_balances(self.company, "1230"), Decimal("500.00"))
+        self.assertEqual(_balances(self.company, "6100"), Decimal("0.00"))
+
+        receive_shipment(shipment.pk, company=self.company, actor=self.admin)
+        # بعد الاستلام: الحساب العابر صفر (اتصفّر بالمبلغ المرحّل فعلًا)، والمخزون شايل الرسم.
+        self.assertEqual(_balances(self.company, "1230"), Decimal("0.00"))
+        self.assertEqual(_balances(self.company, "6100"), Decimal("0.00"))
+        self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("50500.00"))
+
+    def test_declaration_refused_when_transit_account_is_not_linked(self):
+        shipment = self.make_shipment()
+        declaration = self._declaration(shipment)
+        self.company.customs_transit_account = None
+        self.company.save(update_fields=["customs_transit_account"])
+
+        with self.assertRaises(ValueError) as ctx:
+            post_customs_declaration(declaration.pk, company=self.company, actor=self.admin)
+        self.assertIn("العابر", str(ctx.exception))
+        declaration.refresh_from_db()
+        self.assertEqual(declaration.status, CustomsDeclaration.Status.DRAFT)
+
+    def test_receipt_without_declaration_accrues_the_duty_once(self):
+        """بلا بيان: الرسم صفر، فمفيش أي أثر على الحساب العابر ولا التزام مزدوج."""
+        shipment = self.make_shipment()
+        self.add_cost(shipment, ShipmentCost.Kind.FREIGHT, "1000")
+        self.add_cost(shipment, ShipmentCost.Kind.CUSTOMS, "500")
+
+        receive_shipment(shipment.pk, company=self.company, actor=self.admin)
+
+        # بلا بيان الرسم صفر، فالتكاليف ١٥٠٠ (شحن ١٠٠٠ + جمرك ٥٠٠) تُستحق مرة واحدة على 2120.
+        self.assertEqual(_balances(self.company, "1230"), Decimal("0.00"))
+        self.assertEqual(_balances(self.company, "2120"), Decimal("-1500.00"))
+
+    def test_paid_above_assessed_is_refused(self):
+        shipment = self.make_shipment()
+        declaration = self._declaration(shipment, duty="500", paid="600")
+        with self.assertRaisesMessage(ValueError, "أكبر من المستحق"):
+            post_customs_declaration(declaration.pk, company=self.company, actor=self.admin)
 
     def test_customs_posted_twice_is_refused(self):
         shipment = self.make_shipment()

@@ -31,7 +31,9 @@ import {
   PageHeader,
   StatusBadge,
   useLoad,
-  type BadgeTone, CreateLink } from "../../components/ui";
+  type BadgeTone, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { useDebouncedValue } from "../../components/ListFilters";
 import EmployeeFamilyBenefits from "./EmployeeFamilyBenefits";
 import { AttachmentsCard } from "../../components/Attachments";
@@ -41,6 +43,7 @@ import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
+import { labelOfStatus } from "../../labels";
 
 const EMP_STATUS_LABELS: Record<string, string> = {
   active: "نشط",
@@ -114,6 +117,10 @@ interface EmpForm {
   email: string;
   phone: string;
   device_code: string;
+  // بند ٥١: الطبيب موظف بعلامة — التخصص وقيمة الكشف تُحرَّر من ملف الموظف.
+  is_doctor: boolean;
+  medical_specialty: string;
+  consultation_fee: string;
 }
 
 const EMPTY_FORM: Omit<EmpForm, "branch"> = {
@@ -134,12 +141,19 @@ const EMPTY_FORM: Omit<EmpForm, "branch"> = {
   email: "",
   phone: "",
   device_code: "",
+  is_doctor: false,
+  medical_specialty: "",
+  consultation_fee: "0",
 };
 
 export default function EmployeesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("hr:create");
+  // الزر يظهر على السجل اللي ينفع يتعمله إعادة تعيين بس: خدمة منتهية.
+  // باقي الحراس (تسوية مرحّلة، سجل جديد سابق، تاريخ سليم) في الباك إند.
+  const canRehire = (emp: Employee) =>
+    statusOf(emp) === "resigned" || statusOf(emp) === "retired";
   // شاشتان: قائمة الموظفين ومسار إضافة/تعديل موظف.
   const isNew = Boolean(useMatch("/hr/employees/new"));
   const editMatch = useMatch("/hr/employees/:id/edit");
@@ -147,11 +161,15 @@ export default function EmployeesPage() {
   const navigate = useNavigate();
   const canEdit = hasPerm("hr:edit");
   const canDelete = hasPerm("hr:delete");
+  // الراتب والرقم القومي والحساب البنكي بيانات مرتّبات (hr:view_payroll)،
+  // مفصولة عن صلاحية عرض ملف الموظف (بند 18/12 LM-003).
+  const canViewPayroll = hasPerm("hr:view_payroll");
   const companyId = companyIdOf(user);
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [statusFilter, setStatusFilter] = useState("");
+  const [doctorsOnly, setDoctorsOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -298,11 +316,14 @@ export default function EmployeesPage() {
       branch: String(emp.branch),
       department: emp.department ? String(emp.department) : "",
       position: emp.position ? String(emp.position) : "",
+      is_doctor: Boolean(emp.is_doctor),
+      medical_specialty: emp.medical_specialty ?? "",
+      consultation_fee: String(emp.consultation_fee ?? 0),
       hire_date: emp.hire_date,
-      basic_salary: String(emp.basic_salary),
+      basic_salary: emp.basic_salary == null ? "" : String(emp.basic_salary),
       currency: String(emp.currency),
       is_insured: !!emp.is_insured,
-      insurance_wage: String(emp.insurance_wage ?? 0),
+      insurance_wage: emp.insurance_wage == null ? "" : String(emp.insurance_wage),
       is_saudi_national: !!emp.is_saudi_national,
       is_gosi_new_law: !!emp.is_gosi_new_law,
       status: emp.status ?? "active",
@@ -341,10 +362,12 @@ export default function EmployeesPage() {
         branch: Number(form.branch),
         department: form.department ? Number(form.department) : null,
         position: form.position ? Number(form.position) : null,
+        is_doctor: form.is_doctor,
+        medical_specialty: form.medical_specialty || "",
+        consultation_fee: Number(form.consultation_fee || 0),
         hire_date: form.hire_date,
         currency: Number(form.currency),
         is_insured: form.is_insured,
-        insurance_wage: Number(form.insurance_wage || 0),
         // بنود سعودية: لا تُرسل لشركة غير سعودية (والسيرفر يرفضها أيضًا).
         is_saudi_national: companyCountry === "SA" ? form.is_saudi_national : false,
         is_gosi_new_law: companyCountry === "SA" ? form.is_gosi_new_law : false,
@@ -354,6 +377,9 @@ export default function EmployeesPage() {
         phone: form.phone || "",
         device_code: form.device_code || "",
       };
+      // الأجر التأميني لا يُرسل ممن لا يرى بيانات المرتبات: الحقل مخفي
+      // عنده، والخادم يرفض كتابته بلا hr:view_payroll.
+      if (canViewPayroll) body.insurance_wage = Number(form.insurance_wage || 0);
       if (editing) {
         await hrApi.employees.update(editing.id, body);
       } else {
@@ -381,6 +407,29 @@ export default function EmployeesPage() {
       await refreshEmployees();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حذف الموظف");
+    }
+  };
+
+  const rehireEmployee = async (emp: Employee) => {
+    // الرسالة تقول الحقيقة: دي بتنشئ **سجل جديد**، ومش بتفتح القديم.
+    const confirmed = window.confirm(
+      `إعادة تعيين ${emp.full_name_ar} (${emp.code})؟\n\n` +
+        "هيتعمل سجل موظف جديد بفترة خدمة جديدة تبدأ من تاريخ التعيين الجديد، " +
+        "والسجل الحالي يفضل مغلق بتاريخ خروجه. مفيش فتح للسجل القديم.",
+    );
+    if (!confirmed) return;
+    const hireDate = window.prompt("تاريخ التعيين الجديد (YYYY-MM-DD)", todayISO());
+    if (!hireDate) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(hireDate)) {
+      setFormError("تاريخ التعيين غير صحيح — الصيغة YYYY-MM-DD.");
+      return;
+    }
+    try {
+      await hrApi.employees.rehire(emp.id, { hire_date: hireDate });
+      setFormError(null);
+      await refreshEmployees();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّرت إعادة التعيين");
     }
   };
 
@@ -471,9 +520,11 @@ export default function EmployeesPage() {
 
   // صفوف الصفحة الحالية: الترقيم داخل الشاشة على نفس نتيجة البحث.
   const statusOf = (emp: Employee) => (emp.status ?? "").toLowerCase();
-  const filteredEmployees = (employees.data ?? []).filter(
-    (emp) => !statusFilter || statusOf(emp) === statusFilter,
-  );
+  // بند ٥١ (طبي): تبويب «الأطباء» — نفس سجلات الموظفين مفلترة بعلامة
+  // الطبيب، فلا جدول أطباء منفصل ولا سجلان لنفس الشخص.
+  const filteredEmployees = (employees.data ?? [])
+    .filter((emp) => !statusFilter || statusOf(emp) === statusFilter)
+    .filter((emp) => !doctorsOnly || emp.is_doctor);
   const totalPages = Math.max(1, Math.ceil(filteredEmployees.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageStart = (currentPage - 1) * PAGE_SIZE;
@@ -486,7 +537,7 @@ export default function EmployeesPage() {
   };
   useEffect(() => {
     setPage(1);
-  }, [debouncedSearch, statusFilter]);
+  }, [debouncedSearch, statusFilter, doctorsOnly]);
 
   return (
     <div>
@@ -587,14 +638,45 @@ export default function EmployeesPage() {
               </select>
             </label>
             <label className="field">
+              <span>طبيب؟</span>
+              <input
+                type="checkbox"
+                checked={form.is_doctor}
+                onChange={(e) => setF("is_doctor", e.target.checked)}
+              />
+            </label>
+            {form.is_doctor && (
+              <>
+                <label className="field">
+                  <span>التخصص الطبي</span>
+                  <input
+                    value={form.medical_specialty}
+                    onChange={(e) => setF("medical_specialty", e.target.value)}
+                  />
+                </label>
+                <label className="field">
+                  <span>قيمة الكشف الافتراضية</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={form.consultation_fee}
+                    onChange={(e) => setF("consultation_fee", e.target.value)}
+                  />
+                </label>
+              </>
+            )}
+            <label className="field">
               <span>تاريخ التعيين *</span>
               <DateInput value={form.hire_date} onChange={(v) => setF("hire_date", v)} required />
             </label>
             {editing ? (
-              <label className="field">
-                <span>الراتب الأساسي (للعرض فقط)</span>
-                <input value={fmtMoney(editing.basic_salary)} disabled />
-              </label>
+              canViewPayroll && (
+                <label className="field">
+                  <span>الراتب الأساسي (للعرض فقط)</span>
+                  <input value={fmtMoney(editing.basic_salary)} disabled />
+                </label>
+              )
             ) : (
               <label className="field">
                 <span>الراتب الأساسي *</span>
@@ -671,16 +753,18 @@ export default function EmployeesPage() {
                 onChange={(e) => setF("device_code", e.target.value)}
               />
             </label>
-            <label className="field">
-              <span>الأجر التأميني</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={form.insurance_wage}
-                onChange={(e) => setF("insurance_wage", e.target.value)}
-              />
-            </label>
+            {canViewPayroll && (
+              <label className="field">
+                <span>الأجر التأميني</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={form.insurance_wage}
+                  onChange={(e) => setF("insurance_wage", e.target.value)}
+                />
+              </label>
+            )}
             <label className="field checkbox-field">
               <span>خاضع للتأمينات</span>
               <input
@@ -756,15 +840,25 @@ export default function EmployeesPage() {
         <div className="list-toolbar">
           <div className="chip-tabs" role="tablist" aria-label="تصفية الموظفين بالحالة">
             {STATUS_TABS.map((tab) => (
-              <Button plain key={tab.value || "all"} type="button" role="tab" aria-selected={statusFilter === tab.value} onClick={() => setStatusFilter(tab.value)}
+              <Button plain key={tab.value || "all"} type="button" className="chip-tab" role="tab" aria-selected={statusFilter === tab.value} onClick={() => setStatusFilter(tab.value)}
               >
                 {tab.label}
               </Button>
             ))}
+            <Button
+              plain
+              type="button"
+              className="chip-tab"
+              role="tab"
+              aria-selected={doctorsOnly}
+              onClick={() => setDoctorsOnly((prev) => !prev)}
+            >
+              الأطباء
+            </Button>
           </div>
           <div className="toolbar-meta">
             <span className="result-count">عدد النتائج: {filteredEmployees.length}</span>
-            <Button plain type="button" onClick={() => void exportExcel()}
+            <Button plain type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void exportExcel()}
               disabled={exporting}
             >
               {exporting ? "جارٍ التصدير…" : "تصدير Excel"}
@@ -785,7 +879,7 @@ export default function EmployeesPage() {
               aria-label="بحث في الموظفين"
             />
             {search !== "" && (
-              <Button plain type="button" onClick={() => setSearch("")}
+              <Button plain type="button" className="search-clear" onClick={() => setSearch("")}
                 aria-label="مسح البحث"
               >
                 ✕
@@ -813,84 +907,75 @@ export default function EmployeesPage() {
           <ErrorBox message={employees.error} />
         ) : (
           <>
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الكود</th>
-                    <th>الاسم</th>
-                    <th>الإدارة</th>
-                    <th>المسمى</th>
-                    <th>الفرع</th>
-                    <th className="num">الراتب الأساسي</th>
-                    <th>الحالة</th>
-                    <th>إجراءات</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pageRows.length === 0 ? (
-                    <tr>
-                      <td colSpan={8}>
-                        {statusFilter || debouncedSearch
-                          ? "لا يوجد موظفون مطابقون لهذا الفلتر."
-                          : "لا يوجد موظفون بعد."}
-                      </td>
-                    </tr>
-                  ) : (
-                    pageRows.map((emp) => (
-                      <tr
-                        key={emp.id}
-                        className={selected?.id === emp.id ? "row-selected" : undefined}
+            <DataTable
+              columns={[
+                { key: "c1", header: "الكود", className: "nowrap", width: "5.5rem", render: (emp) => emp.code },
+                {
+                  // «الإدارة» و«المسمى» نزلوا سطرًا ثانويًا تحت الاسم: عمودان
+                  // كانا يخرجان الجدول عن الحاوية عند 1024.
+                  key: "c2",
+                  header: "الاسم",
+                  emphasis: "name",
+                  render: (emp) => (
+                    <div className="cell-person">
+                      <span className="avatar" aria-hidden="true">{initialOf(emp.full_name_ar)}</span>
+                      <span className="cell-person-name">{emp.full_name_ar}</span>
+                    </div>
+                  ),
+                  secondary: (emp) =>
+                    [emp.department_name, emp.position_name].filter(Boolean).join(" · ") || "—",
+                },
+                {
+                  key: "c5",
+                  header: "الحالة",
+                  render: (emp) => (
+                    <StatusBadge tone={EMP_STATUS_TONE[statusOf(emp)] ?? "grey"} dot>
+                      {labelOfStatus(EMP_STATUS_LABELS, emp.status)}
+                    </StatusBadge>
+                  ),
+                },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (emp) => (
+                    <div className="row-actions">
+                      <RowActions
+                        primary={
+                          <Button plain type="button" onClick={() => setSelected(emp)}>
+                            التفاصيل
+                          </Button>
+                        }
                       >
-                        <td>{emp.code}</td>
-                        <td>
-                          <div className="cell-person">
-                            <span className="avatar" aria-hidden="true">
-                              {initialOf(emp.full_name_ar)}
-                            </span>
-                            <span className="cell-person-name">{emp.full_name_ar}</span>
-                          </div>
-                        </td>
-                        <td>{emp.department_name || "—"}</td>
-                        <td>{emp.position_name || "—"}</td>
-                        <td>{emp.branch_name || "—"}</td>
-                        <td className="num">{fmtMoney(emp.basic_salary)}</td>
-                        <td>
-                          <StatusBadge tone={EMP_STATUS_TONE[statusOf(emp)] ?? "grey"} dot>
-                            {EMP_STATUS_LABELS[statusOf(emp)] ?? emp.status ?? "—"}
-                          </StatusBadge>
-                        </td>
-                        <td>
-                          <div className="row-actions">
-                            <RowActions
-                              primary={
-                                <Button plain type="button" onClick={() => setSelected(emp)}
-                                >
-                                  التفاصيل
-                                </Button>
-                              }
-                            >
-                            {canEdit && (
-                              <Button plain type="button" onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}
-                              >
-                                تعديل
-                              </Button>
-                            )}
-                            {canDelete && (
-                              <Button plain type="button" onClick={() => void deleteEmployee(emp)}
-                              >
-                                حذف
-                              </Button>
-                            )}
-                            </RowActions>
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                        {canEdit && (
+                          <Button plain type="button" onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}>
+                            تعديل
+                          </Button>
+                        )}
+                        {canCreate && canRehire(emp) && (
+                          <Button plain type="button" onClick={() => void rehireEmployee(emp)}>
+                            إعادة تعيين
+                          </Button>
+                        )}
+                        {canDelete && (
+                          <Button plain type="button" onClick={() => void deleteEmployee(emp)}>
+                            حذف
+                          </Button>
+                        )}
+                      </RowActions>
+                    </div>
+                  ),
+                },
+              ]}
+              rows={pageRows}
+              rowKey={(emp) => emp.id}
+              rowClassName={(emp) => (selected?.id === emp.id ? "row-selected" : undefined)}
+              emptyMessage={
+                statusFilter || debouncedSearch
+                  ? "لا يوجد موظفون مطابقون لهذا الفلتر."
+                  : "لا يوجد موظفون بعد."
+              }
+              tableClassName="table--mobile-cards"
+            />
             {filteredEmployees.length > 0 && (
               <div className="pager">
                 <span className="pager-info">
@@ -898,18 +983,18 @@ export default function EmployeesPage() {
                   {filteredEmployees.length}
                 </span>
                 <div className="pager-buttons">
-                  <Button plain type="button" onClick={() => setPage(Math.max(1, currentPage - 1))}
+                  <Button plain type="button" className="pager-btn" onClick={() => setPage(Math.max(1, currentPage - 1))}
                     disabled={currentPage === 1}
                   >
                     السابق
                   </Button>
                   {Array.from({ length: totalPages }, (_, i) => i + 1).map((n) => (
-                    <Button plain key={n} type="button" aria-current={n === currentPage ? "page" : undefined} aria-label={`الصفحة ${n}`} onClick={() => setPage(n)}
+                    <Button plain key={n} type="button" className="pager-btn" aria-current={n === currentPage ? "page" : undefined} aria-label={`الصفحة ${n}`} onClick={() => setPage(n)}
                     >
                       {n}
                     </Button>
                   ))}
-                  <Button plain type="button" onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
+                  <Button plain type="button" className="pager-btn" onClick={() => setPage(Math.min(totalPages, currentPage + 1))}
                     disabled={currentPage === totalPages}
                   >
                     التالي
@@ -922,10 +1007,12 @@ export default function EmployeesPage() {
       </Card>
       {selected && (
         <Card
-          title={`ملف الموظف: ${selected.full_name_ar} (${selected.code}) — الراتب الأساسي الحالي ${fmtMoney(selected.basic_salary)}`}
+          title={`ملف الموظف: ${selected.full_name_ar} (${selected.code})${
+            canViewPayroll ? ` — الراتب الأساسي الحالي ${fmtMoney(selected.basic_salary)}` : ""
+          }`}
         >
           <ErrorBox message={detailError} />
-          {canEdit && (
+          {canEdit && canViewPayroll && (
             <form className="form-grid" onSubmit={submitSalaryChange}>
               <h3 className="card-subtitle">تغيير الراتب</h3>
               <label className="field">
@@ -980,39 +1067,35 @@ export default function EmployeesPage() {
               الموظف).
             </p>
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>العنصر</th>
-                    <th>القيمة</th>
-                    <th>سارٍ من</th>
-                    <th>سارٍ حتى</th>
-                    <th>نشط</th>
-                    <th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(empComponents.data ?? []).map((c) => (
-                    <tr key={c.id}>
-                      <td>{c.component_name ?? c.component}</td>
-                      <td className="num">{c.value != null ? fmtMoney(c.value) : "—"}</td>
-                      <td>{c.effective_from}</td>
-                      <td>{c.effective_to ?? "—"}</td>
-                      <td>{c.is_active ? "نعم" : "لا"}</td>
-                      <td>
-                        {canEdit && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void removeComponent(c.id)}
-                          >
-                            حذف
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "العنصر", render: (c) => c.component_name ?? c.component },
+                {
+                  key: "c2",
+                  header: "القيمة",
+                  numeric: true,
+                  render: (c) => c.value != null ? fmtMoney(c.value) : "—",
+                },
+                { key: "c3", header: "سارٍ من", render: (c) => c.effective_from },
+                { key: "c4", header: "سارٍ حتى", render: (c) => c.effective_to ?? "—" },
+                { key: "c5", header: "نشط", render: (c) => c.is_active ? "نعم" : "لا" },
+                {
+                  key: "actions",
+                  header: "",
+                  render: (c) => (
+                    canEdit && (
+                     <Button variant="outline-danger" size="sm" type="button" onClick={() => void removeComponent(c.id)}
+                     >
+                       حذف
+                     </Button>
+                   )
+                  ),
+                },
+              ]}
+              rows={empComponents.data ?? []}
+              rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
+/>
           )}
           {canCreate && (
             <form className="form-grid" onSubmit={submitComponent}>
@@ -1063,32 +1146,37 @@ export default function EmployeesPage() {
           ) : (salaryHistory.data ?? []).length === 0 ? (
             <p className="muted">لا يوجد تاريخ رواتب بعد.</p>
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>تاريخ السريان</th>
-                    <th>الراتب السابق</th>
-                    <th>الراتب الجديد</th>
-                    <th>النوع</th>
-                    <th>السبب</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(salaryHistory.data ?? []).map((h) => (
-                    <tr key={h.id}>
-                      <td className="nowrap">{fmtDateDMY(h.effective_date)}</td>
-                      <td className="num">{fmtMoney(h.previous_salary)}</td>
-                      <td className="num">{fmtMoney(h.new_salary)}</td>
-                      <td>
-                        {CHANGE_TYPE_LABELS[h.change_type] ?? h.change_type}
-                      </td>
-                      <td>{h.reason ?? "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "تاريخ السريان",
+                  className: "nowrap",
+                  render: (h) => fmtDateDMY(h.effective_date),
+                },
+                {
+                  key: "c2",
+                  header: "الراتب السابق",
+                  numeric: true,
+                  render: (h) => fmtMoney(h.previous_salary),
+                },
+                {
+                  key: "c3",
+                  header: "الراتب الجديد",
+                  numeric: true,
+                  render: (h) => fmtMoney(h.new_salary),
+                },
+                {
+                  key: "c4",
+                  header: "النوع",
+                  render: (h) => CHANGE_TYPE_LABELS[h.change_type] ?? h.change_type,
+                },
+                { key: "c5", header: "السبب", render: (h) => h.reason ?? "—" },
+              ]}
+              rows={salaryHistory.data ?? []}
+              rowKey={(h) => h.id}
+  tableClassName="table--mobile-cards"
+/>
           )}
 
           <h3 className="card-subtitle">العقود</h3>
@@ -1097,30 +1185,26 @@ export default function EmployeesPage() {
           ) : (contracts.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد عقود مسجلة." />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>النوع</th>
-                    <th>من</th>
-                    <th>إلى</th>
-                    <th>الراتب المتعاقد عليه</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(contracts.data ?? []).map((c) => (
-                    <tr key={c.id}>
-                      <td>
-                        {CONTRACT_LABELS[c.contract_type] ?? c.contract_type}
-                      </td>
-                      <td className="nowrap">{fmtDateDMY(c.start_date)}</td>
-                      <td className="nowrap">{fmtDateDMY(c.end_date)}</td>
-                      <td className="num">{fmtMoney(c.salary)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "النوع",
+                  render: (c) => CONTRACT_LABELS[c.contract_type] ?? c.contract_type,
+                },
+                { key: "c2", header: "من", className: "nowrap", render: (c) => fmtDateDMY(c.start_date) },
+                { key: "c3", header: "إلى", className: "nowrap", render: (c) => fmtDateDMY(c.end_date) },
+                {
+                  key: "c4",
+                  header: "الراتب المتعاقد عليه",
+                  numeric: true,
+                  render: (c) => fmtMoney(c.salary),
+                },
+              ]}
+              rows={contracts.data ?? []}
+              rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
+/>
           )}
           {canCreate && (
             <form className="form-grid" onSubmit={submitContract}>
@@ -1163,7 +1247,7 @@ export default function EmployeesPage() {
               </div>
             </form>
           )}
-          <EmployeeExtras employee={selected} canCreate={canCreate} />
+          <EmployeeExtras employee={selected} canCreate={canCreate} canViewPayroll={canViewPayroll} />
           <EmployeeFamilyBenefits employee={selected} canCreate={canCreate} canDelete={canDelete} />
           {/* عقود ومستندات الموظف: كان hr.employee مسموحًا في الخادم بلا شاشة. */}
           <AttachmentsCard model="hr.employee" objectId={selected.id} title="مرفقات الموظف (عقد، مستندات)" />
@@ -1187,18 +1271,24 @@ const LEAVE_KIND_LABELS: Record<string, string> = {
 export function EmployeeExtras({
   employee,
   canCreate,
+  canViewPayroll,
 }: {
   employee: Employee;
   canCreate: boolean;
+  canViewPayroll: boolean;
 }) {
   const [reloadKey, setReloadKey] = useState(0);
   const balance = useLoad<LeaveBalance>(
     () => apiGet<LeaveBalance>(`/hr/employees/${employee.id}/leave_balance/`),
     [employee.id, reloadKey],
   );
-  const eos = useLoad<EndOfService>(
-    () => apiGet<EndOfService>(`/hr/employees/${employee.id}/end_of_service/`),
-    [employee.id, reloadKey],
+  // مكافأة نهاية الخدمة رقم مالي مشتق من الراتب: تُطلب لمشاهدي المرتبات فقط.
+  const eos = useLoad<EndOfService | null>(
+    () =>
+      canViewPayroll
+        ? apiGet<EndOfService>(`/hr/employees/${employee.id}/end_of_service/`)
+        : Promise.resolve(null),
+    [employee.id, reloadKey, canViewPayroll],
   );
   const bonuses = useLoad<EmployeeBonus[]>(
     () =>
@@ -1293,34 +1383,23 @@ export function EmployeeExtras({
       ) : balance.error ? (
         <ErrorBox message={balance.error} />
       ) : balance.data ? (
-        <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>النوع</th>
-                <th>الاستحقاق</th>
-                <th>المستخدم</th>
-                <th>المتبقي</th>
-              </tr>
-            </thead>
-            <tbody>
-              {Object.entries(balance.data.balances).map(([kind, b]) => (
-                <tr key={kind}>
-                  <td>{LEAVE_KIND_LABELS[kind] ?? kind}</td>
-                  <td>{b.entitlement} يوم</td>
-                  <td>{b.used} يوم</td>
-                  <td>
-                    <strong>{b.remaining} يوم</strong>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          columns={[
+            { key: "c1", header: "النوع", render: (r) => LEAVE_KIND_LABELS[r.kind] ?? r.kind },
+            { key: "c2", header: "الاستحقاق", numeric: true, render: (r) => `${r.entitlement} يوم` },
+            { key: "c3", header: "المستخدم", numeric: true, render: (r) => `${r.used} يوم` },
+            { key: "c4", header: "المتبقي", numeric: true, render: (r) => `${r.remaining} يوم` },
+          ]}
+          rows={Object.entries(balance.data.balances ?? {}).map(([kind, b]) => ({ kind, ...b }))}
+          rowKey={(r) => r.kind}
+          tableClassName="table--mobile-cards"
+        />
       ) : null}
 
-      <h3 className="card-subtitle">مكافأة نهاية الخدمة (تقديرية حتى اليوم)</h3>
-      {eos.loading ? (
+      {canViewPayroll && (
+        <h3 className="card-subtitle">مكافأة نهاية الخدمة (تقديرية حتى اليوم)</h3>
+      )}
+      {!canViewPayroll ? null : eos.loading ? (
         <Loading />
       ) : eos.error ? (
         <ErrorBox message={eos.error} />
@@ -1340,44 +1419,33 @@ export function EmployeeExtras({
 
       <h3 className="card-subtitle">المكافآت والجزاءات (سجلات فقط)</h3>
       <ErrorBox message={error} />
-      <div className="table-wrap">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>النوع</th>
-              <th>التاريخ</th>
-              <th>المبلغ/الإجراء</th>
-              <th>السبب</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(bonuses.data ?? []).map((b) => (
-              <tr key={`b-${b.id}`}>
-                <td>مكافأة</td>
-                <td className="nowrap">{fmtDateDMY(b.bonus_date)}</td>
-                <td className="num">{fmtMoney(b.amount)}</td>
-                <td>{b.reason ?? "—"}</td>
-              </tr>
-            ))}
-            {(disciplinary.data ?? []).map((d) => (
-              <tr key={`d-${d.id}`}>
-                <td>جزاء</td>
-                <td className="nowrap">{fmtDateDMY(d.action_date)}</td>
-                <td>{d.action}</td>
-                <td>{d.description ?? "—"}</td>
-              </tr>
-            ))}
-            {(bonuses.data ?? []).length === 0 &&
-              (disciplinary.data ?? []).length === 0 && (
-                <tr>
-                  <td colSpan={4} className="muted">
-                    لا مكافآت ولا جزاءات مسجلة.
-                  </td>
-                </tr>
-              )}
-          </tbody>
-        </table>
-      </div>
+      <DataTable
+        columns={[
+          { key: "c1", header: "النوع", render: (r) => r.kind },
+          { key: "c2", header: "التاريخ", className: "nowrap", render: (r) => fmtDateDMY(r.date) },
+          { key: "c3", header: "المبلغ/الإجراء", numeric: true, render: (r) => r.amount },
+          { key: "c4", header: "السبب", text: true, render: (r) => r.reason },
+        ]}
+        rows={[
+          ...(bonuses.data ?? []).map((b) => ({
+            key: `b-${b.id}`,
+            kind: "مكافأة",
+            date: b.bonus_date,
+            amount: fmtMoney(b.amount),
+            reason: b.reason ?? "—",
+          })),
+          ...(disciplinary.data ?? []).map((d) => ({
+            key: `d-${d.id}`,
+            kind: "جزاء",
+            date: d.action_date,
+            amount: d.action,
+            reason: d.description ?? "—",
+          })),
+        ]}
+        rowKey={(r) => r.key}
+        emptyMessage="لا مكافآت ولا جزاءات مسجلة."
+        tableClassName="table--mobile-cards"
+      />
       {canCreate && (
         <>
           <form className="form-grid" onSubmit={submitBonus}>

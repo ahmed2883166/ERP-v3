@@ -4,6 +4,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.models import ChartOfAccount
+from accounting.services import DEFAULT_CHART
 from core.models import Company, FiscalYear
 from core.testing import unique_company_name
 from modules.models import CompanyModule, Module
@@ -58,7 +59,13 @@ class SetupFlowTests(TestCase):
         # + 1 حساب شطب الأدوية المصروفة ثم أُلغيت فاتورتها: 5700
         # + 1 حساب فروقات جرد النقدية (عجز/زيادة): 5790
         # + 1 حساب مديونية تأمينات الشهر بلا أجر على الموظف: 1156
-        self.assertEqual(ChartOfAccount.objects.filter(company=company).count(), 58)
+        # الفحص على المحتوى لا على رقم: الرقم الثابت كان يسقط مع كل حساب
+        # جديد (1155، 2190، 5795).
+        codes = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
+        self.assertEqual({code for code, _name, _kind in DEFAULT_CHART} - codes, set())
+        # 1156 (مديونية تأمينات الشهر بلا أجر) ينشئه بذر HR وحده وليس في
+        # DEFAULT_CHART — سطر الفرع يثبت وجوده بلا ما يفرض مساواة تامة هشّة.
+        self.assertIn("1156", codes)
 
         # موديولات النواة مفعّلة
         core_codes = set(Module.objects.filter(is_core=True).values_list("code", flat=True))
@@ -76,8 +83,9 @@ class SetupFlowTests(TestCase):
         self.assertIn("restaurant", active)
         self.assertNotIn("medical", active)
 
-        # الأدوار الافتراضية الستة (آخرها «مدير مالي») + إسناد المدير
-        self.assertEqual(Role.objects.filter(company=company).count(), 6)
+        # الأدوار الافتراضية العشرة (آخرها قوالب ٢٣/١٢: محاسب أول، كاشير،
+        # أمين مخزن، موظف طبي) + إسناد المدير
+        self.assertEqual(Role.objects.filter(company=company).count(), 10)
         self.assertTrue(UserRole.objects.filter(company=company, user__username="admin", role__code="admin").exists())
 
     def test_setup_rejects_bad_input(self):

@@ -43,9 +43,10 @@ import datetime
 from unittest.mock import patch
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
+from accounting.services import get_account
 from accounting.closing import close_fiscal_year, reopen_fiscal_year
 from accounting.services import post_journal, trial_balance
 from core.models import User
@@ -91,6 +92,13 @@ class FullYearCycleTests(TestCase):
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         seed_company_hr_defaults(self.company)
+        # مخصص الإجازات يحتاج حسابين مربوطين (البرنامج لا يُنشئهما).
+        from accounting.models import AccountingSettings
+
+        settings_row, _ = AccountingSettings.objects.get_or_create(company=self.company)
+        settings_row.leave_provision_account = get_account(self.company, "2120")
+        settings_row.leave_provision_expense_account = get_account(self.company, "6200")
+        settings_row.save(update_fields=["leave_provision_account", "leave_provision_expense_account"])
         activate_activity(self.company, "retail")
         roles = seed_default_roles(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
@@ -239,6 +247,13 @@ class FullYearCycleTests(TestCase):
         لمدة 12 شهرًا (استهلاك 100/شهر) — كلاهما مدفوع نقدًا في 1/1/2026."""
         seed_asset_categories(self.company)
         category = AssetCategory.objects.get(company=self.company, code="equipment")
+        # الوراثة من الجذر (١٩ ديسمبر): تسجيل أصل يرفض فئة بلا حسابات، فتُربط هنا.
+        category.asset_account = get_account(self.company, "1400")
+        category.accumulated_depreciation_account = get_account(self.company, "1410")
+        category.depreciation_expense_account = get_account(self.company, "6400")
+        category.disposal_gain_account = get_account(self.company, "4210")
+        category.disposal_loss_account = get_account(self.company, "6401")
+        category.save()
         accounts = resolve_asset_accounts(self.company, category=category)
         self.asset = Asset.objects.create(
             company=self.company,
@@ -403,7 +418,15 @@ class FullYearCycleTests(TestCase):
         self.assertEqual(Decimal(str(is_before["net_income"])), Decimal("7100.00"))
 
         # 3) الإقفال.
-        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
+        # المخصص مش موضوع التست: تجاوز مسجَّل في التدقيق حتى تبقى التستات
+        # عن دورة السنة (حركة → إقفال → إعادة فتح).
+        close_fiscal_year(
+            self.company,
+            self.fy26,
+            user=self.user,
+            allow_early_close=True,
+            confirm_leave_provision_unposted=True,
+        )
         self.fy26.refresh_from_db()
         self.assertTrue(self.fy26.is_closed)
         self.assertIsNotNone(self.fy26.closing_entry_id)
@@ -455,19 +478,26 @@ class FullYearCycleTests(TestCase):
         rows27 = trial_balance(self.company, date_from=start27, date_to=end27)["rows"]
         self.assertTrue(all(Decimal(r["debit"]) == 0 and Decimal(r["credit"]) == 0 for r in rows27))
 
-        # 6) التدفقات النقدية: 40,000 + 3,240 = 43,240 ولا فرق تسوية.
+        # 6) التدفقات النقدية: القيد الافتتاحي (نقدية/حقوق ملكية 40,000)
+        # **ليس تدفقًا** — هو رصيد بداية، لا حركة. النقدية الافتتاحية
+        # 40,000 + صافي التدفق 98,320 = الختامية 138,320، والفرق صفر.
         cf = cash_flow(self.company, date_from=start26, date_to=end26)
 
         # التقسيم: التشغيل = التحصيلات 20,520 − المدفوعات 13,680 − الإيجار 3,600
-        # = 3,240؛ والتمويل = قيد افتتاحي الخزينة 40,000 (نقدية/حقوق ملكية).
+        # = 3,240؛ والتمويل = 88,500 **بدون** القيد الافتتاحي.
         # تحصيل رصيد العميل الافتتاحي تشغيل لا تمويل: انخفاض المدينين تدفق
         # تشغيلي مهما كان تاريخ نشأة الرصيد.
-        self.assertEqual(Decimal(str(cf["net_cash_flow"])), Decimal("138320.00"))
+        self.assertEqual(Decimal(str(cf["opening_cash"])), Decimal("40000.00"))
+        self.assertEqual(Decimal(str(cf["net_cash_flow"])), Decimal("98320.00"))
         self.assertEqual(Decimal(str(cf["closing_cash"])), Decimal("138320.00"))
+        self.assertEqual(
+            Decimal(str(cf["net_cash_flow"])),
+            Decimal(str(cf["closing_cash"])) - Decimal(str(cf["opening_cash"])),
+        )
         self.assertEqual(Decimal(str(cf["check_difference"])), Decimal("0.00"))
         self.assertEqual(Decimal(str(cf["operating"]["net"])), Decimal("49920.00"))
         self.assertEqual(Decimal(str(cf["investing"]["net"])), Decimal("-3600.00"))
-        self.assertEqual(Decimal(str(cf["financing"]["net"])), Decimal("88500.00"))
+        self.assertEqual(Decimal(str(cf["financing"]["net"])), Decimal("48500.00"))
         self.assertEqual(Decimal(str(cf["fx_effect"])), Decimal("3500.00"))
         self.assertEqual(Decimal(str(cf["transfers"]["net"])), Decimal("0.00"))
 
@@ -484,7 +514,15 @@ class FullYearCycleTests(TestCase):
 
     def test_backdated_entry_into_closed_year_is_refused(self):
         self.run_year()
-        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
+        # المخصص مش موضوع التست: تجاوز مسجَّل في التدقيق حتى تبقى التستات
+        # عن دورة السنة (حركة → إقفال → إعادة فتح).
+        close_fiscal_year(
+            self.company,
+            self.fy26,
+            user=self.user,
+            allow_early_close=True,
+            confirm_leave_provision_unposted=True,
+        )
         with self.assertRaisesMessage(ValueError, "مقفل"):
             post_journal(
                 company=self.company,
@@ -504,9 +542,21 @@ class FullYearCycleTests(TestCase):
             self._balance("3200", datetime.date(2026, 1, 1), datetime.date(2026, 12, 31)), Decimal("-7100.00")
         )
 
+    # إعادة فتح 2026 تعكس قيد إقفالها بتاريخ 31/12/2026 — تثبيت
+    # «النهاردة» بعد نهاية السنة حتى لا يرفض حارس المستقبل العكس
+    # لمجرد أن التشغيل قبل 31 ديسمبر.
+    @override_settings(TEST_TODAY=datetime.date(2027, 1, 15))
     def test_reopen_edit_and_close_again(self):
         self.run_year()
-        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
+        # المخصص مش موضوع التست: تجاوز مسجَّل في التدقيق حتى تبقى التستات
+        # عن دورة السنة (حركة → إقفال → إعادة فتح).
+        close_fiscal_year(
+            self.company,
+            self.fy26,
+            user=self.user,
+            allow_early_close=True,
+            confirm_leave_provision_unposted=True,
+        )
 
         reopen_fiscal_year(self.company, self.fy26, user=self.user)
         self.fy26.refresh_from_db()
@@ -524,7 +574,15 @@ class FullYearCycleTests(TestCase):
             ],
             created_by=self.user,
         )
-        close_fiscal_year(self.company, self.fy26, user=self.user, allow_early_close=True)
+        # المخصص مش موضوع التست: تجاوز مسجَّل في التدقيق حتى تبقى التستات
+        # عن دورة السنة (حركة → إقفال → إعادة فتح).
+        close_fiscal_year(
+            self.company,
+            self.fy26,
+            user=self.user,
+            allow_early_close=True,
+            confirm_leave_provision_unposted=True,
+        )
         self.fy26.refresh_from_db()
         self.assertTrue(self.fy26.is_closed)
 

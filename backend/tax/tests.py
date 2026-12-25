@@ -414,7 +414,11 @@ class TaxCodeTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data["tax_total"], "140.00")
 
-    def test_explicit_rate_wins_over_code(self):
+    def test_explicit_rate_contradicting_code_is_rejected(self):
+        # بند ٦: النسبة الصريحة كانت تتغلب على الكود بلا فحص، فسطر بكود
+        # 14% ونسبة 5% يُرحّل ضريبة 5% ويُصنَّف في الإقرار تحت فئة 14% —
+        # رقم لا يطابق تصنيفه. النسبة تُؤخذ من الكود، أو يُحذف الكود إن
+        # أُريدت نسبة حرة.
         codes = seed_tax_codes(self.company)
         code_14 = next(c for c in codes if c.code == "VAT-14")
         body = {
@@ -432,8 +436,7 @@ class TaxCodeTests(TestCase):
             ],
         }
         resp = self.client.post("/api/purchasing/invoices/", body, format="json")
-        self.assertEqual(resp.status_code, 201, resp.content)
-        self.assertEqual(resp.data["lines"][0]["tax_rate"], "5.00")
+        self.assertEqual(resp.status_code, 400, resp.content)
 
 
 class VatByCodeTests(TestCase):

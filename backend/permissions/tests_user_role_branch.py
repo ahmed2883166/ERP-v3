@@ -91,7 +91,10 @@ class PerBranchAssignmentTests(TestCase):
         )
         # الفرع الثاني صار له دور فعلي، لا إسناد مبتلَع.
         in_second = get_user_permissions(self.clerk, self.company, self.second)
-        self.assertIn("audit:view", in_second)
+        # بند ٢٦: «مشاهدة فقط» لم يبقَ له audit:view، فالعلامة على أن الإسناد
+        # صار فعليًا صلاحية عرض عادية بدلًا منه.
+        self.assertIn("partners:view", in_second)
+        self.assertNotIn("audit:view", in_second)
         self.assertNotIn("accounting:post", in_second)
 
     def test_same_branch_assignment_stays_idempotent(self):

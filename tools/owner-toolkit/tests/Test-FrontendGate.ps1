@@ -33,18 +33,20 @@ function Check {
 }
 
 Write-Host "`n== حد أدنى إصدار Node =="
-Check "الحد الأدنى 18.0" { $script:MinimumNodeVersion -eq "18.0" }
+Check "الحد الأدنى 20.19.0 (vite 8)" { $script:MinimumNodeVersion -eq "20.19.0" }
 
 Write-Host "`n== رسالة Node القديم =="
 $oldNode = [pscustomobject]@{ Found = $true; Version = "17.9.0"; NpmPath = "" }
 $oldProblem = Get-NodeVersionProblem -Status $oldNode
 Check "Node 17.9.0 يُرفض" { -not [string]::IsNullOrEmpty($oldProblem) }
 Check "الرسالة تذكر الإصدار بالظبط" { $oldProblem -like "*Node قديم (17.9.0)*" }
-Check "الرسالة تذكر المطلوب" { $oldProblem -like "*18 أو أحدث*" }
+Check "الرسالة تذكر المطلوب" { ($oldProblem -match "20\.19") -and ($oldProblem -like "*أو أحدث*") }
 
 Write-Host "`n== Node حديث =="
-Check "Node 18.0.0 مقبول" { $null -eq (Get-NodeVersionProblem -Status ([pscustomobject]@{ Found = $true; Version = "18.0.0"; NpmPath = "" })) }
-Check "Node 20.11.1 مقبول" { $null -eq (Get-NodeVersionProblem -Status ([pscustomobject]@{ Found = $true; Version = "20.11.1"; NpmPath = "" })) }
+Check "Node 18.0.0 مرفوض (أقدم من اللي vite 8 يطلبه)" { -not [string]::IsNullOrEmpty((Get-NodeVersionProblem -Status ([pscustomobject]@{ Found = $true; Version = "18.0.0"; NpmPath = "" }))) }
+Check "Node 20.11.1 مرفوض (أقدم من 20.19)" { -not [string]::IsNullOrEmpty((Get-NodeVersionProblem -Status ([pscustomobject]@{ Found = $true; Version = "20.11.1"; NpmPath = "" }))) }
+Check "Node 20.19.0 مقبول" { $null -eq (Get-NodeVersionProblem -Status ([pscustomobject]@{ Found = $true; Version = "20.19.0"; NpmPath = "" })) }
+Check "Node 22.12.0 مقبول" { $null -eq (Get-NodeVersionProblem -Status ([pscustomobject]@{ Found = $true; Version = "v22.12.0"; NpmPath = "" })) }
 
 Write-Host "`n== Node غير مثبت =="
 $missing = Get-NodeVersionProblem -Status ([pscustomobject]@{ Found = $false; Version = ""; NpmPath = "" })
@@ -55,7 +57,7 @@ $server = Get-Content -LiteralPath (Join-Path $ToolkitRoot "lib\Admrail-Server.p
 $buildStart = $server.IndexOf("function Build-ErpFrontend")
 $buildBody = $server.Substring($buildStart, [Math]::Min(2000, $server.Length - $buildStart))
 $skipIndex = $buildBody.IndexOf("تخطي البناء")
-$npmIndex = $buildBody.IndexOf("npm.cmd")
+$npmIndex = $buildBody.IndexOf("Get-ErpNpmPath")
 Check "Build-ErpFrontend يفحص dist أولًا" { $skipIndex -ge 0 }
 Check "التخطي يسبق أي استخدام لـnpm" { $skipIndex -ge 0 -and $npmIndex -gt $skipIndex }
 Check "بوابة Node قبل npm داخل البناء" { $buildBody.IndexOf("Get-NodeVersionProblem") -lt $npmIndex }

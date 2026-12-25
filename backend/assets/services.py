@@ -28,9 +28,11 @@ from django.db.models import Q, Sum
 from django.utils import dateparse, timezone
 
 from core.clock import today as clock_today
+from core.posting_dates import assert_not_future
 
 from accounting.services import (
     effective_linked_journal_q,
+    first_open_entry_date,
     get_account,
     get_or_create_account,
     post_journal,
@@ -44,6 +46,7 @@ from treasury.services import post_treasury_transaction
 from .models import (
     Asset,
     AssetAdjustment,
+    AssetAdjustmentReversal,
     AssetCategory,
     AssetComponent,
     AssetCount,
@@ -150,6 +153,35 @@ def _per_unit_rate(cost, salvage, total_units) -> Decimal:
     return (Decimal(str(cost)) - Decimal(str(salvage))) / total_units
 
 
+# الحساب القياسي لكل حقل من حسابات فئة الأصل — مرجع واحد يقرأه البذر
+# (``standard_asset_accounts``) وأمر تحديث الدليل الافتراضي، فلا يختلف
+# تعريف «الحساب القياسي» بين مكانين.
+ASSET_STANDARD_ACCOUNT_CODES = {
+    "asset_account": ACCT_ASSET,
+    "accumulated_depreciation_account": ACCT_ACCUMULATED,
+    "depreciation_expense_account": ACCT_EXPENSE,
+    "disposal_gain_account": ACCT_GAIN,
+    "disposal_loss_account": ACCT_LOSS,
+}
+
+
+def standard_asset_accounts(company):
+    """حسابات الأصول القياسية الموجودة فعلًا في دليل الشركة — بالكود.
+
+    تُستخدم عند بذر الفئات: الفئة تُربط بالحساب القياسي لو موجود، وتُترك
+    فاضي لو مش موجود (ولا يُنشأ حساب في شجرة العميل). الفاضي يظهر بعدها
+    في ``missing_asset_category_accounts`` ورسالة واضحة وقت الإهلاك.
+    """
+    from accounting.models import ChartOfAccount
+
+    wanted = ASSET_STANDARD_ACCOUNT_CODES
+    by_code = {
+        account.code: account
+        for account in ChartOfAccount.objects.filter(company=company, code__in=set(wanted.values()))
+    }
+    return {field: by_code.get(code) for field, code in wanted.items()}
+
+
 def seed_asset_categories(company):
     """إنشاء فئات الأصول السبع الافتراضية للشركة (آمن عند التكرار).
 
@@ -168,10 +200,14 @@ def seed_asset_categories(company):
 
     with transaction.atomic():
         Company.objects.select_for_update().filter(pk=company.pk).first()
+        # الفئة الجديدة تُربط بالحسابات القياسية الموجودة في الدليل، فلا يبدأ
+        # العميل بفئات بلا حسابات وأول إهلاك يفشل لحد ما يربطها بيده.
+        standard = standard_asset_accounts(company)
+        linked = {field: account for field, account in standard.items() if account is not None}
         created = []
         for code, name_ar in DEFAULT_CATEGORIES:
             category, was_created = AssetCategory.objects.get_or_create(
-                company=company, code=code, defaults={"name_ar": name_ar}
+                company=company, code=code, defaults={"name_ar": name_ar, **linked}
             )
             if was_created:
                 created.append(category)
@@ -241,10 +277,37 @@ def unlinked_asset_accounts(company):
     return rows
 
 
+def inherited_asset_accounts(category) -> dict:
+    """الحسابات الموروثة من فئة أعلى: {field: (account, source_category)}.
+
+    حساب الفئة نفسها لو موجود، وإلا نطلع للأب ونكرّر لحد الجذر. الحساب
+    المحدد على الفرع يكسب دائمًا — لا يرجع للأب أبدًا.
+    """
+    inherited = {}
+    ancestors = category.ancestors()[:-1]
+    for field in ASSET_ACCOUNT_FIELDS:
+        if getattr(category, f"{field}_id", None) is not None:
+            continue
+        for node in reversed(ancestors):
+            account = getattr(node, field, None)
+            if account is not None:
+                inherited[field] = (account, node)
+                break
+    return inherited
+
+
 def missing_asset_category_accounts(category) -> list[str]:
-    """أسماء حسابات الفئة غير المضبوطة — تنبيه صريح بدل إنشاء حساب تلقائي."""
+    """أسماء الحسابات غير المضبوطة **ولا الموروثة** — تنبيه صريح للشاشة.
+
+    حساب الفئة نفسها يُحسب مضبوطًا: ``inherited_asset_accounts`` يتخطى
+    الحقول المضبوطة أصلًا، فالاعتماد عليه وحده كان يعتبر كل حساب مربوط
+    على الفئة ناقصًا.
+    """
+    inherited = inherited_asset_accounts(category)
     return [
-        ASSET_ACCOUNT_LABELS[field] for field in ASSET_ACCOUNT_FIELDS if getattr(category, f"{field}_id", None) is None
+        ASSET_ACCOUNT_LABELS[field]
+        for field in ASSET_ACCOUNT_FIELDS
+        if getattr(category, f"{field}_id", None) is None and field not in inherited
     ]
 
 
@@ -263,60 +326,95 @@ def resolve_asset_accounts(company, category=None, explicit=None):
         if account is not None and getattr(account, "company_id", None) != company.pk:
             raise ValueError(f"الحساب {field} تابع لشركة أخرى.")
     result = {}
-    for field, code in (
-        ("asset_account", ACCT_ASSET),
-        ("accumulated_depreciation_account", ACCT_ACCUMULATED),
-        ("depreciation_expense_account", ACCT_EXPENSE),
-        ("disposal_gain_account", ACCT_GAIN),
-        ("disposal_loss_account", ACCT_LOSS),
-    ):
+    inherited = inherited_asset_accounts(category) if category is not None else {}
+    for field in ASSET_ACCOUNT_FIELDS:
+        label = ASSET_ACCOUNT_LABELS[field]
         if explicit.get(field):
             result[field] = explicit[field]
         elif category is not None and getattr(category, field, None):
             result[field] = getattr(category, field)
+        elif field in inherited:
+            # الوراثة من الشجرة: الفرع بلا حساب ياخد حساب الأب، والأب لو
+            # مش مربوط يطلع للجد — لحد الجذر.
+            result[field] = inherited[field][0]
         else:
-            try:
-                result[field] = get_account(company, code)
-            except ValueError:
-                label = ASSET_ACCOUNT_LABELS[field]
-                if category is not None:
-                    raise ValueError(
-                        f"{label} غير محدد: اضبطه على فئة الأصل «{category.code} — {category.name_ar}» "
-                        f"أو أضف الحساب {code} إلى دليل الحسابات."
-                    ) from None
+            # مفيش افتراضي مكتوب في الكود: الربط الناقص يوقف العملية
+            # برسالة تسمّي الحساب والفئة ومسار الإصلاح.
+            if category is not None:
                 raise ValueError(
-                    f"{label} غير محدد: اختر الفئة بحساباتها أو أضف الحساب {code} إلى دليل الحسابات."
-                ) from None
+                    f"{label} غير مربوط: اضبطه على الفئة «{category.path_label}» "
+                    "أو على أي فئة أعلى منها من شاشة تصنيفات الأصول قبل تسجيل أصل."
+                )
+            raise ValueError(f"{label} غير مربوط: اختر فئة أصول مربوطة الحسابات قبل تسجيل أصل.")
         if getattr(result[field], "company_id", None) != company.pk:
             raise ValueError(f"الحساب {field} تابع لشركة أخرى.")
     return result
 
 
+def _descendant_categories(category):
+    """كل فروع الفئة في الشجرة (كل المستويات) — بحدّ عمق يحمي من دورة."""
+    seen = {category.pk}
+    found, frontier, guard = [], list(category.children.all()), 0
+    while frontier and guard <= AssetCategory.MAX_DEPTH:
+        for node in frontier:
+            if node.pk in seen:
+                continue
+            seen.add(node.pk)
+            found.append(node)
+        frontier = [child for node in frontier for child in node.children.all() if child.pk not in seen]
+        guard += 1
+    return found
+
+
+def category_subtree_has_assets(category) -> bool:
+    """هل فيه أصول مسجّلة على الفئة أو على أي فرع تحتها؟"""
+    return any(node.assets.exists() for node in [category, *_descendant_categories(category)])
+
+
+def _effective_category_accounts(category):
+    """حسابات الفئة الفعّالة: حسابها لو مربوط، وإلا الموروث من أعلى الشجرة."""
+    effective = {field: getattr(category, field, None) for field in ASSET_ACCOUNT_FIELDS}
+    inherited = inherited_asset_accounts(category)
+    for field in ASSET_ACCOUNT_FIELDS:
+        if effective[field] is None and field in inherited:
+            effective[field] = inherited[field][0]
+    return effective
+
+
 def sync_category_accounts_to_assets(category, *, force=False):
-    """مزامنة حسابات الفئة على أصولها بعد تغييرها.
+    """مزامنة حسابات الفئة على أصولها وعلى أصول فروعها الوارثة.
 
     الأصل الذي ورث حسابات فئته (accounts_source = CATEGORY) يُحدَّث تلقائيًا،
     والأصل الذي ضبط حساباته بنفسه (MANUAL) لا يُمسّ إلا بـ force=True —
-    فلا يضيع اختيار صريح بلا علم صاحبه. يعيد {updated, skipped, total}.
+    فلا يضيع اختيار صريح بلا علم صاحبه.
+
+    النزول على الشجرة كله مقصود: الفرع الذي لا حساب له يرث من أبيه، فتغيير
+    حساب الأب لازم يوصل لأصول الفرع كذلك — وإلا بقيت أصول الفرع على الحساب
+    القديم وأصول جديدة على الجديد: معالجة محاسبية مختلفة لنفس النوع. الفرع
+    المربوط بحسابه الخاص يكسب حسابه هو، فما يتأثرش بتغيير الأب.
+    يعيد {updated, skipped, total} على مستوى الشجرة.
     """
     fields = list(ASSET_ACCOUNT_FIELDS)
-    inherited = category.assets.filter(accounts_source=Asset.AccountsSource.CATEGORY)
-    manual = category.assets.exclude(accounts_source=Asset.AccountsSource.CATEGORY)
-    if force:
-        inherited = category.assets.all()
-        manual = category.assets.none()
-    updated = 0
-    for asset in inherited:
-        changed = []
-        for field in fields:
-            account = getattr(category, field, None)
-            if account is not None and getattr(asset, f"{field}_id") != account.pk:
-                setattr(asset, field, account)
-                changed.append(field)
-        if changed:
-            asset.save(update_fields=changed)
-            updated += 1
-    return {"updated": updated, "skipped": manual.count(), "total": category.assets.count()}
+    updated = skipped = total = 0
+    for node in [category, *_descendant_categories(category)]:
+        effective = _effective_category_accounts(node)
+        if force:
+            targets = node.assets.all()
+        else:
+            targets = node.assets.filter(accounts_source=Asset.AccountsSource.CATEGORY)
+            skipped += node.assets.exclude(accounts_source=Asset.AccountsSource.CATEGORY).count()
+        total += node.assets.count()
+        for asset in targets:
+            changed = []
+            for field in fields:
+                account = effective[field]
+                if account is not None and getattr(asset, f"{field}_id") != account.pk:
+                    setattr(asset, field, account)
+                    changed.append(field)
+            if changed:
+                asset.save(update_fields=changed)
+                updated += 1
+    return {"updated": updated, "skipped": skipped, "total": total}
 
 
 def next_asset_code(company) -> str:
@@ -792,6 +890,16 @@ def _last_depreciation_date(asset: Asset, component, up_to):
     return start - timedelta(days=1)
 
 
+def _posted_reversal_date(adjustment):
+    """تاريخ أول مستند عكس مرحّل للتعديل، أو None إن لم يُعكس.
+
+    التعديل لا يُعكس مرتين، فالمستند المرحّل واحد؛ وعكس العكس يعيد الحالة
+    إلى REVERSED فلا يُحتسب هنا.
+    """
+    rev = adjustment.reversals.filter(status=AssetAdjustmentReversal.Status.POSTED).order_by("event_date", "id").first()
+    return rev.event_date if rev is not None else None
+
+
 def _adjustment_events(asset: Asset, component):
     """أحداث تعديل قيمة الوحدة مرتبة زمنيًا: اضمحلال/إعادة تقييم/عكس اضمحلال.
 
@@ -837,6 +945,30 @@ def _adjustment_events(asset: Asset, component):
                 "target": None,
             }
         )
+    # مستند عكس تعديل قيمة (بند ١٨ — الشق الثاني): التعديل كان يبقى حدثًا
+    # ساريًا في محرك الإهلاك بعد عكسه، فتُحسب الأقساط اللاحقة على أساس
+    # أُلغي من الدفاتر. العكس نفسه حدث بتاريخه: يعكس أثر التعديل على القيمة
+    # الدفترية، فتُشتق منه المعدلات اللاحقة، وتبقى أقساط الفترة بين التاريخين
+    # كما رُحّلت فعلًا.
+    for rev in (
+        asset.adjustment_reversals.filter(component=component, status=AssetAdjustmentReversal.Status.POSTED)
+        .select_related("adjustment")
+        .order_by("event_date", "created_at", "id")
+    ):
+        adj = rev.adjustment
+        if adj.kind == AssetAdjustment.Kind.IMPAIRMENT:
+            delta = _q(adj.amount)
+        else:
+            delta = -_q(adj.amount) if _is_revaluation_up(adj) else _q(adj.amount)
+        events.append(
+            {
+                "date": rev.event_date,
+                "created_at": rev.created_at,
+                "delta": delta,
+                "snapshot": _historical_unit_value(asset, component, rev.event_date)[3],
+                "target": None,
+            }
+        )
     if component is None:
         # رسملة إضافية بفاتورة لاحقة: القيمة الدفترية بعدها = قيمتها
         # التاريخية قبل الفاتورة + مبلغها، ومنها يُشتق معدل الإهلاك
@@ -861,10 +993,16 @@ def _adjustment_events(asset: Asset, component):
 
 
 def _remaining_life_months(start, life, event_date) -> Decimal:
-    """العمر المتبقي بالشهور (كسري) من تاريخ حدث حتى نهاية العمر الأصلي."""
+    """العمر المتبقي بالشهور (كسري) من تاريخ حدث حتى نهاية العمر الأصلي.
+
+    الشهور الكاملة المنقضية تُحسب من الشهر، والكسر من الفرق بين اليومين
+    بلا زيادة يوم: حدث في أول الشهر نفسه الذي بدأ فيه الأصل لا يكون قد
+    استهلك أي جزء من الشهر (زيادة اليوم كانت تعطي 35.97 شهرًا بدل 36
+    لحدث 1 يناير، فيرتفع قسط السنة التالية ويُعوَّض في التسوية الأخيرة).
+    """
     days_in_month = calendar.monthrange(event_date.year, event_date.month)[1]
     elapsed = Decimal((event_date.year - start.year) * 12 + (event_date.month - start.month)) + Decimal(
-        event_date.day - start.day + 1
+        max(0, event_date.day - start.day)
     ) / Decimal(days_in_month)
     return Decimal(life) - elapsed
 
@@ -883,20 +1021,54 @@ def _elapsed_months_between(start, on_date) -> Decimal:
     ) / Decimal(days_in_month)
 
 
+def _whole_months(value: Decimal) -> Decimal:
+    """العمر المتبقي شهورًا صحيحة — تقريب لأقرب شهر، ونصف الشهر لأعلى.
+
+    قسط الإهلاك الشهري يُقسم على عدد فترات شهرية كاملة: جدول الإهلاك لازم
+    يطابق عدد الفترات المرحّلة، وبواقي الكسر لا تُقفل أبدًا وتربك المطابقة
+    (‏60000 على 57.03 شهرًا = 1052.04، وعلى 57 = 1052.63). التقريب لأقرب
+    شهر لا لأعلى: لأعلى يُنهي الأصل قبل نهاية عمره بقسط أعلى من اللازم،
+    ولأسفل يمتد بعد العمر ويترك قسطًا أخيرًا مضاعفًا. ما يتبقى من كسر
+    يُقفل في القسط الأخير (انظر تسوية نهاية العمر في جدول الإهلاك).
+    """
+    return Decimal(value).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+
+
+def _elapsed_whole_months(start, on_date) -> Decimal:
+    """شهور كاملة منقضية بين تاريخين — نفس حارس اليوم في _remaining_life_months.
+
+    `_elapsed_months_between` تحسب كسر اليوم بلا حارس، فشهر كامل منقضي يظهر
+    14.4667 إن كان يوم التاريخ قبل يوم البداية. مقام المتناقص (العمر الكلي
+    = المنقضي + المتبقي) لازم شهور صحيحة مثل قسط القسط الثابت، وإلا اختلف
+    معدل المتناقص عن عمر الأصل الفعلي.
+    """
+    if on_date <= start:
+        return ZERO
+    days_in_month = calendar.monthrange(on_date.year, on_date.month)[1]
+    elapsed = Decimal((on_date.year - start.year) * 12 + (on_date.month - start.month)) + Decimal(
+        max(0, on_date.day - start.day)
+    ) / Decimal(days_in_month)
+    return _whole_months(elapsed)
+
+
 def _remaining_months_at(asset, component, start, life, on_date, changes=None) -> Decimal:
-    """العمر المتبقي في تاريخ ما مع مراعاة تغييرات التقدير السارية."""
+    """العمر المتبقي في تاريخ ما شهورًا صحيحة مع تغييرات التقدير السارية."""
     if changes is None:
         changes = _estimate_changes(asset, component)
     applicable = [c for c in changes if c.effective_date <= on_date]
     if applicable:
         latest = applicable[-1]
-        return Decimal(str(latest.new_remaining_life_months)) - _elapsed_months_between(latest.effective_date, on_date)
+        return _whole_months(
+            Decimal(str(latest.new_remaining_life_months)) - _elapsed_months_between(latest.effective_date, on_date)
+        )
     if changes:
         # قبل أول تغيير: المتبقي الأصلي كما كان لحظة ذلك التغيير
         # مضافًا إليه ما بين التاريخ وتاريخ السريان.
         first = changes[0]
-        return Decimal(str(first.old_remaining_life_months)) + _elapsed_months_between(on_date, first.effective_date)
-    return _remaining_life_months(start, life, on_date)
+        return _whole_months(
+            Decimal(str(first.old_remaining_life_months)) + _elapsed_months_between(on_date, first.effective_date)
+        )
+    return _whole_months(_remaining_life_months(start, life, on_date))
 
 
 def _remaining_units_at(asset, component, on_date, changes=None) -> Decimal:
@@ -1039,12 +1211,12 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
     applicable_changes = [c for c in changes if c.effective_date <= interval_start]
     if applicable_changes:
         latest = applicable_changes[-1]
-        declining_denominator = _elapsed_months_between(start, latest.effective_date) + Decimal(
+        declining_denominator = _elapsed_whole_months(start, latest.effective_date) + Decimal(
             str(latest.new_remaining_life_months)
         )
     elif changes:
         first = changes[0]
-        declining_denominator = _elapsed_months_between(start, first.effective_date) + Decimal(
+        declining_denominator = _elapsed_whole_months(start, first.effective_date) + Decimal(
             str(first.old_remaining_life_months)
         )
     if declining_denominator <= 0:
@@ -1157,7 +1329,20 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
                 charge = per_unit * Decimal(str(units))
             elif method == Asset.Method.DECLINING_BALANCE:
                 rate = _declining_rate_at(asset, component, cursor)
-                charge = book_value * rate / declining_denominator * Decimal(days) / Decimal(days_in_month)
+                declining = book_value * rate / declining_denominator * Decimal(days) / Decimal(days_in_month)
+                # تحويل للقسط الثابت متى صار أكبر من المتناقص (AST-7): القاعدة
+                # المتعارف عليها في المتناقص المضاعف. بلا التحويل يبقى القسط
+                # صغيرًا طوال العمر ثم يبتلعه المتبقي كله في الشهر الأخير
+                # (2,799 شهريًا ثم 81,185 في ديسمبر). التحويل دائم طبيعيًا لأن
+                # القسط الثابت يرتفع كل شهر بنقص الأشهر المتبقية، فلا يعود
+                # المتناقص أكبر بعد نقطة التقاطع.
+                remaining_months = _remaining_months_at(asset, component, start, life, cursor, changes)
+                straight = (
+                    (chargeable / remaining_months) * Decimal(days) / Decimal(days_in_month)
+                    if remaining_months > 0
+                    else declining
+                )
+                charge = max(declining, straight)
             else:
                 charge = monthly * Decimal(days) / Decimal(days_in_month)
             if method != Asset.Method.UNITS_OF_PRODUCTION and _closes_useful_life(
@@ -1279,7 +1464,11 @@ def _reverse_installments_after(asset, up_to_date, user=None):
             continue
         entries[entry.pk] = entry
     for entry in entries.values():
-        reverse_journal(entry, created_by=user)
+        # العكس بتاريخ القسط نفسه لا بيوم التنفيذ: القسط القديم وشطبه
+        # وإعادة ترحيله كلها في شهرها التاريخي، فيظهر مصروف الشهر
+        # الصحيح (‏1052.63) لا القديم + الجديد (‏3052.63) في الشهر
+        # التاريخي وعكس معلّق في شهر التنفيذ (AST-5).
+        reverse_journal(entry, created_by=user, entry_date=entry.entry_date)
     if entries:
         # القيد المجمّع يحمل إهلاك كل وحدات الأصل في الشهر: عكسه لأجل وحدة
         # واحدة كان يمحو نصيب بقية الوحدات حتى إعادة تشغيل يدوية، فيظهر
@@ -1589,7 +1778,11 @@ def change_asset_estimate(
     if changes:
         old_remaining = _remaining_months_at(asset, component, start, life, effective_date, changes)
     else:
-        old_remaining = Decimal(life) - _elapsed_months_between(start, effective_date)
+        # أول تغيير تقدير: نفس دالة العمر المتبقي ونفس قاعدة الشهور
+        # الصحيحة. الحساب المباشر هنا كان بلا حارس اليوم (شهر كامل منقضي
+        # يظهر 14.4667 إن كان يوم السريان قبل يوم الاقتناء) وبلا تقريب،
+        # فيخرج المستند بقسط قديم يخالف قسط الدفتر لنفس الشهر.
+        old_remaining = _whole_months(_remaining_life_months(start, life, effective_date))
     old_remaining = old_remaining.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     new_salvage = old_salvage if new_salvage_value is None else _q(parse(new_salvage_value, "القيمة التخريدية"))
     new_remaining = (
@@ -1632,13 +1825,28 @@ def change_asset_estimate(
         if asset.depreciation_method == Asset.Method.UNITS_OF_PRODUCTION:
             return _q(base / units) if units and units > 0 else ZERO
         if asset.depreciation_method == Asset.Method.DECLINING_BALANCE:
-            denominator = _elapsed_months_between(start, effective_date) + remaining
+            denominator = _elapsed_whole_months(start, effective_date) + remaining
             if denominator <= 0:
                 denominator = Decimal(life)
             return _q(book_at * (rate / Decimal("100")) / denominator)
         return _q(base / remaining) if remaining > 0 else ZERO
 
     previous_monthly = monthly_for(old_salvage, old_remaining, old_rate, old_units)
+    # «القسط السابق» في المستند لازم يطابق الدفتر: يُقرأ من آخر قسط مرحّل
+    # فعليًا (غير جزئي) قبل تاريخ السريان بدل إعادة اشتقاقه من القيمة
+    # الدفترية — الاشتقاق يعطي رقمًا يخالف ما شُحن فعلًا (‏2022.94 مقابل
+    # 2000.00 في أصل اقتُنِي في نص الشهر)، والمحاسب يرى رقمين لنفس الشهر.
+    if asset.depreciation_method != Asset.Method.UNITS_OF_PRODUCTION:
+        posted = (
+            AssetDepreciation.objects.filter(
+                asset=asset, component=component, period_date__lt=effective_date, is_partial=False
+            )
+            .order_by("-period_date")
+            .values_list("amount", flat=True)
+            .first()
+        )
+        if posted is not None:
+            previous_monthly = _q(posted)
     new_monthly = monthly_for(new_salvage, new_remaining, new_rate, new_units)
 
     record = AssetEstimateChange.objects.create(
@@ -1663,7 +1871,7 @@ def change_asset_estimate(
 
     # سريان مستقبلي: الحدث مسجّل بتاريخه، والسجل الحالي يبقى على تقديره
     # القديم حتى تاريخ السريان — وإلا تغيّر إهلاك الشهور الحالية قبل أوانه.
-    if effective_date > timezone.localdate():
+    if effective_date > clock_today():
         log_action(
             user=user,
             company=asset.company,
@@ -1738,7 +1946,7 @@ def change_asset_estimate(
 
 
 # ---------------------------------------------------------------- استبعاد
-def _disposal_lines(asset: Asset, *, accumulated, cost, gain, loss, label, surplus=ZERO):
+def _disposal_lines(asset: Asset, *, accumulated, cost, gain, loss, label, surplus=ZERO, excess=ZERO):
     """أسطر قيد الاستبعاد بلا سطر النقدية: مدين مجمع الإهلاك +
     مدين خسارة الاستبعاد (أو دائن ربحها) / دائن تكلفة الأصل.
     سطر النقدية (مدين حساب الخزينة) يضيفه post_treasury_transaction
@@ -1769,6 +1977,19 @@ def _disposal_lines(asset: Asset, *, accumulated, cost, gain, loss, label, surpl
     lines.append(
         {"account": asset.asset_account, "debit": ZERO, "credit": cost, "description": f"استبعاد تكلفة {label}"}
     )
+    if excess > 0:
+        # بند ٢٥: مجمع الوحدة زاد عن تكلفتها — إهلاك سابق أكثر من اللازم.
+        # يُقفل المجمع كاملًا في القيد، ويُردّ الزائد إلى مصروف الإهلاك
+        # نفسه (لا إلى ربح بيع يوهم بمتحصلات لم تحدث) فيبقى الحساب متوازنًا
+        # ولا يبقى على 1410 رصيد بلا أصل يحمله بعد استبعاد كل الأصول.
+        lines.append(
+            {
+                "account": asset.depreciation_expense_account,
+                "debit": ZERO,
+                "credit": excess,
+                "description": f"رد إهلاك زائد عن تكلفة {label}",
+            }
+        )
     if gain > 0:
         lines.append(
             {
@@ -1855,6 +2076,9 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
     earliest_start = min((start for *_rest, start in asset.units()), default=asset.depreciation_start_date)
     if disposal_date < earliest_start:
         raise ValueError("تاريخ الاستبعاد يسبق بداية الإهلاك.")
+    # استبعاد بتاريخ مستقبلي كان يُرحّل إهلاكًا جزئيًا وقيد بيع ويغلق الأصل
+    # اليوم كله: حدث لم يقع بعد يقلب قيمة دفترية وأرباحًا وخسائر الآن.
+    disposal_date = assert_not_future(disposal_date, label="تاريخ الاستبعاد", today=clock_today())
     # قسط الشهر نفسه (أو شهر لاحق) رُحّل كاملًا: يُعكس أولًا حتى يُحتسب
     # المستحق حتى تاريخ الاستبعاد بدقة.
     _reverse_installments_after(asset, disposal_date, user=user)
@@ -1865,9 +2089,15 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
         treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
     # القسط الجزئي حتى تاريخ الاستبعاد — حتى لو رُحّل قسط الشهر نفسه.
     post_partial_depreciation(asset, disposal_date, user=user)
+    # بند ٢٥: قيد الاستبعاد آخر فرصة لإقفال مجمع الوحدة في دفتر الأستاذ.
+    # قصّ المجمع عند (التكلفة − التخريدية) كان يترك ما زاد عنه معلقًا على
+    # 1410 بلا أصل يحمله: بعد استبعاد كل الأصول صار 1400 صفرًا و1410
+    # −1,256.19، ومطابقة السجل تقرأ سجل 0 مقابل دفتر 1,256.19.
+    # الآن يُقفل المجمع المسجَّل كاملًا، والزائد عن التكلفة يُردّ لمصروف
+    # الإهلاك (إهلاك زائد سابق) فلا يُنسب إلى نتيجة البيع.
     accumulated = asset.accumulated_depreciation
-    accumulated = min(accumulated, asset.depreciable_amount)
-    nbv = asset.original_cost - accumulated
+    excess = max(ZERO, accumulated - asset.original_cost)
+    nbv = max(ZERO, asset.original_cost - accumulated)
     gain = max(ZERO, proceeds - nbv)
     loss = max(ZERO, nbv - proceeds)
     lines = _disposal_lines(
@@ -1877,6 +2107,7 @@ def dispose_asset(asset: Asset, disposal_date, proceeds, treasury_account_id=Non
         gain=gain,
         loss=loss,
         label=f"الأصل {asset.name_ar}",
+        excess=excess,
         surplus=sum(
             (
                 _revaluation_surplus(asset, comp)
@@ -1957,6 +2188,10 @@ def dispose_component(
     if component.status != AssetComponent.Status.ACTIVE:
         raise ValueError("المكوّن غير نشط.")
     disposal_date = _as_date(disposal_date, "تاريخ الاستبعاد")
+    # استبعاد بتاريخ مستقبلي كان يجزّئ الإهلاك ويرحّل قيد بيع ويغلق المكوّن
+    # الآن: حدث لم يقع بعد يقلب قيمة دفترية وأرباحًا وخسائر اليوم. نفس
+    # حارس الاستبعاد الكامل — كان مفقودًا في مسار المكوّن وحده.
+    disposal_date = assert_not_future(disposal_date, label="تاريخ الاستبعاد", today=clock_today())
     # فحص finiteness قبل المقارنة: NaN يفجّر `< 0` بـInvalidOperation (500)،
     # وInfinity يمرّ إلى القيد.
     try:
@@ -1977,9 +2212,12 @@ def dispose_component(
     if proceeds > 0:
         treasury_account = _treasury_account_or_raise(asset.company, treasury_account_id)
     post_partial_depreciation(asset, disposal_date, user=user, component=component)
+    # نفس قاعدة بند ٢٥ في مسار المكوّن: المجمع المسجَّل يُقفل كاملًا،
+    # والزائد عن تكلفة المكوّن يُردّ لمصروف الإهلاك، فلا يبقى على 1410
+    # رصيد لمكوّن استُبعد.
     accumulated = component.accumulated_depreciation
-    accumulated = min(accumulated, max(ZERO, component.original_cost - component.salvage_value))
-    nbv = component.original_cost - accumulated
+    excess = max(ZERO, accumulated - component.original_cost)
+    nbv = max(ZERO, component.original_cost - accumulated)
     gain = max(ZERO, proceeds - nbv)
     loss = max(ZERO, nbv - proceeds)
     label = f"المكوّن {component.name_ar} من الأصل {asset.name_ar}"
@@ -1990,6 +2228,7 @@ def dispose_component(
         gain=gain,
         loss=loss,
         label=label,
+        excess=excess,
         surplus=_revaluation_surplus(asset, component),
     )
     if proceeds > 0:
@@ -2095,6 +2334,9 @@ def replace_component(
     if old.status != AssetComponent.Status.ACTIVE:
         raise ValueError("المكوّن القديم غير نشط.")
     replacement_date = _as_date(replacement_date, "تاريخ الاستبدال")
+    # استبدال بتاريخ مستقبلي: جزئية إهلاك ورجل شراء وتقاعد مكوّن — كلها
+    # أثر اليوم لحدث لم يقع. نفس حارس الاستبعاد الكامل.
+    replacement_date = assert_not_future(replacement_date, label="تاريخ الاستبدال", today=clock_today())
     # بوابة على بداية المكوّن القديم نفسه، لا الرئيسي وحده.
     old_start = old.depreciation_start_date or asset.depreciation_start_date
     if replacement_date < old_start:
@@ -2455,7 +2697,7 @@ def _sync_disposal_journal_reversal(disposal, reversal_entry, *, applied, user=N
 
 
 @transaction.atomic
-def reverse_disposal(disposal: AssetDisposal, user=None, branch=None) -> AssetDisposal:
+def reverse_disposal(disposal: AssetDisposal, user=None, branch=None, entry_date=None) -> AssetDisposal:
     """عكس استبعاد أصل/مكوّن بقيد عكسي وإعادة الحالة كما كانت.
 
     المستند الأصلي يبقى مربوطًا بقيد العكس (تدقيق)، وحركة الخزينة
@@ -2484,7 +2726,7 @@ def reverse_disposal(disposal: AssetDisposal, user=None, branch=None) -> AssetDi
             _check_no_later_unit_movements(asset, comp, disposal.disposal_date, "استبعاد الأصل")
     # reverse_journal يزامن المستند والحالة والتكلفة في المعاملة نفسها
     # (نفس مسار العكس المباشر من دفتر اليومية) فلا تكرار هنا.
-    reverse_journal(disposal.journal_entry, created_by=user)
+    reverse_journal(disposal.journal_entry, created_by=user, entry_date=entry_date)
     disposal.refresh_from_db()
     return disposal
 
@@ -2606,17 +2848,22 @@ def depreciation_schedule(asset: Asset, as_of=None):
     - وحدات الإنتاج: لا قسط شهري ثابت ولا إسقاط (يعتمد على الإنتاج
       الفعلي) — يُعرض قسط الوحدة الواحدة بدلًا منه.
     """
-    as_of = as_of or timezone.localdate()
+    as_of = as_of or clock_today()
     units_out = []
     totals = {"cost": ZERO, "accumulated": ZERO, "net_book_value": ZERO, "monthly": ZERO}
     for component, cost, salvage, life, start in asset.units():
-        accumulated = asset.accumulated_for_unit(component)
+        accumulated = asset.accumulated_for_unit(component, as_of=as_of)
         remaining = max(ZERO, cost - salvage - accumulated)
         method = asset.depreciation_method
         if method == Asset.Method.DECLINING_BALANCE:
             rate = Decimal(str(asset.declining_rate or "0")) / Decimal("100")
             book_value = Decimal(str(cost)) - accumulated
             monthly = _q(book_value * rate / Decimal(life)) if life > 0 else ZERO
+            # نفس قاعدة التحويل للقسط الثابت المستخدمة في التشغيل (AST-7):
+            # القسط المعروض = الأكبر من المتناقص والثابت على المتبقي.
+            months_left = _remaining_months_at(asset, component, start, life, as_of)
+            if months_left > 0 and remaining > 0:
+                monthly = max(monthly, _q(remaining / months_left))
         elif method == Asset.Method.UNITS_OF_PRODUCTION:
             monthly = _per_unit_rate(cost, salvage, _unit_total_units(asset, component))
         else:
@@ -2651,7 +2898,12 @@ def depreciation_schedule(asset: Asset, as_of=None):
                 days_in_month = calendar.monthrange(cursor.year, cursor.month)[1]
                 days = (seg_end - cursor).days + 1
                 if method == Asset.Method.DECLINING_BALANCE:
-                    amount = min(_q(book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)), left)
+                    declining = book_value * rate / Decimal(life) * Decimal(days) / Decimal(days_in_month)
+                    months_left = _remaining_months_at(asset, component, start, life, cursor, all_changes)
+                    straight = (
+                        (left / months_left) * Decimal(days) / Decimal(days_in_month) if months_left > 0 else declining
+                    )
+                    amount = min(_q(max(declining, straight)), left)
                     book_value -= amount
                 else:
                     amount = min(_q(monthly * Decimal(days) / Decimal(days_in_month)), left)
@@ -2771,7 +3023,25 @@ def _accumulated_from_maps(asset, maps, suffix):
     return total
 
 
-def register_report(company, branch=None):
+def _counted_at(asset, day) -> bool:
+    """هل الأصل داخل سجل/دفتر **ذلك اليوم**؟ حالته كما كانت في اليوم لا كما هي الآن.
+
+    التقرير التاريخي كان يقرأ حالة الأصل الحالية: أصل استُبعد في 2024 كان
+    يخرج من سجل 2022 وإجمالياته، والأستاذ في 2022 ما زال يحمله — فينكسر
+    الطرفان بفروق التكلفة والمجمع (بند ٣٠). الاستبعاد يُقاس بتاريخه
+    (disposed_as_of) لا بحالة الصف اليوم.
+    """
+    if not asset.is_acquired:
+        return False
+    # إلغاء الاقتناء ليس استبعادًا بتاريخ: القيد عُكس والأصل لم يكن في
+    # الدفتر في أي يوم، فلا يدخل سجلًا ولا مطابقة في أي تاريخ (بقاء شرط
+    # ACTIVE القديم عليه كان هو الصواب؛ إسقاطه ضخّم تكلفة السجل بأصل ملغى).
+    if asset.status == Asset.Status.CANCELLED:
+        return False
+    return not asset.disposed_as_of(day)
+
+
+def register_report(company, branch=None, as_of=None):
     """تقرير السجل: كل أصل بتكلفته ومجمعه وقيمته الدفترية + الإجماليات.
 
     الأصل المستبعد يبقى في الصفوف بتاريخه وحالته، لكنه خارج
@@ -2790,18 +3060,16 @@ def register_report(company, branch=None):
         assets = assets.filter(branch=branch)
     # مجاميع الإهلاك والاضمحلال وعكوسه لكل وحدة مرة واحدة — بدل أربعة
     # استعلامات لكل أصل (انظر _register_value_maps). نفس الأرقام بالحرف.
-    day = clock_today()
+    day = as_of or clock_today()
     month_end = day.replace(day=calendar.monthrange(day.year, day.month)[1])
     value_maps = _register_value_maps(company, day, month_end)
     for asset in assets:
-        accumulated = _accumulated_from_maps(asset, value_maps, "")
-        # المستبعد قيمته الدفترية صفر (أُقفل في الدفتر) — لا تكلفته
-        # الأصلية، خاصة أصلًا مكوّنًا بالكامل استُبعدت كل مكوناته.
-        nbv = (
-            ZERO
-            if asset.pk in value_maps["disposed"]
-            else asset.original_cost - _accumulated_from_maps(asset, value_maps, "_asof")
-        )
+        if as_of is not None and asset.acquisition_date and asset.acquisition_date > as_of:
+            continue
+        # مصدر واحد للتكلفة والمجمع والقيمة: المجمع المعروض كان من خريطة
+        # كل التواريخ والقيمة من خريطة نهاية الشهر، فتكلفة−مجمع≠قيمة.
+        accumulated = _accumulated_from_maps(asset, value_maps, "_asof")
+        nbv = ZERO if asset.pk in value_maps["disposed"] else asset.original_cost - accumulated
         rows.append(
             {
                 "id": asset.id,
@@ -2818,12 +3086,150 @@ def register_report(company, branch=None):
             }
         )
         # غير المقتنى خارج الإجماليات أيضًا: لا قيد 1400 له بعد، فإدخاله
-        # يضخّم تكلفة السجل والقيمة الدفترية عن الدفتر.
-        if asset.status != Asset.Status.DISPOSED and asset.is_acquired:
+        # يضخّم تكلفة السجل والقيمة الدفترية عن الدفتر. والملغى كذلك: إلغاء
+        # الاقتناء يعكس قيد 1400 والنقد ويسقط الأصل من الدفتر، فبقاؤه في
+        # الإجمالي (كان يُستثنى «مستبعد» وحده) يضخّم الأصول بأصل غير موجود.
+        if _counted_at(asset, day):
             totals["cost"] += asset.original_cost
             totals["accumulated"] += accumulated
             totals["net_book_value"] += nbv
-    return {"rows": rows, "totals": {k: str(v) for k, v in totals.items()}}
+    return {"rows": rows, "totals": {k: str(v) for k, v in totals.items()}, "as_of": str(day)}
+
+
+def register_reconciliation(company, branch=None, as_of=None):
+    """مطابقة سجل الأصول بأرصدة حسابات الفئات في الأستاذ (بند ٢٢٤).
+
+    تقرير السجل يعطي تكلفة ومجمعًا وقيمة دفترية من **مستندات** الأصول،
+    والأستاذ يعطي نفس المعنى من **القيود** على حساب الفئة. كانا رقمين
+    منفصلين لا يلتقيان: فرق بينهما (قيد ناقص، أصل بلا ترحيل، فئة مربوطة
+    بحساب آخر) لا يظهر في أي مخرج، فيُقفل العميل على سجل يخالف ميزانه
+    بلا إنذار.
+
+    المطابقة **قراءة فقط**: لا تُصلح شيئًا ولا تكتب رقمًا. وتُجمَّع
+    **بالحساب لا بالفئة**: عدة فئات تتشارك حسابًا واحدًا (الفئات السبع
+    المزروعة كلها على 1400/1410)، فمقارنة كل فئة على حدة كانت تقرأ رصيد
+    الحساب نفسه سبع مرات وتُعلن فرقًا وهميًا في ست منها. الفئة بلا حساب
+    مربوطة تُقارن على حساب النظام القياسي (1400/1410) — وهو ما تُرحَّل
+    عليه فعلًا — وإن غاب الحسابان تُعلَن في ``unmapped`` ولا تُحسب.
+    """
+    from django.db.models import Sum
+
+    from accounting.services import effective_journal_lines
+
+    day = as_of or clock_today()
+    month_end = day.replace(day=calendar.monthrange(day.year, day.month)[1])
+    value_maps = _register_value_maps(company, day, month_end)
+    system = standard_asset_accounts(company)
+
+    assets = Asset.objects.filter(company=company).select_related("category")
+    if branch is not None:
+        assets = assets.filter(branch=branch)
+    categories = {category.pk: category for category in AssetCategory.objects.filter(company=company)}
+
+    groups = {}
+    category_group = {}
+    unmapped = []
+    for category in categories.values():
+        asset_account = category.asset_account or system.get("asset_account")
+        accumulated_account = category.accumulated_depreciation_account or system.get(
+            "accumulated_depreciation_account"
+        )
+        if asset_account is None or accumulated_account is None:
+            unmapped.append({"category": category.name_ar, "category_id": category.pk})
+            continue
+        key = (asset_account.pk, accumulated_account.pk)
+        group = groups.setdefault(
+            key,
+            {
+                "asset_account": asset_account,
+                "accumulated_account": accumulated_account,
+                "categories": [],
+                "cost": ZERO,
+                "accumulated": ZERO,
+                "assets": 0,
+            },
+        )
+        group["categories"].append(category.name_ar)
+        # الانتماء بالمعرّف لا بالاسم: `name_ar` مش فريد، فئتان بنفس الاسم
+        # على حسابين مختلفين كانتا بتتنسبا لنفس الزوج (اللي اتبني أخيرًا)،
+        # فأصول فئة تتحسب على حساب فئة تانية — وده بالظبط اللي التقرير
+        # اتعمل عشان يكشفه.
+        category_group[category.pk] = key
+    for asset in assets:
+        # الحالة عند تاريخ المطابقة لا اليوم: أصل مستبعد لاحقًا كان في
+        # الدفتر يومها، واستبعاده من طرف السجل يفتح فرقًا وهميًا (بند ٣٠).
+        if not _counted_at(asset, day):
+            continue
+        key = category_group.get(asset.category_id)
+        if key is None:
+            continue
+        group = groups[key]
+        group["cost"] += asset.original_cost
+        group["accumulated"] += _accumulated_from_maps(asset, value_maps, "_asof")
+        group["assets"] += 1
+
+    account_ids = {account_id for key in groups for account_id in key}
+    ledger = {account_id: ZERO for account_id in account_ids}
+    if account_ids:
+        lines = effective_journal_lines(company).filter(account_id__in=account_ids, entry__entry_date__lte=month_end)
+        if branch is not None:
+            lines = lines.filter(branch=branch)
+        for row in lines.values("account_id").annotate(debit=Sum("debit"), credit=Sum("credit")):
+            ledger[row["account_id"]] = _q((row["debit"] or ZERO) - (row["credit"] or ZERO))
+
+    rows = []
+    totals = {"register_cost": ZERO, "register_accumulated": ZERO, "ledger_cost": ZERO, "ledger_accumulated": ZERO}
+    for key in sorted(groups, key=lambda item: groups[item]["asset_account"].code):
+        group = groups[key]
+        asset_account = group["asset_account"]
+        accumulated_account = group["accumulated_account"]
+        register_cost = _q(group["cost"])
+        register_accumulated = _q(group["accumulated"])
+        # حساب الأصل مدين بطبيعته، ومجمع الإهلاك دائن — فالمقارنة بالرصيد
+        # الموجب لكل منهما لا بالمدين الصافي.
+        ledger_cost = _q(ledger.get(asset_account.pk, ZERO))
+        ledger_accumulated = _q(-ledger.get(accumulated_account.pk, ZERO))
+        cost_difference = _q(register_cost - ledger_cost)
+        accumulated_difference = _q(register_accumulated - ledger_accumulated)
+        totals["register_cost"] += register_cost
+        totals["register_accumulated"] += register_accumulated
+        totals["ledger_cost"] += ledger_cost
+        totals["ledger_accumulated"] += ledger_accumulated
+        rows.append(
+            {
+                "asset_account": asset_account.code,
+                "accumulated_account": accumulated_account.code,
+                "categories": sorted(group["categories"]),
+                "assets": group["assets"],
+                "register_cost": str(register_cost),
+                "register_accumulated": str(register_accumulated),
+                "ledger_cost": str(ledger_cost),
+                "ledger_accumulated": str(ledger_accumulated),
+                "cost_difference": str(cost_difference),
+                "accumulated_difference": str(accumulated_difference),
+                "matches": cost_difference == ZERO and accumulated_difference == ZERO,
+            }
+        )
+    return {
+        "branch": branch.pk if branch is not None else None,
+        "as_of": str(day),
+        "rows": rows,
+        "unmapped": unmapped,
+        "basis_note": (
+            "رصيد الحساب في الأستاذ يشمل كل حركة عليه — قيد اقتناء أو قيد يدوي أو رصيد "
+            "افتتاحي — لا مستندات الأصول وحدها. فقيد يدوي على حساب الأصل يظهر فرقًا، "
+            "وهو المطلوب: التقرير يكشف أن السجل والأستاذ لا يتطابقان."
+        ),
+        "totals": {
+            "register_cost": str(_q(totals["register_cost"])),
+            "register_accumulated": str(_q(totals["register_accumulated"])),
+            "ledger_cost": str(_q(totals["ledger_cost"])),
+            "ledger_accumulated": str(_q(totals["ledger_accumulated"])),
+            "cost_difference": str(_q(totals["register_cost"] - totals["ledger_cost"])),
+            "accumulated_difference": str(_q(totals["register_accumulated"] - totals["ledger_accumulated"])),
+        },
+        "matches": all(row["matches"] for row in rows) and not unmapped,
+    }
 
 
 ACCT_REVALUATION_SURPLUS = "3210"
@@ -2985,13 +3391,21 @@ def _historical_unit_value(asset, component, event_date):
     """
     cost, salvage = _unit_cost_and_salvage(asset, component)
     cost = Decimal(str(cost))
-    for adj in asset.adjustments.filter(
-        component=component,
-        kind=AssetAdjustment.Kind.REVALUATION,
-        event_date__gt=event_date,
-    ):
+    adjustments = list(asset.adjustments.filter(component=component).prefetch_related("reversals"))
+    for adj in adjustments:
+        if adj.kind != AssetAdjustment.Kind.REVALUATION:
+            continue
         delta = _q(adj.amount) if _is_revaluation_up(adj) else -_q(adj.amount)
-        cost -= delta
+        # التكلفة الحالية تحمل أثر التعديل ما لم يُعكس بمستند عكس مرحّل.
+        # والقيمة التاريخية تحمله فقط في الفترة التي كان ساريًا فيها
+        # (من تاريخه حتى تاريخ عكسه) — الفرق بين الحالتين يُعدَّل هنا.
+        reversed_on = _posted_reversal_date(adj)
+        in_effect_at_date = adj.event_date <= event_date and (reversed_on is None or reversed_on > event_date)
+        in_current_cost = reversed_on is None
+        if in_effect_at_date and not in_current_cost:
+            cost += delta
+        elif not in_effect_at_date and in_current_cost:
+            cost -= delta
     if component is None:
         # الرسملة الإضافية تُضاف للجزء الأساسي دائمًا (انظر
         # _apply_register_cost_delta) فلا تمس تكلفة المكونات.
@@ -3005,14 +3419,14 @@ def _historical_unit_value(asset, component, event_date):
         ).aggregate(total=Sum("amount"))["total"]
         or ZERO
     )
-    accumulated += (
-        asset.adjustments.filter(
-            component=component,
-            kind=AssetAdjustment.Kind.IMPAIRMENT,
-            event_date__lte=event_date,
-        ).aggregate(total=Sum("amount"))["total"]
-        or ZERO
-    )
+    for adj in adjustments:
+        if adj.kind != AssetAdjustment.Kind.IMPAIRMENT or adj.event_date > event_date:
+            continue
+        reversed_on = _posted_reversal_date(adj)
+        # انخفاض قيمة عُكس قبل هذا التاريخ لم يبق منه أثر في المجمع.
+        if reversed_on is not None and reversed_on <= event_date:
+            continue
+        accumulated += _q(adj.amount)
     accumulated -= (
         asset.impairment_reversals.filter(
             component=component,
@@ -3028,6 +3442,10 @@ def _historical_unit_value(asset, component, event_date):
 def _check_adjustment_date(asset, component, event_date, label):
     """رفض ما يكسر التسلسل فعلًا فقط: قبل الاقتناء/بداية إهلاك
     الوحدة، أو على/بعد استبعادها. ما عدا ذلك يُحسب تاريخيًا."""
+    # AST-3: لا حدث قيمة بتاريخ مستقبلي — اضمحلال أو إعادة تقييم مؤرخة في
+    # المستقبل كانت تُخصم/تُضاف في أرصدة اليوم قبل حدوثها.
+    if event_date > clock_today():
+        raise ValueError(f"تاريخ {label} ({event_date}) في المستقبل — لا يُسجَّل حدث قيمة بتاريخ لم يأت بعد.")
     start = asset.depreciation_start_date
     if component is not None and component.depreciation_start_date:
         start = component.depreciation_start_date
@@ -3119,11 +3537,20 @@ def _recalculate_later_depreciation(asset, component, event_date, user=None):
                     {"account": asset.accumulated_depreciation_account, "debit": -delta, "credit": ZERO},
                     {"account": asset.depreciation_expense_account, "debit": ZERO, "credit": -delta},
                 ]
+            # فترة القسط قد تكون أُقفلت بعد ترحيله: التصحيح يُرحَّل في أول
+            # يوم مفتوح (نفس قاعدة عكس الفاتورة المجمعة وعكس الاستحقاقات)
+            # بدل أن يفشل العكس كله ويبقى المستند بلا مسار تصحيح.
+            correction_date = first_open_entry_date(asset.company, row.period_date)
             post_journal(
                 company=asset.company,
-                entry_date=row.period_date,
+                entry_date=correction_date,
                 description=(
                     f"تصحيح إهلاك الأصل {asset.name_ar} عن فترة {row.period_date} بعد تعديل قيمة بتاريخ {event_date}"
+                    + (
+                        ""
+                        if correction_date == row.period_date
+                        else f" — رُحّل في {correction_date} لأن فترة القسط مقفلة"
+                    )
                 ),
                 lines=lines,
                 source_type="asset_depreciation_correction",
@@ -3137,6 +3564,26 @@ def _recalculate_later_depreciation(asset, component, event_date, user=None):
             row.amount = correct
             row.save(update_fields=["amount"])
         previous = row
+
+
+def _assert_value_unit_exists(asset: Asset, component, label: str):
+    """وحدة أساسية صفرية مع مكوّنات نشطة ليست وحدة قيمة.
+
+    أصل مكوّناته كاملًا (base_cost صفر): حدث قيمة بلا اختيار مكوّن كان
+    يقع على «الجزء الأساسي» الوهمي — الاضمحلال يُرفض بقيمة دفترية صفر،
+    وإعادة التقييم إلى قيمة الأصل تخلق أساسيًا جديدًا فوق المكوّنات
+    فتتضاعف التكلفة (300,000 مكوّنات + تقييم 330,000 = 630,000).
+    الحل اختيار المكوّن نفسه، لا حدث على وحدة لا تكلفة لها.
+    """
+    if component is not None:
+        return
+    if Decimal(str(asset.base_cost or 0)) > 0:
+        return
+    if asset.components.filter(status=AssetComponent.Status.ACTIVE).exists():
+        raise ValueError(
+            f"تكلفة هذا الأصل موزعة كلها على مكوّناته والجزء الأساسي صفر — "
+            f"اختر المكوّن المقصود بـ{label} بدل الجزء الأساسي."
+        )
 
 
 @transaction.atomic
@@ -3160,6 +3607,7 @@ def record_impairment(asset: Asset, amount, event_date, user=None, component=Non
             raise ValueError("المكوّن لا يتبع هذا الأصل.")
         if component.status != AssetComponent.Status.ACTIVE:
             raise ValueError("المكوّن غير نشط (مستبعد أو مستبدَل) — لا انخفاض قيمة على وحدة خارج السجل.")
+    _assert_value_unit_exists(asset, component, "انخفاض القيمة")
     _check_adjustment_date(asset, component, event_date, "انخفاض القيمة")
     _check_no_later_value_events(asset, component, event_date, "انخفاض القيمة")
     _cost, _salv, _acc, historical_nbv = _historical_unit_value(asset, component, event_date)
@@ -3239,6 +3687,7 @@ def record_revaluation(
             raise ValueError("المكوّن لا يتبع هذا الأصل.")
         if component.status != AssetComponent.Status.ACTIVE:
             raise ValueError("المكوّن غير نشط (مستبعد أو مستبدَل) — لا إعادة تقييم على وحدة خارج السجل.")
+    _assert_value_unit_exists(asset, component, "إعادة التقييم")
     _check_adjustment_date(asset, component, event_date, "إعادة التقييم")
     _check_no_later_value_events(asset, component, event_date, "إعادة التقييم")
     cost, salvage, _acc, historical_nbv = _historical_unit_value(asset, component, event_date)
@@ -3482,6 +3931,7 @@ def _validate_impairment_reversal_unit(asset: Asset, component, event_date):
             raise ValueError("المكوّن لا يتبع هذا الأصل.")
         if component.status != AssetComponent.Status.ACTIVE:
             raise ValueError("المكوّن غير نشط.")
+    _assert_value_unit_exists(asset, component, "عكس الاضمحلال")
     if asset.adjustments.filter(component=component, kind=AssetAdjustment.Kind.REVALUATION).exists():
         # أصل معاد تقييمه: عكس اضمحلاله يُعالج عبر احتياطي إعادة
         # التقييم لا دخلًا — خارج نطاق هذا المستند، ولا يُرحَّل خطأً.
@@ -3691,7 +4141,7 @@ def reverse_impairment_reversal(
         id__gt=reversal.pk,
     ).exists():
         raise ValueError("يوجد عكس اضمحلال أحدث مرحّل — ألغه أولًا.")
-    reversal_date = _as_date(reversal_date, "تاريخ الإلغاء") if reversal_date else timezone.localdate()
+    reversal_date = _as_date(reversal_date, "تاريخ الإلغاء") if reversal_date else clock_today()
     if reversal_date < reversal.event_date:
         raise ValueError("تاريخ إلغاء العكس يسبق تاريخ العكس نفسه.")
     entry = reverse_journal(reversal.journal_entry, created_by=user, entry_date=reversal_date)
@@ -3810,7 +4260,11 @@ def create_asset_movement(
         raise ValueError("لا يمكن نقل أصل مستبعد.")
     if asset.movements.filter(status=AssetMovement.Status.OPEN).exists():
         raise ValueError("للأصل نقل مفتوح بالفعل — أكمله أو ألغه أولًا.")
-    movement_date = _as_date(movement_date or timezone.localdate(), "تاريخ النقل")
+    movement_date = _as_date(movement_date or clock_today(), "تاريخ النقل")
+    # AST-3: نقل بتاريخ مستقبلي كان يفتح حركة تُكمل اليوم وتغيّر فرع الأصل
+    # وأرصدة الفروع قبل وقوع النقل. تاريخ النقل لا يتجاوز اليوم.
+    if movement_date > clock_today():
+        raise ValueError(f"تاريخ النقل ({movement_date}) في المستقبل — لا يُسجَّل نقل بتاريخ لم يأت بعد.")
     if to_branch is not None and to_branch.company_id != company.id:
         raise ValueError("فرع الوجهة لا يتبع الشركة.")
     if to_employee is not None and to_employee.company_id != company.id:
@@ -3864,11 +4318,66 @@ def to_branch_id_or_none(branch):
 
 
 @transaction.atomic
+@transaction.atomic
+def _post_asset_branch_transfer(asset, from_branch, to_branch, movement, user):
+    """قيد نقل الأصل بين فرعين — بلا هذا القيد يبقى الأصل في ميزانية الفرع القديم.
+
+    التكلفة والمجمع ينتقلان معًا (لا التكلفة وحدها) حتى يبقى صافي الأصل
+    صحيحًا في الفرعين، والطرف المقابل «جاري بين الفروع» (1900) كما في
+    تحويل المخازن بين الفروع (A10): بلا هذا الحساب يفقد الفرع المرسل أصلًا
+    بلا مقابل ويكتسبه المستلم بلا مقابل، فتختل ميزانية الفرعين.
+    """
+    from accounting.services import get_or_create_account, post_journal
+
+    cost = _q(Decimal(str(asset.original_cost)))
+    accumulated = _q(Decimal(str(asset.accumulated_as_of(movement.movement_date))))
+    if cost <= 0:
+        return None
+    net = _q(cost - accumulated)
+    clearing = get_or_create_account(asset.company, "1900")
+    lines = [
+        # التكلفة تنتقل: مدين الفرع الجديد، دائن الفرع القديم.
+        {"account": asset.asset_account, "branch": to_branch, "debit": cost, "credit": ZERO},
+        {"account": asset.asset_account, "branch": from_branch, "debit": ZERO, "credit": cost},
+        # المجمع ينتقل معها: دائن الجديد، مدين القديم.
+        {
+            "account": asset.accumulated_depreciation_account,
+            "branch": to_branch,
+            "debit": ZERO,
+            "credit": accumulated,
+        },
+        {
+            "account": asset.accumulated_depreciation_account,
+            "branch": from_branch,
+            "debit": accumulated,
+            "credit": ZERO,
+        },
+        # جاري بين الفروع بصافي القيمة الدفترية: يوازن كل فرع على حدة.
+        {"account": clearing, "branch": to_branch, "debit": ZERO, "credit": net},
+        {"account": clearing, "branch": from_branch, "debit": net, "credit": ZERO},
+    ]
+    return post_journal(
+        company=asset.company,
+        entry_date=movement.movement_date,
+        description=f"نقل أصل بين فرعين: {asset.name_ar} ({movement.document_number})",
+        source_type="asset_branch_transfer",
+        source_id=str(movement.pk),
+        created_by=user,
+        lines=lines,
+    )
+
+
+@transaction.atomic
 def complete_asset_movement(movement, user=None, branch=None):
     """إكمال النقل: يطبّق الوجهة على الأصل (فرع/أمين/موقع) ويغلق النقل.
 
     يعيد فحص الاستبعاد لحظة الإكمال — أصل استُبعد بعد فتح النقل لا يُنقل.
     الحقول المرسَلة فقط تُطبَّق؛ ما لم يُرسَل يبقى كما هو.
+
+    ذرّية: كان الحفظ على الأصل يسبق قيد التحويل بلا معاملة، ففشل القيد
+    (فترة مقفلة، حساب ناقص) يترك أصلًا متنقلًا في السجل والدفتر على الفرع
+    القديم — سجل يخالف الدفتر بلا مستند يفسّره. الآن كلاهما في معاملة
+    واحدة: إما ينقل الاثنين أو لا يتحرك شيء.
     """
     from django.utils import timezone
 
@@ -3882,6 +4391,28 @@ def complete_asset_movement(movement, user=None, branch=None):
         raise ValueError("نقل الأصل يخص فرعًا آخر خارج نطاقك.")
     if asset.status == Asset.Status.DISPOSED:
         raise ValueError("لا يمكن إكمال نقل أصل استُبعد.")
+    # أصول-4: نقل مؤرخ فبراير يُكمل أبريل بعد قسطي إهلاك على الفرع
+    # القديم — قيد النقل مؤرخ بتاريخ النقل والمجمع المنقول حتى فبراير،
+    # فيختلف مجمع الفرعين عن السجل بقسطين. الإكمال المؤرخ قبل أقساط
+    # مرحّلة لاحقة مرفوض: ألغِ النقل وأنشئ نقلًا بتاريخ بعد آخر قسط،
+    # فينتقل المجمع كاملًا بتاريخه الصحيح.
+    if movement.to_branch_id and movement.to_branch_id != asset.branch_id:
+        later_depreciation = (
+            asset.depreciations.filter(
+                period_date__gt=movement.movement_date,
+                journal_entry__status="POSTED",
+            )
+            .order_by("period_date")
+            .first()
+        )
+        if later_depreciation is not None:
+            raise ValueError(
+                f"يوجد قسط إهلاك مرحّل بتاريخ {later_depreciation.period_date} بعد تاريخ النقل "
+                f"({movement.movement_date}) على الفرع الحالي — إكمال النقل بتاريخه القديم ينقل "
+                "المجمع حتى تاريخ النقل فقط فيختلف مجمع الفرعين عن السجل. "
+                "ألغِ هذا النقل وأنشئ نقلًا جديدًا بتاريخ بعد آخر قسط إهلاك مرحّل."
+            )
+    previous_branch = asset.branch
     if movement.to_branch is not None:
         asset.branch = movement.to_branch
     if movement.to_employee is not None:
@@ -3891,6 +4422,10 @@ def complete_asset_movement(movement, user=None, branch=None):
     if movement.to_location:
         asset.location = movement.to_location
     asset.save(update_fields=["branch", "custodian", "location"])
+    # نقل بين فرعين يحرّك رصيد الأصل في الدفتر لا في السجل وحده: بلا قيد
+    # يبقى 1400/1410 على الفرع القديم فتظهر ميزانية كل فرع خطأ (AST-4).
+    if movement.to_branch_id and movement.to_branch_id != previous_branch.pk and asset.is_acquired:
+        _post_asset_branch_transfer(asset, previous_branch, movement.to_branch, movement, user)
     movement.status = AssetMovement.Status.COMPLETED
     movement.completed_at = timezone.now()
     movement.save(update_fields=["status", "completed_at"])
@@ -3902,6 +4437,65 @@ def complete_asset_movement(movement, user=None, branch=None):
         object_id=asset.pk,
         label=f"إكمال نقل {asset.code} ({movement.document_number})",
         details={"branch": asset.branch_id, "custodian": asset.custodian, "location": asset.location},
+    )
+    return movement
+
+
+@transaction.atomic
+def reverse_asset_movement(movement, user=None, branch=None, reason=""):
+    """عكس نقل مكتمل: يعيد الأصل إلى لقطة ما قبل النقل ويعلّم المستند معكوسًا.
+
+    النقل المكتمل كان نهائيًا: لا عكس له، والإلغاء للمفتوح فقط، فتصحيح نقل
+    أُكمل بالخطأ يحتاج تعديل الأصل يدويًا بلا مستند يشرحه. العكس هنا مستند
+    قائم (حالة REVERSED) يعيد الفرع والأمين والموقع من لقطة المستند نفسه،
+    ويرفض إن كان هناك نقل مكتمل أحدث (عكس الأقدم كان سيدهس حالة أحدث منه).
+    """
+    movement = AssetMovement.objects.select_for_update().get(pk=movement.pk)
+    _assert_branch_scope(movement.asset.branch, branch, "نقل الأصل")
+    if movement.status != AssetMovement.Status.COMPLETED:
+        raise ValueError("لا يمكن عكس نقل غير مكتمل — المفتوح يُلغى، والملغى لا شيء يعكسه.")
+    if movement.from_branch_id is None:
+        # بلا لقطة فرع مصدر لا يوجد ما يُستعاد: المستند كان سيُعلَّم معكوسًا
+        # والأصل يبقى على فرع الوجهة — حالة متضاربة أسوأ من الرفض.
+        raise ValueError("لقطة النقل بلا فرع مصدر — راجع المستند.")
+    asset = Asset.objects.select_for_update().get(pk=movement.asset_id)
+    if asset.status == Asset.Status.DISPOSED:
+        raise ValueError("لا يمكن عكس نقل أصل استُبعد — راجع سجل الأصل.")
+    later = (
+        AssetMovement.objects.filter(asset=asset, status=AssetMovement.Status.COMPLETED)
+        .exclude(pk=movement.pk)
+        .filter(
+            Q(movement_date__gt=movement.movement_date) | Q(movement_date=movement.movement_date, pk__gt=movement.pk)
+        )
+        .exists()
+    )
+    if later:
+        raise ValueError("يوجد نقل مكتمل بعد هذا النقل — اعكس الأحدث أولًا.")
+    # اللقطة تُعاد كما كانت: الفرع المصدر إن وُجد، والأمين المصدر (أو اسم
+    # الموظف المصدر)، والموقع المصدر. الفارغ يعني أنه كان فارغًا.
+    if movement.from_branch_id is not None:
+        asset.branch_id = movement.from_branch_id
+    asset.custodian = movement.from_custodian or (
+        movement.from_employee.full_name_ar if movement.from_employee_id else ""
+    )
+    asset.location = movement.from_location
+    asset.save(update_fields=["branch", "custodian", "location"])
+    movement.status = AssetMovement.Status.REVERSED
+    movement.reversed_at = timezone.now()
+    movement.save(update_fields=["status", "reversed_at"])
+    log_action(
+        user=user,
+        company=movement.company,
+        action="reverse",
+        resource_type="asset",
+        object_id=asset.pk,
+        label=f"عكس نقل {asset.code} ({movement.document_number})",
+        details={
+            "reason": reason or "",
+            "branch": asset.branch_id,
+            "custodian": asset.custodian,
+            "location": asset.location,
+        },
     )
     return movement
 
@@ -4553,13 +5147,17 @@ def collect_insurance_claim(
         treasury_transaction=txn,
         created_by=user,
     )
+    # أول تحصيل على المطالبة يلتقط حالتها الحالية كلقطة: هي الحالة التي
+    # تُستعاد عند عكس التحصيل. لا تُستنتج الحالة من المبلغ في أي اتجاه.
+    if claim.collected_amount == 0:
+        claim.status_before_collection = claim.status
     claim.collected_amount = _q(claim.collected_amount + amount)
     claim.status = (
         AssetInsuranceClaim.Status.COLLECTED
         if claim.outstanding_amount == 0
         else AssetInsuranceClaim.Status.PARTIALLY_COLLECTED
     )
-    claim.save(update_fields=["collected_amount", "status", "updated_at"])
+    claim.save(update_fields=["collected_amount", "status", "status_before_collection", "updated_at"])
     log_action(
         user=user,
         company=asset.company,
@@ -4573,7 +5171,7 @@ def collect_insurance_claim(
 
 
 @transaction.atomic
-def reverse_insurance_collection(collection, user=None, branch=None) -> AssetInsuranceCollection:
+def reverse_insurance_collection(collection, user=None, branch=None, entry_date=None) -> AssetInsuranceCollection:
     """عكس تحصيل خاطئ: قيد عكسي يرد الخزينة والذمة، والمطالبة
     ينقص محصلها وتعود حالتها (معتمدة/جزئية) — المزامنة في
     `accounting.reverse_journal` حتى يعمل العكس من المحاسبة العامة
@@ -4583,7 +5181,7 @@ def reverse_insurance_collection(collection, user=None, branch=None) -> AssetIns
     collection = AssetInsuranceCollection.objects.select_for_update().get(pk=collection.pk)
     if collection.is_reversed:
         raise ValueError("هذا التحصيل معكوس بالفعل.")
-    reverse_journal(collection.journal_entry, created_by=user)
+    reverse_journal(collection.journal_entry, created_by=user, entry_date=entry_date)
     collection.refresh_from_db()
     log_action(
         user=user,
@@ -4598,7 +5196,7 @@ def reverse_insurance_collection(collection, user=None, branch=None) -> AssetIns
 
 
 @transaction.atomic
-def reverse_insurance_approval(claim, user=None, branch=None) -> AssetInsuranceClaim:
+def reverse_insurance_approval(claim, user=None, branch=None, entry_date=None) -> AssetInsuranceClaim:
     """عكس اعتماد المطالبة: قيد عكسي يلغي الذمة والإيراد وتعود
     المطالبة مقدمة (يمكن إعادة اعتمادها بمبلغ مصحح). يشترط ألا
     يوجد تحصيل قائم — اعكس التحصيلات أولًا. العكس المكرر مرفوض
@@ -4617,7 +5215,7 @@ def reverse_insurance_approval(claim, user=None, branch=None) -> AssetInsuranceC
         raise ValueError("لا قيد استحقاق على هذه المطالبة.")
     if claim.collections.filter(reversal_journal__isnull=True).exists():
         raise ValueError("يوجد تحصيل قائم — اعكس التحصيلات أولًا ثم اعكس الاعتماد.")
-    reverse_journal(claim.entitlement_journal, created_by=user)
+    reverse_journal(claim.entitlement_journal, created_by=user, entry_date=entry_date)
     claim.refresh_from_db()
     if settled:
         # مزامنة عكس الاستحقاق تعيد الحالة إلى «مقدمة»؛ التسوية الملغاة
@@ -4634,3 +5232,126 @@ def reverse_insurance_approval(claim, user=None, branch=None) -> AssetInsuranceC
         details={"approved": str(claim.approved_amount)},
     )
     return claim
+
+
+@transaction.atomic
+def reverse_asset_adjustment(adjustment, *, user=None, reason="", event_date=None):
+    """عكس تعديل قيمة أصل (إعادة تقييم أو اضمحلال) بمستند عكس مرحّل.
+
+    التعديل كان نهائيًا: لا سبيل لعكس إعادة تقييم خاطئة أو اضمحلال مسجّل
+    بالخطأ إلا بقيد يدوي خارج المستندات. هذا المسار ينشئ **مستند عكس**
+    بسبب مكتوب وقيد عكسي مربوط عبر `reverse_journal`، ولا يحذف التعديل
+    ولا يعدّله في مكانه.
+
+    - السبب إلزامي (سجل تدقيق).
+    - العكس **كامل** ولا يتكرر: تعديل معكوس مرة لا يُعكس ثانية.
+    - تاريخ العكس لا يسبق تاريخ التعديل.
+    """
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("سبب عكس التعديل مطلوب — يُسجَّل في سجل التدقيق.")
+    # component قابل للفراغ: select_related عليه مع select_for_update يبني outer join
+    # وPostgreSQL يرفض القفل على جانبه الأيمن (NotSupportedError).
+    adjustment = AssetAdjustment.objects.select_for_update().select_related("asset").get(pk=adjustment.pk)
+    if adjustment.journal_entry_id is None:
+        raise ValueError("التعديل بلا قيد — لا شيء يُعكس.")
+    # الأصل المستبعد أو الملغى لا يُعدَّل: قيوده أُقفلت بالاستبعاد، وعكس
+    # تعديله بعد ذلك يحرّك حسابات أصل خارج الدفاتر.
+    if adjustment.asset.status != Asset.Status.ACTIVE:
+        raise ValueError(
+            f"الأصل {adjustment.asset.code} حالته {adjustment.asset.get_status_display()} — "
+            "لا يُعكس تعديله قبل معالجة حالة الأصل."
+        )
+    if adjustment.reversals.filter(status=AssetAdjustmentReversal.Status.POSTED).exists():
+        raise ValueError("هذا التعديل معكوس بالفعل — لا يُعكس مرتين.")
+    if event_date is None:
+        event_date = clock_today()
+    elif isinstance(event_date, str):
+        parsed = dateparse.parse_date(event_date)
+        if parsed is None:
+            raise ValueError(f"تاريخ العكس غير صحيح: {event_date} — استخدم YYYY-MM-DD.")
+        event_date = parsed
+    if event_date < adjustment.event_date:
+        raise ValueError(f"تاريخ العكس ({event_date}) يسبق تاريخ التعديل ({adjustment.event_date}).")
+    # إعادة التقييم تعدّل تكلفة الوحدة (_apply_cost_change)؛ عكس القيد وحده
+    # كان يردّ الأستاذ ويترك السجل على التكلفة المعدّلة، فتُحسب الإهلاكات
+    # اللاحقة على أساس لا وجود له في الدفاتر ويبقى سجل الأصل مخالفًا للأستاذ.
+    cost_delta = ZERO
+    if adjustment.kind == AssetAdjustment.Kind.REVALUATION:
+        cost_delta = adjustment.amount if _is_revaluation_up(adjustment) else -adjustment.amount
+    reversal_entry = reverse_journal(
+        adjustment.journal_entry,
+        created_by=user,
+        entry_date=event_date,
+        _document_reversal=True,
+    )
+    reversal = AssetAdjustmentReversal.objects.create(
+        adjustment=adjustment,
+        asset=adjustment.asset,
+        component=adjustment.component,
+        status=AssetAdjustmentReversal.Status.POSTED,
+        event_date=event_date,
+        amount=adjustment.amount,
+        reason=reason[:255],
+        journal_entry=reversal_entry,
+        created_by=user,
+    )
+    if cost_delta:
+        # العكس يعيد التكلفة كما كانت ثم يعيد حساب الأقساط اللاحقة على
+        # الأساس الأصلي (بقيود تصحيح مؤرخة عند كل قسط).
+        _apply_cost_change(adjustment.asset, adjustment.component, -cost_delta)
+        _recalculate_later_depreciation(adjustment.asset, adjustment.component, event_date, user=user)
+    log_action(
+        user=user,
+        company=adjustment.asset.company,
+        action="reverse",
+        resource_type="asset_adjustment",
+        object_id=adjustment.pk,
+        label=f"{adjustment.asset.code} — {adjustment.get_kind_display()} {adjustment.amount}",
+        details={
+            "reason": reason,
+            "event_date": str(event_date),
+            "reversal_entry": reversal_entry.number,
+            "reversal_id": reversal.pk,
+        },
+    )
+    return reversal
+
+
+@transaction.atomic
+def reverse_adjustment_reversal(reversal, *, user=None, reason="", event_date=None):
+    """إلغاء مستند عكس تعديل: يعكس قيد العكس فيعود أثر التعديل الأصلي."""
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("سبب إلغاء العكس مطلوب — يُسجَّل في سجل التدقيق.")
+    reversal = AssetAdjustmentReversal.objects.select_for_update().select_related("asset").get(pk=reversal.pk)
+    if reversal.status != AssetAdjustmentReversal.Status.POSTED:
+        raise ValueError("مستند العكس ملغى بالفعل.")
+    if event_date is None:
+        event_date = clock_today()
+    elif isinstance(event_date, str):
+        parsed = dateparse.parse_date(event_date)
+        if parsed is None:
+            raise ValueError(f"تاريخ الإلغاء غير صحيح: {event_date} — استخدم YYYY-MM-DD.")
+        event_date = parsed
+    undo_entry = reverse_journal(reversal.journal_entry, created_by=user, entry_date=event_date)
+    reversal.status = AssetAdjustmentReversal.Status.REVERSED
+    reversal.reversal_journal = undo_entry
+    reversal.save(update_fields=["status", "reversal_journal"])
+    if reversal.adjustment.kind == AssetAdjustment.Kind.REVALUATION:
+        # إلغاء العكس يعيد أثر إعادة التقييم كاملًا: القيد وتكلفة السجل معًا.
+        cost_delta = (
+            reversal.adjustment.amount if _is_revaluation_up(reversal.adjustment) else -reversal.adjustment.amount
+        )
+        _apply_cost_change(reversal.asset, reversal.component, cost_delta)
+        _recalculate_later_depreciation(reversal.asset, reversal.component, event_date, user=user)
+    log_action(
+        user=user,
+        company=reversal.asset.company,
+        action="reverse",
+        resource_type="asset_adjustment_reversal",
+        object_id=reversal.pk,
+        label=f"{reversal.asset.code} — إلغاء عكس {reversal.adjustment.get_kind_display()}",
+        details={"reason": reason, "event_date": str(event_date), "undo_entry": undo_entry.number},
+    )
+    return reversal

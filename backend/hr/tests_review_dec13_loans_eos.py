@@ -21,6 +21,7 @@ from treasury.models import TreasuryTransaction
 
 JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
 FEB_2027 = (datetime.date(2027, 2, 1), datetime.date(2027, 2, 28))
+MAR_2027 = (datetime.date(2027, 3, 1), datetime.date(2027, 3, 31))
 
 
 @override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
@@ -152,6 +153,7 @@ class LoanInstallmentDoubleCycleTests(_Base):
 
         jan = self._run_cycle_to(self._cycle(period=JAN_2027, payment="2027-02-05"), "calculated")
         feb = self._run_cycle_to(self._cycle(period=FEB_2027, payment="2027-03-05"), "calculated")
+        mar = self._run_cycle_to(self._cycle(period=MAR_2027, payment="2027-04-05"), "calculated")
 
         def loan_lines(cycle):
             return [
@@ -161,16 +163,18 @@ class LoanInstallmentDoubleCycleTests(_Base):
                 if line.code_snapshot.startswith("LOAN-")
             ]
 
-        jan_lines = loan_lines(jan)
+        # أول قسط بعد شهر من الصرف (بند 18/12 M-050): لا خصم في شهر الصرف.
+        self.assertEqual(loan_lines(jan), [])
         feb_lines = loan_lines(feb)
-        self.assertEqual(len(jan_lines), 1)
-        self.assertEqual(jan_lines[0].amount, Decimal("1000.00"))
-        # الدورة الثانية تخصم قسط فبراير وحده، لا قسط يناير المحجوز لدورته.
         self.assertEqual(len(feb_lines), 1, [line.code_snapshot for line in feb_lines])
         self.assertEqual(feb_lines[0].amount, Decimal("1000.00"))
+        # الدورة التالية تخصم قسطها وحده، لا قسط فبراير المحجوز لدورته.
+        mar_lines = loan_lines(mar)
+        self.assertEqual(len(mar_lines), 1, [line.code_snapshot for line in mar_lines])
+        self.assertEqual(mar_lines[0].amount, Decimal("1000.00"))
         self.assertNotEqual(
+            mar_lines[0].calculation_snapshot.get("installment_id"),
             feb_lines[0].calculation_snapshot.get("installment_id"),
-            jan_lines[0].calculation_snapshot.get("installment_id"),
         )
 
     def test_posting_both_cycles_keeps_receivable_equal_to_outstanding(self):
@@ -181,8 +185,10 @@ class LoanInstallmentDoubleCycleTests(_Base):
             loan, self.cash, actor=self.user, confirm_negative_treasury=True, disbursement_date=loan.issue_date
         )
 
-        self._run_cycle_to(self._cycle(period=JAN_2027, payment="2027-02-05"), "posted")
+        # السلفة صُرفت 2027-01-02، وأول قسط يستحق بعد شهر (M-050) = 2027-02-02،
+        # فالدورتان اللتان تحملان قسطًا هما فبراير ومارس (يناير بلا قسط).
         self._run_cycle_to(self._cycle(period=FEB_2027, payment="2027-03-05"), "posted")
+        self._run_cycle_to(self._cycle(period=MAR_2027, payment="2027-04-05"), "posted")
         loan.refresh_from_db()
         # قسط واحد لكل دورة: 3,000 − 1,000 − 1,000 = 1,000 على 1150،
         # والرصيد المستحق على السلفة نفس المبلغ بعد الصرف.

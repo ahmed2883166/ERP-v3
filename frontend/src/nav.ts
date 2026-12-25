@@ -10,6 +10,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/me",
   "/modules",
   "/retail/products",
+  "/retail/units",
   "/retail/invoices",
   "/retail/pos",
   "/retail/stock",
@@ -54,17 +55,27 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/cash-flow-indirect",
   "/reports/equity-statement",
   "/reports/ratios",
+  "/reports/working-capital",
+  "/reports/period-comparison",
   "/reports/payroll-tax",
   "/reports/social-insurance",
   "/reports/sales-tax",
   "/reports/general-ledger",
   "/reports/partner-statement",
+  "/reports/partners-movements",
+  "/reports/patient-statement",
   "/reports/analytical-expenses",
   "/reports/fx-reclass-review",
   "/reports/purchase-price-variance",
   "/reports/top-suppliers",
   "/reports/stock-ledger",
+  "/reports/dead-stock",
+  "/reports/inventory-turnover",
   "/reports/subcontractor-payables",
+  "/reports/project-profitability",
+  "/reports/subcontractor-statement",
+  "/reports/service-contract-profitability",
+  "/reports/owner-profitability",
   "/cost-centers",
   "/accounting/accounts",
   "/accounting/account-mapping",
@@ -104,6 +115,8 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/job-grades",
   "/hr/job-positions",
   "/hr/leave-policy",
+  "/hr/leave-provision",
+  "/hr/eos-provision",
   "/hr/attendance",
   "/hr/leave",
   "/hr/payroll",
@@ -114,20 +127,26 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/payslips",
   "/hr/rules",
   "/hr/settlements",
+  "/hr/insurance-settlements",
   "/hr/loans",
   "/hr/recruitment",
+  "/hr/disciplinary",
+  "/hr/deduction-rules",
   "/hr/salary-increases",
   "/hr/end-of-service",
+  "/hr/bonus-types",
   "/hr/bonus-runs",
   "/hr/business-trips",
   "/hr/annual-ledger",
   "/treasury",
+  "/treasury/daily-closing",
   "/reconciliation",
   "/cheques",
   "/alerts",
   "/custody",
   "/accruals",
   "/prepaid",
+  "/prepaid/scenarios",
   "/import-export",
   "/partners",
   "/services/contracts",
@@ -141,6 +160,8 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/foreigntrade/lcs",
   "/foreigntrade/lcs/new",
   "/foreigntrade/customs",
+  "/foreigntrade/lc-margins",
+  "/foreigntrade/cost-payments",
   "/foreigntrade/profitability",
   "/logistics/owner-settlements",
   "/logistics/claims",
@@ -157,12 +178,18 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/cartrade/sales",
   "/cartrade/expenses",
   "/cartrade/reservations",
+  "/cartrade/installments",
+  "/cartrade/trade-ins",
   "/cartrade/profitability",
   "/medical/patients",
   "/medical/appointments",
   "/medical/visits",
   "/medical/invoices",
   "/medical/claims",
+  "/medical/packages",
+  "/medical/patient-packages",
+  "/medical/patient-advances",
+  "/medical/claims-provisions",
   "/contracting/projects",
   "/contracting/contracts",
   "/contracting/boq",
@@ -175,6 +202,8 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/contracting/billings/adjustments",
   "/contracting/material-issues",
   "/contracting/material-issue-returns",
+  "/contracting/material-losses",
+  "/contracting/resource-costs",
   "/contracting/expenses",
   "/contracting/cost-report",
   "/restaurant/menu-items",
@@ -260,6 +289,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
           (m.module === "retail" &&
             [
               "/retail/products",
+              "/retail/units",
               "/retail/invoices",
               "/retail/quotations",
               "/retail/orders",
@@ -309,6 +339,8 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/retail/nrv-assessments",
             "/reports/stock",
             "/reports/stock-ledger",
+            "/reports/dead-stock",
+            "/reports/inventory-turnover",
             "/reports/batch-reconciliation",
           ].includes(m.path),
       },
@@ -351,7 +383,6 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         test: (m) =>
           m.module === "tax" ||
           [
-            "/reports/payroll-tax",
             "/reports/sales-tax",
             // تكاملات الضرائب (الفاتورة الإلكترونية والزكاة) تحت قسم الضرائب.
             "/integrations/e-invoice",
@@ -382,46 +413,99 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     key: "hr",
     label: "الموارد البشرية",
     icon: "users",
-    test: (m) => m.module === "hr" || m.path === "/reports/social-insurance",
+    // تقريرا التأمينات وضريبة المرتبات يتبعان الموارد البشرية: بياناتهما
+    // من المرتبات نفسها، لا من ضريبة المبيعات.
+    test: (m) =>
+      m.module === "hr" ||
+      ["/reports/social-insurance", "/reports/payroll-tax"].includes(m.path),
     children: [
       {
         key: "hr-people",
         // اسم المجموعة الفرعية لا يكرر اسم أول بند تحتها («الموظفون»)
         label: "شؤون الموظفين",
+        test: (m) => ["/hr/employees", "/hr/annual-ledger"].includes(m.path),
+      },
+      {
+        // الإدارات والدرجات والمسميات كانت ثلاثة بنود متفرقة تحت «شؤون
+        // الموظفين»، فصارت مجموعة واحدة باسم «الهيكل التنظيمي». تجميع في
+        // القائمة وحدها: المسارات والصلاحيات كما هي.
+        key: "hr-org",
+        label: "الهيكل التنظيمي",
         test: (m) =>
-          [
-            "/hr/employees",
-            "/hr/departments",
-            "/hr/job-grades",
-            "/hr/job-positions",
-            "/hr/annual-ledger",
-          ].includes(m.path),
+          ["/hr/departments", "/hr/job-grades", "/hr/job-positions"].includes(m.path),
       },
       {
         key: "hr-attendance",
         label: "الحضور والإجازات",
-        test: (m) =>
-          ["/hr/attendance", "/hr/leave", "/hr/leave-policy", "/integrations/fingerprint"].includes(
-            m.path,
-          ),
+        // سياسة الإجازات انتقلت إلى «القواعد»: هي قاعدة حساب لا بند حضور.
+        test: (m) => ["/hr/attendance", "/hr/leave", "/integrations/fingerprint"].includes(m.path),
       },
       {
+        // مجموعة واحدة باسم أحمد: احتساب المرتبات · احتساب المكافآت ·
+        // التقارير (القسائم والزيادات وتسويات نهاية الخدمة). أنواع المكافآت
+        // في «القواعد» مع باقي ما يُبنى عليه الحساب.
         key: "hr-payroll",
-        label: "المرتبات",
+        label: "احتساب المكافآت والمرتبات",
         test: (m) =>
           [
             "/hr/payroll",
+            "/hr/bonus-runs",
             "/hr/payslips",
-            "/hr/rules",
-            "/hr/salary-increases",
             "/hr/end-of-service",
           ].includes(m.path),
       },
       {
+        // «القواعد»: كل ما يُبنى عليه حساب المرتب — قواعد المرتبات والضرائب
+        // والتأمينات، وبنود المرتب وإسنادها، والسلف، وسياسة الإجازات، وأنواع
+        // المكافآت. العلاوات والجزاءات تُضاف هنا لو اتعملت شاشاتها.
+        key: "hr-rules",
+        label: "القواعد",
+        test: (m) =>
+          [
+            "/hr/rules",
+            "/hr/tax-settings",
+            "/hr/insurance",
+            "/hr/payroll-components",
+            "/hr/payroll-components/assign",
+            "/hr/loans",
+            "/hr/leave-policy",
+            // «قواعد الحافز والمكافآت» = شاشة أنواع المكافآت.
+            "/hr/bonus-types",
+            // «العلاوات» = شاشة زيادات الرواتب.
+            "/hr/salary-increases",
+            // الاستقطاعات والجزاءات: قواعدها تُبنى عليها المرتب.
+            "/hr/deduction-rules",
+            "/hr/disciplinary",
+          ].includes(m.path),
+      },
+      {
+        // التسويات والتقريران الماليان للمرتبات: هنا لا في «المرتبات» ولا في
+        // قسم الضرائب.
+        key: "hr-insurance-tax",
+        label: "التأمينات والضرائب",
+        test: (m) =>
+          [
+            "/hr/insurance-settlements",
+            "/hr/settlements",
+            "/reports/social-insurance",
+            "/reports/payroll-tax",
+          ].includes(m.path),
+      },
+      {
+        // مخصصات الإجازات ونهاية الخدمة التزامات مالية لا بنود حضور:
+        // مجموعة مستقلة تحت الموارد البشرية بدل حشرها في «الحضور والإجازات».
+        key: "hr-provisions",
+        label: "المخصصات",
+        test: (m) => ["/hr/leave-provision", "/hr/eos-provision"].includes(m.path),
+      },
+      {
         key: "hr-other",
         // بقية بنود الموارد البشرية وحدها — لا تبتلع بنود مجموعات أخرى.
+        // اليوم: التوظيف ومهمات العمل (بنود منفردة، لا تستاهل مجموعة).
         label: "أخرى",
-        test: (m) => m.module === "hr" || m.path === "/reports/social-insurance",
+        test: (m) =>
+          m.module === "hr" ||
+          ["/reports/social-insurance", "/reports/payroll-tax"].includes(m.path),
       },
     ],
   },
@@ -481,6 +565,20 @@ export interface NavGroup {
   children?: NavGroup[];
   /** true للمجموعات التي تُعرض في الكتلة السفلية بعد الخط الفاصل. */
   bottom?: boolean;
+}
+
+/** كل بنود المجموعات، بما فيها بنود المجموعات الفرعية بأي عمق.
+ *
+ *  بحث Ctrl+K كان يقرأ `group.items` وحدها، وكل الأقسام الكبيرة صارت
+ *  مجموعات فرعية (بنودها في `children`)، فكانت قائمة الشاشات في البحث
+ *  العام تطلع فاضية لأي بند جوه مجموعة فرعية. */
+export function flattenNavItems(groups: NavGroup[]): MenuItem[] {
+  const out: MenuItem[] = [];
+  for (const group of groups) {
+    out.push(...group.items);
+    if (group.children && group.children.length > 0) out.push(...flattenNavItems(group.children));
+  }
+  return out;
 }
 
 /** يجمّع القوائم حسب NAV_GROUP_DEFS؛ لوحة التحكم ("/") خارج المجموعات
@@ -603,7 +701,7 @@ export function isMenuVisible(
   hasPerm: (code: string) => boolean,
 ): boolean {
   if (m.path === "/modules" || m.module === "modules")
-    return hasPerm("core:manage") || hasPerm("modules:view");
+    return hasPerm("core:manage") || hasPerm("modules:view") || hasPerm("modules:manage");
   // صفحة المستخدمين للإدارة فقط (core:manage) — لا تظهر لغير المدير.
   if (m.key === "users") return hasPerm("core:manage");
   if (m.path === "/permissions/roles") return hasPerm("permissions:manage");

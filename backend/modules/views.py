@@ -1,7 +1,8 @@
 """واجهات محرك الموديولات: الأنشطة، الموديولات المتاحة، التفعيل، القوائم.
 
 ملاحظة: لا نضع permission_classes هنا — تُطبَّق الافتراضيات
-(IsAuthenticated + ModulePermission)، والتفعيل يتطلب ("core","manage").
+(IsAuthenticated + ModulePermission). التفعيل والإيقاف يتطلبان
+`modules:manage` (والعرض `modules:view`)، فوق حارسي النطاق والملكية.
 """
 
 from rest_framework import status
@@ -101,7 +102,7 @@ class AvailableModulesView(APIView):
 
 
 class ActivateModuleView(APIView):
-    required_permission = ("core", "manage")
+    required_permission = ("modules", "manage")
     # مسار تفعيل: نطاق الشركة (assert_company_wide_admin) + الملكية (assert_owner).
     owner_only = True
 
@@ -114,7 +115,7 @@ class ActivateModuleView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         # تفعيل/تعطيل موديول يغيّر شاشات الشركة كلها وقواعدها المحاسبية،
-        # فلا يكفيه core:manage من فرع واحد.
+        # فلا تكفيه modules:manage من فرع واحد.
         assert_company_wide_admin(request.user, company, action="تفعيل الموديولات")
         # وقرار ترخيص لا قرار تشغيل: مالك الشركة أو المشرف العام وحده.
         assert_owner(request.user, company, action="تفعيل الموديولات")
@@ -130,7 +131,7 @@ class ActivateModuleView(APIView):
 
 
 class DeactivateModuleView(APIView):
-    required_permission = ("core", "manage")
+    required_permission = ("modules", "manage")
     owner_only = True
 
     def post(self, request):
@@ -142,7 +143,7 @@ class DeactivateModuleView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         # تفعيل/تعطيل موديول يغيّر شاشات الشركة كلها وقواعدها المحاسبية،
-        # فلا يكفيه core:manage من فرع واحد.
+        # فلا تكفيه modules:manage من فرع واحد.
         assert_company_wide_admin(request.user, company, action="تفعيل الموديولات")
         assert_owner(request.user, company, action="إيقاف الموديولات")
         was_active = is_module_active(company, code)
@@ -157,7 +158,7 @@ class DeactivateModuleView(APIView):
 class ActivateActivityView(APIView):
     """تفعيل نشاط كامل: POST {company, activity}"""
 
-    required_permission = ("core", "manage")
+    required_permission = ("modules", "manage")
     owner_only = True
 
     def post(self, request):
@@ -200,7 +201,11 @@ class ActivateActivityView(APIView):
 
 
 class MyMenusView(APIView):
-    """قوائم التنقل للشركة من موديولاتها المفعّلة: GET ?company=<id>"""
+    """قوائم التنقل للمستخدم من موديولات شركته المفعّلة: GET ?company=<id>
+
+    L-015: القائمة تُصفّى على السيرفر بصلاحية الطالب — المستخدم لا يستلم
+    أسماء شاشات لا يملك فتحها، ولا يُعتمد على الواجهة في الإخفاء.
+    """
 
     required_permission = ("core", "view")
 
@@ -208,4 +213,4 @@ class MyMenusView(APIView):
         company = _resolve_company(request)
         if company is None:
             return Response([])
-        return Response(get_company_menus(company))
+        return Response(get_company_menus(company, user=request.user))

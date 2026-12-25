@@ -17,7 +17,7 @@
 
 $script:MinimumPythonVersion   = "3.12"
 $script:PythonInstallerVersion = "3.12.10"   # آخر إصدار 3.12 فيه مثبّت ويندوز رسمي (بعدها إصدارات أمنية بلا مثبّتات)
-$script:MinimumNodeVersion     = "18.0"
+$script:MinimumNodeVersion     = "20.19.0"  # الحد الافتراضي لو الحزمة مفيهاش engines.node (vite 8 يطلب ^20.19.0 || >=22.12.0)
 $script:NodeFallbackVersion    = "v26.15.0"  # يُستخدم لو تعذّر قراءة قائمة إصدارات Node (بلا إنترنت)
 $script:MinimumPostgresMajor   = 19
 
@@ -53,6 +53,64 @@ function Test-VersionAtLeast {
     $need = ConvertTo-ToolkitVersion $Minimum
     if (-not $have -or -not $need) { return $false }
     return ($have -ge $need)
+}
+
+function Get-FrontendNodeRangeFromJson {
+    <# مدى Node المطلوب من نص frontend\package.json (`engines.node`)، أو سلسلة فاضية #>
+    param([string]$Json)
+    if ([string]::IsNullOrWhiteSpace($Json)) { return "" }
+    try {
+        $data = $Json | ConvertFrom-Json
+        if (-not $data) { return "" }
+        if ($data.PSObject.Properties.Name -notcontains "engines") { return "" }
+        if (-not $data.engines) { return "" }
+        if ($data.engines.PSObject.Properties.Name -notcontains "node") { return "" }
+        return ([string]$data.engines.node).Trim()
+    } catch { return "" }
+}
+
+function Get-FrontendNodeMinimum {
+    <#
+      أقل إصدار Node تقبله الواجهة، من `engines.node` في frontend\package.json.
+      ليه: الحد الثابت 18 كان أقدم من اللي الواجهة بتطلبه فعليًا (vite 8:
+      `^20.19.0 || >=22.12.0`)، فالفحص كان يعدّي وجهاز المالك عليه Node 18
+      وبعدها يفشل البناء برسالة عامة مش مفهومة.
+      المدى ممكن يكون مركّبًا (`^20.19.0 || >=22.12.0`): نأخذ أقل رقم فيه لأنه
+      أقل إصدار مقبول. مفيش حقل/mفيش ملف = الحد الافتراضي القديم.
+    #>
+    param([string]$PackageRoot = "", [string]$Range = "")
+    if ([string]::IsNullOrWhiteSpace($Range) -and -not [string]::IsNullOrWhiteSpace($PackageRoot)) {
+        $packageJson = Join-Path (Join-Path $PackageRoot "frontend") "package.json"
+        if (Test-Path -LiteralPath $packageJson -PathType Leaf) {
+            try {
+                $Range = Get-FrontendNodeRangeFromJson -Json (Get-Content -LiteralPath $packageJson -Raw -Encoding UTF8)
+            } catch { $Range = "" }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($Range)) { return $script:MinimumNodeVersion }
+    $best = $null
+    foreach ($match in [regex]::Matches($Range, '\d+(?:\.\d+){0,2}')) {
+        $candidate = ConvertTo-ToolkitVersion $match.Value
+        if (-not $candidate) { continue }
+        if ($null -eq $best -or $candidate -lt $best) { $best = $candidate }
+    }
+    if ($null -eq $best) { return $script:MinimumNodeVersion }
+    return $best.ToString()
+}
+
+function Get-ErpNpmPath {
+    <#
+      مسار npm بنفس ترتيب Get-NodeRuntimeStatus: نسخة الأداة المحمولة أولًا ثم PATH.
+      ليه: الفحص كان بيلاقي Node المحمول، والبناء يدوّر على npm في PATH بس —
+      فيفشل بـ«npm غير موجود» وجهاز عليه Node من الأداة نفسها.
+    #>
+    param($Status)
+    if (-not $Status) { $Status = Get-NodeRuntimeStatus }
+    if ($Status -and $Status.NpmPath -and (Test-Path -LiteralPath ([string]$Status.NpmPath) -PathType Leaf)) { return ([string]$Status.NpmPath) }
+    $npm = Get-Command "npm.cmd" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $npm) { $npm = Get-Command "npm" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if ($npm -and $npm.Source) { return ([string]$npm.Source) }
+    return ""
 }
 
 function Get-PythonInstallDecision {
@@ -1121,13 +1179,15 @@ function Get-NodeVersionProblem {
       رسالة واضحة عن سبب عدم صلاحية Node.js لبناء الواجهة، أو $null لو صالح.
       الغرض: التوقف برسالة دقيقة قبل المحاولة، بدل «فشل بناء الواجهة» العامة.
     #>
-    param($Status)
+    param($Status, [string]$Minimum = "")
+    if ([string]::IsNullOrWhiteSpace($Minimum)) { $Minimum = $script:MinimumNodeVersion }
     if (-not $Status) { $Status = Get-NodeRuntimeStatus }
     if (-not $Status.Found) {
-        return "Node.js غير مثبت — بناء الواجهة يحتاج Node 18 أو أحدث."
+        return ("Node.js غير مثبت — بناء الواجهة يحتاج Node " + $Minimum + " أو أحدث.")
     }
-    if (-not (Test-VersionAtLeast $Status.Version $script:MinimumNodeVersion)) {
-        return ("Node قديم (" + $Status.Version + ") — محتاج 18 أو أحدث.")
+    if (-not (Test-VersionAtLeast $Status.Version $Minimum)) {
+        $have = if ([string]::IsNullOrWhiteSpace([string]$Status.Version)) { "غير معروف" } else { ([string]$Status.Version).Trim() }
+        return ("Node قديم (" + $have + ") — بناء الواجهة يحتاج Node " + $Minimum + " أو أحدث (من frontend\package.json).")
     }
     return $null
 }

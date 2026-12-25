@@ -29,11 +29,22 @@ from treasury.services import post_treasury_transaction
 
 from assets.models import (
     Asset,
+    AssetCategory,
     AssetComponent,
     AssetDepreciation,
     AssetReplacement,
 )
 from assets.services import seed_asset_categories
+
+# أكواد حسابات الفئة الخمسة التي تربطها التستات على فئات الجذر — مفيش
+# حساب افتراضي مكتوب في الكود، فالفئات الفرعية ترث من الجذر.
+ASSET_CATEGORY_ACCOUNT_CODES = {
+    "asset_account": "1400",
+    "accumulated_depreciation_account": "1410",
+    "depreciation_expense_account": "6400",
+    "disposal_gain_account": "4210",
+    "disposal_loss_account": "6401",
+}
 
 
 # «اليوم» في اختبارات الأصول: وقت مجمّد واحد تُشتق منه تواريخ الاقتناء
@@ -116,6 +127,12 @@ class AssetsTestBase(TestCase):
         )
         self.supplier = Supplier.objects.create(company=self.company, name="مورّد المعدات")
         seed_asset_categories(self.company)
+        # مفيش حساب افتراضي مكتوب في الكود: حسابات الفئات تُربط هنا على
+        # فئات الجذر، والفئات الفرعية ترثها من الشجرة.
+        for category in AssetCategory.objects.filter(company=self.company, parent__isnull=True):
+            for field, code in ASSET_CATEGORY_ACCOUNT_CODES.items():
+                setattr(category, field, get_account(self.company, code))
+            category.save()
 
     def _fund(self, account, amount="500000"):
         return post_treasury_transaction(
@@ -145,7 +162,6 @@ class AssetsTestBase(TestCase):
         payload = {
             "branch": self.branch.id,
             "category": self._category(category).id,
-            "name_ar": "معدة اختبار",
             "acquisition_date": acquisition_date,
             "original_cost": cost,
             "salvage_value": salvage,
@@ -200,7 +216,6 @@ class RegisterTests(AssetsTestBase):
             {
                 "branch": self.branch.id,
                 "category": self._category().id,
-                "name_ar": "أصل",
                 "acquisition_date": "2027-01-01",
                 "original_cost": "100000",
                 "salvage_value": "0",
@@ -490,6 +505,9 @@ class DisposalTests(AssetsTestBase):
         asset = self._asset(asset_id)
         self.assertEqual(asset.status, "DISPOSED")
 
+    # استبعاد 2027-03-05 بعد «اليوم» المثبّت في القاعدة (2027-03-01):
+    # التثبيت على مستوى الدالة يتقدّم على تثبيت القاعدة.
+    @override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
     def test_disposal_with_gain_and_cash_receipt(self):
         asset_id = self._acquired()
         self._run(2027, 1)

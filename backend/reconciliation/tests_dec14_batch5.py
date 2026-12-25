@@ -125,17 +125,19 @@ class CsvPeriodTests(TestCase):
         return "\n".join(lines)
 
     def test_preview_flags_out_of_period_rows(self):
+        # ب-٦: يناير بلا مطابقة يدخل مطابقة مارس (مدى متعدد الشهور)،
+        # وأبريل بعد نهاية المدى وحده خطأ.
         preview = preview_statement_import(
             self.recon, self._csv("2026-01-10", "2026-03-10", "2026-04-02"), mapping=MAPPING
         )
-        self.assertEqual(len(preview["rows"]), 1)
-        self.assertEqual(preview["error_rows"], 2)
+        self.assertEqual(len(preview["rows"]), 2)
+        self.assertEqual(preview["error_rows"], 1)
         joined = " ".join(e["error"] for e in preview["errors"])
         self.assertIn("خارج فترة المطابقة", joined)
 
     def test_import_refuses_out_of_period_rows(self):
         with self.assertRaisesMessage(ValueError, "خارج فترة المطابقة"):
-            import_statement_csv(self.recon, self._csv("2026-01-10", "2026-03-10"), mapping=MAPPING, user=self.user)
+            import_statement_csv(self.recon, self._csv("2026-04-10", "2026-03-10"), mapping=MAPPING, user=self.user)
         self.assertEqual(self.recon.statement_lines.count(), 0)
 
     def test_import_accepts_boundary_dates(self):
@@ -172,6 +174,8 @@ class ForeignOpeningBalanceTests(TestCase):
             currency=self.usd,
             account=get_account(self.company, "1010"),
             opening_balance=Decimal("4050"),
+            opening_amount_fc=Decimal("150"),
+            opening_rate=Decimal("27"),
         )
         post_treasury_opening(self.bank, user=self.user, entry_date=datetime.date(2026, 1, 1))
 

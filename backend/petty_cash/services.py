@@ -21,12 +21,11 @@ from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.utils import timezone
 
 from accounting.models import JournalEntry
 from cost_centers.services import assert_expense_cost_center
 from accounting.services import get_or_create_account, post_journal, reverse_journal
-from core.clock import today as clock_today
+from core.clock import today as clock_today, local_date
 from audit.services import log_action
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction, reverse_treasury_transaction
@@ -155,7 +154,7 @@ def _assert_count_date_valid(fund, count_date):
     if fund.funding_transaction_id is not None:
         funding_date = fund.funding_transaction.transaction_date
     if funding_date is None:
-        funding_date = fund.created_at.date()
+        funding_date = local_date(fund.created_at)
     if count_date < funding_date:
         raise ValidationError(
             f"تاريخ الجرد ({count_date}) أقدم من تاريخ تمويل الصندوق ({funding_date}) — "
@@ -167,10 +166,11 @@ def _assert_count_date_valid(fund, count_date):
             f"تاريخ الجرد ({count_date}) أقدم من آخر جرد للصندوق ({last.count_date}) — "
             "الجرد يُسجَّل بتسلسل تاريخي حتى لا يُقارن برصيد قديم."
         )
-    if fund.counts.filter(count_date=count_date).exists():
+    # جرد واحد لكل يوم لكل صندوق؛ سطر الإغلاق نوع آخر فلا يحجب جرد اليوم.
+    if fund.counts.filter(count_date=count_date, kind=PettyCashCount.Kind.COUNT).exists():
         raise ValidationError(f"يوجد جرد للصندوق بتاريخ {count_date} بالفعل — جرد واحد لكل يوم.")
     # جرد بتاريخ مستقبلي يقارن نقدًا عُدّ اليوم برصيد لم يتحقق بعد.
-    if count_date > timezone.localdate():
+    if count_date > clock_today():
         raise ValidationError("تاريخ الجرد لا يكون في المستقبل.")
 
 
@@ -270,7 +270,7 @@ def create_fund(
         raise ValidationError("حساب التمويل تابع لفرع آخر غير فرع أمين الصندوق.")
     if PettyCashFund.objects.filter(company=company, code=str(code).strip()).exists():
         raise ValidationError(f"يوجد صندوق بالكود {code} بالفعل في هذه الشركة.")
-    funding_date = _parse_date(funding_date) or timezone.localdate()
+    funding_date = _parse_date(funding_date) or clock_today()
     # التمويل الأولي يخرج من الخزينة فورًا: تاريخ مستقبلي كان يُنقص
     # الصندوق الآن قبل موعده، وباقي مسارات النثريات ترفض المستقبل.
     if funding_date > clock_today():
@@ -398,8 +398,8 @@ def add_expense(
     # المعكوس مستثنى — إعادة إدخال مصروف عُكس خطأً بنفس المرجع مسموحة.
     if locked.expenses.filter(receipt_ref=receipt_ref).exclude(status=PettyCashExpense.Status.REVERSED).exists():
         raise ValidationError(f"مرجع الإيصال «{receipt_ref}» مسجّل بالفعل في هذا الصندوق.")
-    expense_date = _parse_date(expense_date) or timezone.localdate()
-    if expense_date > timezone.localdate():
+    expense_date = _parse_date(expense_date) or clock_today()
+    if expense_date > clock_today():
         raise ValidationError("تاريخ المصروف لا يكون في المستقبل.")
     # كفاية الرصيد على تاريخ المصروف لا على رصيد اليوم: مصروف مؤرخ
     # قبل التمويل أو قبل إعادة تعبئة لاحقة كان يمر لأن الفحص على
@@ -408,6 +408,22 @@ def add_expense(
     if amount > balance:
         raise ValidationError(
             f"المصروف ({amount}) يتجاوز رصيد الصندوق في {expense_date} ({balance}) — أعد تعبئة الصندوق أولًا."
+        )
+    # مصروف بتاريخ قبل آخر جرد أو آخر تسوية: الجرد سجّل فرقًا محسوبًا
+    # على رصيد لحظة الجرد، وإدخال مصروف قبله يغيّر ذلك الرصيد بأثر
+    # رجعي فيصير الفرق المسجَّل بلا أساس و«المتوقع» في الجرد لا يطابق
+    # الدفاتر. نفس قاعدة الجرد والتسوية: الحركة تُسجَّل بتسلسل تاريخي.
+    last_count = locked.counts.order_by("-count_date", "-pk").first()
+    if last_count is not None and expense_date < last_count.count_date:
+        raise ValidationError(
+            f"تاريخ المصروف ({expense_date}) أقدم من آخر جرد للصندوق ({last_count.count_date}) — "
+            "سجّله بتاريخ الجرد أو بعده حتى لا يتغيّر رصيد جُرد بالفعل."
+        )
+    last_settlement = locked.settlements.order_by("-settlement_date", "-pk").first()
+    if last_settlement is not None and expense_date < last_settlement.settlement_date:
+        raise ValidationError(
+            f"تاريخ المصروف ({expense_date}) أقدم من آخر تسوية للصندوق ({last_settlement.settlement_date}) — "
+            "سجّله بتاريخ التسوية أو بعده."
         )
     # مصروف مؤرخ قبل جرد/تسوية لاحقة يمرّ من فحص تاريخه (الرصيد حينها
     # كافٍ) لكنه يجعل رصيد الصندوق الحالي سالبًا: عجز الجرد اللاحق
@@ -470,7 +486,7 @@ def add_expense(
 
 
 @transaction.atomic
-def reverse_expense(expense_id, *, actor=None, branch=None) -> PettyCashExpense:
+def reverse_expense(expense_id, *, actor=None, branch=None, entry_date=None) -> PettyCashExpense:
     """عكس مصروف صندوق بقيد عكسي — يُستعاد رصيد الصندوق."""
     expense = PettyCashExpense.objects.select_for_update().select_related("fund").get(pk=expense_id)
     # صندوق مغلق ردّ متبقيه للخزينة: عكس مصروف بعده يعيد المبلغ
@@ -479,11 +495,19 @@ def reverse_expense(expense_id, *, actor=None, branch=None) -> PettyCashExpense:
     assert_fund_in_branch(fund, branch)
     if fund.status != PettyCashFund.Status.ACTIVE:
         raise ValidationError("لا يمكن عكس مصروف صندوق مغلق؛ سجّل التسوية من الخزينة مباشرة.")
+    # تجديد الصندوق بعد المصروف: التسوية حسبت الرصيد على أن المصروف قائم،
+    # فعكسه بعدها يرفع الرصيد فوق المعتمد (قرار ٢٠/١٢). العكس الأأمن أن
+    # يعكس المستخدم التجديد أولًا ثم المصروف.
+    if fund.settlements.filter(
+        status=PettyCashSettlement.Status.POSTED,
+        settlement_date__gte=expense.expense_date,
+    ).exists():
+        raise ValidationError("الصندوق اتجدد بعد المصروف — اعكس التجديد الأول أو سجّل قيد تصحيح.")
     if expense.status != PettyCashExpense.Status.POSTED:
         raise ValidationError("هذا المصروف معكوس بالفعل.")
     if expense.journal is None or expense.journal.status != JournalEntry.Status.POSTED:
         raise ValidationError("المصروف بلا قيد مرحّل؛ راجع المستندات.")
-    reverse_journal(expense.journal, created_by=actor, _document_reversal=True)
+    reverse_journal(expense.journal, created_by=actor, _document_reversal=True, entry_date=entry_date)
     expense.status = PettyCashExpense.Status.REVERSED
     expense.save(update_fields=["status"])
     log_action(
@@ -525,7 +549,7 @@ def settle_fund(
             )
     _validate_treasury_account(locked.company, treasury_account)
     _assert_treasury_on_fund_branch(locked, treasury_account)
-    settlement_date = settlement_date or timezone.localdate()
+    settlement_date = settlement_date or clock_today()
     if isinstance(settlement_date, str):
         settlement_date = _parse_date(settlement_date)
     if settlement_date is None:
@@ -533,15 +557,35 @@ def settle_fund(
     # تاريخ التسوية هو تاريخ خروج النقد من الخزينة: تسوية بتاريخ مستقبلي
     # كانت تُرحّل الآن وترفع رصيد الصندوق «اليوم» وتخفض ما يلزم إعادة
     # تعبئته قبل أن يحدث الصرف فعلًا.
-    if settlement_date > timezone.localdate():
+    if settlement_date > clock_today():
         raise ValidationError("تاريخ التسوية لا يكون في المستقبل — سجّلها بتاريخ الصرف الفعلي.")
     funding_date = None
     if locked.funding_transaction_id is not None:
         funding_date = locked.funding_transaction.transaction_date
     if funding_date is None:
-        funding_date = locked.created_at.date()
+        funding_date = local_date(locked.created_at)
     if settlement_date < funding_date:
         raise ValidationError(f"تاريخ التسوية ({settlement_date}) أقدم من تاريخ تمويل الصندوق ({funding_date}).")
+    # المبلغ المعتمد سقفٌ في كل تاريخ: ما يلزم لإعادة التعبئة يُحسب على رصيد
+    # تاريخ التسوية لا على رصيد اليوم. تسوية مؤرخة قبل مصروفات لاحقة كانت
+    # تُحسب على رصيد اليوم (بعد خصم تلك المصروفات) فترفع رصيد ذلك التاريخ
+    # فوق المبلغ المعتمد — سقف الصندوق يُكسر بأثر رجعي بلا أي رفض.
+    balance_on_date = locked.balance_as_of(settlement_date)
+    needed_on_date = max(ZERO, locked.approved_amount - balance_on_date)
+    if needed_on_date <= 0:
+        raise ValidationError(
+            f"الصندوق ممتلئ بالفعل بتاريخ {settlement_date} (رصيده حينها {balance_on_date} من المعتمد "
+            f"{locked.approved_amount}) — لا شيء يُعاد تعبئته في هذا التاريخ."
+        )
+    if replenishment_amount is None and amount > needed_on_date:
+        # المبلغ الافتراضي محسوب على رصيد اليوم؛ يُقصّ إلى ما يلزم في تاريخ
+        # التسوية نفسه فلا تتجاوز إعادة التعبئة الرجعية السقف.
+        amount = needed_on_date
+    if amount > needed_on_date:
+        raise ValidationError(
+            f"إعادة التعبئة ({amount}) بتاريخ {settlement_date} تتجاوز ما يلزم لإعادة الصندوق إلى المبلغ "
+            f"المعتمد حينها ({needed_on_date}) — الرصيد في ذلك التاريخ {balance_on_date}."
+        )
     txn = post_treasury_transaction(
         company=locked.company,
         treasury_account=treasury_account,
@@ -606,7 +650,7 @@ def reverse_settlement(settlement_id, *, actor=None, branch=None) -> PettyCashSe
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=clock_today(),
         description=f"عكس إعادة تعبئة صندوق {settlement.fund.name}",
         counterpart_account=_petty_cash_account(settlement.company),
         created_by=actor,
@@ -641,12 +685,22 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
     if counted < 0:
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
     explicit_date = _parse_date(count_date)
-    count_date = explicit_date or timezone.localdate()
+    count_date = explicit_date or clock_today()
     _assert_count_date_valid(locked, count_date)
     # بتاريخ صريح: المتوقع كما في تاريخ الجرد — حركات بعده لا تدخل
     # المقارنة. بلا تاريخ: المتوقع هو الرصيد الحالي كله.
     expected = locked.balance_as_of(count_date) if explicit_date else locked.current_balance
     difference = counted - expected
+    # عجز الجرد يُرحَّل بتاريخ الجرد، فجرد مؤرخ قبل حركات لاحقة يخصم عجزه من
+    # الرصيد اليوم أيضًا: العجز الأكبر من الرصيد الحالي يعني أن حركات لاحقة
+    # صرفت نقدًا عدّه الجرد ناقصًا أصلًا، فيصير 1020 دائنًا بلا نقد يقابله
+    # (والرصيد السالب كان يُرفض عند الصرف والإغلاق، فلا يُقبل من الجرد).
+    if difference < 0 and locked.current_balance + difference < 0:
+        raise ValidationError(
+            f"عجز الجرد ({-difference}) بتاريخ {count_date} أكبر من رصيد الصندوق الحالي "
+            f"({locked.current_balance}) — حركات لاحقة صرفت من نقد عدّه هذا الجرد ناقصًا؛ "
+            "صحّح حركات ما بعد تاريخ الجرد أو اردد النقد ثم أعد الجرد."
+        )
     # المستند أولًا ثم قيده: source_id يشير للجرد نفسه (كان يشير
     # للصندوق)، والقيد يُرحَّل على فرع الصندوق.
     count = PettyCashCount.objects.create(
@@ -726,11 +780,22 @@ def handover_fund(
     if counted < 0:
         raise ValidationError("المبلغ المعدود لا يمكن أن يكون سالبًا.")
     explicit_date = _parse_date(handover_date)
-    handover_date = explicit_date or timezone.localdate()
-    if handover_date > timezone.localdate():
+    handover_date = explicit_date or clock_today()
+    if handover_date > clock_today():
         raise ValidationError("تاريخ التسليم لا يكون في المستقبل.")
     # بتاريخ صريح: المتوقع كما في تاريخ التسليم. بلا تاريخ: الرصيد الحالي.
     expected = locked.balance_as_of(handover_date) if explicit_date else locked.current_balance
+    # خ-٤ / fix3-خ4: نفس حارس الجرد الرجعي على التسليم — عجز تسليم
+    # مؤرخ قبل مصروفات لاحقة يُرحَّل بتاريخه فيخصم من الرصيد الحالي
+    # أيضًا؛ عجز أكبر من الحالي يجعل الصندوق سالبًا وينقل الأمانة
+    # بأثر رجعي (حركات لاحقة صرفت نقدًا عدّه التسليم ناقصًا أصلًا).
+    difference = counted - expected
+    if difference < 0 and locked.current_balance + difference < 0:
+        raise ValidationError(
+            f"عجز التسليم ({-difference}) بتاريخ {handover_date} أكبر من رصيد الصندوق الحالي "
+            f"({locked.current_balance}) — حركات لاحقة صرفت من نقد عدّه هذا التسليم ناقصًا؛ "
+            "صحّح حركات ما بعد تاريخ التسليم أو اردد النقد ثم أعد التسليم."
+        )
     handover = PettyCashCustodianHandover.objects.create(
         fund=locked,
         company=locked.company,
@@ -804,22 +869,30 @@ def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> 
     if remaining > 0:
         _validate_treasury_account(locked.company, treasury_account)
         _assert_treasury_on_fund_branch(locked, treasury_account)
-        post_treasury_transaction(
+        closing_txn = post_treasury_transaction(
             company=locked.company,
             treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=remaining,
-            transaction_date=timezone.localdate(),
+            transaction_date=clock_today(),
             description=f"ردّ متبقي صندوق نثريات {locked.name} عند الإغلاق",
             counterpart_account=_petty_cash_account(locked.company),
             created_by=created_by,
+            journal_source_type="petty_cash_fund_close",
+            journal_source_id=str(locked.pk),
         )
+        # الحركة مربوطة بالصندوق: عكسها من شاشة الخزينة كان يردّ 1020 مدينًا
+        # والصندوق مغلق برصيد صفر، فينفصل الحساب عن صندوقه بلا مسار. الربط
+        # يجعل حارس المستندات يرفض عكسها ويوجّه لشاشة النثريات.
+        locked.closing_transaction = closing_txn
         # المتبقي عاد للخزينة: سجّله كفرق جرد سالب حتى يظل رصيد
         # الصندوق المحسوب صفرًا بعد الإغلاق (ومطابقًا لـ 1020).
         PettyCashCount.objects.create(
             fund=locked,
             company=locked.company,
-            count_date=timezone.localdate(),
+            # سطر إغلاق لا جرد: جرد اليوم (لو موجود) يبقى كما هو.
+            kind=PettyCashCount.Kind.CLOSING,
+            count_date=clock_today(),
             counted_amount=ZERO,
             expected_amount=remaining,
             difference=-remaining,
@@ -827,7 +900,7 @@ def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> 
             created_by=created_by,
         )
     locked.status = PettyCashFund.Status.CLOSED
-    locked.save(update_fields=["status"])
+    locked.save(update_fields=["status", "closing_transaction"])
     log_action(
         user=created_by,
         company=locked.company,
@@ -838,3 +911,51 @@ def close_fund(fund, *, treasury_account=None, created_by=None, branch=None) -> 
         details={"returned": str(remaining)},
     )
     return locked
+
+
+def petty_cash_ledger_summary(company) -> dict:
+    """ملخص صناديق النثريات مقابل حساب 1020 في الدليل (بند ٢٢٨).
+
+    أرصدة الصناديق تُحسب من مستنداتها (تمويل − مصروف + فروق)، ورصيد 1020
+    يُقرأ من القيود الفعّالة. بلا هذا الملخص كان الفرق بين الاثنين لا
+    يظهر في أي تقرير: صندوق رصيده 5,000 و1020 فيه 7,000 يمرّ صامتًا.
+    الفرق يُعرض كما هو ولا يُخفى.
+    """
+    from django.db.models import Sum
+
+    from accounting.models import ChartOfAccount
+    from accounting.services import effective_journal_lines
+
+    funds = PettyCashFund.objects.filter(company=company).select_related("custodian").order_by("code", "pk")
+    rows = []
+    total = ZERO
+    for fund in funds:
+        balance = fund.current_balance
+        total += balance
+        rows.append(
+            {
+                "fund": fund.pk,
+                "code": fund.code,
+                "name": fund.name,
+                "custodian": fund.custodian_id,
+                "custodian_name": fund.custodian.full_name_ar,
+                "status": fund.status,
+                "approved_amount": str(_money(fund.approved_amount)),
+                "balance": str(balance),
+            }
+        )
+    account = ChartOfAccount.objects.filter(company=company, code=PETTY_CASH_ACCOUNT_CODE).first()
+    gl_balance = ZERO
+    if account is not None:
+        agg = (
+            effective_journal_lines(company).filter(account=account).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        )
+        gl_balance = (agg["debit"] or ZERO) - (agg["credit"] or ZERO)
+    return {
+        "funds": rows,
+        "funds_total": str(total),
+        "gl_account_code": PETTY_CASH_ACCOUNT_CODE,
+        "gl_balance": str(gl_balance),
+        "difference": str(total - gl_balance),
+        "reconciled": total == gl_balance,
+    }

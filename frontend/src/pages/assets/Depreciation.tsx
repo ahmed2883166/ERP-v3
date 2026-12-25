@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link, useMatch } from "react-router-dom";
 import {
   assetsApi,
@@ -7,7 +7,10 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad,
+  DataTable,
+} from "../../components/ui";
+import { TablePrintPreview } from "../../components/TablePrint";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
@@ -77,13 +80,22 @@ export default function DepreciationPage() {
     }
   };
 
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   return (
     <div>
       <PageHeader
         title={isRun ? "تشغيل إهلاك شهر" : "الإهلاك الشهري"}
         subtitle="تشغيل القسط الثابت لكل الأصول النشطة المقتناة — قيد واحد لكل أصل (مصروف الإهلاك / مجمع الإهلاك). إعادة التشغيل للشهر نفسه آمنة: الوحدات المرحّلة تُتخطّى."
       />
-      {isRun && (
+
+      <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+        <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+          طباعة / PDF
+        </button>
+      </div>
+      <div ref={printRef}>      {isRun && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/assets/depreciation">← رجوع لسجل الأقساط</Link>
         </div>
@@ -129,26 +141,16 @@ export default function DepreciationPage() {
             </p>
           )}
           {result && result.posted.length > 0 && (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الأصل</th>
-                    <th className="num">المبلغ</th>
-                    <th>القيد</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {result.posted.map((p) => (
-                    <tr key={p.asset}>
-                      <td>{p.asset}</td>
-                      <td className="num">{fmtMoney(p.amount)}</td>
-                      <td>{p.journal ?? "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الأصل", render: (p) => p.asset },
+                { key: "c2", header: "المبلغ", numeric: true, render: (p) => fmtMoney(p.amount) },
+                { key: "c3", header: "القيد", render: (p) => p.journal ?? "—" },
+              ]}
+              rows={result.posted}
+              rowKey={(p) => p.asset}
+  tableClassName="table--mobile-cards"
+/>
           )}
         </Card>
       )}
@@ -172,35 +174,40 @@ export default function DepreciationPage() {
         ) : (depreciations.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد أقساط مرحّلة بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الأصل</th>
-                  <th>المكوّن</th>
-                  <th>التاريخ</th>
-                  <th className="num">المبلغ</th>
-                  <th>جزئي</th>
-                  <th>القيد</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(depreciations.data ?? []).map((d) => (
-                  <tr key={d.id}>
-                    <td>{d.asset_code} — {d.asset_name}</td>
-                    <td>{d.component_code ?? "الجزء الأساسي"}</td>
-                    <td className="nowrap">{fmtDateDMY(d.period_date)}</td>
-                    <td className="num">{fmtMoney(d.amount)}</td>
-                    <td>{d.is_partial ? <StatusBadge tone="amber">جزئي</StatusBadge> : <StatusBadge tone="green">كامل</StatusBadge>}</td>
-                    <td>{d.journal_number ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الأصل", render: (d) => <>{d.asset_code} — {d.asset_name}</> },
+              { key: "c2", header: "المكوّن", render: (d) => d.component_code ?? "الجزء الأساسي" },
+              {
+                key: "c3",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (d) => fmtDateDMY(d.period_date),
+              },
+              { key: "c4", header: "المبلغ", numeric: true, render: (d) => fmtMoney(d.amount) },
+              {
+                key: "c5",
+                header: "جزئي",
+                render: (d) => d.is_partial ? <StatusBadge tone="amber">جزئي</StatusBadge> : <StatusBadge tone="green">كامل</StatusBadge>,
+              },
+              { key: "c6", header: "القيد", render: (d) => d.journal_number ?? "—" },
+            ]}
+            rows={depreciations.data ?? []}
+            rowKey={(d) => d.id}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
         </>
+      )}
+      </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="assets_depreciation"
+          title="الإهلاك"
+          onClose={() => setShowPrint(false)}
+        />
       )}
     </div>
   );

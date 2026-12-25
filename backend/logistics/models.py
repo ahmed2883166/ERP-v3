@@ -2,15 +2,21 @@
 
 from core.models import Company, NumberedDocumentMixin
 
+import datetime
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Q
 
 from .normalization import clean_city_name, normalize_city_name
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
+
+
+ZERO = Decimal("0")
 
 
 class City(models.Model):
@@ -377,6 +383,18 @@ class TripExpense(models.Model):
     payment_source = models.CharField(
         "طريقة الدفع", max_length=12, choices=PaymentSource.choices, default=PaymentSource.TREASURY
     )
+    # من دفع المصروف فعلًا حين يكون مستحقًا (السائق/صاحب العربية): بلا رابط
+    # صريح يبقى الالتزام في «مصروفات مستحقة» بلا صاحب، فلا يُسوّى ولا يُعرف
+    # لمن يُرد. يُملأ افتراضيًا من صاحب عربية المركبة.
+    owner = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="دفعه (صاحب العربية/السائق)",
+        help_text="للربط والتقارير فقط — لا يُخصم في تسوية المالك.",
+        related_name="trip_expenses",
+    )
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",
         on_delete=models.PROTECT,
@@ -519,6 +537,10 @@ class OwnerAgreement(models.Model):
     withholding_fixed = models.DecimalField("احتجاز ثابت للبوليصة", **MONEY, default=Decimal("0"))
     release_month = models.PositiveSmallIntegerField("شهر الصرف", default=12)
     release_day = models.PositiveSmallIntegerField("يوم الصرف", default=31)
+    # موعد الصرف كان حقلًا ميتًا لا يفحصه أحد (T-07). بتفعيله يصبح ملزمًا:
+    # لا يُصرف تأمين/ادخار قبل موعده المتفق عليه في سنة الاحتجاز. الافتراضي
+    # معطّل حتى لا تُمنع صرفيات قائمة على اتفاقات قديمة بلا اتفاق صريح.
+    enforce_release_date = models.BooleanField("إلزام موعد الصرف", default=False)
     notes = models.TextField("ملاحظات", blank=True)
     is_active = models.BooleanField("نشط", default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -599,7 +621,9 @@ class RoutePrice(models.Model):
     origin = models.CharField("من", max_length=128, blank=True)
     destination = models.CharField("إلى", max_length=128, blank=True)
     vehicle_type = models.CharField("نوع العربية", max_length=64, blank=True)
-    price = models.DecimalField("السعر", **MONEY)
+    # الحارس على الموديل لا السيريالايزر فقط: أدمن Django يحفظ عبر
+    # ModelForm فيتجاوز تحقق السيريالايزر، وأي كاتب جديد يلزمه نفس الحارس.
+    price = models.DecimalField("السعر", validators=[MinValueValidator(Decimal("0.01"))], **MONEY)
     effective_from = models.DateField("ساري من")
     effective_to = models.DateField("ساري إلى", null=True, blank=True)
     is_active = models.BooleanField("نشط", default=True)
@@ -611,6 +635,77 @@ class RoutePrice(models.Model):
         verbose_name = "سعر خط سير"
         verbose_name_plural = "أسعار خطوط السير"
         ordering = ["shipper__name", "origin", "destination", "-effective_from"]
+
+    # حقول هوية السعر وفترته: تداخلها مع صف آخر يمنع تسعير بوليصة بسعرين.
+    PRICING_KEY_FIELDS = (
+        "shipper",
+        "branch",
+        "origin",
+        "destination",
+        "vehicle_type",
+        "effective_from",
+        "effective_to",
+        "is_active",
+    )
+
+    def clean(self):
+        """سعران ساريان لنفس الخط في نفس الفترة مرفوضان — على الموديل لا السيريالايزر وحده.
+
+        حارس التداخل كان في السيريالايزر فقط، وأدمن Django يحفظ عبر ModelForm
+        فيتجاوز السيريالايزر: صفّان متداخلان من الأدمن يتركان `lookup_route_price`
+        يختار أحدهما بـ`-effective_from, -id`، فتُسعَّر البوليصة بسعر غير الذي
+        يراه من أدخل السعر. نفس مبدأ `price` (MinValueValidator على الموديل).
+        تعديل صف قديم متداخل في حقل غير السعر/الفترة يبقى مسموحًا: البيانات
+        القديمة ما تتحبسش.
+        """
+        super().clean()
+        if self.effective_to and self.effective_from and self.effective_to < self.effective_from:
+            raise ValidationError({"effective_to": "تاريخ انتهاء السعر قبل بدايته."})
+        if not self.is_active or self.company_id is None or self.shipper_id is None:
+            return
+        if self.pk and not self._pricing_key_changed():
+            return
+        rows = type(self).objects.filter(company_id=self.company_id, shipper_id=self.shipper_id, is_active=True)
+        rows = rows.filter(branch_id=self.branch_id) if self.branch_id else rows.filter(branch__isnull=True)
+        if self.vehicle_type:
+            rows = rows.filter(vehicle_type=self.vehicle_type)
+        if self.pk:
+            rows = rows.exclude(pk=self.pk)
+        origin_text = normalize_city_name(self.origin)
+        destination_text = normalize_city_name(self.destination)
+        new_start = self.effective_from or datetime.date.min
+        new_end = self.effective_to or datetime.date.max
+        for row in rows:
+            same_origin = (row.from_city_id is not None and row.from_city_id == self.from_city_id) or (
+                normalize_city_name(row.origin) == origin_text
+            )
+            same_destination = (row.to_city_id is not None and row.to_city_id == self.to_city_id) or (
+                normalize_city_name(row.destination) == destination_text
+            )
+            if not (same_origin and same_destination):
+                continue
+            row_start = row.effective_from or datetime.date.min
+            row_end = row.effective_to or datetime.date.max
+            if new_start <= row_end and row_start <= new_end:
+                raise ValidationError(
+                    {
+                        "effective_from": (
+                            f"يوجد سعر سارٍ لنفس الخط في هذه الفترة ({row.origin} → {row.destination}) — "
+                            "عدّل السعر القائم أو أنشئ فترة لا تتداخل معه."
+                        )
+                    }
+                )
+
+    def _pricing_key_changed(self) -> bool:
+        """هل تغيّر مفتاح السعر/فترته عن المحفوظ؟ تعديل الملاحظات وحده لا يُعاد فحصه."""
+        stored = type(self).objects.filter(pk=self.pk).values(*self.PRICING_KEY_FIELDS).first()
+        if stored is None:
+            return True
+        for field in self.PRICING_KEY_FIELDS:
+            value = getattr(self, f"{field}_id") if field in ("shipper", "branch") else getattr(self, field)
+            if stored[field] != value:
+                return True
+        return False
 
     def save(self, *args, **kwargs):
         if self.from_city_id:
@@ -919,6 +1014,16 @@ class OwnerClaim(models.Model):
     )
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
     claim_date = models.DateField("تاريخ المطالبة")
+    # مطالبة الباقي بعد خصم جزء من التأمين: رابط صريح للأصل حتى يسير
+    # العكس معها ولا يبقى صاحب العربية مدينًا لمطالبة أُلغيت.
+    remainder_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="باقي المطالبة",
+        related_name="remainder_claims",
+    )
     journal_entry = models.ForeignKey(
         "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="owner_claims"
     )
@@ -939,6 +1044,10 @@ class OwnerClaim(models.Model):
 
     @property
     def remaining(self):
+        # الباقي انتقل لمطالبة مستقلة (remainder_of): الأصلية لا تُظهر
+        # متبقيًا وإلا تكرر المبلغ في أي واجهة تقرأ الخاصية.
+        if self.remainder_claims.exclude(status__in=(OwnerClaim.Status.REVERSED, OwnerClaim.Status.REJECTED)).exists():
+            return ZERO
         return self.amount - self.amount_applied
 
 
@@ -1115,6 +1224,7 @@ class DriverCustody(models.Model):
 
 class OwnerAdvance(models.Model):
     class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
         OPEN = "OPEN", "مفتوحة"
         PARTIAL = "PARTIAL", "مخصومة جزئيًا"
         RECOVERED = "RECOVERED", "مخصومة بالكامل"
@@ -1234,15 +1344,115 @@ class OwnerSettlement(NumberedDocumentMixin, models.Model):
         ]
 
 
+class CustodyAdvanceRefund(models.Model):
+    """رد نقدي لعهدة سائق أو دفعة مقدمة لصاحب عربية (BUG-M067).
+
+    العهدة والدفعة المقدمة كانوا بيتقلّوا بالخصم في التسوية بس؛ رد الكاش
+    (السائق يرجّع، أو صاحب العربية يرد المقدمة) مكانش له مستند. المستند
+    واحد بنوع، والنوع هو اللي يحدد مسار التسوية: العهدة تتسوّى بتقرير
+    مصاريف السائق، والدفعة المقدمة تتسوّى بفاتورة/مستند مشتريات — وممنوع
+    أي مسار يخلط بينهم.
+    """
+
+    class Kind(models.TextChoices):
+        CUSTODY = "CUSTODY", "عهدة سائق"
+        ADVANCE = "ADVANCE", "دفعة مقدمة لصاحب عربية"
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="custody_advance_refunds")
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        verbose_name="الفرع",
+        related_name="custody_advance_refunds",
+    )
+    kind = models.CharField("النوع", max_length=12, choices=Kind.choices)
+    custody = models.ForeignKey(
+        DriverCustody,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عهدة السائق",
+        related_name="refunds",
+    )
+    advance = models.ForeignKey(
+        "logistics.OwnerAdvance",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الدفعة المقدمة",
+        related_name="refunds",
+    )
+    amount = models.DecimalField("المبلغ المردود", **MONEY)
+    refund_date = models.DateField("تاريخ الرد")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="custody_advance_refunds",
+    )
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="custody_advance_refund",
+    )
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="custody_advance_refunds",
+    )
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        "core.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="custody_advance_refunds",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(kind="CUSTODY", custody__isnull=False, advance__isnull=True)
+                    | models.Q(kind="ADVANCE", advance__isnull=False, custody__isnull=True)
+                ),
+                name="ck_custody_advance_refund_kind_document",
+            )
+        ]
+
+
 class OwnerSettlementLine(models.Model):
     settlement = models.ForeignKey(OwnerSettlement, on_delete=models.CASCADE, related_name="lines")
-    waybill = models.OneToOneField(Waybill, on_delete=models.PROTECT, related_name="settlement_line")
+    # BUG-M068: OneToOne كان بيجبر العكس على حذف السطر، فتضيع هوية ما في
+    # التسوية المعكوسة. FK + قيد تفرّد شرطي (سطر واحد حي لكل بوليصة) يحفظ
+    # التاريخ ويمنع بوليصة على تسويتين قائمتين في نفس الوقت.
+    waybill = models.ForeignKey(Waybill, on_delete=models.PROTECT, related_name="settlement_lines")
     entitlement = models.DecimalField("مستحق البوليصة", **MONEY)
     withholding = models.DecimalField("الاحتجاز", **MONEY, default=Decimal("0"))
     owner_extras = models.DecimalField("مصروفات على صاحب العربية", **MONEY, default=Decimal("0"))
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
 
     class Meta:
         ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["waybill"],
+                condition=Q(reversed_at__isnull=True),
+                name="uq_owner_settlement_line_live_waybill",
+            )
+        ]
 
 
 class SettlementDeduction(models.Model):
@@ -1253,6 +1463,7 @@ class SettlementDeduction(models.Model):
 
     settlement = models.ForeignKey(OwnerSettlement, on_delete=models.CASCADE, related_name="deductions")
     kind = models.CharField(max_length=12, choices=Kind.choices)
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
     claim = models.ForeignKey(OwnerClaim, on_delete=models.PROTECT, null=True, blank=True, related_name="deductions")
     custody = models.ForeignKey(
         DriverCustody, on_delete=models.PROTECT, null=True, blank=True, related_name="deductions"
@@ -1268,8 +1479,13 @@ class SettlementDeduction(models.Model):
 
 class InsuranceRelease(models.Model):
     class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
         POSTED = "POSTED", "مرحّل"
         REVERSED = "REVERSED", "معكوس"
+
+    class Kind(models.TextChoices):
+        INSURANCE = "INSURANCE", "تأمين"
+        SAVINGS = "SAVINGS", "ادخار"
 
     company = models.ForeignKey("core.Company", on_delete=models.CASCADE, related_name="insurance_releases")
     branch = models.ForeignKey(
@@ -1283,6 +1499,9 @@ class InsuranceRelease(models.Model):
     owner = models.ForeignKey(
         "partners.Supplier", on_delete=models.PROTECT, verbose_name="صاحب العربية", related_name="insurance_releases"
     )
+    # نوع الصرف: تأمين من 2320 أو ادخار من 2321 — الرصيد والالتزام
+    # والحساب المقابل يتبعان النوع (T-07).
+    kind = models.CharField("النوع", max_length=16, choices=Kind.choices, default=Kind.INSURANCE)
     amount = models.DecimalField("مبلغ الصرف", **MONEY)
     release_date = models.DateField("تاريخ الصرف")
     treasury_account = models.ForeignKey(
@@ -1367,6 +1586,15 @@ class TransportInvoiceAdjustment(models.Model):
     name = models.CharField("الاسم", max_length=128)
     kind = models.CharField("النوع", max_length=12, choices=TransportInvoiceAdjustmentItem.Kind.choices)
     amount = models.DecimalField("المبلغ", **MONEY)
+    # لقطة تعريف البند وقت التطبيق — نفس مبدأ بند البيع: الورقة تعرض النسبة
+    # التي حُسب بها المبلغ فعلًا، لا نسبة التعريف بعد تغييرها.
+    calc_type = models.CharField(
+        "طريقة الحساب",
+        max_length=12,
+        choices=TransportInvoiceAdjustmentItem.CalcType.choices,
+        default=TransportInvoiceAdjustmentItem.CalcType.FIXED,
+    )
+    value = models.DecimalField("قيمة التعريف وقت التطبيق", max_digits=14, decimal_places=4, default=Decimal("0"))
     account = models.ForeignKey(
         "accounting.ChartOfAccount", on_delete=models.PROTECT, related_name="applied_transport_adjustments"
     )
@@ -1388,7 +1616,10 @@ class TransportInvoiceAdjustment(models.Model):
 
     @property
     def signed_tax(self):
-        tax = (self.amount * self.tax_rate / Decimal("100")).quantize(Decimal("0.01"))
+        # سقف عند الاستخدام: صف قديم مخزَّن بنسبة > 100% لا يحسب ضريبة
+        # أكبر من المبلغ نفسه (والتصحيح عند أول تعديل يمرّ بالحارس).
+        rate = min(self.tax_rate or ZERO, Decimal("100"))
+        tax = (self.amount * rate / Decimal("100")).quantize(Decimal("0.01"))
         return tax if self.kind == TransportInvoiceAdjustmentItem.Kind.ADDITION else -tax
 
 

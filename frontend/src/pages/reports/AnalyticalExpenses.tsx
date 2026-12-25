@@ -9,7 +9,7 @@ import {
   type CostCenter,
 } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
@@ -142,26 +142,25 @@ export function AnalyticalExpensesPage() {
                     {" — "}
                     {fmtMoney(center.total)}
                   </h3>
-                  <div className="table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>الحساب</th>
-                          <th>المبلغ</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {center.accounts.map((a) => (
-                          <tr key={a.code}>
-                            <td>
-                              {a.code} — {a.name}
-                            </td>
-                            <td className="num">{fmtMoney(a.amount)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <DataTable
+                    columns={[
+                      {
+                        key: "account",
+                        header: "الحساب",
+                        text: true,
+                        render: (a) => `${a.code} — ${a.name}`,
+                      },
+                      {
+                        key: "amount",
+                        header: "المبلغ",
+                        numeric: true,
+                        render: (a) => fmtMoney(a.amount),
+                      },
+                    ]}
+                    rows={center.accounts}
+                    rowKey={(a) => a.code}
+                    searchable={false}
+                  />
                 </div>
               ))
             )}

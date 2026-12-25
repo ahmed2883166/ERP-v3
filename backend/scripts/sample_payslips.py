@@ -69,6 +69,9 @@ def main():
         kind=PayrollComponent.Kind.EARNING,
         method=PayrollComponent.Method.FIXED,
         default_value=Decimal("800"),
+        # خاضع: المادة (١٣) تعفي البدل الذي يقابل مصروفًا فعليًا **بمستندات**؛
+        # وبدل مقطوع بلا مستندات دخل خاضع كأي مستحق آخر (م ٩).
+        affects_taxable_base=True,
     )
     overtime = PayrollComponent.objects.create(
         company=company,
@@ -77,6 +80,8 @@ def main():
         kind=PayrollComponent.Kind.EARNING,
         method=PayrollComponent.Method.PER_HOUR,
         default_value=Decimal("120"),
+        # خاضع: الأجر الإضافي دخل مرتبات بالكتاب الدوري ٦ لسنة ٢٠١٩ صراحةً.
+        affects_taxable_base=True,
     )
 
     def employee(code, name, job, basic, branch, bank=None, insured=True, extra=True):

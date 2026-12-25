@@ -1,0 +1,285 @@
+name: CI (main)
+
+# ملف مستقل لـmain: نصّ حرفي، صفر تعبيرات في `concurrency`.
+#
+# السبب: أي تعبير في `concurrency` (جرّبنا `github.event_name` ثم
+# `github.ref`) تقييمه عندنا غير موثوق وقت الدفع، فقتل رنات main شغّالة
+# (٦٢ رن ملغى قبل الإصلاح الأول، و٧ بعده). الحل: مجموعة ثابتة بالحرف
+# `ci-main`، والقيمة هنا حرفية كذلك — من غير أي تعبير.
+#
+# ولماذا ملفّان: مع إلغاء مقفول للجميع، رنات الفروع الميتة كانت تحتجز
+# السعة (رن فرع من ٠٥:٣٢Z قعد ١٣ دقيقة وقافل main). الفروع في
+# `ci-branch.yml` تلغي نفسها بنفسها، وmain هنا لا يشاركها المجموعة.
+#
+# الإلغاء مفتوح (`true`) عن قصد: كل دفع جديد على main يلغي رن main السابق،
+# فمافيش رن main قديم يقفل الطابور ويمنع رنات الفروع من السعة. الثمن: الرن
+# الكامل بيتحسب على آخر كوميت بس؛ التغطية الكاملة لكل PR لسه في ci-branch.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "عدد شظايا الباك إند: 5 لمجموعة موديولات، 12 لرأس كامل"
+        required: false
+        default: "12"
+
+concurrency:
+  group: ci-main
+  cancel-in-progress: true
+
+env:
+  DEBUG: "true"
+  SECRET_KEY: ci-only-insecure-key
+  DATABASE_URL: postgres://erp:erp_dev_local@localhost:5432/erp_v3
+
+jobs:
+  # ————— فحص ساكن: لا يحتاج قاعدة بيانات —————
+  lint:
+    name: Ruff (lint + format)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install Ruff
+        run: python -m pip install -r requirements-dev.txt
+      - name: Ruff check + format check
+        run: |
+          ruff check backend
+          ruff format --check backend
+      - name: Package output guard tests
+        # حارس مجلد الحزمة: مسح مجلد فيه برنامج أو بيانات يُرفض. لا يحتاج قاعدة بيانات.
+        run: python build/package/test_guard.py
+      - name: Windows file encoding tests
+        # BOM للنصوص العربية وCRLF لملفات الأوامر — تشويه PowerShell 5.1 يفسد المسارات.
+        run: python tools/owner-toolkit/py/test_file_encoding.py
+
+  # ————— فحوصات Django والهجرات —————
+  checks:
+    name: Django checks + migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp_dev_local
+          POSTGRES_DB: erp_v3
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U erp -d erp_v3"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Django checks + migrations check
+        working-directory: backend
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+
+  # ————— اختبارات الخلفية: كل تطبيق في شظية واحدة —————
+  # ————— مصفوفة الشظايا: 13 لرأس كامل، 5 لمجموعة موديولات، 3 لمجموعة صغيرة —————
+  # حد التوازي على الخطة المجانية ٢٠ job. رأس كامل = ١٦ job (يشغل الريبو لوحده)،
+  # مجموعة = ٩ job (٥ شظايا + lint + checks + frontend + المصفوفة) — فأربع
+  # مجاميع تشتغل مع بعض. الشظايا الخمس بتدمج نفس التطبيقات بلا ازدواج ولا نقص.
+  shard_matrix:
+    name: Shard matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.build.outputs.matrix }}
+    steps:
+      - id: build
+        run: |
+          python3 - "${{ github.event.inputs.shards || '13' }}" >> "$GITHUB_OUTPUT" <<'PY'
+          import json, sys
+
+          full = [
+              {"shard": 1, "of": 12, "apps": "accounting"},
+              {"shard": 2, "of": 12, "apps": "modules treasury"},
+              {"shard": 3, "of": 12, "apps": "approvals audit budgets"},
+              {"shard": 4, "of": 12, "apps": "backup"},
+              {"shard": 5, "of": 12, "apps": "foreigntrade notifications partners reports"},
+              {"shard": 6, "of": 12, "apps": "alerts contracting currency services"},
+              {"shard": 7, "of": 12, "apps": "cost_centers hr price_lists restaurant"},
+              {"shard": 8, "of": 12, "apps": "accruals cash_commitments petty_cash printing"},
+              {"shard": 9, "of": 12, "apps": "integrations logistics warehouses"},
+              {"shard": 10, "of": 12, "apps": "core permissions reconciliation"},
+              {"shard": 11, "of": 12, "apps": "assets custody tax"},
+              {"shard": 12, "of": 12, "apps": "cheques import_export medical purchasing"},
+              {"shard": 13, "of": 13, "apps": "attachments procurement retail cartrade"},
+          ]
+          # دمج الشظايا الاثنتي عشرة في خمس متوازنة بالزمن المقاس لكل تطبيق.
+          five = [
+              {"shard": 1, "of": 5, "apps": "foreigntrade notifications partners reports "
+                                            "accruals cash_commitments petty_cash printing "
+                                            "integrations logistics warehouses"},
+              {"shard": 2, "of": 5, "apps": "alerts contracting currency services "
+                                            "core permissions reconciliation"},
+              {"shard": 3, "of": 5, "apps": "cost_centers hr price_lists restaurant "
+                                            "modules treasury"},
+              {"shard": 4, "of": 5, "apps": "cheques import_export medical purchasing "
+                                            "assets custody tax"},
+              {"shard": 5, "of": 5, "apps": "approvals audit budgets "
+                                            "attachments backup procurement retail cartrade "
+                                            "accounting"},
+          ]
+          # ثلاث شظايا: دمج الاثنتي عشرة في تلاتة متوازنة بالزمن المقاس.
+          three = [
+              {"shard": 1, "of": 3, "apps": "accounting modules treasury "
+                                            "approvals audit budgets "
+                                            "attachments backup procurement retail cartrade"},
+              {"shard": 2, "of": 3, "apps": "foreigntrade notifications partners reports "
+                                            "alerts contracting currency services "
+                                            "cost_centers hr price_lists restaurant "
+                                            "accruals cash_commitments petty_cash printing"},
+              {"shard": 3, "of": 3, "apps": "integrations logistics warehouses "
+                                            "core permissions reconciliation "
+                                            "assets custody tax "
+                                            "cheques import_export medical purchasing"},
+          ]
+          # عمّال متوازيين لكل تطبيق: backup = ١ لأن اختباراته بتستخدم مسارات
+          # /tmp/*.dump ثابتة والنسخ المتوازية بتغيّر اسم قاعدة الاختبار؛
+          # التطبيقات الثقيلة ٤؛ الباقي ٢. الشارد ياخد أقل قيمة بين تطبيقاته،
+          # فقاعدة «backup لوحده أو مع غيره» تشتغل مع أي عدد شظايا.
+          workers = {"accounting": 4, "modules": 4, "treasury": 4, "backup": 1}
+          # عدد التطبيقات الكلي: أي تطبيق جديد لازم يتحدّث هنا، وإلا فحص
+          # الاكتمال هيفشل البناء — وده المقصود، عشان تطبيق ما يختفيش بصمت.
+          total_apps = 40
+          want = (sys.argv[1] or "13").strip()
+          # 12 مرادف للـ13: نفس المصفوفة الكاملة بعد ما backup بقى لوحده.
+          matrix = {"3": three, "5": five, "12": full, "13": full}.get(want, full)
+          for entry in matrix:
+              entry["parallel"] = min(workers.get(app, 2) for app in entry["apps"].split())
+          # الترقيم والعدد من المصفوفة نفسها، مش من رقم مكتوب
+          for position, entry in enumerate(matrix, 1):
+              entry["shard"] = position
+              entry["of"] = len(matrix)
+          covered = " ".join(m["apps"] for m in matrix).split()
+          if len(covered) != len(set(covered)):
+              raise SystemExit("ازدواج تطبيق بين الشظايا")
+          if len(set(covered)) != total_apps:
+              raise SystemExit("نقص تطبيق: " + str(total_apps - len(set(covered))) + " تطبيق مش مغطى")
+          print("matrix=" + json.dumps({"include": matrix}))
+          PY
+
+  backend:
+    needs: shard_matrix
+    name: Backend tests ${{ matrix.shard }}/${{ matrix.of }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.shard_matrix.outputs.matrix) }}
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp_dev_local
+          POSTGRES_DB: erp_v3
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U erp -d erp_v3"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Install PostgreSQL 19 client (pg_dump must match server 19)
+        run: |
+          sudo apt-get install -y gnupg
+          wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/keyrings/pgdg.gpg
+          sudo sh -c 'echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
+          # صور الـrunner بتحط مستودعات طرف تالت (زي packages.microsoft.com)
+          # بترجع 403 أحيانًا وبتفشّل apt-get update كله قبل أي اختبار.
+          # مش محتاجينها: نشيلها فما يفضلش غير أوبونتو و PGDG.
+          sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure* /etc/apt/sources.list.d/packages_microsoft* || true
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-19
+          # عميل 19 بيتثبّت في /usr/lib/postgresql/19/bin، و/usr/bin/pg_dump بيفضل
+          # عميل الصورة (18) — فبنقدّم مسار 19 على PATH للخطوات اللي بعده.
+          echo "/usr/lib/postgresql/19/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/19/bin/pg_dump --version
+          pg_dump --version
+      - name: Tests — shard ${{ matrix.shard }}/${{ matrix.of }}
+        # set +e: لازم نكتب الزمن في ملخص الرن حتى لو الاختبارات فشلت
+        working-directory: backend
+        run: |
+          set +e
+          start=$(date +%s)
+          python manage.py test --noinput --parallel ${{ matrix.parallel }} ${{ matrix.apps }}
+          code=$?
+          end=$(date +%s)
+          {
+            echo "### شارد ${{ matrix.shard }}/${{ matrix.of }}"
+            echo "- زمن الاختبارات: $((end-start)) ثانية"
+            echo "- عمّال متوازيين: ${{ matrix.parallel }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+
+  # ————— الواجهة: بناء + Vitest —————
+  frontend:
+    name: Frontend (build + Vitest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Vitest
+        working-directory: frontend
+        run: npm test
+      - name: Build
+        working-directory: frontend
+        run: npm run build
+      - name: Playwright browser
+        # سيناريو الشاشات: كل شاشة تفتح بلا تمرير أفقي وبلا أرقام مقصوصة.
+        # كروميوم فقط — لا يحتاج قاعدة بيانات، والـAPI معترَض داخل التست.
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Screens (Playwright)
+        working-directory: frontend
+        # `vite preview` يخدم dist: غياب البناء يجعل كل شاشة فارغة ثم مهلة
+        # ٣٠٠ ثانية. الفحص هنا يفشل في ثانية برسالة واضحة بدل الانتظار.
+        run: |
+          test -f dist/index.html || { echo "::error::dist/index.html غير موجود — خطوة البناء لم تنتج شيئًا"; exit 1; }
+          npm run test:screens

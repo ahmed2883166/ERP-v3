@@ -14,6 +14,9 @@
   دائن)، والواجهة تحسب سطر 3100 «رصيد افتتاحي» كفرق موازِن
   وتُرسله ضمن السطور؛ الخادم يرفض القيد إن لم يكن متوازنًا
   (مدين = دائن) أو إن لم يتضمن 3100.
+- الحسابات الرقابية ذات الدفاتر الفرعية (1020 صندوق النثريات،
+  1160 العهد) تُستبعد أيضًا: رصيدها الافتتاحي يُدخل من مستند
+  الصندوق/العهدة، وإدخاله هنا يترك فرقًا معلقًا في حساب الرقابة.
 - قيد افتتاحي واحد لكل نطاق: نطاق الفرع (فرع محدد) ونطاق
   الشركة (بلا فرع، للأصول/الالتزامات المشتركة مثل المقر) — لكل
   نطاق قيد واحد مرحّل بمصدر `opening_entry`، وقيد ثانٍ في النطاق
@@ -24,16 +27,26 @@
   ميزان كل الفروع. الواجهة ترسل الفرع المختار في المنتقي.
 """
 
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import models as dj_models
 from django.db import transaction
 
+from core.models import Period
+
 from .models import ChartOfAccount, JournalEntry
 from .services import post_journal
 
 # حسابات مغطاة بتدفقات أخرى — ممنوعة في القيد الافتتاحي العام.
-EXCLUDED_OPENING_CODES = {"1100", "2000", "1000", "1010"}
+# 1120 (ذمم شركات التأمين) مستبعد كذلك (MED-M5): حساب رقابي لا يُقيَّد
+# بلا مستند فرعي، ورصيده الافتتاحي يُدخل من «ذمم التأمين الافتتاحية»
+# مربوطًا بمريض وشركة تأمين، وإلا صارت الذمة يتيمة لا تُحصَّل.
+EXCLUDED_OPENING_CODES = {"1100", "2000", "1000", "1010", "1120"}
+# حسابات رقابية لها دفتر فرعي بمستنداته (صندوق النثريات ١٠٢٠، العهد
+# ١١٦٠): رصيدها الافتتاحي يُدخل من صندوقه/عهدته، وإدخاله هنا يترك
+# الفرق معلقًا في حساب الرقابة بلا مستند يبرره كل السنوات.
+CONTROL_SUBLEDGER_CODES = {"1020", "1160"}
 OPENING_EQUITY_CODE = "3100"
 CENT = Decimal("0.01")
 
@@ -102,8 +115,14 @@ def opening_entry_entries(company) -> list:
     return rows
 
 
-def opening_entry_status(company, branch=None) -> dict:
-    """حالة القيد الافتتاحي في نطاق (فرع أو الشركة) + المغطى بتدفقات أخرى."""
+def opening_entry_status(company, branch=None, entry_date=None) -> dict:
+    """حالة القيد الافتتاحي في نطاق (فرع أو الشركة) + المغطى بتدفقات أخرى.
+
+    entry_date (اختياري): تاريخ القيد المختار في الشاشة — يُضاف له
+    ``period_open`` و``period_name`` من **نفس** قاعدة الترحيل
+    (``period_open_for``)، فيعرف المستخدم أن السنة مقفولة قبل الإرسال بدل
+    أن يكتشفها من 400. بلا تاريخ: الرد كما كان بالحرف (توافق خلفي).
+    """
     from partners.models import Customer, Supplier
     from treasury.models import TreasuryAccount
 
@@ -121,6 +140,25 @@ def opening_entry_status(company, branch=None) -> dict:
         ta.account.code
         for ta in TreasuryAccount.objects.filter(company=company, account__isnull=False).select_related("account")
     }
+    period_open = None
+    period_name = None
+    if entry_date is not None:
+        from accounting.services import period_open_for
+
+        if isinstance(entry_date, str):
+            entry_date = date.fromisoformat(entry_date)
+        period_open = period_open_for(company, entry_date)
+        covering = (
+            Period.objects.filter(
+                fiscal_year__company=company,
+                start_date__lte=entry_date,
+                end_date__gte=entry_date,
+            )
+            .select_related("fiscal_year")
+            .first()
+        )
+        period_name = covering.fiscal_year.name if covering is not None else None
+
     return {
         "already_posted": entry is not None,
         "journal_number": entry.number if entry else None,
@@ -129,7 +167,9 @@ def opening_entry_status(company, branch=None) -> dict:
         "scope": "branch" if branch is not None else "company",
         "entries": opening_entry_entries(company),
         "branch_note_ar": "لكل فرع قيد افتتاحي مستقل، وقيود مشتركة واحدة بلا فرع (المقر) تظهر في ميزان كل الفروع فقط.",
-        "excluded_codes": sorted(EXCLUDED_OPENING_CODES | linked_codes),
+        "period_open": period_open,
+        "period_name": period_name,
+        "excluded_codes": sorted(EXCLUDED_OPENING_CODES | CONTROL_SUBLEDGER_CODES | linked_codes),
         "covered": {
             "customers_opening": str(customers_total),
             "suppliers_opening": str(suppliers_total),
@@ -182,10 +222,16 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
                 "رصيده الافتتاحي يُدخل من شاشة الخزينة (رصيد افتتاحي لحساب الخزينة) لا من هنا، "
                 "وإلا رُحّل الرصيد مرتين."
             )
+        if account.code in CONTROL_SUBLEDGER_CODES:
+            raise ValueError(
+                f"الحساب {account.code} ({account.name_ar}) حساب رقابي له دفتر فرعي "
+                "(صندوق نثريات / عهد) — رصيده الافتتاحي يُدخل من مستند الصندوق أو العهدة "
+                "نفسه، لا من القيد الافتتاحي العام، وإلا رُحّل الفرق في حساب الرقابة بلا مستند."
+            )
         if account.code in EXCLUDED_OPENING_CODES:
             raise ValueError(
                 f"الحساب {account.code} ({account.name_ar}) مغطى بتدفق "
-                "افتتاحي آخر (عميل/مورّد/خزينة) — لا يُدخل في القيد "
+                "افتتاحي آخر (عميل/مورّد/خزينة/ذمم تأمين) — لا يُدخل في القيد "
                 "الافتتاحي العام حتى لا يُرحَّل مرتين."
             )
         if account.kind in (ChartOfAccount.Kind.REVENUE, ChartOfAccount.Kind.EXPENSE):

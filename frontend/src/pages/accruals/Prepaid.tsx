@@ -39,6 +39,13 @@ function monthName(year: number, month: number): string {
   return `${year}/${String(month).padStart(2, "0")}`;
 }
 
+/** مفتاح عدم تكرار لتسجيل المصروف المقدم (ضغطتان = سجل واحد). */
+function newIdempotencyKey(): string {
+  const cryptoObj = globalThis.crypto as Crypto | undefined;
+  if (cryptoObj?.randomUUID) return cryptoObj.randomUUID();
+  return `prep-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function PrepaidPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -68,11 +75,16 @@ export default function PrepaidPage() {
   const [ledgerAccount, setLedgerAccount] = useState("");
   const [filterAccount, setFilterAccount] = useState("");
 
+  // الشهر المختار لكل صف في عمود الاستهلاك (سنة-شهر).
+  const [monthPick, setMonthPick] = useState<Record<number, string>>({});
   const [runYear, setRunYear] = useState(() => new Date().getFullYear());
   const [runMonth, setRunMonth] = useState(() => new Date().getMonth() + 1);
   const [running, setRunning] = useState(false);
 
   const [scheduleId, setScheduleId] = useState<number | null>(null);
+  // مفتاح عدم التكرار: يُرسل مع الطلب فلا يُسجَّل المصروف مرتين لو ضغط
+  // المستخدم الزر مرتين أو أعاد المتصفح الإرسال. يُجدَّد بعد كل نجاح.
+  const [formKey, setFormKey] = useState(() => newIdempotencyKey());
   const [schedule, setSchedule] = useState<AmortizationScheduleRow[] | null>(null);
 
   const treasuryAccounts = useLoad<TreasuryAccount[]>(
@@ -103,6 +115,9 @@ export default function PrepaidPage() {
 
   const refresh = async () => {
     prepayments.setData(await apiGet<Prepayment[]>(prepaymentsQuery()));
+    // الجدول المعروض يُحدَّث مع القائمة: بعد عكس قسط كان يبقى كما هو
+    // فيظن المستخدم أن الشهر ما زال مستهلكًا.
+    if (scheduleId !== null) await loadSchedule(scheduleId);
   };
 
   const submitRecord = async (e: FormEvent) => {
@@ -120,9 +135,11 @@ export default function PrepaidPage() {
         treasury_account: Number(treasuryAccount),
         record_date: recordDate,
         ledger_account: ledgerAccount ? Number(ledgerAccount) : null,
+        idempotency_key: formKey,
       });
+      setFormKey(newIdempotencyKey());
       setSuccess(
-        `تم تسجيل المصروف المقدم (مدين ${data.ledger_account_code ?? "1300"} / دائن الخزينة) — القسط الشهري ${fmtMoney(data.monthly_amount)}.`,
+        `تم تسجيل المصروف المقدم (مدين ${data.ledger_account_code ?? "1300"} / دائن الخزينة) — قسط الشهر الأول ${fmtMoney(data.first_amount)}.`,
       );
       setDescription("");
       setTotalAmount("");
@@ -162,6 +179,9 @@ export default function PrepaidPage() {
       await accrualsApi.prepayments.amortize(id, { year, month });
       setSuccess(`تم استهلاك شهر ${monthName(year, month)} (مدين المصروف / دائن 1300).`);
       await refresh();
+      // الجدول المفتوح لا يتحدث من نفسه بعد الاستهلاك (L-004): الشهر يظل
+      // «غير مستهلك» في اللوحة حتى يُعاد تحميله.
+      if (scheduleId !== null) await loadSchedule(scheduleId);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذر الاستهلاك");
     }
@@ -174,6 +194,9 @@ export default function PrepaidPage() {
       await accrualsApi.amortizations.reverse(id);
       setSuccess("تم عكس القسط.");
       await refresh();
+      // بعد العكس يعود الشهر قابلًا للاستهلاك — الجدول المفتوح يُعاد تحميله
+      // وإلا ظل معروضًا «مستهلكًا» (L-004).
+      if (scheduleId !== null) await loadSchedule(scheduleId);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذر عكس القسط");
     }
@@ -202,20 +225,32 @@ export default function PrepaidPage() {
     }
   };
 
-  /** الشهر التالي الذي لم يُستهلك بعد، حسب جدول الاستهلاك. */
-  const nextMonth = (p: Prepayment): { year: number; month: number } | null => {
+  /** كل الشهور غير المستهلكة — كان الزر يستهلك الشهر التالي فقط، فلا
+   * سبيل لاستهلاك شهر فات أو تعويض شهر متأخر من الشاشة. */
+  const remainingMonths = (p: Prepayment): { year: number; month: number }[] => {
     const start = new Date(p.start_month);
     const y = start.getFullYear();
     const m = start.getMonth();
     const done = new Set(
       p.amortizations.filter((a) => a.status === "POSTED").map((a) => `${a.year}-${a.month}`),
     );
+    const out: { year: number; month: number }[] = [];
     for (let i = 0; i < p.months; i++) {
       const d = new Date(y, m + i, 1);
       const key = `${d.getFullYear()}-${d.getMonth() + 1}`;
-      if (!done.has(key)) return { year: d.getFullYear(), month: d.getMonth() + 1 };
+      if (!done.has(key)) out.push({ year: d.getFullYear(), month: d.getMonth() + 1 });
     }
-    return null;
+    return out;
+  };
+
+  const pickMonth = (p: Prepayment): string => {
+    const picked = monthPick[p.id];
+    // الشهر المختار قد يكون استُهلك للتو (أو عُكس فأصبح متاحًا): نتحقق أنه
+    // ما زال ضمن الشهور المتاحة، وإلا رجعنا لأول شهر متبقٍ.
+    const available = remainingMonths(p);
+    if (picked && available.some((o) => `${o.year}-${o.month}` === picked)) return picked;
+    const first = available[0];
+    return first ? `${first.year}-${first.month}` : "";
   };
 
   const scheduleTarget = prepayments.data?.find((p) => p.id === scheduleId);
@@ -373,7 +408,6 @@ export default function PrepaidPage() {
           </thead>
           <tbody>
             {(prepayments.data ?? []).map((p) => {
-              const next = nextMonth(p);
               return (
                 <tr key={p.id}>
                   <td title={p.description}>
@@ -400,17 +434,34 @@ export default function PrepaidPage() {
                         </Button>
                       }
                     >
-                    {canPost && p.status === "ACTIVE" && next && (
-                      <Button
-                        variant="outline-secondary"
-                        size="sm"
-                        type="button"
-                        title={`استهلاك ${monthName(next.year, next.month)}`}
-                        aria-label={`استهلاك ${monthName(next.year, next.month)}`}
-                        onClick={() => amortizeOne(p.id, next.year, next.month)}
-                      >
-                        ▶
-                      </Button>
+                    {canPost && p.status === "ACTIVE" && remainingMonths(p).length > 0 && (
+                      <>
+                        <select
+                          value={pickMonth(p)}
+                          aria-label="شهر الاستهلاك"
+                          title="اختر الشهر الذي تريد استهلاكه"
+                          onChange={(e) => setMonthPick({ ...monthPick, [p.id]: e.target.value })}
+                        >
+                          {remainingMonths(p).map((opt) => (
+                            <option key={`${opt.year}-${opt.month}`} value={`${opt.year}-${opt.month}`}>
+                              {monthName(opt.year, opt.month)}
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          title="استهلاك الشهر المختار"
+                          aria-label="استهلاك الشهر المختار"
+                          onClick={() => {
+                            const [yy, mm] = pickMonth(p).split("-").map(Number);
+                            amortizeOne(p.id, yy, mm);
+                          }}
+                        >
+                          ▶
+                        </Button>
+                      </>
                     )}{" "}
                     {canReverse && p.status === "ACTIVE" && p.months_amortized === 0 && (
                       <Button
@@ -436,7 +487,7 @@ export default function PrepaidPage() {
       </Card>
 
       {scheduleTarget && schedule && (
-        <Card title={`جدول استهلاك «${scheduleTarget.description}» — القسط ${fmtMoney(scheduleTarget.monthly_amount)} × ${scheduleTarget.months_amortized}/${scheduleTarget.months} شهر — المتبقي ${fmtMoney(scheduleTarget.remaining_balance)}`}>
+        <Card title={`جدول استهلاك «${scheduleTarget.description}» — قسط الشهر الأول ${fmtMoney(scheduleTarget.first_amount)} × ${scheduleTarget.months_amortized}/${scheduleTarget.months} شهر — المتبقي ${fmtMoney(scheduleTarget.remaining_balance)}`}>
           <table className="table">
             <thead>
               <tr>

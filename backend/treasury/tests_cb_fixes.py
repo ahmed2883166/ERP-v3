@@ -98,6 +98,7 @@ class CbFixesTests(TestCase):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="CH-CB2",
             bank_name="بنك",
             amount=Decimal("100"),
@@ -120,6 +121,7 @@ class CbFixesTests(TestCase):
         cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="CH-CB3",
             bank_name="بنك",
             amount=Decimal("100"),

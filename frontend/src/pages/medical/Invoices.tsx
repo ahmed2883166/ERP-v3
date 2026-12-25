@@ -5,7 +5,9 @@ import {
   type VisitInvoice,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad,
+  DataTable,
+} from "../../components/ui";
 import { AdjustmentItemsCard } from "../../components/InvoiceAdjustments";
 import { fmtDateDMY } from "../../dates";
 import { docNumber } from "../../labels";
@@ -101,22 +103,16 @@ export default function InvoicesPage() {
             {selected.insurance_coverage_pct != null && ` (تغطية ${String(selected.insurance_coverage_pct)}%)`}
           </p>
           {(selected.lines ?? []).length > 0 && (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr><th>النوع</th><th>البيان</th><th>المبلغ</th></tr>
-                </thead>
-                <tbody>
-                  {(selected.lines ?? []).map((l) => (
-                    <tr key={l.id}>
-                      <td>{INVOICE_LINE_KIND_AR[l.kind] ?? l.kind}</td>
-                      <td>{l.description}</td>
-                      <td className="num">{fmtMoney(l.amount)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "النوع", render: (l) => INVOICE_LINE_KIND_AR[l.kind] ?? l.kind },
+                { key: "c2", header: "البيان", render: (l) => l.description },
+                { key: "c3", header: "المبلغ", numeric: true, render: (l) => fmtMoney(l.amount) },
+              ]}
+              rows={selected.lines ?? []}
+              rowKey={(l) => l.id}
+  tableClassName="table--mobile-cards"
+/>
           )}
           {(selected.adjustments_detail ?? []).length > 0 && (
             <p className="muted">
@@ -153,7 +149,7 @@ export default function InvoicesPage() {
                 عكس الفاتورة
               </Button>
             )}
-            {canPost && selected.status === "POSTED" && Number(selected.insurance_share) > 0 && (
+            {canPost && selected.status === "POSTED" && Number(selected.insurance_share) > 0 && !selected.claim_id && (
               <Button variant="outline-primary" type="button" onClick={() => {
                 if (
                   !window.confirm(
@@ -226,44 +222,40 @@ export default function InvoicesPage() {
           <div className="table-wrap">
             {/* عمود الإجراءات مثبّت مع عمود الحالة (sticky-actions): الجدول
                 ٩ أعمدة، فكان زر «التفاصيل» يخرج عن الحافة على ١٢٨٠/١٣٦٦. */}
-            <table className="table sticky-actions">
-              <thead>
-                <tr>
-                  <th>رقم الفاتورة</th>
-                  <th>الزيارة</th>
-                  <th>المريض</th>
-                  <th>التاريخ</th>
-                  <th>الإجمالي</th>
-                  <th>حصة المريض</th>
-                  <th>حصة التأمين</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(invoices.data ?? []).map((inv) => (
-                  <tr key={inv.id}>
-                    <td>{docNumber(inv)}</td>
-                    <td>{inv.visit_number || `#${inv.visit}`}</td>
-                    <td>{inv.patient_name ?? "—"}</td>
-                    <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
-                    <td className="num">{fmtMoney(inv.total_amount)}</td>
-                    <td className="num">{fmtMoney(inv.patient_share)}</td>
-                    <td className="num">{fmtMoney(inv.insurance_share)}</td>
-                    <td><StatusPill status={inv.status} labels={INVOICE_STATUS_AR} /></td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          <Button variant="outline-primary" size="sm" type="button" onClick={() => { setSelected(inv); setCollectAccount(""); }}>
-                            التفاصيل
-                          </Button>
-                        }
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <DataTable
+              columns={[
+                         { key: "c1", header: "رقم الفاتورة", render: (inv) => docNumber(inv) },
+                         { key: "c2", header: "الزيارة", render: (inv) => inv.visit_number || `#${inv.visit}` },
+                         {
+                  key: "c4",
+                  header: "التاريخ",
+                  className: "nowrap",
+                  render: (inv) => fmtDateDMY(inv.invoice_date),
+                },
+                         { key: "c5", header: "الإجمالي", numeric: true, render: (inv) => fmtMoney(inv.total_amount) },
+                         {
+                  key: "c8",
+                  header: "الحالة",
+                  render: (inv) => <StatusPill status={inv.status} labels={INVOICE_STATUS_AR} />,
+                },
+                         {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (inv) => (
+                    <RowActions
+                      primary={
+                        <Button variant="outline-primary" size="sm" type="button" onClick={() => { setSelected(inv); setCollectAccount(""); }}>
+                          التفاصيل
+                        </Button>
+                      }
+                    />
+                  ),
+                },
+                       ]}
+              rows={invoices.data ?? []}
+              rowKey={(inv) => inv.id}
+  tableClassName="table--mobile-cards"
+/>
           </div>
         )}
       </Card>

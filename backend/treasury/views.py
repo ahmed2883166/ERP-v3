@@ -13,13 +13,26 @@ from audit.services import log_model_change
 from core.list_filters import filter_by_date_range, filter_by_status
 from django.db.models import Q
 
-from core.permissions import BranchScopedMixin, CompanyScopedMixin, can_view_all_branches
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    assert_treasury_in_branch,
+    can_view_all_branches,
+)
 
 from core.confirmations import negative_treasury_confirmed
 
-from .models import TreasuryAccount, TreasuryFxTransaction, TreasuryTransaction, TreasuryTransfer
+from .models import (
+    TreasuryAccount,
+    TreasuryDailyClosing,
+    TreasuryFxTransaction,
+    TreasuryTransaction,
+    TreasuryTransfer,
+)
 from .serializers import (
     TreasuryAccountOpeningDateSerializer,
+    TreasuryDailyClosingCreateSerializer,
+    TreasuryDailyClosingSerializer,
     TreasuryAccountSerializer,
     TreasuryFxPreviewSerializer,
     UnrealizedAsOfSerializer,
@@ -30,8 +43,10 @@ from .serializers import (
     TreasuryTransferCreateSerializer,
     TreasuryFxCreateSerializer,
 )
+from .daily_closing import close_treasury_day, preview_treasury_day, reverse_treasury_daily_closing
 from .services import (
     TreasuryLinkError,
+    assert_manual_counterpart_allowed,
     _require_date,
     create_treasury_transfer_draft,
     post_existing_treasury_transfer,
@@ -43,6 +58,7 @@ from .services import (
     preview_treasury_fx,
     create_treasury_fx,
     reverse_treasury_fx,
+    settle_closed_fx_position,
     unrealized_fx_summary,
     reverse_treasury_transfer,
     treasury_reconciliation,
@@ -129,7 +145,63 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         "reconciliation": ("treasury", "view"),
         "unlinked": ("treasury", "view"),
         "adopt": ("treasury", "create"),
+        "transfer_destinations": ("treasury", "post"),
+        "settle_closed_fx": ("treasury", "post"),
     }
+
+    @action(detail=True, methods=["post"], url_path="settle-closed-fx")
+    def settle_closed_fx(self, request, pk=None):
+        """TRE-2 (٢): تسوية بقية مركز أجنبي أُغلق — بسبب مكتوب، وبمعاينة اختيارية."""
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        account = self.get_object()
+        reason = request.data.get("reason") or ""
+        as_of = request.data.get("as_of") or request.data.get("date")
+        preview = str(request.data.get("preview", "")).lower() in ("1", "true", "yes")
+        try:
+            result = settle_closed_fx_position(
+                company,
+                account,
+                reason=reason,
+                as_of=as_of,
+                user=request.user,
+                dry_run=preview,
+            )
+        except (ValueError, TypeError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(result, status=status.HTTP_200_OK if preview else status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=["get"], url_path="transfer-destinations")
+    def transfer_destinations(self, request):
+        """كل حسابات الشركة كوجهة تحويل — بلا فلترة فرع (M-108).
+
+        قائمة الخزائن مفلترة بفرع المستخدم، فمستخدم فرع لم يكن يقدر يختار
+        وجهة في فرع آخر من الشاشة رغم أن الخدمة تسمح بالتحويل بين الفروع
+        (المصدر وحده مقيّد بفرعه). هذه القائمة ترجع الاسم والفرع فقط — بلا
+        أرصدة — لمن يملك صلاحية الترحيل، وهي كل ما تحتاجه الشاشة للاختيار.
+        """
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "الشركة مطلوبة."}, status=status.HTTP_400_BAD_REQUEST)
+        accounts = (
+            TreasuryAccount.objects.filter(company=company, is_active=True)
+            .select_related("branch", "currency")
+            .order_by("branch__name", "name")
+        )
+        return Response(
+            [
+                {
+                    "id": account.pk,
+                    "name": account.name,
+                    "kind": account.kind,
+                    "branch": account.branch_id,
+                    "branch_name": account.branch.name if account.branch else "",
+                    "currency": account.currency.code if account.currency else None,
+                }
+                for account in accounts
+            ]
+        )
 
     @action(detail=False, methods=["get"])
     def unlinked(self, request):
@@ -437,6 +509,11 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
                 status=status.HTTP_400_BAD_REQUEST,
             )
         counterpart = data.get("counterpart_account")
+        # خ-١١: مقابل رقابي في حركة يدوية يفصل دفترًا فرعيًا بلا مستند.
+        try:
+            assert_manual_counterpart_allowed(counterpart)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         # قبض على حساب إيراد: قرار صريح لا افتراضي. الافتراضي صار الحساب
         # الوسيط 1990، فمن يختار إيرادًا بعينه يقصد اعتبار القبض إيرادًا —
         # ويُطلب تأكيد صريح في الطلب كي لا يمرّ الإيراد الوهمي بصمت.
@@ -466,6 +543,9 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
                 description=data.get("description") or "",
                 counterpart_account=counterpart,
                 created_by=request.user,
+                # خ-11: مقابل اختاره المستخدم يدويًا — لا حساب رقابي.
+                # بلا مقابل يبقى الافتراضي النظامي (2190/6000) كما هو.
+                manual_counterpart=counterpart is not None,
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -481,13 +561,14 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
     branch_field = "from_account__branch"
     filter_backends = [SearchFilter]
     search_fields = ["description", "from_account__name", "to_account__name"]
-    http_method_names = ["get", "post", "head", "options"]
+    http_method_names = ["get", "post", "delete", "head", "options"]
     permission_map = {
         "list": ("treasury", "view"),
         "retrieve": ("treasury", "view"),
         "create": ("treasury", "post"),
         "reverse": ("treasury", "reverse"),
         "post": ("treasury", "post"),
+        "destroy": ("treasury", "delete"),
     }
 
     def get_queryset(self):
@@ -501,6 +582,25 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         qs = filter_by_date_range(qs, self.request, "transfer_date")
         return qs
 
+    def perform_destroy(self, instance):
+        """حذف مسودة تحويل — مخرج المسودة المعلّقة.
+
+        المسودة بلا قيد ولا حركة خزينة، فحذفها لا يمسّ الدفاتر. بلا هذا
+        المخرج كانت مسودة مؤرخة في سنة تُقفل بعدها تُحبس للأبد: ترحيلها
+        يرفضه حارس الفترة المقفلة، وحذفها غير متاح (405)، ولا مسار ثالث.
+        """
+        if instance.status != TreasuryTransfer.Status.DRAFT:
+            raise ValidationError({"detail": "لا يُحذف تحويل مرحّل أو معكوس — اعكسه من مساره."})
+        log_model_change(
+            instance=instance,
+            fields=("from_account", "to_account", "amount", "transfer_date", "status"),
+            action="delete",
+            resource_type="treasury_transfer",
+            user=self.request.user,
+            label=str(instance),
+        )
+        instance.delete()
+
     def create(self, request, *args, **kwargs):
         company = self.get_company()
         serializer = TreasuryTransferCreateSerializer(data=request.data, context={"request": request})
@@ -508,21 +608,32 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         data = serializer.validated_data
         accounts = {"from_account": data["from_account"], "to_account": data["to_account"]}
         active_branch = self.get_active_branch()
-        for account in accounts.values():
-            if active_branch is not None and account.branch_id is not None and account.branch_id != active_branch.pk:
-                return Response(
-                    {"detail": "حساب الخزينة تابع لفرع آخر خارج نطاقك."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+        # التحويل بين الفروع مدعوم في الخدمة (كل سطر على فرع حسابه)،
+        # فالقيد على **المصدر** وحده: مستخدم فرع لا يُخرج مالًا من خزينة
+        # فرع لا يديره، بينما الوجهة قد تكون فرعًا آخر (تحويل إلى المركز
+        # أو فرع شقيق). من يرى كل الفروع لا يُقيَّد.
+        source = accounts["from_account"]
+        if (
+            active_branch is not None
+            and source.branch_id is not None
+            and source.branch_id != active_branch.pk
+            and not can_view_all_branches(request.user, company)
+        ):
+            return Response(
+                {"detail": "حساب الخزينة المصدر تابع لفرع آخر خارج نطاقك."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             if data.get("draft"):
                 transfer = create_treasury_transfer_draft(
                     company=company,
                     from_account=accounts["from_account"],
                     to_account=accounts["to_account"],
-                    amount=data["amount"],
+                    amount=data.get("amount"),
                     amount_fc=data.get("amount_fc"),
                     exchange_rate=data.get("exchange_rate"),
+                    from_amount=data.get("from_amount"),
+                    to_amount=data.get("to_amount"),
                     transfer_date=data["transfer_date"],
                     description=data.get("description") or "",
                     created_by=request.user,
@@ -533,9 +644,11 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
                 company=company,
                 from_account=accounts["from_account"],
                 to_account=accounts["to_account"],
-                amount=data["amount"],
+                amount=data.get("amount"),
                 amount_fc=data.get("amount_fc"),
                 exchange_rate=data.get("exchange_rate"),
+                from_amount=data.get("from_amount"),
+                to_amount=data.get("to_amount"),
                 transfer_date=data["transfer_date"],
                 description=data.get("description") or "",
                 created_by=request.user,
@@ -593,7 +706,7 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
     branch_field = "treasury_account__branch"
     filter_backends = [SearchFilter]
     search_fields = ["description", "treasury_account__name", "currency__code"]
-    http_method_names = ["get", "post", "head", "options"]
+    http_method_names = ["get", "post", "delete", "head", "options"]
     permission_map = {
         "list": ("treasury", "view"),
         "retrieve": ("treasury", "view"),
@@ -603,6 +716,7 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
         "reverse": ("treasury", "reverse"),
         "unrealized": ("treasury", "view"),
         "post_unrealized": ("treasury", "post"),
+        "destroy": ("treasury", "delete"),
     }
 
     def get_queryset(self):
@@ -610,6 +724,26 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
         qs = filter_by_status(qs, self.request, "status")
         qs = filter_by_date_range(qs, self.request, "transaction_date")
         return qs
+
+    def perform_destroy(self, instance):
+        """حذف مسودة حركة عملة — مخرج المسودة المعلّقة.
+
+        المسودة بلا قيد ولا حركة خزينة، فحذفها لا يمسّ الدفاتر. بلا هذا
+        المخرج كانت مسودة مؤرخة في سنة تُقفل بعدها تُحبس للأبد: ترحيلها
+        يرفضه حارس الفترة المقفلة، وحذفها غير متاح (405)، ولا مسار ثالث.
+        المرحّلة والمعكوسة لها مسار العكس فلا تُحذف.
+        """
+        if instance.status != TreasuryFxTransaction.Status.DRAFT:
+            raise ValidationError({"detail": "لا تُحذف حركة مرحّلة أو معكوسة — اعكسها من مسارها."})
+        log_model_change(
+            instance=instance,
+            fields=("kind", "amount_fc", "exchange_rate", "transaction_date", "treasury_account", "status"),
+            action="delete",
+            resource_type="treasury_fx_transaction",
+            user=self.request.user,
+            label=str(instance),
+        )
+        instance.delete()
 
     def _account(self, company, raw):
         if raw in (None, ""):
@@ -637,6 +771,7 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
                 transaction_date=data.get("transaction_date"),
                 description=data.get("description") or "",
                 counterpart_account=data["counterpart_account"],
+                counterpart_book_amount=data.get("counterpart_book_amount"),
                 created_by=request.user,
             )
         except (ValueError, TypeError) as exc:
@@ -716,3 +851,110 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
         except (ValueError, TypeError) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(result, status=status.HTTP_201_CREATED)
+
+
+class TreasuryDailyClosingViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    """الإقفال اليومي للخزينة: معاينة اليوم، إقفال، وعكس الإقفال.
+
+    الإقفال فعل واحد (POST) لا نموذج يُحرَّر: بعد الإقفال لا تعديل إلا
+    بعكس الإقفال نفسه — وهذا ما يفرضه حارس اليوم في services.
+    """
+
+    queryset = TreasuryDailyClosing.objects.select_related(
+        "treasury_account", "treasury_account__account", "branch", "journal_entry", "reversal_entry", "created_by"
+    )
+    serializer_class = TreasuryDailyClosingSerializer
+    branch_field = "treasury_account__branch"
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": ("treasury", "view"),
+        "retrieve": ("treasury", "view"),
+        "preview": ("treasury", "view"),
+        "create": ("treasury", "post"),
+        "reverse": ("treasury", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = self.apply_branch_filter(super().get_queryset())
+        qs = filter_by_status(qs, self.request, "status")
+        qs = filter_by_date_range(qs, self.request, "closing_date")
+        account = self.request.query_params.get("treasury_account")
+        if account:
+            qs = qs.filter(treasury_account_id=account)
+        return qs
+
+    def _scoped_account(self, request):
+        """حساب الخزينة من الطلب داخل شركة المستخدم وفرعه."""
+        company = self.get_company()
+        if company is None:
+            return None, None, Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        raw = request.query_params.get("treasury_account") or request.data.get("treasury_account")
+        if not raw:
+            return company, None, Response({"detail": "حساب الخزينة مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
+        account = TreasuryAccount.objects.filter(company=company, pk=raw).first()
+        if account is None:
+            return (
+                company,
+                None,
+                Response({"detail": "حساب الخزينة غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST),
+            )
+        try:
+            assert_treasury_in_branch(account, self.get_active_branch())
+        except ValidationError as exc:
+            return company, None, Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
+        return company, account, None
+
+    @action(detail=False, methods=["get"])
+    def preview(self, request):
+        """معاينة اليوم قبل الإقفال: الافتتاحي، الحركات، المتوقع، والمقفول؟"""
+        company, account, error = self._scoped_account(request)
+        if error is not None:
+            return error
+        day = request.query_params.get("date") or request.query_params.get("closing_date")
+        try:
+            return Response(preview_treasury_day(company, account, day))
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    def create(self, request, *args, **kwargs):
+        company = self.get_company()
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = TreasuryDailyClosingCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        account = data["treasury_account"]
+        if account.company_id != company.pk:
+            return Response({"detail": "حساب الخزينة غير موجود في هذه الشركة."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            assert_treasury_in_branch(account, self.get_active_branch())
+        except ValidationError as exc:
+            return Response(exc.detail, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            closing = close_treasury_day(
+                company=company,
+                treasury_account=account,
+                closing_date=data["closing_date"],
+                counted_balance=data["counted_balance"],
+                difference_reason=data.get("difference_reason") or "",
+                notes=data.get("notes") or "",
+                created_by=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(TreasuryDailyClosingSerializer(closing).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        """عكس إقفال: يلغي قيد الفرق ويفتح اليوم من جديد."""
+        closing = self.get_object()
+        try:
+            reverse_treasury_daily_closing(
+                closing,
+                reason=request.data.get("reason") or "",
+                created_by=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        closing.refresh_from_db()
+        return Response(self.get_serializer(closing).data)

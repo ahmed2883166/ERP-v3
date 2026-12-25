@@ -126,7 +126,7 @@ function Get-PrerequisiteReport {
     } elseif ($nodeStatus.Found) {
         $items += [pscustomobject]@{
             Name = "Node.js"; Status = $(if ($frontendBuilt) { "WARN" } else { "FAIL" })
-            Detail = ("Node قديم (" + $nodeStatus.Version + ") — محتاج 18 أو أحدث.")
+            Detail = ("Node قديم (" + $nodeStatus.Version + ") — محتاج " + $script:MinimumNodeVersion + " أو أحدث.")
             Hint = $(if ($frontendBuilt) { "الواجهة مبنية بالفعل — لا حاجة إليه الآن، يُحدَّث فقط لإعادة البناء." } else { "اضغط «تثبيت Node.js تلقائيًا»، أو ضع مجلد frontend\dist جاهزًا وتخطَّ البناء كله." })
             Link = ""
         }
@@ -145,7 +145,7 @@ function Get-PrerequisiteReport {
         $items += [pscustomobject]@{
             Name = "الواجهة المبنية"; Status = $(if ($frontendBuilt) { "OK" } else { "FAIL" })
             Detail = $(if ($frontendBuilt) { "الواجهة موجودة — تخطي البناء (frontend\dist\index.html)." } else { "frontend\dist غير موجود — البرنامج لا يفتح بلا بناء الواجهة." })
-            Hint = $(if ($frontendBuilt) { "" } else { "ضع مجلد frontend\dist جاهزًا (بلا Node إطلاقًا)، أو اضغط «بناء الواجهة» بعد تثبيت Node 18+." })
+            Hint = $(if ($frontendBuilt) { "" } else { "ضع مجلد frontend\dist جاهزًا (بلا Node إطلاقًا)، أو اضغط «بناء الواجهة» بعد تثبيت Node " + $script:MinimumNodeVersion + " أو أحدث." })
             Link = ""
         }
         $envPath = Get-EnvFilePath -AppRoot $appRoot
@@ -333,6 +333,21 @@ function Initialize-ErpInstallation {
     $check = Test-PgAppConnection -Database $DatabaseName -User $RoleName -Password $rolePassword
     if ($null -eq $check) { throw "لم يرجع فحص الاتصال بقاعدة البيانات أي نتيجة. الملفات والمفاتيح محفوظة — راجع السجل." }
     if (-not $check.Ok) { throw ("قاعدة البيانات أُنشئت لكن الاتصال بها فشل: " + $check.Error) }
+    # نسخة تلقائية يومية: مفعّلة افتراضيًا، وقابلة للإلغاء من الأداة في أي وقت
+    if ($env:OS -eq "Windows_NT") {
+        try {
+            $schedule = Install-ErpBackupSchedule -OnLine $OnLine
+            if ($schedule.Ok) {
+                Say "هيتم تثبيت نسخة احتياطية تلقائية كل يوم — تقدر تلغيها من هنا في أي وقت."
+            } else {
+                Say ("تنبيه: لم تُثبَّت النسخة التلقائية — " + $schedule.Message)
+            }
+        } catch {
+            Say ("تنبيه: تعذّر تثبيت النسخة التلقائية — " + $_.Exception.Message)
+        }
+    } else {
+        Say "النسخة التلقائية متاحة على ويندوز فقط — على هذا النظام خُد النسخ يدويًا."
+    }
     Say "الإعداد الأول اكتمل بنجاح."
     return [pscustomobject]@{
         Database      = $DatabaseName

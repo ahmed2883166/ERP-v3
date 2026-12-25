@@ -1,12 +1,14 @@
 // الجرد الفعلي للأصول — يقارن المتوقع (من السجل) بالمعدود فعليًا
 // (موجود/مفقود/منقول)، ثم تُسوَّى الفروقات سطرًا سطرًا بعد الإتمام:
 // تأكيد النقل (ينشئ نقلًا مكتملًا) أو تصحيح العدّ أو تثبيت الفقدان.
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { assetsApi, companyIdOf, type Asset } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { today, useLookups } from "../commercial";
 import { fmtDateDMY } from "../../dates";
 import {
@@ -19,6 +21,7 @@ import { DateInput } from "../../components/DateInput";
 import { AssetCountCard } from "./Assets";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { TablePrintPreview } from "../../components/TablePrint";
 
 interface LineDraft {
   counted_branch: string;
@@ -50,28 +53,18 @@ function ScopePreview({ assets, branch }: { assets: Asset[]; branch: string }) {
       </p>
       {scoped.length > 0 && (
         <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>الكود</th>
-                <th>الأصل</th>
-                <th>الفرع</th>
-                <th>الموقع</th>
-                <th>الأمين</th>
-              </tr>
-            </thead>
-            <tbody>
-              {scoped.slice(0, 10).map((a) => (
-                <tr key={a.id}>
-                  <td>{a.code}</td>
-                  <td>{a.name_ar}</td>
-                  <td>{a.branch_name ?? "—"}</td>
-                  <td>{a.location || "—"}</td>
-                  <td>{a.custodian || "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الكود", render: (a) => a.code },
+              { key: "c2", header: "الأصل", render: (a) => a.name_ar },
+              { key: "c3", header: "الفرع", render: (a) => a.branch_name ?? "—" },
+              { key: "c4", header: "الموقع", render: (a) => a.location || "—" },
+              { key: "c5", header: "الأمين", render: (a) => a.custodian || "—" },
+            ]}
+            rows={scoped.slice(0, 10)}
+            rowKey={(a) => a.id}
+  tableClassName="table--mobile-cards"
+/>
           {scoped.length > 10 && (
             <p className="muted">و{scoped.length - 10} أصلًا آخر في نفس النطاق.</p>
           )}
@@ -238,6 +231,10 @@ export default function PhysicalCountsPage() {
     setDirty((prev) => ({ ...prev, [lineId]: true }));
   };
 
+  // حاوية الجداول المعروضة: ورقة الطباعة تنسخها كما هي ببنودها.
+  // (قبل أي return شرطي: الخطّافات لا تُنادى بعد خروج مبكر.)
+  const printRef = useRef<HTMLDivElement>(null);
+  const [showPrint, setShowPrint] = useState(false);
   if (list.loading) return <Loading />;
   return (
     <div>
@@ -245,7 +242,13 @@ export default function PhysicalCountsPage() {
         title={isNew ? "جرد أصول جديد" : "جرد الأصول الفعلي"}
         subtitle={isNew ? "اختر نطاق الجرد وابدأ الجلسة — التسوية بعد العد" : "مقارنة المتوقع بالمعدود فعليًا وتسوية الفروقات (منقول/مفقود)"}
       />
-      {isNew && (
+
+      <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+        <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+          طباعة / PDF
+        </button>
+      </div>
+      <div ref={printRef}>      {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>
           <Link className="btn btn-outline-secondary" to="/assets/physical-counts">← رجوع للقائمة</Link>
         </div>
@@ -337,33 +340,17 @@ export default function PhysicalCountsPage() {
               )}
             </div>
             {expandedId === inv.id && (
-              <div className="table-wrap">
-              <table className="table" style={{ marginTop: 12 }}>
-                <thead>
-                  <tr>
-                    <th>الأصل</th>
-                    <th>المتوقع (فرع/موقع/أمين)</th>
-                    <th>المعدود (فرع/موقع/أمين)</th>
-                    <th>موجود؟</th>
-                    <th>النتيجة</th>
-                    <th>التسوية</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(inv.lines ?? []).map((line) => {
-                    const draft = drafts[line.id] ?? draftOf(line);
-                    return (
-                      <tr key={line.id}>
-                        <td>
-                          {line.asset_code} — {line.asset_name}
-                        </td>
-                        <td>
-                          {line.expected_branch_name ?? "—"} /{" "}
-                          {line.expected_location || "—"} /{" "}
-                          {line.expected_custodian || "—"}
-                        </td>
-                        <td>
-                          {inv.status === "DRAFT" ? (
+              <div style={{ marginTop: 12 }}>
+              <DataTable
+                columns={[
+                  { key: "c1", header: "الأصل", text: true, render: (line) => <>{line.asset_code} — {line.asset_name}</> },
+                  { key: "c2", header: "المتوقع (فرع/موقع/أمين)", text: true, render: (line) => <>{line.expected_branch_name ?? "—"} / {line.expected_location || "—"} / {line.expected_custodian || "—"}</> },
+                  {
+                    key: "c3",
+                    header: "المعدود (فرع/موقع/أمين)",
+                    render: (line) => {
+                      const draft = drafts[line.id] ?? draftOf(line);
+                      return (<>{inv.status === "DRAFT" ? (
                             <>
                               <select
                                 value={draft.counted_branch}
@@ -409,10 +396,15 @@ export default function PhysicalCountsPage() {
                               {line.counted_location || "—"} /{" "}
                               {line.counted_custodian || "—"}
                             </>
-                          )}
-                        </td>
-                        <td>
-                          {inv.status === "DRAFT" ? (
+                          )}</>);
+                    },
+                  },
+                  {
+                    key: "c4",
+                    header: "موجود؟",
+                    render: (line) => {
+                      const draft = drafts[line.id] ?? draftOf(line);
+                      return (<>{inv.status === "DRAFT" ? (
                             <input
                               type="checkbox"
                               checked={draft.found}
@@ -424,11 +416,14 @@ export default function PhysicalCountsPage() {
                             "نعم"
                           ) : (
                             "لا"
-                          )}
-                        </td>
-                        <td>{COUNT_RESULT_LABELS[line.result] ?? line.result}</td>
-                        <td>
-                          {inv.status === "DRAFT" ? (
+                          )}</>);
+                    },
+                  },
+                  { key: "c5", header: "النتيجة", render: (line) => COUNT_RESULT_LABELS[line.result] ?? line.result },
+                  {
+                    key: "c6",
+                    header: "التسوية",
+                    render: (line) => (<>{inv.status === "DRAFT" ? (
                             dirty[line.id] ? (
                               <Button variant="primary" size="sm" type="button" onClick={() => saveLine(inv, line)}>
                                 حفظ العدّ
@@ -492,13 +487,13 @@ export default function PhysicalCountsPage() {
                                 )}
                               </>
                             )
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          )}</>),
+                  },
+                ]}
+                rows={inv.lines ?? []}
+                rowKey={(line) => line.id}
+                tableClassName="table--mobile-cards"
+              />
               </div>
             )}
           </div>
@@ -506,6 +501,15 @@ export default function PhysicalCountsPage() {
         {(list.data ?? []).length === 0 && <EmptyState title="لا توجد جلسات جرد بعد." />}
       </Card>
         </>
+      )}
+      </div>
+      {showPrint && (
+        <TablePrintPreview
+          source={printRef}
+          docType="assets_register"
+          title="الجرد الفعلي للأصول"
+          onClose={() => setShowPrint(false)}
+        />
       )}
     </div>
   );

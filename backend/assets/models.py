@@ -24,6 +24,11 @@ from core.clock import today as clock_today
 MONEY = {"max_digits": 15, "decimal_places": 2}
 
 
+def _raise_cycle(message: str):
+    """خطأ الدورة الافتراضي في مسار الحفظ المباشر: رسالة عربية واضحة."""
+    raise ValueError(message)
+
+
 class AssetCategory(models.Model):
     """فئة أصل (أراضٍ، مبانٍ، سيارات...) مع حسابات افتراضية اختيارية."""
 
@@ -76,6 +81,16 @@ class AssetCategory(models.Model):
         verbose_name="حساب خسائر الاستبعاد",
         related_name="asset_categories_loss",
     )
+    # شجرة التصنيفات: فئة أعلى اختيارية. الأصل يُسجَّل على فئة **فرعية**
+    # (ورقة) لأن الفئة الأعلى تجميع فقط.
+    parent = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفئة الأعلى",
+        related_name="children",
+    )
     is_active = models.BooleanField("نشطة", default=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
@@ -88,8 +103,66 @@ class AssetCategory(models.Model):
     def __str__(self):
         return f"{self.code} — {self.name_ar}"
 
+    # أقصى عمق مقبول لشجرة التصنيفات: أبعد من كده دورة لا شجرة.
+    MAX_DEPTH = 20
+
+    def assert_no_cycle(self, parent=None, *, error=_raise_cycle):
+        """يرفض الدورة في الشجرة: الفئة تحت نفسها أو تحت فرع منها.
+
+        الفحص هنا لأن ``clean()`` وحدها لا تُنادى من كل مسار حفظ
+        (السيريالايزر وadmin بيحفظوا بلا full_clean)، فدورة واحدة تكفي
+        لتحويل الشجرة إلى حلقة لا نهائية. تُنادى من ``save()`` ومن
+        ``validate()`` في السيريالايزر معًا.
+        """
+        target = parent if parent is not None else (self.parent if self.parent_id else None)
+        if target is None:
+            return
+        if target.company_id != self.company_id:
+            raise error("الفئة الأعلى يجب أن تتبع نفس الشركة.")
+        if self.pk and target.pk == self.pk:
+            raise error("مش ممكن تحط الفئة تحت نفسها أو تحت فرع منها.")
+        if not self.pk:
+            return
+        node, guard = target, 0
+        while node is not None and guard <= self.MAX_DEPTH:
+            if node.pk == self.pk:
+                raise error("مش ممكن تحط الفئة تحت نفسها أو تحت فرع منها.")
+            node = node.parent
+            guard += 1
+
+    def ancestors(self):
+        """سلسلة الفئة من الجذر حتى نفسها."""
+        chain, node, guard = [], self, 0
+        while node is not None and guard <= self.MAX_DEPTH:
+            chain.append(node)
+            node = node.parent
+            guard += 1
+        if guard > self.MAX_DEPTH:
+            raise ValueError(
+                "شجرة تصنيفات الأصول فيها دورة (فئة أبوها في نسلها) — صحّح علاقة «الفئة الأعلى» قبل استخدام التصنيف."
+            )
+        return list(reversed(chain))
+
+    def save(self, *args, **kwargs):
+        # كل مسار حفظ (سيريالايزر، admin، سكربت) يمرّ من هنا — فحص الدورة
+        # لا يعتمد على full_clean التي لا تُنادى تلقائيًا.
+        if self.parent_id:
+            self.assert_no_cycle()
+        return super().save(*args, **kwargs)
+
+    @property
+    def path_label(self) -> str:
+        """مسار الفئة كاملًا: «سيارات / سيارات ركوب / تويوتا»."""
+        return " / ".join(node.name_ar for node in self.ancestors())
+
+    @property
+    def has_children(self) -> bool:
+        return self.children.exists()
+
     def clean(self):
         super().clean()
+        if self.parent_id:
+            self.assert_no_cycle(error=lambda message: ValidationError({"parent": message}))
         for field in (
             "asset_account",
             "accumulated_depreciation_account",
@@ -141,7 +214,9 @@ class Asset(models.Model):
         related_name="assets",
     )
     code = models.CharField("كود الأصل", max_length=32)
+    # الاسم مولّد لا مكتوب: مسار الفئة + الكود + التمييز (لوحة/سيريال).
     name_ar = models.CharField("اسم الأصل", max_length=255)
+    distinguisher = models.CharField("التمييز (لوحة/سيريال)", max_length=120, blank=True)
     description = models.TextField("الوصف", blank=True)
     location = models.CharField("الموقع", max_length=255, blank=True)
     custodian = models.CharField("العهدة / المسؤول", max_length=255, blank=True)
@@ -264,7 +339,21 @@ class Asset(models.Model):
             models.CheckConstraint(condition=Q(salvage_value__gte=0), name="ck_asset_salvage_nonnegative"),
             models.CheckConstraint(condition=Q(useful_life_months__gt=0), name="ck_asset_life_positive"),
             models.CheckConstraint(condition=Q(base_cost__gte=0), name="ck_asset_base_cost_nonnegative"),
+            # التمييز فريد داخل الفئة: عربيتان بنفس اللوحة في نفس التصنيف
+            # غلط إدخال لا أصلان.
+            models.UniqueConstraint(
+                fields=["company", "category", "distinguisher"],
+                condition=~Q(distinguisher=""),
+                name="uq_asset_category_distinguisher",
+            ),
         ]
+
+    def composed_name(self) -> str:
+        """اسم الأصل المولّد: مسار الفئة — الكود — التمييز (إن وُجد)."""
+        parts = [self.category.path_label if self.category_id else "", self.code or ""]
+        if (self.distinguisher or "").strip():
+            parts.append(self.distinguisher.strip())
+        return " — ".join(part for part in parts if part)
 
     def __str__(self):
         return f"{self.code} — {self.name_ar}"
@@ -1010,6 +1099,78 @@ class AssetAdjustment(models.Model):
         return f"{self.asset.code} — {self.get_kind_display()} {self.amount}"
 
 
+class AssetAdjustmentReversal(models.Model):
+    """مستند عكس تعديل قيمة أصل (إعادة تقييم أو اضمحلال).
+
+    التعديل كان يُسجَّل نهائيًا: لا سبيل لعكس إعادة تقييم خاطئة أو اضمحلال
+    سُجّل بالخطأ إلا بقيد يدوي خارج المستندات. هذا المستند يحفظ العكس بسبب
+    مكتوب وقيد عكسي مربوط، ولا يحذف التعديل الأصلي (الأثر التاريخي يبقى).
+
+    العكس **كامل** للتعديل: لا عكس جزئي، فمبلغ العكس = مبلغ التعديل،
+    ولا يُعكس التعديل مرتين. وعكس العكس (`reverse`) يلغي المستند ويعيد
+    أثر التعديل عبر `reverse_journal`.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "ملغى بعكس"
+
+    adjustment = models.ForeignKey(
+        AssetAdjustment,
+        on_delete=models.PROTECT,
+        verbose_name="التعديل المعكوس",
+        related_name="reversals",
+    )
+    asset = models.ForeignKey(
+        Asset,
+        on_delete=models.PROTECT,
+        verbose_name="الأصل",
+        related_name="adjustment_reversals",
+    )
+    component = models.ForeignKey(
+        AssetComponent,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المكوّن (فارغ = الأصل كله)",
+        related_name="adjustment_reversals",
+    )
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    event_date = models.DateField("تاريخ العكس")
+    amount = models.DecimalField("مبلغ العكس", **MONEY)
+    reason = models.CharField("سبب العكس", max_length=255)
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        verbose_name="قيد العكس",
+        related_name="asset_adjustment_reversals",
+    )
+    reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد إلغاء العكس",
+        related_name="asset_adjustment_reversal_undos",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="سجّله",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "عكس تعديل قيمة أصل"
+        verbose_name_plural = "عكوس تعديلات قيم الأصول"
+        ordering = ["-event_date", "-id"]
+
+    def __str__(self):
+        return f"{self.asset.code} — عكس {self.adjustment.get_kind_display()} {self.amount}"
+
+
 class AssetImpairmentReversal(models.Model):
     """عكس اضمحلال (انخفاض قيمة) سابق لوحدة أصل — مستند بمرحلتين.
 
@@ -1200,6 +1361,9 @@ class AssetMovement(models.Model):
         OPEN = "OPEN", "مفتوح"
         COMPLETED = "COMPLETED", "مكتمل"
         CANCELLED = "CANCELLED", "ملغى"
+        # عكس نقل مكتمل: مستند قائم يعيد الأصل إلى حالته قبل النقل، ويبقى
+        # في السجل بدل أن يُحذف أو يُلغى كأنه لم يكن.
+        REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
         "core.Company",
@@ -1263,6 +1427,7 @@ class AssetMovement(models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
     completed_at = models.DateTimeField("تاريخ الإكمال", null=True, blank=True)
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
 
     class Meta:
         verbose_name = "نقل أصل"
@@ -1514,6 +1679,13 @@ class AssetInsuranceClaim(models.Model):
         related_name="asset_insurance_approval_reversals",
     )
     collected_amount = models.DecimalField("المحصل", **MONEY, default=Decimal("0"))
+    # قاعدة الحالة: **لا تُشتق من مجموع المال** — مبلغ صفر لا يعني «معتمدة».
+    # الحالة تتغيّر بإجراء صريح (اعتماد، رفض، منازعة، تسوية، تحصيل)، والعكس
+    # يعيد الحالة السابقة. لهذا تُلتقط الحالة قبل أول تحصيل هنا وتُستعاد عند
+    # عكس التحصيل، بدل استنتاجها من المقارنة بالمعتمد أو بالصفر.
+    status_before_collection = models.CharField(
+        "الحالة قبل التحصيل", max_length=24, choices=Status.choices, blank=True, default=""
+    )
     status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.SUBMITTED)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

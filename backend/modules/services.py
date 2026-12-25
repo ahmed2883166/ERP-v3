@@ -80,8 +80,14 @@ def _activity_label(activity_code: str) -> str:
     return row.name_ar if row is not None else activity_code
 
 
-def _activate_with_deps(company, module, _seen=None):
-    """تفعيل موديول مع كل اعتماداته (تكرار آمن)."""
+def _activate_with_deps(company, module, _seen=None, *, covered_by=None):
+    """تفعيل موديول مع كل اعتماداته (تكرار آمن).
+
+    covered_by: النشاط الذي يغطي ترخيص هذه الشجرة — يُمرَّر لموديولات
+    ``bundled_modules`` وما تحتها فقط. الموديول المُحزَّم (مثل المشتريات
+    مع المطعم) يأتي ضمن نشاط النشاط المُرَخَّص نفسه، فلا يُطالب العميل
+    بترخيص نشاط آخر ليعمل نشاطه.
+    """
     _seen = _seen or set()
     if module.code in _seen:
         return
@@ -90,12 +96,20 @@ def _activate_with_deps(company, module, _seen=None):
     # موديول نشاط غير مرخّص لا يُفعّل — التفعيل المباشر للموديول طريق
     # آخر لفتح نشاط خارج الترخيص غير مسار «تفعيل النشاط».
     if module.activity_id:
-        entitlements.assert_activity_allowed(module.activity.code, label=module.activity.name_ar)
+        code = covered_by or module.activity.code
+        entitlements.assert_activity_allowed(code, label=_activity_label(code))
     _seen.add(module.code)
     for dep_code in module.dependencies:
         dep = Module.objects.filter(code=dep_code).first()
         if dep is not None:
-            _activate_with_deps(company, dep, _seen)
+            _activate_with_deps(company, dep, _seen, covered_by=covered_by)
+    # موديولات الحزمة: ما يلزم النشاط ليعمل من أول يوم (بند ٢٩ — المطعم
+    # لا يشتري مكوناته بلا مشتريات). تُفعَّل بترخيص النشاط نفسه.
+    bundle_cover = covered_by or (module.activity.code if module.activity_id else None)
+    for bundled_code in (REGISTRY_BY_CODE.get(module.code) or {}).get("bundled_modules") or []:
+        bundled = Module.objects.filter(code=bundled_code).first()
+        if bundled is not None:
+            _activate_with_deps(company, bundled, _seen, covered_by=bundle_cover)
     CompanyModule.objects.update_or_create(
         company=company,
         module=module,
@@ -171,11 +185,30 @@ def activate_activity(company, activity_code: str):
     entitlements.assert_activity_allowed(activity_code, label=_activity_label(activity_code))
     _ensure_registry()
     modules = Module.objects.filter(activity__code=activity_code, is_available=True)
+    activated_codes = set()
     for module in modules:
         # نشاط فيه موديول مخصص لبلد آخر (مستقبلًا): لا يُفعّل بالخطأ.
         if not module_supports_country(company.country, REGISTRY_BY_CODE.get(module.code) or {}):
             continue
         _activate_with_deps(company, module)
+        activated_codes.add(module.code)
+    if "foreigntrade" in activated_codes:
+        _bind_foreigntrade_defaults(company)
+
+
+def _bind_foreigntrade_defaults(company):
+    """ربط حساب الرسوم الجمركية العابرة افتراضيًا عند تفعيل نشاط الاستيراد.
+
+    أول بيان جمركي لشركة جديدة كان يُرفض «اربطه من إعدادات الشركة» ولا
+    طريق في البرنامج لربطه (بند ١٣). الربط هنا على حساب أصل مخصص (1235)
+    يُنشأ إن لم يكن، ويبقى قابلًا للتغيير من إعدادات الشركة.
+    """
+    if getattr(company, "customs_transit_account_id", None):
+        return
+    from accounting.services import get_or_create_account
+
+    company.customs_transit_account = get_or_create_account(company, "1235")
+    company.save(update_fields=["customs_transit_account"])
 
 
 @transaction.atomic
@@ -198,14 +231,64 @@ def get_active_modules(company):
     ).distinct()
 
 
-def get_company_menus(company):
+def _module_menus_visible(company, module, purchased) -> bool:
+    """هل تظهر قوائم هذا الموديول للشركة؟
+
+    موديول قد يكون مفعّلًا كناقل بيانات لنشاط آخر لا كنشاط مشترًى: عميل
+    المطعم يحتاج المشتريات (وهي موديول نشاط «تجارة» لأنها تشتري مخزونًا)،
+    لكنه لا يشتري شاشات التجزئة نفسها (نقطة بيع/فواتير بيع/عروض أسعار).
+    فالموديول الذي يعلن hidden_for_activities تُخفى قوائمه لشركة نشاطها
+    من تلك القائمة ولم تشترِ نشاط الموديول نفسه. البيانات تعمل، والشاشات
+    لا تُعرض. والشركة التي نشاطها فارغ (بيانات قديمة) لا يُخفى عنها شيء.
+    """
+    hidden_for = (REGISTRY_BY_CODE.get(module.code) or {}).get("hidden_for_activities") or []
+    if not hidden_for or not purchased:
+        return True
+    own_activity = module.activity.code if module.activity_id else None
+    if own_activity and own_activity in purchased:
+        return True
+    return not (set(hidden_for) & purchased)
+
+
+def _view_modules_for_user(company, user):
+    """أكواد الموديلات التي يملك المستخدم صلاحية عرضها — استعلامان لا استعلام لكل موديول.
+
+    L-015: القائمة كانت تُبنى للشركة بلا المستخدم: أي مسجّل يقرأ أسماء
+    كل شاشات الشركة المفعّلة ولو لم يملك صلاحية واحدة فيها (التضييق كان
+    في الواجهة وحدها، وهي ليست حاجزًا).
+
+    يعيد (الموديلات المعروفة، المسموحة): الموديول الذي لا صلاحية عرض له
+    في جدول الصلاحيات لا يُخفى (وإلا اختفت شاشاته من الجميع بلا سبب)،
+    فالتصفية على ما يُعرَف وحده. والمشرف العام يرى الكل.
+    """
+    from permissions.models import Permission
+    from permissions.services import get_user_permissions
+
+    known = set(Permission.objects.filter(action="view").values_list("module__code", flat=True))
+    if user is None or getattr(user, "is_superuser", False):
+        return known, known
+    granted = get_user_permissions(user, company)
+    return known, {code for code in known if f"{code}:view" in granted}
+
+
+def get_company_menus(company, user=None):
     """قوائم التنقل للشركة — من الموديولات المفعّلة فقط، وببنود بلدها وحدها.
 
     تصفية البلد هنا وحدها: البند الذي يحمل ``feature`` ليس من بنود بلد
     الشركة لا يصل للواجهة إطلاقًا (ضريبة الزكاة لشركة مصر مثلًا).
+
+    وتمرير ``user`` يضيف تصفية الصلاحية (L-015): كل مستخدم يستلم قوائمه
+    هو، لا قوائم الشركة كلها. منادات بلا مستخدم تُبقي السلوك القديم
+    (أدوات داخلية وتستات تبني القائمة للشركة).
     """
     menus = []
+    known_view_modules, allowed_view_modules = _view_modules_for_user(company, user)
+    purchased = {code for code in (getattr(company, "activities", None) or []) if code}
     for module in get_active_modules(company).order_by("is_core", "code"):
+        if not _module_menus_visible(company, module, purchased):
+            continue
+        if module.code in known_view_modules and module.code not in allowed_view_modules:
+            continue
         for menu in visible_menus_for_company(company, module.menus or []):
             menus.append(
                 {

@@ -5,12 +5,16 @@ import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader } from "../components/ui";
 import { ACCOUNT_KIND_AR, labelOf } from "../labels";
 import { DateInput } from "../components/DateInput";
-import { PrintPreview } from "../components/PrintPreview";
+import { useCompanyHeader } from "../components/PrintPreview";
+import { ReportPrintHost, useReportPrint } from "../components/reportPrintHost";
+import { StatementSheet } from "../components/StatementSheet";
+import { trialBalanceRows } from "../components/statementRows";
 import { ReportToolbar } from "../components/ReportToolbar";
-import { fmtDateArLong, fmtPeriodArLong } from "../datesAr";
+import { fmtDateArLong } from "../datesAr";
 import { todayISO } from "../dates";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { useNumericColumns } from "../numeric-columns";
 
 /** تاريخ محلي بصيغة YYYY-MM-DD (بلا إزاحة منطقة زمنية من toISOString). */
 function isoDate(d: Date): string {
@@ -48,7 +52,9 @@ export default function TrialBalancePage() {
   const [data, setData] = useState<TrialBalance | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showPrint, setShowPrint] = useState(false);
+  const print = useReportPrint();
+  // ترويسة الورقة تُجلب مع فتح الشاشة: لو انتظرت الطباعة لطُبعت «شركتي».
+  const printHeader = useCompanyHeader(true);
   const autoRan = useRef(false);
 
   const load = async (e?: FormEvent) => {
@@ -140,6 +146,27 @@ export default function TrialBalancePage() {
     ),
   };
 
+  // عرض الأعمدة الرقمية من أطول رقم فعلي في الصفحة، والاسم ياخد الباقي.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const numCellRef = useRef<HTMLTableCellElement>(null);
+  const numericValues = [
+    ...rows.flatMap((row) => [
+      row.openingDebit,
+      row.openingCredit,
+      row.movementDebit,
+      row.movementCredit,
+      row.closingDebit,
+      row.closingCredit,
+    ]),
+    ...Object.values(totals),
+  ];
+  const { nameWidth, numWidth, compact, money } = useNumericColumns({
+    wrapRef,
+    cellRef: numCellRef,
+    values: numericValues,
+    fixedWidths: [92, 78], // الكود + النوع
+  });
+
   return (
     <div>
       <PageHeader
@@ -160,6 +187,14 @@ export default function TrialBalancePage() {
             <Button variant="primary" type="submit" disabled={loading}>
               {loading ? "جارٍ التحميل…" : "عرض الميزان"}
             </Button>
+            {/* الميزان العادي يعرض حركة فترة واحدة؛ المقارنة بسنة سابقة
+                كانت مدمجة في رابط يحوّل لهذه الشاشة فيضيع الطلب. */}
+            <Link
+              className="btn btn-outline-secondary"
+              to={`/reports/trial-balance-comparison?date_from=${dateFrom}&date_to=${dateTo}`}
+            >
+              مقارنة بسنة سابقة
+            </Link>
           </div>
         </form>
         <ErrorBox message={error} />
@@ -172,10 +207,19 @@ export default function TrialBalancePage() {
           <ReportToolbar
             path="/accounting/trial-balance/"
             query={`company=${companyId}&date_from=${dateFrom}&date_to=${dateTo}`}
-            onPrint={() => setShowPrint(true)}
+            onPrint={print.start}
           />
-          <div className="table-wrap">
-            <table className="table">
+          <div className="table-wrap" ref={wrapRef}>
+            <table className="table table--dense trial-balance-table">
+              {/* العرض من أطول رقم فعلي، والاسم يأخذ الباقي */}
+              <colgroup>
+                <col style={{ width: nameWidth }} />
+                <col style={{ width: "5.75rem" }} />
+                <col style={{ width: "4.875rem" }} />
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <col key={i} style={{ width: numWidth }} />
+                ))}
+              </colgroup>
               <thead>
                 <tr>
                   <th rowSpan={2}>الحساب</th>
@@ -211,12 +255,24 @@ export default function TrialBalancePage() {
                     </td>
                     <td>{r.code ?? "—"}</td>
                     <td>{labelOf(ACCOUNT_KIND_AR, r.kind)}</td>
-                    <td className="num nowrap">{fmtMoney(r.openingDebit)}</td>
-                    <td className="num nowrap">{fmtMoney(r.openingCredit)}</td>
-                    <td className="num nowrap">{fmtMoney(r.movementDebit)}</td>
-                    <td className="num nowrap">{fmtMoney(r.movementCredit)}</td>
-                    <td className="num nowrap">{fmtMoney(r.closingDebit)}</td>
-                    <td className="num nowrap">{fmtMoney(r.closingCredit)}</td>
+                    <td className="num nowrap" ref={numCellRef} title={fmtMoney(r.openingDebit)}>
+                      {money(r.openingDebit)}
+                    </td>
+                    <td className="num nowrap" title={fmtMoney(r.openingCredit)}>
+                      {money(r.openingCredit)}
+                    </td>
+                    <td className="num nowrap" title={fmtMoney(r.movementDebit)}>
+                      {money(r.movementDebit)}
+                    </td>
+                    <td className="num nowrap" title={fmtMoney(r.movementCredit)}>
+                      {money(r.movementCredit)}
+                    </td>
+                    <td className="num nowrap" title={fmtMoney(r.closingDebit)}>
+                      {money(r.closingDebit)}
+                    </td>
+                    <td className="num nowrap" title={fmtMoney(r.closingCredit)}>
+                      {money(r.closingCredit)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -225,28 +281,35 @@ export default function TrialBalancePage() {
                   <td colSpan={3}>
                     <strong>الإجمالي</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.openingDebit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.openingDebit)}>
+                    <strong>{money(totals.openingDebit)}</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.openingCredit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.openingCredit)}>
+                    <strong>{money(totals.openingCredit)}</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.movementDebit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.movementDebit)}>
+                    <strong>{money(totals.movementDebit)}</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.movementCredit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.movementCredit)}>
+                    <strong>{money(totals.movementCredit)}</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.closingDebit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.closingDebit)}>
+                    <strong>{money(totals.closingDebit)}</strong>
                   </td>
-                  <td className="num nowrap">
-                    <strong>{fmtMoney(totals.closingCredit)}</strong>
+                  <td className="num nowrap" title={fmtMoney(totals.closingCredit)}>
+                    <strong>{money(totals.closingCredit)}</strong>
                   </td>
                 </tr>
               </tfoot>
             </table>
           </div>
+          {compact && data.rows.length > 0 && (
+            <p className="muted" style={{ marginTop: "0.5rem" }}>
+              الأرقام الطويلة معروضة مختصرة (مليار / مليون / ألف) عشان تدخل
+              الشاشة — الرقم الكامل بيظهر عند الوقوف عليه بالماوس، وفي الطباعة
+              والتصدير.
+            </p>
+          )}
           {data.rows.length === 0 && (
             <EmptyState title="لا توجد أرصدة في هذه الفترة." />
           )}
@@ -255,65 +318,36 @@ export default function TrialBalancePage() {
         <p className="muted">اختر الفترة ثم اضغط «عرض الميزان».</p>
       )}
 
-      {showPrint && data && (
-        <PrintPreview
-          docType="trial_balance"
-          paper="a4-landscape"
-          title={`ميزان المراجعة — ${fmtPeriodArLong(dateFrom, dateTo)}`}
-          printDate={fmtDateArLong(todayISO())}
-          companyName={typeof user?.company === "object" ? user.company?.name : ""}
-          meta={[
-            { label: "الفترة", value: fmtPeriodArLong(dateFrom, dateTo) },
-            { label: "عدد الحسابات", value: String(rows.length) },
-          ]}
-          onClose={() => setShowPrint(false)}
-        >
-          <div className="table-wrap">
-          <table className="table dense">
-            <thead>
-              <tr>
-                <th>الكود</th>
-                <th>الحساب</th>
-                <th>النوع</th>
-                <th>رصيد أول المدة مدين</th>
-                <th>رصيد أول المدة دائن</th>
-                <th>حركة الفترة مدين</th>
-                <th>حركة الفترة دائن</th>
-                <th>رصيد آخر المدة مدين</th>
-                <th>رصيد آخر المدة دائن</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r, i) => (
-                <tr key={`print-${r.code ?? r.account}-${i}`}>
-                  <td className="nowrap">{r.code ?? "—"}</td>
-                  <td>{r.account}</td>
-                  <td>{labelOf(ACCOUNT_KIND_AR, r.kind)}</td>
-                  <td className="num">{fmtMoney(r.openingDebit)}</td>
-                  <td className="num">{fmtMoney(r.openingCredit)}</td>
-                  <td className="num">{fmtMoney(r.movementDebit)}</td>
-                  <td className="num">{fmtMoney(r.movementCredit)}</td>
-                  <td className="num">{fmtMoney(r.closingDebit)}</td>
-                  <td className="num">{fmtMoney(r.closingCredit)}</td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr>
-                <td colSpan={3}>
-                  <strong>الإجمالي</strong>
-                </td>
-                <td className="num"><strong>{fmtMoney(totals.openingDebit)}</strong></td>
-                <td className="num"><strong>{fmtMoney(totals.openingCredit)}</strong></td>
-                <td className="num"><strong>{fmtMoney(totals.movementDebit)}</strong></td>
-                <td className="num"><strong>{fmtMoney(totals.movementCredit)}</strong></td>
-                <td className="num"><strong>{fmtMoney(totals.closingDebit)}</strong></td>
-                <td className="num"><strong>{fmtMoney(totals.closingCredit)}</strong></td>
-              </tr>
-            </tfoot>
-          </table>
-          </div>
-        </PrintPreview>
+      {print.printing && data && (
+        <ReportPrintHost paper="a4-landscape" onDone={print.stop}>
+          <StatementSheet
+            title="ميزان المراجعة"
+            header={{
+              companyName: printHeader?.name,
+              logo: printHeader?.logo,
+              address: printHeader?.address,
+              taxNumber: printHeader?.tax_number,
+              phone: printHeader?.phone,
+              email: printHeader?.email,
+            }}
+            period={`الفترة من ${fmtDateArLong(dateFrom)} إلى ${fmtDateArLong(dateTo)}`}
+            printDate={fmtDateArLong(todayISO())}
+            paper="a4-landscape"
+            columns={[
+              { label: "الكود" },
+              { label: "الحساب" },
+              { label: "النوع" },
+              { label: "أول المدة مدين", numeric: true },
+              { label: "أول المدة دائن", numeric: true },
+              { label: "حركة مدين", numeric: true },
+              { label: "حركة دائن", numeric: true },
+              { label: "آخر المدة مدين", numeric: true },
+              { label: "آخر المدة دائن", numeric: true },
+            ]}
+            rows={trialBalanceRows(rows, totals)}
+            footerNote={`ميزان المراجعة — ${rows.length} حسابًا`}
+          />
+        </ReportPrintHost>
       )}
     </div>
   );

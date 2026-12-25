@@ -5,13 +5,14 @@
   * package_client.py — قبل إعلان نجاح التجميع (فحص السورس والأسرار).
   * يدويًا — على الحزمة المجمّعة قبل تسليمها للعميل:
 
-        python build/package/verify_package.py --dir dist-client/AdmrailERP
-        python build/package/verify_package.py --dir dist-client/AdmrailERP \\
+        python build/package/verify_package.py --dir dist-package/ERP-v3
+        python build/package/verify_package.py --dir dist-package/ERP-v3 \\
             --smoke --database-url postgresql://erp:x@127.0.0.1:5432/erp_smoke
 
 `--smoke` يشغّل الحزمة فعلًا: فحص الترخيص، ثم migrate على قاعدة **مخصصة
-للتجربة** (تُنشئ مستخدمًا تجريبيًا)، ثم الخادم، ثم يطلب الصفحة والأصول ويسجّل
-دخولًا للتأكد أن كوكي الجلسة يُضبط فعلًا على HTTP. لا تشغّله على قاعدة عميل.
+للتجربة**، ثم ينشئ شركة ومديرها التجاريين بأمر `create_company_admin`، ثم
+الخادم، ثم يطلب الصفحة والأصول ويسجّل دخولًا بحساب المدير للتأكد أنه يعطي
+جلسة فعلية (تحدي MFA = فشل، لأنه لا يثبت دخول مدير شركة). لا تشغّله على قاعدة عميل.
 """
 
 from __future__ import annotations
@@ -19,11 +20,13 @@ from __future__ import annotations
 import argparse
 import http.cookiejar
 import json
+import hashlib
 import os
 import re
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -46,10 +49,23 @@ SECRET_PATTERNS = {
     "رمز GitHub": re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}"),
     "رمز Slack": re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
     "مفتاح OpenAI": re.compile(r"sk-[A-Za-z0-9]{32,}"),
+    # مفاتيح البرنامج نفسه: كانت خارج الفحص تمامًا، وهي أخطر ما يمكن أن
+    # يتسرب — مفتاح تشفير الحقول (الرقم القومي والحساب البنكي) ومفتاح
+    # تشفير النسخ الاحتياطية (بدونه لا تُستعاد أي نسخة).
+    "مفتاح تشفير الحقول": re.compile(r"FIELD_ENCRYPTION_KEY\s*[=:]\s*[A-Za-z0-9_\-+/=]{40,}"),
+    "مفتاح تشفير النسخ": re.compile(r"BACKUP_ENCRYPTION_KEY\s*[=:]\s*[A-Za-z0-9_\-+/=]{40,}"),
+    "SECRET_KEY حقيقي": re.compile(r"SECRET_KEY\s*[=:]\s*[A-Za-z0-9_\-]{40,}"),
+    # client.json في حزمة الأداة يحمل كلمة سر دور قاعدة البيانات نصًّا.
+    "كلمة سر قاعدة البيانات في ملف": re.compile(
+        r"\"db_password\"\s*:\s*\"[^\"\s]{4,}\"|\"password\"\s*:\s*\"[^\"\s]{4,}\""
+    ),
+    "مفتاح الترخيص الخاص": re.compile(r"private-key\.json|owner-license-key\.enc"),
 }
 
-TEXT_EXT = {".env", ".txt", ".json", ".html", ".js", ".css", ".md", ".yml", ".yaml", ".ini", ".cfg", ".csv"}
-MAX_SCAN_BYTES = 2 * 1024 * 1024
+# كل ملف يُفحص بايتات، والملفات النصية حتى حجم أكبر: تخطي الملفات الكبيرة
+# والثنائيات كان يترك أسرارًا بلا فحص.
+MAX_SCAN_BYTES = 16 * 1024 * 1024
+
 
 
 def exe_path(root: Path) -> Path:
@@ -78,25 +94,151 @@ def scan_forbidden(root: Path) -> list[str]:
     return problems
 
 
-def _is_text(path: Path) -> bool:
-    if path.suffix.lower() in TEXT_EXT:
-        return True
-    return path.name in {".env", "README", "VERSION.txt"}
-
-
 def scan_secrets(root: Path) -> list[str]:
-    """فحص الملفات النصية عن مفاتيح وكلمات سر. الملفات التنفيذية لا تُفحص نصًّا."""
+    """فحص أسرار في **كل** ملفات الحزمة: نصًّا وثنائيًّا، وبحجم أكبر.
+
+    كان الفحص يتخطى الملفات ≥2MB والثنائيات، وأنماطه لا تشمل مفاتيح البرنامج
+    (تشفير الحقول والنسخ) ولا كلمة سر القاعدة في client.json — فيمرّ أخطر ما
+    يمكن أن يتسرب. القراءة بايتات: سرّ مدفون في ملف تنفيذي أو في سجل ثنائي
+    يظهر كما يظهر في نص.
+    """
     problems: list[str] = []
     for path in _iter_files(root):
-        if not _is_text(path) or path.stat().st_size > MAX_SCAN_BYTES:
-            continue
         try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
+            size = path.stat().st_size
         except OSError:
             continue
+        if size > MAX_SCAN_BYTES:
+            problems.append(f"ملف أكبر من حد الفحص — لم يُفحص: {path.relative_to(root)}")
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        text = raw.decode("utf-8", errors="ignore")
         for label, pattern in SECRET_PATTERNS.items():
             if pattern.search(text):
                 problems.append(f"{label} في {path.relative_to(root)}")
+    return problems
+
+
+# ترميز السكربتات التي تُشحن للعميل — عطل حقيقي أوقف تثبيتًا كاملًا:
+#   * PowerShell 5.1 يقرأ ملف .ps1 بلا BOM بترميز النظام المحلي (ANSI)، فالعربي
+#     يتحول رمزًا ويسقط المحلل عند أول رسالة عربية.
+#   * cmd.exe لا يحب BOM في .cmd/.bat: يظهر في أول سطر ويتكسر @echo off.
+#   * bash يقرأ .sh كـUTF-8 بلا BOM، والـBOM يصبح جزءًا من أول أمر.
+SCRIPT_RULES = {
+    ".ps1": "ps1",
+    ".psm1": "ps1",
+    ".cmd": "batch",
+    ".bat": "batch",
+    ".sh": "shell",
+}
+
+
+def check_script_encoding(root: Path) -> list[str]:
+    """يفشل على سكربت يُشحن وترميزه يكسر العميل قبل أن يُقرأ سطر واحد."""
+    problems: list[str] = []
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        kind = SCRIPT_RULES.get(path.suffix.lower())
+        if kind is None:
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        has_bom = raw.startswith(b"\xef\xbb\xbf")
+        body = raw[3:] if has_bom else raw
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            problems.append(f"سكربت ليس UTF-8: {path.relative_to(root)}")
+            continue
+        non_ascii = any(ord(ch) > 127 for ch in text)
+        relative = path.relative_to(root)
+        # .ps1: BOM شرط دائم، لا يعتمد على وجود عربي الآن. ملف بلا BOM يُقرأ
+        # بترميز النظام عند PowerShell 5.1، وأول إضافة عربية لاحقًا تسقط
+        # التثبيت عند العميل — وهذا ما حدث فعلًا (رن ويندوز فشل عند سطر عربي).
+        if kind == "ps1" and not has_bom:
+            problems.append(
+                f"PowerShell بلا BOM (PowerShell 5.1 يقرأه بترميز النظام فيسقط عند أول نص عربي): {relative}"
+            )
+        if kind == "batch" and has_bom:
+            problems.append(f"ملف دفعي بـBOM (يكسر أول سطر في cmd.exe): {relative}")
+        # .cmd/.bat: يبقى ASCII. العربي يُطبع من سكربت PowerShell المجاور
+        # (فيه BOM)، لأن cmd.exe يقرأ الملف بصفحة ترميز النظام.
+        if kind == "batch" and non_ascii:
+            problems.append(f"ملف دفعي فيه نص غير إنجليزي (اكتب العربي في سكربت PowerShell المجاور): {relative}")
+        if kind == "shell" and has_bom:
+            problems.append(f"سكربت شل بـBOM (يصبح جزءًا من أول أمر): {relative}")
+    return problems
+
+
+FINGERPRINT_NAME = "PACKAGE-FINGERPRINT.txt"
+FINGERPRINT_HEADER = (
+    "# Admrail ERP v3 - بصمة الحزمة",
+    "# sha256  path (مسار نسبي من جذر الحزمة)",
+    "# أي اختلاف في ملف يعني أن الحزمة تغيّرت بعد خروجها من المورّد.",
+)
+
+
+def compute_fingerprint(root: Path) -> dict[str, str]:
+    """بصمة SHA-256 لكل ملف في الحزمة، بمسارات نسبية بشرطة مائلة."""
+    digests: dict[str, str] = {}
+    for path in _iter_files(root):
+        if path.name == FINGERPRINT_NAME:
+            continue
+        relative = path.relative_to(root).as_posix()
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        digests[relative] = digest.hexdigest()
+    return digests
+
+
+def write_fingerprint(root: Path) -> Path:
+    """يكتب PACKAGE-FINGERPRINT.txt في جذر الحزمة (يُستبدل لو موجود)."""
+    target = root / FINGERPRINT_NAME
+    lines = list(FINGERPRINT_HEADER)
+    for relative, digest in sorted(compute_fingerprint(root).items()):
+        lines.append(f"{digest}  {relative}")
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return target
+
+
+def read_fingerprint(root: Path) -> dict[str, str]:
+    path = root / FINGERPRINT_NAME
+    if not path.is_file():
+        return {}
+    expected: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = re.match(r"^([0-9a-fA-F]{64})\s+(.+)$", line)
+        if match:
+            expected[match.group(2).strip()] = match.group(1).lower()
+    return expected
+
+
+def check_fingerprint(root: Path) -> list[str]:
+    """يقارن الحزمة الحالية ببصمتها. الغياب تحذير، والاختلاف فشل."""
+    expected = read_fingerprint(root)
+    if not expected:
+        return []
+    actual = compute_fingerprint(root)
+    problems: list[str] = []
+    for relative in sorted(expected):
+        if relative not in actual:
+            problems.append(f"مفقود من الحزمة: {relative}")
+        elif actual[relative] != expected[relative]:
+            problems.append(f"تغيّر بعد البصمة: {relative}")
+    for relative in sorted(actual):
+        if relative not in expected:
+            problems.append(f"ملف غير موجود في البصمة: {relative}")
     return problems
 
 
@@ -125,6 +267,17 @@ def check_env(values: dict[str, str]) -> list[str]:
     database_url = values.get("DATABASE_URL", "")
     if not database_url.startswith(("postgres://", "postgresql://")):
         fail("DATABASE_URL غير مضبوط أو ليس PostgreSQL")
+    if "CHANGE_ME" in database_url.upper() or "CHANGEME" in database_url.upper():
+        fail("DATABASE_URL يحمل CHANGE_ME — الحزمة تُسلَّم بعنوان قاعدة نائب فلن تتصل")
+
+    allowed_hosts = values.get("ALLOWED_HOSTS", "").strip()
+    if not allowed_hosts:
+        fail("ALLOWED_HOSTS فارغة — الخلفية ترفض التشغيل عند DEBUG=false")
+    elif "*" in allowed_hosts:
+        fail("ALLOWED_HOSTS فيها * — الخادم يقبل أي اسم نطاق، وهذا ممنوع في الإنتاج")
+
+    if not values.get("FIELD_ENCRYPTION_KEY", "").strip():
+        fail("FIELD_ENCRYPTION_KEY فارغ — الحقول الحساسة (الرقم القومي/الحساب البنكي) لا تُشفَّر")
 
     secret = values.get("SECRET_KEY", "")
     if (
@@ -143,6 +296,11 @@ def check_env(values: dict[str, str]) -> list[str]:
 
     if values.get("DEBUG", "false").strip().lower() in ("1", "true", "yes"):
         fail("DEBUG=true في حزمة عميل — يجب أن تكون false")
+
+    # البوابة تُفرض من الكود في حزمة العميل (ERP_CLIENT_PACKAGE)، وهذا فحص
+    # ثانٍ: لا تُسلَّم حزمة تحمل مفتاح إيقاف في ملف يملكه العميل.
+    if values.get("LICENSE_ENFORCEMENT", "on").strip().lower() not in ("on", "true", "1", "yes"):
+        fail("LICENSE_ENFORCEMENT ليس on — البوابة تُفتح بمفتاح في ملف العميل")
 
     if values.get("SECURE_COOKIES", "").strip().lower() not in ("false", "0", "no", "off"):
         fail("SECURE_COOKIES يجب أن تكون false على HTTP محلي، وإلا لا يُرسل المتصفح كوكي الجلسة")
@@ -165,16 +323,73 @@ def check_env(values: dict[str, str]) -> list[str]:
     return problems
 
 
+SECRET_CONFIG_KEYS = {
+    "db_password",
+    "password",
+    "admin_password",
+    "secret_key",
+    "field_encryption_key",
+    "backup_encryption_key",
+    "private_key",
+    "token",
+    "api_key",
+}
+
+
+def check_client_config(root: Path) -> list[str]:
+    """إعدادات الحزمة (client.json) لا تحمل سرًّا: لا كلمة سر ولا مفتاح ولا توكن.
+
+    القرار: الحزمة تحمل كودًا فقط. كلمة سر القاعدة والمفاتيح تُولَّد على جهاز
+    العميل وقت التثبيت وتُحفظ في .env المقفول هناك — فالحزمة لا تحتاج تشفيرًا،
+    ولا تكشف شيئًا لو نسخها أحد أو أرسلها في إيميل.
+    """
+    problems: list[str] = []
+    for path in root.rglob("client.json"):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig", errors="replace"))
+        except json.JSONDecodeError:
+            problems.append(f"client.json غير مقروء: {path.relative_to(root)}")
+            continue
+        if not isinstance(data, dict):
+            problems.append(f"client.json ليس كائنًا: {path.relative_to(root)}")
+            continue
+        for key, value in data.items():
+            lowered = str(key).lower()
+            if lowered in SECRET_CONFIG_KEYS or "password" in lowered or "secret" in lowered:
+                problems.append(
+                    f"سر داخل إعدادات الحزمة: {path.relative_to(root)} ← {key} (يُولَّد على جهاز العميل)"
+                )
+            elif isinstance(value, str) and "postgres" in value and "@" in value and ":" in value.split("@")[0]:
+                problems.append(f"رابط قاعدة بكلمة سر داخل الحزمة: {path.relative_to(root)} ← {key}")
+    return problems
+
+
 def check_structure(root: Path) -> list[str]:
     problems: list[str] = []
     required = [
         ("backend/erp-backend(.exe)", exe_path(root).is_file()),
         ("frontend/dist/index.html", (root / "frontend" / "dist" / "index.html").is_file()),
-        (".env", (root / ".env").is_file()),
+        # المثبّت داخل الحزمة: بدونه التثبيت النظيف يبقى يدويًا بالكامل.
+        ("Install-Admrail.cmd", (root / "Install-Admrail.cmd").is_file()),
+        ("install-admrail.ps1", (root / "install-admrail.ps1").is_file()),
+        # مجدول النسخ: المثبّت بيشغّله ليجدول مهمة النسخ. غيابه = النسخ التلقائي
+        # على الورق فقط، والمثبّت يقول للعميل «أعد بناء الحزمة» بلا فايدة.
+        ("install-backup-scheduler.ps1", (root / "install-backup-scheduler.ps1").is_file()),
         ("license/", (root / "license").is_dir()),
         ("backups/", (root / "backups").is_dir()),
         ("README-AR.txt", (root / "README-AR.txt").is_file()),
         ("VERSION.txt", (root / "VERSION.txt").is_file()),
+        # فحص البصمة أداة العميل نفسها: بلا هذه الملفات لا يستطيع التأكد أن
+        # الحزمة لم تتغيّر بعد المورّد، ولا يوجد توقيع رقمي بديل.
+        ("Check-Package.cmd", (root / "Check-Package.cmd").is_file()),
+        ("Check-Package.ps1", (root / "Check-Package.ps1").is_file()),
+        (FINGERPRINT_NAME, (root / FINGERPRINT_NAME).is_file()),
+        # إلغاء التثبيت: بدونه يبقى العميل بلا طريق لإزالة البرنامج، وتبقى مهمة
+        # النسخ وقاعدة الجدار معلّقة على شيء غير موجود.
+        ("Uninstall-Admrail.cmd", (root / "Uninstall-Admrail.cmd").is_file()),
+        ("uninstall-admrail.ps1", (root / "uninstall-admrail.ps1").is_file()),
     ]
     for label, ok in required:
         if not ok:
@@ -260,16 +475,39 @@ def smoke(root: Path, *, port: int, database_url: str = "", skip_login: bool = F
             problems.append(f"{label}: {output.strip()[-800:]}")
             return problems
 
+    smoke_user = "smoke_check"
+    smoke_password = "SmokeCheck!2026"
     if not skip_login:
-        env.setdefault("DJANGO_SUPERUSER_USERNAME", "smoke_check")
-        env.setdefault("DJANGO_SUPERUSER_PASSWORD", "SmokeCheck!2026")
-        env.setdefault("DJANGO_SUPERUSER_EMAIL", "smoke@example.invalid")
-        code, output = _run([exe, "createsuperuser", "--noinput"], root, env)
-        # التشغيل الثاني على نفس القاعدة يجد المستخدم موجودًا — هذه ليست مشكلة.
-        already = "already taken" in output or "already exists" in output
-        print(f"  {'PASS' if code == 0 or already else 'FAIL'} — إنشاء مستخدم تجريبي")
+        # الحزمة لازم تشحن أمر إنشاء مدير الشركة: لو غاب، المثبّت بيفشل عند العميل.
+        code, output = _run([exe, "create_company_admin", "--help"], root, env)
+        print(f"  {'PASS' if code == 0 else 'FAIL'} — أمر إنشاء مدير الشركة مشحون في الحزمة")
+        if code != 0:
+            problems.append(f"create_company_admin --help: {output.strip()[-800:]}")
+            return problems
+
+        password_file = Path(tempfile.mkdtemp(prefix="admrail-smoke-")) / "smoke-admin.txt"
+        password_file.write_text(smoke_password + "\n", encoding="utf-8")
+        code, output = _run(
+            [
+                exe,
+                "create_company_admin",
+                "--company-name",
+                "Smoke Verify Co",
+                "--admin-username",
+                smoke_user,
+                "--admin-email",
+                "smoke@example.invalid",
+                "--admin-password-file",
+                str(password_file),
+            ],
+            root,
+            env,
+        )
+        # التشغيل الثاني على نفس القاعدة يجد شركة — هذه ليست مشكلة بحد ذاتها.
+        already = "توجد شركة" in output or "موجود بالفعل" in output
+        print(f"  {'PASS' if code == 0 or already else 'FAIL'} — إنشاء شركة ومديرها التجاريين")
         if code != 0 and not already:
-            problems.append(f"createsuperuser: {output.strip()[-800:]}")
+            problems.append(f"create_company_admin: {output.strip()[-800:]}")
 
     log_dir = root / "logs"
     log_dir.mkdir(exist_ok=True)
@@ -338,32 +576,31 @@ def smoke(root: Path, *, port: int, database_url: str = "", skip_login: bool = F
         if not skip_login:
             jar = http.cookiejar.CookieJar()
             opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-            payload = json.dumps(
-                {"username": env["DJANGO_SUPERUSER_USERNAME"], "password": env["DJANGO_SUPERUSER_PASSWORD"]}
-            ).encode("utf-8")
+            payload = json.dumps({"username": smoke_user, "password": smoke_password}).encode("utf-8")
             request = urllib.request.Request(
                 base + "/api/auth/login/", data=payload, headers={"Content-Type": "application/json"}
             )
             login_ok = False
-            mfa_required = False
+            token = ""
+            mfa_challenge = False
             try:
                 with opener.open(request, timeout=15) as response:
                     login_ok = response.status == 200
-                    body = response.read()
-                    # المشرف العام يلزمه تسجيل مصادقة ثنائية قبل الجلسة (سلوك
-                    # المشروع). قبول بيانات الدخول مع طلب التسجيل = الدخول يعمل.
-                    mfa_required = b"mfa_enrollment_required" in body
+                    body = json.loads(response.read().decode("utf-8") or "{}")
+                    token = str(body.get("token") or "")
+                    # تحدي MFA يعني حساب مشرف عام أو مسجّل بجهاز، ولا يثبت أن
+                    # مدير الشركة يدخل بكلمة السر. أي تحدي = فشل.
+                    mfa_challenge = bool(body.get("mfa_enrollment_required") or body.get("mfa_required"))
             except urllib.error.HTTPError as exc:
                 print(f"    دخول مرفوض: {exc.code} {exc.read()[:200]!r}")
             session_cookie = next((cookie for cookie in jar if cookie.name == "sessionid"), None)
             secure_flag = bool(session_cookie and session_cookie.secure)
-            cookie_path = session_cookie is not None or mfa_required
-            label = "تسجيل الدخول قُبل" + (
-                " (وطلب المشروع خطوة المصادقة الثنائية)" if mfa_required else " وأعاد كوكي جلسة"
-            )
-            print(f"  {'PASS' if login_ok and cookie_path else 'FAIL'} — {label}")
-            if not login_ok or not cookie_path:
-                problems.append("تسجيل الدخول لم يُقبل أو لم يعطِ كوكي sessionid")
+            entered = login_ok and not mfa_challenge and (bool(token) or session_cookie is not None)
+            print(f"  {'PASS' if entered else 'FAIL'} — الدخول بحساب المدير أعاد جلسة فعلية")
+            if not entered:
+                problems.append(
+                    "تسجيل الدخول بحساب المدير لم يُقبل أو أعاد تحدي MFA بدل جلسة (قاعدة التجربة لازم تكون فاضية)"
+                )
             if secure_flag:
                 problems.append("كوكي الجلسة يحمل Secure على HTTP — المتصفح سيرفضه")
             print(f"  {'PASS' if not secure_flag else 'FAIL'} — كوكي الجلسة يصلح لـHTTP (بلا Secure)")
@@ -391,11 +628,33 @@ def main(argv=None) -> int:
     ap.add_argument("--database-url", default="", help="DATABASE_URL لقاعدة تجريبية (لـ--smoke)")
     ap.add_argument("--port", type=int, default=8123)
     ap.add_argument("--skip-login", action="store_true", help="تخطي اختبار تسجيل الدخول")
+    ap.add_argument("--write-fingerprint", action="store_true", help="كتابة/تحديث بصمة الحزمة ثم الخروج")
+    ap.add_argument("--check-fingerprint", action="store_true", help="فحص الحزمة مقابل بصمتها فقط")
+    ap.add_argument(
+        "--allow-env",
+        action="store_true",
+        help="اسمح بوجود .env داخل الحزمة — لبناء جهاز المالك وحده، لا للتسليم.",
+    )
     opts = ap.parse_args(argv)
 
     root = Path(opts.dir).expanduser().resolve()
     if not root.is_dir():
         raise SystemExit(f"مجلد غير موجود: {root}")
+    if opts.write_fingerprint:
+        target = write_fingerprint(root)
+        count = len(read_fingerprint(root))
+        print(f"كُتبت البصمة: {target} ({count} ملفًا)")
+        return 0
+    if opts.check_fingerprint:
+        if not read_fingerprint(root):
+            print(f"لا بصمة في الحزمة ({FINGERPRINT_NAME}) — لا شيء لفحصه")
+            return 2
+        problems = check_fingerprint(root)
+        for problem in problems:
+            print(f"    {problem}")
+        print("النتيجة: الحزمة مطابقة لبصمتها" if not problems else f"النتيجة: فشل — {len(problems)} اختلافًا")
+        return 0 if not problems else 1
+
     failures: list[str] = []
 
     def report(label: str, problems: list[str]) -> None:
@@ -406,18 +665,39 @@ def main(argv=None) -> int:
 
     report("الهيكل المطلوب", check_structure(root))
     report("لا سورس ولا خرائط سورس", scan_forbidden(root))
-    report("لا أسرار نصية", scan_secrets(root))
+    report("لا أسرار داخل الحزمة", scan_secrets(root))
+    report("إعدادات الحزمة بلا أسرار (client.json)", check_client_config(root))
+    report("ترميز السكربتات يفتح على ويندوز", check_script_encoding(root))
+    if read_fingerprint(root):
+        report("الحزمة مطابقة لبصمتها", check_fingerprint(root))
+    else:
+        print(f"تحذير — لا بصمة في الحزمة ({FINGERPRINT_NAME}): شغّل --write-fingerprint عند البناء")
 
     env_file = root / ".env"
-    if env_file.is_file():
+    if env_file.is_file() and opts.allow_env:
         report("إعدادات .env صالحة للعميل", check_env(read_env(env_file)))
+    elif env_file.is_file():
+        # الحزمة تُسلَّم بلا .env: الملف يحمل مفاتيح تشفير الحقول والنسخ،
+        # وتسليمه يعني مشاركة مفاتيح جهاز المالك مع كل عميل، ومسح مفاتيح
+        # العميل عند فك ZIP فوق تثبيت قائم.
+        report(
+            "الحزمة بلا .env (المثبّت يكتبه عند العميل)",
+            [
+                "الحزمة تحوي .env — لا تُسلَّم هكذا: احذفه، أو أعد البناء بلا --with-env. "
+                "(لبناء جهاز المالك وحده: --allow-env)"
+            ],
+        )
+    else:
+        print("PASS — الحزمة بلا .env (Install-Admrail.cmd يكتبه على جهاز العميل بمفاتيح عشوائية)")
 
     license_file = Path(opts.license).expanduser() if opts.license else root / "license" / "license.json"
     if license_file.is_file():
         ok, message = license_status(license_file)
         report(f"الترخيص: {message}", [] if ok else [message])
     else:
-        report("ملف الترخيص موجود", [f"لا يوجد ملف ترخيص: {license_file}"])
+        # الغياب لا يمنع التشغيل: البرنامج يفتح بوضع القراءة فقط، وبيانات
+        # العميل مقروءة ومنسوخة. تحذير لا فشل (كان العكس).
+        print("تحذير — الحزمة بلا ملف ترخيص: سيفتح البرنامج بوضع القراءة فقط حتى يُركَّب الترخيص")
 
     backend_dir = root / "backend"
     if backend_dir.is_dir():

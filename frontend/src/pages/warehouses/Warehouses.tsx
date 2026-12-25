@@ -1,5 +1,5 @@
 // المخازن ومواقع التخزين: إنشاء/تعديل مخزن + تعيين الافتراضي + إدارة المواقع الهرمية.
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useBusyGuard } from "../../hooks/useBusyGuard";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
@@ -10,7 +10,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { useLookups } from "../commercial";
 import {
@@ -234,41 +234,44 @@ export default function WarehousesPage() {
         ) : (warehouses.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مخازن بعد — أنشئ المخزن الرئيسي لكل فرع." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الكود</th>
-                  <th>الاسم</th>
-                  <th>الفرع</th>
-                  <th>عابر</th>
-                  <th>افتراضي</th>
-                  <th>المواقع</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(warehouses.data ?? []).map((w) => (
-                  <Fragment key={w.id}>
-                    <tr>
-                      <td>{w.code}</td>
-                      <td>{w.name}</td>
-                      <td>{w.branch_name ?? "—"}</td>
-                      <td>{w.is_transit ? <StatusBadge tone="blue">عابر</StatusBadge> : "—"}</td>
-                      <td>{w.is_default ? <StatusBadge tone="green">افتراضي</StatusBadge> : "—"}</td>
-                      <td className="num">{w.locations_count ?? 0}</td>
-                      <td className="row-actions">
-                        <RowActions
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={warehouses.data ?? []}
+            rowKey={(r) => r.id}
+            columns={[
+              { key: "c0", header: "الكود", width: "6rem", render: (r) => r.code },
+              {
+                // «الفرع» و«عابر» و«افتراضي» كانوا ثلاثة أعمدة (20rem) تخرج
+                // الجدول عن الحاوية عند 1024؛ بقوا سطرًا ثانويًا تحت الاسم.
+                key: "c1",
+                header: "الاسم",
+                emphasis: "name",
+                render: (r) => (
+                  <>
+                    {r.name}
+                    {r.is_default ? <StatusBadge tone="green">افتراضي</StatusBadge> : null}
+                    {r.is_transit ? <StatusBadge tone="blue">عابر</StatusBadge> : null}
+                  </>
+                ),
+                secondary: (r) => r.branch_name ?? "—",
+              },
+              { key: "c5", header: "المواقع", numeric: true, width: "5rem", render: (r) => r.locations_count ?? 0 },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  <>
+<RowActions
                           primary={
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === w.id ? null : w.id)}
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
                             >
-                              {expandedId === w.id ? "إخفاء المواقع" : "المواقع"}
+                              {expandedId === r.id ? "إخفاء المواقع" : "المواقع"}
                             </Button>
                           }
                         >
-                          {canEdit && !w.is_default && (
+                          {canEdit && !r.is_default && (
                             <Button variant="outline-secondary" size="sm" type="button" onClick={async () => {
-                                await warehousesApi.setDefault(w.id);
+                                await warehousesApi.setDefault(r.id);
                                 await reload();
                               }}
                             >
@@ -277,8 +280,8 @@ export default function WarehousesPage() {
                           )}
                           {canDelete && (
                             <Button variant="outline-danger" size="sm" type="button" onClick={async () => {
-                                if (!window.confirm(`حذف المخزن ${w.name}؟`)) return;
-                                await warehousesApi.remove(w.id);
+                                if (!window.confirm(`حذف المخزن ${r.name}؟`)) return;
+                                await warehousesApi.remove(r.id);
                                 await reload();
                               }}
                             >
@@ -286,12 +289,15 @@ export default function WarehousesPage() {
                             </Button>
                           )}
                         </RowActions>
-                      </td>
-                    </tr>
-                    {expandedId === w.id && (
-                      <tr key={`loc-${w.id}`}>
-                        <td colSpan={7}>
-                          <h4>مواقع التخزين — {w.name}</h4>
+                  </>
+                ),
+              },
+            ]}
+            renderDetailRow={(r) =>
+              expandedId === r.id ? (
+                <>
+<div style={{ whiteSpace: "normal", maxWidth: "100%" }}>
+<h4>مواقع التخزين — {r.name}</h4>
                           {locations.loading ? (
                             <Loading />
                           ) : locations.error ? (
@@ -299,14 +305,16 @@ export default function WarehousesPage() {
                           ) : (locations.data ?? []).length === 0 ? (
                             <EmptyState title="لا توجد مواقع بعد." />
                           ) : (
-                            <ul>
+                            <div>
                               {(locations.data ?? []).map((loc) => (
-                                <li key={loc.id}>
-                                  {loc.full_path ?? loc.code} — {loc.name} (
-                                  {KIND_AR[loc.kind] ?? loc.kind})
-                                </li>
+                                <div key={loc.id} style={{ padding: "0.3rem 0", overflowWrap: "anywhere" }}>
+                                  <div>{loc.full_path ?? loc.code}</div>
+                                  <div className="muted">
+                                    {loc.name} · {KIND_AR[loc.kind] ?? loc.kind}
+                                  </div>
+                                </div>
                               ))}
-                            </ul>
+                            </div>
                           )}
                           {canCreate && (
                             <form onSubmit={submitLocation}>
@@ -350,14 +358,11 @@ export default function WarehousesPage() {
                               </Button>
                             </form>
                           )}
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </div>
+</>
+              ) : null
+            }
+          />
         )}
       </Card>
         </>

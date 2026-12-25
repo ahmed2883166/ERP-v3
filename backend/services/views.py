@@ -11,6 +11,7 @@ from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
 from hr.models import Employee
@@ -37,9 +38,13 @@ from .services import (
     generate_due_invoices,
     release_billing_cycle,
     release_invoiced_order,
+    renew_contract,
     reopen_order,
+    return_order_material,
     service_reports,
+    terminate_contract,
     start_order,
+    technician_labor_allocation,
 )
 
 READ = ("services", "view")
@@ -109,6 +114,8 @@ class ServiceContractViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         "generate_cycle": POST,
         "generate_due_invoices": POST,
         "cycles": READ,
+        "renew": EDIT,
+        "terminate": POST,
     }
 
     def get_queryset(self):
@@ -153,6 +160,38 @@ class ServiceContractViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         contract = cancel_contract(self.get_object().pk, actor=request.user)
         return Response(_fresh_data(ServiceContractSerializer, contract))
 
+    @action(detail=True, methods=["post"])
+    @_service_error
+    def renew(self, request, pk=None):
+        """تجديد بسعر جديد: عقد جديد يبدأ بعد نهاية القديم (MH-009)."""
+        renewed = renew_contract(
+            self.get_object().pk,
+            start_date=_parse_date(request.data.get("start_date"), "start_date"),
+            price=request.data.get("price"),
+            end_date=_parse_date(request.data.get("end_date"), "end_date"),
+            actor=request.user,
+        )
+        return Response(_fresh_data(ServiceContractSerializer, renewed), status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    @_service_error
+    def terminate(self, request, pk=None):
+        """إنهاء منتصف الفترة بتسوية إشعار دائن على الأيام غير المستخدمة (MH-009)."""
+        result = terminate_contract(
+            self.get_object().pk,
+            termination_date=_parse_date(request.data.get("termination_date"), "termination_date"),
+            reason=request.data.get("reason") or "",
+            actor=request.user,
+        )
+        return Response(
+            {
+                "contract": _fresh_data(ServiceContractSerializer, result["contract"]),
+                "settlement": str(result["settlement"]),
+                "credit_note": result["credit_note"].pk if result["credit_note"] is not None else None,
+                "credit_note_number": result["credit_note"].number if result["credit_note"] is not None else None,
+            }
+        )
+
     @action(detail=True, methods=["get"])
     def cycles(self, request, pk=None):
         contract = self.get_object()
@@ -165,8 +204,14 @@ class ServiceContractViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         contract = self.get_object()
         period_day = _parse_date(request.data.get("period") or request.data.get("period_start"), "period")
         invoice_date = _parse_date(request.data.get("invoice_date"), "invoice_date")
+        # خدمي 12: فوترة جزئية اختيارية حتى تاريخ منقضٍ، بسقف متبقي الشهر.
+        through_date = _parse_date(request.data.get("through_date"), "through_date")
         cycle, created = generate_billing_cycle(
-            contract.pk, period_day=period_day, invoice_date=invoice_date, actor=request.user
+            contract.pk,
+            period_day=period_day,
+            invoice_date=invoice_date,
+            actor=request.user,
+            through_date=through_date,
         )
         return Response(
             ServiceBillingCycleSerializer(cycle).data,
@@ -203,6 +248,7 @@ class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "reopen": EDIT,
         "cancel": EDIT,
         "consume_materials": POST,
+        "return_material": POST,
         "create_invoice": POST,
         "release_invoice": POST,
     }
@@ -226,6 +272,59 @@ class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company(), created_by=self.request.user)
+
+    def perform_update(self, serializer):
+        """تعديل أمر شغل — مع أثر لِما يغيّر الفوترة أو المسؤولية.
+
+        الفني و«خارج نطاق الاشتراك» يغيّران من يُحمَّل عليه العمل وهل يُفوتر،
+        وهما كانا يمرّان بعد الإنجاز بلا أي أثر في سجل التدقيق: شاشة تقول
+        فنيًا والسجل يقول غيره، أو أمر صار «خارج النطاق» بعد تنفيذه فيُفوتر
+        مرتين (مرة داخل الاشتراك ومرة فوقه). التغيير يبقى مسموحًا (تصحيح
+        بشري وارد) لكن يُسجَّل من غيّره ومن ماذا إلى ماذا (L-042).
+        """
+        order = serializer.instance
+        before = {
+            "technician": order.technician_id,
+            "bill_outside_subscription": order.bill_outside_subscription,
+            "status": order.status,
+        }
+        saved = serializer.save()
+        changes = {}
+        if saved.technician_id != before["technician"]:
+            changes["technician"] = {"from": before["technician"], "to": saved.technician_id}
+        if saved.bill_outside_subscription != before["bill_outside_subscription"]:
+            changes["bill_outside_subscription"] = {
+                "from": before["bill_outside_subscription"],
+                "to": saved.bill_outside_subscription,
+            }
+        if not changes:
+            return
+        # الأثر مطلوب لما بعد التنفيذ خصوصًا (تغيير يمس الفوترة أو المسؤولية
+        # بعد أن صار للأمر رقم وقيمة)؛ قبله التعديل جزء من إعداد الأمر.
+        if before["status"] not in (ServiceOrder.Status.DONE, ServiceOrder.Status.INVOICED):
+            return
+        if "technician" in changes:
+            log_action(
+                user=self.request.user,
+                company=saved.company,
+                action="update",
+                resource_type="service_order",
+                object_id=saved.pk,
+                label=saved.title,
+                details={"event": "technician_change", **changes["technician"]},
+                document=saved,
+            )
+        if "bill_outside_subscription" in changes:
+            log_action(
+                user=self.request.user,
+                company=saved.company,
+                action="update",
+                resource_type="service_order",
+                object_id=saved.pk,
+                label=saved.title,
+                details={"event": "billing_scope_change", **changes["bill_outside_subscription"]},
+                document=saved,
+            )
 
     def perform_destroy(self, instance):
         if instance.status != ServiceOrder.Status.DRAFT or instance.materials.filter(consumed=True).exists():
@@ -257,6 +356,9 @@ class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             self.get_object().pk,
             actual_hours=request.data.get("actual_hours"),
             completion_notes=request.data.get("completion_notes"),
+            # تاريخ الإنجاز المحاسبي: يُدخَل عند التسجيل المتأخر؛ افتراضيًا
+            # «النهاردة» من الساعة المركزية.
+            completed_date=_parse_date(request.data.get("completed_date"), "completed_date"),
             actor=request.user,
         )
         return self._order_response(order)
@@ -280,6 +382,23 @@ class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             actor=request.user,
             material_ids=request.data.get("material_ids"),
             issue_date=_parse_date(request.data.get("issue_date"), "issue_date"),
+        )
+        return self._order_response(order)
+
+    @action(detail=True, methods=["post"], url_path="return-material")
+    @_service_error
+    def return_material(self, request, pk=None):
+        """ردّ خامة مصروفة (كلها أو جزءًا منها) وإرجاعها للمخزون (M-107)."""
+        order = self.get_object()
+        material_id = request.data.get("material") or request.data.get("material_id")
+        if material_id in (None, ""):
+            raise DRFValidationError({"material": "حدّد الخامة المطلوب ردّها."})
+        return_order_material(
+            order.pk,
+            _int_param(material_id, "material"),
+            quantity=request.data.get("quantity"),
+            reason=request.data.get("reason") or "",
+            actor=request.user,
         )
         return self._order_response(order)
 
@@ -380,3 +499,43 @@ class ServiceReportsView(APIView):
         )
         exported = export_response(request, payload, "service-reports", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
+
+
+class TechnicianLaborView(APIView):
+    """توزيع تكلفة عمالة الفنيين على أوامر الشغل والعقود بالساعات (تحليل ربحية).
+
+    قراءة فقط: لا قيد ولا ترحيل. **أداة إدارية على مستوى الشركة**: تحتاج
+    ``services:view`` **و«كل الفروع»** (`core:branch_all`)، لأن التكلفة
+    والمعدل على مستوى الشركة — مستخدم مقيّد بفرع كان يرى أسماء وتكاليف
+    مرتبات موظفي كل الفروع. تمرير ``branch`` يضيّق **الأوامر** فقط، ويُفصح
+    عن ذلك في ``note_ar``.
+    """
+
+    required_permission = READ
+
+    def get(self, request):
+        from core.permissions import can_view_all_branches, company_from_request
+        from hr.models import PayrollCycle
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        # الفحص قبل أي استعلام: مستخدم مقيّد بفرع لا يفرّق بين «دورة موجودة
+        # في شركتي» (403) و«غير موجودة» (404) — كلاهما 403 بلا تسريب وجود.
+        if not can_view_all_branches(request.user, company):
+            return Response(
+                {"detail": "توزيع عمالة الفنيين أداة إدارية على مستوى الشركة — تحتاج صلاحية كل الفروع."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        raw_cycle = request.query_params.get("cycle")
+        if not raw_cycle:
+            return Response({"detail": "cycle مطلوب."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            cycle_id = int(raw_cycle)
+        except (TypeError, ValueError):
+            return Response({"cycle": "معرّف الدورة غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+        cycle = PayrollCycle.objects.filter(pk=cycle_id, company=company).first()
+        if cycle is None:
+            return Response({"detail": "دورة الرواتب غير موجودة في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        branch = branch_from_request(request)
+        return Response(technician_labor_allocation(cycle, branch=branch))

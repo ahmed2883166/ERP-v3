@@ -153,6 +153,27 @@ class RevenueAtDeliveryTests(LogisticsBase):
         self.assertEqual(self.gl("6100"), Decimal("3500.00"))  # التكلفة مرة واحدة فقط
         self.assertEqual(self.gl("4000"), Decimal("-4000.00"))
 
+    def test_posting_the_invoice_marks_the_waybill_invoiced(self):
+        # الاتجاه التاني: الحالة تتغيّر عند الترحيل مش عند إنشاء المسودة.
+        wb = self.waybill(client_price="4000", owner_price="3500", pickup_date="2026-03-01")
+        self.deliver_on(wb["id"], "2026-03-10")
+        resp = self.client.post(
+            "/api/logistics/waybills/create-invoice/",
+            {"waybill_ids": [wb["id"]], "invoice_date": "2026-03-20"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        waybill = Waybill.objects.get(pk=wb["id"])
+        self.assertEqual(waybill.status, Waybill.Status.DELIVERED)
+
+        self.post_invoice(resp.data["id"])
+
+        waybill = Waybill.objects.get(pk=wb["id"])
+        self.assertEqual(waybill.status, Waybill.Status.INVOICED)
+        self.assertIsNotNone(waybill.invoiced_at)
+        self.assertEqual(self.gl("4000"), Decimal("-4000.00"))
+        self.assertEqual(self.gl("1230"), Decimal("0.00"))
+
     def test_client_and_user_extras_split_between_unbilled_revenue_and_cost(self):
         wb = self.waybill(client_price="4000", owner_price="3500", pickup_date="2026-03-01")
         self.add_addition(wb["id"], amount="200")  # ميزان طريق على الشركة
@@ -269,8 +290,10 @@ class RevenueAtDeliveryTests(LogisticsBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         invoice = resp.data
         waybill = Waybill.objects.get(pk=wb["id"])
-        self.assertEqual(waybill.status, Waybill.Status.INVOICED)
+        # مسودة غير مرحّلة: البوليصة تفضل «مسلمة» لحد الترحيل.
+        self.assertEqual(waybill.status, Waybill.Status.DELIVERED)
         self.assertIsNotNone(waybill.invoiced_at)
+        self.assertEqual(waybill.sales_invoice_id, invoice["id"])
 
         delete_sales_invoice_draft(SalesInvoice.objects.get(pk=invoice["id"]), created_by=self.admin)
 

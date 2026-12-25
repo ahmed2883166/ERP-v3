@@ -11,6 +11,180 @@
    ٣) لا طبقة عرض موحّدة للأرقام، فتختلف المحاذاة من شاشة لأخرى.
    ============================================================ */
 
+:root {
+  --erp-table-product-text-size: 0.78rem;
+  --erp-table-total-text-size: 1.1rem;
+  --erp-table-control-height: 34px;
+  --erp-table-row-height: 48px;
+  /* أعمدة صف البند: ضيقة على قد المحتوى، والإجمالي هو الأوسع */
+  --erp-table-quantity-column: 4.5rem;
+  --erp-table-price-column: 5.75rem;
+  --erp-table-tax-column: 4rem;
+  --erp-table-discount-column: 5rem;
+  --erp-table-total-column: 9.5rem;
+  --erp-table-action-column: 2.75rem;
+}
+/* أعمدة صف البند على شاشة ضيقة: مجموع الثوابت (٢٩rem) + عمود الصنف كان
+   يتجاوز الحاوية عند ١٠٢٤px، والجدول table-layout: fixed، فيأخذ عمود
+   الصنف ٢٦px ويتقص محتواه. نقصّ الثوابت قبل ما نلمس عمود الصنف. */
+@media (max-width: 1200px) {
+  :root {
+    --erp-table-quantity-column: 3.75rem;
+    --erp-table-price-column: 4.75rem;
+    --erp-table-tax-column: 3.25rem;
+    --erp-table-discount-column: 4rem;
+    --erp-table-total-column: 7.5rem;
+    --erp-table-action-column: 2.5rem;
+  }
+  /* المخزون المتاح والوحدة بلا عرض محدد فبياخدوا مساحة من عمود الصنف؛
+     عند ١٠٢٤ نقصّهم حتى يبقى لعمود الصنف ٩.٥rem على الأقل.
+     بادئة .table مقصودة: قاعدة لاحقة في الملف تحدد 7.5rem/6rem. */
+  .table .erp-table-col--stock { width: 5.5rem !important; }
+  .table .erp-table-col--unit { width: 5rem !important; }
+}
+@media (max-width: 980px) {
+  :root {
+    --erp-table-quantity-column: 3.25rem;
+    --erp-table-price-column: 4.25rem;
+    --erp-table-tax-column: 3rem;
+    --erp-table-discount-column: 3.5rem;
+    --erp-table-total-column: 6.5rem;
+  }
+}
+@media (max-width: 700px) {
+  :root {
+    --erp-table-row-height: 44px;
+    --erp-table-control-height: 32px;
+    --erp-table-quantity-column: 76px;
+    --erp-table-price-column: 86px;
+    --erp-table-total-column: 96px;
+    --erp-table-action-column: 42px;
+  }
+}
+@media (max-width: 460px) {
+  :root {
+    --erp-table-quantity-column: 60px;
+    --erp-table-price-column: 68px;
+    --erp-table-total-column: 82px;
+    --erp-table-action-column: 36px;
+  }
+}
+
+.erp-table-product-name { font-size: var(--erp-table-product-text-size); }
+.erp-table-numeric {
+  direction: ltr;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.erp-table-total-value {
+  font-size: var(--erp-table-total-text-size);
+  font-weight: 700;
+}
+
+.erp-data-table-wrap {
+  width: 100%;
+  direction: rtl;
+  overflow: visible;
+  margin-bottom: 0.5rem;
+}
+.table.erp-data-table {
+  width: 100%;
+  min-width: 0;
+  max-width: 1000px;
+  table-layout: fixed;
+  margin: 0 0 0.5rem auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.erp-table-col--product { width: auto; }
+.erp-table-col--quantity { width: var(--erp-table-quantity-column); }
+.erp-table-col--price { width: var(--erp-table-price-column); }
+.erp-table-col--tax { width: var(--erp-table-tax-column); }
+.erp-table-col--discount { width: var(--erp-table-discount-column); }
+.erp-table-col--total { width: var(--erp-table-total-column); }
+.erp-table-col--action { width: var(--erp-table-action-column); }
+.table.erp-data-table thead th {
+  position: static;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 0.45rem 0.55rem;
+  border-bottom: 1px solid var(--border-strong, var(--border));
+  background: var(--surface-muted);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: start;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.table.erp-data-table .erp-table-head--quantity,
+.table.erp-data-table .erp-table-head--price,
+.table.erp-data-table .erp-table-head--tax,
+.table.erp-data-table .erp-table-head--discount,
+.table.erp-data-table .erp-table-head--total,
+.table.erp-data-table .erp-table-head--action { text-align: center; }
+.table.erp-data-table tbody td {
+  height: var(--erp-table-row-height);
+  min-height: var(--erp-table-row-height);
+  max-width: none;
+  padding: 0.35rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  white-space: normal;
+  overflow: visible;
+  line-height: 1.4;
+}
+.table.erp-data-table tbody tr:nth-child(odd) { background: var(--surface); }
+.table.erp-data-table tbody tr:nth-child(even) { background: var(--surface-muted); }
+.table.erp-data-table tbody tr:hover { background: var(--surface-hover); }
+.table.erp-data-table tbody tr:last-child td { border-bottom: 0; }
+.erp-table-product-cell { min-width: 0; }
+.erp-table-product-cell > select {
+  width: 100%;
+  min-width: 0;
+  height: var(--erp-table-control-height);
+  padding: 0.3rem 0.5rem;
+  font-size: var(--erp-table-product-text-size);
+}
+.erp-table-number-cell { text-align: center !important; }
+.erp-table-number-cell input {
+  width: 100%;
+  max-width: 100%;
+  height: var(--erp-table-control-height);
+  padding: 0.25rem 0.4rem;
+  font-size: 0.84rem;
+}
+.erp-table-action-cell { text-align: center !important; }
+.erp-table-delete {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0.35rem;
+}
+.erp-table-delete svg { width: 15px; height: 15px; }
+.erp-table-tracking-details {
+  margin-top: 0.2rem;
+  color: var(--muted);
+  font-size: 0.74rem;
+}
+.erp-table-tracking-details summary { cursor: pointer; }
+.erp-table-tracking-details label { display: block; font-size: 0.72rem; }
+.erp-table-tracking-details input { width: 100%; max-width: 22rem; }
+.erp-data-table input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.erp-data-table input[type="number"]::-webkit-inner-spin-button,
+.erp-data-table input[type="number"]::-webkit-outer-spin-button {
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+
 /* ---------- منطقة الجدول: تمرير أفقي بدل ضغط الأعمدة ---------- */
 .table-wrap {
   /* التمرير الأفقي هو الحل الوحيد حين تكثر الأعمدة */
@@ -37,9 +211,11 @@
 /* ---------- الجدول نفسه ---------- */
 table.table,
 .table {
-  /* يتسع لعرض محتواه: لا عمود ينضغط على حساب جاره */
-  width: max-content;
-  min-width: 100%;
+  /* الجدول يملأ حاويته دائمًا: `max-content` كانت تجعله أعرض من الشاشة
+     فيظهر تمرير أفقي أو يُقصّ آخر عمود. توزيع الأعمدة في قسم
+     «توزيع عرض الأعمدة» أسفل الملف. */
+  width: 100%;
+  min-width: 0;
   border-collapse: separate;
   border-spacing: 0;
   font-size: 0.87rem;
@@ -62,11 +238,11 @@ table.table,
   vertical-align: bottom;
   padding: 0.55rem 0.7rem;
   border-bottom: 1px solid var(--border-strong, var(--border));
-  /* العرض الأدنى لكل عمود: 7rem.
-     min-width لا تُطبَّق على خلايا الجدول في تخطيط auto، فيُضبط width
-     كعرض مفضّل أدنى وإلا انضغط العمود وتلاصق نصه. */
-  min-width: 5.6rem;
-  width: 5.6rem;
+  /* بلا عرض أدنى مفروض لكل عمود: فرض 5.6rem على كل عنوان كان يجعل
+     مجموع الحدود الدنيا أكبر من الشاشة فينضغط عمود النص إلى الصفر
+     (تظهر الأرقام حرفًا فوق حرف). العرض يوزَّع في القسم الأخير. */
+  min-width: 0;
+  width: auto;
   /* العنوان يلتف على سطرين بحد أقصى بدل أن يتراكب أو يُقطع */
   white-space: normal;
   overflow-wrap: anywhere;
@@ -169,10 +345,9 @@ table.table,
 /* ---------- لابتوب ١٢٨٠–١٤٠٠: أعمدة أضيق قليلًا حتى لا يُقطع آخر عمود ---------- */
 @media (max-width: 1400px) {
   .table thead th {
-    /* width وليس min-width فقط: العرض المفضّل هو ما يحكم تخطيط auto،
-       فبقاء width: 7rem كان يُبقي كل عمود 112px ويُخرج آخر عمود عن الشاشة. */
-    min-width: 5.6rem;
-    width: 5.6rem;
+    /* نفس القاعدة: لا حد أدنى مفروض على العرض، الحشو وحده يقلّ. */
+    min-width: 0;
+    width: auto;
     padding: 0.5rem 0.45rem;
   }
   .table tbody td,
@@ -188,8 +363,8 @@ table.table,
   .table--dense thead th,
   .table.dense thead th,
   .table.table-dense thead th {
-    min-width: 3.8rem;
-    width: 3.8rem;
+    min-width: 0;
+    width: auto;
     padding: 0.45rem 0.3rem;
     font-size: 0.72rem;
   }
@@ -210,7 +385,7 @@ table.table,
 /* ---------- الشاشات الضيقة: نفس القواعد، التمرير يكفي ---------- */
 @media (max-width: 900px) {
   .table thead th {
-    min-width: 6rem;
+    min-width: 0;
   }
   .table tbody td,
   .table tfoot td {
@@ -256,8 +431,11 @@ table.table,
 }
 
 /* ---------- شبكة الموازنة: خانة الشهر تتسع للمبلغ كاملًا بلا قص ---------- */
+/* شبكة الموازنة: ١٢ عمود شهر × 8.5rem = 1904px (تمرير أفقي على 1024).
+   الشبكة بقت تعرض ٤ أشهر في المرة (تنقّل)، فرووس الأشهر تُضبط على 4.5rem
+   وتكفي لرقم بخانة عشرية واحدة. */
 .table.grid-months thead th {
-  min-width: 8.5rem;
+  min-width: 4.5rem;
 }
 .table.grid-months td.num input {
   width: 100%;
@@ -366,6 +544,19 @@ table.table,
   .table th.nowrap {
     white-space: nowrap;
   }
+  /* الرقم لا يُقصّ بالنقاط على الموبايل (دفعة ٤): قاعدة الخلية العامة
+     (overflow hidden + ellipsis + max-width) كانت تقصّ المبالغ الطويلة
+     فيقرأ المستخدم رقمًا ناقصًا. الرقم كامل والجدول يتمرر أفقيًا. */
+  .table tbody td.num,
+  .table tfoot td.num,
+  .table tbody td.money,
+  .table tfoot td.money,
+  .table tbody td.qty,
+  .table tfoot td.qty {
+    overflow: visible;
+    text-overflow: clip;
+    max-width: none;
+  }
   /* أزرار شريط الإجراءات لا تتكسر كلماتها على سطرين («تصدير» / «CSV»). */
   .row-actions,
   .form-actions {
@@ -396,6 +587,29 @@ table.table,
 .table.table-dense tbody td,
 .table.dense tbody td {
   padding-inline: 0.45rem;
+}
+
+/* ---------- شبكة إكسيل ----------
+   جداول المعاينة التي يراجعها المحاسب في Excel: حدود خفيفة بين الأعمدة
+   وصفوف مضغوطة، فتقرأ الشبكة على الشاشة كما تُقرأ في الملف. الهيدر ثابت
+   أصلًا في .table thead th. اللون من توكنز الثيم لا لون جديد. */
+.table.table--excel thead th,
+.table.table--excel tbody td,
+.table.table--excel tfoot td {
+  border-inline-end: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.table.table--excel thead th:last-child,
+.table.table--excel tbody td:last-child,
+.table.table--excel tfoot td:last-child {
+  border-inline-end: none;
+}
+.table.table--excel tbody td {
+  padding-block: 0.28rem;
+}
+.table.table--excel tfoot td {
+  background: var(--surface-muted);
+  font-weight: 600;
 }
 
 /* ---------- عمود الإجراءات ثابت على الطرف ---------- */
@@ -581,7 +795,9 @@ input[type="radio"]:disabled {
 }
 .table select.cell-select {
   width: 100%;
-  min-width: 9rem;
+  /* كان min-width 9rem فيفرض عرضًا أكبر من الخلية فتُقص قائمة الحساب
+     (+48px في سجل الأصول). القائمة تاخد عرض الخلية وتقصّ نصها بنفسها. */
+  min-width: 0;
   height: 2rem;
   padding: 0 0.4rem;
   font-size: 0.82rem;
@@ -613,11 +829,11 @@ input[type="radio"]:disabled {
 /* ---------- خلية نص طويل: سطر واحد بقصّ آمن + تلميح ---------- */
 /* العمود الطويل (بيان/وصف) كان يمدّ الجدول ويسبب تمريرًا أفقيًا؛ النص
    كامل في title، والقصّ بصري فقط — لا معلومة تُحذف من البيانات. */
+/* خلية نص طويل: تلتف لحد سطرين بدل القص (القرار: اسم طويل يلتف) */
 .table td.cell-clip {
-  max-width: 15rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: none;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 /* ---------- جدول طويل يمرّر أفقيًا: تثبيت أول عمودين ----------
@@ -728,4 +944,1159 @@ input[type="radio"]:disabled {
   padding-inline-start: 0.35rem;
   border-inline-start: 2px solid color-mix(in srgb, var(--accent) 35%, transparent);
   margin-bottom: 0.15rem;
+}
+
+/* ==========================================================================
+   المعيار الموحّد الجديد (ديسمبر ٢٠٢٦)
+   ========================================================================== */
+/* إلغاء ما يمنع العرض الثابت: العرض بقى من colgroup/الأعمدة القياسية،
+   والنص الطويل بيتقص بتلميح title (table-tooltips.ts) مش بحد أقصى عشوائي. */
+.table thead th { width: auto; min-width: 0; max-width: none; }
+.table tbody td, .table tfoot td { max-width: none; }
+.table.table--dense thead th, .table.table-dense thead th, .table.dense thead th {
+  width: auto; min-width: 0; max-width: none;
+}
+/* ============================================================
+   1) frontend/src/tables.css — معيار واحد لكل الجداول
+   يُحمَّل بعد look.css. كل جدول: <div class="table-wrap"><table class="table">
+   الألوان كلها من متغيرات الثيم الموجودة (فاتح + داكن)، بلا ألوان جديدة.
+   ============================================================ */
+
+:root {
+  /* 38px: يكفي زر/شارة 30px مع نفَس، وأقصر من 44px بنحو 14% صفوفًا أكثر. */
+  --row-h: 38px;
+}
+
+/* ---------- الحاوية ---------- */
+.table-wrap {
+  /* عمودي فقط (الرأس الثابت). التمرير الأفقي ممنوع: الأعمدة الزايدة تنزل
+     صف تفاصيل تحت السجل (renderDetailRow في DataTable). */
+  overflow-y: auto;
+  overflow-x: hidden;
+  max-height: min(70vh, 760px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  direction: rtl;
+  scrollbar-gutter: auto;         /* مع RTL الحجز يقتطع طرف العمود الأول */
+}
+
+.table-wrap--expanded { max-height: none; }
+
+/* ---------- الجدول: يملأ الحاوية، بلا تمرير أفقي عند 1280/1440 ---------- */
+table.table,
+.table {
+  width: 100%;
+  /* min-width: 100% القديمة مع حدود الخلايا كانت بتزيد الجدول 2px عن
+     الحاوية فيظهر تمرير أفقي وهمي. */
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  /* تخطيط auto: الأعمدة الرقمية تأخذ عرض محتواها (`width: 1%`)،
+     وعمود النص المرن يأخذ الباقي — لا عمود بعرض صفر. */
+  table-layout: auto;
+  border-collapse: separate;
+  border-spacing: 0;
+  margin: 0;
+  font-size: 0.87rem;
+  line-height: 1.35;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.table caption {
+  caption-side: top;
+  text-align: start;
+  padding: 0.6rem 0.7rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* عروض قياسية: عمود مرن واحد (الاسم/النص) والباقي بعرض ثابت قصير.
+   تُستخدم على <col> أو <th>: col-check/col-code/col-date/col-qty/
+   col-num/col-money/col-total/col-status/col-actions. */
+.table col.col-check,   .table th.col-check   { width: 2.75rem; }
+.table col.col-code,    .table th.col-code    { width: 6.5rem; }
+.table col.col-date,    .table th.col-date    { width: 7rem; }
+.table col.col-qty,     .table th.col-qty     { width: 5rem; }
+.table col.col-num,     .table th.col-num     { width: 7.5rem; }
+.table col.col-money,   .table th.col-money   { width: 8rem; }
+.table col.col-total,   .table th.col-total   { width: 9.5rem; }
+.table col.col-status,  .table th.col-status  { width: 9.5rem; }
+.table col.col-actions, .table th.col-actions { width: 8rem; }
+.table col.col-name,    .table th.col-name    { width: auto; }
+
+/* ---------- صف التفاصيل تحت السجل ---------- */
+/* الأعمدة الزايدة تنزل هنا بدل تمرير أفقي (معيار الجداول، قسم ١.١):
+   صف واحد بعرض الجدول كامل، بخلفية هادئة وحد علوي متقطّع، والنص يلتف. */
+.table-detail-row > td {
+  background: var(--surface-muted);
+  border-top: 1px dashed var(--border-strong);
+  padding: 0.55rem 0.7rem;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.table-detail-row > td > * + * { margin-top: 0.35rem; }
+
+/* ---------- الرأس: ثابت، تباين أقوى من surface-muted على surface ---------- */
+.table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  box-sizing: border-box;
+  padding: 0.55rem 0.6rem;
+  background: var(--border);
+  background: color-mix(in srgb, var(--border-strong) 70%, var(--surface-muted));
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: start;
+  vertical-align: middle;
+  white-space: normal;
+  overflow-wrap: break-word;
+  border-bottom: 2px solid var(--border-strong);
+}
+
+.table thead th.col-check   { text-align: center; }
+/* زر داخل جدول لا ينكسر على سطرين: كان عمود ضيق يكسّر «التفاصيل» و«تعديل»
+   حرفًا تحت حرف (وراثة white-space: normal + overflow-wrap: anywhere من td). */
+.table .btn,
+.table button { white-space: nowrap; }
+
+/* على الشاشات الضيقة (أقل من ٧٠٠px) يتخلى الجدول عن العرض الثابت وعروض
+   الأعمدة المحسوبة، فيتوزع بالتساوي على العرض المتاح بدل ما يخرج عن الحاوية.
+   العروض الثابتة مقاسة لسطح المكتب (١٢٠٠+)، وتحتها كان مجموعها يتجاوز الشاشة
+   فيظهر تمرير أفقي خارج البطاقة. */
+@media (max-width: 700px) {
+  table.table,
+  .table { table-layout: auto; }
+  .table col { width: auto !important; }
+  .table-wrap { max-width: 100%; }
+
+  /* كروت الجداول (table-cards.ts يضيف الكلاس لجداول ٦ أعمدة أو أكتر):
+     كل صف كارت، وكل خلية سطر «عنوان: قيمة» بعنوانها من <th>. */
+  .table-cards,
+  .table-cards tbody,
+  .table-cards tfoot,
+  .table-cards tr,
+  .table-cards td { display: block; width: auto; }
+  .table-cards thead { display: none; }
+  .table-cards tr {
+    margin-bottom: 0.6rem;
+    padding: 0.15rem 0.35rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .table-cards td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    height: auto;
+    padding: 0.35rem 0.2rem;
+    border-bottom: 1px solid var(--border);
+    text-align: start;
+  }
+  .table-cards td:last-child { border-bottom: 0; }
+  .table-cards td::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 0.76rem;
+    font-weight: 700;
+  }
+  /* خلية فاضية تمامًا (عمود إجراءات لصف مفيهوش أزرار) تختفي من الكارت
+     بدل ما تبان كسطر بعنوان وقيمة فاضية. */
+  .table-cards td:empty { display: none; }
+  .table-cards td:not([data-label]) { justify-content: flex-start; }
+  .table-cards td:not([data-label])::before { content: none; }
+  /* خلية صف التفاصيل في وضع الكروت: بلوك بعرض الكارت. بدونها كانت الخلية
+     (colspan) بتاخد display:flex بتاع الخلايا فتتفرش أفقيًا. */
+  .table-cards .table-detail-row > td {
+    display: block;
+    padding: 0.35rem 0.2rem;
+  }
+  .table-cards td > * { min-width: 0; }
+  .table-cards td.num { text-align: end; }
+}
+.table thead th.col-actions { text-align: end; }
+
+/* جدول بندين (قائمة الدخل / الميزانية العمومية): عرضه على قد محتواه
+   بدل ما يتشدّ على عرض الشاشة، فيفضل الرقم جنب البند مش على الطرف البعيد. */
+.table.table--statement {
+  width: auto;
+  min-width: min(34rem, 100%);
+  max-width: 100%;
+}
+.table.table--statement td.num.col-pin-end { min-width: 11rem; }
+
+/* ---------- الخلايا: ارتفاع واحد مدمج، يكبر فقط عند التفاف حقيقي ---------- */
+.table tbody td,
+.table tfoot td {
+  box-sizing: border-box;
+  height: var(--row-h);           /* في خلايا الجدول يعمل كحد أدنى: النص الملتف يمدّ الصف */
+  padding: 0.3rem 0.6rem;
+  vertical-align: middle;
+  text-align: start;
+  /* الأسماء والنصوص تلتف لحد سطرين بدل ما تتقص (قرار صاحب البرنامج):
+     الصف يطول لما يكون فيه اسم طويل، والأرقام والتواريخ والرموز تفضل
+     في سطر واحد بقواعدها الخاصة تحت. */
+  white-space: normal;
+  overflow-wrap: break-word;
+  border-bottom: 1px solid var(--border);
+  background-color: transparent;
+}
+
+/* تلوين الصفوف المتبادل: اختياري فقط (table--zebra). المعيار لا يستخدمه:
+   الفواصل + التمرير كافيان، و«شكل واحد» يعني ألا تختلف شاشة عن شاشة. */
+.table.table--zebra tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--surface-muted) 55%, var(--surface));
+}
+
+.table tbody tr:hover td,
+.table tbody tr:focus-within td { background: var(--surface-hover); }
+
+.table tbody tr.is-selected td,
+.table tbody tr:has(> td input[type="checkbox"]:checked) td {
+  background: var(--accent-soft);
+}
+
+.table tbody td[colspan] {
+  text-align: center;
+  color: var(--muted);
+  white-space: normal;
+}
+
+.table td .badge {
+  white-space: nowrap;
+  vertical-align: middle;
+  /* شارة الحالة كانت أعرض من عمودها بـ6px في جداول ١٠ أعمدة */
+  padding-inline: 0.4rem;
+  /* الشارة تاخد عرض خليتها ولا تفرض على الجدول عرضًا أكبر */
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.table td .badge + .badge { margin-inline-start: 0.25rem; }
+
+.table a {
+  color: var(--accent-strong);
+  text-decoration: none;
+}
+.table a:hover { text-decoration: underline; }
+
+.table a:focus-visible,
+.table button:focus-visible,
+.table input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ---------- خلية الاسم: هادئة، مستويان ---------- */
+/* الأساسي أصغر من نص الجدول (0.83 مقابل 0.87) وبوزن متوسط، والثانوي
+   (كود/SKU) أصغر وباهت تحته؛ السطران معًا داخل ارتفاع الصف القياسي. */
+.table td.name { padding-block: 0.25rem; }
+
+.cell-name { display: block; min-width: 9rem; }
+
+.cell-name__primary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: break-word;
+  font-size: 0.83rem;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--text);
+}
+.cell-name__primary a { color: inherit; }
+
+.cell-name__secondary {
+  display: block;
+  /* السطر الثانوي هو مكان الحقول الزايدة (صف تفاصيل مصغّر) — يلتف ولا يُقص،
+     وإلا ضاع محتواه: كان nowrap + ellipsis فيُقطع «فاتورة …: المبلغ». */
+  overflow-wrap: break-word;
+  white-space: normal;
+  font-size: 0.72rem;
+  font-weight: 400;
+  line-height: 1.15;
+  color: var(--muted);
+  text-align: start;              /* تحت الاسم من ناحية البداية (يمين في RTL) */
+}
+/* الاسم مسموح بسطرين (line-clamp) فلا يُقطع اسم عميل/منتج طويل،
+   وارتفاع الصف يزيد عندها فقط. */
+.table td.name { height: auto; min-height: var(--row-h); }
+
+.cell-muted  { color: var(--muted); font-size: 0.83rem; }
+.cell-strong { font-weight: 600; }
+
+.cell-code,
+.table td.date {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cell-code { font-weight: 600; }
+
+.table .nowrap { white-space: nowrap; }
+
+/* نص طويل يلتف فعلًا: الصف يكبر له وحده */
+.table td.text-cell,
+.table th.text-cell {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+  line-height: 1.4;
+  padding-block: 0.45rem;
+}
+
+
+/* الأرقام والتواريخ والرموز: سطر واحد دائمًا — لا التفاف ولا قص */
+.table td.num, .table th.num,
+.table td.money, .table th.money,
+.table td.qty, .table th.qty,
+.table td.date, .table th.date,
+.table td.cell-code, .table th.cell-code,
+.table td.nowrap, .table th.nowrap,
+.table td .badge { white-space: nowrap; }
+
+/* الأرقام لا تُقصّ أبدًا (دفعة ٤): ellipsis الخلية العامة للنصوص فقط. */
+.table tbody td.num, .table tfoot td.num,
+.table tbody td.money, .table tfoot td.money,
+.table tbody td.qty, .table tfoot td.qty {
+  overflow: visible;
+  text-overflow: clip;
+  max-width: none;
+}
+
+/* سطران بحد أقصى للنص الطويل: الحاوية اللي بيضيفها table-tooltips.ts
+   (مش الخلية نفسها — display:-webkit-box على td بيكسر تخطيط الجدول). */
+.table td .cell-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+/* خلية رقمية معلّمة text-cell: الرقم في سطر والتفصيل تحته (بدل قص الرقم) */
+.table td.num.text-cell, .table td.money.text-cell { white-space: normal; }
+/* ---------- الأرقام: محاذاة يمين واحدة، أرقام جدولية، لا التفاف ---------- */
+/* الرقم المالي لا يُقصّ ولا يلتصق بجاره. عرض العمود الرقمي يتحسب من أطول
+   رقم فعلي في الصفحة (colgroup في الشاشة)، ولو الأرقام أطول من الشاشة
+   تتقصّر بصيغة (مليار/مليون/ألف) والرقم الكامل في tooltip. */
+.table.trial-balance-table {
+  /* العرض بالبكسل من أطول رقم فعلي (في الشاشة)، والاسم يأخذ الباقي */
+  table-layout: fixed;
+}
+.table.trial-balance-table th.num,
+.table.trial-balance-table td.num {
+  padding-inline: 0.85rem;
+  border-inline-start: 1px solid var(--border);
+}
+.table.trial-balance-table tfoot td {
+  border-top: 2px solid var(--border-strong, var(--border));
+  border-bottom: 1px solid var(--border-strong, var(--border));
+  padding: 0.5rem 0.85rem;
+  background: var(--surface-muted);
+  font-size: 1.02em;
+}
+@media (max-width: 700px) {
+  /* كروت على الموبايل: الحشو الرأسي بدل حدود الأعمدة */
+  .table-cards.trial-balance-table th.num,
+  .table-cards.trial-balance-table td.num {
+    padding-inline: 0.6rem;
+    border-inline-start: 0;
+  }
+}
+/* عرض الأعمدة الرقمية من colgroup (DataTable) أو من col-* في الشاشة؛
+   width على th كان بيكبر الجدول فوق 100% فيسيب تمرير أفقي. */
+.table th.num,
+.table th.money,
+.table th.qty { width: auto; }
+
+.table th.num, .table td.num,
+.table th.money, .table td.money,
+.table th.qty, .table td.qty {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.table td.num,
+.table td.money,
+.table td.qty {
+  direction: ltr;                 /* الإشارة والفواصل بترتيبها الصحيح */
+  unicode-bidi: isolate;
+}
+
+.table td.num.is-negative,
+.table td.money.is-negative,
+.table td.num[data-negative="true"] {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+/* محاذاة صريحة عند الحاجة (تتقدّم على محاذاة .num الافتراضية) */
+.table th.align-start,  .table td.align-start  { text-align: start; }
+.table th.align-center, .table td.align-center { text-align: center; }
+.table th.align-end,    .table td.align-end    { text-align: end; }
+
+/* ---------- الإجمالي: أعلى صوت في الصف ---------- */
+.table th.total {
+  width: auto;
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface-muted));
+  color: var(--accent-strong);
+}
+
+.table td.total {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  border-inline-start: 1px solid var(--border-strong);
+}
+
+.table tbody tr:hover td.total {
+  background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface-hover));
+}
+
+.table td.total.is-negative {
+  color: var(--danger);
+  background: var(--danger-soft);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+}
+
+/* ---------- صف الإجماليات: ثابت أسفل الحاوية ---------- */
+.table tfoot td {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  height: calc(var(--row-h) + 2px);
+  background: var(--surface-muted);
+  color: var(--text);
+  font-weight: 700;
+  border-top: 2px solid var(--border-strong);
+  border-bottom: 0;
+}
+
+.table tfoot td.total {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 1.05rem;
+  font-weight: 800;
+  border-top: 2px solid var(--accent);
+}
+
+.table tfoot td.total.is-negative {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  border-top-color: var(--danger);
+}
+
+/* خلية الإجراءات: الأزرار تلتف على سطرين بدل ما تفرض عرضًا يكبر الجدول
+   عن الحاوية (كانت سبب تمرير أفقي في ٣ شاشات بأعمدة كثيرة). */
+.table td.row-actions,
+.table td:has(button) {
+  white-space: normal;
+}
+.table td.row-actions .row-actions,
+.table td.row-actions {
+  flex-wrap: wrap;
+}
+/* ---------- الإجراءات: آخر عمود، زر أساسي + قائمة «...» ---------- */
+.table td.row-actions {
+  text-align: end;                /* الطرف الخارجي في RTL */
+  white-space: nowrap;
+  overflow: visible;              /* القائمة المنسدلة لا تُقصّ */
+  text-overflow: clip;
+}
+
+.table td:has(.dropdown-menu) { overflow: visible; }
+.table .row-actions button { vertical-align: middle; }
+.table .row-actions .dropdown-menu { z-index: 6; }
+
+/* تثبيت عمود الإجراءات عند الحافة اليسرى في RTL (inset-inline-end).
+   الترتيب: جسم ثابت 2، رأس/تذييل 3، ركن الإجراءات 4، قائمة مفتوحة 5. */
+.table.sticky-actions thead th:last-child,
+.table.sticky-actions tbody td:last-child,
+.table.sticky-actions tfoot td:last-child {
+  position: sticky;
+  inset-inline-end: 0;
+  border-inline-start: 1px solid var(--border);
+  box-shadow: 0.5rem 0 0.5rem -0.5rem color-mix(in srgb, var(--text) 18%, transparent);
+}
+
+.table.sticky-actions tbody td:last-child { z-index: 2; }
+.table.sticky-actions thead th:last-child { z-index: 4; }
+.table.sticky-actions tfoot td:last-child { z-index: 4; }
+
+.table:where(.sticky-actions) tbody td:last-child { background: var(--surface); }
+.table:where(.sticky-actions) tfoot td:last-child { background: var(--surface-muted); }
+
+.table.sticky-actions tbody td.row-actions:focus-within,
+.table.sticky-actions tbody td.row-actions:has(.dropdown-menu.show) { z-index: 5; }
+
+/* ---------- تحديد الصفوف ---------- */
+.table th.col-check,
+.table td.col-check { text-align: center; }
+
+.table input[type="checkbox"] {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  vertical-align: middle;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* ---------- فارغ / كثيف ---------- */
+.table-empty {
+  padding: 1.5rem 1rem;
+  text-align: center;
+  color: var(--muted);
+}
+
+.table td.table-empty-cell {
+  height: calc(var(--row-h) * 2.5);
+  text-align: center;
+  color: var(--muted);
+  white-space: normal;
+}
+
+/* عروض الأعمدة القياسية في الوضع الكثيف: أضيق، عشان الجداول اللي فيها
+   ٩ أعمدة أو أكتر (ميزان المراجعة، إقرار الضريبة، التسويات) تدخل في 1280
+   بلا ما عمود الاسم يتصفّر. */
+.table--dense col.col-check,    .table--dense th.col-check    { width: 2.5rem; }
+.table--dense col.col-code,     .table--dense th.col-code     { width: 5rem; }
+.table--dense col.col-date,     .table--dense th.col-date     { width: 6rem; }
+.table--dense col.col-qty,      .table--dense th.col-qty      { width: 4.5rem; }
+.table--dense col.col-num,      .table--dense th.col-num      { width: 6.5rem; }
+.table--dense col.col-money,    .table--dense th.col-money    { width: 7rem; }
+.table--dense col.col-total,    .table--dense th.col-total    { width: 8rem; }
+.table--dense col.col-status,   .table--dense th.col-status   { width: 7rem; }
+.table--dense col.col-actions,  .table--dense th.col-actions  { width: 7.5rem; }
+
+.table--dense,
+.table-dense {                    /* الاسم القديم المستخدم في الشاشات */
+  --row-h: 34px;
+  font-size: 0.83rem;
+}
+.table--dense tbody td, .table-dense tbody td { padding-block: 0.22rem; }
+.table--dense td.total, .table-dense td.total { font-size: 0.95rem; }
+.table--dense .cell-name__primary,   .table-dense .cell-name__primary   { font-size: 0.8rem; }
+.table--dense .cell-name__secondary, .table-dense .cell-name__secondary { font-size: 0.7rem; }
+
+/* ---------- الثيم الداكن: نفس المتغيرات، رأس أثقل قليلًا ---------- */
+:root[data-theme="dark"] .table thead th {
+  background: color-mix(in srgb, var(--border-strong) 55%, var(--surface-muted));
+}
+:root[data-theme="dark"] .table td.total,
+:root[data-theme="dark"] .table tfoot td.total { color: var(--accent-strong); }
+
+/* ---------- الطباعة: مدمجة، بلا تمرير، رأس غير ثابت ---------- */
+.print-area .table-wrap {
+  overflow: visible;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.print-area .table { font-size: 0.76rem; }
+
+.print-area .table thead th {
+  position: static;
+  padding: 0.35rem 0.4rem;
+  background: var(--surface-muted);
+  color: var(--text);
+  border-bottom: 1.5px solid var(--border-strong);
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.print-area .table tbody td,
+.print-area .table tfoot td {
+  position: static;
+  height: auto;
+  min-height: 0;
+  padding: 0.22rem 0.4rem;
+}
+
+.print-area .table td.total,
+.print-area .table tfoot td.total {
+  font-size: 0.88rem;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+}
+
+.print-area .cell-name__primary   { font-size: 0.76rem; }
+.print-area .cell-name__secondary { font-size: 0.68rem; }
+
+.print-area .table th.col-actions,
+.print-area .table td.row-actions,
+.print-area .table col.col-actions { display: none; }
+
+@media print {
+  .table-wrap {
+    overflow: visible;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+  }
+  .table thead { display: table-header-group; }
+  .table tfoot { display: table-footer-group; }
+  .table tr { break-inside: avoid; }
+  .table thead th,
+  .table tfoot td,
+  .table.sticky-actions thead th:last-child,
+  .table.sticky-actions tbody td:last-child,
+  .table.sticky-actions tfoot td:last-child {
+    position: static;
+    box-shadow: none;
+  }
+  .table th.col-actions,
+  .table td.row-actions,
+  .table col.col-actions { display: none; }
+}
+
+/* الجدول بقى بلا تمرير أفقي، فالتثبيت مش محتاج: نلغي تثبيت العمود الثاني
+   (الحالة) ونرجّع عرض عمود الإجراءات لعرضه القياسي من colgroup. */
+.table.sticky-actions th:nth-last-child(2),
+.table.sticky-actions td:nth-last-child(2),
+.table.sticky-actions-solo th:nth-last-child(2),
+.table.sticky-actions-solo td:nth-last-child(2) {
+  position: static;
+  border-inline-start: 0;
+  box-shadow: none;
+}
+.table.sticky-actions thead th:last-child,
+.table.sticky-actions tbody td:last-child,
+.table.sticky-actions tfoot td:last-child,
+.table.sticky-actions-solo thead th:last-child,
+.table.sticky-actions-solo tbody td:last-child,
+.table.sticky-actions-solo tfoot td:last-child {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+}
+
+/* ---------- توحيد جدول المستندات (DocumentTable) مع نفس المعيار ----------
+   دفعة الفاتورتين جابت مفرداتها الخاصة (--erp-table-*) ومقاسها الخاص:
+   صف 48px، اسم 0.78rem، إجمالي 1.1rem، وتلوين صفوف متبادل. ده كان هيعمل
+   شكل تالت للجداول. هنا المقاسات بقت نفس المعيار (صف 38px، اسم 0.83rem،
+   إجمالي 1rem/800 بلون accent، بلا تلوين متبادل)، ومقاس المستند الأضيق
+   (max-width 1000px) زي ما هو. */
+:root {
+  --erp-table-row-height: var(--row-h);
+  --erp-table-product-text-size: 0.83rem;
+  --erp-table-total-text-size: 1.15rem;
+  --erp-table-control-height: 32px;
+}
+.table.erp-data-table thead th {
+  position: static;
+  padding: 0.5rem 0.6rem;
+  background: color-mix(in srgb, var(--border-strong) 70%, var(--surface-muted));
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.3;
+  border-bottom: 2px solid var(--border-strong);
+}
+.table.erp-data-table tbody tr:nth-child(odd),
+.table.erp-data-table tbody tr:nth-child(even) { background: transparent; }
+.table.erp-data-table tbody td { padding: 0.22rem 0.3rem; }
+/* خلية الصنف في سطر البند فيها اختيار + سطر «كود/كارت الصنف» تحته:
+   height الثابتة + overflow:hidden كانت تقص السطر التاني. */
+.table.erp-data-table tbody td { height: auto; min-height: var(--row-h); }
+.table.erp-data-table td.invoice-product-cell { overflow: visible; }
+.erp-table-product-name { font-size: 0.83rem; font-weight: 500; }
+.erp-table-total-value {
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: var(--accent-strong);
+}
+
+/* Shared action labels/cells never split Arabic words, but keep their
+   natural column width so a narrow action column cannot crush its neighbors. */
+.table th.row-actions,
+.table td.row-actions,
+.table.sticky-actions thead th:last-child,
+.table.sticky-actions tbody td:last-child,
+.table.sticky-actions-solo thead th:last-child,
+.table.sticky-actions-solo tbody td:last-child,
+.table:has(col.col-actions) thead th:last-child,
+.table:has(tbody tr > td:last-child.row-actions) thead th:last-child,
+.table:has(tbody tr > td:last-child.row-actions) tbody td:last-child,
+.table:has(tbody tr > td:last-child button) thead th:last-child,
+.table:has(tbody tr > td:last-child button) tbody td:last-child {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+/* Small-screen list tables become complete labeled cards instead of squeezing
+   their columns or adding horizontal scrolling.
+   `:not(.table-cards)` يحمي من التطبيق المزدوج: القاعدة التلقائية
+   (`table-cards.ts`) تضيف `.table-cards` لأي جدول ٦ أعمدة أو أكتر، فلو
+   الجدول واخد الكلاس اليدوي كذلك تفضل قاعدة واحدة بس شغالة (التلقائية). */
+@media (max-width: 700px) {
+  .table-wrap:has(.table--mobile-cards:not(.table-cards)) {
+    overflow: visible;
+    max-height: none;
+    border: 0;
+    background: transparent;
+    border-radius: 0;
+  }
+  .table--mobile-cards:not(.table-cards) {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    table-layout: auto;
+    overflow: visible;
+    background: transparent;
+  }
+  .table--mobile-cards:not(.table-cards) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .table--mobile-cards:not(.table-cards) tbody {
+    display: grid;
+    gap: 0.65rem;
+  }
+  .table--mobile-cards:not(.table-cards) tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.2rem 0.35rem;
+    padding: 0.35rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  /* خلية الإجراءات تاخد عرض الكارت كله: أزرارها (طباعة/مرفقات/…) كانت
+     بتخرج عن الشبكة عمودين فتمرّر الحاوية 8px. على خلية الإجراءات وحدها
+     (`DataTable` بيضع `row-actions` على عمود key="actions") — آخر عمود
+     بيانات يفضل في عموده زي باقي الخانات. */
+  .table--mobile-cards:not(.table-cards) tbody td.row-actions {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .table--mobile-cards:not(.table-cards) tbody td:empty { display: none; }
+  .table--mobile-cards:not(.table-cards) tbody td {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.15rem;
+    box-sizing: border-box;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    height: auto;
+    min-height: 0;
+    padding: 0.35rem 0.45rem;
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    border: 0;
+    background: transparent;
+  }
+  .table--mobile-cards:not(.table-cards) tbody td::before {
+    content: attr(data-mobile-label);
+    color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+  .table--mobile-cards:not(.table-cards) tbody td:not([data-mobile-label])::before,
+  .table--mobile-cards:not(.table-cards) tbody td[data-mobile-label=""]::before {
+    display: none;
+  /* صف التفاصيل يمتد على عرض الكارت كله: بلا ذلك يسقط في عمود واحد من
+     شبكة الكارت (عمودان) فيظهر تحت أول خلية ويُقرأ كأنه قيمتها —
+     «الكود: الفرع: الفرع الرئيسي» في تبويب الأطباء (لقطة بند ٥١ على ٥٦٠). */
+  .table--mobile-cards:not(.table-cards) tbody tr.table-detail-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .table--mobile-cards:not(.table-cards) tbody tr.table-detail-row > td {
+    grid-column: 1 / -1;
+    border-top: 1px dashed var(--border-strong);
+    border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  }
+  }
+  /* صف الإجماليات في وضع الكروت: الجدول display:block و tfoot فضل
+     table-footer-group، فكان صف «الصافي» يتعرض فوق صفوف البيانات. بلوك
+     بعد الصفوف، وكل خلية سطر مستقل زي خلايا الجسم. */
+  .table--mobile-cards:not(.table-cards) tfoot {
+    display: block;
+    margin-top: 0.65rem;
+  }
+  .table--mobile-cards:not(.table-cards) tfoot tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.2rem 0.35rem;
+    padding: 0.35rem;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+  .table--mobile-cards:not(.table-cards) tfoot td {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    box-sizing: border-box;
+    width: auto;
+    min-width: 0;
+    height: auto;
+    min-height: 0;
+    padding: 0.35rem 0.45rem;
+    border: 0;
+    background: transparent;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    /* tfoot td مثبتة (sticky) أسفل الحاوية في الجدول العادي؛ في وضع
+       الكروت التثبيت كان يخلي خلية الإجمالي تطفو فوق خلية الاسم. */
+    position: static;
+    z-index: auto;
+  }
+  .table--mobile-cards:not(.table-cards) tfoot td[colspan] {
+    grid-column: 1 / -1;
+  }
+  .table--mobile-cards:not(.table-cards) tfoot td::before {
+    content: attr(data-mobile-label);
+    color: var(--muted);
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1.25;
+  }
+  /* خلية إجمالي فاضية (عمود بلا إجمالي) تختفي بدل سطر بعنوان بلا رقم. */
+  .table--mobile-cards:not(.table-cards) tfoot td:empty {
+    display: none;
+  }
+  .table--mobile-cards:not(.table-cards) tfoot td:not([data-mobile-label])::before,
+  .table--mobile-cards:not(.table-cards) tfoot td[data-mobile-label=""]::before {
+    display: none;
+  }
+  .table--mobile-cards:not(.table-cards) tbody td[colspan] {
+    grid-column: 1 / -1;
+    display: block;
+  }
+  /* صف التفاصيل داخل وضع الكروت: بلوك مستقل بعرض الكارت، بحدود وخلفية
+     تفصله عن الكارت اللي بعده، ومحتواه يلتف جوه بدل ما يطلع برّا.
+     الجدول نفسه كان `overflow: hidden` (لحواف الجدول) فكان بيقص المحتوى. */
+  .table--mobile-cards:not(.table-cards):has(tbody td[colspan]) {
+    overflow: visible;
+  }
+  /* الحاوية `.table-wrap` بتاخد max-height ثابت + overflow: auto في وضع
+     الكروت، فكانت بتقص صف التفاصيل. مع صف تفاصيل مفتوح: بلا ارتفاع أقصى. */
+  .table-wrap:has(tbody td[colspan]) {
+    max-height: none;
+    overflow: visible;
+  }
+  .table--mobile-cards:not(.table-cards) tbody tr:has(> td[colspan]) {
+    grid-template-columns: minmax(0, 1fr);
+    position: static;
+    float: none;
+    border-style: dashed;
+  }
+  .table--mobile-cards:not(.table-cards) tbody tr:has(> td[colspan]) > td {
+    grid-column: 1 / -1;
+    display: block;
+    position: static;
+    float: none;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .table--mobile-cards:not(.table-cards) tbody tr:has(> td[colspan]) > td > * {
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .table--mobile-cards:not(.table-cards) tbody td.row-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    white-space: nowrap;
+    border-top: 1px solid var(--border);
+  }
+  .table--mobile-cards:not(.table-cards) .row-actions-menu--compact .row-actions-primary,
+  .table--mobile-cards:not(.table-cards) .row-actions-desktop-only {
+    display: none !important;
+  }
+  .table--mobile-cards:not(.table-cards) .row-actions-menu--compact {
+    flex-wrap: nowrap;
+  }
+  .row-actions-pop--compact {
+    min-width: min(12rem, calc(100vw - 1rem));
+    max-width: calc(100vw - 1rem);
+  }
+  .row-actions-pop--compact .row-actions-mobile {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding-bottom: 0.25rem;
+    margin-bottom: 0.15rem;
+    border-bottom: 1px solid var(--border);
+  }
+}
+.row-actions-mobile { display: none; }
+.row-actions-desktop-only { display: contents; }
+.row-actions-desktop-only--menu { display: none !important; }
+.row-actions-menu--only .row-actions-primary { display: none !important; }
+.row-actions-pop--only .row-actions-mobile {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.row-actions-menu--compact .row-actions-primary {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+/* وضع الكروت: خلية الشارة كانت بارتفاع ثابت و overflow: hidden، فالتسمية
+   والشارة بيتداخلوا. ارتفاع تلقائي وتدفق عادي عشان الشارة تبقى سطر مستقل. */
+@media (max-width: 700px) {
+  .table-cards tbody td {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    white-space: normal;
+  }
+  .table-cards tbody td > .badge {
+    align-self: flex-start;
+    margin-top: 0.15rem;
+  }
+}
+
+/* ============================================================
+   توزيع عرض الأعمدة — معيار واحد لكل الجداول (٢٤ ديسمبر ٢٠٢٦)
+   ------------------------------------------------------------
+   المشكلة: كل عنوان عمود كان له حد أدنى مفروض (5.6rem)، ومجموع
+   الحدود الدنيا يتجاوز عرض الشاشة عند 1024/1280، فيُضغط عمود النص
+   إلى عرض صفر: اسم العميل يلتف حرفًا في كل سطر، والرقم يتكسر حرفًا
+   فوق حرف، وصف الجدول يصبح بطول الشاشة.
+
+   القاعدة الآن:
+   ١) عمود الرقم/التاريخ/الرمز/الإجراءات = عرض محتواه بالضبط:
+      `width: 1%` مع `white-space: nowrap` في تخطيط auto يجعل أدنى
+      عرض ممكن للعمود هو عرض أطول قيمة فيه — فلا ينضغط رقم ولا يتكسر.
+   ٢) عمود النص المرن يأخذ كل المساحة الباقية، وله حد أدنى حقيقي
+      (9rem) من `.cell-text`/`.cell-name` حتى لا ينهار أبدًا.
+   ٣) لا عرض ثابت لكل الأعمدة، فمجموع العروض لا يتجاوز الحاوية
+      وبالتالي لا تمرير أفقي.
+   ============================================================ */
+
+.table td.num, .table th.num,
+.table td.money, .table th.money,
+.table td.qty, .table th.qty,
+.table td.date, .table th.date,
+.table td.cell-code, .table th.cell-code,
+.table td.nowrap, .table th.nowrap {
+  width: 1%;
+  white-space: nowrap;
+}
+
+/* الأرقام: محاذاة يمين واحدة في الرأس والجسم والإجماليات */
+.table th.num, .table td.num,
+.table th.money, .table td.money,
+.table th.qty, .table td.qty,
+.table tfoot td.num, .table tfoot td.money, .table tfoot td.qty {
+  text-align: right;
+}
+
+/* عمود الإجراءات: على قد أزراره، لا 8–12rem محجوزة بلا داعٍ */
+.table td.row-actions, .table th.row-actions {
+  width: 1%;
+  white-space: nowrap;
+}
+.table td.row-actions > .row-actions,
+.table td.row-actions > .d-flex {
+  flex-wrap: nowrap;
+}
+
+/* عمود النص المرن: يأخذ الباقي، ولا ينهار تحت 9rem */
+.table td.text-cell, .table th.text-cell { width: auto; min-width: 9rem; }
+.cell-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  min-width: 9rem;
+  line-height: 1.35;
+}
+.cell-name { min-width: 9rem; }
+
+/* ---------- ١٢٠٠px وأقل: كثافة أعلى تلقائيًا ----------
+   الشاشة 1024 مع القائمة الجانبية تترك ~666px للجدول. بلا تقليل الحشو
+   والخط يتجاوز مجموع الحدود الدنيا للحاوية فيظهر تمرير أفقي. القاعدة
+   عامة على كل الجداول، ولا تُخفي أي عمود (المعيار يمنع الإخفاء الآلي). */
+@media (max-width: 1200px) {
+  .table { font-size: 0.8rem; }
+  .table thead th {
+    padding: 0.45rem 0.35rem;
+    font-size: 0.72rem;
+  }
+  .table tbody td,
+  .table tfoot td {
+    padding-inline: 0.4rem;
+  }
+  .table td.num, .table th.num,
+  .table td.money, .table th.money,
+  .table td.qty, .table th.qty { padding-inline: 0.35rem; }
+}
+
+@media (max-width: 1100px) {
+  .table { font-size: 0.76rem; }
+  .table thead th { padding: 0.4rem 0.28rem; font-size: 0.7rem; }
+  .table tbody td, .table tfoot td { padding-inline: 0.32rem; }
+  .table td.num, .table th.num,
+  .table td.money, .table th.money,
+  .table td.qty, .table th.qty { padding-inline: 0.3rem; }
+  .table .badge { font-size: 0.68rem; padding: 0.15rem 0.35rem; }
+  .table td .btn-sm { padding: 0.12rem 0.3rem; font-size: 0.72rem; }
+}
+
+/* عمود نصي بلا تلميح صريح: نفس الحد الأدنى، بلا قصّ لثلاثة سطور
+   (النص العادي كان يُقصّ بالنقاط أصلًا عبر table-tooltips). */
+.cell-text--plain {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  min-width: 7rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1100px) {
+  /* عمود الإجراءات المثبت: 9rem تكفي أزراره وتوفّر 16px من عرض الجدول */
+  .table.sticky-actions th:last-child,
+  .table.sticky-actions td:last-child,
+  .table.sticky-actions-solo th:last-child,
+  .table.sticky-actions-solo td:last-child {
+    width: 9rem;
+    min-width: 9rem;
+    max-width: 9rem;
+  }
+}
+
+/* صف تفاصيل الشيك: البنك + تواريخ الشيك تحت السجل */
+.cheque-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 1.75rem;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  padding: 0.35rem 0.15rem;
+}
+.cheque-detail__dates { display: flex; flex-wrap: wrap; gap: 0.15rem 1rem; }
+.cheque-detail__dates > div { white-space: nowrap; }
+
+/* ملخّص ربط الحسابات في صف الجدول */
+.linked-summary { display: flex; align-items: center; gap: 0.5rem; flex-wrap: nowrap; }
+.linked-summary .badge { white-space: nowrap; }
+/* عناصر اختيار داخل خلايا الجدول: أقصر من 34px حتى لا يطول الصف */
+.table td select,
+.table td .cell-select,
+.table td .linked-grid select { height: 28px; padding-block: 0.15rem; font-size: 0.78rem; }
+
+/* ---------- وضع «عرض كل الأعمدة» في التقارير الكثيفة ---------- */
+.table-wide-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.5rem;
+}
+.table-wrap--wide {
+  /* التمرير هنا مقصود ومعلَّم بجانب الزر، ومحدود بالجدول نفسه */
+  overflow-x: auto;
+}
+.table-wrap--wide .table {
+  width: max-content;
+  min-width: 100%;
+}
+.report-detail-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+/* سطر تفاصيل تاني: القيم الأقل أهمية بلون أفتح وحجم أصغر */
+.report-detail-row__sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 1rem;
+  width: 100%;
+  margin-top: 0.1rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+/* عمود الهوية (اسم/كود): عرض أقصى ثابت ويلتف. بلا سقف، العمود المرن
+   بياخد المساحة الفاضية كلها فيتوسّع الجدول ويخرج عن الحاوية عند 1024. */
+.table td.name,
+.table th.name { max-width: 12rem; }
+.table td.name .cell-name__primary,
+.table td.name .cell-name__secondary { max-width: 12rem; }
+
+/* سطر تاني صغير تحت اسم العميل/المورد جوه خلية الهوية */
+.table td .cell-sub {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: normal;
+}
+
+/* جداول التقارير الكثيفة (أعمار الذمم): خط أصغر شوية عشان عمود الاسم ياخد عرضه */
+.table--aging td,
+.table--aging th { font-size: 0.8rem; }
+.table--aging td.name { min-width: 6.5rem; }
+
+/* مدى أرقام في هيدر (1–30): اتجاه LTR معزول عشان ما يتقلبش في سياق RTL */
+.table__range {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
+/* جدول العروض الواردة جوّه صف تفاصيل RFQs: عمود المورّد أضيق — عرضه الأدنى
+   (9rem) هو اللي كان بيحدد أقل عرض للجدول الداخلي، وبالتالي للخارجي. */
+.table--rfq-quotes td.text-cell,
+.table--rfq-quotes th.text-cell,
+.table--rfq-quotes .cell-text { min-width: 7rem; }
+
+/* شارة الحالة في وضع البطاقة/الكارت: الخلية flex عمودي وalign-items:stretch،
+   فالشارة كانت تتمدد بعرض الخلية فيبان شريط ملوّن فاضي والنص تحته.
+   الشارة تاخد عرض محتواها بس. */
+.table--mobile-cards tbody td > .badge,
+.table-cards tbody td > .badge {
+  align-self: flex-start;
+  width: fit-content;
 }

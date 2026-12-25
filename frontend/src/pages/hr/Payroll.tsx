@@ -1,7 +1,8 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
+  apiPost,
   companyIdOf,
   fmtMoney,
   hrApi,
@@ -21,12 +22,14 @@ import {
   StatusBadge,
   useLoad,
   type BadgeTone,
+  DataTable,
 } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { RowActions } from "../../components/RowActions";
+import { labelOfStatus } from "../../labels";
 
 const STATUS_LABELS: Record<string, string> = {
   draft: "مسودة",
@@ -108,6 +111,9 @@ export default function PayrollPage() {
     () => hrApi.ruleSets.list(companyId ?? 0),
     [companyId],
   );
+  // حزمة التأمينات المختارة: تنبيهها (قواعد قديمة أو حزمة منتهية) يظهر على
+  // شاشة الرواتب نفسها، لأن الحساب يكمل ولا يجوز أن يمرّ الرقم بلا تفسير.
+  const selectedRuleSet = (ruleSets.data ?? []).find((r) => String(r.id) === ruleSet);
   const treasuryAccounts = useLoad<TreasuryAccount[]>(
     () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
     [companyId],
@@ -123,6 +129,21 @@ export default function PayrollPage() {
 
   const refreshDetail = async () => {
     if (selectedId) detail.setData(await hrApi.cycles.get(selectedId));
+  };
+
+  /** إلغاء خصم جزاء من الدورة: يُشال من المرتب ويبقى في سجل الجزاء. */
+  const dismissDisciplinaryLine = async (lineId: number) => {
+    if (!selectedId) return;
+    setActionError(null);
+    setActing(`line:${lineId}`);
+    try {
+      await apiPost(`/hr/payroll-cycles/${selectedId}/dismiss-disciplinary/`, { line: lineId });
+      await refreshDetail();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر إلغاء الخصم");
+    } finally {
+      setActing(null);
+    }
   };
 
   const submit = async (e: FormEvent) => {
@@ -228,6 +249,9 @@ export default function PayrollPage() {
                 ))}
               </select>
             </label>
+            {selectedRuleSet?.insurance_pack_warning ? (
+              <div className="alert alert-warning" role="status">{selectedRuleSet.insurance_pack_warning}</div>
+            ) : null}
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الإنشاء…" : "إنشاء الدورة"}
@@ -253,57 +277,61 @@ export default function PayrollPage() {
         ) : (cycles.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد دورات مرتبات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الفترة</th>
-                  <th>تاريخ الصرف</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(cycles.data ?? []).map((c) => (
-                  <tr key={c.id} className={selectedId === c.id ? "row-selected" : undefined}>
-                    <td>
-                      {/* كل تاريخ وحدة لا تتجزأ، والالتفاف عند الشرطة فقط:
-                          لا يُكسر «31/12/2026» في منتصفه على شاشة ٣٩٠. */}
-                      <span className="nowrap">{fmtDateDMY(c.period_start)}</span>
-                      {" — "}
-                      <span className="nowrap">{fmtDateDMY(c.period_end)}</span>
-                    </td>
-                    <td className="nowrap">{fmtDateDMY(c.payment_date)}</td>
-                    <td>
-                      <StatusBadge tone={STATUS_TONE[c.status] ?? "grey"} dot>
-                        {c.status_display ?? STATUS_LABELS[c.status] ?? c.status}
-                      </StatusBadge>
-                    </td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelectedId(c.id)}>
-                            التفاصيل
-                          </Button>
-                        }
-                      >
-                        {canDelete && c.status === "draft" && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void deleteCycle(c)}>
-                            حذف
-                          </Button>
-                        )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              {
+                key: "c1",
+                header: "الفترة",
+                render: (c) => (
+                  <>{/* كل تاريخ وحدة لا تتجزأ، والالتفاف عند الشرطة فقط:
+                      لا يُكسر «31/12/2026» في منتصفه على شاشة ٣٩٠. */}<span className="nowrap">{fmtDateDMY(c.period_start)}</span>{" — "}<span className="nowrap">{fmtDateDMY(c.period_end)}</span></>
+                ),
+              },
+              {
+                key: "c2",
+                header: "تاريخ الصرف",
+                className: "nowrap",
+                render: (c) => fmtDateDMY(c.payment_date),
+              },
+              {
+                key: "c3",
+                header: "الحالة",
+                render: (c) => (
+                  <StatusBadge tone={STATUS_TONE[c.status] ?? "grey"} dot>
+                    {c.status_display ?? labelOfStatus(STATUS_LABELS, c.status)}
+                  </StatusBadge>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (c) => (
+                  <RowActions
+                    primary={
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelectedId(c.id)}>
+                        التفاصيل
+                      </Button>
+                    }
+                  >
+                    {canDelete && c.status === "draft" && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void deleteCycle(c)}>
+                        حذف
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+            ]}
+            rows={cycles.data ?? []}
+            rowKey={(c) => c.id}
+            rowClassName={(c) => selectedId === c.id ? "row-selected" : undefined}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
 
       {selectedId && cycle && (
-        <Card title={`تفاصيل الدورة ${cycle.period_start} — ${cycle.period_end} (${cycle.status_display ?? STATUS_LABELS[cycle.status] ?? cycle.status})`}>
+        <Card title={`تفاصيل الدورة ${cycle.period_start} — ${cycle.period_end} (${cycle.status_display ?? labelOfStatus(STATUS_LABELS, cycle.status)})`}>
           {detail.loading ? (
             <Loading />
           ) : detail.error ? (
@@ -312,7 +340,15 @@ export default function PayrollPage() {
             <>
               <div className="form-actions">
                 {canPost && (cycle.status === "draft" || cycle.status === "calculated" || cycle.status === "review") && (
-                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:calculate`} onClick={() => void runAction(cycle.id, "calculate", () => hrApi.cycles.calculate(cycle.id))}
+                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:calculate`} onClick={() => {
+                    // مصر-٥: حزمة تأمينات منتهية = الاحتساب بأرقام سنة
+                    // سابقة. لا يمر صامتًا: تأكيد صريح يُرسَل للخادم
+                    // ويُسجَّل في التدقيق، أو إلغاء الاحتساب.
+                    const packWarning = (ruleSets.data ?? []).find((r) => r.id === cycle.rule_set)?.insurance_pack_warning;
+                    const carriedForward = Boolean(packWarning && packWarning.includes("منتهية"));
+                    if (carriedForward && !window.confirm(`${packWarning}\n\nأكّد الاحتساب بأرقام السنة السابقة؟ سيُسجَّل تأكيدك في سجل التدقيق.`)) return;
+                    void runAction(cycle.id, "calculate", () => hrApi.cycles.calculate(cycle.id, carriedForward));
+                  }}
                   >
                     {acting === `${cycle.id}:calculate` ? "جارٍ الاحتساب…" : "احتساب"}
                   </Button>
@@ -396,40 +432,27 @@ export default function PayrollPage() {
                   <div className="success-box" role="status">
                     أرقام المعاينة من نفس محرك الاحتساب ولم تُحفظ: لا نتائج ولا اعتماد. اضغط «احتساب» لتثبيتها.
                   </div>
-                  <div className="table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th style={{ minWidth: "13rem" }}>الموظف</th>
-                          <th className="num">الأساسي</th>
-                          <th className="num">الاستحقاقات</th>
-                          <th className="num">الاستقطاعات</th>
-                          <th className="num">الصافي</th>
-                          <th className="num">تكلفة الشركة</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {preview.employees.map((row) => (
-                          <tr key={row.employee}>
-                            <td>{row.code} — {row.name}</td>
-                            <td className="num">{fmtMoney(row.basic_salary)}</td>
-                            <td className="num">{fmtMoney(row.earnings)}</td>
-                            <td className="num">{fmtMoney(row.deductions)}</td>
-                            <td className="num">{fmtMoney(row.net_pay)}</td>
-                            <td className="num">{fmtMoney(row.company_cost)}</td>
-                          </tr>
-                        ))}
-                        <tr>
-                          <th>الإجمالي ({preview.employees.length} موظف)</th>
-                          <th className="num">{fmtMoney(preview.totals.basic_salary)}</th>
-                          <th className="num">{fmtMoney(preview.totals.earnings)}</th>
-                          <th className="num">{fmtMoney(preview.totals.deductions)}</th>
-                          <th className="num">{fmtMoney(preview.totals.net_pay)}</th>
-                          <th className="num">{fmtMoney(preview.totals.company_cost)}</th>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
+                  <DataTable
+                    columns={[
+                      { key: "c1", header: "الموظف", text: true, width: "13rem", render: (row) => <>{row.code} — {row.name}</> },
+                      { key: "c2", header: "الأساسي", numeric: true, render: (row) => fmtMoney(row.basic_salary) },
+                      { key: "c3", header: "الاستحقاقات", numeric: true, render: (row) => fmtMoney(row.earnings) },
+                      { key: "c4", header: "الاستقطاعات", numeric: true, render: (row) => fmtMoney(row.deductions) },
+                      { key: "c5", header: "الصافي", numeric: true, render: (row) => fmtMoney(row.net_pay) },
+                      { key: "c6", header: "تكلفة الشركة", numeric: true, render: (row) => fmtMoney(row.company_cost) },
+                    ]}
+                    rows={preview.employees}
+                    rowKey={(row) => row.employee}
+                    footer={[
+                      `الإجمالي (${preview.employees.length} موظف)`,
+                      fmtMoney(preview.totals.basic_salary),
+                      fmtMoney(preview.totals.earnings),
+                      fmtMoney(preview.totals.deductions),
+                      fmtMoney(preview.totals.net_pay),
+                      fmtMoney(preview.totals.company_cost),
+                    ]}
+                    tableClassName="table--mobile-cards"
+                  />
                 </>
               )}
 
@@ -437,71 +460,86 @@ export default function PayrollPage() {
               {(cycle.results ?? []).length === 0 ? (
                 <p className="muted">لم يُحتسب بعد — اضغط «احتساب» لعرض نتائج الموظفين.</p>
               ) : (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>الموظف</th>
-                        <th className="num">الأساسي</th>
-                        <th className="num">الاستحقاقات</th>
-                        <th className="num">الاستقطاعات</th>
-                        <th className="num">حصة صاحب العمل</th>
-                        <th className="num">صافي المستحق</th>
-                        <th className="num">تكلفة الشركة</th>
-                        <th>إجراءات</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(cycle.results ?? []).map((r) => (
-                        <Fragment key={r.id}>
-                          <tr>
-                            <td>{r.employee_code} — {r.employee_name}</td>
-                            <td className="num">{fmtMoney(r.basic_salary_snapshot)}</td>
-                            <td className="num">{fmtMoney(r.earnings_total)}</td>
-                            <td className="num">{fmtMoney(r.employee_deductions_total)}</td>
-                            <td className="num">{fmtMoney(r.employer_share_total)}</td>
-                            <td className="num">{fmtMoney(r.net_pay)}</td>
-                            <td className="num">{fmtMoney(r.company_cost)}</td>
-                            <td>
-                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => setExpanded((prev) => ({ ...prev, [r.id]: !prev[r.id] }))}
-                              >
-                                {expanded[r.id] ? "إخفاء التفاصيل" : "التفاصيل"}
-                              </Button>
-                            </td>
-                          </tr>
-                          {expanded[r.id] && (
-                            <tr>
-                              <td colSpan={8}>
-                                <div className="table-wrap">
-                                <table className="table">
-                                  <thead>
-                                    <tr>
-                                      <th>العنصر</th>
-                                      <th>النوع</th>
-                                      <th className="num">المبلغ</th>
-                                      <th>ملاحظة</th>
-                                    </tr>
-                                  </thead>
-                                  <tbody>
-                                    {(r.lines ?? []).map((line) => (
-                                      <tr key={line.id}>
-                                        <td>{line.code_snapshot} — {line.name_snapshot}</td>
-                                        <td>{KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot}</td>
-                                        <td className="num">{fmtMoney(line.amount)}</td>
-                                        <td>{line.display_only ? "عرض فقط" : "—"}</td>
-                                      </tr>
-                                    ))}
-                                  </tbody>
-                                </table>
-                                </div>
-                              </td>
-                            </tr>
-                          )}
-                        </Fragment>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={[
+                    {
+                      key: "c1",
+                      header: "الموظف",
+                      text: true,
+                      render: (r) => (
+                        <>
+                          {r.employee_code} — {r.employee_name}
+                          {r.pack_note ? <div className="muted small">{r.pack_note}</div> : null}
+                        </>
+                      ),
+                    },
+                    { key: "c2", header: "الأساسي", numeric: true, render: (r) => fmtMoney(r.basic_salary_snapshot) },
+                    { key: "c3", header: "الاستحقاقات", numeric: true, render: (r) => fmtMoney(r.earnings_total) },
+                    { key: "c4", header: "الاستقطاعات", numeric: true, render: (r) => fmtMoney(r.employee_deductions_total) },
+                    { key: "c5", header: "صافي المستحق", numeric: true, render: (r) => fmtMoney(r.net_pay) },
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (r) => (
+                        <Button variant="outline-secondary" size="sm" type="button"
+                          aria-expanded={!!expanded[r.id]}
+                          aria-controls={`payroll-detail-${r.id}`}
+                          onClick={() => setExpanded((prev) => ({ ...prev, [r.id]: !prev[r.id] }))}
+                        >
+                          {expanded[r.id] ? "إخفاء التفاصيل" : "التفاصيل"}
+                        </Button>
+                      ),
+                    },
+                  ]}
+                  rows={cycle.results ?? []}
+                  rowKey={(r) => r.id}
+                  renderDetailRow={(r) =>
+                    expanded[r.id] ? (
+                    <div id={`payroll-detail-${r.id}`}>
+                      <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+                        <span>حصة صاحب العمل: <strong>{fmtMoney(r.employer_share_total)}</strong></span>
+                        <span>تكلفة الشركة: <strong>{fmtMoney(r.company_cost)}</strong></span>
+                      </div>
+                      {expanded[r.id] && (
+                        <div style={{ marginTop: "0.5rem" }}>
+                          <DataTable
+                            columns={[
+                              { key: "c1", header: "العنصر", render: (line) => <>{line.code_snapshot} — {line.name_snapshot}</> },
+                              { key: "c2", header: "النوع", render: (line) => KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot },
+                              { key: "c3", header: "المبلغ", numeric: true, render: (line) => fmtMoney(line.amount) },
+                              { key: "c4", header: "ملاحظة", render: (line) => (line.display_only ? "عرض فقط" : "—") },
+                              {
+                                key: "c5",
+                                header: "إجراء",
+                                render: (line) =>
+                                  line.disciplinary &&
+                                  cycle &&
+                                  !["posted", "paid"].includes(cycle.status) ? (
+                                    <Button
+                                      variant="outline-secondary"
+                                      type="button"
+                                      disabled={acting === `line:${line.id}`}
+                                      onClick={() => void dismissDisciplinaryLine(line.id)}
+                                    >
+                                      إلغاء الخصم
+                                    </Button>
+                                  ) : null,
+                              },
+                            ]}
+                            rows={r.lines ?? []}
+                            rowKey={(line) => line.id}
+                            tableClassName="table--mobile-cards"
+                          />
+                          <p className="muted small" style={{ marginTop: "0.35rem" }}>
+                            «إلغاء الخصم» بيشيل الجزاء من مرتب الدورة دي بس، والجزاء نفسه بيفضل في سجله.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                    ) : null
+                  }
+                  tableClassName="table--mobile-cards"
+                />
               )}
             </>
           )}

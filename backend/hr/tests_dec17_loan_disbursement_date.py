@@ -6,12 +6,14 @@
 بحركة مؤرخة ٢٠٢٧ وتظهر مصروفة الآن.
 """
 
+import calendar
 import datetime
 from decimal import Decimal
 
 from django.utils import timezone
 
 from core.services import create_fiscal_year
+from core.clock import today as clock_today
 from hr.models import EmployeeLoan
 from hr.tests import HrTestBase
 from treasury.models import TreasuryTransaction
@@ -22,7 +24,8 @@ class LoanDisbursementDateTests(HrTestBase):
     def setUp(self):
         super().setUp()
         create_fiscal_year(self.company, 2026)
-        self.today = timezone.localdate()
+        # الساعة المثبتة في HrTestBase، لا التاريخ الحقيقي.
+        self.today = clock_today()
         post_treasury_transaction(
             company=self.company,
             treasury_account=self.cash,
@@ -83,5 +86,17 @@ class LoanDisbursementDateTests(HrTestBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         loan.refresh_from_db()
         self.assertEqual(loan.disbursement_transaction.transaction_date, self.today)
-        self.assertEqual(timezone.localtime(loan.disbursed_at).date(), self.today)
-        self.assertEqual(loan.installments.order_by("due_date").first().due_date, self.today)
+        # disbursed_at ختم وقت حقيقي (auto_now)، وتاريخ الحركة يتبع ساعة العمل.
+        self.assertEqual(timezone.localtime(loan.disbursed_at).date(), timezone.localdate())
+
+    def test_first_installment_is_due_one_month_after_disbursement(self):
+        # بند 18/12 M-050: أول قسط بعد شهر من الصرف لا في يومه، فلا يُخصم
+        # من مرتب الشهر الذي استلم فيه الموظف السلفة.
+        loan = self._loan(self.today)
+        resp = self._disburse(loan)
+        self.assertEqual(resp.status_code, 201, resp.content)
+        first_due = loan.installments.order_by("due_date").first().due_date
+        next_month = (self.today.month % 12) + 1
+        next_year = self.today.year + (1 if self.today.month == 12 else 0)
+        last_day = calendar.monthrange(next_year, next_month)[1]
+        self.assertEqual(first_due, datetime.date(next_year, next_month, min(self.today.day, last_day)))

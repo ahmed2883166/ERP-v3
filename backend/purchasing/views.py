@@ -1,5 +1,7 @@
 """واجهات المشتريات (REST) — كل إجراءات الترحيل محمية بالأذونات."""
 
+from django.db import IntegrityError, transaction
+from django.db.models import Q
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -8,7 +10,7 @@ from rest_framework.response import Response
 
 from audit.history import DocumentHistoryMixin
 from audit.services import log_action
-from core.list_filters import filter_by_date_range, filter_by_status
+from core.list_filters import filter_by_date_range, filter_by_status, filter_overdue_unpaid
 from core.numbering import display_number
 from core.permissions import (
     BranchScopedMixin,
@@ -57,6 +59,7 @@ from .services import (
     approve_purchase_order,
     award_rfq,
     cancel_purchase_order,
+    copy_purchase_invoice,
     create_supplier_payment,
     post_supplier_payment,
     reverse_supplier_advance,
@@ -169,12 +172,21 @@ class PurchaseInvoiceViewSet(
         "retrieve": ("purchasing", "view"),
         "history": ("purchasing", "view"),
         "create": ("purchasing", "create"),
+        "copy": ("purchasing", "create"),
         "update": ("purchasing", "edit"),
         "partial_update": ("purchasing", "edit"),
         "destroy": ("purchasing", "delete"),
         "post": ("purchasing", "post"),
         "reverse": ("purchasing", "reverse"),
     }
+
+    def get_serializer_class(self):
+        # صفحة التفاصيل وحدها تحتاج «بماذا سُدِّدت» — القائمة تبقى خفيفة.
+        if self.action == "retrieve":
+            from .serializers import PurchaseInvoiceDetailSerializer
+
+            return PurchaseInvoiceDetailSerializer
+        return super().get_serializer_class()
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
@@ -183,6 +195,12 @@ class PurchaseInvoiceViewSet(
         supplier = self.request.query_params.get("supplier")
         if supplier:
             qs = qs.filter(supplier_id=supplier)
+        qs = filter_overdue_unpaid(
+            qs,
+            self.request,
+            allocation_related="payment_allocations",
+            allocation_scope=Q(payment_allocations__payment__status="POSTED"),
+        )
         return qs
 
     def list(self, request, *args, **kwargs):
@@ -217,6 +235,22 @@ class PurchaseInvoiceViewSet(
         if instance.status != PurchaseInvoice.Status.DRAFT:
             raise ValidationError({"detail": "لا يمكن حذف فاتورة شراء مرحّلة."})
         return super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def copy(self, request, pk=None):
+        """نسخ الفاتورة مسودة جديدة برقم جديد وتاريخ جهاز المستخدم."""
+        from datetime import date as _date
+
+        raw_date = (request.data or {}).get("invoice_date")
+        try:
+            invoice_date = _date.fromisoformat(raw_date) if raw_date else None
+        except (TypeError, ValueError):
+            return Response({"detail": "تاريخ النسخ غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            clone = copy_purchase_invoice(self.get_object(), user=request.user, invoice_date=invoice_date)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(clone).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
@@ -291,8 +325,35 @@ class PurchaseReturnViewSet(
 
 
 class SupplierPaymentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    def _with_invoice_status(self, data):
+        """حالة سداد كل فاتورة مخصَّصة على الدفعة — نداء واحد للصفحة."""
+        from core.settlement_status import attach_status, invoice_payment_statuses
+
+        items = data.get("results") if isinstance(data, dict) and "results" in data else data
+        if not isinstance(items, list):
+            items = [data]
+        ids = {row.get("invoice") for item in items for row in item.get("allocations") or []}
+        if not ids:
+            return data
+        statuses = invoice_payment_statuses(self.get_company(), "purchase", ids)
+        for item in items:
+            attach_status(item.get("allocations"), statuses, id_key="invoice")
+        return data
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        response.data = self._with_invoice_status(response.data)
+        return response
+
+    def retrieve(self, request, *args, **kwargs):
+        response = super().retrieve(request, *args, **kwargs)
+        response.data = self._with_invoice_status(response.data)
+        return response
+
     history_resource_type = "supplier_payment"
-    queryset = SupplierPayment.objects.select_related("supplier", "branch", "treasury_account").all()
+    queryset = SupplierPayment.objects.select_related(
+        "supplier", "branch", "treasury_account", "treasury_transaction__journal_entry"
+    ).all()
     serializer_class = SupplierPaymentSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "supplier__name"]
@@ -338,6 +399,7 @@ class SupplierPaymentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
             user=self.request.user,
             allocations=serializer.validated_data.get("allocations_input"),
             draft=serializer.validated_data.get("draft", False),
+            manual_allocations=serializer.validated_data.get("manual_allocations", False),
         )
         serializer.instance = payment
 
@@ -689,6 +751,9 @@ class SupplierAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             if not can_view_all_branches(user, self.get_company()):
                 raise PermissionDenied("ليس لديك صلاحية إنشاء دفعة مقدمة لفرع آخر.")
         advance = serializer.save(company=self.get_company())
+        if getattr(advance, "_idempotent_replay", False):
+            # إعادة إرسال بنفس المفتاح: لا سجل تدقيق ثانٍ ولا إنشاء مزدوج.
+            return
         log_action(
             user=self.request.user,
             company=self.get_company(),
@@ -701,12 +766,50 @@ class SupplierAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         )
 
     def create(self, request, *args, **kwargs):
+        from .services import supplier_advance_idempotency_payload_hash
+
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        company = self.get_company()
+        data = serializer.validated_data
+        key = (data.get("idempotency_key") or "").strip()
+
+        def replay_response(existing):
+            expected_hash = supplier_advance_idempotency_payload_hash(
+                branch=data.get("branch"),
+                supplier=data.get("supplier"),
+                treasury_account=data.get("treasury_account"),
+                amount=data.get("amount"),
+                advance_date=data.get("advance_date"),
+                notes=data.get("notes", ""),
+                ledger_account=data.get("ledger_account"),
+            )
+            if existing.idempotency_payload_hash != expected_hash:
+                return Response(
+                    {"detail": "مفتاح عدم التكرار مستخدم لدفعة مقدمة ببيانات مختلفة."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            return Response(self.get_serializer(existing).data, status=status.HTTP_200_OK)
+
+        if key:
+            existing = SupplierAdvance.objects.filter(company=company, idempotency_key=key).first()
+            if existing is not None:
+                return replay_response(existing)
         try:
-            self.perform_create(serializer)
+            # savepoint: IntegrityError من قيد المفتاح لا يفسد معاملة الطلب
+            # (ATOMIC_REQUESTS) فنقدر نقرأ السجل الذي سبقنا بعدها.
+            with transaction.atomic():
+                self.perform_create(serializer)
+        except IntegrityError:
+            # طلبان متزامنان بالمفتاح نفسه: قيد الشركة/المفتاح هو الحارس.
+            existing = SupplierAdvance.objects.filter(company=company, idempotency_key=key).first() if key else None
+            if existing is None:
+                raise
+            return replay_response(existing)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        if getattr(serializer.instance, "_idempotent_replay", False):
+            return Response(serializer.data, status=status.HTTP_200_OK)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])

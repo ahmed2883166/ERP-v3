@@ -13,6 +13,7 @@ from django.core.exceptions import ValidationError
 from django.db.models import Sum
 
 from accounting.models import ChartOfAccount, JournalLine
+from core.services import create_fiscal_year
 from hr.models import (
     EmployeeLoan,
     RecruitmentCandidate,
@@ -253,8 +254,12 @@ class DisbursedLoanLockTests(HrTestBase):
             confirm_negative_treasury=True,
             disbursement_date=loan.issue_date,
         )
-        other_account = ChartOfAccount.objects.create(
-            company=self.company, code="1155", name_ar="سلف موظفين — حساب مخصص", kind="asset"
+        # 1155 موجود في الدليل الافتراضي بعد M-015/0062 (عجز عهدة) — نعيد استخدامه
+        # بدل إنشاء كود مكرر يرمي IntegrityError.
+        other_account, _ = ChartOfAccount.objects.get_or_create(
+            company=self.company,
+            code="1155",
+            defaults={"name_ar": "سلف موظفين — حساب مخصص", "kind": "asset"},
         )
         for payload, field in (
             ({"principal": "9000"}, "principal"),
@@ -278,12 +283,19 @@ class DisbursedLoanLockTests(HrTestBase):
 class MissedInstallmentCarryTests(HrTestBase):
     """HR-05: قسط في شهر إجازة بدون راتب كان يُسقط ولا يُحمَّل على دورة تالية."""
 
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        # أول قسط يستحق بعد شهر من الصرف (بند 18/12 M-050)، فالسلفة تُصرف في
+        # ديسمبر حتى يستحق قسطها الأول 2027-01-01 داخل الدورة الأولى.
+        create_fiscal_year(cls.company, 2026)
+
     def _loan(self, employee):
         loan = EmployeeLoan.objects.create(
             employee=employee,
             company=self.company,
             reference="L-CARRY",
-            issue_date=datetime.date(2027, 1, 1),
+            issue_date=datetime.date(2026, 12, 1),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
@@ -293,7 +305,7 @@ class MissedInstallmentCarryTests(HrTestBase):
             loan,
             self.cash,
             actor=self.user,
-            disbursement_date=datetime.date(2027, 1, 1),
+            disbursement_date=datetime.date(2026, 12, 1),
             confirm_negative_treasury=True,
         )
         return loan
@@ -358,13 +370,19 @@ class MissedInstallmentCarryTests(HrTestBase):
 class EosPostedUnpaidLoanCycleTests(HrTestBase):
     """HR-03: نهاية خدمة بعد دورة مرحّلة غير مصروفة كانت تخصم القسط مرتين."""
 
-    def test_create_and_post_refused_while_loan_cycle_posted_unpaid(self):
-        employee = self._employee(code="E960", insured=False, insurance_wage="0")
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        # أول قسط يستحق بعد شهر من الصرف (M-050)، فالسلفة تُصرف في ديسمبر
+        # حتى يحمل قسطُها دورة يناير — وإلا اختُبر الحارس على دورة بلا قسط.
+        create_fiscal_year(cls.company, 2026)
+
+    def _loan(self, employee, reference="L-EOS"):
         loan = EmployeeLoan.objects.create(
             employee=employee,
             company=self.company,
-            reference="L-EOS",
-            issue_date=datetime.date(2027, 1, 1),
+            reference=reference,
+            issue_date=datetime.date(2026, 12, 1),
             principal=Decimal("6000"),
             installment_count=6,
             installment_amount=Decimal("1000"),
@@ -374,9 +392,18 @@ class EosPostedUnpaidLoanCycleTests(HrTestBase):
             loan,
             self.cash,
             actor=self.user,
-            disbursement_date=datetime.date(2027, 1, 1),
+            disbursement_date=datetime.date(2026, 12, 1),
             confirm_negative_treasury=True,
         )
+        return loan
+
+    def test_create_and_post_refused_while_loan_cycle_posted_unpaid(self):
+        employee = self._employee(code="E960", insured=False, insurance_wage="0")
+        self._loan(employee)
+        # موظف تاني في نفس الدورة: النداء التاني (إنشاء) لازم يقيس حارس
+        # القسط، لا حارس «توجد تسوية مسجلة» اللي بييجي قبله في الترتيب.
+        second = self._employee(code="E962", insured=False, insurance_wage="0")
+        self._loan(second, reference="L-EOS2")
         # مسودة نهاية خدمة قبل ترحيل الدورة (مسموحة وقتها).
         employee.refresh_from_db()
         settlement = create_eos_settlement(
@@ -388,16 +415,23 @@ class EosPostedUnpaidLoanCycleTests(HrTestBase):
         self._fund("100000")
         cycle_id = self._cycle()
         self._run_cycle_to(cycle_id, "posted")
+        # الدورة المرحّلة غير المصروفة فيها قسط السلفة فعلًا، وإلا الحارس بلا موضوع.
+        self.assertTrue(
+            PayrollResultLine.objects.filter(result__cycle_id=cycle_id, code_snapshot__startswith="LOAN-").exists(),
+            "الدورة المرحّلة بلا سطر قسط سلفة — الحارس مش بيتقاس",
+        )
 
         resp = self.client.post(
             "/api/hr/eos-settlements/",
-            {"employee": employee.pk, "termination_date": "2027-02-28", "unused_leave_days": "0"},
+            {"employee": second.pk, "termination_date": "2027-02-28", "unused_leave_days": "0"},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("قسط سلفة", str(resp.data))
 
         resp = self.client.post(f"/api/hr/eos-settlements/{settlement.pk}/post/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("قسط سلفة", str(resp.data))
 
 
 @override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
@@ -409,8 +443,12 @@ class EosLoanAccountTests(HrTestBase):
         # إحالة للمعاش (مصر م172): الخدمة بعد الستين تُستحق عنها المكافأة.
         employee.birth_date = datetime.date(1962, 1, 1)
         employee.save(update_fields=["birth_date"])
-        custom = ChartOfAccount.objects.create(
-            company=self.company, code="1155", name_ar="سلف موظفين — حساب مخصص", kind="asset"
+        # 1155 موجود في الدليل الافتراضي بعد 0062 (عجز عهدة) — نستخدمه كحساب
+        # مخصص للسلف بدل إنشاء كود مكرر يرمي IntegrityError.
+        custom, _ = ChartOfAccount.objects.get_or_create(
+            company=self.company,
+            code="1155",
+            defaults={"name_ar": "سلف موظفين — حساب مخصص", "kind": "asset"},
         )
         loan = EmployeeLoan.objects.create(
             employee=employee,

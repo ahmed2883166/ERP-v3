@@ -9,6 +9,7 @@ vi.mock("../../../api", async (importOriginal) => {
   return {
     ...original,
     apiGet: vi.fn(),
+    apiGetPage: vi.fn(async () => ({ count: 0, next: null, previous: null, results: [] })),
     apiPost: vi.fn(),
     apiDownload: vi.fn(),
     apiDownloadServerNamed: vi.fn(),
@@ -99,7 +100,7 @@ describe("حالة النسخ من backup_health", () => {
     );
 
     expect(await screen.findByText(/آخر نسخة ثانية/)).toBeTruthy();
-    expect(screen.getByText(/ناجحة/)).toBeTruthy();
+    expect(screen.getAllByText(/ناجحة/).length).toBeGreaterThan(0);
     expect(screen.getByText(/المجدول يعمل/)).toBeTruthy();
   });
 
@@ -137,7 +138,7 @@ describe("حالة النسخ من backup_health", () => {
     );
 
     expect(await screen.findByText(/آخر نسخة ثانية/)).toBeTruthy();
-    expect(screen.getByText(/فاشلة/)).toBeTruthy();
+    expect(screen.getAllByText(/فاشلة/).length).toBeGreaterThan(0);
     expect(screen.getByText(/القرص غير متاح/)).toBeTruthy();
   });
 });

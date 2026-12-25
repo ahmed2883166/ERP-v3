@@ -160,6 +160,10 @@ class ForeignAccountUnpricedBaseTests(TestCase):
             account=get_account(self.company, "1010"),
             currency=self.usd,
             opening_balance=Decimal("5000"),
+            # بند ٤٩: خزينة أجنبية برصيد افتتاحي تحتاج مبلغًا أجنبيًا وسعرًا
+            # (100$ × 50 = 5,000) — نفس أثر الإعداد السابق بلا تغيير في التست.
+            opening_amount_fc=Decimal("100"),
+            opening_rate=Decimal("50"),
             current_balance=Decimal("0"),
         )
         post_treasury_opening(self.account, user=self.user, entry_date=datetime.date(2026, 1, 5))
@@ -177,7 +181,9 @@ class ForeignAccountUnpricedBaseTests(TestCase):
                 "amount": "1000",
                 "transaction_date": str(datetime.date(2026, 1, 20)),
                 "description": "قبض بالأساسي",
-                "counterpart_account": get_account(self.company, "1100").pk,
+                # 6000 لا 1100: الأخير حساب رقابي لدفتر العملاء وله حارسه
+                # الخاص، وكان يسبق حارس العملة فيخفي ما يقيسه التست.
+                "counterpart_account": get_account(self.company, "6000").pk,
             },
             format="json",
         )
@@ -205,7 +211,8 @@ class ForeignAccountUnpricedBaseTests(TestCase):
                 "amount": "1000",
                 "transaction_date": str(datetime.date(2026, 1, 20)),
                 "description": "قبض",
-                "counterpart_account": get_account(self.company, "1100").pk,
+                # 6000 حساب غير رقابي — 1100 مرفوض كطرف حركة خزينة يدوية.
+                "counterpart_account": get_account(self.company, "6000").pk,
             },
             format="json",
         )

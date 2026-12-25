@@ -110,12 +110,18 @@ class BudgetTests(TestCase):
         self.assertTrue(row["overrun"])
         self.assertEqual(row["variance_pct"], "150.00")
 
-    def test_zero_amount_deletes_line(self):
+    def test_zero_amount_freezes_line(self):
+        # قرار ٢٠ ديسمبر ٢٠٢٦: صفر سطر حقيقي يقفل الصرف، لا يحذف السطر —
+        # «ممنوع الصرف» لا يُعبَّر عنه بحذف سقف. الحذف بزر الحذف وحده.
         self._save_grid([{"account": "6000", "month": 1, "amount": "100"}])
         resp = self._save_grid([{"account": "6000", "month": 1, "amount": "0"}])
-        self.assertEqual(resp["saved"], 0)
+        self.assertEqual(resp["saved"], 1)
+        self.assertEqual(resp["frozen"], 1)
+        self.assertEqual(resp["deleted"], 0)
         report = budget_vs_actual(self.company, self.fy)
-        self.assertEqual(report["rows"], [])
+        self.assertEqual(len(report["rows"]), 1)
+        self.assertEqual(report["rows"][0]["budgeted"], "0.00")
+        self.assertTrue(report["rows"][0]["has_budget"])
 
     def test_budget_never_blocks_posting(self):
         # تجاوز الموازنة لا يمنع نهائيًا — تأكيد صريح ثم يرحّل.

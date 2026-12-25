@@ -56,6 +56,12 @@ class AuditLog(models.Model):
             "confirm_budget_overrun",
             "تأكيد تجاوز موازنة",
         )
+        # ٣٣ حرفًا: كان أطول من عمود 32 فينهار إقفال السنة بخطأ قاعدة بيانات
+        # عند تأكيد «مسودة تأمين لوجستيات» (بند ٧ من تقرير الست سنوات).
+        CONFIRM_LOGISTICS_INSURANCE_DRAFT = (
+            "confirm_logistics_insurance_draft",
+            "تأكيد مسودة تأمين لوجستيات",
+        )
         # تحذير مسجَّل: العملية مرّت (لم تُمنع) لكنها تستحق انتباهًا —
         # مثل قيد يدوي على حساب رقابي يُربك مطابقة دفتره الفرعي.
         WARN = "warn", "تحذير"
@@ -105,7 +111,7 @@ class AuditLog(models.Model):
     )
     action = models.CharField(
         "الإجراء",
-        max_length=32,
+        max_length=40,
         choices=Action.choices,
         db_index=True,
     )

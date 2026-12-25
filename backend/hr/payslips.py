@@ -19,9 +19,6 @@ from decimal import Decimal
 
 from django.db.models import Q, Sum
 from django.utils import timezone
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
 
 from .models import EmployeeLoan, PayrollCycle, PayrollResult
 
@@ -254,7 +251,12 @@ def _loan_balance_after_cycle(employee_id: int, cycle: PayrollCycle, deducted: D
 
 
 def payslip_rows(
-    cycle: PayrollCycle, *, branch=None, employee_id: int | None = None, include_bank_reference: bool = False
+    cycle: PayrollCycle,
+    *,
+    branch=None,
+    employee_id: int | None = None,
+    department_id: int | None = None,
+    include_bank_reference: bool = False,
 ) -> list[dict]:
     """قسائم دورة: قسيمة لكل نتيجة احتساب، داخل نطاق الفرع المطلوب.
 
@@ -278,13 +280,16 @@ def payslip_rows(
     if branch is not None:
         # نتيجة بلقطة فرع تتبع فرعها، والنتائج القديمة بلا لقطة تتبع فرع الموظف.
         results = results.filter(Q(branch=branch) | Q(branch__isnull=True, employee__branch=branch))
+    if department_id is not None:
+        # فلتر القسم على قسائم نفس الدورة: الطباعة على الفلتر الظاهر على الشاشة.
+        results = results.filter(employee__department_id=department_id)
     if employee_id is not None:
         results = results.filter(employee_id=employee_id)
     rows = []
     for result in results:
         employee = result.employee
         result_branch = result.branch or employee.branch
-        earnings, deductions, employer_share = [], [], []
+        earnings, deductions, employer_share, tax_adjustments = [], [], [], []
         loan_deducted = Decimal("0")
         for line in result.lines.all():
             item = {
@@ -295,7 +300,11 @@ def payslip_rows(
             }
             if line.code_snapshot.startswith("LOAN-"):
                 loan_deducted += line.amount
-            if line.kind_snapshot == "earning" and not line.display_only:
+            if line.code_snapshot == "TAX-SETTLE":
+                # رد الضريبة السنوي ليس استحقاقًا: يظهر بسطر مستقل باسمه.
+                item["name"] = "رد ضريبة سنوي" if line.kind_snapshot == "earning" else "تسوية ضريبة سنوية"
+                tax_adjustments.append(item)
+            elif line.kind_snapshot == "earning" and not line.display_only:
                 earnings.append(item)
             elif line.kind_snapshot == "deduction" and not line.display_only:
                 deductions.append(item)
@@ -323,12 +332,40 @@ def payslip_rows(
             {
                 "employee": employee_payload,
                 "earnings": earnings,
+                "tax_adjustments": tax_adjustments,
                 "deductions": deductions,
                 "employer_share": employer_share,
                 "totals": {
                     "basic": fmt_money(result.basic_salary_snapshot),
-                    "earnings": fmt_money(result.earnings_total),
-                    "deductions": fmt_money(result.employee_deductions_total),
+                    "earnings": fmt_money(
+                        result.earnings_total
+                        - sum(
+                            (
+                                line.amount
+                                for line in result.lines.filter(code_snapshot="TAX-SETTLE", kind_snapshot="earning")
+                            ),
+                            Decimal("0"),
+                        )
+                    ),
+                    "deductions": fmt_money(
+                        result.employee_deductions_total
+                        - sum(
+                            (
+                                line.amount
+                                for line in result.lines.filter(code_snapshot="TAX-SETTLE", kind_snapshot="deduction")
+                            ),
+                            Decimal("0"),
+                        )
+                    ),
+                    "tax_settlement": fmt_money(
+                        sum(
+                            (
+                                line.amount if line.kind_snapshot == "deduction" else -line.amount
+                                for line in result.lines.filter(code_snapshot="TAX-SETTLE")
+                            ),
+                            Decimal("0"),
+                        )
+                    ),
                     "net": fmt_money(result.net_pay),
                     "employer_share": fmt_money(result.employer_share_total),
                     "company_cost": fmt_money(result.company_cost),
@@ -343,7 +380,13 @@ def payslip_rows(
     return rows
 
 
-def payslips_payload(cycle: PayrollCycle, *, branch=None, employee_id: int | None = None) -> dict:
+def payslips_payload(
+    cycle: PayrollCycle,
+    *,
+    branch=None,
+    employee_id: int | None = None,
+    department_id: int | None = None,
+) -> dict:
     """حزمة القسائم: بيانات الشركة والدورة + قسيمة لكل موظف."""
     company = cycle.company
     return {
@@ -367,11 +410,11 @@ def payslips_payload(cycle: PayrollCycle, *, branch=None, employee_id: int | Non
             "status_display": cycle.get_status_display(),
         },
         "printed_at": timezone.localtime().strftime("%d/%m/%Y %H:%M"),
-        "payslips": payslip_rows(cycle, branch=branch, employee_id=employee_id),
+        "payslips": payslip_rows(cycle, branch=branch, employee_id=employee_id, department_id=department_id),
     }
 
 
-def bank_transfer_rows(cycle: PayrollCycle, *, branch=None) -> dict:
+def bank_transfer_rows(cycle: PayrollCycle, *, branch=None, department_id=None, employee_id=None) -> dict:
     """صفوف التحويل البنكي + المستبعدون وأسبابهم.
 
     المستبعد: من يصرف نقدًا (لا يمر على البنك)، ومن لا رقم حساب له، ومن
@@ -379,7 +422,13 @@ def bank_transfer_rows(cycle: PayrollCycle, *, branch=None) -> dict:
     كل مستبعد يظهر في ورقة «مراجعة» بسببه.
     """
     rows, problems = [], []
-    for payslip in payslip_rows(cycle, branch=branch, include_bank_reference=True):
+    for payslip in payslip_rows(
+        cycle,
+        branch=branch,
+        department_id=department_id,
+        employee_id=employee_id,
+        include_bank_reference=True,
+    ):
         employee = payslip["employee"]
         net = Decimal(payslip["net_value"])
         if employee["payment_method_code"] != "bank":
@@ -466,7 +515,15 @@ def _csv_amount(row: dict) -> str:
 
 def bank_workbook(data: dict) -> io.BytesIO:
     """ملف Excel: ورقة «التحويل» بصفوف صالحة فقط، وورقة «مراجعة»
-    بكل مستبعد وسببه، وورقة «ملخص» — لا يُسقط أحد بلا أثر."""
+    بكل مستبعد وسببه، وورقة «ملخص» — لا يُسقط أحد بلا أثر.
+
+    openpyxl يُستورد هنا لا في أعلى الملف: استيراده يستغرق ~١٧٠ مللي
+    ويُحمّل مع كل استيراد لـhr.views، وأكثر المسارات هناك ليست تصديرًا.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
     wb = Workbook()
     ws = wb.active
     ws.title = "التحويل البنكي"
@@ -529,3 +586,187 @@ def bank_csv(data: dict) -> str:
     for row in data["rows"]:
         writer.writerow(_bank_values(row, amount=_csv_amount(row)))
     return out.getvalue()
+
+
+ALLOWANCE_HEADERS = ["الاسم", "الكود", "الدرجة", "المسمى", "الفرع", "الأساسي قبل", "الأساسي بعد", "الفرق"]
+ALLOWANCE_SKIP_HEADERS = ["الاسم", "الكود", "سبب الاستبعاد"]
+
+
+def salary_increase_workbook(preview: dict, part: str = "rows") -> io.BytesIO:
+    """ملف Excel لمعاينة قرار العلاوة: نفس أرقام الشاشة، بصف إجمالي.
+
+    المحاسب يراجع في Excel (قرار أحمد): الأعمدة الثمانية كما في الجدول،
+    الأرقام بخانتين وبفواصل آلاف، ورقة RTL ورأس مثبّت. `part="excluded"`
+    يخرج ورقة المستبعدين وحدها (الاسم · الكود · السبب) — تصدير مستقل.
+
+    الخلايا النصية تمرّ بـneutralise_formula_cells: اسم موظف يبدأ بـ«=»
+    أو «+» يبقى نصًا ولا يُنفَّذ عند فتح الملف.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    from core.excel import neutralise_formula_cells
+
+    excluded = part == "excluded"
+    headers = ALLOWANCE_SKIP_HEADERS if excluded else ALLOWANCE_HEADERS
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "المستبعدون" if excluded else "اللي هياخدوا"
+    ws.sheet_view.rightToLeft = True
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="9C0006" if excluded else "1F4E79")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    if excluded:
+        for blocker in preview["blockers"]:
+            ws.append([blocker["name"], blocker["code"], blocker["message"]])
+            neutralise_formula_cells(ws[ws.max_row])
+    else:
+        for row in preview["rows"]:
+            ws.append(
+                [
+                    row["name"],
+                    row["code"],
+                    row.get("grade", ""),
+                    row.get("position", ""),
+                    row.get("branch", ""),
+                    float(Decimal(row["previous_salary"])),
+                    float(Decimal(row["new_salary"])),
+                    float(Decimal(row["increase"])),
+                ]
+            )
+            neutralise_formula_cells(ws[ws.max_row])
+            for column in (6, 7, 8):
+                ws.cell(row=ws.max_row, column=column).number_format = "#,##0.00"
+        totals = preview["totals"]
+        ws.append(
+            [
+                "الإجمالي",
+                f"{preview['count']} موظف",
+                "",
+                "",
+                "",
+                float(Decimal(totals["previous"])),
+                float(Decimal(totals["new"])),
+                float(Decimal(totals["increase"])),
+            ]
+        )
+        for cell in ws[ws.max_row]:
+            cell.font = Font(bold=True)
+        for column in (6, 7, 8):
+            ws.cell(row=ws.max_row, column=column).number_format = "#,##0.00"
+
+    widths = (28, 12, 16, 20, 16, 14, 14, 14) if not excluded else (28, 12, 60)
+    for index, width in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(index)].width = width
+    ws.freeze_panes = "A2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+COMPONENT_HEADERS = [
+    "الاسم",
+    "الكود",
+    "الدرجة",
+    "المسمى",
+    "الفرع",
+    "الأساسي",
+    "قيمة البند",
+    "الأثر على الصافي",
+    "الضريبة",
+    "الصافي بعد الضريبة",
+]
+COMPONENT_SKIP_HEADERS = ["الاسم", "الكود", "سبب الاستبعاد"]
+
+
+def component_application_workbook(application, part: str = "rows") -> io.BytesIO:
+    """ملف Excel لتطبيق بند: نفس جدول الشاشة من اللقطة المحفوظة.
+
+    `part="excluded"` يخرج ورقة المستبعدين وحدها. الأرقام بخانتين وفواصل
+    آلاف، الورقة RTL ورأسها مثبّت، والخلايا النصية محيّدة من الصيغ.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    from core.excel import neutralise_formula_cells
+
+    excluded = part == "excluded"
+    # أعمدة الضريبة والصافي تُعرض للكشف المنفصل وحده: بند «مع المرتب» ضريبته
+    # تُحسب داخل الدورة، وورقة تطبيقه ليست مستند صرف.
+    separate = not excluded and application.payout_mode == "separate"
+    headers = COMPONENT_SKIP_HEADERS if excluded else (COMPONENT_HEADERS if separate else COMPONENT_HEADERS[:8])
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "المستبعدون" if excluded else "تطبيق البند"
+    ws.sheet_view.rightToLeft = True
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="9C0006" if excluded else "1F4E79")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    if excluded:
+        for item in application.skipped or []:
+            ws.append([item.get("name", ""), item.get("code", ""), item.get("reason", "")])
+            neutralise_formula_cells(ws[ws.max_row])
+    else:
+        for row in application.rows or []:
+            cells = [
+                row.get("name", ""),
+                row.get("code", ""),
+                row.get("grade", ""),
+                row.get("position", ""),
+                row.get("branch", ""),
+                float(Decimal(row.get("basic_salary") or 0)),
+                float(Decimal(row.get("amount") or 0)),
+                float(Decimal(row.get("impact") or 0)),
+            ]
+            if separate:
+                cells.append(float(Decimal(row.get("tax") or 0)))
+                cells.append(
+                    float(Decimal(row.get("net") if row.get("net") is not None else Decimal(row.get("amount") or 0)))
+                )
+            ws.append(cells)
+            neutralise_formula_cells(ws[ws.max_row])
+            for column in range(6, len(cells) + 1):
+                ws.cell(row=ws.max_row, column=column).number_format = "#,##0.00"
+        total_row = [
+            f"الإجمالي — {application.applied_count} موظف",
+            "",
+            "",
+            "",
+            "",
+            "",
+            float(Decimal(application.total_amount or 0)),
+            float(Decimal(application.total_amount or 0))
+            * (
+                -1
+                if application.component.kind == "deduction"
+                else (0 if application.component.kind == "employer_share" else 1)
+            ),
+        ]
+        if separate:
+            total_row.append(float(Decimal(application.tax_amount or 0)))
+            total_row.append(float(Decimal(application.net_amount or application.total_amount or 0)))
+        ws.append(total_row)
+        for cell in ws[ws.max_row]:
+            cell.font = Font(bold=True)
+        for column in (7, 8):
+            ws.cell(row=ws.max_row, column=column).number_format = "#,##0.00"
+
+    widths = (28, 12, 16, 20, 16, 14, 14, 16) if not excluded else (28, 12, 60)
+    for index, width in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(index)].width = width
+    ws.freeze_panes = "A2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf

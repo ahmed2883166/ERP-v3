@@ -29,6 +29,7 @@ const STATUS: Record<string, string> = {
   OPEN: "مفتوح",
   PARTIALLY_PAID: "مسدد جزئيًا",
   PAID: "مسدد",
+  REVERSED: "ملغي مع الاستحقاق",
 };
 
 export function AccrualInstallmentsPanel({

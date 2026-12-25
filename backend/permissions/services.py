@@ -5,6 +5,8 @@
 يُستخدم حقل User.role القديم كاحتياطي بنفس خريطة الأدوار الافتراضية.
 """
 
+from contextvars import ContextVar
+
 from django.db import transaction
 from django.db.models import Q
 
@@ -16,20 +18,23 @@ from .models import Permission, Role, RolePermission, UserRole
 # الإجراءات المتاحة لكل موديول
 PER_MODULE_ACTIONS = {
     "core": ["view", "create", "edit", "delete", "manage", "branch_all"],
-    # modules: **لا تُحذف** ولو لم يفحصها الخادم. الخادم يحمي شاشتها بـ
-    # core:manage (assert_company_wide_admin)، لكن بند القائمة /modules يرجع
+    # modules: **لا تُحذف** ولو لم يفحصها الخادم. بند القائمة /modules يرجع
     # من /modules/my-menus/ بـmodule="modules"، وحارس المسارات في الواجهة
     # يفحص `${module}:view` — فحذف modules:view يقفل الشاشة على الجميع.
     # (نفس سبب بقاء integrations:view أدناه.)
-    # manage حُذفت (هجرة 0020): لا مسار يفحصها — الشاشة محمية بـcore:manage،
-    # وحارس المسارات في الواجهة يفحص core:manage أو modules:view.
-    "modules": ["view"],
+    # manage: بوابة التفعيل والإيقاف الفعلية (قرار المالك ٢٣/١٢) — المسارات
+    # الثلاثة (activate/deactivate/activate-activity) تعلنها في
+    # required_permission، وview وحدها للعرض. كانت محذوفة في هجرة 0020
+    # لأن لا مسار يفحصها وقتها؛ صارت مفحوصة فلا تُحذف مرة أخرى.
+    "modules": ["view", "manage"],
     "accounting": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "treasury": ["view", "create", "edit", "delete", "post", "reverse"],
     # view_payroll: شاشة المرتبات صلاحية مستقلة عن بقية الموارد البشرية (قرار 16/12).
     "hr": ["view", "view_payroll", "create", "edit", "delete", "post", "reverse", "approve"],
     "partners": ["view", "create", "edit", "delete"],
-    "retail": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
+    # view_cost: رؤية متوسط التكلفة وقيمة المخزون صلاحية مستقلة (قرار 18/12):
+    # أي مستخدم retail كان يرى تكاليف المخزون وقيمه.
+    "retail": ["view", "view_cost", "create", "edit", "delete", "post", "reverse", "approve"],
     "purchasing": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "reports": ["view", "view_payroll"],
     "services": ["view", "create", "edit", "delete", "post"],
@@ -54,8 +59,12 @@ PER_MODULE_ACTIONS = {
     "cheques": ["view", "create", "edit", "post", "reverse"],
     "import_export": ["view", "create"],
     "currency": ["view", "manage"],
-    "budgets": ["view", "manage"],
-    "tax": ["view", "manage"],
+    # override: تجاوز ميزانية المشروع في المقاولات عند تفعيل المنع (M-020).
+    # approve: اعتماد الموازنة وقفلها وفتح مراجعتها (م-1) — مستقلة عن manage.
+    "budgets": ["view", "manage", "override", "approve"],
+    # vat_reopen_offset: فتح إقرار مقفل مقابل رصيد دائن قرار خطير يغيّر
+    # رقمًا سبق الإقرار عنه، فلا يُمنح مع manage.
+    "tax": ["view", "manage", "vat_reopen_offset"],
     # integrations:view لازم تبقى مزروعة — ليست بوابة الخادم (واجهاته تعلن
     # صلاحيات tax/hr) لكنها بوابة الواجهة: بنود /integrations/* ترجع من
     # /modules/my-menus/ بـmodule="integrations"، والواجهة تفحص
@@ -73,7 +82,7 @@ PER_MODULE_ACTIONS = {
     "cartrade": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "procurement": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "warehouses": ["view", "create", "edit", "delete", "post"],
-    "approvals": ["view", "create", "edit", "delete", "approve"],
+    "approvals": ["view", "create", "edit", "delete", "approve", "approve_high"],
 }
 DEFAULT_ACTIONS = ["view", "create", "edit", "delete"]
 
@@ -96,14 +105,35 @@ DEFAULT_ROLES = [
     ("hr", "مسؤول موارد بشرية", "الموظفين والحضور والإجازات والمرتبات — إنشاء واحتساب واعتماد وترحيل."),
     ("sales", "مبيعات", "التجزئة والشركاء — إنشاء وترحيل فواتير، بلا عكس ولا حذف."),
     (
+        "senior_accountant",
+        "محاسب أول",
+        "صلاحيات المحاسب كلها + فتح إقرار قيمة مضافة مقفل مقابل رصيد دائن — بلا حذف ولا إدارة.",
+    ),
+    (
         "finance_manager",
         "مدير مالي",
         "قراءة مالية كاملة (مثل المحاسب) + تقارير الرواتب والتأمينات — بلا ترحيل ولا عكس ولا حذف.",
     ),
     (
+        "cashier",
+        "كاشير",
+        "نقطة البيع: بيع وترحيل فواتير وإقفال الوردية وإضافة عميل، بلا عكس ولا حذف ولا اعتماد، "
+        "وبلا رؤية التكلفة أو التقارير المالية.",
+    ),
+    (
+        "storekeeper",
+        "أمين مخزن",
+        "المخزون: استلام وصرف وتحويل وجرد وحركات المخزن — بلا اعتماد جرد ولا عكس ولا رؤية التكلفة ولا ترحيل مشتريات.",
+    ),
+    (
+        "medical_staff",
+        "موظف طبي",
+        "العيادة: المرضى والمواعيد والزيارات وصرف الروشتة — بلا عكس ولا حذف ولا اعتماد.",
+    ),
+    (
         "viewer",
         "مشاهدة فقط",
-        "عرض في كل الموديولات، بلا بيانات الرواتب (hr:view_payroll) وبلا النسخ الاحتياطي.",
+        "عرض في كل الموديولات، بلا بيانات الرواتب (hr:view_payroll) وبلا النسخ الاحتياطي وبلا سجل التدقيق.",
     ),
 ]
 
@@ -125,6 +155,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("partners", "create"),
         ("partners", "edit"),
         ("retail", "view"),
+        ("retail", "view_cost"),
         ("retail", "approve"),
         ("purchasing", "view"),
         ("purchasing", "create"),
@@ -175,6 +206,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("notifications", "view"),
         ("currency", "view"),
         ("budgets", "view"),
+        ("budgets", "override"),
         ("tax", "view"),
         ("tax", "manage"),
         ("price_lists", "view"),
@@ -251,13 +283,94 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("logistics", "post"),
         ("reports", "view"),
     ],
+    # الكاشير: يقف على نقطة البيع طول اليوم. البيع والترحيل وإقفال ورديته
+    # (retail:post) وإضافة عميل جديد من على الكاشير — وبلا عكس ولا حذف
+    # ولا اعتماد. ولا retail:view_cost ولا reports:view عن قصد: الكاشير
+    # لا يرى هامش الربح ولا القوائم المالية.
+    "cashier": [
+        ("core", "view"),
+        ("accounting", "view"),
+        # treasury:view لازمة لاختيار حساب درج الوردية عند فتحها.
+        ("treasury", "view"),
+        ("partners", "view"),
+        ("partners", "create"),
+        ("retail", "view"),
+        ("retail", "create"),
+        ("retail", "post"),
+        # كاشير المطعم: طلب المائدة وتغيير حالته إلى مدفوع (restaurant:edit).
+        # الموديول المعطّل يُلغي صلاحيته أصلًا (module_is_active_for_permissions)،
+        # فلا ضرر على شركة تجزئة من وجودها في القالب.
+        ("restaurant", "view"),
+        ("restaurant", "create"),
+        ("restaurant", "edit"),
+        ("price_lists", "view"),
+        ("printing", "view"),
+        ("attachments", "view"),
+        ("attachments", "create"),
+    ],
+    # أمين المخزن: حركة المخزون اليومية. retail:post هي بوابة شحن واستلام
+    # التحويل وبدء الجرد، وهي نفسها بوابة ترحيل فاتورة البيع — تقاطع مقصود
+    # في التصميم الحالي (لا صلاحية مستقلة لحركة المخزون)، ولذلك لا يأخذ
+    # اعتماد الجرد (retail:approve) ولا العكس ولا رؤية التكلفة.
+    "storekeeper": [
+        ("core", "view"),
+        ("partners", "view"),
+        ("retail", "view"),
+        ("retail", "create"),
+        ("retail", "edit"),
+        ("retail", "post"),
+        ("warehouses", "view"),
+        ("warehouses", "create"),
+        ("warehouses", "edit"),
+        ("warehouses", "post"),
+        # يجهّز إذن الاستلام كمستند، وترحيله (purchasing:post) للـمحاسب:
+        # purchasing:post تفتح أيضًا سداد الموردين، فلا تُمنح لأمين المخزن.
+        ("purchasing", "view"),
+        ("purchasing", "create"),
+        ("printing", "view"),
+        ("attachments", "view"),
+        ("attachments", "create"),
+        ("reports", "view"),
+    ],
+    # موظف طبي (استقبال/تمريض): المرضى والمواعيد والزيارات وصرف الروشتة
+    # (medical:post). بلا عكس ولا حذف ولا اعتماد.
+    "medical_staff": [
+        ("core", "view"),
+        ("partners", "view"),
+        ("partners", "create"),
+        ("retail", "view"),
+        ("medical", "view"),
+        ("medical", "create"),
+        ("medical", "edit"),
+        ("medical", "post"),
+        ("printing", "view"),
+        ("attachments", "view"),
+        ("attachments", "create"),
+    ],
 }
+
+# المحاسب الأول: صلاحيات المحاسب كلها + فتح إقرار قيمة مضافة مقفل مقابل
+# رصيد دائن — نفس القرار المسجل (٢٠/١٢) الذي منع منحها للمحاسب المبذور:
+# القرار لمحاسب أول/مدير مالي. لا حذف ولا اعتماد إضافي: تقليم المحاسب
+# (هجرة 0012/0013) مقصود ويبقى.
+DEFAULT_ROLE_PERMISSIONS["senior_accountant"] = [
+    *DEFAULT_ROLE_PERMISSIONS["accountant"],
+    ("tax", "vat_reopen_offset"),
+]
 
 # المدير المالي: كل إجراءات العرض المالية التي يملكها المحاسب (بلا ترحيل
 # ولا عكس ولا حذف) + صلاحية تقارير الرواتب/التأمينات reports:view_payroll.
 DEFAULT_ROLE_PERMISSIONS["finance_manager"] = [
     *[pair for pair in DEFAULT_ROLE_PERMISSIONS["accountant"] if pair[1] == "view"],
+    # view_cost ليست إجراء "view" فتُضاف صراحةً: المدير المالي يرى التكاليف والقيم.
+    ("retail", "view_cost"),
     ("reports", "view_payroll"),
+    # فتح إقرار قيمة مضافة مقفل مقابل رصيد دائن: قرار محاسب أول/مدير مالي،
+    # لا يُمنح للمحاسب المبذور (قرار المالك ٢٠/١٢) — المحاسب ياخده بمنح فردي
+    # حين تحتاجه شركته. فهو الوحيد غير «view» في هذا الدور، وذاك مقصود.
+    ("tax", "vat_reopen_offset"),
+    # اعتماد الموازنة وقفلها قرار مدير مالي (م-1)، لا إدخالها.
+    ("budgets", "approve"),
 ]
 
 # أكواد الأدوار القديمة التي تقابلها خريطة احتياطي في _legacy_permissions:
@@ -337,7 +450,10 @@ def seed_default_roles(company):
     all_permissions = list(Permission.objects.all())
     # «مشاهدة فقط» لا ترى المرتبات ولا النسخ الاحتياطي افتراضيًا (قرار 16/12):
     # كلتاهما صلاحية صريحة تُمنح على حدة، لا تأتي مع بقية صلاحيات العرض.
-    view_permissions = [p for p in all_permissions if p.action == "view" and p.module.code not in ("backup",)]
+    # وسجل التدقيق كذلك (بند ٢٦ من تقرير الست سنوات): كان المشاهد يقرأ
+    # /api/audit/logs/ كاملًا بـ200، وهو سجل من فعل ماذا ومتى — لا يُمنح
+    # ضمْن صلاحيات العرض العامة.
+    view_permissions = [p for p in all_permissions if p.action == "view" and p.module.code not in ("backup", "audit")]
 
     def _grant(role, permissions):
         for perm in permissions:
@@ -375,12 +491,42 @@ def _grant_split_permissions_to_existing_roles(roles):
         if "backup:manage" in codes[code]:
             pairs.add(("backup", "download"))
             pairs.add(("backup", "restore"))
+        # صلاحية عرض التكلفة أُضيفت بعد الأدوار القائمة: من كان يرى
+        # المخزون ماليًا (مدير/محاسب/مدير مالي) يستمر في رؤية التكلفة.
+        if code in ("admin", "accountant", "finance_manager") and "retail:view" in codes[code]:
+            pairs.add(("retail", "view_cost"))
         if not pairs:
             continue
         for module_code, action in sorted(pairs):
             permission = Permission.objects.filter(module__code=module_code, action=action).first()
             if permission is not None:
                 RolePermission.objects.get_or_create(role=role, permission=permission)
+
+
+def assert_branch_all_assignment_company_wide(actor, company, role, branch, *, verb="إسناد"):
+    """دور فيه صلاحية كل الفروع يُسند على مستوى الشركة، لا على فرع.
+
+    core:branch_all تعمل على الشركة كلها: صاحبها غير مقيّد بفرع، وأدواره
+    كلها تُحتسب في أي فرع (انظر get_user_permissions). فإسناد دور يحملها
+    على فرع واحد يوهم بقيد غير موجود: يقرأ المدير «مقيّد بفرع كذا» ويصير
+    صاحب الدور على كل الفروع (M-029).
+
+    الحارس على مسار المستخدم وحده (actor موجود)، فالبذر الداخلي والسكربتات
+    تمر كما هي، وترحيل permissions.0021 ينقل الإسنادات القائمة إلى مستوى
+    الشركة بنفس النطاق الفعلي فلا يفقد أحد وصولًا.
+    """
+    if actor is None or not getattr(actor, "is_authenticated", False):
+        return
+    if getattr(actor, "is_superuser", False):
+        return
+    if company is None or role is None or branch is None:
+        return
+    if "core:branch_all" not in role_permission_codes(role):
+        return
+    raise PermissionEscalation(
+        f"{verb} دور فيه صلاحية كل الفروع (core:branch_all) على فرع يوهم بقيد غير موجود — "
+        "هذه الصلاحية تعمل على الشركة كلها. أسند الدور على مستوى الشركة (بلا فرع)."
+    )
 
 
 def assign_role(user, role, company, branch=None, *, actor=None):
@@ -402,6 +548,10 @@ def assign_role(user, role, company, branch=None, *, actor=None):
     if actor is not None:
         assert_can_assign_role(actor, user, role, company)
         assert_branch_within_actor(actor, company, branch)
+        # دور فيه «كل الفروع» لا يُقيَّد بفرع: الصلاحية على الشركة كلها،
+        # فإسنادها لفرع يوهم أنها مقيدة بينما get_user_permissions توسّع
+        # بها كل أدوار صاحبها على كل الفروع.
+        assert_role_not_branch_scoped_branch_all(role, branch)
     # الفرع جزء من مفتاح التفرّد: إسناد الدور نفسه لفرع آخر يُنشئ إسنادًا
     # جديدًا لذلك الفرع. بـdefaults={"branch": branch} كان يرجّع الإسناد
     # القديم ويكمل بلا خطأ، فيُهمل الفرع الجديد بصمت.
@@ -526,12 +676,95 @@ def get_user_permissions(user, company, branch=UNSET_BRANCH):
     return _permission_codes(_role_ids_for_scope(assignments, scope))
 
 
+# ─── كاش الموديولات المفعّلة ─────────────────────────────────────────────
+# فحص «هل الموديول مفعّل» كان يقرأ Module ثم CompanyModule مع كل فحص
+# صلاحية، ومسار القوائم يفحص صلاحية كل صف: قائمة مخزون من ٣٠ صفًا كانت
+# تكلّف ٧١ استعلامًا مقابل ١٣ لصف واحد. الكاش هنا **على مستوى الطلب**،
+# لا lru_cache عالمي: التعطيل قرار أمني يغلق البيانات، فلا يجوز أن يبقى
+# قرار قديم في الطلب التالي. يُصفَّر مع بداية كل طلب ونهايته، ويُبطل
+# فورًا داخل الطلب نفسه عند أي تغيير في Module أو CompanyModule عبر رقم
+# جيل، فلا يخدم الطلب قيمة قديمة بعد تعطيل موديول في منتصف العمل.
+_MODULE_CACHE: ContextVar[dict | None] = ContextVar("permissions_module_cache", default=None)
+_MODULE_CACHE_GENERATION = 0
+
+
+def invalidate_module_cache() -> None:
+    """إبطال كاش الموديولات: بعد أي تغيير في Module أو CompanyModule."""
+    global _MODULE_CACHE_GENERATION
+    _MODULE_CACHE_GENERATION += 1
+    _MODULE_CACHE.set(None)
+
+
+def reset_module_cache() -> None:
+    """تصفير كاش الطلب (بداية كل طلب ونهايته) بلا مسّ رقم الجيل."""
+    _MODULE_CACHE.set(None)
+
+
+def _module_cache_state() -> dict:
+    state = _MODULE_CACHE.get()
+    if state is None or state["generation"] != _MODULE_CACHE_GENERATION:
+        state = {"generation": _MODULE_CACHE_GENERATION, "modules": None, "companies": {}}
+        _MODULE_CACHE.set(state)
+    return state
+
+
+def _module_rows() -> dict:
+    """{code: is_core} لكل الموديولات — قراءة واحدة في الطلب."""
+    state = _module_cache_state()
+    if state["modules"] is None:
+        from modules.models import Module
+
+        state["modules"] = dict(Module.objects.values_list("code", "is_core"))
+    return state["modules"]
+
+
+def _active_module_codes(company) -> set:
+    """أكواد الموديولات المفعّلة للشركة — قراءة واحدة في الطلب."""
+    state = _module_cache_state()
+    key = getattr(company, "pk", None)
+    codes = state["companies"].get(key)
+    if codes is None:
+        from modules.models import CompanyModule
+
+        codes = set(
+            CompanyModule.objects.filter(company=company, is_active=True).values_list("module__code", flat=True)
+        )
+        state["companies"][key] = codes
+    return codes
+
+
+def module_is_active_for_permissions(company, module_code: str) -> bool:
+    """هل موديول الصلاحية مفعّل للشركة؟ (وحدات النواة دائمًا نعم.)
+
+    الفحص هنا لا في طبقة الـDRF وحدها: مسارات كثيرة (المرفقات، تقارير،
+    الدفتر، التدقيق) تستدعي user_has_permission مباشرة، فكانت تمرّ بعد
+    تعطيل الموديول وتقرأ بياناته (M-030). ووحدة معطّلة تعني «لا واجهة
+    ولا بيانات»، لا «واجهة بلا قائمة». وموديول غير معروف (كود جديد أو
+    اختبار) لا يُحجب: الفحص هنا لإغلاق المعروف لا لفتح المجهول.
+
+    القراءة من كاش الطلب (انظر _MODULE_CACHE أعلاه) بدل استعلامين لكل
+    فحص — نفس النتيجة بالحرف، بلا استعلام لكل صف في التقارير.
+    """
+    if company is None or getattr(company, "pk", None) is None:
+        return True
+    is_core = _module_rows().get(module_code)
+    if is_core is None or is_core:
+        return True
+    return module_code in _active_module_codes(company)
+
+
 def user_has_permission(user, company, module_code: str, action: str, branch=UNSET_BRANCH) -> bool:
-    """هل يملك المستخدم هذه الصلاحية في هذه الشركة (في الفرع النشط)؟"""
+    """هل يملك المستخدم هذه الصلاحية في هذه الشركة (في الفرع النشط)؟
+
+    موديول معطّل يُلغي صلاحيته ولو كانت مسندة: التعطيل يغلق البيانات
+    لا القائمة فقط.
+    """
     if not user or not user.is_authenticated:
         return False
     if user.is_superuser:
         return True
+    if not module_is_active_for_permissions(company, module_code):
+        return False
     return f"{module_code}:{action}" in get_user_permissions(user, company, branch)
 
 
@@ -591,6 +824,10 @@ def user_has_permission_in_request(request, company, module_code: str, action: s
         return False
     if user.is_superuser:
         return True
+    # موديول معطّل يغلق بياناته هنا أيضًا: المرفقات والتقارير تستدعي هذا
+    # الفحص مباشرة فلا تمرّ بطبقة الصلاحيات التي تحرس الواجهات (M-030).
+    if not module_is_active_for_permissions(company, module_code):
+        return False
     return f"{module_code}:{action}" in permissions_for_request(request, company)
 
 
@@ -749,6 +986,29 @@ def assert_can_update_role_assignment(actor, assignment, role, company):
         raise PermissionEscalation("حساب المدير محمي — لا تعديل إسناد دوره إلا مدير آخر في الشركة.")
 
 
+def assert_role_not_branch_scoped_branch_all(role, branch):
+    """دور يحمل core:branch_all لا يُسند على فرع — الإسناد العام وحده.
+
+    الصلاحية نفسها غير قابلة للتقييد بفرع، وget_user_permissions تعامل
+    صاحبها كنطاق «كل الفروع» فتُحتسب **كل** أدواره في كل فرع. إسنادها
+    لفرع يُظهر في الشاشة قيدًا غير موجود.
+    """
+    if branch is None or role is None or role.pk is None:
+        return
+    # الشرط لا يعتمد على صف الصلاحية وحده: دور «مدير النظام» الافتراضي يملك
+    # كل صلاحيات النظام بحكم تعريفه، ولو غاب صف core:branch_all من قاعدة
+    # (بذر قديم/صلاحية محذوفة) لمرّ إسناده على فرع بلا رفض — وهو أخطر إسناد
+    # في النظام. الحارس يقرأ الصلاحية صراحةً أو دور المدير الافتراضي.
+    has_branch_all = "core:branch_all" in role_permission_codes(role) or (
+        getattr(role, "code", None) == "admin" and getattr(role, "is_default", False)
+    )
+    if has_branch_all:
+        raise PermissionEscalation(
+            "الدور فيه صلاحية «كل الفروع» (core:branch_all) — تُسند على مستوى الشركة بلا فرع؛ "
+            "الفرع لا يقيّدها ويوهم بقيد غير موجود."
+        )
+
+
 def assert_branch_within_actor(actor, company, branch, *, verb="إسناد"):
     """فرع الإسناد داخل نطاق الفاعل، والإسناد بلا فرع يحتاج صلاحية كل الفروع.
 
@@ -866,7 +1126,22 @@ def assert_not_stripping_own_role(actor, company, role, new_codes):
 
 # صلاحيات لا يمنحها إلا المدير العام (دور admin): بيانات مرتبات أفراد،
 # فقرار منحها إداري — ولا يكفي أن يملكها الفاعل نفسه.
-ADMIN_ONLY_GRANTS = frozenset({"reports:view_payroll", "permissions:manage"})
+ADMIN_ONLY_GRANTS = frozenset(
+    {
+        "reports:view_payroll",
+        "permissions:manage",
+        # تفعيل/إيقاف الموديولات يغيّر شاشات الشركة كلها وقواعدها المحاسبية:
+        # منحها قرار المدير العام (دور admin) وحده، كبقية صلاحيات المنح الحساسة.
+        "modules:manage",
+        # L-014: صلاحيات تتجاوز نطاق الفرع أو تمسّ النظام كله — منحها
+        # لدور غير دور المدير كان يمرّ، فيصير حاملها يرى كل الفروع أو
+        # يستعيد نسخة على كل الشركة أو يدير الحسابات العامة.
+        "core:manage",
+        "core:branch_all",
+        "branch:all",
+        "backup:restore",
+    }
+)
 
 
 def assert_admin_only_grants(actor, company, new_codes):

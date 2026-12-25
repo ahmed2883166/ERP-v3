@@ -249,7 +249,7 @@ class ProductPostingAccountsTests(TestCase):
         )
         post_stock_adjustment(adjustment, created_by=self.user)
         entry = JournalEntry.objects.get(
-            company=self.company, source_type="stock_adjustment", source_id=str(adjustment.pk)
+            company=self.company, source_type="stock_adjustment", source_id=adjustment.number
         )
         codes = {(line.account.code, "debit" if line.debit else "credit") for line in entry.lines.all()}
         self.assertIn(("1250", "debit"), codes)

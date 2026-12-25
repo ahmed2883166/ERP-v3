@@ -60,6 +60,10 @@ class LogisticsBase(TestCase):
         assign_role(cls.viewer, cls.roles["viewer"], cls.company, cls.branch)
         cls.client = APIClient()
         cls.client.force_authenticate(user=cls.admin)
+        # عميل المحاسب: مسارات الاعتماد/التسوية تحتاج منفّذًا غير منشئ المستند
+        # (حارس منع اعتماد المنشئ لمستنده مفعّل افتراضيًا).
+        cls.accountant_client = APIClient()
+        cls.accountant_client.force_authenticate(user=cls.accountant)
         cls.today = datetime.date.today()
         cls.shipper = Customer.objects.create(company=cls.company, name="شركة الشحن الأولى")
         cls.shipper2 = Customer.objects.create(company=cls.company, name="شركة الشحن الثانية")
@@ -424,7 +428,7 @@ class InvoiceAndSettlementTests(LogisticsBase):
         self.route_price(price="10000")
         self.client.post(
             "/api/logistics/owner-agreements/",
-            {"owner": self.owner.pk, "withholding_type": "SAVINGS", "withholding_fixed": "1000"},
+            {"owner": self.owner.pk, "withholding_type": "INSURANCE", "withholding_fixed": "1000"},
             format="json",
         )
         wb = self.waybill()
@@ -596,7 +600,8 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
                 "branch": self.branch.pk,
                 "owner": self.owner.pk,
                 "waybill_ids": [wb["id"]],
-                "settlement_date": "2026-05-20",
+                # التسوية لا تسبق التسليم (T-02): التاريخ بعد تسليم البوليصة.
+                "settlement_date": str(self.today),
                 "treasury_account": self.treasury.pk,
                 "confirm_negative_treasury": True,
             },
@@ -609,7 +614,7 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
             {
                 "owner": self.owner.pk,
                 "amount": "1000",
-                "release_date": "2026-06-20",
+                "release_date": str(self.today),
                 "treasury_account": self.treasury.pk,
                 "confirm_negative_treasury": True,
             },
@@ -621,7 +626,11 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
         balance_before = self.treasury.current_balance
         resp = self.client.post(f"/api/logistics/owner-settlements/{settlement_id}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("2320", str(resp.data))
+        # السلوك هو المطلوب تثبيته: رفض عكس التسوية لأن التأمين المحتجَز فيها
+        # استُخدم لاحقًا. رقم الحساب في نص الرسالة عرضة للتغيير، والتوكيد عليه
+        # بالحرف يجعل التست يفشل على إعادة صياغة سليمة.
+        self.assertIn("التأمين", str(resp.data))
+        self.assertIn("استُخدم لاحقًا في صرف أو مطالبة", str(resp.data))
         settlement = OwnerSettlement.objects.get(pk=settlement_id)
         self.assertEqual(settlement.status, OwnerSettlement.Status.POSTED)
         self.assertEqual(self.gl("2320"), Decimal("0.00"))
@@ -632,12 +641,12 @@ class DeferredCostAndSettlementGuardTests(LogisticsBase):
         self.assertEqual(resp.status_code, 200, resp.content)
         release = InsuranceRelease.objects.get(pk=release_id)
         reversal = release.treasury_transaction.journal_entry.reversals.get()
-        self.assertEqual(reversal.entry_date, datetime.date(2026, 6, 20))
+        self.assertEqual(reversal.entry_date, self.today)
         resp = self.client.post(f"/api/logistics/owner-settlements/{settlement_id}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         settlement.refresh_from_db()
-        self.assertEqual(settlement.journal_entry.reversals.get().entry_date, datetime.date(2026, 5, 20))
+        self.assertEqual(settlement.journal_entry.reversals.get().entry_date, self.today)
         self.assertEqual(
             settlement.treasury_transaction.journal_entry.reversals.get().entry_date,
-            datetime.date(2026, 5, 20),
+            self.today,
         )

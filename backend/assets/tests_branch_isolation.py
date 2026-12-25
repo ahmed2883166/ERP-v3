@@ -74,6 +74,17 @@ class AssetsBranchIsolationTests(TestCase):
             created_by=self.admin,
         )
         seed_asset_categories(self.company)
+        # مفيش حساب افتراضي في الكود: فئات الجذر تربط حساباتها هنا.
+        for category in AssetCategory.objects.filter(company=self.company, parent__isnull=True):
+            for field, code in (
+                ("asset_account", "1400"),
+                ("accumulated_depreciation_account", "1410"),
+                ("depreciation_expense_account", "6400"),
+                ("disposal_gain_account", "4210"),
+                ("disposal_loss_account", "6401"),
+            ):
+                setattr(category, field, get_account(self.company, code))
+            category.save()
         self.asset_main = self._asset(self.branch, "أصل الفرع الرئيسي", "100")
         self.asset_second = self._asset(self.branch2, "أصل الفرع الثاني", "200")
         self._acquire(self.asset_main)
@@ -89,7 +100,6 @@ class AssetsBranchIsolationTests(TestCase):
             {
                 "branch": branch.id,
                 "category": self._category().id,
-                "name_ar": name,
                 "acquisition_date": "2027-01-01",
                 "original_cost": cost,
                 "salvage_value": "0",
@@ -150,7 +160,6 @@ class AssetsBranchIsolationTests(TestCase):
             {
                 "asset": self.asset_main["id"],
                 "code": "C2",
-                "name_ar": "مكوّن جديد",
                 "original_cost": "10",
                 "useful_life_months": 12,
             },
@@ -161,9 +170,13 @@ class AssetsBranchIsolationTests(TestCase):
 
     # -------------------------------------- ٣) عكس استبعاد أصل فرع آخر
     def test_disposal_reversal_of_other_branch_is_refused(self):
+        # الاستبعاد بتاريخ ماضٍ (٢٠٢٧-٠٢-٢٨ < TEST_TODAY 2027-03-01): قاعدة
+        # «لا مستند مالي بتاريخ لم يأت بعد» (core.posting_dates.assert_not_future
+        # في dispose_asset) صحيحة ومقصودة، وتاريخ ٢٠٢٧-٠٦-٣٠ القديم كان يخالفها.
+        # الغرض من التست كما هو: عكس استبعاد فرع آخر مرفوض على المسارين.
         resp = self.client.post(
             f"/api/assets/assets/{self.asset_main['id']}/dispose/",
-            {"disposal_date": "2027-06-30", "proceeds": "0"},
+            {"disposal_date": "2027-02-28", "proceeds": "0"},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)
@@ -179,6 +192,17 @@ class AssetsBranchIsolationTests(TestCase):
         self._as_admin()
         resp = self.client.post(f"/api/assets/disposals/{disposal_id}/reverse/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
+
+    def test_future_disposal_date_is_refused(self):
+        """القاعدة اللي كسرها تاريخ التست القديم — مقاسة صراحةً."""
+        resp = self.client.post(
+            f"/api/assets/assets/{self.asset_main['id']}/dispose/",
+            {"disposal_date": "2027-06-30", "proceeds": "0"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("في المستقبل", str(resp.data))
+        self.assertEqual(Asset.objects.get(pk=self.asset_main["id"]).status, Asset.Status.ACTIVE)
 
     # ------------------------- ٤) إنشاء/إكمال نقل أصل من فرع آخر
     def test_movement_from_other_branch_is_refused(self):
@@ -280,7 +304,6 @@ class AssetsBranchIsolationTests(TestCase):
             {
                 "branch": self.branch.pk,
                 "category": self._category().id,
-                "name_ar": "أصل في فرع آخر",
                 "acquisition_date": "2027-01-01",
                 "original_cost": "50",
                 "salvage_value": "0",

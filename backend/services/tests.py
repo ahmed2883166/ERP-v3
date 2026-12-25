@@ -243,8 +243,11 @@ class ExecutionAndInvoiceTests(ServicesBase):
         )
         journal = JournalEntry.objects.get(source_type="service_material_issue", source_id=str(material["id"]))
         lines = {line.account.code: (line.debit, line.credit) for line in JournalLine.objects.filter(entry=journal)}
-        self.assertEqual(lines["5000"], (Decimal("100.00"), Decimal("0.00")))
+        # تكلفة الخامة تُقيَّد على أعمال تحت التنفيذ (1240) لا مصروفًا
+        # فوريًا (5000): الأمر لم يُنجز بعد (M-101).
+        self.assertEqual(lines["1240"], (Decimal("100.00"), Decimal("0.00")))
         self.assertEqual(lines["1200"], (Decimal("0.00"), Decimal("100.00")))
+        self.assertNotIn("5000", lines)
 
         # إعادة الإنجاز والصرف لا تخصم ثانية.
         resp = self.client.post(f"/api/services/orders/{order['id']}/complete/", {}, format="json")
@@ -340,8 +343,9 @@ class SubscriptionTests(ServicesBase):
         self.add_material(order["id"], product, quantity="1")
         self.run_order_to_done(order["id"])
 
-        resp = self.client.post("/api/services/orders/create-invoice/", {"order_ids": [order["id"]]}, format="json")
-        self.assertEqual(resp.status_code, 400)
+        # الأمر الثابت لم يُفوتر بعد: دورة العقد هي التي تُفوتره مرة واحدة
+        # (قرار ٣/١٠) — الفوترة المنفردة متاحة لكنها ليست المسار هنا.
+        self.assertIsNone(ServiceOrder.objects.get(pk=order["id"]).sales_invoice_id)
 
         resp = self.client.post(
             f"/api/services/contracts/{contract['id']}/generate-cycle/",
@@ -352,10 +356,10 @@ class SubscriptionTests(ServicesBase):
         cycle = resp.data
         self.assertEqual(cycle["amount"], "3000.00")
         self.assertEqual(cycle["invoice_status"], "DRAFT")
-        self.assertEqual(cycle["invoice_total"], "3080.00")
+        self.assertEqual(cycle["invoice_total"], "4079.00")
         order_obj = ServiceOrder.objects.get(pk=order["id"])
         self.assertEqual(order_obj.status, ServiceOrder.Status.INVOICED)
-        self.assertEqual(order_obj.billed_amount, Decimal("80.00"))
+        self.assertEqual(order_obj.billed_amount, Decimal("1079.00"))
 
         resp = self.client.post(
             f"/api/services/contracts/{contract['id']}/generate-cycle/",

@@ -24,6 +24,7 @@ from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import get_account, seed_default_chart
+from core.entitlements import EntitlementError
 from core.models import Branch, Company, User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee
@@ -261,15 +262,50 @@ class Command(BaseCommand):
         activate_core_modules(company)
         # كل الأنشطة مفعّلة: شركة العرض تُفحص على كل الشاشات، وموديول غير
         # مفعّل يرد 403 فيبدو كأن صلاحيات المالك ناقصة.
+        blocked = []
         for activity in ("retail", "services", "logistics", "medical", "restaurant", "contracting"):
             try:
                 activate_activity(company, activity)
+            except EntitlementError as exc:
+                # الترخيص مش عيب بيانات: الشركة بتطلع بلا موديولات، فالرسالة
+                # لازم تبان لوحدها مش تتوه وسط سطور الزرع.
+                blocked.append(activity + " — " + str(exc))
             except Exception as exc:  # noqa: BLE001 - نشاط غير معروف لا يوقف الزرع
                 self._say("تخطّي النشاط " + activity + ": " + str(exc))
+        self._warn_blocked_activities(blocked)
+        # الترخيص مش عيب بيانات: شركة بلا موديول retail تُنشئ فواتير لا يمكن
+        # اعتمادها (user_has_permission تُرجع False لموديول غير مفعّل قبل أن
+        # تقرأ الصلاحية)، فينتهي الزرع برسالة صلاحيات مضللة وقاعدة نصف مزروعة.
+        # نرفض الآن: الزرع كله في معاملة واحدة فيتراجع، والرسالة تقول السبب
+        # الحقيقي والخطوة المطلوبة.
+        if blocked:
+            raise CommandError(
+                "الزرع لم يبدأ: أنشطة لازمة للعرض لم تُفعّل — "
+                + " | ".join(blocked)
+                + "\nركّب ترخيصًا يشملها (أو شغّل بـLICENSE_ENFORCEMENT=off على قاعدة اختبار) ثم أعد الزرع."
+            )
         seed_company_hr_defaults(company)
         create_fiscal_year(company, today.year)
         self._say("الشركة: " + company.name + " — السنة المالية " + str(today.year))
         return company
+
+    def _warn_blocked_activities(self, blocked):
+        """تحذير واضح: شركة بلا موديولات بسبب الترخيص — مش خطأ بيانات صامت."""
+        if not blocked:
+            return
+        self.stdout.write(
+            self.style.WARNING(
+                "\n"
+                "="
+                * 72
+                + "\nتحذير: أنشطة لم تُفعّل — ترخيص الجهاز مش بيشملها.\n"
+                + "الشركة اتعملت، لكن موديولات الأنشطة دي **ناقصة**:\n  "
+                + "\n  ".join(blocked)
+                + "\nركّب ترخيصًا يشملها ثم فعّلها من شاشة الأنشطة.\n"
+                + "=" * 72
+                + "\n"
+            )
+        )
 
     def _second_branch(self, company):
         return Branch.objects.create(company=company, name="فرع المحلة", address="شارع البحر، المحلة الكبرى")
@@ -764,7 +800,33 @@ class Command(BaseCommand):
                 post_customer_refund(refund, user=approver)
                 self._say("استرداد عميل " + refund.display_number + " — 100 ج.م")
 
-        # 13) استرداد نقدي من المورّد مقابل المرتجع.
+        # 13) استرداد نقدي من المورّد مقابل المرتجع — بحدود الرصيد المدين
+        # القائم على المورّد. مرتجع على فاتورة لم تُسدد يتركنا مدينين له،
+        # فقبض نقد منه يعيد فتح ذمة لم يسددها؛ الحالة دي بتتخطّى برسالة
+        # واضحة بدل ما تفشل الدورة كلها وتُرجع الزرع فاضي.
+        from purchasing.services import supplier_outstanding
+
+        supplier_position = supplier_outstanding(company, purchase_return.supplier)
+        debit_room = (-supplier_position).quantize(Decimal("0.01")) if supplier_position < 0 else Decimal("0")
+        refund_amount = min(Decimal("100"), debit_room)
+        if refund_amount <= 0:
+            self._say(
+                "استرداد مورد: اتخطّى — مفيش رصيد مدين قائم على "
+                + purchase_return.supplier.name
+                + " (المرتجع على فاتورة لم تُسدد، فالسقف صفر)"
+            )
+        else:
+            self._create_supplier_refund(
+                company, branch, treasury, purchase_return, approver, creator, today, refund_amount
+            )
+
+        return {
+            "orders": [order_open, order_partial, order_draft, awarded_order],
+            "return": purchase_return,
+            "rfq": rfq,
+        }
+
+    def _create_supplier_refund(self, company, branch, treasury, purchase_return, approver, creator, today, amount):
         supplier_refund = SupplierRefund.objects.create(
             company=company,
             branch=branch,
@@ -773,19 +835,14 @@ class Command(BaseCommand):
             method=SupplierRefund.Method.CASH,
             treasury_account=treasury,
             refund_date=today - timedelta(days=1),
-            amount=Decimal("100"),
+            amount=amount,
             status=SupplierRefund.Status.DRAFT,
             notes="تحصيل قيمة جزء من المرتجع",
             created_by=creator,
         )
         post_supplier_refund(supplier_refund, user=approver)
-        self._say("استرداد مورد " + supplier_refund.display_number + " — 100 ج.م")
-
-        return {
-            "orders": [order_open, order_partial, order_draft, awarded_order],
-            "return": purchase_return,
-            "rfq": rfq,
-        }
+        self._say("استرداد مورد " + supplier_refund.display_number + " — " + str(amount) + " ج.م")
+        return supplier_refund
 
     def _receipts(self, company, branch, treasury, user, today):
         created = []

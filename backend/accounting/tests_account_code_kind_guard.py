@@ -1,4 +1,10 @@
-"""حارس تغيير كود/نوع حساب عليه قيود (2140 لا ينقسم ولا يُعاد تصنيفه)."""
+"""حارس تغيير كود/نوع حساب عليه قيود (2140 لا ينقسم ولا يُعاد تصنيفه).
+
+بند ٥١: الكود المستخدم في اختبار الرفض صار 2199 بدل 2145 — 2145 أصبح
+حسابًا افتراضيًا («إيرادات مقدمة من المرضى»)، فوجوده صار صحيحًا وكان
+الاختبار يقيس فراغ الكود لا سلوك الحارس. الحارس نفسه (رفض تغيير كود
+حساب عليه حركة) لم يتغيّر.
+"""
 
 import datetime
 from decimal import Decimal
@@ -30,11 +36,11 @@ class AccountCodeKindGuardTests(TestCase):
         self.url = f"/api/accounting/accounts/{self.advance.pk}/"
 
     def test_api_code_change_rejected(self):
-        resp = self.client.patch(self.url, {"code": "2145"}, format="json")
+        resp = self.client.patch(self.url, {"code": "2199"}, format="json")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.advance.refresh_from_db()
         self.assertEqual(self.advance.code, "2140")
-        self.assertFalse(ChartOfAccount.objects.filter(company=self.company, code="2145").exists())
+        self.assertFalse(ChartOfAccount.objects.filter(company=self.company, code="2199").exists())
 
     def test_api_kind_change_rejected(self):
         resp = self.client.patch(self.url, {"kind": "revenue"}, format="json")
@@ -43,7 +49,7 @@ class AccountCodeKindGuardTests(TestCase):
         self.assertEqual(self.advance.kind, ChartOfAccount.Kind.LIABILITY)
 
     def test_model_save_guard(self):
-        self.advance.code = "2145"
+        self.advance.code = "2199"
         with self.assertRaises(ValidationError):
             self.advance.save()
 

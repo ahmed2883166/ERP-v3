@@ -42,11 +42,11 @@ python build/package/owner_license_tool.py issue --vault D:/keys/owner-license-k
 # 4) التجميع
 python build/package/package_client.py \
     --backend-dist build/nuitka/out/erp_entry.dist \
-    --out dist-client/AdmrailERP \
+    --out dist-package/ERP-v3 \
     --license license/license.json --zip
 
 # 5) الفحص قبل التسليم (قاعدة تجريبية فقط)
-python build/package/verify_package.py --dir dist-client/AdmrailERP --smoke \
+python build/package/verify_package.py --dir dist-package/ERP-v3 --smoke \
     --database-url postgresql://erp:pass@127.0.0.1:5432/erp_smoke
 ```
 

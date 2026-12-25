@@ -18,6 +18,22 @@ import os
 import sys
 
 
+def _reconfigure_streams():
+    """نفس حماية manage.py: طباعة عربية على صفحة كود غير UTF-8 ما تسقّطش العملية.
+
+    النسخة المترجمة لا تمرّ على manage.py، فالإصلاح لازم يكون هنا كذلك، وإلا
+    فشل `erp-backend backup_now` على جهاز عميل بصفحة cp1252.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(errors="replace")
+        except (AttributeError, ValueError, OSError):
+            continue
+
+
 def _serve(argv):
     """تشغيل تطبيق WSGI داخل العملية نفسها (خيط لكل طلب)."""
     host = "0.0.0.0"
@@ -46,6 +62,7 @@ def _serve(argv):
 
 
 def main():
+    _reconfigure_streams()
     argv = sys.argv
     if len(argv) > 1 and argv[1] == "serve":
         _serve(argv[2:])

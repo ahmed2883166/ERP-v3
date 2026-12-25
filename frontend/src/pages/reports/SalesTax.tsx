@@ -10,7 +10,7 @@ import {
   type Company,
 } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
@@ -217,28 +217,27 @@ export function SalesTaxPage() {
         ) : !report || report.monthly.length === 0 ? (
           <EmptyState title="لا توجد فواتير مرحّلة في هذه الفترة." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الشهر</th>
-                  <th>ضريبة المخرجات</th>
-                  <th>ضريبة المدخلات</th>
-                  <th>الصافي</th>
-                </tr>
-              </thead>
-              <tbody>
-                {report.monthly.map((m) => (
-                  <tr key={m.month}>
-                    <td>{m.month}</td>
-                    <td className="num">{fmtMoney(m.output_tax)}</td>
-                    <td className="num">{fmtMoney(m.input_tax)}</td>
-                    <td className="num">{fmtMoney(m.net)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "month", header: "الشهر", width: "8rem", render: (m) => m.month },
+              {
+                key: "output_tax",
+                header: "ضريبة المخرجات",
+                numeric: true,
+                render: (m) => fmtMoney(m.output_tax),
+              },
+              {
+                key: "input_tax",
+                header: "ضريبة المدخلات",
+                numeric: true,
+                render: (m) => fmtMoney(m.input_tax),
+              },
+              { key: "net", header: "الصافي", numeric: true, render: (m) => fmtMoney(m.net) },
+            ]}
+            rows={report.monthly}
+            rowKey={(m) => m.month}
+            searchable={false}
+          />
         )}
       </Card>
       {showPrint && report && (

@@ -36,6 +36,50 @@ _ALLOWLIST_PATH_SUFFIXES = ("/auth/me/", "/modules/available/")
 # علامة: الطلب على طريقة غير منفذة في الـ ViewSet (DRF يرد 405).
 _NOT_IMPLEMENTED = object()
 
+# اسم الإجراء بالعربي في رسالة الرفض — الرسالة تقرأها المستخدم، فلا
+# تكفي أسماء الأكواد الإنجليزية وحدها. والكود نفسه يُذكر ليعرف المدير
+# ماذا يمنح بالضبط.
+_ACTION_AR = {
+    "view": "العرض",
+    "create": "الإنشاء",
+    "edit": "التعديل",
+    "delete": "الحذف",
+    "post": "الترحيل",
+    "reverse": "العكس",
+    "approve": "الاعتماد",
+    "manage": "الإدارة",
+    "branch_all": "العمل على كل الفروع",
+    "view_payroll": "عرض بيانات الرواتب",
+    "download": "تحميل النسخ الاحتياطي",
+    "restore": "استعادة النسخ الاحتياطي",
+}
+
+
+def _permission_denied_message(module_code, action):
+    """رسالة رفض تسمّي الصلاحية المطلوبة ومن يمنحها.
+
+    الرسالة العامة السابقة («ليس لديك صلاحية تنفيذ هذا الإجراء»)
+    كانت تترك المستخدم بلا خطوة تالية: لا يعرف أي صلاحية ينقصه ولا
+    ممن يطلبها. وهنا تُسمّى الصلاحية بكودها لأن المدير يمنحها بالكود
+    من شاشة الأدوار.
+    """
+    code = f"{module_code}:{action}"
+    if action == "view_payroll":
+        # بيانات الرواتب مستثناة من دور «مشاهدة فقط» بقرار (١٦/١٢)؛
+        # قراءتها كعطل في الحساب خطأ، فالنص يقول إنها قرار إعدادات.
+        return f"شاشات المرتبات مستثناة من دور «مشاهدة فقط» بقرار من إعدادات الشركة — تحتاج صلاحية {code}."
+    label = _ACTION_AR.get(action, action)
+    return f"{label} يحتاج صلاحية {code} — اطلبها من مدير النظام."
+
+
+def _module_inactive_message(module_code):
+    """رسالة 403 لسببها الحقيقي: الوحدة معطّلة للشركة لا الصلاحية."""
+    from modules.models import Module
+
+    module = Module.objects.filter(code=module_code).first()
+    label = module.name_ar if module is not None else module_code
+    return f"وحدة «{label}» غير مفعّلة لهذه الشركة — فعّلها من شاشة الوحدات."
+
 
 class ModulePermission(BasePermission):
     """يتحقق أن المستخدم يملك (الموديول:الإجراء) المطلوب لهذا الإجراء."""
@@ -50,6 +94,8 @@ class ModulePermission(BasePermission):
             return True
         if request.path.endswith(_ALLOWLIST_PATH_SUFFIXES):
             return True
+        if not self._license_allows_write(request, view):
+            return False
 
         # المشرف العام يتجاوز فحص الصلاحية لا فحص تفعيل الوحدة: تعطيل
         # الوحدة للشركة قيد على الشركة نفسها (ترخيص/نطاق عمل)، فلا يفتحه
@@ -65,10 +111,63 @@ class ModulePermission(BasePermission):
         module_code, action = required
         company = self._company(request)
         if not self._module_active(company, module_code):
+            # تعطيل الوحدة ليس نقص صلاحية: الرسالة تقول السبب الحقيقي
+            # وإلا بحث المستخدم عن صلاحية لا تُصلح شيئًا.
+            self.message = _module_inactive_message(module_code)
             return False
         if user.is_superuser:
             return True
-        return user_has_permission_in_request(request, company, module_code, action)
+        if user_has_permission_in_request(request, company, module_code, action):
+            return True
+        # الرسالة تُحدد قبل الرفض: DRF يقرأ `message` من نسخة الصلاحية
+        # التي رفضت، فتصبح كل 403 تسمّي صلاحيتها بدل نص عام واحد.
+        self.message = _permission_denied_message(module_code, action)
+        return False
+
+    def _license_allows_write(self, request, view):
+        """الترخيص يقفل الكتابة على نشاط ليس في ترخيص الجهاز.
+
+        لا يمسّ إلا الطرق الكاتبة (POST/PUT/PATCH/DELETE). نشاط خارج
+        الترخيص بعد تجديد من غير هذا النشاط تبقى بياناته مقروءة ومصدّرة
+        ومطبوعة، لكن لا يُضاف فيها ولا يُعدَّل — ولا يستثنى المشرف العام:
+        الحد على الشركة لا على شخص.
+        """
+        from rest_framework.permissions import SAFE_METHODS
+
+        if request.method in SAFE_METHODS:
+            return True
+        from core.entitlements import allowed_activities_now
+
+        allowed = allowed_activities_now()
+        if allowed is None:
+            return True
+        module_code = self._license_module_code(request, view)
+        if not module_code:
+            return True
+        from modules.models import Module
+
+        module = Module.objects.filter(code=module_code).select_related("activity").first()
+        if module is None or module.activity_id is None or module.activity.code in allowed:
+            return True
+        label = module.activity.name_ar if module.activity.name_ar else module.activity.code
+        self.message = (
+            f"الترخيص الحالي لا يتضمن نشاط «{label}»: الإضافة والتعديل موقوفان، والعرض والتصدير والطباعة متاحة."
+        )
+        return False
+
+    @classmethod
+    def _license_module_code(cls, request, view):
+        """كود الوحدة الذي يحكم هذا الطلب، أو None إن لم يتحدد.
+
+        المصدر واحد مع فحص الصلاحية: `_required_pair`. كان هنا بحث عن
+        مفاتيح get/view/edit فقط، فـAPIView كاتبة بلا `action` وخريطتها
+        {"post": ...} (مثل تسجيل CSID) تُرجع None، فتمرّ الكتابة بلا فحص
+        ترخيص النشاط — أي أن الترخيص لا يقفل نشاطًا غير مرخّص في تلك المسارات.
+        """
+        required = cls._required_pair(request, view)
+        if required is None or required is _NOT_IMPLEMENTED:
+            return None
+        return required[0] if isinstance(required, (tuple, list)) else None
 
     @staticmethod
     def _required_pair(request, view):
@@ -103,23 +202,30 @@ class ModulePermission(BasePermission):
         الوحدات نفسها، فتبقى مفتوحة لإعادة التفعيل). بلا شركة
         لا حكم هنا — فحص الصلاحية نفسه سيرفض.
         """
-        if company is None:
-            return True
-        from modules.models import Module
-        from modules.services import is_module_active
+        # نفس الحكم المستخدم في الفحوص المباشرة (المرفقات والتقارير
+        # والدفتر والتدقيق) — تعريف واحد فلا تتباعد البوابتان (M-030).
+        from permissions.services import module_is_active_for_permissions
 
-        module = Module.objects.filter(code=module_code).first()
-        if module is None or module.is_core:
-            return True
-        return is_module_active(company, module_code)
+        return module_is_active_for_permissions(company, module_code)
 
     @staticmethod
     def _company(request):
         user = request.user
         if user.is_superuser:
-            company_id = request.query_params.get("company") or request.data.get("company")
-            if company_id:
-                from core.models import Company
+            # جسم الطلب ليس دائمًا dict: JSON قائمة يجعل .get ترمي
+            # AttributeError (500)، ومعرّف غير رقمي يجعل فلترة pk ترمي
+            # ValueError. الحالتان تعودان لشركة المستخدم بدل خطأ خادم.
+            from collections.abc import Mapping
 
-                return Company.objects.filter(pk=company_id).first()
+            data = request.data if isinstance(request.data, Mapping) else {}
+            company_id = request.query_params.get("company") or data.get("company")
+            if company_id not in (None, ""):
+                try:
+                    company_id = int(company_id)
+                except (TypeError, ValueError):
+                    company_id = None
+                if company_id is not None:
+                    from core.models import Company
+
+                    return Company.objects.filter(pk=company_id).first()
         return getattr(user, "company", None)

@@ -1,10 +1,14 @@
 """نماذج المشتريات: أمر شراء، فاتورة شراء (استلام)، مرتجع مورّد، دفعة مورّد."""
 
 from core.models import NumberedDocumentMixin
+from retail.models import UnitFactorMixin
+from retail.uom import BASE_QTY_Q
 
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
@@ -90,7 +94,14 @@ class PurchaseOrder(NumberedDocumentMixin, models.Model):
         return f"{self.number} — {self.supplier.name}"
 
 
-class PurchaseOrderLine(models.Model):
+class PurchaseOrderLine(UnitFactorMixin, models.Model):
+    """بند أمر شراء — الكمية بوحدة الإدخال، وكل ما يمس المخزون بالأساسية.
+
+    `quantity` و`received_quantity` و`unit_cost` كلها بوحدة البند (١٠ كراتين
+    × ١٠٠ جنيه)، و`base_quantity()` / `base_received_quantity()` هما الكمية
+    بالوحدة الأساسية (١٢٠ قطعة) التي بها تُقارن الكميات وتُحرَّك الطبقات.
+    """
+
     order = models.ForeignKey(
         PurchaseOrder,
         on_delete=models.CASCADE,
@@ -105,6 +116,20 @@ class PurchaseOrderLine(models.Model):
     )
     quantity = models.DecimalField("الكمية المطلوبة", max_digits=14, decimal_places=3)
     received_quantity = models.DecimalField("الكمية المستلمة", max_digits=14, decimal_places=3, default=Decimal("0"))
+    # الوحدة التي أُدخل بها البند ومعاملها وقت الإدخال (لقطة محفوظة) — مثل
+    # فاتورة الشراء تمامًا: بند بلا وحدة (قديم) معامله ١ أي الوحدة الأساسية.
+    unit = models.ForeignKey(
+        "retail.UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    # فارغ = يُحسب من وحدة الصنف عند الحفظ ثم يبقى لقطة (UnitFactorMixin).
+    unit_factor = models.DecimalField(
+        "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
     unit_cost = models.DecimalField("تكلفة الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
@@ -113,13 +138,36 @@ class PurchaseOrderLine(models.Model):
         verbose_name = "بند أمر شراء"
         verbose_name_plural = "بنود أوامر الشراء"
 
+    def base_received_quantity(self) -> Decimal:
+        """المستلم بالوحدة الأساسية = المستلم بوحدة البند × المعامل."""
+        return (self.received_quantity * self.resolve_unit_factor()).quantize(BASE_QTY_Q, rounding=ROUND_HALF_UP)
+
+    def to_order_unit(self, base_quantity) -> Decimal:
+        """كمية أساسية ← وحدة البند (٣ منازل): التخزين دائمًا بوحدة البند."""
+        factor = self.resolve_unit_factor() or Decimal("1")
+        return (Decimal(str(base_quantity or 0)) / factor).quantize(BASE_QTY_Q, rounding=ROUND_HALF_UP)
+
     def save(self, *args, **kwargs):
         self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         super().save(*args, **kwargs)
 
 
 class PurchaseInvoice(NumberedDocumentMixin, models.Model):
-    """فاتورة شراء = مستند الاستلام: الترحيل يزيد المخزون ويثبت الذمم الدائنة."""
+    """فاتورة شراء = مستند الاستلام: الترحيل يزيد المخزون ويثبت الذمم الدائنة.
+
+    مقصود أن الفاتورة بلا طريقة دفع ولا خزينة: هي مستند استحقاق (ذمة
+    دائنة للمورّد)، والسداد يتم بمستند مستقل ``SupplierPayment`` يصرف
+    من خزينة محددة ويُقفل الذمة، والسلف بمستند ``SupplierAdvance``.
+    ولا إضافات على مستوى الفاتورة أو البند: التكلفة الإضافية
+    (نولون/جمارك) تُرسمل بمستند ``LandedCostDocument`` في ``procurement``،
+    والفرق السعري مع المورّد يُعالج بمرتجع أو إشعار دائن.
+
+    الاستثناء الوحيد: **خصم المورّد** على الفاتورة (``discount_amount``،
+    قرار ١٨/١٢/٢٠٢٦، المرحلة الأولى). خصم تجاري لا نقدي: يخفّض قيمة
+    البضاعة وأساس الضريبة معًا ويُنزل قيمة طبقة التكلفة بنصيب كل بند،
+    ولا يفتح مسار دفع ثانٍ — الفاتورة تبقى مستند استحقاق والسداد
+    بمستند الدفعة. الخصم النقدي/الشراء النقدي مرحلة تانية لم تُبنَ بعد.
+    """
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
@@ -165,6 +213,19 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
         verbose_name="إذن استلام البضاعة",
         related_name="invoices",
     )
+    # مخزن الاستلام (اختياري): الفاتورة المباشرة (بلا إذن استلام) تستلم
+    # البضاعة في هذا المخزن؛ بلا تحديد تُستلم في المخزن الافتراضي للفرع.
+    # فاتورة إذن استلام لا تستلم شيئًا، فمخزنها يجب أن يطابق مخزن الإذن
+    # أو يبقى فارغًا. بلا هذا الحقل كانت الشركة متعددة المخازن لا تقدر
+    # أن تستلم شراءً في غير المخزن الافتراضي من الشاشة ولا من الـAPI.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الاستلام",
+        related_name="purchase_invoices",
+    )
     number = models.CharField("رقم الفاتورة", max_length=32, blank=True, default="")
     invoice_date = models.DateField("التاريخ")
     price_list = models.ForeignKey(
@@ -184,6 +245,12 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
         default=Status.DRAFT,
     )
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
+    # خصم المورّد على الفاتورة (قرار ١٨/١٢/٢٠٢٦): خصم تجاري مستقل
+    # يُخفّض قيمة البضاعة وأساس الضريبة معًا، ويُوزَّع على البنود نسبيًا
+    # فتنزل معه قيمة طبقة التكلفة. لا مسار شراء نقدي هنا (مرحلة تانية):
+    # الفاتورة مستند استحقاق، والسداد يبقى بمستند دفعة مستقل.
+    discount_amount = models.DecimalField("خصم المورّد", **MONEY, default=Decimal("0"))
+    discount_amount_fc = models.DecimalField("خصم المورّد (عملة أجنبية)", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     # عملة الفاتورة: فارغة = عملة الشركة الأساسية. بنود الفاتورة
@@ -203,7 +270,15 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
     total_fc = models.DecimalField("الإجمالي (عملة أجنبية)", **MONEY, default=Decimal("0"))
     # خصم المنبع: نسبة على الصافي قبل الضريبة؛ يخفّض المستحق للمورّد
     # (2000) ويُثبت دائنًا على 2130 «ضريبة خصم منبع مستحقة».
-    wht_rate = models.DecimalField("نسبة خصم المنبع %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    # نسبة خصم المنبع 0–100: −٣٪ كانت تُرحّل صفرًا بصمت، و١٥٠٪ تُرجع
+    # رسالة عامة من قيد التوازن بدل خطأ على الحقل نفسه.
+    wht_rate = models.DecimalField(
+        "نسبة خصم المنبع %",
+        max_digits=5,
+        decimal_places=2,
+        default=Decimal("0"),
+        validators=[MinValueValidator(Decimal("0")), MaxValueValidator(Decimal("100"))],
+    )
     wht_amount = models.DecimalField("خصم المنبع", **MONEY, default=Decimal("0"))
     wht_amount_fc = models.DecimalField("خصم المنبع (عملة أجنبية)", **MONEY, default=Decimal("0"))
     journal_entry = models.OneToOneField(
@@ -245,6 +320,12 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
                 condition=~models.Q(number=""),
                 name="uq_purchasing_purchaseinvoice_company_number",
             ),
+            # نسبة خصم المنبع 0–100 على قاعدة البيانات أيضًا، لا على
+            # المسار البرمجي وحده (لوحة الإدارة والاستيراد والسكربتات).
+            models.CheckConstraint(
+                condition=models.Q(wht_rate__gte=0) & models.Q(wht_rate__lte=100),
+                name="ck_purchaseinvoice_wht_rate_range",
+            ),
         ]
         ordering = ["-invoice_date", "-id"]
         indexes = [models.Index(fields=["company", "branch", "invoice_date"])]
@@ -252,8 +333,20 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
     def __str__(self):
         return f"{self.number} — {self.supplier.name}"
 
+    def clean(self):
+        super().clean()
+        # نفس سد فاتورة البيع: رقم بصيغة غير صيغة الترقيم (PI-أرقام بالأصفار)
+        # يُرفض لأي كاتب يتجاوز المسلسل (لوحة الإدارة، الاستيراد، سكربت)،
+        # وعلى المسودة وحدها — المستند القديم/المستورد يظل قابلًا للترحيل.
+        if self.status == self.Status.DRAFT and (self.number or "").strip():
+            from core.numbering import manual_number_problem
 
-class PurchaseInvoiceLine(NumberedDocumentMixin, models.Model):
+            problem = manual_number_problem("PI", self.number, "فاتورة الشراء")
+            if problem is not None:
+                raise ValidationError({"number": problem})
+
+
+class PurchaseInvoiceLine(UnitFactorMixin, NumberedDocumentMixin, models.Model):
     invoice = models.ForeignKey(
         PurchaseInvoice,
         on_delete=models.CASCADE,
@@ -286,6 +379,21 @@ class PurchaseInvoiceLine(NumberedDocumentMixin, models.Model):
         related_name="invoice_lines",
     )
     quantity = models.DecimalField("الكمية المستلمة", max_digits=14, decimal_places=3)
+    # الوحدة التي أُدخل بها البند ومعاملها وقت الإدخال (لقطة محفوظة):
+    # الكمية أعلاه بوحدة الإدخال (كرتونة)، و`base_quantity` هي كمية
+    # المخزون بالوحدة الأساسية (قطعة) — الطبقات والتكلفة بها دائمًا.
+    unit = models.ForeignKey(
+        "retail.UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    # فارغ = يُحسب من وحدة الصنف عند الحفظ ثم يبقى لقطة (UnitFactorMixin).
+    unit_factor = models.DecimalField(
+        "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
     unit_cost = models.DecimalField("تكلفة الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     # الكود الضريبي المرجعي للبند — يملأ النسبة المخزنة عند الإدخال،
@@ -328,6 +436,11 @@ class PurchaseInvoiceLine(NumberedDocumentMixin, models.Model):
     class Meta:
         verbose_name = "بند فاتورة شراء"
         verbose_name_plural = "بنود فواتير الشراء"
+
+    def base_unit_cost(self) -> Decimal:
+        """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب مبكر)."""
+        factor = self.resolve_unit_factor()
+        return (self.unit_cost / factor) if factor else self.unit_cost
 
     def save(self, *args, **kwargs):
         self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -414,7 +527,7 @@ class PurchaseReturn(NumberedDocumentMixin, models.Model):
         return f"{self.number} — {self.supplier.name}"
 
 
-class PurchaseReturnLine(models.Model):
+class PurchaseReturnLine(UnitFactorMixin, models.Model):
     purchase_return = models.ForeignKey(
         PurchaseReturn,
         on_delete=models.CASCADE,
@@ -436,6 +549,19 @@ class PurchaseReturnLine(models.Model):
         related_name="return_lines",
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    # الوحدة ومعاملها وقت الإدخال (لقطة محفوظة) — نفس منطق بند الفاتورة.
+    unit = models.ForeignKey(
+        "retail.UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    # فارغ = يُحسب من وحدة الصنف عند الحفظ ثم يبقى لقطة (UnitFactorMixin).
+    unit_factor = models.DecimalField(
+        "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
     unit_cost = models.DecimalField("تكلفة الوحدة (سعر المورّد)", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
@@ -457,6 +583,11 @@ class PurchaseReturnLine(models.Model):
     class Meta:
         verbose_name = "بند مرتجع مورّد"
         verbose_name_plural = "بنود مرتجعات الموردين"
+
+    def base_unit_cost(self) -> Decimal:
+        """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل."""
+        factor = self.resolve_unit_factor()
+        return (self.unit_cost / factor) if factor else self.unit_cost
 
     def save(self, *args, **kwargs):
         self.line_total = (self.quantity * self.unit_cost).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -533,6 +664,11 @@ class SupplierPayment(NumberedDocumentMixin, models.Model):
         verbose_name="أنشأها",
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    # توزيع يدوي اختاره المستخدم: الباقي غير الموزَّع يبقى على حساب
+    # المورّد (سلفة) عند الترحيل أيضًا — يُحفظ على المستند نفسه لا
+    # يُستنتج من التخصيصات المخزَّنة.
+    manual_allocations = models.BooleanField("توزيع يدوي", default=False)
 
     class Meta:
         verbose_name = "دفعة مورّد"
@@ -852,7 +988,13 @@ class GoodsReceiptNote(NumberedDocumentMixin, models.Model):
         return f"{self.number} — أمر {self.purchase_order.number}"
 
 
-class GoodsReceiptLine(NumberedDocumentMixin, models.Model):
+class GoodsReceiptLine(UnitFactorMixin, NumberedDocumentMixin, models.Model):
+    """بند إذن استلام — كميته بوحدة الإدخال، والمخزون بالوحدة الأساسية.
+
+    الاستلام قد يكون بوحدة تخالف وحدة أمر الشراء (١٢٠ قطعة على أمر بـ١٠
+    كراتين)؛ لذلك المقارنة مع «المتبقي» تكون بالوحدة الأساسية دائمًا.
+    """
+
     goods_receipt = models.ForeignKey(
         GoodsReceiptNote,
         on_delete=models.CASCADE,
@@ -872,9 +1014,29 @@ class GoodsReceiptLine(NumberedDocumentMixin, models.Model):
         related_name="goods_receipt_lines",
     )
     received_quantity = models.DecimalField("الكمية المستلمة", max_digits=14, decimal_places=3)
-    # تكلفة الاستلام (افتراضيًا تكلفة بند أمر الشراء) — بها دخل
-    # المخزون وحساب 2020، وعليها تُقفل الفاتورة لاحقًا.
+    # الوحدة التي أُدخل بها الاستلام ومعاملها وقت الإدخال (لقطة محفوظة).
+    unit = models.ForeignKey(
+        "retail.UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    # فارغ = يُحسب من وحدة الصنف عند الحفظ ثم يبقى لقطة (UnitFactorMixin).
+    unit_factor = models.DecimalField(
+        "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
+    # تكلفة الاستلام (افتراضيًا تكلفة بند أمر الشراء) — بوحدة الاستلام،
+    # وتُعرض بها في المستند والطباعة.
     unit_cost = models.DecimalField("تكلفة الوحدة عند الاستلام", **MONEY)
+    # لقطة تكلفة الوحدة **الأساسية** بدقة ٦ منازل: الاستلام قد يكون بوحدة
+    # تخالف وحدة الأمر (١٠٠ للكرتونة يُستلم بالقطعة = ٨٫٣٣٣٣٣٣ للقطعة).
+    # التقريب للقرش يكون على قيمة الاستلام لا على سعر الوحدة، وإلا صارت
+    # ١٢٠ قطعة ٩٩٩٫٦٠ بدل ١٠٠٠٫٠٠ وتُركت فروق تتكرر مع كل استلام.
+    base_cost = models.DecimalField(
+        "تكلفة الوحدة الأساسية عند الاستلام", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
     # المفوتر تراكميًا على هذا البند بفواتير مرحّلة مرتبطة بالإذن.
     invoiced_quantity = models.DecimalField(
         "الكمية المفوترة (تراكمي)", max_digits=14, decimal_places=3, default=Decimal("0")
@@ -887,9 +1049,39 @@ class GoodsReceiptLine(NumberedDocumentMixin, models.Model):
         verbose_name = "بند إذن استلام بضاعة"
         verbose_name_plural = "بنود أذونات استلام البضاعة"
 
+    def base_quantity(self) -> Decimal:
+        """كمية الاستلام بالوحدة الأساسية = المستلمة × المعامل.
+
+        البند هنا اسم كميته `received_quantity` لا `quantity`، فالوراثة وحدها
+        من الميكسين لا تكفي (كانت ستقرأ حقلًا غير موجود).
+        """
+        return (self.received_quantity * self.resolve_unit_factor()).quantize(BASE_QTY_Q, rounding=ROUND_HALF_UP)
+
+    def base_unit_cost(self) -> Decimal:
+        """تكلفة الوحدة الأساسية = سعر وحدة الإدخال ÷ المعامل (بلا تقريب مبكر).
+
+        اللقطة المحفوظة بدقة ٦ منازل تُقدَّم على القسمة، فقيمة الاستلام تبقى
+        مطابقة لقيمة بند الأمر بالقرش: ١٢٠ × ٨٫٣٣٣٣٣٣ = ١٠٠٠٫٠٠ لا ٩٩٩٫٦٠.
+        """
+        if self.base_cost is not None:
+            return self.base_cost
+        factor = self.resolve_unit_factor()
+        return (self.unit_cost / factor) if factor else self.unit_cost
+
     @property
     def uninvoiced_quantity(self) -> Decimal:
-        return self.received_quantity - self.invoiced_quantity
+        """المستلم غير المفوتر **بالوحدة الأساسية** (invoiced_quantity أساسية)."""
+        return self.base_quantity() - self.invoiced_quantity
+
+    def save(self, *args, **kwargs):
+        # اللقطة تُحسب مرة عند الإنشاء: تغيير تكلفة الوحدة لاحقًا في شاشة
+        # الاستلام لا يغيّر قيمة استلام سابق.
+        if self.base_cost is None:
+            factor = self.resolve_unit_factor() or Decimal("1")
+            self.base_cost = (Decimal(str(self.unit_cost)) / factor).quantize(
+                Decimal("0.000001"), rounding=ROUND_HALF_UP
+            )
+        super().save(*args, **kwargs)
 
 
 class BranchPurchasePolicy(models.Model):
@@ -981,6 +1173,16 @@ class SupplierAdvance(NumberedDocumentMixin, models.Model):
         verbose_name="حركة الخزينة",
         related_name="supplier_advance",
     )
+    # الدفعة التي وُلدت منها هذه السلفة (رصيد غير موزَّع): عكس الدفعة
+    # يعكسها معه فلا تبقى سلفة قابلة للاستهلاك بفلوس رجعت.
+    source_payment = models.ForeignKey(
+        "purchasing.SupplierPayment",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الدفعة المصدر",
+        related_name="advances",
+    )
     number = models.CharField("رقم الدفعة المقدمة", max_length=32)
     advance_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
@@ -992,11 +1194,23 @@ class SupplierAdvance(NumberedDocumentMixin, models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    # مفتاح عدم التكرار: ضغطة مزدوجة/إعادة إرسال بنفس المفتاح = دفعة واحدة.
+    # القيد الفريد (company, key) هو الحارس الأخير أمام الطلبين المتوازيين.
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
+    idempotency_payload_hash = models.CharField(max_length=64, blank=True, default="", editable=False)
+
     class Meta:
         verbose_name = "دفعة مقدمة لمورّد"
         verbose_name_plural = "الدفعات المقدمة للموردين"
         unique_together = [("company", "number")]
         ordering = ["-advance_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "idempotency_key"),
+                condition=~models.Q(idempotency_key=""),
+                name="uq_supplier_advance_idempotency_key",
+            )
+        ]
 
     def __str__(self):
         return f"{self.number} — {self.amount}"

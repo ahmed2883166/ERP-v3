@@ -21,9 +21,12 @@ import {
 } from "./api";
 import { useAuth } from "./auth";
 import { usePermissions } from "./permissions";
+import { Logo } from "./components/Logo";
+import { GlobalSearch } from "./components/GlobalSearch";
 import { humanizeError } from "./errors";
 import {
   filterNavGroups,
+  flattenNavItems,
   groupMenus,
   isMenuVisible,
   KNOWN_ROUTES,
@@ -34,7 +37,12 @@ import {
 } from "./nav";
 import DashboardPage from "./pages/Dashboard";
 const InvoicesPage = lazy(() => import("./pages/Invoices"));
+const InvoiceDetailPage = lazy(() => import("./pages/InvoiceDetail"));
+const SalesReturnDetailPage = lazy(() => import("./pages/SalesReturnDetail"));
+const CustomerReceiptDetailPage = lazy(() => import("./pages/CustomerReceiptDetail"));
+const SupplierPaymentDetailPage = lazy(() => import("./pages/SupplierPaymentDetail"));
 const JournalsPage = lazy(() => import("./pages/Journals"));
+const SourceDocumentPage = lazy(() => import("./pages/SourceDocument"));
 const ChartOfAccountsPage = lazy(() => import("./pages/ChartOfAccounts"));
 const AccountMappingPage = lazy(() => import("./pages/accounting/AccountMapping"));
 const CompaniesPage = lazy(() => import("./pages/Companies"));
@@ -42,9 +50,11 @@ import LoginPage from "./pages/Login";
 import ConfirmEmailChangePage from "./pages/ConfirmEmailChange";
 import ResetPasswordPage from "./pages/ResetPassword";
 const ModulesPage = lazy(() => import("./pages/Modules"));
+const ItemCardPage = lazy(() => import("./pages/ItemCard"));
 const PartnersPage = lazy(() => import("./pages/Partners"));
 const PosPage = lazy(() => import("./pages/Pos"));
 const ProductsPage = lazy(() => import("./pages/Products"));
+const UnitsPage = lazy(() => import("./pages/Units"));
 const PurchaseInvoicesPage = lazy(() => import("./pages/PurchaseInvoices"));
 const PurchaseInvoiceDetailPage = lazy(() => import("./pages/PurchaseInvoiceDetail"));
 const PurchaseOrdersPage = lazy(() => import("./pages/PurchaseOrders"));
@@ -70,6 +80,10 @@ const BatchReconciliationPage = lazy(() =>
   import("./pages/Reports").then((m) => ({ default: m.BatchReconciliationPage })),
 );
 const AnalyticalExpensesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.AnalyticalExpensesPage })));
+// ميزان المراجعة بسنة مقارنة — كان الرابط يحوّل للميزان العادي بلا مقارنة.
+const TrialBalanceComparisonPage = lazy(() =>
+  import("./pages/reports/TrialBalanceComparison").then((m) => ({ default: m.TrialBalanceComparisonPage })),
+);
 const FxReclassReviewPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.FxReclassReviewPage })));
 const PurchasePriceVariancePage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.PurchasePriceVariancePage })),
@@ -78,6 +92,32 @@ const TopSuppliersPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.TopSuppliersPage })),
 );
 const StockLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.StockLedgerPage })));
+const WorkingCapitalPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.WorkingCapitalPage })),
+);
+const PeriodComparisonPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.PeriodComparisonPage })),
+);
+
+const DeadStockPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.DeadStockPage })));
+const InventoryTurnoverPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.InventoryTurnoverPage })),
+);
+const PatientStatementPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.PatientStatementPage })),
+);
+const ProjectProfitabilityPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.ProjectProfitabilityPage })),
+);
+const SubcontractorStatementPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.SubcontractorStatementPage })),
+);
+const ServiceContractProfitabilityPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.ServiceContractProfitabilityPage })),
+);
+const OwnerProfitabilityPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.OwnerProfitabilityPage })),
+);
 const SubcontractorPayablesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SubcontractorPayablesPage })));
 const ApAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.ApAgingPage })));
 const MedicalReceivablesAgingPage = lazy(() =>
@@ -88,6 +128,7 @@ const CashFlowIndirectPage = lazy(() => import("./pages/reports").then((m) => ({
 const EquityStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.EquityStatementPage })));
 const GeneralLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.GeneralLedgerPage })));
 const PartnerStatementPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnerStatementPage })));
+const PartnersMovementsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnersMovementsPage })));
 const PayrollTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PayrollTaxPage })));
 const RatiosPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.RatiosPage })));
 const SalesTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SalesTaxPage })));
@@ -133,6 +174,12 @@ const CartradeReservationsPage = lazy(() =>
 const CartradeProfitabilityPage = lazy(() =>
   import("./pages/cartrade").then((m) => ({ default: m.CartradeProfitabilityPage })),
 );
+const CartradeInstallmentsPage = lazy(() =>
+  import("./pages/cartrade/installments").then((m) => ({ default: m.CartradeInstallmentsPage })),
+);
+const CartradeTradeInsPage = lazy(() =>
+  import("./pages/cartrade/tradeins").then((m) => ({ default: m.CartradeTradeInsPage })),
+);
 const OwnerProfilesPage = lazy(() =>
   import("./pages/logistics/owners").then((m) => ({ default: m.OwnerProfilesPage })),
 );
@@ -164,6 +211,12 @@ const TradeLettersOfCreditPage = lazy(() =>
 const TradeCustomsPage = lazy(() =>
   import("./pages/foreigntrade").then((m) => ({ default: m.TradeCustomsPage })),
 );
+const LcMarginsPage = lazy(() =>
+  import("./pages/foreigntrade/margins").then((m) => ({ default: m.LcMarginsPage })),
+);
+const ShipmentCostPaymentsPage = lazy(() =>
+  import("./pages/foreigntrade/margins").then((m) => ({ default: m.ShipmentCostPaymentsPage })),
+);
 const TradeProfitabilityPage = lazy(() =>
   import("./pages/foreigntrade").then((m) => ({ default: m.TradeProfitabilityPage })),
 );
@@ -172,6 +225,18 @@ const LogisticsClaimsPage = lazy(() => import("./pages/logistics").then((m) => (
 const LogisticsReportsPage = lazy(() => import("./pages/logistics").then((m) => ({ default: m.LogisticsReportsPage })));
 const AppointmentsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.AppointmentsPage })));
 const ClaimsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.ClaimsPage })));
+const MedicalPackagesPage = lazy(() =>
+  import("./pages/medical").then((m) => ({ default: m.PackagesPage })),
+);
+const PatientPackagesPage = lazy(() =>
+  import("./pages/medical").then((m) => ({ default: m.PatientPackagesPage })),
+);
+const PatientAdvancesPage = lazy(() =>
+  import("./pages/medical").then((m) => ({ default: m.PatientAdvancesPage })),
+);
+const ClaimsProvisionsPage = lazy(() =>
+  import("./pages/medical").then((m) => ({ default: m.ClaimsProvisionsPage })),
+);
 const MedicalInvoicesPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.InvoicesPage })));
 const PatientsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.PatientsPage })));
 const VisitsPage = lazy(() => import("./pages/medical").then((m) => ({ default: m.VisitsPage })));
@@ -185,6 +250,8 @@ const ContractingContractsPage = lazy(() => import("./pages/contracting").then((
 const CostReportPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.CostReportPage })));
 const ExpensesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ExpensesPage })));
 const MaterialIssuesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialIssuesPage })));
+const MaterialLossesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialLossesPage })));
+const ResourceCostsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ResourceCostsPage })));
 const MaterialIssueReturnsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialIssueReturnsPage })));
 const ContractingProjectsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ProjectsPage })));
 const SubContractsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubContractsPage })));
@@ -200,6 +267,12 @@ const DepartmentsPage = lazy(() => import("./pages/hr/OrgStructure").then((m) =>
 const JobGradesPage = lazy(() => import("./pages/hr/OrgStructure").then((m) => ({ default: m.JobGradesPage })));
 const JobPositionsPage = lazy(() => import("./pages/hr/OrgStructure").then((m) => ({ default: m.JobPositionsPage })));
 const LeavePolicyPage = lazy(() => import("./pages/hr/LeavePolicy").then((m) => ({ default: m.LeavePolicyPage })));
+const LeaveProvisionPage = lazy(() =>
+  import("./pages/hr/LeaveProvision").then((m) => ({ default: m.LeaveProvisionPage })),
+);
+const EosProvisionPage = lazy(() =>
+  import("./pages/hr/EosProvision").then((m) => ({ default: m.EosProvisionPage })),
+);
 const LeavePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.LeavePage })));
 const LoansPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.LoansPage })));
 const PayrollPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.PayrollPage })));
@@ -220,10 +293,14 @@ const TaxSettingsPage = lazy(() =>
 const PayslipsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.PayslipsPage })));
 const RulesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.RulesPage })));
 const SettlementsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SettlementsPage })));
+const InsuranceSettlementsPage = lazy(() =>
+  import("./pages/hr").then((m) => ({ default: m.InsuranceSettlementsPage })),
+);
 const RecruitmentPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.RecruitmentPage })));
 const SalaryIncreasesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SalaryIncreasesPage })));
 const EndOfServicePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.EndOfServicePage })));
 const BonusRunsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.BonusRunsPage })));
+const DisciplinaryPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.DisciplinaryPage })));
 const BusinessTripsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.BusinessTripsPage })));
 const AnnualLedgerPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.AnnualLedgerPage })));
 const AssetsDepreciationPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.DepreciationPage })));
@@ -245,6 +322,7 @@ const ApprovalsRequestsPage = lazy(() => import("./pages/approvals").then((m) =>
 const DiscountPolicyPage = lazy(() => import("./pages/approvals").then((m) => ({ default: m.DiscountPolicyPage })));
 const AccrualsPage = lazy(() => import("./pages/accruals").then((m) => ({ default: m.AccrualsPage })));
 const PrepaidPage = lazy(() => import("./pages/accruals").then((m) => ({ default: m.PrepaidPage })));
+const PrepaidScenariosPage = lazy(() => import("./pages/accruals").then((m) => ({ default: m.ScenariosPage })));
 const AlertsPage = lazy(() => import("./pages/alerts").then((m) => ({ default: m.AlertsPage })));
 const AuditLogPage = lazy(() => import("./pages/audit/AuditLog"));
 const BackupPage = lazy(() => import("./pages/backup/Backup"));
@@ -253,6 +331,7 @@ const CustodyPage = lazy(() => import("./pages/custody").then((m) => ({ default:
 const CostCentersPage = lazy(() => import("./pages/cost_centers").then((m) => ({ default: m.CostCentersPage })));
 const ImportExportPage = lazy(() => import("./pages/import_export").then((m) => ({ default: m.ImportExportPage })));
 const TreasuryPage = lazy(() => import("./pages/Treasury"));
+const TreasuryDailyClosingPage = lazy(() => import("./pages/treasury/DailyClosing"));
 const ReconciliationPage = lazy(() => import("./pages/reconciliation/Reconciliation"));
 const ChequesPage = lazy(() => import("./pages/cheques/Cheques"));
 const TrialBalancePage = lazy(() => import("./pages/TrialBalance"));
@@ -266,7 +345,8 @@ const WithholdingPage = lazy(() => import("./pages/tax").then((m) => ({ default:
 const TaxCodesPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.TaxCodesPage })));
 const OpeningEntryPage = lazy(() => import("./pages/accounting/OpeningEntry").then((m) => ({ default: m.OpeningEntryPage })));
 const UserPanelPage = lazy(() => import("./pages/UserPanel"));
-import { Loading, Notice, onLoadError } from "./components/ui";
+import { CreatePermissionNotice, Loading, Notice, onLoadError } from "./components/ui";
+import { createPermsFor, isCreatePath } from "./createPerm";
 import ForcePasswordChange from "./pages/ForcePasswordChange";
 import ForceMfaEnrollment from "./pages/ForceMfaEnrollment";
 
@@ -302,6 +382,15 @@ export function fallbackBranch(
   if (canSeeAll) return "all";
   if (allowed.length > 0) return String(allowed[0].id);
   return null;
+}
+
+/** نص تأكيد تبديل الفرع (دفعة ٤): التبديل كان صامتًا فيغيّر نطاق كل
+ *  التقارير والقوائم، ويعيد تحميل الصفحة فيفقد أي نموذج غير محفوظ. */
+export function branchSwitchMessage(label: string, dirty: boolean): string {
+  const base = `التبديل إلى «${label}» يغيّر نطاق القوائم والتقارير المعروضة كلها لهذا الفرع.`;
+  return dirty
+    ? `${base}\nفيه بيانات في نموذج لم تُحفظ بعد — التبديل يعيد تحميل الصفحة ويفقدها. أكمل؟`
+    : `${base} أكمل؟`;
 }
 
 function RequireAuth({ children }: { children: ReactNode }) {
@@ -389,6 +478,24 @@ function RoutePermissionGate({
         </Notice>
       </div>
     );
+  }
+  // بوابة إنشاء موحدة (دفعة ٤): شاشات /new لغير المخول كانت فارغة في
+  // أغلب الملفات (isNew && canCreate بلا رسالة) أو نموذجًا يُملأ ثم يُرفض.
+  // الصلاحية من خريطة createPerm نفسها التي تحرس زر «+ جديد»، والمنع
+  // قبل عرض النموذج أصلًا — رسالة عربية وعودة للقائمة.
+  if (isCreatePath(location.pathname)) {
+    const createPerms = createPermsFor(location.pathname);
+    if (createPerms && !createPerms.every(hasPerm)) {
+      return (
+        <div className="page">
+          <CreatePermissionNotice
+            subject="مستند جديد"
+            permission={createPerms.join(" + ")}
+            returnTo={location.pathname.replace(/\/new\/?$/, "") || "/"}
+          />
+        </div>
+      );
+    }
   }
   return <>{children}</>;
 }
@@ -528,6 +635,12 @@ function Shell({ children }: { children: ReactNode }) {
   );
 
   const groups = useMemo(() => groupMenus(visibleMenus), [visibleMenus]);
+  // شاشات البحث العام: نفس القوائم المرئية للمستخدم، فلا نتيجة لشاشة ممنوعة.
+  const globalSearchScreens = useMemo(
+    () =>
+      flattenNavItems(groups).map((item) => ({ label: item.label_ar, path: item.path })),
+    [groups],
+  );
   const searchingNav = navSearch.trim().length > 0;
   const filteredGroups = useMemo(
     () => filterNavGroups(groups, navSearch),
@@ -642,7 +755,33 @@ function Shell({ children }: { children: ReactNode }) {
     return hit ? `${hit.name}${hit.is_main ? " (رئيسي)" : ""}` : undefined;
   }, [activeBranch, visibleBranches]);
 
+  // نموذج غير محفوظ في الشاشة الحالية: أي إدخال داخل <form> في المحتوى
+  // يعلّمه، والتنقل لشاشة أخرى يصفّره. بحث القوائم خارج النماذج فلا
+  // يزعج بتأكيد كاذب.
+  const dirtyFormRef = useRef(false);
+  useEffect(() => {
+    dirtyFormRef.current = false;
+  }, [location.pathname]);
+  useEffect(() => {
+    const mark = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("main.content form")) dirtyFormRef.current = true;
+    };
+    document.addEventListener("input", mark);
+    document.addEventListener("change", mark);
+    return () => {
+      document.removeEventListener("input", mark);
+      document.removeEventListener("change", mark);
+    };
+  }, []);
+
   const onBranchChange = (value: string) => {
+    if (value === activeBranch) return;
+    const label =
+      value === "all"
+        ? "كل الفروع"
+        : (visibleBranches.find((b) => String(b.id) === value)?.name ?? value);
+    if (!window.confirm(branchSwitchMessage(label, dirtyFormRef.current))) return;
     const previous = activeBranch;
     setActiveBranchState(value);
     setBranchError(null);
@@ -678,7 +817,9 @@ function Shell({ children }: { children: ReactNode }) {
         className={`sidebar${sidebarOpen ? " open" : ""}`}
         aria-label="القائمة الرئيسية"
       >
-        <div className="brand">ERP-v3</div>
+        <div className="brand brand-logo">
+          <Logo height={34} />
+        </div>
         <div className="sidebar-search">
           <label className="visually-hidden" htmlFor="sidebar-search-input">
             بحث في القائمة
@@ -794,6 +935,7 @@ function Shell({ children }: { children: ReactNode }) {
       </aside>
       <div className="main">
         <header className="topbar">
+          <GlobalSearch screens={globalSearchScreens} />
           <button
             type="button"
             className="sidebar-toggle"
@@ -971,11 +1113,15 @@ export default function App() {
                   <Routes>
                   <Route path="/" element={<DashboardPage />} />
                   <Route path="/me" element={<UserPanelPage />} />
-                  <Route path="/modules" element={<RequireAnyPerm perms={["core:manage", "modules:view"]}><ModulesPage /></RequireAnyPerm>} />
+                  <Route path="/modules" element={<RequireAnyPerm perms={["core:manage", "modules:view", "modules:manage"]}><ModulesPage /></RequireAnyPerm>} />
                   <Route path="/retail/products" element={<ProductsPage />} />
                   <Route path="/retail/products/new" element={<ProductsPage />} />
+                  <Route path="/retail/products/:id/card" element={<ItemCardPage />} />
+                  <Route path="/retail/units" element={<UnitsPage />} />
                   <Route path="/retail/invoices" element={<InvoicesPage />} />
                   <Route path="/retail/invoices/new" element={<InvoicesPage />} />
+                  <Route path="/retail/invoices/:id" element={<InvoiceDetailPage />} />
+                  <Route path="/retail/invoices/:id/edit" element={<InvoicesPage />} />
                   <Route path="/retail/pos" element={<PosPage />} />
                   <Route path="/retail/stock" element={<StockPage />} />
                   <Route path="/retail/opening-stock" element={<OpeningStockPage />} />
@@ -985,8 +1131,10 @@ export default function App() {
                   <Route path="/retail/orders/new" element={<SalesOrdersPage />} />
                   <Route path="/retail/returns" element={<SalesReturnsPage />} />
                   <Route path="/retail/returns/new" element={<SalesReturnsPage />} />
+                  <Route path="/retail/returns/:id" element={<SalesReturnDetailPage />} />
                   <Route path="/retail/receipts" element={<CustomerReceiptsPage />} />
                   <Route path="/retail/receipts/new" element={<CustomerReceiptsPage />} />
+                  <Route path="/retail/receipts/:id" element={<CustomerReceiptDetailPage />} />
                   <Route path="/retail/customer-advances" element={<CustomerAdvancesPage />} />
                   <Route path="/retail/customer-advances/new" element={<CustomerAdvancesPage />} />
                   <Route path="/retail/transfers" element={<TransfersPage />} />
@@ -1004,15 +1152,18 @@ export default function App() {
                   <Route path="/retail/nrv-assessments/new" element={<InventoryNrvPage />} />
                   <Route path="/price-lists" element={<PriceListsPage />} />
                   <Route path="/price-lists/new" element={<PriceListsPage />} />
+                  <Route path="/price-lists/:id/edit" element={<PriceListsPage />} />
                   <Route path="/purchasing/orders" element={<PurchaseOrdersPage />} />
                   <Route path="/purchasing/orders/new" element={<PurchaseOrdersPage />} />
                   <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />
                   <Route path="/purchasing/invoices/new" element={<PurchaseInvoicesPage />} />
                   <Route path="/purchasing/invoices/:id" element={<PurchaseInvoiceDetailPage />} />
+                  <Route path="/purchasing/invoices/:id/edit" element={<PurchaseInvoicesPage />} />
                   <Route path="/purchasing/returns" element={<PurchaseReturnsPage />} />
                   <Route path="/purchasing/returns/new" element={<PurchaseReturnsPage />} />
                   <Route path="/purchasing/payments" element={<SupplierPaymentsPage />} />
                   <Route path="/purchasing/payments/new" element={<SupplierPaymentsPage />} />
+                  <Route path="/purchasing/payments/:id" element={<SupplierPaymentDetailPage />} />
                   <Route path="/purchasing/supplier-advances" element={<SupplierAdvancesPage />} />
                   <Route path="/purchasing/supplier-advances/new" element={<SupplierAdvancesPage />} />
                   <Route path="/purchasing/rfqs" element={<RFQsPage />} />
@@ -1040,16 +1191,19 @@ export default function App() {
                   {/* المقارنة اندمجت داخل شاشتي قائمة الدخل والميزانية بخانة «سنة مقارنة»، فالروابط القديمة تحوّل للأصل. */}
                   <Route path="/reports/income-statement-comparison" element={<Navigate to="/reports/income-statement" replace />} />
                   <Route path="/reports/balance-sheet-comparison" element={<Navigate to="/reports/balance-sheet" replace />} />
-                  <Route path="/reports/trial-balance-comparison" element={<Navigate to="/accounting/trial-balance" replace />} />
+                  <Route path="/reports/trial-balance-comparison" element={<TrialBalanceComparisonPage />} />
                   <Route path="/reports/cash-flow" element={<CashFlowPage />} />
                   <Route path="/reports/cash-flow-indirect" element={<CashFlowIndirectPage />} />
                   <Route path="/reports/equity-statement" element={<EquityStatementPage />} />
                   <Route path="/reports/ratios" element={<RatiosPage />} />
+                  <Route path="/reports/working-capital" element={<WorkingCapitalPage />} />
+                  <Route path="/reports/period-comparison" element={<PeriodComparisonPage />} />
                   <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
                   <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
                   <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
                   <Route path="/reports/general-ledger" element={<GeneralLedgerPage />} />
                   <Route path="/reports/partner-statement" element={<PartnerStatementPage />} />
+                  <Route path="/reports/partners-movements" element={<PartnersMovementsPage />} />
                   <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
                   <Route path="/reports/fx-reclass-review" element={<FxReclassReviewPage />} />
                   <Route
@@ -1058,6 +1212,16 @@ export default function App() {
                   />
                   <Route path="/reports/top-suppliers" element={<TopSuppliersPage />} />
                   <Route path="/reports/stock-ledger" element={<StockLedgerPage />} />
+                  <Route path="/reports/dead-stock" element={<DeadStockPage />} />
+                  <Route path="/reports/inventory-turnover" element={<InventoryTurnoverPage />} />
+                  <Route path="/reports/patient-statement" element={<PatientStatementPage />} />
+                  <Route path="/reports/project-profitability" element={<ProjectProfitabilityPage />} />
+                  <Route path="/reports/subcontractor-statement" element={<SubcontractorStatementPage />} />
+                  <Route
+                    path="/reports/service-contract-profitability"
+                    element={<ServiceContractProfitabilityPage />}
+                  />
+                  <Route path="/reports/owner-profitability" element={<OwnerProfitabilityPage />} />
                   <Route path="/reports/subcontractor-payables" element={<SubcontractorPayablesPage />} />
                   <Route path="/cost-centers" element={<CostCentersPage />} />
                   <Route path="/cost-centers/new" element={<CostCentersPage />} />
@@ -1066,6 +1230,7 @@ export default function App() {
                   <Route path="/accounting/account-mapping" element={<AccountMappingPage />} />
                   <Route path="/accounting/journals" element={<JournalsPage />} />
                   <Route path="/accounting/journals/new" element={<JournalsPage />} />
+                  <Route path="/documents/:docType/:id" element={<SourceDocumentPage />} />
                   <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
                   <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
                   <Route path="/accounting/opening-entry" element={<OpeningEntryPage />} />
@@ -1140,6 +1305,8 @@ export default function App() {
                   <Route path="/hr/leave-policy/edit" element={<LeavePolicyPage />} />
                   <Route path="/hr/attendance" element={<AttendancePage />} />
                   <Route path="/hr/attendance/new" element={<AttendancePage />} />
+                  <Route path="/hr/leave-provision" element={<LeaveProvisionPage />} />
+                  <Route path="/hr/eos-provision" element={<EosProvisionPage />} />
                   <Route path="/hr/leave" element={<LeavePage />} />
                   <Route path="/hr/leave/new" element={<LeavePage />} />
                   <Route path="/hr/payroll" element={<PayrollPage />} />
@@ -1164,6 +1331,8 @@ export default function App() {
                   <Route path="/hr/rules/new" element={<RulesPage />} />
                   <Route path="/hr/settlements" element={<SettlementsPage />} />
                   <Route path="/hr/settlements/new" element={<SettlementsPage />} />
+                  <Route path="/hr/insurance-settlements" element={<InsuranceSettlementsPage />} />
+                  <Route path="/hr/insurance-settlements/new" element={<InsuranceSettlementsPage />} />
                   <Route path="/hr/loans" element={<LoansPage />} />
                   <Route path="/hr/loans/new" element={<LoansPage />} />
                   <Route path="/hr/recruitment" element={<RecruitmentPage />} />
@@ -1174,6 +1343,8 @@ export default function App() {
                   <Route path="/hr/end-of-service/new" element={<EndOfServicePage />} />
                   <Route path="/hr/bonus-runs" element={<BonusRunsPage />} />
                   <Route path="/hr/bonus-runs/new" element={<BonusRunsPage />} />
+                  <Route path="/hr/disciplinary" element={<DisciplinaryPage />} />
+                  <Route path="/hr/disciplinary/new" element={<DisciplinaryPage />} />
                   <Route path="/hr/business-trips" element={<BusinessTripsPage />} />
                   <Route path="/hr/business-trips/new" element={<BusinessTripsPage />} />
                   <Route path="/hr/annual-ledger" element={<AnnualLedgerPage />} />
@@ -1186,12 +1357,14 @@ export default function App() {
                   <Route path="/treasury/accounts/new" element={<TreasuryPage />} />
                   <Route path="/treasury/fx" element={<TreasuryPage />} />
                   <Route path="/treasury/fx/new" element={<TreasuryPage />} />
+                  <Route path="/treasury/daily-closing" element={<TreasuryDailyClosingPage />} />
                   <Route path="/custody" element={<CustodyPage />} />
                   <Route path="/custody/new" element={<CustodyPage />} />
                   <Route path="/accruals" element={<AccrualsPage />} />
                   <Route path="/accruals/new" element={<AccrualsPage />} />
                   <Route path="/prepaid" element={<PrepaidPage />} />
                   <Route path="/prepaid/new" element={<PrepaidPage />} />
+                  <Route path="/prepaid/scenarios" element={<PrepaidScenariosPage />} />
                   <Route path="/import-export" element={<ImportExportPage />} />
                   <Route path="/partners" element={<PartnersPage />} />
                   <Route path="/services/contracts" element={<ServiceContractsPage />} />
@@ -1212,6 +1385,8 @@ export default function App() {
                   <Route path="/foreigntrade/lcs/new" element={<TradeLettersOfCreditPage />} />
                   <Route path="/foreigntrade/lcs/:id/edit" element={<TradeLettersOfCreditPage />} />
                   <Route path="/foreigntrade/customs" element={<TradeCustomsPage />} />
+                  <Route path="/foreigntrade/lc-margins" element={<LcMarginsPage />} />
+                  <Route path="/foreigntrade/cost-payments" element={<ShipmentCostPaymentsPage />} />
                   <Route path="/foreigntrade/profitability" element={<TradeProfitabilityPage />} />
                   <Route path="/logistics/owner-settlements" element={<OwnerSettlementsPage />} />
                   <Route path="/logistics/owner-settlements/new" element={<OwnerSettlementsPage />} />
@@ -1230,6 +1405,8 @@ export default function App() {
                   <Route path="/cartrade/expenses" element={<CartradeExpensesPage />} />
                   <Route path="/cartrade/reservations" element={<CartradeReservationsPage />} />
                   <Route path="/cartrade/profitability" element={<CartradeProfitabilityPage />} />
+                  <Route path="/cartrade/installments" element={<CartradeInstallmentsPage />} />
+                  <Route path="/cartrade/trade-ins" element={<CartradeTradeInsPage />} />
                   <Route path="/medical/patients" element={<PatientsPage />} />
                   <Route path="/medical/patients/new" element={<PatientsPage />} />
                   <Route path="/medical/appointments" element={<AppointmentsPage />} />
@@ -1238,6 +1415,10 @@ export default function App() {
                   <Route path="/medical/visits/new" element={<VisitsPage />} />
                   <Route path="/medical/invoices" element={<MedicalInvoicesPage />} />
                   <Route path="/medical/claims" element={<ClaimsPage />} />
+                  <Route path="/medical/packages" element={<MedicalPackagesPage />} />
+                  <Route path="/medical/patient-packages" element={<PatientPackagesPage />} />
+                  <Route path="/medical/patient-advances" element={<PatientAdvancesPage />} />
+                  <Route path="/medical/claims-provisions" element={<ClaimsProvisionsPage />} />
                   <Route path="/contracting/projects" element={<ContractingProjectsPage />} />
                   <Route path="/contracting/projects/new" element={<ContractingProjectsPage />} />
                   <Route path="/contracting/contracts" element={<ContractingContractsPage />} />
@@ -1259,6 +1440,10 @@ export default function App() {
                   <Route path="/contracting/billings/new" element={<BillingsPage />} />
                   <Route path="/contracting/material-issues" element={<MaterialIssuesPage />} />
                   <Route path="/contracting/material-issues/new" element={<MaterialIssuesPage />} />
+                  <Route path="/contracting/material-losses" element={<MaterialLossesPage />} />
+                  <Route path="/contracting/material-losses/new" element={<MaterialLossesPage />} />
+                  <Route path="/contracting/resource-costs" element={<ResourceCostsPage />} />
+                  <Route path="/contracting/resource-costs/new" element={<ResourceCostsPage />} />
                   <Route
                     path="/contracting/material-issue-returns"
                     element={<MaterialIssueReturnsPage />}

@@ -26,6 +26,9 @@ class ModuleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
 
     class Meta:
         model = Module
+        # `is_core` يُقرأ ولا يُكتب: تعديله من أي واجهة يفتح الوحدة لكل
+        # الشركات فورًا (يعدّي حارس التعطيل)، ومصدره سجل الكود وحده.
+        read_only_fields = ("is_core",)
         fields = [
             "code",
             "name_ar",

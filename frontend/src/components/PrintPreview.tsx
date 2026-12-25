@@ -33,10 +33,19 @@ export type PrintDocType =
   | "subcontractor_certificate"
   | "waybill"
   | "payslip"
+  | "journal_entry"
   | "trial_balance"
   | "vat_return"
   | "income_statement"
   | "balance_sheet"
+  | "equity_statement"
+  | "assets_register"
+  | "assets_depreciation"
+  | "withholding_tax"
+  | "budgets_report"
+  | "logistics_report"
+  | "services_report"
+  | "project_cost_report"
   | "general_ledger"
   | "partner_statement"
   | "ar_aging"
@@ -54,7 +63,19 @@ export type PrintDocType =
   | "top_suppliers"
   | "subcontractor_payables"
   | "stock_ledger"
-  | "cartrade_profitability";
+  | "dead_stock"
+  | "inventory_turnover"
+  | "cartrade_profitability"
+  | "cartrade_installment_aging"
+  | "cartrade_installment_due"
+  | "cartrade_trade_ins"
+  | "working_capital"
+  | "period_comparison"
+  | "patient_statement"
+  | "project_profitability"
+  | "subcontractor_statement"
+  | "service_contract_profitability"
+  | "owner_profitability";
 
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_invoice: "فاتورة بيع",
@@ -71,6 +92,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   subcontractor_certificate: "مستخلص مقاول",
   waybill: "بوليصة نقل",
   payslip: "قسيمة راتب",
+  journal_entry: "قيد يومية",
   trial_balance: "ميزان المراجعة",
   vat_return: "إقرار ضريبة القيمة المضافة",
   cash_flow: "قائمة التدفقات النقدية",
@@ -86,9 +108,29 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   top_suppliers: "أكبر الموردين إنفاقًا",
   subcontractor_payables: "التزامات مقاولي الباطن",
   stock_ledger: "دفتر حركة المخزون",
+  dead_stock: "المخزون الراكد",
+  inventory_turnover: "دوران المخزون",
   cartrade_profitability: "ربحية العربيات",
+  cartrade_installment_aging: "أعمار أقساط العربيات",
+  cartrade_installment_due: "أقساط العربيات المستحقة",
+  cartrade_trade_ins: "مبادلات العربيات",
+  patient_statement: "كشف حساب مريض",
+  project_profitability: "ربحية المشاريع",
+  subcontractor_statement: "كشف حساب مقاول باطن",
+  service_contract_profitability: "ربحية العقود الخدمية",
+  owner_profitability: "ربحية أصحاب العربيات",
+  working_capital: "رأس المال العامل",
+  period_comparison: "مقارنة فترة بفترة",
   income_statement: "قائمة الدخل",
   balance_sheet: "الميزانية العمومية",
+  equity_statement: "قائمة التغيرات في حقوق الملكية",
+  assets_register: "سجل الأصول الثابتة",
+  assets_depreciation: "الإهلاك",
+  withholding_tax: "تقرير خصم المنبع",
+  budgets_report: "الموازنة: مخطط مقابل فعلي",
+  logistics_report: "تقارير النقل",
+  services_report: "تقارير الخدمات",
+  project_cost_report: "تقارير تكلفة المشاريع",
   general_ledger: "دفتر الأستاذ العام",
   partner_statement: "كشف حساب عميل/مورد",
   ar_aging: "أعمار الذمم المدينة",
@@ -114,11 +156,30 @@ export interface PrintDocument {
   currency: { code: string; name_ar: string; symbol: string };
   meta: { label: string; value: string }[];
   columns: string[];
+  /** عرض كل عمود بالنسبة المئوية (اختياري) — بنفس طول columns. */
+  column_widths?: number[];
+  /** فهارس أعمدة الأرقام: تُحاذى في عمود واحد بأرقام جدولية. */
+  numeric_columns?: number[];
   rows: { cells: string[]; strong?: boolean }[];
+  /** بنود الإضافة/الخصم المرنة المطبقة (فارغة/غائبة لغير فاتورة البيع). */
+  charges?: PrintCharge[];
   totals: { label: string; value: string; strong?: boolean }[];
   amount_in_words: string;
   qr_svg?: string;
   qr_note?: string;
+}
+
+/** سطر بند إضافة/خصم على الورقة: الاسم والنوع والمبلغ والضريبة. */
+export interface PrintCharge {
+  name: string;
+  kind: string;
+  kind_label: string;
+  /** نسبة التعريف وقت التطبيق («2») لبند نسبي، وفارغة لبند مقطوع. */
+  percent?: string;
+  /** المبلغ موقّعًا: موجب للإضافة، سالب للخصم — مجموع السطور = الإجمالي. */
+  amount: string;
+  tax_rate: string;
+  tax_amount: string;
 }
 
 /** مقاس الورق المطبوع: A4 للتقرير والمستندات، A5 للمستندات الصغيرة، 80mm للكاشير. */
@@ -151,11 +212,21 @@ interface PrintPreviewProps {
   children?: ReactNode;
   /** تاريخ الإعداد الظاهر في الترويسة (افتراضيًا اليوم بصيغة dd/mm/yyyy). */
   printDate?: string;
+  /** اسم الفرع للتقارير (ورقة المستند تجيب فرعها من الخادم). غيابه = «كل الفروع». */
+  branchName?: string;
+  /** شريط خيارات الورقة (مستوى التفصيل/الأعمدة/التوقيعات) — يُخفى عند الطباعة. */
+  optionsBar?: ReactNode;
+  /** توقيعا المحاسب والمدير أسفل الورقة (افتراضيًا يظهران). */
+  showSignatures?: boolean;
   onClose: () => void;
+  /** اختيار قالب الورقة — يُخفى في صفحة عرض المستند الأصلي. */
+  showTemplates?: boolean;
+  /** ورقة تبني ترويستها وتذييلها بنفسها (قوائم المالية المرقّمة). */
+  bare?: boolean;
 }
 
 /** يضبط @page للمقاس المطلوب وقت الطباعة، ويُزيله عند الإغلاق. */
-function usePaperRule(paper: PrintPaper) {
+export function usePaperRule(paper: PrintPaper) {
   useEffect(() => {
     const style = document.createElement("style");
     style.id = "print-paper-rule";
@@ -165,6 +236,26 @@ function usePaperRule(paper: PrintPaper) {
       style.remove();
     };
   }, [paper]);
+}
+
+/** ترويسة الشركة (شعار + بيانات التواصل) لأي ورقة تطبع خارج PrintPreview. */
+export function useCompanyHeader(enabled: boolean) {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const [header, setHeader] = useState<PrintDocument["company"] | null>(null);
+  useEffect(() => {
+    if (!enabled || !companyId) return;
+    let active = true;
+    apiGet<PrintDocument["company"]>(`/printing/company-header/?company=${companyId}`)
+      .then((data) => {
+        if (active) setHeader(data);
+      })
+      .catch(() => setHeader(null));
+    return () => {
+      active = false;
+    };
+  }, [enabled, companyId]);
+  return header;
 }
 
 /** بيانات تواصل الشركة في الترويسة — كل حقل يظهر فقط لو معبّى. */
@@ -202,8 +293,13 @@ export function PrintPreview({
   totals,
   children,
   printDate,
+  branchName,
+  optionsBar,
+  showSignatures = true,
   onClose,
   paper = "a4",
+  showTemplates = true,
+  bare = false,
 }: PrintPreviewProps) {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -234,9 +330,15 @@ export function PrintPreview({
   // اسم الشركة: من ورقة المستند، وإلا من الصفحة، وإلا من ترويسة التقارير
   // (كانت التقارير التي لا تمرّر companyName تطبع «شركتي» رغم وصول الاسم).
   const sheetBranch = document?.branch;
+  // التقارير لا ترسل ورقة مستند، فكان الفرع يغيب عن ورقها بالكامل.
+  const reportBranch = sheetBranch?.name ?? branchName ?? "كل الفروع";
   const sheetCurrency = document?.currency;
   const sheetMeta = document?.meta ?? meta;
   const sheetTotals = document?.totals ?? totals;
+  // بنود الإضافة/الخصم: تظهر قسمًا مستقلًا بعد جدول الأصناف وقبل الإجماليات.
+  const sheetCharges = document?.charges ?? [];
+  const showChargeTax = sheetCharges.some((c) => c.tax_amount !== "0.00" || (c.tax_rate !== "" && c.tax_rate !== "0"));
+  const showChargePercent = sheetCharges.some((c) => Boolean(c.percent));
 
   useEffect(() => {
     if (!companyId) return;
@@ -304,6 +406,7 @@ export function PrintPreview({
         </div>
 
         <div className="erp-modal-body no-print">
+          {showTemplates && (
           <div className="template-picks" role="radiogroup" aria-label="قالب الورقة">
             {(templates.length > 0
               ? templates
@@ -331,6 +434,8 @@ export function PrintPreview({
               </button>
             ))}
           </div>
+          )}
+          {optionsBar}
           <ErrorBox message={saveError} />
           <div className="erp-modal-actions">
             <button type="button" className="btn btn-primary" onClick={() => window.print()}>
@@ -348,7 +453,8 @@ export function PrintPreview({
         </div>
 
         {/* منطقة المستند — الوحيدة التي تُطبع (انظر @media print في index.css). */}
-        <div className={`print-area print-${template} paper-${paper}`} dir="rtl">
+        <div className={`print-area print-${template} paper-${paper}${bare ? " print-bare" : ""}`} dir="rtl">
+          {bare ? children : (<>
           <div className="print-head">
             <div className="print-company">
               {(document?.company.logo ?? header?.logo) && (
@@ -359,7 +465,7 @@ export function PrintPreview({
                 />
               )}
               <span className="print-company-name">{sheetCompany || "شركتي"}</span>
-              {sheetBranch && <span className="print-branch">فرع: {sheetBranch.name}</span>}
+              <span className="print-branch">فرع: {reportBranch}</span>
               {sheetBranch?.address && <span className="print-branch-address">{sheetBranch.address}</span>}
               {document ? <PrintContact company={document.company} /> : header ? <PrintContact company={header} /> : null}
             </div>
@@ -393,11 +499,23 @@ export function PrintPreview({
           )}
           <div className="print-body">
             {document ? (
-              <table>
+              <table className={document.column_widths?.length ? "print-table-fixed" : undefined}>
+                {document.column_widths?.length ? (
+                  <colgroup>
+                    {document.column_widths.map((width, index) => (
+                      <col key={index} style={{ width: `${width}%` }} />
+                    ))}
+                  </colgroup>
+                ) : null}
                 <thead>
                   <tr>
-                    {document.columns.map((column) => (
-                      <th key={column}>{column}</th>
+                    {document.columns.map((column, index) => (
+                      <th
+                        key={column}
+                        className={document.numeric_columns?.includes(index) ? "num" : undefined}
+                      >
+                        {column}
+                      </th>
                     ))}
                   </tr>
                 </thead>
@@ -405,7 +523,12 @@ export function PrintPreview({
                   {document.rows.map((row, index) => (
                     <tr key={index} className={row.strong ? "print-row-strong" : undefined}>
                       {row.cells.map((cell, cellIndex) => (
-                        <td key={cellIndex}>{cell}</td>
+                        <td
+                          key={cellIndex}
+                          className={document.numeric_columns?.includes(cellIndex) ? "num" : undefined}
+                        >
+                          {cell}
+                        </td>
                       ))}
                     </tr>
                   ))}
@@ -415,6 +538,43 @@ export function PrintPreview({
               children
             )}
           </div>
+          {sheetCharges.length > 0 && (
+            <div className="print-charges">
+              <div className="print-charges-title">بنود الإضافات والخصومات</div>
+              <table>
+                <thead>
+                  <tr>
+                    <th>البند</th>
+                    <th>النوع</th>
+                    {showChargePercent && <th>النسبة</th>}
+                    <th>المبلغ</th>
+                    {showChargeTax && <th>الضريبة</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {sheetCharges.map((charge, index) => (
+                    <tr key={index}>
+                      <td>{charge.name}</td>
+                      <td>{charge.kind_label}</td>
+                      {showChargePercent && <td>{charge.percent ? `${charge.percent}%` : "—"}</td>}
+                      <td>
+                        {/* المبلغ موقّع؛ عزل الرقم LTR يمنع انتقال «-» إلى آخر الرقم في سطر عربي. */}
+                        <bdi dir="ltr">{charge.amount}</bdi>
+                      </td>
+                      {showChargeTax && (
+                        <td>
+                          <bdi dir="ltr">
+                            {charge.tax_amount}
+                            {charge.tax_rate !== "0" && charge.tax_rate !== "" ? ` (${charge.tax_rate}%)` : ""}
+                          </bdi>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
           {sheetTotals && sheetTotals.length > 0 && (
             <div className="print-totals">
               {sheetTotals.map((t) => (
@@ -431,14 +591,16 @@ export function PrintPreview({
               <span>{document.amount_in_words}</span>
             </div>
           )}
-          <div className="print-foot">
-            <span>توقيع المحاسب: ______________</span>
-            <span>توقيع المدير: ______________</span>
-          </div>
+          {showSignatures && (
+            <div className="print-foot">
+              <span>توقيع المحاسب: ______________</span>
+              <span>توقيع المدير: ______________</span>
+            </div>
+          )}
           <div className="print-page-foot">
-            {sheetCompany || "شركتي"}
-            {sheetBranch ? ` — ${sheetBranch.name}` : ""} — {sheetTitle}
+            {sheetCompany || "شركتي"} — {reportBranch} — {sheetTitle}
           </div>
+          </>)}
         </div>
       </div>
     </div>

@@ -1,8 +1,10 @@
 """ACC-02: عكس الاستحقاق/الاستهلاك حين فترة القيد الأصلي مقفلة.
 
-السياسة: بلا تاريخ صريح يُرحَّل العكس أول يوم في أول فترة مفتوحة
-لاحقة، والتاريخ الصريح يجب أن يكون داخل فترة مفتوحة، وبلا فترة
-مفتوحة لاحقة يُرفض العكس بوضوح وبلا أي قيد.
+السياسة (محدَّثة ١٩ ديسمبر — L-003): بلا تاريخ صريح يُرحَّل العكس
+**بتاريخ يوم العكس الفعلي** — نفس سياسة reverse_journal في المحاسبة —
+لا بتاريخ القيد الأصلي؛ فإن كانت فترة اليوم مقفلة يُرحَّل أول يوم في أول
+فترة مفتوحة تبدأ بعده، وبلا فترة مفتوحة لاحقة يُرفض العكس بوضوح وبلا أي
+قيد. التاريخ الصريح يجب أن يكون داخل فترة مفتوحة.
 """
 
 import datetime
@@ -10,6 +12,7 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.test import TestCase
+from django.utils import timezone
 
 from accounting.models import JournalEntry
 from accounting.services import effective_journal_lines, get_account, seed_default_chart
@@ -45,8 +48,8 @@ class ClosedPeriodReversalTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
         seed_default_chart(self.company)
+        create_fiscal_year(self.company, 2025)
         create_fiscal_year(self.company, 2026)
-        create_fiscal_year(self.company, 2027)
         self.cash = TreasuryAccount.objects.create(
             company=self.company,
             name="الصندوق",
@@ -70,7 +73,7 @@ class ClosedPeriodReversalTests(TestCase):
         ).update(is_closed=True)
         self.assertEqual(updated, 1)
 
-    def _record_accrual(self, record_date=datetime.date(2027, 1, 10), amount=Decimal("12000")):
+    def _record_accrual(self, record_date=datetime.date(2026, 1, 10), amount=Decimal("12000")):
         return record_accrual(
             company=self.company,
             expense_account=self.expense,
@@ -97,16 +100,17 @@ class ClosedPeriodReversalTests(TestCase):
 
     def test_reverse_accrual_in_closed_period_posts_in_first_open_period(self):
         accrual = self._record_accrual()
-        self._close_month(2027, 1)
+        self._close_month(2026, 1)
 
         reversed_accrual = reverse_accrual(accrual.pk)
 
         reversal = JournalEntry.objects.get(reversal_of=accrual.record_journal)
         self.assertEqual(reversed_accrual.status, Accrual.Status.REVERSED)
-        self.assertEqual(reversal.entry_date, datetime.date(2027, 2, 1))
+        # L-003: العكس بتاريخ يوم العكس لا بتاريخ الأصل ولا أول فترة تالية.
+        self.assertEqual(reversal.entry_date, timezone.localdate())
         # أثر يناير المقفل باقٍ كما هو حتى نهاية يناير، والعكس في فبراير.
-        self.assertEqual(gl_balance(self.company, "6000", through=datetime.date(2027, 1, 31)), Decimal("12000"))
-        self.assertEqual(gl_balance(self.company, "2120", through=datetime.date(2027, 1, 31)), Decimal("-12000"))
+        self.assertEqual(gl_balance(self.company, "6000", through=datetime.date(2026, 1, 31)), Decimal("12000"))
+        self.assertEqual(gl_balance(self.company, "2120", through=datetime.date(2026, 1, 31)), Decimal("-12000"))
         self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "2120"), Decimal("0"))
 
@@ -119,20 +123,20 @@ class ClosedPeriodReversalTests(TestCase):
 
         reversal = JournalEntry.objects.get(reversal_of=row.journal_entry)
         self.assertEqual(reversed_row.status, Amortization.Status.REVERSED)
-        self.assertEqual(reversal.entry_date, datetime.date(2026, 12, 1))
+        self.assertEqual(reversal.entry_date, timezone.localdate())
         self.assertEqual(gl_balance(self.company, "6000", through=datetime.date(2026, 11, 30)), Decimal("1000"))
         self.assertEqual(gl_balance(self.company, "1300", through=datetime.date(2026, 11, 30)), Decimal("11000"))
         self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "1300"), Decimal("12000"))
 
     def test_explicit_reversal_date_in_open_period_is_used(self):
-        accrual = self._record_accrual(record_date=datetime.date(2027, 2, 10))
-        self._close_month(2027, 2)
+        accrual = self._record_accrual(record_date=datetime.date(2026, 2, 10))
+        self._close_month(2026, 2)
 
-        reverse_accrual(accrual.pk, reversal_date="2027-03-15")
+        reverse_accrual(accrual.pk, reversal_date="2026-03-15")
 
         reversal = JournalEntry.objects.get(reversal_of=accrual.record_journal)
-        self.assertEqual(reversal.entry_date, datetime.date(2027, 3, 15))
+        self.assertEqual(reversal.entry_date, datetime.date(2026, 3, 15))
 
     def test_explicit_reversal_date_in_closed_period_is_refused(self):
         row = self._record_amortization()
@@ -147,8 +151,8 @@ class ClosedPeriodReversalTests(TestCase):
         self.assertFalse(JournalEntry.objects.filter(reversal_of=row.journal_entry).exists())
 
     def test_no_later_open_period_refuses_clearly_without_posting(self):
-        accrual = self._record_accrual(record_date=datetime.date(2027, 12, 10))
-        self._close_month(2027, 12)
+        accrual = self._record_accrual(record_date=datetime.date(2026, 12, 10))
+        self._close_month(2026, 12)
 
         with self.assertRaisesMessage(ValidationError, "لا توجد فترة مفتوحة لاحقة"):
             reverse_accrual(accrual.pk)
@@ -162,7 +166,7 @@ class ClosedPeriodReversalTests(TestCase):
 class AccrualRecordPeriodCoverageTests(TestCase):
     """AC-01: قاعدة الفترة المفتوحة تحكم تسجيل الاستحقاق وعكسه معًا.
 
-    شركة فتراتها لسنة 2026 فقط: تسجيل استحقاق بتاريخ 2027 مرفوض
+    شركة فتراتها لسنة 2026 فقط: تسجيل استحقاق بتاريخ 2025 مرفوض
     بوضوح بدل أن يُنشأ استحقاق يتعذّر عكسه، والتسجيل داخل فترة
     مفتوحة يُعكس عادةً بتاريخ قيده.
     """
@@ -179,13 +183,14 @@ class AccrualRecordPeriodCoverageTests(TestCase):
             expense_account=self.expense,
             amount=Decimal("12000"),
             description="إيجار",
-            due_date=datetime.date(2027, 1, 31),
+            due_date=record_date + datetime.timedelta(days=20),
             record_date=record_date,
         )
 
     def test_record_outside_any_open_period_is_refused(self):
+        # تاريخ سابق لسنة الفترات (2026) وبعيد عن المستقبل: الرفض بسبب الفترة وحدها.
         with self.assertRaisesMessage(ValidationError, "خارج فترة محاسبية مفتوحة"):
-            self._record(datetime.date(2027, 1, 1))
+            self._record(datetime.date(2025, 6, 1))
 
         self.assertFalse(Accrual.objects.filter(company=self.company).exists())
         self.assertFalse(JournalEntry.objects.filter(company=self.company, source_type="accrual").exists())
@@ -197,7 +202,8 @@ class AccrualRecordPeriodCoverageTests(TestCase):
 
         reversal = JournalEntry.objects.get(reversal_of=accrual.record_journal)
         self.assertEqual(reversed_accrual.status, Accrual.Status.REVERSED)
-        self.assertEqual(reversal.entry_date, datetime.date(2026, 12, 5))
+        # L-003: يوم العكس الفعلي، لا تاريخ القيد الأصلي.
+        self.assertEqual(reversal.entry_date, timezone.localdate())
         self.assertEqual(gl_balance(self.company, "6000"), Decimal("0"))
         self.assertEqual(gl_balance(self.company, "2120"), Decimal("0"))
 
@@ -271,8 +277,8 @@ class TreasuryReversalDateTests(TestCase):
 
         payment.refresh_from_db()
         counter = payment.reversal_transaction
-        self.assertEqual(counter.transaction_date, datetime.date(2026, 3, 5))
-        self.assertEqual(counter.journal_entry.entry_date, datetime.date(2026, 3, 5))
+        self.assertEqual(counter.transaction_date, timezone.localdate())
+        self.assertEqual(counter.journal_entry.entry_date, timezone.localdate())
 
     def test_payment_reversal_in_closed_period_posts_in_first_open_period(self):
         payment = self._paid_accrual()
@@ -282,8 +288,8 @@ class TreasuryReversalDateTests(TestCase):
 
         payment.refresh_from_db()
         counter = payment.reversal_transaction
-        self.assertEqual(counter.transaction_date, datetime.date(2026, 4, 1))
-        self.assertEqual(counter.journal_entry.entry_date, datetime.date(2026, 4, 1))
+        self.assertEqual(counter.transaction_date, timezone.localdate())
+        self.assertEqual(counter.journal_entry.entry_date, timezone.localdate())
 
     def test_prepayment_reversal_uses_original_record_date_in_open_period(self):
         prep = self._prepayment()
@@ -294,7 +300,7 @@ class TreasuryReversalDateTests(TestCase):
             company=self.company, kind=TreasuryTransaction.Kind.RECEIPT
         ).exclude(pk=self.funding.pk)
         self.assertEqual(counter.count(), 1)
-        self.assertEqual(counter.get().transaction_date, datetime.date(2026, 3, 1))
+        self.assertEqual(counter.get().transaction_date, timezone.localdate())
 
     def test_prepayment_reversal_in_closed_period_posts_in_first_open_period(self):
         prep = self._prepayment()
@@ -306,4 +312,4 @@ class TreasuryReversalDateTests(TestCase):
             company=self.company, kind=TreasuryTransaction.Kind.RECEIPT
         ).exclude(pk=self.funding.pk)
         self.assertEqual(counter.count(), 1)
-        self.assertEqual(counter.get().transaction_date, datetime.date(2026, 4, 1))
+        self.assertEqual(counter.get().transaction_date, timezone.localdate())

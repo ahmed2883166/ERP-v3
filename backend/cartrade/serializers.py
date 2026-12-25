@@ -4,7 +4,15 @@ from core.serializers import CompanyScopedRelatedFieldsMixin
 from partners.models import Customer, Supplier
 from tax.models import TaxCode
 from treasury.models import TreasuryAccount
-from .models import Vehicle, VehicleExpense, VehicleReservation
+from retail.models import SalesInvoice
+from .models import (
+    Vehicle,
+    VehicleExpense,
+    VehicleInstallment,
+    VehicleInstallmentPlan,
+    VehicleReservation,
+    VehicleTradeIn,
+)
 
 
 def vehicle_label(vehicle):
@@ -191,3 +199,150 @@ class ConvertReservationSerializer(serializers.Serializer):
     )
     tax_code = serializers.PrimaryKeyRelatedField(queryset=TaxCode.objects.all(), required=False, allow_null=True)
     tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
+
+
+class WriteOffSerializer(serializers.Serializer):
+    """شطب عربية تالفة: السبب إلزامي والتاريخ افتراضيًا اليوم."""
+
+    reason = serializers.CharField()
+    write_off_date = serializers.DateField(required=False)
+
+
+class ReverseWriteOffSerializer(serializers.Serializer):
+    """عكس شطب عربية تالفة: سبب مكتوب إلزامي (تدقيق العكس)."""
+
+    reason = serializers.CharField()
+
+
+class VehicleInstallmentPlanSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """جدول أقساط عربية (بند ٥٣) — للعرض والقراءة، والإنشاء عبر الخدمة."""
+
+    invoice_number = serializers.CharField(source="invoice.number", read_only=True)
+    invoice_total = serializers.DecimalField(source="invoice.total", max_digits=18, decimal_places=2, read_only=True)
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    vehicle_label = serializers.SerializerMethodField()
+    total_amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    paid_amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    remaining_amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    paid_count = serializers.SerializerMethodField()
+    next_due_date = serializers.SerializerMethodField()
+
+    def get_vehicle_label(self, obj):
+        return vehicle_label(obj.vehicle)
+
+    def get_paid_count(self, obj):
+        return obj.installments.filter(status="PAID").count()
+
+    def get_next_due_date(self, obj):
+        row = obj.installments.exclude(status="PAID").order_by("sequence").first()
+        return row.due_date.isoformat() if row else None
+
+    class Meta:
+        model = VehicleInstallmentPlan
+        fields = "__all__"
+        read_only_fields = ["id", "company", "branch", "number", "created_by", "created_at", "updated_at"]
+
+
+class VehicleInstallmentSerializer(serializers.ModelSerializer):
+    plan_number = serializers.CharField(source="plan.display_number", read_only=True)
+    invoice_number = serializers.CharField(source="plan.invoice.number", read_only=True)
+    customer_id = serializers.IntegerField(source="plan.customer_id", read_only=True)
+    customer_name = serializers.CharField(source="plan.customer.name", read_only=True)
+    paid_amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    remaining_amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    days_late = serializers.SerializerMethodField()
+
+    def get_days_late(self, obj):
+        from core.clock import today as clock_today
+
+        return obj.days_late(clock_today())
+
+    class Meta:
+        model = VehicleInstallment
+        fields = [
+            "id",
+            "plan",
+            "plan_number",
+            "invoice_number",
+            "customer_id",
+            "customer_name",
+            "sequence",
+            "due_date",
+            "principal_amount",
+            "interest_amount",
+            "amount",
+            "paid_principal",
+            "paid_interest",
+            "paid_amount",
+            "remaining_amount",
+            "paid_at",
+            "status",
+            "days_late",
+        ]
+        read_only_fields = fields
+
+
+class CreateInstallmentPlanSerializer(serializers.Serializer):
+    """مدخلات بناء جدول الأقساط على فاتورة بيع مرحّلة."""
+
+    invoice = serializers.PrimaryKeyRelatedField(queryset=SalesInvoice.objects.all())
+    installments_count = serializers.IntegerField(min_value=1, max_value=120)
+    first_due_date = serializers.DateField()
+    down_payment = serializers.DecimalField(max_digits=18, decimal_places=2, required=False, default=0)
+    finance_charge = serializers.DecimalField(max_digits=18, decimal_places=2, required=False, default=0)
+    interest_rate = serializers.DecimalField(max_digits=7, decimal_places=4, required=False, default=0)
+    interest_method = serializers.ChoiceField(choices=["NONE", "FLAT", "DECLINING"], required=False, default="NONE")
+    frequency_months = serializers.IntegerField(min_value=1, max_value=12, required=False, default=1)
+    vehicle = serializers.PrimaryKeyRelatedField(queryset=Vehicle.objects.all(), required=False, allow_null=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class PayInstallmentSerializer(serializers.Serializer):
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    payment_date = serializers.DateField()
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, required=False, allow_null=True)
+
+
+class VehicleTradeInSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """مبادلة عربية (بند ٥٤)."""
+
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    old_vehicle_chassis = serializers.CharField(source="old_vehicle.chassis_number", read_only=True)
+    old_vehicle_label = serializers.SerializerMethodField()
+    new_vehicle_chassis = serializers.SerializerMethodField()
+    sale_invoice_number = serializers.CharField(source="sale_invoice.number", read_only=True)
+    purchase_invoice_number = serializers.CharField(source="purchase_invoice.number", read_only=True)
+    net_applied = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    negative_equity = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+    appraisal_variance = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
+
+    def get_old_vehicle_label(self, obj):
+        return vehicle_label(obj.old_vehicle)
+
+    def get_new_vehicle_chassis(self, obj):
+        return obj.new_vehicle.chassis_number if obj.new_vehicle_id else ""
+
+    class Meta:
+        model = VehicleTradeIn
+        fields = "__all__"
+
+
+class CreateTradeInSerializer(serializers.Serializer):
+    sale_invoice = serializers.PrimaryKeyRelatedField(queryset=SalesInvoice.objects.all())
+    old_vehicle = serializers.PrimaryKeyRelatedField(queryset=Vehicle.objects.all())
+    appraised_value = serializers.DecimalField(max_digits=18, decimal_places=2)
+    trade_in_value = serializers.DecimalField(max_digits=18, decimal_places=2)
+    appraisal_date = serializers.DateField()
+    appraiser = serializers.CharField(required=False, allow_blank=True)
+    appraisal_notes = serializers.CharField(required=False, allow_blank=True)
+    lien_amount = serializers.DecimalField(max_digits=18, decimal_places=2, required=False, default=0)
+    lien_holder = serializers.CharField(required=False, allow_blank=True)
+    treasury_account = serializers.PrimaryKeyRelatedField(
+        queryset=TreasuryAccount.objects.all(), required=False, allow_null=True
+    )
+    notes = serializers.CharField(required=False, allow_blank=True)
+    allow_above_appraisal = serializers.BooleanField(required=False, default=False)
+
+
+class ReverseTradeInSerializer(serializers.Serializer):
+    reason = serializers.CharField(required=False, allow_blank=True)

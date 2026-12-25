@@ -29,6 +29,15 @@ class TreasuryAccount(models.Model):
         related_name="treasury_accounts",
     )
     opening_balance = models.DecimalField("الرصيد الافتتاحي", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # الرصيد الافتتاحي بالعملة الأجنبية وسعر صرفه (بند ٤٩): بلا هذين
+    # الحقلين كان الافتتاحي يُرحَّل كأنه عملة الشركة ويخرج من إعادة
+    # التقييم، فيبقى فرق العملة عليه بلا حساب أبدًا.
+    opening_amount_fc = models.DecimalField(
+        "الرصيد الافتتاحي بالعملة الأجنبية", max_digits=15, decimal_places=2, null=True, blank=True
+    )
+    opening_rate = models.DecimalField(
+        "سعر صرف الرصيد الافتتاحي", max_digits=14, decimal_places=6, null=True, blank=True
+    )
     current_balance = models.DecimalField("الرصيد الحالي", max_digits=15, decimal_places=2, default=Decimal("0"))
     # عملة الحساب: فارغة = عملة الشركة الأساسية. الرصيد الحالي
     # بالعملة الأساسية دائمًا؛ العملة للعرض ولإعادة التقييم.
@@ -236,6 +245,13 @@ class TreasuryFxTransaction(models.Model):
         verbose_name="الحساب المقابل",
         related_name="treasury_fx_transactions",
     )
+    # ب-2: القيمة الدفترية (بالأساسية) للذمة التي يُقفلها القبض — بلا
+    # ربط شريك على المستند هي الطريقة الصريحة لقياس فرق العملة المحقق
+    # عند القبض: المقابل يُقفل بها والفرق عن الأساسي ربح/خسارة محققة.
+    # فارغة = قبض عادي بلا ذمة مقفلة (المقابل بالمبلغ الأساسي كما كان).
+    counterpart_book_amount = models.DecimalField(
+        "القيمة الدفترية للطرف المقابل", max_digits=15, decimal_places=2, null=True, blank=True
+    )
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     treasury_transaction = models.OneToOneField(
         TreasuryTransaction,
@@ -302,11 +318,31 @@ class TreasuryTransfer(models.Model):
         verbose_name="إلى حساب",
         related_name="transfers_in",
     )
+    # المبلغ بعملة الشركة الخارج من حساب المصدر (قيمة دفتره عند المصدر
+    # الأجنبي). هو ما يتحرك به رصيد المرسِل في الدليل والخزينة.
     amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
     # تحويل بين حسابين بعملة أجنبية: المبلغ الأجنبي وسعر الصرف إلزاميان،
     # فالمبلغ الأساسي وحده لا يمكن تقييمه بعدها بسعر الإقفال (IAS 21).
+    # يُبقى للتوافق مع المستندات القديمة؛ الجديد يُكتب في from_amount/to_amount.
     amount_fc = models.DecimalField("المبلغ الأجنبي", max_digits=15, decimal_places=2, null=True, blank=True)
+    # سعر الصرف المستخدم: بعملة الشركة لكل وحدة من الطرف الأجنبي (الوجهة إن
+    # كانت أجنبية، وإلا المصدر). الصفر والسالب مرفوضان.
     exchange_rate = models.DecimalField("سعر الصرف", max_digits=18, decimal_places=6, null=True, blank=True)
+    # بند ٥٠ — تحويل بين عملتين مختلفتين: كل طرف بمبلغه بعملته هو، فلا
+    # يختلط رصيدان ولا يُخمَّن مبلغ الطرف الثاني من الأول.
+    from_amount = models.DecimalField(
+        "المبلغ من الحساب المصدر بعملته", max_digits=15, decimal_places=2, null=True, blank=True
+    )
+    to_amount = models.DecimalField(
+        "المبلغ المستلم بعملة الحساب الوجهة", max_digits=15, decimal_places=2, null=True, blank=True
+    )
+    # قيمة الطرف المستلم بعملة الشركة بسعر التحويل المستخدم — الطرف المدين
+    # في القيد. تختلف عن amount عند اختلاف العملتين، والفرق بينهما فرق
+    # عملة محقق (fx_difference) يُقيَّد على حساب فروق العملة لا إيرادًا ولا مصروفًا تشغيليًا.
+    to_base_amount = models.DecimalField(
+        "قيمة المبلغ المستلم بعملة الشركة", max_digits=15, decimal_places=2, null=True, blank=True
+    )
+    fx_difference = models.DecimalField("فرق العملة المحقق", max_digits=15, decimal_places=2, default=Decimal("0"))
     transfer_date = models.DateField("التاريخ")
     description = models.CharField("البيان", max_length=500, blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)
@@ -389,3 +425,109 @@ class TreasuryFxRevaluationAdjustment(models.Model):
 
     def __str__(self):
         return f"{self.treasury_account.name}: {self.amount}"
+
+
+class TreasuryDailyClosing(models.Model):
+    """إقفال يوم خزينة واحدة: عدّ فعلي مقابل الدفاتر، والفرق يُرحَّل.
+
+    الإقفال يقفل **اليوم** لا العدّ وحده: بعده لا تُقبل حركة على هذه
+    الخزينة بتاريخه أو أقدم إلا بعكس الإقفال نفسه. المتوقع محسوب من
+    الأستاذ (افتتاحي + حركات اليوم) ومطابَق برصيد الحساب في نهاية اليوم،
+    وأي أثر مباشر على الحساب يظهر في «تسويات أخرى» بدل أن يُخفى.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مقفول"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="treasury_daily_closings",
+    )
+    treasury_account = models.ForeignKey(
+        TreasuryAccount,
+        on_delete=models.PROTECT,
+        verbose_name="حساب الخزينة",
+        related_name="daily_closings",
+    )
+    # فرع الخزينة وقت الإقفال: عزل قوائم الإقفالات كبقية مستندات الخزينة.
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="treasury_daily_closings",
+    )
+    closing_date = models.DateField("تاريخ الإقفال")
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    # لقطة اليوم كما كانت في الدفاتر لحظة الإقفال — لا تُعاد حسابها لاحقًا،
+    # فالإقفال شهادة على أرقام لا على استعلام متغيّر.
+    opening_balance = models.DecimalField("الرصيد الافتتاحي", max_digits=15, decimal_places=2, default=Decimal("0"))
+    receipts_total = models.DecimalField("إجمالي القبض", max_digits=15, decimal_places=2, default=Decimal("0"))
+    payments_total = models.DecimalField("إجمالي الصرف", max_digits=15, decimal_places=2, default=Decimal("0"))
+    transfers_in_total = models.DecimalField("تحويلات واردة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    transfers_out_total = models.DecimalField("تحويلات صادرة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    fx_adjustments_total = models.DecimalField(
+        "فروق إعادة تقييم العملة", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    other_adjustments = models.DecimalField(
+        "تسويات أخرى على الحساب", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    expected_balance = models.DecimalField("الرصيد المتوقع", max_digits=15, decimal_places=2, default=Decimal("0"))
+    counted_balance = models.DecimalField("المبلغ المعدود", max_digits=15, decimal_places=2, default=Decimal("0"))
+    difference = models.DecimalField("الفرق", max_digits=15, decimal_places=2, default=Decimal("0"))
+    # سبب الفرق إجباري حين يوجد فرق (يفرضه الخدمة، لا قاعدة البيانات:
+    # الإقفال بلا فرق لا سبب له أصلًا).
+    difference_reason = models.CharField("سبب الفرق", max_length=500, blank=True)
+    notes = models.CharField("ملاحظات", max_length=500, blank=True)
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد فرق الإقفال",
+        related_name="treasury_daily_closing",
+    )
+    reversal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس الإقفال",
+        related_name="treasury_daily_closing_reversal",
+    )
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
+    reversal_reason = models.CharField("سبب العكس", max_length=500, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إقفال يومي لخزينة"
+        verbose_name_plural = "الإقفالات اليومية للخزائن"
+        ordering = ["-closing_date", "-id"]
+        indexes = [models.Index(fields=["company", "treasury_account", "closing_date"])]
+        constraints = [
+            # يوم واحد مقفول لكل خزينة؛ المعكوس يبقى في السجل للأثر
+            # ولا يمنع إقفالًا جديدًا لنفس اليوم.
+            models.UniqueConstraint(
+                fields=["treasury_account", "closing_date"],
+                condition=models.Q(status="POSTED"),
+                name="uniq_treasury_daily_closing_posted_day",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(counted_balance__gte=0),
+                name="ck_treasury_daily_closing_counted_non_negative",
+            ),
+        ]
+
+    def __str__(self):
+        return f"إقفال {self.treasury_account.name} — {self.closing_date} ({self.get_status_display()})"

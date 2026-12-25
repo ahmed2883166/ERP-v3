@@ -14,7 +14,9 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader,
+  DataTable,
+} from "../../components/ui";
 import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY, todayISO } from "../../dates";
@@ -294,99 +296,109 @@ export default function TaxSettingsPage() {
                   </label>
                 </div>
 
-                <div className="table-wrap" style={{ marginTop: "1rem", maxHeight: "none" }}>
-                  <table className="table" style={{ tableLayout: "fixed" }}>
-                    <colgroup>
-                      <col style={{ width: "34%" }} />
-                      <col style={{ width: "30%" }} />
-                      <col style={{ width: "18%" }} />
-                      <col style={{ width: "18%" }} />
-                    </colgroup>
-                    <thead>
-                      <tr>
-                        <th>المجموعة</th>
-                        <th className="num">حتى (سنوي)</th>
-                        <th className="num">النسبة %</th>
-                        <th></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {form.groups.map((group, groupIndex) =>
-                        group.brackets.map((bracket, bracketIndex) => (
-                          <tr key={`${groupIndex}-${bracketIndex}`}>
-                            <td>
-                              {bracketIndex === 0 && (
-                                <>
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  min="0"
-                                  placeholder="بلا حد"
-                                  value={group.income_max}
-                                  onChange={(event) => setGroup(groupIndex, { income_max: event.target.value })}
-                                  title="تنطبق المجموعة حتى هذا الدخل السنوي (فارغ = بلا حد)"
-                                />
-                                {form.groups.length > 1 && (
-                                  <Button
-                                    variant="outline-secondary"
-                                    size="sm"
-                                    type="button"
-                                    onClick={() =>
-                                      setForm((previous) => ({
-                                        ...previous,
-                                        groups: previous.groups.filter((_, position) => position !== groupIndex),
-                                      }))
-                                    }
-                                  >
-                                    حذف المجموعة
-                                  </Button>
-                                )}
-                                </>
-                              )}
-                            </td>
-                            <td>
+                <div style={{ marginTop: "1rem" }}>
+                  <DataTable
+                    searchable={false}
+                    columns={[
+                      {
+                        key: "c1",
+                        header: "المجموعة",
+                        width: "34%",
+                        render: (row) =>
+                          row.bracketIndex === 0 && (
+                            <>
                               <input
                                 type="number"
                                 step="0.01"
                                 min="0"
-                                placeholder="بلا حد (مفتوحة)"
-                                value={bracket.up_to}
-                                onChange={(event) =>
-                                  setBracket(groupIndex, bracketIndex, { up_to: event.target.value })
-                                }
+                                placeholder="بلا حد"
+                                value={row.group.income_max}
+                                onChange={(event) => setGroup(row.groupIndex, { income_max: event.target.value })}
+                                title="تنطبق المجموعة حتى هذا الدخل السنوي (فارغ = بلا حد)"
                               />
-                            </td>
-                            <td>
-                              <input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                max="100"
-                                value={bracket.rate}
-                                onChange={(event) => setBracket(groupIndex, bracketIndex, { rate: event.target.value })}
-                              />
-                            </td>
-                            <td>
-                              {group.brackets.length > 1 && (
+                              {form.groups.length > 1 && (
                                 <Button
                                   variant="outline-secondary"
                                   size="sm"
                                   type="button"
                                   onClick={() =>
-                                    setGroup(groupIndex, {
-                                      brackets: group.brackets.filter((_, position) => position !== bracketIndex),
-                                    })
+                                    setForm((previous) => ({
+                                      ...previous,
+                                      groups: previous.groups.filter((_, position) => position !== row.groupIndex),
+                                    }))
                                   }
                                 >
-                                  حذف
+                                  حذف المجموعة
                                 </Button>
                               )}
-                            </td>
-                          </tr>
-                        )),
-                      )}
-                    </tbody>
-                  </table>
+                            </>
+                          ),
+                      },
+                      {
+                        key: "c2",
+                        header: "حتى (سنوي)",
+                        numeric: true,
+                        width: "30%",
+                        render: (row) => (
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            placeholder="بلا حد (مفتوحة)"
+                            value={row.bracket.up_to}
+                            onChange={(event) => setBracket(row.groupIndex, row.bracketIndex, { up_to: event.target.value })}
+                          />
+                        ),
+                      },
+                      {
+                        key: "c3",
+                        header: "النسبة %",
+                        numeric: true,
+                        width: "18%",
+                        render: (row) => (
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            max="100"
+                            value={row.bracket.rate}
+                            onChange={(event) => setBracket(row.groupIndex, row.bracketIndex, { rate: event.target.value })}
+                          />
+                        ),
+                      },
+                      {
+                        key: "actions",
+                        header: "",
+                        width: "18%",
+                        render: (row) =>
+                          row.group.brackets.length > 1 && (
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              onClick={() =>
+                                setGroup(row.groupIndex, {
+                                  brackets: row.group.brackets.filter((_, position) => position !== row.bracketIndex),
+                                })
+                              }
+                            >
+                              حذف
+                            </Button>
+                          ),
+                      },
+                    ]}
+                    rows={form.groups.flatMap((group, groupIndex) =>
+                      group.brackets.map((bracket, bracketIndex) => ({
+                        key: `${groupIndex}-${bracketIndex}`,
+                        group,
+                        groupIndex,
+                        bracket,
+                        bracketIndex,
+                      })),
+                    )}
+                    rowKey={(row) => row.key}
+                    tableClassName="table--mobile-cards"
+                  />
                 </div>
 
                 <div className="form-actions">
@@ -441,33 +453,23 @@ export default function TaxSettingsPage() {
 
           {mode === "view" && current && (
             <Card title="شرائح الإصدار الساري">
-              <div className="table-wrap" style={{ maxHeight: "none" }}>
-                <table className="table" style={{ tableLayout: "fixed" }}>
-                  <colgroup>
-                    <col style={{ width: "30%" }} />
-                    <col style={{ width: "45%" }} />
-                    <col style={{ width: "25%" }} />
-                  </colgroup>
-                  <thead>
-                    <tr>
-                      <th>المجموعة</th>
-                      <th className="num">حتى (سنوي)</th>
-                      <th className="num">النسبة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {current.bracket_groups.map((group, groupIndex) =>
-                      group.brackets.map((bracket, bracketIndex) => (
-                        <tr key={`${groupIndex}-${bracketIndex}`}>
-                          <td className="num">{group.income_max ? fmtMoney(group.income_max) : "أعلى من الكل"}</td>
-                          <td className="num">{bracket.up_to ? fmtMoney(bracket.up_to) : "بلا حد"}</td>
-                          <td className="num">{bracket.rate}%</td>
-                        </tr>
-                      )),
-                    )}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                columns={[
+                  { key: "c1", header: "المجموعة", numeric: true, width: "30%", render: (r) => (r.incomeMax ? fmtMoney(r.incomeMax) : "أعلى من الكل") },
+                  { key: "c2", header: "حتى (سنوي)", numeric: true, width: "45%", render: (r) => (r.upTo ? fmtMoney(r.upTo) : "بلا حد") },
+                  { key: "c3", header: "النسبة", numeric: true, width: "25%", render: (r) => `${r.rate}%` },
+                ]}
+                rows={current.bracket_groups.flatMap((group, groupIndex) =>
+                  group.brackets.map((bracket, bracketIndex) => ({
+                    key: `${groupIndex}-${bracketIndex}`,
+                    incomeMax: group.income_max,
+                    upTo: bracket.up_to,
+                    rate: bracket.rate,
+                  })),
+                )}
+                rowKey={(r) => r.key}
+                tableClassName="table--mobile-cards"
+              />
               <p className="muted small">
                 عمود «المجموعة» هو حد الدخل السنوي التي تنطبق عليه المجموعة: كل مجموعة تحذف الشريحة الدنيا
                 تدريجيًا مع ارتفاع الدخل (قاعدة الـ600 ألف في مصر). المجموعة المنطبقة تُختار على الخادم.
@@ -476,30 +478,25 @@ export default function TaxSettingsPage() {
           )}
 
           <Card title="الربط ببند الاستقطاع">
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>البند</th>
-                    <th>طريقة الاحتساب</th>
-                    <th>يقرأ من</th>
-                    <th>الحالة</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(settings?.components ?? []).map((component) => (
-                    <tr key={component.id}>
-                      <td>
-                        {component.code} — {component.name_ar}
-                      </td>
-                      <td>ضريبة شرائح حسب القواعد</td>
-                      <td>الإصدار الساري في تاريخ الدورة</td>
-                      <td>{component.is_active ? "نشط" : "موقوف"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "البند",
+                  render: (component) => <>{component.code} — {component.name_ar}</>,
+                },
+                { key: "c2", header: "طريقة الاحتساب", render: () => "ضريبة شرائح حسب القواعد" },
+                { key: "c3", header: "يقرأ من", render: () => "الإصدار الساري في تاريخ الدورة" },
+                {
+                  key: "c4",
+                  header: "الحالة",
+                  render: (component) => component.is_active ? "نشط" : "موقوف",
+                },
+              ]}
+              rows={settings?.components ?? []}
+              rowKey={(component) => component.id}
+  tableClassName="table--mobile-cards"
+/>
             <p className="muted small">
               الضريبة تُحسب على الوعاء السنوي (الأجر الشهري الخاضع بعد التأمينات × 12 − الإعفاء)، ثم تُقسم على
               12. ومكافأة خاضعة للضريبة تُحسب فرقًا سنويًا في شهر صرفها.
@@ -531,31 +528,23 @@ export default function TaxSettingsPage() {
               </Button>
             </div>
             {preview && (
-              <div className="table-wrap" style={{ marginTop: "0.75rem" }}>
-                <table className="table">
-                  <tbody>
-                    <tr>
-                      <th>الراتب الأساسي</th>
-                      <td className="num">{fmtMoney(preview.basic_salary)}</td>
-                    </tr>
-                    <tr>
-                      <th>حصة الموظف في التأمينات</th>
-                      <td className="num">{fmtMoney(preview.insurance_share)}</td>
-                    </tr>
-                    <tr>
-                      <th>الوعاء الشهري الخاضع</th>
-                      <td className="num">{fmtMoney(preview.monthly_taxable)}</td>
-                    </tr>
-                    <tr>
-                      <th>الوعاء السنوي بعد الإعفاء</th>
-                      <td className="num">{fmtMoney(preview.annual_taxable)}</td>
-                    </tr>
-                    <tr>
-                      <th>الضريبة الشهرية</th>
-                      <td className="num">{fmtMoney(preview.monthly_tax)}</td>
-                    </tr>
-                  </tbody>
-                </table>
+              <div style={{ marginTop: "0.75rem" }}>
+                <DataTable
+                  searchable={false}
+                  columns={[
+                    { key: "c1", header: "البند", text: true, render: (row) => row.label },
+                    { key: "c2", header: "القيمة", numeric: true, render: (row) => row.value },
+                  ]}
+                  rows={[
+                    { label: "الراتب الأساسي", value: fmtMoney(preview.basic_salary) },
+                    { label: "حصة الموظف في التأمينات", value: fmtMoney(preview.insurance_share) },
+                    { label: "الوعاء الشهري الخاضع", value: fmtMoney(preview.monthly_taxable) },
+                    { label: "الوعاء السنوي بعد الإعفاء", value: fmtMoney(preview.annual_taxable) },
+                    { label: "الضريبة الشهرية", value: fmtMoney(preview.monthly_tax) },
+                  ]}
+                  rowKey={(row) => row.label}
+                  tableClassName="table--mobile-cards"
+                />
               </div>
             )}
           </Card>

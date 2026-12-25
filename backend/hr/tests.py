@@ -5,6 +5,7 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase, override_settings
+
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry
@@ -26,6 +27,22 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 JAN_2027 = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
+
+
+def link_leave_provision_accounts(company, liability="2120", expense="6200"):
+    """ربط حسابي مخصص الإجازات للاختبارات — الإنتاج يربطهما من الشاشة.
+
+    البرنامج لا يُنشئ الحسابين ولا يفترض كودهما؛ تستات المخصص تربطهما
+    بحسابين قائمين في الدليل الافتراضي حتى تبقى اختباراتها عن منطق
+    المخصص نفسه لا عن الربط.
+    """
+    from accounting.models import AccountingSettings
+
+    settings_row, _ = AccountingSettings.objects.get_or_create(company=company)
+    settings_row.leave_provision_account = get_account(company, liability)
+    settings_row.leave_provision_expense_account = get_account(company, expense)
+    settings_row.save(update_fields=["leave_provision_account", "leave_provision_expense_account"])
+    return settings_row
 
 
 def make_company(country="EG", currency="EGP", username="admin"):
@@ -62,7 +79,43 @@ def make_user(company, branch, username, role_name, roles):
     return user
 
 
+# ساعة الاختبارات: اليوم الحقيقي أو نهاية 2027 — أيهما أبعد.
+# تواريخ بيانات HR المثبتة كلها 2027، وحارس «لا مستند مالي بتاريخ لم يأت
+# بعد» يرفض أي حركة خزينة/سند في المستقبل، فالساعة الحقيقية اليوم تجعل
+# بيانات التستات نفسها مستقبلية. الربط بـmax يعني: لا تعود للخلف أبدًا
+# (فلا تنفجر القنبلة بعد 2027 كما كانت قبل 2027)، وتتبع اليوم بعده.
+# ساعة HR ثابتة لا تتحرك مع الوقت. الربط بـmax(اليوم، …) كان يجعل كل
+# تاريخ «مستقبلي» مكتوب بإيد يصبح ماضيًا بعد سنتين فتنقلب تستات الزيادات.
+HR_TEST_TODAY = datetime.date(2027, 12, 31)
+
+
+def future_month_start(months=1):
+    """أول شهر بعد HR_TEST_TODAY بـ`months` — مشتق من الثابت، لا مكتوب بإيد."""
+    year = HR_TEST_TODAY.year + (HR_TEST_TODAY.month - 1 + months) // 12
+    month = (HR_TEST_TODAY.month - 1 + months) % 12 + 1
+    return datetime.date(year, month, 1)
+
+
+def future_month_end(months=1):
+    """آخر يوم في الشهر المشتق من HR_TEST_TODAY."""
+    start = future_month_start(months)
+    year = start.year + (start.month == 12)
+    month = start.month % 12 + 1
+    return datetime.date(year, month, 1) - datetime.timedelta(days=1)
+
+
+# التواريخ المستقبلية المستخدمة في تستات HR — كلها مشتقة من الثابت.
+FUTURE_START = future_month_start(1)  # 2028-01-01
+FUTURE_END = future_month_end(1)  # 2028-01-31
+FUTURE_START_2 = future_month_start(2)  # 2028-02-01
+FUTURE_START_3 = future_month_start(3)  # 2028-03-01
+FUTURE_LATER = future_month_start(6)  # 2028-06-01
+
+
+@override_settings(TEST_TODAY=HR_TEST_TODAY)
 class HrTestBase(TestCase):
+    """ساعة ثابتة داخل الاختبارات، مش مستقبلية أبدًا بعد نهاية بياناتها."""
+
     @classmethod
     def setUpTestData(cls):
         cls.company, cls.branch, cls.user, cls.roles = make_company()
@@ -77,6 +130,7 @@ class HrTestBase(TestCase):
             account=get_account(cls.company, "1000"),
         )
         cls.ruleset = PayrollRuleSet.objects.get(company=cls.company)
+        link_leave_provision_accounts(cls.company)
 
     def setUp(self):
         self.client = APIClient()
@@ -104,7 +158,9 @@ class HrTestBase(TestCase):
             treasury_account=self.cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal(amount),
-            transaction_date=datetime.date(2027, 1, 1),
+            # تاريخ ماضٍ دائمًا: حركة خزينة بتاريخ مستقبلي مرفوضة مركزيًا،
+            # وتمويل الصندوق ليس حدثًا مجدولًا.
+            transaction_date=datetime.date(2026, 12, 1),
             description="تمويل الصندوق",
         )
 
@@ -201,7 +257,7 @@ class EmployeeApiTests(HrTestBase):
             f"/api/hr/employees/{employee.pk}/change_salary/",
             {
                 "new_salary": "35000",
-                "effective_date": "2027-01-01",
+                "effective_date": str(FUTURE_LATER),
                 "change_type": "raise",
                 "reason": "زيادة سنوية",
             },
@@ -214,7 +270,7 @@ class EmployeeApiTests(HrTestBase):
         # زيادة بسريان مستقبلي تبقى في السجل ولا تغيّر راتب البطاقة اليوم
         # (مراجعة 14/12): البطاقة تعكس الراتب الساري، والاحتساب يقرأ التاريخية.
         self.assertEqual(employee.basic_salary, Decimal("30000"))
-        self.assertEqual(salary_for_date(employee, datetime.date(2027, 1, 1)), Decimal("35000.00"))
+        self.assertEqual(salary_for_date(employee, FUTURE_LATER), Decimal("35000.00"))
 
     def test_sa_tax_component_rejected(self):
         company, branch, admin, roles = make_company(country="SA", currency="SAR", username="admin-sa")
@@ -458,7 +514,9 @@ class PayrollCycleTests(HrTestBase):
         self.assertEqual(resp.data["installments_created"], 12)
         loan = EmployeeLoan.objects.get(pk=loan_id)
         self.assertEqual(loan.outstanding_balance, Decimal("12000"))
-        cycle_id = self._cycle()
+        # M-050: أول قسط يستحق بعد شهر من الصرف (2027-02-01)، فلا قسط في دورة
+        # يناير. القسط يُخصم في الدورة اللي تاريخ استحقاقه جواها — فبراير.
+        cycle_id = self._cycle(period=(datetime.date(2027, 2, 1), datetime.date(2027, 2, 28)), payment="2027-03-05")
         resp = self.client.post(
             f"/api/hr/payroll-cycles/{cycle_id}/calculate/",
             {},

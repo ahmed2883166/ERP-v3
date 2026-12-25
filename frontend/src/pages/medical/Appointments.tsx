@@ -6,7 +6,9 @@ import {
   type MedicalAppointment,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { fmtDateTimeDMY } from "../../dates";
 import {
@@ -243,63 +245,54 @@ export default function AppointmentsPage() {
         ) : (appointments.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مواعيد بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>المريض</th>
-                  <th>الطبيب</th>
-                  <th>الموعد</th>
-                  <th>المدة</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(appointments.data ?? []).map((a) => (
-                  <tr key={a.id}>
-                    <td>{a.patient_name ?? `#${a.patient}`}</td>
-                    <td>{a.doctor_name ?? `#${a.doctor}`}</td>
-                    <td>{fmtDateTime(a.appointment_date)}</td>
-                    <td>{a.duration_minutes} دقيقة</td>
-                    <td><StatusPill status={a.status} labels={APPOINTMENT_STATUS_AR} /></td>
-                    <td>
-                      {(a.status === "BOOKED" || a.status === "CONFIRMED") && (
-                        <Link className="btn btn-sm btn-outline-primary" to={`/medical/visits?appointment=${a.id}`}>
-                          إنشاء زيارة
-                        </Link>
-                      )}{" "}
-                      {canEdit && a.status === "BOOKED" && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => void doAction(a, medicalApi.appointments.confirm)}>
-                          تأكيد
-                        </Button>
-                      )}{" "}
-                      {canEdit && (a.status === "BOOKED" || a.status === "CONFIRMED") && (
-                        <>
-                          <Button variant="primary" size="sm" className="btn-outline-warning" type="button" onClick={() => void doAction(a, medicalApi.appointments.noShow)}>
-                            لم يحضر
-                          </Button>{" "}
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void doAction(a, medicalApi.appointments.cancel)}>
-                            إلغاء
-                          </Button>
-                        </>
-                      )}{" "}
-                      {canEdit && a.status !== "COMPLETED" && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(a)}>
-                          تعديل
-                        </Button>
-                      )}{" "}
-                      {canDelete && a.status === "BOOKED" && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(a)}>
-                          حذف
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "المريض", render: (a) => a.patient_name ?? `#${a.patient}` },
+              { key: "c2", header: "الطبيب", render: (a) => a.doctor_name ?? `#${a.doctor}` },
+              { key: "c3", header: "الموعد", render: (a) => fmtDateTime(a.appointment_date) },
+              { key: "c4", header: "المدة", render: (a) => <>{a.duration_minutes} دقيقة</> },
+              {
+                key: "c5",
+                header: "الحالة",
+                render: (a) => <StatusPill status={a.status} labels={APPOINTMENT_STATUS_AR} />,
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (a) => (
+                  <>{(a.status === "BOOKED" || a.status === "CONFIRMED") && (
+                    <Link className="btn btn-sm btn-outline-primary" to={`/medical/visits?appointment=${a.id}`}>
+                      إنشاء زيارة
+                    </Link>
+                  )}{" "}{canEdit && a.status === "BOOKED" && (
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => void doAction(a, medicalApi.appointments.confirm)}>
+                      تأكيد
+                    </Button>
+                  )}{" "}{canEdit && (a.status === "BOOKED" || a.status === "CONFIRMED") && (
+                    <>
+                      <Button variant="primary" size="sm" className="btn-outline-warning" type="button" onClick={() => void doAction(a, medicalApi.appointments.noShow)}>
+                        لم يحضر
+                      </Button>{" "}
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void doAction(a, medicalApi.appointments.cancel)}>
+                        إلغاء
+                      </Button>
+                    </>
+                  )}{" "}{canEdit && a.status !== "COMPLETED" && (
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(a)}>
+                      تعديل
+                    </Button>
+                  )}{" "}{canDelete && a.status === "BOOKED" && (
+                    <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(a)}>
+                      حذف
+                    </Button>
+                  )}</>
+                ),
+              },
+            ]}
+            rows={appointments.data ?? []}
+            rowKey={(a) => a.id}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
         </>

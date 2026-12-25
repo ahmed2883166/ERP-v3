@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
+from accounting.services import get_account
 from assets.models import Asset, AssetCategory, AssetDepreciation
 from assets.services import (
     next_asset_code,
@@ -30,6 +31,16 @@ class CapitalizationEventTests(TestCase):
         create_fiscal_year(self.company, 2026)
         seed_asset_categories(self.company)
         self.category = AssetCategory.objects.get(company=self.company, code="equipment")
+        # مفيش حساب افتراضي في الكود: الفئة تربط حساباتها الخمسة هنا.
+        for field, code in (
+            ("asset_account", "1400"),
+            ("accumulated_depreciation_account", "1410"),
+            ("depreciation_expense_account", "6400"),
+            ("disposal_gain_account", "4210"),
+            ("disposal_loss_account", "6401"),
+        ):
+            setattr(self.category, field, get_account(self.company, code))
+        self.category.save()
         self.supplier = Supplier.objects.create(company=self.company, name="مورّد المعدات")
         self.counter = 0
 

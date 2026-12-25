@@ -13,6 +13,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import {
   Card,
+  DataTable,
   DocumentStatusBadge,
   ErrorBox,
   Loading,
@@ -36,6 +37,7 @@ import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
+import { rowLinkProps } from "../components/DocumentView";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -330,61 +332,67 @@ export default function SalesReturnsPage() {
             ) : (returns.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد مرتجعات بعد." />
             ) : (
-              <div className="table-wrap">
-                <table className="table sticky-actions">
-                  <thead>
-                    <tr>
-                      <th>الرقم</th>
-                      <th>التاريخ</th>
-                      <th>العميل</th>
-                      <th className="num">الإجمالي</th>
-                      <th>الحالة</th>
-                      <th>إجراءات</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(returns.data ?? []).map((r) => (
-                      <tr key={r.id}>
-                        <td>{r.number ?? r.id}</td>
-                        <td className="nowrap">{fmtDateDMY(r.return_date)}</td>
-                        <td>{r.customer_name ?? "—"}</td>
-                        <td className="num">{fmtMoney(r.total ?? 0)}</td>
-                        <td>
-                          <DocumentStatusBadge status={r.status} />
-                        </td>
-                        <td className="row-actions">
-                          <RowActions
-                            primary={
-                              canView ? <PrintDocumentButton docType="sales_return" id={r.id} /> : undefined
-                            }
-                          >
-                            {canPost && r.status === "DRAFT" && (
-                              <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
-                                  void actions.act(r.id, "post", r.number)
-                                }
-                              >
-                                ترحيل
-                              </Button>
-                            )}
-                            {canReverse && r.status === "POSTED" && (
-                              <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() =>
-                                  void actions.act(r.id, "reverse", r.number)
-                                }
-                              >
-                                عكس
-                              </Button>
-                            )}
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}
-                            >
-                              سجل
-                            </Button>
-                          </RowActions>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable<SalesReturn>
+                rows={returns.data ?? []}
+                rowKey={(r) => r.id}
+                searchable={false}
+                rowProps={(r) => rowLinkProps(`/retail/returns/${r.id}`, navigate)}
+                columns={[
+                  {
+                    key: "number",
+                    header: "الرقم",
+                    render: (r) => <Link to={`/retail/returns/${r.id}`}>{r.number ?? r.id}</Link>,
+                  },
+                  {
+                    key: "return_date",
+                    header: "التاريخ",
+                    date: true,
+                    render: (r) => fmtDateDMY(r.return_date),
+                  },
+                  {
+                    key: "customer",
+                    header: "العميل",
+                    emphasis: "name",
+                    render: (r) => r.customer_name ?? "—",
+                  },
+                  {
+                    key: "total",
+                    header: "الإجمالي",
+                    numeric: true,
+                    render: (r) => fmtMoney(r.total ?? 0),
+                  },
+                  {
+                    key: "status",
+                    header: "الحالة",
+                    render: (r) => <DocumentStatusBadge status={r.status} />,
+                  },
+                  {
+                    key: "actions",
+                    header: "إجراءات",
+                    render: (r) => (
+                      <RowActions
+                        primary={
+                          canView ? <PrintDocumentButton docType="sales_return" id={r.id} /> : undefined
+                        }
+                      >
+                        {canPost && r.status === "DRAFT" && (
+                          <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "post", r.number)}>
+                            ترحيل
+                          </Button>
+                        )}
+                        {canReverse && r.status === "POSTED" && (
+                          <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(r.id)} onClick={() => void actions.act(r.id, "reverse", r.number)}>
+                            عكس
+                          </Button>
+                        )}
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>
+                          سجل
+                        </Button>
+                      </RowActions>
+                    ),
+                  },
+                ]}
+              />
             )}
           </Card>
         </>

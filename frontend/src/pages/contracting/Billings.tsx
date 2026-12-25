@@ -12,7 +12,9 @@ import {
   type RetentionRelease,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import {
   BILLING_STATUS_AR,
@@ -63,6 +65,9 @@ export default function BillingsPage() {
   const [billingDate, setBillingDate] = useState(today());
   const [retentionRate, setRetentionRate] = useState("5");
   const [taxRate, setTaxRate] = useState("0");
+  // نوع المستخلص: بوابة إنهاء العقد تشترط مستخلصًا ختاميًا معتمدًا، وكان
+  // الحقل غير موجود في الشاشة ولا في السيريالايزر فبقي PARTIAL دائمًا.
+  const [kind, setKind] = useState<"PARTIAL" | "FINAL">("PARTIAL");
   const [lines, setLines] = useState<BillingLineDraft[]>([EMPTY_LINE]);
   const [adjItems, setAdjItems] = useState<ContractingAdjustmentItem[]>([]);
   const [adjSelected, setAdjSelected] = useState<Record<number, string>>({});
@@ -197,6 +202,7 @@ export default function BillingsPage() {
         billing_date: billingDate,
         retention_rate: Number(retentionRate || 0),
         tax_rate: Number(taxRate || 0),
+        kind,
         lines: payloadLines,
         adjustments: Object.entries(adjSelected).map(([item, amount]) => ({
           item: Number(item),
@@ -372,6 +378,16 @@ export default function BillingsPage() {
               <span>نسبة ضريبة القيمة المضافة %</span>
               <input type="number" step="0.01" min="0" max="100" value={taxRate} onChange={(e) => setTaxRate(e.target.value)} />
             </label>
+            <label className="field">
+              <span>نوع المستخلص</span>
+              <select value={kind} onChange={(e) => setKind(e.target.value === "FINAL" ? "FINAL" : "PARTIAL")}>
+                <option value="PARTIAL">جزئي (تنفيذ)</option>
+                <option value="FINAL">ختامي (إنهاء العقد)</option>
+              </select>
+              {kind === "FINAL" && (
+                <small className="muted">مستخلص ختامي واحد لكل عقد، وإنهاء العقد يشترطه معتمدًا.</small>
+              )}
+            </label>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving || !project}>
                 {saving ? "جارٍ الحفظ…" : "حفظ المستخلص"}
@@ -500,45 +516,38 @@ export default function BillingsPage() {
             }
           />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>المشروع</th>
-                  <th>التاريخ</th>
-                  <th className="num">الإجمالي</th>
-                  <th className="num">الصافي</th>
-                  <th className="num">المستحق</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((b) => (
-                  <tr key={b.id} className={selected?.id === b.id ? "row-selected" : undefined}>
-                    <td>{b.display_number ?? b.number}</td>
-                    <td>{b.project_name ?? "—"}</td>
-                    <td className="nowrap">{fmtDateDMY(b.billing_date)}</td>
-                    <td className="num">{fmtMoney(b.amount)}</td>
-                    <td className="num">
-                      {fmtMoney(b.net_amount)}
-                      <div className="muted small">
-                        محجوز {fmtMoney(b.retention_amount)} · محصَّل {fmtMoney(b.collected)}
-                      </div>
-                    </td>
-                    <td className="num">{fmtMoney(b.outstanding)}</td>
-                    <td><StatusPill status={b.status} labels={BILLING_STATUS_AR} /></td>
-                    <td>
-                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelected(b)}>
-                        التفاصيل
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              { key: "c1", header: "الرقم", render: (b) => b.display_number ?? b.number },
+              { key: "c2", header: "المشروع", text: true, render: (b) => b.project_name ?? "—" },
+              { key: "c3", header: "التاريخ", date: true, render: (b) => fmtDateDMY(b.billing_date) },
+              {
+                key: "c5",
+                header: "الصافي",
+                numeric: true,
+                render: (b) => fmtMoney(b.net_amount),
+              },
+              { key: "c7", header: "الحالة", render: (b) => <StatusPill status={b.status} labels={BILLING_STATUS_AR} /> },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (b) => (
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => setSelected(selected?.id === b.id ? null : b)}
+                  >
+                    {selected?.id === b.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                  </Button>
+                ),
+              },
+            ]}
+            rows={filtered}
+            rowKey={(b) => b.id}
+            rowClassName={(b) => (selected?.id === b.id ? "row-selected" : undefined)}
+            tableClassName="table--mobile-cards"
+          />
         )}
       </Card>
 
@@ -548,6 +557,9 @@ export default function BillingsPage() {
             <table className="table">
               <tbody>
                 <tr><th className="num">الإجمالي المنفَّذ</th><td className="num">{fmtMoney(selected.amount)}</td><th className="num">المحجوز</th><td className="num">{fmtMoney(selected.retention_amount)}</td></tr>
+                {Number(selected.late_penalty_amount ?? 0) > 0 && (
+                  <tr><th>غرامة تأخير مخصومة</th><td className="num">{fmtMoney(selected.late_penalty_amount)}</td><th>الصافي قبل الغرامة</th><td className="num">{fmtMoney(Number(selected.amount) + Number(selected.late_penalty_amount ?? 0))}</td></tr>
+                )}
                 <tr><th className="num">الصافي القابل للتحصيل</th><td className="num">{fmtMoney(selected.net_amount)}</td><th className="num">المحصَّل</th><td className="num">{fmtMoney(selected.collected)}</td></tr>
                 <tr><th className="num">المستحق المتبقي</th><td className="num">{fmtMoney(selected.outstanding)}</td><th>المحجوز المتبقي</th><td className="num">{fmtMoney(selected.retention_remaining)}</td></tr>
                 <tr><th>الضريبة</th><td className="num">{fmtMoney(selected.tax_total)} ({Number(selected.tax_rate ?? 0)}%)</td><th>نسبة المحجوز</th><td>{Number(selected.retention_rate ?? 0)}%</td><th>الحالة</th><td><StatusPill status={selected.status} labels={BILLING_STATUS_AR} /></td></tr>
@@ -559,24 +571,23 @@ export default function BillingsPage() {
           {(selected.lines ?? []).length === 0 ? (
             <EmptyState title="لا توجد سطور." />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr><th>البند</th><th>البيان</th><th>الكمية المنفَّذة</th><th className="num">سعر الوحدة</th><th className="num">المبلغ</th></tr>
-                </thead>
-                <tbody>
-                  {(selected.lines ?? []).map((l, i) => (
-                    <tr key={l.id ?? i}>
-                      <td>{l.boq_code ?? l.boq_item}</td>
-                      <td>{l.boq_description ?? "—"}</td>
-                      <td>{Number(l.executed_quantity ?? 0)}</td>
-                      <td className="num">{fmtMoney(l.unit_price)}</td>
-                      <td className="num">{fmtMoney(l.amount ?? Number(l.executed_quantity ?? 0) * Number(l.unit_price ?? 0))}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "البند", render: (l) => l.boq_code ?? l.boq_item },
+                { key: "c2", header: "البيان", render: (l) => l.boq_description ?? "—" },
+                { key: "c3", header: "الكمية المنفَّذة", render: (l) => Number(l.executed_quantity ?? 0) },
+                { key: "c4", header: "سعر الوحدة", numeric: true, render: (l) => fmtMoney(l.unit_price) },
+                {
+                  key: "c5",
+                  header: "المبلغ",
+                  numeric: true,
+                  render: (l) => fmtMoney(l.amount ?? Number(l.executed_quantity ?? 0) * Number(l.unit_price ?? 0)),
+                },
+              ]}
+              rows={selected.lines ?? []}
+              rowKey={(l, i) => l.id ?? i}
+  tableClassName="table--mobile-cards"
+/>
           )}
 
           {(selected.status === "APPROVED" || selected.status === "PAID") && canPost && (
@@ -645,30 +656,37 @@ export default function BillingsPage() {
           ) : (collections.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد تحصيلات بعد." />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr><th>الرقم</th><th>التاريخ</th><th className="num">المبلغ</th><th>الحالة</th><th></th></tr>
-                </thead>
-                <tbody>
-                  {(collections.data ?? []).map((c) => (
-                    <tr key={c.id}>
-                      <td>{c.display_number ?? c.number ?? "—"}</td>
-                      <td className="nowrap">{fmtDateDMY(c.collection_date)}</td>
-                      <td className="num">{fmtMoney(c.amount)}</td>
-                      <td><StatusPill status={c.status} labels={POSTED_STATUS_AR} /></td>
-                      <td>
-                        {canReverse && c.status === "POSTED" && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void reverseCollection(c)}>
-                            عكس
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                { key: "c1", header: "الرقم", render: (c) => c.display_number ?? c.number ?? "—" },
+                {
+                  key: "c2",
+                  header: "التاريخ",
+                  className: "nowrap",
+                  render: (c) => fmtDateDMY(c.collection_date),
+                },
+                { key: "c3", header: "المبلغ", numeric: true, render: (c) => fmtMoney(c.amount) },
+                {
+                  key: "c4",
+                  header: "الحالة",
+                  render: (c) => <StatusPill status={c.status} labels={POSTED_STATUS_AR} />,
+                },
+                {
+                  key: "actions",
+                  header: "",
+                  render: (c) => (
+                    canReverse && c.status === "POSTED" && (
+                     <Button variant="outline-danger" size="sm" type="button" onClick={() => void reverseCollection(c)}>
+                       عكس
+                     </Button>
+                   )
+                  ),
+                },
+              ]}
+              rows={collections.data ?? []}
+              rowKey={(c) => c.id}
+  tableClassName="table--mobile-cards"
+/>
           )}
 
           <h3 className="card-subtitle">إفراجات محجوز الضمان</h3>
@@ -677,29 +695,36 @@ export default function BillingsPage() {
           ) : (releases.data ?? []).length === 0 ? (
             <EmptyState title="لا توجد إفراجات بعد." />
           ) : (
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr><th>التاريخ</th><th className="num">المبلغ</th><th>الحالة</th><th></th></tr>
-                </thead>
-                <tbody>
-                  {(releases.data ?? []).map((r) => (
-                    <tr key={r.id}>
-                      <td className="nowrap">{fmtDateDMY(r.release_date)}</td>
-                      <td className="num">{fmtMoney(r.amount)}</td>
-                      <td><StatusPill status={r.status} labels={POSTED_STATUS_AR} /></td>
-                      <td>
-                        {canReverse && r.status === "POSTED" && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void reverseRelease(r)}>
-                            عكس
-                          </Button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "التاريخ",
+                  className: "nowrap",
+                  render: (r) => fmtDateDMY(r.release_date),
+                },
+                { key: "c2", header: "المبلغ", numeric: true, render: (r) => fmtMoney(r.amount) },
+                {
+                  key: "c3",
+                  header: "الحالة",
+                  render: (r) => <StatusPill status={r.status} labels={POSTED_STATUS_AR} />,
+                },
+                {
+                  key: "actions",
+                  header: "",
+                  render: (r) => (
+                    canReverse && r.status === "POSTED" && (
+                     <Button variant="outline-danger" size="sm" type="button" onClick={() => void reverseRelease(r)}>
+                       عكس
+                     </Button>
+                   )
+                  ),
+                },
+              ]}
+              rows={releases.data ?? []}
+              rowKey={(r) => r.id}
+  tableClassName="table--mobile-cards"
+/>
           )}
 
           <DocumentHistoryPanel endpoint={`/contracting/billings/${selected.id}/history/`} title="سجل المستخلص" />

@@ -9,7 +9,7 @@
 
 import calendar
 import datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
 from django.db import models as dj_models
@@ -29,12 +29,14 @@ from .models import (
     VatReturnPayment,
     WithholdingTaxRate,
 )
+from core.clock import today as clock_today, local_date
 
 CENT = Decimal("0.01")
 VAT_FILED_STATUSES = (
     VatReturn.Status.SUBMITTED,
     VatReturn.Status.SETTLED,
     VatReturn.Status.OFFSET,
+    VatReturn.Status.REFUND,
 )
 
 
@@ -104,19 +106,57 @@ def _allocate(total: Decimal, weights: list[Decimal]) -> list[Decimal]:
     return out
 
 
+def _allocate_signed(total: Decimal, weights: list[Decimal]) -> list[Decimal]:
+    """توزيع مبلغ على أوزان قد تكون إشاراتها مختلطة.
+
+    `_allocate` مبنية على أوزان موجبة ومجموع موجب. في تفصيل الأكواد
+    الضريبية قد يختلط الموجب بالسالب داخل الفترة نفسها (فاتورة بيع
+    وعكس فاتورة سابقة على كود آخر)، وكان قلب إشارة الأوزان كلها عند
+    مجموع سالب يقلب إشارة كل كود فيُحفظ التفصيل خطأً.
+
+    القاعدة هنا: ما دام مجموع الأوزان يحمل إشارة المبلغ، فالتوزيع
+    النسبي صحيح كما هو (المعامل `total / sum(weights)` موجب)، سواء
+    كانت الأوزان كلها موجبة أو كلها سالبة أو مختلطة. وإلا (مجموع
+    صفري أو إشارة معاكسة)، يُحتفظ بصافي كل كود كما هو ويُحمَّل فرق
+    التقريب وحده على أكبر وزن مطلقًا — فلا تتغيّر إشارة أي كود.
+    """
+    total = _to_cents(total)
+    if not weights:
+        return []
+    weights = [_to_cents(w) for w in weights]
+    if total == 0:
+        return [Decimal("0.00")] * len(weights)
+    total_weight = sum(weights)
+    if total_weight != 0 and (total_weight > 0) == (total > 0):
+        raw = [total * w / total_weight for w in weights]
+        out = [r.quantize(CENT, rounding=ROUND_HALF_UP) for r in raw]
+        diff = total - sum(out)
+        if diff != 0:
+            idx = max(range(len(weights)), key=lambda i: abs(weights[i]))
+            out[idx] = _to_cents(out[idx] + diff)
+        return out
+    out = list(weights)
+    diff = total - sum(out)
+    if diff != 0:
+        idx = max(range(len(weights)), key=lambda i: abs(weights[i]))
+        out[idx] = _to_cents(out[idx] + diff)
+    return out
+
+
 def _invoice_code_buckets(invoice, lines, header_discount_fc: Decimal):
     """أساس وضريبة كل كود في فاتورة — بعملة الفاتورة، من النسبة
     المخزنة على كل سطر (مصدر الحقيقة)، مع توزيع خصم المستند على
     البنود بنسبة كل بند (نفس قاعدة compute_doc_totals)."""
     subtotal_fc = sum((line.line_total or Decimal("0")) for line in lines)
     subtotal_fc = subtotal_fc.quantize(CENT, rounding=ROUND_HALF_UP)
+    # حصص خصم المستند توزَّع بأكبر البواقي عبر `_allocate` — نفس قاعدة
+    # compute_doc_totals. تقريب حصة كل سطر على حدة كان يجعل مجموع الحصص
+    # مختلفًا عن الخصم بقرش (٣ بنود 33.33 بخصم 1.00: 0.33 لكل سطر = 0.99)،
+    # فينحرف أساس كل كود ضريبي عن أرقام الفاتورة وإقرارها.
+    line_totals = [(line.line_total or Decimal("0")) for line in lines]
+    shares = _allocate(header_discount_fc, line_totals) if header_discount_fc else [Decimal("0.00")] * len(lines)
     buckets = {}
-    for line in lines:
-        share = (
-            (line.line_total / subtotal_fc * header_discount_fc).quantize(CENT, rounding=ROUND_HALF_UP)
-            if subtotal_fc > 0 and header_discount_fc
-            else Decimal("0")
-        )
+    for line, share in zip(lines, shares):
         base = (line.line_total or Decimal("0")) - share
         tax = (base * (line.tax_rate or Decimal("0")) / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         key = line.tax_code_id
@@ -204,15 +244,13 @@ def _code_breakdown(
     )
     base_weights = [merged[k]["base"] for k in keys]
     tax_weights = [merged[k]["tax"] for k in keys]
-    # التوزيع بأوزان موجبة دائمًا: الفترة قد تكون صافية عكسًا (مستند
-    # عُكس ولم يُستبدل) فتكون الأوزان والمجموع سالبين، والتوزيع بنسب
-    # الأوزان نفسها يبقى صحيحًا بقيمته المطلقة.
-    if sum(base_weights) < 0:
-        base_weights = [abs(w) for w in base_weights]
-    if sum(tax_weights) < 0:
-        tax_weights = [abs(w) for w in tax_weights]
-    base_alloc = _allocate(taxable_base, base_weights)
-    tax_alloc = _allocate(stored_tax, tax_weights)
+    # أوزان بإشارات مختلطة ممكنة: فترة بها فاتورة موجبة على كود وعكس
+    # فاتورة سابقة على كود آخر. قلب الإشارة عند مجموع سالب كان يوزّع
+    # المبلغ على أوزان بإشارات مقلوبة (فاتورة +100 على 14% وعكس -200
+    # على 5% كانت تخرج -33.33 و-66.67 بدل +100.00 و-200.00)، فيُحفظ
+    # التفصيل المحفوظ مع الإقرار بأرقام كود خاطئة الإشارة.
+    base_alloc = _allocate_signed(taxable_base, base_weights)
+    tax_alloc = _allocate_signed(stored_tax, tax_weights)
     rows = []
     for i, key in enumerate(keys):
         code = codes.get(key)
@@ -366,6 +404,29 @@ def seed_wht_rates(company: Company):
     return WithholdingTaxRate.objects.filter(company=company, is_active=True)
 
 
+def assert_tax_rate_matches_code(code, tax_rate) -> None:
+    """نسبة صريحة تخالف نسبة الكود الضريبي = تصنيف ضريبي مغلوط.
+
+    الكود يحمل النسبة وفئته (معفاة/صفرية/عامة)، والتقارير والإقرار
+    يصنّفان السطر بالكود ويحسبانه بالنسبة المخزنة. كود «معفاة» مع نسبة
+    14% صريحة كان يُرحّل ضريبة 14% تحت تصنيف «معفاة» فيقرأ الإقرار رقمًا
+    لا يطابق فئته. النسبة إمّا تُؤخذ من الكود (تُحذف من الطلب) أو يُحذف
+    الكود إن أُريدت نسبة حرة.
+    """
+    if code is None or tax_rate in (None, ""):
+        return
+    try:
+        given = Decimal(str(tax_rate))
+    except (InvalidOperation, TypeError, ValueError):
+        return  # يرفضه تحقق الحقل نفسه برسالة واضحة.
+    expected = Decimal(str(code.rate or 0))
+    if given != expected:
+        raise ValueError(
+            f"النسبة المرسلة ({given}%) تخالف نسبة الكود الضريبي {code.code} ({expected}%) — "
+            "احذف النسبة لتُؤخذ من الكود، أو احذف الكود إن أردت نسبة حرة."
+        )
+
+
 def compute_wht(subtotal: Decimal, wht_rate: Decimal) -> Decimal:
     """مبلغ خصم المنبع = الصافي قبل الضريبة × النسبة (HALF_UP)."""
     if not wht_rate:
@@ -381,15 +442,27 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
     أكبر من رصيد الحساب في الدفتر بالفرق نفسه. التقرير هنا مرآة الدفتر:
     فواتير − مرتجعات، بالمبلغ المخزّن في كل منهما.
 
-    `branch` نطاق الفرع: مستخدم محدود بفرع لا يقرأ فواتير فروع أخرى
-    (الصفوف القديمة بلا فرع تظهر في كل الفروع، قاعدة المشروع).
+    `branch` نطاق الفرع صريح: بلا فرع كان يُعدّ في كل فرع فيتضاعف
+    (1,000 تصير 2,000 بين فرعين). والمعكوس لاحقًا يبقى في شهره
+    ويُخصم في شهر قيد العكس — فلترة POSTED وحدها كانت تُسقطه من
+    الشهرين فلا يطابق التقرير 2130/1140 في أيٍّ منهما.
     """
     from django.db.models import Q
 
     from purchasing.models import PurchaseInvoice, PurchaseReturn
     from retail.models import SalesInvoice, SalesReturn
 
-    branch_q = Q(branch=branch) | Q(branch__isnull=True) if branch is not None else Q()
+    branch_q = Q(branch=branch) if branch is not None else Q()
+
+    def _reversed_ids(model):
+        qs = model.objects.filter(
+            branch_q,
+            company=company,
+            status="REVERSED",
+            journal_entry__reversals__entry_date__gte=date_from,
+            journal_entry__reversals__entry_date__lte=date_to,
+        )
+        return set(qs.values_list("pk", flat=True))
 
     def _rows(bucket):
         rows = []
@@ -408,22 +481,24 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
 
     def _per_supplier():
         bucket = {}
-        for row in (
-            PurchaseInvoice.objects.filter(
-                branch_q,
-                company=company,
-                status=PurchaseInvoice.Status.POSTED,
-                invoice_date__gte=date_from,
-                invoice_date__lte=date_to,
-                wht_amount__gt=0,
-            )
+        _inv_qs = PurchaseInvoice.objects.filter(
+            branch_q,
+            company=company,
+            status__in=(PurchaseInvoice.Status.POSTED, PurchaseInvoice.Status.REVERSED),
+            wht_amount__gt=0,
+        )
+        _inv_rows = list(
+            _inv_qs.filter(invoice_date__gte=date_from, invoice_date__lte=date_to)
             .values("supplier__id", "supplier__name")
-            .annotate(
-                count=dj_models.Count("id"),
-                base=dj_models.Sum("subtotal"),
-                wht=dj_models.Sum("wht_amount"),
-            )
+            .annotate(count=dj_models.Count("id"), base=dj_models.Sum("subtotal"), wht=dj_models.Sum("wht_amount"))
+        )
+        for row in (
+            _inv_qs.filter(pk__in=_reversed_ids(PurchaseInvoice))
+            .values("supplier__id", "supplier__name")
+            .annotate(count=dj_models.Count("id"), base=dj_models.Sum("subtotal"), wht=dj_models.Sum("wht_amount"))
         ):
+            _inv_rows.append({k: (-v if isinstance(v, (int, Decimal)) else v) for k, v in row.items()})
+        for row in _inv_rows:
             b = bucket.setdefault(
                 row["supplier__id"],
                 {
@@ -438,15 +513,25 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
             b["wht"] += row["wht"] or Decimal("0")
         # مرتجعات الشراء: حصة خصم المنبع بنسبة الفاتورة الأصلية على
         # صافي المرتجع — نفس معادلة قيد المرتجع (مدين 2130).
-        returns = PurchaseReturn.objects.filter(
+        _ret_qs = PurchaseReturn.objects.filter(
             branch_q,
             company=company,
-            status=PurchaseReturn.Status.POSTED,
-            return_date__gte=date_from,
-            return_date__lte=date_to,
+            status__in=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED),
             purchase_invoice__wht_rate__gt=0,
-        ).values("supplier__id", "supplier__name", "subtotal", "purchase_invoice__wht_rate")
-        for row in returns:
+            purchase_invoice__status__in=(PurchaseInvoice.Status.POSTED, PurchaseInvoice.Status.REVERSED),
+        )
+        returns = [
+            (row, -1)
+            for row in _ret_qs.filter(return_date__gte=date_from, return_date__lte=date_to).values(
+                "supplier__id", "supplier__name", "subtotal", "purchase_invoice__wht_rate"
+            )
+        ] + [
+            (row, 1)
+            for row in _ret_qs.filter(pk__in=_reversed_ids(PurchaseReturn)).values(
+                "supplier__id", "supplier__name", "subtotal", "purchase_invoice__wht_rate"
+            )
+        ]
+        for row, _sign in returns:
             rate = row["purchase_invoice__wht_rate"] or Decimal("0")
             wht = _to_cents((row["subtotal"] or Decimal("0")) * rate / Decimal("100"))
             if wht == 0:
@@ -460,32 +545,77 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
                     "wht": Decimal("0"),
                 },
             )
-            b["count"] -= 1
-            b["base"] -= row["subtotal"] or Decimal("0")
-            b["wht"] -= wht
+            b["count"] += _sign
+            b["base"] += _sign * (row["subtotal"] or Decimal("0"))
+            b["wht"] += _sign * wht
+        # شهادات مقاول الباطن المعتمدة (مقاولات ٥): خصمها دائن حساب خصم
+        # المنبع في الدفتر، فغيابها من التقرير يجعله أقل من رصيد 2130.
+        from contracting.models import SubcontractorCertificate
+
+        cert_branch_q = (
+            Q(contract__project__branch=branch) | Q(contract__project__branch__isnull=True)
+            if branch is not None
+            else Q()
+        )
+        for row in (
+            SubcontractorCertificate.objects.filter(
+                cert_branch_q,
+                company=company,
+                status=SubcontractorCertificate.Status.APPROVED,
+                certificate_date__gte=date_from,
+                certificate_date__lte=date_to,
+                withholding_amount__gt=0,
+            )
+            .values("contract__subcontractor__id", "contract__subcontractor__name")
+            .annotate(
+                count=dj_models.Count("id"), base=dj_models.Sum("amount"), wht=dj_models.Sum("withholding_amount")
+            )
+        ):
+            key = ("subcontractor", row["contract__subcontractor__id"])
+            b = bucket.setdefault(
+                key,
+                {
+                    "identity": {
+                        "supplier_id": None,
+                        "supplier_name": row["contract__subcontractor__name"],
+                        "subcontractor_id": row["contract__subcontractor__id"],
+                    },
+                    "count": 0,
+                    "base": Decimal("0"),
+                    "wht": Decimal("0"),
+                },
+            )
+            b["count"] += row["count"]
+            b["base"] += row["base"] or Decimal("0")
+            b["wht"] += row["wht"] or Decimal("0")
         return _rows(bucket)
 
     def _per_customer():
         bucket = {}
-        for row in (
-            SalesInvoice.objects.filter(
-                branch_q,
-                company=company,
-                status=SalesInvoice.Status.POSTED,
-                invoice_date__gte=date_from,
-                invoice_date__lte=date_to,
-                wht_amount__gt=0,
-            )
+        _inv_qs = SalesInvoice.objects.filter(
+            branch_q,
+            company=company,
+            status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
+            wht_amount__gt=0,
+        )
+        _agg = {
+            "count": dj_models.Count("id"),
+            # الأساس هو الصافي بعد خصم الفاتورة — وهو ما حُسبت
+            # عليه نسبة خصم المنبع أصلًا؛ subtotal وحده يعرض
+            # 100,000 مع خصم 900 فتبدو النسبة 0.9% لا 1%.
+            "base": dj_models.Sum(dj_models.F("subtotal") - dj_models.F("discount_total")),
+            "wht": dj_models.Sum("wht_amount"),
+        }
+        _inv_rows = list(
+            _inv_qs.filter(invoice_date__gte=date_from, invoice_date__lte=date_to)
             .values("customer__id", "customer__name")
-            .annotate(
-                count=dj_models.Count("id"),
-                # الأساس هو الصافي بعد خصم الفاتورة — وهو ما حُسبت
-                # عليه نسبة خصم المنبع أصلًا؛ subtotal وحده يعرض
-                # 100,000 مع خصم 900 فتبدو النسبة 0.9% لا 1%.
-                base=dj_models.Sum(dj_models.F("subtotal") - dj_models.F("discount_total")),
-                wht=dj_models.Sum("wht_amount"),
-            )
+            .annotate(**_agg)
+        )
+        for row in (
+            _inv_qs.filter(pk__in=_reversed_ids(SalesInvoice)).values("customer__id", "customer__name").annotate(**_agg)
         ):
+            _inv_rows.append({k: (-v if isinstance(v, (int, Decimal)) else v) for k, v in row.items()})
+        for row in _inv_rows:
             b = bucket.setdefault(
                 row["customer__id"],
                 {
@@ -499,21 +629,18 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
             b["base"] += row["base"] or Decimal("0")
             b["wht"] += row["wht"] or Decimal("0")
         # مرتجعات البيع: تعكس حصة الخصم دائنًا على 1140 بنفس المعادلة.
-        returns = SalesReturn.objects.filter(
+        _ret_qs = SalesReturn.objects.filter(
             branch_q,
             company=company,
-            status=SalesReturn.Status.POSTED,
-            return_date__gte=date_from,
-            return_date__lte=date_to,
+            status__in=(SalesReturn.Status.POSTED, SalesReturn.Status.REVERSED),
             sales_invoice__wht_rate__gt=0,
-        ).values(
-            "customer__id",
-            "customer__name",
-            "subtotal",
-            "discount_total",
-            "sales_invoice__wht_rate",
+            sales_invoice__status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
         )
-        for row in returns:
+        _fields = ("customer__id", "customer__name", "subtotal", "discount_total", "sales_invoice__wht_rate")
+        returns = [
+            (row, -1) for row in _ret_qs.filter(return_date__gte=date_from, return_date__lte=date_to).values(*_fields)
+        ] + [(row, 1) for row in _ret_qs.filter(pk__in=_reversed_ids(SalesReturn)).values(*_fields)]
+        for row, _sign in returns:
             rate = row["sales_invoice__wht_rate"] or Decimal("0")
             net = (row["subtotal"] or Decimal("0")) - (row["discount_total"] or Decimal("0"))
             wht = _to_cents(net * rate / Decimal("100"))
@@ -528,13 +655,68 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
                     "wht": Decimal("0"),
                 },
             )
-            b["count"] -= 1
-            b["base"] -= net
-            b["wht"] -= wht
+            b["count"] += _sign
+            b["base"] += _sign * net
+            b["wht"] += _sign * wht
+        # مستخلصات مقاولات معتمدة/مدفوعة (مقاولات ٥): خصم العميل مدين
+        # 1140 في قيد المستخلص، فغيابه يجعل التقرير أقل من رصيد 1140.
+        # الأساس = قيمة المنفَّذ بعد الغرامة (amount المخزَّن) وهو أساس الخصم.
+        from contracting.models import ProgressBilling
+
+        billing_branch_q = Q(project__branch=branch) | Q(project__branch__isnull=True) if branch is not None else Q()
+        for row in (
+            ProgressBilling.objects.filter(
+                billing_branch_q,
+                company=company,
+                status__in=(ProgressBilling.Status.APPROVED, ProgressBilling.Status.PAID),
+                billing_date__gte=date_from,
+                billing_date__lte=date_to,
+                wht_amount__gt=0,
+                project__client__isnull=False,
+            )
+            .values("project__client__id", "project__client__name")
+            .annotate(count=dj_models.Count("id"), base=dj_models.Sum("amount"), wht=dj_models.Sum("wht_amount"))
+        ):
+            b = bucket.setdefault(
+                row["project__client__id"],
+                {
+                    "identity": {
+                        "customer_id": row["project__client__id"],
+                        "customer_name": row["project__client__name"],
+                    },
+                    "count": 0,
+                    "base": Decimal("0"),
+                    "wht": Decimal("0"),
+                },
+            )
+            b["count"] += row["count"]
+            b["base"] += row["base"] or Decimal("0")
+            b["wht"] += row["wht"] or Decimal("0")
         return _rows(bucket)
 
     sup_rows, sup_base, sup_wht = _per_supplier()
     cus_rows, cus_base, cus_wht = _per_customer()
+    # الرصيد المستحق القائم آخر الفترة، لا حركة الفترة وحدها: التقرير
+    # كان يعرض خصمًا خُصم فعلًا في فاتورة أُعيدت، أو خصمًا لسنة سابقة،
+    # بلا رصيد يقابله على 2130/1140.
+    from accounting.models import JournalEntry, JournalLine
+
+    def _closing(code, sign):
+        """رصيد الحساب حتى تاريخ التقرير من القيود الفعّالة.
+
+        القيد المعكوس يبقى داخلًا وقيد عكسه يعادله، فما رُحّل بعد تاريخ
+        التقرير لا يغيّر رصيده (إقفال لاحق لا يعيد كتابة ماضٍ).
+        """
+        branch_scope = Q(entry__branch=branch) if branch is not None else Q()
+        agg = JournalLine.objects.filter(
+            branch_scope,
+            entry__company=company,
+            entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+            entry__entry_date__lte=date_to,
+            account__code=code,
+        ).aggregate(debit=dj_models.Sum("debit"), credit=dj_models.Sum("credit"))
+        return str(_to_cents(sign * ((agg["debit"] or Decimal("0")) - (agg["credit"] or Decimal("0")))))
+
     return {
         "company": company.id,
         "date_from": str(date_from),
@@ -551,6 +733,11 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
             "customer_base": str(_to_cents(cus_base)),
             "customer_wht": str(_to_cents(cus_wht)),
         },
+        # 2130 التزام (دائن موجب) و1140 أصل (مدين موجب).
+        "outstanding": {
+            "payable_2130": _closing("2130", -1),
+            "receivable_1140": _closing("1140", 1),
+        },
     }
 
 
@@ -561,7 +748,7 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
 VAT_RETURN_SOURCES = ("vat_settlement", "vat_adjustment")
 
 
-def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decimal:
+def _vat_prior_declared_outstanding(company, period_start, period_end, as_of_end=False) -> Decimal:
     """المستحق القائم على إقرارات سابقة **لحظة أول يوم** في الفترة.
 
     «المستحق» = صافي الإقرار ناقص ما سُدّد منه نقدًا قبل بداية الفترة، لا
@@ -571,6 +758,10 @@ def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decima
 
     صفوف المقاصة (بلا حساب خزينة) لا تُحتسب سدادًا نقديًا: لا حركة لها في
     2100، ولها مسارها المستقل أدناه.
+
+    `as_of_end=True` يقيس المستحق **آخر** الفترة بدل أولها (سداد واقع داخل
+    الفترة يُخصم): يُستخدم في سطر التسوية المعروض مع الإقرار فقط، ولا يدخل
+    حساب الافتتاحي ولا صافي الإقرار.
     """
     from django.db.models import Q, Sum
 
@@ -584,17 +775,19 @@ def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decima
         # مقاصة قررها المحاسب قبل نهاية الفترة: استهلكت الرصيد الدائن في
         # الشهر نفسه، فلا يُستبعد الالتزام (قاعدة قائمة قبل هذا الإصلاح،
         # ومراجعتها في ورقة المقاصة المنفصلة).
-        if (
-            prior_return.status == VatReturn.Status.OFFSET
-            and prior_return.offset_settled_at is not None
-            and prior_return.offset_settled_at.date() <= period_end
-        ):
-            continue
+        # المقاصة تُقاس بحدود الفترة المطلوبة: عند قياس **الافتتاحي**
+        # (as_of_end=False) لا تدخل مقاصة وقعت داخل الشهر الحالي — وإلا
+        # غيّرت الرصيد الافتتاحي ليوم 1 بأثر رجعي. وعند قياس المستحق آخر
+        # الفترة (as_of_end=True) تدخل مقاصة كل ما وقع حتى نهايتها.
+        if prior_return.status == VatReturn.Status.OFFSET and prior_return.offset_settled_at is not None:
+            settled_on = local_date(prior_return.offset_settled_at)
+            if settled_on <= (period_end if as_of_end else period_start - datetime.timedelta(days=1)):
+                continue
         paid_before = VatReturnPayment.objects.filter(
             vat_return=prior_return,
             cancelled_at__isnull=True,
             treasury_account__isnull=False,
-            payment_date__lt=period_start,
+            **({"payment_date__lte": period_end} if as_of_end else {"payment_date__lt": period_start}),
         ).filter(
             Q(treasury_transaction__isnull=True)
             | Q(treasury_transaction__journal_entry__status=JournalEntry.Status.POSTED)
@@ -602,6 +795,42 @@ def _vat_prior_declared_outstanding(company, period_start, period_end) -> Decima
         remaining = _to_cents(prior_return.net_payable) - _to_cents(paid_before)
         if remaining > 0:
             total += remaining
+    return _to_cents(total)
+
+
+def _vat_paid_this_period(company, period_start, period_end) -> Decimal:
+    """صافي التسوية النقدية على إقرار **الفترة الجارية** داخل فترته.
+
+    المصدر حركات الخزينة الموسومة `vat_settlement` على هذا الإقرار، لا جدول
+    الدفعات: مسار الاسترداد (صافي سالب) يضبط قيد التسوية ولا يُسجّل صف دفعة،
+    فقراءة السجل كانت تُظهر إقرارًا دائنًا استُرد نقدًا كأنه غير مسوّى
+    (دين مسجَّل: يُغلق بصف دفعة سالب بعد فك قيد `ck_vat_payment_amount_positive`
+    بهجرة). السداد موجب والاسترداد سالب، فيبقى السطر = صافي الحركة النقدية.
+
+    `_vat_prior_declared_outstanding` تغطي الإقرارات السابقة فقط، فإقرار الشهر
+    المسدَّد أو المسترد داخل الشهر كان يبقى في سطر التسوية مستحقًا كاملًا على
+    شهر مسدَّد. هذا الحقل يخصمه، فيبقى السطر = رصيد 2100 آخر الفترة.
+
+    صفوف المقاصة (بلا خزينة) لا تدخل: لا حركة نقدية لها ولا أثر في 2100.
+    """
+    from accounting.models import JournalEntry
+    from treasury.models import TreasuryTransaction
+
+    rows = TreasuryTransaction.objects.filter(
+        company=company,
+        journal_entry__source_type="vat_settlement",
+        journal_entry__source_id__in=[
+            str(pk)
+            for pk in VatReturn.objects.filter(
+                company=company, period_start=period_start, period_end=period_end
+            ).values_list("pk", flat=True)
+        ],
+        journal_entry__status=JournalEntry.Status.POSTED,
+        transaction_date__lte=period_end,
+    ).values_list("kind", "amount")
+    total = Decimal("0")
+    for kind, amount in rows:
+        total += amount if kind == TreasuryTransaction.Kind.PAYMENT else -amount
     return _to_cents(total)
 
 
@@ -623,6 +852,20 @@ def vat_opening_balance(company: Company, period_start, period_end=None) -> Deci
     ثم يُستبعد المستحق القائم على إقرارات سابقة لحظة أول الفترة (لا
     صافيها كاملًا): إقرار سابق مُعلن لا يُعاد إعلانه، والمُعلن منه هو
     الباقي عليه فعلًا.
+
+    **القاعدة صريحة:** الافتتاحي = رصيد 2100 قبل الفترة **ناقص** المستحق
+    الباقي على الإقرارات السابقة، لأن المستحق مُعلَن في إقرار سابق فلا
+    يُعلَن مرتين. والهوية التي تربط الإقرار بالدفتر:
+
+        رصيد 2100 آخر الفترة = المستحق الباقي على الإقرارات السابقة آخر الفترة
+                              + صافي الإقرار
+
+    وتُعرض حدودها في `vat_preview` (`prior_declared_outstanding`،
+    `period_net`، `paid_this_period`، `total_payable`) حتى تُقرأ المطابقة بلا
+    حساب يدوي. عكس
+    فاتورة سابقة داخل الشهر يخفض صافي الإقرار (الفاتورة تُخصم من صافي
+    المستندات مرة واحدة في `_vat_documents_tax`) ولا يمسّ المستحق المُعلَن،
+    فيظهر الفرق 1,400 في السطر صراحةً لا مخفيًا.
 
     موجب = رصيد دائن (مستحق علينا يُرحّل من شهور سابقة)، سالب = رصيد مدين
     (لنا). الرصيد الدائن المتبقي في 2100 آخر شهر هو نفسه الافتتاحي في الشهر
@@ -741,6 +984,12 @@ def vat_preview(company: Company, period_start, period_end) -> dict:
     # الصافي = الرصيد الافتتاحي + مخرجات − مدخلات + حركات أخرى: هو نفسه
     # رصيد 2100 آخر الفترة، فتسويته تصفّر الحساب بلا بقية.
     net = vat_net_payable(output, input_tax, opening, other)
+    # سطر التسوية مع الدفتر: المستحق الباقي على الإقرارات السابقة آخر الفترة
+    # + صافي الإقرار = رصيد 2100 آخر الفترة. لا يدخل أي منهما في حساب
+    # `net_payable`؛ الغرض عرض المطابقة كاملة بدل أن يحسبها القارئ بيده.
+    prior_outstanding = _vat_prior_declared_outstanding(company, period_start, period_end, as_of_end=True)
+    paid_this_period = _vat_paid_this_period(company, period_start, period_end)
+    total_payable = _to_cents(prior_outstanding + net - paid_this_period)
     return {
         "period_start": str(period_start),
         "period_end": str(period_end),
@@ -750,6 +999,14 @@ def vat_preview(company: Company, period_start, period_end) -> dict:
         "input_tax": str(_to_cents(input_tax)),
         "other_movements": str(other),
         "net_payable": str(net),
+        # سطر التسوية: المستحق على الإقرارات السابقة (آخر الفترة) + صافي
+        # الإقرار = رصيد 2100 آخر الفترة.
+        "prior_declared_outstanding": str(prior_outstanding),
+        "period_net": str(net),
+        # السداد النقدي على إقرار الفترة نفسها داخل فترته: يُخصم من السطر
+        # وإلا ظهر شهر مسدَّد بالكامل مستحقًا.
+        "paid_this_period": str(paid_this_period),
+        "total_payable": str(total_payable),
         # رصيد دائن آخر الفترة: يُرحّل افتتاحيًا للشهر التالي ولا يُسترد تلقائيًا.
         "carry_forward": str(_to_cents(-net) if net < 0 else Decimal("0.00")),
         "by_code": vat_by_code(company, period_start, period_end),
@@ -933,7 +1190,7 @@ def _open_posting_date(company, preferred):
 
     if period_open_for(company, preferred):
         return preferred
-    today = timezone.localdate()
+    today = clock_today()
     if period_open_for(company, today):
         return today
     from core.models import Period
@@ -955,8 +1212,9 @@ def _open_posting_date(company, preferred):
 def _post_manual_adjustment(vat_return: VatReturn, user=None):
     """ترحيل التسوية اليدوية للإقرار على 2100 مقابل 5990 — مرة واحدة.
 
-    إشارة التسوية كما في net_payable: موجب = مستحق علينا أكثر، فمدين
-    2100 / دائن 5990؛ وسالب = تخفيض المستحق، فمدين 5990 / دائن 2100.
+    إشارة التسوية كما في net_payable: موجب = مستحق علينا أكثر، فيُضاف إلى
+    الجانب الدائن: دائن 2100 / مدين 5990؛ وسالب = تخفيض المستحق، فمدين
+    2100 / دائن 5990. (الوصف القديم كان مقلوبًا عن الترحيل الفعلي.)
     قيد بلا مصدر مستند آخر يُوسم vat_adjustment (مصدر نظامي معفى
     من حظر الترحيل داخل فترة إقرار مقدَّم، كقيد التسوية).
     """
@@ -1034,7 +1292,7 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     # فلا يعود الإقرار يعبّر عن الفترة كلها، وسجل التقديم في التقويم
     # الضريبي يغلق الفترة على المصلحة قبل انتهائها. الشرط: آخر يوم في
     # الفترة مضى فعلًا (نهاية الشهر الماضي أو أقدم).
-    today = timezone.localdate()
+    today = clock_today()
     if vat_return.period_end >= today:
         raise ValueError(
             "لا يمكن تقديم إقرار عن فترة لم تنتهِ بعد — آخر يوم فيها "
@@ -1229,6 +1487,65 @@ def vat_settled_total(vat_return) -> Decimal:
     return _to_cents(total)
 
 
+def vat_refunded_total(vat_return) -> Decimal:
+    """إجمالي ما استُرد نقدًا من رصيد الإقرار الدائن (الصفوف الحيّة).
+
+    مثل vat_settled_total للمسدَّد: الصف يبقى بعد إلغائه، فالمجموع من
+    الصفوف غير الملغاة وحدها. بلا هذا المجموع كان الاسترداد الجزئي
+    يمنع أي استرداد تالٍ (الإقرار يُقفل من أول استرداد) ويُقبل استرداد
+    يتجاوز الرصيد الدائن.
+    """
+    from .models import VatReturnRefund
+
+    total = VatReturnRefund.objects.filter(vat_return=vat_return, cancelled_at__isnull=True).aggregate(
+        total=dj_models.Sum("amount")
+    )["total"]
+    return _to_cents(total or Decimal("0"))
+
+
+def _refresh_vat_refund_state(locked: VatReturn, user=None) -> VatReturn:
+    """اشتقاق حالة الإقرار من صفوف الاسترداد (تحت قفل الصف).
+
+    REFUND عند استرداد الرصيد الدائن كاملًا، وSUBMITTED ما دام باقٍ،
+    وقيد الإقفال (settlement_entry) يتبع نفس الشرط مثل السداد تمامًا.
+    """
+    refunded = vat_refunded_total(locked)
+    net = locked.net_payable or Decimal("0")
+    if net >= 0:
+        return locked
+    update_fields = []
+    if refunded >= _to_cents(-net):
+        last = (
+            locked.refunds.filter(cancelled_at__isnull=True)
+            .select_related("treasury_transaction")
+            .order_by("-refund_date", "-pk")
+            .first()
+        )
+        entry_id = last.treasury_transaction.journal_entry_id if last and last.treasury_transaction_id else None
+        if entry_id and locked.settlement_entry_id != entry_id:
+            locked.settlement_entry_id = entry_id
+            update_fields.append("settlement_entry")
+        if locked.status != VatReturn.Status.REFUND:
+            locked.status = VatReturn.Status.REFUND
+            update_fields.append("status")
+        if locked.settled_at is None:
+            locked.settled_at = timezone.now()
+            update_fields.append("settled_at")
+    else:
+        if locked.status == VatReturn.Status.REFUND:
+            locked.status = VatReturn.Status.SUBMITTED
+            update_fields.append("status")
+        if locked.settlement_entry_id is not None:
+            locked.settlement_entry = None
+            update_fields.append("settlement_entry")
+        if locked.settled_at is not None:
+            locked.settled_at = None
+            update_fields.append("settled_at")
+    if update_fields:
+        locked.save(update_fields=update_fields)
+    return locked
+
+
 @transaction.atomic
 def settle_vat_return(
     vat_return: VatReturn,
@@ -1274,8 +1591,9 @@ def settle_vat_return(
         raise ValueError("تاريخ التسوية غير صحيح (YYYY-MM-DD).")
     passed = vat_return
     vat_return = _lock_vat_return(vat_return)
-    if vat_return.status == VatReturn.Status.SETTLED:
-        raise ValueError("هذا الإقرار سُوّي بالفعل — مسدد بالكامل، لا تسوية أخرى عليه.")
+    if vat_return.status in (VatReturn.Status.SETTLED, VatReturn.Status.REFUND):
+        # REFUND مقفول بنفس منطق SETTLED: الرصيد الدائن استُرد كاملًا.
+        raise ValueError("هذا الإقرار سُوّي بالفعل — مسدد/مسترد بالكامل، لا تسوية أخرى عليه.")
     if vat_return.status != VatReturn.Status.SUBMITTED:
         raise ValueError("التسوية بعد التقديم فقط.")
     if vat_return.settlement_entry_id is not None:
@@ -1297,10 +1615,6 @@ def settle_vat_return(
     # أقل من المبلغ (قيد تقديم مُعكوس، أو إقرار سابق استهلكه) فالتسوية كانت
     # تدفع أو تسترد نقدًا لا يقابله مستحق. الفحص على الرصيد المتاح كله.
     available = vat_account_balance(vat_return.company)
-    if net < 0 and -available < -net:
-        raise ValueError(
-            f"الرصيد المتاح للاسترداد في 2100 ({-available}) لا يغطي مبلغ الاسترداد ({-net}) — لا يُسترد أكثر مما استُحق."
-        )
     # التسوية الجزئية: المتاح قد يغطي بعض المستحق فقط (رصيد 2100 أقل من
     # صافي الإقرار). كان ذلك يمنع أي سداد ويترك الإقرار SUBMITTED للأبد
     # بلا مسار. الآن يُسدَّد المتاح ويبقى الباقي مستحقًا على الإقرار.
@@ -1320,7 +1634,24 @@ def settle_vat_return(
                 "سدّد المتاح (تسوية جزئية) أو راجع الإقرار والقيود."
             )
     else:
-        pay_amount = outstanding
+        # الرصيد الدائن: الاسترداد النقدي صريح، والمبلغ المطلوب يُقرأ ولا
+        # يُتجاهل. استرداد جزئي يبقى مسموحًا ويترك الباقي على الإقرار،
+        # تمامًا كالسداد الجزئي — وإلا استُرد الرصيد كله رغمًا عن الطالب.
+        already_refunded = vat_refunded_total(vat_return)
+        outstanding = _to_cents(-net - already_refunded)
+        if outstanding <= 0:
+            raise ValueError("رصيد هذا الإقرار الدائن استُرد بالفعل — لا استرداد آخر عليه.")
+        pay_amount = _to_cents(Decimal(str(amount))) if amount not in (None, "") else outstanding
+        if pay_amount <= 0:
+            raise ValueError("مبلغ الاسترداد يجب أن يكون أكبر من صفر.")
+        if pay_amount > outstanding:
+            raise ValueError(f"مبلغ الاسترداد {pay_amount} أكبر من المتبقي للاسترداد ({outstanding}).")
+        # الحارس على الرصيد المتاح يقارن المبلغ المطلوب لا الصافي كله:
+        # استرداد جزئي سابق خفّض 2100، فمقارنته بالصافي تمنع إكمال الباقي.
+        if -available < pay_amount:
+            raise ValueError(
+                f"الرصيد المتاح للاسترداد في 2100 ({-available}) لا يغطي مبلغ الاسترداد ({pay_amount}) — لا يُسترد أكثر مما استُحق."
+            )
 
     from treasury.models import TreasuryTransaction
     from treasury.services import post_treasury_transaction
@@ -1366,9 +1697,37 @@ def settle_vat_return(
             ),
         )
         _refresh_vat_payment_state(vat_return, user)
+    if net < 0:
+        from .models import VatReturnRefund
+
+        # صف الدفعة السالب: الاسترداد حركة نقدية على الإقرار، فتُوثَّق في سجل
+        # الدفعات كما يُوثَّق السداد — بدل أن يبقى الدين مسجَّلًا في تعليق
+        # كود. «المسدَّد» يستثني السالب، والاسترداد يُقرأ من صفوف
+        # VatReturnRefund كما كان.
+        VatReturnPayment.objects.create(
+            vat_return=vat_return,
+            amount=-_to_cents(pay_amount),
+            payment_date=settlement_date,
+            treasury_account=treasury_account,
+            treasury_transaction=txn,
+            created_by=user,
+            note=(f"استرداد رصيد دائن — {str(note or '')[:280]}"),
+        )
+        VatReturnRefund.objects.create(
+            vat_return=vat_return,
+            amount=pay_amount,
+            refund_date=settlement_date,
+            treasury_account=treasury_account,
+            treasury_transaction=txn,
+            created_by=user,
+            note=str(note or "")[:300],
+        )
+        # الحالة والقفل يُشتقان من صفوف الاسترداد: REFUND عند استرداد
+        # الرصيد كاملًا، وإلا يبقى SUBMITTED بباقيه.
+        _refresh_vat_refund_state(vat_return, user)
     # التسوية الكاملة وحدها تُغلق الإقرار؛ الجزئية تبقيه SUBMITTED بباقيه
     # حتى تُكمَّل بتسوية تالية.
-    if net < 0 or _to_cents(vat_settled_total(vat_return)) >= _to_cents(net):
+    elif _to_cents(vat_settled_total(vat_return)) >= _to_cents(net):
         vat_return.settlement_entry = entry
         vat_return.save(update_fields=["settlement_entry"])
     _sync_vat_return(passed, vat_return)
@@ -1416,7 +1775,7 @@ def vat_return_paid_amount(vat_return: VatReturn) -> Decimal:
     # الدفعة تُحتسب «مسددة» ما دام قيدها ساريًا: عكس التسوية من شاشة
     # الإقرار يقلب القيد POSTED، فتنزل من المسدَّد تلقائيًا بلا صف يتيم.
     total = (
-        VatReturnPayment.objects.filter(vat_return=vat_return, cancelled_at__isnull=True)
+        VatReturnPayment.objects.filter(vat_return=vat_return, cancelled_at__isnull=True, amount__gt=0)
         .filter(
             Q(treasury_transaction__isnull=True)
             | Q(treasury_transaction__journal_entry__status=JournalEntry.Status.POSTED)
@@ -1460,7 +1819,7 @@ def _refresh_vat_payment_state(locked: VatReturn, user=None) -> VatReturn:
             update_fields.append("settled_at")
     # الحالة مشتقة من الدفعات، لا مضبوطة يدويًا: SETTLED عند تمام السداد،
     # وSUBMITTED ما دام هناك باقٍ. الإقفال (settlement_entry) يتبع نفس الشرط.
-    if locked.status != VatReturn.Status.OFFSET:
+    if locked.status not in (VatReturn.Status.OFFSET, VatReturn.Status.REFUND):
         wanted = VatReturn.Status.SETTLED if net > 0 and paid >= net else VatReturn.Status.SUBMITTED
         # لا رجوع من OFFSET هنا (له مسار صريح)، لكن SETTLED يرجع SUBMITTED
         # حين يختل شرطه: عكس تسوية، أو صيرورة الإقرار رصيدًا دائنًا بعد
@@ -1557,45 +1916,73 @@ def cancel_vat_payment(payment: VatReturnPayment, *, reason, user=None) -> VatRe
 
 
 def _earlier_unfiled_vat_month(company, period_start, months_back=24):
-    """أقدم شهر قبل الفترة فيه ضريبة مرحّلة ولا إقرار مقدَّم له — أو None.
+    """أقدم شهر قبل الفترة فيه حركة ضريبة على 2100 بلا إقرار مقدَّم — أو None.
 
-    البحث محدود بـ24 شهرًا: ما قبلها خارج نطاق التقويم الضريبي العملي،
-    وحصر البحث يمنع مسحًا كاملًا للتاريخ عند كل تقديم.
+    الفحص على **الدفتر** لا على نوع المستند: كل ما يزيد 2100 داخل الشهر
+    (فواتير بيع وشراء، مطعم، مقاولات، طبية، استيراد، قيد يدوي) ضريبة لم
+    تُعلن إن لم يكن للشهر إقرار. حصر الفحص في فواتير البيع/الشراء كان
+    يفوّت باقي المصادر، فيُقدَّم إقرار لاحق تراكميًا ويبقى الشهر السابق
+    بلا أرقام صحيحة ولا يُسوَّى.
+
+    تُستبعد القيود النظامية التي لا تغيّر أرقام الإقرار (تسويته، الإقفال،
+    الافتتاحي، إعادة التقييم...) من FILED_PERIOD_EXEMPT_SOURCES، وكذلك ما
+    يزيد الحركة الدائنة فقط: شهر فيه سداد فقط ليس شهر ضريبة غير معلنة.
+
+    البحث محدود بـ24 شهرًا: ما قبلها خارج نطاق التقويم الضريبي العملي.
     """
     from django.db.models.functions import TruncMonth
 
-    from purchasing.models import PurchaseInvoice, PurchaseReturn
-    from retail.models import SalesInvoice, SalesReturn
+    from accounting.models import JournalLine
+    from accounting.services import EFFECTIVE_STATUSES, FILED_PERIOD_EXEMPT_SOURCES, get_or_create_account
 
-    filed = set(
-        VatReturn.objects.filter(
+    # الشهر المقدَّم يُعرَف من تاريخ بداية فترته لا من مفتاح نصي: المفتاح
+    # قد يكون فارغًا في إقرارات أُنشئت خارج create_vat_return، فيُقرأ شهر
+    # مقدَّم على أنه غير مقدَّم.
+    filed = {
+        (day.year, day.month)
+        for day in VatReturn.objects.filter(
             company=company,
             status__in=VAT_FILED_STATUSES,
             period_start__lt=period_start,
-        ).values_list("period_key", flat=True)
-    )
+        ).values_list("period_start", flat=True)
+    }
     start = period_start - datetime.timedelta(days=31 * months_back)
-    months = set()
-    for model, date_field in (
-        (SalesInvoice, "invoice_date"),
-        (SalesReturn, "return_date"),
-        (PurchaseInvoice, "invoice_date"),
-        (PurchaseReturn, "return_date"),
-    ):
-        rows = (
-            model.objects.filter(
-                company=company,
-                status__in=("POSTED", "REVERSED"),
-                tax_total__gt=0,
-                **{f"{date_field}__gte": start, f"{date_field}__lt": period_start},
-            )
-            .annotate(month=TruncMonth(date_field))
-            .values_list("month", flat=True)
-            .distinct()
+    # مصادر الافتتاحي: القيد الافتتاحي الرسمي (opening_entry) مستبعد أصلًا،
+    # وهذان مصدران مستخدمان في مسارات الافتتاح/التصحيح — لا يمثلان نشاطًا
+    # ضريبيًا يُقدَّم عنه إقرار.
+    opening_sources = ("opening_entry", "opening_balance", "opening_adjustment")
+    rows = (
+        JournalLine.objects.filter(
+            entry__company=company,
+            entry__status__in=EFFECTIVE_STATUSES,
+            entry__entry_date__gte=start,
+            entry__entry_date__lt=period_start,
+            account=get_or_create_account(company, "2100"),
         )
-        months |= {m.strftime("%Y-%m") for m in rows if m is not None}
-    pending = sorted(m for m in months if m not in filed)
-    return pending[0] if pending else None
+        .exclude(entry__source_type__in=FILED_PERIOD_EXEMPT_SOURCES)
+        .exclude(entry__source_type__in=opening_sources)
+        .annotate(month=TruncMonth("entry__entry_date"))
+        .values("month")
+        .annotate(credit=dj_models.Sum("credit"), debit=dj_models.Sum("debit"))
+    )
+    if not filed:
+        # شركة لم تقدّم أي إقرار بعد: قيودها اليدوية قبل أول تقديم هي
+        # رصيد افتتاحي بطبيعتها (تدخل افتتاحي أول إقرار)، لا شهر ضريبة
+        # غير معلنة — وإلا مُنعت كل شركة تبدأ نشاطها بقيد افتتاحي يدوي
+        # على 2100 من تقديم أول إقرار لها. المستندات (فواتير/مطعم/مقاولات/
+        # طبية) تظل محسوبة في كل الأحوال.
+        rows = rows.exclude(entry__source_type="")
+    pending = []
+    for row in rows:
+        if row["month"] is None:
+            continue
+        accrued = _to_cents((row["credit"] or Decimal("0")) - (row["debit"] or Decimal("0")))
+        if accrued <= 0:
+            continue
+        key = (row["month"].year, row["month"].month)
+        if key not in filed:
+            pending.append(key)
+    return f"{pending[0][0]:04d}-{pending[0][1]:02d}" if pending else None
 
 
 @transaction.atomic
@@ -1613,6 +2000,11 @@ def reverse_vat_settlement(vat_return: VatReturn, *, user=None) -> VatReturn:
 
     locked = _lock_vat_return(vat_return)
     if locked.settlement_entry_id is None:
+        if locked.status == VatReturn.Status.OFFSET:
+            raise ValueError(
+                "هذا الإقرار مقفل مقابل رصيد دائن — لا تسوية نقدية تُعكس. "
+                "لفتحه استخدم «فتح إقرار مقفل» (reopen) بسبب مكتوب."
+            )
         raise ValueError("الإقرار غير مسوَّى — لا تسوية تُعكس.")
     if locked.settlement_entry.status != JournalEntry.Status.POSTED:
         raise ValueError("قيد التسوية معكوس بالفعل.")
@@ -1635,9 +2027,23 @@ def reverse_vat_settlement(vat_return: VatReturn, *, user=None) -> VatReturn:
         payment.cancel_reason = "عكس تسوية الإقرار"
         payment.reversal_entry = reversal_entry
         payment.save(update_fields=["cancelled_at", "cancelled_by", "cancel_reason", "reversal_entry"])
-    # الحالة والمسدَّد يعودان مشتقين من الدفعات الحيّة (والباقي من صافي
-    # الإقرار بعد تصفير التسوية اليدوية الذي يقع في عكس القيد).
+    # الاسترداد الذي أنشأته هذه التسوية يُلغى معها بنفس المنطق: الصف يبقى
+    # للأثر وقيده معكوس، والحالة تعود مشتقة من الصفوف الحيّة.
+    from .models import VatReturnRefund
+
+    for refund in VatReturnRefund.objects.select_for_update().filter(vat_return=locked, treasury_transaction=txn):
+        if refund.cancelled_at is not None:
+            continue
+        refund.cancelled_at = timezone.now()
+        refund.cancelled_by = user
+        refund.cancel_reason = "عكس تسوية الإقرار"
+        refund.reversal_entry = reversal_entry
+        refund.save(update_fields=["cancelled_at", "cancelled_by", "cancel_reason", "reversal_entry"])
+    # الحالة والمسدَّد يعودان مشتقين من الدفعات الحيّة. التسوية اليدوية
+    # **لا** تُصفَّر بعكس السداد: تصفيرها كان يغيّر صافي إقرار مقدَّم بأثر
+    # رجعي، وقد أُلغي ذلك عمدًا (accounting/services.py، ٢٠ ديسمبر ٢٠٢٦).
     _refresh_vat_payment_state(locked, user)
+    _refresh_vat_refund_state(locked, user)
     locked.refresh_from_db()
     log_action(
         user=user,
@@ -1651,6 +2057,11 @@ def reverse_vat_settlement(vat_return: VatReturn, *, user=None) -> VatReturn:
     return locked
 
 
+# ملاحظة دفعة المقاصة: بها يُتعرَّف على دفعة المقاصة عند فتح الإقرار،
+# فلا تُلغى أي دفعة أخرى (نقدية أو جزئية) بالخطأ.
+OFFSET_PAYMENT_NOTE = "مقاصة مقابل رصيد دائن"
+
+
 @transaction.atomic
 def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> VatReturn:
     """إقفال إقرار مقدَّم مقابل رصيد دائن ناتج عن عكس — بلا حركة نقدية.
@@ -1659,6 +2070,10 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     التقديم. قيد العكس ألغى الالتزام من 2100 (صار صفرًا)، وإقرار الشهر
     المقدَّم ما زال يقول «مستحق» فلا يقبله حارس الرصيد في التسوية
     النقدية، ويبقى معلقًا بلا مسار.
+
+    المتبقي بعد سداد جزئي يُقفل كذلك: إقرار سُدّد منه جزء نقدًا ثم عُكست
+    فاتورة فصار 2100 صفرًا لا مسار له غيرهما (السداد يرفض لغياب الرصيد
+    والمقاصة كانت ترفض لوجود سداد) — فتُقفل المقاصة المتبقي وحده.
 
     الإقفال إجراء صريح يقرره المحاسب بسبب مكتوب: لا يُرحّل قيدًا لأن
     الدفتر صافٍ أصلًا (قيد الفاتورة وقيد عكسها يلغي أحدهما الآخر في
@@ -1679,11 +2094,15 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     if vat_return.net_payable <= 0:
         raise ValueError("لا مستحق على هذا الإقرار — لا شيء يُقفل.")
     paid_so_far = vat_return_paid_amount(vat_return)
-    if paid_so_far > 0:
-        raise ValueError(
-            f"سُدّد {paid_so_far} من هذا الإقرار نقدًا — لا يُقفل مقابل رصيد دائن بعد سداد نقدي؛ "
-            "ألغِ الدفعة أولًا إن كان السداد خطأً، ثم أقفله."
-        )
+    # المتبقي بعد أي سداد جزئي هو ما يُقفل. كان الإقفال ممنوعًا كليًا بعد
+    # سداد نقدي، فإقرار سُدّد منه 400 ثم عُكست فاتورة صار 2100 صفرًا يقع في
+    # مأزق: السداد النقدي يرفض (لا رصيد يغطي المتبقي) والمقاصة ترفض (سبق
+    # سداد نقدي) — فلا مسار إقفال نظامي إلا بإلغاء سداد وقع فعلًا.
+    # القرار المحاسبي: تُقفل المقاصة **المتبقي وحده** (صافي الإقرار − ما
+    # سُدّد نقدًا)، وتبقى الدفعات النقدية على حالها في السجل والتدقيق.
+    remaining = _to_cents(vat_return.net_payable) - _to_cents(paid_so_far)
+    if remaining <= 0:
+        raise ValueError("لا مستحق متبقٍ على هذا الإقرار — لا شيء يُقفل مقابل الرصيد الدائن.")
     available = vat_account_balance(vat_return.company)
     if available > 0:
         raise ValueError(
@@ -1695,12 +2114,16 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     # يقول ذلك بدل أن يقرأ المسدَّد صفرًا على إقرار مقفل.
     VatReturnPayment.objects.create(
         vat_return=vat_return,
-        amount=vat_return.net_payable,
+        amount=remaining,
         payment_date=vat_return.period_end,
         treasury_account=None,
         treasury_transaction=None,
         created_by=user,
-        note="مقاصة مقابل رصيد دائن",
+        note=(
+            OFFSET_PAYMENT_NOTE
+            if paid_so_far == 0
+            else f"{OFFSET_PAYMENT_NOTE} — المتبقي بعد سداد نقدي {_to_cents(paid_so_far)}"
+        ),
     )
     vat_return.status = VatReturn.Status.OFFSET
     vat_return.offset_reason = reason
@@ -1724,6 +2147,95 @@ def settle_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> 
     )
     _sync_vat_return(passed, vat_return)
     return vat_return
+
+
+@transaction.atomic
+def reopen_vat_return_by_offset(vat_return: VatReturn, *, reason, user=None) -> VatReturn:
+    """فتح إقرار أُقفل مقابل رصيد دائن (OFFSET) — إلغاء قرار لا عكس قيد.
+
+    المقاصة ليست سدادًا نقديًا: لا قيد ولا حركة خزينة ولا أثر في 2100،
+    والأثر الوحيد المسجَّل قرار إداري (الحالة + السبب + من قرره + وقت).
+    فالتراجع عنها **إلغاء ذلك القرار** وإعادة الإقرار إلى حالته المشتقة
+    من الدفعات الحيّة — بلا قيد عكسي ولا أثر في الدفتر، تمامًا كما لم
+    يُرحَّل قيد عند الإقفال.
+
+    لا يُفتح إقرار OFFSET إن كان بعده إقرار مقدَّم أو مسدَّد: أرقام
+    اللاحق صدرت على أساس الإقفال، ففتح السابق يغيّر ما أُعلن عنه.
+    """
+    reason = str(reason or "").strip()
+    passed = vat_return
+    locked = _lock_vat_return(vat_return)
+    if locked.status != VatReturn.Status.OFFSET:
+        raise ValueError("هذا الإقرار ليس مقفلًا مقابل رصيد دائن — لا شيء يُفتح.")
+    if not reason:
+        raise ValueError("فتح إقرار مقفل يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق.")
+    # كل حالة «اعتُمد فيها الإقرار» تمنع فتح الأقدم: التقديم والسداد
+    # والمقاصة والاسترداد. إسقاط OFFSET وREFUND كان يسمح بفتح إقرار شهر
+    # سابق رغم أن إقرار الشهر التالي أُقفل بالمقاصة أو استُرد.
+    later = VatReturn.objects.filter(
+        company=locked.company,
+        period_start__gt=locked.period_end,
+        status__in=(
+            VatReturn.Status.SUBMITTED,
+            VatReturn.Status.SETTLED,
+            VatReturn.Status.OFFSET,
+            VatReturn.Status.REFUND,
+        ),
+    ).exists()
+    if later:
+        raise ValueError("لا يُفتح إقرار سُوّي بعده إقرار مقدَّم — افتح اللاحق أولًا أو ابدأ من آخر فترة مقدَّمة.")
+    from accounting.services import period_open_for
+
+    if not period_open_for(locked.company, locked.period_end):
+        raise ValueError("السنة المالية مقفولة — لا يُعدَّل إقرار داخلها.")
+    before = {
+        "status": locked.status,
+        "net_payable": str(locked.net_payable),
+        "balance": str(vat_account_balance(locked.company)),
+    }
+    # الدفعة التي أنشأتها المقاصة تُلغى (لا تُحذف) — نفس عرف cancel_vat_payment.
+    cancelled = 0
+    for payment in VatReturnPayment.objects.select_for_update().filter(
+        vat_return=locked,
+        treasury_transaction__isnull=True,
+        note=OFFSET_PAYMENT_NOTE,
+        cancelled_at__isnull=True,
+    ):
+        payment.cancelled_at = timezone.now()
+        payment.cancelled_by = user
+        payment.cancel_reason = "فتح إقرار مقفل مقابل رصيد دائن"
+        payment.save(update_fields=["cancelled_at", "cancelled_by", "cancel_reason"])
+        cancelled += 1
+    locked.offset_reason = ""
+    locked.offset_settled_at = None
+    locked.offset_settled_by = None
+    # SUBMITTED صراحةً أولًا: `_refresh_vat_payment_state` لا ترجع من OFFSET
+    # بمساراتها العادية (للإقفال مسار صريح)، فنضبط الحالة قبل الاشتقاق.
+    locked.status = VatReturn.Status.SUBMITTED
+    locked.save(update_fields=["status", "offset_reason", "offset_settled_at", "offset_settled_by"])
+    _refresh_vat_payment_state(locked, user)
+    locked.refresh_from_db()
+    log_action(
+        user=user,
+        company=locked.company,
+        action="reopen",
+        resource_type="vat_return",
+        object_id=locked.pk,
+        label=locked.period_key,
+        details={
+            "event": "vat_return_offset_reopened",
+            "reason": reason,
+            "before": before,
+            "after": {
+                "status": locked.status,
+                "balance": str(vat_account_balance(locked.company)),
+                "paid": str(vat_return_paid_amount(locked)),
+            },
+            "cancelled_payments": cancelled,
+        },
+    )
+    _sync_vat_return(passed, locked)
+    return locked
 
 
 def wht_account_balance(company):
@@ -1754,8 +2266,26 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
     from .models import WhtSettlement, WhtSettlementLine
 
     period_key = f"{period_start:%Y-%m}"
-    if WhtSettlement.objects.filter(company=company, period_key=period_key).exists():
-        raise ValueError(f"يوجد مستند تسوية لشهر {period_key} بالفعل — لا يُنشأ مستندان لنفس الفترة.")
+    if period_end < period_start:
+        raise ValueError("فترة التسوية غير صحيحة: نهايتها قبل بدايتها.")
+    # مستند الفترة واحد لكل شركة. مفتاح الشهر يحرس الشهر التقويمي وحده،
+    # ففترة ١٥ يناير — ١٤ فبراير كانت تمرّ بجانب مستند ١–٣١ يناير وتُسوّي
+    # الخصم نفسه مرتين. الحارس هنا على التداخل الفعلي لا على المفتاح.
+    overlap = (
+        WhtSettlement.objects.filter(
+            company=company,
+            period_start__lte=period_end,
+            period_end__gte=period_start,
+        )
+        .order_by("period_start")
+        .first()
+    )
+    if overlap is not None:
+        raise ValueError(
+            f"فترة التسوية ({period_start} — {period_end}) تتداخل مع مستند قائم "
+            f"({overlap.period_key}: {overlap.period_start} — {overlap.period_end}) — "
+            "الخصم نفسه لا يُسوّى مرتين؛ صحّح الفترة أو استخدم المستند القائم."
+        )
     report = withholding_tax_report(company, period_start, period_end)
     rows = report.get("suppliers") or []
     if not rows:
@@ -1883,6 +2413,16 @@ def pay_wht_settlement(
     locked = WhtSettlement.objects.select_for_update().get(pk=settlement.pk)
     if locked.status == WhtSettlement.Status.PAID:
         raise ValueError("هذا المستند مسدد بالكامل.")
+    # تاريخ السداد الفعلي: لا مستقبل (مال لم يُدفع) ولا قبل نهاية الفترة
+    # (الخصم لم يصبح مستحقًا للمصلحة بعد، فسداد 2130 قبله يجعله مدينًا بلا
+    # التزام مقابل ويُخرج نقدية عن خصم لم يُورَّد).
+    if payment_date > clock_today():
+        raise ValueError(f"تاريخ السداد ({payment_date}) مستقبلي — لا يُسدَّد مبلغ لم يُدفع بعد.")
+    if payment_date < locked.period_end:
+        raise ValueError(
+            f"تاريخ السداد ({payment_date}) قبل نهاية فترة المستند ({locked.period_end}) — "
+            "الخصم يُورَّد للمصلحة بعد انتهاء الفترة، لا قبلها."
+        )
     paid = wht_settlement_paid_total(locked)
     remaining = _to_cents((locked.total_withheld or Decimal("0")) - paid)
     if remaining <= 0:

@@ -79,6 +79,8 @@ BILLING_AUDIT_FIELDS = (
     "billing_date",
     "retention_rate",
     "amount",
+    "late_penalty_amount",
+    "advance_deducted",
     "retention_amount",
     "net_amount",
     "tax_rate",
@@ -88,6 +90,20 @@ BILLING_AUDIT_FIELDS = (
     "journal_entry",
 )
 
+CONTRACT_ADVANCE_AUDIT_FIELDS = (
+    "branch",
+    "contract",
+    "number",
+    "advance_date",
+    "amount",
+    "recovery_rate",
+    "treasury_account",
+    "status",
+)
+
+CONTRACT_ADVANCE_REFUND_AUDIT_FIELDS = ("advance", "treasury_account", "amount", "refund_date", "reversed")
+
+PENALTY_SETTLEMENT_AUDIT_FIELDS = ("contract", "number", "settlement_date", "amount", "status", "journal_entry")
 BILLING_LINE_AUDIT_FIELDS = ("billing", "boq_item", "executed_quantity", "unit_price")
 
 COLLECTION_AUDIT_FIELDS = ("branch", "billing", "treasury_account", "number", "collection_date", "amount", "status")
@@ -305,3 +321,67 @@ def retention_release_label(before, after, result):
 
 def retention_release_doc_label(before, after, result):
     return f"إفراج محجوز — مستخلص {result.billing.display_number}"
+
+
+def contract_advance_created(before, after, result):
+    return {
+        "contract": result.contract_id,
+        "contract_number": result.contract.display_number,
+        "amount": _money(result.amount),
+        "recovery_rate": _money(result.recovery_rate),
+        "treasury_transaction": result.treasury_transaction_id,
+        "status": result.status,
+    }
+
+
+def contract_advance_reversed(before, after, result):
+    return {
+        "contract": result.contract_id,
+        "amount": _money(result.amount),
+        "status_from": (before or {}).get("status"),
+        "status_to": result.status,
+    }
+
+
+def contract_advance_refunded(before, after, result):
+    return {
+        "contract": result.advance.contract_id,
+        "advance": result.advance_id,
+        "advance_number": result.advance.display_number,
+        "amount": _money(result.amount),
+        "treasury_transaction": result.treasury_transaction_id,
+        "remaining_after": _money(result.advance.remaining_amount),
+    }
+
+
+def contract_advance_refund_reversed(before, after, result):
+    return {
+        "contract": result.advance.contract_id,
+        "advance": result.advance_id,
+        "advance_number": result.advance.display_number,
+        "amount": _money(result.amount),
+        "remaining_after": _money(result.advance.remaining_amount),
+    }
+
+
+def advance_refund_label(before, after, result):
+    return f"رد من دفعة مقدمة — {result.advance.display_number}"
+
+
+def penalty_settlement_created(before, after, result):
+    return {
+        "contract": result.contract_id,
+        "contract_number": result.contract.display_number,
+        "amount": _money(result.amount),
+        "journal_entry": _journal(result),
+        "status": result.status,
+    }
+
+
+def penalty_settlement_reversed(before, after, result):
+    return {
+        "contract": result.contract_id,
+        "amount": _money(result.amount),
+        "status_from": (before or {}).get("status"),
+        "status_to": result.status,
+    }

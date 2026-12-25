@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type HTMLAttributes, type ReactNode } from "react";
 import { Link, type LinkProps } from "react-router-dom";
 import { RowActions } from "./RowActions";
+import { TableSearch, filterRows, nodeText } from "./TableSearch";
 import { apiDelete, apiGet, apiPatch, apiPost, peekApiCache } from "../api";
 import { humanizeError } from "../errors";
 import { canCreateAt } from "../createPerm";
 import { usePermissions } from "../permissions";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 
-export function PageHeader({ title, subtitle }: { title: string; subtitle?: string }) {
+export function PageHeader({ title, subtitle }: { title: ReactNode; subtitle?: string }) {
   return (
     <div className="page-header">
       <h1>{title}</h1>
@@ -16,7 +17,7 @@ export function PageHeader({ title, subtitle }: { title: string; subtitle?: stri
   );
 }
 
-export function Card({ title, children }: { title?: string; children: ReactNode }) {
+export function Card({ title, children }: { title?: ReactNode; children: ReactNode }) {
   return (
     <section className="card">
       {title && <h2 className="card-title">{title}</h2>}
@@ -114,20 +115,45 @@ export function LoadError({
   );
 }
 
-/** عمود في DataTable: العنوان + كيف يُرسم، وهل الخلية رقمية (مبلغ) أو نصية. */
+// ============================================================
+// DataTable — النسخة الموحّدة (ديسمبر 2026)
+// تُلصق في frontend/src/components/ui.tsx بدل المكوّن الحالي؛ بقية ui.tsx كما هي.
+// ============================================================
+
+export type DataTableAlign = "start" | "center" | "end";
+export type DataTableEmphasis = "total" | "name";
+
+/** عمود في DataTable. العرض الافتراضي حسب النوع، وعمود الاسم/النص مرن. */
 export interface DataTableColumn<T> {
   key: string;
   header?: string;
   /** اسم بديل للعمود (بعض الشاشات تستخدم label بدل header). */
   label?: string;
-  /** خلية مبلغ: تُرسم بـ fmtMoney في الصفحة وتأخذ class="num". */
+  /** خلية مبلغ/رقم: class="num"، محاذاة يمين، أرقام جدولية، بلا التفاف. */
   numeric?: boolean;
-  /** خلية رقمية (اسم بديل لـ numeric في بعض الشاشات). */
+  /** اسم بديل لـ numeric في بعض الشاشات. */
   num?: boolean;
-  /** خلية نص طويل: حد أقصى 24rem مع كسر الكلمات (بلا قص). */
+  /** خلية تاريخ DD/MM/YYYY: اتجاه LTR ومحاذاة يمين. */
+  date?: boolean;
+  /** خلية نص طويل يلتف (الصف يكبر له وحده). */
   text?: boolean;
-  /** خلية نصية ملتفة (اسم بديل لـ text). */
+  /** اسم بديل لـ text. */
   wrap?: boolean;
+  /** محاذاة صريحة؛ الافتراضي: start للنص وright للأرقام. */
+  align?: DataTableAlign;
+  /**
+   * "total": أعلى صوت في الصف (أكبر، أثقل، على accent-soft) — ويشمل .num.
+   * "name": اسم هادئ أصغر، مع سطر ثانوي باهت تحته من secondary.
+   */
+  emphasis?: DataTableEmphasis;
+  /** السطر الثاني تحت الاسم (كود/SKU) عند emphasis="name". */
+  secondary?: (row: T) => ReactNode;
+  /** تلميح عرض العمود، مثال "11rem". بلا قيمة: الافتراضي حسب النوع. */
+  width?: string;
+  /** كلاسات إضافية على col/th/td، مثال "col-status" أو "col-code". */
+  className?: string;
+  /** سالب صراحةً؛ بلا قيمة يُكتشف من نص يبدأ بـ "-" أو "(". */
+  isNegative?: (row: T) => boolean;
   render?: (row: T) => ReactNode;
 }
 
@@ -135,66 +161,331 @@ export interface DataTableProps<T> {
   columns: DataTableColumn<T>[];
   rows: T[];
   rowKey?: (row: T, index: number) => string | number;
-  /** صف الإجماليات في tfoot — بنفس عدد الأعمدة (null لخلية فارغة). */
+  rowClassName?: (row: T, index: number) => string | undefined;
+  /** خصائص صف إضافية تُدمج على <tr> — مثل نقر الصف لفتح المستند
+   *  (rowLinkProps) الذي كانت الشاشات تكتبه على <tr> بإيدها. */
+  rowProps?: (row: T, index: number) => HTMLAttributes<HTMLTableRowElement>;
+  /** صف تفاصيل تحت الصف (colSpan كامل) — يعيد null فلا يُعرض شيء.
+   *  هذا هو المكان الشرعي للأعمدة الزايدة: تنزل سطر تفاصيل تحت السجل
+   *  بدل تمرير أفقي (معيار الجداول، قسم ١.١). */
+  renderDetailRow?: (row: T, index: number) => ReactNode;
+  /** كلاس إضافي على <table> نفسه، مثال "table--mobile-cards" أو
+   *  "table--statement". يبقى مع "table" و"table--dense" و"sticky-actions". */
+  tableClassName?: string;
+  /** صف الإجماليات: مصفوفة بنفس عدد الأعمدة (null لخلية فارغة)،
+   *  وتأخذ كل خلية كلاسات عمودها تلقائيًا (num/total). */
   footer?: ReactNode | ReactNode[];
   emptyMessage?: string;
   /** اسم بديل لرسالة الجدول الفارغ. */
   empty?: string;
+  /** صفوف أكثف (34px بدل 38px). */
+  dense?: boolean;
+  /** تثبيت آخر عمود؛ الافتراضي: نعم إذا كان آخر عمود key="actions". */
+  stickyActions?: boolean;
+  caption?: string;
+  wrapClassName?: string;
+  /** بحث محلي فوق الجدول يفلتر الصفوف المحمّلة (الافتراضي: مفعّل). */
+  searchable?: boolean;
+  searchPlaceholder?: string;
+  /** نص الصف الذي يُبحث فيه؛ بلا قيمة يُقرأ من الخلايا المعروضة نفسها. */
+  searchText?: (row: T) => string;
+  /** اسم الجدول لقارئ الشاشة في خانة البحث. */
+  searchLabel?: string;
 }
 
-/** الجدول الموحد للبرنامج (frontend/src/look.css — «معيار الجداول»):
- *  table-wrap + table.table، رأس ثابت، تمرير أفقي، خلايا .num/.text-cell،
- *  ورسالة واحدة للجدول الفارغ. أي جدول جديد يستخدمه ولا يعمل نمطًا خاصًا. */
+function isNumeric<T>(column: DataTableColumn<T>): boolean {
+  return Boolean(column.numeric || column.num || column.emphasis === "total");
+}
+
+/** كلمات تدل على نوع العمود حين لا تحدد الشاشة عرضًا ولا كلاس.
+ *  الهدف: أي جدول قديم بلا تلميحات ياخد عروضًا معقولة، ما ينقسمش بالتساوي. */
+const WIDTH_HINTS: Array<[RegExp, string]> = [
+  [/^(check|select|selected)$/i, "2.75rem"],
+  [/(^|_)(code|sku|ref|number|no|serial|id)($|_)/i, "6.5rem"],
+  [/(^|_)(date|day|due|created|updated)($|_)/i, "7rem"],
+  [/(^|_)(qty|quantity|count|days|qty_on_hand)($|_)/i, "5rem"],
+  [/(^|_)(total|grand_total|line_total|net|amount_due)($|_)/i, "9.5rem"],
+  [/(^|_)(price|amount|cost|money|balance|debit|credit|paid|remaining|discount|tax)($|_)/i, "8rem"],
+  [/(^|_)(status|state|type|kind|branch|warehouse)($|_)/i, "9.5rem"],
+  [/(^|_)(actions|action)($|_)/i, "8rem"],
+];
+
+function hintWidth<T>(column: DataTableColumn<T>): string | undefined {
+  const key = column.key.toLowerCase();
+  for (const [pattern, width] of WIDTH_HINTS) {
+    if (pattern.test(key)) return width;
+  }
+  return undefined;
+}
+
+function defaultWidth<T>(column: DataTableColumn<T>): string | undefined {
+  // العمود النصي مرن بطبيعته: عرض ثابت له (14rem مثلًا) يفرض عرضًا مفضّلًا
+  // أكبر من الحاجة فيدفع بقية الأعمدة خارج الحاوية عند 1024. الباقي ياخده.
+  if ((column.text || column.wrap) && column.emphasis !== "name") return undefined;
+  if (column.width) return column.width;
+  if (column.emphasis === "total") return "9.5rem";
+  if (column.emphasis === "name") return undefined; // العمود المرن
+  // عمود الإجراءات على قد أزراره (CSS: .row-actions { width: 1% })
+  if (column.key === "actions") return undefined;
+  if (column.key === "check") return "2.75rem";
+  if (column.date) return "7rem";
+  if (isNumeric(column)) return "7.5rem";
+  if (column.text || column.wrap) return undefined;
+  return hintWidth(column); // بلا تلميح: يبقى مرنًا (يأخذ الباقي)
+}
+
+/** عمود واحد على الأقل لازم يبقى مرنًا، وإلا الجدول المثبّت العرض يقسم
+ *  الأعمدة بالتساوي ويضغط الأرقام. لو كل الأعمدة ليها عرض ثابت، أول عمود
+ *  نصي (أو أول عمود مش رقمي) يبقى هو المرن. */
+function flexibleKey<T>(columns: DataTableColumn<T>[]): string | undefined {
+  const explicit = columns.find(
+    (c) => c.width === undefined && (c.emphasis === "name" || c.text || c.wrap),
+  );
+  if (explicit) return explicit.key;
+  const alreadyFlexible = columns.find((c) => defaultWidth(c) === undefined);
+  if (alreadyFlexible) return alreadyFlexible.key;
+  const firstText = columns.find((c) => !isNumeric(c) && c.key !== "actions" && c.key !== "check");
+  return (firstText ?? columns[0])?.key;
+}
+
+/** أعمدة التاريخ والرمز تُعرف من اسمها حتى لو الشاشة لم تعلّمها:
+ *  بلا ذلك يلتف «19/12/2026» إلى «19/12/202» و«6»، ورقم الفاتورة إلى سطرين. */
+function isDateKey(key: string): boolean {
+  return /(^|_)(date|day|due|created|updated)($|_)/i.test(key);
+}
+function isCodeKey(key: string): boolean {
+  return /(^|_)(code|sku|ref|number|no|serial|id)($|_)/i.test(key);
+}
+
+function columnClassName<T>(column: DataTableColumn<T>): string | undefined {
+  const classes = [
+    column.className,
+    isNumeric(column) ? "num" : undefined,
+    column.emphasis === "total" ? "total" : undefined,
+    column.emphasis === "name" ? "name" : undefined,
+    column.date || isDateKey(column.key) ? "date" : undefined,
+    isCodeKey(column.key) ? "nowrap" : undefined,
+    column.text || column.wrap ? "text-cell" : undefined,
+    column.key === "actions" ? "row-actions" : undefined,
+    column.key === "check" ? "col-check" : undefined,
+    column.align ? `align-${column.align}` : undefined,
+  ].filter(Boolean);
+  return classes.length ? classes.join(" ") : undefined;
+}
+
+function cellContent<T>(column: DataTableColumn<T>, row: T): ReactNode {
+  const primary = column.render
+    ? column.render(row)
+    : (((row as Record<string, unknown>)[column.key] as ReactNode) ?? "—");
+  if (column.emphasis !== "name") {
+    /* عمود نصّي حر (text/wrap): النص يُلَف في صندوق بحد أدنى حقيقي
+       للعرض (9rem)، فلا ينهار العمود إلى عرض صفر ويتحوّل الاسم إلى
+       حرف في كل سطر. النص الأطول من ثلاثة سطور يُقصّ ويظهر كاملًا في
+       title (table-tooltips.ts). */
+    if ((column.text || column.wrap) && typeof primary === "string") {
+      return <span className="cell-text">{primary}</span>;
+    }
+    /* أي عمود نصي (حتى بلا تلميح text) له حد أدنى حقيقي للعرض: بدونه
+       ينضغط العمود إلى صفر حين يتجاوز مجموع الأعمدة الرقمية عرض الحاوية،
+       فيلتف الاسم حرفًا في كل سطر ويطول الصف بطول الشاشة (أنواع العمولات). */
+    if (
+      !isNumeric(column) &&
+      column.emphasis !== "total" &&
+      !column.date &&
+      !isDateKey(column.key) &&
+      !isCodeKey(column.key) &&
+      typeof primary === "string"
+    ) {
+      return <span className="cell-text cell-text--plain">{primary}</span>;
+    }
+    return primary;
+  }
+  const secondary = column.secondary?.(row);
+  return (
+    <span className="cell-name">
+      <span
+        className="cell-name__primary"
+        title={typeof primary === "string" ? primary : undefined}
+      >
+        {primary}
+      </span>
+      {secondary != null && secondary !== "" ? (
+        <span className="cell-name__secondary">{secondary}</span>
+      ) : null}
+    </span>
+  );
+}
+
+function negativeClass<T>(
+  column: DataTableColumn<T>,
+  row: T,
+  content: ReactNode,
+): string | undefined {
+  if (!isNumeric(column)) return undefined;
+  const negative =
+    column.isNegative?.(row) ??
+    (typeof content === "string" && /^[-−(]/.test(content.trim()));
+  return negative ? "is-negative" : undefined;
+}
+
+/** الجدول الموحّد: table-wrap + table.table، رأس ثابت، عرض ثابت بلا
+ *  تمرير أفقي، إجمالي بارز، اسم هادئ بسطرين، وإجراءات ثابتة أخيرًا. */
 export function DataTable<T>({
   columns,
   rows,
   rowKey,
+  rowClassName,
+  rowProps,
+  renderDetailRow,
+  tableClassName,
   footer,
   emptyMessage,
   empty,
+  dense,
+  stickyActions,
+  caption,
+  wrapClassName,
+  searchable = true,
+  searchPlaceholder,
+  searchText,
+  searchLabel,
 }: DataTableProps<T>) {
-  const emptyText = emptyMessage ?? empty ?? "لا توجد بيانات بعد.";
-  if (!rows || rows.length === 0) return <p className="table-empty">{emptyText}</p>;
+  const [query, setQuery] = useState("");
+  // نص الصف للبحث: إما دالة من الشاشة، وإما ما تعرضه الخلايا فعلًا — فلا
+  // تحتاج كل شاشة تعريفًا جديدًا، وما تراه العين هو ما يُبحث فيه.
+  const rowText = (row: T) =>
+    searchText
+      ? searchText(row)
+      : columns.map((column) => nodeText(cellContent(column, row))).join(" ");
+  const visibleRows = searchable ? filterRows(rows ?? [], query, rowText) : rows ?? [];
+  const filtering = searchable && query.trim() !== "";
+  const emptyText = filtering
+    ? "لا توجد صفوف مطابقة للبحث."
+    : emptyMessage ?? empty ?? "لا توجد بيانات بعد.";
+  const sticky =
+    stickyActions ?? columns[columns.length - 1]?.key === "actions";
+  const flexKey = flexibleKey(columns);
+  const tableClass = [
+    "table",
+    dense ? "table--dense" : undefined,
+    sticky ? "sticky-actions" : undefined,
+    tableClassName,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <div className="table-wrap">
-      <table className="table">
+    <div className={wrapClassName ? `table-wrap ${wrapClassName}` : "table-wrap"}>
+      {searchable && (
+        <TableSearch
+          value={query}
+          onChange={setQuery}
+          placeholder={searchPlaceholder}
+          shown={visibleRows.length}
+          total={(rows ?? []).length}
+          label={searchLabel ?? caption}
+        />
+      )}
+      <table className={tableClass}>
+        {caption ? <caption>{caption}</caption> : null}
+        <colgroup>
+          {columns.map((column) => {
+            const width =
+              column.key === flexKey ? undefined : defaultWidth(column);
+            const style: CSSProperties | undefined = width
+              ? { width }
+              : undefined;
+            return (
+              <col key={column.key} className={column.className} style={style} />
+            );
+          })}
+        </colgroup>
         <thead>
           <tr>
             {columns.map((column) => (
-              <th key={column.key} className={column.numeric || column.num ? "num" : column.text || column.wrap ? "text-cell" : undefined}>
+              <th key={column.key} scope="col" className={columnClassName(column)}>
                 {column.header ?? column.label ?? column.key}
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((row, index) => (
-            <tr key={rowKey ? rowKey(row, index) : index}>
-              {columns.map((column) => (
-                <td
-                  key={column.key}
-                  className={
-                    column.numeric || column.num
-                      ? "num"
-                      : column.text || column.wrap
-                        ? "text-cell"
-                        : undefined
-                  }
-                >
-                  {column.render
-                    ? column.render(row)
-                    : (((row as Record<string, unknown>)[column.key] as ReactNode) ?? "—")}
-                </td>
-              ))}
+          {visibleRows.length > 0 ? (
+            visibleRows.map((row, index) => {
+              const key = rowKey ? rowKey(row, index) : index;
+              const extra = rowProps?.(row, index);
+              const detail = renderDetailRow?.(row, index);
+              return (
+              <Fragment key={key}>
+              <tr
+                {...extra}
+                className={
+                  [rowClassName?.(row, index), extra?.className].filter(Boolean).join(" ") || undefined
+                }
+              >
+                {columns.map((column) => {
+                  const content = cellContent(column, row);
+                  const classes = [
+                    columnClassName(column),
+                    negativeClass(column, row, content),
+                  ]
+                    .filter(Boolean)
+                    .join(" ");
+                  return (
+                    <td
+                      key={column.key}
+                      className={classes || undefined}
+                      /* في وضع البطاقة/الكارت (أقل من 1200px) الرأس بيختفي،
+                         فالرقم المالي بلا اسم عموده يُقرأ غلط. نحمّل اسم
+                         العمود على الخلية زي صف الإجمالي (tfoot) بالظبط،
+                         والـCSS بيرسمه من data-mobile-label / data-label. */
+                      data-label={column.header ?? column.label ?? ""}
+                      data-mobile-label={column.header ?? column.label ?? ""}
+                      title={
+                        column.emphasis !== "name" &&
+                        typeof content === "string"
+                          ? content
+                          : undefined
+                      }
+                    >
+                      {content}
+                    </td>
+                  );
+                })}
+              </tr>
+              {detail ? (
+                <tr className="table-detail-row">
+                  <td colSpan={columns.length}>{detail}</td>
+                </tr>
+              ) : null}
+              </Fragment>
+              );
+            })
+          ) : (
+            <tr>
+              <td className="table-empty-cell" colSpan={columns.length}>
+                {emptyText}
+              </td>
             </tr>
-          ))}
+          )}
         </tbody>
-        {footer ? (
+        {/* الإجماليات مخفية أثناء البحث: صف الإجمالي يخص كل الصفوف
+            المحمّلة، وعرضه تحت مجموعة مفلترة يقرأه المحاسب كإجماليها. */}
+        {footer && !filtering && visibleRows.length > 0 ? (
           <tfoot>
             {Array.isArray(footer) ? (
               <tr>
-                {footer.map((cell, index) => (
-                  <td key={index}>{cell}</td>
+                {columns.map((column, index) => (
+                  // خلية الإجمالي تحمل عنوان عمودها: في وضع الكروت على
+                  // الموبايل الرقم بلا اسم عموده يُقرأ غلط.
+                  <td
+                    key={column.key}
+                    className={columnClassName(column)}
+                    data-label={column.header ?? column.label ?? ""}
+                    data-mobile-label={column.header ?? column.label ?? ""}
+                  >
+                    {footer[index] ?? null}
+                  </td>
                 ))}
               </tr>
             ) : (
@@ -282,7 +573,9 @@ export function PaymentStatusBadge({ status }: { status?: string | null }) {
   // بلا حالة سداد: لا نطبع شيئًا — «—» بجانب شارة الحالة كانت تُقرأ كنص مقطوع.
   if (!status) return null;
   const m = PAYMENT_STATUS_BADGE[status];
-  if (!m) return <>{status}</>;
+  // قيمة سداد غير معروفة: «—» بدل طباعة الكود الإنجليزي الخام في واجهة عربية
+  // (من غير إخفاء الخلية تمامًا — علامة الاستفهام تقول إن فيه قيمة مش معرّفة).
+  if (!m) return <>—</>;
   return <StatusBadge tone={m.tone}>{m.label}</StatusBadge>;
 }
 
@@ -308,6 +601,9 @@ export const CHEQUE_STATUS_BADGE: Record<string, { label: string; tone: BadgeTon
   CLEARED: { label: "مصفّى", tone: "green" },
   BOUNCED: { label: "مرتد", tone: "red" },
   CANCELLED: { label: "ملغى", tone: "red" },
+  // بند ٤٩: إيقاف الصرف ليس إلغاءً — الالتزام قائم والورقة موجودة.
+  STOPPED: { label: "إيقاف صرف", tone: "amber" },
+  PARTIAL: { label: "محصّل جزئيًا", tone: "blue" },
 };
 
 export function ChequeStatusBadge({ status }: { status?: string | null }) {

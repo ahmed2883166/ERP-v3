@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
 import { apiGet, apiPatch, apiPost, companyIdOf, type Account } from "../api";
 import { useAuth } from "../auth";
+import { searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
 import { Link } from "react-router-dom";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 
@@ -132,6 +133,8 @@ function AccountForm({
   const [nameEn, setNameEn] = useState(editing?.name_en ?? "");
   const [kind, setKind] = useState(editing?.kind ?? "");
   const [isActive, setIsActive] = useState(editing?.is_active !== false);
+  // تصنيف القوائم: يختاره المستخدم بنفسه فيمسح علامة «تقديري» على الخادم.
+  const [statementClass, setStatementClass] = useState(editing?.statement_class ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -199,6 +202,10 @@ function AccountForm({
         name_en: nameEn.trim(),
         kind: effectiveKind,
         parent: parentId ? Number(parentId) : null,
+        // «تصنيف تلقائي» يعني تفريغ التصنيف، لا حذف الحقل من الطلب: الحقل
+        // المحذوف يُبقي التصنيف القديم في PATCH فلا يتحقق ما اختاره المستخدم.
+        // null يمسحه فيرجع الحساب لقاعدة الاستنتاج الافتراضية.
+        statement_class: statementClass || null,
       };
       if (editing) {
         await apiPatch(`/accounting/accounts/${editing.id}/?company=${companyId}`, { ...body, is_active: isActive });
@@ -292,6 +299,37 @@ function AccountForm({
             </select>
           )}
           {parent ? <small className="muted">يأخذ نوع الحساب الأب تلقائيًا.</small> : null}
+          {effectiveKind === "asset" || effectiveKind === "liability" ? (
+            <div className="mt-2">
+              <label className="form-label" htmlFor="account-statement-class">
+                التصنيف في القوائم
+              </label>
+              <select
+                id="account-statement-class"
+                className="form-select"
+                value={statementClass}
+                onChange={(e) => setStatementClass(e.target.value)}
+              >
+                <option value="">— تصنيف تلقائي —</option>
+                {effectiveKind === "asset" ? (
+                  <>
+                    <option value="CURRENT_ASSET">أصول متداولة</option>
+                    <option value="NON_CURRENT_ASSET">أصول غير متداولة</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="CURRENT_LIABILITY">خصوم متداولة</option>
+                    <option value="NON_CURRENT_LIABILITY">خصوم طويلة الأجل</option>
+                  </>
+                )}
+              </select>
+              {editing?.statement_class_estimated ? (
+                <small className="muted">
+                  التصنيف الحالي مستنتج من اسم الحساب — اختيارك هنا يثبّته ويمسح علامة «تقديري».
+                </small>
+              ) : null}
+            </div>
+          ) : null}
           {treasuryRoot ? (
             <small className="muted">
               سيُنشأ له سجل {treasuryRoot === "1010" ? "بنك" : "خزينة"} تلقائيًا ويظهر في شاشة الخزينة والبنوك ومطابقة البنك.
@@ -331,7 +369,8 @@ export default function ChartOfAccountsPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const { hasPerm } = usePermissions();
-  const [query, setQuery] = useState("");
+  // فلتر جاهز من رابط البحث العام (Ctrl+K).
+  const [query, setQuery] = useState(() => searchParam());
   const [kind, setKind] = useState("");
   // المطوي فقط هو ما يُخزَّن: الشجرة مفتوحة افتراضيًا على كل مستوياتها.
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
@@ -419,6 +458,10 @@ export default function ChartOfAccountsPage() {
 
   const all = useMemo(() => accounts.data ?? [], [accounts.data]);
   const tree = useMemo(() => buildTree(all), [all]);
+  // الحسابات اللي تصنيفها جه من تخمين الاسم (كلمات تمويل مثل «مرابحة»
+  // أو «تمويل»). المستخدم مش هيعرف إن التصنيف تقديري إلا لو البرنامج
+  // قاله، فيتعرضوا في قائمة تحتاج تأكيدًا.
+  const estimated = useMemo(() => all.filter((a) => a.statement_class_estimated), [all]);
 
   const reload = async () => {
     accounts.setData(await apiGet<Account[]>(`/accounting/accounts/?company=${companyId}`));
@@ -492,6 +535,27 @@ export default function ChartOfAccountsPage() {
   return (
     <div>
       <PageHeader title="دليل الحسابات" subtitle="شجرة الحسابات: افتح الفرع لترى حساباته الفرعية، وأضف فرعًا جديدًا تحت أي حساب" />
+      {estimated.length > 0 && (
+        <Card title={`تصنيف تقديري — أكّده (${estimated.length})`}>
+          <p className="muted">
+            تصنيف الحسابات دي (متداول/غير متداول) مستنتج من اسمها، مش من كود ولا من اختيارك. كلمات التمويل زي «مرابحة»
+            و«تسهيلات» و«تمويل» ممكن تكون قصيرة الأجل، فافتح الحساب وأكّد تصنيفه.
+          </p>
+          <div className="list-group">
+            {estimated.map((a) => (
+              <div key={a.id} className="list-group-item d-flex justify-content-between align-items-center gap-2">
+                <span>
+                  <strong>{a.code}</strong> — {a.name_ar}{" "}
+                  <StatusBadge tone="amber">تقديري</StatusBadge>
+                </span>
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() => setForm({ kind: "edit", account: a })}>
+                  افتح الحساب
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
       {hasLogistics && (
       <Card title="ربط الحسابات المحاسبية">
         <p className="muted">
@@ -614,79 +678,111 @@ export default function ChartOfAccountsPage() {
             }
           />
         ) : (
-          <div className="table-wrap page-height">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الحساب</th>
-                  <th>الكود</th>
-                  <th>المسار</th>
-                  <th>النوع</th>
-                  <th>مربوط بفئة</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map(({ account: a, depth, hasChildren }) => {
+          <DataTable
+            wrapClassName="page-height"
+            columns={[
+              {
+                key: "name_ar",
+                header: "الحساب",
+                emphasis: "name",
+                render: ({ account: a, depth, hasChildren }) => {
                   const open = forcedOpen.has(a.id) || !collapsed.has(a.id);
                   return (
-                    <tr key={a.id}>
-                      <td style={{ paddingInlineStart: `${0.4 + depth * 1.1}rem` }}>
-                        <Button
-                          plain
-                          type="button"
-                          className={`tree-toggle${hasChildren ? "" : " is-leaf"}`}
-                          aria-expanded={hasChildren ? open : undefined}
-                          aria-label={hasChildren ? (open ? "طي الفروع" : "فتح الفروع") : undefined}
-                          tabIndex={hasChildren ? 0 : -1}
-                          onClick={() => hasChildren && toggle(a.id)}
-                        >
-                          {hasChildren ? (open ? "▾" : "▸") : "•"}
-                        </Button>
-                        {a.name_ar}
-                      </td>
-                      <td className="num">{a.code}</td>
-                      <td className="tree-path">{pathOf(a, tree.byId)}</td>
-                      <td>{KIND_LABELS[a.kind ?? ""] ?? a.kind ?? "—"}</td>
-                      <td className="cell-name">
-                        {(categoryLinks.data?.[a.id] ?? []).length === 0 ? (
-                          <span className="muted">—</span>
-                        ) : (
-                          (categoryLinks.data?.[a.id] ?? []).map((link) => (
-                            <Link key={link.label} to={link.to} className="cell-sub" title={link.label}>
-                              {link.label}
-                            </Link>
-                          ))
-                        )}
-                      </td>
-                      <td>
-                        <StatusBadge tone={a.is_active === false ? "grey" : "green"}>
-                          {a.is_active === false ? "غير نشط" : "نشط"}
-                        </StatusBadge>
-                      </td>
-                      <td>
-                        <div className="d-flex gap-2">
-                          {canCreate ? (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setForm({ kind: "create", parentId: a.id })}
-                            >
-                              + فرعي
-                            </Button>
-                          ) : null}
-                          {canEdit ? (
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => setForm({ kind: "edit", account: a })}
-                            >
-                              تعديل
-                            </Button>
-                          ) : null}
-                        </div>
-                      </td>
-                    </tr>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", paddingInlineStart: `${0.4 + depth * 1.1}rem` }}>
+                      <Button
+                        plain
+                        type="button"
+                        className={`tree-toggle${hasChildren ? "" : " is-leaf"}`}
+                        aria-expanded={hasChildren ? open : undefined}
+                        aria-label={hasChildren ? (open ? "طي الفروع" : "فتح الفروع") : undefined}
+                        tabIndex={hasChildren ? 0 : -1}
+                        onClick={() => hasChildren && toggle(a.id)}
+                      >
+                        {hasChildren ? (open ? "▾" : "▸") : "•"}
+                      </Button>
+                      {a.name_ar}
+                    </span>
                   );
-                })}
-              </tbody>
-            </table>
-          </div>
+                },
+              },
+              {
+                key: "code",
+                header: "الكود",
+                numeric: true,
+                width: "6.5rem",
+                render: ({ account: a }) => a.code,
+              },
+
+              {
+                key: "kind",
+                header: "النوع",
+                width: "6rem",
+                render: ({ account: a }) => KIND_LABELS[a.kind ?? ""] ?? a.kind ?? "—",
+              },
+              {
+                key: "category",
+                header: "مربوط بفئة",
+                width: "7rem",
+                render: ({ account: a }) =>
+                  (categoryLinks.data?.[a.id] ?? []).length === 0 ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    (categoryLinks.data?.[a.id] ?? []).map((link) => (
+                      <Link key={link.label} to={link.to} className="cell-sub" title={link.label}>
+                        {link.label}
+                      </Link>
+                    ))
+                  ),
+              },
+              {
+                key: "is_active",
+                header: "الحالة",
+                width: "6.5rem",
+                render: ({ account: a }) => (
+                  <StatusBadge tone={a.is_active === false ? "grey" : "green"}>
+                    {a.is_active === false ? "غير نشط" : "نشط"}
+                  </StatusBadge>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                width: "9.5rem",
+                render: ({ account: a }) => (
+                  <div className="d-flex gap-2">
+                    {canCreate ? (
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        onClick={() => setForm({ kind: "create", parentId: a.id })}
+                      >
+                        + فرعي
+                      </Button>
+                    ) : null}
+                    {canEdit ? (
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        onClick={() => setForm({ kind: "edit", account: a })}
+                      >
+                        تعديل
+                      </Button>
+                    ) : null}
+                  </div>
+                ),
+              },
+            ]}
+            rows={rows}
+              renderDetailRow={(row) => (
+                <div className="report-detail-row">
+                  <span><span className="muted">المسار: </span>{pathOf(row.account, tree.byId)}</span>
+                </div>
+              )}
+            rowKey={({ account: a }) => a.id}
+            searchable={false}
+          />
         )}
       </Card>
     </div>

@@ -12,6 +12,7 @@ from .services import (
     assert_can_update_role_assignment,
     assert_can_write_role_permissions,
     assert_not_own_assignment,
+    assert_role_not_branch_scoped_branch_all,
     role_permission_codes,
 )
 
@@ -96,6 +97,24 @@ class RoleWriteSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
         # كود الدور فريد داخل الشركة (unique_together على النموذج). بلا فحص
         # صريح هنا يصل التكرار إلى قاعدة البيانات فيرمي IntegrityError
         # ويصير 500 بدل رسالة 400 واضحة.
+        # دور مسند على فرع لا يُمنح core:branch_all: الصلاحية تعمل على
+        # الشركة كلها، فمنحها لدور مسند على فرع يعيد الحالة الموهمة التي
+        # أغلقها M-029 من مسار الإسناد (إسناد فرعي يبدو مقيّدًا وليس كذلك).
+        # الحارس على **إضافة** الصلاحية لا على وجودها: الدور الإداري المبذور
+        # مسند لفرع ويحمل core:branch_all أصلًا، ففحص «موجودة في القائمة»
+        # كان يرفض أي تعديل صلاحيات على الدور القياسي (400) بلا أن يمنع
+        # الحالة الموهمة التي أغلقها M-029 — وهي لا تُخلَق ببقائها بل بإضافتها.
+        codes = attrs.get("permission_codes")
+        existing_codes = set(role_permission_codes(role)) if role is not None and role.pk is not None else set()
+        adding_branch_all = codes is not None and "core:branch_all" in codes and "core:branch_all" not in existing_codes
+        if role is not None and role.pk is not None and adding_branch_all:
+            if UserRole.objects.filter(role=role, branch__isnull=False).exists():
+                raise serializers.ValidationError(
+                    {
+                        "permission_codes": "الدور مسند على فرع — صلاحية كل الفروع (core:branch_all) تعمل على "
+                        "الشركة كلها. انقل إسنادات الدور إلى مستوى الشركة (بلا فرع) ثم امنحها."
+                    }
+                )
         duplicate_code = attrs.get("code")
         if company is not None and duplicate_code:
             duplicates = Role.objects.filter(company=company, code=duplicate_code)
@@ -229,6 +248,9 @@ class UserRoleSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
             assert_can_assign_role(actor, user, role, company)
             assert_can_update_role_assignment(actor, self.instance, role, company)
             assert_branch_within_actor(actor, company, branch)
+            # واجهة الإسناد تنشئ UserRole مباشرة (لا عبر assign_role)،
+            # فالحارس هنا وإلا مرّ إسناد «كل الفروع» على فرع من الشاشة.
+            assert_role_not_branch_scoped_branch_all(role, branch)
         except PermissionEscalation as exc:
             raise PermissionDenied(str(exc)) from None
         # إسناد مكرر لنفس المستخدم في نفس الفرع: 400 صريح بدل قيد

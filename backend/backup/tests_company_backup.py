@@ -6,6 +6,7 @@
 فيها قيود مرحّلة لا تُستبدل بلا تأكيد أقوى، وأي فشل جزئي يتراجع كله.
 """
 
+import io
 import json
 import shutil
 import tempfile
@@ -15,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from django.core.files.base import ContentFile
-from django.test import TestCase, override_settings
+from django.test import TransactionTestCase, override_settings
 from django.contrib.contenttypes.models import ContentType
 from rest_framework.test import APIClient
 
@@ -23,6 +24,7 @@ from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from attachments.models import Attachment
 from backup import company_restore
 from backup.company_export import export_company, trial_balance
+
 from backup.company_restore import CompanyBackupError, confirmation_code, restore_company
 from backup.models import CompanyBackup
 from core.models import Branch, Company, User
@@ -34,6 +36,16 @@ from core.services import create_company_with_setup
 from core.testing import unique_company_name
 from modules.services import activate_activity, activate_core_modules
 from retail.tests import make_company
+
+PASSWORD = "correct-horse-battery-staple"
+
+
+def open_zip(path):
+    """الحزمة مشفرة: تُفك في الذاكرة قبل قراءتها كـZIP."""
+    from backup import export_crypto
+
+    data = export_crypto.decrypt_bytes(Path(path).read_bytes(), PASSWORD)
+    return zipfile.ZipFile(io.BytesIO(data))
 
 
 def make_second_company(tag):
@@ -73,7 +85,7 @@ def _add_data(company, branch, user, tag, amount="1500.25"):
     return entry, customer, attachment
 
 
-class CompanyBackupRestoreTests(TestCase):
+class CompanyBackupRestoreTests(TransactionTestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.other, self.other_branch, self.other_user = make_second_company("b")
@@ -81,7 +93,7 @@ class CompanyBackupRestoreTests(TestCase):
         _add_data(self.other, self.other_branch, self.other_user, "الثانية", amount="777.00")
         self.tmp = Path(tempfile.mkdtemp(prefix="company-backup-test-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.path = self.tmp / "acme.zip"
+        self.path = self.tmp / "acme.zip.enc"
 
     def _counts(self, company):
         return {
@@ -95,16 +107,16 @@ class CompanyBackupRestoreTests(TestCase):
         }
 
     def test_export_contains_only_that_company(self):
-        manifest = export_company(self.company, self.path)
-        with zipfile.ZipFile(self.path) as archive:
+        manifest = export_company(self.company, self.path, password=PASSWORD)
+        with open_zip(self.path) as archive:
             rows = [json.loads(line) for line in archive.read("data/partners.Customer.jsonl").decode().splitlines()]
         self.assertEqual({row["name"] for row in rows}, {"عميل الأولى"})
         self.assertEqual(manifest["company"]["id"], self.company.pk)
         self.assertEqual(manifest["totals"]["total_debit"], manifest["totals"]["total_credit"])
 
     def test_export_excludes_secrets(self):
-        export_company(self.company, self.path)
-        with zipfile.ZipFile(self.path) as archive:
+        export_company(self.company, self.path, password=PASSWORD)
+        with open_zip(self.path) as archive:
             users = [json.loads(line) for line in archive.read("data/core.User.jsonl").decode().splitlines()]
             manifest = json.loads(archive.read("manifest.json"))
         self.assertTrue(users)
@@ -119,9 +131,9 @@ class CompanyBackupRestoreTests(TestCase):
         before = self._counts(self.company)
         other_before = self._counts(self.other)
         source_totals = trial_balance(self.company)
-        export_company(self.company, self.path)
+        export_company(self.company, self.path, password=PASSWORD)
 
-        report = restore_company(self.path, target="new")
+        report = restore_company(self.path, target="new", password=PASSWORD)
 
         restored = Company.objects.get(pk=report["company_id"])
         self.assertNotEqual(restored.pk, self.company.pk)
@@ -141,8 +153,8 @@ class CompanyBackupRestoreTests(TestCase):
         self.assertFalse(restored_user.is_superuser)
 
     def test_corrupt_package_rejected_before_any_write(self):
-        export_company(self.company, self.path)
-        with zipfile.ZipFile(self.path) as archive:
+        export_company(self.company, self.path, password=PASSWORD)
+        with open_zip(self.path) as archive:
             names = archive.namelist()
             data = {name: archive.read(name) for name in names}
         payload = data["data/partners.Customer.jsonl"]
@@ -153,47 +165,49 @@ class CompanyBackupRestoreTests(TestCase):
 
         companies_before = Company.objects.count()
         with self.assertRaises(CompanyBackupError):
-            restore_company(self.path, target="new")
+            restore_company(self.path, target="new", password=PASSWORD)
         self.assertEqual(Company.objects.count(), companies_before)
 
     def test_rollback_when_verification_fails(self):
-        export_company(self.company, self.path)
+        export_company(self.company, self.path, password=PASSWORD)
         companies_before = Company.objects.count()
         with patch.object(company_restore, "_verify", side_effect=CompanyBackupError("فشل تحقق متعمد")):
             with self.assertRaises(CompanyBackupError):
-                restore_company(self.path, target="new")
+                restore_company(self.path, target="new", password=PASSWORD)
         self.assertEqual(Company.objects.count(), companies_before)
 
     def test_replace_requires_confirmation_code(self):
-        export_company(self.company, self.path)
+        export_company(self.company, self.path, password=PASSWORD)
         with self.assertRaises(CompanyBackupError):
-            restore_company(self.path, target=self.other.pk, replace=True, confirm="00000000")
+            restore_company(self.path, target=self.other.pk, replace=True, confirm="00000000", password=PASSWORD)
 
     def test_replace_without_force_blocked_on_posted_entries(self):
-        export_company(self.company, self.path)
-        code = confirmation_code(self.path, self.other.pk)
+        export_company(self.company, self.path, password=PASSWORD)
+        code = confirmation_code(self.path, self.other.pk, password=PASSWORD)
         with self.assertRaises(CompanyBackupError):
-            restore_company(self.path, target=self.other.pk, replace=True, confirm=code)
+            restore_company(self.path, target=self.other.pk, replace=True, confirm=code, password=PASSWORD)
 
     def test_replace_with_code_and_force(self):
-        export_company(self.company, self.path)
-        code = confirmation_code(self.path, self.other.pk)
+        export_company(self.company, self.path, password=PASSWORD)
+        code = confirmation_code(self.path, self.other.pk, password=PASSWORD)
         other_before = self._counts(self.other)
-        report = restore_company(self.path, target=self.other.pk, replace=True, confirm=code, force_posted=True)
+        report = restore_company(
+            self.path, target=self.other.pk, replace=True, confirm=code, force_posted=True, password=PASSWORD
+        )
         self.assertEqual(report["company_id"], self.other.pk)
         self.assertEqual(self._counts(self.other), other_before)
         self.assertEqual(Customer.objects.filter(company=self.other).count(), 1)
         self.assertEqual(Customer.objects.filter(company=self.other).first().name, "عميل الأولى")
 
     def test_dry_run_writes_nothing(self):
-        export_company(self.company, self.path)
+        export_company(self.company, self.path, password=PASSWORD)
         companies_before = Company.objects.count()
-        report = restore_company(self.path, target="new", dry_run=True)
+        report = restore_company(self.path, target="new", dry_run=True, password=PASSWORD)
         self.assertTrue(report["dry_run"])
         self.assertEqual(Company.objects.count(), companies_before)
 
 
-class CompanyBackupAPITests(TestCase):
+class CompanyBackupAPITests(TransactionTestCase):
     def setUp(self):
         self.company, self.branch, self.admin = make_company()
         _add_data(self.company, self.branch, self.admin, "الأولى")
@@ -222,7 +236,13 @@ class CompanyBackupAPITests(TestCase):
 
     def test_restore_from_saved_backup_creates_new_company(self):
         created = self.client.post("/api/backup/company-backups/", {}, format="json")
-        response = self.client.post(f"/api/backup/company-backups/{created.data['id']}/restore/", {}, format="json")
+        # كلمة السر تُولَّد عند التصدير وتُعرض مرة واحدة في الرد.
+        one_time = created.data.get("one_time_password")
+        self.assertTrue(one_time, "التصدير من الواجهة يجب أن يعرض كلمة السر مرة واحدة")
+        self.assertIn("قناة منفصلة", created.data.get("password_notice", ""))
+        response = self.client.post(
+            f"/api/backup/company-backups/{created.data['id']}/restore/", {"password": one_time}, format="json"
+        )
         self.assertEqual(response.status_code, 201, response.data)
         self.assertEqual(Company.objects.count(), 2)
         self.assertEqual(Customer.objects.filter(company_id=response.data["company_id"]).count(), 1)
@@ -244,7 +264,7 @@ class CompanyBackupAPITests(TestCase):
         self.assertEqual(response.status_code, 403)
 
 
-class CompanyBackupRestoreAuthorizationTests(TestCase):
+class CompanyBackupRestoreAuthorizationTests(TransactionTestCase):
     """الاسترجاع من الواجهة: شركة جديدة فقط، ونسخة شركتك وحدها."""
 
     def setUp(self):
@@ -257,8 +277,8 @@ class CompanyBackupRestoreAuthorizationTests(TestCase):
         override = override_settings(BACKUP_DIR=str(self.tmp))
         override.enable()
         self.addCleanup(override.disable)
-        self.path = self.tmp / "other.zip"
-        export_company(self.other, self.path)
+        self.path = self.tmp / "other.zip.enc"
+        export_company(self.other, self.path, password=PASSWORD)
         self.client = APIClient()
         self.client.force_authenticate(self.admin)
 
@@ -293,7 +313,7 @@ class CompanyBackupRestoreAuthorizationTests(TestCase):
         companies_before = Company.objects.count()
         response = self.client.post(
             "/api/backup/company-backups/upload-restore/",
-            {"file": open(self.path, "rb")},
+            {"file": open(self.path, "rb"), "password": PASSWORD},
             format="multipart",
         )
         self.assertEqual(response.status_code, 403)
@@ -305,7 +325,7 @@ class CompanyBackupRestoreAuthorizationTests(TestCase):
         client.force_authenticate(admin)
         response = client.post(
             "/api/backup/company-backups/upload-restore/",
-            {"file": open(self.path, "rb")},
+            {"file": open(self.path, "rb"), "password": PASSWORD},
             format="multipart",
         )
         self.assertEqual(response.status_code, 201, response.data)

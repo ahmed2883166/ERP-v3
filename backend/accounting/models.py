@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models
 
 
@@ -18,6 +19,24 @@ class ChartOfAccount(models.Model):
         EQUITY = "equity", "حقوق ملكية"
         REVENUE = "revenue", "إيرادات"
         EXPENSE = "expense", "مصروفات"
+
+    class StatementClass(models.TextChoices):
+        """تصنيف الحساب في القوائم: متداول/غير متداول ونوعه.
+
+        فراغ (NULL) = تُستخدم القاعدة القديمة (الاسم والكود) كما كانت
+        قبل إضافة الحقل، فالترحيل يملأ القيم بالقواعد القديمة نفسها
+        ولا يتغير أي رقم في تقرير."""
+
+        # التسميات جمع مؤنث: هي التي تُطبع عناوين أقسام الميزانية
+        # («أصول متداولة»، «خصوم طويلة الأجل»)، فالمفرد كان يطلع في رأس
+        # قسم يجمع عشرات الحسابات. القيم (الأكواد) لم تتغير.
+        CURRENT_ASSET = "CURRENT_ASSET", "أصول متداولة"
+        NON_CURRENT_ASSET = "NON_CURRENT_ASSET", "أصول غير متداولة"
+        CURRENT_LIABILITY = "CURRENT_LIABILITY", "خصوم متداولة"
+        NON_CURRENT_LIABILITY = "NON_CURRENT_LIABILITY", "خصوم طويلة الأجل"
+        EQUITY = "EQUITY", "حقوق ملكية"
+        REVENUE = "REVENUE", "إيرادات"
+        EXPENSE = "EXPENSE", "مصروفات"
 
     company = models.ForeignKey(
         "core.Company",
@@ -45,14 +64,82 @@ class ChartOfAccount(models.Model):
     # دورُه رقابي يُسجَّل تحذيرًا في سجل التدقيق (انظر post_journal).
     control_role = models.CharField("الدور الرقابي", max_length=64, blank=True, default="")
 
+    # تصنيف القوائم (متداول/غير متداول). الفراغ يعني: استخدم القاعدة
+    # القديمة (اسم الحساب للخصم، وشجرة 1400/1410 للأصل) — فلا يتغير
+    # رقم في أي تقرير لحساب لم يُعدّل تصنيفه بعد.
+    statement_class = models.CharField(
+        "تصنيف القوائم",
+        max_length=32,
+        choices=StatementClass.choices,
+        null=True,
+        blank=True,
+    )
+    # التصنيف جاء من تخمين الاسم (كلمات تمويل مثل «مرابحة» أو «تمويل»)
+    # لا من كود ولا من تعديل يدوي. يُعرض في قائمة «تصنيف تقديري — أكّده»
+    # في دليل الحسابات، لأن المستخدم لا يعرف أن التصنيف تقديري إلا إذا
+    # قاله البرنامج. التعديل اليدوي للتصنيف يمسح العلامة.
+    statement_class_estimated = models.BooleanField(
+        "تصنيف تقديري",
+        default=False,
+        help_text="التصنيف مستنتج من اسم الحساب — يحتاج تأكيدًا من المستخدم.",
+    )
+
     class Meta:
         verbose_name = "حساب"
         verbose_name_plural = "دليل الحسابات"
         unique_together = [("company", "code")]
         ordering = ["company", "code"]
 
+    # تنبيه: الحارس هنا على `Model.delete()` وحده. `QuerySet.delete()`
+    # (filter(...).delete()) يتخطاه ولا ينادي هذه الدالة؛ الحماية تحته من
+    # قاعدة البيانات نفسها (BudgetLine.account = PROTECT يرمي ProtectedError).
+    # مسار جماعي يحتاج رسالة عربية يمرّ على هذه الدالة صفًا صفًا.
+    def delete(self, *args, **kwargs):
+        """منع حذف حساب له أثر محاسبي أو موازنة — في كل المسارات لا في الشاشة وحدها.
+
+        حذف حساب عليه سطور موازنة يمحو تاريخ موازنة سنوات سابقة ويغيّر
+        تقاريرها بأثر رجعي (BG-11)، وحساب عليه قيود أو فروع يُعطَّل لا يُحذف.
+        الرسالة عربية صريحة هنا حتى لا يصل المسار غير المتوقع (أدمن، سكربت)
+        إلى ProtectedError كـ500 بلا شرح.
+        """
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        if self.journal_lines.exists():
+            raise DRFValidationError("لا يمكن حذف حساب عليه قيود مرحّلة.")
+        if self.children.exists():
+            raise DRFValidationError("لا يمكن حذف حساب له حسابات فرعية.")
+        if self.budget_lines.exists():
+            raise DRFValidationError(
+                "لا يمكن حذف حساب له سطور موازنة — عطّله بدل حذفه حتى لا يُمحى تاريخ موازنة سنوات سابقة."
+            )
+        return super().delete(*args, **kwargs)
+
     def __str__(self):
         return f"{self.code} — {self.name_ar}"
+
+    def derive_statement_class(self):
+        """يحسب التصنيف وعلامة «تقديري» من نوع الحساب وسلسلة أسمائه وأكواده."""
+        from .statement_class import derive_statement_class
+
+        names, codes, node, seen = [], [], self, set()
+        while node is not None and (node.pk is None or node.pk not in seen):
+            seen.add(node.pk)
+            names.append(node.name_ar or "")
+            codes.append(node.code or "")
+            node = node.parent
+        return derive_statement_class(self.kind, names, codes)
+
+    def suggested_statement_class(self):
+        """مقترح التأكيد الجماعي الموجّه (ق-5) — لا يُطبَّق بلا تأكيد."""
+        from .statement_class import suggested_statement_class
+
+        names, codes, node, seen = [], [], self, set()
+        while node is not None and (node.pk is None or node.pk not in seen):
+            seen.add(node.pk)
+            names.append(node.name_ar or "")
+            codes.append(node.code or "")
+            node = node.parent
+        return suggested_statement_class(self.kind, names, codes)
 
     def ancestors(self):
         """سلسلة الآباء من الجذر حتى الأب المباشر (بلا الحساب نفسه)."""
@@ -92,11 +179,25 @@ class ChartOfAccount(models.Model):
         # تصنيف — يُمنع؛ الاسم والتنشيط يبقيان قابلين للتعديل.
         if self.pk:
             old = ChartOfAccount.objects.filter(pk=self.pk).values("code", "kind").first()
-            if old and (old["code"] != self.code or old["kind"] != self.kind) and self.journal_lines.exists():
-                raise ValidationError("لا يمكن تغيير كود أو نوع حساب عليه قيود مرحّلة.")
+            if old and (old["code"] != self.code or old["kind"] != self.kind):
+                if self.journal_lines.exists():
+                    raise ValidationError("لا يمكن تغيير كود أو نوع حساب عليه قيود مرحّلة.")
+                # سطر الموازنة يقارن بسقف مربوط بنوع الحساب: تغيير النوع
+                # يحوّل مقارنة الحركة إلى مقارنة رصيد ختامي (أو العكس)
+                # فيقلب معنى التجاوز بلا أي أثر (بند ١٦٨).
+                if self.budget_lines.exists():
+                    raise ValidationError(
+                        "لا يمكن تغيير كود أو نوع حساب عليه سطر موازنة — احذف سطر الموازنة أو أنشئ حسابًا جديدًا."
+                    )
         # الشجرة لا تدور: حساب لا يكون أبًا لنفسه ولا لأحد أبنائه.
         # الفحص هنا لا في الواجهة وحدها، فأي مسار (API، إدارة، أمر) يمر به.
         self.assert_parent_allowed(self.parent)
+        # حساب جديد بلا تصنيف يأخذه من نوعه واسمه عند الإنشاء (وإلا بقي
+        # بلا تصنيف فاستخدم التقرير القاعدة القديمة). الحساب الموجود لا
+        # يُمسّ: تصنيفه الممسوح يدويًا (NULL) يبقى «القاعدة القديمة» كما
+        # في هجرة 0026، والتعديل اليدوي يحمل تصنيفًا فلا يُغيَّر.
+        if self._state.adding and not self.statement_class:
+            self.statement_class, self.statement_class_estimated = self.derive_statement_class()
         return super().save(*args, **kwargs)
 
 
@@ -269,6 +370,44 @@ class JournalLine(models.Model):
         verbose_name="مركز التكلفة",
         related_name="journal_lines",
     )
+    # طرف السطر (عميل أو مورّد): وصف السطر لا حسابه — لا يغيّر مبلغًا ولا
+    # قاعدة ترحيل ولا رصيدًا. عمودان لا عمود واحد لأن العميل والمورّد
+    # جدولان مستقلان في دليل الأطراف، والسطر يحمل أحدهما لا الاثنين
+    # (قيد «طرف واحد للسطر» أدناه). PROTECT: لا يُحذف شريك له قيود.
+    customer = models.ForeignKey(
+        "partners.Customer",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="العميل",
+        related_name="journal_lines",
+    )
+    supplier = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المورّد",
+        related_name="journal_lines",
+    )
+
+    @property
+    def partner_kind(self) -> str:
+        """نوع الطرف: customer / supplier، أو "" لسطر بلا طرف."""
+        if self.customer_id:
+            return "customer"
+        if self.supplier_id:
+            return "supplier"
+        return ""
+
+    @property
+    def partner_id(self):
+        return self.customer_id or self.supplier_id or None
+
+    @property
+    def partner_name(self) -> str:
+        partner = self.customer if self.customer_id else self.supplier
+        return (getattr(partner, "name", "") or "").strip()
 
     class Meta:
         verbose_name = "سطر قيد"
@@ -278,8 +417,16 @@ class JournalLine(models.Model):
         indexes = [
             models.Index(fields=["account", "entry"]),
             models.Index(fields=["cost_center", "entry"]),
+            # قراءة حركة طرف واحد من الدفتر مباشرة (كشفه من القيود).
+            models.Index(fields=["customer", "entry"], name="acc_jl_customer_entry_idx"),
+            models.Index(fields=["supplier", "entry"], name="acc_jl_supplier_entry_idx"),
         ]
         constraints = [
+            # طرف واحد للسطر: عميل أو مورّد أو لا شيء — لا الاثنان.
+            models.CheckConstraint(
+                condition=models.Q(customer__isnull=True) | models.Q(supplier__isnull=True),
+                name="ck_journalline_single_partner",
+            ),
             # حماية على مستوى قاعدة البيانات (CF-04): bulk_create
             # وأي مسار خارج الخدمة لا يستطيع كتابة سطر سالب أو
             # مدين ودائن معًا، بالأساسي أو بالعملة الأجنبية.
@@ -406,6 +553,54 @@ class AccountingSettings(models.Model):
         verbose_name="حساب المصروفات المستحقة",
         related_name="settings_accrued_expense",
     )
+    # هامش الاعتماد المستندي (بند ٣٦): أصل مستقل يحمل النقد المحجوز لدى
+    # البنك عند فتح الاعتماد، ويُقفل عند التصفية. حسابه من الربط لا من كود
+    # محفور — دليل كل شركة يختلف.
+    # بند ٥١: مخصص مطالبات التأمين (2150) — حساب الالتزام الذي يحمل تقدير
+    # المطالبات المشكوك في تحصيلها. الربط هنا يسمح للشركة بمخصص داخل شجرة
+    # حساباتها؛ وغياب الربط يُرجع إلى الجذر 2150 من الدليل الافتراضي.
+    medical_claims_provision_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مخصص مطالبات التأمين",
+        related_name="settings_medical_claims_provision",
+    )
+    lc_margin_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب هامش الاعتماد المستندي",
+        related_name="settings_lc_margin",
+    )
+    # مصروفات التصدير (بند ٣٥): شحن/ميناء/تأمين شحنة تصدير تُحمَّل مصروفًا
+    # وقت التسليم لا داخل تكلفة المخزون (البضاعة خرجت للبيع لا للحيازة).
+    export_cost_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروفات التصدير",
+        related_name="settings_export_cost",
+    )
+    input_vat_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب ضريبة القيمة المضافة على المدخلات",
+        related_name="settings_input_vat",
+    )
+    withholding_tax_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الخصم من المنبع",
+        related_name="settings_withholding_tax",
+    )
     trip_expense_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,
@@ -413,6 +608,101 @@ class AccountingSettings(models.Model):
         blank=True,
         verbose_name="حساب مصروفات الرحلات",
         related_name="settings_trip_expense",
+    )
+    # حسابات مصروف الفائدة لتغطية الفائدة (مفتاح interest_expense_accounts):
+    # أكثر من حساب ممكن (فوائد قروض، فوائد بنك، أعباء تمويل)، والربط هو
+    # المصدر الوحيد حين يُضبط — وإلا طابقت التقارير بالاسم عربيًا وإنجليزيًا.
+    # بلا هذا الربط كان التقرير يجمع ما طابقه الاسم فقط، فحساب فائدة ثانٍ
+    # يبقى خارج المقام وتطلع التغطية أكبر من الحقيقة بلا تحذير.
+    interest_expense_accounts = models.ManyToManyField(
+        ChartOfAccount,
+        blank=True,
+        verbose_name="حسابات مصروف الفائدة",
+        related_name="settings_interest_expense",
+        help_text="تُستخدم في تغطية الفائدة. فارغة = مطابقة بالاسم (عربي وإنجليزي).",
+    )
+    # فروق العملة المحققة (بند ٥٠): تُقيَّد وقت الصرف من خزينة بعملة
+    # أجنبية بسعر يخالف سعر الدفتر. ربطان منفصلان عن غير المحققة (4720/5720)
+    # ولا كود محفور في الكود: غياب الربط يوقف الصرف برسالة تسمّيه.
+    realized_fx_gain_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب أرباح فروق عملة محققة",
+        related_name="settings_realized_fx_gain",
+    )
+    # إيرادات/فروق بنكية من بند كشف موجب (بند ٥٢): ربط صريح بدل كود محفور،
+    # وغيابه يوقف العملية برسالة تسمّيه.
+    bank_income_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيرادات/فروق بنكية",
+        related_name="settings_bank_income",
+    )
+    notes_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="أوراق قبض",
+        related_name="+",
+    )
+    eos_provision_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مخصص نهاية الخدمة",
+        related_name="settings_eos_provision",
+    )
+    eos_provision_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف مخصص نهاية الخدمة",
+        related_name="settings_eos_provision_expense",
+    )
+    # مخصص الإجازات: حسابان يربطهما المشغّل من شجرته — لا يُنشئهما البرنامج.
+    # غياب الربط يوقف ترحيل المخصص برسالة تسمّي الحساب الناقص (قاعدة المالك:
+    # الحسابات تأتي من الربط، والنظام لا يكتب في شجرة الحسابات).
+    leave_provision_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مخصص الإجازات (الالتزام)",
+        related_name="settings_leave_provision",
+        help_text="حساب الالتزام الذي يُقيَّد عليه مخصص الإجازات — عادةً حساب فرعي تحت «مصروفات مستحقة».",
+    )
+    leave_provision_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف مخصص الإجازات",
+        related_name="settings_leave_provision_expense",
+        help_text="حساب المصروف التقديري للمخصص — منفصل عن حساب مصروف المرتبات النقدي.",
+    )
+    shortage_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب عجز العهدة المحمَّل على الموظف",
+        related_name="settings_shortage_receivable",
+        help_text="ذمة مدينة على الموظف عن عجز عهدة — لا يُنشأ تلقائيًا؛ يُربط من شجرة الشركة.",
+    )
+    realized_fx_loss_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب خسائر فروق عملة محققة",
+        related_name="settings_realized_fx_loss",
     )
     default_payment_terms_days = models.PositiveIntegerField(
         "مهلة السداد الافتراضية (أيام)",
@@ -429,6 +719,21 @@ class AccountingSettings(models.Model):
         default=Decimal("10"),
         help_text="خصم بند أكبر من هذه النسبة من قيمة البند يحتاج صلاحية اعتماد المبيعات.",
     )
+    # حد اعتماد صرف النقل: الشطب وصرف التسوية وصرف التأمين/الادخار والدفعة
+    # المقدمة لصاحب العربية بمبلغ >= هذا الحد يحتاج اعتمادًا ماليًا معتمدًا
+    # قبل الترحيل (الفصل بين من ينشئ ومن يعتمد). صفر = البوابة مطفية،
+    # ويبقى حارس «منع اعتماد المنشئ لمستنده» شغّالًا في كل الأحوال.
+    logistics_payout_approval_threshold = models.DecimalField(
+        "حد اعتماد صرف النقل",
+        max_digits=14,
+        decimal_places=2,
+        default=Decimal("50000"),
+        validators=[MinValueValidator(Decimal("0"))],
+        help_text=(
+            "تسوية مطالبة (شطب فرق أو صرف من الخزينة) بمبلغ يساوي هذا الحد أو يزيده تحتاج طلب اعتماد "
+            "مالي معتمدًا قبل الترحيل. صفر = البوابة مطفية (ويبقى منع اعتماد المنشئ لمستنده شغّالًا)."
+        ),
+    )
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
 
     # نوع الحساب المتوقع لكل ربط — يُفحص عند الحفظ وعند الربط من الواجهة.
@@ -439,11 +744,25 @@ class AccountingSettings(models.Model):
         "owner_payable_account": ChartOfAccount.Kind.LIABILITY,
         "accrued_expense_account": ChartOfAccount.Kind.LIABILITY,
         "trip_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "leave_provision_account": ChartOfAccount.Kind.LIABILITY,
+        "leave_provision_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "shortage_receivable_account": ChartOfAccount.Kind.ASSET,
+        "lc_margin_account": ChartOfAccount.Kind.ASSET,
+        "medical_claims_provision_account": ChartOfAccount.Kind.LIABILITY,
+        "export_cost_account": ChartOfAccount.Kind.EXPENSE,
     }
 
     class Meta:
         verbose_name = "إعدادات محاسبية"
         verbose_name_plural = "إعدادات محاسبية"
+        constraints = [
+            # حماية على مستوى القاعدة: أي كاتب لا يمر بالسيريالايزر
+            # (fixtures، أمر إداري، shell) لا يضع حدًا سالبًا.
+            models.CheckConstraint(
+                condition=models.Q(logistics_payout_approval_threshold__gte=0),
+                name="ck_accounting_settings_payout_threshold_gte_zero",
+            ),
+        ]
 
     def clean(self):
         super().clean()

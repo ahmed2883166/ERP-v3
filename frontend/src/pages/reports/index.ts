@@ -1,5 +1,4 @@
 // صفحات القوائم المالية بسنة المقارنة + النسب المالية (المرحلة 7).
-export { ComparisonTable } from "./Statements";
 export { default as RatiosPage } from "./Ratios";
 export { CashFlowPage } from "./CashFlow";
 export { CashFlowIndirectPage } from "./CashFlowIndirect";
@@ -10,6 +9,7 @@ export { SalesTaxPage } from "./SalesTax";
 // دفتر الأستاذ العام + المساعد + المصروف التحليلي.
 export { GeneralLedgerPage } from "./GeneralLedger";
 export { PartnerStatementPage } from "./PartnerStatement";
+export { PartnersMovementsPage } from "./PartnersMovements";
 export { AnalyticalExpensesPage } from "./AnalyticalExpenses";
 // أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة (في Reports.tsx).
 export { ApAgingPage } from "../Reports";export { default as PurchaseAnalyticsPage } from "./PurchaseAnalytics";
@@ -22,3 +22,16 @@ export { SubcontractorPayablesPage } from "./SubcontractorPayables";
 
 // دفتر حركة المخزون: رصيد بعد كل حركة + مطابقة الطبقات + تقييم NRV.
 export { StockLedgerPage } from "./StockLedger";
+
+// تقريرا تحليل المخزون: المخزون الراكد ودوران المخزون لكل صنف.
+export { DeadStockPage } from "./DeadStock";
+export { InventoryTurnoverPage } from "./InventoryTurnover";
+export { PatientStatementPage } from "./PatientStatement";
+export { ProjectProfitabilityPage } from "./ProjectProfitability";
+export { SubcontractorStatementPage } from "./SubcontractorStatement";
+export { ServiceContractProfitabilityPage } from "./ServiceContractProfitability";
+export { OwnerProfitabilityPage } from "./OwnerProfitability";
+
+// رأس المال العامل ومقارنة فترة بفترة.
+export { WorkingCapitalPage } from "./WorkingCapital";
+export { PeriodComparisonPage } from "./PeriodComparison";

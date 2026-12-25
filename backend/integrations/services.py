@@ -20,6 +20,7 @@ from django.db.models import Max
 from django.utils import timezone
 
 from core.country_features import assert_feature_available, einvoice_authority_for_country
+from core.clock import today as clock_today, local_date
 from core.services import assert_not_self_approval
 
 from . import crypto
@@ -482,34 +483,9 @@ class ZatcaAdapter:
             raise IntegrationUnavailable(
                 "إرسال ZATCA الفعلي يحتاج شهادة الربط (CSID) والمفتاح الخاص من هيئة الزكاة والضريبة والجمارك."
             )
-        signed = crypto.sign_zatca_invoice(payload, settings_obj.private_key, settings_obj.certificate)
-        signed_xml = crypto.stamp_zatca_invoice(
-            payload, settings_obj.private_key, settings_obj.certificate, signed=signed
-        )
-        invoice_hash = signed["invoice_digest"]
+        signed_xml, invoice_hash = _sign_zatca_document(settings_obj, payload, record)
         # فاتورة B2B (مشتري برقم ضريبي) تُخلَّى، وفاتورة B2C تُبلَّغ.
         clearance = bool(getattr(record, "buyer_tax_number", ""))
-        if record is not None and not clearance:
-            # المبسّطة: مرجع QR داخل المستند (KSA-14). يُبنى بعد التوقيع
-            # لأن وسم التوقيع (7) جزء من محتواه، ويُدرج بعد البصمة لأن
-            # BR-KSA-26 يستبعد مرجع QR من الحساب.
-            qr = crypto.build_zatca_qr_phase2(
-                seller_name=record.company.name or "",
-                vat_number=record.seller_tax_number or "",
-                issued_at=timezone.localtime(),
-                total_with_vat=_money(record.sales_invoice.total),
-                vat_total=_money(record.sales_invoice.tax_total),
-                invoice_hash_b64=invoice_hash,
-                signature_b64=signed["signature_b64"],
-                public_key_b64=crypto.public_key_b64(settings_obj.private_key),
-            )
-            signed_xml = crypto.insert_qr_reference(signed_xml, qr)
-            record.qr_payload = qr
-            record.invoice_hash = invoice_hash
-            record.save(update_fields=["qr_payload", "invoice_hash", "updated_at"])
-        elif record is not None:
-            record.invoice_hash = invoice_hash
-            record.save(update_fields=["invoice_hash", "updated_at"])
         return ZatcaClient(settings_obj).submit_signed_invoice(
             signed_xml,
             invoice_hash=invoice_hash,
@@ -517,6 +493,38 @@ class ZatcaAdapter:
             secret=settings_obj.client_secret,
             clearance=clearance,
         )
+
+
+def _sign_zatca_document(settings_obj, payload: str, record):
+    """توقيع مستند ZATCA ووسمه، ثم إدراج QR للمبسّطة — مسار واحد للإرسال والفحص.
+
+    الفحص والإرسال يجب أن يمرّا بنفس التوقيع تمامًا، وإلا اختُبر مستند
+    غير المستند الذي يُرسل. يعيد (الـXML الموقّع، بصمة الفاتورة).
+    """
+    signed = crypto.sign_zatca_invoice(payload, settings_obj.private_key, settings_obj.certificate)
+    signed_xml = crypto.stamp_zatca_invoice(payload, settings_obj.private_key, settings_obj.certificate, signed=signed)
+    invoice_hash = signed["invoice_digest"]
+    if record is None:
+        return signed_xml, invoice_hash
+    if not getattr(record, "buyer_tax_number", ""):
+        # المبسّطة: مرجع QR داخل المستند (KSA-14). يُبنى بعد التوقيع لأن
+        # وسم التوقيع (7) جزء من محتواه، ويُدرج بعد البصمة لأن BR-KSA-26
+        # يستبعد مرجع QR من الحساب.
+        qr = crypto.build_zatca_qr_phase2(
+            seller_name=record.company.name or "",
+            vat_number=record.seller_tax_number or "",
+            issued_at=timezone.localtime(),
+            total_with_vat=_money(record.sales_invoice.total),
+            vat_total=_money(record.sales_invoice.tax_total),
+            invoice_hash_b64=invoice_hash,
+            signature_b64=signed["signature_b64"],
+            public_key_b64=crypto.public_key_b64(settings_obj.private_key),
+        )
+        signed_xml = crypto.insert_qr_reference(signed_xml, qr)
+        record.qr_payload = qr
+    record.invoice_hash = invoice_hash
+    record.save(update_fields=["qr_payload", "invoice_hash", "updated_at"])
+    return signed_xml, invoice_hash
 
 
 ADAPTERS = {EtaAdapter.authority: EtaAdapter(), ZatcaAdapter.authority: ZatcaAdapter()}
@@ -696,16 +704,237 @@ def process_submission(submission):
         submission.record.last_error = str(exc)
         submission.record.save(update_fields=["last_error", "updated_at"])
         return submission
+    response = response or {}
     submission.status = EInvoiceSubmission.Status.ACCEPTED
-    submission.response_payload = response or {}
+    submission.response_payload = response
     submission.error = ""
-    submission.save(update_fields=["status", "response_payload", "error", "updated_at"])
+    # مرجع الإرسال يُحفظ في عمود مستقل: هو مفتاح متابعة الحالة لاحقًا.
+    submission.authority_submission_id = str(response.get("submission_id") or "")[:128]
+    submission.authority_status = str(response.get("authority_status") or "")[:32]
+    submission.status_checked_at = timezone.now()
+    submission.save(
+        update_fields=[
+            "status",
+            "response_payload",
+            "error",
+            "authority_submission_id",
+            "authority_status",
+            "status_checked_at",
+            "updated_at",
+        ]
+    )
     record = submission.record
     record.status = EInvoiceRecord.Status.ACCEPTED
     record.submitted_at = timezone.now()
-    record.authority_reference = str((response or {}).get("reference", ""))
-    record.save(update_fields=["status", "submitted_at", "authority_reference", "updated_at"])
+    record.authority_reference = str(response.get("reference", ""))
+    record.authority_status = submission.authority_status
+    record.save(update_fields=["status", "submitted_at", "authority_reference", "authority_status", "updated_at"])
     return submission
+
+
+# ---------------------------------------------------------------------------
+# متابعة الحالة بعد الإرسال
+# ---------------------------------------------------------------------------
+
+# حالات مستند ETA النهائية (Get Submission / Get Document Details):
+# https://sdk.invoicing.eta.gov.eg/einvoicingapi/09-get-submission/
+ETA_FINAL_DOCUMENT_STATUSES = frozenset({"valid", "invalid", "rejected", "cancelled"})
+ETA_STATUS_LABELS = {
+    "submitted": "قُبض للفحص — الفحص جارٍ",
+    "valid": "صالح ضريبيًا",
+    "invalid": "غير صالح — فشل الفحص",
+    "rejected": "رفضه المستلم",
+    "cancelled": "ملغى",
+}
+
+
+def _eta_document_entry(body: dict, *, internal_id: str, reference: str) -> dict:
+    """سطر المستند الخاص بنا داخل رد Get Submission.
+
+    الرد قد يحمل عدة مستندات (إرسال دفعة)؛ نطابق أولًا بالمعرّف الداخلي
+    الذي أرسلناه (رقم الفاتورة)، ثم بمرجع الجهة، ثم نأخذ الأول.
+    """
+    documents = [item for item in _as_sequence(body.get("documentSummary")) if isinstance(item, dict)]
+    for item in documents:
+        if internal_id and str(item.get("internalId") or "") == internal_id:
+            return item
+    for item in documents:
+        if reference and str(item.get("uuid") or "") == reference:
+            return item
+    return documents[0] if documents else {}
+
+
+def _as_sequence(value) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _collect_messages(payload, *, limit: int = 5) -> list[str]:
+    """كل رسائل الخطأ النصية داخل رد الجهة — بأي عمق كانت.
+
+    شكل رد الفحص يختلف بين المستندات والإصدارات، والمستخدم يحتاج السبب
+    لا الشكل: نجمع الرسائل ونوحّدها ونحدّها بعدد معقول.
+    """
+    messages: list[str] = []
+    stack = [payload]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, dict):
+            message = current.get("message") or current.get("error")
+            if isinstance(message, str) and message.strip():
+                text = message.strip()
+                if text not in messages:
+                    messages.append(text)
+            stack.extend(value for value in current.values() if isinstance(value, (dict, list)))
+        elif isinstance(current, list):
+            stack.extend(item for item in current if isinstance(item, (dict, list)))
+        if len(messages) >= limit:
+            break
+    return messages[:limit]
+
+
+def _eta_failure_reason(settings_obj, entry: dict, status: str) -> str:
+    """سبب الرفض بالعربي من الجهة نفسها — لا نص عام بلا تفصيل."""
+    label = ETA_STATUS_LABELS.get(status, status)
+    document_uuid = str(entry.get("uuid") or "")
+    details: list[str] = []
+    if status == "invalid" and document_uuid:
+        # تفاصيل الفحص تُقرأ بعد انتهاء المعالجة فقط (حالة نهائية)، وهو
+        # ما يسمح به التوثيق صراحةً: واجهات المستند للاسترجاع بعد الفحص
+        # لا لمتابعة الإرسال. https://sdk.invoicing.eta.gov.eg/integrationpractices/
+        try:
+            details = _collect_messages(EtaClient(settings_obj).get_document_details(document_uuid))
+        except (TransportError, ValueError):
+            details = []
+    if details:
+        return f"{label}: " + " | ".join(details)
+    return f"{label} — راجع بوابة مصلحة الضرائب لتفاصيل الفحص."
+
+
+@transaction.atomic
+def refresh_submission_status(submission):
+    """متابعة حالة مستند بعد الإرسال — ETA عبر Get Submission.
+
+    «مقبولة» بعد الإرسال تعني أن ETA قبضت المستند للفحص، لا أنه صالح
+    ضريبيًا. هذه الدالة تقرأ الحالة النهائية وتحدّث السجل، ولا تفترض
+    نجاحًا لم يُقرأ من الجهة.
+    """
+    submission = (
+        EInvoiceSubmission.objects.select_for_update(of=("self",))
+        .select_related("record", "record__company", "record__sales_invoice")
+        .get(pk=submission.pk)
+    )
+    record = submission.record
+    settings_obj = get_settings(record.company)
+    if record.authority == IntegrationSettings.Authority.ZATCA:
+        # ZATCA تعيد الحالة النهائية (CLEARED/REPORTED أو أخطاء) في رد
+        # الإخلاء/الإبلاغ نفسه، ولا تنشر واجهة استعلام لاحقة للمستند.
+        raise ValueError(
+            "ZATCA ترجع الحالة النهائية في رد الإرسال نفسه — لا استعلام لاحق. "
+            f"الحالة المسجلة: {submission.authority_status or 'غير معروفة'}."
+        )
+    if not submission.authority_submission_id:
+        raise ValueError("لا يوجد معرّف إرسال (submissionId) لهذا الطلب — أعد الإرسال لتحصل على معرّف تتابعه.")
+    body = EtaClient(settings_obj).get_submission(submission.authority_submission_id)
+    entry = _eta_document_entry(
+        body,
+        internal_id=str(record.sales_invoice.number or ""),
+        reference=str(record.authority_reference or ""),
+    )
+    status = str(entry.get("status") or "").strip().lower()
+    overall = str(body.get("overallStatus") or "").strip().lower()
+    submission.status_checked_at = timezone.now()
+    submission.authority_status = (status or overall)[:32]
+    record.authority_status = submission.authority_status
+    if status == "valid":
+        submission.status = EInvoiceSubmission.Status.ACCEPTED
+        submission.error = ""
+        record.status = EInvoiceRecord.Status.ACCEPTED
+        record.last_error = ""
+    elif status in ETA_FINAL_DOCUMENT_STATUSES:
+        reason = _eta_failure_reason(settings_obj, entry, status)
+        submission.status = EInvoiceSubmission.Status.REJECTED
+        submission.error = reason
+        record.status = EInvoiceRecord.Status.REJECTED
+        record.last_error = reason
+    # غير النهائية (submitted / in progress / رد بلا حالة): تُترك الحالة
+    # كما هي — «الفحص جارٍ» ليس نتيجة، وتغييرها ادعاء لم تقله الجهة.
+    submission.save(update_fields=["status", "authority_status", "error", "status_checked_at", "updated_at"])
+    record.save(update_fields=["status", "authority_status", "last_error", "updated_at"])
+    return submission
+
+
+# ---------------------------------------------------------------------------
+# فحص الامتثال عند ZATCA (قبل شهادة الإنتاج)
+# ---------------------------------------------------------------------------
+
+
+def _compliance_sample_invoice(company):
+    """عيّنة الفحص: فاتورة معتمدة/مرحّلة، ويُفضَّل ما عليه رقم ضريبي للمشتري.
+
+    فحص الامتثال يرسل مستندًا حقيقيًا إلى ZATCA في بيئة الاختبار، فالفاتورة
+    المعتمدة القائمة أصدق من مستند مصنوع للعرض.
+    """
+    from retail.models import SalesInvoice
+
+    statuses = (SalesInvoice.Status.APPROVED, SalesInvoice.Status.POSTED)
+    queryset = SalesInvoice.objects.filter(company=company, status__in=statuses).order_by("-id")
+    with_buyer_tax = queryset.exclude(customer__tax_number="").first()
+    return with_buyer_tax or queryset.first()
+
+
+def run_compliance_check(company, invoice=None):
+    """فحص امتثال ZATCA بعيّنة من فواتير الشركة — خطوة إلزامية قبل الإنتاج.
+
+    الواجهة: POST /compliance/invoices بشهادة الامتثال.
+    https://sandbox.zatca.gov.sa/IntegrationSandbox/preInvoice-api
+    """
+    settings_obj = get_settings(company)
+    if settings_obj.authority != IntegrationSettings.Authority.ZATCA:
+        raise ValueError("فحص الامتثال خاص بالربط السعودي (ZATCA).")
+    if settings_obj.environment == IntegrationSettings.Environment.PRODUCTION:
+        raise ValueError("فحص الامتثال يُجرى في بيئة الاختبار فقط — لا تُرسل عيّنات من بيئة الإنتاج.")
+    if not (settings_obj.certificate and settings_obj.client_secret and settings_obj.private_key):
+        raise IntegrationUnavailable(
+            "فحص الامتثال يحتاج شهادة الامتثال (CSID) وسرّها والمفتاح الخاص — سجّل الشهادة أولًا."
+        )
+    if invoice is None:
+        invoice = _compliance_sample_invoice(company)
+    if invoice is None:
+        raise ValueError("لا توجد فاتورة معتمدة أو مرحّلة تصلح عيّنة — أنشئ فاتورة تجريبية أولًا.")
+    record = ensure_record(invoice, authority=IntegrationSettings.Authority.ZATCA)
+    payload = build_zatca_payload(invoice, record)
+    signed_xml, invoice_hash = _sign_zatca_document(settings_obj, payload, record)
+    result = ZatcaClient(settings_obj).compliance_check(
+        signed_xml,
+        invoice_hash=invoice_hash,
+        invoice_uuid=record.uuid,
+    )
+    if result["passed"]:
+        status_value = (
+            IntegrationSettings.ComplianceCheckStatus.WARNINGS
+            if result["warnings"]
+            else IntegrationSettings.ComplianceCheckStatus.PASSED
+        )
+    else:
+        status_value = IntegrationSettings.ComplianceCheckStatus.FAILED
+    settings_obj.compliance_check_status = status_value
+    settings_obj.compliance_checked_at = timezone.now()
+    # الرسائل فقط: لا شهادة ولا سر ولا مستند كامل في التفصيل المخزَّن.
+    settings_obj.compliance_check_detail = {
+        "status": result["status"],
+        "errors": result["errors"][:20],
+        "warnings": result["warnings"][:20],
+        "invoice": invoice.number,
+    }
+    settings_obj.save(
+        update_fields=[
+            "compliance_check_status",
+            "compliance_checked_at",
+            "compliance_check_detail",
+            "updated_at",
+        ]
+    )
+    return settings_obj, result
 
 
 # ---------------------------------------------------------------------------
@@ -1026,8 +1255,27 @@ def approve_zakat(obj: ZakatReturn, user=None):
         raise ValueError("الإقرار ليس مسودة.")
     # الإقرار يُقدَّم بعد انتهاء الفترة: اعتماد فترة جارية/مستقبلية كان
     # يرحّل استحقاقًا بتاريخ مستقبلي ويسمح بسداد زكاة لم تستحق بعد.
-    if obj.period_end >= timezone.localdate():
+    if obj.period_end >= clock_today():
         raise ValueError(f"لا يُعتمد إقرار عن فترة لم تنته بعد (تنتهي في {obj.period_end}).")
+    # إقرار معتمد/مسدد آخر بنفس الفترة (أو متداخل معها) يعني استحقاقًا
+    # مزدوجًا على 2220: اعتمادان لفترة واحدة يضاعف الالتزام الذي لم يُدفع
+    # بعد. الفترة تُعتمد مرة واحدة؛ صحّح الإقرار القائم أو ألغِه أولًا.
+    overlap = (
+        ZakatReturn.objects.filter(
+            company=obj.company,
+            status__in=(ZakatReturn.Status.APPROVED, ZakatReturn.Status.PAID),
+            period_start__lte=obj.period_end,
+            period_end__gte=obj.period_start,
+        )
+        .exclude(pk=obj.pk)
+        .order_by("period_start")
+        .first()
+    )
+    if overlap is not None:
+        raise ValueError(
+            f"يوجد إقرار زكاة معتمد/مسدد لفترة متداخلة "
+            f"({overlap.period_start} — {overlap.period_end}) — الفترة الواحدة تُعتمد مرة واحدة."
+        )
     assert_not_self_approval(obj.company_id, obj.created_by_id, user)
     # الاعتماد يعتمد **المخزَّن**: النسبة والمبلغ ثُبِّتا عند الإنشاء،
     # وإعادة الحساب هنا كانت تُعيد تسعير إقرار قائم لو تغيّر مكوّن أو
@@ -1187,6 +1435,14 @@ def pay_zakat(
         payment_date = _dt.date.fromisoformat(payment_date)
     if payment_date > clock_today():
         raise ValueError(f"تاريخ السداد ({payment_date}) مستقبلي — لا يُسدَّد مبلغ لم يُدفع بعد.")
+    # الزكاة تستحق بانتهاء الفترة: سداد مؤرَّخ قبل نهايتها يجعل 2220
+    # مدينًا قبل وجود الالتزام (رصيد سالب في حساب التزام) ويخرج نقدية عن
+    # زكاة لم تُحتسب بعد.
+    if payment_date < obj.period_end:
+        raise ValueError(
+            f"تاريخ السداد ({payment_date}) قبل نهاية فترة الإقرار ({obj.period_end}) — "
+            "الزكاة تستحق بانتهاء الفترة، لا قبلها."
+        )
     outstanding = _money(obj.amount - zakat_paid_total(obj))
     if outstanding <= 0:
         raise ValueError("الإقرار مسدد بالكامل.")
@@ -1531,7 +1787,7 @@ def match_raw_punch(punch, employee, user=None):
     punch.branch = employee.branch
     punch.save(update_fields=["employee", "branch"])
     pair_punches(punch.company, user=user, branch=employee.branch)
-    return AttendanceRecord.objects.filter(employee=employee, work_date=punch.punched_at.date()).first()
+    return AttendanceRecord.objects.filter(employee=employee, work_date=local_date(punch.punched_at)).first()
 
 
 def parse_iclock_attlog(text: str):

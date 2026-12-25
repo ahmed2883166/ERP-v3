@@ -10,5 +10,11 @@ MODULE_META = {
     "description_ar": "حسابات النقدية والبنوك وحركات القبض والصرف.",
     "menus": [
         {"key": "treasury", "label_ar": "الخزينة والبنوك", "path": "/treasury", "icon": "wallet"},
+        {
+            "key": "treasury-daily-closing",
+            "label_ar": "الإقفال اليومي للخزينة",
+            "path": "/treasury/daily-closing",
+            "icon": "check",
+        },
     ],
 }

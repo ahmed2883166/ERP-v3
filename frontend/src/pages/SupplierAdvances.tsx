@@ -4,7 +4,8 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, apiPostNoBody, companyIdOf, fmtMoney, type SupplierAdvance } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../components/ui";
+import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../components/ui";
 import { today, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
@@ -25,6 +26,13 @@ const STATUS_BADGE: Record<SupplierAdvance["status"], { label: string; tone: Bad
   REVERSED: { label: "معكوسة", tone: "red" },
 };
 
+/** مفتاح عدم تكرار لدفعة المورد المقدمة (ضغطتان/إعادة إرسال = دفعة واحدة). */
+function newAdvanceKey(): string {
+  const cryptoObj = globalThis.crypto as Crypto | undefined;
+  if (cryptoObj?.randomUUID) return cryptoObj.randomUUID();
+  return `sadv-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function SupplierAdvancesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -41,6 +49,9 @@ export default function SupplierAdvancesPage() {
   const debouncedSearch = useDebouncedValue(search);
   const [statusFilter, setStatusFilter] = useState("");
   const [saving, setSaving] = useState(false);
+  // المفتاح يُولَّد مع فتح الشاشة، ويثبت على إعادة الإرسال/الخطأ، ويتبدّل بعد
+  // نجاح الحفظ فقط — فدبل-كليك أو retry شبكة لا ينشئ دفعتين ولا حركتي خزينة.
+  const [advanceKey, setAdvanceKey] = useState(() => newAdvanceKey());
   const [busyId, setBusyId] = useState<number | null>(null);
   const [supplier, setSupplier] = useState("");
   const [branch, setBranch] = useDefaultBranch();
@@ -89,7 +100,10 @@ export default function SupplierAdvancesPage() {
         amount: Number(amount),
         notes: notes || undefined,
         ledger_account: ledgerAccount ? Number(ledgerAccount) : null,
+        idempotency_key: advanceKey,
       });
+      // دفعة جديدة بعد النجاح: مفتاح جديد، فلا يُعاد استخدام مفتاح محفوظ.
+      setAdvanceKey(newAdvanceKey());
       setAmount("");
       setNotes("");
       await refresh();
@@ -231,51 +245,82 @@ export default function SupplierAdvancesPage() {
             }
           />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورّد</th>
-                  <th>المبلغ</th><th>المستهلك / المتبقي</th><th>الحالة</th><th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {advanceRows.map((adv) => {
-                  const badge = STATUS_BADGE[adv.status] ?? { label: adv.status, tone: "grey" as BadgeTone };
-                  return (
-                    <tr key={adv.id}>
-                      <td>{adv.number ?? adv.id}</td>
-                      <td className="nowrap">{fmtDateDMY(adv.advance_date)}</td>
-                      <td>
-                        {adv.supplier_name ?? "—"}
-                        <div className="muted small">
-                          خزينة: {adv.treasury_account_name ?? "—"} · دليل:{" "}
-                          <span dir="ltr">{adv.ledger_account_code ?? adv.ledger_account_name ?? "—"}</span>
-                        </div>
-                      </td>
-                      <td className="num">{fmtMoney(adv.amount)}</td>
-                      <td className="num">
-                        {fmtMoney(adv.consumed_amount)}
-                        <div className="muted small">{fmtMoney(adv.remaining_amount)}</div>
-                      </td>
-                      <td><StatusBadge tone={badge.tone}>{badge.label}</StatusBadge></td>
-                      <td className="row-actions">
-                        <RowActions
-                          primary={
-                            canReverse && adv.status !== "REVERSED" && Number(adv.consumed_amount) === 0 ? (
-                              <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === adv.id} onClick={() => reverseAdvance(adv)}>
-                                عكس الدفعة
-                              </Button>
-                            ) : null
-                          }
-                        />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <DataTable<SupplierAdvance>
+            tableClassName="table--mobile-cards"
+            rows={advanceRows}
+            rowKey={(adv) => adv.id}
+            columns={[
+              {
+                key: "number",
+                header: "الرقم",
+                width: "8.5rem",
+                className: "nowrap",
+                render: (adv) => adv.number ?? adv.id,
+              },
+              {
+                key: "advance_date",
+                header: "التاريخ",
+                date: true,
+                render: (adv) => fmtDateDMY(adv.advance_date),
+              },
+              {
+                key: "supplier",
+                header: "المورّد",
+                emphasis: "name",
+                render: (adv) => adv.supplier_name ?? "—",
+                secondary: (adv) => (
+                  <>
+                    خزينة: {adv.treasury_account_name ?? "—"} · دليل:{" "}
+                    <span dir="ltr">{adv.ledger_account_code ?? adv.ledger_account_name ?? "—"}</span>
+                  </>
+                ),
+              },
+              {
+                key: "amount",
+                header: "المبلغ",
+                numeric: true,
+                render: (adv) => fmtMoney(adv.amount),
+              },
+              {
+                key: "consumed",
+                header: "المستهلك / المتبقي",
+                numeric: true,
+                render: (adv) => (
+                  <>
+                    {fmtMoney(adv.consumed_amount)}
+                    <div className="muted small">{fmtMoney(adv.remaining_amount)}</div>
+                  </>
+                ),
+              },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (adv) => {
+                  // حالة غير معروفة في خريطة الشاشة: تُعرض من خريطة التسميات
+                  // العربية الموحّدة قبل القيمة الإنجليزية الخام (كانت تطلع POSTED).
+                  const badge =
+                    STATUS_BADGE[adv.status] ??
+                    { label: labelOf(DOCUMENT_STATUS_AR, adv.status), tone: "grey" as BadgeTone };
+                  return <StatusBadge tone={badge.tone}>{badge.label}</StatusBadge>;
+                },
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (adv) => (
+                  <RowActions
+                    primary={
+                      canReverse && adv.status !== "REVERSED" && Number(adv.consumed_amount) === 0 ? (
+                        <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === adv.id} onClick={() => reverseAdvance(adv)}>
+                          عكس الدفعة
+                        </Button>
+                      ) : null
+                    }
+                  />
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
         </>

@@ -92,6 +92,7 @@ class ChequeTests(TestCase):
         return create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name="بنك مصر",
             amount=Decimal(amount),
@@ -117,18 +118,44 @@ class ChequeTests(TestCase):
         )
 
     # -- التسجيل ------------------------------------------------------------
-    def test_create_posts_no_journal(self):
+    def test_create_posts_receipt_entry_without_bank(self):
+        """بند ٣٢: استلام الشيك الوارد المؤجل يُرَحّل «مدين أوراق قبض (1120) /
+        دائن العميل (1100)» — قيد واحد، وبلا أي سطر على البنك: الشيك ورقة
+        في الدرج لم تلمس البنك بعد، فأي حركة بنكية هنا تُدخل قبضًا وصرفًا
+        لم يحدثا في الكشف وتعطّل المطابقة."""
         before = JournalEntry.objects.filter(company=self.company).count()
         cheque = self._received()
         self.assertEqual(cheque.status, Cheque.Status.PENDING)
+        # حقل `journal_entry` مخصّص لقيد التحصيل/الصرف، والاستلام له قيده.
         self.assertIsNone(cheque.journal_entry)
-        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), before)
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), before + 1)
+        receipt_entry = cheque.post_dated_receipt_entry
+        self.assertIsNotNone(receipt_entry)
+        lines = list(receipt_entry.lines.all())
+        notes_line = [l for l in lines if l.account.code == "1120"][0]
+        customer_line = [l for l in lines if l.account.code == "1100"][0]
+        self.assertEqual(notes_line.debit, Decimal("1000"))
+        self.assertEqual(customer_line.credit, Decimal("1000"))
+        self.assertEqual([l for l in lines if l.account.code == "1010"], [])
+        # ذمة العميل سُدّت عند الاستلام لا عند التحصيل — والأثر يظهر في
+        # رصيد 1100 وفي الأعمار وفي `customer_outstanding` معًا (مصدر واحد):
+        # افتتاحي 5,000 ناقص شيك 1,000 = 4,000.
+        from accounting.services import effective_journal_lines
+        from retail.services import customer_outstanding
+
+        ar_net = sum(
+            (l.debit - l.credit)
+            for l in effective_journal_lines(self.company).filter(account=get_account(self.company, "1100"))
+        )
+        self.assertEqual(ar_net, Decimal("-1000"))
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("4000"))
 
     def test_create_validates_kind_partner_and_dates(self):
         with self.assertRaisesMessage(ValueError, "يحتاج عميلًا"):
             create_cheque(
                 company=self.company,
                 kind=Cheque.Kind.RECEIVED,
+                allocate_to_balance=True,
                 cheque_number="X1",
                 bank_name="بنك",
                 amount=Decimal("100"),
@@ -140,6 +167,7 @@ class ChequeTests(TestCase):
             create_cheque(
                 company=self.company,
                 kind=Cheque.Kind.RECEIVED,
+                allocate_to_balance=True,
                 cheque_number="X2",
                 bank_name="بنك",
                 amount=Decimal("100"),
@@ -160,20 +188,31 @@ class ChequeTests(TestCase):
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
         self.assertIsNotNone(cheque.journal_entry)
-        self.assertIsNotNone(cheque.clearance_receipt_id)
-        # القيد: مدين البنك / دائن 1100.
+        # بند ٣٢: الشيك الوارد المؤجل سُدّدت ذمته عند الاستلام، فتحصيله يقفل
+        # «أوراق قبض» وحدها بقيد خزينة مباشر — بلا إيصال عميل ثانٍ يُدين 1100
+        # مرتين، وبلا سطر على البنك عند الاستلام.
+        self.assertIsNone(cheque.clearance_receipt_id)
+        # القيد: مدين البنك / دائن أوراق قبض (1120).
         lines = list(cheque.journal_entry.lines.all())
         bank_line = [l for l in lines if l.account.code == "1010"][0]
-        cust_line = [l for l in lines if l.account.code == "1100"][0]
+        notes_line = [l for l in lines if l.account.code == "1120"][0]
         self.assertEqual(bank_line.debit, Decimal("1000"))
-        self.assertEqual(cust_line.credit, Decimal("1000"))
+        self.assertEqual(notes_line.credit, Decimal("1000"))
         # المستحق على العميل انخفض، ورصيد البنك الحالي زاد.
+        from accounting.services import effective_journal_lines
         from retail.services import customer_outstanding
 
+        ar_net = sum(
+            (l.debit - l.credit)
+            for l in effective_journal_lines(self.company).filter(account=get_account(self.company, "1100"))
+        )
+        self.assertEqual(ar_net, Decimal("-1000"))
+        # بند ٣٢: التسوية تعيش على خطة الشيك، والمستحق يتحرك مع 1100
+        # (مصدر واحد) — 4,000 بعد شيك 1,000 على افتتاحي 5,000.
         self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("4000"))
         self.bank.refresh_from_db()
         self.assertEqual(self.bank.current_balance, bank_before + Decimal("1000"))
-        self.assertTrue(CustomerReceipt.objects.filter(pk=cheque.clearance_receipt_id).exists())
+        self.assertIsNone(cheque.clearance_receipt_id)  # بند ٣٢: قيد خزينة مباشر بلا إيصال عميل
 
     def test_clear_issued_posts_supplier_payment_journal(self):
         # استحقاق اليوم: الشيك الصادر لا يُصرف قبل استحقاقه (حارس جديد).
@@ -182,11 +221,27 @@ class ChequeTests(TestCase):
         clear_cheque(cheque, user=self.user, confirm_negative_treasury=True)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
+        # fix3-5: الشيك الصادر المستحق اليوم أو بعده يُرحَّل عند الإصدار
+        # (مدين 2000 / دائن 2105 «شيكات صادرة مستحقة»)، فقيد التحصيل يقفل
+        # الوسيط وحده: مدين 2105 / دائن البنك — لا دفعة مورد ثانية تُدين
+        # 2000 مرتين. سداد المورد يتحقق على قيد الإصدار أدناه.
         lines = list(cheque.journal_entry.lines.all())
-        supp_line = [l for l in lines if l.account.code == "2000"][0]
+        interim_line = [l for l in lines if l.account.code == "2105"][0]
         bank_line = [l for l in lines if l.account.code == "1010"][0]
-        self.assertEqual(supp_line.debit, Decimal("1000"))
+        self.assertEqual(interim_line.debit, Decimal("1000"))
         self.assertEqual(bank_line.credit, Decimal("1000"))
+        self.assertIsNotNone(cheque.post_dated_issue_payment_id)
+        from purchasing.models import SupplierPayment
+
+        issue_payment = SupplierPayment.objects.get(pk=cheque.post_dated_issue_payment_id)
+        issue_lines = list(issue_payment.treasury_transaction.journal_entry.lines.all())
+        issue_supplier = [l for l in issue_lines if l.account.code == "2000"][0]
+        self.assertEqual(issue_supplier.debit, Decimal("1000"))
+        # الوسيط 2105 يُدان عند الإصدار في قيد وسيط مستقل (مدين البنك /
+        # دائن 2105) ويسده قيد التحصيل أعلاه.
+        interim_lines = list(cheque.post_dated_interim_entry.lines.all())
+        interim_credit = [l for l in interim_lines if l.account.code == "2105"][0]
+        self.assertEqual(interim_credit.credit, Decimal("1000"))
         from purchasing.services import supplier_outstanding
 
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("2000"))
@@ -203,15 +258,17 @@ class ChequeTests(TestCase):
             clear_cheque(cheque, user=self.user, clear_date="not-a-date")
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.PENDING)
-        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), 1)  # قيد فاتورة الشراء فقط
+        # قيد فاتورة الشراء + قيد استلام الشيك الوارد المؤجل (بند ٣٢).
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), 2)
 
     def test_clear_valid_string_date_used(self):
         cheque = self._received("1000")
         clear_cheque(cheque, user=self.user, clear_date=str(self.today))
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
-        receipt = CustomerReceipt.objects.get(pk=cheque.clearance_receipt_id)
-        self.assertEqual(receipt.receipt_date, self.today)
+        # بند ٣٢: التحصيل قيد خزينة مباشر لا إيصال عميل — التاريخ يظهر على القيد.
+        self.assertIsNone(cheque.clearance_receipt_id)
+        self.assertEqual(cheque.journal_entry.entry_date, self.today)
 
     def test_clear_refused_for_cleared_or_bounced(self):
         cheque = self._received("1000")
@@ -221,7 +278,15 @@ class ChequeTests(TestCase):
 
     def test_clear_received_refused_above_customer_outstanding(self):
         # دين العميل 5000 (افتتاحي) — شيك 6000 يتجاوز المستحق.
-        cheque = self._received("6000")
+        # استحق قبل اليوم (غير مؤجل): لم يُرحَّل له قيد استلام، فذمة العميل
+        # قائمة ويبقى حارس «أكبر من المستحق» هو المسار. (المستحق اليوم أو
+        # بعده مؤجل عند fix3-5: ذمته تُسَدّد عند الاستلام — بند ٣٢ — فلا
+        # يمرّ بحارس المستحق عند التحصيل.)
+        # مفتاح الشيك المؤجل مطفأ: لا قيد استلام يُسَدّد ذمة العميل، فذمته
+        # قائمة ويبقى حارس «أكبر من المستحق» هو المسار عند التحصيل.
+        type(self.company).objects.filter(pk=self.company.pk).update(post_dated_cheques_enabled=False)
+        self.company.refresh_from_db()
+        cheque = self._received("6000", due_in_days=0)
         with self.assertRaisesMessage(ValueError, "أكبر من المستحق"):
             clear_cheque(cheque, user=self.user)
 
@@ -233,20 +298,30 @@ class ChequeTests(TestCase):
             clear_cheque(cheque, user=self.user)
 
     # -- الارتداد ------------------------------------------------------------
-    def test_bounce_pending_posts_no_journal(self):
+    def test_bounce_pending_reverses_receipt_entry(self):
+        """بند ٣٢: الاستلام رحّل «مدين أوراق قبض / دائن العميل»، فالشيك الذي
+        يرتد قبل التحصيل **لازم** يُعكس قيد استلامه — وإلا بقيت ورقة قبض
+        وذمة عميل مسدَّدة بلا مستند."""
         before = JournalEntry.objects.filter(company=self.company).count()
         cheque = self._received("1000")
+        receipt_entry = cheque.post_dated_receipt_entry
         bounce_cheque(cheque, user=self.user)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
+        # لا قيد تحصيل بعد، لكن قيد الاستلام ظهر ثم عُكس.
         self.assertIsNone(cheque.journal_entry)
-        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), before)
+        self.assertEqual(JournalEntry.objects.filter(company=self.company).count(), before + 2)
+        receipt_entry.refresh_from_db()
+        self.assertEqual(receipt_entry.status, JournalEntry.Status.REVERSED)
+        from retail.services import customer_outstanding
+
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("5000"))
 
     def test_bounce_cleared_reverses_journal_and_restores_balances(self):
         cheque = self._received("1000")
+        receipt_entry = cheque.post_dated_receipt_entry
         clear_cheque(cheque, user=self.user)
         entry = cheque.journal_entry
-        receipt_id = cheque.clearance_receipt_id
         self.bank.refresh_from_db()
         bank_before = self.bank.current_balance
         bounce_cheque(cheque, user=self.user)
@@ -255,11 +330,11 @@ class ChequeTests(TestCase):
         self.assertIsNotNone(cheque.reversal_entry)
         entry.refresh_from_db()
         self.assertEqual(entry.status, JournalEntry.Status.REVERSED)
-        # إيصال التحصيل معكوس لا محذوف (لا شطب صامت) — المستحق عاد كما كان.
-        receipt = CustomerReceipt.objects.get(pk=receipt_id)
-        self.assertEqual(receipt.status, CustomerReceipt.Status.REVERSED)
-        self.assertIsNotNone(receipt.reversal_entry_id)
-        self.assertEqual(receipt.allocations.count(), 0)
+        # بند ٣٢: لا إيصال عميل عند التحصيل (ذمة العميل سُدّدت عند الاستلام)،
+        # فالمرتد يعكس قيد التحصيل وقيد الاستلام معًا ويعيد الذمة كما كانت.
+        self.assertIsNone(cheque.clearance_receipt_id)
+        receipt_entry.refresh_from_db()
+        self.assertEqual(receipt_entry.status, JournalEntry.Status.REVERSED)
         from retail.services import customer_outstanding
 
         self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("5000"))
@@ -326,6 +401,8 @@ class ChequeTests(TestCase):
                 "due_date": str(self.today + datetime.timedelta(days=10)),
                 "customer": self.customer.pk,
                 "treasury_account": self.bank.pk,
+                # بند ٢٢٧: الشيك الوارد يُعلن تصنيفه — هنا رصيد العميل.
+                "allocate_to_balance": True,
             },
             format="json",
         )
@@ -335,7 +412,8 @@ class ChequeTests(TestCase):
         res = self.client.post(f"/api/cheques/cheques/{cid}/clear/", {"confirm_early_collection": True}, format="json")
         self.assertEqual(res.status_code, 200, res.content)
         self.assertEqual(res.data["status"], "CLEARED")
-        res = self.client.post(f"/api/cheques/cheques/{cid}/bounce/", {}, format="json")
+        # الارتداد يحتاج سببًا مكتوبًا (إجراء يغيّر مصير ورقة الدفع).
+        res = self.client.post(f"/api/cheques/cheques/{cid}/bounce/", {"reason": "رصيد غير كافٍ"}, format="json")
         self.assertEqual(res.status_code, 200, res.content)
         self.assertEqual(res.data["status"], "BOUNCED")
         self.client.force_authenticate(user=self.viewer)
@@ -376,6 +454,7 @@ class ChequeClearanceConcurrencyTests(TransactionTestCase):
         self.cheque = create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number="CH-CONC-1",
             bank_name="بنك مصر",
             amount=Decimal("1000"),
@@ -401,7 +480,9 @@ class ChequeClearanceConcurrencyTests(TransactionTestCase):
         self.assertIn("لا يمكن تحصيل/صرف", errs[0][1])
         self.cheque.refresh_from_db()
         self.assertEqual(self.cheque.status, Cheque.Status.CLEARED)
-        self.assertEqual(CustomerReceipt.objects.filter(pk=self.cheque.clearance_receipt_id).count(), 1)
+        self.assertEqual(
+            CustomerReceipt.objects.filter(pk=self.cheque.clearance_receipt_id).count(), 0
+        )  # بند ٣٢: بلا إيصال
         self.assertEqual(JournalEntry.objects.filter(pk=self.cheque.journal_entry_id).count(), 1)
         self.bank.refresh_from_db()
         self.assertEqual(self.bank.current_balance, Decimal("11000"))

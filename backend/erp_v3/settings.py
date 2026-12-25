@@ -77,7 +77,13 @@ prepend_pg_bin(os.environ)
 # إضافة موديول جديد = تطبيق + سطر في MODULE_APPS، بلا أي تعديل هنا.
 from modules.registry import MODULE_APPS  # noqa: E402
 
-_TESTING = "test" in sys.argv
+# علامة التست: `manage.py test` كما هي، أو تشغيل أدوات الاختبار (مصفوفة
+# السيناريوهات) التي تعلن نفسها صراحةً بـ`DJANGO_TESTING=1` — **بشرط** أن
+# تكون قاعدة البيانات قاعدة تست (`test_`). الشرط الثاني هو ما يمنع أي
+# تسريب إلى الإنتاج: حتى لو ضُبط المتغيّر هناك، القاعدة ليست test_ فيبقى
+# فحص الترخيص مقفولًا. لا يُقرأ من قاعدة البيانات ولا من أي header.
+_db_name_hint = (os.environ.get("DATABASE_URL") or "").rsplit("/", 1)[-1].split("?")[0]
+_TESTING = sys.argv[1:2] == ["test"] or (os.environ.get("DJANGO_TESTING") == "1" and _db_name_hint.startswith("test_"))
 # مكشوف باسم عام لأن مواضع أخرى (بوابة الترخيص) تحتاجه: الاختبارات تعمل
 # بـDEBUG=false، فبلا هذا العلم كان الوسيط سيحجب كل طلب في الاختبارات.
 TESTING = _TESTING
@@ -178,6 +184,8 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    # قيد استبعاد على مدى التواريخ (فترات الخدمة) يحتاج هذا التطبيق.
+    "django.contrib.postgres",
     "rest_framework",
     "rest_framework.authtoken",
     "corsheaders",
@@ -198,6 +206,9 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # بوابة كتابة أثناء الاستعادة/التصفير: كتابة لحظة تبديل القاعدة
+    # تُرفض 503 بدل أن ينهي التبديل اتصالها وتضيع (backup/middleware.py).
+    "backup.middleware.MaintenanceWriteGateMiddleware",
     # تأكيد صريح لترحيل يُنزل رصيد الخزينة تحت الصفر (ترويسة الطلب).
     "core.confirmations.NegativeTreasuryConfirmationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
@@ -236,6 +247,18 @@ if not _database_url:
         "من متغيرات POSTGRES_* عبر خدمة db."
     )
 _database_config = dj_database_url.parse(_database_url, conn_max_age=600)
+# كلمة السر الخام من متغير مستقل تتجاوز ما حُلَّل من الرابط: كلمة سر فيها
+# محرف خاص (@ : / ? # %) تقطع DATABASE_URL عند أول @ فيقرأ التحليل كلمة
+# مرور مبتورة ويفشل الاتصال بخطأ مصادقة لا يشرح السبب.
+_raw_db_password = os.environ.get("POSTGRES_PASSWORD") or os.environ.get("DB_PASSWORD") or ""
+if _raw_db_password:
+    _database_config["PASSWORD"] = _raw_db_password
+# مهلة اتصال قصيرة (نفس قيمة PGCONNECT_TIMEOUT في النسخ الاحتياطي): قاعدة مش
+# متاحة تفشل برسالة واضحة في ثوانٍ بدل ما يعلّق الإقلاع/الفحص دقائق. لا يمس
+# مهلة تنفيذ الاستعلام — الاستعلام الطويل ليس خطأ في حد ذاته.
+_db_options = dict(_database_config.get("OPTIONS") or {})
+_db_options.setdefault("connect_timeout", 15)
+_database_config["OPTIONS"] = _db_options
 # كل طلب API في معاملة واحدة: العملية المالية/الإدارية وسجل تدقيقها
 # يثبتان معًا أو يتراجعان معًا، فلا تنجح عملية إذا فشل حفظ سجلها.
 # الاستثناءات المعلنة صراحة في backup/views (تنزيل/استعادة) لأنها
@@ -266,6 +289,11 @@ DATABASES = {"default": _database_config}
 # في core)، وصفوف modules/permissions تُعاد بذرها عبر post_migrate
 # بعد أي تفريغ غير مثبَّط، فلا أثر وظيفي للاستثناء.
 TEST_NON_SERIALIZED_APPS = ["django.contrib.contenttypes", "django.contrib.auth", "modules", "permissions"]
+
+# حدّ زمني لكل تست: تست معلّق يفشل باسمه بعد ٥ دقائق بدل أن يستهلك مهلة
+# الشارد كلها (٦٠ دقيقة). التفصيل في erp_v3/test_runner.py.
+TEST_TIMEOUT_SECONDS = int(os.environ.get("ERP_TEST_TIMEOUT_SECONDS", "300"))
+TEST_RUNNER = "erp_v3.test_runner.TimeoutDiscoverRunner"
 
 AUTH_USER_MODEL = "core.User"
 

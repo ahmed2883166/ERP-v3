@@ -1,5 +1,5 @@
 import { fmtMoney, type TreasuryReconRow } from "../api";
-import { Card, ErrorBox, Loading } from "./ui";
+import { Card, DataTable, ErrorBox, Loading } from "./ui";
 import { EmptyState } from "./EmptyState";
 
 /** «٣ خزائن» بصيغة عربية صحيحة حسب العدد. */
@@ -54,51 +54,42 @@ export function TreasuryReconciliation({
           {rows.length === 0 ? (
             <EmptyState title="لا توجد خزائن مرتبطة بحسابات دليل بعد." description="اربط كل خزينة بحساب في دليل الحسابات ليظهر الفرق بين الرصيدين." />
           ) : (
-            <div className="table-wrap" style={{ maxWidth: "100%", minWidth: 0 }}>
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>الخزينة</th>
-                    <th>حساب الدليل</th>
-                    <th className="num">الرصيد التشغيلي</th>
-                    <th className="num">رصيد الدليل</th>
-                    <th className="num">الفرق (التشغيلي − الدليل)</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((row) => {
-                    const difference = Number(row.difference);
-                    const mismatched = difference !== 0;
-                    // صف مجمّع لعدة خزائن على حساب دليل واحد: اسم مختصر بدل
-                    // سطر طويل، وأسماء الخزائن كاملة في tooltip.
+            <DataTable
+              columns={[
+                {
+                  key: "name",
+                  header: "الخزينة",
+                  render: (row) => {
                     const grouped = row.treasury_accounts.length > 1;
                     const label = grouped
                       ? `حساب الدليل ${row.gl_account_code} — ${treasuryCountLabel(row.treasury_accounts.length)}`
                       : row.name;
+                    return <span title={row.name}>{label}</span>;
+                  },
+                },
+                { key: "gl_account_code", header: "حساب الدليل" },
+                { key: "current_balance", header: "الرصيد التشغيلي", numeric: true, render: (row) => fmtMoney(row.current_balance) },
+                { key: "gl_balance", header: "رصيد الدليل", numeric: true, render: (row) => fmtMoney(row.gl_balance) },
+                {
+                  key: "difference",
+                  header: "الفرق (التشغيلي − الدليل)",
+                  numeric: true,
+                  isNegative: (row) => Number(row.difference) < 0,
+                  render: (row) => {
+                    const mismatched = Number(row.difference) !== 0;
                     return (
-                      <tr key={row.treasury_account}>
-                        <td title={row.name} style={{ whiteSpace: "nowrap" }}>
-                          {label}
-                        </td>
-                        <td>{row.gl_account_code}</td>
-                        <td className="num">{fmtMoney(row.current_balance)}</td>
-                        <td className="num">{fmtMoney(row.gl_balance)}</td>
-                        <td
-                          className="num"
-                          style={
-                            mismatched
-                              ? { color: "var(--danger)", fontWeight: 600 }
-                              : { color: "var(--muted)" }
-                          }
-                        >
-                          {mismatched ? fmtMoney(row.difference) : "—"}
-                        </td>
-                      </tr>
+                      <span style={mismatched ? { color: "var(--danger)", fontWeight: 600 } : { color: "var(--muted)" }}>
+                        {mismatched ? fmtMoney(row.difference) : "—"}
+                      </span>
                     );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                  },
+                },
+              ]}
+              rows={rows}
+              rowKey={(row) => row.treasury_account}
+              tableClassName="table--mobile-cards"
+              searchable={false}
+            />
           )}
         </>
       )}

@@ -83,7 +83,9 @@ class CustodyTestBase(TestCase):
             treasury_account=self.cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal(amount),
-            transaction_date=datetime.date(2027, 1, 1),
+            # تمويل الصندوق في تاريخ سابق لكل صرف في الاختبارات: تاريخ
+            # ثابت في المستقبل كان يترك الصندوق سالبًا عند أول صرف.
+            transaction_date=datetime.date(2026, 1, 1),
             description="تمويل الصندوق",
         )
 

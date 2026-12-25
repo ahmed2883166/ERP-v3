@@ -8,8 +8,7 @@
 import datetime
 from decimal import Decimal
 
-from django.utils import timezone
-
+from core.clock import today as clock_today
 from hr.models import EmployeeInsuranceEvent
 from hr.services import record_insurance_event
 from hr.tests import HrTestBase
@@ -20,7 +19,10 @@ ENROLL = EmployeeInsuranceEvent.Action.ENROLL
 
 class FutureInsuranceEventTests(HrTestBase):
     def _days(self, days):
-        return timezone.localdate() + datetime.timedelta(days=days)
+        # ساعة الاختبار نفسها (HrTestBase يثبّت TEST_TODAY):
+        # `timezone.localdate()` الحقيقي كان يقع قبل الساعة المثبتة
+        # فيُحسب الحدث «المستقبلي» ماضيًا ويُطبَّق فورًا.
+        return clock_today() + datetime.timedelta(days=days)
 
     def test_future_suspend_keeps_employee_insured_today(self):
         employee = self._employee(insured=True, insurance_wage="30000")
@@ -40,7 +42,7 @@ class FutureInsuranceEventTests(HrTestBase):
 
     def test_event_dated_today_still_applies(self):
         employee = self._employee(insured=True, insurance_wage="30000")
-        record_insurance_event(employee, action=SUSPEND, event_date=timezone.localdate())
+        record_insurance_event(employee, action=SUSPEND, event_date=clock_today())
         employee.refresh_from_db()
         self.assertFalse(employee.is_insured)
 

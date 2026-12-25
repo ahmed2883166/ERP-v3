@@ -36,6 +36,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.core import signing
 from django.db import transaction
+from django.db.models import F
 from django.utils import timezone
 
 from audit.services import log_action
@@ -148,6 +149,12 @@ def enrollment_required(user) -> bool:
 
     أدمن الشركة (role=admin) ليس مشرفًا عامًا — الإلزام عليه اختياري
     بقرار المالك، والمشرف العام هو من يملك صلاحيات النظام كله.
+
+    L-014 — قرار المالك (٢٤ ديسمبر ٢٠٢٦): **الاختياري مقصود، مش عيب.**
+    المالك بيركّب البرنامج عند العميل بنفسه، وإجبار مالك الشركة على
+    تطبيق مصادقة أول دخول = مكالمة دعم أول يوم وممكن يمنع التسليم.
+    لو عميل طلب الإلزام لاحقًا يُضاف مفتاح للشركة وقتها. لا تُغيَّر هذه
+    الدالة بلا قرار مالك جديد صريح.
     """
     return bool(user is not None and getattr(user, "is_superuser", False) and not is_enrolled(user))
 
@@ -309,17 +316,17 @@ def _record_success(user, ip=""):
         logging.getLogger(__name__).exception("تعذّر تسجيل نجاح مصادقة ثنائية")
 
 
-def regenerate_recovery_codes(user, password, code):
+def regenerate_recovery_codes(user, password, code, ip=""):
     """إصدار مجموعة رموز استرجاع جديدة — بكلمة المرور وكود الجهاز معًا."""
-    _assert_not_throttled(user)
+    _assert_not_throttled(user, ip)
     if not user.check_password(password or ""):
-        _record_failed_attempt(user)
+        _record_failed_attempt(user, ip)
         raise MfaError("كلمة المرور غير صحيحة.", code="bad_password", status=403)
     device = MfaDevice.objects.filter(user=user, confirmed_at__isnull=False).first()
     if device is None:
         raise MfaError("المصادقة الثنائية غير مفعّلة على هذا الحساب.", code="not_enrolled")
     if not _check_code(device, code):
-        _record_failed_attempt(user)
+        _record_failed_attempt(user, ip)
         _audit("mfa_recovery_regenerate_rejected", user=user)
         raise MfaError("كود الجهاز غير صحيح.", code="bad_code")
     _record_success(user)
@@ -328,22 +335,22 @@ def regenerate_recovery_codes(user, password, code):
     return codes
 
 
-def disable_mfa(user, password, code):
+def disable_mfa(user, password, code, ip=""):
     """تعطيل المصادقة الثنائية: كلمة المرور + كود الجهاز الحالي.
 
     الإلزام على المشرف العام لا يُخترق هنا: تعطيل جهازه يُعيده إلى حالة
     «بلا جهاز» فيُطلب منه التسجيل عند الدخول التالي — لا يدخل بلا مصادقة
     ثانية. الطريق الوحيد للخروج الكامل هو أمر الإدارة (mfa_reset).
     """
-    _assert_not_throttled(user)
+    _assert_not_throttled(user, ip)
     if not user.check_password(password or ""):
-        _record_failed_attempt(user)
+        _record_failed_attempt(user, ip)
         raise MfaError("كلمة المرور غير صحيحة.", code="bad_password", status=403)
     device = MfaDevice.objects.filter(user=user, confirmed_at__isnull=False).first()
     if device is None:
         raise MfaError("المصادقة الثنائية غير مفعّلة على هذا الحساب.", code="not_enrolled")
     if not _check_code(device, code):
-        _record_failed_attempt(user)
+        _record_failed_attempt(user, ip)
         _audit("mfa_disable_rejected", user=user)
         raise MfaError("كود الجهاز غير صحيح.", code="bad_code")
     with transaction.atomic():
@@ -423,13 +430,19 @@ def _consume_challenge(challenge):
 
 
 def _register_failed_attempt(challenge):
-    """يحسب المحاولة الفاشلة على التحدي وعلى عدّاد حظر الدخول."""
-    challenge.attempts += 1
-    fields = ["attempts"]
-    if challenge.attempts >= CHALLENGE_MAX_ATTEMPTS:
-        challenge.consumed_at = timezone.now()
-        fields.append("consumed_at")
-    challenge.save(update_fields=fields)
+    """يحسب المحاولة الفاشلة على التحدي وعلى عدّاد حظر الدخول.
+
+    الزيادة ذرّية في القاعدة (F) لا في الذاكرة: نسختان من التحدي في طلبين
+    متوازيين كانتا تقرآن attempts نفسها ثم تكتبانها، فطلبات متزامنة بنفس
+    challenge_token تتجاوز حد CHALLENGE_MAX_ATTEMPTS بدل أن تستهلكه.
+    """
+    with transaction.atomic():
+        MfaChallenge.objects.filter(pk=challenge.pk, consumed_at__isnull=True).update(attempts=F("attempts") + 1)
+        challenge.refresh_from_db(fields=["attempts", "consumed_at"])
+        if challenge.attempts >= CHALLENGE_MAX_ATTEMPTS and challenge.consumed_at is None:
+            now = timezone.now()
+            if MfaChallenge.objects.filter(pk=challenge.pk, consumed_at__isnull=True).update(consumed_at=now):
+                challenge.consumed_at = now
     try:
         login_security.record_failure(challenge.user.username, challenge.ip, user=challenge.user)
     except Exception:  # pragma: no cover - فشل العدّاد لا يفتح ثغرة
@@ -442,6 +455,9 @@ def _register_failed_attempt(challenge):
 def verify_challenge(challenge_token, code):
     """الخطوة الثانية للدخول: كود TOTP صحيح → المستخدم."""
     challenge = _active_challenge(challenge_token)
+    # حساب محظور (بكلمة مرور أو بأكواد) لا يُفحص كوده أصلًا، كما في مسار
+    # الدخول: الحظر واحد للحساب والـIP، والخطوة الثانية لم تكن تفحصه.
+    _assert_not_throttled(challenge.user, challenge.ip)
     device = MfaDevice.objects.filter(user=challenge.user, confirmed_at__isnull=False).first()
     if device is None:
         challenge.consumed_at = timezone.now()
@@ -462,6 +478,7 @@ def verify_challenge(challenge_token, code):
 def use_recovery_code(challenge_token, code):
     """بديل الكود عند فقدان الجهاز: رمز استرجاع لمرة واحدة."""
     challenge = _active_challenge(challenge_token)
+    _assert_not_throttled(challenge.user, challenge.ip)
     normalized = _normalize_recovery_code(code)
     if len(normalized) != RECOVERY_CODE_LENGTH:
         _register_failed_attempt(challenge)

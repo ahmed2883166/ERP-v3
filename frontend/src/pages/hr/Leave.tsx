@@ -17,6 +17,7 @@ import {
   StatusBadge,
   useLoad,
   type BadgeTone,
+  DataTable,
 } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
@@ -24,7 +25,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
 import { RowActions } from "../../components/RowActions";
-import { TableEmpty } from "../../components/TableEmpty";
+import { labelOfStatus } from "../../labels";
 
 // أنواع الإجازة في النظام: سنوية / مرضية / عارضة / بدون راتب.
 const KIND_LABELS: Record<string, string> = {
@@ -68,6 +69,8 @@ function today(): string {
 export default function LeavePage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("hr:create");
   const canApprove = hasPerm("hr:approve");
   const canDelete = hasPerm("hr:delete");
@@ -265,82 +268,89 @@ export default function LeavePage() {
         ) : (requests.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد طلبات إجازات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الموظف</th>
-                  <th>النوع</th>
-                  <th>من</th>
-                  <th>إلى</th>
-                  <th className="num">الأيام</th>
-                  <th>السبب</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.length === 0 && <TableEmpty colSpan={8} text="لا توجد طلبات مطابقة للفلاتر." />}
-                {rows.map((r) => (
-                  <tr key={r.id}>
-                    <td>{r.employee_name ?? r.employee}</td>
-                    <td>{KIND_LABELS[r.kind] ?? r.kind}</td>
-                    <td className="nowrap">{fmtDateDMY(r.start_date)}</td>
-                    <td className="nowrap">{fmtDateDMY(r.end_date)}</td>
-                    <td className="num">{fmtDays(r.days)}</td>
-                    <td>{r.reason ?? "—"}</td>
-                    <td>
-                      <StatusBadge tone={STATUS_TONE[r.status ?? ""] ?? "grey"} dot>
-                        {STATUS_LABELS[r.status ?? ""] ?? r.status ?? "—"}
-                      </StatusBadge>
-                    </td>
-                    <td className="row-actions">
-                      {(canApprove || canDelete) && (
-                        <RowActions
-                          primary={
-                            r.status === "pending" && canApprove ? (
-                              <Button
-                                variant="outline-primary"
-                                size="sm"
-                                type="button"
-                                disabled={acting === r.id}
-                                onClick={() => {
-                                  if (!window.confirm(`اعتماد إجازة ${r.employee_name ?? "الموظف"}؟ تُخصم من رصيده ولا تُعدَّل بعد الاعتماد.`)) return;
-                                  void act(r.id, "approve");
-                                }}
-                              >
-                                اعتماد
-                              </Button>
-                            ) : undefined
-                          }
-                        >
-                          {r.status === "pending" && canApprove && (
-                            <Button
-                              variant="outline-danger"
-                              size="sm"
-                              type="button"
-                              disabled={acting === r.id}
-                              onClick={() => {
-                                if (!window.confirm(`رفض إجازة ${r.employee_name ?? "الموظف"}؟`)) return;
-                                void act(r.id, "reject");
-                              }}
-                            >
-                              رفض
-                            </Button>
-                          )}
-                          {canDelete && (
-                            <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(r)}>
-                              حذف
-                            </Button>
-                          )}
-                        </RowActions>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <DataTable
+            columns={[
+                       { key: "c1", header: "الموظف", render: (r) => r.employee_name ?? r.employee },
+                       { key: "c2", header: "النوع", render: (r) => KIND_LABELS[r.kind] ?? r.kind },
+                       { key: "c3", header: "من", className: "nowrap", render: (r) => fmtDateDMY(r.start_date) },
+                       { key: "c4", header: "إلى", className: "nowrap", render: (r) => fmtDateDMY(r.end_date) },
+                       {
+                key: "c7",
+                header: "الحالة",
+                render: (r) => (
+                  <StatusBadge tone={STATUS_TONE[r.status ?? ""] ?? "grey"} dot>
+                    {labelOfStatus(STATUS_LABELS, r.status)}
+                  </StatusBadge>
+                ),
+              },
+                       {
+                key: "actions",
+                header: "إجراءات",
+                render: (r) => (
+                  (canApprove || canDelete) && (
+                   <RowActions
+                     primary={
+                       r.status === "pending" && canApprove ? (
+                         <Button
+                           variant="outline-primary"
+                           size="sm"
+                           type="button"
+                           disabled={acting === r.id}
+                           onClick={() => {
+                             if (!window.confirm(`اعتماد إجازة ${r.employee_name ?? "الموظف"}؟ تُخصم من رصيده ولا تُعدَّل بعد الاعتماد.`)) return;
+                             void act(r.id, "approve");
+                           }}
+                         >
+                           اعتماد
+                         </Button>
+                       ) : undefined
+                     }
+                   >
+                     {r.status === "pending" && canApprove && (
+                       <Button
+                         variant="outline-danger"
+                         size="sm"
+                         type="button"
+                         disabled={acting === r.id}
+                         onClick={() => {
+                           if (!window.confirm(`رفض إجازة ${r.employee_name ?? "الموظف"}؟`)) return;
+                           void act(r.id, "reject");
+                         }}
+                       >
+                         رفض
+                       </Button>
+                     )}
+                     {canDelete && (
+                       <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(r)}>
+                         حذف
+                       </Button>
+                     )}
+                     <Button
+                       variant="outline-secondary"
+                       size="sm"
+                       type="button"
+                       onClick={() => setExpandedId(expandedId === r.id ? null : r.id)}
+                     >
+                       {expandedId === r.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                     </Button>
+                   </RowActions>
+                 )
+                ),
+              },
+                     ]}
+            rows={rows}
+        renderDetailRow={(r) =>
+          expandedId === r.id ? (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>الأيام: <strong>{fmtDays(r.days)}</strong></span>
+            <span>السبب: <strong>{r.reason ?? "—"}</strong></span>
           </div>
+          ) : null
+        }
+            rowKey={(r) => r.id}
+            emptyMessage="لا توجد طلبات مطابقة للفلاتر."
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
         </>

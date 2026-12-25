@@ -21,6 +21,7 @@
 بلا Django وبلا قاعدة بيانات: نسخ ملفات وفحصها فقط.
 
 الاستخدام:
+    python erp_upgrade.py resolve  --source <path>
     python erp_upgrade.py inspect  --install <dir>
     python erp_upgrade.py snapshot --install <dir> --versions <dir> [--keep 3] [--label v5]
     python erp_upgrade.py apply    --install <dir> --source <dir> [--dry-run]
@@ -37,9 +38,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import sys
+import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 # ---------------------------------------------------------------- ثوابت الشكل
@@ -63,6 +67,9 @@ PRESERVED_DIRS = {
 SKIP_SUFFIXES = {".pyc", ".pyo", ".log", ".tmp", ".swp"}
 
 VERSION_META = "upgrade.json"
+# سجل التحديث الجاري (بند ١٠٢): انقطاع في منتصف نسخ الملفات كان يترك
+# كودًا مختلطًا بلا أثر يدل على ما جرى ولا من أين يُرجَع.
+JOURNAL_NAME = ".upgrade-journal.json"
 
 
 class UpgradeError(Exception):
@@ -100,6 +107,291 @@ def assert_install(root: Path, *, role: str) -> str:
     return shape
 
 
+def _zip_member_path(info: zipfile.ZipInfo) -> Path:
+    """مسار العضو بعد التحقق منه: لا مسار مطلق ولا `..` يخرج من مجلد الفك."""
+    name = info.filename.replace("\\", "/")
+    if not name or name.endswith("/"):
+        return Path()
+    relative = Path(name)
+    if relative.is_absolute() or any(part == ".." for part in relative.parts):
+        raise UpgradeError(f"الأرشيف يحتوي مسارًا غير آمن ({info.filename}) — أُلغي التحديث.")
+    # روابط رمزية في الأرشيف = كتابة خارج المجلد على بعض الأنظمة.
+    if (info.external_attr >> 16) & 0o170000 == 0o120000:
+        raise UpgradeError(f"الأرشيف يحتوي رابطًا رمزيًا ({info.filename}) — أُلغي التحديث.")
+    return relative
+
+
+def _extract_zip(archive: Path, target: Path) -> None:
+    """فك أرشيف الحزمة بأمان: كل عضو يُفحص قبل الكتابة."""
+    try:
+        with zipfile.ZipFile(archive) as bundle:
+            broken = bundle.testzip()
+            if broken is not None:
+                raise UpgradeError(f"الأرشيف تالف — العضو {broken} لا يُقرأ. لم يُغيَّر شيء.")
+            for info in bundle.infolist():
+                relative = _zip_member_path(info)
+                if not relative.parts:
+                    continue
+                destination = target / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.open(info) as source, open(destination, "wb") as handle:
+                    shutil.copyfileobj(source, handle)
+    except zipfile.BadZipFile as exc:
+        raise UpgradeError(f"الملف ليس أرشيف ZIP صالحًا: {archive} — {exc}") from exc
+    except OSError as exc:
+        raise UpgradeError(f"تعذّر فك الأرشيف {archive}: {exc}") from exc
+
+
+def _install_root_inside(root: Path) -> Path | None:
+    """مجلد التثبيت داخل شجرة مفكوكة: الجذر نفسه، أو مجلد واحد يغلّفه.
+
+    أرشيف GitHub يضع كل شيء داخل مجلد واحد (`ERP-v3-<sha>`)؛ أرشيف يُصنع من
+    داخل المجلد لا يغلّفه. كلاهما مقبول، والغموض (أكثر من مرشّح) يُرفض بدل
+    اختيار مجلد عشوائي.
+    """
+    if detect_shape(root) != "unknown":
+        return root
+    candidates = [child for child in sorted(root.iterdir()) if child.is_dir() and detect_shape(child) != "unknown"]
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        names = "، ".join(child.name for child in candidates[:5])
+        raise UpgradeError(f"الأرشيف يحتوي أكثر من تثبيت ERP-v3 ({names}) — لا يمكن تحديد أيها. فُكّه واختر المجلد.")
+    # تعميق واحد إضافي: بعض الأدوات تضيف مجلدًا وسيطًا (مثل `package/`).
+    for child in sorted(root.iterdir()):
+        if not child.is_dir():
+            continue
+        nested = [item for item in sorted(child.iterdir()) if item.is_dir() and detect_shape(item) != "unknown"]
+        if len(nested) == 1:
+            return nested[0]
+    return None
+
+
+# ------------------------------------------------- مسار الحزمة كما يُدخله المستخدم
+
+# أقصى ارتفاع في شجرة المجلدات عند البحث عن جذر التثبيت: يكفي لاختيار
+# `...\backend` أو `...\backend\media`، ولا يصعد لمجلدات النظام.
+MAX_WALK_UP = 4
+
+
+def clean_user_path(raw: str) -> str:
+    r"""مسار الحزمة كما يكتبه أو ينسخه المستخدم — منظّفًا قبل أي فحص.
+
+    «نسخ كمسار» في ويندوز يعطي `"C:\...\ERP-v3-abc"` أحيانًا بعلامات تنصيص،
+    وأحيانًا بعلامة `&`، والكتابة اليدوية تترك مسافة أو شرطة أخيرة. رفض هذا
+    كله برسالة «المجلد غير موجود» كان يشوّش المالك بلا سبب.
+    """
+    text = (raw or "").strip()
+    # مسافات غير مرئية تلتقط من النسخ (مسافة غير فاصلة، علامات اتجاه، BOM).
+    for invisible in ("\u00a0", "\u200f", "\u200e", "\ufeff", "\u202f"):
+        text = text.replace(invisible, "")
+    text = text.strip()
+    # PowerShell «Copy as path» يضع `&` قبل المسار.
+    if text.startswith("&"):
+        text = text[1:].strip()
+    # علامات تنصيص حول المسار كله: إنجليزي وعربي.
+    pairs = {
+        '"': '"',
+        "'": "'",
+        "\u201c": "\u201d",
+        "\u201e": "\u201d",
+        "\u2018": "\u2019",
+        "\u00ab": "\u00bb",
+        "\u2039": "\u203a",
+    }
+    while len(text) >= 2 and text[0] in pairs and text[-1] == pairs[text[0]]:
+        text = text[1:-1].strip()
+    # بادئة المسار الطويل في ويندوز.
+    for prefix in ("\\\\?\\", "\\\\.\\"):
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
+    text = os.path.expandvars(text)
+    text = os.path.expanduser(text)
+    # شرطة أخيرة زائدة (لا نلمس جذر قرص مثل `C:\`).
+    if text and text[-1] in "\\/":
+        candidate = text.rstrip("\\/")
+        if not (len(candidate) == 2 and candidate[1] == ":"):
+            text = candidate
+    return text
+
+
+def _locate_folder_root(root: Path) -> Path | None:
+    """جذر التثبيت من مجلد اختاره المستخدم — ولو اختار مجلدًا داخله أو يغلّفه.
+
+    المالك وقف عند الخطوة دي فعلًا: اختار `...\backend` فطلع له «المجلد غير
+    موجود». الاختيار الصح واحد، والتطبيق يقدر يوصله بنفسه من أي مستوى:
+      * جذر التثبيت نفسه (backend\\manage.py جوّه) — كما هو.
+      * مجلد جوّه التثبيت (backend، frontend، tools، media ...) — نصعد.
+      * مجلد بيغلّف التثبيت (ERP-v3-<sha> أو package/) — ننزل.
+    """
+    if detect_shape(root) != "unknown":
+        return root
+    # (١) اختار مجلدًا جوّه تثبيت قائم
+    for ancestor in list(root.parents)[:MAX_WALK_UP]:
+        if detect_shape(ancestor) != "unknown":
+            return ancestor
+    # (٢) اختار مجلدًا بيغلّف التثبيت
+    inside = _install_root_inside(root)
+    if inside is not None:
+        return inside
+    return None
+
+
+def _folder_hint(root: Path) -> str:
+    """أول أسماء المجلد اللي اختاره المستخدم — تدلّه على اختياره الغلط."""
+    try:
+        names = [child.name for child in sorted(root.iterdir())[:6]]
+    except OSError:
+        return ""
+    return "، ".join(names)
+
+
+def _folder_error(root: Path) -> UpgradeError:
+    hint = _folder_hint(root)
+    lines = [f"المجلد اللي اخترته مش حزمة ERP-v3: مفيش فيه {SOURCE_MARKER} ولا {CLIENT_MARKER}."]
+    if hint:
+        lines.append(f"اللي جواه: {hint}")
+    lines.append("اختار المجلد اللي جوّاه backend و frontend و tools مع بعض — مش مجلد backend نفسه.")
+    return UpgradeError("\n".join(lines))
+
+
+def _zip_install_roots(names: list[str]) -> list[tuple[str, str]]:
+    """جذر التثبيت داخل أرشيف بلا فكّه: من أسماء الأعضاء فقط.
+
+    ترجع [(الجذر النسبي, الشكل)]. الجذر `""` معناه أن التثبيت في جذر الأرشيف
+    نفسه (أرشيف صُنع من داخل المجلد).
+    """
+    found: dict[str, str] = {}
+    for name in names:
+        normalized = name.replace("\\", "/").lstrip("/")
+        for marker, shape in ((SOURCE_MARKER.as_posix(), "source"), (CLIENT_MARKER.as_posix(), "client")):
+            if normalized == marker:
+                found.setdefault("", shape)
+            elif normalized.endswith("/" + marker):
+                found.setdefault(normalized[: -len(marker) - 1].strip("/"), shape)
+    return sorted(found.items())
+
+
+def resolve_source(raw: str) -> dict:
+    """تفسير مسار الحزمة كما أدخله المستخدم وإرجاع جذر التثبيت الصحيح.
+
+    يقبل: ملف ZIP، مجلد الحزمة، مجلدًا جوّاه (`backend`)، أو المجلد الذي
+    يغلّف الحزمة. كل رفض هنا رسالة عربية تقول ما الذي اختاره وما يختار
+    بدلًا منه — لا «المجلد غير موجود» بلا سبب.
+    """
+    text = clean_user_path(raw)
+    if not text:
+        raise UpgradeError("مسار الحزمة فاضي — اختار ملف ZIP أو مجلد الحزمة.")
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    try:
+        path = Path(os.path.normpath(str(path)))
+    except (OSError, ValueError) as exc:
+        raise UpgradeError(f"تعذّر قراءة المسار: {text} — {exc}") from exc
+
+    if not path.exists():
+        raise UpgradeError(
+            f"المسار غير موجود: {text}\n"
+            "اتأكد إن الحزمة مفكوكة على الجهاز فعلًا — الـZIP لازم يُفكّ قبل اختيار مجلده، "
+            "وإن المسار متلصق كامل. لو نسخته من ويندوز، شيل علامات التنصيص من أوله وآخره."
+        )
+
+    if path.is_dir():
+        root = _locate_folder_root(path)
+        if root is None:
+            raise _folder_error(path)
+        note = ""
+        if root != path:
+            note = f"المجلد اللي اخترته مش جذر البرنامج — اتقرأ الجذر الصح: {root}"
+        return {
+            "input": raw,
+            "path": str(path),
+            "kind": "folder",
+            "root": str(root),
+            "shape": detect_shape(root),
+            "note": note,
+        }
+
+    # ملف: إمّا ZIP، وإمّا ملف داخل الحزمة اختاره المستخدم بالغلط.
+    if path.name.lower() in {"manage.py", "client.json"}:
+        root = _locate_folder_root(path.parent)
+        if root is not None:
+            return {
+                "input": raw,
+                "path": str(path),
+                "kind": "folder",
+                "root": str(root),
+                "shape": detect_shape(root),
+                "note": f"اخترت ملف {path.name} — اتقرأ جذر البرنامج اللي فوقه: {root}",
+            }
+    if path.suffix.lower() != ".zip":
+        raise UpgradeError(
+            f"الملف اللي اخترته مش ZIP: {path.name}\n"
+            "الحزمة بتكون ملف .zip أو مجلد مفكوك فيه backend و frontend و tools."
+        )
+    try:
+        with zipfile.ZipFile(path) as bundle:
+            names = bundle.namelist()
+    except zipfile.BadZipFile as exc:
+        raise UpgradeError(f"الملف مش أرشيف ZIP سليم: {path} — {exc}") from exc
+    except OSError as exc:
+        raise UpgradeError(f"تعذّر قراءة الأرشيف {path}: {exc}") from exc
+
+    roots = _zip_install_roots(names)
+    if not roots:
+        raise UpgradeError(
+            "الأرشيف لا يحتوي تثبيت ERP-v3 (لا backend/manage.py ولا system/client.json) — تأكد أنه أرشيف البرنامج لا أرشيف آخر."
+        )
+    if len(roots) > 1:
+        listed = "، ".join((item[0] or ".") for item in roots[:5])
+        raise UpgradeError(f"الأرشيف يحتوي أكثر من تثبيت ERP-v3 ({listed}) — لا يمكن تحديد أيها. فُكّه واختر المجلد.")
+    inner, shape = roots[0]
+    note = ""
+    if inner:
+        note = f"جذر البرنامج جوّه الأرشيف: {inner} — يتفكّ في مجلد مؤقت ويُحدَّث منه."
+    return {
+        "input": raw,
+        "path": str(path),
+        "kind": "zip",
+        "root": inner,
+        "shape": shape,
+        "note": note,
+    }
+
+
+def prepare_source(source: Path) -> tuple[Path, Path | None]:
+    """مجلد الحزمة الجديدة — من مجلد كما هو أو من ملف ZIP.
+
+    ترجع (مجلد المصدر, مجلد مؤقت يجب حذفه بعد الانتهاء أو None).
+    كل رفض يقع هنا **قبل** أي تغيير في التثبيت: أرشيف تالف أو غريب لا
+    يلمس شيئًا، فلا يحتاج rollback أصلًا.
+    """
+    if source.is_dir():
+        # الاختيار الصح للجذر واحد، لكن المستخدم قد يختار `backend` أو المجلد
+        # اللي يغلّف الحزمة — نوصله بنفسه بدل ما نرفض بـ«المجلد غير موجود».
+        root = _locate_folder_root(source)
+        if root is None:
+            raise _folder_error(source)
+        return root, None
+    if not source.exists():
+        raise UpgradeError(f"الحزمة الجديدة غير موجودة: {source}")
+    if source.suffix.lower() != ".zip":
+        raise UpgradeError(f"المصدر ملف وليس مجلدًا ولا أرشيف ZIP: {source}")
+    temp = Path(tempfile.mkdtemp(prefix="erp-update-"))
+    try:
+        _extract_zip(source, temp)
+        root = _install_root_inside(temp)
+        if root is None:
+            raise UpgradeError(
+                "الأرشيف لا يحتوي تثبيت ERP-v3 (لا backend/manage.py ولا system/client.json) — تأكد أنه أرشيف البرنامج لا أرشيف آخر."
+            )
+        return root, temp
+    except BaseException:
+        shutil.rmtree(temp, ignore_errors=True)
+        raise
+
+
 def _preserved(relative: Path) -> bool:
     """هل هذا المسار بيانات عميل (لا يُستبدل ولا يُنسخ)؟"""
     parts = relative.parts
@@ -127,8 +419,22 @@ def iter_files(root: Path, *, include_preserved: bool):
 
 
 def _copy_file(source: Path, target: Path) -> None:
+    """نسخ ذري لكل ملف: مؤقت في مجلد الوجهة ثم استبدال.
+
+    النسخ المباشر فوق الهدف كان يترك ملفًا مقطوعًا لو انقطعت الكهرباء
+    في منتصفه — كود مختلط بملفات نصف مكتوبة لا تُكتشف إلا عند الإقلاع.
+    هنا كل ملف إما قديم كامل أو جديد كامل.
+    """
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, target)
+    temp = target.with_name(f".{target.name}.upgrade-tmp-{os.getpid()}")
+    try:
+        shutil.copy2(source, temp)
+        os.replace(temp, target)
+    finally:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def env_path(root: Path) -> Path:
@@ -222,6 +528,80 @@ def _in_install_backup_dir(root: Path) -> Path:
     return root / "backend" / "backups"
 
 
+def journal_path(install: Path) -> Path:
+    """مسار سجل التحديث — داخل مجلد النسخ المحفوظ فلا يُنسخ ولا يُحذف كملف كود."""
+    return _in_install_backup_dir(install) / JOURNAL_NAME
+
+
+def read_journal(install: Path) -> dict | None:
+    path = journal_path(install)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"state": "corrupt", "path": str(path)}
+    if isinstance(payload, dict):
+        payload.setdefault("state", "unknown")
+        payload["path"] = str(path)
+        return payload
+    return {"state": "corrupt", "path": str(path)}
+
+
+def _write_journal(install: Path, payload: dict) -> Path:
+    """كتابة ذرّية: ملف مؤقت ثم استبدال، فلا يبقى سجل نصف مكتوب."""
+    path = journal_path(install)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {**payload, "install": str(install), "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    temp = path.with_suffix(path.suffix + ".tmp")
+    with open(temp, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temp, path)
+    return path
+
+
+def _interrupted(install: Path) -> dict | None:
+    """سجل تحديث لم يُكمل — التثبيت في حالة غير معروفة."""
+    journal = read_journal(install)
+    if journal is None:
+        return None
+    if journal.get("state") in {"done", "recovered"}:
+        return None
+    return journal
+
+
+def recover(install: Path, version: Path | None = None, *, dry_run: bool = False) -> dict:
+    """إرجاع تثبيت انقطع تحديثه من لقطة الإصدار المسجَّلة في السجل."""
+    assert_install(install, role="التثبيت")
+    journal = read_journal(install)
+    if journal is None:
+        raise UpgradeError("لا يوجد سجل تحديث في هذا التثبيت — لا شيء يُرجَع.")
+    if journal.get("state") in {"done", "recovered"}:
+        return {"install": str(install), "state": journal["state"], "nothing_to_do": True}
+    target = version or (Path(journal["snapshot"]) if journal.get("snapshot") else None)
+    if target is None:
+        raise UpgradeError("التحديث انقطع قبل تسجيل لقطة الإصدار — حدّد اللقطة صراحةً: recover --version <مجلد اللقطة>.")
+    if not target.is_dir():
+        raise UpgradeError(f"لقطة الإرجاع غير موجودة: {target}")
+    report = restore(install, target, dry_run=dry_run, delete_extras=True)
+    if not dry_run:
+        _write_journal(
+            install,
+            {
+                "state": "recovered",
+                "snapshot": str(target),
+                "started_at": journal.get("started_at"),
+                "source": journal.get("source"),
+                "recovered_from": str(target),
+            },
+        )
+    report["state"] = "recovered"
+    report["journal"] = str(journal_path(install))
+    return report
+
+
 def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", protect: tuple[str, ...] = ()) -> dict:
     """لقطة للإصدار الحالي (كود + .env + ترخيص) خارج مجلد البرنامج."""
     shape = assert_install(install, role="التثبيت")
@@ -241,13 +621,20 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", p
     # بيانات الهوية والإعداد الصغيرة: تُنسخ صريحًا (لا المرفقات ولا النسخ).
     # المكان من الشكل نفسه: `.env` في الجذر للمصدر، و`system/.env` للحزمة.
     env_file = env_path(install)
-    if env_file.is_file():
-        _copy_file(env_file, target / "install" / env_file.relative_to(install))
-        copied += 1
-    local_env = env_file.parent / ".env.local"
-    if local_env.is_file():
-        _copy_file(local_env, target / "install" / local_env.relative_to(install))
-        copied += 1
+    secret_files: list[str] = []
+    for secret in (env_file, env_file.parent / ".env.local"):
+        if secret.is_file():
+            dest = target / "install" / secret.relative_to(install)
+            _copy_file(secret, dest)
+            copied += 1
+            secret_files.append(str(secret.relative_to(install)))
+            # أسرار صريحة في اللقطة حتى يشفّرها المستدعي: صلاحيات ضيقة
+            # فورًا، وذكرها في البيان حتى لا تُنسى (.env.local كان يُنسخ
+            # صريحًا بلا أي أثر يدل عليه).
+            try:
+                os.chmod(dest, 0o600)
+            except OSError:
+                pass
     license_dir = install / ("system/license" if shape == "client" else "license")
     if license_dir.is_dir():
         for path in sorted(license_dir.iterdir()):
@@ -261,6 +648,7 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", p
         "version": _read_version(install),
         "install": str(install),
         "files": copied,
+        "secret_files": secret_files,
         "env_sha256": env_sha256(install),
         "license": _license_files(install),
     }
@@ -272,8 +660,50 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", p
     return {"snapshot": str(target), "files": copied, "meta": meta, "pruned": pruned}
 
 
-def apply_update(install: Path, source: Path, *, dry_run: bool = False, delete_stale: bool = False) -> dict:
-    """نسخ كود الإصدار الجديد فوق التثبيت، مع الحفاظ على بيانات العميل."""
+def apply_update(
+    install: Path,
+    source: Path,
+    *,
+    dry_run: bool = False,
+    delete_stale: bool = False,
+    snapshot_path: Path | None = None,
+) -> dict:
+    """نسخ كود الإصدار الجديد فوق التثبيت — من مجلد أو من أرشيف ZIP.
+
+    الأرشيف يُفكّ في مجلد مؤقت خارج التثبيت ويُحذف بعده دائمًا، فلا يبقى
+    أثر لفكّ الأرشيف ولا تُنسخ ملفات مؤقتة إلى تثبيت العميل.
+    """
+    resolved, temp = prepare_source(source)
+    try:
+        payload = _apply_update(
+            install,
+            resolved,
+            dry_run=dry_run,
+            delete_stale=delete_stale,
+            snapshot_path=snapshot_path,
+        )
+    finally:
+        if temp is not None:
+            shutil.rmtree(temp, ignore_errors=True)
+    if temp is not None:
+        payload["source_archive"] = str(source)
+    return payload
+
+
+def _apply_update(
+    install: Path,
+    source: Path,
+    *,
+    dry_run: bool = False,
+    delete_stale: bool = False,
+    snapshot_path: Path | None = None,
+) -> dict:
+    """نسخ كود الإصدار الجديد فوق التثبيت، مع الحفاظ على بيانات العميل.
+
+    التحديث يسجّل نفسه في `JOURNAL_NAME` قبل أول ملف: انقطاع في المنتصف
+    (كهرباء، إغلاق، فشل) يترك أثرًا يُكتشف في المحاولة التالية ويُرجَع منه
+    بدل أن يُكمل فوق كود مختلط.
+    """
     install_shape = assert_install(install, role="التثبيت")
     source_shape = assert_install(source, role="الحزمة الجديدة")
     if install_shape != source_shape:
@@ -282,10 +712,30 @@ def apply_update(install: Path, source: Path, *, dry_run: bool = False, delete_s
             "لا يُنقل تثبيت مصدر إلى حزمة مترجمة أو العكس."
         )
     _guard_paths(install, source, other_role="الحزمة الجديدة")
+    pending = _interrupted(install)
+    if pending is not None and not dry_run:
+        raise UpgradeError(
+            "تحديث سابق انقطع في منتصف نسخ الملفات، والتثبيت الآن بكود مختلط. "
+            f'ارجع أولًا من اللقطة: erp_upgrade.py recover --install "{install}"'
+            + (f' --version "{pending.get("snapshot")}"' if pending.get("snapshot") else "")
+            + f" (بداية المحاولة المنقطعة: {pending.get('started_at') or 'غير مسجّلة'})."
+        )
     before = env_sha256(install)
     copied = 0
     unchanged = 0
     planned: list[str] = []
+    if not dry_run:
+        _write_journal(
+            install,
+            {
+                "state": "in-progress",
+                "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "source": str(source),
+                "snapshot": str(snapshot_path) if snapshot_path else "",
+                "delete_stale": bool(delete_stale),
+                "env_sha256_before": before,
+            },
+        )
     for relative in iter_files(source, include_preserved=False):
         target = install / relative
         origin = source / relative
@@ -313,7 +763,30 @@ def apply_update(install: Path, source: Path, *, dry_run: bool = False, delete_s
                 continue
     after = env_sha256(install)
     if not dry_run and before and after != before:
+        _write_journal(
+            install,
+            {
+                "state": "failed",
+                "started_at": read_journal(install).get("started_at") if read_journal(install) else "",
+                "source": str(source),
+                "snapshot": str(snapshot_path) if snapshot_path else "",
+                "error": "تغيّر .env أثناء التحديث",
+            },
+        )
         raise UpgradeError("تغيّر .env أثناء التحديث — أوقف العمل وارجع للقطة الإصدار فورًا.")
+    if not dry_run:
+        journal = read_journal(install) or {}
+        _write_journal(
+            install,
+            {
+                "state": "done",
+                "started_at": journal.get("started_at", ""),
+                "source": str(source),
+                "snapshot": str(snapshot_path) if snapshot_path else "",
+                "copied": copied,
+                "deleted": len(deleted),
+            },
+        )
     return {
         "install": str(install),
         "source": str(source),
@@ -330,8 +803,14 @@ def apply_update(install: Path, source: Path, *, dry_run: bool = False, delete_s
     }
 
 
-def restore(install: Path, version: Path, *, dry_run: bool = False) -> dict:
-    """إرجاع الكود و.env والترخيص من لقطة إصدار."""
+def restore(install: Path, version: Path, *, dry_run: bool = False, delete_extras: bool = False) -> dict:
+    """إرجاع الكود و.env والترخيص من لقطة إصدار.
+
+    `delete_extras`: حذف ملفات كود موجودة في التثبيت وليست في اللقطة.
+    إرجاع بلا حذف يترك ملفات الإصدار الأحدث مكانها = كود مختلط، وهو
+    بالضبط ما يُفترض أن يمنعه الرجوع (بند ١٠٤/١٠٢). بيانات العميل
+    (`_preserved`) لا تُمس.
+    """
     assert_install(install, role="التثبيت")
     tree = version / "install"
     if not tree.is_dir():
@@ -348,10 +827,25 @@ def restore(install: Path, version: Path, *, dry_run: bool = False) -> dict:
         if not dry_run:
             _copy_file(tree / relative, install / relative)
         restored += 1
+    removed: list[str] = []
+    if delete_extras:
+        for relative in iter_files(install, include_preserved=False):
+            if (tree / relative).is_file():
+                continue
+            if _preserved(relative):
+                continue
+            removed.append(str(relative))
+            if not dry_run:
+                try:
+                    (install / relative).unlink()
+                except OSError:
+                    continue
     return {
         "install": str(install),
         "version": str(version),
         "restored": restored,
+        "removed": removed[:200],
+        "removed_count": len(removed),
         "meta": meta,
         "dry_run": dry_run,
     }
@@ -452,6 +946,9 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="تحديث تثبيت ERP-v3 والرجوع لإصدار سابق.")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p = sub.add_parser("resolve")
+    p.add_argument("--source", required=True, help="مسار الحزمة كما كتبه المستخدم: ZIP أو مجلد.")
+
     p = sub.add_parser("inspect")
     p.add_argument("--install", required=True)
 
@@ -471,11 +968,22 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="حذف ملفات الكود التي لم تعد في الإصدار الجديد (بيانات العميل لا تُمس).",
     )
+    p.add_argument("--snapshot", default="", help="مجلد لقطة الإصدار (يُسجَّل في سجل التحديث للإرجاع).")
+
+    p = sub.add_parser("recover")
+    p.add_argument("--install", required=True)
+    p.add_argument("--version", default="", help="مجلد اللقطة (افتراضيًا المسجَّل في السجل).")
+    p.add_argument("--dry-run", action="store_true")
 
     p = sub.add_parser("restore")
     p.add_argument("--install", required=True)
     p.add_argument("--version", required=True)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument(
+        "--delete-extras",
+        action="store_true",
+        help="حذف ملفات الكود التي ليست في اللقطة (رجوع بلا كود مختلط).",
+    )
 
     p = sub.add_parser("verify")
     p.add_argument("--install", required=True)
@@ -491,7 +999,9 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     try:
-        if args.command == "inspect":
+        if args.command == "resolve":
+            payload = resolve_source(args.source)
+        elif args.command == "inspect":
             payload = inspect(_resolved(Path(args.install)))
         elif args.command == "snapshot":
             payload = snapshot(
@@ -507,12 +1017,20 @@ def main(argv: list[str]) -> int:
                 _resolved(Path(args.source)),
                 dry_run=args.dry_run,
                 delete_stale=args.delete_stale,
+                snapshot_path=_resolved(Path(args.snapshot)) if args.snapshot else None,
+            )
+        elif args.command == "recover":
+            payload = recover(
+                _resolved(Path(args.install)),
+                _resolved(Path(args.version)) if args.version else None,
+                dry_run=args.dry_run,
             )
         elif args.command == "restore":
             payload = restore(
                 _resolved(Path(args.install)),
                 _resolved(Path(args.version)),
                 dry_run=args.dry_run,
+                delete_extras=args.delete_extras,
             )
         elif args.command == "verify":
             payload = verify(_resolved(Path(args.install)), expected_env=args.env_sha256)

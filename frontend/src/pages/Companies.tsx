@@ -1,8 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
+  apiDelete,
   apiGet,
   apiPatch,
   apiPost,
+  apiUploadForm,
   companyIdOf,
   type Activity,
   type Branch,
@@ -12,8 +14,9 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { DataTable, type DataTableColumn, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { Button } from "../components/Button";
+import { useCompanyHeader } from "../components/PrintPreview";
 import { EmptyState } from "../components/EmptyState";
 
 /** العملات المعروضة في نموذج الشركة — نفس قائمة الإعداد الأولي. */
@@ -29,6 +32,22 @@ const CURRENCIES = [
 const COUNTRIES = [
   { code: "EG", label: "مصر" },
   { code: "SA", label: "السعودية" },
+];
+
+/** شهور بداية السنة المالية — يناير افتراضيًا، ويوليو لسنة ١/٧–٣٠/٦. */
+const FISCAL_START_MONTHS = [
+  { value: 1, label: "يناير (١/١ – ٣١/١٢)" },
+  { value: 2, label: "فبراير" },
+  { value: 3, label: "مارس" },
+  { value: 4, label: "أبريل" },
+  { value: 5, label: "مايو" },
+  { value: 6, label: "يونيو" },
+  { value: 7, label: "يوليو (١/٧ – ٣٠/٦)" },
+  { value: 8, label: "أغسطس" },
+  { value: 9, label: "سبتمبر" },
+  { value: 10, label: "أكتوبر" },
+  { value: 11, label: "نوفمبر" },
+  { value: 12, label: "ديسمبر" },
 ];
 
 const COUNTRY_LABELS: Record<string, string> = Object.fromEntries(
@@ -64,6 +83,9 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
   const [email, setEmail] = useState("");
   const [address, setAddress] = useState("");
   const [preventSelfApproval, setPreventSelfApproval] = useState(true);
+  // شهر بداية السنة المالية: تُبنى به السنة الأولى للشركة وفتراتها، فلا
+  // تُزرع سنة ميلادية تتعارض مع سنة ١/٧–٣٠/٦ يريدها العميل.
+  const [fiscalYearStartMonth, setFiscalYearStartMonth] = useState(1);
   const [selected, setSelected] = useState<string[]>([]);
   const [managerMode, setManagerMode] = useState<"new" | "existing">("new");
   const [managerUsername, setManagerUsername] = useState("");
@@ -102,6 +124,7 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
         address: address.trim(),
         activities: selected,
         prevent_self_approval: preventSelfApproval,
+        fiscal_year_start_month: fiscalYearStartMonth,
       };
       if (managerMode === "existing") {
         body.manager = { user_id: Number(managerUserId) };
@@ -149,6 +172,23 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
       </label>
       <p className="muted small">
         بلد الشركة يحدد حزمة الضرائب والتأمينات في المرتبات، ولا يتغيّر بعد أول قيد مرحّل.
+      </p>
+      <label className="field">
+        <span>شهر بداية السنة المالية *</span>
+        <select
+          value={fiscalYearStartMonth}
+          onChange={(e) => setFiscalYearStartMonth(Number(e.target.value))}
+        >
+          {FISCAL_START_MONTHS.map((m) => (
+            <option key={m.value} value={m.value}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="muted small">
+        أول سنة مالية تُبنى على الشهر ده وتغطي تاريخ الإنشاء (اختيار يوليو في ديسمبر ⇒ ١/٧ من
+        نفس السنة – ٣٠/٦ من السنة اللي بعدها). باقي السنوات تتضاف وتتعدّل من شاشة «السنوات المالية».
       </p>
       <label className="field">
         <span>الرقم الضريبي</span>
@@ -372,6 +412,104 @@ export default function CompaniesPage() {
       setSaving(false);
     }
   };
+  // بند ٣٢: مفتاح الشيكات المؤجلة كان في الموديل وبلا واجهة، فلا سبيل لتفعيله.
+  const togglePostDatedCheques = async (enabled: boolean) => {
+    if (!current || !canEditCompany) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await apiPatch(`/core/companies/${current.id}/`, { post_dated_cheques_enabled: enabled });
+      companies.setData(
+        (companies.data ?? []).map((c) =>
+          c.id === current.id ? { ...c, post_dated_cheques_enabled: enabled } : c,
+        ),
+      );
+    } catch (e) {
+      setSaveError(e instanceof Error ? e.message : "تعذر حفظ الإعداد.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  // بيانات الشركة التي تظهر في ترويسة كل مطبوع + شعارها. الشعار يُرفع من
+  // مسار الشركة نفسه (POST core/companies/<id>/logo/، الحقل file) ويُقرأ
+  // في الطباعة من الخادم base64 — فلا رابط عام ولا صلاحية ملف إضافية.
+  const [brand, setBrand] = useState({ name: "", tax_number: "", phone: "", email: "", address: "" });
+  const [brandError, setBrandError] = useState<string | null>(null);
+  const [brandSaving, setBrandSaving] = useState(false);
+  const [logoBusy, setLogoBusy] = useState(false);
+  // معاينة الشعار من نفس مصدر الطباعة (ترويسة الشركة base64) لا من رابط
+  // /media/ — فما يراه المستخدم هنا هو ما يُطبع حرفيًا.
+  const [logoPreview, setLogoPreview] = useState<string>("");
+  const printHeader = useCompanyHeader(true);
+  useEffect(() => {
+    setLogoPreview(printHeader?.logo ?? "");
+  }, [printHeader?.logo]);
+  useEffect(() => {
+    if (!current) return;
+    setBrand({
+      name: current.name ?? "",
+      tax_number: current.tax_number ?? "",
+      phone: current.phone ?? "",
+      email: current.email ?? "",
+      address: current.address ?? "",
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.id]);
+
+  const saveBrand = async () => {
+    if (!current || !canEditCompany) return;
+    setBrandSaving(true);
+    setBrandError(null);
+    try {
+      const updated = await apiPatch<Company>(`/core/companies/${current.id}/`, {
+        name: brand.name.trim(),
+        tax_number: brand.tax_number.trim(),
+        phone: brand.phone.trim(),
+        email: brand.email.trim(),
+        address: brand.address.trim(),
+      });
+      companies.setData((prev) => (prev ?? []).map((c) => (c.id === current.id ? { ...c, ...updated } : c)));
+    } catch (e) {
+      setBrandError(e instanceof Error ? e.message : "تعذر حفظ بيانات الشركة.");
+    } finally {
+      setBrandSaving(false);
+    }
+  };
+
+  const uploadLogo = async (file: File) => {
+    if (!current || !canEditCompany) return;
+    setLogoBusy(true);
+    setBrandError(null);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const result = await apiUploadForm<{ logo: string | null }>(`/core/companies/${current.id}/logo/`, form);
+      companies.setData((prev) => (prev ?? []).map((c) => (c.id === current.id ? { ...c, logo: result.logo ?? "" } : c)));
+      // المعاينة تُقرأ من ترويسة الطباعة بعد الرفع مباشرة.
+      const header = await apiGet<{ logo?: string }>(`/printing/company-header/?company=${current.id}`);
+      setLogoPreview(header.logo ?? "");
+    } catch (e) {
+      setBrandError(e instanceof Error ? e.message : "تعذر رفع الشعار.");
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const clearLogo = async () => {
+    if (!current || !canEditCompany) return;
+    setLogoBusy(true);
+    setBrandError(null);
+    try {
+      await apiDelete(`/core/companies/${current.id}/logo/`);
+      companies.setData((prev) => (prev ?? []).map((c) => (c.id === current.id ? { ...c, logo: "" } : c)));
+      setLogoPreview("");
+    } catch (e) {
+      setBrandError(e instanceof Error ? e.message : "تعذر مسح الشعار.");
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
   const canManageAllBranches = hasPerm("core:branch_all");
   const canCreateBranch = canManageAllBranches && hasPerm("core:create");
   const canEditBranch = canManageAllBranches && hasPerm("core:edit");
@@ -425,6 +563,122 @@ export default function CompaniesPage() {
   const showBranchPhone = hasAny(branchRows.map((b) => b.phone));
   const showBranchAddress = hasAny(branchRows.map((b) => b.address));
 
+  // نفس أعمدة الجدولين وبنفس الترتيب، مع إخفاء حقول الإعدادات غير المفعّلة.
+  type CompanyRow = (typeof companyRows)[number];
+  type BranchRow = (typeof branchRows)[number];
+  const companyColumns: DataTableColumn<CompanyRow>[] = [
+    {
+      key: "name",
+      header: "الشركة",
+      emphasis: "name",
+      render: (c) => `${c.name}${c.id === companyId ? " (الحالية)" : ""}`,
+    },
+    ...(showCompanyTax
+      ? [
+          {
+            key: "tax_number",
+            header: "الرقم الضريبي",
+            width: "8rem",
+            render: (c: CompanyRow) => c.tax_number || "—",
+          },
+        ]
+      : []),
+    ...(showCompanyPhone
+      ? [
+          {
+            key: "phone",
+            header: "الهاتف",
+            width: "8rem",
+            render: (c: CompanyRow) => c.phone || "—",
+          },
+        ]
+      : []),
+    ...(showCompanyEmail
+      ? [
+          {
+            key: "email",
+            header: "البريد",
+            width: "10rem",
+            render: (c: CompanyRow) => c.email || "—",
+          },
+        ]
+      : []),
+    {
+      key: "currency_code",
+      header: "العملة",
+      width: "7rem",
+      render: (c) => currencyLabel(c.currency_code),
+    },
+    { key: "country", header: "الدولة", width: "7rem", render: (c) => countryLabel(c.country) },
+    ...(showCompanyAddress
+      ? [
+          {
+            key: "address",
+            header: "العنوان",
+            text: true,
+            render: (c: CompanyRow) => c.address || "—",
+          },
+        ]
+      : []),
+  ];
+  const branchColumns: DataTableColumn<BranchRow>[] = [
+    { key: "name", header: "الفرع", text: true, render: (b) => b.name },
+    {
+      key: "is_main",
+      header: "النوع",
+      width: "7rem",
+      render: (b) => (
+        <StatusBadge tone={b.is_main ? "blue" : "grey"}>{b.is_main ? "رئيسي" : "فرع"}</StatusBadge>
+      ),
+    },
+    ...(showBranchPhone
+      ? [
+          {
+            key: "phone",
+            header: "الهاتف",
+            width: "8rem",
+            render: (b: BranchRow) => b.phone || "—",
+          },
+        ]
+      : []),
+    ...(showBranchAddress
+      ? [
+          {
+            key: "address",
+            header: "العنوان",
+            text: true,
+            render: (b: BranchRow) => b.address || "—",
+          },
+        ]
+      : []),
+    ...(canEditBranch
+      ? [
+          {
+            key: "actions",
+            header: "إجراءات",
+            render: (b: BranchRow) => (
+              <Button
+                variant="outline-secondary"
+                size="sm"
+                type="button"
+                onClick={() =>
+                  setBranchForm({
+                    id: b.id,
+                    name: b.name ?? "",
+                    phone: b.phone ?? "",
+                    address: b.address ?? "",
+                  })
+                }
+              >
+                تعديل
+              </Button>
+            ),
+          },
+        ]
+      : []),
+  ];
+
+
   return (
     <div>
       <PageHeader title="الشركات والفروع" subtitle="بيانات الشركة الحالية وفروعها" />
@@ -474,37 +728,94 @@ export default function CompaniesPage() {
             {(companies.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد شركات." />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الشركة</th>
-                      {showCompanyTax ? <th>الرقم الضريبي</th> : null}
-                      {showCompanyPhone ? <th>الهاتف</th> : null}
-                      {showCompanyEmail ? <th>البريد</th> : null}
-                      <th>العملة</th>
-                      <th>الدولة</th>
-                      {showCompanyAddress ? <th>العنوان</th> : null}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {companyRows.map((c) => (
-                      <tr key={c.id}>
-                        <td>{c.name}{c.id === companyId ? " (الحالية)" : ""}</td>
-                        {showCompanyTax ? <td>{c.tax_number || "—"}</td> : null}
-                        {showCompanyPhone ? <td>{c.phone || "—"}</td> : null}
-                        {showCompanyEmail ? <td>{c.email || "—"}</td> : null}
-                        <td>{currencyLabel(c.currency_code)}</td>
-                        <td>{countryLabel(c.country)}</td>
-                        {showCompanyAddress ? <td>{c.address || "—"}</td> : null}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable columns={companyColumns} rows={companyRows} rowKey={(c) => c.id} />
             )}
           </Card>
           {current ? (
+            <>
+            <Card title="بيانات الشركة في المطبوعات">
+              <p className="muted">
+                تُطبع في ترويسة كل مستند وتقرير: اسم الشركة والشعار والرقم الضريبي والهاتف والعنوان
+                والفرع والفترة. غياب الشعار لا يمنع الطباعة.
+              </p>
+              <div className="form-grid">
+                <label className="field">
+                  <span>اسم الشركة</span>
+                  <input
+                    value={brand.name}
+                    disabled={!canEditCompany || brandSaving}
+                    onChange={(e) => setBrand({ ...brand, name: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>الرقم الضريبي</span>
+                  <input
+                    value={brand.tax_number}
+                    disabled={!canEditCompany || brandSaving}
+                    onChange={(e) => setBrand({ ...brand, tax_number: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>الهاتف</span>
+                  <input
+                    value={brand.phone}
+                    disabled={!canEditCompany || brandSaving}
+                    onChange={(e) => setBrand({ ...brand, phone: e.target.value })}
+                  />
+                </label>
+                <label className="field">
+                  <span>البريد الإلكتروني</span>
+                  <input
+                    value={brand.email}
+                    disabled={!canEditCompany || brandSaving}
+                    onChange={(e) => setBrand({ ...brand, email: e.target.value })}
+                  />
+                </label>
+                <label className="field" style={{ gridColumn: "1 / -1" }}>
+                  <span>العنوان</span>
+                  <input
+                    value={brand.address}
+                    disabled={!canEditCompany || brandSaving}
+                    onChange={(e) => setBrand({ ...brand, address: e.target.value })}
+                  />
+                </label>
+              </div>
+              <div className="logo-field">
+                {logoPreview ? (
+                  <img className="logo-preview" src={logoPreview} alt={`شعار ${current.name}`} />
+                ) : (
+                  <span className="muted">لا يوجد شعار بعد — الطباعة تعمل بدونه.</span>
+                )}
+                <div className="form-actions">
+                  <label className="btn btn-outline-secondary">
+                    رفع شعار
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      hidden
+                      disabled={!canEditCompany || logoBusy}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) void uploadLogo(file);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                  {logoPreview && (
+                    <Button type="button" variant="outline-secondary" disabled={logoBusy} onClick={() => void clearLogo()}>
+                      مسح الشعار
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <p className="muted small">PNG أو JPG أو WEBP، بحد أقصى 1 ميجابايت.</p>
+              <ErrorBox message={brandError} />
+              <div className="form-actions">
+                <Button variant="primary" type="button" disabled={!canEditCompany || brandSaving} onClick={() => void saveBrand()}>
+                  حفظ بيانات الشركة
+                </Button>
+              </div>
+            </Card>
             <Card title="إعدادات الاعتماد">
               {canEditCompany ? (
                 <>
@@ -550,6 +861,23 @@ export default function CompaniesPage() {
                       ? "مفعّل: مستندات المصروف (المصروف المباشر، النثريات، تسوية العهد) ترفض الحفظ بلا مركز تكلفة، ويُورَّث مركز المشروع إن لم يُختر مركز."
                       : "موقوف (الافتراضي): مركز التكلفة اختياري ولا يمنع الحفظ — وجود مراكز نشطة وحده لا يُلزم بشيء."}
                   </p>
+                  <label style={{ marginTop: "0.75rem" }}>
+                    <input
+                      type="checkbox"
+                      checked={current.post_dated_cheques_enabled === true}
+                      disabled={saving}
+                      onChange={(e) => void togglePostDatedCheques(e.target.checked)}
+                    />{" "}
+                    ترحيل الشيكات المؤجلة عند الإصدار/الاستلام
+                  </label>
+                  <p className="muted">
+                    {current.post_dated_cheques_enabled === true
+                      ? "مفعّل: الشيك الصادر المؤجل يُرحَّل عند الإصدار (مدين المورّد / دائن ٢١٠٥ «شيكات صادرة مستحقة»)، والشيك الوارد المؤجل يُرحَّل عند الاستلام (مدين أوراق قبض / دائن العميل) فتخرج الذمة من حساب العميل حتى التحصيل."
+                      : "موقوف (الافتراضي): الشيك المؤجل يُسجّل بلا قيد — الوارد تبقى ذمته على العميل (لا أوراق قبض) والصادر تبقى ذمة المورّد — والقيد عند التحصيل/الصرف فقط. شاشة الشيكات تُظهر تحذيرًا صريحًا على كل شيك مؤجل بلا قيد."}
+                  </p>
+                  <p className="muted">
+                    لا أثر رجعي: الشيكات المسجلة قبل التفعيل لا تتغير، والقيد يُكتب للشيك الجديد وحده.
+                  </p>
                   {saveError ? <ErrorBox message={saveError} /> : null}
                 </>
               ) : (
@@ -561,6 +889,7 @@ export default function CompaniesPage() {
                 </p>
               )}
             </Card>
+            </>
           ) : null}
           <Card title={`الفروع (${(branches.data ?? []).length})`}>
             {(branchForm.id ? canEditBranch : canCreateBranch) && (
@@ -594,48 +923,7 @@ export default function CompaniesPage() {
             {(branches.data ?? []).length === 0 ? (
               <EmptyState title="لا توجد فروع للشركة الحالية." />
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>الفرع</th>
-                      <th>النوع</th>
-                      {showBranchPhone ? <th>الهاتف</th> : null}
-                      {showBranchAddress ? <th>العنوان</th> : null}
-                      {canEditBranch ? <th>إجراءات</th> : null}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {branchRows.map((b) => (
-                      <tr key={b.id}>
-                        <td>{b.name}</td>
-                        <td>
-                          <StatusBadge tone={b.is_main ? "blue" : "grey"}>
-                            {b.is_main ? "رئيسي" : "فرع"}
-                          </StatusBadge>
-                        </td>
-                        {showBranchPhone ? <td>{b.phone || "—"}</td> : null}
-                        {showBranchAddress ? <td>{b.address || "—"}</td> : null}
-                        {canEditBranch ? (
-                          <td>
-                            <Button variant="outline-secondary" size="sm" type="button" onClick={() =>
-                                setBranchForm({
-                                  id: b.id,
-                                  name: b.name ?? "",
-                                  phone: b.phone ?? "",
-                                  address: b.address ?? "",
-                                })
-                              }
-                            >
-                              تعديل
-                            </Button>
-                          </td>
-                        ) : null}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable columns={branchColumns} rows={branchRows} rowKey={(b) => b.id} />
             )}
           </Card>
         </>

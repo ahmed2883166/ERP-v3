@@ -3,7 +3,15 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../../components/ui";
+import {
+  Card,
+  DataTable,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  StatusBadge,
+  useLoad,
+} from "../../components/ui";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { ReportPrint } from "../../components/ReportPrint";
 import { DateInput } from "../../components/DateInput";
@@ -211,46 +219,58 @@ export function StockLedgerPage() {
             {rows.length === 0 ? (
               <p className="muted">لا حركات مخزون في هذه الفترة.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>التاريخ</th>
-                      <th>الصنف</th>
-                      <th>المخزن</th>
-                      <th>نوع الحركة</th>
-                      <th>المستند</th>
-                      <th className="num">وارد</th>
-                      <th className="num">صادر</th>
-                      <th className="num">الرصيد بعد الحركة</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((row, index) => (
-                      <tr key={`${row.date}-${row.product_id}-${index}`}>
-                        <td className="nowrap">{fmtDateDMY(row.date)}</td>
-                        <td>{row.product_name}</td>
-                        <td>{row.warehouse_name || "—"}</td>
-                        <td>{row.kind_label}</td>
-                        <td>
-                          {row.source_id ? (
-                            <span className="nowrap">{row.source_id}</span>
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                        <td className="num">
-                          {row.direction === "in" ? fmtQty(row.quantity) : "—"}
-                        </td>
-                        <td className="num">
-                          {row.direction === "out" ? fmtQty(row.quantity) : "—"}
-                        </td>
-                        <td className="num">{fmtQty(row.balance_after)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <DataTable
+                columns={[
+                  {
+                    key: "date",
+                    header: "التاريخ",
+                    date: true,
+                    render: (row) => fmtDateDMY(row.date),
+                  },
+                  {
+                    // «المخزن» نزل سطرًا ثانويًا تحت الصنف: عمود 8rem كان
+                    // يخرج جدول حركة المخزون عن الحاوية عند 1024.
+                    key: "product_name",
+                    header: "الصنف",
+                    emphasis: "name",
+                    render: (row) => row.product_name,
+                    secondary: (row) => row.warehouse_name || "—",
+                  },
+
+                  {
+                    key: "kind_label",
+                    header: "نوع الحركة",
+                    width: "8.5rem",
+                    render: (row) => row.kind_label,
+                  },
+                  {
+                    key: "source_id",
+                    header: "المستند",
+                    width: "7rem",
+                    render: (row) => (row.source_id ? row.source_id : "—"),
+                  },
+                  {
+                    key: "in_qty",
+                    header: "وارد",
+                    numeric: true,
+                    render: (row) => (row.direction === "in" ? fmtQty(row.quantity) : "—"),
+                  },
+                  {
+                    key: "out_qty",
+                    header: "صادر",
+                    numeric: true,
+                    render: (row) => (row.direction === "out" ? fmtQty(row.quantity) : "—"),
+                  },
+                  {
+                    key: "balance_after",
+                    header: "الرصيد بعد الحركة",
+                    numeric: true,
+                    render: (row) => fmtQty(row.balance_after),
+                  },
+                ]}
+                rows={rows}
+                rowKey={(row, index) => `${row.date}-${row.product_id}-${index}`}
+              />
             )}
             <div className="row-actions" style={{ marginTop: "0.6rem", alignItems: "center" }}>
               <Button
@@ -280,74 +300,109 @@ export function StockLedgerPage() {
       </Card>
       {report && mismatches.length > 0 && (
         <Card title="فروق المطابقة مع طبقات التكلفة">
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الصنف</th>
-                  <th>المخزن</th>
-                  <th className="num">رصيد الحركات</th>
-                  <th className="num">مجموع الطبقات</th>
-                  <th className="num">الفرق</th>
-                </tr>
-              </thead>
-              <tbody>
-                {mismatches.map((row) => (
-                  <tr key={`${row.product_id}-${row.warehouse_id ?? 0}`}>
-                    <td>{row.product_name}</td>
-                    <td>{row.warehouse_name || "—"}</td>
-                    <td className="num">{fmtQty(row.ledger_quantity)}</td>
-                    <td className="num">{fmtQty(row.layers_quantity)}</td>
-                    <td className="num">
-                      <StatusBadge tone="red">{fmtQty(row.difference)}</StatusBadge>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              {
+                key: "product_name",
+                header: "الصنف",
+                emphasis: "name",
+                render: (row) => row.product_name,
+              },
+              {
+                key: "warehouse_name",
+                header: "المخزن",
+                width: "8rem",
+                render: (row) => row.warehouse_name || "—",
+              },
+              {
+                key: "ledger_quantity",
+                header: "رصيد الحركات",
+                numeric: true,
+                render: (row) => fmtQty(row.ledger_quantity),
+              },
+              {
+                key: "layers_quantity",
+                header: "مجموع الطبقات",
+                numeric: true,
+                render: (row) => fmtQty(row.layers_quantity),
+              },
+              {
+                key: "difference",
+                header: "الفرق",
+                numeric: true,
+                render: (row) => <StatusBadge tone="red">{fmtQty(row.difference)}</StatusBadge>,
+              },
+            ]}
+            rows={mismatches}
+            rowKey={(row) => `${row.product_id}-${row.warehouse_id ?? 0}`}
+            searchable={false}
+          />
         </Card>
       )}
       {report && valuation.length > 0 && (
         <Card title="التقييم: تكلفة الرصيد مقابل صافي القيمة البيعية">
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الصنف</th>
-                  <th>المخزن</th>
-                  <th className="num">الكمية</th>
-                  <th className="num">تكلفة الرصيد</th>
-                  <th className="num">NRV للوحدة</th>
-                  <th className="num">قيمة NRV</th>
-                  <th>تاريخ التقييم</th>
-                  <th>الحالة</th>
-                </tr>
-              </thead>
-              <tbody>
-                {valuation.map((row) => (
-                  <tr key={`${row.product_id}-${row.warehouse_id ?? 0}`}>
-                    <td>{row.product_name}</td>
-                    <td>{row.warehouse_name || "—"}</td>
-                    <td className="num">{fmtQty(row.quantity)}</td>
-                    <td className="num">{fmtMoney(row.cost_value)}</td>
-                    <td className="num">{row.nrv_per_unit ? fmtMoney(row.nrv_per_unit) : "—"}</td>
-                    <td className="num">{row.nrv_value ? fmtMoney(row.nrv_value) : "—"}</td>
-                    <td className="nowrap">{row.assessment_date ? fmtDateDMY(row.assessment_date) : "—"}</td>
-                    <td>
-                      {row.nrv_value === null ? (
-                        <StatusBadge tone="grey">بلا تقييم</StatusBadge>
-                      ) : row.at_risk ? (
-                        <StatusBadge tone="red">التكلفة أعلى من NRV</StatusBadge>
-                      ) : (
-                        <StatusBadge tone="green">مطابق أو أقل</StatusBadge>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            columns={[
+              {
+                key: "product_name",
+                header: "الصنف",
+                emphasis: "name",
+                render: (row) => row.product_name,
+              },
+              {
+                key: "warehouse_name",
+                header: "المخزن",
+                width: "8rem",
+                render: (row) => row.warehouse_name || "—",
+              },
+              {
+                key: "quantity",
+                header: "الكمية",
+                numeric: true,
+                render: (row) => fmtQty(row.quantity),
+              },
+              {
+                key: "cost_value",
+                header: "تكلفة الرصيد",
+                numeric: true,
+                render: (row) => fmtMoney(row.cost_value),
+              },
+              {
+                key: "nrv_per_unit",
+                header: "NRV للوحدة",
+                numeric: true,
+                render: (row) => (row.nrv_per_unit ? fmtMoney(row.nrv_per_unit) : "—"),
+              },
+              {
+                key: "nrv_value",
+                header: "قيمة NRV",
+                numeric: true,
+                render: (row) => (row.nrv_value ? fmtMoney(row.nrv_value) : "—"),
+              },
+              {
+                key: "assessment_date",
+                header: "تاريخ التقييم",
+                date: true,
+                render: (row) => (row.assessment_date ? fmtDateDMY(row.assessment_date) : "—"),
+              },
+              {
+                key: "status",
+                header: "الحالة",
+                width: "10rem",
+                render: (row) =>
+                  row.nrv_value === null ? (
+                    <StatusBadge tone="grey">بلا تقييم</StatusBadge>
+                  ) : row.at_risk ? (
+                    <StatusBadge tone="red">التكلفة أعلى من NRV</StatusBadge>
+                  ) : (
+                    <StatusBadge tone="green">مطابق أو أقل</StatusBadge>
+                  ),
+              },
+            ]}
+            rows={valuation}
+            rowKey={(row) => `${row.product_id}-${row.warehouse_id ?? 0}`}
+            searchable={false}
+          />
         </Card>
       )}
       {showPrint && report && (

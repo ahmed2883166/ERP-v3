@@ -1,13 +1,26 @@
 import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
-import { apiDelete, apiGet, apiPost, apiPut, companyIdOf, fmtMoney, type Category, type Product } from "../api";
+import {
+  apiDelete,
+  apiGet,
+  apiPost,
+  apiPut,
+  apiUploadForm,
+  companyIdOf,
+  fmtMoney,
+  type Category,
+  type Product,
+  type ProductUnit,
+  type UnitOfMeasure,
+} from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, CreatePermissionNotice, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { ProductCategoryAccounts } from "../components/CategoryAccountLinks";
+import { ProductCardLink, ProductThumb } from "../components/ProductCard";
 
 export default function ProductsPage() {
   const { user } = useAuth();
@@ -28,9 +41,18 @@ export default function ProductsPage() {
   const [sku, setSku] = useState("");
   // الوحدة: افتراضي «قطعة» كما في الموديل.
   const [unit, setUnit] = useState("قطعة");
+  // الوحدة الأساسية المسجّلة (شاشة وحدات القياس) — فارغة = الوحدة النصية.
+  const [baseUnit, setBaseUnit] = useState("");
+  // الوحدات البديلة للصنف: وحدة + معامل تحويل + سعر لكل وحدة.
+  const [altUnits, setAltUnits] = useState<
+    { id?: number; unit: string; factor: string; purchase_price: string; sale_price: string }[]
+  >([]);
   // منتج خدمة: بلا مخزون ولا تكلفة بضاعة — يُفوتر كإيراد فقط.
   const [isService, setIsService] = useState(false);
   const [barcode, setBarcode] = useState("");
+  // صورة الصنف: ملف يُرفع بعد حفظ الصنف نفسه (يحتاج معرّفه).
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [editingHasImage, setEditingHasImage] = useState(false);
   const [category, setCategory] = useState("");
   // فئة صنف جديدة من نفس الشاشة: POST /retail/categories/ كان بلا مدخل.
   const [newCategory, setNewCategory] = useState("");
@@ -71,6 +93,11 @@ export default function ProductsPage() {
     () => apiGet<Category[]>(`/retail/categories/?company=${companyId}`),
     [companyId],
   );
+  // وحدات القياس المعرَّفة للشركة — منها الوحدة الأساسية والوحدات البديلة.
+  const units = useLoad<UnitOfMeasure[]>(
+    () => apiGet<UnitOfMeasure[]>(`/retail/units/?company=${companyId}`),
+    [companyId],
+  );
 
   const refresh = async () => {
     products.setData(await apiGet<Product[]>(listUrl()));
@@ -80,6 +107,8 @@ export default function ProductsPage() {
     setName("");
     setSku("");
     setUnit("قطعة");
+    setBaseUnit("");
+    setAltUnits([]);
     setIsService(false);
     setBarcode("");
     setCategory("");
@@ -87,12 +116,29 @@ export default function ProductsPage() {
     setPurchasePrice("");
     setTaxRate("0");
     setTrackingMode("NONE");
+    setImageFile(null);
+    setEditingHasImage(false);
     setEditingId(null);
   };
 
   const startEdit = (p: Product) => {
     setEditingId(p.id);
     setName(p.name);
+    setBaseUnit(p.base_unit ? String(p.base_unit) : "");
+    setAltUnits([]);
+    void apiGet<ProductUnit[]>(`/retail/product-units/?product=${p.id}`)
+      .then((rows) =>
+        setAltUnits(
+          rows.map((row) => ({
+            id: row.id,
+            unit: String(row.unit),
+            factor: String(row.factor),
+            purchase_price: row.purchase_price == null ? "" : String(row.purchase_price),
+            sale_price: row.sale_price == null ? "" : String(row.sale_price),
+          })),
+        ),
+      )
+      .catch(() => setAltUnits([]));
     setSku(p.sku ?? "");
     setUnit(p.unit || "قطعة");
     setIsService(Boolean(p.is_service));
@@ -103,6 +149,8 @@ export default function ProductsPage() {
     setTaxRate(p.tax_rate != null ? String(p.tax_rate) : "0");
     setTaxCode(p.tax_code != null ? String(p.tax_code) : "");
     setTrackingMode(p.tracking_mode ?? "NONE");
+    setImageFile(null);
+    setEditingHasImage(Boolean(p.has_image));
     setFormError(null);
     // النموذج لا يظهر إلا في مسار /new: بلا هذا الانتقال كان الزر لا يفعل
     // شيئًا ظاهرًا، ثم يفتح «+ منتج جديد» النموذج ببيانات القديم فيعدّله.
@@ -147,11 +195,13 @@ export default function ProductsPage() {
     setFormError(null);
     setSaving(true);
     try {
+      const baseUnitName = (units.data ?? []).find((u) => String(u.id) === baseUnit)?.name;
       const payload = {
         company: companyId,
         name,
         sku: sku.trim(),
-        unit: unit.trim() || "قطعة",
+        unit: (baseUnitName || unit).trim() || "قطعة",
+        base_unit: baseUnit ? Number(baseUnit) : null,
         is_service: isService,
         barcode: barcode || null,
         category: category ? Number(category) : null,
@@ -166,10 +216,32 @@ export default function ProductsPage() {
         standard_cost: costMethod === "STD" && standardCost ? Number(standardCost) : 0,
         reorder_level: reorderLevel ? Number(reorderLevel) : 0,
       };
+      let saved: Product;
       if (editingId) {
-        await apiPut<Product>(`/retail/products/${editingId}/?company=${companyId}`, payload);
+        saved = await apiPut<Product>(`/retail/products/${editingId}/?company=${companyId}`, payload);
       } else {
-        await apiPost<Product>("/retail/products/", payload);
+        saved = await apiPost<Product>("/retail/products/", payload);
+      }
+      if (imageFile) {
+        const form = new FormData();
+        form.append("file", imageFile);
+        await apiUploadForm(`/retail/products/${saved.id}/image/?company=${companyId}`, form);
+      }
+      // الوحدات البديلة تُحفظ على الصنف نفسه بعد إنشائه/تحديثه.
+      for (const row of altUnits) {
+        if (!row.unit || !row.factor) continue;
+        const body = {
+          product: saved.id,
+          unit: Number(row.unit),
+          factor: row.factor,
+          purchase_price: row.purchase_price === "" ? null : row.purchase_price,
+          sale_price: row.sale_price === "" ? null : row.sale_price,
+        };
+        if (row.id) {
+          await apiPut<ProductUnit>(`/retail/product-units/${row.id}/?company=${companyId}`, body);
+        } else {
+          await apiPost<ProductUnit>("/retail/product-units/", body);
+        }
       }
       resetForm();
       await refresh();
@@ -220,7 +292,31 @@ export default function ProductsPage() {
             <input value={sku} onChange={(e) => setSku(e.target.value)} required />
           </label>
           <label className="field">
-            <span>الوحدة</span>
+            <span>الوحدة الأساسية</span>
+            <select
+              value={baseUnit}
+              onChange={(e) => {
+                setBaseUnit(e.target.value);
+                const picked = (units.data ?? []).find((u) => String(u.id) === e.target.value);
+                if (picked) setUnit(picked.name);
+              }}
+            >
+              <option value="">— بدون (تُستخدم الوحدة النصية) —</option>
+              {(units.data ?? [])
+                .filter((u) => u.is_active !== false)
+                .map((u) => (
+                  <option key={u.id} value={String(u.id)}>
+                    {u.name}
+                  </option>
+                ))}
+            </select>
+            <small className="muted">
+              كل أرصدة المخزون وطبقات التكلفة تُحسب بالوحدة الأساسية. الوحدات البديلة (كرتونة…)
+              تُعرَّف بالأسفل بمعامل تحويل وسعر لكل وحدة.
+            </small>
+          </label>
+          <label className="field">
+            <span>اسم الوحدة في المستندات</span>
             <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="قطعة" />
           </label>
           <label className="field">
@@ -352,6 +448,157 @@ export default function ProductsPage() {
               placeholder="صفر = بلا حد"
             />
           </label>
+          <div className="field" style={{ gridColumn: "1 / -1" }}>
+            <span>الوحدات البديلة (كرتونة، دستة…) — معامل التحويل إلى الوحدة الأساسية</span>
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>الوحدة</th>
+                    <th className="num">المعامل</th>
+                    <th className="num">سعر الشراء</th>
+                    <th className="num">سعر البيع</th>
+                    <th>حذف</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {altUnits.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="muted">
+                        لا وحدات بديلة — الصنف يُشرى ويُباع بالوحدة الأساسية فقط.
+                      </td>
+                    </tr>
+                  ) : (
+                    altUnits.map((row, index) => (
+                      <tr key={row.id ?? `new-${index}`}>
+                        <td>
+                          <select
+                            value={row.unit}
+                            onChange={(e) =>
+                              setAltUnits((prev) =>
+                                prev.map((item, i) => (i === index ? { ...item, unit: e.target.value } : item)),
+                              )
+                            }
+                          >
+                            <option value="">— اختر الوحدة —</option>
+                            {(units.data ?? [])
+                              .filter((u) => String(u.id) !== baseUnit && u.is_active !== false)
+                              .map((u) => (
+                                <option key={u.id} value={String(u.id)}>
+                                  {u.name}
+                                </option>
+                              ))}
+                          </select>
+                        </td>
+                        <td className="num">
+                          <input
+                            className="erp-table-numeric"
+                            type="number"
+                            min="0.000001"
+                            step="0.000001"
+                            aria-label="المعامل"
+                            value={row.factor}
+                            onChange={(e) =>
+                              setAltUnits((prev) =>
+                                prev.map((item, i) => (i === index ? { ...item, factor: e.target.value } : item)),
+                              )
+                            }
+                          />
+                        </td>
+                        <td className="num">
+                          <input
+                            className="erp-table-numeric"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            aria-label="سعر الشراء للوحدة"
+                            placeholder="سعر الأساس × المعامل"
+                            value={row.purchase_price}
+                            onChange={(e) =>
+                              setAltUnits((prev) =>
+                                prev.map((item, i) =>
+                                  i === index ? { ...item, purchase_price: e.target.value } : item,
+                                ),
+                              )
+                            }
+                          />
+                        </td>
+                        <td className="num">
+                          <input
+                            className="erp-table-numeric"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            aria-label="سعر البيع للوحدة"
+                            placeholder="سعر الأساس × المعامل"
+                            value={row.sale_price}
+                            onChange={(e) =>
+                              setAltUnits((prev) =>
+                                prev.map((item, i) => (i === index ? { ...item, sale_price: e.target.value } : item)),
+                              )
+                            }
+                          />
+                        </td>
+                        <td>
+                          <Button
+                            variant="outline-secondary"
+                            type="button"
+                            onClick={() => {
+                              const rowId = altUnits[index]?.id;
+                              setAltUnits((prev) => prev.filter((_, i) => i !== index));
+                              if (rowId) {
+                                void apiDelete(`/retail/product-units/${rowId}/?company=${companyId}`).catch(() =>
+                                  setFormError("تعذّر حذف الوحدة البديلة"),
+                                );
+                              }
+                            }}
+                          >
+                            حذف
+                          </Button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <Button
+              variant="outline-secondary"
+              type="button"
+              onClick={() =>
+                setAltUnits((prev) => [...prev, { unit: "", factor: "", purchase_price: "", sale_price: "" }])
+              }
+            >
+              + وحدة بديلة
+            </Button>
+          </div>
+          <label className="field">
+            <span>صورة الصنف (PNG أو JPG أو WEBP — حتى 2 ميجابايت)</span>
+            <span style={{ display: "flex", gap: "0.6rem", alignItems: "center" }}>
+              {editingId && (
+                <ProductThumb productId={editingId} name={name} hasImage={editingHasImage} />
+              )}
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => setImageFile(e.target.files?.[0] ?? null)}
+              />
+              {editingId && editingHasImage && (
+                <Button
+                  variant="outline-danger"
+                  type="button"
+                  onClick={() => {
+                    void apiDelete(`/retail/products/${editingId}/image/?company=${companyId}`)
+                      .then(() => setEditingHasImage(false))
+                      .catch(() => setFormError("تعذّر حذف صورة الصنف"));
+                  }}
+                >
+                  حذف الصورة
+                </Button>
+              )}
+            </span>
+            <small className="muted">تظهر في سطر فاتورة البيع وكارت الصنف.</small>
+          </label>
           <div className="form-actions">
             <Button variant="primary" type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : editingId ? "حفظ التعديل" : "حفظ المنتج"}
@@ -391,62 +638,99 @@ export default function ProductsPage() {
         ) : (products.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد منتجات بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الاسم</th>
-                  <th>كود الصنف</th>
-                  {hasBarcode && <th>الباركود</th>}
-                  <th>سعر البيع</th>
-                  <th>سعر الشراء</th>
-                  <th>الضريبة %</th>
-                  {hasTracking && <th>التتبع</th>}
-                  {(canEdit || canDelete) && <th>إجراءات</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {(products.data ?? []).map((p) => (
-                  <tr key={p.id}>
-                    <td>
-                      {p.name}
-                      {p.is_service ? <span className="badge">خدمة</span> : null}
-                    </td>
-                    <td>{p.sku || "—"}</td>
-                    {hasBarcode && <td>{p.barcode || "—"}</td>}
-                    <td className="num">{fmtMoney(p.sale_price)}</td>
-                    <td className="num">{fmtMoney(p.purchase_price ?? 0)}</td>
-                    <td className="num">{p.tax_rate ?? 0}</td>
-                    {hasTracking && (
-                      <td>
-                        {p.tracking_mode === "BATCH"
+          <DataTable<Product>
+            rows={products.data ?? []}
+            rowKey={(p) => p.id}
+            searchable={false}
+            columns={[
+              {
+                key: "name",
+                header: "الاسم",
+                emphasis: "name",
+                render: (p) => (
+                  <span style={{ display: "inline-flex", gap: "0.5rem", alignItems: "center" }}>
+                    <ProductThumb productId={p.id} name={p.name} hasImage={p.has_image} />
+                    <ProductCardLink productId={p.id} name={p.name} />
+                    {p.is_service ? <span className="badge">خدمة</span> : null}
+                  </span>
+                ),
+              },
+              {
+                key: "sku",
+                header: "كود الصنف",
+                className: "col-code",
+                render: (p) => p.sku || "—",
+              },
+              ...(hasBarcode
+                ? [{ key: "barcode", header: "الباركود", render: (p: Product) => p.barcode || "—" }]
+                : []),
+              {
+                key: "sale_price",
+                header: "سعر البيع",
+                numeric: true,
+                render: (p) => fmtMoney(p.sale_price),
+              },
+              {
+                key: "purchase_price",
+                header: "سعر الشراء",
+                numeric: true,
+                render: (p) => fmtMoney(p.purchase_price ?? 0),
+              },
+              {
+                key: "tax_rate",
+                header: "الضريبة %",
+                numeric: true,
+                render: (p) => p.tax_rate ?? 0,
+              },
+              ...(hasTracking
+                ? [
+                    {
+                      key: "tracking",
+                      header: "التتبع",
+                      render: (p: Product) =>
+                        p.tracking_mode === "BATCH"
                           ? "تشغيلة"
                           : p.tracking_mode === "SERIAL"
                             ? "سيريال"
-                            : "—"}
-                      </td>
-                    )}
-                    {(canEdit || canDelete) && (
-                      <td className="row-actions">
-                        {canEdit && (
-                          <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}
-                          >
-                            تعديل
-                          </Button>
-                        )}
-                        {canDelete && (
-                          <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === p.id} onClick={() => void removeProduct(p)}
-                          >
-                            {deletingId === p.id ? "جارٍ…" : "حذف"}
-                          </Button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                            : "—",
+                    },
+                  ]
+                : []),
+              ...((canEdit || canDelete)
+                ? [
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (p: Product) => (
+                        <>
+                          {canEdit && (
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              onClick={() => startEdit(p)}
+                            >
+                              تعديل
+                            </Button>
+                          )}
+                          {canDelete && (
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              disabled={deletingId === p.id}
+                              onClick={() => void removeProduct(p)}
+                            >
+                              {deletingId === p.id ? "جارٍ…" : "حذف"}
+                            </Button>
+                          )}
+                        </>
+                      ),
+                    },
+                  ]
+                : []),
+            ]}
+          />
         )}
       </Card>
         </>

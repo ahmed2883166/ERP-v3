@@ -7,7 +7,7 @@
 
 import datetime
 
-from django.utils import timezone
+from core.clock import today as clock_today
 
 
 def as_date(value):
@@ -24,7 +24,10 @@ def assert_not_future(value, *, label, today=None):
     day = as_date(value)
     if day is None:
         return None
-    today = today or timezone.localdate()
+    # «النهاردة» من مصدرها الواحد (core.clock): في التشغيل هو تاريخ اليوم
+    # المحلي، وفي الاختبارات يحترم TEST_TODAY فتظل سيناريوهات التواريخ
+    # المثبتة تعمل بدل أن يسقط الاختبار بحارس يقرأ الساعة الحقيقية وحده.
+    today = today or clock_today()
     if day > today:
         raise ValueError(f"{label} ({day}) في المستقبل — لا يُسجَّل مستند مالي بتاريخ لم يأت بعد.")
     return day

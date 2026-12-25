@@ -1,0 +1,198 @@
+import { useState, type FormEvent } from "react";
+import { fmtMoney, medicalApi, type MedicalPackage, type PatientPackage } from "../../api";
+import { usePermissions } from "../../permissions";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Button } from "../../components/Button";
+import { fmtDateDMY } from "../../dates";
+import { PACKAGE_STATUS_AR, StatusPill, useMedicalLookups, today } from "./shared";
+
+/** باقات المرضى: البيع والرصيد المتبقي لكل مريض وعكس البيع. */
+export default function PatientPackagesPage() {
+  const { hasPerm } = usePermissions();
+  const canSell = hasPerm("medical:create");
+  const canReverse = hasPerm("medical:reverse");
+  const { companyId, patients, branches, treasury } = useMedicalLookups();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [patientId, setPatientId] = useState("");
+  const [packageId, setPackageId] = useState("");
+  const [branchId, setBranchId] = useState("");
+  const [treasuryId, setTreasuryId] = useState("");
+  const [purchaseDate, setPurchaseDate] = useState(today());
+
+  const packages = useLoad<MedicalPackage[]>(
+    () => medicalApi.packages.list(companyId ?? 0, { activeOnly: true }),
+    [companyId],
+  );
+  const sales = useLoad<PatientPackage[]>(
+    () => medicalApi.patientPackages.list(companyId ?? 0),
+    [companyId],
+  );
+
+  const refresh = async () => {
+    sales.setData(await medicalApi.patientPackages.list(companyId ?? 0));
+  };
+
+  const sell = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!canSell) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await medicalApi.patientPackages.sell({
+        branch: Number(branchId || branches.data?.[0]?.id || 0),
+        patient: Number(patientId),
+        package: Number(packageId),
+        treasury_account: Number(treasuryId || treasury.data?.[0]?.id || 0),
+        purchase_date: purchaseDate,
+      });
+      setPatientId("");
+      setPackageId("");
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر بيع الباقة");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reverse = async (row: PatientPackage) => {
+    const reason = window.prompt(`سبب عكس باقة ${row.number}؟`) ?? "";
+    if (!reason.trim()) return;
+    setError(null);
+    try {
+      await medicalApi.patientPackages.reverse(row.id, reason);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر عكس الباقة");
+    }
+  };
+
+  return (
+    <div>
+      <PageHeader
+        title="باقات المرضى"
+        subtitle="الباقة المدفوعة مقدمًا: تُستهلك زيارة بزيارة، والباقي بالزيارات وقيمته يظهر للمريض"
+      />
+      {error && <ErrorBox message={error} />}
+      {canSell && (
+        <Card title="بيع باقة لمريض">
+          <form className="form-grid" onSubmit={sell}>
+            <label className="field">
+              <span>المريض *</span>
+              <select value={patientId} onChange={(e) => setPatientId(e.target.value)} required>
+                <option value="">— اختر —</option>
+                {(patients.data ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>الباقة *</span>
+              <select value={packageId} onChange={(e) => setPackageId(e.target.value)} required>
+                <option value="">— اختر —</option>
+                {(packages.data ?? []).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} — {p.visits_included} زيارة / {fmtMoney(p.price)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>الفرع *</span>
+              <select value={branchId} onChange={(e) => setBranchId(e.target.value)}>
+                {(branches.data ?? []).map((b) => (
+                  <option key={b.id} value={b.id}>{b.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>الخزينة *</span>
+              <select value={treasuryId} onChange={(e) => setTreasuryId(e.target.value)}>
+                {(treasury.data ?? []).map((t) => (
+                  <option key={t.id} value={t.id}>{t.name}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>تاريخ الشراء</span>
+              <input type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} />
+            </label>
+            <div className="form-actions">
+              <Button variant="primary" type="submit" disabled={busy}>
+                {busy ? "جارٍ الحفظ…" : "بيع الباقة"}
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
+      {sales.loading && <Loading />}
+      {sales.error && <ErrorBox message={sales.error} />}
+      <Card title="الباقات المشتراة">
+        <DataTable
+          rows={sales.data ?? []}
+          rowKey={(row) => row.id}
+          tableClassName="table--mobile-cards"
+          emptyMessage="لا توجد باقات مشتراة بعد."
+          columns={[
+            // الاسم مرن وباقي الأعمدة بأعراض صريحة: بلا ذلك ضغط
+            // table-layout:fixed عمودي المريض والباقة إلى ١٧px على ١٢٨٠،
+            // واسم الباقة صار سطرًا ثانويًا تحت اسم المريض.
+            {
+              key: "patient",
+              header: "المريض",
+              emphasis: "name",
+              render: (row) => row.patient_name ?? "—",
+              secondary: (row) => `${row.number} — ${row.package_name ?? ""}`,
+            },
+            {
+              key: "purchase",
+              header: "الشراء",
+              date: true,
+              width: "6.5rem",
+              render: (row) => fmtDateDMY(row.purchase_date),
+            },
+            {
+              key: "remaining",
+              header: "الباقي",
+              numeric: true,
+              emphasis: "total",
+              width: "7.5rem",
+              render: (row) => (
+                // عزل الاتجاه: «9 من 10» كانت تُعرض مقلوبة («10 من 9»)
+                // لأن الأرقام في سياق RTL تُقرأ من اليسار.
+                <span dir="rtl" style={{ whiteSpace: "nowrap" }}>
+                  {row.remaining_visits} من {row.visits_included}
+                </span>
+              ),
+            },
+            {
+              key: "remaining_value",
+              header: "قيمة الباقي",
+              numeric: true,
+              width: "8rem",
+              render: (row) => fmtMoney(row.remaining_value),
+            },
+            {
+              key: "status",
+              header: "الحالة",
+              width: "8rem",
+              render: (row) => <StatusPill status={row.status} labels={PACKAGE_STATUS_AR} />,
+            },
+            {
+              key: "actions",
+              header: "إجراءات",
+              width: "6rem",
+              render: (row) =>
+                canReverse && row.status !== "REVERSED" ? (
+                  <Button plain type="button" onClick={() => reverse(row)}>
+                    عكس
+                  </Button>
+                ) : null,
+            },
+          ]}
+        />
+      </Card>
+    </div>
+  );
+}

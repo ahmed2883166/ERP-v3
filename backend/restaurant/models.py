@@ -1,4 +1,4 @@
-"""نماذج المطعم — موديول مثال: صنف قائمة + طلب طاولة (بيانات أساسية فقط)."""
+"""نماذج المطعم — نشاط حقيقي: صنف قائمة + طلب طاولة ببنود، بلا مخزون ولا وصفات (RES-1)."""
 
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -30,13 +30,16 @@ class MenuItem(models.Model):
 
 
 class RestaurantOrder(models.Model):
-    """طلب طاولة — موديول مثال: بيانات أساسية فقط، بلا محاسبة.
+    """طلب طاولة — نشاط حقيقي: بنود (صنف/كمية/سعر/ضريبة) ثم ترحيل عند الدفع.
 
-    `total_amount` رقم يكتبه المستخدم بيده: لا بنود للطلب ولا حساب لها،
-    فلا يمكن التحقق منه من أصناف القائمة. وحالة PAID مجرد حالة للطلب:
-    لا تُنشئ قيد يومية ولا تمسّ دفتر الأستاذ ولا الخزينة. أي محاسبة
-    حقيقية للمطعم تحتاج تصميمًا (بنود الطلب + ربط بأصناف القائمة +
-    قيد إيراد/ضريبة/تكلفة) وقرارًا من صاحب النظام — لم يُبنَ هنا.
+    البنود أساس الضريبة والمرتجع. الطلب القديم بلا بنود إجماليه مكتوب
+    يدويًا ويُعامل كله قبل الضريبة (لا تُخترع له ضريبة). حالة PAID تُرحّل
+    قبض خزينة فرع الطلب بقيده مرة واحدة (مدين الخزينة / دائن 4000 + 2100)،
+    والمرتجع الجزئي يعكس نصيب بنوده، وإلغاء المدفوع يعكس القبض بسبب إلزامي.
+
+    **لا مخزون ولا وصفات ولا تكلفة بضاعة:** ``post_restaurant_order`` لا يمسّ
+    1200 ولا 5000، وتقرير النشاط يقول صراحةً إن التكلفة غير محتسبة (RES-1،
+    قرار ٢٠/١٢). الوصفات (BOM) والخصم من المخزون ميزة مؤجلة بعد دورة العيوب.
     """
 
     class Status(models.TextChoices):
@@ -75,6 +78,27 @@ class RestaurantOrder(models.Model):
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     notes = models.TextField("ملاحظات", blank=True)
+
+    # وسيلة الدفع (مطاعم ٥): نقدي لصندوق الفرع، وبطاقة/منصة لبنك الفرع
+    # (أو خزينة مختارة صراحة) بعمولة تُقيَّد مصروفًا 6010 ويُقبض الصافي —
+    # طلب منصة بعمولة ١٥٪ كان يُسجَّل نقدًا كاملًا فيخالف النقد الفعلي.
+    class PaymentMethod(models.TextChoices):
+        CASH = "CASH", "نقدي"
+        CARD = "CARD", "بطاقة"
+        PLATFORM = "PLATFORM", "منصة توصيل"
+
+    payment_method = models.CharField(
+        "وسيلة الدفع", max_length=16, choices=PaymentMethod.choices, default=PaymentMethod.CASH
+    )
+    commission_amount = models.DecimalField("عمولة البطاقة/المنصة", **MONEY, default=Decimal("0"))
+    payment_treasury = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="restaurant_orders",
+        verbose_name="خزينة القبض المختارة",
+    )
     # عند الانتقال إلى «مدفوع» تُنشأ حركة خزينة (قبض) بقيدها:
     # مدين الخزينة / دائن إيرادات المبيعات. الحقل يحفظ الحركة نفسها
     # فلا تُرحَّل مرتين.
@@ -138,6 +162,10 @@ class RestaurantOrderLine(models.Model):
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     # ما رُجّع من هذا البند: لا يتجاوز الكمية، والباقي وحده قابل للترجيع.
     returned_quantity = models.DecimalField("المرتجع من الكمية", max_digits=12, decimal_places=3, default=Decimal("0"))
+    # سبب بيع البند بأقل من سعر القائمة (خصم). السعر كان يجي من العميل حرًّا
+    # بلا مقارنة بالقائمة، فصنف سعره 1000 يُباع بـ1.00 صامتًا. النقص مسموح
+    # بشرط سبب مكتوب يُحفظ مع البند ويظهر في تفاصيل الطلب.
+    price_override_reason = models.CharField("سبب مخالفة سعر القائمة", max_length=255, blank=True, default="")
 
     class Meta:
         verbose_name = "بند طلب"
@@ -175,6 +203,9 @@ class RestaurantOrderReturn(models.Model):
     subtotal = models.DecimalField("قبل الضريبة", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
+    # نصيب المرتجع من عمولة الدفع المعكوس (دائن 6010) حتى يجمع مجموع
+    # المرتجعات عمولة الطلب بالقرش عند اكتماله.
+    commission_amount = models.DecimalField("العمولة المعكوسة", **MONEY, default=Decimal("0"))
     reason = models.CharField("السبب", max_length=255, blank=True)
     treasury_transaction = models.OneToOneField(
         "treasury.TreasuryTransaction",

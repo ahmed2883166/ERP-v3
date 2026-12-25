@@ -26,7 +26,7 @@ from .services import (
     revaluation_preview,
     revalue_currency,
 )
-from django.utils import timezone
+from core.clock import today as clock_today
 
 READ = ("currency", "view")
 MANAGE = ("currency", "manage")
@@ -164,7 +164,7 @@ class RevaluationView(APIView):
         if company is None:
             return None, None, None, Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
         code = request.query_params.get("currency") or request.data.get("currency")
-        raw_date = request.query_params.get("date") or request.data.get("date") or str(timezone.localdate())
+        raw_date = request.query_params.get("date") or request.data.get("date") or str(clock_today())
         if not code:
             return None, None, None, Response({"detail": "أدخل العملة."}, status=status.HTTP_400_BAD_REQUEST)
         try:
@@ -281,7 +281,7 @@ class InvoiceRevaluationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSe
     from .serializers import FxInvoiceRevaluationSerializer as _Serializer
 
     queryset = _Model.objects.select_related(
-        "currency", "sales_invoice", "purchase_invoice", "journal_entry", "reversal_journal"
+        "currency", "sales_invoice", "purchase_invoice", "shipment", "journal_entry", "reversal_journal"
     ).all()
     serializer_class = _Serializer
     permission_map = {
@@ -302,7 +302,9 @@ class InvoiceRevaluationViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSe
             if can_view_all_branches(getattr(self.request, "user", None), self.get_company()):
                 return qs
             return qs.none()
-        return qs.filter(Q(sales_invoice__branch=branch) | Q(purchase_invoice__branch=branch))
+        return qs.filter(
+            Q(sales_invoice__branch=branch) | Q(purchase_invoice__branch=branch) | Q(shipment__branch=branch)
+        )
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):

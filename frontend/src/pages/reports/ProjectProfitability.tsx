@@ -1,0 +1,337 @@
+// ربحية كل المشاريع في تقرير واحد: كل صف هو تقرير تكلفة المشروع نفسه
+// (نفس الإيراد والتكاليف والهامش وEAC) — لا حساب موازٍ.
+import { useState } from "react";
+import { apiGet, companyIdOf, fmtMoney } from "../../api";
+import { useAuth } from "../../auth";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone } from "../../components/ui";
+import { ReportPrint } from "../../components/ReportPrint";
+import { ReportToolbar } from "../../components/ReportToolbar";
+import { DateInput } from "../../components/DateInput";
+import { Button } from "../../components/Button";
+import { EmptyState } from "../../components/EmptyState";
+import { fmtDateArLong } from "../../datesAr";
+
+interface ProjectProfitRow {
+  project_id: number;
+  project_name: string;
+  client_name: string;
+  status: string;
+  budget: string;
+  contract_value: string;
+  revenue: string;
+  total_cost: string;
+  gross_profit: string;
+  profit_after_adjustments: string;
+  margin_pct: string;
+  billed_pct: string;
+  outstanding: string;
+  estimate_at_completion: string;
+  forecast_variance: string;
+  over_budget: boolean;
+}
+
+interface ProjectProfitabilityData {
+  date_to: string | null;
+  count: number;
+  rows: ProjectProfitRow[];
+  totals: {
+    contract_value: string;
+    revenue: string;
+    total_cost: string;
+    gross_profit: string;
+    outstanding: string;
+    estimate_at_completion: string;
+  };
+  total_margin_pct: string;
+  loss_projects: number;
+  over_budget_projects: number;
+  basis_ar: string;
+  read_only: boolean;
+}
+
+function statusTone(status: string): BadgeTone {
+  switch (status) {
+    case "ACTIVE":
+      return "green";
+    case "COMPLETED":
+      return "blue";
+    case "ON_HOLD":
+      return "amber";
+    case "CANCELLED":
+      return "red";
+    default:
+      return "grey";
+  }
+}
+
+function statusLabel(status: string): string {
+  switch (status) {
+    case "PLANNING":
+      return "تخطيط";
+    case "ACTIVE":
+      return "جاري";
+    case "ON_HOLD":
+      return "متوقف مؤقتًا";
+    case "COMPLETED":
+      return "مكتمل";
+    case "CANCELLED":
+      return "ملغى";
+    default:
+      return status;
+  }
+}
+
+export function ProjectProfitabilityPage() {
+  const { user } = useAuth();
+  const companyId = companyIdOf(user);
+  const [dateTo, setDateTo] = useState("");
+  const [showPrint, setShowPrint] = useState(false);
+  const [applied, setApplied] = useState("");
+
+  const dateQuery = applied ? `&date_to=${applied}` : "";
+  const rep = useLoad<ProjectProfitabilityData>(
+    () => apiGet<ProjectProfitabilityData>(`/reports/project-profitability/?company=${companyId}${dateQuery}`),
+    [companyId, applied],
+  );
+  const report = rep.data;
+  // سطر تفاصيل تحت الصف للأعمدة الزايدة (بلا تمرير أفقي).
+  const [openRows, setOpenRows] = useState<Set<number>>(new Set());
+  const toggleRow = (id: number) =>
+    setOpenRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  return (
+    <div>
+      <PageHeader
+        title="ربحية المشاريع"
+        subtitle="كل المشاريع في تقرير واحد: الإيراد المعتمد مقابل التكاليف، الهامش، والتكلفة عند الإتمام"
+      />
+      <Card title="الفلاتر">
+        <div className="form-grid">
+          <label className="field">
+            <span>تاريخ القطع (اختياري)</span>
+            <DateInput value={dateTo} onChange={setDateTo} />
+          </label>
+          <div className="form-actions">
+            <Button variant="primary" type="button" onClick={() => setApplied(dateTo)}>
+              عرض
+            </Button>
+          </div>
+        </div>
+      </Card>
+      <Card title="ربحية المشاريع">
+        <ReportToolbar
+          path="/reports/project-profitability/"
+          query={`company=${companyId}${dateQuery}`}
+          disabled={!report}
+          onPrint={() => setShowPrint(true)}
+        />
+        {report && <div className="notice-box">{report.basis_ar}</div>}
+        {rep.loading ? (
+          <Loading />
+        ) : rep.error ? (
+          <ErrorBox message={rep.error} />
+        ) : !report ? (
+          <EmptyState title="لا توجد بيانات." />
+        ) : (
+          <>
+            <div className="kpi-row">
+              <div className="kpi">
+                <span>عدد المشاريع</span>
+                <strong>{Number(report.count).toLocaleString("en-US")}</strong>
+              </div>
+              <div className="kpi">
+                <span>الإيراد المعتمد</span>
+                <strong>{fmtMoney(report.totals.revenue)}</strong>
+              </div>
+              <div className="kpi">
+                <span>إجمالي التكاليف</span>
+                <strong>{fmtMoney(report.totals.total_cost)}</strong>
+              </div>
+              <div className="kpi">
+                <span>مجمل الربح</span>
+                <strong>{fmtMoney(report.totals.gross_profit)}</strong>
+              </div>
+              <div className="kpi">
+                <span>هامش الربح</span>
+                <strong>{Number(report.total_margin_pct).toLocaleString("en-US")}%</strong>
+              </div>
+              <div className="kpi">
+                <span>مشاريع خاسرة</span>
+                <strong>{Number(report.loss_projects).toLocaleString("en-US")}</strong>
+              </div>
+            </div>
+
+            {report.rows.length === 0 ? (
+              <p className="muted">لا توجد بيانات بعد.</p>
+            ) : (
+              <DataTable
+                searchable={false}
+                columns={[
+                  {
+                    key: "project_name",
+                    header: "المشروع",
+                    emphasis: "name",
+                    render: (row) => row.project_name,
+                    secondary: (row) => row.client_name || undefined,
+                  },
+                  {
+                    key: "status",
+                    header: "الحالة",
+                    width: "8.5rem",
+                    render: (row) => (
+                      <StatusBadge tone={statusTone(row.status)} dot>
+                        {statusLabel(row.status)}
+                      </StatusBadge>
+                    ),
+                  },
+                  {
+                    key: "contract_value",
+                    header: "قيمة العقد",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.contract_value),
+                  },
+                  { key: "revenue", header: "الإيراد", numeric: true, render: (row) => fmtMoney(row.revenue) },
+                  {
+                    key: "total_cost",
+                    header: "التكاليف",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.total_cost),
+                  },
+                  {
+                    key: "gross_profit",
+                    header: "مجمل الربح",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.gross_profit),
+                  },
+                  {
+                    key: "margin_pct",
+                    header: "الهامش %",
+                    numeric: true,
+                    render: (row) =>
+                      `${Number(row.margin_pct).toLocaleString("en-US", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}%`,
+                  },
+                  {
+                    key: "outstanding",
+                    header: "غير محصّل",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.outstanding),
+                  },
+                  {
+                    key: "details",
+                    header: "",
+                    width: "3.5rem",
+                    render: (row) => (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        aria-expanded={openRows.has(row.project_id)}
+                        aria-label={openRows.has(row.project_id) ? "إخفاء التفاصيل" : "تفاصيل المشروع"}
+                        onClick={() => toggleRow(row.project_id)}
+                      >
+                        {openRows.has(row.project_id) ? "▾" : "▸"}
+                      </button>
+                    ),
+                  },
+                ]}
+                rows={report.rows}
+                rowKey={(row) => row.project_id}
+                renderDetailRow={(row) =>
+                  openRows.has(row.project_id) ? (
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "repeat(auto-fit, minmax(14rem, 1fr))",
+                        gap: "0.35rem 1.5rem",
+                      }}
+                    >
+                      <span>
+                        <span className="muted">التكلفة عند الإتمام: </span>
+                        <strong className="num">{fmtMoney(row.estimate_at_completion)}</strong>
+                      </span>
+                      <span>
+                        <span className="muted">العميل: </span>
+                        <strong>{row.client_name || "—"}</strong>
+                      </span>
+                    </div>
+                  ) : null
+                }
+                footer={[
+                  "الإجمالي",
+                  null,
+                  fmtMoney(report.totals.contract_value),
+                  fmtMoney(report.totals.revenue),
+                  fmtMoney(report.totals.total_cost),
+                  fmtMoney(report.totals.gross_profit),
+                  `${Number(report.total_margin_pct).toLocaleString("en-US")}%`,
+                  fmtMoney(report.totals.outstanding),
+                  null,
+                ]}
+              />
+            )}
+          </>
+        )}
+      </Card>
+      {showPrint && report && (
+        <ReportPrint
+          docType="project_profitability"
+          title="ربحية المشاريع"
+          period={report.date_to ? `حتى ${fmtDateArLong(report.date_to)}` : undefined}
+          note={report.basis_ar}
+          sections={[
+            {
+              columns: [
+                "المشروع",
+                "العميل",
+                "الحالة",
+                "قيمة العقد",
+                "الإيراد",
+                "التكاليف",
+                "مجمل الربح",
+                "الهامش %",
+                "غير محصّل",
+                "التكلفة عند الإتمام",
+              ],
+              rows: report.rows.map((row) => [
+                row.project_name,
+                row.client_name || "—",
+                statusLabel(row.status),
+                fmtMoney(row.contract_value),
+                fmtMoney(row.revenue),
+                fmtMoney(row.total_cost),
+                fmtMoney(row.gross_profit),
+                Number(row.margin_pct).toLocaleString("en-US", {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                }),
+                fmtMoney(row.outstanding),
+                fmtMoney(row.estimate_at_completion),
+              ]),
+              totalRow: [
+                "الإجمالي",
+                "",
+                "",
+                fmtMoney(report.totals.contract_value),
+                fmtMoney(report.totals.revenue),
+                fmtMoney(report.totals.total_cost),
+                fmtMoney(report.totals.gross_profit),
+                Number(report.total_margin_pct).toLocaleString("en-US"),
+                fmtMoney(report.totals.outstanding),
+                fmtMoney(report.totals.estimate_at_completion),
+              ],
+              numericFrom: 3,
+            },
+          ]}
+          onClose={() => setShowPrint(false)}
+        />
+      )}
+    </div>
+  );
+}

@@ -15,6 +15,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 MONEY = {"max_digits": 15, "decimal_places": 2}
 
@@ -46,6 +47,31 @@ class DiscountApprovalPolicy(models.Model):
         "حد نسبة خصم الدفعة %", max_digits=5, decimal_places=2, null=True, blank=True
     )
     payment_max_discount_amount = models.DecimalField("حد مبلغ خصم الدفعة", **MONEY, null=True, blank=True)
+    # الطبقة الثانية: فوق هذا الحد لا يعتمده إلا حامل
+    # approvals:approve_high («اعتماد فوق حد المدير»)؛ وبين الحد العادي
+    # وهذا الحد يعتمده أي حامل approvals:approve. فارغ = لا طبقة ثانية.
+    sales_manager_discount_pct = models.DecimalField(
+        "حد نسبة خصم البيع لاعتماد المدير %", max_digits=5, decimal_places=2, null=True, blank=True
+    )
+    sales_manager_discount_amount = models.DecimalField(
+        "حد مبلغ خصم البيع لاعتماد المدير", **MONEY, null=True, blank=True
+    )
+    # حد خصم السطر: سطر خصمه أعلى من كده يحتاج اعتمادًا ولو كان إجمالي
+    # المستند داخل الحد. فارغ = نفس حد المستند.
+    line_max_discount_pct = models.DecimalField(
+        "حد نسبة خصم السطر %", max_digits=5, decimal_places=2, null=True, blank=True
+    )
+
+    class ValidityMode(models.TextChoices):
+        NONE = "NONE", "بلا انتهاء"
+        HOURS = "HOURS", "عدد ساعات"
+        SAME_DAY = "SAME_DAY", "حتى نهاية اليوم"
+
+    # صلاحية الاعتماد: الاعتماد بعد انتهاء صلاحيته لا يغطي ترحيلًا.
+    approval_validity_mode = models.CharField(
+        "صلاحية الاعتماد", max_length=12, choices=ValidityMode.choices, default=ValidityMode.NONE
+    )
+    approval_validity_hours = models.PositiveSmallIntegerField("عدد ساعات صلاحية الاعتماد", null=True, blank=True)
     is_active = models.BooleanField("مفعّلة", default=True)
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -56,6 +82,21 @@ class DiscountApprovalPolicy(models.Model):
     )
     updated_at = models.DateTimeField("آخر تعديل", auto_now=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+    # رفع حد الخصم (أو تعطيل السياسة) لا يسري بيد واحدة: يُحفظ هنا كطلب
+    # معلّق حتى يعتمده مستخدم آخر بصلاحية approvals:approve. بلا ذلك يكفي
+    # رفع الحد ثم ترحيل خصم ٩٠٪ ثم إعادته في خطوتين، والتدقيق يسجّل ولا
+    # يمنع (M-032). التضييق (خفض حد أو تفعيل السياسة) يسري فورًا: يقيّد
+    # لا يوسّع.
+    pending_changes = models.JSONField("تغييرات معلّقة (رفع حدود)", default=dict, blank=True)
+    pending_requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="pending_discount_policy_changes",
+        verbose_name="طالب رفع الحد",
+    )
+    pending_requested_at = models.DateTimeField("وقت طلب رفع الحد", null=True, blank=True)
 
     class Meta:
         verbose_name = "سياسة اعتماد الخصومات"
@@ -83,8 +124,41 @@ class DiscountApprovalPolicy(models.Model):
                 self.payment_max_discount_pct,
                 self.payment_max_discount_amount,
             ),
+            # المرتجع عكس البيع: نفس حدوده، فلا إعداد جديد (M-035).
+            FinancialApprovalRequest.DocType.SALES_RETURN: (
+                self.sales_max_discount_pct,
+                self.sales_max_discount_amount,
+            ),
+            # طلب المطعم بيع: خصمه (سعر بند أقل من القائمة) بنفس حدود
+            # البيع، فلا إعداد ثالث لصاحب الشركة يضبطه وحدوده.
+            FinancialApprovalRequest.DocType.RESTAURANT_ORDER: (
+                self.sales_max_discount_pct,
+                self.sales_max_discount_amount,
+            ),
         }
         return mapping.get(doc_type, (None, None))
+
+    def manager_caps_for(self, doc_type: str):
+        """(حد نسبة المدير، حد مبلغ المدير) — (None, None) = لا طبقة ثانية."""
+        if doc_type in (
+            FinancialApprovalRequest.DocType.SALES_INVOICE,
+            FinancialApprovalRequest.DocType.SALES_RETURN,
+            FinancialApprovalRequest.DocType.RESTAURANT_ORDER,
+        ):
+            return self.sales_manager_discount_pct, self.sales_manager_discount_amount
+        return None, None
+
+    def line_cap_pct(self, doc_type: str):
+        """حد خصم السطر — نفس حد المستند إن لم يُضبط حد مستقل للسطر."""
+        if doc_type not in (
+            FinancialApprovalRequest.DocType.SALES_INVOICE,
+            FinancialApprovalRequest.DocType.SALES_RETURN,
+            FinancialApprovalRequest.DocType.RESTAURANT_ORDER,
+        ):
+            return None
+        if self.line_max_discount_pct is not None:
+            return self.line_max_discount_pct
+        return self.sales_max_discount_pct
 
 
 class FinancialApprovalRequest(models.Model):
@@ -95,15 +169,29 @@ class FinancialApprovalRequest(models.Model):
         PURCHASE_INVOICE = "PURCHASE_INVOICE", "فاتورة شراء"
         PURCHASE_ORDER = "PURCHASE_ORDER", "أمر شراء"
         SUPPLIER_PAYMENT = "SUPPLIER_PAYMENT", "دفعة مورّد"
+        SALES_RETURN = "SALES_RETURN", "مرتجع بيع"
+        MANUAL_JOURNAL = "MANUAL_JOURNAL", "قيد يدوي"
         TREASURY_MOVEMENT = "TREASURY_MOVEMENT", "حركة خزينة"
         TREASURY_TRANSFER = "TREASURY_TRANSFER", "تحويل خزينة"
         ASSET_PURCHASE = "ASSET_PURCHASE", "شراء أصول"
+        # طلب مطعم: البند يُباع بأقل من سعر القائمة بسبب مكتوب، وهذا خصم
+        # فعلي لا يمرّ بأي بوابة اعتماد في المطعم — نفس ثغرة فاتورة البيع
+        # (بند ٢٨ في تقرير المطعم).
+        RESTAURANT_ORDER = "RESTAURANT_ORDER", "طلب مطعم"
+        OWNER_CLAIM_SETTLEMENT = "OWNER_CLAIM_SETTLEMENT", "تسوية مطالبة مشحون له"
+        INSURANCE_RELEASE = "INSURANCE_RELEASE", "صرف تأمين صاحب العربية"
+        OWNER_ADVANCE = "OWNER_ADVANCE", "دفعة مقدمة لصاحب العربية"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         PENDING = "PENDING", "بانتظار الاعتماد"
         APPROVED = "APPROVED", "معتمد"
         REJECTED = "REJECTED", "مرفوض"
+        # ملغى: قرار إداري بإنهاء الطلب بلا رفض — منشئه سحب طلبه أو المدير
+        # أغلق طلبًا عالقًا. لازم حالة مستقلة عن REJECTED: «مرفوض» حكم على
+        # المستند يظهر لمنشئه كرفض، و«ملغى» سحب الطلب نفسه. والحالتان
+        # تحرّران المستند من الحظر (قيد الطلب المفتوح يخص DRAFT/PENDING).
+        CANCELLED = "CANCELLED", "ملغى"
 
     company = models.ForeignKey(
         "core.Company",
@@ -149,6 +237,9 @@ class FinancialApprovalRequest(models.Model):
         related_name="approval_requests_decided",
     )
     approved_at = models.DateTimeField("وقت القرار", null=True, blank=True)
+    # صلاحية الاعتماد: تُحسب من سياسة الشركة لحظة الاعتماد. بعدها لا يغطي
+    # الاعتماد أي ترحيل — اعتماد خصم قديم لا يظل مفتاحًا مفتوحًا للأبد.
+    valid_until = models.DateTimeField("الاعتماد صالح حتى", null=True, blank=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
 
@@ -164,6 +255,12 @@ class FinancialApprovalRequest(models.Model):
                 name="uq_approval_request_open_per_document",
             ),
         ]
+
+    def is_expired(self, at=None) -> bool:
+        """هل انتهت صلاحية الاعتماد؟ بلا صلاحية محددة = لا ينتهي."""
+        if self.valid_until is None:
+            return False
+        return (at or timezone.now()) >= self.valid_until
 
     def __str__(self):
         return f"طلب اعتماد {self.get_doc_type_display()} {self.document_number} — {self.get_status_display()}"

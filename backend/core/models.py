@@ -1,5 +1,7 @@
 """نماذج النواة: الشركة والفرع والمستخدم والسنة المالية والفترات."""
 
+from decimal import Decimal
+
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.core.exceptions import ValidationError
@@ -74,7 +76,36 @@ class Company(models.Model):
     # طريقة تقييم المخزون الافتراضية (جرد مستمر) — يمكن تجاوزها لكل منتج.
     # بند ٨٧ (مراجعة #229): إلزام مركز التكلفة على مستندات المصروف إعداد
     # شركة، مطفّي افتراضيًا — لا إجبار لمجرد وجود مراكز نشطة.
+    # شهر بداية السنة المالية للشركة (١ = يناير، ٧ = يوليو). يُستخدم عند
+    # إنشاء الشركة لبذر أول سنة مالية وفتراتها، فلا تُزرع سنة ميلادية جاهزة
+    # تتعارض مع سنة ١/٧–٣٠/٦ يريدها العميل. لا يدخل في حساب أي رصيد أو
+    # تقرير: التقارير والإقفال تقرأ حدود السنة من صف السنة نفسه.
+    fiscal_year_start_month = models.PositiveSmallIntegerField(
+        "شهر بداية السنة المالية",
+        default=1,
+        validators=[MinValueValidator(1), MaxValueValidator(12)],
+    )
     require_cost_center_on_expense = models.BooleanField("إلزام مركز التكلفة على مستندات المصروف", default=False)
+    # M-020: ميزانية المشروع في المقاولات. الافتراضي تحذير فقط — ميزانية
+    # غير محدَّثة لا يجوز أن توقف عمل الشركة. والمنع اختياري بمفتاح الشركة،
+    # ومن يحمله يمرّ به صلاحية `budgets:override`.
+    block_over_budget_expense = models.BooleanField("منع الصرف فوق ميزانية المشروع", default=False)
+    # بند 44: الشيك الصادر المؤجل بتاريخ مستقبلي يُرحَّل عند الإصدار
+    # (مدين 2000 / دائن 2105 «شيكات صادرة مستحقة») بدل انتظار التحصيل.
+    # مطفّي افتراضيًا حتى لا يتغيّر تقرير شركة قائمة من تحت يدها؛
+    # والشركات الجديدة تُنشأ به مشغّلًا (create_company).
+    post_dated_cheques_enabled = models.BooleanField("ترحيل الشيكات الصادرة المؤجلة عند الإصدار", default=False)
+    # حساب أصل عابر للرسوم الجمركية: يُدين وقت البيان ويُصفَّر عند الاستلام
+    # بالمبلغ المرحّل فعليًا. مربوط على الشركة (مش كود ثابت ولا حساب مصروف)
+    # عشان قائمة الدخل ما تتشوهش بين البيان والاستلام.
+    customs_transit_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+        verbose_name="حساب الرسوم الجمركية العابر (أصل)",
+    )
     default_cost_method = models.CharField(
         "طريقة تقييم المخزون الافتراضية",
         max_length=8,
@@ -115,6 +146,15 @@ class Company(models.Model):
     # التي تريد رقابة داخلية تفتح هذا الإعداد فتعود دورة الإرسال/الاعتماد.
     # الحالات القديمة تبقى كما هي في كل الأحوال.
     sales_invoice_approval_required = models.BooleanField("فاتورة البيع تحتاج اعتمادًا قبل الترحيل", default=False)
+    # حد اعتماد القيد اليدوي (M-035): مدين القيد على حسابات المصروفات
+    # (ومنها حسابات الخصم) فوق هذا الحد يحتاج اعتمادًا من غير منشئ القيد.
+    # إعداد على مستوى الشركة قابل للتغيير — لا رقم ثابت في الكود.
+    manual_journal_approval_threshold = models.DecimalField(
+        "حد اعتماد القيد اليدوي",
+        max_digits=15,
+        decimal_places=2,
+        default=Decimal("10000"),
+    )
     # سياسة أجر التأمين عند تغيّر الراتب الأساسي (قرار أحمد 13/12/2026):
     # «تحذير فقط» افتراضيًا — كثير من الشركات المصرية تؤمّن على أجر أقل من
     # الفعلي، فلا يُغيَّر أجر التأمين تلقائيًا بلا قرار صريح من الشركة.

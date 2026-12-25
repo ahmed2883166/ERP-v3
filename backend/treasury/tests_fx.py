@@ -36,7 +36,8 @@ class TreasuryFxTests(TestCase):
             opening_balance=Decimal("0"),
             current_balance=Decimal("0"),
         )
-        self.counterpart = get_account(self.company, "1100")
+        # 6000 لا 1100: الحساب الرقابي لدفتر العملاء مرفوض كطرف حركة خزينة يدوية.
+        self.counterpart = get_account(self.company, "6000")
         self.today = datetime.date.today()
 
     def _draft(self, fc="100", rate="50"):

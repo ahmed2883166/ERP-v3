@@ -262,14 +262,14 @@ class SeededPermissionHygieneTests(TestCase):
     def setUpTestData(cls):
         cls.company, _roles = _setup_company()
 
-    def test_modules_view_stays_seeded_even_though_the_server_never_checks_it(self):
-        # الخادم لا يفحص modules:* (شاشتها محمية بـcore:manage)، لكن بند
-        # القائمة /modules يرجع بـmodule="modules" وحارس المسارات في الواجهة
-        # يفحص `${module}:view` — فحذف الصف كان يقفل الشاشة على الجميع.
-        # item 91 removed modules:manage from the seed: unused permission = latent privilege escalation
+    def test_modules_view_and_manage_are_seeded(self):
+        # بند القائمة /modules يرجع بـmodule="modules" وحارس المسارات في
+        # الواجهة يفحص `${module}:view` — فحذف الصف كان يقفل الشاشة على الجميع.
+        # ٢٣ ديسمبر: `modules:manage` رجعت مطلوبة لأن مسارات التفعيل التلاتة
+        # بقت تحرسها (كانت مرفوضة قبل كده لأنها صلاحية ميتة — بند 91).
         actions = set(Permission.objects.filter(module__code="modules").values_list("action", flat=True))
-        self.assertEqual(actions, {"view"})
-        self.assertEqual(PER_MODULE_ACTIONS["modules"], ["view"])
+        self.assertEqual(actions, {"view", "manage"})
+        self.assertEqual(PER_MODULE_ACTIONS["modules"], ["view", "manage"])
 
     def test_integrations_seeds_view_only(self):
         # view تبقى: الواجهة تفحص `${module}:view` لبند القائمة (nav.ts و

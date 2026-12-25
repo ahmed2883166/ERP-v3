@@ -8,12 +8,11 @@
 """
 
 import datetime
-from unittest import mock
 from decimal import Decimal
 from types import SimpleNamespace
 
 from django.db.models import Sum
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -45,7 +44,6 @@ from reports.services import balance_sheet, income_statement
 from retail.costing import stock_value
 from retail.models import Product, Stock
 from retail.services import customer_outstanding
-from services.models import ServiceOrder
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 from warehouses.models import Warehouse
@@ -77,6 +75,10 @@ class ActivityScenarioBase(TestCase):
         settings_row.transport_cost_account = get_account(company, "6100")
         settings_row.owner_payable_account = get_account(company, "2000")
         settings_row.accrued_expense_account = get_account(company, "2120")
+        # مخصص الإجازات: حسابان مربوطان (البرنامج لا يُنشئهما). هنا على
+        # حسابي المستحقات والمرتبات الافتراضيين — التست عن منطق المخصص.
+        settings_row.leave_provision_account = get_account(company, "2120")
+        settings_row.leave_provision_expense_account = get_account(company, "6200")
         settings_row.save()
         activate_core_modules(company)
         for activity in activities:
@@ -274,10 +276,15 @@ class ActivityScenarioBase(TestCase):
         cogs="0",
         project_costs="0",
         other_expenses="0",
+        confirm_no_payroll_months=None,
     ):
         fiscal_year = FiscalYear.objects.get(company=ctx.company, name=str(YEAR))
-        self.assertEqual(pre_close_check(ctx.company, fiscal_year), [])
-        closed_year, closing_entry = close_fiscal_year(ctx.company, fiscal_year, user=ctx.admin)
+        self.assertEqual(
+            pre_close_check(ctx.company, fiscal_year, confirmed_no_payroll_months=confirm_no_payroll_months), []
+        )
+        closed_year, closing_entry = close_fiscal_year(
+            ctx.company, fiscal_year, user=ctx.admin, confirm_no_payroll_months=confirm_no_payroll_months
+        )
         self.assertTrue(closed_year.is_closed)
         self.assertIsNotNone(closing_entry)
 
@@ -567,7 +574,7 @@ class AssetsScenarioTests(ActivityScenarioBase):
             {
                 "branch": ctx.branch.pk,
                 "category": category.pk,
-                "name_ar": "معدة سيناريو",
+                # الاسم مولّد من الشجرة (١٩ ديسمبر) فصار للقراءة فقط.
                 "acquisition_date": f"{YEAR}-01-01",
                 "original_cost": "120000",
                 "salvage_value": "0",
@@ -625,6 +632,9 @@ class AssetsScenarioTests(ActivityScenarioBase):
         self.close_and_assert_carry(ctx, net="-5000", assets="195000", revenue="16612.90", other_expenses="21612.90")
 
 
+@override_settings(TEST_TODAY=datetime.date(YEAR, 12, 31))
+# «النهاردة» داخل سنة السيناريو: عكس قيد يقع في فترة العكس، ولو كان
+# اليوم في سنة تالية لخرج أثر العكس من قائمة دخل السنة المختبرة.
 class AccrualsPrepaymentsScenarioTests(ActivityScenarioBase):
     def test_recognition_partial_full_reversal_period_effect_and_closing(self):
         ctx = self.make_company(opening="100000")
@@ -806,20 +816,39 @@ class HrPayrollScenarioTests(ActivityScenarioBase):
         self.assert_money(self.gl(ctx.company, "2110"), "-9381.46")
         self.assert_money(self.gl(ctx.company, "2210"), "-9936.50")
         self.assert_cash_matches_gl(ctx, "153055.46")
+        # سيناريو مرتبات: مخصص الإجازات يُرحَّل فعلاً قبل الإقفال — تأكيد
+        # تجاوزه هنا كان هيخفي 42 ألف من قائمة الدخل في التست نفسه.
+        provision = self.post_ok(ctx, "/api/hr/employees/leave-provision/", {"as_of": f"{YEAR}-12-31"}, status=200)
+        self.assertIsNotNone(provision["entry_id"])
+        provision_entry = JournalEntry.objects.get(pk=provision["entry_id"])
+        # المبلغ من القيد نفسه لا رقم مكتوب بالإيد: مجموع مدين مصروف الإجازات
+        # (6200) في قيد المخصص، ويُقارن بعده برصيد الحساب وبالمخصص (2120).
+        provision_amount = provision_entry.lines.filter(account__code="6200").aggregate(total=Sum("debit"))[
+            "total"
+        ] or Decimal("0")
+        self.assertGreater(provision_amount, Decimal("0"))
+        self.assert_money(self.gl(ctx.company, "6200"), Decimal("60000") + provision_amount)
+        self.assert_money(self.gl(ctx.company, "2120"), -provision_amount)
+        # الأرقام المشتقة من القيد: المصروف +42,000 والصافي −42,000 والالتزام +42,000.
+        other_expenses = Decimal("66262.50") + provision_amount
+        net = Decimal("-66262.50") - provision_amount
+        liabilities = Decimal("19317.96") + provision_amount
         self.assert_statements_before_close(
             ctx,
             revenue="0",
-            other_expenses="66262.50",
-            net="-66262.50",
+            other_expenses=other_expenses,
+            net=net,
             assets="153055.46",
-            liabilities="19317.96",
+            liabilities=liabilities,
         )
         self.close_and_assert_carry(
             ctx,
-            net="-66262.50",
+            net=net,
             assets="153055.46",
-            liabilities="19317.96",
-            other_expenses="66262.50",
+            liabilities=liabilities,
+            other_expenses=other_expenses,
+            # السيناريو مش عن المرتبات — الموظف متعيّن بلا دورة مرتبات، فالتجاوز مقصود هنا.
+            confirm_no_payroll_months=[f"{YEAR}-{m:02d}" for m in range(3, 13)],
         )
 
 
@@ -996,7 +1025,15 @@ class TransportScenarioTests(ActivityScenarioBase):
             net="700",
             assets="100700",
         )
-        self.close_and_assert_carry(ctx, net="700", assets="100700", revenue="10200", other_expenses="9500")
+        # السيناريو مش عن المرتبات — الموظف متعيّن بلا دورة مرتبات، فالتجاوز مقصود هنا.
+        self.close_and_assert_carry(
+            ctx,
+            net="700",
+            assets="100700",
+            revenue="10200",
+            other_expenses="9500",
+            confirm_no_payroll_months=[f"{YEAR}-{m:02d}" for m in range(1, 13)],
+        )
 
 
 class MedicalScenarioTests(ActivityScenarioBase):
@@ -1075,7 +1112,10 @@ class MedicalScenarioTests(ActivityScenarioBase):
         # الصرف يُرحَّل بتاريخ الصرف الفعلي (MD-02) لا تاريخ الزيارة؛
         # السيناريو في سنة 2027 والتنفيذ اليوم، فيُثبَّت تاريخ الصرف على
         # تاريخ الزيارة حتى تبقى الدورة كلها داخل سنتها.
-        with mock.patch("medical.services.timezone.localdate", return_value=datetime.date(YEAR, 1, 10)):
+        # الساعة في `medical.services` بقت `clock_today()` (كونسول الساعة الموحّد)
+        # ولا يوجد `timezone` في الموديول، فـpatch على `timezone.localdate` صار
+        # AttributeError. التثبيت الصحيح هو نفس مفتاح المشروع: TEST_TODAY.
+        with override_settings(TEST_TODAY=datetime.date(YEAR, 1, 10)):
             self.post_ok(ctx, f"/api/medical/prescriptions/{prescription['id']}/dispense/")
         invoice = self.post_ok(
             ctx,
@@ -1129,9 +1169,20 @@ class MedicalScenarioTests(ActivityScenarioBase):
             net="450",
             assets="100450",
         )
-        self.close_and_assert_carry(ctx, net="450", assets="100450", revenue="550", cogs="100")
+        # السيناريو مش عن المرتبات — الموظف متعيّن بلا دورة مرتبات، فالتجاوز مقصود هنا.
+        self.close_and_assert_carry(
+            ctx,
+            net="450",
+            assets="100450",
+            revenue="550",
+            cogs="100",
+            confirm_no_payroll_months=[f"{YEAR}-{m:02d}" for m in range(1, 13)],
+        )
 
 
+@override_settings(TEST_TODAY=datetime.date(YEAR, 12, 31))
+# «النهاردة» داخل سنة السيناريو: إنجاز أمر الشغل ينقل تكلفته لقيد
+# بتاريخ اليوم؛ لو كان اليوم في سنة تالية لخرجت التكلفة من قائمة الدخل.
 class ServicesScenarioTests(ActivityScenarioBase):
     def test_contract_materials_invoice_subscription_cycle_and_closing(self):
         ctx = self.make_company(activities=("services", "retail"), opening="100000")
@@ -1223,10 +1274,12 @@ class ServicesScenarioTests(ActivityScenarioBase):
                 f"/api/services/orders/{order['id']}/consume-materials/",
                 {"issue_date": str(issue_date)},
             )
+            # تاريخ الإنجاز المحاسبي صريح: الأمر اتنفّذ في التاريخ اللي
+            # بيمثّله السيناريو، لا في «النهاردة» المثبَّتة على آخر السنة.
             self.post_ok(
                 ctx,
                 f"/api/services/orders/{order['id']}/complete/",
-                {"actual_hours": "2", "completion_notes": "تم"},
+                {"actual_hours": "2", "completion_notes": "تم", "completed_date": str(issue_date)},
             )
             return order
 
@@ -1255,18 +1308,16 @@ class ServicesScenarioTests(ActivityScenarioBase):
             start_date=f"{YEAR}-02-01",
             billing_day=1,
         )
-        subscription_order = completed_order(
+        # الأثر (إنشاء أمر الاشتراك) هو المقصود؛ المرجع غير مستخدم بعدها.
+        completed_order(
             contract_id=monthly["id"],
             scheduled=datetime.date(YEAR, 2, 10),
             amount="0",
             quantity="1",
             issue_date=datetime.date(YEAR, 2, 10),
         )
-        # دورة الاشتراك تختار الأوامر بتاريخ الإنجاز؛ نثبّته على تاريخ
-        # السيناريو بدل تاريخ تشغيل الاختبار.
-        ServiceOrder.objects.filter(pk=subscription_order["id"]).update(
-            completed_at=timezone.make_aware(datetime.datetime(YEAR, 2, 10, 12, 0))
-        )
+        # دورة الاشتراك تختار الأوامر بتاريخ الإنجاز المحاسبي، وقد أُدخل
+        # صراحةً في أمر الإنجاز أعلاه — فلا حاجة للكتابة المباشرة في القاعدة.
         cycle = self.post_ok(
             ctx,
             f"/api/services/contracts/{monthly['id']}/generate-cycle/",
@@ -1292,7 +1343,10 @@ class ServicesScenarioTests(ActivityScenarioBase):
         self.assert_money(self.gl(ctx.company, "1100"), "0")
         self.assert_money(self.gl(ctx.company, "2000"), "0")
         self.assert_money(self.gl(ctx.company, "1200"), "350")
-        self.assert_money(self.gl(ctx.company, "4000"), "-3940")
+        # إيراد الخدمات يُرحَّل على 4100 «إيرادات الخدمات» لا 4000 «إيرادات
+        # المبيعات»: بند فاتورة الخدمة بيتبني على منتج الخدمة وربطه بحساب
+        # الخدمات. كان التوقع على 4000 فيقرأ صفرًا مهما صحّ الترحيل.
+        self.assert_money(self.gl(ctx.company, "4100"), "-3940")
         self.assert_money(self.gl(ctx.company, "5000"), "150")
         self.assert_cash_matches_gl(ctx, "103440")
         self.assert_statements_before_close(
@@ -1302,7 +1356,15 @@ class ServicesScenarioTests(ActivityScenarioBase):
             net="3790",
             assets="103790",
         )
-        self.close_and_assert_carry(ctx, net="3790", assets="103790", revenue="3940", cogs="150")
+        # السيناريو مش عن المرتبات — الموظف متعيّن بلا دورة مرتبات، فالتجاوز مقصود هنا.
+        self.close_and_assert_carry(
+            ctx,
+            net="3790",
+            assets="103790",
+            revenue="3940",
+            cogs="150",
+            confirm_no_payroll_months=[f"{YEAR}-{m:02d}" for m in range(1, 13)],
+        )
 
 
 class GeneralClosingScenarioTests(ActivityScenarioBase):

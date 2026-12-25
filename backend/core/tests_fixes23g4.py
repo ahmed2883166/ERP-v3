@@ -128,10 +128,24 @@ class CompanyBoundaryFixes23g4Tests(TestCase):
             )
 
     def test_resolve_asset_accounts_other_company_account_refused(self):
+        # الوراثة من الجذر (١٩ ديسمبر): بلا فئة مربوطة يرفض التسجيل أصلًا،
+        # فتُربط فئة جذر بحسابات الشركة قبل فحص حدود الشركة.
+        from assets.models import AssetCategory
+
+        root = AssetCategory.objects.create(
+            company=self.company,
+            code="root-23g4",
+            name_ar="جذر",
+            asset_account=get_account(self.company, "1400"),
+            accumulated_depreciation_account=get_account(self.company, "1410"),
+            depreciation_expense_account=get_account(self.company, "6400"),
+            disposal_gain_account=get_account(self.company, "4210"),
+            disposal_loss_account=get_account(self.company, "6401"),
+        )
         foreign_account = get_account(self.other, "1400")
         with self.assertRaises(ValueError):
-            resolve_asset_accounts(self.company, explicit={"asset_account": foreign_account})
-        accounts = resolve_asset_accounts(self.company)
+            resolve_asset_accounts(self.company, category=root, explicit={"asset_account": foreign_account})
+        accounts = resolve_asset_accounts(self.company, category=root)
         self.assertTrue(all(a.company_id == self.company.pk for a in accounts.values()))
 
 

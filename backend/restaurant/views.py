@@ -1,9 +1,12 @@
-"""واجهات موديول المطعم — موديول مثال (is_demo).
+"""واجهات موديول المطعم — موديول حقيقي (is_demo=False).
 
-قائمة طعام وطلبات طاولات كبيانات أساسية فقط. لا تُنشئ هذه الواجهات أي
-قيد محاسبي: طلب الطاولة إجماليه مكتوب يدويًا بلا بنود، وحالة PAID حالة
-طلب لا ترحيل. كل استجابة طلب تحمل is_demo=True وaccounting_note توضح ذلك.
+قائمة طعام وطلبات طاولات. طلب الطاولة إجماليه مكتوب يدويًا بلا بنود،
+وحالة PAID ترحّل قبض خزينة وضريبة 2100 (بلا تكلفة بضاعة: الموديول لا
+يدّعي COGS ولا مخزونًا). كل استجابة طلب تحمل is_demo=False
+وaccounting_note تشرح القيد.
 """
+
+import datetime
 
 from rest_framework import viewsets
 from rest_framework.decorators import action
@@ -21,6 +24,7 @@ from core.permissions import (
 )
 
 from .models import MenuItem, RestaurantOrder
+from .reports import restaurant_activity_report
 from .services import (
     RestaurantPostingError,
     cancel_paid_order,
@@ -39,6 +43,7 @@ EDIT = {
     "destroy": ("restaurant", "delete"),
     "returns": ("restaurant", "edit"),
     "cancel": ("restaurant", "edit"),
+    "activity": READ,
 }
 
 # حقول الطلب التي تُلتقط في سجل التدقيق: ماذا كان الطلب وما صار.
@@ -52,6 +57,30 @@ ORDER_AUDIT_FIELDS = (
     "notes",
     "cancellation_reason",
 )
+
+
+def _price_override_details(order):
+    """بنود الطلب اللي اتباعت بأقل من سعر القائمة — سطر لكل بند في التدقيق.
+
+    الحالة والإجماليات بس كانت في `ORDER_AUDIT_FIELDS`، فخصم على بند مسجّل
+    على البند نفسه لكن سجل التدقيق مش شايفه: اللي يسأل «مين خصم وليه»
+    يفتح كل طلب لوحده. السطر بيحمل الصنف والكمية والسعرين والسبب.
+    """
+    rows = []
+    for line in order.lines.select_related("menu_item").all():
+        if not (line.price_override_reason or "").strip():
+            continue
+        rows.append(
+            {
+                "item": line.menu_item.name if line.menu_item_id else (line.description or ""),
+                "qty": str(line.quantity),
+                "unit_price": str(line.unit_price),
+                "list_price": str(line.menu_item.price) if line.menu_item_id else "",
+                "reason": line.price_override_reason,
+            }
+        )
+    return rows
+
 
 # مراحل الطلب بالترتيب. الحالة لا ترجع لمرحلة سابقة، والمدفوع والملغي
 # حالتان نهائيتان لا تُعدَّلان — وإلا صار المدفوع قيد الانتظار بلا أثر.
@@ -74,6 +103,19 @@ _TERMINAL_STATUSES = (
     RestaurantOrder.Status.CANCELLED,
 )
 _RETURN_STATUSES = (RestaurantOrder.Status.PARTIALLY_RETURNED, RestaurantOrder.Status.RETURNED)
+# الحالات النهائية: لا إنشاء عليها، ولا حذف لمستندها.
+_FINAL_STATUSES = (RestaurantOrder.Status.PAID, RestaurantOrder.Status.CANCELLED, *_RETURN_STATUSES)
+
+
+def _query_date(request, field):
+    """تاريخ من بارامترات الطلب — 400 برسالة عربية بدل 500 على تاريخ غلط."""
+    raw = request.query_params.get(field)
+    if raw in (None, ""):
+        return None
+    try:
+        return datetime.date.fromisoformat(str(raw))
+    except ValueError as exc:
+        raise ValidationError({field: "تاريخ غير صحيح (YYYY-MM-DD)."}) from exc
 
 
 def check_status_transition(old_status, new_status):
@@ -106,7 +148,7 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     """طلبات الطاولات — بيانات تشغيلية فقط، بلا قيود محاسبية.
 
     تغيير الحالة إلى PAID لا يُنشئ قيد يومية ولا يمسّ دفتر الأستاذ أو
-    الخزينة؛ الحقل is_demo في كل استجابة يعلن أن الموديول مثال.
+    الخزينة؛ الحقل is_demo في كل استجابة False — الموديول حقيقي.
 
     نطاق الفرع كما في الرحلات: القائمة تُصفّى بالفرع النشط، والإنشاء
     يُملأ بفرع المستخدم المحدود بفرع ولا يقبل فرعًا آخر. والطلب القديم
@@ -149,8 +191,11 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         # طلب يُنشأ بحالة نهائية يتخطى مسار الحالة كله (وبدون أي أثر
         # انتقال) — الإنشاء يبدأ من حالة غير نهائية.
         requested_status = serializer.validated_data.get("status", RestaurantOrder.Status.PENDING)
-        if requested_status in (RestaurantOrder.Status.PAID, RestaurantOrder.Status.CANCELLED):
-            raise ValidationError({"status": "لا يُنشأ طلب بحالة نهائية (مدفوع/ملغي) — ابدأ بقيد الانتظار."})
+        # RES-3: الحالات النهائية كلها ممنوعة عند الإنشاء — كان المرتجع
+        # (كليًا أو جزئيًا) يمرّ فيُنشأ طلب «مرتجع» بلا فاتورة ولا قيد ولا
+        # مسار استرداد، فيظهر مرتجع على بيع لم يقع.
+        if requested_status in _FINAL_STATUSES:
+            raise ValidationError({"status": "لا يُنشأ طلب بحالة نهائية (مدفوع/ملغي/مرتجع) — ابدأ بقيد الانتظار."})
         self._default_branch_for_company_wide_user(serializer)
         fill_branch(serializer, self)
         # الطلب يُقبض في خزينة فرعه وقت الدفع، فبلا فرع لا مسار للقبض.
@@ -158,7 +203,24 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             raise ValidationError({"branch": "الطلب يحتاج فرعًا — قبضه يكون في خزينة فرعه."})
         if not serializer.validated_data.get("lines") and not serializer.validated_data.get("total_amount"):
             raise ValidationError({"lines": "أضف بندًا واحدًا على الأقل (أو إجماليًا للطلب القديم بلا بنود)."})
+        # RES-6: حارس السعر والتوفر على مسار الإنشاء نفسه، لا في السيريالايزر
+        # وحده — أي مسار إنشاء آخر يمرّ من نفس الدالة.
+        from .services import RestaurantLinePriceError, assert_line_price_allowed
+
+        for row in serializer.validated_data.get("lines") or []:
+            try:
+                assert_line_price_allowed(
+                    row.get("menu_item"),
+                    row.get("unit_price") or 0,
+                    row.get("price_override_reason") or "",
+                )
+            except RestaurantLinePriceError as exc:
+                raise ValidationError({"lines": str(exc)}) from exc
         order = serializer.save(company=self.get_company())
+        details = audit_values(order, ORDER_AUDIT_FIELDS)
+        overrides = _price_override_details(order)
+        if overrides:
+            details["price_overrides"] = overrides
         log_action(
             user=self.request.user,
             company=order.company,
@@ -166,7 +228,7 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
             resource_type="restaurant_order",
             object_id=order.pk,
             label=f"طاولة {order.table_number}",
-            details=audit_values(order, ORDER_AUDIT_FIELDS),
+            details=details,
             document=order,
         )
 
@@ -182,9 +244,16 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         order = serializer.instance
         if order.status in _RETURN_STATUSES:
             raise ValidationError({"detail": "طلب عليه مرتجع — لا يُعدَّل؛ ابدأ طلبًا جديدًا."})
+        # RES-4: الطلب الملغي له قيد إلغاء (وأحيانًا قبض سابق عُكس) — تعديل
+        # بنوده أو إجماليه بعده يجعل المستند يخالف أثره في الدفاتر.
+        if order.status == RestaurantOrder.Status.CANCELLED:
+            raise ValidationError({"detail": "طلب ملغي — لا يُعدَّل؛ أنشئ طلبًا جديدًا."})
         if order.status == RestaurantOrder.Status.PAID and "lines" in requested:
             raise ValidationError({"lines": "طلب مدفوع — لا تُعدَّل بنوده بعد الدفع (مسارها مرتجع بكميات)."})
         before = audit_values(order, ORDER_AUDIT_FIELDS)
+        # لقطة بنود الخصم قبل إعادة كتابة البنود: تعديل السبب وحده لا يظهر في
+        # changes، ومقارنة اللقطتين تفصل «تغيّر فعلي» عن «حفظ بلا تغيير».
+        before_overrides = _price_override_details(order)
         check_status_transition(order.status, requested.get("status", order.status))
         # الطلب المدفوع: مبلغه هو ما دُفع فعلًا — لا يُعدَّل بعد الدفع
         # (تعديله يغيّر رقمًا دُفع من غير أي مسار عكس أو أثر).
@@ -209,7 +278,13 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         # كل تغيير يُسجَّل لا تغيير الحالة وحده: تغيير الطاولة أو المبلغ أو
         # الفرع بلا سطر تدقيق يفتح بابًا لتعديل صامت.
         changes = audit_changes(before, after)
-        if changes:
+        overrides = _price_override_details(order)
+        # سطر التدقيق للتغيير الفعلي فقط: أي PATCH على طلب فيه بند مخالف كان
+        # يكتب سطرًا بـchanges فارغة، فيتضخم السجل ويصير عدد التعديلات مقياسًا كاذبًا.
+        if changes or overrides != before_overrides:
+            details = {"changes": changes}
+            if overrides:
+                details["price_overrides"] = overrides
             log_action(
                 user=self.request.user,
                 company=order.company,
@@ -217,7 +292,7 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
                 resource_type="restaurant_order",
                 object_id=order.pk,
                 label=f"طاولة {order.table_number}",
-                details={"changes": changes},
+                details=details,
                 document=order,
             )
 
@@ -255,6 +330,24 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         )
         return Response(self.get_serializer(order).data)
 
+    @action(detail=False, methods=["get"], url_path="activity")
+    def activity(self, request):
+        """بند ٢٣٤: تقرير نشاط المطعم (يومًا بيوم) — من تاريخ الحركة في الدفتر."""
+        company = self.get_company()
+        # نطاق الفرع نفس نطاق القائمة: مستخدم مقيّد بفرع يرى فرعه وحده.
+        branch = self.get_active_branch()
+        report = restaurant_activity_report(
+            company,
+            branch=branch,
+            date_from=_query_date(request, "date_from"),
+            date_to=_query_date(request, "date_to"),
+        )
+        # تصدير بنفس نتيجة الشاشة (نفس الفلاتر ونفس نطاق الفرع) — لا مسار موازٍ.
+        from reports.exporting import export_response
+
+        exported = export_response(request, report, "restaurant-activity", company=company, branch=branch)
+        return exported if exported is not None else Response(report)
+
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
         """إلغاء طلب مدفوع: عكس القبض على نفس خزينة الفرع — سبب إلزامي."""
@@ -289,8 +382,9 @@ class RestaurantOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     def perform_destroy(self, instance):
         # طلب مدفوع حالته نهائية (كما في منع تغيير الحالة): حذفه يمحو
         # أثر عملية دُفع فيها، فلا يُسمح به.
-        if instance.status in (RestaurantOrder.Status.PAID, *_RETURN_STATUSES):
-            raise ValidationError({"detail": "لا يمكن حذف طلب مدفوع أو عليه مرتجع — حالته نهائية."})
+        # RES-4: الملغي كذلك — حذفه يمحو أثر الإلغاء (وقيد عكس قبضه إن وُجد).
+        if instance.status in _FINAL_STATUSES:
+            raise ValidationError({"detail": "لا يمكن حذف طلب مدفوع أو ملغي أو عليه مرتجع — حالته نهائية."})
         log_action(
             user=self.request.user,
             company=instance.company,

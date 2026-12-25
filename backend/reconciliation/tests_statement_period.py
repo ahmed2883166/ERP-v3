@@ -1,4 +1,4 @@
-"""بند كشف بتاريخ خارج شهر المطابقة يُرفض، والحدود تُقبل."""
+"""بند كشف خارج مدى المطابقة يُرفض، والحدود تُقبل (ب-٦: مدى متعدد الشهور)."""
 
 import calendar
 import datetime
@@ -51,14 +51,27 @@ class StatementLinePeriodTests(TestCase):
         )
 
     def test_date_before_period_is_rejected(self):
+        # ب-٦: أول مطابقة قد تغطي شهورًا سابقة بلا مطابقة (سنوية دفعة
+        # واحدة)، فالرفض لما قبل آخر مطابقة مكتملة أو في شهر له مطابقته.
+        from .services import complete_reconciliation
+
+        february = create_reconciliation(
+            company=self.company,
+            treasury_account=self.bank,
+            year=2026,
+            month=2,
+            statement_balance=Decimal("0"),
+            created_by=self.user,
+        )
+        complete_reconciliation(february, user=self.user)
         with self.assertRaises(ValueError) as ctx:
             self._add(self.start - datetime.timedelta(days=1))
-        self.assertIn("خارج فترة المطابقة", str(ctx.exception))
+        self.assertIn("خارج مدى المطابقة", str(ctx.exception))
 
     def test_date_after_period_is_rejected(self):
         with self.assertRaises(ValueError) as ctx:
             self._add(self.end + datetime.timedelta(days=1))
-        self.assertIn("خارج فترة المطابقة", str(ctx.exception))
+        self.assertIn("خارج مدى المطابقة", str(ctx.exception))
 
     def test_boundary_dates_are_accepted(self):
         first = self._add(self.start)

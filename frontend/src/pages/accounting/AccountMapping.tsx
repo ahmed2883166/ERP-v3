@@ -18,6 +18,13 @@ export type AccountSettings = {
   default_payment_terms_days?: number;
   /** أقصى خصم بند بيع بلا اعتماد (%) — ما فوقه يحتاج صلاحية الاعتماد. */
   max_line_discount_pct?: string | number;
+  /** حد اعتماد صرف النقل — صرف/شطب بهذا المبلغ أو أكثر يحتاج اعتمادًا معتمدًا. */
+  logistics_payout_approval_threshold?: string | number;
+  /** مخصص الإجازات: حساب الالتزام وحساب المصروف التقديري — مربوطان لا مُنشآن. */
+  leave_provision_account?: number | null;
+  leave_provision_expense_account?: number | null;
+  /** عجز العهدة المحمَّل على الموظف — ذمة مدينة، لا يُنشأ حسابها تلقائيًا. */
+  shortage_receivable_account?: number | null;
 };
 
 /** الربطات التي تعتمدها عمليات النقل — الحساب يأتي من الدليل لا من الكود. */
@@ -28,6 +35,10 @@ const LINK_FIELDS: { key: keyof AccountSettings & string; label: string; kind: s
   { key: "owner_payable_account", label: "مستحق صاحب العربية", kind: "liability" },
   { key: "accrued_expense_account", label: "المصروفات المستحقة", kind: "liability" },
   { key: "trip_expense_account", label: "مصروفات الرحلات", kind: "expense" },
+  // مخصص الإجازات وعجز العهدة: تُربط من هنا، والنظام لا ينشئها في الشجرة.
+  { key: "leave_provision_account", label: "مخصص الإجازات (الالتزام)", kind: "liability" },
+  { key: "leave_provision_expense_account", label: "مصروف مخصص الإجازات", kind: "expense" },
+  { key: "shortage_receivable_account", label: "عجز العهدة المحمَّل على الموظف", kind: "asset" },
 ];
 
 /** ربط الحسابات المحاسبية — إعداد مستقل بدل أن يزاحم دليل الحسابات. */
@@ -47,8 +58,10 @@ export default function AccountMappingPage() {
   const [links, setLinks] = useState<Record<string, string>>({});
   const [termsDays, setTermsDays] = useState<string | null>(null);
   const [discountLimit, setDiscountLimit] = useState<string | null>(null);
+  const [payoutThreshold, setPayoutThreshold] = useState<string | null>(null);
   const [saved, setSaved] = useState("");
   const [saveError, setSaveError] = useState("");
+  const missingLinks = LINK_FIELDS.filter((field) => !settings.data?.[field.key as keyof AccountSettings]);
   const linkValue = (key: string) =>
     links[key] ?? String(settings.data?.[key as keyof AccountSettings] ?? "");
   // ربط الحسابات إعداد على مستوى الشركة كلها: الخادم يطلبه بـaccounting:edit
@@ -66,6 +79,7 @@ export default function AccountMappingPage() {
       }
       if (termsDays !== null) body.default_payment_terms_days = Number(termsDays);
       if (discountLimit !== null) body.max_line_discount_pct = Number(discountLimit);
+      if (payoutThreshold !== null) body.logistics_payout_approval_threshold = Number(payoutThreshold);
       await apiPatch("/accounting/account-settings/", body);
       settings.setData(
         await apiGet<AccountSettings>(`/accounting/account-settings/?company=${companyId}`),
@@ -73,6 +87,7 @@ export default function AccountMappingPage() {
       setLinks({});
       setTermsDays(null);
       setDiscountLimit(null);
+      setPayoutThreshold(null);
       setSaved("تم حفظ الربط");
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : "تعذّر حفظ الربط");
@@ -81,13 +96,20 @@ export default function AccountMappingPage() {
 
   return (
     <div>
-      <PageHeader title="ربط الحسابات المحاسبية" subtitle="حسابات عمليات النقل والذمم غير المفوترة" />
+      <PageHeader title="ربط الحسابات المحاسبية" subtitle="حسابات العمليات: النقل، الذمم غير المفوترة، مخصص الإجازات، عجز العهدة" />
       <div style={{ marginBottom: "0.75rem" }}>
         <Link className="btn btn-outline-secondary" to="/accounting/accounts">
           ← رجوع إلى دليل الحسابات
         </Link>
       </div>
       <Card>
+        {settings.data && missingLinks.length > 0 ? (
+          <div className="alert alert-warning" role="alert">
+            <strong>حسابات غير مربوطة:</strong> {missingLinks.map((field) => field.label).join("، ")} —
+            العمليات التي تحتاجها تُرفض برسالة تسمّي الحساب الناقص، ولا يُنشئ النظام حسابًا تلقائيًا.
+            اربطها هنا قبل بدء الشغل عليها.
+          </div>
+        ) : null}
         <p className="muted">
           عمليات النقل تعترف بالإيراد عند التسليم: اربط حساب الإيراد غير المفوتر وحساب الذمم غير
           المفوترة وحساب تكلفة النقل. بدون الربط يرفض النظام تسليم البوليصة برسالة تسمّي الحساب
@@ -159,6 +181,25 @@ export default function AccountMappingPage() {
               />
               <small className="muted">
                 حتى هذه النسبة يقبل الخادم خصم البند بصلاحية الإنشاء؛ ما فوقها يحتاج اعتمادًا.
+              </small>
+            </div>
+            <div className="col-md-4">
+              <label className="form-label" htmlFor="payout-approval-threshold">
+                حد اعتماد صرف النقل
+              </label>
+              <input
+                id="payout-approval-threshold"
+                type="number"
+                min="0"
+                step="0.01"
+                className="form-control"
+                disabled={!canEditSettings}
+                value={payoutThreshold ?? String(settings.data?.logistics_payout_approval_threshold ?? "50000")}
+                onChange={(e) => setPayoutThreshold(e.target.value)}
+                title="تسوية مطالبة (شطب فرق أو صرف من الخزينة) بهذا المبلغ أو أكثر تحتاج طلب اعتماد مالي معتمدًا قبل الترحيل."
+              />
+              <small className="muted">
+                شطب فرق التسوية وصرف التسوية من الخزينة بهذا المبلغ أو أكثر يحتاج اعتمادًا ثانيًا. صفر = البوابة مطفية.
               </small>
             </div>
             <div className="col-12">

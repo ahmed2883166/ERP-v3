@@ -16,7 +16,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from backup.models import BackupRun, BackupSchedule
-from backup.services import run_scheduled_backup, scheduler_status
+from backup.services import run_scheduled_backups_batch, scheduler_status, sweep_backup_orphans
 
 
 class Command(BaseCommand):
@@ -55,14 +55,18 @@ class Command(BaseCommand):
             self._check()
             return
         now = timezone.now()
+        # كنس بقايا العمليات المقطوعة أولًا: تشغيل RUNNING من انقطاع سابق
+        # كان يبقى للأبد، ومجلد نص صريح يتيم يبقى نسخة غير مشفرة على القرص.
+        swept = sweep_backup_orphans(now=now)
+        if swept["runs"] or swept["plain_dirs"]:
+            self.stdout.write(f"كُنس يتامى: {swept['runs']} تشغيل معلّق، {swept['plain_dirs']} مجلد نص صريح.")
         schedules = BackupSchedule.objects.filter(is_active=True).select_related("company")
         due = [s for s in schedules if s.is_due(now)]
         if not due:
             self.stdout.write("لا توجد جداول مستحقة.")
             return
-        ok = failed = skipped = 0
-        for schedule in due:
-            run = run_scheduled_backup(schedule)
+        ok = failed = skipped = partial = 0
+        for schedule, run in zip(due, run_scheduled_backups_batch(due)):
             if run.status == BackupRun.STATUS_SKIPPED:
                 skipped += 1
                 self.stdout.write(f"SKIPPED: {schedule.company} — تشغيل آخر للجدول نفسه جارٍ الآن.")
@@ -71,6 +75,22 @@ class Command(BaseCommand):
                 self.stdout.write(
                     self.style.SUCCESS(f"OK: {schedule.company} — {run.filename} ({run.size_bytes} بايت)")
                 )
+            elif run.status == BackupRun.STATUS_PARTIAL:
+                # الأساسية ناجحة والثانية فشلت: تُعاد الثانية وحدها،
+                # والخروج غير صفري حتى يظهر الأمر في cron/Task Scheduler.
+                partial += 1
+                retry_at = run.secondary_retry_at
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"PARTIAL: {schedule.company} — {run.filename} (الأساسية ناجحة) — الثانية فشلت: "
+                        f"{run.secondary_error}"
+                        + (
+                            f" — إعادة محاولة الثانية {timezone.localtime(retry_at):%Y-%m-%d %H:%M}"
+                            if retry_at
+                            else " — توقفت المحاولات، راجع الوجهة الثانية"
+                        )
+                    )
+                )
             else:
                 failed += 1
                 self.stdout.write(
@@ -78,6 +98,12 @@ class Command(BaseCommand):
                         f"FAILED: {schedule.company} — {run.error} (محاولات {run.attempts}، إعادة بعد ساعة)"
                     )
                 )
-        self.stdout.write(f"انتهى: {ok} ناجحة، {failed} فاشلة، {skipped} متخطاة من {len(due)} جدولًا.")
+        self.stdout.write(
+            f"انتهى: {ok} ناجحة، {partial} جزئية (الثانية فشلت)، {failed} فاشلة، {skipped} متخطاة من {len(due)} جدولًا."
+        )
         if failed:
             raise CommandError(f"فشلت {failed} نسخة مجدولة — راجع صفحة النسخ الاحتياطي والتنبيهات.")
+        if partial:
+            raise CommandError(
+                f"{partial} نسخة جزئية: الأساسية ناجحة والنسخة الثانية فشلت — راجع الوجهة الثانية والتنبيهات."
+            )

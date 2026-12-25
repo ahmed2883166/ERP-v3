@@ -36,6 +36,7 @@ RATE = {"max_digits": 18, "decimal_places": 6}
 
 CENT = Decimal("0.01")
 UNIT4 = Decimal("0.0001")
+QTY_STEP = Decimal("0.001")
 
 
 def money(value) -> Decimal:
@@ -83,6 +84,16 @@ class Shipment(NumberedDocumentMixin, models.Model):
         verbose_name="المورّد",
         related_name="trade_shipments",
     )
+    # عميل التصدير (بند ٣٥): شحنة التصدير تبيع لعميل خارجي، فذمتها في
+    # 1100 وأعمار العملاء لا في ذمة مورّد. شحنة الاستيراد لا عميل لها.
+    customer = models.ForeignKey(
+        "partners.Customer",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عميل التصدير",
+        related_name="trade_shipments",
+    )
     reference = models.CharField("مرجع الشحنة", max_length=120, blank=True)
     origin_country = models.CharField("بلد المنشأ", max_length=80, blank=True)
     arrival_port = models.CharField("ميناء الوصول", max_length=80, blank=True)
@@ -116,6 +127,9 @@ class Shipment(NumberedDocumentMixin, models.Model):
     notes = models.TextField("ملاحظات", blank=True)
     # أثر الاستلام: لا استلام ثانٍ لشحنة استُلمت، والقيد يُعكس لا يُعاد.
     received_at = models.DateTimeField("تاريخ الاستلام", null=True, blank=True)
+    # قيود الاستلام المرحّلة، واحد لكل استلام (بند ٣٨): الشحنة قد تُستلم على
+    # دفعات فيكون لها أكثر من قيد استلام — وعكس الاستلام يعكسها كلها.
+    receipt_entry_ids = models.JSONField("قيود الاستلام", default=list, blank=True)
     received_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -131,6 +145,27 @@ class Shipment(NumberedDocumentMixin, models.Model):
         blank=True,
         verbose_name="قيد الاستلام",
         related_name="trade_shipment",
+    )
+    # ---- مسار التصدير (بند ٣٥) ----
+    # التسليم/الصرف هو اللحظة التي تخرج فيها البضاعة من مخزننا إلى العميل
+    # الخارجي: حركة مخزون حقيقية بتكلفتها الفعلية (لا بالتكلفة الواقعة
+    # المحسوبة للاستيراد)، وقيد تكلفة مبيعات، واستحقاق تكاليف التصدير.
+    delivered_at = models.DateTimeField("تاريخ التسليم/الصرف", null=True, blank=True)
+    delivered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="سلّمها",
+        related_name="delivered_trade_shipments",
+    )
+    delivery_journal_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد التسليم",
+        related_name="trade_shipment_delivery",
     )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -168,6 +203,12 @@ class Shipment(NumberedDocumentMixin, models.Model):
             raise ValidationError({"branch": "الفرع يجب أن يتبع نفس الشركة."})
         if self.supplier_id and self.supplier.company_id != self.company_id:
             raise ValidationError({"supplier": "المورّد يجب أن يتبع نفس الشركة."})
+        if self.customer_id and self.customer.company_id != self.company_id:
+            raise ValidationError({"customer": "عميل التصدير يجب أن يتبع نفس الشركة."})
+        if self.direction == self.Direction.EXPORT and self.customer_id is None:
+            raise ValidationError({"customer": "شحنة التصدير تحتاج عميل تصدير — الذمة تُفتح على العميل."})
+        if self.direction == self.Direction.IMPORT and self.customer_id is not None:
+            raise ValidationError({"customer": "شحنة الاستيراد بلا عميل تصدير — الذمة على المورّد."})
         if self.warehouse_id:
             if self.warehouse.company_id != self.company_id:
                 raise ValidationError({"warehouse": "المخزن يجب أن يتبع نفس الشركة."})
@@ -175,6 +216,14 @@ class Shipment(NumberedDocumentMixin, models.Model):
                 raise ValidationError({"warehouse": "المخزن يجب أن يكون في فرع الشحنة."})
         if self.exchange_rate is not None and self.exchange_rate <= 0:
             raise ValidationError({"exchange_rate": "سعر الصرف يجب أن يكون أكبر من صفر."})
+
+    # ---- أساس التكلفة المرحّلة آخر مرة (M-043) ----
+    # المبالغ تحت محسوبة من البنود، فلو تغيّر بند بعد الاستلام بيتغيّر الرقم
+    # بلا قيد. الأعمدة دي بتحفظ اللي **اترحّل فعلًا**، والفرق بينه وبين
+    # الحالي هو اللي بيترحّل قيد تعديل قيمة — لا الرقم كله مرة تانية.
+    posted_goods_value = models.DecimalField("قيمة البضاعة المرحّلة", **MONEY, default=Decimal("0"))
+    posted_costs_total = models.DecimalField("بنود التكلفة المرحّلة", **MONEY, default=Decimal("0"))
+    posted_customs_duty = models.DecimalField("الرسم الجمركي المرحّل", **MONEY, default=Decimal("0"))
 
     # ---- مبالغ الشحنة (محسوبة، لا مخزَّنة: لا رقم قديم يخالف بنوده) ----
 
@@ -222,6 +271,29 @@ class ShipmentLine(models.Model):
     allocated_cost = models.DecimalField("التكلفة الموزعة", **MONEY, default=Decimal("0"))
     landed_unit_cost = models.DecimalField("تكلفة الوحدة الواقعة", **UNIT_COST, default=Decimal("0"))
     landed_total = models.DecimalField("إجمالي تكلفة البند", **MONEY, default=Decimal("0"))
+    # التكلفة الواقعة المرحّلة للبند وقت الاستلام/آخر تعديل قيمة (M-043):
+    # الفرق عنها هو ما يُرحَّل، ويُقسَّم بين المخزون وتكلفة المبيعات بنسبة
+    # الكمية المباعة من البند.
+    posted_landed_total = models.DecimalField("التكلفة الواقعة المرحّلة", **MONEY, default=Decimal("0"))
+    # بيانات التشغيلة: تُدخل على البند للأصناف المتتبعة بالتشغيلة فيتولّد
+    # رصيد التشغيلة عند الاستلام. قبلها كان الاستلام يُرفض كله لوجود صنف
+    # متتبّع، لأن البند لا يحمل رقم تشغيلة ولا تاريخ صلاحية.
+    # أرقام السيريال لبند الصنف المتتبع بالسيريال (بند ٣٧): بلا هذا الحقل
+    # كان استلام شحنة فيها صنف متتبّع بالسيريال مرفوضًا دائمًا («استلمها
+    # بإذن استلام يحمل السيريالات») — أي أن الشحنة لا تُستلم أبدًا.
+    serial_numbers = models.JSONField("أرقام السيريال", default=list, blank=True)
+    # المستلَم فعلًا من البند (بند ٣٨): الشحنة تُستلم على دفعات — 40 من 100
+    # ثم الباقي — وكل استلام يقيّد نصيبه من البضاعة والتكاليف. قبل هذا
+    # الحقل كان طلب الاستلام الجزئي يُتجاهل صامتًا وتُستلم الكمية كاملة.
+    received_quantity = models.DecimalField("المستلَم", **QTY, default=Decimal("0"))
+    # كمية وقيمة ما خرج فعلًا من هذا البند بتسليم التصدير: التكلفة الفعلية
+    # من طبقات المخزون (لا التكلفة الواقعة المحسوبة للاستيراد)، وهي أساس
+    # ربحية شحنة التصدير وتكلفة مبيعاتها.
+    delivered_quantity = models.DecimalField("الكمية المسلَّمة (تصدير)", **QTY, default=Decimal("0"))
+    delivered_cost_total = models.DecimalField("تكلفة المسلَّم الفعلية", **MONEY, default=Decimal("0"))
+    batch_number = models.CharField("رقم التشغيلة", max_length=64, blank=True)
+    production_date = models.DateField("تاريخ الإنتاج", null=True, blank=True)
+    expiry_date = models.DateField("تاريخ الصلاحية", null=True, blank=True)
 
     class Meta:
         verbose_name = "بند شحنة"
@@ -240,6 +312,15 @@ class ShipmentLine(models.Model):
             raise ValidationError({"quantity": "كمية البند يجب أن تكون أكبر من صفر."})
         if self.unit_price is not None and self.unit_price < 0:
             raise ValidationError({"unit_price": "سعر الوحدة لا يكون سالبًا."})
+        # صلاحية قبل الإنتاج تاريخ مستحيل: تشغيلة تنتهي قبل أن تُنتج كانت
+        # تمرّ إلى الأرصدة وتقارير الصلاحية بلا اعتراض.
+        if self.production_date and self.expiry_date and self.production_date > self.expiry_date:
+            raise ValidationError({"expiry_date": "تاريخ الصلاحية لا يكون قبل تاريخ الإنتاج."})
+
+    @property
+    def is_batch_tracked(self) -> bool:
+        """البند لصنف متتبّع بالتشغيلة (يحتاج رقم تشغيلة وتاريخ صلاحية)."""
+        return bool(self.product_id) and self.product.tracking_mode == "BATCH"
 
     def recalculate(self, *, save=True):
         """قيمة البند بالعملة الأجنبية وبالجنيه بسعر صرف الشحنة."""
@@ -250,13 +331,105 @@ class ShipmentLine(models.Model):
             self.save(update_fields=["line_total_fc", "line_total_egp"])
         return self.line_total_egp
 
+    # فاتورة بيع ملغاة/مرفوضة/معكوسة لم تُخرج بضاعة ولا تُنقص المخزون، فلا
+    # تحجز كمية: بقاؤها محسوبة «مباعًا» كان يقفل كمية الشحنة للأبد — شحنة
+    # ١٠٠ وفاتورة ٤٠ أُلغيت تبقى «٦٠ متبقيًا» بلا طريق لإصدار فاتورة للـ٤٠.
+    # الحالات من ``retail.SalesInvoice.Status`` ومسجّلة كنصوص لتفادي دورة
+    # استيراد بين الموديولين.
+    DEAD_SALE_INVOICE_STATUSES = ("CANCELLED", "REJECTED", "REVERSED")
+    POSTED_SALE_INVOICE_STATUS = "POSTED"
+
+    def _live_sales(self):
+        """سطور بيع فواتيرها حيّة (غير ملغاة/مرفوضة/معكوسة)."""
+        return [
+            sale
+            for sale in self.sales.select_related("sale__invoice")
+            if sale.sale.invoice.status not in self.DEAD_SALE_INVOICE_STATUSES
+        ]
+
     @property
     def sold_quantity(self) -> Decimal:
-        return sum((sale.quantity for sale in self.sales.all()), Decimal("0"))
+        """المباع فعلًا: فواتير مرحّلة فقط (المسودة محجوزة لا مباعة)."""
+        return sum(
+            (
+                sale.quantity
+                for sale in self._live_sales()
+                if sale.sale.invoice.status == self.POSTED_SALE_INVOICE_STATUS
+            ),
+            Decimal("0"),
+        )
+
+    @property
+    def reserved_quantity(self) -> Decimal:
+        """كمية محجوزة بفاتورة حيّة لم تُرحّل بعد (مسودة/بانتظار الاعتماد/معتمدة)."""
+        return sum(
+            (
+                sale.quantity
+                for sale in self._live_sales()
+                if sale.sale.invoice.status != self.POSTED_SALE_INVOICE_STATUS
+            ),
+            Decimal("0"),
+        )
+
+    @property
+    def returned_quantity(self) -> Decimal:
+        """كميات المرتجعات المرحّلة على فواتير هذا البند — موزَّعة نسبيًا.
+
+        المرتجع يُسجَّل على الفاتورة لا على بند الشحنة، والصنف الواحد قد يكون
+        على أكثر من بند شحنة دُمجت بنودها في سطر فاتورة واحد. لذلك يُوزَّع كل
+        مرتجع على بنود الشحنة بنسبة الكمية المباعة من كل بند: مرتجع ١٠ على
+        بندين بيع منهما ٣٠ و٢٠ يعطي ٦ و٤ — لا ١٠ لكل بند (تحرير مرتين).
+        والباقي من التقريب على آخر بند، فيساوي مجموع الأنصبة المرتجعَ بالضبط.
+        """
+        from accounting.services import journal_entry_is_effective
+        from retail.models import SalesReturn
+
+        total = Decimal("0")
+        for sale in self._live_sales():
+            invoice = sale.sale.invoice
+            if invoice.status != self.POSTED_SALE_INVOICE_STATUS:
+                continue
+            siblings = list(
+                ShipmentSaleLine.objects.filter(sale_id=sale.sale_id, shipment_line__product_id=self.product_id)
+                .order_by("shipment_line_id")
+                .values_list("shipment_line_id", "quantity")
+            )
+            sold_total = sum((quantity for _line_id, quantity in siblings), Decimal("0"))
+            if sold_total <= 0:
+                continue
+            returned = sum(
+                (
+                    line.quantity
+                    for ret in invoice.returns.all()
+                    if ret.status == SalesReturn.Status.POSTED and journal_entry_is_effective(ret.journal_entry)
+                    for line in ret.lines.all()
+                    if line.product_id == self.product_id
+                ),
+                Decimal("0"),
+            )
+            if returned <= 0:
+                continue
+            remaining = returned
+            for index, (line_id, quantity) in enumerate(siblings):
+                share = (
+                    (returned * quantity / sold_total).quantize(QTY_STEP, rounding=ROUND_HALF_UP)
+                    if index < len(siblings) - 1
+                    else remaining
+                )
+                remaining -= share
+                if line_id == self.pk:
+                    # نصيب البند لا يزيد عن كميته المباعة في هذا البيع.
+                    total += min(share, sale.quantity)
+        return total
 
     @property
     def remaining_quantity(self) -> Decimal:
-        return self.quantity - self.sold_quantity
+        """المتاح لفاتورة جديدة: الكمية − (المباع − المرتجع) − المحجوز.
+
+        المرتجع المرحّل يعيد الكمية للشحنة، فبلا خصمه تبقى الكمية المرتجعة
+        محجوزة للأبد: فاتورة ٥٠ من شحنة ١٠٠ ومرتجع ١٠ تبقى «٥٠ متبقيًا».
+        """
+        return self.quantity - (self.sold_quantity - self.returned_quantity) - self.reserved_quantity
 
     def __str__(self):
         return f"{self.product_id and self.product.name} × {self.quantity}"
@@ -343,6 +516,39 @@ class LetterOfCredit(models.Model):
     expiry_date = models.DateField("تاريخ الانتهاء", null=True, blank=True)
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     notes = models.TextField("ملاحظات", blank=True)
+    # ---- الهامش والبنك (بند ٣٦) ----
+    # فتح الاعتماد ينقل نقدًا حقيقيًا من البنك إلى حساب الهامش، والتصفية
+    # تقفل الهامش على المورد/البنك. الحسابان من ربط الحسابات في إعدادات
+    # الشركة (هامش الاعتماد) ومن الخزينة (البنك) — لا كود محفور.
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب البنك",
+        related_name="letters_of_credit",
+    )
+    margin_amount = models.DecimalField("الهامش المحجوز (بالجنيه)", **MONEY, default=Decimal("0"))
+    margin_used = models.DecimalField("الهامش المستخدم", **MONEY, default=Decimal("0"))
+    opened_at = models.DateTimeField("تاريخ الفتح الفعلي", null=True, blank=True)
+    open_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد فتح الاعتماد (الهامش)",
+        related_name="trade_lc_opened",
+    )
+    settled_at = models.DateTimeField("تاريخ التصفية", null=True, blank=True)
+    closed_at = models.DateTimeField("تاريخ الإلغاء/الإقفال", null=True, blank=True)
+    close_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد رد الهامش",
+        related_name="trade_lc_closed",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -379,6 +585,13 @@ class LetterOfCredit(models.Model):
             raise ValidationError({"shipment": "الشحنة يجب أن تتبع نفس الشركة."})
         if not (self.number or "").strip():
             raise ValidationError({"number": "رقم الاعتماد مطلوب."})
+        if self.treasury_account_id and self.treasury_account.company_id != self.company_id:
+            raise ValidationError({"treasury_account": "حساب البنك يجب أن يتبع نفس الشركة."})
+
+    @property
+    def margin_balance(self) -> Decimal:
+        """الهامش المتبقي القابل للاستخدام في التصفية."""
+        return money((self.margin_amount or 0) - (self.margin_used or 0))
 
     def __str__(self):
         return f"{self.number} — {self.bank_name}"
@@ -388,8 +601,8 @@ class CustomsDeclaration(models.Model):
     """بيان جمركي لشحنة: الرسم المستحق والمدفوع وضريبة الاستيراد.
 
     يُنشأ قبل الاستلام: الرسم المستحق يُرسمل داخل تكلفة الشحنة،
-    والضريبة تُقيَّد مدينة على حساب الضريبة، والفرق بين المستحق
-    والمدفوع على حساب فروقات التسوية الضريبية.
+    والضريبة تُقيَّد مدينة على حساب الضريبة، والمدفوع فعلًا يُقيَّد
+    نقدًا (رسم + ضريبة)، والباقي غير المدفوع فقط يبقى التزامًا.
     """
 
     class Status(models.TextChoices):
@@ -407,6 +620,16 @@ class CustomsDeclaration(models.Model):
     vat_amount = models.DecimalField("ضريبة القيمة المضافة على الاستيراد", **MONEY, default=Decimal("0"))
     paid_duty = models.DecimalField("الرسم المدفوع", **MONEY, default=Decimal("0"))
     paid_vat = models.DecimalField("الضريبة المدفوعة", **MONEY, default=Decimal("0"))
+    # الحساب الذي سُدد منه البيان فعلًا (صندوق أو بنك). إلزامي عند الترحيل
+    # إن كان هناك مدفوع: المدفوع نقدًا لا يُقيَّد على حساب مخمَّن.
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حساب السداد",
+        related_name="customs_declarations",
+    )
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     journal_entry = models.OneToOneField(
         "accounting.JournalEntry",
@@ -458,6 +681,16 @@ class ShipmentSale(models.Model):
         verbose_name="فاتورة البيع",
         related_name="trade_sale",
     )
+    # مخزن الشحنة: الفاتورة تُصرف من نفس المخزن الذي استُلمت فيه، وإلا صُرفت
+    # من المخزون العام (بلا مخزن) واختلف رصيد المخزن عن أصل الشحنة.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الشحنة",
+        related_name="trade_sales",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -498,3 +731,198 @@ class ShipmentSaleLine(models.Model):
 
     def __str__(self):
         return f"{self.shipment_line_id} × {self.quantity}"
+
+
+class ShipmentSupplierPayment(models.Model):
+    """سداد لمورّد أجنبي على شحنة استيراد — بفرق عملة محقق.
+
+    الاستلام يقيّد الذمة (2000) بقيمة البضاعة بسعر صرف الشحنة. السداد يقع
+    بسعر يومه، والفرق بين السعرين فرق عملة محقق (5710 خسارة / 4710 ربح) في
+    قيد السداد نفسه — لا يُدفن في المخزون ولا يُترك في الذمة.
+    """
+
+    shipment = models.ForeignKey(
+        Shipment,
+        on_delete=models.PROTECT,
+        verbose_name="الشحنة",
+        related_name="supplier_payments",
+    )
+    amount_fc = models.DecimalField("المبلغ بالعملة الأجنبية", **MONEY)
+    rate = models.DecimalField("سعر الصرف عند السداد", **RATE)
+    amount_base = models.DecimalField("المبلغ المدفوع بالعملة المحلية", **MONEY)
+    # لقطة القيمة الدفترية للجزء المسدد وقت السداد (FT-2): الذمة قد
+    # تكون أُعيد تقييمها بسعر إقفال قبل السداد، فيُقفل السداد قيمتها
+    # الدفترية لا قيمتها بسعر الشحنة، ونصيبها من فرق إعادة التقييم
+    # (carrying_settled − settled_base_original) يخرج معها ويُنقل من
+    # غير المحقق (5720/4720) إلى المحقق (5710/4710). فارغة للسدادات
+    # القديمة قبل إعادة تقييم الشحنات — نصيبها صفر كما كان.
+    carrying_settled = models.DecimalField("القيمة الدفترية المسددة", **MONEY, null=True, blank=True)
+    settled_base_original = models.DecimalField("نصيب السداد من الذمة الأصلية", **MONEY, null=True, blank=True)
+    # السداد قد يقع عبر اعتماد مستندي: الربط يجعل تصفية الاعتماد مستندًا
+    # واحدًا (هامش + بنك) لا سدادين متوازيين.
+    letter_of_credit = models.ForeignKey(
+        LetterOfCredit,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الاعتماد المستندي",
+        related_name="supplier_payments",
+    )
+    payment_date = models.DateField("تاريخ السداد")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب السداد",
+        related_name="trade_supplier_payments",
+    )
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="trade_supplier_payments",
+    )
+    # مقدمة/شيك مورّد صُرف على الحساب (SupplierPayment بلا تخصيص فواتير)
+    # ثم يُحتسب سدادًا لشحنة: القيد موجود أصلًا في دفعة المورّد، فهذا
+    # السطر يربطها بالشحنة **بلا قيد جديد** ويُنقص متبقيها. بلا الربط
+    # كانت المقدمة تُقفل 2000 في الدفتر ويبقى متبقي الشحنة كاملًا،
+    # فيُقبل سداد ثانٍ = سداد مزدوج فعلي (بند ١ حرج في تقرير الخارجي).
+    supplier_payment = models.OneToOneField(
+        "purchasing.SupplierPayment",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="دفعة المورّد المطبَّقة",
+        related_name="applied_shipment_settlement",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        "core.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="trade_supplier_payments",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "سداد مورد أجنبي"
+        verbose_name_plural = "سداد الموردين الأجانب"
+        ordering = ["-payment_date", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount_fc__gt=0), name="ck_trade_supplier_payment_amount_positive"),
+            models.CheckConstraint(condition=Q(rate__gt=0), name="ck_trade_supplier_payment_rate_positive"),
+        ]
+
+    def __str__(self):
+        return f"{self.shipment_id} — {self.amount_fc}"
+
+
+class AccruedCostSettlement(NumberedDocumentMixin, models.Model):
+    """مستند سداد مستحقات التكاليف (2120) من خزينة حقيقية — بند ٤٠.
+
+    استلام الشحنة يقيّد بنود التكلفة (شحن/تأمين/رسوم/نقل داخلي) دائنًا على
+    حساب المصروفات المستحقة 2120، ثم كان الرصيد يبقى بلا أي مستند يقفله:
+    لا صرف نقدي ولا إثبات سداد للمخلص أو شركة الشحن. هذا المستند يقفل
+    الجزء المسدَّد فعلًا عبر حركة خزينة حقيقية، مربوطًا بالشحنة و/أو
+    البيان الجمركي و/أو شركة الشحن (المورّد) التي تُسدَّد.
+    """
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="trade_accrued_settlements"
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="trade_accrued_settlements",
+    )
+    number = models.CharField("رقم المستند", max_length=32, blank=True, default="")
+    settlement_date = models.DateField("تاريخ السداد")
+    amount = models.DecimalField("المبلغ المسدَّد", **MONEY, default=Decimal("0"))
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب السداد",
+        related_name="trade_accrued_settlements",
+    )
+    shipment = models.ForeignKey(
+        Shipment,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الشحنة",
+        related_name="accrued_settlements",
+    )
+    customs_declaration = models.ForeignKey(
+        CustomsDeclaration,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="البيان الجمركي",
+        related_name="accrued_settlements",
+    )
+    supplier = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="شركة الشحن/المورّد المسدَّد له",
+        related_name="trade_accrued_settlements",
+    )
+    cost_kind = models.CharField(
+        "نوع التكلفة المسدَّدة",
+        max_length=12,
+        choices=ShipmentCost.Kind.choices,
+        blank=True,
+        default="",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="trade_accrued_settlements",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="created_trade_accrued_settlements",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "سداد مستحقات تكاليف شحنة"
+        verbose_name_plural = "سداد مستحقات تكاليف الشحنات"
+        ordering = ["-settlement_date", "-pk"]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="ck_trade_accrued_settlement_amount_positive"),
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~Q(number=""),
+                name="uq_trade_accrued_settlement_company_number",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.branch_id and self.branch.company_id != self.company_id:
+            raise ValidationError({"branch": "الفرع يجب أن يتبع نفس الشركة."})
+        if self.shipment_id and self.shipment.company_id != self.company_id:
+            raise ValidationError({"shipment": "الشحنة يجب أن تتبع نفس الشركة."})
+        if self.customs_declaration_id and self.customs_declaration.shipment.company_id != self.company_id:
+            raise ValidationError({"customs_declaration": "البيان الجمركي يجب أن يتبع نفس الشركة."})
+        if self.supplier_id and self.supplier.company_id != self.company_id:
+            raise ValidationError({"supplier": "المورّد يجب أن يتبع نفس الشركة."})
+
+    def __str__(self):
+        return f"سداد تكاليف {self.display_number} — {self.amount}"

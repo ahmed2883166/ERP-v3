@@ -11,7 +11,7 @@ from pathlib import Path
 from django.conf import settings
 from django.test import SimpleTestCase
 
-from permissions.services import PER_MODULE_ACTIONS
+from permissions.services import ADMIN_ONLY_GRANTS, PER_MODULE_ACTIONS
 
 BACKEND = Path(settings.BASE_DIR)
 FRONTEND = BACKEND.parent / "frontend" / "src"
@@ -70,5 +70,12 @@ class SeededPermissionIsLiveTests(SimpleTestCase):
             self.assertEqual(action, "view")
             self.assertIn(f"{module}", frontend, f"لا أثر للموديول {module} في الواجهة")
 
-    def test_modules_manage_is_not_seeded(self):
-        self.assertNotIn("manage", PER_MODULE_ACTIONS.get("modules", []))
+    def test_modules_manage_is_seeded_and_admin_only(self):
+        """٢٣ ديسمبر: `modules:manage` صارت مطلوبة فعلًا بمسارات التفعيل.
+
+        كانت مرفوضة قبل كده لأن مفيش مسار بيفحصها فكانت صلاحية ميتة؛
+        المسارات التلاتة بقت تحرسها (modules/views.py)، فهي حيّة الآن
+        ومقصورة على المدير العام زي باقي الصلاحيات الحساسة.
+        """
+        self.assertIn("manage", PER_MODULE_ACTIONS.get("modules", []))
+        self.assertIn("modules:manage", ADMIN_ONLY_GRANTS)

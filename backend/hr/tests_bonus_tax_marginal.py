@@ -28,6 +28,10 @@ class BonusTaxTests(HrTestBase):
             method=PayrollComponent.Method.MANUAL,
             affects_taxable_base=taxable,
             affects_insurance_base=insurance_flag,
+            # الإعفاء من ضريبة المرتبات يحتاج سندًا مكتوبًا (م ٩ ق ٩١/٢٠٠٥،
+            # وم ١٣ هي الاستثناء) — التست بيقيس أثر الإعفاء على الضريبة،
+            # والسند شرط لحفظ البند أصلًا.
+            tax_exemption_reference="" if taxable else "م ١٣ — مكافأة استثنائية بسند مجلس إدارة",
         )
 
     def _bonus_run(self, component, employee, amount, title="دورة مكافآت"):

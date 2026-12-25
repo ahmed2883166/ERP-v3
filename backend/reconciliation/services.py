@@ -21,11 +21,17 @@ import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import effective_journal_lines
+from accounting.services import (
+    effective_journal_lines,
+    first_open_entry_date,
+    get_or_create_account,
+    journal_reversal_flips,
+    linked_account,
+)
 from audit.services import log_action
 from treasury.models import TreasuryAccount
 
@@ -50,6 +56,102 @@ def period_bounds(year, month):
 
 def _signed_amount(row):
     return (row["debit"] or ZERO) - (row["credit"] or ZERO)
+
+
+def _post_dated_interim_entry_ids(company, treasury_account):
+    """قيدا إصدار الشيك المؤجل على هذا الحساب (بند ٤٢).
+
+    الإصدار المؤجل يرحّل حركتين متعاكستين على البنك نفسه: قيد وسيط
+    (مدين البنك / دائن 2105) ودفعة مورّد (مدين 2000 / دائن البنك).
+    صافيهما صفر، لكن كلًّا منهما بند دفتري على الحساب: يظهران بندين
+    معلّقين ±المبلغ فتستحيل المطابقة. حركة البنك الحقيقية هي قيد
+    التحصيل (2105/البنك) وحده.
+
+    جديد4: الاستبعاد بمصدر القيد (`cheque_post_dated`) لا بالرابط الحي
+    على الشيك — الارتداد/الإلغاء يمسح `post_dated_issue_payment_id`
+    فكانت الحركتان وعكساهما يعودون بنودًا معلقة ±المبلغ بلا مقابل كشف.
+    قيدا الزوج موسومان بالمصدر نفسه ورقم الشيك، وقيد العكس ينسخ مصدر
+    أصله، فيبقى الاستبعاد ثابتًا مهما تغيّرت حالة الشيك. الرابط الحي
+    يبقى للبيانات القديمة التي رُحّلت دفعتها قبل الوسم.
+    """
+    from cheques.models import Cheque
+    from purchasing.models import SupplierPayment
+
+    cheque_ids = [
+        str(pk)
+        for pk in Cheque.objects.filter(company=company, treasury_account=treasury_account).values_list("pk", flat=True)
+    ]
+    ids = set()
+    if cheque_ids:
+        ids |= set(
+            JournalEntry.objects.filter(
+                company=company,
+                source_type="cheque_post_dated",
+                source_id__in=cheque_ids,
+            ).values_list("id", flat=True)
+        )
+    rows = list(
+        Cheque.objects.filter(
+            company=company,
+            treasury_account=treasury_account,
+        ).values_list("post_dated_issue_payment_id", "post_dated_interim_entry_id", "post_dated_issue_entry_ids")
+    )
+    ids |= {interim_id for _payment_id, interim_id, _history in rows if interim_id}
+    # جديد٤: السجل الدائم يشمل أزواج دورات سابقة محاها undo_issue
+    # (ارتداد/إلغاء) — الاستبعاد بالرابط الحي وحده كان يعيد الحركتين
+    # وعكسيهما بنودًا معلقة ±المبلغ فتستحيل مطابقة ذلك الشهر.
+    for _payment_id, _interim_id, history in rows:
+        ids |= {entry_id for entry_id in (history or []) if entry_id}
+    payment_ids = [payment_id for payment_id, _interim_id, _history in rows if payment_id]
+    if payment_ids:
+        ids |= set(
+            SupplierPayment.objects.filter(
+                pk__in=payment_ids,
+                treasury_transaction__journal_entry__isnull=False,
+            ).values_list("treasury_transaction__journal_entry_id", flat=True)
+        )
+    # سلسلة العكس: عكس قيد مستبعد يُستبعد مثله ولو لم ينسخ المصدر.
+    frontier = set(ids)
+    while frontier:
+        found = set(JournalEntry.objects.filter(reversal_of_id__in=frontier).values_list("id", flat=True)) - ids
+        ids |= found
+        frontier = found
+    return ids
+
+
+def _shared_gl_transfer_events(treasury_account):
+    """أحداث تحويل بين خزينتين على حساب الدليل نفسه: (تاريخ، قيد، مبلغ موقّع).
+
+    تحويل 30,000 بين بنكين على 1010 قيده مدين/دائن على الحساب نفسه
+    فصافيه صفر: كان يُجمَّع صفرًا ويُحذف من البنود والرصيد، فيبقى
+    الرصيدان 100,000/صفر بدل 70,000/30,000. الحدث هنا بنصيب هذه
+    الخزينة وحدها (+ داخل/− خارج)، والعكس حدث مقابل بتاريخه.
+    """
+    from treasury.models import TreasuryTransfer
+
+    rows = (
+        TreasuryTransfer.objects.filter(
+            company=treasury_account.company,
+            status__in=(TreasuryTransfer.Status.POSTED, TreasuryTransfer.Status.REVERSED),
+        )
+        .filter(Q(from_account=treasury_account) | Q(to_account=treasury_account))
+        .filter(
+            from_account__account_id=treasury_account.account_id, to_account__account_id=treasury_account.account_id
+        )
+        .exclude(from_account_id=treasury_account.pk, to_account_id=treasury_account.pk)
+        .select_related("journal_entry", "reversal_entry")
+        .order_by("transfer_date", "id")
+    )
+    events = []
+    for transfer in rows:
+        signed = transfer.amount if transfer.to_account_id == treasury_account.pk else -transfer.amount
+        if transfer.journal_entry_id:
+            events.append((transfer.transfer_date, transfer.journal_entry, signed, transfer.description or ""))
+        if transfer.reversal_entry_id:
+            events.append(
+                (transfer.reversal_entry.entry_date, transfer.reversal_entry, -signed, transfer.description or "")
+            )
+    return events
 
 
 def _sibling_entry_ids(company, treasury_account):
@@ -107,19 +209,44 @@ def is_foreign_account(treasury_account):
     return currency_id is not None and company_currency_id is not None and currency_id != company_currency_id
 
 
-def _fx_docs(treasury_account, date_from=None, date_to=None):
-    """مستندات حركة العملة الأجنبية المرحّلة على الحساب (غير المعكوسة)."""
-    from treasury.models import TreasuryFxTransaction
+def _fx_docs(treasury_account, date_from=None, date_to=None, *, as_of=None):
+    """مستندات حركة العملة الأجنبية على الحساب.
 
-    qs = TreasuryFxTransaction.objects.filter(
-        treasury_account=treasury_account,
-        status=TreasuryFxTransaction.Status.POSTED,
-    ).select_related("treasury_transaction")
+    بلا ``as_of`` تُستبعد المعكوسة كلها (السلوك القديم). وبـ``as_of``
+    يبقى المستند المعكوس *بعد* التاريخ فعّالًا في التاريخ (TRE-9): عكس
+    مستند في ٢٠٢٥ كان يمحي أثره من مطابقة ٢٠٢٤ عند إعادة حسابها، فيتغيّر
+    رصيد سنة مقفولة بأثر رجعي. التقييم بدالة الخزينة نفسها المستخدمة في
+    ``unrealized_fx_summary`` فلا يخالف التقرير التاريخي رصيد الأستاذ.
+    """
+    from treasury.models import TreasuryFxTransaction
+    from treasury.services import _fx_document_active_as_of
+
+    statuses = [TreasuryFxTransaction.Status.POSTED]
+    if as_of is not None:
+        statuses.append(TreasuryFxTransaction.Status.REVERSED)
+    qs = TreasuryFxTransaction.objects.filter(treasury_account=treasury_account, status__in=statuses).select_related(
+        "treasury_transaction", "treasury_transaction__journal_entry", "currency"
+    )
     if date_from is not None:
         qs = qs.filter(transaction_date__gte=date_from)
     if date_to is not None:
         qs = qs.filter(transaction_date__lte=date_to)
-    return qs.order_by("transaction_date", "pk")
+    docs = list(qs.order_by("transaction_date", "pk"))
+    # بند ٤٢: زوج الإصدار المؤجل حركة داخلية صافية صفر على البنك، فلا يدخل
+    # بنود المطابقة — لا في الفترة ولا فيما قبلها (نفس استبعاد book_items).
+    interim_ids = _post_dated_interim_entry_ids(treasury_account.company, treasury_account)
+    if interim_ids:
+        docs = [
+            doc
+            for doc in docs
+            if not (doc.treasury_transaction_id and doc.treasury_transaction.journal_entry_id in interim_ids)
+        ]
+    if as_of is not None and docs:
+        flips = journal_reversal_flips(
+            [doc.treasury_transaction.journal_entry_id for doc in docs if doc.treasury_transaction_id]
+        )
+        docs = [doc for doc in docs if _fx_document_active_as_of(doc, flips, as_of)]
+    return docs
 
 
 def _fx_signed(doc):
@@ -173,15 +300,17 @@ def fx_book_balance(treasury_account, date_to):
     """الرصيد الدفتري بالعملة الأجنبية حتى تاريخ: افتتاحي + حركات fx المرحّلة."""
     opening = _fx_opening_fc(treasury_account)
     total = opening
-    for doc in _fx_docs(treasury_account, date_to=date_to):
+    for doc in _fx_docs(treasury_account, date_to=date_to, as_of=date_to):
         total += _fx_signed(doc)
+    for transfer in _fx_transfers(treasury_account, date_to=date_to, as_of=date_to):
+        total += _fx_transfer_signed(treasury_account, transfer)
     return total.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def fx_book_items(treasury_account, start, end):
     """بنود دفترية بعملة الحساب الأجنبية: مستند حركة لكل قيدها."""
     items = []
-    for doc in _fx_docs(treasury_account, date_from=start, date_to=end):
+    for doc in _fx_docs(treasury_account, date_from=start, date_to=end, as_of=end):
         entry = doc.treasury_transaction.journal_entry if doc.treasury_transaction_id else None
         if entry is None:
             continue
@@ -202,6 +331,86 @@ def fx_book_items(treasury_account, start, end):
                 "currency_code": doc.currency.code,
             }
         )
+    for transfer in _fx_transfers(treasury_account, date_from=start, date_to=end, as_of=end):
+        entry = transfer.journal_entry
+        if entry is None:
+            continue
+        amount = _fx_transfer_signed(treasury_account, transfer).quantize(CENT, rounding=ROUND_HALF_UP)
+        if amount == 0:
+            continue
+        items.append(
+            {
+                "entry_id": entry.pk,
+                "number": entry.number,
+                "entry_date": str(transfer.transfer_date),
+                "description": transfer.description or entry.description or "",
+                "debit": amount if amount > 0 else ZERO,
+                "credit": -amount if amount < 0 else ZERO,
+                "amount": amount,
+                "carried": False,
+                "carried_from": None,
+                "currency_code": treasury_account.currency.code,
+            }
+        )
+    # عكس مستند/تحويل داخل الفترة: بند سالب بتاريخ قيد العكس، وإلا
+    # شهر العكس بلا بند يقابل حركة الكشف ورصيده ينقص بلا تفسير.
+    from treasury.models import TreasuryFxTransaction, TreasuryTransfer
+
+    reversed_docs = TreasuryFxTransaction.objects.filter(
+        treasury_account=treasury_account,
+        status=TreasuryFxTransaction.Status.REVERSED,
+        treasury_transaction__journal_entry__reversals__entry_date__gte=start,
+        treasury_transaction__journal_entry__reversals__entry_date__lte=end,
+    ).select_related("treasury_transaction__journal_entry", "currency")
+    for doc in reversed_docs.distinct():
+        entry = doc.treasury_transaction.journal_entry if doc.treasury_transaction_id else None
+        reversal = entry.reversals.order_by("entry_date").first() if entry is not None else None
+        if reversal is None:
+            continue
+        amount = (-_fx_signed(doc)).quantize(CENT, rounding=ROUND_HALF_UP)
+        items.append(
+            {
+                "entry_id": reversal.pk,
+                "number": reversal.number,
+                "entry_date": str(reversal.entry_date),
+                "description": doc.description or reversal.description or "",
+                "debit": amount if amount > 0 else ZERO,
+                "credit": -amount if amount < 0 else ZERO,
+                "amount": amount,
+                "carried": False,
+                "carried_from": None,
+                "currency_code": doc.currency.code,
+            }
+        )
+    reversed_transfers = (
+        TreasuryTransfer.objects.filter(
+            company=treasury_account.company,
+            status=TreasuryTransfer.Status.REVERSED,
+            reversal_entry__entry_date__gte=start,
+            reversal_entry__entry_date__lte=end,
+            from_account__currency_id=treasury_account.currency_id,
+            to_account__currency_id=treasury_account.currency_id,
+        )
+        .filter(Q(from_account=treasury_account) | Q(to_account=treasury_account))
+        .select_related("reversal_entry")
+    )
+    for transfer in reversed_transfers:
+        amount = (-_fx_transfer_signed(treasury_account, transfer)).quantize(CENT, rounding=ROUND_HALF_UP)
+        items.append(
+            {
+                "entry_id": transfer.reversal_entry.pk,
+                "number": transfer.reversal_entry.number,
+                "entry_date": str(transfer.reversal_entry.entry_date),
+                "description": transfer.description or transfer.reversal_entry.description or "",
+                "debit": amount if amount > 0 else ZERO,
+                "credit": -amount if amount < 0 else ZERO,
+                "amount": amount,
+                "carried": False,
+                "carried_from": None,
+                "currency_code": treasury_account.currency.code,
+            }
+        )
+    items.sort(key=lambda i: (i["entry_date"], i["entry_id"]))
     return items
 
 
@@ -218,6 +427,13 @@ def fx_unpriced_entries(treasury_account, start, end):
         .exclude(treasury_transaction__journal_entry__isnull=True)
         .values_list("treasury_transaction__journal_entry_id", flat=True)
     )
+    # تحويل بنفس عملة الحساب له مبلغ أجنبي محفوظ، فهو ليس «قيدًا بعملة
+    # الشركة»: يُطابَق ببنده في الكشف بدل أن يمنع الإكمال (بند ٢٠٩).
+    transfer_entry_ids = {
+        transfer.journal_entry_id
+        for transfer in _fx_transfers(treasury_account, date_from=start, date_to=end, as_of=end)
+        if transfer.journal_entry_id
+    }
     lines = (
         effective_journal_lines(treasury_account.company)
         .filter(
@@ -226,10 +442,19 @@ def fx_unpriced_entries(treasury_account, start, end):
             entry__entry_date__lte=end,
         )
         .exclude(entry_id__in=entry_ids)
+        .exclude(entry_id__in=transfer_entry_ids)
+        # TRE-4: قيود معروفة المصدر ليست «قيودًا يدوية»: الافتتاحي نقطة
+        # البداية، وإعادة التقييم فرق عملة محسوب، وقيود الخزائن الشقيقة
+        # تخص حسابًا آخر. كانت تُعرض موانع فتُقفل مطابقة البنك الأجنبي
+        # بعد أول إعادة تقييم أو افتتاحي بلا أي مدخل يدوي حقيقي.
+        .exclude(entry__source_type__in=("fx_revaluation", "treasury_opening"))
         .values("entry__id", "entry__number", "entry__entry_date", "entry__description")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
         .order_by("entry__entry_date")
     )
+    sibling_ids = _sibling_entry_ids(treasury_account.company, treasury_account)
+    if sibling_ids:
+        lines = lines.exclude(entry_id__in=sibling_ids)
     return [
         {
             "entry_id": row["entry__id"],
@@ -239,6 +464,133 @@ def fx_unpriced_entries(treasury_account, start, end):
         }
         for row in lines
     ]
+
+
+def _fx_transfers(treasury_account, date_from=None, date_to=None, *, as_of=None):
+    """تحويلات الخزينة بعملة الحساب الأجنبية نفسها (بند ٢٠٩).
+
+    التحويل بين حسابين بعملة أجنبية واحدة يحمل مبلغه الأجنبي وسعر صرفه على
+    المستند (`amount_fc`). إسقاطه من رصيد المطابقة كان يجعل رصيد الحساب
+    صفرًا بعد أن استقبل 100 دولار، ويُعرض «قيدًا بعملة الشركة» في مانع
+    يدوي وهو مستند معروف المبلغ بعملة الحساب — فتُستحيل مطابقة البنك
+    الأجنبي مع أي تحويل. الحكم بنفس عملة الطرفين حتى يكون المبلغ الأجنبي
+    بعملة الحساب لا بعملة أخرى.
+    """
+    from treasury.models import TreasuryTransfer
+
+    currency_id = getattr(treasury_account, "currency_id", None)
+    if currency_id is None:
+        return []
+    statuses = [TreasuryTransfer.Status.POSTED]
+    if as_of is not None:
+        statuses.append(TreasuryTransfer.Status.REVERSED)
+    qs = (
+        TreasuryTransfer.objects.filter(company=treasury_account.company, status__in=statuses)
+        .filter(Q(from_account=treasury_account) | Q(to_account=treasury_account))
+        # بند ٥٠: التحويل بين عملتين مختلفتين يحمل مبلغًا أجنبيًا لكل طرف،
+        # فالحكم أن **طرف الحساب** بعملته — لا أن الطرفين بعملة واحدة.
+        .filter(
+            Q(from_account=treasury_account, from_account__currency_id=currency_id)
+            | Q(to_account=treasury_account, to_account__currency_id=currency_id)
+        )
+        .select_related("from_account", "to_account", "journal_entry", "reversal_entry")
+    )
+    if date_from is not None:
+        qs = qs.filter(transfer_date__gte=date_from)
+    if date_to is not None:
+        qs = qs.filter(transfer_date__lte=date_to)
+    rows = list(qs.order_by("transfer_date", "pk"))
+    if as_of is not None:
+        # التحويل المعكوس كان فعّالًا حتى تاريخ العكس: قراءة الحالة الحالية
+        # تمحو أثره من كشوف سابقة بأثر رجعي.
+        rows = [row for row in rows if row.reversal_entry is None or row.reversal_entry.entry_date > as_of]
+    return rows
+
+
+def _fx_transfer_signed(treasury_account, transfer):
+    """موجب للتحويل الداخل، سالب للخارج — بعملة الحساب.
+
+    بند ٥٠: في التحويل بين عملتين لكل طرف مبلغه هو — المستلم يدخل بمبلغه
+    (to_amount) والمرسل يخرج بمبلغه (from_amount). `amount_fc` كان يحمل
+    مبلغ الطرفين حين كانا بعملة واحدة، ويبقى احتياطًا للمستندات القديمة.
+    """
+    if transfer.to_account_id == treasury_account.pk:
+        amount = transfer.to_amount if transfer.to_amount is not None else transfer.amount_fc
+        return Decimal(amount or 0)
+    amount = transfer.from_amount if transfer.from_amount is not None else transfer.amount_fc
+    return -Decimal(amount or 0)
+
+
+def documents_without_entries(company, treasury_account, start, end):
+    """مستندات على الحساب بلا قيد محاسبي — استثناءات لا فروق مطابقة (بند ٥٥).
+
+    الشيك الوارد المودع للتحصيل ولم يُحصَّل بعد: الدفاتر لا تحمل له قيدًا حتى
+    التحصيل، والكشف لا يعرفه بعد. عرضه «إيداعًا بالطريق» كان يظبّط الكشف على
+    دفاتر ناقصة — الإيداع بالطريق فرق توقيت بين قيد قائم وكشف لم يلحقه. هنا
+    يُعرض صريحًا لقائمة استثناءات، ولا يدخل الفرق المحسوب ولا الموانع.
+    """
+    from cheques.models import Cheque
+
+    # ب-٨ / fix3-ب8: المودع قبل فترة المطابقة وما زال تحت التحصيل
+    # عند نهايتها يبقى استثناءً ظاهرًا في الشهر التالي (كان يختفي
+    # بفلتر بداية الفترة).
+    cheques = Cheque.objects.filter(
+        company=company,
+        treasury_account=treasury_account,
+        kind=Cheque.Kind.RECEIVED,
+        status=Cheque.Status.UNDER_COLLECTION,
+        deposit_date__lte=end,
+    ).order_by("deposit_date", "pk")
+    rows = []
+    for cheque in cheques:
+        if cheque.clearance_receipt_id is not None or cheque.journal_entry_id is not None:
+            continue
+        # وارد مؤجل له قيد استلام (أوراق قبض) — ليس بلا قيد.
+        if cheque.post_dated_receipt_entry_id is not None:
+            continue
+        rows.append(
+            {
+                "kind": "cheque_without_entry",
+                "document": f"شيك وارد {cheque.cheque_number}",
+                "date": str(cheque.deposit_date),
+                "amount": str(cheque.amount),
+                "detail": "مودع للتحصيل بلا قيد محاسبي — لا يُحسب كإيداع بالطريق",
+                "cheque": cheque.pk,
+            }
+        )
+    # ب-٨ / fix3-ب8: الصادر القائم/المستحق بلا قيد إصدار/صرف
+    # استثناء صريح أيضًا — التزام ورقي على البنك لا يراه الكشف ولا
+    # الدفتر حتى الصرف. يُقرأ بتاريخ الإصدار أو الاستحقاق أيهما
+    # وقع قبل نهاية الفترة، فلا يختفي بورقة ينقصها أحد التاريخين.
+    issued = (
+        Cheque.objects.filter(
+            company=company,
+            treasury_account=treasury_account,
+            kind=Cheque.Kind.ISSUED,
+            status__in=(Cheque.Status.PENDING, Cheque.Status.DUE),
+        )
+        .filter(Q(issue_date__lte=end) | Q(due_date__lte=end))
+        .order_by("issue_date", "due_date", "pk")
+    )
+    for cheque in issued:
+        if (
+            cheque.clearance_payment_id is not None
+            or cheque.journal_entry_id is not None
+            or cheque.post_dated_issue_payment_id is not None
+            or cheque.post_dated_interim_entry_id is not None
+        ):
+            continue
+        rows.append(
+            {
+                "kind": "cheque_without_entry",
+                "document": f"شيك صادر {cheque.cheque_number}",
+                "date": str(cheque.issue_date or cheque.due_date),
+                "amount": str(-cheque.amount),
+                "detail": "صادر قائم/مستحق بلا قيد محاسبي — لا يُحسب كشيك معلّق/بالطريق حتى يُرحَّل إصداره أو يُصرف",
+                "cheque": cheque.pk,
+            }
+        )
+    return rows
 
 
 def book_balance(company, treasury_account, date_to):
@@ -264,6 +616,11 @@ def book_balance(company, treasury_account, date_to):
         credit=Sum("credit"),
     )
     journal_net = (total["debit"] or ZERO) - (total["credit"] or ZERO)
+    # تحويل على دليل مشترك صافيه في القيود صفر؛ نصيب هذه الخزينة يُضاف.
+    journal_net += sum(
+        (amount for when, _entry, amount, _desc in _shared_gl_transfer_events(treasury_account) if when <= date_to),
+        ZERO,
+    )
     has_opening_journal = JournalEntry.objects.filter(
         company=company, source_type="treasury_opening", source_id=str(treasury_account.pk)
     ).exists()
@@ -307,15 +664,20 @@ def draft_blockers(company, treasury_account, start, end):
     ]
 
 
-def _pre_period_outstanding(company, treasury_account, period_start):
+def _pre_period_outstanding(company, treasury_account, period_start, gap_end=None):
     """بنود ما قبل الفترة لمطابقة أولى: كل قيد على الحساب قبل بدايتها.
 
     قيد الافتتاحي مستثنى — هو نقطة البداية لا بندًا معلّقًا.
+
+    TRE-6: تُستخدم أيضًا لقيود الأشهر التي فاتت بلا مطابقة بين آخر مطابقة
+    مكتملة وبداية الفترة (``gap_end`` = آخر يوم فيها): بلا ضمّها تبقى
+    قيود تلك الأشهر خارج بنود آخر مطابقة وخارج قيود الفترة، فلا يراها أحد
+    ويستحيل إقفال الفرق.
     """
-    before = period_start - datetime.timedelta(days=1)
+    before = gap_end if gap_end is not None else period_start - datetime.timedelta(days=1)
     if is_foreign_account(treasury_account):
         rows = []
-        for doc in _fx_docs(treasury_account, date_to=before):
+        for doc in _fx_docs(treasury_account, date_to=before, as_of=before):
             entry = doc.treasury_transaction.journal_entry if doc.treasury_transaction_id else None
             if entry is None:
                 continue
@@ -343,6 +705,11 @@ def _pre_period_outstanding(company, treasury_account, period_start):
         )
         .exclude(entry__source_type="treasury_opening")
     )
+    # بند ٤٢: نفس استبعاد book_items — أول مطابقة للحساب (أو شهر بعد فجوة)
+    # تمرّ من هنا، فبلا الاستبعاد يرجع الزوج بندين معلّقين ±المبلغ.
+    interim_ids = _post_dated_interim_entry_ids(company, treasury_account)
+    if interim_ids:
+        lines = lines.exclude(entry_id__in=interim_ids)
     sibling_ids = _sibling_entry_ids(company, treasury_account)
     if sibling_ids:
         lines = lines.exclude(entry_id__in=sibling_ids)
@@ -368,6 +735,21 @@ def _pre_period_outstanding(company, treasury_account, period_start):
                 "from_period": "قبل الفترة",
             }
         )
+    for when, entry, amount, desc in _shared_gl_transfer_events(treasury_account):
+        if when <= before:
+            rows.append(
+                {
+                    "entry_id": entry.pk,
+                    "number": entry.number,
+                    "entry_date": str(when),
+                    "description": desc or entry.description or "",
+                    "amount": amount.quantize(CENT, rounding=ROUND_HALF_UP),
+                    "kind": "book",
+                    "from_reconciliation": None,
+                    "from_period": "قبل الفترة",
+                }
+            )
+    rows.sort(key=lambda r: (r["entry_date"], r["entry_id"]))
     return rows
 
 
@@ -390,7 +772,7 @@ def opening_outstanding(company, treasury_account, period_start):
         # الدفتري وحده، فلا يصل الفرق صفرًا والمطابقة مستحيلة.
         return _pre_period_outstanding(company, treasury_account, period_start)
     carried = list(latest.carried_items.select_related("journal_entry").all())
-    return [
+    rows = [
         {
             "entry_id": c.journal_entry_id,
             "number": c.journal_entry.number,
@@ -403,6 +785,19 @@ def opening_outstanding(company, treasury_account, period_start):
         }
         for c in carried
     ]
+    # TRE-6: أشهر بين آخر مطابقة مكتملة وبداية هذه الفترة بلا مطابقة:
+    # قيودها لم تكن في بنود تلك المطابقة (وقعت بعد نهايتها) ولا في قيود
+    # هذه الفترة (وقعت قبل بدايتها) — تُضم الآن بندًا معلّقًا ظاهرًا.
+    gap_start = latest.period_end + datetime.timedelta(days=1)
+    gap_end = period_start - datetime.timedelta(days=1)
+    if gap_start <= gap_end:
+        seen = {row["entry_id"] for row in rows}
+        for row in _pre_period_outstanding(company, treasury_account, period_start, gap_end=gap_end):
+            if row["entry_id"] in seen or row["entry_date"] < str(gap_start):
+                continue
+            row["from_period"] = row["entry_date"][:7]
+            rows.append(row)
+    return rows
 
 
 def book_items(company, treasury_account, start, end):
@@ -437,11 +832,16 @@ def book_items(company, treasury_account, start, end):
     # أول مطابقة كان يظهر «إيداعًا بالطريق» لا يقابله سطر كشف أبدًا فيستحيل
     # إكمال المطابقة.
     lines = lines.exclude(entry__source_type="treasury_opening")
+    # بند ٤٢: زوج الإصدار المؤجل حركة داخلية صافية صفر على البنك —
+    # يُستبعد من بنود المطابقة، ويبقى قيد التحصيل هو حركة البنك.
+    interim_ids = _post_dated_interim_entry_ids(company, treasury_account)
+    if interim_ids:
+        lines = lines.exclude(entry_id__in=interim_ids)
     sibling_ids = _sibling_entry_ids(company, treasury_account)
     if sibling_ids:
         lines = lines.exclude(entry_id__in=sibling_ids)
     grouped = (
-        lines.values("entry__id", "entry__number", "entry__entry_date", "entry__description")
+        lines.values("entry__id", "entry__number", "entry__entry_date", "entry__description", "entry__reversal_of_id")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
         .order_by("entry__entry_date", "entry__id")
     )
@@ -461,8 +861,24 @@ def book_items(company, treasury_account, start, end):
                 "amount": amount,
                 "carried": False,
                 "carried_from": None,
+                "reversal_of_id": row["entry__reversal_of_id"],
             }
         )
+    for when, entry, amount, desc in _shared_gl_transfer_events(treasury_account):
+        if start <= when <= end:
+            items.append(
+                {
+                    "entry_id": entry.pk,
+                    "number": entry.number,
+                    "entry_date": str(when),
+                    "description": desc or entry.description or "",
+                    "debit": amount if amount > 0 else ZERO,
+                    "credit": -amount if amount < 0 else ZERO,
+                    "amount": amount.quantize(CENT, rounding=ROUND_HALF_UP),
+                    "carried": False,
+                    "carried_from": None,
+                }
+            )
     seen = {i["entry_id"] for i in items}
     for carried in opening_outstanding(company, treasury_account, start):
         if carried["entry_id"] in seen:
@@ -484,6 +900,90 @@ def book_items(company, treasury_account, start, end):
     return items
 
 
+def statement_line_invoices(lines):
+    """فواتير كل بند كشف: بند ← قيد ← حركة خزينة ← إيصال/دفعة ← تخصيصات ← فاتورة.
+
+    المسار كله موجود في الموديل (لا حقل جديد ولا هجرة): قيد بند الكشف هو
+    قيد حركة خزينة، والإيصال/الدفعة مربوطان بتلك الحركة OneToOne. هنا
+    تُجمَّع الخريطة باستعلامات ثابتة (٥) لكل صفحة مهما كان عدد البنود،
+    لا استعلام لكل بند.
+
+    القيد اليدوي (بلا حركة خزينة) ليس له مستند سداد، فبندُه يخرج بقائمة
+    فاضية — والعمود يظهر فارغًا لا مخفيًا.
+    """
+    entry_ids = [line.matched_entry_id for line in lines if line.matched_entry_id]
+    if not entry_ids:
+        return {}
+    from purchasing.models import PaymentAllocation, SupplierPayment
+    from retail.models import CustomerReceipt, ReceiptAllocation
+    from treasury.models import TreasuryTransaction
+
+    txn_by_entry = dict(
+        TreasuryTransaction.objects.filter(journal_entry_id__in=entry_ids).values_list("journal_entry_id", "id")
+    )
+    if not txn_by_entry:
+        return {}
+    entry_by_txn = {txn_id: entry_id for entry_id, txn_id in txn_by_entry.items()}
+    txn_ids = list(entry_by_txn)
+    rows = {}
+
+    def add(entry_id, source, document_id, document_number, amount, invoice):
+        rows.setdefault(entry_id, []).append(
+            {
+                "source": source,
+                "document_id": document_id,
+                "document_number": document_number,
+                "amount": str(amount),
+                "invoice_id": invoice.pk,
+                "invoice_number": invoice.number,
+                "invoice_status": invoice.status,
+                "invoice_side": "sales" if source == "receipt" else "purchase",
+            }
+        )
+
+    receipts = dict(
+        CustomerReceipt.objects.filter(treasury_transaction_id__in=txn_ids).values_list("treasury_transaction_id", "id")
+    )
+    receipt_numbers = dict(CustomerReceipt.objects.filter(pk__in=receipts.values()).values_list("pk", "number"))
+    receipt_txn_by_id = {receipt_id: txn_id for txn_id, receipt_id in receipts.items()}
+    if receipts:
+        for alloc in ReceiptAllocation.objects.filter(receipt_id__in=receipts.values()).select_related("invoice"):
+            entry_id = entry_by_txn.get(receipt_txn_by_id.get(alloc.receipt_id))
+            if entry_id is None:
+                continue
+            add(
+                entry_id,
+                "receipt",
+                alloc.receipt_id,
+                receipt_numbers.get(alloc.receipt_id, ""),
+                alloc.amount,
+                alloc.invoice,
+            )
+
+    payments = dict(
+        SupplierPayment.objects.filter(treasury_transaction_id__in=txn_ids).values_list("treasury_transaction_id", "id")
+    )
+    payment_numbers = dict(SupplierPayment.objects.filter(pk__in=payments.values()).values_list("pk", "number"))
+    payment_txn_by_id = {payment_id: txn_id for txn_id, payment_id in payments.items()}
+    if payments:
+        for alloc in PaymentAllocation.objects.filter(payment_id__in=payments.values()).select_related("invoice"):
+            entry_id = entry_by_txn.get(payment_txn_by_id.get(alloc.payment_id))
+            if entry_id is None:
+                continue
+            add(
+                entry_id,
+                "payment",
+                alloc.payment_id,
+                payment_numbers.get(alloc.payment_id, ""),
+                alloc.amount,
+                alloc.invoice,
+            )
+
+    for entry_id, items in rows.items():
+        items.sort(key=lambda row: (row["invoice_side"], row["invoice_number"] or ""))
+    return rows
+
+
 def compute_summary(recon):
     """ملخص المطابقة كاملًا: أرصدة + بنود دفترية (بعلامة مطابَق/غير
     مطابَق) + بنود كشف + موانع + قابلية الإكمال. لا يغيّر شيئًا."""
@@ -494,6 +994,7 @@ def compute_summary(recon):
     lines = list(
         recon.statement_lines.select_related("matched_entry").prefetch_related("match_allocations__journal_entry")
     )
+    line_invoices = statement_line_invoices(lines)
     matched_entry_ids = {l.matched_entry_id for l in lines if l.matched_entry_id}
     # توزيعات المطابقة: مجموع موقَّع لكل قيد دفتري ولكل بند كشف.
     allocated_by_entry = {}
@@ -512,6 +1013,27 @@ def compute_summary(recon):
         item["allocated_amount"] = allocated.quantize(CENT, rounding=ROUND_HALF_UP)
         item["unmatched_amount"] = (item["amount"] - allocated).quantize(CENT, rounding=ROUND_HALF_UP)
         item["matched"] = item["unmatched_amount"] == 0
+    # fix3-ب9: أصل وعكسه داخل فترة المطابقة نفسها وكلاهما غير مطابَق
+    # بكشف: صافيهما صفر على البنك، لكن بقاءهما بندين معلّقين ±المبلغ
+    # كان يجعل الإكمال مستحيلًا بلا بند كشف يقابلهما. يُقاصّان معًا
+    # بشرط ألا يكون لأيٍّ منهما تخصيص كشف، فلا يُبتلع بند ظهر فعلًا
+    # في الكشف.
+    by_entry = {i["entry_id"]: i for i in items}
+    for item in items:
+        original = by_entry.get(item.get("reversal_of_id") or -1)
+        if original is None or original is item:
+            continue
+        if item["matched"] or original["matched"]:
+            continue
+        if item["allocated_amount"] != 0 or original["allocated_amount"] != 0:
+            continue
+        if item["unmatched_amount"] + original["unmatched_amount"] != 0:
+            continue
+        for netted in (item, original):
+            netted["allocated_amount"] = netted["amount"]
+            netted["unmatched_amount"] = ZERO
+            netted["matched"] = True
+            netted["netted_reversal"] = True
     # المعلّق هو الجزء غير المطابَق فقط (مطابقة جزئية تُحتسب بقدرها).
     deposits_in_transit = sum(
         (i["unmatched_amount"] for i in items if i["unmatched_amount"] > 0),
@@ -530,12 +1052,123 @@ def compute_summary(recon):
             return ZERO
         return (line.amount - allocated_by_line.get(line.pk, ZERO)).quantize(CENT, rounding=ROUND_HALF_UP)
 
+    def _line_status(line, allocated):
+        if line.matched_entry_id or abs(allocated) >= abs(line.amount):
+            return "MATCHED"
+        return "PARTIALLY_MATCHED" if allocated != 0 else "UNMATCHED"
+
     unmatched_lines = [l for l in lines if _line_unmatched(l) != 0]
     statement_lines_total = sum(
         (l.amount for l in lines),
         ZERO,
     ).quantize(CENT, rounding=ROUND_HALF_UP)
-    blockers = draft_blockers(recon.company, account, start, end)
+    # ب-٦: مسودات شهور الفجوة الداخلة في هذه المطابقة مانع كمسودات
+    # شهرها — ترحيلها يغيّر بنود المدى كله.
+    _earliest, _latest = statement_line_window(recon)
+    blockers = draft_blockers(recon.company, account, _earliest or start, end)
+    # LM-004: تسلسل كشف الحساب — رصيد الشهر السابق (المطابقة المكتملة الأخيرة)
+    # + حركة بنود هذا الشهر = رصيد الكشف الحالي. بلا هذا الفحص كان خطأ إدخال
+    # بند (أو رقم رصيد) يمرّ ما دامت الدفاتر تطابقت مع رقم خاطئ.
+    previous = (
+        BankReconciliation.objects.filter(
+            company=recon.company,
+            treasury_account=account,
+            status=BankReconciliation.Status.COMPLETED,
+        )
+        .exclude(pk=recon.pk)
+        .filter(Q(year__lt=recon.year) | Q(year=recon.year, month__lt=recon.month))
+        .order_by("-year", "-month")
+        .first()
+    )
+    statement_chain = None
+    if previous is not None and previous.statement_balance is not None:
+        previous_balance = Decimal(previous.statement_balance).quantize(CENT, rounding=ROUND_HALF_UP)
+        # بند 53: حركة الشهر الحالي وحدها تتجاهل شهورًا فاتت بلا مطابقة،
+        # فمطابقة صحيحة لشهر بعد فجوة كانت تُرفض برصيد متوقع ناقص (فبراير
+        # 165,000 مقابل متوقع 155,000 لأن حركة يناير لم تُحسب). حركة المدى
+        # كله تُجمع: كل بنود كشف الحساب بعد آخر مطابقة مكتملة وحتى نهاية
+        # هذا الشهر، أيًّا كان الشهر الذي سُجّلت فيه.
+        chain_lines_total = (
+            StatementLine.objects.filter(
+                reconciliation__company=recon.company,
+                reconciliation__treasury_account=account,
+                line_date__gt=previous.period_end,
+                line_date__lte=end,
+            ).aggregate(total=Sum("amount"))["total"]
+            or ZERO
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
+        expected_statement = (previous_balance + chain_lines_total).quantize(CENT, rounding=ROUND_HALF_UP)
+        # الشهور بين آخر مطابقة مكتملة وهذا الشهر التي لا مطابقة لها أصلًا:
+        # بلا مطابقة لا تُسجَّل حركتها، فلا يصح الحكم على التسلسل.
+        gap_months = []
+        cursor_year, cursor_month = previous.year, previous.month
+        while True:
+            cursor_month += 1
+            if cursor_month > 12:
+                cursor_year, cursor_month = cursor_year + 1, 1
+            if (cursor_year, cursor_month) >= (recon.year, recon.month):
+                break
+            if not BankReconciliation.objects.filter(
+                company=recon.company,
+                treasury_account=account,
+                year=cursor_year,
+                month=cursor_month,
+            ).exists():
+                gap_months.append(f"{cursor_year}-{cursor_month:02d}")
+        statement_chain = {
+            "previous_id": previous.pk,
+            "previous_month": f"{previous.year}-{previous.month:02d}",
+            "previous_balance": str(previous_balance),
+            "lines_total": str(chain_lines_total),
+            "gap_months": gap_months,
+            "expected_balance": str(expected_statement),
+            "statement_balance": str(statement),
+            "ok": expected_statement == statement,
+        }
+        if expected_statement != statement:
+            if gap_months:
+                # الرسالة الصحيحة هنا «طابق الشهور بالترتيب»: الرصيد المتوقع
+                # ناقص لأن حركة شهر كامل غير مسجَّلة، لا لأن رصيدًا أُدخل خطأ.
+                blockers.append(
+                    {
+                        "kind": "statement_chain_gap",
+                        "title": "شهور بلا مطابقة بين آخر مطابقة مكتملة وهذا الشهر",
+                        "path": "/reconciliation",
+                        "count": len(gap_months),
+                        "items": [
+                            {
+                                "label": month,
+                                "date": str(start),
+                                "detail": (
+                                    f"لا مطابقة لهذا الشهر، فحركته غير محسوبة في التسلسل — "
+                                    f"طابق الشهور بالترتيب: {', '.join(gap_months)}. "
+                                    f"المتوقع من آخر رصيد مكتمل ({statement_chain['previous_month']}): "
+                                    f"{expected_statement}، والمسجَّل {statement}"
+                                ),
+                            }
+                            for month in gap_months[:10]
+                        ],
+                    }
+                )
+            else:
+                blockers.append(
+                    {
+                        "kind": "statement_chain",
+                        "title": "رصيد الكشف لا يساوي رصيد الشهر السابق + حركة الشهر",
+                        "path": "/reconciliation",
+                        "count": 1,
+                        "items": [
+                            {
+                                "label": statement_chain["previous_month"],
+                                "date": str(start),
+                                "detail": (
+                                    f"رصيد {statement_chain['previous_month']}: {previous_balance} + حركة الشهر: "
+                                    f"{chain_lines_total} = {expected_statement}، والمسجَّل {statement}"
+                                ),
+                            }
+                        ],
+                    }
+                )
     if is_foreign_account(account):
         unpriced = fx_unpriced_entries(account, start, end)
         if unpriced:
@@ -576,6 +1209,8 @@ def compute_summary(recon):
         )
     return {
         "currency_code": (account.currency.code if is_foreign_account(account) else None),
+        # استثناءات: مستندات بلا قيد — تُعرض ولا تدخل الفرق (بند ٥٥).
+        "exceptions": documents_without_entries(recon.company, account, start, end),
         "book_balance": book,
         "statement_balance": statement,
         "statement_lines_total": statement_lines_total,
@@ -596,6 +1231,13 @@ def compute_summary(recon):
                 "matched_entry_number": (l.matched_entry.number if l.matched_entry else None),
                 "allocated_amount": (l.amount if l.matched_entry_id else allocated_by_line.get(l.pk, ZERO)),
                 "unmatched_amount": _line_unmatched(l),
+                # حالة مشتقة بلا عمود جديد: غير مطابَق / جزئي / كامل.
+                "matched_total": (l.amount if l.matched_entry_id else allocated_by_line.get(l.pk, ZERO)),
+                "match_status": _line_status(l, allocated_by_line.get(l.pk, ZERO)),
+                # فواتير البند: كل مستند سداد مطابَق بكل فواتيره (إيصال
+                # ودفعة معًا لو الاثنان على القيد نفسه)، مع حالة الفاتورة
+                # حتى تُعرض وإن كانت مدفوعة أو ملغاة.
+                "invoices": line_invoices.get(l.matched_entry_id, []),
                 "allocations": [
                     {
                         "id": a.pk,
@@ -619,9 +1261,249 @@ def compute_summary(recon):
             }
             for l in unmatched_lines
         ],
+        "statement_chain": statement_chain,
         "blockers": blockers,
         "can_complete": (not blockers) and difference == 0,
     }
+
+
+@transaction.atomic
+def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None, user=None):
+    """رسوم بنكية من بند الكشف مباشرة (L-033): قيد مصروف + مطابقة البند.
+
+    كان بند «رسوم بنكية» في الكشف لا سبيل لترحيله من شاشة المطابقة: المستخدم
+    يسجّل قيدًا يدويًا ثم يطابقه، أو يترك البند غير مطابَق فتتعطّل المطابقة.
+    هنا يُرحَّل القيد الصحيح (مدين حساب الرسوم / دائن حساب البنك) بتاريخ بند
+    الكشف، ثم يُطابَق البند بالقيد نفسه في خطوة واحدة.
+    """
+    _require_draft(recon)
+    account = recon.treasury_account
+    if line.matched_entry_id:
+        raise ValueError("بند الكشف مطابَق بالفعل — اعكس المطابقة أولًا.")
+    if line.reconciliation_id != recon.pk:
+        raise ValueError("بند الكشف لا يتبع هذه المطابقة.")
+    fee = Decimal(str(amount if amount not in (None, "") else abs(line.amount)))
+    if fee <= 0:
+        raise ValueError("مبلغ الرسوم يجب أن يكون أكبر من صفر.")
+    if line.amount >= 0:
+        raise ValueError("بند الكشف ليس سحبًا — رسوم البنك تُسجَّل من بند سالب (سحب).")
+    if fee > abs(line.amount):
+        raise ValueError("مبلغ الرسوم أكبر من مبلغ بند الكشف.")
+    # رسالة صريحة بدل خطأ المتبقي العام: المستخدم يعرف فورًا إن الرسوم
+    # أكبر من المتبقي في البند، لا إن المطابقة فشلت لسبب غامض.
+    summary_now = compute_summary(recon)
+    row_now = next((row for row in summary_now["statement_lines"] if row["id"] == line.pk), None)
+    remaining_amount = abs(row_now["unmatched_amount"]) if row_now else abs(line.amount)
+    if fee > remaining_amount:
+        raise ValueError(f"الرسوم أكبر من المتبقي في البند ({remaining_amount}) — البند مطابَق جزئيًا بالفعل.")
+    bank_account = account.account
+    if bank_account is None:
+        raise ValueError("حساب البنك غير مربوط بحساب دليل — اربطه أولًا.")
+    if expense_account is None:
+        # الافتراضي حساب البنوك والعمولات المستقل (6010)، ويبقى قابلًا
+        # للتغيير بباراميتر لكل عملية.
+        expense_account = get_or_create_account(recon.company, "6010")
+    if expense_account.company_id != recon.company_id:
+        raise ValueError("حساب الرسوم لا يتبع الشركة.")
+    if expense_account.kind != "expense":
+        raise ValueError(f"الحساب {expense_account.code} ليس حساب مصروف.")
+    # بند ٥٢: بند رسوم بتاريخ داخل فترة مقفلة كان يُرفض ترحيله، فيبقى البند
+    # غير مطابَق بلا أي مسار يصفّيه والمطابقة لا تكتمل. يُرحَّل القيد في أول
+    # يوم مفتوح بعد تاريخ البند، ويبقى تاريخ البند في الوصف والتدقيق.
+    entry_date = first_open_entry_date(recon.company, line.line_date)
+    description = f"رسوم بنكية — {line.description or 'كشف البنك'}"
+    if entry_date != line.line_date:
+        description = f"{description} (تاريخ البند {line.line_date})"
+    # بند ٦: القيد كان يُرحَّل مباشرة على حساب البنك بلا حركة خزينة، فينقص
+    # الرصيد الدفتري 1010 ولا يتحرك الرصيد التشغيلي، فينفصل التشغيلي عن
+    # الدليل نهائيًا (456,950 مقابل 457,175) وتكسر مطابقة الخزينة بكل رسوم.
+    # الترحيل الآن عبر خدمة الخزينة: حركة صرف + قيدها + خصم الرصيد التشغيلي
+    # في عملية واحدة، والقيد نفسه يُطابَق بالبند كما كان.
+    # confirm_negative_treasury: بند الكشف نفسه هو إثبات أن البنك خصم الرسوم
+    # فعلًا؛ رفضها لرصيد تشغيلي سالب يترك البند بلا مطابقة — وهو العطل نفسه.
+    from treasury.models import TreasuryTransaction
+    from treasury.services import post_treasury_transaction
+
+    txn = post_treasury_transaction(
+        company=recon.company,
+        treasury_account=account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=fee,
+        transaction_date=entry_date,
+        description=description,
+        counterpart_account=expense_account,
+        created_by=user,
+        branch=account.branch,
+        journal_source_type="bank_fee",
+        journal_source_id=str(line.pk),
+        confirm_negative_treasury=True,
+    )
+    entry = txn.journal_entry
+    _match_line_to_entry(recon=recon, line=line, entry=entry, entry_date=entry_date, user=user, amount=fee)
+    # رسوم من بند الكشف = مصروف جديد + مطابقة بند: قرار مالي يُسجَّل بمن اتخذه
+    # وبأي بند وبأي مبلغ. كان الدالة بلا حدث تدقيق (حارس التغطية يلقطها).
+    log_action(
+        user=user,
+        company=recon.company,
+        action="create",
+        resource_type="bank_fee",
+        object_id=line.pk,
+        label=f"رسوم بنكية — {line.description or 'كشف البنك'}",
+        details={
+            "reconciliation": recon.pk,
+            "statement_line": line.pk,
+            "amount": str(fee),
+            "expense_account": expense_account.code,
+            "journal_entry": entry.pk,
+            "line_date": str(line.line_date),
+            "entry_date": str(entry_date),
+            # تأكيد الرصيد السالب مأخوذ تلقائيًا من بند الكشف نفسه، لا من
+            # المستخدم — يُسجّل صريحًا ليراه من يراجع الحركة.
+            "negative_treasury_auto_confirmed": True,
+            "negative_treasury_confirmation_source": "statement_line",
+            "treasury_transaction": txn.pk,
+        },
+    )
+    return entry
+
+
+def create_bank_income_from_line(*, recon, line, income_account=None, amount=None, user=None):
+    """إيراد/فرق بنكي من بند كشف موجب (بند ٥٢): قيد + مطابقة البند.
+
+    البند الموجب (إيداع/فرق لصالح البنك) لم يكن له أي مسار: مسار الرسوم
+    يرفض الموجب، فيبقى البند غير مطابَق بلا طريق والمطابقة لا تكتمل.
+    القيد: مدين حساب البنك / دائن حساب الإيراد المربوط في إعدادات
+    المحاسبة — بلا كود محفور، وغياب الربط يوقف العملية برسالة تسمّيه.
+    """
+    _require_draft(recon)
+    account = recon.treasury_account
+    if line.matched_entry_id:
+        raise ValueError("بند الكشف مطابَق بالفعل — اعكس المطابقة أولًا.")
+    if line.reconciliation_id != recon.pk:
+        raise ValueError("بند الكشف لا يتبع هذه المطابقة.")
+    value = Decimal(str(amount if amount not in (None, "") else abs(line.amount)))
+    if value <= 0:
+        raise ValueError("مبلغ الإيراد يجب أن يكون أكبر من صفر.")
+    if line.amount <= 0:
+        raise ValueError("بند الكشف ليس إيداعًا — الإيراد البنكي يُسجَّل من بند موجب.")
+    if value > abs(line.amount):
+        raise ValueError("مبلغ الإيراد أكبر من مبلغ بند الكشف.")
+    summary_now = compute_summary(recon)
+    row_now = next((row for row in summary_now["statement_lines"] if row["id"] == line.pk), None)
+    remaining_amount = abs(row_now["unmatched_amount"]) if row_now else abs(line.amount)
+    if value > remaining_amount:
+        raise ValueError(f"الإيراد أكبر من المتبقي في البند ({remaining_amount}) — البند مطابَق جزئيًا بالفعل.")
+    bank_account = account.account
+    if bank_account is None:
+        raise ValueError("حساب البنك غير مربوط بحساب دليل — اربطه أولًا.")
+    if income_account is None:
+        income_account = linked_account(recon.company, "bank_income_account")
+    if income_account.company_id != recon.company_id:
+        raise ValueError("حساب الإيراد لا يتبع الشركة.")
+    if income_account.kind != "revenue":
+        raise ValueError(f"الحساب {income_account.code} ليس حساب إيراد.")
+    entry_date = first_open_entry_date(recon.company, line.line_date)
+    description = f"إيراد بنكي — {line.description or 'كشف البنك'}"
+    if entry_date != line.line_date:
+        description = f"{description} (تاريخ البند {line.line_date})"
+    # بند ٦: نفس عطل مسار الرسوم — قيد على حساب البنك بلا حركة خزينة يترك
+    # الرصيد التشغيلي متأخرًا عن الدليل. حركة قبض مرتبطة بالقيد تُبقي
+    # الاثنين متساويين.
+    from treasury.models import TreasuryTransaction
+    from treasury.services import post_treasury_transaction
+
+    txn = post_treasury_transaction(
+        company=recon.company,
+        treasury_account=account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=value,
+        transaction_date=entry_date,
+        description=description,
+        counterpart_account=income_account,
+        created_by=user,
+        branch=account.branch,
+        journal_source_type="bank_income",
+        journal_source_id=str(line.pk),
+    )
+    entry = txn.journal_entry
+    _match_line_to_entry(recon=recon, line=line, entry=entry, entry_date=entry_date, user=user, amount=value)
+    log_action(
+        user=user,
+        company=recon.company,
+        action="create",
+        resource_type="bank_income",
+        object_id=line.pk,
+        label=f"إيراد بنكي — {line.description or 'كشف البنك'}",
+        details={
+            "reconciliation": recon.pk,
+            "statement_line": line.pk,
+            "amount": str(value),
+            "income_account": income_account.code,
+            "journal_entry": entry.pk,
+            "line_date": str(line.line_date),
+            "entry_date": str(entry_date),
+        },
+    )
+    return entry
+
+
+def _match_line_to_entry(*, recon, line, entry, entry_date, user, amount=None):
+    """يطابق بند الكشف بالقيد؛ ولو القيد رُحّل في فترة لاحقة يُطابَق مباشرة.
+
+    بند ٥٢: القيد المرحّل في أول فترة مفتوحة بعد تاريخ البند لا يظهر في
+    بنود مطابقة الشهر الأصلي (بنود المطابقة قيود فترتها)، فتمريره على
+    ``match_statement_line`` كان يرفضه ويترك البند معلّقًا من جديد.
+
+    المبلغ الجزئي يُسجَّل **توزيعًا** لا ``matched_entry``: علم المطابقة
+    يعني «البند مقفول بالكامل» (‏``_line_unmatched`` تُصفّر أي بند له
+    matched_entry)، فتعليم بند ١٠٠ مطابَق بعد إيراد ٥٠ كان يُخفي الـ٥٠
+    الباقية من فرق المطابقة وتطلع المطابقة متوازنة وهي ليست كذلك.
+    """
+    # المسار العادي أولًا: match_statement_line بيعرف يعمل المطابقة الكاملة
+    # أو التوزيع الجزئي بنفسه. ويُستدعى كذلك لو القيد مرحّل في فترة لاحقة
+    # وقيدُه داخل بنود المطابقة (حالة التاريخ المنقول داخل نفس الفترة).
+    # المبلغ بإشارة بند الكشف: مبلغ المطابقة يجب أن يطابق إشارة البند
+    # (رسوم −٥٠٠ تُطابَق بـ−٥٠٠ لا بـ+٥٠٠).
+    raw = Decimal(str(amount if amount not in (None, "") else line.amount)).quantize(CENT, rounding=ROUND_HALF_UP)
+    requested = abs(raw) if line.amount > 0 else -abs(raw)
+    try:
+        return match_statement_line(recon=recon, line=line, journal_entry=entry, user=user, amount=requested)
+    except ValueError as exc:
+        if "ليس من بنود هذه المطابقة" not in str(exc):
+            raise
+    line_remaining = (line.amount - _line_allocated_total(line)).quantize(CENT, rounding=ROUND_HALF_UP)
+    if abs(requested) >= abs(line_remaining):
+        line.matched_entry = entry
+        line.save(update_fields=["matched_entry"])
+    else:
+        StatementMatchAllocation.objects.create(
+            statement_line=line,
+            journal_entry=entry,
+            amount=requested,
+            created_by=user,
+        )
+    log_action(
+        user=user,
+        company=recon.company,
+        action="update",
+        resource_type="bank_reconciliation",
+        object_id=recon.pk,
+        label=f"مطابقة {recon.treasury_account.name} — {recon.year}-{recon.month:02d}",
+        details={
+            "event": "statement_line_matched",
+            "statement_line": line.pk,
+            "journal_entry": entry.pk,
+            "amount": str(requested),
+            "line_date": str(line.line_date),
+            "entry_date": str(entry_date),
+        },
+    )
+    return None
+
+
+def _line_allocated_total(line):
+    """إجمالي ما طوبق على البند من توزيعات (بلا علم المطابقة الكامل)."""
+    return StatementMatchAllocation.objects.filter(statement_line=line).aggregate(total=Sum("amount"))["total"] or ZERO
 
 
 def _require_draft(recon):
@@ -731,6 +1613,54 @@ def create_reconciliation(*, company, treasury_account, year, month, statement_b
     return recon
 
 
+def statement_line_window(recon):
+    """مدى تواريخ بنود الكشف المسموح لهذه المطابقة (ب-٦).
+
+    مطابقة مدى متعدد الشهور: بنود شهور الفجوة (بعد آخر مطابقة مكتملة
+    وقبل شهر هذه المطابقة، بلا مطابقة لها) تُدخل هنا فتُطابَق السنة
+    دفعة واحدة بدل حبسها بترتيب الشهور. شهر له مطابقة أخرى (مسودة أو
+    مكتملة) بنوده تخصها وحدها. بلا مطابقة سابقة مكتملة: لا حد أدنى
+    (أول مطابقة قد تغطي السنة كلها)، والحد الأعلى نهاية الشهر دائمًا.
+    يعيد (أول تاريخ مسموح أو None، آخر تاريخ مسموح).
+    """
+    previous = None
+    for cand in (
+        BankReconciliation.objects.filter(
+            company=recon.company,
+            treasury_account=recon.treasury_account,
+            status=BankReconciliation.Status.COMPLETED,
+        )
+        .exclude(pk=recon.pk)
+        .order_by("-year", "-month")
+    ):
+        if cand.period_end < recon.period_start:
+            previous = cand
+            break
+    earliest = previous.period_end + datetime.timedelta(days=1) if previous else None
+    return earliest, recon.period_end
+
+
+def _assert_statement_line_date(recon, line_date):
+    earliest, latest = statement_line_window(recon)
+    if line_date > latest or (earliest is not None and line_date < earliest):
+        raise ValueError(
+            f"تاريخ بند الكشف {fmt_date_ar(line_date)} خارج مدى المطابقة "
+            f"({earliest or 'منذ بداية الحساب'} — {latest}). "
+            "بنود شهور بلا مطابقة بعد آخر مطابقة مكتملة تُدخل هنا، "
+            "وما قبل آخر مطابقة مكتملة أو بعد نهاية الشهر لا يدخل."
+        )
+    if (line_date.year, line_date.month) != (recon.year, recon.month) and BankReconciliation.objects.filter(
+        company=recon.company,
+        treasury_account=recon.treasury_account,
+        year=line_date.year,
+        month=line_date.month,
+    ).exclude(pk=recon.pk).exists():
+        raise ValueError(
+            f"شهر {line_date.year}-{line_date.month:02d} له مطابقة خاصة به — "
+            "أدخل البند فيها لا في مطابقة شهر لاحق، وإلا حُسبت حركته مرتين."
+        )
+
+
 @transaction.atomic
 def add_statement_line(*, recon, line_date, description, amount, user=None, reference=""):
     """إضافة بند كشف بنك يدويًا (مطابقة مسودة فقط)."""
@@ -745,15 +1675,9 @@ def add_statement_line(*, recon, line_date, description, amount, user=None, refe
         line_date = parse_date(line_date)
     if line_date is None:
         raise ValueError("تاريخ بند الكشف مطلوب بصيغة صحيحة.")
-    # بند خارج شهر المطابقة كان يُقبل ويُحسب ضمن الشهر، فتصير نتيجة
-    # المطابقة واعتمادها غير معبّرين عن الفترة. الحدود (أول يوم وآخر
-    # يوم) مقبولة، وما قبلها أو بعدها مرفوض برسالة تذكر الفترة.
-    if not (recon.period_start <= line_date <= recon.period_end):
-        raise ValueError(
-            f"تاريخ بند الكشف {fmt_date_ar(line_date)} خارج فترة المطابقة "
-            f"({recon.period_start} — {recon.period_end}). "
-            "أدخل البند بتاريخ داخل الشهر أو أنشئ مطابقة للشهر الذي يخصه."
-        )
+    # ب-٦: المدى يشمل شهور الفجوة بلا مطابقة (مطابقة سنوية دفعة
+    # واحدة)، وما خارج المدى أو في شهر له مطابقته مرفوض.
+    _assert_statement_line_date(recon, line_date)
     line = StatementLine.objects.create(
         reconciliation=recon,
         line_date=line_date,
@@ -799,7 +1723,7 @@ def delete_statement_line(*, recon, line, user=None):
 
 
 @transaction.atomic
-def match_statement_line(*, recon, line, journal_entry, user=None):
+def match_statement_line(*, recon, line, journal_entry, user=None, amount=None):
     """مطابقة بند كشف بقيد دفتري من بنود هذه المطابقة
     (قيود الفترة أو المعلّق الافتتاحي)."""
     recon, line = _lock_recon_and_line(recon, line)
@@ -809,42 +1733,58 @@ def match_statement_line(*, recon, line, journal_entry, user=None):
         raise ValueError("القيد الدفتري غير موجود.") from exc
     if journal_entry.company_id != recon.company_id:
         raise ValueError("القيد الدفتري لا ينتمي إلى هذه الشركة.")
-    items = {
-        i["entry_id"]: i
-        for i in book_items(
-            recon.company,
-            recon.treasury_account,
-            recon.period_start,
-            recon.period_end,
-        )
-    }
-    if journal_entry.pk not in items:
+    summary = compute_summary(recon)
+    book = {i["entry_id"]: i for i in summary["book_items"]}
+    if journal_entry.pk not in book:
         raise ValueError("القيد الدفتري ليس من بنود هذه المطابقة.")
-    # مطابقة مفردة: المبلغ يجب أن يطابق القيد تمامًا — الاختلاف
-    # يُعالج بتوزيعات المطابقة الجزئية، لا بمطابقة صامتة خاطئة.
-    book_amount = items[journal_entry.pk]["amount"]
-    if Decimal(line.amount) != book_amount:
+    item = book[journal_entry.pk]
+    line_row = next((row for row in summary["statement_lines"] if row["id"] == line.pk), None)
+    line_remaining = line_row["unmatched_amount"] if line_row else line.amount
+    # مطابقة جزئية: يُقبل أي مبلغ لا يتجاوز المتبقي من البند ومن القيد،
+    # وتجاوز المتبقي يُرفض صراحةً. المبلغ الافتراضي هو كامل المتبقي من
+    # القيد، فيبقى السلوك القديم كما هو حين يتساوى القيد والبند.
+    if line_remaining == 0:
+        raise ValueError("بند الكشف مطابَق بالكامل بالفعل.")
+    requested = (
+        item["unmatched_amount"]
+        if amount in (None, "")
+        else Decimal(str(amount)).quantize(CENT, rounding=ROUND_HALF_UP)
+    )
+    if requested == 0:
+        raise ValueError("مبلغ المطابقة يجب أن يكون غير صفر.")
+    if (requested > 0) != (Decimal(line.amount) > 0):
+        raise ValueError("مبلغ المطابقة يجب أن يكون بنفس إشارة بند الكشف.")
+    if (requested > 0) != (item["unmatched_amount"] > 0):
+        raise ValueError(f"القيد {journal_entry.number} بإشارة مخالفة لبند الكشف.")
+    if abs(requested) > abs(item["unmatched_amount"]):
         raise ValueError(
-            f"مبلغ بند الكشف ({line.amount}) لا يطابق مبلغ القيد الدفتري ({book_amount}) — "
-            "استخدم توزيعات المطابقة للمطابقة الجزئية."
+            f"مبلغ المطابقة ({requested}) يتجاوز المتبقي غير المطابَق من القيد "
+            f"{journal_entry.number} ({item['unmatched_amount']})."
         )
-    if line.match_allocations.exists():
-        raise ValueError("لهذا البند توزيعات مطابقة — فكّها أولًا قبل المطابقة المفردة.")
-    if StatementMatchAllocation.objects.filter(
-        statement_line__reconciliation=recon, journal_entry=journal_entry
-    ).exists():
-        raise ValueError("هذا القيد له توزيع مطابقة بالفعل — استخدم تأكيد التوزيعات.")
-    if (
-        StatementLine.objects.filter(
-            reconciliation=recon,
-            matched_entry=journal_entry,
+    if abs(requested) > abs(line_remaining):
+        raise ValueError(f"مبلغ المطابقة ({requested}) يتجاوز المتبقي من بند الكشف ({line_remaining}).")
+    if abs(requested) == abs(line_remaining) == abs(item["unmatched_amount"]) and not line.match_allocations.exists():
+        # مطابقة كاملة للبند والقيد معًا: نفس الشكل القديم (matched_entry)،
+        # فلا تتغيّر قراءة البنود القديمة ولا تحتاج البيانات هجرة. أما تغطية
+        # البند كاملًا بجزء من القيد فتُسجَّل توزيعًا كي يظهر متبقي القيد.
+        line.matched_entry = journal_entry
+        line.save(update_fields=["matched_entry"])
+    else:
+        existing = (
+            StatementMatchAllocation.objects.select_for_update()
+            .filter(statement_line=line, journal_entry=journal_entry)
+            .first()
         )
-        .exclude(pk=line.pk)
-        .exists()
-    ):
-        raise ValueError("هذا القيد مطابَق ببند كشف آخر بالفعل.")
-    line.matched_entry = journal_entry
-    line.save(update_fields=["matched_entry"])
+        if existing is None:
+            StatementMatchAllocation.objects.create(
+                statement_line=line,
+                journal_entry=journal_entry,
+                amount=requested,
+                created_by=user,
+            )
+        else:
+            existing.amount = (existing.amount + requested).quantize(CENT, rounding=ROUND_HALF_UP)
+            existing.save(update_fields=["amount"])
     # قرار المطابقة: أي بند كشف قُوبل بأي قيد دفتري.
     log_action(
         user=user,
@@ -856,7 +1796,7 @@ def match_statement_line(*, recon, line, journal_entry, user=None):
         details={
             "event": "statement_line_matched",
             "line": line.pk,
-            "amount": str(line.amount),
+            "amount": str(requested),
             "journal_entry": journal_entry.pk,
             "entry_number": journal_entry.number,
         },
@@ -977,7 +1917,11 @@ def reopen_reconciliation(recon, *, user=None):
     recon = BankReconciliation.objects.select_for_update().get(pk=recon.pk)
     if recon.status != BankReconciliation.Status.COMPLETED:
         raise ValueError("المطابقة ليست مكتملة.")
-    newer = (
+    # بند ٥٧: الرفض يسمّي المطابقات الأحدث بالترتيب الذي تُفتح به (الأحدث
+    # أولًا). رسالة «توجد مطابقة أحدث» وحدها كانت تسيب المستخدم يدوّر على
+    # الشهور بنفسه، وفتح القديمة تلقائيًا مع الأحدث كان يسيب فترتين مفتوحتين
+    # على نفس الحساب بلا رصيد واحد يُعتمد عليه.
+    newer = list(
         BankReconciliation.objects.filter(
             company=recon.company,
             treasury_account=recon.treasury_account,
@@ -986,10 +1930,15 @@ def reopen_reconciliation(recon, *, user=None):
         .filter(
             models_Q_year_month_after(recon.year, recon.month),
         )
-        .exists()
+        .order_by("-year", "-month")
+        .values_list("year", "month")
     )
     if newer:
-        raise ValueError("لا يمكن إعادة الفتح — توجد مطابقة أحدث لنفس الحساب.")
+        labels = "، ".join(f"{year}/{month:02d}" for year, month in newer)
+        raise ValueError(
+            f"لا يمكن إعادة فتح مطابقة {recon.year}/{recon.month:02d} — فيه مطابقات أحدث لنفس الحساب لازم تتفتح الأول، "
+            f"من الأحدث للأقدم: {labels}."
+        )
     recon.carried_items.all().delete()
     recon.status = BankReconciliation.Status.DRAFT
     recon.book_balance = None
@@ -1222,16 +2171,22 @@ def _duplicate_keys(recon):
 def preview_statement_import(recon, csv_text, **parse_kwargs):
     """معاينة استيراد بلا أي حفظ: صفوف + أخطاء + علامات تكرار."""
     _require_draft(recon)
+    earliest, latest = statement_line_window(recon)
     parsed = parse_statement_csv(
         csv_text,
-        period_start=recon.period_start,
-        period_end=recon.period_end,
+        period_start=earliest or datetime.date.min,
+        period_end=latest,
         **parse_kwargs,
     )
     existing = _duplicate_keys(recon)
     seen = set()
     out_rows = []
     for row in parsed["rows"]:
+        try:
+            _assert_statement_line_date(recon, row["line_date"])
+        except ValueError as exc:
+            parsed["errors"].append({"row_number": row["row_number"], "error": str(exc)})
+            continue
         key = (row["line_date"], row["amount"], row["reference"].strip())
         # بلا مرجع بنكي: صفّان متطابقان داخل الملف (رسوم متكررة في
         # اليوم نفسه) حركتان حقيقيتان لا تكرار — التكرار داخل الملف
@@ -1265,12 +2220,15 @@ def import_statement_csv(recon, csv_text, *, skip_duplicates=True, user=None, **
     recon = _lock_recon(recon)
     import uuid
 
+    earliest, latest = statement_line_window(recon)
     parsed = parse_statement_csv(
         csv_text,
-        period_start=recon.period_start,
-        period_end=recon.period_end,
+        period_start=earliest or datetime.date.min,
+        period_end=latest,
         **parse_kwargs,
     )
+    for row in parsed["rows"]:
+        _assert_statement_line_date(recon, row["line_date"])
     if parsed["errors"]:
         first = parsed["errors"][0]
         raise ValueError(

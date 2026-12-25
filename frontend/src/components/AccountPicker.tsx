@@ -85,6 +85,12 @@ export interface AccountPickerProps {
   /** ملاحظة تظهر أسفل الحقل. */
   note?: string;
   disabled?: boolean;
+  /**
+   * قائمة مغلقة: الشجرة لا تُعرض إلا بعد طلب المستخدم (زر «اختيار» أو مسح
+   * الاختيار). الافتراضي مفتوح كما هو في بقية الشاشات — الفرق مقصود حتى لا
+   * تتغير شاشة «بنود المرتب» التي تعتمد الشكل المفتوح.
+   */
+  collapsible?: boolean;
 }
 
 export function AccountPicker({
@@ -96,8 +102,16 @@ export function AccountPicker({
   preferredKind,
   note,
   disabled = false,
+  collapsible = false,
 }: AccountPickerProps) {
   const [query, setQuery] = useState("");
+  // القائمة المغلقة: تُفتح بطلب المستخدم وتُغلق بعد الاختيار.
+  const [picking, setPicking] = useState(false);
+  const listOpen = !collapsible || picking;
+  const choose = (accountId: string) => {
+    onChange(accountId);
+    if (collapsible) setPicking(false);
+  };
   const nodes = useMemo(() => buildAccountTree(accounts), [accounts]);
 
   const visible = useMemo(() => {
@@ -127,7 +141,7 @@ export function AccountPicker({
         className="account-picker-option"
         aria-pressed={active}
         disabled={disabled}
-        onClick={() => onChange(String(node.account.id))}
+        onClick={() => choose(String(node.account.id))}
         style={{
           display: "block",
           width: "100%",
@@ -174,6 +188,7 @@ export function AccountPicker({
             onClick={() => {
               setQuery("");
               onChange("");
+              if (collapsible) setPicking(true);
             }}
             disabled={disabled}
             style={{
@@ -195,7 +210,7 @@ export function AccountPicker({
             <small className="muted">المسار: {accountPathLabel(selected)}</small>
           </div>
         </div>
-      ) : (
+      ) : listOpen ? (
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -203,7 +218,17 @@ export function AccountPicker({
           aria-label={`بحث ${label}`}
           disabled={disabled}
         />
+      ) : (
+        <button
+          type="button"
+          className="btn btn-outline-secondary"
+          onClick={() => setPicking(true)}
+          disabled={disabled}
+        >
+          اختيار {label}
+        </button>
       )}
+      {listOpen && (
       <div
         role="listbox"
         aria-label={label}
@@ -247,7 +272,8 @@ export function AccountPicker({
           </>
         )}
       </div>
-      {!selected && (
+      )}
+      {!selected && listOpen && (
         <small className="muted">
           {preferredKind
             ? `لم تختر حسابًا بعد — المقترح ${KIND_LABELS[preferredKind] ?? "الحسابات المناسبة"}.`

@@ -177,6 +177,10 @@ class BranchCashFlowTests(TestCase):
         self._assert_balanced(full, "السنة كاملة")
 
 
+# السيناريو كله داخل سنة Y وإقفالها آخرها: «اليوم» مثبّت على 31/12 حتى لا
+# يرفض حارس المستقبل عكسَ قيد الإقفال المؤرخ بنهاية السنة قبل أن تأتي في
+# التقويم الحقيقي (الإقفال نفسه يُشغَّل بتثبيت 1/1 من السنة التالية).
+@override_settings(TEST_TODAY=datetime.date(Y, 12, 31))
 class ClosingAcrossBranchesTests(TestCase):
     def _close_after_year_end(self):
         year = self._fy()

@@ -6,11 +6,12 @@ import {
   apiPost,
   companyIdOf,
   fmtMoney,
+  type ProductUnit,
   type PurchaseOrder,
 } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import {
   draftLineError,
@@ -54,6 +55,12 @@ export default function PurchaseOrdersPage() {
   const isNew = Boolean(useMatch("/purchasing/orders/new"));
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
+  // وحدات الأصناف: تمريرها للمحرر يُظهر عمود «الوحدة» — بند أمر الشراء
+  // كان يُسجَّل بالوحدة الأساسية دائمًا لأن الشاشة لا تمرّر القائمة.
+  const productUnits = useLoad<ProductUnit[]>(
+    () => apiGet<ProductUnit[]>(`/retail/product-units/?company=${companyId}`),
+    [companyId],
+  );
 
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -108,6 +115,7 @@ export default function PurchaseOrdersPage() {
         notes: notes.trim() || null,
         lines: valid.map((l) => ({
           product: Number(l.product),
+          unit: l.unit ? Number(l.unit) : null,
           quantity: l.quantity,
           unit_cost: l.unit_price,
           tax_rate: l.tax_rate,
@@ -173,18 +181,23 @@ export default function PurchaseOrdersPage() {
               <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
             </label>
             <h3 className="sub-title">البنود</h3>
-            <PricedLinesEditor
-              lines={lines}
-              onChange={setLines}
-              products={lookups.products.data ?? []}
-              priceLabel="تكلفة الوحدة"
-              saleMode={false}
-              priceList={priceList}
-              partner={
-                supplier ? { id: supplier, kind: "supplier" } : undefined
-              }
-              onDate={orderDate}
-            />
+            <div className="purchase-invoice-lines">
+              <PricedLinesEditor
+                lines={lines}
+                onChange={setLines}
+                products={lookups.products.data ?? []}
+                priceLabel="تكلفة الوحدة"
+                saleMode={false}
+                priceList={priceList}
+                partner={
+                  supplier ? { id: supplier, kind: "supplier" } : undefined
+                }
+                onDate={orderDate}
+                tableLayout
+                showTotal={false}
+                units={productUnits.data ?? []}
+              />
+            </div>
             <p className="muted small">
               سياسة شراء الفرع (إن وُجدت) قد ترفض إنشاء الأمر: شراء معطّل في
               الفرع أو مورّد خارج المسموحين — وتظهر رسالة الرفض هنا.
@@ -234,30 +247,50 @@ export default function PurchaseOrdersPage() {
         ) : (orders.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد أوامر شراء بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المورد</th><th>الحالة</th>
-                  <th>البنود</th><th>الإجمالي</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(orders.data ?? []).map((o) => {
-                  // الخادم يرسل الحالة بحروف صغيرة (draft/approved)؛ المقارنة
-                  // الحرفية القديمة كانت تُخفي زرّي «اعتماد/إلغاء» فيبقى عمود
-                  // الإجراءات فارغًا. التوحيد هنا يعيد الأزرار لعملها.
-                  const status = String(o.status ?? "").toUpperCase();
-                  return (
-                  <tr key={o.id}>
-                    <td className="nowrap">{o.number ?? o.id}</td>
-                    <td className="nowrap">{fmtDateDMY(o.order_date)}</td>
-                    <td>{o.supplier_name ?? "—"}</td>
-                    <td><ProcStatusBadge status={o.status} /></td>
-                    <td>{linesSummary(o.lines ?? [])}</td>
-                    <td className="num">{fmtMoney(o.total ?? 0)}</td>
-                    <td className="row-actions">
+            <DataTable<PurchaseOrder>
+              tableClassName="table--mobile-cards"
+              rows={orders.data ?? []}
+              rowKey={(o) => o.id}
+              columns={[
+                { key: "number", header: "الرقم", width: "8.5rem", className: "nowrap", render: (o) => o.number ?? o.id },
+                {
+                  key: "order_date",
+                  header: "التاريخ",
+                  date: true,
+                  render: (o) => fmtDateDMY(o.order_date),
+                },
+                {
+                  key: "supplier",
+                  header: "المورد",
+                  emphasis: "name",
+                  render: (o) => o.supplier_name ?? "—",
+                },
+                {
+                  key: "status",
+                  header: "الحالة",
+                  render: (o) => <ProcStatusBadge status={o.status} />,
+                },
+                {
+                  key: "lines",
+                  header: "البنود",
+                  text: true,
+                  render: (o) => linesSummary(o.lines ?? []),
+                },
+                {
+                  key: "total",
+                  header: "الإجمالي",
+                  numeric: true,
+                  render: (o) => fmtMoney(o.total ?? 0),
+                },
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (o) => {
+                    // الخادم يرسل الحالة بحروف صغيرة (draft/approved)؛ المقارنة
+                    // الحرفية القديمة كانت تُخفي زرّي «اعتماد/إلغاء» فيبقى عمود
+                    // الإجراءات فارغًا. التوحيد هنا يعيد الأزرار لعملها.
+                    const status = String(o.status ?? "").toUpperCase();
+                    return (
                       <RowActions
                         primary={
                           canApprove && status === "DRAFT" ? (
@@ -281,13 +314,11 @@ export default function PurchaseOrdersPage() {
                           </Button>
                         )}
                       </RowActions>
-                    </td>
-                  </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                    );
+                  },
+                },
+              ]}
+            />
         )}
       </Card>
         </>

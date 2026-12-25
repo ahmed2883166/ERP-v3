@@ -33,7 +33,9 @@ class FxAgingTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        # تاريخان ماضيان: حارس «لا مستند مالي بتاريخ مستقبلي» يرفض
+        # يوم الغد، فالتست كان بيسقط كل يوم تاني بدل ما يقيس الأعمار.
+        self.today = datetime.date.today() - datetime.timedelta(days=2)
         self.next_day = self.today + datetime.timedelta(days=1)
         ExchangeRate.objects.create(company=self.company, currency=self.usd, rate_date=self.today, rate=Decimal("40"))
         ExchangeRate.objects.create(

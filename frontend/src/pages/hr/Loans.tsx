@@ -21,6 +21,7 @@ import {
   StatusBadge,
   useLoad,
   type BadgeTone,
+  DataTable,
 } from "../../components/ui";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
@@ -28,7 +29,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
 import { RowActions } from "../../components/RowActions";
-import { TableEmpty } from "../../components/TableEmpty";
+import { labelOfStatus } from "../../labels";
 
 const STATUS_LABELS: Record<string, string> = {
   active: "نشطة",
@@ -39,6 +40,7 @@ const STATUS_LABELS: Record<string, string> = {
 /** شيبس فلتر الحالة — نفس تسميات الجدول. */
 const STATUS_OPTIONS = [
   { value: "active", label: "نشطة" },
+  { value: "frozen", label: "مجمّدة (موقوف خصمها)" },
   { value: "settled", label: "مُسددة" },
   { value: "cancelled", label: "ملغاة" },
 ];
@@ -58,8 +60,12 @@ function today(): string {
 export default function LoansPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canCreate = hasPerm("hr:create");
   const canPost = hasPerm("hr:post");
+  // التجميد تعديل على مستند الموظف لا حركة مالية.
+  const canEdit = hasPerm("hr:edit");
   const canDelete = hasPerm("hr:delete");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
@@ -74,7 +80,13 @@ export default function LoansPage() {
   const [saving, setSaving] = useState(false);
   const [disbursing, setDisbursing] = useState<number | null>(null);
   const [cancelling, setCancelling] = useState<number | null>(null);
+  const [freezing, setFreezing] = useState<number | null>(null);
+  const [repaying, setRepaying] = useState<number | null>(null);
+  const [reversingRepayment, setReversingRepayment] = useState<number | null>(null);
   const [disburseAccount, setDisburseAccount] = useState<Record<number, string>>({});
+  // سداد مباشر: مبلغ وتاريخ لكل سلفة على حدة.
+  const [repayAmount, setRepayAmount] = useState<Record<number, string>>({});
+  const [repayDate, setRepayDate] = useState<Record<number, string>>({});
 
   const [employee, setEmployee] = useState("");
   const [reference, setReference] = useState("");
@@ -185,6 +197,147 @@ export default function LoansPage() {
     }
   };
 
+  // تجميد الخصم: الموظف يسدد السلفة خارج المرتب، فالمرتب ما يخصمهاش.
+  const freeze = async (loan: EmployeeLoan) => {
+    const reason = window.prompt(
+      `سبب تجميد خصم السلفة ${loan.reference} من المرتب (اختياري):`,
+      "سداد مباشر خارج المرتب",
+    );
+    if (reason === null) return;
+    setFormError(null);
+    setSuccess(null);
+    setFreezing(loan.id);
+    try {
+      await hrApi.loans.freeze(loan.id, { reason, frozen_at: todayISO() });
+      setSuccess(`تم تجميد خصم السلفة ${loan.reference} من المرتب — الرصيد ما زال قائمًا.`);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تجميد السلفة");
+    } finally {
+      setFreezing(null);
+    }
+  };
+
+  // فك التجميد: الخصم يعود من الشهر التالي، لا بأثر رجعي.
+  const unfreeze = async (loan: EmployeeLoan) => {
+    if (
+      !window.confirm(
+        `فك تجميد السلفة ${loan.reference}؟ الخصم يعود من الشهر التالي (لا يُخصم شيء عن شهور التجميد في نفس الشهر).`,
+      )
+    )
+      return;
+    setFormError(null);
+    setSuccess(null);
+    setFreezing(loan.id);
+    try {
+      await hrApi.loans.unfreeze(loan.id, { unfrozen_at: todayISO() });
+      setSuccess(`فُك تجميد ${loan.reference} — الخصم يعود من الشهر التالي.`);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر فك التجميد");
+    } finally {
+      setFreezing(null);
+    }
+  };
+
+  // سداد مباشر من الخزينة/البنك: يقفل من رصيد السلفة (1150) لا إيرادًا.
+  const repay = async (loan: EmployeeLoan) => {
+    const accountId = disburseAccount[loan.id];
+    const amount = Number(repayAmount[loan.id] ?? "");
+    if (!accountId) {
+      setFormError("اختر حساب الخزينة/البنك للسداد أولًا.");
+      return;
+    }
+    if (!amount || amount <= 0) {
+      setFormError("أدخل مبلغ السداد.");
+      return;
+    }
+    setFormError(null);
+    setSuccess(null);
+    setRepaying(loan.id);
+    try {
+      await hrApi.loans.repay(loan.id, {
+        treasury_account: Number(accountId),
+        amount,
+        payment_date: repayDate[loan.id] || todayISO(),
+      });
+      setSuccess(`سُجّل سداد ${fmtMoney(amount)} على السلفة ${loan.reference} — خُصم من الرصيد المستحق.`);
+      setRepayAmount((prev) => ({ ...prev, [loan.id]: "" }));
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تسجيل السداد");
+    } finally {
+      setRepaying(null);
+    }
+  };
+
+  const reverseRepayment = async (loan: EmployeeLoan, repaymentId: number) => {
+    if (!window.confirm("عكس هذا السداد؟ سيُعكس القيد وحركة الخزينة ويرجع الرصيد والأقساط كما كانا.")) return;
+    setFormError(null);
+    setSuccess(null);
+    setReversingRepayment(repaymentId);
+    try {
+      await hrApi.loans.reverseRepayment(loan.id, repaymentId);
+      setSuccess("عُكس السداد — رجع الرصيد المستحق كما كان.");
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر عكس السداد");
+    } finally {
+      setReversingRepayment(null);
+    }
+  };
+
+  // تعديل القسط الشهري: يسري من الشهر التالي، والباقي يتوزّع على الأقساط.
+  const editPlan = async (loan: EmployeeLoan) => {
+    const value = window.prompt(
+      `قيمة القسط الشهرية الجديدة؟ (الباقي على السلفة ${fmtMoney(loan.outstanding_balance ?? loan.principal)}) — يسري من الشهر التالي`,
+      String(loan.installment_amount ?? ""),
+    );
+    if (value === null) return;
+    const reason = window.prompt("سبب تعديل القسط (اختياري):", "") ?? "";
+    setFormError(null);
+    setSuccess(null);
+    setSaving(true);
+    try {
+      await hrApi.loans.installmentPlan(loan.id, { amount: Number(value), reason });
+      setSuccess(`عُدّل قسط السلفة ${loan.reference} — يسري من الشهر التالي.`);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تعديل القسط");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // تعديل قسط دورة واحدة: لا يغيّر الجدول، والسقف هو الرصيد الباقي.
+  const editCycle = async (loan: EmployeeLoan) => {
+    const next = (loan.installments ?? [])
+      .filter((item) => item.status === "due" || item.status === "partial")
+      .sort((a, b) => a.due_date.localeCompare(b.due_date))[0];
+    if (!next) {
+      setFormError("لا أقساط غير مسددة على هذه السلفة.");
+      return;
+    }
+    const value = window.prompt(
+      `مبلغ قسط دورة ${fmtDateDMY(next.due_date)}؟ (الرصيد الباقي ${fmtMoney(loan.outstanding_balance ?? loan.principal)} — لا يزيد عنه)`,
+      String(next.amount ?? ""),
+    );
+    if (value === null) return;
+    const reason = window.prompt("سبب التعديل (اختياري):", "") ?? "";
+    setFormError(null);
+    setSuccess(null);
+    setSaving(true);
+    try {
+      await hrApi.loans.cycleOverride(loan.id, { installment: next.id, amount: Number(value), reason });
+      setSuccess(`عُدّل قسط دورة ${fmtDateDMY(next.due_date)} على السلفة ${loan.reference} — الجدول لم يتغيّر.`);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر تعديل قسط الدورة");
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const remove = async (loan: EmployeeLoan) => {
     if (!window.confirm(`حذف سلفة ${loan.reference} للموظف ${loan.employee_name ?? loan.employee}؟`)) return;
     try {
@@ -197,7 +350,8 @@ export default function LoansPage() {
 
   // بحث وفلتر حالة على العميل — الخادم يفلتر بالموظف فقط.
   const rows = (loans.data ?? []).filter((loan) => {
-    if (statusFilter && (loan.status ?? "") !== statusFilter) return false;
+    if (statusFilter === "frozen" && !loan.is_frozen) return false;
+    if (statusFilter && statusFilter !== "frozen" && (loan.status ?? "") !== statusFilter) return false;
     const needle = search.trim();
     if (!needle) return true;
     return loan.reference.includes(needle) || (loan.employee_name ?? "").includes(needle);
@@ -313,94 +467,225 @@ export default function LoansPage() {
         ) : (loans.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد سلف بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>المرجع</th>
-                  <th>الموظف</th>
-                  <th>التاريخ</th>
-                  <th className="num">الأصل</th>
-                  <th className="num">الأقساط</th>
-                  <th className="num">الرصيد المستحق</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.length === 0 && <TableEmpty colSpan={8} text="لا توجد سلف مطابقة للفلاتر." />}
-                {rows.map((loan) => (
-                  <tr key={loan.id}>
-                    <td>{loan.reference}</td>
-                    <td>{loan.employee_name ?? loan.employee}</td>
-                    <td className="nowrap">{fmtDateDMY(loan.issue_date)}</td>
-                    <td className="num">{fmtMoney(loan.principal)}</td>
-                    <td className="num">
-                      {loan.installment_count} × {fmtMoney(loan.installment_amount)}
-                    </td>
-                    <td className="num">{fmtMoney(loan.outstanding_balance ?? loan.principal)}</td>
-                    <td>
-                      <StatusBadge tone={STATUS_TONE[loan.status ?? ""] ?? "grey"} dot>
-                        {STATUS_LABELS[loan.status ?? ""] ?? loan.status ?? "—"}
+          <DataTable
+            columns={[
+                       {
+                key: "c1",
+                header: "المرجع",
+                // كود المستند لا يُقسم على سطرين ولا يُقصّ: عرض يكفيه،
+                // والعمود المرن هو اسم الموظف فيلف هو عند ضيق الشاشة.
+                width: "9.5rem",
+                render: (loan) => <span style={{ whiteSpace: "nowrap" }}>{loan.reference}</span>,
+              },
+                       {
+                key: "c2",
+                header: "الموظف",
+                text: true,
+                render: (loan) => loan.employee_name ?? loan.employee,
+              },
+                       {
+                key: "c3",
+                header: "التاريخ",
+                date: true,
+                render: (loan) => fmtDateDMY(loan.issue_date),
+              },
+                       {
+                key: "c6",
+                header: "الرصيد المستحق",
+                numeric: true,
+                render: (loan) => fmtMoney(loan.outstanding_balance ?? loan.principal),
+              },
+                       {
+                key: "c7",
+                header: "الحالة",
+                // التجميد يظهر في عمود الحالة نفسه: السلفة تبقى «نشطة»
+                // محاسبيًا لكن خصمها من المرتب موقوف — عمود سابع كان
+                // يخالف معيار القوائم (٦ أعمدة) بلا فائدة.
+                render: (loan) =>
+                  loan.is_frozen ? (
+                    <span title="مجمّدة — لا يُخصم من المرتب">
+                      <StatusBadge tone="amber" dot>
+                        مجمّدة
                       </StatusBadge>
-                    </td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          canPost && !loan.disbursed_at ? (
-                            <span className="inline-pay">
-                              <select
-                                value={disburseAccount[loan.id] ?? ""}
-                                onChange={(e) =>
-                                  setDisburseAccount((prev) => ({ ...prev, [loan.id]: e.target.value }))
-                                }
-                                aria-label="حساب الخزينة للصرف"
-                              >
-                                <option value="">— حساب الخزينة —</option>
-                                {(treasuryAccounts.data ?? []).map((a) => (
-                                  <option key={a.id} value={String(a.id)}>
-                                    {a.name}
-                                  </option>
-                                ))}
-                              </select>{" "}
-                              <Button
-                                variant="primary"
-                                size="sm"
-                                type="button"
-                                disabled={disbursing === loan.id}
-                                onClick={() => void disburse(loan)}
-                              >
-                                {disbursing === loan.id ? "جارٍ الصرف…" : "صرف"}
-                              </Button>
-                            </span>
-                          ) : loan.disbursed_at ? (
-                            <span className="muted small">تم الصرف</span>
-                          ) : undefined
-                        }
+                    </span>
+                  ) : (
+                    <StatusBadge tone={STATUS_TONE[loan.status ?? ""] ?? "grey"} dot>
+                      {labelOfStatus(STATUS_LABELS, loan.status)}
+                    </StatusBadge>
+                  ),
+              },
+                       {
+                key: "actions",
+                header: "إجراءات",
+                render: (loan) => (
+                  <RowActions
+                    primary={
+                      loan.disbursed_at ? (
+                        <span className="muted small">تم الصرف</span>
+                      ) : undefined
+                    }
+                  >
+                    {canPost && loan.disbursed_at && loan.status !== "cancelled" && loan.status !== "settled" && (
+                      <Button
+                        variant="outline-danger"
+                        size="sm"
+                        type="button"
+                        disabled={cancelling === loan.id}
+                        onClick={() => void cancelDisbursement(loan)}
                       >
-                        {canPost && loan.disbursed_at && loan.status !== "cancelled" && loan.status !== "settled" && (
-                          <Button
-                            variant="outline-danger"
-                            size="sm"
-                            type="button"
-                            disabled={cancelling === loan.id}
-                            onClick={() => void cancelDisbursement(loan)}
-                          >
-                            {cancelling === loan.id ? "جارٍ الإلغاء…" : "إلغاء الصرف"}
-                          </Button>
-                        )}
-                        {canDelete && (
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(loan)}>
-                            حذف
-                          </Button>
-                        )}
-                      </RowActions>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                        {cancelling === loan.id ? "جارٍ الإلغاء…" : "إلغاء الصرف"}
+                      </Button>
+                    )}
+                    {canEdit && loan.disbursed_at && loan.status !== "cancelled" && loan.status !== "settled" && (
+                      <Button
+                        variant={loan.is_frozen ? "outline-secondary" : "outline-primary"}
+                        size="sm"
+                        type="button"
+                        disabled={freezing === loan.id}
+                        onClick={() => void (loan.is_frozen ? unfreeze(loan) : freeze(loan))}
+                      >
+                        {freezing === loan.id ? "جارٍ…" : loan.is_frozen ? "فك التجميد" : "تجميد الخصم"}
+                      </Button>
+                    )}
+                    {canDelete && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(loan)}>
+                        حذف
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === loan.id ? null : loan.id)}
+                    >
+                      {expandedId === loan.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
+                  </RowActions>
+                ),
+              },
+                     ]}
+            rows={rows}
+        renderDetailRow={(loan) =>
+          expandedId === loan.id ? (
+          <div className="muted small" style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+            {/* سطر المعلومات: أصل السلفة وأقساطها وتجميدها — سطر واحد متراص. */}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem", alignItems: "center" }}>
+              <span>الأصل: <strong>{fmtMoney(loan.principal)}</strong></span>
+              <span>الأقساط: <strong>{<>{loan.installment_count ?? "—"} × {fmtMoney(loan.installment_amount)}</>}</strong></span>
+              {loan.frozen_at && (
+                <span>
+                  مجمّد من: <strong>{fmtDateDMY(loan.frozen_at)}</strong>
+                  {loan.frozen_reason ? ` — ${loan.frozen_reason}` : ""}
+                </span>
+              )}
+            </div>
+            {canEdit && loan.disbursed_at && loan.status !== "cancelled" && loan.status !== "settled" && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() => void editPlan(loan)}>
+                  تعديل القسط الشهري
+                </Button>
+                <Button variant="outline-secondary" size="sm" type="button" onClick={() => void editCycle(loan)}>
+                  تعديل قسط هذه الدورة
+                </Button>
+              </div>
+            )}
+            {canPost && loan.disbursed_at && loan.status !== "cancelled" && loan.status !== "settled" && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
+                <span style={{ whiteSpace: "nowrap" }}>سداد مباشر:</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  style={{ width: "7rem" }}
+                  aria-label="مبلغ السداد"
+                  placeholder="المبلغ"
+                  value={repayAmount[loan.id] ?? ""}
+                  onChange={(e) => setRepayAmount((prev) => ({ ...prev, [loan.id]: e.target.value }))}
+                />
+                <span style={{ width: "8.5rem" }}>
+                  <DateInput
+                    className="date-input-compact"
+                    value={repayDate[loan.id] || today()}
+                    onChange={(v) => setRepayDate((prev) => ({ ...prev, [loan.id]: v }))}
+                    ariaLabel="تاريخ السداد"
+                  />
+                </span>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  type="button"
+                  disabled={repaying === loan.id}
+                  onClick={() => void repay(loan)}
+                >
+                  {repaying === loan.id ? "جارٍ السداد…" : "تسجيل السداد"}
+                </Button>
+              </div>
+            )}
+            {(loan.repayments ?? []).length > 0 && (
+              <div className="muted small">
+                <div>سداد مباشر مسجَّل:</div>
+                {/* صفوف بلا علامات قائمة: نقطة • كانت تظهر على الشمال بلا معنى. */}
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.25rem", marginTop: "0.25rem" }}>
+                  {(loan.repayments ?? []).map((rep) => (
+                    <div key={rep.id} style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                      <span>
+                        {fmtDateDMY(rep.payment_date)} — <strong>{fmtMoney(Number(rep.amount))}</strong>
+                        {rep.reversed_at ? " (معكوس)" : ""}
+                      </span>
+                      {!rep.reversed_at && canPost && (
+                        <Button
+                          variant="outline-danger"
+                          size="sm"
+                          type="button"
+                          disabled={reversingRepayment === rep.id}
+                          onClick={() => void reverseRepayment(loan, rep.id)}
+                        >
+                          {reversingRepayment === rep.id ? "جارٍ العكس…" : "عكس"}
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {canPost && !loan.disbursed_at && (
+              <span className="inline-pay">
+                <label style={{ display: "inline-flex", flexWrap: "wrap", gap: "0.35rem", alignItems: "center", maxWidth: "100%" }}>
+                  حساب الخزينة للصرف{" "}
+                  <select
+                    style={{ maxWidth: "100%" }}
+                    value={disburseAccount[loan.id] ?? ""}
+                    onChange={(e) =>
+                      setDisburseAccount((prev) => ({ ...prev, [loan.id]: e.target.value }))
+                    }
+                    aria-label="حساب الخزينة للصرف"
+                  >
+                    <option value="">— حساب الخزينة —</option>
+                    {(treasuryAccounts.data ?? []).map((a) => (
+                      <option key={a.id} value={String(a.id)}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>{" "}
+                <Button
+                  variant="primary"
+                  size="sm"
+                  type="button"
+                  disabled={disbursing === loan.id}
+                  onClick={() => void disburse(loan)}
+                >
+                  {disbursing === loan.id ? "جارٍ الصرف…" : "صرف"}
+                </Button>
+              </span>
+            )}
           </div>
+          ) : null
+        }
+            rowKey={(loan) => loan.id}
+            emptyMessage="لا توجد سلف مطابقة للفلاتر."
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
         </>

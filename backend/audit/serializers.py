@@ -18,6 +18,45 @@ BACKUP_LABELS = {
 }
 
 
+# مفاتيح تفاصيل تحمل أجر موظف أو راتبه: تُحجب عن قارئ السجل بلا
+# hr:view_payroll (الرقم القومي والحساب البنكي لا يدخلان اللقطة أصلًا).
+PAYROLL_SENSITIVE_DETAIL_KEYS = frozenset(
+    {
+        "basic_salary",
+        "insurance_wage",
+        "insurance_wage_snapshot",
+        "salary",
+        "previous_salary",
+        "new_salary",
+    }
+)
+
+
+def _scrub_payroll_details(value):
+    """يحذف حقول الأجر من تفاصيل حدث التدقيق، بأي عمق كانت.
+
+    التفاصيل ليست مسطحة: التعديل قائمة ``changes`` عناصرها
+    ``{"field": ..., "key": ..., "old": ..., "new": ...}`` والإنشاء/الحذف
+    قاموس ``snapshot``. فالمفاتيح العليا وحدها لا تكفي — نمشي في القواميس
+    والقوائم، ونحذف أي مفتاح حساس، وأي عنصر قائمته ``field`` أو ``key``
+    ضمن الحقول الحساسة.
+    """
+    if isinstance(value, dict):
+        return {
+            key: _scrub_payroll_details(item) for key, item in value.items() if key not in PAYROLL_SENSITIVE_DETAIL_KEYS
+        }
+    if isinstance(value, list):
+        cleaned = []
+        for item in value:
+            if isinstance(item, dict) and (
+                item.get("field") in PAYROLL_SENSITIVE_DETAIL_KEYS or item.get("key") in PAYROLL_SENSITIVE_DETAIL_KEYS
+            ):
+                continue
+            cleaned.append(_scrub_payroll_details(item))
+        return cleaned
+    return value
+
+
 class AuditLogSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     user_name = serializers.SerializerMethodField()
     action_label = serializers.CharField(source="get_action_display", read_only=True)
@@ -67,6 +106,13 @@ class AuditLogSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeria
         details = obj.details or {}
         if obj.resource_type in BACKUP_RESOURCE_TYPES and not self._backup_visible():
             return {key: value for key, value in details.items() if key not in BACKUP_SENSITIVE_DETAIL_KEYS}
+        # سجل التدقيق مفتوح لدور «مشاهدة فقط» (audit:view)، وتفاصيل أي تعديل
+        # موظف كانت تحمل الراتب وأجر التأمين (بند 18/12 LM-003): تُحجب عمن
+        # لا يملك مشاهدة المرتبات.
+        if not self.context.get("payroll_visible", False):
+            # تفاصيل HR متداخلة: التعديل {"changes": [{"field": "basic_salary", ...}]}
+            # والإنشاء/الحذف {"snapshot": {...}} — الفلتر يمشي في العمق.
+            return _scrub_payroll_details(details)
         return details
 
 

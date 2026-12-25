@@ -34,6 +34,7 @@ class Fixes23g3LockTests(TestCase):
         return create_cheque(
             company=self.company,
             kind=Cheque.Kind.RECEIVED,
+            allocate_to_balance=True,
             cheque_number=number,
             bank_name="بنك",
             amount=Decimal("1000"),
@@ -52,14 +53,19 @@ class Fixes23g3LockTests(TestCase):
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
 
-    def test_stale_cheque_cannot_cancel_after_bounce(self):
+    def test_stale_cheque_cannot_cancel_twice(self):
+        """النسخة القديمة لا تُلغي شيكًا أُلغي بالفعل (حارس التسلسل).
+
+        الشيك المرتد صار قابلًا للإلغاء (M-013): ورقة ارتدت ولن تُستخدم
+        تُغلق بدل أن تبقى مرتدة بلا نهاية — فالحارس هنا على الإلغاء المزدوج.
+        """
         cheque = self._cheque("CH-G3-2")
         stale = Cheque.objects.get(pk=cheque.pk)
-        bounce_cheque(cheque, user=self.user)
+        cancel_cheque(cheque, user=self.user)
         with self.assertRaises(ValueError):
             cancel_cheque(stale, user=self.user)
         cheque.refresh_from_db()
-        self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
+        self.assertEqual(cheque.status, Cheque.Status.CANCELLED)
 
     def test_payroll_settlement_cannot_exceed_liability(self):
         post_journal(

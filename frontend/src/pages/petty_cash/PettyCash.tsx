@@ -13,7 +13,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { pettyCashApi, type PettyCashFund } from "./api";
 import { todayISO, fmtDateDMY } from "../../dates";
@@ -408,50 +408,75 @@ export default function PettyCashPage() {
         {(funds.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد صناديق نثريات بعد." description="اضغط «+ صندوق نثريات» لإنشاء أول صندوق." />
         ) : (
-        <div className="table-wrap">
-        <table className="table sticky-actions">
-          <thead>
-            <tr>
-              <th>الصندوق</th>
-              <th>الأمين</th>
-              <th>المعتمد</th>
-              <th className="num">الرصيد الحالي</th>
-              <th>المصروف</th>
-              <th>يلزم تعبئته</th>
-              <th>الحالة</th>
-              <th>إجراءات</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(funds.data ?? []).map((f) => (
-              <tr key={f.id}>
-                <td>{f.name} ({f.code})</td>
-                <td>{f.custodian_name}</td>
-                <td className="num">{fmtMoney(f.approved_amount)}</td>
-                <td className="num">{fmtMoney(f.current_balance)}</td>
-                <td className="num">{fmtMoney(f.spent_total)}</td>
-                <td className="num">{fmtMoney(f.replenishment_needed)}</td>
-                <td>{STATUS_LABELS[f.status] ?? f.status}</td>
-                <td>
-                  <Button plain className="btn-small" type="button" onClick={() => setSelectedId(f.id)}>
-                    التفاصيل
-                  </Button>{" "}
-                  {canPost && f.status === "ACTIVE" && (
-                    <Button plain className="btn-small btn-danger" type="button" onClick={() => closeFund(f)}>
-                      إغلاق
-                    </Button>
-                  )}{" "}
-                  {canPost && f.status === "ACTIVE" && Boolean(f.funding_transaction) && (
-                    <Button plain className="btn-small" type="button" onClick={() => void cancelFunding(f)}>
-                      إلغاء التمويل
-                    </Button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={funds.data ?? []}
+            rowKey={(f) => f.id}
+            columns={[
+              {
+                key: "c0",
+                header: "الصندوق",
+                emphasis: "name",
+                render: (f) => f.name,
+                secondary: (f) => f.code,
+              },
+              {
+                key: "c1",
+                header: "الأمين",
+                render: (f) => f.custodian_name,
+              },
+              {
+                key: "c2",
+                header: "المعتمد",
+                numeric: true,
+                render: (f) => fmtMoney(f.approved_amount),
+              },
+              {
+                key: "c3",
+                header: "الرصيد الحالي",
+                numeric: true,
+                render: (f) => fmtMoney(f.current_balance),
+              },
+              {
+                key: "c4",
+                header: "المصروف",
+                numeric: true,
+                render: (f) => fmtMoney(f.spent_total),
+              },
+              {
+                key: "c5",
+                header: "يلزم تعبئته",
+                numeric: true,
+                render: (f) => fmtMoney(f.replenishment_needed),
+              },
+              {
+                key: "c6",
+                header: "الحالة",
+                render: (f) => STATUS_LABELS[f.status] ?? f.status,
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (f) => (
+                  <>
+  <Button plain className="btn-small" type="button" onClick={() => setSelectedId(f.id)}>
+    التفاصيل
+  </Button>{" "}
+  {canPost && f.status === "ACTIVE" && (
+    <Button plain className="btn-small btn-danger" type="button" onClick={() => closeFund(f)}>
+      إغلاق
+    </Button>
+  )}{" "}
+  {canPost && f.status === "ACTIVE" && Boolean(f.funding_transaction) && (
+    <Button plain className="btn-small" type="button" onClick={() => void cancelFunding(f)}>
+      إلغاء التمويل
+    </Button>
+  )}
+                  </>
+                ),
+              },
+            ]}
+          />
         )}
       </Card>
 
@@ -566,108 +591,159 @@ export default function PettyCashPage() {
           )}
 
           <h4 style={{ marginTop: "1rem" }}>المصروفات</h4>
-          <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>التاريخ</th>
-                <th>البيان</th>
-                <th>الحساب</th>
-                <th className="num">المبلغ</th>
-                <th>الحالة</th>
-                <th>إجراءات</th>
-              </tr>
-            </thead>
-            <tbody>
-              {selected.expenses.map((ex) => (
-                <tr key={ex.id}>
-                  <td className="nowrap">{fmtDateDMY(ex.expense_date)}</td>
-                  <td>{ex.description}</td>
-                  <td>{ex.expense_account_code} — {ex.expense_account_name}</td>
-                  <td className="num">{fmtMoney(ex.amount)}</td>
-                  <td>{ex.status === "POSTED" ? "مرحّل" : "معكوس"}</td>
-                  <td>
-                    {canReverse && ex.status === "POSTED" && (
-                      <Button plain className="btn-small btn-danger" type="button" onClick={() => reverseExpense(ex.id)}>
-                        عكس
-                      </Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={selected.expenses}
+            rowKey={(ex) => ex.id}
+            columns={[
+              {
+                key: "c0",
+                header: "التاريخ",
+                render: (ex) => fmtDateDMY(ex.expense_date),
+              },
+              {
+                key: "c1",
+                header: "البيان",
+                render: (ex) => ex.description,
+              },
+              {
+                key: "c2",
+                header: "الحساب",
+                render: (ex) => `${ex.expense_account_code ?? "—"} — ${ex.expense_account_name ?? ""}`,
+              },
+              {
+                key: "c3",
+                header: "المبلغ",
+                numeric: true,
+                render: (ex) => fmtMoney(ex.amount),
+              },
+              {
+                key: "c4",
+                header: "الحالة",
+                render: (ex) => ex.status === "POSTED" ? "مرحّل" : "معكوس",
+              },
+              // عمود الإجراءات بيظهر بس لصاحب صلاحية العكس (٢٣/١٢).
+              ...(canReverse
+                ? [
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (ex: (typeof selected.expenses)[number]) =>
+                        ex.status === "POSTED" ? (
+                          <Button
+                            plain
+                            className="btn-small btn-danger"
+                            type="button"
+                            onClick={() => reverseExpense(ex.id)}
+                          >
+                            عكس
+                          </Button>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                  ]
+                : []),
+            ]}
+          />
           {selected.expenses.length === 0 && <EmptyState title="لا مصروفات على هذا الصندوق بعد." />}
 
           <h4 style={{ marginTop: "1rem" }}>التسويات (إعادة التعبئة)</h4>
-          <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>التاريخ</th>
-                <th className="num">المبلغ</th>
-                <th>الحالة</th>
-                <th>إجراءات</th>
-              </tr>
-            </thead>
-            <tbody>
-              {selected.settlements.map((s) => (
-                <tr key={s.id}>
-                  <td className="nowrap">{fmtDateDMY(s.settlement_date)}</td>
-                  <td className="num">{fmtMoney(s.replenishment_amount)}</td>
-                  <td>{s.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
-                  <td>
-                    {canReverse && s.status === "POSTED" && (
-                      <Button plain className="btn-small btn-danger" type="button" onClick={() => reverseSettlement(s.id)}>
-                        عكس
-                      </Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={selected.settlements}
+            rowKey={(s) => s.id}
+            columns={[
+              {
+                key: "c0",
+                header: "التاريخ",
+                render: (s) => fmtDateDMY(s.settlement_date),
+              },
+              {
+                key: "c1",
+                header: "المبلغ",
+                numeric: true,
+                render: (s) => fmtMoney(s.replenishment_amount),
+              },
+              {
+                key: "c2",
+                header: "الحالة",
+                render: (s) => s.status === "POSTED" ? "مرحّلة" : "معكوسة",
+              },
+              ...(canReverse
+                ? [
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (s: (typeof selected.settlements)[number]) =>
+                        s.status === "POSTED" ? (
+                          <Button
+                            plain
+                            className="btn-small btn-danger"
+                            type="button"
+                            onClick={() => reverseSettlement(s.id)}
+                          >
+                            عكس
+                          </Button>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                  ]
+                : []),
+            ]}
+          />
           {selected.settlements.length === 0 && <p className="muted">لا تسويات بعد.</p>}
 
           <h4 style={{ marginTop: "1rem" }}>الجرد والتسليم</h4>
-          <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>التاريخ</th>
-                <th>النوع</th>
-                <th>المعدود</th>
-                <th>المتوقع</th>
-                <th className="num">الفرق</th>
-              </tr>
-            </thead>
-            <tbody>
-              {selected.counts.map((c) => (
-                <tr key={`c-${c.id}`}>
-                  <td className="nowrap">{fmtDateDMY(c.count_date)}</td>
-                  <td>جرد</td>
-                  <td className="num">{fmtMoney(c.counted_amount)}</td>
-                  <td className="num">{fmtMoney(c.expected_amount)}</td>
-                  <td className="num">{fmtMoney(c.difference)}</td>
-                </tr>
-              ))}
-              {selected.handovers.map((h) => (
-                <tr key={`h-${h.id}`}>
-                  <td className="nowrap">{fmtDateDMY(h.handover_date)}</td>
-                  <td>تسليم: {h.from_employee_name} ← {h.to_employee_name}</td>
-                  <td className="num">{fmtMoney(h.counted_amount)}</td>
-                  <td className="num">{fmtMoney(h.expected_amount)}</td>
-                  <td className="num">{fmtMoney(h.difference)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
-          {selected.counts.length === 0 && selected.handovers.length === 0 && (
-            <p className="muted">لا جرد ولا تسليم بعد.</p>
-          )}
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rowKey={(row) => row.rowKey}
+            emptyMessage="لا جرد ولا تسليم بعد."
+            columns={[
+              { key: "date", header: "التاريخ", width: "6.5rem", render: (row) => fmtDateDMY(row.date) },
+              { key: "kind", header: "النوع", text: true, render: (row) => row.kind },
+              {
+                key: "counted",
+                header: "المعدود",
+                align: "end",
+                width: "8rem",
+                render: (row) => fmtMoney(row.counted),
+              },
+              {
+                key: "expected",
+                header: "المتوقع",
+                align: "end",
+                width: "8rem",
+                render: (row) => fmtMoney(row.expected),
+              },
+              {
+                key: "difference",
+                header: "الفرق",
+                align: "end",
+                width: "7rem",
+                render: (row) => fmtMoney(row.difference),
+              },
+            ]}
+            rows={[
+              ...selected.counts.map((c) => ({
+                rowKey: `c-${c.id}`,
+                date: c.count_date,
+                kind: "جرد",
+                counted: c.counted_amount,
+                expected: c.expected_amount,
+                difference: c.difference,
+              })),
+              ...selected.handovers.map((h) => ({
+                rowKey: `h-${h.id}`,
+                date: h.handover_date,
+                kind: `تسليم: ${h.from_employee_name} ← ${h.to_employee_name}`,
+                counted: h.counted_amount,
+                expected: h.expected_amount,
+                difference: h.difference,
+              })),
+            ]}
+          />
         </Card>
       )}
         </>

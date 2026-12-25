@@ -9,7 +9,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
   cashCommitmentsApi,
@@ -323,42 +323,64 @@ export default function CashCommitmentsPage() {
             </button>
           ))}
         </div>
-        <div className="table-wrap">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>البيان</th>
-              <th>النوع</th>
-              <th>المبلغ</th>
-              <th>بالأساسي</th>
-              <th>المتبقي</th>
-              <th>الاستحقاق</th>
-              <th>الحالة</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {(commitments.data ?? []).map((c) => (
-              <tr key={c.id}>
-                <td>{c.title}</td>
-                <td>{TYPE_LABELS[c.type] ?? c.type}</td>
-                <td className="num">{fmtMoney(c.amount)} {c.currency_code}</td>
-                <td className="num">{fmtMoney(c.amount_base)}</td>
-                <td className="num">{fmtMoney(c.remaining_amount)} {c.currency_code}</td>
-                <td className="nowrap">{fmtDateDMY(c.due_date)}</td>
-                <td>{STATUS_LABELS[c.status] ?? c.status}</td>
-                <td>
-                  {canPost && c.status !== "PAID" && (
-                    <button type="button" className="btn-small" onClick={() => setSelectedId(c.id)}>
-                      دفع
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={commitments.data ?? []}
+            rowKey={(c) => c.id}
+            columns={[
+              {
+                key: "c0",
+                header: "البيان",
+                render: (c) => c.title,
+              },
+              {
+                key: "c1",
+                header: "النوع",
+                render: (c) => TYPE_LABELS[c.type] ?? c.type,
+              },
+              {
+                key: "c2",
+                header: "المبلغ",
+                numeric: true,
+                render: (c) => `${fmtMoney(c.amount)} ${c.currency_code}`,
+              },
+              {
+                key: "c3",
+                header: "بالأساسي",
+                numeric: true,
+                render: (c) => fmtMoney(c.amount_base),
+              },
+              {
+                key: "c4",
+                header: "المتبقي",
+                numeric: true,
+                render: (c) => `${fmtMoney(c.remaining_amount)} ${c.currency_code}`,
+              },
+              {
+                key: "c5",
+                header: "الاستحقاق",
+                render: (c) => fmtDateDMY(c.due_date),
+              },
+              {
+                key: "c6",
+                header: "الحالة",
+                render: (c) => STATUS_LABELS[c.status] ?? c.status,
+              },
+              {
+                key: "c7",
+                header: "",
+                render: (c) => (
+                  <>
+  {canPost && c.status !== "PAID" && (
+    <button type="button" className="btn-small" onClick={() => setSelectedId(c.id)}>
+      دفع
+    </button>
+  )}
+                  </>
+                ),
+              },
+            ]}
+          />
         {(commitments.data ?? []).length === 0 && <EmptyState title="لا توجد التزامات نقدية بعد." />}
       </Card>
 
@@ -398,36 +420,48 @@ export default function CashCommitmentsPage() {
           </form>
 
           <h4 style={{ marginTop: "1rem" }}>الدفعات</h4>
-          <div className="table-wrap">
-          <table className="table">
-            <thead>
-              <tr>
-                <th>التاريخ</th>
-                <th>المبلغ</th>
-                <th>بالأساسي</th>
-                <th>الحالة</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              {selected.payments.map((p) => (
-                <tr key={p.id}>
-                  <td className="nowrap">{fmtDateDMY(p.payment_date)}</td>
-                  <td className="num">{fmtMoney(p.amount)}</td>
-                  <td className="num">{fmtMoney(p.amount_base)}</td>
-                  <td>{p.status === "POSTED" ? "مرحّلة" : "معكوسة"}</td>
-                  <td>
-                    {canReverse && p.status === "POSTED" && (
-                      <button type="button" className="btn-small btn-danger" onClick={() => reversePayment(p.id)}>
-                        عكس
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rows={selected.payments}
+            rowKey={(p) => p.id}
+            columns={[
+              {
+                key: "c0",
+                header: "التاريخ",
+                render: (p) => fmtDateDMY(p.payment_date),
+              },
+              {
+                key: "c1",
+                header: "المبلغ",
+                numeric: true,
+                render: (p) => fmtMoney(p.amount),
+              },
+              {
+                key: "c2",
+                header: "بالأساسي",
+                numeric: true,
+                render: (p) => fmtMoney(p.amount_base),
+              },
+              {
+                key: "c3",
+                header: "الحالة",
+                render: (p) => p.status === "POSTED" ? "مرحّلة" : "معكوسة",
+              },
+              {
+                key: "c4",
+                header: "",
+                render: (p) => (
+                  <>
+  {canReverse && p.status === "POSTED" && (
+    <button type="button" className="btn-small btn-danger" onClick={() => reversePayment(p.id)}>
+      عكس
+    </button>
+  )}
+                  </>
+                ),
+              },
+            ]}
+          />
           {selected.payments.length === 0 && <p className="muted">لا دفعات بعد.</p>}
         </Card>
       )}
@@ -452,37 +486,56 @@ export default function CashCommitmentsPage() {
               {fmtMoney(plan.overdue_before_year_base)}{" "}
               ({plan.overdue_count} التزام)
             </p>
-            <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الشهر</th>
-                  <th>المستحق (بالأساسي)</th>
-                  <th>المدفوع</th>
-                  <th>المتبقي</th>
-                  <th>عدد الالتزامات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {plan.months.map((m) => (
-                  <tr key={m.month}>
-                    <td>{MONTH_NAMES[m.month - 1]} {plan.year}</td>
-                    <td className="num">{fmtMoney(m.due_base)}</td>
-                    <td className="num">{fmtMoney(m.paid_base)}</td>
-                    <td className="num">{fmtMoney(m.remaining_base)}</td>
-                    <td className="num">{m.commitments_count}</td>
-                  </tr>
-                ))}
-                <tr style={{ fontWeight: "bold" }}>
-                  <td>الإجمالي</td>
-                  <td className="num">{fmtMoney(plan.totals.due_base)}</td>
-                  <td className="num">{fmtMoney(plan.totals.paid_base)}</td>
-                  <td className="num">{fmtMoney(plan.totals.remaining_base)}</td>
-                  <td></td>
-                </tr>
-              </tbody>
-            </table>
-            </div>
+            <DataTable
+              tableClassName="table--mobile-cards"
+              rowKey={(m) => m.month}
+              emptyMessage="لا التزامات في هذه السنة."
+              columns={[
+                {
+                  key: "month",
+                  header: "الشهر",
+                  text: true,
+                  render: (m) => `${MONTH_NAMES[m.month - 1]} ${plan.year}`,
+                },
+                {
+                  key: "due",
+                  header: "المستحق (بالأساسي)",
+                  align: "end",
+                  width: "9.5rem",
+                  render: (m) => fmtMoney(m.due_base),
+                },
+                {
+                  key: "paid",
+                  header: "المدفوع",
+                  align: "end",
+                  width: "8rem",
+                  render: (m) => fmtMoney(m.paid_base),
+                },
+                {
+                  key: "remaining",
+                  header: "المتبقي",
+                  align: "end",
+                  width: "8rem",
+                  emphasis: "total",
+                  render: (m) => fmtMoney(m.remaining_base),
+                },
+                {
+                  key: "count",
+                  header: "عدد الالتزامات",
+                  align: "end",
+                  width: "7.5rem",
+                  render: (m) => m.commitments_count,
+                },
+              ]}
+              rows={plan.months}
+              footer={[
+                <strong key="label">الإجمالي</strong>,
+                fmtMoney(plan.totals.due_base),
+                fmtMoney(plan.totals.paid_base),
+                fmtMoney(plan.totals.remaining_base),
+                null,
+              ]}
+            />
           </>
         ) : (
           <p className="muted">تعذر تحميل التخطيط.</p>

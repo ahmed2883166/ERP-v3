@@ -9,13 +9,13 @@ import {
   type Partner,
 } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { DataTable, Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportEmpty } from "../../components/ReportEmpty";
 import { PrintPreview } from "../../components/PrintPreview";
-import { monthStart, today } from "../commercial";
+import { today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { fmtDateDMY } from "../../dates";
-import { DOC_TYPE_AR, labelOf } from "../../labels";
+import { docTypeAr } from "../../labels";
 import { DateInput } from "../../components/DateInput";
 
 import { fmtPeriodArLong } from "../../datesAr";
@@ -38,7 +38,7 @@ function StatementTable({ lines }: { lines: StatementLine[] }) {
         {lines.map((line, i) => (
           <tr key={`${line.date}-${line.number}-${i}`}>
             <td className="nowrap">{fmtDateDMY(line.date)}</td>
-            <td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td>
+            <td>{docTypeAr(line.doc_type)}</td>
             <td>{line.number}</td>
             <td className="num">{fmtMoney(line.debit)}</td>
             <td className="num">{fmtMoney(line.credit)}</td>
@@ -76,12 +76,23 @@ interface PartnerStatementData {
   advance_opening_balance?: string;
   advance_lines?: { date: string; doc_type: string; number: string; amount: string; balance: string }[];
   advance_closing_balance?: string;
+  /** ملخص يمنع الالتباس: المستحق في الذمم + الدفعات المقدمة + الصافي. */
+  summary?: {
+    due: string;
+    advance: string;
+    net: string;
+    due_label: string;
+    advance_label: string;
+  };
 }
 
 export function PartnerStatementPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
-  const [dateFrom, setDateFrom] = useState(monthStart());
+  // «كل الحركات» افتراضيًا: بلا تاريخ بداية يبدأ الكشف من أول حركة للطرف.
+  // الافتراضي القديم (أول الشهر) كان يخفي كل حركة أقدم فيبدو الكشف فاضيًا
+  // ورصيده غير صفر. المستخدم يضيّق الفترة بنفسه لو أراد.
+  const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState(today());
   const [showPrint, setShowPrint] = useState(false);
   const [partnerType, setPartnerType] = useState<"customer" | "supplier">(
@@ -93,7 +104,7 @@ export function PartnerStatementPage() {
     to: string;
     type: "customer" | "supplier";
     partner: string;
-  }>({ from: monthStart(), to: today(), type: "customer", partner: "" });
+  }>({ from: "", to: today(), type: "customer", partner: "" });
 
   const partners = useLoad<Partner[]>(
     () =>
@@ -106,7 +117,8 @@ export function PartnerStatementPage() {
     () =>
       applied.partner
         ? apiGet<PartnerStatementData>(
-            `/reports/partner-statement/?company=${companyId}&partner_type=${applied.type}&partner=${applied.partner}&date_from=${applied.from}&date_to=${applied.to}`,
+            `/reports/partner-statement/?company=${companyId}&partner_type=${applied.type}&partner=${applied.partner}&date_to=${applied.to}` +
+              (applied.from ? `&date_from=${applied.from}` : ""),
           )
         : Promise.resolve(null),
     [companyId, applied.from, applied.to, applied.type, applied.partner],
@@ -150,8 +162,8 @@ export function PartnerStatementPage() {
             </select>
           </label>
           <label className="field">
-            <span>من</span>
-            <DateInput value={dateFrom} onChange={setDateFrom} />
+            <span>من (فاضي = كل الحركات)</span>
+            <DateInput value={dateFrom} onChange={setDateFrom} placeholder="من أول حركة" />
           </label>
           <label className="field">
             <span>إلى</span>
@@ -178,7 +190,10 @@ export function PartnerStatementPage() {
         <Card title="الحركات">
           <ReportToolbar
             path="/reports/partner-statement/"
-            query={`company=${companyId}&partner_type=${applied.type}&partner=${applied.partner}&date_from=${applied.from}&date_to=${applied.to}`}
+            query={
+              `company=${companyId}&partner_type=${applied.type}&partner=${applied.partner}&date_to=${applied.to}` +
+              (applied.from ? `&date_from=${applied.from}` : "")
+            }
             disabled={!report}
             onPrint={() => setShowPrint(true)}
           />
@@ -218,54 +233,72 @@ export function PartnerStatementPage() {
                   <strong>{fmtMoney(report.advance_closing_balance ?? "0")}</strong>
                 </div>
               </div>
-              {(report.advance_lines ?? []).length > 0 && (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr><th>التاريخ</th><th>حركة الدفعة المقدمة</th><th>الرقم</th><th>المبلغ</th><th>رصيد المقدم</th></tr>
-                    </thead>
-                    <tbody>
-                      {(report.advance_lines ?? []).map((line, i) => (
-                        <tr key={`adv-${line.date}-${line.number}-${i}`}>
-                          <td className="nowrap">{fmtDateDMY(line.date)}</td><td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td><td>{line.number}</td>
-                          <td className="num">{fmtMoney(line.amount)}</td><td className="num"><strong>{fmtMoney(line.balance)}</strong></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+              {report.summary && (
+                <div className="kpi" style={{ marginBottom: "0.75rem" }}>
+                  <div className="kpi">
+                    <span>{report.summary.due_label}</span>
+                    <strong>{fmtMoney(report.summary.due)}</strong>
+                  </div>
+                  <div className="kpi">
+                    <span>{report.summary.advance_label}</span>
+                    <strong>{fmtMoney(report.summary.advance)}</strong>
+                  </div>
+                  <div className="kpi">
+                    <span>الصافي</span>
+                    <strong>{fmtMoney(report.summary.net)}</strong>
+                  </div>
                 </div>
+              )}
+              {(report.advance_lines ?? []).length > 0 && (
+                <DataTable
+                  columns={[
+                    { key: "date", header: "التاريخ", date: true, render: (line) => fmtDateDMY(line.date) },
+                    {
+                      key: "doc_type",
+                      header: "حركة الدفعة المقدمة",
+                      width: "10rem",
+                      render: (line) => docTypeAr(line.doc_type),
+                    },
+                    { key: "number", header: "الرقم", className: "nowrap", width: "9.5rem", render: (line) => line.number },
+                    { key: "amount", header: "المبلغ", numeric: true, render: (line) => fmtMoney(line.amount) },
+                    {
+                      key: "balance",
+                      header: "رصيد المقدم",
+                      numeric: true,
+                      render: (line) => <strong>{fmtMoney(line.balance)}</strong>,
+                    },
+                  ]}
+                  rows={report.advance_lines ?? []}
+                  rowKey={(line, i) => `adv-${line.date}-${line.number}-${i}`}
+                  searchable={false}
+                />
               )}
               {report.lines.length === 0 ? (
                 <ReportEmpty from={applied.from} to={applied.to} hint="لا حركات لهذا الشريك في الفترة — اختر شريكًا آخر أو وسّع الفترة." />
               ) : (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>التاريخ</th>
-                        <th>المستند</th>
-                        <th>الرقم</th>
-                        <th>مدين</th>
-                        <th>دائن</th>
-                        <th>الرصيد</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {report.lines.map((line, i) => (
-                        <tr key={`${line.date}-${line.number}-${i}`}>
-                          <td className="nowrap">{fmtDateDMY(line.date)}</td>
-                          <td>{labelOf(DOC_TYPE_AR, line.doc_type)}</td>
-                          <td>{line.number}</td>
-                          <td className="num">{fmtMoney(line.debit)}</td>
-                          <td className="num">{fmtMoney(line.credit)}</td>
-                          <td>
-                            <strong>{fmtMoney(line.balance)}</strong>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <DataTable
+                  columns={[
+                    { key: "date", header: "التاريخ", date: true, render: (line) => fmtDateDMY(line.date) },
+                    {
+                      key: "doc_type",
+                      header: "المستند",
+                      width: "9rem",
+                      render: (line) => docTypeAr(line.doc_type),
+                    },
+                    { key: "number", header: "الرقم", className: "nowrap", width: "9.5rem", render: (line) => line.number },
+                    { key: "debit", header: "مدين", numeric: true, render: (line) => fmtMoney(line.debit) },
+                    { key: "credit", header: "دائن", numeric: true, width: "7rem", render: (line) => fmtMoney(line.credit) },
+                    {
+                      key: "balance",
+                      header: "الرصيد",
+                      numeric: true,
+                      render: (line) => <strong>{fmtMoney(line.balance)}</strong>,
+                    },
+                  ]}
+                  rows={report.lines}
+                  rowKey={(line, i) => `${line.date}-${line.number}-${i}`}
+                  searchable={false}
+                />
               )}
             </>
           )}

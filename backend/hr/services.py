@@ -20,6 +20,7 @@ from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q, Sum
+from django.db.models.functions import Least
 from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry
@@ -32,7 +33,6 @@ from accounting.services import (
 )
 from audit.services import log_action
 from core.clock import today as clock_today
-from core.models import FiscalYear
 from core.services import assert_not_self_approval
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -51,6 +51,7 @@ from .models import (
     EndOfServiceSettlement,
     LeaveRequest,
     LoanInstallment,
+    LoanRepayment,
     PayrollComponent,
     PayrollCycle,
     PayrollLiabilitySettlement,
@@ -62,8 +63,10 @@ from .models import (
     RecruitmentInterview,
     RecruitmentOffer,
     RecruitmentRequest,
+    ComponentApplication,
     SalaryIncreaseDecision,
     SalaryIncreaseLine,
+    SalaryIncreaseSkip,
     TaxTable,
     TaxTableVersion,
 )
@@ -75,7 +78,10 @@ from .tax_data import (
 from .tax_packs import (
     contract_types_for_country,
     get_tax_pack,
+    insurance_entry_for_date,
     insurance_pack_version,
+    insurance_uses_live_pack,
+    insurance_valid_until,
     named_contract_type_codes,
     pack_insurance_config,
 )
@@ -242,6 +248,34 @@ def bonus_marginal_tax(monthly_base, prior_one_off, new_one_off, rule_configurat
     return money(annual_income_tax(with_new, tax) - annual_income_tax(without_new, tax))
 
 
+def employer_insurance_amount(insurance, insurance_base, base_is_final=False):
+    """حصة صاحب العمل مع فصل الأخطار المهنية عن المعاش/ساند.
+
+    الأخطار (٢%) تُحسب على الأجر الفعلي بحد أدنى مستقل (400) لا بحد المعاش
+    (1500)، فحد واحد للجميع كان يرفع الحصة على الأجور الصغيرة.
+
+    `base_is_final=True`: الأساس أساس الفترة النهائي (مقسوم بالأيام ومقصوص
+    لكل شريحة)، فلا يُقص أو يُرفع مرة أخرى — وإلا عاد الشهر الجزئي كاملًا.
+    """
+    minimum = Decimal(str(insurance.get("min_base") or 0))
+    maximum = Decimal(str(insurance.get("max_base") or 0)) or Decimal("999999999")
+    rate = Decimal(str(insurance.get("employer_rate") or 0))
+    hazard_rate = Decimal(str(insurance.get("hazard_rate") or 0))
+    if hazard_rate > rate:
+        raise ValidationError("نسبة الأخطار المهنية لا تزيد عن نسبة صاحب العمل الكلية.")
+    if base_is_final:
+        base = insurance_base
+        hazard_base = insurance_base
+    else:
+        base = min(max(insurance_base, minimum), maximum)
+        hazard_min = Decimal(str(insurance.get("hazard_min_base") or 0))
+        hazard_max = Decimal(str(insurance.get("hazard_max_base") or 0)) or maximum
+        hazard_base = min(max(insurance_base, hazard_min), hazard_max)
+    if hazard_rate <= 0:
+        return base * rate / Decimal("100")
+    return base * (rate - hazard_rate) / Decimal("100") + hazard_base * hazard_rate / Decimal("100")
+
+
 def component_base_amount(component, *, basic_salary, earnings, insurance_wage, rule_configuration):
     """قيمة أساس الاحتساب المختار على البند.
 
@@ -279,8 +313,14 @@ def calculate_component(
     insurance_base=None,
     base_amount=None,
     formula_values=None,
+    insurance_base_final=False,
 ):
-    """احتساب قيمة عنصر المرتب وفق نوعه وقواعده ومدخلاته."""
+    """احتساب قيمة عنصر المرتب وفق نوعه وقواعده ومدخلاته.
+
+    `insurance_base_final=True`: الأساس الممرَّر هو أساس الفترة النهائي بعد
+    تناسب الأيام وقص كل شريحة على حدة، فلا يُقص مرة ثانية هنا. القص الثاني
+    كان يرفع شهرًا جزئيًا (١٥ يومًا بأجر ٢٧٠٠) من ١٣٥٠ إلى الحد الأدنى ٢٧٠٠.
+    """
     value = assigned_value if assigned_value is not None else component.default_value
     rule_configuration = rule_configuration or {}
     taxable_base = taxable_base if taxable_base is not None else basic_salary
@@ -324,8 +364,11 @@ def calculate_component(
         rate = _config_decimal(insurance, rate_key)
         if minimum < 0 or maximum < minimum or rate < 0 or rate > 100:
             raise ValidationError("إعدادات التأمينات غير صحيحة؛ راجع الحد الأدنى والأقصى والنسبة.")
-        contribution_base = min(max(insurance_base, minimum), maximum)
-        amount = contribution_base * rate / Decimal("100")
+        contribution_base = insurance_base if insurance_base_final else min(max(insurance_base, minimum), maximum)
+        if component.method == component.Method.EMPLOYER_INSURANCE:
+            amount = employer_insurance_amount(insurance, insurance_base, base_is_final=insurance_base_final)
+        else:
+            amount = contribution_base * rate / Decimal("100")
     elif component.method == component.Method.PROGRESSIVE_TAX:
         tax = rule_configuration.get("tax") or {}
         exemption = _config_decimal(tax, "annual_personal_exemption")
@@ -335,6 +378,74 @@ def calculate_component(
     else:
         amount = value
     return money(amount)
+
+
+def insurance_config_for(company, employee, on_date=None, stored=None):
+    """إعدادات التأمينات التي يحسب بها المحرك لهذا الموظف في تاريخ.
+
+    مصدر واحد لكل من يحسب أو يعرض حصة صاحب العمل: المحرك يقرأ الحزمة الحية
+    حيث تكون هي المرجع (السعودية: الجنسية وشريحة المعاش)، وإلا فإعدادات
+    الشركة المخزنة في مجموعة القواعد. أي شاشة تقرأ غير هذا المصدر تعرض
+    رقمًا يخالف القسيمة.
+    """
+    if insurance_uses_live_pack(company.country):
+        return pack_insurance_config(
+            company.country,
+            is_saudi_national=getattr(employee, "is_saudi_national", True),
+            on_date=on_date,
+            is_new_law=getattr(employee, "is_gosi_new_law", False),
+        )
+    configuration = stored if isinstance(stored, dict) else {}
+    insurance = configuration.get("insurance") or {}
+    if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
+        return configuration.get("insurance_expat") or insurance
+    # مصر-٥: الأرقام المخزنة نسخة من حزمة سنة بذرها. إن نزل في السجل
+    # المؤرخ إصدار مؤكد أحدث من نسخة الشركة ويسري في تاريخ الدورة،
+    # يقرأ المحرك الإصدار الساري لا النسخة القديمة — وإلا بقيت حدود
+    # ٢٠٢٦ تُطبَّق على ٢٠٢٧ حتى بعد نزول أرقام ٢٠٢٧. نسخة بلا إصدار
+    # مخزّن (إعداد يدوي) لا تُستبدل: لا دليل أنها نسخة حزمة أصلًا.
+    stored_version = configuration.get("insurance_version")
+    if stored_version and on_date is not None:
+        try:
+            entry, status = insurance_entry_for_date(company.country, on_date)
+        except ValidationError:
+            entry, status = None, None
+        if status == "confirmed" and str(entry.get("valid_from") or "") > str(stored_version):
+            return pack_insurance_config(company.country, on_date=on_date)
+    return insurance
+
+
+def _cycle_rule_configuration(cycle):
+    """إعدادات القواعد التي تُحتسب بها الدورة: لقطتها المؤرخة، وإلا الحية.
+
+    الدورة التي حُسبت مرة تُقرأ بلقطتها ولو تغيّرت مجموعة القواعد بعدها،
+    فلا يعيد تعديلُ سقف التأمينات كتابةَ مبلغ دورة قائمة (بند ٢٢١).
+    """
+    snapshot = getattr(cycle, "rule_configuration_snapshot", None)
+    if isinstance(snapshot, dict) and snapshot:
+        return {key: value for key, value in snapshot.items() if key != "_snapshot"}
+    rule_set = cycle.rule_set
+    return rule_set.configuration if rule_set is not None and isinstance(rule_set.configuration, dict) else {}
+
+
+def _snapshot_cycle_rule_configuration(cycle):
+    """تثبيت لقطة إعدادات القواعد على الدورة عند أول احتساب (مرة واحدة)."""
+    snapshot = getattr(cycle, "rule_configuration_snapshot", None)
+    if isinstance(snapshot, dict) and snapshot:
+        return False
+    if cycle.rule_set is None:
+        return False
+    configuration = cycle.rule_set.configuration if isinstance(cycle.rule_set.configuration, dict) else {}
+    cycle.rule_configuration_snapshot = {
+        **configuration,
+        "_snapshot": {
+            "rule_set": cycle.rule_set_id,
+            "effective_from": str(cycle.rule_set.effective_from),
+            "insurance_version": configuration.get("insurance_version"),
+        },
+    }
+    cycle.save(update_fields=("rule_configuration_snapshot", "updated_at"))
+    return True
 
 
 def _insurance_configuration_for(cycle, employee):
@@ -347,20 +458,10 @@ def _insurance_configuration_for(cycle, employee):
     rule_set = cycle.rule_set
     if rule_set is None:
         raise ValidationError("دورة المرتبات بلا مجموعة قواعد؛ اختر مجموعة قواعد سارية قبل الاحتساب.")
-    configuration = rule_set.configuration if isinstance(rule_set.configuration, dict) else {}
-    if cycle.company.country == "SA":
-        # GOSI: سعودي وغير سعودي بنسب مختلفة حسب جنسية الموظف، والشريحة
-        # المتصاعدة للنظام الجديد حسب تاريخ نهاية الدورة.
-        return pack_insurance_config(
-            "SA",
-            is_saudi_national=employee.is_saudi_national,
-            on_date=cycle.period_end,
-            is_new_law=getattr(employee, "is_gosi_new_law", False),
-        )
-    insurance = configuration.get("insurance") or {}
-    if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
-        return configuration.get("insurance_expat") or insurance
-    return insurance
+    # بند ٢٢١: اللقطة المؤرخة على الدورة أولًا؛ الإعدادات الحية للمجموعة
+    # تُقرأ فقط لدورة لم تُحتسب بعد (بلا لقطة).
+    configuration = _cycle_rule_configuration(cycle)
+    return insurance_config_for(cycle.company, employee, on_date=cycle.period_end, stored=configuration)
 
 
 def _rule_configuration_for(cycle, employee):
@@ -372,7 +473,7 @@ def _rule_configuration_for(cycle, employee):
     rule_set = cycle.rule_set
     if rule_set is None:
         raise ValidationError("دورة المرتبات بلا مجموعة قواعد؛ اختر مجموعة قواعد سارية قبل الاحتساب.")
-    configuration = rule_set.configuration.copy() if isinstance(rule_set.configuration, dict) else {}
+    configuration = _cycle_rule_configuration(cycle).copy()
     configuration["insurance"] = _insurance_configuration_for(cycle, employee)
     if cycle.company.country == "SA":
         configuration["tax"] = None
@@ -446,6 +547,17 @@ def _log_payroll_calculation(cycle, *, actor, previous, totals, net_by_employee)
     )
 
 
+# الدورات التي «تحجز» بندًا ماليًا بمجرد احتسابها (قسط سلفة، رصيد ضريبة
+# مرحّل): الترحيل ليس شرط الحجز، وإلا حمله أكثر من دورة فتضاعف الخصم.
+_CLAIMING_CYCLE_STATUSES = (
+    PayrollCycle.Status.CALCULATED,
+    PayrollCycle.Status.REVIEW,
+    PayrollCycle.Status.APPROVED,
+    PayrollCycle.Status.POSTED,
+    PayrollCycle.Status.PAID,
+)
+
+
 def _installments_deducted_in_posted_cycles(employee_ids, *, exclude_cycle=None):
     """معرّفات أقساط السلف المحجوزة في دورة أخرى (محسوبة أو ما بعدها).
 
@@ -457,13 +569,7 @@ def _installments_deducted_in_posted_cycles(employee_ids, *, exclude_cycle=None)
     lines = PayrollResultLine.objects.filter(
         result__employee_id__in=employee_ids,
         code_snapshot__startswith="LOAN-",
-        result__cycle__status__in=(
-            PayrollCycle.Status.CALCULATED,
-            PayrollCycle.Status.REVIEW,
-            PayrollCycle.Status.APPROVED,
-            PayrollCycle.Status.POSTED,
-            PayrollCycle.Status.PAID,
-        ),
+        result__cycle__status__in=_CLAIMING_CYCLE_STATUSES,
     ).select_related("result__cycle")
     if exclude_cycle is not None:
         lines = lines.exclude(result__cycle=exclude_cycle)
@@ -474,28 +580,18 @@ def _installments_deducted_in_posted_cycles(employee_ids, *, exclude_cycle=None)
     }
 
 
-@transaction.atomic
-def _fiscal_bounds(cycle):
-    """حدود السنة المالية التي تقع فيها نهاية فترة الدورة (وإلا السنة الميلادية)."""
-    fiscal = FiscalYear.objects.filter(
-        company=cycle.company,
-        start_date__lte=cycle.period_end,
-        end_date__gte=cycle.period_end,
-    ).first()
-    if fiscal:
-        return fiscal.start_date, fiscal.end_date
-    return date(cycle.period_end.year, 1, 1), date(cycle.period_end.year, 12, 31)
-
-
 def _prior_bonus_taxable(cycle, employee):
     """مجموع المكافآت الخاضعة للضريبة التي صُرفت لهذا الموظف في دورات مرحّلة
-    سابقة داخل نفس السنة المالية — أساس حساب ضريبة المكافأة تراكميًا.
+    سابقة داخل نفس السنة **الميلادية** — أساس حساب ضريبة المكافأة تراكميًا.
 
     تُقرأ من لقطة سطور النتائج (bonus_line_id) لا من الدورة نفسها، فتبقى
     صحيحة حتى لو تغيّر البند بعد ذلك؛ وتُستثنى الدورة الحالية لأن نتائجها
     تُمسح وتُعاد كتابتها.
     """
-    start, end = _fiscal_bounds(cycle)
+    # النافذة ميلادية كالتسوية السنوية (`annual_tax_adjustment`): نافذة السنة
+    # المالية كانت تجمع مكافأة يناير مع مكافآت السنة المالية السابقة، فتصعد
+    # شريحتها (٥٬٤٠٠ بدل ١٬٩٥٠) ثم تُردّ في التسوية السنوية.
+    start, end = date(cycle.period_end.year, 1, 1), date(cycle.period_end.year, 12, 31)
     snapshots = (
         PayrollResultLine.objects.filter(
             result__employee=employee,
@@ -525,8 +621,8 @@ def preview_payroll_cycle(cycle_id, actor=None):
     تُشغّل نفس محرك الاحتساب (calculate_payroll_cycle) داخل معاملة تُلغى في
     النهاية، فالأرقام والقواعد هي نفسها بالحرف — لا نسخة ثانية من الحساب
     تختلف عنها مع الوقت — ولا يُكتب سطر نتيجة ولا تُقفل مكافأة ولا يُسجَّل
-    تدقيق. تُستدعى على دورة مسودة/محسوبة/تحت المراجعة فقط (نفس شرط إعادة
-    الاحتساب).
+    تدقيق. تُستدعى على نفس حالات إعادة الاحتساب: مسودة أو محسوبة أو تحت
+    المراجعة، أو معتمدة بلا ترحيل حالي.
     """
     payload = {}
     try:
@@ -586,15 +682,204 @@ def preview_payroll_cycle(cycle_id, actor=None):
         return payload
 
 
-def calculate_payroll_cycle(cycle_id, actor=None):
-    """احتساب دورة المرتبات ومكوناتها واستقطاعاتها للموظفين المشمولين."""
-    cycle = PayrollCycle.objects.select_for_update(of=("self",)).select_related("company", "rule_set").get(pk=cycle_id)
-    if cycle.status not in (
-        PayrollCycle.Status.DRAFT,
-        PayrollCycle.Status.CALCULATED,
-        PayrollCycle.Status.REVIEW,
+ANNUAL_SETTLEMENT_CYCLE_STATUSES = (
+    PayrollCycle.Status.APPROVED,
+    PayrollCycle.Status.POSTED,
+    PayrollCycle.Status.PAID,
+)
+
+
+def annual_settlement_year(cycle):
+    """السنة الميلادية التي تُسوَّى ضريبيًا في هذه الدورة، أو None.
+
+    الدورة التي **تحتوي ٣١/١٢** تسوّي تلك السنة. الشرط القديم كان
+    `period_end.month == 12`، فدورة ١٥/١٢–١٤/١ كانت تُفلت من التسوية
+    تمامًا: تُحسب ضريبة سنة كاملة على وعاء شهري مكافئ ولا تُصحَّح أبدًا،
+    وكذلك أي شركة دوراتها لا تنتهي في ديسمبر.
+
+    ولو مفيش دورة تغطي ٣١/١٢ (شركة بدأت في مارس مثلًا)، أول دورة في السنة
+    الجديدة تسوّي السنة اللي فاتت — بشرط ألا تكون هناك دورة أقدم في نفس
+    السنة، فالتسوية مرة واحدة في السنة.
+    """
+    for year in (cycle.period_start.year, cycle.period_end.year):
+        if cycle.period_start <= date(year, 12, 31) <= cycle.period_end:
+            return year
+    previous_year = cycle.period_start.year - 1
+    if (
+        PayrollCycle.objects.filter(
+            company_id=cycle.company_id,
+            period_start__gte=date(cycle.period_start.year, 1, 1),
+            period_start__lt=cycle.period_start,
+        )
+        .exclude(pk=cycle.pk)
+        .exists()
     ):
-        raise ValidationError("لا يمكن إعادة احتساب دورة معتمدة أو مرحلة أو مصروفة.")
+        return None
+    covered = (
+        PayrollCycle.objects.filter(
+            company_id=cycle.company_id,
+            period_start__lte=date(previous_year, 12, 31),
+            period_end__gte=date(previous_year, 12, 31),
+            status__in=ANNUAL_SETTLEMENT_CYCLE_STATUSES,
+        )
+        .exclude(pk=cycle.pk)
+        .exists()
+    )
+    if covered:
+        return None
+    # سنة مالهاش أي دورة = مفيش داتا تتسوّى؛ دورة أول تشغيل في يوليو ما
+    # تسوّيش سنة فاضية قبلها (التسوية للاستحقاق المتراكم لا للفراغ).
+    has_previous_activity = (
+        PayrollCycle.objects.filter(
+            company_id=cycle.company_id,
+            period_end__gte=date(previous_year, 1, 1),
+            period_end__lte=date(previous_year, 12, 31),
+            status__in=ANNUAL_SETTLEMENT_CYCLE_STATUSES,
+        )
+        .exclude(pk=cycle.pk)
+        .exists()
+    )
+    return previous_year if has_previous_activity else None
+
+
+@transaction.atomic
+def annual_tax_adjustment(
+    cycle,
+    employee,
+    current_base,
+    current_tax,
+    tax_config,
+    current_bonus_taxable=None,
+    current_bonus_tax=None,
+    year=None,
+):
+    """فرق التسوية الضريبية السنوية عن السنة **الميلادية** — None لو لا تسوية.
+
+    الحساب الشهري يطبّق الشرائح على الوعاء السنوي المكافئ (الشهري × 12)،
+    فموظف بدأ في ديسمبر تُخصم منه ضريبة سنة كاملة، ومن يأخذ مكافأة أو ينتهي
+    في نصف السنة لا يُصحَّح له شيء. التسوية تقارن الضريبة السنوية على الوعاء
+    التراكمي الفعلي بالمخصوم فعلًا. المصدر دورات **مرحّلة أو مصروفة** فقط.
+
+    الوعاء السنوي = مجموع الأوعية الشهرية **+ مبالغ المكافآت الخاضعة** − الإعفاء.
+    إغفال المكافأة كان يجعل الوعاء أقل من الوعاء الذي حُسبت عليه ضريبتها،
+    فيردّ ديسمبر ضريبة المكافأة كاملة كل سنة (عجز ٣٤٬٦٢٠٫٧٥ على موظف واحد
+    في خمس سنوات). ضريبة المكافأة تُحسب بالفرق السنوي داخل وعاء يشملها،
+    فالتسوية يجب أن تقيس الوعاء نفسه.
+    """
+    # السنة المسوّاة: سنة الدورة اللي تحتوي ٣١/١٢ (annual_settlement_year)،
+    # لا سنة period_end — دورة ١٥/١٢–١٤/١ تنتهي في السنة الجديدة.
+    year = int(year or cycle.period_end.year)
+    year_start = date(year, 1, 1)
+    year_end = date(year, 12, 31)
+    if not tax_config:
+        return None
+    if (
+        PayrollResult.objects.filter(
+            cycle__company=cycle.company,
+            cycle__period_end__range=(year_start, year_end),
+            cycle__period_end__lt=cycle.period_start,
+            cycle__status__in=(
+                PayrollCycle.Status.CALCULATED,
+                PayrollCycle.Status.DRAFT,
+                PayrollCycle.Status.APPROVED,
+                PayrollCycle.Status.REVIEW,
+            ),
+            employee=employee,
+        )
+        .exclude(cycle=cycle)
+        .exists()
+    ):
+        raise ValidationError(
+            "لهذا الموظف دورة مرتبات غير مرحّلة في نفس السنة الميلادية: "
+            "احسبها واعتمدها ورحّلها، أو احذفها، قبل التسوية الضريبية السنوية — التسوية على أرقام مرحلة فقط."
+        )
+    # كل أكواد الضريبة في السنة بإشارتها: TAX وTAX-BONUS وTAX-SETTLE.
+    prior_lines = (
+        PayrollResultLine.objects.filter(
+            result__employee=employee,
+            result__cycle__company=cycle.company,
+            result__cycle__period_end__range=(year_start, year_end),
+            result__cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+            code_snapshot__startswith="TAX",
+        )
+        .exclude(result__cycle=cycle)
+        .only("amount", "calculation_snapshot", "kind_snapshot", "code_snapshot")
+    )
+    prior_base = Decimal("0")
+    prior_tax = Decimal("0")
+    for line in prior_lines:
+        amount = Decimal(str(line.amount or 0))
+        snapshot = line.calculation_snapshot or {}
+        carry_year = snapshot.get("carry_origin_year")
+        if line.code_snapshot == "TAX-SETTLE-CARRY" and carry_year is not None and str(carry_year) != str(year):
+            # رصيد تسوية سنة سابقة يُخصم في دورة لاحقة: ليس ضريبة مدفوعة عن
+            # هذه السنة، وعدّه مدفوعًا كان يردّه في تسوية ديسمبر التالية.
+            continue
+        prior_tax += -amount if line.kind_snapshot == "earning" else amount
+        if line.code_snapshot == "TAX":
+            prior_base += Decimal(str(snapshot.get("taxable_base") or 0))
+        elif line.code_snapshot.endswith("-BONUS"):
+            # مبلغ المكافأة الخاضع نفسه — ضريبته محسوبة عليه بالفرق السنوي،
+            # فالوعاء السنوي لازم يضمه وإلا رجعت التسوية الضريبة كاملة.
+            prior_base += Decimal(str(snapshot.get("bonus_taxable") or 0))
+    exemption = _config_decimal(tax_config, "annual_personal_exemption")
+    current_bonus = Decimal(str(current_bonus_taxable or 0))
+    annual_base = max(Decimal("0"), prior_base + current_base + current_bonus - exemption)
+    annual_base = (annual_base / Decimal("10")).to_integral_value(rounding=ROUND_DOWN) * Decimal("10")
+    due = annual_income_tax(annual_base, tax_config)
+    # ضريبة مكافأة الدورة الحالية (TAX-BONUS) خُصمت فعلًا في هذه الدورة:
+    # إغفالها يجعل المخصوم بلا ضريبة المكافأة والوعاء بها، فتُخصم مرتين
+    # (مكافأة ديسمبر ٦٠٬٠٠٠ على وعاء ٣٠٬٠٠٠: خصم زائد ١٣٬٥٠٠).
+    paid = prior_tax + current_tax + Decimal(str(current_bonus_tax or 0))
+    adjustment = money(due - paid)
+    return adjustment if adjustment != 0 else None
+
+
+@transaction.atomic
+def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insurance=False):
+    """احتساب دورة المرتبات ومكوناتها واستقطاعاتها للموظفين المشمولين.
+
+    معاملة واحدة: خطأ في موظف واحد (إعداد تأمينات ناقص) يُلغي الدورة كلها،
+    فلا تبقى سطور نتيجة لبقية الموظفين ولا أثر جزئي — سواء نُودي من الـAPI
+    أو من أمر إدارة أو مباشرة.
+
+    `confirm_carried_forward_insurance`: تأكيد صريح من المستخدم أن دورة
+    بعد آخر إصدار مؤكد لأرقام التأمينات تُحتسب بأرقام السنة السابقة
+    (carried_forward). الحساب لا يتوقف بلا التأكيد (قرار ٢٠/١٢/٢٠٢٦:
+    إيقاف الرواتب أول يناير ضرر أكبر)، لكن التأكيد يُسجَّل في التدقيق
+    وحالة الحزمة ترجع في النتيجة — لا تمرّ صامتة ولا تُقرّ ضمنيًا.
+    """
+    cycle = PayrollCycle.objects.select_for_update(of=("self",)).select_related("company", "rule_set").get(pk=cycle_id)
+    # إعادة احتساب المعتمدة مسموحة ما دام لا ترحيل حالي: عكس الترحيل يرجّع
+    # الدورة «معتمدة»، وبدون هذه السماحة كان تصحيح دورة سابقة مستحيلًا
+    # (الحارس الزمني يطلب اعكس الأحدث، والأحدث لا يُعاد احتسابه).
+    approved_without_posting = (
+        cycle.status == PayrollCycle.Status.APPROVED and not cycle.postings.filter(is_current=True).exists()
+    )
+    if (
+        cycle.status
+        not in (
+            PayrollCycle.Status.DRAFT,
+            PayrollCycle.Status.CALCULATED,
+            PayrollCycle.Status.REVIEW,
+        )
+        and not approved_without_posting
+    ):
+        raise ValidationError("لا يمكن إعادة احتساب دورة معتمدة أو مرحلة أو مصروفة؛ اعكس ترحيلها أولًا.")
+    if approved_without_posting:
+        cycle.status = PayrollCycle.Status.CALCULATED
+        cycle.approved_by = None
+        cycle.approved_at = None
+        cycle.save(update_fields=("status", "approved_by", "approved_at", "updated_at"))
+        log_action(
+            user=actor,
+            company=cycle.company,
+            action="update",
+            resource_type="payroll_cycle",
+            object_id=cycle.pk,
+            label=f"دورة مرتبات {cycle.period_start} — {cycle.period_end}",
+            details={"event": "payroll_recalculated_after_approval"},
+        )
     if cycle.rule_set_id:
         if not cycle.rule_set.is_active or cycle.rule_set.country != cycle.company.country:
             raise ValidationError("مجموعة القواعد غير نشطة أو لا تطابق بلد الشركة.")
@@ -604,6 +889,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             cycle.rule_set.effective_to and cycle.rule_set.effective_to < cycle.period_end
         ):
             raise ValidationError("مجموعة القواعد لا تغطي كامل فترة المرتبات.")
+        # أول احتساب يثبّت إعدادات القواعد على الدورة؛ إعادة الاحتساب
+        # بعد تعديل المجموعة لا تغيّر مبلغ دورة حُسبت من قبل.
+        _snapshot_cycle_rule_configuration(cycle)
     if (
         PayrollCycle.objects.filter(
             company=cycle.company,
@@ -663,8 +951,21 @@ def calculate_payroll_cycle(cycle_id, actor=None):
     # حلّ تاريخه بعد آخر قراءة للملف كان يبقى غير مطبَّق، فيُحتسب الشهر
     # بتأمينات على موظف موقوف أو بأجر تأميني قديم. القراءة بتاريخ نهاية
     # الفترة لا بتاريخ اليوم: إعادة احتساب شهر قديم تُعيد حالته وقتها.
+    #
+    # الاستثناء الوحيد «إنهاء الاشتراك» المستقبلي: لا يقلب ملف الموظف
+    # اليوم ولا يصفّر شهرًا لم يحل (حارس HR-16 داخل sync_insurance_state
+    # نفسه). أما الإيقاف/تعديل الأجر المستحق داخل الدورة فيُطبَّق عند
+    # احتسابها ولو كان تاريخه بعد اليوم (بند ٥/٢): قطع المزامنة عند
+    # اليوم كان يترك الموظف مؤمَّنًا بأجر قديم في دورة الشهر التالي.
     for employee in employees:
-        sync_insurance_state(employee, as_of=cycle.period_end, actor=actor)
+        # إجازات-٤/سعودية-٤: الحالة المؤرخة تُقرأ في الذاكرة فقط حتى
+        # نهاية الفترة (بند ٥/٢: إيقاف/تعديل أجر داخل الدورة يسري ولو
+        # بعد اليوم، وإنهاء مستقبلي وحده مستثنى HR-16 داخل القراءة).
+        # sync_insurance_state كانت تكتب على ملف الموظف، فإعادة احتساب
+        # ديسمبر ٢٠٢١ في ٢٠٢٦ تعيد الملف لحالة ٢٠٢١ حتى عملية لاحقة.
+        # تطبيق الأحداث المستحقة على الملف شغل أمر الإدارة
+        # apply_due_insurance_events، لا الاحتساب.
+        apply_insurance_state_as_of(employee, cycle.period_end, actor=actor)
     # إعادة الاحتساب تمسح النتائج السابقة: تُقرأ إجمالياتها أولًا ليظهر
     # في سجل التدقيق ما تغيّر بالضبط.
     previous = _payroll_results_snapshot(cycle)
@@ -690,6 +991,10 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         )
         .filter(_models_q_end(cycle.period_start))
         .select_related("component")
+        # LM-002: الترتيب صريح — الـMeta ترتّب بتاريخ السريان وحده، وبندان
+        # بنفس التاريخ كان ترتيبهما يتبع خطة الاستعلام. ترتيب السطور يحدد
+        # أي بند «أساسه الإجمالي» يرى ما قبله، فكان الرقم يتغيّر بين تشغيلين.
+        .order_by("component__code", "component_id", "id")
     ):
         assignments_by_employee.setdefault(assignment.employee_id, []).append(assignment)
     attendance_by_employee = {}
@@ -715,6 +1020,10 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         LoanInstallment.objects.filter(
             loan__employee_id__in=employee_ids,
             loan__status=EmployeeLoan.Status.ACTIVE,
+            # سلفة مجمّدة: خصمها موقوف لأن الموظف يسددها خارج المرتب.
+            # الاستثناء هنا لا في العرض: لو دخلت الدورة لخصمت ولو ظهرت
+            # الشاشة كأنها موقوفة.
+            loan__is_frozen=False,
             due_date__lte=cycle.period_end,
             status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL),
         )
@@ -723,9 +1032,36 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         .order_by("due_date", "id")
     ):
         installments_by_employee.setdefault(installment.loan.employee_id, []).append(installment)
+    # HR-6ب (قرار ٢٠ ديسمبر): رصيد التسوية الضريبية المرحّل — آخر سطر
+    # مرحّل/مصروف لكل موظف فيه carry_forward > 0. التسوية السنوية تُقيَّد
+    # بالصافي المتاح، والباقي يفضل رصيدًا على الموظف يُخصم من أول دورة
+    # فيها صافي متاح (نفس منطق أقساط السلف).
+    # الحجز من أول دورة تحمل الرصيد لا من الترحيل: دورتان محسوبتان غير
+    # مرحلتين كانتا تخصمان الرصيد نفسه (١٬٠٠٠ تصير ٢٬٠٠٠) — نفس قاعدة
+    # أقساط السلف أعلاه.
+    carried_tax_by_employee = {}
+    for line in (
+        PayrollResultLine.objects.filter(
+            result__cycle__company_id=cycle.company_id,
+            result__cycle__status__in=_CLAIMING_CYCLE_STATUSES,
+            code_snapshot__in=("TAX-SETTLE", "TAX-SETTLE-CARRY"),
+        )
+        .exclude(result__cycle=cycle)
+        .select_related("result")
+        .order_by("result__cycle__period_end", "id")
+    ):
+        snapshot = line.calculation_snapshot or {}
+        carry = Decimal(str(snapshot.get("carry_forward") or 0))
+        if carry > 0:
+            # سنة أصل الرصيد من التسوية التي أنشأته: تسوية السنة التالية لا
+            # تحسبه ضريبة مدفوعة عنها.
+            carried_tax_by_employee[line.result.employee_id] = (carry, snapshot.get("annual_year"))
+        else:
+            carried_tax_by_employee.pop(line.result.employee_id, None)
     net_by_employee = {}
     for employee in employees:
         assignments = assignments_by_employee.get(employee.pk, [])
+        _assert_insured_statutory_assignments(employee, assignments)
         employment_start = max(cycle.period_start, employee.hire_date)
         recorded_exit_dates = [
             value for value in (employee.pension_date, employee.termination_date) if value is not None
@@ -759,30 +1095,86 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             if full_calendar_month and employment_start == cycle.period_start and employment_end == cycle.period_end
             else (calendar_days * Decimal("30") / period_days).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
         )
-        attendance_unpaid_dates = {
-            record.work_date for record in attendance if record.status == AttendanceRecord.Status.UNPAID_LEAVE
+        # يوم الخصم (بند M-061): الجمعة يوم الراحة الأسبوعي في النظام، والعطلة
+        # المسجلة لا يُطلب فيها العمل — نفس تعريف رصيد الإجازات، فلا يُخصم
+        # أجر يوم لم يكن الموظف مطالبًا بالعمل فيه. استثناء: موظف له «عمل
+        # جمعة» مسجل في نفس الدورة يعمل الجمعة فعلًا فغيابه فيها يُخصم.
+        attendance_holiday_dates = {
+            record.work_date for record in attendance if record.status == AttendanceRecord.Status.HOLIDAY
         }
-        unpaid_dates = {
+        friday_is_working = any(record.work_date.weekday() == 4 and record.friday_worked for record in attendance)
+
+        def deductible_day(day):
+            if day in attendance_holiday_dates:
+                return False
+            return day.weekday() != 4 or friday_is_working
+
+        # أيام العمل في الفترة — مقام «شهر بلا أجر» ونصيب الشركة من حصة
+        # التأمين، لا الأيام التقويمية (اللي فيها جُمَع وعُطل).
+        period_working_days = Decimal(
+            sum(1 for offset in range(int(calendar_days)) if deductible_day(employment_start + timedelta(days=offset)))
+        )
+
+        attendance_unpaid_dates = {
             record.work_date
             for record in attendance
-            if record.status in (AttendanceRecord.Status.ABSENT, AttendanceRecord.Status.UNPAID_LEAVE)
+            if record.status == AttendanceRecord.Status.UNPAID_LEAVE and deductible_day(record.work_date)
         }
         approved_unpaid = [
-            (leave.start_date, leave.end_date)
+            (leave.start_date, leave.end_date, leave.days)
             for leave in approved_leaves_by_employee.get(employee.pk, [])
             if leave.kind == LeaveRequest.Kind.UNPAID
             and leave.start_date <= employment_end
             and leave.end_date >= employment_start
         ]
+        # نصيب عدم الأجر لكل تاريخ: الغياب المسجَّل (غياب/بلا أجر في
+        # الحضور) يوم كامل، والإجازة المعتمدة يوم كامل لكل تاريخ تقويمي
+        # تغطيه — **ما عدا** نصف يوم صريح على تاريخ واحد (أيام أقل من 1)
+        # فيُخصم نصيبه لا يومًا كاملًا. الإجازات متعددة الأيام والعابرة
+        # للشهور تبقى كما كانت: وحدة لكل تاريخ تغطيه بلا توزيع متوسط،
+        # وحقل «الأيام» قد يكون عدد أيام العمل (أقل من مدة التقويم) وهذا
+        # سلوك قائم لا يُعاد تفسيره.
+        unpaid_units_by_date = {}
+        for record in attendance:
+            if record.status in (
+                AttendanceRecord.Status.ABSENT,
+                AttendanceRecord.Status.UNPAID_LEAVE,
+            ) and deductible_day(record.work_date):
+                unpaid_units_by_date[record.work_date] = Decimal("1")
         approved_unpaid_dates = set()
-        for leave_start, leave_end in approved_unpaid:
+        leave_units_by_date = {}
+        for leave_start, leave_end, leave_days in approved_unpaid:
             day = max(leave_start, employment_start)
             final_day = min(leave_end, employment_end)
+            days_in_range = []
             while day <= final_day:
-                unpaid_dates.add(day)
-                approved_unpaid_dates.add(day)
+                days_in_range.append(day)
                 day += timedelta(days=1)
-        payable_days = max(Decimal("0"), base_payable_days - Decimal(len(unpaid_dates)))
+            if not days_in_range:
+                continue
+            approved_unpaid_dates.update(day for day in days_in_range if deductible_day(day))
+            share = Decimal("1")
+            if len(days_in_range) == 1 and leave_days is not None:
+                try:
+                    requested = Decimal(str(leave_days))
+                except (InvalidOperation, TypeError, ValueError):
+                    requested = Decimal("1")
+                if Decimal("0") < requested < Decimal("1"):
+                    share = requested
+            for leave_day in days_in_range:
+                if not deductible_day(leave_day):
+                    # النطاق تقويمي: جُمَعُه وعُطله لا تُخصم.
+                    continue
+                leave_units_by_date[leave_day] = max(leave_units_by_date.get(leave_day, Decimal("0")), share)
+                # غياب كامل على نفس التاريخ يبقى يومًا كاملًا (الأولوية له).
+                unpaid_units_by_date[leave_day] = max(unpaid_units_by_date.get(leave_day, Decimal("0")), share)
+        unpaid_units = sum(unpaid_units_by_date.values(), Decimal("0"))
+        unpaid_leave_units = sum(leave_units_by_date.values(), Decimal("0"))
+        payable_days = max(Decimal("0"), base_payable_days - min(unpaid_units, base_payable_days))
+        if period_working_days > 0 and unpaid_units >= period_working_days:
+            # كل أيام العمل في الفترة بلا أجر (غياب مسجَّل أو إجازة): الشهر
+            # بلا أجر مهما كان نوع الغياب، فلا تُدفع جُمَعُه المتبقية.
+            payable_days = Decimal("0")
         try:
             daily_divisor = Decimal(
                 str((cycle.rule_set.configuration if cycle.rule_set_id else {}).get("monthly_daily_divisor", 30))
@@ -804,8 +1196,14 @@ def calculate_payroll_cycle(cycle_id, actor=None):
             or employee.employment_status == Employee.EmploymentStatus.UNPAID_LEAVE
         )
         unpaid_leave_dates = approved_unpaid_dates | attendance_unpaid_dates
+        # «شهر كامل بلا أجر» يُقاس بنصيب **الإجازة** على الشهر كله: شهر
+        # كل أيامه إجازة نصف يوم = 15 وحدة من 30، ليس شهرًا بلا أجر.
+        # الغياب المسجَّل (ABSENT) لا يُسقط التأمين من تلقاء نفسه.
+        # «الشهر كله بدون أجر» يُقاس بأيام العمل لا بالأيام التقويمية: أيام
+        # الإجازة صارت بلا جُمَع وعُطل، فمقارنتها بالأيام التقويمية كانت
+        # تُلغي الحالة في شهر كامل فيه جُمَع.
         unpaid_leave_employee = static_unpaid_leave or (
-            calendar_days > 0 and Decimal(len(unpaid_leave_dates)) >= calendar_days
+            period_working_days > 0 and unpaid_leave_units >= period_working_days
         )
         if unpaid_leave_employee:
             basic_amount = Decimal("0.00")
@@ -867,6 +1265,31 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         employer_share = Decimal("0")
         taxable_base = basic_amount
         insurance_base = employee.insurance_wage if employee.is_insured else Decimal("0")
+        declared_insurance_wage = insurance_base
+        # الأساس التأميني المكافئ للفترة: حدث منتصف الشهر يقسم الشهر
+        # بأيامه التقويمية بدل تطبيقه على الشهر كله.
+        # الحدان يُمرَّران هنا عشان يُطبّقا **على كل شريحة قبل الترجيح**:
+        # نصف شهر بأجر ١٠٬٠٠٠ ونصف بأجر ٣٠٬٠٠٠ مع سقف ١٦٬٧٠٠ كان يعطي
+        # متوسطًا مرجَّحًا ٢٠٬٠٠٠ ثم يُقص إلى ١٦٬٧٠٠، والصحيح قص كل شريحة
+        # أولًا: (١٠٬٠٠٠ + ١٦٬٧٠٠) ÷ ٢ = ١٣٬٣٥٠. القص بعد الترجيح يخالف
+        # قاعدة «السقف لكل فترة تأمين» ويرفع القسط بلا سند.
+        _, _, _min_base, _max_base = _insurance_rates(cycle, employee)
+        # الأجر التأميني للفترة يُقرأ من الأحداث المؤرخة لا من بطاقة الموظف
+        # اليوم: تمرير أجر اليوم كـ fallback كان يجعل إعادة احتساب مارس (بعد
+        # رفع يوليو) تحتسب بأجر يوليو ١٦٬٧٠٠ بدل أجر مارس ١٠٬٠٠٠.
+        insurance_base_prorated = insurance_base_for_period(
+            employee,
+            cycle.period_start,
+            cycle.period_end,
+            min_base=_min_base,
+            max_base=_max_base,
+            # إنهاء اشتراك لم يحل بعد لا يقسم شهر الدورة عند احتسابها
+            # مبكرًا (HR-16)؛ يُعاد الاحتساب يوم يحل فيُقسَّم باليوم.
+            termination_as_of=clock_today(),
+        )
+        # كل من يحسب تأمينات الشهر (سطور INS-EMP/INS-EMPR وكتلة الشهر
+        # الجزئي) يقرأ الأساس المكافئ للفترة، لا الأجر المعلن مرة واحدة.
+        insurance_base = insurance_base_prorated
         lines = [
             (
                 None,
@@ -884,9 +1307,9 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         ]
         rule_configuration = _rule_configuration_for(cycle, employee)
 
-        def safe_component_amount(*args):
+        def safe_component_amount(*args, **kwargs):
             try:
-                return calculate_component(*args)
+                return calculate_component(*args, **kwargs)
             except (InvalidOperation, TypeError, ValueError, KeyError, IndexError) as exc:
                 raise ValidationError("إعدادات أحد مكونات المرتبات غير صالحة؛ راجع مجموعة القواعد السنوية.") from exc
 
@@ -925,12 +1348,16 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     continue
                 statutory_assignments.append(assignment)
                 continue
+            # شهر بلا أجر: أيام الاستحقاق صفر لبنود «حسب الأيام/الساعات»،
+            # وإلا صُرفت على أيام الجمعة الباقية في الشهر.
+            unpaid_component_days = Decimal("0") if unpaid_leave_employee else payable_days
+            unpaid_component_hours = Decimal("0") if unpaid_leave_employee else overtime_hours
             amount = safe_component_amount(
                 component,
                 assignment.value,
                 effective_basic_salary,
-                payable_days,
-                overtime_hours,
+                unpaid_component_days,
+                unpaid_component_hours,
                 daily_divisor,
                 friday_days,
                 rule_configuration,
@@ -940,10 +1367,11 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                     component,
                     basic_salary=effective_basic_salary,
                     earnings=earnings,
-                    insurance_wage=employee.insurance_wage if employee.is_insured else Decimal("0"),
+                    insurance_wage=insurance_base_prorated,
                     rule_configuration=rule_configuration,
                 ),
                 {"gross": earnings},
+                insurance_base_final=True,
             )
             # البدلات الثابتة تُنسب بأيام الاستحقاق دائمًا، لا في الإجازة
             # بدون راتب وحدها: استقالة/تعيين في نص الشهر كان يعطي البدل
@@ -974,7 +1402,10 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 if component.affects_taxable_base:
                     taxable_base += amount
                 if component.affects_insurance_base:
-                    insurance_base += amount
+                    # أجر التأمين المعلن على بطاقة الموظف هو الأساس؛ إضافة
+                    # بند معلّم فوقه كانت تضاعفه (10,000 + 2,000 = 12,000).
+                    if declared_insurance_wage <= 0:
+                        insurance_base += amount
             elif component.kind == component.Kind.DEDUCTION:
                 deductions += amount
             else:
@@ -1008,6 +1439,25 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 run__status=BonusRun.Status.APPROVED,
                 employee=employee,
                 included_at__isnull=True,
+            )
+            .filter(
+                # M-052: الفترة المستهدفة تحكم الصرف — مكافأة أبريل لا تُسحب
+                # في دورة مارس ولو أُعيد احتسابها بعد اعتمادها. وفترة تمتد
+                # على شهرين تُصرف في **الدورة التي تحتوي بدايتها** فقط، لا
+                # في أول دورة تُحتسب (غير حتمي، وقد تُصرف مرتين في التوازي).
+                # وبلا فترة مستهدفة: تُصرف في **أول دورة تُحتسب بعد
+                # الاعتماد** — وقد تكون شهرًا لاحقًا، لا شهر الاعتماد نفسه.
+                Q(
+                    run__target_period_start__isnull=False,
+                    run__target_period_start__gte=cycle.period_start,
+                    run__target_period_start__lte=cycle.period_end,
+                )
+                | Q(run__target_period_start__isnull=True, run__approved_at__date__lte=cycle.period_end)
+                | Q(
+                    run__target_period_start__isnull=True,
+                    run__approved_at__isnull=True,
+                    run__created_at__date__lte=cycle.period_end,
+                )
             )
             .filter(Q(included_cycle__isnull=True) | Q(included_cycle=cycle))
             .select_related("run__component")
@@ -1063,6 +1513,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 rule_configuration,
                 taxable_base,
                 insurance_base,
+                insurance_base_final=True,
             )
             deductions += amount
             taxable_base = max(Decimal("0"), taxable_base - amount)
@@ -1079,6 +1530,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         "taxable_base_before_employee_insurance": str(taxable_base + amount),
                         "taxable_base": str(taxable_base),
                         "insurance_base": str(insurance_base),
+                        "declared_insurance_wage": str(declared_insurance_wage),
                     },
                 )
             )
@@ -1097,6 +1549,7 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 rule_configuration,
                 taxable_base,
                 insurance_base,
+                insurance_base_final=True,
             )
             if component.method == component.Method.PROGRESSIVE_TAX:
                 deductions += amount
@@ -1115,6 +1568,22 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         "taxable_base_before_employee_insurance": str(taxable_base_before_employee_insurance),
                         "taxable_base": str(taxable_base),
                         "insurance_base": str(insurance_base),
+                        "declared_insurance_wage": str(declared_insurance_wage),
+                        # لقطة تفصيل الحصة: بلا هذه المفاتيح ما تقدرش تفرّق
+                        # بعد سنة سطر 176.25 من 166.25 ولا تعرف أي حزمة أنتجته.
+                        "employer_rate": str(rule_configuration.get("insurance", {}).get("employer_rate", "")),
+                        "hazard_rate": str(rule_configuration.get("insurance", {}).get("hazard_rate", "")),
+                        "hazard_base": str(
+                            min(
+                                max(
+                                    insurance_base,
+                                    Decimal(str(rule_configuration.get("insurance", {}).get("hazard_min_base") or 0)),
+                                ),
+                                Decimal(str(rule_configuration.get("insurance", {}).get("hazard_max_base") or 0))
+                                or Decimal("999999999"),
+                            )
+                        ),
+                        "insurance_version": str(rule_configuration.get("insurance_version") or ""),
                     },
                 )
             )
@@ -1155,10 +1624,19 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         # الموظف في أيام الإجازة بدون أجر فقط — وشهر بلا أجر: الحصتان عليه.
         insurance_receivable = Decimal("0")
         if employee.is_insured and insurance_base > 0 and (unpaid_leave_employee or payable_days < daily_divisor):
-            employee_rate, employer_rate, min_base, max_base = _insurance_rates(cycle, employee)
-            contribution_base = min(max(insurance_base, min_base), max_base)
+            employee_rate, _employer_rate, _min_base, _max_base = _insurance_rates(cycle, employee)
+            # قص ثانٍ ممنوع (مصر-3/سعودية-3): الأساس المتناسب مقصوص
+            # لكل شريحة أصلًا، وإعادة قصه على الحد الأدنى كانت ترفع شهر
+            # تعيين منتصف الشهر (أساس 1,350 بأجر 2,700) إلى شهر كامل
+            # في حصة صاحب العمل والمديونية (506.25 بدل 253.13) بينما
+            # سطر الموظف على المتناسب — نسبتان في قسيمة واحدة.
+            contribution_base = insurance_base_prorated
             total_employee_share = money(contribution_base * employee_rate / Decimal("100"))
-            total_employer_share = money(contribution_base * employer_rate / Decimal("100"))
+            total_employer_share = money(
+                employer_insurance_amount(
+                    _insurance_configuration_for(cycle, employee) or {}, insurance_base, base_is_final=True
+                )
+            )
             if unpaid_leave_employee:
                 # لا أجر: لا استقطاع من الموظف ولا مصروف على الشركة؛
                 # الحصتان تُرحّلان مديونية عليه مقابل التزام المصلحة.
@@ -1171,8 +1649,10 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 # الغياب يوقف أجر أيامه ولا ينقل عبء الحصة إلى الموظف. ما
                 # يُحمَّل عليه هو نصيب أيام الإجازة بدون أجر وحدها.
                 unpaid_days = Decimal(len(unpaid_leave_dates))
+                # نصيب الشركة يُقاس بأيام العمل: أيام الإجازة صارت بلا جُمَع
+                # وعُطل، ومقام الأيام التقويمية كان يخفّف نصيبها.
                 charged_ratio = (
-                    min(Decimal("1"), unpaid_days / base_payable_days) if base_payable_days else Decimal("0")
+                    min(Decimal("1"), unpaid_leave_units / period_working_days) if period_working_days else Decimal("0")
                 )
                 borne = money(total_employer_share * (Decimal("1") - charged_ratio))
                 insurance_receivable = total_employer_share - borne
@@ -1207,6 +1687,20 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                             "unpaid_leave": unpaid_leave_employee,
                             "payable_days": str(payable_days),
                             "unpaid_leave_days": str(Decimal(len(unpaid_leave_dates))),
+                            # الحصتان المخزنتان في 2210 كاملتين وإن حُمّلتا
+                            # على الموظف: تقرير التأمينات يقرأهما فيطابق الدفتر.
+                            "employee_share": str(total_employee_share),
+                            "employer_share": str(total_employer_share),
+                            # زيادة التقرير على السطور القائمة: شهر كامل بلا
+                            # أجر = الحصتان (السطور أُزيلت)؛ شهر جزئي = الجزء
+                            # المحمَّل على الموظف من حصة صاحب العمل وحده
+                            # (سطر INS-EMP باقٍ وINS-EMPR مخفَّض).
+                            "report_employee_delta": str(
+                                total_employee_share if unpaid_leave_employee else Decimal("0")
+                            ),
+                            "report_employer_delta": str(
+                                total_employer_share if unpaid_leave_employee else insurance_receivable
+                            ),
                         },
                     )
                 )
@@ -1217,7 +1711,8 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         installments = installments_by_employee.get(employee.pk, [])
         deducted_by_loan = {}
         for installment in installments:
-            remaining = money(installment.amount - installment.paid_amount)
+            # المبلغ المستحق: تعديل الدورة الواحدة إن وُجد، وإلا القسط الأصلي.
+            remaining = money(installment.effective_amount - installment.paid_amount)
             # لا خصم يتجاوز الرصيد المستحق للسلفة أبدًا — ولو تجاوزته
             # الأقساط المستحقة مجتمعة في هذه الدورة.
             outstanding_left = money(
@@ -1267,6 +1762,96 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                         {"open_debt": str(open_debt), "recovered": str(recovery)},
                     )
                 )
+        # HR-19أ: الجزء غير المدفوع من الإجازة المرضية (٧٥٪ / ٨٥٪ / بلا أجر).
+        # الأجر اليومي = الأساسي ÷ أيام الدورة، والاستقطاع هو الفرق عن
+        # الأجر الكامل، فيظهر سطرًا واضحًا في كشف المرتب.
+        sick_split = sick_leave_pay_split(employee, cycle.period_start, cycle.period_end)
+        sick_unpaid_value = Decimal("0")
+        if sick_split["days"] > 0 and daily_divisor:
+            daily_rate = money(basic_amount / daily_divisor)
+            sick_unpaid_value = money(
+                daily_rate
+                * (
+                    sick_split["days_first"] * (Decimal("1") - sick_split["first_rate"])
+                    + sick_split["days_second"] * (Decimal("1") - sick_split["second_rate"])
+                    + sick_split["days_unpaid"]
+                )
+            )
+        if sick_unpaid_value > 0:
+            deductions += sick_unpaid_value
+            lines.append(
+                (
+                    None,
+                    "SICK-DED",
+                    "استقطاع إجازة مرضية",
+                    PayrollComponent.Kind.DEDUCTION,
+                    sick_unpaid_value,
+                    False,
+                    {
+                        "sick_days": str(sick_split["days"]),
+                        "days_first": str(sick_split["days_first"]),
+                        "days_second": str(sick_split["days_second"]),
+                        "days_unpaid": str(sick_split["days_unpaid"]),
+                    },
+                )
+            )
+        # HR-6ب: الرصيد المرحّل من التسوية الضريبية يُخصم من أول صافي
+        # متاح، والباقي يُرحّل تاني (سلسلة عبر الدورات). سطر صفري للعرض
+        # فقط لما مفيش صافي متاح — عشان الرصيد يفضل معروف مش يضيع.
+        carried_tax, carried_tax_origin_year = carried_tax_by_employee.get(employee.pk, (Decimal("0"), None))
+        if carried_tax > 0:
+            available_for_tax_carry = money(max(Decimal("0.00"), earnings - deductions))
+            taken = money(min(carried_tax, available_for_tax_carry))
+            if taken > 0:
+                deductions += taken
+            lines.append(
+                (
+                    None,
+                    "TAX-SETTLE-CARRY",
+                    "تسوية ضريبية مرحّلة",
+                    PayrollComponent.Kind.DEDUCTION,
+                    taken,
+                    taken <= 0,
+                    {
+                        "tax_settlement_carry": True,
+                        "carry_forward": str(money(carried_tax - taken)),
+                        "carry_origin_year": carried_tax_origin_year,
+                    },
+                )
+            )
+        # خصم الجزاء: كل جزاء نوعه «خصم» بمبلغ وتاريخ داخل فترة الدورة ينزل
+        # استقطاعًا في مرتب الشهر نفسه، بلا إدخال يدوي ثانٍ. الحذف من شاشة
+        # المرتب يُسجّل على الجزاء (dismissed_cycle) فلا يعود في إعادة الاحتساب.
+        for disciplinary, amount in _disciplinary_deduction_lines(cycle, employee):
+            deductions += amount
+            lines.append(
+                (
+                    None,
+                    f"DISC-{disciplinary.pk}",
+                    f"خصم جزاء — {disciplinary.action_date:%Y-%m-%d}",
+                    PayrollComponent.Kind.DEDUCTION,
+                    amount,
+                    False,
+                    {"disciplinary_id": disciplinary.pk, "action": disciplinary.action},
+                )
+            )
+        # قواعد الاستقطاع اليدوية: المحرك يولّد السطر من القاعدة نفسها بدل ما
+        # المحاسب يضيفه لكل موظف بإيده. القواعد النظامية (تأمينات · ضريبة ·
+        # قسط سلفة) لا تمر من هنا: محركها الخاص يحسبها دايمًا ولا تُوقف.
+        # الاستثناء الفردي (إسناد صريح للبند على الموظف) يغلب القاعدة.
+        for rule, rule_amount in _deduction_rule_lines(cycle, employee):
+            deductions += rule_amount
+            lines.append(
+                (
+                    rule.component,
+                    f"DRULE-{rule.pk}",
+                    rule.name_ar or rule.component.name_ar,
+                    PayrollComponent.Kind.DEDUCTION,
+                    rule_amount,
+                    False,
+                    {"deduction_rule_id": rule.pk, "rule_method": rule.method},
+                )
+            )
         result = PayrollResult.objects.create(
             cycle=cycle,
             employee=employee,
@@ -1298,10 +1883,105 @@ def calculate_payroll_cycle(cycle_id, actor=None):
                 kind_snapshot=kind,
                 amount=amount,
                 display_only=display_only,
+                # مصدر السطر جزاء؟ يُكتب على العمود نفسه: عليه يقوم إلغاء الخصم
+                # (`disciplinary__isnull=False`) ومنع تكراره في إعادة الاحتساب —
+                # لقطة JSON وحدها مايُستعلمش بيها.
+                disciplinary_id=(snapshot or {}).get("disciplinary_id"),
                 calculation_snapshot=snapshot,
             )
             for component, code, name, kind, amount, display_only, snapshot in lines
         ]
+        # تسوية ضريبة سنوية تراكمية: في ديسمبر أو في دورة انتهاء الخدمة.
+        tax_line = next((line for line in lines if line[1] == "TAX"), None)
+        service_end = [
+            day
+            for day in (employee.termination_date, employee.pension_date)
+            if day and cycle.period_start <= day <= cycle.period_end
+        ]
+        # HR-6: التسوية السنوية في الدورة اللي تحتوي ٣١/١٢ (أو أول دورة بعد
+        # نهاية السنة لما مفيش دورة تغطيها) — مش في دورة نهايتها شهر ١٢.
+        settlement_year = annual_settlement_year(cycle)
+        annual_due = settlement_year is not None
+        # HR-6أ: غياب سطر الضريبة من ديسمبر كان يُسقط التسوية السنوية كلها
+        # بصمت. من دفع ضريبة في دورة مرحّلة هذه السنة يُسوَّى على أوعية
+        # السنة كلها وضريبة الشهر صفر — لا يُسوَّى من لم يدفع ضريبة قط.
+        settle_without_tax_line = False
+        if tax_line is None and (annual_due or service_end):
+            settle_without_tax_line = PayrollResultLine.objects.filter(
+                result__employee=employee,
+                result__cycle__company_id=cycle.company_id,
+                result__cycle__period_end__year=settlement_year or cycle.period_end.year,
+                result__cycle__period_end__lt=cycle.period_end,
+                result__cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+                code_snapshot="TAX",
+            ).exists()
+        if (tax_line is not None and (annual_due or service_end)) or settle_without_tax_line:
+            tax_config = (rule_configuration or {}).get("tax") or {}
+            if tax_line is not None:
+                settlement_base = Decimal(str((tax_line[6] or {}).get("taxable_base") or 0))
+                settlement_tax = Decimal(str(tax_line[4] or 0))
+                settlement_account_id = tax_line[0].payable_account_id if tax_line[0] is not None else None
+            else:
+                settlement_base = taxable_base
+                settlement_tax = Decimal("0")
+                settlement_account_id = None
+            # ضريبة المكافأة المحسوبة في هذه الدورة نفسها (TAX-BONUS) تدخل
+            # المخصوم: الوعاء السنوي يشمل المكافأة، فبلا إضافتها تُخصم
+            # ضريبتها مرتين في ديسمبر.
+            settlement_bonus_tax = next(
+                (Decimal(str(line[4] or 0)) for line in lines if line[1].endswith("-BONUS")),
+                Decimal("0"),
+            )
+            adjustment = annual_tax_adjustment(
+                cycle,
+                employee,
+                settlement_base,
+                settlement_tax,
+                tax_config,
+                cycle_bonus_taxable,
+                settlement_bonus_tax,
+                year=settlement_year or cycle.period_end.year,
+            )
+            if adjustment is not None:
+                is_deduction = adjustment > 0
+                amount = money(abs(adjustment))
+                # HR-6ب: الخصم لا يهبط بالصافي تحت الصفر — يُخصم المتاح
+                # فقط والباقي رصيد مرحّل يُخصم من الدورات الجاية، بدل ما
+                # يوقف ترحيل ديسمبر للشركة كلها بسبب موظف واحد.
+                carry_forward = Decimal("0.00")
+                if is_deduction:
+                    available_for_settlement = money(max(Decimal("0.00"), earnings - deductions))
+                    carry_forward = money(max(Decimal("0.00"), amount - available_for_settlement))
+                    amount = money(min(amount, available_for_settlement))
+                pending_lines.append(
+                    PayrollResultLine(
+                        result=result,
+                        code_snapshot="TAX-SETTLE",
+                        name_snapshot="تسوية ضريبية (خصم/ردّ)",
+                        kind_snapshot="deduction" if is_deduction else "earning",
+                        amount=amount,
+                        display_only=amount <= 0,
+                        calculation_snapshot={
+                            "annual_settlement": True,
+                            "carry_forward": str(carry_forward),
+                            "annual_year": settlement_year or cycle.period_end.year,
+                            "taxable_base": str(settlement_base),
+                            "annual_adjustment": str(adjustment),
+                            "payable_account_id": settlement_account_id,
+                            "settled_without_december_tax_line": settle_without_tax_line,
+                        },
+                    )
+                )
+                if amount > 0:
+                    if is_deduction:
+                        deductions += amount
+                    else:
+                        earnings += amount
+                result.earnings_total = money(earnings)
+                result.employee_deductions_total = money(deductions)
+                result.net_pay = money(earnings - deductions)
+                result.company_cost = money(earnings + employer_share)
+                result.save(update_fields=("earnings_total", "employee_deductions_total", "net_pay", "company_cost"))
         # لقطة حسابات العنصر وطريقته: الترحيل يقرأها لا الحسابات الحالية،
         # فتغيير حساب/نوع عنصر بعد الاعتماد لا يغيّر قيدًا محسوبًا.
         for line in pending_lines:
@@ -1378,9 +2058,34 @@ def calculate_payroll_cycle(cycle_id, actor=None):
         totals=totals,
         net_by_employee=net_by_employee,
     )
+    # مصر-٥: حالة أرقام التأمينات في تاريخ الدورة ترجع صريحة مع
+    # النتيجة، والتأكيد الصريح على carried_forward يُسجَّل تدقيقًا.
+    try:
+        _pack_entry, insurance_pack_status = insurance_entry_for_date(cycle.company.country, cycle.period_end)
+    except ValidationError:
+        _pack_entry, insurance_pack_status = {}, "unknown"
+    if insurance_pack_status == "carried_forward" and confirm_carried_forward_insurance:
+        log_action(
+            user=actor,
+            company=cycle.company,
+            action="confirm",
+            resource_type="payroll_cycle",
+            object_id=cycle.pk,
+            label=f"دورة مرتبات {cycle.period_start} — {cycle.period_end}",
+            details={
+                "event": "carried_forward_insurance_confirmed",
+                "pack_valid_from": str(_pack_entry.get("valid_from") or ""),
+                "pack_valid_to": str(_pack_entry.get("valid_to") or ""),
+                "period_end": str(cycle.period_end),
+            },
+        )
     return {
         "cycle_id": cycle.pk,
         "employee_count": len(employees),
+        "insurance_pack_status": insurance_pack_status,
+        "insurance_carried_forward_confirmed": bool(
+            insurance_pack_status == "carried_forward" and confirm_carried_forward_insurance
+        ),
         **{key: str(money(value)) for key, value in totals.items()},
     }
 
@@ -1469,6 +2174,10 @@ def approve_cycle(cycle_id, actor=None):
     return cycle
 
 
+# HR-17: حساب مديونية صافي المرتب السالب على الموظفين.
+PAYROLL_DEBT_ACCOUNT = "1157"
+
+
 def _payroll_accounts(company):
     """حسابات المرتبات — تُنشأ إن لم توجد (لشركات أُنشئت قبل إضافتها)."""
     return {
@@ -1479,7 +2188,91 @@ def _payroll_accounts(company):
         "employer_insurance_expense": get_or_create_account(company, "6210"),
         "loan_receivable": get_or_create_account(company, "1150"),
         "insurance_receivable": get_or_create_account(company, "1156"),
+        # HR-17: صافي المرتب السالب مديونية على الموظف، لا التزام سالب على الشركة.
+        "employee_debt": get_or_create_account(company, PAYROLL_DEBT_ACCOUNT),
     }
+
+
+def _payroll_loan_lines(results):
+    """سطور أقساط السلف الفعلية في نتائج فرع (بلا سطور العرض)."""
+    return [
+        line
+        for result in results
+        for line in result.lines.all()
+        if line.code_snapshot.startswith("LOAN-") and line.kind_snapshot == "deduction" and not line.display_only
+    ]
+
+
+def _settle_loan_installments(cycle, results):
+    """تسوية أقساط السلف عند **الترحيل** لا عند الصرف.
+
+    قيد الترحيل بيدائن 1150 فورًا (القسط اتحصّل من الأجر)، فلازم السلفة
+    تنقص في نفس اللحظة؛ تحديثها عند الصرف كان يترك فرقًا بين الدفتر
+    والشاشة (10,000 في ديسمبر). الصرف بعد كده كاش ومالوش دعوة بالسلفة.
+    """
+    loan_lines = _payroll_loan_lines(results)
+    if not loan_lines:
+        return
+    locked_installments = {
+        item.pk: item
+        for item in LoanInstallment.objects.select_for_update()
+        .select_related("loan")
+        .filter(pk__in=[line.calculation_snapshot.get("installment_id") for line in loan_lines])
+    }
+    locked_loans = {
+        loan.pk: loan
+        for loan in EmployeeLoan.objects.select_for_update().filter(
+            pk__in={item.loan_id for item in locked_installments.values()}
+        )
+    }
+    for line in loan_lines:
+        installment = locked_installments[line.calculation_snapshot.get("installment_id")]
+        remaining = money(installment.effective_amount - installment.paid_amount)
+        if line.amount > remaining:
+            raise ValidationError("قيمة قسط السلفة المرحّل تتجاوز الرصيد المستحق.")
+        loan = locked_loans[installment.loan_id]
+        installment.loan = loan
+        if line.amount > money(loan.outstanding_balance):
+            raise ValidationError("خصم السلفة يتجاوز رصيدها المستحق؛ راجع التسوية قبل الترحيل.")
+        installment.paid_amount = money(installment.paid_amount + line.amount)
+        installment.status = (
+            LoanInstallment.Status.PAID
+            if installment.paid_amount >= installment.effective_amount
+            else LoanInstallment.Status.PARTIAL
+        )
+        installment.paid_date = cycle.payment_date if installment.status == LoanInstallment.Status.PAID else None
+        installment.payroll_cycle = cycle
+        installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
+        loan.outstanding_balance = max(Decimal("0"), money(loan.outstanding_balance - line.amount))
+        if loan.outstanding_balance == 0:
+            loan.status = EmployeeLoan.Status.SETTLED
+        loan.save(update_fields=("outstanding_balance", "status"))
+
+
+def _restore_loan_installments(results):
+    """إرجاع أقساط السلف عند عكس **الترحيل** (عكس الصرف لا يمسّها)."""
+    for line in _payroll_loan_lines(results):
+        installment = (
+            LoanInstallment.objects.select_for_update()
+            .select_related("loan")
+            .get(pk=line.calculation_snapshot.get("installment_id"))
+        )
+        installment.paid_amount = money(max(Decimal("0"), installment.paid_amount - line.amount))
+        installment.status = (
+            LoanInstallment.Status.PAID
+            if installment.paid_amount >= installment.effective_amount
+            else LoanInstallment.Status.DUE
+            if installment.paid_amount == 0
+            else LoanInstallment.Status.PARTIAL
+        )
+        installment.paid_date = None
+        installment.payroll_cycle = None
+        installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
+        loan = installment.loan
+        loan.outstanding_balance = money(loan.outstanding_balance + line.amount)
+        if loan.status == EmployeeLoan.Status.SETTLED:
+            loan.status = EmployeeLoan.Status.ACTIVE
+        loan.save(update_fields=("outstanding_balance", "status"))
 
 
 @transaction.atomic
@@ -1494,6 +2287,8 @@ def post_payroll_cycle(cycle_id, actor=None):
     if not cycle.results.exists():
         raise ValidationError("لا توجد نتائج احتساب لترحيلها.")
     accounts = _payroll_accounts(cycle.company)
+    # HR-17 (أ): تحذيرات الترحيل — تُرجَع مع النتيجة ولا توقف الترحيل.
+    warnings = []
     # order_by() يلغي ترتيب النموذج (employee__code) الذي كان يدخل
     # في DISTINCT فيكرر الفرع مرة لكل موظف ويرحّل الدورة مضاعفة.
     results_by_branch = {}
@@ -1506,6 +2301,24 @@ def post_payroll_cycle(cycle_id, actor=None):
         raise ValidationError("توجد فروع مكررة في ترحيل دورة المرتبات؛ أوقف الترحيل وراجع النتائج.")
     if cycle.postings.filter(is_current=True, branch_id__in=branch_ids).exists():
         raise ValidationError("يوجد ترحيل حالي لهذه الدورة في أحد الفروع؛ لا يمكن الترحيل مرتين.")
+    # الترحيل بالترتيب الزمني: دورة أقدم من آخر دورة مرحّلة كانت تُرحَّل بعدها
+    # فتدخل استقطاعاتها بعد حساب تسوية سنوية، فتخرج السنة باستقطاع زائد.
+    newer_posted = (
+        PayrollCycle.objects.filter(
+            company=cycle.company,
+            period_end__gt=cycle.period_end,
+            status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+        )
+        .exclude(pk=cycle.pk)
+        .order_by("period_end")
+        .first()
+    )
+    if newer_posted is not None:
+        raise ValidationError(
+            f"فيه دورة أحدث مرحّلة ({newer_posted.period_start} — {newer_posted.period_end}). "
+            "رحّل بالترتيب الزمني: اعكس صرفها (لو مصروفة) ثم اعكس ترحيلها، رحّل الأقدم، "
+            "أعد احتسامها، ثم رحّلها تاني."
+        )
 
     def _snapshot_account(line, key):
         """حساب من لقطة السطر (وقت الاحتساب) — لا الحساب الحالي للعنصر."""
@@ -1538,12 +2351,64 @@ def post_payroll_cycle(cycle_id, actor=None):
 
         for result in results:
             if result.net_pay < 0:
-                raise ValidationError(f"صافي المرتب سالب للموظف {result.employee.code}؛ راجع الاستقطاعات.")
+                # HR-17 (أ): الصافي السالب مديونية على الموظف ولا يوقف ترحيل
+                # الدورة — موظف واحد بإجازة بدون أجر كان يجمّد مرتبات الشركة
+                # كلها. لا يُخصم تلقائيًا من مرتب لاحق؛ يُسوَّى بقيد يدوي أو
+                # عند نهاية الخدمة، ويظهر في ملف الموظف وتقرير الأعمار.
+                debt = money(-result.net_pay)
+                lines.append(
+                    {
+                        "account": accounts["employee_debt"],
+                        "debit": debt,
+                        "credit": Decimal("0"),
+                        "description": (
+                            f"مديونية صافي مرتب {result.employee.full_name_ar} "
+                            f"[EMP-{result.employee.pk}] دورة {cycle.period_start} — {cycle.period_end}"
+                        ),
+                    }
+                )
+                warnings.append(
+                    {
+                        "employee_id": result.employee.pk,
+                        "employee_code": result.employee.code,
+                        "amount": str(debt),
+                        "message": (
+                            f"صافي مرتب {result.employee.code} سالب ({result.net_pay}): "
+                            f"سُجّلت مديونية {debt} على الموظف في 1157 — بلا خصم تلقائي."
+                        ),
+                    }
+                )
             for line in result.lines.all():
                 component = line.component
                 if line.code_snapshot in ("EMPLOYER_SHARE_DISPLAY", "EMPLOYER_SHARE_OFFSET"):
                     continue
-                if line.kind_snapshot == "earning" and not line.display_only:
+                if line.code_snapshot in ("TAX-SETTLE", "TAX-SETTLE-CARRY") and not line.display_only:
+                    # التسوية على حساب الضريبة المستحقة وحده: استقطاع دائن
+                    # وردّ مدين، والصافي أصلاً يشمل الردّ/الخصم.
+                    tax_payable = (
+                        _snapshot_account(line, "payable_account_id")
+                        or (component.payable_account if component else None)
+                        or accounts["tax_payable"]
+                    )
+                    if line.kind_snapshot == "earning":
+                        lines.append(
+                            {
+                                "account": tax_payable,
+                                "debit": line.amount,
+                                "credit": Decimal("0"),
+                                "description": line.name_snapshot,
+                            }
+                        )
+                    else:
+                        lines.append(
+                            {
+                                "account": tax_payable,
+                                "debit": Decimal("0"),
+                                "credit": line.amount,
+                                "description": line.name_snapshot,
+                            }
+                        )
+                elif line.kind_snapshot == "earning" and not line.display_only:
                     account = (
                         _snapshot_account(line, "expense_account_id")
                         or (component.expense_account if component and component.expense_account_id else None)
@@ -1641,6 +2506,28 @@ def post_payroll_cycle(cycle_id, actor=None):
                             "description": line.name_snapshot,
                         }
                     )
+                elif line.code_snapshot == "SICK-DED" and not line.display_only:
+                    # الجزء غير المدفوع من المرضية ليس التزامًا على أحد: يخفّض
+                    # مصروف المرتب نفسه على حساب سطر BASIC. بلا هذا الفرع كان
+                    # السطر يسقط على مسار الاستقطاع العام فيُطلب له حساب
+                    # مستحقات غير موجود، فيُرفض ترحيل الدورة كلها.
+                    basic_account = _snapshot_account(line, "expense_account_id")
+                    if basic_account is None:
+                        for basic_line in result.lines.all():
+                            if basic_line.code_snapshot == "BASIC":
+                                basic_account = _snapshot_account(basic_line, "expense_account_id")
+                                break
+                    account = basic_account or accounts["expense"]
+                    if line.amount > 0:
+                        lines.append(
+                            {
+                                "account": account,
+                                "debit": Decimal("0"),
+                                "credit": line.amount,
+                                "description": line.name_snapshot,
+                                "cost_center": _center(account),
+                            }
+                        )
                 elif line.kind_snapshot == "deduction" and not line.display_only:
                     if line.code_snapshot.startswith("LOAN-"):
                         installment_id = line.calculation_snapshot.get("installment_id")
@@ -1691,7 +2578,36 @@ def post_payroll_cycle(cycle_id, actor=None):
                     }
                 )
         if len(lines) < 2:
-            raise ValidationError("لا توجد بنود محاسبية كافية لترحيل هذه الدورة.")
+            # لا قيد فقط لما كل نتائج الفرع أصفار؛ أي حالة أخرى تبقى خطأً.
+            branch_results = cycle.results.filter(pk__in=results_by_branch[branch_id])
+            non_zero = branch_results.exclude(
+                Q(earnings_total=0) & Q(employee_deductions_total=0) & Q(employer_share_total=0)
+            ).exists()
+            if non_zero:
+                raise ValidationError("لا توجد بنود محاسبية كافية لترحيل هذه الدورة.")
+            from core.models import Branch as _Branch
+
+            branch = _Branch.objects.get(pk=branch_id, company=cycle.company)
+            log_action(
+                user=actor,
+                company=cycle.company,
+                action="post",
+                resource_type="payroll_cycle",
+                object_id=cycle.pk,
+                branch=branch,
+                label=f"دورة مرتبات {cycle.period_start} — {cycle.period_end}",
+                details={"event": "payroll_posted_without_entry", "reason": "لا مبالغ في الفرع"},
+            )
+            posted.append(
+                {
+                    "branch_id": branch.pk,
+                    "branch_name": branch.name,
+                    "journal_entry_id": None,
+                    "entry_number": "",
+                    "amount": "0",
+                }
+            )
+            continue
         entry = post_journal(
             company=cycle.company,
             entry_date=cycle.period_end,
@@ -1706,6 +2622,8 @@ def post_payroll_cycle(cycle_id, actor=None):
 
         branch = Branch.objects.get(pk=branch_id, company=cycle.company)
         PayrollPosting.objects.create(cycle=cycle, branch=branch, journal_entry=entry)
+        # القسط يتسوّى مع القيد الذي يعترف بخصمه، لا مع الصرف.
+        _settle_loan_installments(cycle, results)
         posted.append(
             {
                 "branch_id": branch.pk,
@@ -1727,7 +2645,7 @@ def post_payroll_cycle(cycle_id, actor=None):
         object_id=cycle.pk,
         label=f"دورة {cycle.pk}",
     )
-    return {"cycle_id": cycle.pk, "status": cycle.status, "postings": posted}
+    return {"cycle_id": cycle.pk, "status": cycle.status, "postings": posted, "warnings": warnings}
 
 
 @transaction.atomic
@@ -1770,7 +2688,9 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
     ChartOfAccount.objects.select_for_update().filter(pk=liability_account.pk).first()
     # HR-01: لا يُصرف صافي الدورة إذا استهلكت تسوية التزام أو صرف سابق
     # رصيد 2200؛ بدونه يُخرج الصرف النقد مرتين لنفس الصافي.
-    due = money(sum((row.net_pay for row in cycle.results.all()), Decimal("0")))
+    # HR-17: الصافي السالب مديونية على الموظف (1157) لا يُصرف ولا يخفض
+    # التزام 2200 — الالتزام يحمل الصافي الموجب وحده، والخزينة تدفعه وحده.
+    due = money(sum((max(row.net_pay, Decimal("0")) for row in cycle.results.all()), Decimal("0")))
     available = available_liability_balance(cycle.company)
     if available < due:
         raise ValidationError(
@@ -1788,11 +2708,10 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
             for row in cycle.results.select_related("employee").prefetch_related("lines")
             if (row.branch_id or row.employee.branch_id) == posting.branch_id
         ]
-        amount = money(sum((row.net_pay for row in results), Decimal("0")))
-        # فرع بلا صافي (كل موظفيه في إجازة بدون راتب مثلًا) لا يوقف صرف
+        amount = money(sum((max(row.net_pay, Decimal("0")) for row in results), Decimal("0")))
+        # فرع بلا صافي موجب (كل موظفيه في إجازة بدون راتب مثلًا) لا يوقف صرف
         # بقية الفروع: لا حركة خزينة له ولا سطر صرف، وتُصرف الفروع الموجبة.
-        if amount < 0:
-            raise ValidationError(f"صافي الصرف لفرع {posting.branch.name} سالب.")
+        # صافي الموظف السالب مديونية مسجَّلة في 1157 لا يخفض ما يُدفع لغيره.
         if amount == 0:
             continue
         payments.append((posting, results, amount))
@@ -1821,53 +2740,6 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
         posting.save(
             update_fields=("payment_treasury_transaction", "payment_journal_entry", "payment_reversal_transaction")
         )
-        # HR-11: أقساط الفرع تُقرأ وتُقفل باستعلام واحد لكل جدول بدل
-        # استعلامين لكل سطر قسط. نفس القفل ونفس الترتيب ونفس الرسائل.
-        loan_lines = [
-            line
-            for result in results
-            for line in result.lines.all()
-            if line.code_snapshot.startswith("LOAN-") and line.kind_snapshot == "deduction" and not line.display_only
-        ]
-        locked_installments = {
-            item.pk: item
-            for item in LoanInstallment.objects.select_for_update()
-            .select_related("loan")
-            .filter(pk__in=[line.calculation_snapshot.get("installment_id") for line in loan_lines])
-        }
-        locked_loans = {
-            loan.pk: loan
-            for loan in EmployeeLoan.objects.select_for_update().filter(
-                pk__in={item.loan_id for item in locked_installments.values()}
-            )
-        }
-        for line in loan_lines:
-            installment_id = line.calculation_snapshot.get("installment_id")
-            installment = locked_installments[installment_id]
-            remaining = money(installment.amount - installment.paid_amount)
-            if line.amount > remaining:
-                raise ValidationError("قيمة قسط السلفة المرحّل تتجاوز الرصيد المستحق.")
-            loan = locked_loans[installment.loan_id]
-            installment.loan = loan
-            if line.amount > money(loan.outstanding_balance):
-                raise ValidationError("خصم السلفة يتجاوز رصيدها المستحق؛ راجع التسوية قبل الصرف.")
-            installment.paid_amount = money(installment.paid_amount + line.amount)
-            installment.status = (
-                LoanInstallment.Status.PAID
-                if installment.paid_amount >= installment.amount
-                else LoanInstallment.Status.PARTIAL
-            )
-            installment.paid_date = cycle.payment_date if installment.status == LoanInstallment.Status.PAID else None
-            installment.payroll_cycle = cycle
-            installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
-            loan = installment.loan
-            loan.outstanding_balance = max(
-                Decimal("0"),
-                money(loan.outstanding_balance - line.amount),
-            )
-            if loan.outstanding_balance == 0:
-                loan.status = EmployeeLoan.Status.SETTLED
-            loan.save(update_fields=("outstanding_balance", "status"))
         paid.append(
             {
                 "branch_id": posting.branch_id,
@@ -1916,41 +2788,13 @@ def reverse_payroll_payment(cycle_id, actor=None):
             treasury_account=txn.treasury_account,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=txn.amount,
-            transaction_date=timezone.localdate(),
+            transaction_date=clock_today(),
             description=f"عكس صرف مرتبات دورة {cycle.pk} — {posting.branch.name}",
             counterpart_account=accounts["payable"],
             created_by=actor,
         )
         posting.payment_reversal_transaction = counter
         posting.save(update_fields=("payment_reversal_transaction",))
-        for result in [
-            row
-            for row in cycle.results.select_related("employee").prefetch_related("lines")
-            if (row.branch_id or row.employee.branch_id) == posting.branch_id
-        ]:
-            for line in result.lines.filter(
-                code_snapshot__startswith="LOAN-",
-                kind_snapshot="deduction",
-                display_only=False,
-            ):
-                installment_id = line.calculation_snapshot.get("installment_id")
-                installment = LoanInstallment.objects.select_for_update().select_related("loan").get(pk=installment_id)
-                installment.paid_amount = money(max(Decimal("0"), installment.paid_amount - line.amount))
-                installment.status = (
-                    LoanInstallment.Status.PAID
-                    if installment.paid_amount >= installment.amount
-                    else LoanInstallment.Status.DUE
-                    if installment.paid_amount == 0
-                    else LoanInstallment.Status.PARTIAL
-                )
-                installment.paid_date = None
-                installment.payroll_cycle = None
-                installment.save(update_fields=("paid_amount", "paid_date", "status", "payroll_cycle"))
-                loan = installment.loan
-                loan.outstanding_balance = money(loan.outstanding_balance + line.amount)
-                if loan.status == EmployeeLoan.Status.SETTLED:
-                    loan.status = EmployeeLoan.Status.ACTIVE
-                loan.save(update_fields=("outstanding_balance", "status"))
         reversed_items.append(
             {
                 "branch_id": posting.branch_id,
@@ -1976,12 +2820,23 @@ def reverse_payroll_payment(cycle_id, actor=None):
 
 
 @transaction.atomic
-def reverse_payroll_posting(cycle_id, actor=None):
+def reverse_payroll_posting(cycle_id, actor=None, entry_date=None):
     """عكس ترحيل الاستحقاق: قيد عكسي لكل قيد فرع — الدورة تعود معتمدة
     ويمكن إعادة ترحيلها. لا يُسمح به بعد الصرف (اعكس الصرف أولًا)."""
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.POSTED:
         raise ValidationError("لا يوجد ترحيل منشور لعكسه في هذه الدورة.")
+    # سداد الجهة (ضريبة 2110 / تأمينات 2210) لا يُعكس مع ترحيل الدورة:
+    # عكس الترحيل بعد سداد جزئي يقلب الالتزام مدينًا ويُخرج الأستاذ عن
+    # الواقع. يُعكس السداد أولًا ثم الترحيل.
+    settled = PayrollLiabilitySettlement.objects.filter(
+        cycle=cycle, status=PayrollLiabilitySettlement.Status.POSTED
+    ).exists()
+    if settled:
+        raise ValidationError(
+            "سبق سداد التزامات هذه الدورة للجهة — اعكس سداد الجهة أولًا ثم اعكس الترحيل، "
+            "وإلا صار حساب الالتزام مدينًا بمقدار ما سُدّد."
+        )
     postings = list(cycle.postings.filter(is_current=True).select_related("journal_entry"))
     if not postings:
         raise ValidationError("لا توجد قيود ترحيل لهذه الدورة.")
@@ -1990,9 +2845,14 @@ def reverse_payroll_posting(cycle_id, actor=None):
         entry = posting.journal_entry
         if entry.status != JournalEntry.Status.POSTED:
             continue
-        reversal = reverse_journal(entry, created_by=actor)
+        _assert_reversal_keeps_liabilities_positive(cycle, entry)
+        reversal = reverse_journal(entry, created_by=actor, entry_date=entry_date)
         posting.is_current = False
         posting.save(update_fields=("is_current",))
+        # عكس الترحيل يرجّع أقساط السلف: القيد الذي خصمها اتلغى.
+        _restore_loan_installments(
+            cycle.results.select_related("employee").prefetch_related("lines").filter(branch_id=posting.branch_id)
+        )
         reversed_items.append(
             {
                 "branch_id": posting.branch_id,
@@ -2020,6 +2880,46 @@ def reverse_payroll_posting(cycle_id, actor=None):
     }
 
 
+def _assert_reversal_keeps_liabilities_positive(cycle, entry):
+    """عكس الترحيل لا يجعل التزامًا صافيًا مدينًا.
+
+    الحساب الذي سُدّد جزء منه للجهة (أو سُوّي) رصيده أقل من قيمة السطر
+    الدائن في الترحيل؛ عكسه كاملًا يقلبه مدينًا. الحكم على الرصيد الفعلي
+    لا على الحالة وحدها.
+
+    الحكم **برصيد الشركة لكل حساب** (2110/2210/2200) لا برصيد هذه الدورة
+    وحدها: الحساب لا يحمل دورة بعينها، وسداد دورة أخرى يرفع الرصيد فيمرّ
+    العكس — وهو الصواب لأن الأثر الدفتري الإجمالي يبقى غير مدين.
+    """
+    from accounting.models import JournalLine
+    from accounting.services import EFFECTIVE_STATUSES
+
+    accounts = _payroll_accounts(cycle.company)
+    liability_ids = {
+        accounts["tax_payable"].pk: "الضريبة المستحقة (2110)",
+        accounts["insurance_payable"].pk: "التأمينات المستحقة (2210)",
+        accounts["payable"].pk: "صافي المستحق (2200)",
+    }
+    credits = {}
+    for line in JournalLine.objects.filter(entry=entry, account_id__in=liability_ids):
+        credits[line.account_id] = credits.get(line.account_id, Decimal("0")) + (line.credit - line.debit)
+    for account_id, credit in credits.items():
+        if credit <= 0:
+            continue
+        totals = JournalLine.objects.filter(
+            entry__company=cycle.company,
+            entry__status__in=EFFECTIVE_STATUSES,
+            account_id=account_id,
+        ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+        balance = (totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0"))
+        if balance - credit < 0:
+            raise ValidationError(
+                f"عكس ترحيل هذه الدورة يجعل {liability_ids[account_id]} مدينًا: الرصيد القائم "
+                f"{money(balance)} والترحيل {money(credit)}. سُدّد جزء للجهة أو سُوّي — "
+                "اعكس السداد أو التسوية أولًا."
+            )
+
+
 def available_liability_balance(company, branch=None):
     """الرصيد المستحق من التزامات المرتبات (حساب 2200) — من القيود
     الفعّالة فقط (مرحّلة + معكوسة يلغيها قيد العكس).
@@ -2040,6 +2940,160 @@ def available_liability_balance(company, branch=None):
         lines = lines.filter(branch_line_q(branch))
     totals = lines.aggregate(credit=Sum("credit"), debit=Sum("debit"))
     return money((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))
+
+
+# التزامات تُسدَّد للجهة لا للموظف: ضريبة كسب العمل والتأمينات.
+ENTITY_LIABILITY_ACCOUNTS = {
+    "tax": ("2110", "ضريبة كسب العمل المستحقة"),
+    "insurance": ("2210", "التأمينات الاجتماعية المستحقة"),
+}
+
+
+def _require_past_or_today(value):
+    """تاريخ مستند لا يكون مستقبليًا — يقارن بتاريخ اليوم في توقيت الشركة."""
+    if isinstance(value, str):
+        value = date.fromisoformat(value)
+    if value is None:
+        raise ValidationError("تاريخ التسوية مطلوب.")
+    # مصدر «اليوم» واحد في المشروع: core.clock.today (توقيت الشركة).
+    from core.clock import today as clock_today
+
+    if value > clock_today():
+        raise ValidationError(f"تاريخ السداد ({value}) مستقبلي — لا يُسدَّد مبلغ لم يُدفع بعد.")
+    return value
+
+
+def payroll_entity_dues(company, branch=None, as_of=None):
+    """المستحق للجهة لكل حساب على حدة (2110/2210) — من القيود الفعّالة.
+
+    as_of: تاريخ القياس (افتراضيًا اليوم). الحكم على مستوى الشركة/الفرع
+    لكل حساب لا لكل دورة: الحساب لا يحمل دورة بعينها.
+    """
+    from accounting.models import JournalLine
+
+    if as_of is not None and isinstance(as_of, str):
+        as_of = date.fromisoformat(as_of)
+    dues = {}
+    for key, (code, label) in ENTITY_LIABILITY_ACCOUNTS.items():
+        account = get_or_create_account(company, code)
+        lines = JournalLine.objects.filter(
+            entry__company=company,
+            entry__status__in=EFFECTIVE_STATUSES,
+            account=account,
+        )
+        if as_of is not None:
+            lines = lines.filter(entry__entry_date__lte=as_of)
+        if branch is not None:
+            lines = lines.filter(branch_line_q(branch))
+        totals = lines.aggregate(credit=Sum("credit"), debit=Sum("debit"))
+        dues[key] = {
+            "account_code": code,
+            "label_ar": label,
+            "due": str(money((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))),
+        }
+    return dues
+
+
+@transaction.atomic
+def settle_entity_liability(
+    *,
+    company,
+    treasury_account,
+    liability,
+    amount,
+    settlement_date,
+    description="",
+    created_by=None,
+    branch=None,
+    cycle=None,
+):
+    """سداد مستحق الجهة (ضريبة 2110 أو تأمينات 2210) من الخزينة.
+
+    السقف = رصيد الالتزام القائم في تاريخ التسوية، فلا تُدفع للجهة أكثر
+    من المستحق، ولا تُستخدم حركة خزينة عامة بلا سقف ولا ربط بالحساب.
+
+    cycle اختياري: تخصيص السداد على شهر/دورة بعينها (جديد-م3). بلا
+    تخصيص كان سداد 2,000 على مستحق ديسمبر ويناير (2,000+2,000) لا
+    يُعرف لأي شهر، فلا يُطابَق مع إقرار الجهة الشهري. مع التخصيص:
+    يُحفظ على التسوية، وسقفه مستحق الدورة نفسها على الحساب (من قيد
+    ترحيلها) ناقص ما سُدّد مخصصًا عليها قبلًا — فلا يُسدَّد شهر مرتين
+    بينما شهر آخر قائم. بلا دورة يبقى السداد على الرصيد الإجمالي كما كان.
+    """
+    if liability not in ENTITY_LIABILITY_ACCOUNTS:
+        raise ValidationError("نوع الالتزام غير معروف — استخدم tax أو insurance.")
+    _assert_branch_scope(branch, treasury_account=treasury_account)
+    amount = money(amount)
+    if amount <= 0:
+        raise ValidationError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    settlement_date = _require_past_or_today(settlement_date)
+    code, label = ENTITY_LIABILITY_ACCOUNTS[liability]
+    account = get_or_create_account(company, code)
+    ChartOfAccount.objects.select_for_update().get(pk=account.pk)
+    # السقف حتى تاريخ التسوية لا رصيد اليوم: سداد بأثر رجعي يُقاس على
+    # المستحق القائم في تاريخه. والحكم على مستوى الشركة/الفرع لكل حساب،
+    # لا على دورة بعينها (الحساب لا يحمل دورة).
+    dues = payroll_entity_dues(company, branch, as_of=settlement_date)
+    available = money(Decimal(dues[liability]["due"]))
+    if amount > available:
+        raise ValidationError(f"مبلغ السداد ({amount}) يتجاوز مستحق {label} ({available}).")
+    if cycle is not None:
+        if cycle.company_id != company.pk:
+            raise ValidationError("دورة التخصيص لا تتبع الشركة.")
+        if cycle.journal_entry_id is None:
+            raise ValidationError("دورة التخصيص غير مرحّلة — لا مستحق جهة عليها بعد. رحّل الدورة أولًا أو سدّد بلا تخصيص.")
+        if settlement_date < cycle.period_start:
+            raise ValidationError("تاريخ السداد يسبق فترة دورة التخصيص — مستحقها لم ينشأ بعد في تاريخه.")
+        from accounting.models import JournalLine
+
+        cycle_lines = JournalLine.objects.filter(entry_id=cycle.journal_entry_id, account=account).aggregate(
+            credit=Sum("credit"), debit=Sum("debit")
+        )
+        cycle_due = money((cycle_lines["credit"] or Decimal("0")) - (cycle_lines["debit"] or Decimal("0")))
+        already = PayrollLiabilitySettlement.objects.filter(
+            cycle=cycle,
+            liability_account=account,
+            status=PayrollLiabilitySettlement.Status.POSTED,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        cycle_remaining = money(cycle_due - already)
+        if amount > cycle_remaining:
+            raise ValidationError(
+                f"مبلغ السداد ({amount}) يتجاوز المتبقي من مستحق {label} على دورة "
+                f"{cycle.period_start} — {cycle.period_end} ({cycle_remaining}). "
+                "اختر دورة الشهر المقصود أو سدّد بلا تخصيص على الرصيد الإجمالي."
+            )
+    if treasury_account.company_id != company.pk or not treasury_account.is_active:
+        raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
+    txn = post_treasury_transaction(
+        company=company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=amount,
+        transaction_date=settlement_date,
+        description=description or f"سداد {label} للجهة",
+        counterpart_account=account,
+        created_by=created_by,
+        branch=branch,
+    )
+    settlement = PayrollLiabilitySettlement.objects.create(
+        company=company,
+        cycle=cycle,
+        liability_account=account,
+        treasury_account=treasury_account,
+        amount=amount,
+        settlement_date=settlement_date,
+        description=description or f"سداد {label} للجهة",
+        treasury_transaction=txn,
+    )
+    log_action(
+        user=created_by,
+        company=company,
+        action="post",
+        resource_type="payroll_settlement",
+        object_id=settlement.pk,
+        label=f"سداد {label}",
+        details={"amount": str(amount), "account": code, "cycle_id": cycle.pk if cycle else None},
+    )
+    return settlement
 
 
 @transaction.atomic
@@ -2092,6 +3146,7 @@ def settle_payroll_liability(
     settlement = PayrollLiabilitySettlement.objects.create(
         company=company,
         cycle=cycle,
+        liability_account=accounts["payable"],
         treasury_account=treasury_account,
         amount=amount,
         settlement_date=settlement_date,
@@ -2127,14 +3182,18 @@ def reverse_liability_settlement(settlement_id, actor=None, branch=None):
     if txn is None or txn.journal_entry.status != JournalEntry.Status.POSTED:
         raise ValidationError("التسوية بلا حركة خزينة مرحّلة؛ راجع المستندات.")
     accounts = _payroll_accounts(settlement.company)
+    # العكس يعود على **الحساب الذي سُدّد** لا على 2200 دائمًا: تثبيت
+    # 2200 كان يردّ القبض على صافي الموظفين ويترك 2110/2210 مدينين،
+    # فلا يرجع التزام الجهة أبدًا.
+    counterpart = settlement.liability_account or accounts["payable"]
     counter = post_treasury_transaction(
         company=settlement.company,
         treasury_account=txn.treasury_account,
         kind=TreasuryTransaction.Kind.RECEIPT,
         amount=txn.amount,
-        transaction_date=timezone.localdate(),
+        transaction_date=clock_today(),
         description=f"عكس تسوية التزام مرتبات {settlement.pk}",
-        counterpart_account=accounts["payable"],
+        counterpart_account=counterpart,
         created_by=actor,
         branch=branch,
     )
@@ -2190,13 +3249,14 @@ def seed_default_ruleset(company):
     ).first()
     if existing:
         return existing, False
-    # السريان من أول السنة المالية (أو أول يناير): مجموعة القواعد تُبذر مرة
-    # واحدة عند أول استخدام، فلو سُرّت من «اليوم» تعذّر إنشاء دورة مرتبات
-    # للشهر الجاري — الفترة تبدأ قبل تاريخ البذر دائمًا.
+    # السريان من أول سنة مالية للشركة (أو أول يناير): مجموعة القواعد تُبذر
+    # مرة واحدة عند أول استخدام، فلو سُرّت من «اليوم» تعذّر إنشاء دورة مرتبات
+    # للشهر الجاري — الفترة تبدأ قبل تاريخ البذر دائمًا. وأقدم سنة لا أحدثها:
+    # البدء من أحدث سنة كان يرفض دورات السنوات الأقدم (بند ٣٧).
     from core.models import FiscalYear
 
-    fiscal_year = FiscalYear.objects.filter(company=company).order_by("-start_date").first()
-    effective_from = fiscal_year.start_date if fiscal_year else date(timezone.localdate().year, 1, 1)
+    fiscal_year = FiscalYear.objects.filter(company=company).order_by("start_date").first()
+    effective_from = fiscal_year.start_date if fiscal_year else date(clock_today().year, 1, 1)
     ruleset = PayrollRuleSet.objects.create(
         company=company,
         country=company.country,
@@ -2219,6 +3279,50 @@ def seed_default_ruleset(company):
     return ruleset, True
 
 
+def insurance_pack_expiry(company, on_date=None):
+    """هل أرقام حزمة التأمينات المستخدمة منتهية الصلاحية في تاريخ؟
+
+    أرقام الحزمة تخص سنة بعينها؛ بعد آخر يوم فيها تُحتسب السنة الجديدة بأرقام
+    السنة السابقة بلا إشارة. هنا التنبيه فقط — **الحساب لا يتوقف** (إيقاف
+    الرواتب في أول يناير حتى نزول حزمة جديدة ضرر أكبر من أسبوع بأرقام قديمة).
+    """
+    from core.clock import today as clock_today
+
+    on_date = on_date or clock_today()
+    if isinstance(on_date, str):
+        on_date = date.fromisoformat(on_date)
+    valid_until = insurance_valid_until(company.country)
+    expired = valid_until is not None and on_date > valid_until
+    message = ""
+    if expired:
+        message = (
+            f"حزمة تأمينات {valid_until.year} منتهية — الأرقام المستخدمة مش محدَّثة. "
+            f"آخر يوم سريان لها {valid_until}؛ حدِّث الحزمة القانونية لسنة {on_date.year}."
+        )
+    return {"expired": expired, "valid_until": valid_until, "message": message}
+
+
+def payroll_pack_note(cycle):
+    """ملاحظة سطر كشف المرتب: هل حُسب على حزمة تأمينات منتهية؟
+
+    الحساب يكمل (قرار ٢٠ ديسمبر ٢٠٢٦) لكن السطر يقولها صريحًا، فلا يخرج كشف
+    بأرقام سنة سابقة بلا تفسير.
+    """
+    company = getattr(cycle, "company", None)
+    if company is None:
+        return ""
+    on_date = cycle.period_end or cycle.period_start
+    return insurance_pack_expiry(company, on_date)["message"]
+
+
+def _pack_version_year(version):
+    """سنة إصدار حزمة التأمينات من نص الإصدار («2026-01-01» ← 2026)."""
+    try:
+        return int(str(version)[:4])
+    except (TypeError, ValueError):
+        return None
+
+
 def insurance_pack_status(company):
     """هل نسب التأمينات في مجموعة قواعد الشركة مطابقة للحزمة القانونية الحالية؟
 
@@ -2227,12 +3331,25 @@ def insurance_pack_status(company):
     إشارة. تُقارَن نسخة الحزمة المخزّنة بإصدارها الحالي؛ اختلافهما تنبيه
     صريح بأن القواعد تحمل أرقامًا قديمة. مجموعة قواعد قديمة بلا نسخة
     مخزّنة تُقارَن بأرقامها نفسها.
+
+    حيث يقرأ المحرك الحزمة الحية (السعودية) لا تنبيه أصلًا: الأرقام تتحدّث
+    تلقائيًا، والإجراء المقترح (مجموعة قواعد جديدة) بلا أثر.
     """
     from .models import PayrollRuleSet
 
+    expiry = insurance_pack_expiry(company)
     rule_set = PayrollRuleSet.objects.filter(company=company, is_active=True).order_by("-effective_from", "-id").first()
     if rule_set is None:
-        return {"checked": False, "stale": False, "message": "", "rule_set": None}
+        return {
+            "checked": False,
+            "stale": False,
+            "message": "",
+            "rule_set": None,
+            "year_drift": False,
+            "expired": expiry["expired"],
+            "valid_until": expiry["valid_until"],
+            "expiry_message": expiry["message"],
+        }
     configuration = rule_set.configuration if isinstance(rule_set.configuration, dict) else {}
     try:
         current_version = insurance_pack_version(company.country)
@@ -2241,6 +3358,21 @@ def insurance_pack_status(company):
         return {"checked": False, "stale": False, "message": "", "rule_set": rule_set.pk}
     stored_version = configuration.get("insurance_version")
     stored_rates = configuration.get("insurance") or {}
+    if insurance_uses_live_pack(company.country):
+        # المحرك يقرأ الحزمة الحية ويتجاهل الأرقام المخزنة، فالتنبيه وإجراء
+        # «أنشئ مجموعة قواعد جديدة» بلا أثر — تحديث الحزمة يسري تلقائيًا.
+        return {
+            "checked": True,
+            "stale": False,
+            "message": "",
+            "rule_set": rule_set.pk,
+            "stored_version": stored_version,
+            "current_version": current_version,
+            "year_drift": False,
+            "expired": expiry["expired"],
+            "valid_until": expiry["valid_until"],
+            "expiry_message": expiry["message"],
+        }
     if stored_version:
         stale = str(stored_version) != str(current_version)
     else:
@@ -2250,8 +3382,25 @@ def insurance_pack_status(company):
             str(stored_rates.get(key)) != str(current_rates.get(key))
             for key in ("min_base", "max_base", "employee_rate", "employer_rate")
         )
+    # M-049: مجموعة القواعد تُبذر بلا تاريخ انتهاء، فحدود أجر الاشتراك تظل
+    # سارية بعد انتهاء سنتها بلا تنبيه — والحد الأدنى والأقصى يتغيّران
+    # سنويًا. سنة الإصدار تُقارَن بالسنة الجارية، فيظهر التنبيه حتى لو لم
+    # تتغيّر أرقام الحزمة في الكود.
+    stored_year = _pack_version_year(stored_version or current_version)
+    current_year = clock_today().year
+    year_drift = bool(stored_year and stored_year < current_year)
+    # الانتهاء والانحراف سنتان مختلفتان: حزمة منتهية لها تنبيهها الخاص
+    # (insurance_pack_expiry)، فلا تُلبس تنبيه «سنة إصدار قديمة» أيضًا.
+    if year_drift and not expiry["expired"]:
+        stale = True
     message = ""
-    if stale:
+    if year_drift and not expiry["expired"]:
+        message = (
+            f"حدود ونسب التأمينات في مجموعة القواعد من إصدار {stored_year} وتُطبَّق على سنة {current_year}: "
+            "الحد الأدنى والأقصى لأجر الاشتراك يتغيّران سنويًا. راجع أرقام السنة الحالية وأنشئ مجموعة "
+            "قواعد جديدة بتاريخ سريان أول يناير، وإلا استمر احتساب الاشتراكات على حدود السنة الماضية."
+        )
+    elif stale:
         message = (
             "نسب وحدود التأمينات في مجموعة القواعد هذه لم تعد مطابقة للحزمة القانونية الحالية "
             f"({company.country} — إصدار {current_version or 'غير محدد'}). "
@@ -2265,6 +3414,10 @@ def insurance_pack_status(company):
         "rule_set": rule_set.pk,
         "stored_version": stored_version,
         "current_version": current_version,
+        "year_drift": year_drift,
+        "expired": expiry["expired"],
+        "valid_until": expiry["valid_until"],
+        "expiry_message": expiry["message"],
     }
 
 
@@ -2323,6 +3476,584 @@ def seed_default_components(company):
     return created
 
 
+# --- تطبيق بند على مجموعة موظفين في شهر -------------------------------------
+
+# بنود تُحسب من قواعد التأمينات والضرائب: تُسند تلقائيًا ولا تُطبَّق يدويًا.
+SYSTEM_COMPONENT_METHODS = (
+    PayrollComponent.Method.EMPLOYEE_INSURANCE,
+    PayrollComponent.Method.EMPLOYER_INSURANCE,
+    PayrollComponent.Method.PROGRESSIVE_TAX,
+)
+
+
+def _component_application_period(year, month):
+    """أول وآخر يوم في الشهر المختار — الشهر نفسه هو ما يحدد السريان."""
+    if not (1 <= int(month) <= 12):
+        raise ValidationError({"month": "الشهر يجب أن يكون بين 1 و12."})
+    start = date(int(year), int(month), 1)
+    return start, date(int(year), int(month), calendar.monthrange(int(year), int(month))[1])
+
+
+def resolve_component_application_employees(
+    company,
+    *,
+    scope,
+    department=None,
+    listed=(),
+    grade=None,
+    position=None,
+    branch=None,
+    contract_type="",
+    active_branch=None,
+):
+    """موظفو تطبيق البند: النطاق، ثم الفلاتر — مصدر واحد للمعاينة والتطبيق.
+
+    لا يفلتر الحالة هنا: من لا يدخل يُعاد في «المستبعدين» بسببه بدل أن
+    يسقط بصمت (قاعدة أحمد: مفيش سكوت).
+    """
+    employees = Employee.objects.filter(company=company)
+    if active_branch is not None:
+        # مستخدم محدود بفرع لا يطبّق بندًا على فروع أخرى.
+        employees = employees.filter(branch=active_branch)
+    if scope == ComponentApplication.Scope.DEPARTMENT:
+        if department is None:
+            raise ValidationError({"department": "اختر الإدارة لنطاق «إدارة محددة»."})
+        employees = employees.filter(department=department)
+    elif scope == ComponentApplication.Scope.LIST:
+        ids = [emp.pk for emp in listed] if listed else []
+        if not ids:
+            raise ValidationError({"employees": "اختر موظفًا واحدًا على الأقل."})
+        employees = employees.filter(pk__in=ids)
+    if grade is not None:
+        # الدرجة من المسمى الوظيفي؛ الموظف بلا مسمى لا درجة له فلا يدخل نطاق درجة.
+        employees = employees.filter(position__grade=grade)
+    if position is not None:
+        employees = employees.filter(position=position)
+    if branch is not None:
+        employees = employees.filter(branch=branch)
+    if contract_type:
+        employees = employees.filter(contract_type=contract_type)
+    return employees.select_related("position__grade", "branch", "department").order_by("code")
+
+
+def _component_application_amount(company, component, employee, period_start, override_value):
+    """قيمة البند لموظف بنفس دوال المحرك — لا حساب موازٍ في الشاشة."""
+    ruleset = (
+        PayrollRuleSet.objects.filter(company=company, is_active=True)
+        .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=period_start))
+        .order_by("-effective_from")
+        .first()
+    )
+    insurance = (ruleset.configuration or {}).get("insurance") if ruleset else {}
+    rule_configuration = {"insurance": insurance or {}}
+    base_amount = component_base_amount(
+        component,
+        basic_salary=employee.basic_salary,
+        earnings=employee.basic_salary,
+        insurance_wage=employee.insurance_wage if employee.is_insured else Decimal("0"),
+        rule_configuration=rule_configuration,
+    )
+    return calculate_component(
+        component,
+        override_value,
+        employee.basic_salary,
+        0,
+        0,
+        1,
+        0,
+        rule_configuration,
+        None,
+        employee.insurance_wage if employee.is_insured else Decimal("0"),
+        base_amount,
+        {"gross": employee.basic_salary},
+    )
+
+
+def _component_exclusion_reason(component, employee, period_start, period_end, application=None):
+    """سبب استبعاد الموظف من التطبيق — None يعني داخل.
+
+    `application` = كشف منفصل سابق لنفس البند يغطي نفس الفترة: الاستبعاد
+    يكون عن الكشف لا عن الإسناد، فلا يُصرف مرتين.
+    """
+    if employee.status in (Employee.Status.RESIGNED, Employee.Status.RETIRED):
+        return "منتهي الخدمة (مستقيل/معاش) — لا مرتب له في هذا الشهر."
+    if employee.termination_date and employee.termination_date < period_start:
+        return "تاريخ انتهاء خدمته قبل أول الشهر."
+    if employee.contract_end_date and employee.contract_end_date < period_start:
+        return "عقده محدد المدة انتهى قبل أول الشهر."
+    if employee.hire_date and employee.hire_date > period_end:
+        return "لم يُعيَّن بعد في هذا الشهر."
+    if application is not None:
+        if any(item.get("employee") == employee.pk for item in (application.rows or [])):
+            return "له كشف منفصل لنفس البند في هذا الشهر؛ لا يُصرف مرتين."
+        return None
+    existing = (
+        EmployeeComponent.objects.filter(
+            employee=employee,
+            component=component,
+            is_active=True,
+            effective_from__lte=period_end,
+        )
+        .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=period_start))
+        .exists()
+    )
+    if existing:
+        return "له إسناد سارٍ لنفس البند في هذا الشهر؛ لا يُطبَّق مرتين."
+    return None
+
+
+def _sheet_tax_base(company, employee, year, month):
+    """الوعاء الشهري الخاضع للضريبة كما حسبته دورة الشهر نفسها.
+
+    تُقرأ لقطة سطر الضريبة (`taxable_base`) من نتيجة الموظف في الدورة —
+    نفس الرقم الذي بنت عليه الدورة استقطاعها، لا تقدير موازٍ. بلا دورة
+    للشهر لا يوجد وعاء، والكشف يُرفض بدل أن يخترع وعاءً.
+    """
+    period_start, period_end = _component_application_period(year, month)
+    cycle = (
+        PayrollCycle.objects.filter(
+            company=company,
+            period_start__lte=period_end,
+            period_end__gte=period_start,
+        )
+        .exclude(status=PayrollCycle.Status.DRAFT)
+        .order_by("-period_end")
+        .first()
+    )
+    if cycle is None:
+        raise ValidationError(
+            {
+                "component": (
+                    "لا توجد دورة مرتبات محسوبة لهذا الشهر. ضريبة الكشف تُحسب على وعاء الشهر نفسه: "
+                    "احسب دورة المرتبات أولًا ثم أعد التطبيق."
+                )
+            }
+        )
+    result = PayrollResult.objects.filter(cycle=cycle, employee=employee).first()
+    if result is None:
+        raise ValidationError(
+            {
+                "component": (
+                    f"الموظف {employee.code} ليس في دورة مرتبات {cycle.period_start:%m/%Y}؛ "
+                    "أضِفه للدورة ثم أعد المحاولة."
+                )
+            }
+        )
+    insurance = Decimal("0")
+    for line in result.lines.all():
+        snapshot = line.calculation_snapshot or {}
+        if snapshot.get("method") == "progressive_tax" and snapshot.get("taxable_base") is not None:
+            return Decimal(str(snapshot["taxable_base"]))
+        if snapshot.get("method") == "employee_insurance":
+            insurance += line.amount
+    return max(Decimal("0"), result.earnings_total - insurance)
+
+
+def _prior_sheet_taxable_by_employee(company, year, exclude=None, paid_on_or_before=None):
+    """مجموع مبالغ الكشوف المنفصلة **المصروفة** لكل موظف في نفس السنة الميلادية.
+
+    أساس حساب ضريبة الكشف تراكمي كضريبة المكافأة في الدورة: كشفان في شهرين
+    من نفس السنة يقعان على الشرائح بترتيب صرفهما، لا كل واحد على حدة.
+    والتراكم لا يُبنى إلا على ما دخل ذمة الموظف فعلًا: تطبيق لم يُصرف بعد
+    لم يستهلك شريحة، وكشف عُكس صرفه رجع مبلغه فخرج من الأساس. والترتيب
+    بتاريخ مستند الصرف نفسه لا بتاريخ التطبيق.
+    """
+    totals = {}
+    applications = ComponentApplication.objects.filter(
+        company=company,
+        payout_mode="separate",
+        year=int(year),
+        status="paid",
+        payment_transaction__isnull=False,
+        payment_reversal_transaction__isnull=True,
+    ).exclude(pk=exclude)
+    if paid_on_or_before is not None:
+        applications = applications.filter(payment_transaction__transaction_date__lte=paid_on_or_before)
+    for application in applications:
+        for row in application.rows or []:
+            employee_id = row.get("employee")
+            if employee_id is None:
+                continue
+            totals[employee_id] = totals.get(employee_id, Decimal("0")) + Decimal(str(row.get("taxable") or 0))
+    return totals
+
+
+def _separate_sheet_tax(company, component, employee, year, month, amount, prior_taxable):
+    """ضريبة المرتبات على مبلغ كشف منفصل — بنفس دالة الدورة، بلا محرك ثانٍ.
+
+    `bonus_marginal_tax` هي نفس الدالة التي يستخدمها محرك الدورة لضريبة
+    المكافأة: تحسب فرق الضريبة السنوية بين وعاء بلا المبلغ ووعاء بالمبلغ،
+    على شرائح الجدول الساري وإعفاءه. طريقة الصرف لا تعفى من الضريبة —
+    المادة (٩) تخضع كل المستحقات، والإعفاء قرار على البند بسند مكتوب.
+    """
+    if not component.affects_taxable_base or amount <= 0:
+        return Decimal("0.00")
+    _period_start, period_end = _component_application_period(year, month)
+    tax_config = resolve_tax_config(company.country, period_end, company=company)
+    if not tax_config:
+        return Decimal("0.00")
+    monthly_base = _sheet_tax_base(company, employee, year, month)
+    return bonus_marginal_tax(monthly_base, prior_taxable, amount, {"tax": tax_config})
+
+
+def _sheet_tax_on_cumulative(application, payment_date=None):
+    """ضريبة الكشف وصافيه على الوعاء التراكمي **حتى تاريخ الصرف** — بلا كتابة.
+
+    الضريبة تُحسب وقت التطبيق على الكشوف المصروفة حتى تلك اللحظة، وقد
+    يتغيّر الأساس قبل الصرف: كشف آخر اتصرف، أو كشف اتعمله عكس. فالشاشة
+    تعيد الحساب قبل عرض الرقم (refresh) والصرف يعيده شبكة أمان أخيرة.
+    """
+    component = application.component
+    stored_tax = money(application.tax_amount or Decimal("0"))
+    stored_net = money(application.net_amount)
+    if component.payout_mode != "separate" or application.status == "paid":
+        return [], stored_tax, stored_net
+    if not component.affects_taxable_base:
+        return [], stored_tax, stored_net
+    prior = _prior_sheet_taxable_by_employee(
+        application.company,
+        application.year,
+        exclude=application.pk,
+        paid_on_or_before=payment_date or clock_today(),
+    )
+    rows = [dict(row) for row in (application.rows or [])]
+    employee_ids = [row.get("employee") for row in rows if row.get("employee")]
+    employees = {employee.pk: employee for employee in Employee.objects.filter(pk__in=employee_ids)}
+    total_tax = Decimal("0")
+    for row in rows:
+        employee = employees.get(row.get("employee"))
+        amount = Decimal(str(row.get("amount") or 0))
+        if employee is None:
+            total_tax += Decimal(str(row.get("tax") or 0))
+            continue
+        row_tax = _separate_sheet_tax(
+            application.company,
+            component,
+            employee,
+            application.year,
+            application.month,
+            amount,
+            prior.get(employee.pk, Decimal("0")),
+        )
+        row["tax"] = str(row_tax)
+        row["net"] = str(money(amount - row_tax))
+        total_tax += row_tax
+    return rows, money(total_tax), money(application.total_amount - money(total_tax))
+
+
+def refresh_component_application_tax(application_id, *, actor=None, payment_date=None):
+    """تحديث ضريبة الكشف وصافيه على التراكمي قبل عرضهما للصرف.
+
+    الرقم اللي المستخدم بيشوفه قبل ما يدوس «صرف» هو الرقم اللي هيتدفع:
+    الشاشة تنادي التحديث ده وهي بتفتح نافذة الصرف. لو الأساس التراكمي
+    اتغيّر (كشف اتصرف أو اتعمله عكس)، اللقطة تُحدَّث ويُسجَّل الفرق في
+    التدقيق ويُرجع في الرد ليُعرض على الشاشة.
+    """
+    application = (
+        ComponentApplication.objects.select_for_update(of=("self",))
+        .select_related("company", "component")
+        .get(pk=application_id)
+    )
+    stored_tax = money(application.tax_amount or Decimal("0"))
+    stored_net = money(application.net_amount)
+    rows, tax_amount, net_amount = _sheet_tax_on_cumulative(application, payment_date)
+    if application.status == "paid" or tax_amount == stored_tax:
+        application.tax_refresh = None
+        return application
+    application.rows = rows
+    application.tax_amount = tax_amount
+    application.net_amount = net_amount
+    application.save(update_fields=("rows", "tax_amount", "net_amount"))
+    application.tax_refresh = {
+        "from_tax": str(stored_tax),
+        "to_tax": str(tax_amount),
+        "from_net": str(stored_net),
+        "to_net": str(net_amount),
+    }
+    log_action(
+        user=actor,
+        company=application.company,
+        action="update",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{application.component.name_ar} — {application.period_label}",
+        details={"event": "component_sheet_tax_refreshed", **application.tax_refresh},
+    )
+    return application
+
+
+def preview_component_application(
+    company,
+    *,
+    component,
+    year,
+    month,
+    value=None,
+    scope=ComponentApplication.Scope.ALL,
+    department=None,
+    listed=(),
+    grade=None,
+    position=None,
+    branch=None,
+    contract_type="",
+    active_branch=None,
+    from_date=None,
+    to_date=None,
+):
+    """معاينة تطبيق بند في شهر: من هياخد، بكام، والأثر على الصافي — بلا كتابة."""
+    if component.company_id != company.id:
+        raise ValidationError({"component": "البند ليس من بنود هذه الشركة."})
+    if component.method in SYSTEM_COMPONENT_METHODS:
+        raise ValidationError({"component": "بند يُحسب من قواعد التأمينات والضرائب يُسند تلقائيًا؛ لا يُطبَّق يدويًا."})
+    if not component.is_active:
+        raise ValidationError({"component": "البند موقوف — أعد تنشيطه قبل التطبيق."})
+    # بند بلا حساب محاسبي يدخل الدورة ولا يجد حسابًا يُرحَّل عليه — يُمنع
+    # تطبيقه ويُسمّى الحساب الناقص بدل أن يفشل الترحيل بعد الحساب.
+    missing = []
+    if (
+        component.kind in (PayrollComponent.Kind.EARNING, PayrollComponent.Kind.EMPLOYER_SHARE)
+        and component.expense_account_id is None
+    ):
+        missing.append("حساب المصروف")
+    if (
+        component.kind in (PayrollComponent.Kind.DEDUCTION, PayrollComponent.Kind.EMPLOYER_SHARE)
+        and component.payable_account_id is None
+    ):
+        missing.append("حساب الالتزام")
+    if missing:
+        raise ValidationError(
+            {
+                "component": f"البند «{component.name_ar}» بلا {' و'.join(missing)}؛ اربطه من شاشة تعريف البنود قبل التطبيق."
+            }
+        )
+    period_start, period_end = _component_application_period(year, month)
+    # تاريخان اختياريان يغلبان حدود الشهر: بند يبدأ من نص الشهر وارد.
+    effective_from = date.fromisoformat(from_date) if from_date else period_start
+    if effective_from > period_end and not to_date:
+        raise ValidationError({"from_date": "تاريخ البداية بعد آخر يوم في الشهر المختار."})
+    effective_to = date.fromisoformat(to_date) if to_date else None
+    if effective_to is not None and effective_to < effective_from:
+        raise ValidationError({"to_date": "تاريخ النهاية يسبق البداية."})
+    employees = resolve_component_application_employees(
+        company,
+        scope=scope,
+        department=department,
+        listed=listed,
+        grade=grade,
+        position=position,
+        branch=branch,
+        contract_type=contract_type,
+        active_branch=active_branch,
+    )
+    rows = []
+    excluded = []
+    total = Decimal("0")
+    total_tax = Decimal("0")
+    # كشوف السنة السابقة لنفس الموظف: أساس تراكمي لضريبة الكشف المنفصل.
+    prior_taxable = _prior_sheet_taxable_by_employee(company, year) if component.payout_mode == "separate" else {}
+    # الكشف المنفصل يُستبعد به كشف سابق لنفس البند في نفس الفترة، لا بإسناد.
+    previous_sheet = None
+    if component.payout_mode == "separate":
+        previous_sheet = (
+            ComponentApplication.objects.filter(
+                company=company,
+                component=component,
+                payout_mode="separate",
+                year=int(year),
+                month=int(month),
+            )
+            .order_by("-pk")
+            .first()
+        )
+    for employee in employees:
+        reason = _component_exclusion_reason(
+            component, employee, effective_from, effective_to or period_end, application=previous_sheet
+        )
+        if reason:
+            excluded.append(
+                {"employee": employee.pk, "code": employee.code, "name": employee.full_name_ar, "reason": reason}
+            )
+            continue
+        amount = money(_component_application_amount(company, component, employee, period_start, value))
+        total += amount
+        # ضريبة الكشف المنفصل: بنفس محرك الدورة وعلى وعاء الشهر نفسه.
+        row_tax = Decimal("0.00")
+        if component.payout_mode == "separate":
+            row_tax = _separate_sheet_tax(
+                company,
+                component,
+                employee,
+                year,
+                month,
+                amount,
+                prior_taxable.get(employee.pk, Decimal("0")),
+            )
+        total_tax += row_tax
+        rows.append(
+            {
+                "employee": employee.pk,
+                "code": employee.code,
+                "name": employee.full_name_ar,
+                "grade": employee.position.grade.name_ar if employee.position_id and employee.position.grade_id else "",
+                "position": employee.position.name_ar if employee.position_id else "",
+                "branch": employee.branch.name if employee.branch_id else "",
+                "branch_id": employee.branch_id,
+                "basic_salary": str(employee.basic_salary),
+                "amount": str(amount),
+                # مبلغ يدخل وعاء ضريبة الكشف (صفر لو البند معفى بسند).
+                "taxable": str(amount if component.affects_taxable_base else Decimal("0")),
+                "tax": str(row_tax),
+                "net": str(amount - row_tax),
+                # الأثر على الصافي: استحقاق يزيد، استقطاع ينقص، حصة صاحب
+                # العمل لا تمس صافي الموظف (تكلفة على الشركة).
+                "impact": str(
+                    amount
+                    if component.kind == PayrollComponent.Kind.EARNING
+                    else (-amount if component.kind == PayrollComponent.Kind.DEDUCTION else Decimal("0"))
+                ),
+            }
+        )
+    return {
+        "component": component.pk,
+        "component_name": component.name_ar,
+        "component_kind": component.kind,
+        "payout_mode": component.payout_mode,
+        "period": {
+            "year": int(year),
+            "month": int(month),
+            "from": str(effective_from),
+            "to": str(effective_to) if effective_to else "",
+            "label": f"{int(month):02d}/{int(year)}",
+        },
+        "rows": rows,
+        "excluded": excluded,
+        "totals": {
+            "count": len(rows),
+            "amount": str(money(total)),
+            "tax": str(money(total_tax)),
+            "net": str(money(total - total_tax)),
+            "excluded": len(excluded),
+        },
+    }
+
+
+@transaction.atomic
+def apply_component_application(
+    company,
+    *,
+    component,
+    year,
+    month,
+    mode=ComponentApplication.Mode.ONCE,
+    value=None,
+    scope=ComponentApplication.Scope.ALL,
+    department=None,
+    listed=(),
+    grade=None,
+    position=None,
+    branch=None,
+    contract_type="",
+    active_branch=None,
+    from_date=None,
+    to_date=None,
+    actor=None,
+):
+    """تطبيق بند: إسنادات سارية في الشهر المختار (أو من بدايته بلا نهاية).
+
+    المتعارض يُستثنى ويُمضى الباقي ويُحفظ باسمه وسببه؛ ولو كل الموظفين
+    مستبعدين يُرفض التطبيق كله برسالة تسمّيهم. محرك الحساب لا يتغيّر:
+    يقرأ EmployeeComponent بفترة الدورة كما كان.
+    """
+    preview = preview_component_application(
+        company,
+        component=component,
+        year=year,
+        month=month,
+        value=value,
+        scope=scope,
+        department=department,
+        listed=listed,
+        grade=grade,
+        position=position,
+        branch=branch,
+        contract_type=contract_type,
+        active_branch=active_branch,
+        from_date=from_date,
+        to_date=to_date,
+    )
+    if not preview["rows"]:
+        names = "، ".join(f"{item['code']} {item['name']}" for item in preview["excluded"])
+        raise ValidationError(f"كل موظفي النطاق ({len(preview['excluded'])}) مستبعدون؛ لم يُطبَّق شيء: {names}")
+    effective_from = date.fromisoformat(preview["period"]["from"])
+    # آخر الشهر المختار: `period["to"]` فارغة عند غياب تاريخ نهاية يدوي، وكان
+    # الرجوع للبداية يجعل إسناد «مرة واحدة» ينتهي في أول يوم فلا يراه المحرك
+    # في الدورة أبدًا — البند يُطبَّق ولا يُصرف.
+    _, month_end = _component_application_period(preview["period"]["year"], preview["period"]["month"])
+    # «مرة واحدة» بلا تاريخ نهاية = آخر الشهر؛ «مستمر» بلا نهاية = مفتوح.
+    effective_to = (date.fromisoformat(preview["period"]["to"]) if preview["period"]["to"] else None) or (
+        month_end if mode == ComponentApplication.Mode.ONCE else None
+    )
+    separate = component.payout_mode == "separate"
+    # الكشف المنفصل لا يُنشئ إسنادًا: لا يظهر في الدورة ولا تدخله تأمينات
+    # أو ضريبة مرتبات. الصرف بمستند خزينة/بنك على حساب مصروف البند.
+    for row in [] if separate else preview["rows"]:
+        EmployeeComponent.objects.create(
+            employee_id=row["employee"],
+            component=component,
+            value=value,
+            effective_from=effective_from,
+            effective_to=effective_to,
+            is_active=True,
+        )
+    application = ComponentApplication.objects.create(
+        company=company,
+        component=component,
+        year=preview["period"]["year"],
+        month=preview["period"]["month"],
+        mode=mode,
+        value=value,
+        scope=scope,
+        department=department,
+        grade=grade,
+        position=position,
+        branch=branch,
+        contract_type=contract_type,
+        effective_from=effective_from,
+        effective_to=effective_to,
+        payout_mode=component.payout_mode,
+        applied_count=len(preview["rows"]),
+        total_amount=Decimal(preview["totals"]["amount"]),
+        tax_amount=Decimal(preview["totals"]["tax"]),
+        net_amount=Decimal(preview["totals"]["net"]),
+        rows=preview["rows"],
+        skipped=preview["excluded"],
+        created_by=actor,
+    )
+    if scope == ComponentApplication.Scope.LIST:
+        application.employees.set(listed)
+    log_action(
+        user=actor,
+        company=company,
+        action="create",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{component.name_ar} — {application.period_label}",
+        details={
+            "component": component.pk,
+            "period": application.period_label,
+            "mode": mode,
+            "scope": scope,
+            "applied": application.applied_count,
+            "total": str(application.total_amount),
+            "tax": str(application.tax_amount),
+            "net": str(application.net_amount),
+            "skipped": len(preview["excluded"]),
+            "skipped_names": [f"{item['code']} {item['name']}" for item in preview["excluded"]],
+        },
+    )
+    return application
+
+
 def assign_default_components(employee):
     """إسناد العناصر القانونية لموظف جديد (ضريبة + تأمينات إن كان مؤمّنًا)."""
 
@@ -2368,11 +4099,51 @@ def assign_default_components(employee):
     return assigned
 
 
+# أنواع المكافآت الجاهزة التي تُبذر لكل شركة: (الكود، الاسم، طريقة الاحتساب).
+# قرار أحمد (١٧ ديسمبر): نوع المكافأة يفضل بند مرتبات (لا كيان مستقل)،
+# خاضع للضريبة افتراضيًا، ونوعان جاهزان فقط: أداء وعيد. «نهاية الخدمة» لا
+# تُبذر لأن معاملتها القانونية مختلفة ولا تُلبس تسمية مكافأة.
+BONUS_TYPE_SPECS = (
+    ("BONUS-PERF", "مكافأة أداء", PayrollComponent.Method.PERCENT_BASIC),
+    ("BONUS-EID", "مكافأة عيد", PayrollComponent.Method.FIXED),
+)
+
+
+def seed_bonus_types(company):
+    """أنواع المكافآت الجاهزة (أداء، عيد) لشركة — idempotent.
+
+    خاضعة للضريبة افتراضيًا (الافتراضي هو الأمان، والمحاسب يعلّم الإعفاء)،
+    وبلا أثر على أجر التأمين: المكافأة لا تدخل وعاء التأمين أبدًا.
+    منفصلة عن `seed_default_components` لأنها ليست عنصرًا قانونيًا.
+    """
+    expense = _payroll_accounts(company)["expense"]
+    created = []
+    for code, name, method in BONUS_TYPE_SPECS:
+        component, was_created = PayrollComponent.objects.get_or_create(
+            company=company,
+            code=code,
+            defaults={
+                "name_ar": name,
+                "kind": PayrollComponent.Kind.EARNING,
+                "method": method,
+                "base": PayrollComponent.Base.BASIC,
+                "default_value": Decimal("0"),
+                "affects_taxable_base": True,
+                "affects_insurance_base": False,
+                "expense_account": expense,
+            },
+        )
+        if was_created:
+            created.append(component)
+    return created
+
+
 def seed_company_hr_defaults(company):
     """بذرة HR الكاملة لشركة جديدة: جدول الضريبة + قواعد + عناصر."""
     seed_egypt_tax_table()
     ruleset, _ = seed_default_ruleset(company)
     seed_default_components(company)
+    seed_bonus_types(company)
     return ruleset
 
 
@@ -2411,7 +4182,275 @@ def _open_insurance_debt(company, employee):
     return money((rows["debit"] or Decimal("0")) - (rows["credit"] or Decimal("0")))
 
 
-@transaction.atomic
+PAYROLL_DEBT_BUCKETS = ((30, "0-30"), (60, "31-60"), (90, "61-90"), (None, "90+"))
+
+
+def _payroll_debt_bucket(age_days):
+    for limit, label in PAYROLL_DEBT_BUCKETS:
+        if limit is None or age_days <= limit:
+            return label
+    return PAYROLL_DEBT_BUCKETS[-1][1]
+
+
+def employee_payroll_debt(employee):
+    """رصيد مديونية صافي المرتب السالب على الموظف (1157).
+
+    مدين 1157 (مديونيات مسجَّلة عند الترحيل) ناقص دائنها (تسويات). لا
+    تُخصم تلقائيًا من مرتب لاحق: تُسوَّى بقيد يدوي أو عند نهاية الخدمة.
+    """
+    from accounting.models import JournalLine
+
+    rows = JournalLine.objects.filter(
+        entry__company=employee.company,
+        entry__status=JournalEntry.Status.POSTED,
+        account__code=PAYROLL_DEBT_ACCOUNT,
+        description__contains=f"[EMP-{employee.pk}]",
+    ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    return money((rows["debit"] or Decimal("0")) - (rows["credit"] or Decimal("0")))
+
+
+def payroll_debt_aging(company, as_of=None):
+    """أعمار مديونيات صافي المرتب السالب على الموظفين حتى تاريخ.
+
+    لكل موظف: الرصيد القائم، أقدم شهر مدين لم يُسدَّد، عمره بالأيام،
+    وشريحته. السداد يُخصم من الأقدم أولًا (FIFO) كأي تقرير أعمار.
+    """
+    from accounting.models import JournalLine
+
+    as_of = as_of or clock_today()
+    lines = (
+        JournalLine.objects.filter(
+            entry__company=company,
+            entry__status=JournalEntry.Status.POSTED,
+            account__code=PAYROLL_DEBT_ACCOUNT,
+            entry__entry_date__lte=as_of,
+        )
+        .order_by("entry__entry_date", "pk")
+        .values("entry__entry_date", "description", "debit", "credit")
+    )
+    per_employee = {}
+    for line in lines:
+        description = line["description"] or ""
+        marker = description.find("[EMP-")
+        if marker == -1:
+            continue
+        end = description.find("]", marker)
+        if end == -1:
+            continue
+        try:
+            employee_id = int(description[marker + 5 : end])
+        except (TypeError, ValueError):
+            continue
+        data = per_employee.setdefault(employee_id, {"debits": [], "credits": Decimal("0")})
+        data["debits"].append((line["entry__entry_date"], line["debit"] or Decimal("0")))
+        data["credits"] += line["credit"] or Decimal("0")
+
+    employees = {row.pk: row for row in Employee.objects.filter(company=company, pk__in=list(per_employee))}
+    rows = []
+    bucket_totals = {label: Decimal("0") for _, label in PAYROLL_DEBT_BUCKETS}
+    total = Decimal("0")
+    for employee_id, data in per_employee.items():
+        employee = employees.get(employee_id)
+        if employee is None:
+            continue
+        remaining_credit = data["credits"]
+        outstanding = Decimal("0")
+        oldest = None
+        for entry_date, debit in data["debits"]:
+            applied = min(remaining_credit, debit)
+            remaining_credit -= applied
+            open_amount = debit - applied
+            if open_amount > 0:
+                outstanding += open_amount
+                if oldest is None or entry_date < oldest:
+                    oldest = entry_date
+        outstanding = money(outstanding)
+        if outstanding <= 0 or oldest is None:
+            continue
+        age_days = (as_of - oldest).days
+        label = _payroll_debt_bucket(age_days)
+        bucket_totals[label] += outstanding
+        total += outstanding
+        rows.append(
+            {
+                "employee_id": employee.pk,
+                "employee_code": employee.code,
+                "employee_name": employee.full_name_ar,
+                "outstanding": str(outstanding),
+                "oldest_debt_date": str(oldest),
+                "age_days": age_days,
+                "bucket": label,
+            }
+        )
+    rows.sort(key=lambda row: (-row["age_days"], row["employee_code"]))
+    return {
+        "as_of": str(as_of),
+        "total": str(money(total)),
+        "buckets": {label: str(money(bucket_totals[label])) for _, label in PAYROLL_DEBT_BUCKETS},
+        "rows": rows,
+    }
+
+
+def insurance_wage_after_event(event, previous_wage):
+    """الأجر التأميني الساري بعد الحدث (صفر عند الإيقاف/الإنهاء)."""
+    from hr.models import EmployeeInsuranceEvent
+
+    if event.action in (EmployeeInsuranceEvent.Action.TERMINATE, EmployeeInsuranceEvent.Action.SUSPEND):
+        return Decimal("0")
+    return Decimal(str(event.insurance_wage_snapshot or 0))
+
+
+def insurance_base_segments(employee, period_start, period_end, *, fallback_wage=None, termination_as_of=None):
+    """(بداية، نهاية، أجر تأميني) مقسمة على أيام الفترة عند كل تغيير.
+
+    التقسيم **باليوم لا بالشهر**: حدث تأمين في 16 من الشهر يعني 15 يومًا
+    بالأجر القديم و15 بالجديد (شهر 30 يومًا)، بدل تطبيقه على الشهر كله
+    أو تجاهله.
+
+    حدود التقسيم: تاريخ التعيين (الأجر **قبله صفر**)، تاريخ نهاية الخدمة،
+    وأحداث التأمين (اشتراك/تعديل أجر/إيقاف/استئناف/إنهاء). الأجر الساري
+    قبل أول حدث هو لقطة الأجر السابق المسجلة على الحدث نفسه.
+    """
+    # سعودية-٤: البوابة حالة الفترة لا حالة اليوم. موظف أُوقف تأمينه
+    # ٢٠٢٩ وإعادة احتساب ٢٠٢٥ كانت ترجع صفرًا لأن is_insured الحالية
+    # مقفولة — والعكس لفترة قبل الاشتراك. بلا أحداث أصلًا لا مصدر
+    # مؤرخ، فحالة البطاقة هي المرجع كما كانت.
+    from hr.models import EmployeeInsuranceEvent
+
+    _enroll_actions = (EmployeeInsuranceEvent.Action.ENROLL, EmployeeInsuranceEvent.Action.RESUME)
+    if fallback_wage is None and not employee.insurance_events.exists():
+        if not employee.is_insured:
+            return [(period_start, period_end, Decimal("0"))]
+    wage = Decimal(str(fallback_wage if fallback_wage is not None else employee.insurance_wage or 0))
+    # أجر الفترة يبدأ من الحالة **السارية عند بدايتها** لا من أجر اليوم:
+    # إعادة احتساب شهر قديم كانت تأخذ أجر التأمين الحالي فتُخرج قسطًا
+    # بتاريخ لم يحل فيه ذلك الأجر. الحدث الأحدث قبل بداية الفترة يحمل
+    # اللقطة الصحيحة (وهي أيضًا «الأجر السابق» لأول حدث داخلها).
+    if fallback_wage is None:
+        prior_event = (
+            employee.insurance_events.filter(event_date__lt=period_start).order_by("-event_date", "-id").first()
+        )
+        if prior_event is not None and prior_event.insurance_wage_snapshot is not None:
+            # لقطة حدث الإيقاف/الإنهاء هي الأجر قبل الإيقاف، والساري
+            # بعده صفر — قراءتها أجرًا كانت تسعّر فترة موقوفة كاملة.
+            wage = insurance_wage_after_event(prior_event, wage)
+        else:
+            # فترة سابقة لأول حدث: الأجر الساري وقتها هو «اللقطة السابقة»
+            # لأقرب حدث بعدها، لا أجر اليوم. بلا هذا كانت إعادة احتساب شهر
+            # قديم تسبق أول زيادة تأمينية تأخذ الأجر الجديد. وقبل أول
+            # اشتراك/استئناف لا تأمين أصلًا، مهما كان على البطاقة اليوم.
+            next_event = (
+                employee.insurance_events.filter(event_date__gte=period_start).order_by("event_date", "id").first()
+            )
+            if next_event is not None:
+                if next_event.action in _enroll_actions:
+                    wage = Decimal("0")
+                else:
+                    previous = next_event.previous_wage_snapshot
+                    if previous is not None and Decimal(str(previous)) > 0:
+                        wage = Decimal(str(previous))
+    # التقسيم حساب فترة صرف: حدث داخل الفترة يقسمها بيومه ولو كان
+    # تاريخه بعد اليوم — شهر الإنهاء نفسه مقسوم باليوم لا صفر ولا كامل
+    # (HR-16)، وقطع الأحداث عند اليوم كان يعطي الشهر كاملًا. الاستثناء
+    # عند احتساب دورة مبكرًا فقط: المُحتسِب يمرّر termination_as_of
+    # باليوم فلا يقسم إنهاءٌ لم يحل شهرَ الدورة ولا يصفّره قبل وقوعه.
+    termination_cutoff = termination_as_of or period_end
+    events = []
+    for event in employee.insurance_events.filter(event_date__gte=period_start, event_date__lte=period_end).order_by(
+        "event_date", "id"
+    ):
+        if event.action == EmployeeInsuranceEvent.Action.TERMINATE and event.event_date > termination_cutoff:
+            continue
+        previous = None if event.previous_wage_snapshot is None else Decimal(str(event.previous_wage_snapshot))
+        if event.action in _enroll_actions:
+            # قبل الاشتراك/الاستئناف لا أجر تأميني، ولو حملت البطاقة
+            # أجرًا وقت تسجيل الحدث فظهر في اللقطة السابقة.
+            previous = Decimal("0")
+        events.append((event.event_date, insurance_wage_after_event(event, wage), previous))
+    # الأجر الساري بعد التعيين = لقطة الأجر السابق لأول حدث في الفترة،
+    # وإلا الأجر الحالي. (لقطة الصفر مش لقطة أجر: هي حد «قبل التعيين».)
+    first_previous = next((item[2] for item in events if item[2] is not None and item[2] > 0), None)
+    # (التاريخ، الأجر بعده، الأجر قبله، ترتيب التطبيق في اليوم نفسه).
+    # حد التعيين يُطبَّق قبل حدث اليوم نفسه: تعيين واشتراك في ١٦ كان حد
+    # التعيين (بقيمته الصفرية «قبل التعيين») يمسح أجر حدث الاشتراك فيصير
+    # المقطع كله صفرًا (M-051 من باب آخر).
+    boundaries = [(day, after, previous, 1) for day, after, previous in events]
+    hire = employee.hire_date
+    if isinstance(hire, str):
+        hire = date.fromisoformat(hire)
+    if hire and period_start < hire <= period_end:
+        # الحد (التاريخ، الأجر بعده، الأجر قبله): قبل التعيين صفر، وبعده
+        # الأجر الساري. عكس الترتيب كان بيسعّر أيام ما قبل التعيين بالأجر
+        # الحالي — نفس عيب M-051 من باب تاني.
+        boundaries.append((hire, first_previous if first_previous is not None else wage, Decimal("0"), 0))
+    exits = [day for day in (employee.termination_date, employee.pension_date) if day]
+    if exits:
+        last_day = min(exits)
+        if period_start <= last_day < period_end and last_day <= termination_cutoff:
+            boundaries.append((last_day + timedelta(days=1), Decimal("0"), None, 2))
+    boundaries.sort(key=lambda item: (item[0], item[3]))
+    segments = []
+    cursor = period_start
+    current = wage
+    if boundaries and boundaries[0][2] is not None:
+        current = boundaries[0][2]
+    for boundary_date, boundary_wage, _previous, _order in boundaries:
+        if boundary_date > cursor:
+            segments.append((cursor, boundary_date - timedelta(days=1), current))
+        current = boundary_wage
+        cursor = boundary_date
+    segments.append((cursor, period_end, current))
+    return segments
+
+
+def insurance_base_for_period(
+    employee, period_start, period_end, *, fallback_wage=None, min_base=None, max_base=None, termination_as_of=None
+):
+    """أجر الاشتراك المكافئ للفترة بعد تقسيم الأحداث وتناسب الأيام التقويمية.
+
+    المقام أيام تقويمية لا أيام عمل: الاشتراك شهري لا بأيام الحضور.
+    """
+    segments = insurance_base_segments(
+        employee, period_start, period_end, fallback_wage=fallback_wage, termination_as_of=termination_as_of
+    )
+    if len(segments) == 1:
+        wage = segments[0][2]
+        # مؤمَّن عليه الفترة كلها بأجر تأميني صفر: الصفر هنا أجر تحت
+        # الحد الأدنى لا «لا تأمين» (بند ١٩ — القسط على الحد الأدنى
+        # ٢٩٧/٥٠٦٫٢٥). مقطع الصفر داخل فترة مقسمة (قبل التعيين/بعد
+        # الإيقاف) يبقى صفرًا في الترجيح أسفل، فلا يتحول شهر جزئي
+        # إلى كامل.
+        hire = employee.hire_date
+        if isinstance(hire, str):
+            hire = date.fromisoformat(hire)
+        if wage <= 0 and employee.is_insured and min_base and (hire is None or hire <= period_start):
+            wage = Decimal(str(min_base))
+        return _clamp_insurance_base(wage, min_base, max_base)
+    total_days = Decimal(max(1, (period_end - period_start).days + 1))
+    weighted = Decimal("0")
+    for start, end, wage in segments:
+        days = Decimal(max(0, (end - start).days + 1))
+        weighted += _clamp_insurance_base(wage, min_base, max_base) * days
+    return (weighted / total_days).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+
+
+def _clamp_insurance_base(wage, min_base=None, max_base=None):
+    """قص الأجر التأميني على حدود الحزمة — بلا رفع الصفر.
+
+    صفر ليس أجرًا تحت الحد الأدنى: هو «لا تأمين» في هذا المقطع (قبل التعيين،
+    أو بعد الإنهاء/الإيقاف). رفعه إلى الحد الأدنى كان يسعّر أيامًا بلا تأمين
+    ويحوّل شهرًا جزئيًا إلى شهر كامل.
+    """
+    wage = Decimal(str(wage or 0))
+    if wage <= 0:
+        return Decimal("0")
+    if min_base:
+        wage = max(wage, Decimal(str(min_base)))
+    if max_base:
+        wage = min(wage, Decimal(str(max_base)))
+    return wage
+
+
 def _insurance_rates(cycle, employee):
     """(نسبة الموظف، نسبة صاحب العمل، الحد الأدنى، الحد الأقصى) من قواعد الدورة.
 
@@ -2472,7 +4511,15 @@ def insurance_wage_gap(employee, on_date=None):
     """
     basic = Decimal(employee.basic_salary or 0)
     insured_wage = Decimal(employee.insurance_wage or 0)
-    if not employee.is_insured or insured_wage >= basic:
+    if not employee.is_insured:
+        return None
+    # HR-11: أجر الاشتراك يشمل البدلات المستمرة (سكن/انتقال) لا الأساسي
+    # وحده. المقارنة بالأساسي وحده كانت تمرّر بدل سكن كاملًا خارج أجر
+    # التأمين بلا أي تحذير، فيقل الاشتراك الشهري بفرق البدل.
+    on_date = on_date or clock_today()
+    allowances = continuous_allowances_for_date(employee, on_date)
+    expected_wage = basic + allowances
+    if insured_wage >= expected_wage:
         return None
     from .models import PayrollRuleSet
 
@@ -2482,20 +4529,19 @@ def insurance_wage_gap(employee, on_date=None):
         .first()
     )
     configuration = (rule_set.configuration or {}) if rule_set else {}
-    insurance = configuration.get("insurance") or {}
-    if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
-        insurance = configuration.get("insurance_expat") or insurance
+    insurance = insurance_config_for(employee.company, employee, on_date=on_date, stored=configuration)
     minimum = Decimal(str(insurance.get("min_base") or 0))
-    maximum = Decimal(str(insurance.get("max_base") or basic))
+    maximum = Decimal(str(insurance.get("max_base") or expected_wage))
     employee_rate = Decimal(str(insurance.get("employee_rate") or 0))
-    employer_rate = Decimal(str(insurance.get("employer_rate") or 0))
 
     def contributions(value):
+        """(حصة الموظف، حصة صاحب العمل) — حصة صاحب العمل بدالة المحرك
+        نفسها (فصل الأخطار المهنية بحدها الأدنى) لا بالنسبة المسطحة."""
         base = min(max(value, minimum), maximum)
-        return money(base * employee_rate / Decimal("100")), money(base * employer_rate / Decimal("100"))
+        return money(base * employee_rate / Decimal("100")), money(employer_insurance_amount(insurance, value))
 
     employee_on_wage, employer_on_wage = contributions(insured_wage)
-    employee_on_basic, employer_on_basic = contributions(basic)
+    employee_on_basic, employer_on_basic = contributions(expected_wage)
     employee_gap = employee_on_basic - employee_on_wage
     employer_gap = employer_on_basic - employer_on_wage
     if employee_gap <= 0 and employer_gap <= 0:
@@ -2503,11 +4549,13 @@ def insurance_wage_gap(employee, on_date=None):
         return None
     company = employee.company
     review_month = getattr(company, "insurance_review_month", None)
-    today = on_date or timezone.localdate()
+    today = on_date or clock_today()
     return {
         "basic_salary": money(basic),
+        "allowances": money(allowances),
+        "expected_wage": money(expected_wage),
         "insurance_wage": money(insured_wage),
-        "wage_gap": money(basic - insured_wage),
+        "wage_gap": money(expected_wage - insured_wage),
         "employee_monthly_gap": employee_gap,
         "employer_monthly_gap": employer_gap,
         "monthly_gap": employee_gap + employer_gap,
@@ -2532,17 +4580,34 @@ def sync_insurance_wage_with_basic(employee, *, new_basic=None, effective_date=N
     review_month = getattr(company, "insurance_review_month", None)
     if not review_month:
         return False
-    month = (effective_date or timezone.localdate()).month
+    month = (effective_date or clock_today()).month
     if month != review_month:
         return False
     if getattr(company, "insurance_wage_policy", "warn") != "auto":
         return False
-    target = Decimal(new_basic if new_basic is not None else employee.basic_salary or 0)
+    # سعودية-5: هدف المزامنة الأساسي + البدلات المستمرة (سكن/انتقال) لا
+    # الأساسي وحده — أجر الاشتراك يشملها، والمزامنة للأساسي وحده كانت
+    # تترك بدل السكن خارج التأمين بعد كل مراجعة سنوية رغم تحذير الفجوة.
+    sync_date = effective_date or clock_today()
+    target = Decimal(new_basic if new_basic is not None else employee.basic_salary or 0) + (
+        continuous_allowances_for_date(employee, sync_date)
+    )
     current = Decimal(employee.insurance_wage or 0)
     if target <= current:
         return False
-    employee.insurance_wage = money(target)
-    employee.save(update_fields=("insurance_wage", "updated_at"))
+    # التزامن يمرّ من سجل الأحداث بتاريخ سريان، لا بكتابة الحقل مباشرة:
+    # الكتابة المباشرة كانت تمحو التاريخ، فإعادة احتساب شهر قديم تقرأ أجر
+    # اليوم، والزيادة المستقبلية لا تُزامن عند حلولها. الحدث يحفظ اللقطة
+    # بتاريخها، و`insurance_base_segments` يقرأ الأجر الساري للفترة منه.
+    from .models import EmployeeInsuranceEvent
+
+    record_insurance_event(
+        employee,
+        action=EmployeeInsuranceEvent.Action.WAGE_CHANGE,
+        event_date=effective_date or clock_today(),
+        insurance_wage=money(target),
+        notes="مزامنة سنوية لأجر التأمين مع الأساسي (شهر المراجعة).",
+    )
     return True
 
 
@@ -2599,7 +4664,7 @@ def change_employee_salary(employee, new_salary, effective_date, change_type, re
     # تغيير مستقبلي يبقى في السجل حتى تاريخ سريانه: بطاقة الموظف تعكس
     # الراتب الساري اليوم، لا الزيادة المقررة بعد سنة (كانت تُرفع فورًا
     # فتُخصم منها تأمينات وضريبة الشهر الحالي، والاحتساب يقرأ التاريخية).
-    if effective_date <= timezone.localdate():
+    if effective_date <= clock_today():
         employee.basic_salary = history.new_salary
         employee.save(update_fields=["basic_salary", "updated_at"])
         sync_insurance_wage_with_basic(employee, new_basic=history.new_salary, effective_date=history.effective_date)
@@ -2678,7 +4743,7 @@ def disburse_loan(
     if (
         loan.employee.status in terminated_status
         or loan.employee.employment_status in terminated_employment
-        or (loan.employee.termination_date and loan.employee.termination_date <= timezone.localdate())
+        or (loan.employee.termination_date and loan.employee.termination_date <= clock_today())
     ):
         raise ValidationError("الموظف منتهي الخدمة؛ لا تُصرف له سلفة. سوِّ مستحقاته في تسوية نهاية الخدمة.")
     today = clock_today()
@@ -2743,14 +4808,17 @@ def disburse_loan(
             "outstanding_balance",
         )
     )
-    # أول قسط بتاريخ الصرف نفسه (السياسة القائمة)، وكل قسط تالٍ بعد
-    # شهر من تاريخ الصرف مع تقييد اليوم بنهاية الشهر القصير.
+    # أول قسط بعد شهر من تاريخ الصرف (بند 18/12 M-050): كان يستحق بتاريخ
+    # الصرف نفسه، فيُخصم من مرتب الشهر الذي استلم فيه الموظف السلفة — وأحيانًا
+    # من مرتب صُرف قبل خروج النقد — فيتكرر الخصم في شهر الصرف. الآن الشهر
+    # الذي صُرفت فيه السلفة لا يخصم منها شيئًا، وكل قسط تالٍ بعد شهر من
+    # تاريخ الصرف مع تقييد اليوم بنهاية الشهر القصير.
     created = []
     for index in range(loan.installment_count):
         created.append(
             LoanInstallment.objects.create(
                 loan=loan,
-                due_date=_add_months_clamped(disbursement_date, index),
+                due_date=_add_months_clamped(disbursement_date, index + 1),
                 amount=last_installment if index == loan.installment_count - 1 else installment_amount,
             )
         )
@@ -2775,12 +4843,158 @@ def disburse_loan(
 
 
 # ------------------------------------------------------- رصيد الإجازات ونهاية الخدمة
-def leave_policy_for(company):
-    """سياسة الإجازات للشركة (تُنشأ بالافتراضيات عند الحاجة)."""
+def leave_policy_for(company, on_date=None):
+    """إصدار سياسة الإجازات الساري في تاريخ (أو الإصدار الحالي بلا تاريخ).
+
+    التعديل ينشئ إصدارًا جديدًا بتاريخ سريانه، فيبقى الماضي محسوبًا بالقواعد
+    التي كانت سارية وقتها. النداء بلا تاريخ يُرجع الإصدار الساري اليوم — نفس
+    سلوك ما قبل الإصدارات للشركة ذات الإصدار الواحد.
+    """
     from .models import LeavePolicy
 
-    policy, _ = LeavePolicy.objects.get_or_create(company=company)
+    # الترحيل مطفأ افتراضيًا، ويبدأ من سنة إنشاء السياسة عند تفعيله —
+    # لا لفّ من سنة تعيين الموظفين القدامى (M-057).
+    defaults = {
+        "carryover_max_days": Decimal("0"),
+        "carryover_start_year": clock_today().year,
+        "effective_from": _leave_policy_start_date(company),
+    }
+    if getattr(company, "country", "") == "SA":
+        # HR-12: نظام العمل السعودي م109 — ٢١ يومًا، وتصبح ٣٠ بعد خمس
+        # سنوات خدمة بلا شرط سن. افتراضيات النموذج مصرية (١٠ سنوات أو
+        # سن ٥٠)، فشركة سعودية جديدة كانت تُنشأ بعتبة ١٠ سنوات فلا تصل
+        # إلى ٣٠ يومًا في موعدها القانوني.
+        defaults.update(
+            {
+                "long_service_years": 5,
+                "long_service_age": 0,
+                "long_service_annual_days": Decimal("30"),
+            }
+        )
+    policies = LeavePolicy.objects.filter(company=company)
+    if on_date is None:
+        on_date = clock_today()
+    if isinstance(on_date, str):
+        on_date = date.fromisoformat(on_date)
+    policy = policies.filter(effective_from__lte=on_date).order_by("-effective_from", "-id").first()
+    if policy is not None:
+        return policy
+    # تاريخ قبل أول إصدار: نرجع أقدم إصدار مسجل، وإلا ننشئ الأول.
+    policy = policies.order_by("effective_from", "id").first()
+    if policy is not None:
+        return policy
+    policy, _ = LeavePolicy.objects.get_or_create(
+        company=company, effective_from=defaults["effective_from"], defaults=defaults
+    )
     return policy
+
+
+def leave_policy_versions(company):
+    """كل إصدارات سياسة الإجازات للشركة مرتبة بتاريخ السريان."""
+    from .models import LeavePolicy
+
+    return list(LeavePolicy.objects.filter(company=company).order_by("effective_from", "id"))
+
+
+def policy_version_at(versions, day):
+    """الإصدار الساري في يوم من قائمة إصدارات مرتبة (أو أقدمها)."""
+    chosen = None
+    for version in versions:
+        if version.effective_from <= day:
+            chosen = version
+        else:
+            break
+    return chosen or (versions[0] if versions else None)
+
+
+def _leave_policy_start_date(company):
+    """تاريخ بداية أول إصدار لسياسة شركة جديدة.
+
+    أول سنة مالية لها إن وُجدت (الرصيد يُحسب من بداية عمل الشركة)، وإلا
+    تاريخ إنشاء الشركة، وإلا اليوم — لا تاريخ ثابت يسبق عمر البرنامج.
+    """
+    from core.models import FiscalYear
+
+    fiscal = (
+        FiscalYear.objects.filter(company=company).order_by("start_date").values_list("start_date", flat=True).first()
+    )
+    if fiscal:
+        return fiscal
+    created = getattr(company, "created_at", None)
+    if created is not None:
+        return created.date() if hasattr(created, "date") else created
+    return clock_today()
+
+
+# نافذة «عمل جمعة» الواحدة: سجل واحد في آخر 365 يومًا يكفي.
+FRIDAY_WORK_WINDOW = timedelta(days=365)
+
+
+def employee_works_fridays(employee, as_of=None):
+    """هل يعمل الموظف الجُمَع؟ سجل «عمل جمعة» واحد يكفي، في آخر ١٢ شهرًا.
+
+    النافذة سنة لا الأبد: جمعة واحدة في يوم زحمة لا تجعل الموظف «عامل
+    جُمَع» طول عمره — والقاعدة تحكم رصيد الإجازات والخصم معًا.
+    """
+    query = AttendanceRecord.objects.filter(employee_id=employee.pk, friday_worked=True)
+    if as_of is not None:
+        query = query.filter(work_date__lte=as_of, work_date__gte=as_of - FRIDAY_WORK_WINDOW)
+    return query.exists()
+
+
+def _friday_worked_dates(employee, span_start, span_end):
+    """تواريخ «عمل جمعة» في مدى (استعلام واحد) — لتقييم كل سنة على حِدة."""
+    return sorted(
+        AttendanceRecord.objects.filter(
+            employee_id=employee.pk,
+            friday_worked=True,
+            work_date__range=(span_start - FRIDAY_WORK_WINDOW, span_end),
+        ).values_list("work_date", flat=True)
+    )
+
+
+def friday_works_on(dates, as_of):
+    """هل يعمل الجُمَع اعتبارًا من ``as_of``؟ نفس نافذة ``employee_works_fridays``."""
+    window_start = as_of - FRIDAY_WORK_WINDOW
+    return any(window_start <= day <= as_of for day in dates)
+
+
+def leave_working_days(employee, start_date, end_date):
+    """أيام العمل في فترة إجازة — واجهة عامة لنفس حساب رصيد الإجازات."""
+    return _leave_working_days(employee, start_date, end_date)
+
+
+def holidays_between(employee, start_date, end_date):
+    """أيام العُطل المسجلة في فترة — استعلام واحد، بلا حساب تقويم."""
+    return set(
+        AttendanceRecord.objects.filter(
+            employee=employee,
+            status=AttendanceRecord.Status.HOLIDAY,
+            work_date__range=(start_date, end_date),
+        ).values_list("work_date", flat=True)
+    )
+
+
+def leave_calendar(employee, start_date, end_date):
+    """(أيام العُطل المسجلة، هل يعمل الجُمَع) لفترة — استعلامان مرة واحدة.
+
+    تُبنى مرة لكل حساب بدل استعلام لكل يوم: صفحة أرصدة فيها عشرات
+    الموظفين وسنوات خدمة كانت تعني آلاف الاستعلامات.
+    """
+    return holidays_between(employee, start_date, end_date), employee_works_fridays(employee, as_of=start_date)
+
+
+def working_days_between(start_date, end_date, holidays, friday_works):
+    """أيام العمل بين تاريخين على تقويم محسوب مسبقًا (بلا استعلامات)."""
+    if end_date < start_date:
+        return Decimal("0")
+    days = Decimal("0")
+    current = start_date
+    while current <= end_date:
+        if (current.weekday() != 4 or friday_works) and current not in holidays:  # 4 = الجمعة
+            days += Decimal("1")
+        current += timedelta(days=1)
+    return days
 
 
 def _leave_working_days(employee, start_date, end_date):
@@ -2788,27 +5002,17 @@ def _leave_working_days(employee, start_date, end_date):
 
     الجمعة هي يوم الراحة الأسبوعي المعروف في النظام (عملها له بدل
     خاص)، وأي يوم مسجل «عطلة» في الحضور لا يُخصم من رصيد الإجازة.
+    موظف له «عمل جمعة» مسجل في آخر سنة يعمل الجُمَع فعلًا، فجمعتُه يوم
+    عمل في رصيده وخصمه (بند M-062).
     لا نفترض السبت راحة بلا سياسة شركة مسجلة بذلك.
     """
     if end_date < start_date:
         return Decimal("0")
-    holidays = set(
-        AttendanceRecord.objects.filter(
-            employee=employee,
-            status=AttendanceRecord.Status.HOLIDAY,
-            work_date__range=(start_date, end_date),
-        ).values_list("work_date", flat=True)
-    )
-    days = Decimal("0")
-    current = start_date
-    while current <= end_date:
-        if current.weekday() != 4 and current not in holidays:  # 4 = الجمعة
-            days += Decimal("1")
-        current += timedelta(days=1)
-    return days
+    holidays, friday_works = leave_calendar(employee, start_date, end_date)
+    return working_days_between(start_date, end_date, holidays, friday_works)
 
 
-def _approved_leave_days(employee, kind, period_start, period_end):
+def _approved_leave_days(employee, kind, period_start, period_end, *, holidays=None, friday_works=None, requests=None):
     """أيام إجازة معتمدة موزعة على تقاطع فترتها الفعلية مع الفترة المطلوبة.
 
     ``days`` المسجل قد يكون جزئيًا (نصف يوم مثلًا) فيوزَّع تناسبيًا
@@ -2818,18 +5022,26 @@ def _approved_leave_days(employee, kind, period_start, period_end):
     """
     if period_end < period_start:
         return Decimal("0")
-    requests = LeaveRequest.objects.filter(
-        employee=employee,
-        kind=kind,
-        status=LeaveRequest.Status.APPROVED,
-        start_date__lte=period_end,
-        end_date__gte=period_start,
-    )
+    if requests is None:
+        requests = LeaveRequest.objects.filter(
+            employee=employee,
+            kind=kind,
+            status=LeaveRequest.Status.APPROVED,
+            start_date__lte=period_end,
+            end_date__gte=period_start,
+        )
+    else:
+        # قائمة محمّلة مسبقًا (حساب ترحيل عدة سنوات): تصفية في الذاكرة.
+        requests = [r for r in requests if r.start_date <= period_end and r.end_date >= period_start]
     # اتحاد الأيام: اليوم المتداخل بين طلبين معتمدين يُحسب مرة واحدة
     # (بأعلى نصيب يومي) لا مرتين.
+    if holidays is None or friday_works is None:
+        span_start = min([period_start] + [r.start_date for r in requests]) if requests else period_start
+        span_end = max([period_end] + [r.end_date for r in requests]) if requests else period_end
+        holidays, friday_works = leave_calendar(employee, span_start, span_end)
     per_day = {}
     for request in requests:
-        request_working_days = _leave_working_days(employee, request.start_date, request.end_date)
+        request_working_days = working_days_between(request.start_date, request.end_date, holidays, friday_works)
         if request_working_days <= 0:
             continue
         recorded_days = min(Decimal(str(request.days)), request_working_days)
@@ -2837,11 +5049,82 @@ def _approved_leave_days(employee, kind, period_start, period_end):
         current = max(request.start_date, period_start)
         segment_end = min(request.end_date, period_end)
         while current <= segment_end:
-            if _leave_working_days(employee, current, current) > 0:
+            if working_days_between(current, current, holidays, friday_works) > 0:
                 per_day[current] = max(per_day.get(current, Decimal("0")), daily)
             current += timedelta(days=1)
     total = sum(per_day.values(), Decimal("0"))
     return total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def annual_leave_carryover(employee, year, policy):
+    """المُرحَّل من الإجازة السنوية إلى ``year`` من السنين السابقة (M-057).
+
+    رصيد الإجازات كان يبدأ من الصفر كل يناير، بينما بدل نهاية الخدمة
+    يحتسب الاستحقاق المتراكم عبر سنوات الخدمة — رقمان متناقضان لنفس
+    الموظف. الترحيل: متبقي كل سنة (استحقاقها + المُرحَّل إليها − المعتمد
+    فيها)، بسقف السياسة ``carryover_max_days`` (فارغ = بلا سقف، صفر = لا ترحيل).
+
+    **HR-14 — السقف هنا للاستخدام لا للمستحق:** هذا الرقم هو «المتاح
+    للاستخدام» في السنة الجديدة. بدل نهاية الخدمة يُدفع عن الاستحقاق
+    الكامل المتراكم (``accumulated_annual_leave``) لأن السقف سياسة
+    استخدام لا إسقاط لحق مكتسب. لا تُوحّد الرقمين في هذا الاتجاه:
+    التوحيد على المسقوف يقتطع من فلوس الموظف، والتوحيد على الكامل في
+    هذه الدالة يعيد مشكلة تكديس الإجازات. الفرق مقصود ويُعرض صريحًا.
+    """
+    policy_cap = getattr(policy, "carryover_max_days", None)
+    cap = None if policy_cap in (None, "") else Decimal(str(policy_cap))
+    if cap is not None and cap <= 0:
+        return Decimal("0.00")
+    start_year = getattr(policy, "carryover_start_year", None)
+    if not start_year:
+        # بلا سنة بداية لا ترحيل: لا لفّ من سنة التعيين، وإلا استفاقت شركة
+        # قائمة على أرصدة متراكمة من سنوات بلا سند.
+        return Decimal("0.00")
+    hire = employee.hire_date
+    if isinstance(hire, str):
+        hire = date.fromisoformat(hire)
+    first_year = max(int(start_year), hire.year if hire else int(start_year))
+    if first_year >= year:
+        return Decimal("0.00")
+    span_start, span_end = date(first_year, 1, 1), date(year - 1, 12, 31)
+    # **تغيير سلوك مقصود، مش إعادة هيكلة:** قبل كده كان في فلاج واحد لعمل
+    # الجُمَع للمدى كله، فموظف عمله بيختلف بين السنين كان بيتحسب بفلاج واحد.
+    # دلوقتي كل سنة بتتقيّم بنافذتها (الـ365 يوم اللي قبل بدايتها) — عشان
+    # كده الترحيل بيتحرك لوضع الموظف في كل سنة. العُطل استعلام واحد للمدى،
+    # وقائمة الجُمَع استعلام واحد، فمافيش استعلام لكل سنة.
+    holidays = holidays_between(employee, span_start, span_end)
+    friday_dates = _friday_worked_dates(employee, span_start, span_end)
+    annual_requests = list(
+        LeaveRequest.objects.filter(
+            employee=employee,
+            kind="annual",
+            status=LeaveRequest.Status.APPROVED,
+            start_date__lte=span_end,
+            end_date__gte=span_start,
+        )
+    )
+    carried = Decimal("0")
+    for current_year in range(first_year, year):
+        start = date(current_year, 1, 1)
+        end = date(current_year, 12, 31)
+        # M-053: استحقاق السنة المُرحَّلة يتصاعد كذلك (٢١ ← ٣٠)، وإلا صار
+        # الترحيل يُقارن استحقاقًا قديمًا بمعتمد على استحقاق أعلى.
+        entitlement = _leave_entitlement_for_period(
+            employee, annual_entitlement_days(employee, policy, start, end), start, end
+        )
+        used = _approved_leave_days(
+            employee,
+            "annual",
+            start,
+            end,
+            holidays=holidays,
+            friday_works=friday_works_on(friday_dates, start),
+            requests=annual_requests,
+        )
+        carried = max(Decimal("0"), entitlement + carried - Decimal(str(used)))
+        if cap is not None:
+            carried = min(carried, cap)
+    return carried.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def leave_balance(employee, year=None, as_of_date=None):
@@ -2849,9 +5132,12 @@ def leave_balance(employee, year=None, as_of_date=None):
 
     المعتمد يوزَّع على أيام العمل داخل السنة وحتى ``as_of_date`` فقط؛
     الافتراضي اليوم للسنة الجارية ونهاية السنة لغيرها. الطلبات قيد
-    المراجعة والمرفوضة لا تُخصم.
+    المراجعة والمرفوضة والملغاة لا تُخصم.
+
+    للسنوية: المتاح = استحقاق السنة + المُرحَّل من السنين السابقة (M-057)،
+    و``remaining`` يقيس على المتاح لا على استحقاق السنة وحدها.
     """
-    year = year or timezone.localdate().year
+    year = year or clock_today().year
     period_start = date(year, 1, 1)
     period_end = date(year, 12, 31)
     # الافتراضي: رصيد السنة كاملة — الطلب المعتمد لشهر قادم محجوز من الرصيد
@@ -2861,28 +5147,77 @@ def leave_balance(employee, year=None, as_of_date=None):
         as_of_date = date.fromisoformat(as_of_date)
     if as_of_date is not None:
         period_end = min(period_end, as_of_date)
-    policy = leave_policy_for(employee.company)
+    # الإصدار الساري خلال السنة المحسوبة، لا إصدار اليوم: سنة ٢٠٢٦
+    # تُقرأ بسياسة ٢٠٢٦ ولو تغيرت في ٢٠٢٧.
+    policy = leave_policy_for(employee.company, on_date=period_end)
     result = {}
+    # M-053: الاستحقاق السنوي يتصاعد مع الخدمة (٢١ ← ٣٠ بعد عشر سنوات أو
+    # بلوغ الخمسين)، فلا يُقرأ من السياسة مباشرة. المرضية والعارضة ثابتتان.
+    annual_days = annual_entitlement_days(employee, policy, date(year, 1, 1), date(year, 12, 31))
     for kind, entitlement in (
-        ("annual", policy.annual_days),
+        ("annual", annual_days),
         ("sick", policy.sick_days),
         ("emergency", policy.emergency_days),
     ):
         used_days = _approved_leave_days(employee, kind, period_start, period_end)
+        carried_in = annual_leave_carryover(employee, year, policy) if kind == "annual" else Decimal("0")
         # تطبيع لرقمين عشريين دائمًا: قيمة الاستحقاق تأتي int (21) عند
         # إنشاء السياسة في الذاكرة أول مرة، وDecimal (21.00) بعد قراءتها
         # من قاعدة البيانات — والواجهة يجب أن تعيد الشكل نفسه دائمًا.
         entitlement = Decimal(str(entitlement)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         entitlement = _leave_entitlement_for_period(employee, entitlement, date(year, 1, 1), date(year, 12, 31))
         used_days = Decimal(str(used_days)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        available = entitlement + carried_in
         result[kind] = {
             "entitlement": str(entitlement),
+            "carried_in": str(carried_in),
+            "available": str(available),
             "used": str(used_days),
             # قد يكون سالبًا: الموظف استهلك أكثر من استحقاقه، والتقرير
             # يجب أن يُظهر العجز لا أن يخفيه بصفر.
-            "remaining": str(entitlement - used_days),
+            "remaining": str(available - used_days),
         }
     return {"employee": employee.pk, "year": year, "balances": result}
+
+
+def sick_leave_pay_split(employee, period_start, period_end, policy=None):
+    """تقسيم أيام الإجازة المرضية في فترة على شرائح الأجر (HR-19أ).
+
+    قانون العمل المصري: ٧٥٪ من الأجر لأول ٩٠ يومًا مرضية في السنة، و٨٥٪
+    للـ٩٠ التالية، وبعدها بلا أجر. الشرائح تُحسب على أيام السنة الميلادية
+    التراكمية (المعتمدة قبل الفترة + أيام الفترة)، فالفترة العابرة للشريحة
+    تُقسَّم بينها بدل أن تأخذ نسبة واحدة.
+
+    يرجع عدد أيام كل شريحة والنسب؛ صفر في أيام الشريحة = الشريحة غير مفعّلة.
+    """
+    policy = policy or leave_policy_for(employee.company, on_date=period_start)
+    first_days = Decimal(str(getattr(policy, "sick_paid_days_first", 90) or 0))
+    second_days = Decimal(str(getattr(policy, "sick_paid_days_second", 90) or 0))
+    first_rate = Decimal(str(getattr(policy, "sick_first_rate", 75) or 0)) / Decimal("100")
+    second_rate = Decimal(str(getattr(policy, "sick_second_rate", 85) or 0)) / Decimal("100")
+    year_start = date(period_start.year, 1, 1)
+    used_before = Decimal("0")
+    if period_start > year_start:
+        used_before = Decimal(str(_approved_leave_days(employee, "sick", year_start, period_start - timedelta(days=1))))
+    days = Decimal(str(_approved_leave_days(employee, "sick", period_start, period_end)))
+    remaining = days
+    first_take = Decimal("0")
+    second_take = Decimal("0")
+    if first_days > 0:
+        first_take = min(remaining, max(Decimal("0"), first_days - used_before))
+        remaining -= first_take
+    if second_days > 0 and remaining > 0:
+        used_in_second = max(Decimal("0"), used_before - first_days)
+        second_take = min(remaining, max(Decimal("0"), second_days - used_in_second))
+        remaining -= second_take
+    return {
+        "days": days,
+        "days_first": first_take,
+        "days_second": second_take,
+        "days_unpaid": remaining,
+        "first_rate": first_rate,
+        "second_rate": second_rate,
+    }
 
 
 def _leave_entitlement_for_period(employee, entitlement, period_start, period_end):
@@ -2911,26 +5246,154 @@ def _leave_entitlement_for_period(employee, entitlement, period_start, period_en
     return (entitlement * Decimal(served_days) / Decimal(total_days)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _service_anniversary(start, years):
+    """تاريخ مرور ``years`` سنة خدمة من ``start`` (٢٩ فبراير ← ٢٨)."""
+    try:
+        return start.replace(year=start.year + years)
+    except ValueError:
+        return start.replace(year=start.year + years, day=28)
+
+
+def annual_entitlement_days(employee, policy, period_start, period_end):
+    """الاستحقاق السنوي للإجازة عن فترة — يتصاعد مع الخدمة والسن (M-053).
+
+    قانون العمل ١٢/٢٠٠٣ م٤٧: ٢١ يومًا، وتصبح ٣٠ بعد إتمام ١٠ سنوات خدمة
+    أو بلوغ سن الخمسين. الرقم كان ثابتًا في سياسة الشركة، فموظف بخمسة عشر
+    عامًا يأخذ استحقاق أول سنة. العتبة والأيام والسن في السياسة (١٠/٣٠/٥٠
+    افتراضيًا، وعتبة صفر = بلا تصاعد).
+
+    سنة إتمام العتبة تُقسَّم بالأيام: ما قبل تاريخ الإتمام بالاستحقاق
+    الأدنى وما بعده بالأعلى، فلا يقفز الاستحقاق في أول يوم من السنة ولا
+    يُحتسب الأعلى عن سنة كاملة لم تكتمل.
+    """
+    base = Decimal(str(policy.annual_days))
+    threshold = int(policy.long_service_years or 0)
+    higher = Decimal(str(policy.long_service_annual_days or 0))
+    if threshold <= 0 or higher <= base:
+        return base
+    if period_end < period_start:
+        return base
+    hire = employee.hire_date
+    if isinstance(hire, str):
+        hire = date.fromisoformat(hire)
+    anniversary = _service_anniversary(hire, threshold) if hire else None
+    age_threshold = int(getattr(policy, "long_service_age", 0) or 0)
+    birth = getattr(employee, "birth_date", None)
+    if isinstance(birth, str):
+        birth = date.fromisoformat(birth)
+    aged = bool(age_threshold and birth is not None and period_end >= _service_anniversary(birth, age_threshold))
+    if anniversary is None or period_end < anniversary:
+        return higher if aged else base
+    if period_start >= anniversary or aged:
+        return higher
+    total_days = (period_end - period_start).days + 1
+    before_days = (anniversary - period_start).days
+    after_days = total_days - before_days
+    return (base * Decimal(before_days) + higher * Decimal(after_days)) / Decimal(total_days)
+
+
 def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     """رصيد الإجازة السنوية المتراكم عبر سنوات الخدمة (BUG-013):
     استحقاق كل سنة خدمة كاملة/جزئية تناسبيًا − المعتمد بأيام العمل
     منذ التعيين وحتى تاريخ نهاية الخدمة/التقرير فقط.
     رصيد السنة الواحدة (leave_balance) لا يكفي لبدل نهاية الخدمة."""
-    end_date = end_date or timezone.localdate()
+    end_date = end_date or clock_today()
     if isinstance(end_date, str):
         end_date = date.fromisoformat(end_date)
-    policy = leave_policy_for(employee.company)
+    versions = leave_policy_versions(employee.company)
+    if not versions:
+        versions = [leave_policy_for(employee.company)]
     hire = employee.hire_date
     if isinstance(hire, str):
         hire = date.fromisoformat(hire)
     if end_date < hire:
         return Decimal("0.00")
     # نفس قاعدة سنوات الخدمة: تاريخ النهاية آخر يوم خدمة شاملًا، فلا يضيع
-    # يوم إتمام السنة من الاستحقاق المتراكم.
-    years = _service_years(hire, end_date)
-    entitled = Decimal(str(policy.annual_days)) * years
+    # يوم إتمام السنة من الاستحقاق المتراكم. سنة الخدمة تُقيَّم على حِدة
+    # (M-053): سنة وقع فيها إتمام عشر سنوات تُقسَّم بالأيام بين الاستحقاقين،
+    # فلا يُحتسب الاستحقاق الأعلى عن سنوات قبل استحقاقه.
+    entitled = Decimal("0")
+    one_day = timedelta(days=1)
+    cursor = hire
+    year_index = 0
+    while cursor <= end_date:
+        year_index += 1
+        span_start = _service_anniversary(hire, year_index - 1)
+        span_end = _service_anniversary(hire, year_index) - one_day
+        segment_end = min(end_date, span_end)
+        if segment_end < cursor:
+            break
+        span_days = (span_end - span_start).days + 1
+        # كل إصدار سياسة يسري من تاريخه: مقطع الخدمة يتقسم عند تواريخ
+        # الإصدارات، فالاستحقاق المتراكم عن سنة ماضية يُقيَّم بقواعدها
+        # وحدها ولا يقفز لما ترفع الشركة الاستحقاق لاحقًا.
+        entitled_segment = Decimal("0")
+        sub_cursor = cursor
+        while sub_cursor <= segment_end:
+            version = policy_version_at(versions, sub_cursor)
+            later = [item.effective_from for item in versions if item.effective_from > sub_cursor]
+            sub_end = min(segment_end, min(later) - one_day) if later else segment_end
+            rate = annual_entitlement_days(employee, version, sub_cursor, sub_end)
+            sub_days = Decimal((sub_end - sub_cursor).days + 1)
+            entitled_segment += rate * sub_days
+            sub_cursor = sub_end + one_day
+        entitled += entitled_segment / Decimal(span_days)
+        cursor = segment_end + one_day
     used = _approved_leave_days(employee, "annual", hire, end_date)
     return max(Decimal("0"), entitled - used).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def employee_service_spans(employee, as_of=None):
+    """فترات الخدمة كما تُحسب الأقدمية: (بداية، نهاية) لكل فترة مدمجة.
+
+    الفجوة تكسر الأقدمية افتراضيًا؛ `continuous_with_previous` يدمج الفترة
+    بالسابقة (اتفاق أو حكم). الفترة المفتوحة تنتهي عند ``as_of``.
+    موظف بلا فترات مسجلة (بيانات قبل الهجرة) = فترة واحدة من تاريخ التعيين
+    إلى نهاية الخدمة — فلا يتغير أي رقم قائم.
+    """
+    as_of = as_of or clock_today()
+    if isinstance(as_of, str):
+        as_of = date.fromisoformat(as_of)
+    periods = list(employee.service_periods.order_by("start_date"))
+    if not periods:
+        hire = employee.hire_date
+        if isinstance(hire, str):
+            hire = date.fromisoformat(hire)
+        exits = [day for day in (employee.termination_date, employee.pension_date) if day]
+        return [(hire, min(exits) if exits else None)]
+    spans = []
+    for period in periods:
+        end = period.end_date or as_of
+        if spans and period.continuous_with_previous:
+            spans[-1] = (spans[-1][0], max(spans[-1][1], end))
+        else:
+            spans.append((period.start_date, end))
+    return spans
+
+
+def _service_years_since(employee, start_floor, end_date):
+    """سنوات الخدمة داخل الفترات المسجَّلة بعد ``start_floor``.
+
+    الفجوة بين فترتين ليست خدمة: جمع `_service_years(hire, end)` يمرّ عليها
+    ويحتسبها سنوات خدمة في مكافأة نهاية الخدمة (فترتان بفجوة ١٨ شهرًا كانت
+    تعطي ٤٢٬٠٠٠ بدل ٣٦٬٠٤٩٫٣٢).
+    """
+    total = Decimal("0")
+    for start, end in employee_service_spans(employee, end_date):
+        span_start = max(start, start_floor) if start_floor is not None else start
+        span_end = end or end_date
+        if span_end < span_start:
+            continue
+        total += _service_years(span_start, span_end)
+    return total
+
+
+def service_years_total(employee, as_of=None):
+    """سنوات الخدمة = مجموع الفترات غير المتصلة (بالكسور التناسبية)."""
+    as_of = as_of or clock_today()
+    if isinstance(as_of, str):
+        as_of = date.fromisoformat(as_of)
+    return _service_years_since(employee, None, as_of)
 
 
 def _service_years(start, end_date) -> Decimal:
@@ -2984,42 +5447,278 @@ def company_retirement_age(company) -> int:
     return int(rule_set.retirement_age) if rule_set is not None else 60
 
 
-def fixed_allowances_for_date(employee, on_date):
-    """البدلات الثابتة السارية على الموظف في تاريخ ما.
+def continuous_allowances_for_date(employee, on_date, *, include_percent=True):
+    """البدلات المستمرة السارية على الموظف في تاريخ ما.
 
-    البدل الثابت = عنصر استحقاق بطريقة «مبلغ ثابت» مسند للموظف وساري في
-    التاريخ. «الأجر» في قانون العمل ١٢/٢٠٠٣ (وفي نظام العمل السعودي)
-    يشمل البدلات المستمرة، لا الأساسي وحده.
+    البدل المستمر = عنصر استحقاق مسند للموظف وساري في التاريخ، بطريقة
+    «مبلغ ثابت» أو «نسبة من الأساسي». «الأجر» في قانون العمل ١٢/٢٠٠٣
+    (وفي نظام العمل السعودي) يشمل البدلات المستمرة، لا الأساسي وحده،
+    والبدل النسبي مستمر كالثابت (M-054): بدل سكن ٢٥% من الأساسي لا
+    يزول بتغيّر الأساسي.
+
+    بدل أساسه «الأساسي + البدلات» أو «الإجمالي» لا يُحسب هنا: قيمته
+    تعتمد على بقية سطور المرتب في الدورة، وليست مبلغًا مستمرًا معروفًا
+    في تاريخ. بنود الأيام والساعات والمعادلات متغيّرة بطبيعتها.
     """
     total = Decimal("0")
+    methods = [PayrollComponent.Method.FIXED]
+    if include_percent:
+        methods.append(PayrollComponent.Method.PERCENT_BASIC)
     assignments = (
         EmployeeComponent.objects.filter(
             employee=employee,
             is_active=True,
             component__is_active=True,
             component__kind=PayrollComponent.Kind.EARNING,
-            component__method=PayrollComponent.Method.FIXED,
             effective_from__lte=on_date,
+        )
+        .filter(
+            Q(component__method__in=methods)
+            # HR-12ج: البند اليدوي المعلَّم «بدل مستمر» يدخل الأجر بقيمته
+            # المسندة؛ غير المعلَّم يبقى متغيّرًا خارج أجر نهاية الخدمة.
+            | Q(component__method=PayrollComponent.Method.MANUAL, component__is_recurring=True)
         )
         .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=on_date))
         .select_related("component")
+        .order_by("component__code", "component_id", "id")
     )
+    basic = salary_for_date(employee, on_date)
     for assignment in assignments:
-        value = assignment.value if assignment.value is not None else assignment.component.default_value
-        total += Decimal(str(value or "0"))
+        component = assignment.component
+        value = assignment.value if assignment.value is not None else component.default_value
+        value = Decimal(str(value or "0"))
+        if component.method == PayrollComponent.Method.PERCENT_BASIC:
+            base = getattr(component, "base", None) or "basic"
+            if base == "insurance_wage":
+                base_amount = Decimal(str(employee.insurance_wage or 0)) if employee.is_insured else Decimal("0")
+            elif base == "basic":
+                base_amount = basic
+            else:
+                continue
+            total += base_amount * value / Decimal("100")
+            continue
+        total += value
+    return money(total)
+
+
+def fixed_allowances_for_date(employee, on_date):
+    """البدلات الثابتة (مبلغ ثابت) وحدها — للتقارير التي تفصل النوعين."""
+    return continuous_allowances_for_date(employee, on_date, include_percent=False)
+
+
+def component_in_eos_base(component):
+    """هل يدخل بند الاستحقاق في وعاء أجر نهاية الخدمة؟
+
+    قرار ٢٠ ديسمبر ٢٠٢٦: البدل المنتظم جزء من الأجر الأخير، لكن بدل
+    FORMULA يعتمد على سياق الشهر (أيام/حضور/إجمالي سابق) فلا يُقيَّم خارج
+    دورة مرتبات — تقييمه بـ٣٠ يومًا يخترع رقمًا غير موجود في أي كشف.
+    العلامة الصريحة `is_recurring` («بدل مستمر — يدخل أجر نهاية الخدمة»)
+    هي المفتاح: الثابت والنسبي داخلان افتراضيًا، وFORMULA واليدوي بقرار
+    المستخدم على البند.
+    """
+    if component is None or component.kind != PayrollComponent.Kind.EARNING:
+        return False
+    if component.is_recurring:
+        return True
+    return component.method in (PayrollComponent.Method.FIXED, PayrollComponent.Method.PERCENT_BASIC)
+
+
+def eos_provision_target(company, as_of=None):
+    """مخصص نهاية الخدمة المستحق حتى تاريخ: مكافأة كل موظف عامل بلا سبب إنهاء.
+
+    تقدير الالتزام لا صرف: `end_of_service_amount` بلا سبب = استحقاق
+    تقديري (السعودية المكافأة الكاملة، ومصر ما بعد سن التقاعد فقط).
+    """
+    as_of = as_of or clock_today()
+    total = Decimal("0")
+    rows = []
+    employees = (
+        Employee.objects.filter(company=company, hire_date__lte=as_of)
+        .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=as_of))
+        .order_by("code")
+    )
+    for employee in employees:
+        try:
+            calc = end_of_service_amount(employee, end_date=as_of)
+        except ValueError:
+            continue
+        amount = money(calc.get("amount") or 0)
+        if amount == 0:
+            continue
+        total += amount
+        rows.append(
+            {
+                "employee_id": employee.pk,
+                "employee_code": employee.code,
+                "employee_name": employee.full_name_ar,
+                "amount": str(amount),
+            }
+        )
+    return money(total), rows
+
+
+def posted_eos_provision(company, account=None):
+    """رصيد مخصص نهاية الخدمة المرحَّل (دائن − مدين).
+
+    يشمل قيود بناء المخصص واستهلاكه في تسويات نهاية الخدمة (سطور موسومة
+    ``[EOS-PROVISION-EMP-``) — بلا الاستهلاك كان ترحيل المخصص التالي يرى
+    الرصيد قبل التسوية فيعكس الفرق ثانية فوق ما استهلكته التسوية.
+    عكس التسوية يعيد السطر نفسه معكوسًا بنفس الوسم فيعود الرصيد كما كان.
+    """
+    from accounting.services import effective_journal_lines, linked_account
+
+    account = account or linked_account(company, "eos_provision_account")
+    agg = (
+        effective_journal_lines(company)
+        .filter(
+            Q(entry__source_type="hr_eos_provision")
+            | Q(
+                entry__source_type="eos_settlement",
+                description__contains="[EOS-PROVISION-EMP-",
+            ),
+            account=account,
+        )
+        .aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    )
+    return money((agg["credit"] or Decimal("0")) - (agg["debit"] or Decimal("0")))
+
+
+def _eos_provision_consumption(company, eos_amount):
+    """(حساب المخصص، المستهلَك) لمكافأة تسوية: بقدر الرصيد المرحَّل فقط.
+
+    المخصص مجمّع على مستوى الشركة لا لكل موظف، فالاستهلاك بسقف الرصيد
+    القائم، والزيادة عن المخصص وحدها مصروف في قيد التسوية. شركة لم
+    ترحّل مخصصًا قط (ولا ربط عندها) تسوّي كما كانت: المكافأة كلها
+    مصروف. أما مخصص مرحَّل ثم انكسر ربطه فالتسوية تُرفض برسالة الربط —
+    تمريرها بمصروف كامل كان يضاعف المصروف ويترك الالتزام معلقًا.
+    قفل صف الحساب يمنع تسويتين متزامنتين من استهلاك الرصيد نفسه مرتين.
+    """
+    from accounting.services import effective_journal_lines, linked_account
+
+    eos_amount = money(eos_amount)
+    if eos_amount <= 0:
+        return None, Decimal("0")
+    try:
+        account = linked_account(company, "eos_provision_account")
+    except ValueError:
+        if effective_journal_lines(company).filter(entry__source_type="hr_eos_provision").exists():
+            raise
+        return None, Decimal("0")
+    ChartOfAccount.objects.select_for_update().filter(pk=account.pk).first()
+    balance = posted_eos_provision(company, account=account)
+    return account, money(min(max(balance, Decimal("0")), eos_amount))
+
+
+@transaction.atomic
+def post_eos_provision(company, as_of=None, actor=None):
+    """ترحيل فرق مخصص نهاية الخدمة — زر اختياري، بلا ترحيل تلقائي.
+
+    الفرق = الهدف (مكافأة كل موظف عامل حتى التاريخ) − المرحَّل، فلا يتضاعف
+    المخصص ولا يبقى قديمًا. الحسابان مربوطان من إعدادات المحاسبة، وغياب أي
+    ربط يوقف العملية برسالة تسمّي الربط الناقص (نمط فروق العملة المحققة) —
+    مفيش كود حساب محفور ولا إنشاء تلقائي في شجرة الحسابات.
+    """
+    from accounting.services import linked_account, post_journal
+
+    as_of = as_of or clock_today()
+    provision_account = linked_account(company, "eos_provision_account")
+    expense_account = linked_account(company, "eos_provision_expense_account")
+    # نفس قفل حساب المخصص في التسوية: ترحيل المخصص وتسوية متزامنان
+    # لا يقرآن الرصيد نفسه فيستهلكانه/يعكسانه مرتين.
+    ChartOfAccount.objects.select_for_update().filter(pk=provision_account.pk).first()
+    target, rows = eos_provision_target(company, as_of)
+    current = posted_eos_provision(company, account=provision_account)
+    delta = money(target - current)
+    entry = None
+    if delta != 0:
+        label = f"مخصص نهاية الخدمة حتى {as_of}"
+        if delta > 0:
+            lines = [
+                {"account": expense_account, "debit": delta, "credit": Decimal("0"), "description": label},
+                {"account": provision_account, "debit": Decimal("0"), "credit": delta, "description": label},
+            ]
+        else:
+            amount = money(-delta)
+            lines = [
+                {"account": provision_account, "debit": amount, "credit": Decimal("0"), "description": label},
+                {"account": expense_account, "debit": Decimal("0"), "credit": amount, "description": label},
+            ]
+        entry = post_journal(
+            company=company,
+            entry_date=as_of,
+            description=label,
+            lines=lines,
+            source_type="hr_eos_provision",
+        )
+        log_action(
+            user=actor,
+            company=company,
+            action="post",
+            resource_type="eos_provision",
+            object_id=entry.pk,
+            branch=None,
+            label=label,
+            details={"as_of": str(as_of), "target": str(target), "delta": str(delta)},
+        )
+    return {
+        "as_of": str(as_of),
+        "target": str(target),
+        "posted": str(current),
+        "delta": str(delta),
+        "entry_id": entry.pk if entry else None,
+        "employees": rows,
+    }
+
+
+def last_posted_payroll_wage(employee, on_date):
+    """أجر آخر مرتب **مرحّل** للموظف: الأساسي المحتسب + بنود الاستحقاق المعلَّمة.
+
+    قرار ٢٠ ديسمبر ٢٠٢٦: وعاء نهاية الخدمة يُقرأ من آخر مرتب فعلي مرحّل لا
+    يُحسب من الصفر — رقم موجود في كشف مرتب حقيقي، والبدل الداخل في الوعاء
+    معلَّم على بنده. يرجع None لو مفيش دورة مرحّلة حتى التاريخ (فيسقط
+    الحساب على الأجر التعاقدي الحالي).
+    """
+    result = (
+        PayrollResult.objects.filter(
+            employee=employee,
+            cycle__company_id=employee.company_id,
+            cycle__status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+            cycle__period_end__lte=on_date,
+        )
+        .select_related("cycle")
+        .order_by("-cycle__period_end", "-id")
+        .first()
+    )
+    if result is None:
+        return None
+    total = Decimal(str(result.basic_salary_snapshot or 0))
+    for line in result.lines.select_related("component"):
+        if line.display_only or line.kind_snapshot != PayrollComponent.Kind.EARNING:
+            continue
+        # سطور نظامية ليست أجرًا: BASIC محسوب في اللقطة، والتسويات رد/خصم ضريبة.
+        if line.code_snapshot in ("BASIC", "TAX-SETTLE", "TAX-SETTLE-CARRY"):
+            continue
+        if not component_in_eos_base(line.component):
+            continue
+        total += Decimal(str(line.amount or 0))
     return money(total)
 
 
 def last_wage_for_eos(employee, on_date):
-    """الأجر الأخير لمكافأة نهاية الخدمة وبدل الإجازة: الأساسي + البدلات الثابتة.
+    """الأجر الأخير لمكافأة نهاية الخدمة وبدل الإجازة: الأساسي + البدلات المستمرة.
 
     الأساسي وحده ليس أجرًا: البدلات المستمرة جزء منه قانونًا، فتجاهلها
-    كان يخفض المكافأة والبدل كلما زاد نصيب البدل من الأجر.
+    كان يخفض المكافأة والبدل كلما زاد نصيب البدل من الأجر. والبدل النسبي
+    (نسبة من الأساسي) مستمر كذلك، فكان استبعاده يخفض الأجر الأخير بنصيبه
+    كله (M-054).
     """
-    return money(salary_for_date(employee, on_date) + fixed_allowances_for_date(employee, on_date))
+    posted = last_posted_payroll_wage(employee, on_date)
+    if posted is not None:
+        return posted
+    return money(salary_for_date(employee, on_date) + continuous_allowances_for_date(employee, on_date))
 
 
-def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> dict:
+def end_of_service_amount(employee, end_date=None, salary=None, reason=None, article_85_basis=None) -> dict:
     """مكافأة نهاية الخدمة حسب دولة الشركة وسبب الانتهاء، على آخر راتب.
 
     السعودية (نظام العمل م84/85): نصف شهر عن كل سنة من أول 5 ثم شهر
@@ -3038,7 +5737,7 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
 
     سجل فقط — لا ترحّل قيدًا ولا تصرف تلقائيًا.
     """
-    end_date = end_date or timezone.localdate()
+    end_date = end_date or clock_today()
     if isinstance(end_date, str):
         end_date = date.fromisoformat(end_date)
     hire = employee.hire_date
@@ -3046,12 +5745,25 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
         hire = date.fromisoformat(hire)
     if end_date < hire:
         raise ValueError("تاريخ نهاية الخدمة يسبق تاريخ التعيين.")
-    years = _service_years(hire, end_date)
+    # سنوات المكافأة = مجموع فترات الخدمة المسجَّلة لا من التعيين إلى اليوم:
+    # الفجوة بين فترتين لا تُدفع عنها مكافأة.
+    years = service_years_total(employee, as_of=end_date)
     country = employee.company.country
     if country == "SA":
         months = _half_then_full_months(years)
         rule = "السعودية م84: نصف شهر لأول 5 سنوات ثم شهر كامل، والكسر تناسبي"
-        if reason == "resignation":
+        if reason == "dismissal_art80":
+            # م80: فصل مشروع لسبب تأديبي موثق — لا مكافأة. كان يُعامل
+            # «إنهاء خدمة» فيأخذ المكافأة كاملة (90,000 بعد 10 سنوات).
+            months = Decimal("0")
+            rule = "السعودية م80: فصل مشروع لسبب تأديبي موثق — لا مكافأة نهاية خدمة"
+        elif reason == "resignation" and article_85_basis:
+            # م85: استقالة بسبب موثق (إخلال صاحب العمل، زواج، وضع، خدمة
+            # عسكرية، حكم قضائي) تُبقي المكافأة كاملة بلا تنقيص.
+            if article_85_basis not in {"employer_breach", "marriage", "childbirth", "military", "court"}:
+                raise ValueError("أساس المادة 85 غير معروف.")
+            rule = "السعودية م85: استقالة بسبب موثق — المكافأة كاملة بلا تنقيص"
+        elif reason == "resignation":
             if years < 2:
                 share = Decimal("0")
             elif years <= 5:
@@ -3090,7 +5802,7 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None) -> 
             # مدة ما بعد التقاعد تبدأ من اليوم التالي لتاريخ بلوغ السن:
             # يوم البلوغ نفسه آخر يوم خدمة قبل التقاعد، فلا يُحسب يومًا
             # كاملًا في المدة التي تُدفع عنها المكافأة.
-            post_retirement_years = _service_years(max(hire, retired_on + timedelta(days=1)), end_date)
+            post_retirement_years = _service_years_since(employee, retired_on + timedelta(days=1), end_date)
             months = _half_then_full_months(post_retirement_years)
             rule = (
                 f"مصر قانون 14/2025 م172: نصف شهر لأول 5 سنوات بعد سن التقاعد "
@@ -3306,7 +6018,7 @@ def decide_recruitment_offer(offer_id, *, accept, employee_code=None, actor=None
     if accept:
         # عرض منتهٍ أو مرشح مرفوض أو وظيفة اتشغلت: القبول كان يفتح تعيينًا
         # على وظيفة مغلقة أو لمرشح انسحب.
-        if offer.expires_on is not None and offer.expires_on < timezone.localdate():
+        if offer.expires_on is not None and offer.expires_on < clock_today():
             raise ValidationError(f"انتهت صلاحية العرض بتاريخ {offer.expires_on}؛ أصدر عرضًا جديدًا.")
         if offer.candidate.status == RecruitmentCandidate.Status.REJECTED:
             raise ValidationError("المرشح مرفوض — لا يُقبل عرضه؛ أعده للمقابلة أولًا.")
@@ -3441,7 +6153,16 @@ def contract_type_matches(company, employee, code, manual):
 
 
 def _resolve_salary_increase_employees(
-    company, *, scope, department, listed, contract_type, excluded_ids=(), branch=None
+    company,
+    *,
+    scope,
+    department,
+    listed,
+    contract_type,
+    excluded_ids=(),
+    branch=None,
+    grade=None,
+    position=None,
 ):
     """موظفو قرار الزيادة: النطاق، ثم نوع العقد، ثم الفرع، ثم الاستبعادات.
 
@@ -3468,9 +6189,172 @@ def _resolve_salary_increase_employees(
             employees = [emp for emp in employees if contract_type_matches(company, emp, code, manual)]
     if branch is not None:
         employees = [emp for emp in employees if emp.branch_id == branch.pk]
+    if grade is not None:
+        # الدرجة من المسمى الوظيفي؛ الموظف بلا مسمى خارج نطاق الدرجة.
+        employees = [emp for emp in employees if emp.position_id and emp.position.grade_id == grade.pk]
+    if position is not None:
+        employees = [emp for emp in employees if emp.position_id == position.pk]
     excluded = set(excluded_ids or ())
     employees = [emp for emp in employees if emp.pk not in excluded]
     return employees
+
+
+def _standalone_allowance_component(decision):
+    """بند العلاوة المستقل: يُعاد استخدام بند بنفس الاسم إن وُجد."""
+    from .models import PayrollComponent
+
+    name = (decision.component_name or "").strip()
+    if not name:
+        raise ValidationError({"component_name": "اكتب اسم البند المستقل قبل التطبيق."})
+    existing = (
+        PayrollComponent.objects.filter(
+            company=decision.company,
+            name_ar=name,
+            kind=PayrollComponent.Kind.EARNING,
+        )
+        .order_by("pk")
+        .first()
+    )
+    if existing:
+        return existing
+    return PayrollComponent.objects.create(
+        company=decision.company,
+        code=f"INC-{decision.pk}",
+        name_ar=name,
+        kind=PayrollComponent.Kind.EARNING,
+        method=PayrollComponent.Method.FIXED,
+        default_value=Decimal("0"),
+        # العلاوة دخل مرتبات خاضع (م ٩ — قانون ٩١/٢٠٠٥: كل المستحقات أيًا
+        # كانت مسمياتها). الإعفاء للمادة (١٣) وحدها وبسند، ولا ينطبق على
+        # علاوة تصرف نقدًا بلا مستندات.
+        affects_taxable_base=True,
+    )
+
+
+def dismiss_disciplinary_line(cycle_id, line_id, actor=None):
+    """إلغاء خصم جزاء من دورة: السطر يُشال والجزاء يفضل في سجله.
+
+    يُسجّل الإلغاء على الجزاء نفسه (dismissed_cycle) فلا يعود السطر في إعادة
+    الاحتساب، ثم تُعاد الدورة تُحتسب في نفس الخطوة ليصحّ الصافي والضريبة
+    بلا خطوة يدوية تانية.
+    """
+    cycle = PayrollCycle.objects.select_for_update(of=("self",)).get(pk=cycle_id)
+    cycle._assert_cycle_open()
+    line = (
+        PayrollResultLine.objects.select_related("result", "disciplinary")
+        .filter(pk=line_id, result__cycle=cycle, disciplinary__isnull=False)
+        .first()
+    )
+    if line is None:
+        raise ValidationError("سطر خصم الجزاء غير موجود في هذه الدورة.")
+    disciplinary = line.disciplinary
+    disciplinary.dismissed_cycle = cycle
+    disciplinary.save(update_fields=("dismissed_cycle",))
+    line.delete()
+    log_action(
+        user=actor,
+        company=cycle.company,
+        action="delete",
+        resource_type="payroll_cycle",
+        object_id=cycle.pk,
+        label=f"دورة {cycle.period_start} — {cycle.period_end}",
+        details={
+            "event": "disciplinary_deduction_dismissed",
+            "disciplinary": disciplinary.pk,
+            "employee": disciplinary.employee_id,
+            "amount": str(disciplinary.deduction_amount),
+        },
+    )
+    return calculate_payroll_cycle(cycle.pk, actor=actor)
+
+
+def _disciplinary_deduction_lines(cycle, employee):
+    """جزاءات «خصم» المستحقة في فترة الدورة ولم تُلغَ ولم تُحتسب بعد.
+
+    الاستحقاق بالتاريخ داخل الفترة، والمنع من التكرار بسطر قائم لنفس الجزاء
+    في نفس الدورة (إعادة الاحتساب تُحدّث النتيجة، فلا يُضاف مرتين).
+    """
+    from .models import EmployeeDisciplinary
+
+    candidates = (
+        EmployeeDisciplinary.objects.filter(
+            employee=employee,
+            action=EmployeeDisciplinary.Action.DEDUCTION,
+            action_date__gte=cycle.period_start,
+            action_date__lte=cycle.period_end,
+            deduction_amount__gt=0,
+        )
+        .exclude(dismissed_cycle=cycle)
+        .order_by("action_date", "pk")
+    )
+    already = set(
+        PayrollResultLine.objects.filter(
+            result__cycle=cycle,
+            result__employee=employee,
+            disciplinary__isnull=False,
+        ).values_list("disciplinary_id", flat=True)
+    )
+    return [(row, money(row.deduction_amount)) for row in candidates if row.pk not in already]
+
+
+def _deduction_rule_lines(cycle, employee):
+    """استقطاعات القواعد اليدوية المستحقة لموظف في دورة: (القاعدة، المبلغ).
+
+    - القواعد النظامية مستثناة: التأمينات والضريبة وقسط السلفة تُحسب في
+      محركها الخاص ولا تُوقف من هذه الشاشة.
+    - القاعدة اليدوية تُطبَّق على من تنطبق عليه محاورها (تأمين · نوع العقد ·
+      إدارة · درجة · مسمى · فرع)، وفارغ المحور = بلا تضييق.
+    - «ساعات × أجر الساعة» لا تُولَّد آليًا: الحضور ليس مصدر خصم تلقائي
+      (قرار أحمد)، فتُترك للمحاسب. و«قسط سلفة» يولّدها محرك السلف.
+    - الاستثناء الفردي يغلب: موظف له إسناد صريح للبند لا تُضاف له القاعدة.
+    """
+    from .models import DeductionRule, EmployeeComponent
+
+    rules = (
+        DeductionRule.objects.filter(
+            company=cycle.company,
+            is_active=True,
+            source=DeductionRule.Source.MANUAL,
+            is_system=False,
+            method__in=(DeductionRule.Method.FIXED, DeductionRule.Method.PERCENT_BASIC),
+        )
+        .select_related("component")
+        .order_by("pk")
+    )
+    produced = []
+    for rule in rules:
+        if rule.insured_only and not employee.is_insured:
+            continue
+        if rule.contract_type and employee.contract_type != rule.contract_type:
+            continue
+        if rule.department_id and employee.department_id != rule.department_id:
+            continue
+        if rule.branch_id and employee.branch_id != rule.branch_id:
+            continue
+        if rule.position_id and employee.position_id != rule.position_id:
+            continue
+        if rule.grade_id and (not employee.position_id or employee.position.grade_id != rule.grade_id):
+            continue
+        explicit = (
+            EmployeeComponent.objects.filter(
+                employee=employee,
+                component=rule.component,
+                is_active=True,
+                effective_from__lte=cycle.period_end,
+            )
+            .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=cycle.period_start))
+            .exists()
+        )
+        if explicit:
+            continue
+        if rule.method == DeductionRule.Method.PERCENT_BASIC:
+            amount = money(Decimal(employee.basic_salary or 0) * Decimal(rule.value or 0) / Decimal("100"))
+        else:
+            amount = money(rule.value or 0)
+        if amount <= 0:
+            continue
+        produced.append((rule, amount))
+    return produced
 
 
 def _increase_new_salary(previous, increase_type, value):
@@ -3493,11 +6377,15 @@ def preview_salary_increase(
     excluded_employees=(),
     contract_type="",
     branch=None,
+    grade=None,
+    position=None,
 ):
     """معاينة أثر قرار الزيادة قبل الاعتماد — بلا أي كتابة في قاعدة البيانات.
 
     نفس موظفي التطبيق ونفس الحساب: الأساس هو الراتب الساري قبل السريان
-    بيوم، والزيادة تُحسب لموظفي نوع العقد المختار فقط.
+    بيوم، والزيادة تُحسب لموظفي نوع العقد المختار فقط. ودرجة/مسمى المعاينة
+    هما نفساهما في التطبيق — كانت المعاينة تتجاهلهما فتعرض موظفين لا
+    يدخلهم القرار.
     """
     decision = SalaryIncreaseDecision(
         company=company,
@@ -3518,6 +6406,8 @@ def preview_salary_increase(
         contract_type=decision.contract_type,
         excluded_ids=[emp.pk for emp in excluded_employees],
         branch=branch,
+        grade=grade,
+        position=position,
     )
     effective = decision.effective_date
     day_before = effective - timedelta(days=1)
@@ -3527,6 +6417,21 @@ def preview_salary_increase(
     total_increase = Decimal("0")
     total_new = Decimal("0")
     for employee in resolved:
+        # المتعارض يدخل جدول المستبعدين وحده: لا صف له في «اللي هياخدوا»
+        # ولا نصيب في إجماليها. كان الصف يُضاف للجدولين فيظهر المستبعد
+        # داخل اللي هياخدوا ويطلع الإجمالي أكبر من عدد الصفوف.
+        if employee.salary_history.filter(effective_date__gte=effective).exists():
+            blockers.append(
+                {
+                    "employee": employee.pk,
+                    "code": employee.code,
+                    "name": employee.full_name_ar,
+                    "message": (
+                        "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ سيُستثنى من هذا التطبيق ولا تُمس رواتبه."
+                    ),
+                }
+            )
+            continue
         previous = money(salary_for_date(employee, day_before))
         new_salary = _increase_new_salary(previous, increase_type, value)
         increase = money(new_salary - previous)
@@ -3539,24 +6444,26 @@ def preview_salary_increase(
                 "code": employee.code,
                 "name": employee.full_name_ar,
                 "contract_type": employee.contract_type,
+                # الدرجة من المسمى الوظيفي، والفرع من بطاقة الموظف — أعمدة
+                # جدول «اللي هياخدوا» في الشاشة.
+                "grade": (
+                    employee.position.grade.name_ar if employee.position_id and employee.position.grade_id else ""
+                ),
+                "position": (employee.position.name_ar if employee.position_id else ""),
+                "branch": (employee.branch.name if employee.branch_id else ""),
                 "previous_salary": str(previous),
                 "increase": str(increase),
                 "new_salary": str(new_salary),
             }
         )
-        if employee.salary_history.filter(effective_date__gte=effective).exists():
-            blockers.append(
-                {
-                    "employee": employee.pk,
-                    "code": employee.code,
-                    "name": employee.full_name_ar,
-                    "message": "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ التطبيق سيرفض حتى يُحل.",
-                }
-            )
     return {
         "contract_type": decision.contract_type,
         "effective_date": effective,
+        # count = صفوف «اللي هياخدوا» وحدها؛ total = كل من دخل النطاق.
         "count": len(rows),
+        "appliable": len(rows),
+        "blocked": len(blockers),
+        "total": len(rows) + len(blockers),
         "rows": rows,
         "totals": {
             "previous": str(money(total_previous)),
@@ -3627,21 +6534,56 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         listed=list(decision.employees.all()),
         contract_type=decision.contract_type,
         excluded_ids=decision.excluded_employees.values_list("pk", flat=True),
-        branch=branch,
+        branch=branch or decision.branch,
+        grade=decision.grade,
+        position=decision.position,
     )
     if not employees:
         raise ValidationError("لا موظفين في نطاق القرار بعد نوع العقد والاستبعادات؛ لم يُطبَّق شيء.")
     effective = decision.effective_date
     day_before = effective - timedelta(days=1)
+    # المتعارض لا يوقف القرار: يُستثنى ويُمضى الباقي (قرار أحمد ٢٤/١٢/٢٠٢٦).
+    # كان التعارض يرمي خطأ فيُرفض القرار كله بموظف واحد، فيضطر المستخدم
+    # لاستثنائه بيده قبل التطبيق — وهو أخطر من العيب نفسه مع ١٠٠ موظف.
+    skipped = []
+    applied = []
     for employee in employees:
         if employee.salary_history.filter(effective_date__gte=effective).exists():
-            raise ValidationError(
-                f"للموظف {employee.code} تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ "
-                "طبّق القرار قبل أي تغيير لاحق، ولا تُطبَّق زيادتان في نفس تاريخ السريان "
-                "(الثانية تُحسب من الراتب الأصلي فتمحو الأولى)."
+            skipped.append(
+                {
+                    "employee": employee,
+                    "code": employee.code,
+                    "name": employee.full_name_ar,
+                    "reason": (
+                        "له تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ "
+                        "لم يُطبَّق عليه حتى لا تُحسب زيادتان في نفس الشهر ولا تمحو زيادةٌ تغييرًا أحدث."
+                    ),
+                }
             )
+            continue
         previous = money(salary_for_date(employee, day_before))
         new_salary = _increase_new_salary(previous, decision.increase_type, decision.value)
+        if decision.apply_mode == SalaryIncreaseDecision.ApplyMode.STANDALONE:
+            # بند مستقل: الزيادة تُسند كبند باسمه ولا تلمس الأساسي، فلا تتأثر
+            # بها نسبة من الأساسي ولا نهاية الخدمة (قرار أحمد).
+            component = _standalone_allowance_component(decision)
+            EmployeeComponent.objects.create(
+                employee=employee,
+                component=component,
+                value=money(new_salary - previous),
+                effective_from=effective,
+                is_active=True,
+            )
+            SalaryIncreaseLine.objects.create(
+                decision=decision,
+                employee=employee,
+                contract_type=employee.contract_type,
+                previous_salary=previous,
+                new_salary=new_salary,
+                history=None,
+            )
+            applied.append(employee)
+            continue
         history = EmployeeSalaryHistory.objects.create(
             employee=employee,
             effective_date=effective,
@@ -3656,7 +6598,7 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         # (الاحتساب يقرأ التاريخية)، وبطاقة الموظف وأجر التأمين يبقيان على
         # الراتب الساري اليوم. كانا يُرفعان فورًا فتُحسب تأمينات وضريبة
         # الشهر الحالي — وأجر التأمين في شهر المراجعة — من زيادة لم تسرِ.
-        if effective <= timezone.localdate():
+        if effective <= clock_today():
             employee.basic_salary = new_salary
             employee.save(update_fields=("basic_salary", "updated_at"))
             sync_insurance_wage_with_basic(employee, new_basic=new_salary, effective_date=effective)
@@ -3668,6 +6610,26 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             new_salary=new_salary,
             history=history,
         )
+        applied.append(employee)
+    # كل الموظفين متعارضين: هنا فقط يُرفض القرار كله برسالة واضحة (قرار
+    # أحمد). غير ذلك يُمضى الباقي ويُستثنى المتعارض بالاسم والسبب.
+    if not applied:
+        names = "، ".join(f"{item['code']} {item['name']}" for item in skipped)
+        raise ValidationError(
+            f"كل موظفي القرار ({len(skipped)}) لهم تغيير راتب بسريان لاحق أو مساوٍ لشهر القرار؛ لم يُطبَّق شيء: {names}"
+        )
+    SalaryIncreaseSkip.objects.bulk_create(
+        [
+            SalaryIncreaseSkip(
+                decision=decision,
+                employee=item["employee"],
+                code=item["code"],
+                name=item["name"],
+                reason=item["reason"],
+            )
+            for item in skipped
+        ]
+    )
     decision.status = SalaryIncreaseDecision.Status.APPLIED
     decision.applied_by = actor
     decision.applied_at = timezone.now()
@@ -3679,9 +6641,227 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         resource_type="salary_increase_decision",
         object_id=decision.pk,
         label=decision.title,
-        details={"employees": len(employees), "contract_type": decision.contract_type},
+        details={
+            "employees": len(applied),
+            "contract_type": decision.contract_type,
+            "skipped": len(skipped),
+            "skipped_names": [f"{item['code']} {item['name']}" for item in skipped],
+        },
     )
     return decision
+
+
+# --- صرف وعكس كشف بند منفصل ------------------------------------------------
+
+
+@transaction.atomic
+def pay_component_application(
+    application_id,
+    *,
+    treasury_account=None,
+    actor=None,
+    payment_date=None,
+    branch=None,
+    confirm_tax_correction=False,
+):
+    """صرف كشف بند منفصل من الخزينة/البنك: الخزينة تدفع الصافي، والضريبة على 2110.
+
+    «كشف منفصل» طريقة دفع لا إعفاء: الضريبة حُسبت وقت التطبيق بنفس محرك
+    الدورة (فرق سنوي على وعاء الشهر). هنا تُرحَّل: مدين مصروف البند /
+    دائن ضريبة كسب العمل المستحقة 2110 بمبلغ الضريبة، والخزينة تدفع
+    الصافي فقط — فإجمالي المصروف على حساب البند = الضريبة + الصافي.
+
+    حركة الخزينة تمر على `post_treasury_transaction` نفسها، فكل قواعد
+    الخزينة (العملة، منع التاريخ المستقبلي، الفرع، منع الرصيد السالب)
+    تُطبَّق كما هي، ولا مسار مخصص يتجاوزها.
+    """
+    from accounting.services import post_journal
+    from treasury.services import post_treasury_transaction
+
+    application = (
+        ComponentApplication.objects.select_for_update(of=("self",))
+        .select_related("company", "component")
+        .get(pk=application_id)
+    )
+    if application.payout_mode != "separate":
+        raise ValidationError("هذا البند يُصرف مع دورة المرتبات، لا بكشف منفصل.")
+    if application.status == "paid":
+        raise ValidationError("الكشف مصروف من قبل؛ اعكس الصرف أولًا لإعادة صرفه.")
+    if application.applied_count <= 0 or application.total_amount <= 0:
+        raise ValidationError("الكشف بلا مبالغ — لا شيء يُصرف.")
+    component = application.component
+    if component.expense_account_id is None:
+        raise ValidationError(
+            {"component": f"البند «{component.name_ar}» بلا حساب مصروف؛ اربطه من شاشة تعريف البنود قبل الصرف."}
+        )
+    if treasury_account is None:
+        raise ValidationError({"treasury_account": "اختر حساب الخزينة أو البنك للصرف."})
+    if treasury_account.company_id != application.company_id or not treasury_account.is_active:
+        raise ValidationError({"treasury_account": "حساب الخزينة غير نشط أو لا يتبع الشركة."})
+    # الصافي هو ما يخرج من الخزينة؛ الضريبة المستقطعة تبقى التزامًا على 2110.
+    # `net_amount or total_amount` كان يبدّل صافيًا صفرًا محفوظًا بالإجمالي
+    # فيتحول لدفع نقدي كامل ويعدّي حارس «صافي صفر». والضريبة تُعاد على
+    # الوعاء التراكمي حتى تاريخ الصرف قبل أي ترحيل.
+    stored_tax = money(application.tax_amount or Decimal("0"))
+    stored_net = money(application.net_amount)
+    rows, tax_amount, net_amount = _sheet_tax_on_cumulative(application, payment_date)
+    tax_correction = None
+    if tax_amount != stored_tax and application.status != "paid":
+        tax_correction = {
+            "from_tax": str(stored_tax),
+            "to_tax": str(tax_amount),
+            "from_net": str(stored_net),
+            "to_net": str(net_amount),
+        }
+        # شبكة أمان أخيرة: الرقم اللي المستخدم شافه جه من تحديث الشاشة، فلو
+        # اختلف هنا (كشف تاني اتصرف في نفس اللحظة) لا يمضي الصرف بصمت ولا
+        # يتوقف بلا مخرج — يرفض مرة واحدة بالرقمين، والتأكيد يمضي.
+        if not confirm_tax_correction:
+            from .exceptions import SheetTaxChangedConfirmationRequired
+
+            raise SheetTaxChangedConfirmationRequired(
+                (
+                    f"ضريبة الكشف اتغيرت من {stored_tax} لـ{tax_amount} بعد ما شفته — "
+                    f"الصافي بقى {net_amount} بدل {stored_net}. تأكيد الصرف بالرقم الجديد؟"
+                ),
+                warnings=[
+                    {
+                        "reason": "sheet_tax_changed",
+                        "message": (
+                            f"الضريبة على الوعاء التراكمي حتى تاريخ الصرف: {tax_amount} "
+                            f"بدل {stored_tax}، والصافي {net_amount} بدل {stored_net}."
+                        ),
+                        "from_tax": str(stored_tax),
+                        "to_tax": str(tax_amount),
+                        "from_net": str(stored_net),
+                        "to_net": str(net_amount),
+                    }
+                ],
+            )
+        application.rows = rows
+        application.tax_amount = tax_amount
+        application.net_amount = net_amount
+        application.save(update_fields=("rows", "tax_amount", "net_amount"))
+    if net_amount <= 0:
+        raise ValidationError("صافي الكشف صفر — راجع مبالغ التطبيق قبل الصرف.")
+    transaction = post_treasury_transaction(
+        company=application.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=net_amount,
+        transaction_date=payment_date or clock_today(),
+        description=f"صرف كشف {component.name_ar} — {application.period_label}",
+        counterpart_account=component.expense_account,
+        created_by=actor,
+        branch=branch or treasury_account.branch,
+    )
+    tax_journal = None
+    if tax_amount > 0:
+        accounts = _payroll_accounts(application.company)
+        tax_journal = post_journal(
+            company=application.company,
+            entry_date=payment_date or clock_today(),
+            description=f"ضريبة كشف {component.name_ar} — {application.period_label}",
+            lines=[
+                {"account": component.expense_account, "debit": tax_amount, "credit": Decimal("0")},
+                {"account": accounts["tax_payable"], "debit": Decimal("0"), "credit": tax_amount},
+            ],
+            # نفس وسم قيود المرتبات: تقرير الضريبة يطابق حركة 2110 من هذه القيود.
+            source_type="payroll",
+            source_id=str(application.pk),
+            created_by=actor,
+            branch=branch or treasury_account.branch,
+        )
+    application.payment_transaction = transaction
+    application.payment_reversal_transaction = None
+    application.tax_journal = tax_journal
+    application.status = "paid"
+    application.paid_at = timezone.now()
+    application.save(
+        update_fields=(
+            "payment_transaction",
+            "payment_reversal_transaction",
+            "tax_journal",
+            "status",
+            "paid_at",
+        )
+    )
+    log_action(
+        user=actor,
+        company=application.company,
+        action="update",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{component.name_ar} — {application.period_label}",
+        details={
+            "event": "component_sheet_paid",
+            "amount": str(application.total_amount),
+            "tax": str(tax_amount),
+            "net": str(net_amount),
+            "tax_correction": tax_correction,
+            "treasury_account": treasury_account.pk,
+            "treasury_transaction": transaction.pk,
+            "tax_journal": tax_journal.pk if tax_journal is not None else None,
+        },
+    )
+    return application
+
+
+@transaction.atomic
+def cancel_component_application_payment(application_id, *, actor=None, confirm_negative_treasury=None, branch=None):
+    """عكس صرف كشف منفصل: حركة الخزينة وقيد الضريبة يُعكسان ويُرجع الكشف «بانتظار الصرف».
+
+    بلا هذا المسار كان أول صرف غلط يقفل الشغل: لا سبيل لإرجاع النقد وإعادة
+    الكشف. الحركة تُعكس من مستندها (`from_document=True`) كما يفعل باقي
+    المستندات، فلا تُعكس مرتين.
+    """
+    from accounting.services import reverse_journal
+    from treasury.services import reverse_treasury_transaction
+
+    application = (
+        ComponentApplication.objects.select_for_update(of=("self",))
+        .select_related("company", "component", "payment_transaction", "tax_journal")
+        .get(pk=application_id)
+    )
+    if application.status != "paid":
+        raise ValidationError("الكشف ليس مصروفًا؛ لا شيء يُعكس.")
+    transaction = application.payment_transaction
+    if transaction is not None:
+        reversal = reverse_treasury_transaction(
+            transaction,
+            created_by=actor,
+            confirm_negative_treasury=confirm_negative_treasury,
+            from_document=True,
+        )
+        application.payment_reversal_transaction = reversal
+    # قيد الضريبة يُعكس هو الآخر: إرجاع الكشف «بانتظار الصرف» يعني إرجاع
+    # الالتزام على 2110 كما كان، وإلا بقي التزام ضريبة على كشف غير مصروف.
+    tax_reversal = None
+    if application.tax_journal_id and application.tax_journal.status == "POSTED":
+        tax_reversal = reverse_journal(
+            application.tax_journal,
+            created_by=actor,
+            confirm_negative_treasury=confirm_negative_treasury,
+            _document_reversal=True,
+        )
+    application.status = "applied"
+    application.paid_at = None
+    application.save(update_fields=("payment_reversal_transaction", "status", "paid_at"))
+    log_action(
+        user=actor,
+        company=application.company,
+        action="reverse",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{application.component.name_ar} — {application.period_label}",
+        details={
+            "event": "component_sheet_payment_reversed",
+            "amount": str(application.total_amount),
+            "tax_reversal": tax_reversal.pk if tax_reversal is not None else None,
+            "treasury_transaction": transaction.pk if transaction is not None else None,
+        },
+    )
+    return application
 
 
 # --- 7) تسوية نهاية الخدمة المسجلة ------------------------------------------
@@ -3766,6 +6946,437 @@ def cancel_loan_disbursement(loan, *, actor=None, confirm_negative_treasury=None
     return loan
 
 
+def _first_of_next_month(on_date):
+    if on_date.month == 12:
+        return date(on_date.year + 1, 1, 1)
+    return date(on_date.year, on_date.month + 1, 1)
+
+
+@transaction.atomic
+def change_installment_amount(loan, *, new_amount, effective_from=None, reason=None, actor=None):
+    """تعديل قيمة القسط الشهري — يسري من الشهر التالي لا بأثر رجعي.
+
+    الأقساط التي مضت تبقى كما حُسبت، والباقي (الرصيد المستحق كله) يُوزَّع
+    على الأقساط غير المسددة من تاريخ السريان بقيمته الجديدة، وآخر قسط
+    يأخذ الباقي بالضبط فلا ينزل قسط أكبر من الرصيد.
+    """
+    loan = _locked_loan(loan)
+    if loan.status == EmployeeLoan.Status.CANCELLED:
+        raise ValidationError("هذه السلفة ملغاة؛ لا يُعدَّل قسطها.")
+    if loan.status == EmployeeLoan.Status.SETTLED or money(loan.outstanding_balance) <= 0:
+        raise ValidationError("هذه السلفة مسددة بالكامل؛ لا أقساط تُعدَّل.")
+    if loan.disbursement_transaction_id is None:
+        raise ValidationError("هذه السلفة لم تُصرف بعد؛ لا أقساط بعد.")
+    new_amount = money(new_amount)
+    if new_amount <= 0:
+        raise ValidationError("قيمة القسط الجديدة يجب أن تكون أكبر من صفر.")
+    first_next = _first_of_next_month(clock_today())
+    if effective_from in (None, ""):
+        effective_from = first_next
+    else:
+        effective_from = _loan_date(effective_from, "تاريخ سريان التعديل")
+        if effective_from < first_next:
+            raise ValidationError(f"التعديل يسري من الشهر التالي ({first_next}) لا بأثر رجعي؛ لا يُعاد حساب أقساط مضت.")
+    unpaid = list(
+        loan.installments.select_for_update()
+        .filter(status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL))
+        .filter(due_date__gte=effective_from)
+        .order_by("due_date", "id")
+    )
+    if not unpaid:
+        raise ValidationError(
+            f"لا أقساط غير مسددة تستحق من {effective_from}؛ لا شيء يُعاد جدولته. سدّد السلفة مباشرة بدل تعديل القسط."
+        )
+    remaining = money(sum((money(item.effective_amount - item.paid_amount) for item in unpaid), Decimal("0")))
+    if remaining <= 0:
+        raise ValidationError("لا رصيد متبقٍ على الأقساط القادمة.")
+    if money(new_amount * (len(unpaid) - 1)) >= remaining:
+        raise ValidationError(
+            f"قيمة القسط الجديدة ({new_amount}) تُنهي السلفة قبل آخر قسط — الرصيد الباقي على {len(unpaid)} قسطًا {remaining}. "
+            "اخفض القسط أو سدّد الباقي بسداد مباشر."
+        )
+    changes = []
+    for index, installment in enumerate(unpaid):
+        target = remaining - money(new_amount * (len(unpaid) - 1)) if index == len(unpaid) - 1 else new_amount
+        if money(installment.amount) != target:
+            changes.append({"installment": installment.pk, "from": str(installment.amount), "to": str(target)})
+            installment.amount = target
+            # تعديل الجدول يلغي استثناء دورة قديم على نفس القسط.
+            installment.override_amount = None
+            installment.override_reason = ""
+            installment.override_by = None
+            installment.override_at = None
+            installment.save(
+                update_fields=("amount", "override_amount", "override_reason", "override_by", "override_at")
+            )
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="update",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"تعديل قسط سلفة {loan.reference}",
+        details={
+            "event": "loan_installment_amount_changed",
+            "new_amount": str(new_amount),
+            "effective_from": str(effective_from),
+            "reason": (reason or "").strip(),
+            "remaining_balance": str(remaining),
+            "changes": changes,
+        },
+    )
+    return loan
+
+
+@transaction.atomic
+def set_installment_override(loan, *, installment, amount, reason=None, actor=None):
+    """تعديل قسط **دورة واحدة** فقط («هدفع الشهر دا كذا»).
+
+    لا يغيّر جدول السلفة: القسط المستهدف يأخذ المبلغ لهذه الدورة وحدها،
+    والرصيد ينقص بالمدفوع فعلًا والباقي يبقى على الأقساط التالية. السقف هو
+    الرصيد الباقي — أي مبلغ أكبر يُرفض ويُعرض الباقي، فلا رصيد سالب ولا
+    مبلغ زيادة يُرحَّل.
+    """
+    loan = _locked_loan(loan)
+    if loan.status == EmployeeLoan.Status.CANCELLED:
+        raise ValidationError("هذه السلفة ملغاة؛ لا يُعدَّل قسطها.")
+    if loan.status == EmployeeLoan.Status.SETTLED or money(loan.outstanding_balance) <= 0:
+        raise ValidationError("هذه السلفة مسددة بالكامل؛ لا أقساط تُعدَّل.")
+    target = loan.installments.select_for_update().filter(pk=getattr(installment, "pk", installment)).first()
+    if target is None:
+        raise ValidationError("القسط غير موجود على هذه السلفة.")
+    if target.status == LoanInstallment.Status.PAID:
+        raise ValidationError("هذا القسط مسدد بالفعل؛ لا يُعدَّل.")
+    if target.status == LoanInstallment.Status.CANCELLED:
+        raise ValidationError("هذا القسط ملغى.")
+    amount = money(amount)
+    if amount <= 0:
+        raise ValidationError("مبلغ القسط لهذه الدورة يجب أن يكون أكبر من صفر.")
+    outstanding = money(loan.outstanding_balance)
+    if amount > outstanding:
+        raise ValidationError(
+            f"مبلغ القسط ({amount}) أكبر من الرصيد الباقي من السلفة ({outstanding}). أدخل مبلغًا لا يزيد عن الباقي."
+        )
+    previous = target.override_amount
+    target.override_amount = amount
+    target.override_reason = (reason or "").strip()[:255]
+    target.override_by = actor
+    target.override_at = timezone.now()
+    target.save(update_fields=("override_amount", "override_reason", "override_by", "override_at"))
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="update",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"تعديل قسط دورة واحدة — سلفة {loan.reference}",
+        details={
+            "event": "loan_installment_override",
+            "installment": target.pk,
+            "due_date": str(target.due_date),
+            "schedule_amount": str(target.amount),
+            "previous_override": str(previous) if previous is not None else None,
+            "override_amount": str(amount),
+            "remaining_balance": str(outstanding),
+            "reason": target.override_reason,
+        },
+    )
+    return target
+
+
+def _locked_loan(loan):
+    # of=("self",): القفل على صف السلفة وحده — select_for_update مع
+    # select_related على علاقة قابلة للفراغ (الموظف/الشركة) يرفضه
+    # PostgreSQL: «FOR UPDATE cannot be applied to the nullable side of an
+    # outer join».
+    return EmployeeLoan.objects.select_for_update(of=("self",)).select_related("company", "employee").get(pk=loan.pk)
+
+
+def _loan_date(value, label):
+    if value in (None, ""):
+        return clock_today()
+    if isinstance(value, str):
+        try:
+            value = date.fromisoformat(value)
+        except ValueError:
+            raise ValidationError(f"{label} غير صحيح.") from None
+    elif hasattr(value, "date") and not isinstance(value, date):
+        value = value.date()
+    if value > clock_today():
+        raise ValidationError(f"{label} ({value}) في المستقبل — لا يُسجَّل حدث لم يقع بعد.")
+    return value
+
+
+@transaction.atomic
+def freeze_loan(loan, *, reason=None, frozen_at=None, actor=None):
+    """تجميد خصم السلفة من المرتب.
+
+    السلفة تبقى نشطة ورصيدها قائمًا في الدفتر (1150) — المجمَّد هو
+    **الخصم من المرتب** وحده: الموظف قد يكون سدّدها خارج المرتب، فلا
+    يصح أن يظل المرتب يخصم قسطًا منها.
+    """
+    loan = _locked_loan(loan)
+    if loan.status == EmployeeLoan.Status.CANCELLED:
+        raise ValidationError("هذه السلفة ملغاة؛ لا تُجمَّد.")
+    if loan.status == EmployeeLoan.Status.SETTLED or money(loan.outstanding_balance) <= 0:
+        raise ValidationError("هذه السلفة مسددة بالكامل؛ لا شيء يُجمَّد.")
+    if loan.is_frozen:
+        raise ValidationError("هذه السلفة مجمّدة بالفعل.")
+    if loan.disbursement_transaction_id is None:
+        raise ValidationError("هذه السلفة لم تُصرف بعد؛ لا خصم من المرتب حتى تُصرف.")
+    frozen_at = _loan_date(frozen_at, "تاريخ التجميد")
+    loan.is_frozen = True
+    loan.frozen_at = frozen_at
+    loan.frozen_reason = (reason or "").strip()[:255]
+    loan.unfrozen_at = None
+    loan.save(update_fields=("is_frozen", "frozen_at", "frozen_reason", "unfrozen_at"))
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="update",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"تجميد خصم سلفة {loan.reference}",
+        details={
+            "event": "loan_frozen",
+            "frozen_at": str(frozen_at),
+            "reason": loan.frozen_reason,
+            "outstanding_balance": str(loan.outstanding_balance),
+        },
+    )
+    return loan
+
+
+@transaction.atomic
+def unfreeze_loan(loan, *, unfrozen_at=None, actor=None):
+    """فك تجميد الخصم: يعود من الشهر التالي بلا أثر رجعي.
+
+    أقساط فترة التجميد لم تُخصم، ولو رجعت الخصم في نفس شهر فك التجميد
+    لخصم المرتب أقساط شهور مضت كلها مرة واحدة (رجعي فعليًا). لذلك
+    تُعاد جدولة الأقساط غير المسددة: قسط واحد كل شهر يبدأ من أول الشهر
+    التالي، ولا يُقدَّم قسط عن تاريخه الأصلي — فيبقى المبلغ والعدد كما
+    هما ويمتد الجدول بقدر فترة التجميد.
+    """
+    loan = _locked_loan(loan)
+    if not loan.is_frozen:
+        raise ValidationError("هذه السلفة غير مجمّدة.")
+    unfrozen_at = _loan_date(unfrozen_at, "تاريخ فك التجميد")
+    if loan.frozen_at is not None and unfrozen_at < loan.frozen_at:
+        raise ValidationError(f"تاريخ فك التجميد ({unfrozen_at}) يسبق تاريخ التجميد ({loan.frozen_at}).")
+    resume_from = date(
+        unfrozen_at.year + (1 if unfrozen_at.month == 12 else 0),
+        1 if unfrozen_at.month == 12 else unfrozen_at.month + 1,
+        1,
+    )
+    rescheduled = []
+    installments = list(
+        loan.installments.select_for_update()
+        .filter(status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL))
+        .order_by("due_date", "id")
+    )
+    for index, installment in enumerate(installments):
+        target = _add_months_clamped(resume_from, index)
+        if target > installment.due_date:
+            rescheduled.append({"installment": installment.pk, "from": str(installment.due_date), "to": str(target)})
+            installment.due_date = target
+            installment.save(update_fields=("due_date",))
+    loan.is_frozen = False
+    loan.unfrozen_at = unfrozen_at
+    loan.save(update_fields=("is_frozen", "unfrozen_at"))
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="update",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"فك تجميد خصم سلفة {loan.reference}",
+        details={
+            "event": "loan_unfrozen",
+            "unfrozen_at": str(unfrozen_at),
+            "resume_from": str(resume_from),
+            "rescheduled": rescheduled,
+        },
+    )
+    return loan
+
+
+@transaction.atomic
+def record_loan_repayment(
+    loan,
+    *,
+    treasury_account,
+    amount,
+    payment_date=None,
+    notes=None,
+    actor=None,
+    branch=None,
+    confirm_negative_treasury=None,
+):
+    """سداد مباشر لسلفة من الخزينة/البنك خارج المرتب.
+
+    قبض يقفل جزءًا من رصيد السلفة (1150) لا إيرادًا: مدين الخزينة /
+    دائن حساب السلفة. يُوزَّع على الأقساط الأقدم فالأحدث، ويغلق السلفة
+    عند صفر الرصيد فلا يخصمها المرتب بعد ذلك.
+    """
+    loan = _locked_loan(loan)
+    if loan.status == EmployeeLoan.Status.CANCELLED:
+        raise ValidationError("هذه السلفة ملغاة؛ لا يُسجَّل لها سداد.")
+    if loan.disbursement_transaction_id is None:
+        raise ValidationError("هذه السلفة لم تُصرف بعد؛ لا رصيد يُسدَّد.")
+    outstanding = money(loan.outstanding_balance)
+    if outstanding <= 0:
+        raise ValidationError("هذه السلفة مسددة بالكامل.")
+    amount = money(amount)
+    if amount <= 0:
+        raise ValidationError("مبلغ السداد يجب أن يكون أكبر من صفر.")
+    if amount > outstanding:
+        raise ValidationError(
+            f"مبلغ السداد ({amount}) أكبر من الرصيد المستحق ({outstanding})؛ سجّل السداد بالرصيد المتبقي فقط."
+        )
+    payment_date = _loan_date(payment_date, "تاريخ السداد")
+    if payment_date < loan.issue_date:
+        raise ValidationError("تاريخ السداد يسبق تاريخ إصدار السلفة.")
+    _assert_branch_scope(branch, employee=loan.employee, treasury_account=treasury_account)
+    accounts = _payroll_accounts(loan.company)
+    receivable = loan.receivable_account or accounts["loan_receivable"]
+    txn = post_treasury_transaction(
+        company=loan.company,
+        treasury_account=treasury_account,
+        kind=TreasuryTransaction.Kind.RECEIPT,
+        amount=amount,
+        transaction_date=payment_date,
+        description=f"سداد سلفة {loan.reference} — {loan.employee.full_name_ar}",
+        counterpart_account=receivable,
+        created_by=actor,
+        confirm_negative_treasury=confirm_negative_treasury,
+        branch=loan.employee.branch_id and loan.employee.branch or treasury_account.branch,
+    )
+    remaining = amount
+    allocation = []
+    for installment in (
+        loan.installments.select_for_update()
+        .filter(status__in=(LoanInstallment.Status.DUE, LoanInstallment.Status.PARTIAL))
+        .order_by("due_date", "id")
+    ):
+        if remaining <= 0:
+            break
+        left = money(installment.effective_amount - installment.paid_amount)
+        if left <= 0:
+            continue
+        take = min(left, remaining)
+        installment.paid_amount = money(installment.paid_amount + take)
+        if installment.paid_amount >= installment.effective_amount:
+            installment.status = LoanInstallment.Status.PAID
+            installment.paid_date = payment_date
+        else:
+            installment.status = LoanInstallment.Status.PARTIAL
+        installment.save(update_fields=("paid_amount", "status", "paid_date"))
+        allocation.append({"installment_id": installment.pk, "amount": str(take)})
+        remaining = money(remaining - take)
+    repayment = LoanRepayment.objects.create(
+        loan=loan,
+        amount=amount,
+        payment_date=payment_date,
+        treasury_transaction=txn,
+        notes=(notes or "").strip()[:255],
+        allocation=allocation,
+        created_by=actor,
+    )
+    loan.outstanding_balance = money(max(Decimal("0"), outstanding - amount))
+    if loan.outstanding_balance == 0:
+        loan.status = EmployeeLoan.Status.SETTLED
+    loan.save(update_fields=("outstanding_balance", "status"))
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="update",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"سداد سلفة {loan.reference}",
+        details={
+            "event": "loan_repaid",
+            "amount": str(amount),
+            "payment_date": str(payment_date),
+            "treasury_transaction": txn.pk,
+            "outstanding_balance": str(loan.outstanding_balance),
+            "status": loan.status,
+            "allocation": allocation,
+        },
+    )
+    return repayment
+
+
+@transaction.atomic
+def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=None):
+    """عكس سداد مباشر: الحركة والقيد والأقساط والرصيد معًا."""
+    from treasury.services import reverse_treasury_transaction
+
+    repayment = (
+        LoanRepayment.objects.select_for_update(of=("self",))
+        .select_related("loan", "treasury_transaction")
+        .get(pk=repayment.pk)
+    )
+    if repayment.reversed_at is not None:
+        raise ValidationError("هذا السداد معكوس بالفعل.")
+    loan = _locked_loan(repayment.loan)
+    txn = repayment.treasury_transaction
+    reversal = None
+    if txn is not None and txn.journal_entry_id is not None:
+        entry = txn.journal_entry
+        already_reversed = (
+            entry.status != JournalEntry.Status.POSTED
+            or JournalEntry.objects.filter(
+                company=loan.company, source_type="treasury_reversal", source_id=str(txn.pk)
+            ).exists()
+        )
+        if not already_reversed:
+            reversal = reverse_treasury_transaction(
+                txn,
+                created_by=actor,
+                confirm_negative_treasury=confirm_negative_treasury,
+                from_document=True,
+            )
+    for item in repayment.allocation or []:
+        installment = loan.installments.select_for_update().filter(pk=item.get("installment_id")).first()
+        if installment is None:
+            continue
+        installment.paid_amount = money(
+            max(Decimal("0"), installment.paid_amount - Decimal(str(item.get("amount") or 0)))
+        )
+        if installment.paid_amount >= installment.effective_amount:
+            installment.status = LoanInstallment.Status.PAID
+        elif installment.paid_amount == 0:
+            installment.status = LoanInstallment.Status.DUE
+            installment.paid_date = None
+        else:
+            installment.status = LoanInstallment.Status.PARTIAL
+            installment.paid_date = None
+        installment.save(update_fields=("paid_amount", "status", "paid_date"))
+    loan.outstanding_balance = money(loan.outstanding_balance + repayment.amount)
+    if loan.status == EmployeeLoan.Status.SETTLED and loan.outstanding_balance > 0:
+        loan.status = EmployeeLoan.Status.ACTIVE
+    loan.save(update_fields=("outstanding_balance", "status"))
+    repayment.reversed_at = timezone.now()
+    repayment.reversal_transaction = reversal
+    repayment.save(update_fields=("reversed_at", "reversal_transaction"))
+    log_action(
+        user=actor,
+        company=loan.company,
+        action="reverse",
+        resource_type="employee_loan",
+        object_id=loan.pk,
+        label=f"عكس سداد سلفة {loan.reference}",
+        details={
+            "event": "loan_repayment_reversed",
+            "repayment": repayment.pk,
+            "amount": str(repayment.amount),
+            "treasury_transaction": txn.pk if txn is not None else None,
+            "outstanding_balance": str(loan.outstanding_balance),
+        },
+    )
+    return repayment
+
+
 def _posted_unpaid_loan_cycle(employee):
     """أول دورة مرتبات مرحّلة ولم تُصرف فيها خصم قسط سلفة للموظف — أو None.
 
@@ -3804,32 +7415,229 @@ def _assert_no_posted_unpaid_loan(employee):
 _EOS_UNSET = object()
 
 
-def assert_no_pending_payroll_loan_deduction(employee):
-    """HR-03: قسط سلفة مرحّل في دورة غير مصروفة.
+def has_pending_payroll_loan_deduction(employee):
+    """HR-03: قسط سلفة مرحّل في دورة غير مصروفة — الفحص بلا رفع.
 
     ترحيل الدورة يقيّد الأقساط في حساب السلفة قبل الصرف، فلا تُصفّى مرة
     ثانية في نهاية الخدمة: التصفية المزدوجة تُخرج 1150 دائنًا وتترك الدورة
     غير قابلة للصرف (القسط صار «مدفوعًا» في نظر مسار الصرف)."""
-    pending = PayrollCycle.objects.filter(
+    return PayrollCycle.objects.filter(
         company=employee.company,
         status=PayrollCycle.Status.POSTED,
         results__employee=employee,
         results__lines__code_snapshot__startswith="LOAN-",
     ).exists()
-    if pending:
+
+
+def assert_no_pending_payroll_loan_deduction(employee):
+    """نفس فحص has_pending_payroll_loan_deduction، لكنه يمنع الإنشاء."""
+    if has_pending_payroll_loan_deduction(employee):
         raise ValidationError(
             "للموظف قسط سلفة في دورة مرتبات مرحّلة غير مصروفة؛ اصرف الدورة أو اعكس ترحيلها قبل تسوية نهاية الخدمة."
         )
 
 
-def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_days=None):
+# مخصص الإجازات: حسابان **مربوطان** في إعدادات المحاسبة — لا يُنشئهما
+# البرنامج ولا يفترض كودهما (قاعدة المالك: الحسابات تأتي من الربط، والنظام
+# لا يكتب في شجرة الشركة). غياب الربط يوقف الترحيل برسالة تسمّي الحساب
+# الناقص وطريق إصلاحه.
+# الفصل بالحساب لا بالوسم النصي: تقرير يقرأ «مصروفات مستحقة» كسطر واحد كان
+# يُظهر المخصص جوّه المستحقات بلا تمييز، وأي قيد يدوي فيه الوسم كان يُلوّث
+# رصيد المخصص. الوسم باقٍ في البيان لربط السطر بالموظف (المخصص يُقاس لكل
+# موظف على حدة).
+LEAVE_PROVISION_ACCOUNT_KEY = "leave_provision_account"
+LEAVE_PROVISION_EXPENSE_ACCOUNT_KEY = "leave_provision_expense_account"
+
+
+def optional_leave_provision_accounts(company):
+    """حسابا المخصص إن كانا مربوطين، أو (None, None) بلا خطأ.
+
+    مسار نهاية الخدمة لا يجب أن يسقط لأن المخصص غير مربوط: شركة بلا ربط
+    لا مخصص مرحّل لها أصلًا (الترحيل نفسه يرفض بلا ربط)، فبدل الإجازة
+    يُحمَّل على مصروف المرتبات مباشرة.
+    """
+    from accounting.services import accounting_settings
+
+    if accounting_settings(company).leave_provision_account_id is None:
+        return None, None
+    return leave_provision_accounts(company)
+
+
+def leave_provision_accounts(company):
+    """حسابا مخصص الإجازات المربوطان — خطأ يسمّي الناقص إن لم يُربطا."""
+    from accounting.services import linked_account
+
+    return (
+        linked_account(company, LEAVE_PROVISION_ACCOUNT_KEY),
+        linked_account(company, LEAVE_PROVISION_EXPENSE_ACCOUNT_KEY),
+    )
+
+
+def leave_provision_target(employee, as_of=None):
+    """قيمة الإجازات السنوية المتراكمة غير المستخدمة حتى تاريخ، بالمال.
+
+    الاستحقاق المتراكم × أجر اليوم (الأجر الساري ÷ 30) — نفس أساس بدل
+    الإجازة في تسوية نهاية الخدمة، فلا يفترق المخصص عن المدفوع فعلًا.
+    """
+    as_of = as_of or clock_today()
+    days = Decimal(str(accumulated_annual_leave(employee, end_date=as_of) or 0))
+    # فلاج القص على السياسة: ما يُدفع فعلًا في التسوية هو المتاح بعد سقف
+    # الترحيل، لا الاستحقاق الكامل. المخصص الذي يتجاهله يُظهر التزامًا
+    # أكبر من المدفوع (فرق دائم على 2125 لا يُغلق).
+    policy = leave_policy_for(employee.company, on_date=as_of)
+    if getattr(policy, "cap_applies_to_settlement", False) and days > 0:
+        available = Decimal(str(leave_balance(employee, as_of.year)["balances"]["annual"]["remaining"]))
+        days = min(days, max(available, Decimal("0")))
+    if days <= 0:
+        return money(Decimal("0"))
+    salary = Decimal(str(last_wage_for_eos(employee, as_of) or 0))
+    return money(salary / Decimal("30") * days)
+
+
+def employee_leave_provision(employee):
+    """رصيد مخصص الإجازات المرحَّل على الموظف (دائن الحساب − مدينه).
+
+    قراءة لا كتابة: شركة بلا ربط للمخصص لا مخصص مرحّل لها (الترحيل نفسه
+    يرفض بلا ربط)، فرصيدها صفر. استخدام الدالة الصارمة هنا كان يُسقط
+    إقفال السنة وفحص موانع الإقفال لشركة لم تربط المخصص بعد.
+    """
+    from accounting.models import JournalLine
+
+    account, _expense = optional_leave_provision_accounts(employee.company)
+    if account is None:
+        return money(Decimal("0"))
+    rows = JournalLine.objects.filter(
+        entry__company=employee.company,
+        entry__status=JournalEntry.Status.POSTED,
+        account=account,
+        description__contains=f"[LEAVE-EMP-{employee.pk}]",
+    ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    return money((rows["credit"] or Decimal("0")) - (rows["debit"] or Decimal("0")))
+
+
+def due_leave_provision(company, as_of):
+    """موظفون مخصص إجازاتهم غير مرحَّل حتى التاريخ (الهدف ≠ المرحَّل).
+
+    مانع إقفال: سنة تُقفل والمخصص ناقص تظهر بربح أعلى من حقيقته، وسنة
+    تُقفل والمخصص زائد تُظهر ربحًا أقل.
+    """
+    rows = []
+    employees = (
+        Employee.objects.filter(company=company, hire_date__lte=as_of)
+        .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=as_of))
+        .order_by("code")
+    )
+    for employee in employees:
+        target = leave_provision_target(employee, as_of)
+        posted = employee_leave_provision(employee)
+        delta = money(target - posted)
+        if delta == 0:
+            continue
+        rows.append(
+            {
+                "employee_code": employee.code,
+                "employee_name": employee.full_name_ar,
+                "target": str(target),
+                "posted": str(posted),
+                "delta": str(delta),
+            }
+        )
+    return rows
+
+
+def post_leave_provision(company, as_of=None, actor=None):
+    """ترحيل فرق مخصص الإجازات: مدين مصروف / دائن مخصص، أو العكس عند النقص.
+
+    الفرق لكل موظف = الهدف − الرصيد المرحَّل، فلا يتضاعف المخصص ولا يبقى
+    قديمًا. إعادة التشغيل لنفس التاريخ لا تُنشئ قيدًا (الفرق صفر).
+    """
+    as_of = as_of or clock_today()
+    # الربط أولًا: بلا حسابين مربوطين لا ترحيل (ولا إنشاء تلقائي في الشجرة).
+    liability, expense = leave_provision_accounts(company)
+    lines = []
+    rows = []
+    employees = (
+        Employee.objects.filter(company=company, hire_date__lte=as_of)
+        .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=as_of))
+        .order_by("code")
+    )
+    for employee in employees:
+        target = leave_provision_target(employee, as_of)
+        current = employee_leave_provision(employee)
+        delta = money(target - current)
+        if delta == 0:
+            continue
+        tag = f"[LEAVE-EMP-{employee.pk}]"
+        # إجازات-٦: فرع الموظف على سطريه — قيد بلا فرع كان يختفي من
+        # ميزان الفرع وتقاريره رغم أن المصروف مصروف فرع بعينه.
+        branch_id = employee.branch_id
+        if delta > 0:
+            label = f"مخصص إجازات {employee.full_name_ar} {tag} حتى {as_of}"
+            lines.append(
+                {"account": expense, "debit": delta, "credit": Decimal("0"), "description": label, "branch": branch_id}
+            )
+            lines.append(
+                {
+                    "account": liability,
+                    "debit": Decimal("0"),
+                    "credit": delta,
+                    "description": label,
+                    "branch": branch_id,
+                }
+            )
+        else:
+            amount = money(-delta)
+            label = f"تخفيض مخصص إجازات {employee.full_name_ar} {tag} حتى {as_of}"
+            lines.append(
+                {
+                    "account": liability,
+                    "debit": amount,
+                    "credit": Decimal("0"),
+                    "description": label,
+                    "branch": branch_id,
+                }
+            )
+            lines.append(
+                {"account": expense, "debit": Decimal("0"), "credit": amount, "description": label, "branch": branch_id}
+            )
+        rows.append(
+            {
+                "employee_id": employee.pk,
+                "employee_code": employee.code,
+                "target": str(target),
+                "delta": str(delta),
+            }
+        )
+    entry = None
+    if lines:
+        entry = post_journal(
+            company=company,
+            entry_date=as_of,
+            description=f"مخصص إجازات حتى {as_of}",
+            lines=lines,
+        )
+        log_action(
+            user=actor,
+            company=company,
+            action="post",
+            resource_type="leave_provision",
+            object_id=entry.pk,
+            label=f"مخصص إجازات حتى {as_of}",
+            details={"employees": len(rows), "as_of": str(as_of)},
+        )
+    return {"as_of": str(as_of), "entry_id": entry.pk if entry else None, "rows": rows}
+
+
+def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_days=None, article_85_basis=None):
     """لقطات حساب نهاية الخدمة من مدخلاتها — المصدر الوحيد للمبلغ.
 
     الإنشاء والتعديل والترحيل كلهم يمرون من هنا، فلا يفترق المبلغ عن
     تاريخ الانتهاء وسببه ورصيد السلف والإجازات."""
     # الأجر الأخير = الأساسي + البدلات الثابتة السارية وقت الانتهاء.
     salary = last_wage_for_eos(employee, termination_date)
-    calc = end_of_service_amount(employee, end_date=termination_date, salary=salary, reason=reason)
+    calc = end_of_service_amount(
+        employee, end_date=termination_date, salary=salary, reason=reason, article_85_basis=article_85_basis
+    )
     if unused_leave_days is None:
         # BUG-013: المتراكم عبر سنوات الخدمة، لا رصيد سنة الإنهاء فقط.
         unused_leave_days = accumulated_annual_leave(employee, end_date=termination_date)
@@ -3845,22 +7653,80 @@ def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_
             f"للموظف حتى تاريخ الانتهاء ({accrued_leave})؛ راجع الرصيد قبل التسوية."
         )
     unused_leave_amount = money(salary / Decimal("30") * unused_leave_days)
-    loan_deduction = money(
+    # HR-14: «المتاح للاستخدام» (بعد سقف الترحيل) بجانب «المستحق المدفوع»
+    # (الاستحقاق الكامل). الرقمان مقصودان أن يختلفا؛ عرضهما معًا يمنع
+    # المفاجأة عند التسوية. والحقل الاختياري على السياسة يسمح لعميل في
+    # بلد يسمح بذلك بتطبيق السقف على المستحق — افتراضيًا مقفول.
+    policy = leave_policy_for(employee.company, on_date=termination_date)
+    available_leave_days = Decimal(
+        str(leave_balance(employee, termination_date.year)["balances"]["annual"]["remaining"])
+    )
+    if available_leave_days < 0:
+        available_leave_days = Decimal("0.00")
+    if getattr(policy, "cap_applies_to_settlement", False):
+        capped = min(unused_leave_days, available_leave_days)
+        if capped < unused_leave_days:
+            unused_leave_days = capped
+            unused_leave_amount = money(salary / Decimal("30") * unused_leave_days)
+    total_loans = money(
         EmployeeLoan.objects.filter(
             employee=employee, status=EmployeeLoan.Status.ACTIVE, disbursed_at__isnull=False
         ).aggregate(total=Sum("outstanding_balance"))["total"]
         or Decimal("0")
     )
     eos_amount = money(calc["amount"])
+    gross_due = money(eos_amount + unused_leave_amount)
+    # مقاصة جزئية: الخصم لا يتجاوز المستحقات، والباقي مديونية صريحة.
+    loan_deduction = min(total_loans, gross_due) if gross_due > 0 else Decimal("0.00")
+    loan_carryover = money(total_loans - loan_deduction)
     return {
         "years_of_service": Decimal(calc["years_of_service"]),
         "months_due": Decimal(calc["months_due"]),
         "salary_snapshot": salary,
         "eos_amount": eos_amount,
         "unused_leave_days": unused_leave_days,
+        "available_leave_days": available_leave_days,
         "unused_leave_amount": unused_leave_amount,
         "loan_deduction": loan_deduction,
-        "net_amount": money(eos_amount + unused_leave_amount - loan_deduction),
+        "loan_carryover": loan_carryover,
+        "net_amount": money(gross_due - loan_deduction),
+    }
+
+
+def preview_eos_settlement(
+    employee, *, termination_date, reason="resignation", unused_leave_days=None, article_85_basis=None
+):
+    """معاينة أرقام تسوية نهاية الخدمة قبل إنشائها — بلا حفظ ولا ترحيل.
+
+    لا تحسب شيئًا من عندها: تنادي eos_settlement_snapshot نفسها التي يبني
+    عليها create_eos_settlement، فما تعرضه المعاينة هو ما يُحفظ في المسودة.
+    وترجع كذلك ما يمنع الإنشاء الآن (تسوية سابقة، قسط سلفة مرحّل غير
+    مصروف) كتحذير لا كخطأ: المعاينة للعرض، والمنع يقع عند الإنشاء.
+    """
+    snapshot = eos_settlement_snapshot(
+        employee,
+        termination_date=termination_date,
+        reason=reason,
+        unused_leave_days=unused_leave_days,
+        article_85_basis=article_85_basis,
+    )
+    warnings = []
+    if (
+        EndOfServiceSettlement.objects.filter(employee=employee)
+        .exclude(status=EndOfServiceSettlement.Status.REVERSED)
+        .exists()
+    ):
+        warnings.append("توجد تسوية نهاية خدمة مسجلة لهذا الموظف من قبل.")
+    if has_pending_payroll_loan_deduction(employee):
+        warnings.append(
+            "للموظف قسط سلفة في دورة مرتبات مرحّلة غير مصروفة؛ اصرف الدورة أو اعكس ترحيلها قبل تسوية نهاية الخدمة."
+        )
+    return {
+        "employee": employee.pk,
+        "termination_date": termination_date,
+        "reason": reason,
+        "snapshot": snapshot,
+        "warnings": warnings,
     }
 
 
@@ -3871,6 +7737,7 @@ def recalculate_eos_settlement(
     employee=_EOS_UNSET,
     termination_date=_EOS_UNSET,
     reason=_EOS_UNSET,
+    article_85_basis=_EOS_UNSET,
     unused_leave_days=_EOS_UNSET,
 ):
     """HR-02: أي تغيير في مدخلات المسودة يعيد احتساب المبلغ فورًا."""
@@ -3884,6 +7751,7 @@ def recalculate_eos_settlement(
     employee = settlement.employee if employee is _EOS_UNSET else employee
     termination_date = settlement.termination_date if termination_date is _EOS_UNSET else termination_date
     reason = settlement.reason if reason is _EOS_UNSET else reason
+    article_85_basis = settlement.article_85_basis if article_85_basis is _EOS_UNSET else article_85_basis
     leave_days = settlement.unused_leave_days if unused_leave_days is _EOS_UNSET else unused_leave_days
     # الموظف الجديد لازم يتبع شركة التسوية: تغييره لموظف شركة أخرى كان
     # يترك المستند على شركة الموظف القديم ويحتسب له مبلغًا من قواعد أخرى.
@@ -3895,10 +7763,12 @@ def recalculate_eos_settlement(
         termination_date=termination_date,
         reason=reason,
         unused_leave_days=leave_days,
+        article_85_basis=article_85_basis,
     )
     settlement.employee = employee
     settlement.termination_date = termination_date
     settlement.reason = reason
+    settlement.article_85_basis = article_85_basis or ""
     previous_net = settlement.net_amount
     for field, value in snapshot.items():
         setattr(settlement, field, value)
@@ -3927,6 +7797,7 @@ def create_eos_settlement(
     *,
     termination_date,
     reason="resignation",
+    article_85_basis="",
     unused_leave_days=None,
     expense_account=None,
     notes="",
@@ -3947,12 +7818,16 @@ def create_eos_settlement(
         termination_date=termination_date,
         reason=reason,
         unused_leave_days=unused_leave_days,
+        article_85_basis=article_85_basis,
     )
+    # HR-14: «المتاح للاستخدام» رقم عرض لا حقل في المستند.
+    snapshot.pop("available_leave_days", None)
     settlement = EndOfServiceSettlement(
         company=employee.company,
         employee=employee,
         termination_date=termination_date,
         reason=reason,
+        article_85_basis=article_85_basis,
         expense_account=expense_account,
         notes=notes,
         created_by=actor,
@@ -4012,6 +7887,7 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
             "eos_amount",
             "unused_leave_amount",
             "loan_deduction",
+            "loan_carryover",
             "net_amount",
         )
         if money(fresh[name]) != money(getattr(settlement, name))
@@ -4021,8 +7897,28 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
             "لقطات التسوية لا تطابق مدخلاتها الحالية (تغيّر الراتب أو بيانات الخدمة بعد إنشائها)؛ أعد احتساب المسودة قبل الترحيل."
         )
     gross = money(settlement.eos_amount + settlement.unused_leave_amount)
-    if gross <= 0 and settlement.loan_deduction <= 0:
-        raise ValidationError("لا مستحقات ولا سلف في هذه التسوية؛ لا شيء يُرحَّل.")
+    # بدل الإجازة المدفوع يُخصم من مخصص الإجازات بقدر ما دُفع فعلًا — لا
+    # يُسجَّل مصروفًا ثانيًا (كان المصروف يتضاعف: مرة عند بناء المخصص ومرة
+    # عند التسوية). الزيادة عن المخصص المرحَّل وحدها تُصبح مصروفًا.
+    provision_account, provision_expense_account = optional_leave_provision_accounts(settlement.company)
+    provision_balance = employee_leave_provision(employee) if provision_account is not None else money(Decimal("0"))
+    provision_used = money(min(provision_balance, settlement.unused_leave_amount))
+    leave_expense = money(settlement.unused_leave_amount - provision_used)
+    # الالتزام اليتيم: مخصص أكبر من البدل المدفوع (تراكم/ترحيل زائد) كان
+    # يبقى على 2125 للأبد بعد خروج الموظف، لأن due_leave_provision
+    # يستثني المنتهين فلا يراه أحد. يُردّ على نفس حساب المصروف (عكس
+    # تراكم سابق) ويصفّر رصيد الموظف.
+    provision_orphan = money(provision_balance - provision_used)
+    # مكافأة نهاية الخدمة تُستهلك من مخصصها المرحَّل بقدر رصيده — تحميلها
+    # كلها على المصروف كان يضاعفه (مرة عند بناء المخصص ومرة عند التسوية)
+    # ويترك الالتزام قائمًا حتى إعادة ترحيل المخصص. الزيادة وحدها مصروف.
+    eos_provision_account, eos_provision_used = _eos_provision_consumption(
+        company=settlement.company, eos_amount=settlement.eos_amount
+    )
+    eos_expense = money(settlement.eos_amount - eos_provision_used)
+    # «لا مبالغ» = مستحقات صفر وخصم سلف صفر: تُرحَّل بلا قيد وتبقى المديونية
+    # على حسابها. غير كده يبقى خطأً صريحًا أو قيدًا.
+    zero_amounts = gross <= 0 and settlement.loan_deduction <= 0
     accounts = _payroll_accounts(settlement.company)
     expense = settlement.expense_account or accounts["expense"]
     # تصفية السلف بمقدار الخصم: أقدم الأقساط أولًا، مع لقطة للعكس.
@@ -4086,13 +7982,55 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
     if remaining != 0:
         raise ValidationError("خصم السلف في التسوية لا يطابق أرصدة السلف الحالية؛ أعد إنشاء التسوية.")
     lines = []
-    if gross > 0:
+    expense_debit = money(eos_expense + leave_expense)
+    if expense_debit > 0:
         lines.append(
             {
                 "account": expense,
-                "debit": gross,
+                "debit": expense_debit,
                 "credit": Decimal("0"),
                 "description": f"مكافأة نهاية خدمة وبدل إجازات — {employee.full_name_ar}",
+            }
+        )
+    if eos_provision_used > 0:
+        lines.append(
+            {
+                "account": eos_provision_account,
+                "debit": eos_provision_used,
+                "credit": Decimal("0"),
+                "description": (
+                    f"مكافأة نهاية خدمة من المخصص — {employee.full_name_ar} [EOS-PROVISION-EMP-{employee.pk}]"
+                ),
+            }
+        )
+    if provision_used > 0:
+        lines.append(
+            {
+                "account": provision_account,
+                "debit": provision_used,
+                "credit": Decimal("0"),
+                "description": (f"بدل إجازات من المخصص — {employee.full_name_ar} [LEAVE-EMP-{employee.pk}]"),
+            }
+        )
+    if provision_orphan > 0:
+        lines.append(
+            {
+                "account": provision_account,
+                "debit": provision_orphan,
+                "credit": Decimal("0"),
+                "description": (
+                    f"تصفية مخصص إجازات زائد عند نهاية الخدمة — {employee.full_name_ar} [LEAVE-EMP-{employee.pk}]"
+                ),
+            }
+        )
+        lines.append(
+            {
+                # الردّ على حساب المصروف التقديري المربوط نفسه لا على
+                # مصروف المرتبات النقدي: سطر المرتبات يبقى نقديًا بحتًا.
+                "account": provision_expense_account,
+                "debit": Decimal("0"),
+                "credit": provision_orphan,
+                "description": (f"عكس مخصص إجازات زائد — {employee.full_name_ar} [LEAVE-EMP-{employee.pk}]"),
             }
         )
     # سطر دائن لكل حساب سلفة على حدة (1150 أو الحساب المخصص للسلفة):
@@ -4117,18 +8055,30 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
                 "description": f"صافي نهاية خدمة {employee.full_name_ar}",
             }
         )
+    entry = None
     if len(lines) < 2:
-        raise ValidationError("بنود قيد التسوية غير كافية للترحيل.")
-    entry = post_journal(
-        company=settlement.company,
-        entry_date=settlement.termination_date,
-        description=f"تسوية نهاية خدمة {employee.full_name_ar} ({employee.code})",
-        lines=lines,
-        source_type="eos_settlement",
-        source_id=str(settlement.pk),
-        created_by=actor,
-        branch=employee.branch,
-    )
+        if not zero_amounts:
+            raise ValidationError("بنود قيد التسوية غير كافية للترحيل.")
+        log_action(
+            user=actor,
+            company=settlement.company,
+            action="post",
+            resource_type="eos_settlement",
+            object_id=settlement.pk,
+            label=employee.full_name_ar,
+            details={"event": "eos_posted_without_entry", "reason": "لا مبالغ في التسوية"},
+        )
+    else:
+        entry = post_journal(
+            company=settlement.company,
+            entry_date=settlement.termination_date,
+            description=f"تسوية نهاية خدمة {employee.full_name_ar} ({employee.code})",
+            lines=lines,
+            source_type="eos_settlement",
+            source_id=str(settlement.pk),
+            created_by=actor,
+            branch=employee.branch,
+        )
     settlement.previous_employee_status = employee.status
     settlement.previous_employment_status = employee.employment_status
     settlement.previous_termination_date = employee.termination_date
@@ -4235,7 +8185,7 @@ def pay_eos_settlement(settlement_id, treasury_account=None, actor=None, branch=
 
 
 @transaction.atomic
-def reverse_eos_settlement(settlement_id, actor=None, branch=None):
+def reverse_eos_settlement(settlement_id, actor=None, branch=None, entry_date=None):
     """عكس صريح: الصرف أولًا (قبض يعيد الصافي لـ2200)، ثم الترحيل بقيد عكسي
     مع إعادة حالة الموظف وسلفه من اللقطات — بلا حذف أي أثر."""
     settlement = (
@@ -4253,7 +8203,7 @@ def reverse_eos_settlement(settlement_id, actor=None, branch=None):
                 treasury_account=txn.treasury_account,
                 kind=TreasuryTransaction.Kind.RECEIPT,
                 amount=txn.amount,
-                transaction_date=timezone.localdate(),
+                transaction_date=clock_today(),
                 description=f"عكس صرف نهاية خدمة {settlement.employee.full_name_ar}",
                 counterpart_account=accounts["payable"],
                 created_by=actor,
@@ -4266,7 +8216,7 @@ def reverse_eos_settlement(settlement_id, actor=None, branch=None):
         return settlement
     if settlement.status != EndOfServiceSettlement.Status.POSTED:
         raise ValidationError("لا يوجد ترحيل أو صرف لعكسه في هذه التسوية.")
-    reversal = reverse_journal(settlement.journal_entry, created_by=actor)
+    reversal = reverse_journal(settlement.journal_entry, created_by=actor, entry_date=entry_date)
     for alloc in settlement.loan_allocation or []:
         loan = EmployeeLoan.objects.select_for_update().get(pk=alloc["loan_id"])
         for inst in alloc.get("installments", []):
@@ -4653,7 +8603,7 @@ def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
 
 
 @transaction.atomic
-def reverse_business_trip(trip_id, actor=None, branch=None):
+def reverse_business_trip(trip_id, actor=None, branch=None, entry_date=None):
     """عكس مرحلي: التسوية بقيد عكسي (قبل رد/صرف الفرق)، أو السلفة بقبض عكسي."""
     trip = (
         BusinessTrip.objects.select_for_update(of=("self",))
@@ -4667,7 +8617,7 @@ def reverse_business_trip(trip_id, actor=None, branch=None):
         and not trip.difference_transaction_id
     ):
         if trip.settlement_journal_entry_id:
-            reverse_journal(trip.settlement_journal_entry, created_by=actor)
+            reverse_journal(trip.settlement_journal_entry, created_by=actor, entry_date=entry_date)
             trip.settlement_journal_entry = None
         trip.actual_amount = None
         trip.actual_amount_base = None
@@ -4758,6 +8708,113 @@ def _log_trip_reversal(trip, actor, event):
 
 
 @transaction.atomic
+def rehire_employee(employee, *, hire_date, basic_salary=None, actor=None, code=None):
+    """إعادة تعيين موظف منتهي: **سجل جديد** بفترة خدمة جديدة، لا تعديل للقديم.
+
+    **قرار التصميم — مكتوب هنا لا مُضمَر:** للنظام آليتان لنفس المشكلة:
+    فترات خدمة على **نفس السجل** (`EmployeeServicePeriod`)، وسجل جديد
+    مربوط بـ`previous_employee`. الاختيار بينهما:
+    - **إعادة تعيين** (انقطاع فعلي في الخدمة، خروج وتسوية ثم عودة) =
+      **سجل جديد**. الخدمة السابقة انتهت وتُسوّى ماليًا، والأقدمية تبدأ
+      من جديد — وهذا مشروط بأن تكون الخدمة السابقة **مُسوّاة ومرحّلة**،
+      وإلا ضاع حق الموظف في أقدميته بلا أثر.
+    - **فترة خدمة على نفس السجل** لما تكون الخدمة متصلة أو الفجوة لا تكسر
+      الأقدمية (اتفاق أو حكم) — تُسجَّل كفترة، لا كسجل موظف جديد.
+
+    الحراس الأربعة على `previous_employee` (ليس نفسه، والسابق مغلق،
+    والسابق مُسوّى ومرحّل، وبلا دورة في السلسلة) في `Employee.clean()` —
+    فالإنشاء هنا يمرّ بـ`full_clean()` قبل `save()`، وإلا لكانت الحراسة
+    على الورق فقط (`objects.create` لا يستدعي `clean`).
+    """
+    from .models import Employee, EmployeeServicePeriod
+
+    if isinstance(hire_date, str):
+        hire_date = date.fromisoformat(hire_date)
+    employee = Employee.objects.select_for_update().get(pk=employee.pk)
+    if employee.rehired_employees.exists():
+        raise ValidationError(
+            "الموظف ده اتعيّن بعده سجل جديد بالفعل — أعد التعيين من آخر سجل، لا من ده، "
+            "وإلا صار للشخص الواحد سجلان مفتوحان."
+        )
+    if not employee.termination_date:
+        raise ValidationError("إعادة التعيين تحتاج موظفًا مسجّلًا عليه تاريخ خروج.")
+    # بصمة الجهاز فريدة على مستوى الشركة: تُفرَّغ من السجل المغلق **قبل**
+    # إنشاء الجديد، وإلا اصطدم القيد الشرطي وأُلغيت العملية كلها.
+    moved_device = employee.device_code
+    if moved_device:
+        employee.device_code = ""
+        employee.save(update_fields=("device_code",))
+    if hire_date <= employee.termination_date:
+        raise ValidationError("تاريخ التعيين الجديد لازم يكون بعد تاريخ الخروج.")
+    successor = Employee(
+        company=employee.company,
+        code=code or _next_rehire_code(employee),
+        full_name_ar=employee.full_name_ar,
+        full_name_en=employee.full_name_en,
+        national_id=employee.national_id,
+        birth_date=employee.birth_date,
+        branch=employee.branch,
+        department=employee.department,
+        position=employee.position,
+        cost_center=employee.cost_center,
+        manager=employee.manager,
+        contract_type=employee.contract_type,
+        payment_method=employee.payment_method,
+        bank_name=employee.bank_name,
+        bank_account=employee.bank_account,
+        currency=employee.currency,
+        basic_salary=money(basic_salary if basic_salary is not None else employee.basic_salary),
+        is_insured=employee.is_insured,
+        insurance_wage=employee.insurance_wage,
+        is_saudi_national=employee.is_saudi_national,
+        is_gosi_new_law=employee.is_gosi_new_law,
+        email=employee.email,
+        phone=employee.phone,
+        address=employee.address,
+        hire_date=hire_date,
+        employment_status=Employee.EmploymentStatus.PERMANENT,
+        previous_employee=employee,
+        # بصمة الجهاز تنتقل للسجل الجديد: السجل القديم مغلق، ولو بقيت عليه
+        # لهجمات الحضور على سجل لا يعمل. القيد الشرطي يمنعها على الاثنين.
+        device_code=moved_device,
+        created_by=actor,
+    )
+    successor.full_clean()
+    successor.save()
+    EmployeeServicePeriod.objects.create(employee=successor, start_date=hire_date)
+    # إعادة التعيين تنشئ سجل موظف جديد وتنقل بصمة الجهاز — حدث يستحق التدقيق:
+    # مين أعاد التعيين، ومن أي سجل، وبأي تاريخ بداية، وبأي أجر أساسي.
+    log_action(
+        user=actor,
+        company=successor.company,
+        action="create",
+        resource_type="employee",
+        object_id=successor.pk,
+        label=f"إعادة تعيين {successor.full_name_ar} ({successor.code})",
+        details={
+            "event": "rehire_employee",
+            "previous_employee": employee.pk,
+            "previous_code": employee.code,
+            "hire_date": str(hire_date),
+            "basic_salary": str(successor.basic_salary),
+        },
+    )
+    return successor
+
+
+def _next_rehire_code(employee):
+    """كود جديد للسجل الجديد: كود الموظف القديم + لاحقة رقمية."""
+    from .models import Employee
+
+    base = employee.code or str(employee.pk)
+    suffix = 2
+    while True:
+        candidate = f"{base}-R{suffix}"
+        if not Employee.objects.filter(company=employee.company, code=candidate).exists():
+            return candidate
+        suffix += 1
+
+
 def record_insurance_event(employee, *, action, event_date, insurance_wage=None, notes="", actor=None):
     """تسجيل حدث تأميني بلقطة أجر، وتحديث ملف الموظف حسب الإجراء.
 
@@ -4775,6 +8832,7 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
         action=action,
         event_date=event_date,
         insurance_wage_snapshot=wage,
+        previous_wage_snapshot=money(employee.insurance_wage),
         notes=notes,
         created_by=actor,
     )
@@ -4805,6 +8863,65 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
     return event
 
 
+def insurance_state_as_of(employee, as_of):
+    """(مؤمَّن؟، الأجر التأميني، الحدث الحاكم) في تاريخ — قراءة فقط.
+
+    الحكم لأحدث حدث حتى التاريخ. بلا حدث مستحق: أول حدث لاحق يقول
+    ما قبلها — قبل اشتراك/استئناف لا تأمين، وقبل تعديل/إيقاف الأجر
+    هو اللقطة السابقة. بلا أحداث أصلًا يرجع None: حالة البطاقة هي
+    المرجع، فلا مصدر مؤرخ يُقرأ منه.
+    """
+    from .models import EmployeeInsuranceEvent
+
+    # HR-16 كما في sync_insurance_state: إنهاء اشتراك لم يحل لا يقلب
+    # الحالة ولو داخل فترة دورة تُحتسب مبكرًا؛ ما قبله يظل ساريًا.
+    due = (
+        employee.insurance_events.filter(event_date__lte=as_of)
+        .exclude(action=EmployeeInsuranceEvent.Action.TERMINATE, event_date__gt=clock_today())
+        .order_by("event_date", "id")
+        .last()
+    )
+    if due is not None:
+        if due.action in (
+            EmployeeInsuranceEvent.Action.ENROLL,
+            EmployeeInsuranceEvent.Action.RESUME,
+            EmployeeInsuranceEvent.Action.WAGE_CHANGE,
+        ):
+            return True, money(due.insurance_wage_snapshot or 0), due
+        if due.action in (EmployeeInsuranceEvent.Action.SUSPEND, EmployeeInsuranceEvent.Action.TERMINATE):
+            return False, money(employee.insurance_wage or 0), due
+        return None
+    upcoming = employee.insurance_events.filter(event_date__gt=as_of).order_by("event_date", "id").first()
+    if upcoming is None:
+        return None
+    if upcoming.action in (EmployeeInsuranceEvent.Action.ENROLL, EmployeeInsuranceEvent.Action.RESUME):
+        return False, money(employee.insurance_wage or 0), upcoming
+    previous = upcoming.previous_wage_snapshot
+    wage = (
+        money(previous) if previous is not None and Decimal(str(previous)) > 0 else money(employee.insurance_wage or 0)
+    )
+    return True, wage, upcoming
+
+
+def apply_insurance_state_as_of(employee, as_of, *, actor=None):
+    """تطبيق الحالة المؤرخة على كائن الموظف في الذاكرة فقط — بلا حفظ.
+
+    الاحتساب يقرأ is_insured/insurance_wage من الكائن، فتكفي الحالة
+    المؤرخة عليه؛ الكتابة على الملف كانت تفسده عند إعادة احتساب قديم
+    (إجازات-٤). إسناد البنود النظامية يبقى: موظف مؤمَّن في الفترة بلا
+    إسناد يحتاجها ليُحتسب، وهي مؤرخة بتاريخ الحدث لا باليوم.
+    """
+    state = insurance_state_as_of(employee, as_of)
+    if state is None:
+        return False
+    insured, wage, event = state
+    if insured:
+        _ensure_statutory_insurance_assignments(employee, as_of=min(event.event_date, as_of), actor=actor)
+    employee.is_insured = insured
+    employee.insurance_wage = wage
+    return True
+
+
 def sync_insurance_state(employee, *, as_of=None, actor=None):
     """تطبيق الأحداث التأمينية المستحقة على الحالة الحالية للموظف.
 
@@ -4816,7 +8933,17 @@ def sync_insurance_state(employee, *, as_of=None, actor=None):
     from .models import EmployeeInsuranceEvent
 
     as_of = as_of or clock_today()
-    due = employee.insurance_events.filter(event_date__lte=as_of).order_by("event_date", "id").last()
+    # «إنهاء الاشتراك» بتاريخ لم يحل لا يُطبَّق ولو كان داخل فترة دورة
+    # تُحتسب مبكرًا (HR-16): قلب الملف اليوم يصفّر تأمين شهر لم ينتهِ.
+    # بقية الأحداث المستحقة داخل الفترة (إيقاف/تعديل أجر) تُطبَّق عند
+    # احتساب دورتها (بند ٥/٢) — فالاستبعاد للإنهاء المستقبلي وحده،
+    # وما قبله من أحداث يظل هو الحالة السارية.
+    due = (
+        employee.insurance_events.filter(event_date__lte=as_of)
+        .exclude(action=EmployeeInsuranceEvent.Action.TERMINATE, event_date__gt=clock_today())
+        .order_by("event_date", "id")
+        .last()
+    )
     if due is None:
         return False
     if due.action in (
@@ -4831,6 +8958,10 @@ def sync_insurance_state(employee, *, as_of=None, actor=None):
         wage = money(employee.insurance_wage or 0)
     else:  # pragma: no cover - إجراء غير معروف لا يغيّر شيئًا
         return False
+    if insured:
+        # يُسند حتى لو الحالة لم تتغيّر: موظف مؤمَّن عليه من قبل بلا بنود
+        # نظامية مُسندة (فُعّل تأمينه قبل وجود البنود) يحتاجها الآن.
+        _ensure_statutory_insurance_assignments(employee, as_of=due.event_date, actor=actor)
     if employee.is_insured == insured and money(employee.insurance_wage or 0) == wage:
         return False
     employee.is_insured = insured
@@ -4838,6 +8969,201 @@ def sync_insurance_state(employee, *, as_of=None, actor=None):
     employee.save(update_fields=("is_insured", "insurance_wage", "updated_at"))
     _log_insurance_event(employee, due, actor, applied=True)
     return True
+
+
+# قيم الـenum نفسها لا نصوصها: تغيير القيمة في الموديل كان يجعل الحارس
+# يمرّ بلا فحص بدل ما يفشل بصوت عالٍ.
+_STATUTORY_INSURANCE_LABELS = (
+    (PayrollComponent.Method.EMPLOYEE_INSURANCE, "تأمينات الموظف (INS-EMP)"),
+    (PayrollComponent.Method.EMPLOYER_INSURANCE, "تأمينات صاحب العمل (INS-EMPR)"),
+)
+
+
+def insurance_assignment_gaps(company, *, as_of=None, period_start=None, period_end=None):
+    """موظفون مؤمَّن عليهم بلا إسناد كامل للبنود النظامية.
+
+    يُستخدم من أمر الإدارة `insurance_assignment_gaps` قبل النشر: أي موظف
+    هنا يوقف احتساب مرتبات شركته (الحارس في calculate_payroll_cycle)، فيجب
+    أن يُصلح الإسناد أولًا. يعيد قائمة [(employee, [labels...])].
+
+    بلا فترة يقيس على تاريخ واحد (اليوم افتراضيًا). مع فترة دورة يقيس
+    بتقاطع الإسناد مع الفترة — نفس شرط الحارس — فدورة بأثر رجعي أو مستقبلية
+    لا يقلّل الأمر الإبلاغ عنها.
+    """
+    if period_start is not None or period_end is not None:
+        start = period_start or period_end
+        end = period_end or period_start
+        if start > end:
+            raise ValidationError("فترة التقرير غير صحيحة: البداية بعد النهاية.")
+    else:
+        start = end = as_of or clock_today()
+    employees = (
+        Employee.objects.filter(company=company, is_insured=True)
+        # موظف انتهت خدمته قبل بداية الفترة مش على التأمين: من غير الفلتر ده
+        # السجل المغلق (وسجل إعادة تعيينه) يظهران معًا فيتضاعف البند.
+        # انتهاء الخدمة = **الأسبق** من تاريخ الخروج وتاريخ المعاش (LEAST
+        # في PostgreSQL بتتجاهل NULL)، لا أي واحد فيهما: موظف عنده التاريخان
+        # وpension_date أسبق كان بيدخل الفلتر بتاع termination_date وهو خارج
+        # فعلًا. والظهور هنا معناه إيقاف احتساب مرتبات الشركة كلها.
+        .annotate(service_end=Least("termination_date", "pension_date"))
+        .filter(Q(service_end__isnull=True) | Q(service_end__gte=start))
+        .select_related("branch")
+    )
+    assignments = {}
+    for assignment in (
+        EmployeeComponent.objects.filter(
+            employee__in=employees,
+            is_active=True,
+            component__is_active=True,
+            effective_from__lte=end,
+        )
+        .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=start))
+        .select_related("component")
+    ):
+        assignments.setdefault(assignment.employee_id, set()).add(assignment.component.method)
+    gaps = []
+    for employee in employees.order_by("code"):
+        present = assignments.get(employee.pk, set())
+        missing = [label for method, label in _STATUTORY_INSURANCE_LABELS if method not in present]
+        if missing:
+            gaps.append((employee, missing))
+    return gaps
+
+
+def _assert_insured_statutory_assignments(employee, assignments):
+    """موظف مؤمَّن عليه بلا إسناد نظامي: توقف صريح قبل أي احتساب أو ترحيل."""
+    if not employee.is_insured:
+        return
+    present = {assignment.component.method for assignment in assignments}
+    missing = [label for method, label in _STATUTORY_INSURANCE_LABELS if method not in present]
+    if missing:
+        raise ValidationError(
+            f"الموظف {employee.full_name_ar} ({employee.code}) مؤمَّن عليه ولا يوجد له إسناد: "
+            + "، ".join(missing)
+            + " — عرّف/أسند البند النظامي الناقص (شاشة بنود المرتبات) ثم أعد الاحتساب. "
+            "لا يُحتسب مرتب ولا يُرحَّل بلا تأمينات."
+        )
+
+
+@transaction.atomic
+def _ensure_statutory_insurance_assignments(employee, *, as_of, actor=None):
+    """تفعيل التأمين بعد إنشاء الموظف يُسند بنود التأمينات النظامية.
+
+    منع الازدواج بالتحقق من **طريقة** البند وإسناد سارٍ في تاريخ الحدث،
+    لا بمعرّف المكوّن: شركة عندها بندان بنفس الطريقة (بند قديم وآخر
+    جديد) كان ممكن يُسند لها بندان معًا فيُخصم التأمين مرتين. وغياب
+    البند النظامي للشركة رفض صريح لا تجاوز صامت: موظف مؤمَّن عليه بلا
+    بند تأمينات يُحتسب مرتبه بلا تأمينات بلا أي رسالة.
+    """
+    from .models import EmployeeComponent, PayrollComponent
+
+    planned = []
+    missing = []
+    for method, label in _STATUTORY_INSURANCE_LABELS:
+        component = (
+            PayrollComponent.objects.filter(company=employee.company, method=method, is_active=True)
+            .order_by("pk")
+            .first()
+        )
+        if component is None:
+            missing.append(label)
+            continue
+        planned.append((method, component))
+    # الربط المطلوب كله قبل أي كتابة: بند ناقص لا يترك البند الآخر وحيدًا.
+    if missing:
+        raise ValidationError(
+            "التأمين فُعّل للموظف "
+            f"{employee.full_name_ar} ({employee.code}) "
+            "ولا يوجد بند نظامي مُعرَّف للشركة: "
+            + "، ".join(missing)
+            + ". عرّف البند النظامي (شاشة بنود المرتبات) ثم أعد المحاولة — لا يُسند بند وحده ولا يُحتسب مرتب بلا تأمينات صامتًا."
+        )
+    created = []
+    for method, component in planned:
+        already = (
+            EmployeeComponent.objects.filter(
+                employee=employee,
+                is_active=True,
+                component__method=method,
+                component__is_active=True,
+                effective_from__lte=as_of,
+            )
+            .filter(Q(effective_to__isnull=True) | Q(effective_to__gte=as_of))
+            .exists()
+        )
+        if already:
+            continue
+        EmployeeComponent.objects.create(
+            employee=employee,
+            component=component,
+            value=None,
+            effective_from=as_of,
+            is_active=True,
+        )
+        created.append(component.code)
+    if created:
+        log_action(
+            user=actor,
+            company=employee.company,
+            action="create",
+            resource_type="employee",
+            object_id=employee.pk,
+            branch=employee.branch,
+            label=employee.full_name_ar,
+            details={"event": "statutory_components_assigned", "components": created, "as_of": str(as_of)},
+        )
+    return created
+
+
+def sync_insurance_assignments_on_flag_change(employee, *, was_insured, actor=None, as_of=None):
+    """تغيير علامة «خاضع للتأمينات» من شاشة الموظف يسند أو يوقف بنود التأمين.
+
+    التعليم: تُسند حصتا العامل والشركة فورًا بنفس دالة مسار الحدث التأميني
+    (idempotent — لا تكرر إسنادًا ساريًا، ولا تسند بندًا وحده إن غاب الآخر).
+    الإلغاء: تُقفل الإسنادات السارية بآخر يوم في شهر التغيير، فلا أثر رجعي
+    على دورة مرت أو معتمدة، ويتوقف الحساب من الشهر التالي (قرار أحمد).
+    """
+    from calendar import monthrange
+    from datetime import date as _date
+
+    from .models import EmployeeComponent
+
+    if employee.is_insured == was_insured:
+        return []
+    as_of = as_of or clock_today()
+    if employee.is_insured:
+        return _ensure_statutory_insurance_assignments(employee, as_of=as_of, actor=actor)
+    month_end = _date(as_of.year, as_of.month, monthrange(as_of.year, as_of.month)[1])
+    methods = [method for method, _label in _STATUTORY_INSURANCE_LABELS]
+    open_rows = EmployeeComponent.objects.filter(
+        employee=employee,
+        is_active=True,
+        component__method__in=methods,
+    ).filter(Q(effective_to__isnull=True) | Q(effective_to__gt=month_end))
+    closed = []
+    for row in open_rows:
+        if row.effective_from > month_end:
+            row.delete()
+            continue
+        row.effective_to = month_end
+        row.save(update_fields=("effective_to",))
+        closed.append(row.component.code)
+    if closed:
+        log_action(
+            user=actor,
+            company=employee.company,
+            action="update",
+            resource_type="employee",
+            object_id=employee.pk,
+            branch=employee.branch,
+            label=employee.full_name_ar,
+            details={
+                "event": "statutory_components_stopped",
+                "components": closed,
+                "effective_to": str(month_end),
+            },
+        )
+    return closed
 
 
 def _log_insurance_event(employee, event, actor, applied):
@@ -4867,7 +9193,7 @@ def _log_insurance_event(employee, event, actor, applied):
 
 def employee_annual_ledger(employee, year=None):
     """كشف سنوي واحد: رواتب وإجازات وسلف ومكافآت وجزاءات واستحقاق نهاية خدمة."""
-    year = int(year or timezone.localdate().year)
+    year = int(year or clock_today().year)
     year_start, year_end = date(year, 1, 1), date(year, 12, 31)
     history = [
         {

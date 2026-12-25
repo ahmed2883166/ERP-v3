@@ -50,6 +50,14 @@ EXEMPT = {
         "apply_invoice_currency_totals": "حساب إجماليات على كائن غير محفوظ — لا يكتب صفًا؛ الحفظ والتسجيل في create/post فاتورة الشراء.",
     },
     "retail.services": {
+        "assert_discount_authorized": (
+            "حارس لا يكتب شيئًا: يقرأ حد الخصم وصلاحية المعتمد وطلب الاعتماد ثم يرفع استثناءً أو يعود — "
+            "حدث الترحيل نفسه (post_sales_invoice) يسجّل القرار. الاسم يبدأ بـassert فالتقطه حارس التغطية."
+        ),
+        "post_dated_settled_map": (
+            "دالة قراءة: تبني خريطة ما سدّدته الشيكات المؤجلة لعميل واحد ولا تكتب صفًا؛ "
+            "اسمها يبدأ بـpost فالتقطها حارس التغطية. الترحيل نفسه في مسار الشيك."
+        ),
         "apply_sales_invoice_adjustments": (
             "إعادة حساب بنود مسودة على كائن قيد التعديل — لا تكتب مستندًا مرحّلًا؛ حدث create/update للفاتورة نفسه يسجّل الحفظ."
         ),
@@ -67,6 +75,11 @@ EXEMPT = {
         "consume_customer_advances_on_invoice": (
             "مغلّف دفعة عند ترحيل الفاتورة: كل تخصيص داخلي يمرّ بـ_post_customer_advance_allocation الذي يسجّل حدثه بنفسه."
         ),
+        "post_dated_settled_on_invoice": (
+            "دالة قراءة فقط — بترجع مبلغًا (ما سدّدته الشيكات الواردة المؤجلة على فاتورة) ولا تكتب صفًا؛ "
+            "الاسم يبدأ بـpost_ فالتقطها حارس التغطية. يثبت خلوّها من الكتابة اختبار "
+            "cheques/tests_dec20_b32_post_dated_received.py::test_settlement_read_helper_does_not_write."
+        ),
     },
     "assets.services": {
         "post_partial_depreciation": (
@@ -79,13 +92,36 @@ EXEMPT = {
             "مسودة عكس اضمحلال بلا قيد؛ post_impairment_reversal هو من يسجّل الحدث عند الترحيل."
         ),
     },
-    "hr.services": {},
+    "hr.services": {
+        "annual_tax_adjustment": (
+            "حساب فرق التسوية الضريبية السنوية: يُرجع مبلغًا (أو None) ولا يكتب صفًا — "
+            "الحدث يسجّله حفظ/ترحيل دورة المرتبات نفسه."
+        ),
+        "apply_insurance_state_as_of": (
+            "يغيّر كائن الموظف في الذاكرة فقط بلا حفظ (إجازات-٤: الكتابة على الملف تفسد إعادة "
+            "احتساب فترة قديمة). الكتابة الوحيدة داخله هي إسناد البنود النظامية، وهي تسجّل "
+            "حدثها بنفسها في _ensure_statutory_insurance_assignments عبر log_action "
+            "(statutory_components_assigned)."
+        ),
+    },
     "medical.services": {
         "check_doctor_free": "فحص تعارض مواعيد للقراءة فقط داخل معاملة — لا يغيّر شيئًا.",
+        "allocate_patient_advance": (
+            "مغلّف رفيع يتحقق ويمرّر إلى _post_patient_advance_allocation الذي يكتب حدث "
+            "«allocate» على patient_advance بنفسه — تسجيله هنا يعطي حدثين لنفس القرار."
+        ),
+        "consume_patient_advances_on_invoice": (
+            "استهلاك تلقائي يمرّ على نفس _post_patient_advance_allocation الذي يسجّل الحدث "
+            "لكل تخصيص؛ التسجيل في المستدعي يضاعف الأحداث بلا معلومة جديدة."
+        ),
     },
     "partners.services": {
         "adjust_customer_opening_balance": "مغلّف رفيع يستدعي _adjust_opening_balance الذي يسجّل قديم ← جديد والسبب.",
         "adjust_supplier_opening_balance": "مغلّف رفيع يستدعي _adjust_opening_balance الذي يسجّل قديم ← جديد والسبب.",
+        "set_opening_balance": (
+            "مغلّف رفيع لمسار استيراد Excel يستدعي _adjust_opening_balance نفسه الذي يسجّل "
+            "قديم ← جديد والسبب — تسجيله هنا يعطي حدثين لنفس القرار."
+        ),
     },
     "services.services": {
         "generate_due_invoices": "مغلّف دفعة: كل دورة يولّدها generate_billing_cycle تسجّل حدثها بنفسها.",
@@ -96,6 +132,16 @@ EXEMPT = {
         "reverse_waybill_costs_for_invoice": "عكس قيد: reverse_journal يسجّل journal_entry/reverse.",
         "reverse_waybill_unbilled_revenue_for_invoice": "عكس قيد إيراد غير مفوتر — يسجّله reverse_journal.",
         "restore_waybill_unbilled_revenue_for_invoice": "إعادة إثبات قيد — يسجّله post_journal.",
+        "sync_waybill_invoice_status": (
+            "مزامنة مشتقة: حالة البوليصة تُشتق من حالة فاتورتها وقيدها، وحدث الترحيل/العكس "
+            "يسجّله مسار الفاتورة نفسه، ومسار التحرير (release_waybills_of_deleted_invoice) "
+            "يسجّل سطره — تسجيله هنا يعطي حدثين لنفس القرار."
+        ),
+        "settle_owner_claim": "غلاف يفوّض _settle_owner_claim_atomic الذرّية التي تكتب الحدث — تسجيله هنا يضاعف الحدث.",
+        "post_owner_advance": "غلاف يفوّض _post_owner_advance_atomic الذرّية التي تكتب الحدث — تسجيله هنا يضاعف الحدث.",
+        "issue_owner_advance": "مسودة ثم ترحيل بنفس الحارس؛ الحدث يكتبه post_owner_advance الذرّي.",
+        "post_insurance_release": "غلاف يفوّض _post_insurance_release_atomic الذرّية التي تكتب الحدث — تسجيله هنا يضاعف الحدث.",
+        "release_insurance": "مسار إفراج يمرّ بالترحيل الذرّي الذي يكتب الحدث؛ لا يكتب مستندًا بنفسه.",
     },
     "treasury.services": {},
     "reconciliation.services": {
@@ -104,7 +150,13 @@ EXEMPT = {
         ),
     },
     "accruals.services": {},
-    "budgets.services": {},
+    "budgets.services": {
+        "record_budget_revision": (
+            "نسخة الموازنة نفسها هي سجل الأثر (قديم ← جديد + الفاعل + الوقت + السبب)، وكل مسار "
+            "يستدعيها (save_grid وCRUD السطور) يكتب حدث التدقيق على سطر الموازنة نفسه في نفس "
+            "المعاملة — تسجيلها هنا يعطي حدثين لنفس التغيير."
+        ),
+    },
     "cash_commitments.services": {},
     "cheques.services": {},
     "currency.services": {

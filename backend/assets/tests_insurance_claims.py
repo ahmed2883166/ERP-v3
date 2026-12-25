@@ -201,6 +201,7 @@ class InsuranceClaimTests(AssetsTestBase):
         self.assertEqual(resp.status_code, 400, resp.content)
 
 
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))  # سيناريو 2027 كامل: كل أشهره ماضية
 class InsuranceDisputeSettlementTests(AssetsTestBase):
     """مسار المنازعة: مرفوضة ← منازع فيها ← تسوية جزئية/كاملة ← تحصيل.
 

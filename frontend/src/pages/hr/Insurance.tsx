@@ -15,7 +15,9 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, type BadgeTone } from "../../components/ui";
+import { Card, ErrorBox, Loading, PageHeader, StatusBadge, type BadgeTone,
+  DataTable,
+} from "../../components/ui";
 import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY, todayISO } from "../../dates";
@@ -71,6 +73,8 @@ const PERIOD_TONE: Record<string, BadgeTone> = {
 export default function InsurancePage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const companyId = companyIdOf(user);
   const canEdit = hasPerm("hr:edit") && hasPerm("hr:create");
   const navigate = useNavigate();
@@ -125,8 +129,8 @@ export default function InsurancePage() {
     })();
   }, [companyId]);
 
-  const current = settings?.periods.find((period) => period.id === settings.current_id) ?? null;
-  const editing = settings?.periods.find((period) => period.id === editingId) ?? null;
+  const current = (settings?.periods ?? []).find((period) => period.id === settings?.current_id) ?? null;
+  const editing = (settings?.periods ?? []).find((period) => period.id === editingId) ?? null;
 
   const startNew = () => {
     const last = settings?.periods[0] ?? null;
@@ -228,11 +232,11 @@ export default function InsurancePage() {
                   </div>
                   <div className="field">
                     <span>نسبة حصة الموظف</span>
-                    <strong>{current.insurance.employee_rate}%</strong>
+                    <strong>{current.insurance.employee_rate ?? "—"}%</strong>
                   </div>
                   <div className="field">
                     <span>نسبة حصة صاحب العمل</span>
-                    <strong>{current.insurance.employer_rate}%</strong>
+                    <strong>{current.insurance.employer_rate ?? "—"}%</strong>
                   </div>
                   <div className="field">
                     <span>سارية من</span>
@@ -331,75 +335,111 @@ export default function InsurancePage() {
           )}
 
           <Card title="فترات التأمينات">
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>سارية من</th>
-                    <th>سارية حتى</th>
-                    <th>الحد الأدنى</th>
-                    <th>الحد الأقصى</th>
-                    <th>نسبة الموظف</th>
-                    <th>نسبة صاحب العمل</th>
-                    <th>دورات مرتبطة</th>
-                    <th>الحالة</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(settings?.periods ?? []).map((period) => (
-                    <tr key={period.id}>
-                      <td className="nowrap">{fmtDateDMY(period.effective_from)}</td>
-                      <td className="nowrap">{period.effective_to ? fmtDateDMY(period.effective_to) : "—"}</td>
-                      <td className="num">{fmtMoney(period.insurance.min_base)}</td>
-                      <td className="num">{fmtMoney(period.insurance.max_base)}</td>
-                      <td className="num">{period.insurance.employee_rate}%</td>
-                      <td className="num">{period.insurance.employer_rate}%</td>
-                      <td className="num">{period.linked_cycles}</td>
-                      <td>
-                        <StatusBadge tone={PERIOD_TONE[periodStatus(period, today)] ?? "grey"} dot>
-                          {periodStatus(period, today)}
-                        </StatusBadge>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                         {
+                  key: "c1",
+                  header: "سارية من",
+                  className: "nowrap",
+                  render: (period) => fmtDateDMY(period.effective_from),
+                },
+                         {
+                  key: "c2",
+                  header: "سارية حتى",
+                  className: "nowrap",
+                  render: (period) => period.effective_to ? fmtDateDMY(period.effective_to) : "—",
+                },
+                         {
+                  key: "c3",
+                  header: "الحد الأدنى",
+                  numeric: true,
+                  render: (period) => fmtMoney(period.insurance.min_base),
+                },
+                         {
+                  key: "c4",
+                  header: "الحد الأقصى",
+                  numeric: true,
+                  render: (period) => fmtMoney(period.insurance.max_base),
+                },
+                         {
+                  key: "c5",
+                  header: "نسبة الموظف",
+                  numeric: true,
+                  render: (period) => <>{period.insurance.employee_rate}%</>,
+                },
+                         {
+                  key: "c8",
+                  header: "الحالة",
+                  render: (period) => (
+                    <StatusBadge tone={PERIOD_TONE[periodStatus(period, today)] ?? "grey"} dot>
+                      {periodStatus(period, today)}
+                    </StatusBadge>
+                  ),
+                },
+                         {
+                  key: "actions",
+                  header: "إجراءات",
+                  width: "8rem",
+                  render: (period) => (
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      aria-expanded={expandedId === period.id}
+                      aria-controls={`insurance-period-detail-${period.id}`}
+                      onClick={() => setExpandedId(expandedId === period.id ? null : period.id)}
+                    >
+                      {expandedId === period.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
+                  ),
+                },
+                       ]}
+              rows={settings?.periods ?? []}
+        renderDetailRow={(period) =>
+          expandedId === period.id ? (
+          <div id={`insurance-period-detail-${period.id}`} className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>نسبة صاحب العمل: <strong>{<>{period.insurance.employer_rate ?? "—"}%</>}</strong></span>
+            <span>دورات مرتبطة: <strong>{period.linked_cycles ?? "—"}</strong></span>
+          </div>
+          ) : null
+        }
+              rowKey={(period) => period.id}
+  tableClassName="table--mobile-cards"
+/>
           </Card>
 
           <Card title="الربط ببنود المرتب">
-            <div className="table-wrap">
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>البند</th>
-                    <th>طريقة الاحتساب</th>
-                    <th>يقرأ من</th>
-                    <th>الحالة</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(current?.components ?? []).map((component) => (
-                    <tr key={component.id}>
-                      <td>
-                        {component.code} — {component.name_ar}
-                      </td>
-                      <td>
-                        {component.method === "employee_insurance"
-                          ? "تأمينات الموظف حسب القواعد"
-                          : "تأمينات صاحب العمل حسب القواعد"}
-                      </td>
-                      <td>الفترة السارية في تاريخ الدورة</td>
-                      <td>
-                        <StatusBadge tone={component.is_active ? "green" : "grey"} dot>
-                          {component.is_active ? "نشط" : "موقوف"}
-                        </StatusBadge>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <DataTable
+              columns={[
+                {
+                  key: "c1",
+                  header: "البند",
+                  render: (component) => <>{component.code} — {component.name_ar}</>,
+                },
+                {
+                  key: "c2",
+                  header: "طريقة الاحتساب",
+                  render: (component) => (
+                    component.method === "employee_insurance"
+                     ? "تأمينات الموظف حسب القواعد"
+                     : "تأمينات صاحب العمل حسب القواعد"
+                  ),
+                },
+                { key: "c3", header: "يقرأ من", render: () => "الفترة السارية في تاريخ الدورة" },
+                {
+                  key: "c4",
+                  header: "الحالة",
+                  render: (component) => (
+                    <StatusBadge tone={component.is_active ? "green" : "grey"} dot>
+                      {component.is_active ? "نشط" : "موقوف"}
+                    </StatusBadge>
+                  ),
+                },
+              ]}
+              rows={current?.components ?? []}
+              rowKey={(component) => component.id}
+  tableClassName="table--mobile-cards"
+/>
             <p className="muted small">
               نسبة هذين البندين لا تُكتب فيهما: تُقرأ من إعدادات التأمينات أعلاه، وأساسهما مقفول على الأجر
               التأميني بعد الحدين.
@@ -431,27 +471,36 @@ export default function InsurancePage() {
               </Button>
             </div>
             {preview && (
-              <div className="table-wrap" style={{ marginTop: "0.75rem" }}>
-                <table className="table">
-                  <tbody>
-                    <tr>
-                      <th>الأجر التأميني</th>
-                      <td className="num">{fmtMoney(preview.insurance_wage)}</td>
-                    </tr>
-                    <tr>
-                      <th>الوعاء بعد الحدين ({fmtMoney(preview.min_base)} — {fmtMoney(preview.max_base)})</th>
-                      <td className="num">{fmtMoney(preview.base)}</td>
-                    </tr>
-                    <tr>
-                      <th>حصة الموظف ({preview.employee_rate}%)</th>
-                      <td className="num">{fmtMoney(preview.employee_share)}</td>
-                    </tr>
-                    <tr>
-                      <th>حصة صاحب العمل ({preview.employer_rate}%)</th>
-                      <td className="num">{fmtMoney(preview.employer_share)}</td>
-                    </tr>
-                  </tbody>
-                </table>
+              <div style={{ marginTop: "0.75rem" }}>
+                <DataTable
+                  searchable={false}
+                  columns={[
+                    { key: "c1", header: "البند", text: true, render: (row) => row.label },
+                    { key: "c2", header: "القيمة", numeric: true, render: (row) => row.value },
+                  ]}
+                  rows={[
+                    { label: "الأجر التأميني", value: fmtMoney(preview.insurance_wage) },
+                    {
+                      label: `الوعاء بعد الحدين (${fmtMoney(preview.min_base)} — ${fmtMoney(preview.max_base)})`,
+                      value: fmtMoney(preview.base),
+                    },
+                    { label: `حصة الموظف (${preview.employee_rate ?? "—"}%)`, value: fmtMoney(preview.employee_share) },
+                    { label: `حصة صاحب العمل (${preview.employer_rate ?? "—"}%)`, value: fmtMoney(preview.employer_share) },
+                  ]}
+                  rowKey={(row) => row.label}
+                  tableClassName="table--mobile-cards"
+                />
+                {/* بند ١١: التحذير كان في الـAPI وحده — القسط المعروض هنا
+                    ناقص عن التزام الشركة الحقيقي بلا أي إشارة في الشاشة. */}
+                {preview.wage_warning ? (
+                  <div className="alert alert-warning" role="alert" style={{ marginTop: "0.75rem" }}>
+                    الأجر التأميني {fmtMoney(preview.insurance_wage)} لا يغطي البدلات المستمرة (
+                    {fmtMoney(preview.wage_warning.allowances)}) — المتوقع{" "}
+                    {fmtMoney(preview.wage_warning.expected_wage)} والفرق{" "}
+                    {fmtMoney(preview.wage_warning.wage_gap)} شهريًا (
+                    {fmtMoney(preview.wage_warning.monthly_gap)} على القسط).
+                  </div>
+                ) : null}
               </div>
             )}
           </Card>

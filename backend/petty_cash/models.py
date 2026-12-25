@@ -13,6 +13,7 @@
 - الصرف الزائد عن رصيد الصندوق مرفوض، والتصحيح بقيد عكسي لا بحذف.
 """
 
+from core.clock import local_date
 import datetime
 from decimal import Decimal
 
@@ -86,6 +87,17 @@ class PettyCashFund(models.Model):
         verbose_name="قيد التمويل",
         related_name="petty_cash_fundings",
     )
+    # حركة ردّ المتبقي عند الإغلاق. كانت تُرحّل بلا رابط يرجع للصندوق،
+    # فتُقرأ "حركة يدوية" ويُعكسها شاشة الخزينة: يرجع 1020 مدينًا والصندوق
+    # مغلق ورصيده صفر، فينفصل الحساب عن صندوقه بلا مسار إصلاح.
+    closing_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حركة ردّ المتبقي عند الإغلاق",
+        related_name="petty_cash_fund_closing",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -146,7 +158,11 @@ class PettyCashFund(models.Model):
         """
         cached = getattr(self, "_adjustments_total", None)
         if cached is not None:
-            return Decimal(cached)
+            # قائمة الصناديق: تجميعان من الاستعلام نفسه — فروق الجرد
+            # (counts) وفروق التسليم (handovers) — فلا يخالف رصيد القائمة
+            # رصيد الكشف التفصيلي (M-082).
+            handovers_cached = getattr(self, "_handovers_total", None)
+            return Decimal(cached) + Decimal(handovers_cached or 0)
         counts = self.counts.aggregate(total=Sum("difference"))["total"] or Decimal("0")
         handovers = self.handovers.aggregate(total=Sum("difference"))["total"] or Decimal("0")
         return counts + handovers
@@ -181,7 +197,7 @@ class PettyCashFund(models.Model):
         if self.funding_transaction_id is not None:
             funding_date = self.funding_transaction.transaction_date
         if funding_date is None:
-            funding_date = self.created_at.date()
+            funding_date = local_date(self.created_at)
         total = self.initial_funding_amount if funding_date <= as_of_date else Decimal("0")
         total += self.settlements.filter(
             status=PettyCashSettlement.Status.POSTED, settlement_date__lte=as_of_date
@@ -364,6 +380,14 @@ class PettyCashCount(models.Model):
         verbose_name="الشركة",
         related_name="petty_cash_counts",
     )
+
+    class Kind(models.TextChoices):
+        COUNT = "count", "جرد"
+        # سطر الإغلاق: ردّ المتبقي للخزينة وتصفير رصيد الصندوق. سجل مستقل
+        # عن جرد اليوم — جرد ثم إقفال في نفس اليوم هو المسار الطبيعي.
+        CLOSING = "closing", "إغلاق"
+
+    kind = models.CharField("النوع", max_length=10, choices=Kind.choices, default=Kind.COUNT)
     count_date = models.DateField("تاريخ الجرد")
     counted_amount = models.DecimalField("المبلغ المعدود", **MONEY)
     expected_amount = models.DecimalField("الرصيد المتوقع", **MONEY)
@@ -392,7 +416,7 @@ class PettyCashCount(models.Model):
         ordering = ["-count_date", "-id"]
         constraints = [
             models.CheckConstraint(condition=Q(counted_amount__gte=0), name="ck_petty_cash_count_nonnegative"),
-            models.UniqueConstraint(fields=["fund", "count_date"], name="uq_petty_cash_count_fund_date"),
+            models.UniqueConstraint(fields=["fund", "count_date", "kind"], name="uq_petty_cash_count_fund_date"),
         ]
 
     def __str__(self):

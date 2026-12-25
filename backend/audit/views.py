@@ -67,11 +67,16 @@ class AuditLogViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
-        from permissions.services import user_has_permission
+        from permissions.services import user_has_permission, user_has_permission_in_request
 
         company = getattr(self.request.user, "company", None)
         # اسم ملف النسخة وتفاصيلها (مسار الوجهة الثانية) لصاحب backup:manage.
         context["backup_manage"] = bool(company and user_has_permission(self.request.user, company, "backup", "manage"))
+        # تفاصيل تعديلات الموظفين تحمل الراتب وأجر التأمين: تظهر لمشاهدي
+        # المرتبات وحدهم (بند 18/12 LM-003).
+        context["payroll_visible"] = bool(
+            company and user_has_permission_in_request(self.request, company, "hr", "view_payroll")
+        )
         return context
 
     def get_queryset(self):

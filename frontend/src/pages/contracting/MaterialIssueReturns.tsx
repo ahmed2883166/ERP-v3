@@ -12,12 +12,16 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, LoadError, Loading, PageHeader, useLoad } from "../../components/ui";
+import { RowActions } from "../../components/RowActions";
+import { Card, ErrorBox, LoadError, Loading, PageHeader, useLoad,
+  DataTable,
+} from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { fmtDateDMY } from "../../dates";
 import { StatusPill, today } from "./shared";
+import { fmtQty } from "../reports/format";
 
 interface WarehouseOption {
   id: number;
@@ -133,6 +137,8 @@ function IssueReturns({ companyId, selected, issueLoading, refreshIssue }: {
   refreshIssue: () => void;
 }) {
   const { hasPerm } = usePermissions();
+  // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const canReturn = hasPerm("contracting:reverse");
   const remaining = Number(selected.remaining_quantity ?? selected.quantity);
   const canCreateReturn = canReturn && selected.status === "POSTED" && remaining > 0;
@@ -323,38 +329,30 @@ function IssueReturns({ companyId, selected, issueLoading, refreshIssue }: {
         ) : (returns.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد مرتجعات لهذه الصرفية." />
         ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الرقم</th>
-                  <th>الصرفية</th>
-                  <th>المشروع</th>
-                  <th>الصنف</th>
-                  <th className="num">الكمية</th>
-                  <th className="num">القيمة</th>
-                  <th>المخزن المستلم</th>
-                  <th>التاريخ</th>
-                  <th>الحالة</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(returns.data ?? []).map((row) => (
-                  <tr key={row.id}>
-                    <td>{row.number || "—"}</td>
-                    <td>{row.material_issue_number || "—"}</td>
-                    <td>{row.project_name || "—"}</td>
-                    <td>{row.product_name || "—"}</td>
-                    <td className="num">{Number(row.quantity).toFixed(3)}</td>
-                    <td className="num">{fmtMoney(row.total_cost)}</td>
-                    <td>{row.warehouse_name || "—"}</td>
-                    <td className="nowrap">{fmtDateDMY(row.return_date)}</td>
-                    <td>
-                      <StatusPill status={row.status} labels={RETURN_STATUS_AR} />
-                    </td>
-                    <td>
-                      {row.status === "POSTED" && canReturn && (
+          <DataTable
+            columns={[
+                       { key: "c1", header: "الرقم", render: (row) => row.number || "—" },
+                       { key: "c2", header: "الصرفية", render: (row) => row.material_issue_number || "—" },
+                       { key: "c6", header: "القيمة", numeric: true, render: (row) => fmtMoney(row.total_cost) },
+                       {
+                key: "c8",
+                header: "التاريخ",
+                className: "nowrap",
+                render: (row) => fmtDateDMY(row.return_date),
+              },
+                       {
+                key: "c9",
+                header: "الحالة",
+                render: (row) => <StatusPill status={row.status} labels={RETURN_STATUS_AR} />,
+              },
+                       {
+                key: "actions",
+                header: "إجراءات",
+                width: "9.5rem",
+                render: (row) => (
+                  <RowActions
+                    primary={
+                      row.status === "POSTED" && canReturn ? (
                         <Button
                           variant="outline-danger"
                           size="sm"
@@ -364,13 +362,35 @@ function IssueReturns({ companyId, selected, issueLoading, refreshIssue }: {
                         >
                           {busyId === row.id ? "جارٍ…" : "عكس المرتجع"}
                         </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                      ) : null
+                    }
+                  >
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setExpandedId(expandedId === row.id ? null : row.id)}
+                    >
+                      {expandedId === row.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                    </Button>
+                  </RowActions>
+                ),
+              },
+                     ]}
+            rows={returns.data ?? []}
+        renderDetailRow={(row) =>
+          expandedId === row.id ? (
+          <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+            <span>المشروع: <strong>{row.project_name || "—"}</strong></span>
+            <span>الصنف: <strong>{row.product_name || "—"}</strong></span>
+            <span>الكمية: <strong>{fmtQty(row.quantity)}</strong></span>
+            <span>المخزن المستلم: <strong>{row.warehouse_name || "—"}</strong></span>
           </div>
+          ) : null
+        }
+            rowKey={(row) => row.id}
+  tableClassName="table--mobile-cards"
+/>
         )}
       </Card>
     </>

@@ -14,5 +14,14 @@ MODULE_META = {
         {"key": "visits", "label_ar": "الزيارات", "path": "/medical/visits", "icon": "stethoscope"},
         {"key": "invoices", "label_ar": "فواتير الزيارات", "path": "/medical/invoices", "icon": "invoice"},
         {"key": "claims", "label_ar": "مطالبات التأمين", "path": "/medical/claims", "icon": "claim"},
+        {"key": "packages", "label_ar": "الباقات العلاجية", "path": "/medical/packages", "icon": "package"},
+        {"key": "patient-packages", "label_ar": "باقات المرضى", "path": "/medical/patient-packages", "icon": "package"},
+        {"key": "patient-advances", "label_ar": "سلف المرضى", "path": "/medical/patient-advances", "icon": "wallet"},
+        {
+            "key": "claims-provisions",
+            "label_ar": "مخصص المطالبات",
+            "path": "/medical/claims-provisions",
+            "icon": "shield",
+        },
     ],
 }

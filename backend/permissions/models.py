@@ -17,15 +17,25 @@ class Permission(models.Model):
         POST = "post", "ترحيل"
         REVERSE = "reverse", "عكس"
         APPROVE = "approve", "اعتماد"
+        # اعتماد فوق حد المدير: خصم يتجاوز الحد الأعلى في سياسة الخصم لا
+        # يعتمده إلا حامل هذه الصلاحية — فصل سلطة الاعتماد العادي عن
+        # الاعتماد الكبير.
+        APPROVE_HIGH = "approve_high", "اعتماد فوق حد المدير"
         MANAGE = "manage", "إدارة"
         BRANCH_ALL = "branch_all", "كل الفروع (branch:all)"
         # إجراء مستقل لتقارير الرواتب/التأمينات: بيانات أفراد، لا تُمنح
         # مع reports:view العام.
         VIEW_PAYROLL = "view_payroll", "عرض بيانات الرواتب"
+        # متوسط التكلفة وقيمة المخزون: صلاحية مستقلة عن عرض المخزون
+        # نفسه (قرار 18/12) — الكميات تُعرض، والتكلفة لمن يملكها.
+        VIEW_COST = "view_cost", "عرض التكلفة والقيمة"
         # النسخ الاحتياطي ثلاث صلاحيات منفصلة (قرار 16/12): رؤية الشاشة
         # والقائمة (view)، تحميل نسخة (download)، استعادة نسخة (restore).
         DOWNLOAD = "download", "تحميل نسخة"
         RESTORE = "restore", "استعادة نسخة"
+        # فتح إقرار قيمة مضافة أُقفل مقابل رصيد دائن (OFFSET): إلغاء قرار
+        # محاسبي سبق الإقرار عنه — صلاحية مستقلة لا تُمنح مع tax:manage.
+        VAT_REOPEN_OFFSET = "vat_reopen_offset", "فتح إقرار مقاصة"
 
     module = models.ForeignKey(
         "modules.Module",
@@ -33,7 +43,9 @@ class Permission(models.Model):
         verbose_name="الموديول",
         related_name="permissions",
     )
-    action = models.CharField("الإجراء", max_length=16, choices=Action.choices)
+    # 32 لا 16: "vat_reopen_offset" ١٧ حرفًا — الحقل كان ١٦ فضاق عن
+    # إجراء شرعي طويل. القيمة المحفوظة نص حر، والاختيارات تُفحص في النماذج.
+    action = models.CharField("الإجراء", max_length=32, choices=Action.choices)
 
     class Meta:
         verbose_name = "صلاحية"

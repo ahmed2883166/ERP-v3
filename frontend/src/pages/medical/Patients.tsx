@@ -7,7 +7,9 @@ import {
   type MedicalPatient,
 } from "../../api";
 import { usePermissions } from "../../permissions";
-import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
+  DataTable,
+} from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { BLOOD_TYPES, useMedicalLookups } from "./shared";
 import { DateInput } from "../../components/DateInput";
@@ -288,43 +290,51 @@ export default function PatientsPage() {
           <p className="muted">لا يوجد مرضى بعد.</p>
         ) : (
           <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>المريض</th>
-                  <th>الهاتف</th>
-                  <th>فصيلة الدم</th>
-                  <th>شركة التأمين</th>
-                  <th>التغطية</th>
-                  <th>هاتف الطوارئ</th>
-                  <th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(patients.data ?? []).map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.name}</td>
-                    <td>{p.phone || "—"}</td>
-                    <td>{p.blood_type || "—"}</td>
-                    <td>{p.insurance_company || "—"}</td>
-                    <td className="num">{p.insurance_coverage_pct != null ? `${fmtMoney(p.insurance_coverage_pct)}%` : "—"}</td>
-                    <td>{p.emergency_contact_phone || "—"}</td>
-                    <td>
-                      {canEdit && (
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
-                          تعديل
-                        </Button>
-                      )}{" "}
-                      {canDelete && (
-                        <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(p)}>
-                          حذف
-                        </Button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            {/* بند ٤٥: سبعة أعمدة — تحت 700px تتحول بطاقات موسومة
+                (`.table--mobile-cards`) بدل جدول مضغوط غير مقروء. */}
+            <DataTable
+              columns={[
+                {
+                  // «الهاتف» و«فصيلة الدم» نزلوا سطرًا ثانويًا تحت الاسم:
+                  // عمودان كانا يخرجان الجدول عن الحاوية عند 1024.
+                  key: "c1",
+                  header: "المريض",
+                  emphasis: "name",
+                  render: (p) => p.name,
+                  secondary: (p) =>
+                    [p.phone || "—", p.blood_type ? `فصيلة ${p.blood_type}` : null,
+                     p.emergency_contact_phone ? `طوارئ ${p.emergency_contact_phone}` : null]
+                      .filter(Boolean)
+                      .join(" · "),
+                },
+                { key: "c4", header: "شركة التأمين", render: (p) => p.insurance_company || "—" },
+                {
+                  key: "c5",
+                  header: "التغطية",
+                  numeric: true,
+                  render: (p) => p.insurance_coverage_pct != null ? `${fmtMoney(p.insurance_coverage_pct)}%` : "—",
+                },
+
+                {
+                  key: "actions",
+                  header: "إجراءات",
+                  render: (p) => (
+                    <>{canEdit && (
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(p)}>
+                        تعديل
+                      </Button>
+                    )}{" "}{canDelete && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void remove(p)}>
+                        حذف
+                      </Button>
+                    )}</>
+                  ),
+                },
+              ]}
+              rows={patients.data ?? []}
+              rowKey={(p) => p.id}
+              tableClassName="table--mobile-cards"
+            />
           </div>
         )}
       </Card>

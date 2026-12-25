@@ -1,5 +1,6 @@
 """واجهات النواة: المصادقة، الإعداد الأولي، وCRUD الشركات والفروع."""
 
+import contextlib
 import ipaddress
 import json
 import logging
@@ -57,6 +58,7 @@ from audit.services import audit_changes, audit_snapshot, audit_values, log_acti
 
 from .services import (
     build_periods,
+    rebuild_periods,
     create_company_with_full_setup,
     create_company_with_setup,
     fiscal_year_delete_blockers,
@@ -72,6 +74,15 @@ from .session_auth import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _confirm_list(value):
+    """قائمة تأكيد من نص أو قائمة: النص الواحد عنصر واحد، لا حروفه."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(item) for item in value]
 
 
 def _truthy(value):
@@ -383,10 +394,17 @@ class SetupView(APIView):
         # الترخيص: إنشاء شركة يحتاج مفتاحًا موقّعًا من المورّد يحدد الأنشطة
         # والفروع والمستخدمين. الفحص هنا لا يتخطاه DEBUG — تخطيه بمفتاح
         # LICENSE_ENFORCEMENT=off الصريح وحده.
+        #
+        # المفتاح يُتحقق منه هنا (فلا يُنشأ شيء بمفتاح باطل)، ويُجهَّز في ملف
+        # مؤقت بعد كل فحوص الإدخال وقبل إنشاء الشركة مباشرة: إعداد يُرفض قبل
+        # ذلك لا يترك أي ملف على الجهاز، وترخيص سليم سابق لا يُمسح.
+        license_text = ""
         license_obj = None
+        staged_license = None
         if entitlements.enforcement_on():
             try:
-                license_obj = entitlements.save_key(data.get("license") or "")
+                license_text = data.get("license") or ""
+                license_obj = entitlements.parse_key(license_text)
             except entitlements.EntitlementError as exc:
                 return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
 
@@ -413,112 +431,140 @@ class SetupView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        company = create_company_with_setup(
-            name=name,
-            currency_code=company_data.get("currency_code") or "EGP",
-            country=company_data.get("country") or "EG",
-            tax_number=company_data.get("tax_number") or "",
-            phone=company_data.get("phone") or "",
-            email=company_data.get("email") or "",
-            address=company_data.get("address") or "",
-            activities=activities,
-            prevent_self_approval=prevent_self_approval,
-        )
+        if entitlements.enforcement_on():
+            try:
+                staged_license = entitlements.stage_key(license_text)
+            except entitlements.EntitlementError as exc:
+                return Response({"detail": str(exc)}, status=status.HTTP_403_FORBIDDEN)
 
-        # دليل الحسابات الافتراضي
-        from accounting.services import seed_default_chart
+        # الترخيص المُتحقَّق منه يُعتمد داخل هذه الكتلة وحدها (بلا ملف)، ويُكتب
+        # على القرص آخر خطوة بعد نجاح الإعداد كله. فلو فشل التفعيل بعد التحقق:
+        # لا شركة (التراجع في transaction.atomic)، ولا ترخيص جديد فعّال،
+        # ولا مسح لترخيص سليم كان على الجهاز.
+        try:
+            with entitlements.pending_license(license_obj) if license_obj is not None else contextlib.nullcontext():
+                company = create_company_with_setup(
+                    name=name,
+                    currency_code=company_data.get("currency_code") or "EGP",
+                    country=company_data.get("country") or "EG",
+                    tax_number=company_data.get("tax_number") or "",
+                    phone=company_data.get("phone") or "",
+                    email=company_data.get("email") or "",
+                    address=company_data.get("address") or "",
+                    activities=activities,
+                    prevent_self_approval=prevent_self_approval,
+                    fiscal_year_start_month=company_data.get("fiscal_year_start_month") or 1,
+                )
 
-        seed_default_chart(company)
+                # دليل الحسابات الافتراضي
+                from accounting.services import seed_default_chart
 
-        # تفعيل موديولات النواة + موديولات الأنشطة المختارة
-        from modules.services import activate_activity, activate_core_modules
+                seed_default_chart(company)
 
-        activate_core_modules(company)
-        for activity in activities:
-            activate_activity(company, activity)
+                # تفعيل موديولات النواة + موديولات الأنشطة المختارة
+                from modules.services import activate_activity, activate_core_modules
 
-        branch = company.branches.filter(is_main=True).first()
-        if existing_admin is not None:
-            # المدير الحالي (بعد التصفير): ربط حسابه بالشركة الجديدة.
-            user = existing_admin
-            user.company = company
-            user.branch = branch
-            user.save(update_fields=["company", "branch"])
-        else:
-            user = User.objects.create_user(
-                username=username,
-                password=password,
-                first_name=admin_data.get("first_name") or "",
-                last_name=admin_data.get("last_name") or "",
-                email=admin_data.get("email") or "",
-                role=User.Role.ADMIN,
-                company=company,
-                branch=branch,
-                is_staff=True,
-                is_superuser=False,
-            )
-        # مالك الشركة = الحساب الذي أُنشئت به (أو المدير العائد بعد التصفير):
-        # تفعيل الموديولات والأنشطة مقصور عليه وحده، لا على أي مدير شركة لاحق.
-        # الحساب يبقى بلا صلاحيات المشرف العام (is_superuser=False) عمدًا:
-        # المصادقة الثنائية إلزامية للمشرف العام وكانت ستوقف كل تثبيت جديد.
-        company.owner = user
-        company.save(update_fields=["owner"])
+                activate_core_modules(company)
+                for activity in activities:
+                    activate_activity(company, activity)
 
-        # بذرة الأدوار الافتراضية + إسناد دور المدير للمستخدم المنشئ
-        from permissions.services import assign_role, seed_default_roles
+                branch = company.branches.filter(is_main=True).first()
+                if existing_admin is not None:
+                    # المدير الحالي (بعد التصفير): ربط حسابه بالشركة الجديدة.
+                    user = existing_admin
+                    user.company = company
+                    user.branch = branch
+                    user.save(update_fields=["company", "branch"])
+                else:
+                    user = User.objects.create_user(
+                        username=username,
+                        password=password,
+                        first_name=admin_data.get("first_name") or "",
+                        last_name=admin_data.get("last_name") or "",
+                        email=admin_data.get("email") or "",
+                        role=User.Role.ADMIN,
+                        company=company,
+                        branch=branch,
+                        is_staff=True,
+                        is_superuser=False,
+                    )
+                # مالك الشركة = الحساب الذي أُنشئت به (أو المدير العائد بعد التصفير):
+                # تفعيل الموديولات والأنشطة مقصور عليه وحده، لا على أي مدير شركة لاحق.
+                # الحساب يبقى بلا صلاحيات المشرف العام (is_superuser=False) عمدًا:
+                # المصادقة الثنائية إلزامية للمشرف العام وكانت ستوقف كل تثبيت جديد.
+                company.owner = user
+                company.save(update_fields=["owner"])
 
-        roles = seed_default_roles(company)
-        assignment = assign_role(user, roles["admin"], company, branch)
-        if branch is not None:
-            log_action(
-                user=user,
-                company=company,
-                action="create",
-                resource_type="branch",
-                object_id=branch.pk,
-                branch=getattr(branch, "branch", None),
-                label=branch.name,
-                details={"snapshot": audit_snapshot(branch, _BRANCH_AUDIT_FIELDS), "event": "setup_main_branch"},
-            )
-        log_action(
-            user=user,
-            company=company,
-            action="update" if existing_admin is not None else "create",
-            resource_type="user",
-            object_id=user.pk,
-            branch=getattr(user, "branch", None),
-            label=user.username,
-            details={
-                "event": "setup_admin_linked" if existing_admin is not None else "setup_admin_created",
-                "company_id": company.pk,
-                "branch_id": branch.pk if branch else None,
-                "activities": activities,
-            },
-        )
-        log_action(
-            user=user,
-            company=company,
-            action="create",
-            resource_type="user_role",
-            object_id=assignment.pk,
-            branch=getattr(assignment, "branch", None),
-            label=f"{user.username} — {roles['admin'].name_ar}",
-            details={
-                "snapshot": {
-                    "user_id": user.pk,
-                    "username": user.username,
-                    "role_id": roles["admin"].pk,
-                    "role_code": roles["admin"].code,
-                    "company_id": company.pk,
-                    "branch_id": branch.pk if branch else None,
-                }
-            },
-        )
-        # بذرة الموارد البشرية للشركة: مجموعة قواعد افتراضية + عناصر المرتبات
-        # القانونية (ضريبة/تأمينات) حسب بلد الشركة — قبل أي احتساب مرتبات.
-        from hr.services import seed_company_hr_defaults
+                # بذرة الأدوار الافتراضية + إسناد دور المدير للمستخدم المنشئ
+                from permissions.services import assign_role, seed_default_roles
 
-        seed_company_hr_defaults(company)
+                roles = seed_default_roles(company)
+                # دور المدير على مستوى الشركة (بلا فرع) — «كل الفروع» لا تُقيَّد بفرع.
+                assignment = assign_role(user, roles["admin"], company, None)
+                if branch is not None:
+                    log_action(
+                        user=user,
+                        company=company,
+                        action="create",
+                        resource_type="branch",
+                        object_id=branch.pk,
+                        branch=getattr(branch, "branch", None),
+                        label=branch.name,
+                        details={
+                            "snapshot": audit_snapshot(branch, _BRANCH_AUDIT_FIELDS),
+                            "event": "setup_main_branch",
+                        },
+                    )
+                log_action(
+                    user=user,
+                    company=company,
+                    action="update" if existing_admin is not None else "create",
+                    resource_type="user",
+                    object_id=user.pk,
+                    branch=getattr(user, "branch", None),
+                    label=user.username,
+                    details={
+                        "event": "setup_admin_linked" if existing_admin is not None else "setup_admin_created",
+                        "company_id": company.pk,
+                        "branch_id": branch.pk if branch else None,
+                        "activities": activities,
+                    },
+                )
+                log_action(
+                    user=user,
+                    company=company,
+                    action="create",
+                    resource_type="user_role",
+                    object_id=assignment.pk,
+                    branch=getattr(assignment, "branch", None),
+                    label=f"{user.username} — {roles['admin'].name_ar}",
+                    details={
+                        "snapshot": {
+                            "user_id": user.pk,
+                            "username": user.username,
+                            "role_id": roles["admin"].pk,
+                            "role_code": roles["admin"].code,
+                            "company_id": company.pk,
+                            "branch_id": branch.pk if branch else None,
+                        }
+                    },
+                )
+                # بذرة الموارد البشرية للشركة: مجموعة قواعد افتراضية + عناصر المرتبات
+                # القانونية (ضريبة/تأمينات) حسب بلد الشركة — قبل أي احتساب مرتبات.
+                from hr.services import seed_company_hr_defaults
+
+                seed_company_hr_defaults(company)
+
+                # نجح الإعداد كله: الترخيص يُثبَّت الآن — آخر خطوة، فتصبح
+                # الشركة والترخيص متطابقين. الكتابة ذرّية (os.replace).
+                if staged_license is not None:
+                    entitlements.commit_key(staged_license)
+                    staged_license = None
+        except Exception:
+            # إعداد فشل: لا ترخيص مجهّز يبقى، والملف الرسمي لم يُلمس أصلًا،
+            # فترخيص سليم سابق يبقى كما هو.
+            entitlements.discard_key(staged_license)
+            raise
         warnings = []
         if company.prevent_self_approval:
             warnings.append(
@@ -664,6 +710,18 @@ class CompanyViewSet(viewsets.ModelViewSet):
             errors["prevent_self_approval"] = "إعداد منع اعتماد المنشئ لمستنده يجب أن يكون true أو false."
         else:
             cleaned["prevent_self_approval"] = prevent_self_approval
+
+        # شهر بداية السنة المالية: ١ يناير افتراضيًا، ويقبل ٧ (يوليو) فتُبذر
+        # السنة الأولى ١/٧–٣٠/٦ بدل سنة ميلادية تتعارض معها.
+        raw_start_month = data.get("fiscal_year_start_month", 1)
+        try:
+            start_month = int(raw_start_month if raw_start_month not in (None, "") else 1)
+        except (TypeError, ValueError):
+            start_month = None
+        if start_month is None or not 1 <= start_month <= 12:
+            errors["fiscal_year_start_month"] = "شهر بداية السنة المالية يجب أن يكون بين ١ و١٢."
+        else:
+            cleaned["fiscal_year_start_month"] = start_month
 
         from modules.services import VALID_ACTIVITIES
 
@@ -942,6 +1000,9 @@ class CompanyViewSet(viewsets.ModelViewSet):
         إضافية تُفتح لعرضه.
         """
         company = self.get_object()
+        # الشعار في ترويسة كل مستند لكل الفروع: تغييره إجراء على كيان
+        # الشركة، فلا يكفيه core:manage من دور فرعي (تقرير 16 ديسمبر، ٦/٥).
+        assert_company_wide_admin(request.user, company, action="تعديل شعار الشركة")
         if request.method == "DELETE":
             if company.logo:
                 company.logo.delete(save=True)
@@ -1260,7 +1321,19 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         if instance.is_active and not new_active:
             self._assert_admin_account_guard(instance, verb="إيقافه")
         old = audit_snapshot(instance, _USER_AUDIT_FIELDS)
-        user = serializer.save()
+        if not was_active and new_active:
+            # إعادة التفعيل تستهلك مقعد ترخيص كما يستهلكه الإنشاء: كان
+            # الحارس على الإنشاء وحده، فإيقاف حساب ثم ملء مقعده ثم إعادته
+            # كان يتجاوز حد المستخدمين بلا أي فحص. القفل والفحص والحفظ في
+            # معاملة واحدة، فلا يتجاوز طلبان متوازيان الحد نفسه.
+            with entitlements.limit_lock(self.get_company()):
+                try:
+                    entitlements.assert_can_activate_user(self.get_company(), user=self.request.user)
+                except entitlements.EntitlementError as exc:
+                    raise PermissionDenied(str(exc)) from None
+                user = serializer.save()
+        else:
+            user = serializer.save()
         revoked = None
         if was_active and not user.is_active:
             # الإلغاء نفسه يحدث في core.signals عند الحفظ (فيغطي كل
@@ -1435,6 +1508,11 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         from .email_change import EmailChangeError, cancel_pending_email
 
         user = self.get_object()
+        # نفس حارس حساب المدير الذي يحكم إعادة تعيين كلمة المرور: إلغاء
+        # تغيير بريد معلّق لحساب المدير بصلاحية core:manage وحدها يقطع على
+        # صاحبه استكمال تصحيح بريده، ويُبقي الحساب على عنوان قديم لا يملكه
+        # أو يمنع استعادته — تدخّل في حساب لا يملكه الفاعل (L-010).
+        self._assert_admin_account_guard(user, verb="إلغاء تغيير بريده المعلّق", closing_account=False)
         try:
             cancelled = cancel_pending_email(user, actor=request.user)
         except EmailChangeError as exc:
@@ -1500,7 +1578,15 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # تُقرأ من قاعدة البيانات: مسلسل السنة ينسخ القيم الجديدة على
         # `instance` أثناء التحقق، فلا تصلح قراءته لقطةً لما قبل الحفظ.
         old = audit_values(FiscalYear.objects.get(pk=serializer.instance.pk), _FISCAL_YEAR_AUDIT_FIELDS)
-        fy = serializer.save()
+        old_bounds = (old.get("start_date"), old.get("end_date"))
+        with transaction.atomic():
+            fy = serializer.save()
+            # تغيير الحدود يغيّر عدد الأشهر: بلا إعادة بناء تبقى فترات خارج
+            # السنة الجديدة (تقبل ترحيلًا لا تغطيه) أو أشهر بلا فترة (يرفض
+            # الترحيل فيها). الحارس في المسلسل يضمن ألّا قيود مرحّلة خارج
+            # الحدود الجديدة وألّا فترة مقفلة.
+            if (fy.start_date, fy.end_date) != old_bounds:
+                rebuild_periods(fy)
         changes = audit_changes(old, audit_values(fy, _FISCAL_YEAR_AUDIT_FIELDS))
         if changes:
             _log_admin_change(
@@ -1545,8 +1631,23 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         from accounting.closing import preview_close
 
         fy = self.get_object()
+        # HR-18: تجاوز صريح لأشهر بلا دورة مرتبات (مرتبات مش على النظام).
+        confirm = request.query_params.getlist("confirm_no_payroll_months") or request.data.get(
+            "confirm_no_payroll_months"
+        )
         try:
-            data = preview_close(self.get_company(), fy)
+            data = preview_close(
+                self.get_company(),
+                fy,
+                confirmed_no_payroll_months=confirm,
+                confirmed_leave_provision_unposted=_truthy(
+                    request.query_params.get("confirm_leave_provision_unposted")
+                ),
+                confirmed_logistics_waybills_open=_truthy(request.query_params.get("confirm_logistics_waybills_open")),
+                confirmed_logistics_insurance_draft=_truthy(
+                    request.query_params.get("confirm_logistics_insurance_draft")
+                ),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(data)
@@ -1558,7 +1659,7 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         يُعاد فحص الموانع هنا أيضًا (وليس في المعاينة فقط) — فإن وُجد
         مانع يُرفض الإقفال وتُعاد قائمة الموانع كاملة مع الرد.
         """
-        from accounting.closing import close_fiscal_year, pre_close_check
+        from accounting.closing import close_fiscal_year, pre_close_check, pre_close_notices
 
         assert_company_wide_admin(self.request.user, self.get_company(), action="إقفال السنة المالية")
         fy = self.get_object()
@@ -1570,10 +1671,20 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 fy,
                 user=request.user,
                 allow_early_close=_truthy(request.data.get("allow_early_close")),
+                # HR-18: تأكيد صريح من المستخدم بأشهر بلا دورة مرتبات.
+                # نص واحد ⇒ عنصر واحد: لفّ النص كان يمرّر حروفه شهرًا شهرًا.
+                confirm_no_payroll_months=_confirm_list(request.data.get("confirm_no_payroll_months")),
+                confirm_leave_provision_unposted=_truthy(request.data.get("confirm_leave_provision_unposted")),
+                confirm_logistics_waybills_open=_truthy(request.data.get("confirm_logistics_waybills_open")),
+                confirm_logistics_insurance_draft=_truthy(request.data.get("confirm_logistics_insurance_draft")),
             )
         except ValueError as exc:
             return Response(
-                {"detail": str(exc), "blockers": pre_close_check(self.get_company(), fy)},
+                {
+                    "detail": str(exc),
+                    "blockers": pre_close_check(self.get_company(), fy),
+                    "notices": pre_close_notices(self.get_company(), fy),
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return Response(
@@ -1597,7 +1708,21 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
             if period is None:
                 return Response({"detail": "الفترة المطلوبة لا تنتمي إلى هذه السنة المالية."}, status=400)
         try:
-            fy = reopen_fiscal_year(self.get_company(), fy, user=request.user, period=period)
+            from core.confirmations import budget_overrun_confirmed
+
+            fy = reopen_fiscal_year(
+                self.get_company(),
+                fy,
+                user=request.user,
+                period=period,
+                reason=request.data.get("reason") if hasattr(request, "data") else "",
+                # تأكيد تجاوز الموازنة يُقرأ من الطلب (ترويسة أو حقل) ويُمرَّر
+                # صراحةً لعكس قيد الإقفال. إعادة الفتح محصورة أصلًا على مدير
+                # الشركة كلها (assert_company_wide_admin)، فمدير لا يحمل
+                # `budgets:override` لم يبق مساره مسدودًا. بلا التأكيد يبقى
+                # الحاجز قائمًا فيرد 409 برسالة تسمّي سطر الموازنة.
+                confirm_budget_overrun=budget_overrun_confirmed(),
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(FiscalYearSerializer(fy).data)
@@ -1704,16 +1829,34 @@ class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
             .values_list("entry_date", flat=True)
             .first()
         )
+        # M-028: إعادة فتح فترة بعد ترحيل لاحق ليست مستحيلة، لكنها لا تقع
+        # صامتة. المسار العادي هو فتح الفترات من الأحدث إلى الأقدم؛ وإن
+        # أراد المحاسب فتحها رغم وجود ترحيل لاحق (تصحيح قيد في شهر قديم
+        # بدون فتح كل الشهور التالية) فيلزمه تأكيد صريح وسبب مكتوب،
+        # والاثنان يُسجَّلان في التدقيق. الرفض المطلق كان يقفل الشهر على
+        # المحاسب في أي تصحيح بسيط بعد أول ترحيل في الشهر التالي.
+        override = None
         if later is not None:
-            return Response(
-                {
-                    "detail": (
-                        "لا يمكن إعادة فتح الفترة: توجد قيود مرحّلة بعدها "
-                        f"(أقدمها بتاريخ {later}). أعد فتح الفترات اللاحقة من الأحدث إلى الأقدم أولًا."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+            confirmed = str(request.data.get("confirm_later_postings", "")).strip().lower() in ("1", "true", "yes")
+            reason = (request.data.get("reason") or "").strip()
+            if not confirmed:
+                return Response(
+                    {
+                        "detail": (
+                            "لا يمكن إعادة فتح الفترة: توجد قيود مرحّلة بعدها "
+                            f"(أقدمها بتاريخ {later}). أعد فتح الفترات اللاحقة من الأحدث إلى الأقدم أولًا، "
+                            "أو أعد فتحها بتأكيد صريح (confirm_later_postings) مع سبب مكتوب في reason."
+                        ),
+                        "later_entry_date": str(later),
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if not reason:
+                return Response(
+                    {"detail": "إعادة فتح فترة بعد ترحيل لاحق تحتاج سببًا مكتوبًا في reason."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            override = {"later_entry_date": str(later), "reason": reason}
         period.is_closed = False
         period.save(update_fields=["is_closed"])
         log_action(
@@ -1728,6 +1871,7 @@ class PeriodViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
                 "period": period.pk,
                 "start_date": str(period.start_date),
                 "end_date": str(period.end_date),
+                **({"later_posting_override": override} if override else {}),
             },
         )
         return Response(PeriodSerializer(period).data)
@@ -1801,7 +1945,10 @@ def csp_report(request):
     try:
         from core.login_security import hit_rate_limit
 
-        client_ip = (request.META.get("REMOTE_ADDR") or "").strip() or "unknown"
+        # خلف Caddy يكون REMOTE_ADDR حاوية واحدة لكل المستخدمين، فحدّ واحد
+        # يستنفده أي مستخدم ويمنع تقارير الباقين. _client_ip يقرأ
+        # X-Forwarded-For من بروكسي موثوق فقط.
+        client_ip = (_client_ip(request) or "").strip() or "unknown"
         over_limit = hit_rate_limit(f"csp:{client_ip}", CSP_REPORT_RATE_LIMIT, CSP_REPORT_RATE_WINDOW_SECONDS)
     except Exception:  # pragma: no cover - مخزن العدّاد ساقط: نسجّل بلا حد
         logging.getLogger("erp.csp").exception("تعذّر فحص حد تقارير CSP")

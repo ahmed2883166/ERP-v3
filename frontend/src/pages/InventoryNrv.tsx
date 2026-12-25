@@ -1,10 +1,10 @@
-import { Fragment, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
-import { apiGet, apiPost, companyIdOf, fmtMoney } from "../api";
+import { apiGet, apiPost, companyIdOf, fmtMoney, type ProductSerial } from "../api";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
-import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
@@ -60,6 +60,8 @@ export function InventoryNrvPanel() {
   const [notes, setNotes] = useState("");
   // تقييم مخزن بعينه؛ فارغ = كل مخازن الفرع.
   const [warehouse, setWarehouse] = useState("");
+  // تقييم سيريال بعينه (وحدات متتبَّعة/سيارات)؛ فارغ = تقييم على مستوى المنتج.
+  const [serial, setSerial] = useState("");
 
   const assessments = useLoad<NrvAssessment[]>(
     () => apiGet<NrvAssessment[]>(`/retail/nrv-assessments/?company=${companyId}`),
@@ -76,6 +78,21 @@ export function InventoryNrvPanel() {
         ? apiGet<{ id: number; name: string }[]>(`/warehouses/warehouses/?company=${companyId}&branch=${branch}`)
         : Promise.resolve([] as { id: number; name: string }[]),
     [companyId, branch],
+  );
+  // السيريالات تُحمَّل للمنتج والفرع المختارين فقط — التقييم على سيريال
+  // يحتاج وحدة موجودة بعينها.
+  const serialsUrl = () => {
+    const q = new URLSearchParams({ company: String(companyId ?? "") });
+    if (product) q.set("product", product);
+    if (branch) q.set("branch", branch);
+    return `/retail/serials/?${q.toString()}`;
+  };
+  const serials = useLoad<ProductSerial[]>(
+    () =>
+      product && branch
+        ? apiGet<ProductSerial[]>(serialsUrl())
+        : Promise.resolve([] as ProductSerial[]),
+    [companyId, product, branch],
   );
   const actions = useDocAction("/retail/nrv-assessments", reload);
 
@@ -95,10 +112,12 @@ export function InventoryNrvPanel() {
         assessment_date: assessmentDate,
         nrv_per_unit: nrv,
         warehouse: warehouse ? Number(warehouse) : null,
+        serial: serial ? Number(serial) : null,
         notes,
       });
       setNrv("");
       setNotes("");
+      setSerial("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/retail/nrv-assessments");
@@ -159,6 +178,15 @@ export function InventoryNrvPanel() {
                 </select>
               </label>
               <label className="field">
+                <span>السيريال</span>
+                <select value={serial} onChange={(e) => setSerial(e.target.value)}>
+                  <option value="">— بلا سيريال (تقييم المنتج كله) —</option>
+                  {(serials.data ?? []).map((s) => (
+                    <option key={s.id} value={String(s.id)}>{s.serial_number}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={assessmentDate} onChange={(v) => setAssessmentDate(v)} required />
               </label>
@@ -198,64 +226,73 @@ export function InventoryNrvPanel() {
         ) : (assessments.data ?? []).length === 0 ? (
           <EmptyState title="لا توجد تقييمات NRV بعد." />
         ) : (
-          <div className="table-wrap">
-            <table className="table sticky-actions">
-              <thead>
-                <tr>
-                  <th>الرقم</th><th>التاريخ</th><th>المنتج</th>
-                  <th>الكمية</th><th>القيمة بعد</th><th>التخفيض</th>
-                  <th>الحالة</th><th>إجراءات</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(assessments.data ?? []).map((a) => (
-                  <Fragment key={a.id}>
-                  <tr>
-                    <td>{a.number ?? a.id}</td>
-                    <td className="nowrap">{fmtDateDMY(a.assessment_date)}</td>
-                    <td>{a.product_name ?? "—"}</td>
-                    <td className="num">{a.quantity}</td>
-                    <td className="num">{fmtMoney(Number(a.book_value_after))}</td>
-                    <td className="num">{fmtMoney(Number(a.adjustment_amount))}</td>
-                    <td><DocStatusBadge status={a.status} label={statusAr(a.status)} /></td>
-                    <td className="row-actions">
-                      <RowActions
-                        primary={
-                          canPost && a.status === "DRAFT" ? (
-                            <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}
-                            >
-                              ترحيل
-                            </Button>
-                          ) : canReverse && a.status === "POSTED" ? (
-                            <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "reverse", a.number)}
-                            >
-                              عكس
-                            </Button>
-                          ) : null
-                        }
-                      >
-                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setDetailId(detailId === a.id ? null : a.id)}>
-                          {detailId === a.id ? "إخفاء التفاصيل" : "التفاصيل"}
-                        </Button>
-                      </RowActions>
-                    </td>
-                  </tr>
-                  {detailId === a.id && (
-                    <tr>
-                      <td colSpan={8}>
-                        <p className="muted small">
-                          الفرع: {a.branch_name ?? "—"} · NRV/وحدة: {fmtMoney(Number(a.nrv_per_unit))} ·
-                          القيمة قبل: {fmtMoney(Number(a.book_value_before))} · القيد:{" "}
-                          {a.journal_number ?? "—"}
-                        </p>
-                      </td>
-                    </tr>
-                  )}
-                  </Fragment>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <DataTable
+            tableClassName="table--mobile-cards"
+            rowKey={(a) => a.id}
+            rows={assessments.data ?? []}
+            emptyMessage="لا توجد تقييمات NRV بعد."
+            columns={[
+              {
+                // «التاريخ» نزل سطرًا ثانويًا تحت الرقم: عمودان كانا يخرجان
+                // الجدول عن الحاوية عند 1024.
+                key: "number",
+                header: "الرقم",
+                emphasis: "name",
+                render: (a) => a.number ?? a.id,
+                secondary: (a) => fmtDateDMY(a.assessment_date),
+              },
+              { key: "product", header: "المنتج", text: true, render: (a) => a.product_name ?? "—" },
+              { key: "qty", header: "الكمية", align: "end", width: "5.5rem", render: (a) => a.quantity },
+
+              {
+                key: "adjustment",
+                header: "التخفيض",
+                align: "end",
+                width: "8rem",
+                emphasis: "total",
+                render: (a) => fmtMoney(Number(a.adjustment_amount)),
+              },
+
+              {
+                key: "actions",
+                header: "إجراءات",
+                width: "8rem",
+                render: (a) => (
+                                <RowActions
+                                  primary={
+                                    canPost && a.status === "DRAFT" ? (
+                                      <Button variant="outline-primary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}
+                                      >
+                                        ترحيل
+                                      </Button>
+                                    ) : canReverse && a.status === "POSTED" ? (
+                                      <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "reverse", a.number)}
+                                      >
+                                        عكس
+                                      </Button>
+                                    ) : null
+                                  }
+                                >
+                                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => setDetailId(detailId === a.id ? null : a.id)}>
+                                    {detailId === a.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                                  </Button>
+                                </RowActions>
+                ),
+              },
+            ]}
+            renderDetailRow={(a) =>
+              detailId === a.id ? (
+                <div className="report-detail-row">
+                  <span><span className="muted">الحالة: </span><DocStatusBadge status={a.status} label={statusAr(a.status)} /></span>
+                  <span><span className="muted">القيمة بعد: </span>{fmtMoney(Number(a.book_value_after))}</span>
+                  <span><span className="muted">الفرع: </span>{a.branch_name ?? "—"}</span>
+                  <span><span className="muted">NRV/وحدة: </span>{fmtMoney(Number(a.nrv_per_unit))}</span>
+                  <span><span className="muted">القيمة قبل: </span>{fmtMoney(Number(a.book_value_before))}</span>
+                  <span><span className="muted">القيد: </span>{a.journal_number ?? "—"}</span>
+                </div>
+              ) : null
+            }
+          />
         )}
       </Card>
         </>

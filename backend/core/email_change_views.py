@@ -15,6 +15,7 @@ from .email_change import (
 from .privacy_headers import no_store
 
 MAX_PASSWORD_ATTEMPTS_PER_HOUR = 10
+MAX_CONFIRM_ATTEMPTS_PER_HOUR = 60
 
 
 @api_view(["POST"])
@@ -40,8 +41,9 @@ def change_email(request):
     return Response(
         {
             "detail": (
-                f"أرسلنا رابط تأكيد إلى {pending}. بريدك الحالي يظل هو الفعّال، "
-                "وتصله رسائل إعادة تعيين كلمة المرور، حتى تفتح رابط التأكيد."
+                f"أرسلنا رابط تأكيد إلى {pending}. بريدك الحالي يظل هو الفعّال حتى تفتح رابط التأكيد، "
+                "لكن روابط إعادة تعيين كلمة المرور موقوفة بالبريد ما دام طلب التغيير معلّقًا — "
+                "إن احتجت استعادة كلمة المرور الآن فاطلب من مدير النظام كلمة مرور مؤقتة."
             ),
             "pending_email": pending,
             "email": user.email,
@@ -55,6 +57,13 @@ def change_email(request):
 def confirm_email_change_view(request):
     """تأكيد البريد المعلّق من رابط الرسالة — يعمل بلا تسجيل دخول."""
     token = (request.data.get("token") or "").strip()
+    from core.views import _client_ip, _rate_limited
+
+    if _rate_limited(f"confirm-email:{_client_ip(request)}", MAX_CONFIRM_ATTEMPTS_PER_HOUR):
+        return Response(
+            {"detail": "محاولات كثيرة في وقت قصير — حاول بعد قليل."},
+            status=status.HTTP_429_TOO_MANY_REQUESTS,
+        )
     try:
         user = confirm_email_change(token, request=request)
     except EmailChangeError as exc:

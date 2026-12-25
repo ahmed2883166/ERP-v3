@@ -2,6 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    CustodyAdvanceRefundViewSet,
     CityViewSet,
     CommissionTypeViewSet,
     DriverCustodyViewSet,
@@ -21,6 +22,8 @@ from .views import (
     TransportInvoiceAdjustmentViewSet,
     TripExpenseViewSet,
     TripProfitabilityView,
+    OwnersAgingView,
+    ShipperCollectionsView,
     WaybillProfitView,
     TripViewSet,
     VehicleAlertsView,
@@ -45,6 +48,7 @@ router.register("waybills", WaybillViewSet)
 router.register("waybill-additions", WaybillExtraChargeViewSet)
 router.register("extra-charges", WaybillExtraChargeViewSet, basename="extra-charge")
 router.register("claims", OwnerClaimViewSet)
+router.register("custody-advance-refunds", CustodyAdvanceRefundViewSet, basename="custody-advance-refund")
 router.register("driver-custodies", DriverCustodyViewSet)
 router.register("owner-advances", OwnerAdvanceViewSet)
 router.register("owner-settlements", OwnerSettlementViewSet)
@@ -57,6 +61,12 @@ urlpatterns = [
     path("reports/unbilled/", LogisticsUnbilledRevenueView.as_view(), name="logistics-unbilled"),
     path("reports/trip-profitability/", TripProfitabilityView.as_view(), name="logistics-trip-profitability"),
     path("reports/waybill-profit/", WaybillProfitView.as_view(), name="logistics-waybill-profit"),
+    path("reports/owners-aging/", OwnersAgingView.as_view(), name="logistics-owners-aging"),
+    path(
+        "reports/shipper-collections/",
+        ShipperCollectionsView.as_view(),
+        name="logistics-shipper-collections",
+    ),
     path("vehicle-alerts/", VehicleAlertsView.as_view(), name="logistics-vehicle-alerts"),
     path("", include(router.urls)),
 ]

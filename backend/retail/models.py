@@ -9,6 +9,7 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.utils import timezone
+from core.clock import today as clock_today
 
 MONEY = {"max_digits": 14, "decimal_places": 2}
 
@@ -77,6 +78,148 @@ class Category(models.Model):
                 raise ValidationError({field: "الحساب يجب أن يتبع نفس الشركة."})
 
 
+class UnitFactorMixin(models.Model):
+    """معامل الوحدة لقطة تُحسب في مكان واحد — الموديل نفسه.
+
+    القاعدة: أي سطر مستند (بيع/شراء/مرتجع) يحمل `unit` و`unit_factor`.
+    المعامل يُحسب عند الحفظ فقط إن كان فارغًا أو تغيّرت الوحدة، ثم يبقى
+    لقطة لا تتغيّر مع تغيّر معامل الصنف لاحقًا. الحساب هنا لا في
+    السيريالايزر، فأي مسار — API، استيراد، ORM مباشر — يطلع بنفس النتيجة.
+    """
+
+    class Meta:
+        abstract = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._loaded_unit_id = self.unit_id
+
+    @classmethod
+    def from_db(cls, db, field_names, values):
+        instance = super().from_db(db, field_names, values)
+        instance._loaded_unit_id = instance.unit_id
+        return instance
+
+    def resolve_unit_factor(self) -> Decimal:
+        """المعامل المحفوظ، أو يُحسب من وحدة الصنف إن لم يُحفظ بعد."""
+        if self.unit_factor is not None:
+            return self.unit_factor
+        if not self.unit_id:
+            return Decimal("1")
+        from .uom import factor_to_base
+
+        return factor_to_base(self.product, self.unit)
+
+    def base_quantity(self) -> Decimal:
+        """كمية المخزون بالوحدة الأساسية = الكمية بوحدة الإدخال × المعامل."""
+        return (self.quantity * self.resolve_unit_factor()).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+    def save(self, *args, **kwargs):
+        # لقطة: تُحسب عند الإنشاء أو عند تغيير الوحدة فقط، لا مع كل حفظ
+        # (وإلا غيّر تعديل معامل الصنف مستندًا قديمًا عند أول حفظ لاحق).
+        if self.unit_factor is None or self.unit_id != getattr(self, "_loaded_unit_id", None):
+            self.unit_factor = self.resolve_unit_factor()
+        self._loaded_unit_id = self.unit_id
+        super().save(*args, **kwargs)
+
+
+class UnitOfMeasure(models.Model):
+    """وحدة قياس للشركة (كرتونة، قطعة، كيلو، متر…) — شاشة «وحدات القياس».
+
+    الوحدة الأساسية للصنف واحدة، وكل الأرصدة وطبقات التكلفة والتقييم
+    تُحفظ بها؛ والوحدات البديلة تُعرَّف على الصنف بمعامل تحويل
+    (الكرتونة = ١٢ قطعة) في `ProductUnit`.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="units_of_measure",
+    )
+    name = models.CharField("الاسم", max_length=64)
+    is_active = models.BooleanField("نشط", default=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "وحدة قياس"
+        verbose_name_plural = "وحدات القياس"
+        unique_together = [("company", "name")]
+        ordering = ["name"]
+
+    def clean(self):
+        super().clean()
+        if not (self.name or "").strip():
+            raise ValidationError({"name": "اسم الوحدة مطلوب."})
+
+    def save(self, *args, **kwargs):
+        self.name = (self.name or "").strip()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return self.name
+
+
+class ProductUnit(models.Model):
+    """وحدة بديلة للصنف بمعامل تحويل إلى وحدته الأساسية.
+
+    factor = كم وحدة أساسية في وحدة واحدة من هذه الوحدة
+    (الكرتونة بمعامل ١٢ = ١٢ قطعة). الكمية في المخزون والتكلفة
+    تُحسب دائمًا: الكمية بوحدة الإدخال × المعامل.
+    الأسعار اختيارية: فارغة = تُشتق من سعر الوحدة الأساسية × المعامل
+    في الواجهة، والبند يحفظ سعره ومعامله وقت الإدخال.
+    """
+
+    product = models.ForeignKey(
+        "Product",
+        on_delete=models.CASCADE,
+        verbose_name="الصنف",
+        related_name="units",
+    )
+    unit = models.ForeignKey(
+        UnitOfMeasure,
+        on_delete=models.PROTECT,
+        verbose_name="الوحدة",
+        related_name="product_units",
+    )
+    factor = models.DecimalField(
+        "المعامل (كم وحدة أساسية في هذه الوحدة)",
+        max_digits=18,
+        decimal_places=6,
+        validators=[MinValueValidator(Decimal("0.000001"))],
+    )
+    purchase_price = models.DecimalField(
+        "سعر الشراء", **MONEY, null=True, blank=True, validators=[MinValueValidator(Decimal("0"))]
+    )
+    sale_price = models.DecimalField(
+        "سعر البيع", **MONEY, null=True, blank=True, validators=[MinValueValidator(Decimal("0"))]
+    )
+    barcode = models.CharField("باركود الوحدة", max_length=64, null=True, blank=True)
+    is_active = models.BooleanField("نشط", default=True)
+
+    class Meta:
+        verbose_name = "وحدة بديلة للصنف"
+        verbose_name_plural = "وحدات الصنف البديلة"
+        unique_together = [("product", "unit")]
+        ordering = ["product", "factor"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(factor__gt=0),
+                name="ck_product_unit_factor_positive",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.factor is not None and self.factor <= 0:
+            raise ValidationError({"factor": "المعامل يجب أن يكون أكبر من صفر."})
+        if self.unit_id and self.product_id and self.unit.company_id != self.product.company_id:
+            raise ValidationError({"unit": "الوحدة يجب أن تتبع نفس شركة الصنف."})
+
+    def __str__(self):
+        return f"{self.product.name} — {self.unit.name} × {self.factor}"
+
+
 class Product(models.Model):
     company = models.ForeignKey(
         "core.Company",
@@ -96,6 +239,17 @@ class Product(models.Model):
     sku = models.CharField("كود الصنف", max_length=64)
     barcode = models.CharField("الباركود", max_length=64, null=True, blank=True)
     unit = models.CharField("الوحدة", max_length=32, default="قطعة")
+    # الوحدة الأساسية للصنف: كل أرصدة المخزون وطبقات التكلفة والتقييم
+    # تُحفظ بها. فارغة = تُقرأ الوحدة النصية `unit` أعلاه كما هي، فلا
+    # يتغيّر شيء في الأصناف القديمة. الوحدات البديلة في ProductUnit.
+    base_unit = models.ForeignKey(
+        "UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة الأساسية",
+        related_name="base_products",
+    )
     # الأسعار غير سالبة: full_clean يرفضها في أي مسار كتابة، والقيد في
     # قاعدة البيانات يمنع حتى الكتابة المباشرة (استيراد/سكربت/إصلاح يدوي).
     purchase_price = models.DecimalField(
@@ -131,9 +285,16 @@ class Product(models.Model):
     standard_cost = models.DecimalField(
         "التكلفة المعيارية", **MONEY, default=Decimal("0"), validators=[MinValueValidator(Decimal("0"))]
     )
+    # متوسط التكلفة/الطبقات مُقدَّر بسعر الشراء لرصيد لم تُهيَّأ تكلفته
+    # التاريخية — علامة للمحاسب لا سلوك حسابي جديد.
+    cost_estimated = models.BooleanField("تكلفة مقدَّرة (سعر شراء بديل)", default=False)
     reorder_level = models.DecimalField("حد إعادة الطلب", max_digits=14, decimal_places=3, default=Decimal("0"))
     # منتج خدمة: يُفوتر كإيراد بلا مخزون ولا تكلفة بضاعة عند ترحيل
     # فاتورة المبيعات (الخامات الفعلية تُصرف من أمر الشغل نفسه).
+    # صورة الصنف (اختيارية): تظهر في سطر فاتورة البيع وكارت الصنف.
+    # FileField لا ImageField — التحقق من بايتات الصورة في مسار الرفع
+    # نفسه (retail/views.py) بلا Pillow، مثل شعار الشركة.
+    image = models.FileField("صورة الصنف", upload_to="product-images/", blank=True)
     is_service = models.BooleanField("منتج خدمة (بلا مخزون)", default=False)
     is_active = models.BooleanField("نشط", default=True)
     # تجاوز حسابات الفئة لهذا الصنف وحده. فارغ = يرث حساب الفئة،
@@ -230,6 +391,58 @@ class Product(models.Model):
             raise ValidationError({"tax_rate": tax_error})
 
 
+class StandardCostPeriod(models.Model):
+    """فترة تكلفة معيارية مؤرخة لصنف — سعر المعيار في تاريخه.
+
+    التكلفة المعيارية كانت حقلًا واحدًا على الصنف، فقراءة تاريخ ماضٍ
+    تأخذ سعر اليوم: تغيير المعيار اليوم يعيد تقييم تقارير السنة الماضية
+    بلا قيد ولا إشعار (بند ٢٠٦). كل سعر معياري يُسجّل فترة (من/إلى)،
+    والقراءة بتاريخ الحركة تختار الفترة السارية فيه.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="standard_cost_periods",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        verbose_name="الصنف",
+        related_name="standard_cost_periods",
+    )
+    unit_cost = models.DecimalField("التكلفة المعيارية", max_digits=14, decimal_places=4)
+    effective_from = models.DateField("سارية من")
+    effective_to = models.DateField("سارية حتى", null=True, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "فترة تكلفة معيارية"
+        verbose_name_plural = "فترات التكلفة المعيارية"
+        ordering = ("-effective_from",)
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(effective_to__isnull=True) | models.Q(effective_to__gte=models.F("effective_from")),
+                name="ck_retail_standard_cost_dates",
+            ),
+            models.UniqueConstraint(
+                fields=["product", "effective_from"],
+                name="uq_retail_standard_cost_period",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.product.name} — {self.unit_cost} من {self.effective_from}"
+
+
 class Stock(models.Model):
     """رصيد منتج في مخزن — صف واحد لكل (فرع، مخزن، منتج).
 
@@ -267,6 +480,10 @@ class Stock(models.Model):
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3, default=Decimal("0"))
     # متوسط التكلفة المرجح المتحرك لهذا المخزن (لطريقة AVG) — يُعاد حسابه عند كل استلام.
     average_cost = models.DecimalField("متوسط التكلفة", max_digits=14, decimal_places=4, default=Decimal("0"))
+    # L-040: القيمة الدفترية للصف بالعملة الوظيفية — ثابتة تساوي مجموع ما
+    # رُحّل فعليًا على حساب المخزون لهذا الصف (زيادة بالاستلام، نقص بالصرف)،
+    # فيُصفّى فرق تقريب المتوسط عند نفاد الكمية بدقة لا بتقدير.
+    book_value = models.DecimalField("القيمة الدفترية", max_digits=16, decimal_places=2, default=Decimal("0"))
     # متوسط صفر قد يكون صحيحًا (تخفيض NRV كامل) أو غير مهيأ (رصيد
     # قديم بلا متوسط فيُقيَّم بسعر الشراء) — العلم يفرّق بينهما.
     average_cost_initialized = models.BooleanField("متوسط التكلفة مهيأ", default=False)
@@ -342,6 +559,21 @@ class StockCostLayer(models.Model):
         verbose_name="التشغيلة",
         related_name="cost_layers",
     )
+    # السيريال الذي جاءت منه الطبقة (للمنتجات المتتبعة بالسيريال).
+    # الوحدة المتتبعة بالسيريال تُكلَّف بتكلفتها هي (تحديد بعينه) لا
+    # بأقدم طبقة في المخزن: سيارة مستلمة بـ٧٠٠ ألف تُباع بسيارة أخرى
+    # مستلمة بـ٥٠٠ ألف لو صُرفت الطبقات بترتيب FIFO على مستوى الصنف
+    # (الموديل) — فيقلّ 5000 ويعلو 1200 بالفارق. تُوسم طبقة الاستلام
+    # بسيريالها فتُصرف وحدها عند بيع ذلك السيريال. NULL = طبقة غير
+    # موسومة (صنف غير متتبع بالسيريال، أو حركة سبقت ربط الطبقة).
+    serial = models.ForeignKey(
+        "retail.ProductSerial",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="السيريال",
+        related_name="cost_layers",
+    )
     quantity = models.DecimalField("الكمية المتبقية", max_digits=14, decimal_places=3)
     unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4)
     # تاريخ استلام الطبقة (تاريخ المستند) — ترتيب FIFO يمشي عليه:
@@ -356,6 +588,7 @@ class StockCostLayer(models.Model):
         verbose_name = "طبقة تكلفة"
         verbose_name_plural = "طبقات التكلفة"
         ordering = ["created_at", "id"]
+        indexes = [models.Index(fields=["serial"], name="stock_layer_serial_idx")]
 
     def __str__(self):
         return f"{self.product.name} @ {self.branch.name}: {self.quantity} × {self.unit_cost}"
@@ -374,6 +607,10 @@ class StockMovement(models.Model):
         DELIVERY = "DELIVERY", "إذن تسليم"
         ADJUSTMENT_GAIN = "ADJUSTMENT_GAIN", "تسوية (زيادة)"
         ADJUSTMENT_LOSS = "ADJUSTMENT_LOSS", "تسوية (عجز)"
+        # تلف بضاعة مصنّف: عجز سببه التلف لا فرق جرد ولا تسوية يدوية.
+        # التصنيف في نوع الحركة نفسه هو ما يجعل تقرير التلف منفصلًا عن
+        # فروقات الجرد، والقيد يبقى على 5200 (لا حساب جديد في الدليل).
+        DAMAGE = "DAMAGE", "تلف"
         PROJECT_ISSUE = "PROJECT_ISSUE", "صرف لمشروع مقاولات"
         OPENING = "OPENING", "رصيد افتتاحي"
         OPENING_REVERSAL = "OPENING_REVERSAL", "عكس رصيد افتتاحي"
@@ -574,6 +811,17 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
         verbose_name="العميل",
         related_name="sales_invoices",
     )
+    # مخزن الصرف (اختياري): بلا تحديد يُصرف من المخزن الافتراضي للفرع
+    # (السلوك القائم). بتحديده يخرج الصنف وتكلفته من هذا المخزن وحده،
+    # ويُرفض الترحيل إن لم يكفِ رصيده — بلا سحب صامت من مخزن آخر.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن الصرف",
+        related_name="sales_invoices",
+    )
     sales_order = models.ForeignKey(
         "SalesOrder",
         on_delete=models.SET_NULL,
@@ -586,11 +834,14 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
     invoice_date = models.DateField("التاريخ")
     # تاريخ الاستحقاق — من شرط سداد العميل عند الإنشاء (قابل للتجاوز).
     due_date = models.DateField("تاريخ الاستحقاق", null=True, blank=True)
+    # الافتراضي آجل لا نقدي: فاتورة تُنشأ بلا اختيار صريح ليست تحصيلًا.
+    # كانت «نقدي» افتراضًا، فترحيل مسودة بلا اختيار ينشئ دفعة كاملة على
+    # الفاتورة ويقلب حالتها «مسدد» والمستحق صفرًا بلا أي نقد دخل الخزينة.
     payment_method = models.CharField(
         "طريقة الدفع",
         max_length=8,
         choices=PaymentMethod.choices,
-        default=PaymentMethod.CASH,
+        default=PaymentMethod.CREDIT,
     )
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",
@@ -619,6 +870,11 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
     approved_at = models.DateTimeField("وقت الاعتماد", null=True, blank=True)
     subtotal = models.DecimalField("الإجمالي قبل الضريبة", **MONEY, default=Decimal("0"))
     discount_total = models.DecimalField("خصم الفاتورة", **MONEY, default=Decimal("0"))
+    # خصم تعديل السعر اليدوي (نقطة البيع): الفرق بين سعر الكتالوج وسعر
+    # البيع المخفَّض، بعملة الفاتورة. لا يدخل discount_total (السعر نفسه
+    # هو المخفَّض، فطرحه ثانيةً يخصم مرتين)، لكنه خصم فعلي: سياسة الخصم
+    # وتقاريرها تقرأه، وإلا رأت خصمًا أقل من الحقيقة (LM-001).
+    manual_price_discount = models.DecimalField("خصم تعديل السعر اليدوي", **MONEY, default=Decimal("0"))
     tax_total = models.DecimalField("الضريبة", **MONEY, default=Decimal("0"))
     total = models.DecimalField("الإجمالي", **MONEY, default=Decimal("0"))
     # عملة الفاتورة: فارغة = عملة الشركة الأساسية. بنود الفاتورة
@@ -635,6 +891,12 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
     exchange_rate = models.DecimalField("سعر الصرف", max_digits=14, decimal_places=6, default=Decimal("1"))
     subtotal_fc = models.DecimalField("الإجمالي قبل الضريبة (عملة أجنبية)", **MONEY, default=Decimal("0"))
     discount_total_fc = models.DecimalField("خصم الفاتورة (عملة أجنبية)", **MONEY, default=Decimal("0"))
+    # الجزء من الخصم الذي جاء من قائمة الأسعار (خصم القائمة + خصم البند +
+    # شريحة الكمية) — لقطة وقت الحفظ بعملة الفاتورة. خصم سياسة معتمدة
+    # على القائمة لا يحتاج اعتماد خصم يدوي، فيُطرح من فحص سياسة الخصم
+    # عند الحفظ والترحيل بدل أن يعطّل كل فاتورة بخصم قائمة فوق الحد.
+    price_list_discount_fc = models.DecimalField("خصم قائمة الأسعار (عملة الفاتورة)", **MONEY, default=Decimal("0"))
+    price_list_discount = models.DecimalField("خصم قائمة الأسعار", **MONEY, default=Decimal("0"))
     tax_total_fc = models.DecimalField("الضريبة (عملة أجنبية)", **MONEY, default=Decimal("0"))
     total_fc = models.DecimalField("الإجمالي (عملة أجنبية)", **MONEY, default=Decimal("0"))
     # خصم المنبع الذي يخصمه العميل منا (فاتورة آجلة فقط): نسبة على
@@ -686,6 +948,21 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
         related_name="reversals",
     )
     notes = models.TextField("ملاحظات", blank=True)
+    # شروط الفاتورة المكتوبة للعميل (سداد/تسليم) — منفصلة عن الملاحظات
+    # الداخلية: تظهر في شاشة المستند وتُطبع معه.
+    terms = models.TextField("الشروط", blank=True)
+    # مرجع أمر شراء العميل (PO) كما كتبه العميل — نص حر للبحث والمطابقة.
+    po_reference = models.CharField("مرجع أمر شراء العميل", max_length=64, blank=True)
+    # البائع المسؤول عن الفاتورة (مستخدم من نفس الشركة) — للمتابعة
+    # وتقارير البائعين، لا أثر محاسبيًا له.
+    salesman = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="البائع",
+        related_name="sales_invoices_as_salesman",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -719,8 +996,41 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
     def __str__(self):
         return f"{self.number} — {self.total}"
 
+    def clean(self):
+        super().clean()
+        # رقم مكتوب بيد المستخدم بصيغة غير صيغة الترقيم (INV-أرقام بالأصفار)
+        # يُرفض هنا لأي كاتب يتجاوز المسلسل: لوحة الإدارة، الاستيراد، أي
+        # سكربت. المسلسل يفحصه عند الحفظ، وهذا يغطي بقية المسارات — وإلا دخل
+        # رقم بصيغة أخرى فصار «INV-500» و«INV-00500» رقمين مختلفين لقارئ واحد.
+        # المسودة وحدها: المستند المرحّل لا يُعدَّل رقمه أصلًا، ومستند قديم أو
+        # مستورد برقم بصيغة أخرى يظل قابلًا للترحيل كما هو.
+        # طريقة الدفع تتبع نوع حساب الخزينة: فاتورة BANK على درج نقدي تُقيَّد
+        # الدفعة بنكًا بينما النقد يدخل الدرج فعلًا، وإغلاق الوردية يحسب
+        # النقد وحده فيظهر عجز وهمي — والعكس في النقدي على حساب بنكي.
+        # الحارس هنا لا في المسلسل وحده: الاستيراد وأي كتابة خدمية تتجاوز
+        # المسلسل، والفرق يظهر في التسوية بعد شهور.
+        if self.treasury_account_id and self.payment_method in (
+            self.PaymentMethod.CASH,
+            self.PaymentMethod.BANK,
+        ):
+            from treasury.models import TreasuryAccount
 
-class SalesInvoiceLine(models.Model):
+            kind = self.treasury_account.kind
+            if self.payment_method == self.PaymentMethod.CASH and kind != TreasuryAccount.Kind.CASH:
+                raise ValidationError(
+                    {"treasury_account": "الفاتورة النقدية تحتاج حساب خزينة نقديًا (صندوق)، لا حسابًا بنكيًا."}
+                )
+            if self.payment_method == self.PaymentMethod.BANK and kind == TreasuryAccount.Kind.CASH:
+                raise ValidationError({"treasury_account": "الفاتورة البنكية تحتاج حساب خزينة بنكيًا، لا صندوقًا نقديًا."})
+        if self.status == self.Status.DRAFT and (self.number or "").strip():
+            from core.numbering import manual_number_problem
+
+            problem = manual_number_problem("INV", self.number, "فاتورة البيع")
+            if problem is not None:
+                raise ValidationError({"number": problem})
+
+
+class SalesInvoiceLine(UnitFactorMixin, models.Model):
     invoice = models.ForeignKey(
         SalesInvoice,
         on_delete=models.CASCADE,
@@ -734,6 +1044,22 @@ class SalesInvoiceLine(models.Model):
         related_name="invoice_lines",
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    # الوحدة التي أُدخل بها البند ومعاملها وقت الإدخال (لقطة محفوظة):
+    # تغيير معامل الصنف لاحقًا لا يغيّر مستندًا قديمًا أبدًا — نفس مبدأ
+    # سعر الصرف المحفوظ على الفاتورة. الكمية أعلاه بوحدة الإدخال،
+    # و`base_quantity` هي كمية المخزون بالوحدة الأساسية.
+    unit = models.ForeignKey(
+        "UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    # فارغ = يُحسب من وحدة الصنف عند الحفظ ثم يبقى لقطة (UnitFactorMixin).
+    unit_factor = models.DecimalField(
+        "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
     unit_price = models.DecimalField("سعر الوحدة", **MONEY)
     description = models.CharField("وصف البند", max_length=255, blank=True)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
@@ -829,6 +1155,9 @@ class SalesPayment(models.Model):
     class Meta:
         verbose_name = "دفعة فاتورة"
         verbose_name_plural = "دفعات الفواتير"
+        # مطابقة وردية نقطة البيع: دفعات درج واحد في نافذة زمنية (M-039).
+        # بلا فهرس مركب كان الإغلاق يمسح كل دفعات الخزينة عبر التاريخ.
+        indexes = [models.Index(fields=["treasury_account", "method", "created_at"])]
 
     def __str__(self):
         return f"{self.invoice.number} — {self.amount} ({self.get_method_display()})"
@@ -1140,6 +1469,11 @@ class SalesReturn(NumberedDocumentMixin, models.Model):
     # لفاتورة لم تُحصّل كان يخرج نقدًا ويترك الذمة كما هي — العميل مطالب
     # بالثمن والشركة ردّت ثمن بضاعة ما قبضتش تمنها.
     refund_cash_amount = models.DecimalField("المردود نقدًا عند الترحيل", **MONEY, null=True, blank=True)
+    # نصيب المرتجع من الذمة المدينة (1100) عند الترحيل: صافي المرتجع ناقص
+    # النقد الذي قفل الذمة فعلًا. يُخزَّن على المستند لأن الكشوف التاريخية
+    # لا يجوز أن تتغيّر بتحصيل لاحق — الرقم المحسوب وقت القراءة يتغيّر
+    # بأثر رجعي فيُعيد كتابة كشف شهر مقفول.
+    refund_ar_amount = models.DecimalField("المخصوم من الذمة عند الترحيل", **MONEY, null=True, blank=True)
     # مرتجع فاتورة بعملة أجنبية: لقطة سعر صرف الفاتورة وإجماليات المرتجع
     # بعملة الفاتورة. تُملأ لمرتجعات الفواتير الأجنبية فقط، وتبقى NULL
     # للمرتجعات القديمة ومرتجعات العملة الأساسية (منطقها كما هو: كل
@@ -1186,7 +1520,7 @@ class SalesReturn(NumberedDocumentMixin, models.Model):
         return f"{self.number} — {self.total}"
 
 
-class SalesReturnLine(models.Model):
+class SalesReturnLine(UnitFactorMixin, models.Model):
     sales_return = models.ForeignKey(
         SalesReturn,
         on_delete=models.CASCADE,
@@ -1208,6 +1542,19 @@ class SalesReturnLine(models.Model):
         related_name="return_lines",
     )
     quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    # الوحدة ومعاملها وقت الإدخال (لقطة محفوظة) — نفس منطق بند الفاتورة.
+    unit = models.ForeignKey(
+        "UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    # فارغ = يُحسب من وحدة الصنف عند الحفظ ثم يبقى لقطة (UnitFactorMixin).
+    unit_factor = models.DecimalField(
+        "معامل الوحدة إلى الوحدة الأساسية", max_digits=18, decimal_places=6, null=True, blank=True, default=None
+    )
     unit_price = models.DecimalField("سعر الوحدة", **MONEY)
     tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
     discount_amount = models.DecimalField("خصم البند", **MONEY, default=Decimal("0"))
@@ -1290,6 +1637,9 @@ class CustomerReceipt(NumberedDocumentMixin, models.Model):
     # عند غياب رابط القيد، لا القيمة الأصلية.
     settled_carrying = models.DecimalField("المسدد من القيمة الدفترية", null=True, blank=True, **MONEY)
     notes = models.TextField("ملاحظات", blank=True)
+    # مفتاح طلب اختياري: يحمي إعادة إرسال POST من إنشاء إيصال وحركة خزينة ثانية.
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
+    idempotency_payload_hash = models.CharField(max_length=64, blank=True, default="", editable=False)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -1320,6 +1670,13 @@ class CustomerReceipt(NumberedDocumentMixin, models.Model):
         verbose_name_plural = "إيصالات التحصيل"
         unique_together = [("company", "number")]
         ordering = ["-receipt_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "idempotency_key"),
+                condition=~models.Q(idempotency_key=""),
+                name="uq_customer_receipt_idempotency_key",
+            )
+        ]
 
     def __str__(self):
         return f"{self.number} — {self.amount}"
@@ -1346,6 +1703,7 @@ class StockTransfer(NumberedDocumentMixin, models.Model):
         PARTIALLY_RECEIVED = "PARTIALLY_RECEIVED", "مستلم جزئيًا"
         RECEIVED = "RECEIVED", "مستلم بالكامل"
         RECEIVED_WITH_DISCREPANCY = "RECEIVED_WITH_DISCREPANCY", "مستلم مع فرق (نقص مُسجَّل)"
+        REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
         "core.Company",
@@ -1406,6 +1764,17 @@ class StockTransfer(NumberedDocumentMixin, models.Model):
     # علم فرق: أُغلق الاستلام بنقص عن المشحون — النقص باقٍ في
     # المخزن العابر ومُسجَّل على بنود الاستلام، لا يُمتص بصمت.
     has_discrepancy = models.BooleanField("يوجد فرق استلام (نقص)", default=False)
+    # مستند العكس المرتبط: العكس تحويل مستقل برقمه وحركته وقيده، يشير
+    # للأصل هنا فلا يُعكس الأصل مرتين (نفس نموذج عكس التسوية M-089).
+    reversal_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عكس التحويل",
+        related_name="reversals",
+    )
+    reversal_reason = models.CharField("سبب العكس", max_length=255, blank=True, default="")
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1425,6 +1794,12 @@ class StockTransfer(NumberedDocumentMixin, models.Model):
                 fields=["company", "number"],
                 condition=~models.Q(number=""),
                 name="uq_retail_stocktransfer_company_number",
+            ),
+            # تحويل واحد يُعكس مرة واحدة — قيد قاعدة لا فحص خدمة فقط.
+            models.UniqueConstraint(
+                fields=["reversal_of"],
+                condition=models.Q(reversal_of__isnull=False),
+                name="uq_retail_stocktransfer_reversal_once",
             ),
         ]
         ordering = ["-transfer_date", "-id"]
@@ -1489,13 +1864,31 @@ class StockTransferLine(models.Model):
 class StockAdjustment(NumberedDocumentMixin, models.Model):
     """تسوية/جرد مخزون — زيادة أو عجز عن الرصيد الدفتري، مع قيد للفرق."""
 
+    class Reason(models.TextChoices):
+        """تصنيف سبب الفرق.
+
+        كل عجز كان يُقيَّد على 5200 فروقات جرد والسبب نص حر، فلا يمكن
+        فصل التلف عن عجز الجرد في التقارير. التصنيف حقل صريح على المستند
+        (ويظهر في بيان القيد وسجل التدقيق) فتُفلتر به التقارير.
+        """
+
+        COUNT = "COUNT", "عجز/فائض جرد"
+        DAMAGE = "DAMAGE", "تلف"
+        LOSS = "LOSS", "فاقد/سرقة"
+        CORRECTION = "CORRECTION", "تصحيح خطأ تسجيل"
+        OTHER = "OTHER", "أخرى"
+
     class Kind(models.TextChoices):
         COUNT = "COUNT", "جرد (مطابقة بالفعلي)"
         ADJUSTMENT = "ADJUSTMENT", "تسوية يدوية"
+        # تسوية تلف: بضاعة تالفة تُشطب من المخزون. بلا هذا النوع كان
+        # التلف يُسجَّل «عجز جرد» فيختلط بفروقات العدّ في التقارير.
+        DAMAGE = "DAMAGE", "تلف"
 
     class Status(models.TextChoices):
         DRAFT = "DRAFT", "مسودة"
         POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
         "core.Company",
@@ -1510,6 +1903,23 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
         related_name="stock_adjustments",
     )
     kind = models.CharField("النوع", max_length=12, choices=Kind.choices, default=Kind.COUNT)
+    # سبب مصنّف للفرق: تلف/فاقد/عجز جرد/تصحيح — للتقارير لا للنص الحر.
+    reason_kind = models.CharField(
+        "سبب الفرق",
+        max_length=12,
+        choices=Reason.choices,
+        default=Reason.CORRECTION,
+    )
+    # مخزن التسوية: بعجزه يُخصم من هذا المخزن وحده ويُرفض إن لم يكفِ رصيده.
+    # بلا تحديد فالجرد على مستوى الفرع (عجز يوزَّع على مخازنه) — السلوك القائم.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="مخزن التسوية",
+        related_name="stock_adjustments",
+    )
     number = models.CharField("رقم التسوية", max_length=32, blank=True, default="")
     adjustment_date = models.DateField("التاريخ")
     status = models.CharField(
@@ -1526,6 +1936,17 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
         verbose_name="القيد",
         related_name="stock_adjustment",
     )
+    # مستند العكس المرتبط (M-089): العكس مستند مستقل برقمه وقيده،
+    # ويشير للأصل هنا فلا يُعكس الأصل مرتين.
+    reversal_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عكس التسوية",
+        related_name="reversals",
+    )
+    reversal_reason = models.CharField("سبب العكس", max_length=255, blank=True, default="")
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1536,6 +1957,22 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
     )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
+    # الحقول التي لا تتغيّر بعد الترحيل: تغييرها يفصل المستند عن قيده
+    # ومخزونه (تسوية مرحّلة انتقلت لفرع آخر تختفي عن فرعها الأصلي).
+    _IMMUTABLE_WHEN_POSTED = ("branch_id", "adjustment_date", "kind", "reason_kind", "warehouse_id")
+
+    def save(self, *args, **kwargs):
+        if self.pk is not None:
+            stored = type(self).objects.filter(pk=self.pk).values("status", *self._IMMUTABLE_WHEN_POSTED).first()
+            if stored is not None and stored["status"] != self.Status.DRAFT:
+                changed = [field for field in self._IMMUTABLE_WHEN_POSTED if stored[field] != getattr(self, field)]
+                if changed:
+                    raise ValueError(
+                        f"تسوية {self.number or self.pk} مرحّلة/معكوسة — لا يمكن تغيير الفرع أو التاريخ "
+                        "أو النوع أو السبب أو المخزن بعد الترحيل. اعكس التسوية وأنشئ تسوية جديدة."
+                    )
+        super().save(*args, **kwargs)
+
     class Meta:
         verbose_name = "تسوية مخزون"
         verbose_name_plural = "تسويات المخزون"
@@ -1545,6 +1982,12 @@ class StockAdjustment(NumberedDocumentMixin, models.Model):
                 fields=["company", "number"],
                 condition=~models.Q(number=""),
                 name="uq_retail_stockadjustment_company_number",
+            ),
+            # تسوية واحدة تُعكس مرة واحدة — قيد قاعدة لا فحص خدمة فقط.
+            models.UniqueConstraint(
+                fields=["reversal_of"],
+                condition=models.Q(reversal_of__isnull=False),
+                name="uq_retail_stockadjustment_reversal_once",
             ),
         ]
         ordering = ["-adjustment_date", "-id"]
@@ -1580,9 +2023,37 @@ class StockAdjustmentLine(models.Model):
         related_name="adjustment_lines",
     )
 
+    # المخزن الذي طُبِّق عليه الفرق فعلًا — يلزم لعكس الزيادة بدقة:
+    # مستند واحد قد يحمل سطرين لنفس الصنف في مخزنين، والمصدر وحده لا
+    # يفصل بينهما.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="مخزن التطبيق",
+        related_name="adjustment_lines",
+    )
+    # تفصيل الشرائح المستهلَكة عند ترحيل بند العجز — يُستخدم في العكس
+    # الدقيق (M-089) فلا يرجع المخزون من أقدم طبقة.
+    consumed_breakdown = models.JSONField("تفصيل شرائح العجز", default=list, blank=True)
+
     class Meta:
         verbose_name = "بند تسوية مخزون"
         verbose_name_plural = "بنود تسويات المخزون"
+
+    def _assert_adjustment_is_draft(self):
+        status = StockAdjustment.objects.filter(pk=self.adjustment_id).values_list("status", flat=True).first()
+        if status is not None and status != StockAdjustment.Status.DRAFT:
+            raise ValueError("بنود تسوية مرحّلة/معكوسة لا تُعدَّل — اعكس التسوية وأنشئ تسوية جديدة.")
+
+    def save(self, *args, **kwargs):
+        self._assert_adjustment_is_draft()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self._assert_adjustment_is_draft()
+        return super().delete(*args, **kwargs)
 
     @property
     def difference(self) -> Decimal:
@@ -1646,6 +2117,11 @@ class PosSession(models.Model):
         verbose_name="أغلقها",
         related_name="closed_pos_sessions",
     )
+
+    # لقطة تقرير Z وقت الإقفال: الأرقام كما أُقفلت الوردية. تُقرأ منها
+    # تقارير الوردية بدل إعادة حسابها لاحقًا، فلا تتغير بعد عكس مستند
+    # لاحق ولا تناقض الإقفال (M-038).
+    z_report = models.JSONField("لقطة تقرير Z", default=dict, blank=True)
 
     class Meta:
         verbose_name = "جلسة نقطة بيع"
@@ -1717,7 +2193,7 @@ class ProductBatch(NumberedDocumentMixin, models.Model):
         """
         if self.expiry_date is None:
             return False
-        return self.expiry_date < (on_date or timezone.localdate())
+        return self.expiry_date < (on_date or clock_today())
 
 
 class ProductSerial(NumberedDocumentMixin, models.Model):
@@ -1730,6 +2206,10 @@ class ProductSerial(NumberedDocumentMixin, models.Model):
         # مشحون في تحويل مخزون بخطوتين ولم يُستلم بعد — غير متاح للبيع
         # في أي فرع حتى يؤكد فرع الوجهة الاستلام.
         IN_TRANSIT = "IN_TRANSIT", "في الطريق (تحويل لم يُستلم)"
+        # تالف/مشطوب: خرج من المخزون بقيد شطب (مدين 5200 / دائن 1200).
+        # كانت الوحدة التالفة تبقى AVAILABLE في المخزون بلا شطب ولا مصروف،
+        # فتُحسب في الجرد وفي تقييم المخزون كأنها قابلة للبيع.
+        DAMAGED = "DAMAGED", "تالف (مشطوب)"
 
     company = models.ForeignKey(
         "core.Company",
@@ -1966,6 +2446,7 @@ class StockCountSession(NumberedDocumentMixin, models.Model):
         REVIEW = "REVIEW", "بانتظار المراجعة"
         APPROVED = "APPROVED", "معتمد"
         CANCELLED = "CANCELLED", "ملغي"
+        REVERSED = "REVERSED", "معكوس"
 
     company = models.ForeignKey(
         "core.Company",
@@ -2148,6 +2629,16 @@ class InventoryValuationAssessment(NumberedDocumentMixin, models.Model):
         Product,
         on_delete=models.PROTECT,
         verbose_name="المنتج",
+        related_name="nrv_assessments",
+    )
+    # تقييم وحدة بعينها (سيارات ٤): سيريال محدد يُخفَّض وحده، فسيارة
+    # متضررة لا تظلم سليمة من الموديل نفسه ولا تبقى مضخمة بترك الكل.
+    serial = models.ForeignKey(
+        "retail.ProductSerial",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="السيريال المقيَّم بعينه",
         related_name="nrv_assessments",
     )
     number = models.CharField("رقم التقييم", max_length=32, blank=True, default="")
@@ -2333,6 +2824,17 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     customer = models.ForeignKey(
         "partners.Customer", on_delete=models.PROTECT, verbose_name="العميل", related_name="advances"
     )
+    # عقد الخدمة الذي تخصه الدفعة المقدمة (اختياري): مقدمة عقد لا تُستهلك
+    # تلقائيًا على فاتورة عقد آخر — التخصيص التلقائي داخل العقد وحده،
+    # وما خرج عنه يحتاج تخصيصًا صريحًا بقرار محاسب (MH-008).
+    contract = models.ForeignKey(
+        "services.ServiceContract",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="عقد الخدمة",
+        related_name="customer_advances",
+    )
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",
         on_delete=models.PROTECT,
@@ -2357,6 +2859,16 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
         verbose_name="حركة الخزينة",
         related_name="customer_advance",
     )
+    # الإيصال الذي وُلدت منه هذه الدفعة (رصيد دائن غير موزَّع): بلا الربط
+    # كان عكس الإيصال يترك الدفعة OPEN قابلة للاستهلاك بفلوس اترجعت.
+    source_receipt = models.ForeignKey(
+        "retail.CustomerReceipt",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="الإيصال المصدر",
+        related_name="advances",
+    )
     number = models.CharField("رقم الدفعة المقدمة", max_length=32)
     advance_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
@@ -2367,7 +2879,16 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     # عند ترحيل الفواتير حتى يُقفل المفتاح. التخصيص اليدوي وحده لا يخرج
     # الدفعة: يستثني مبلغه فقط (allocated_amount)، والباقي يظل مؤهلًا.
     lock_auto_allocation = models.BooleanField("قفل التخصيص التلقائي", default=False)
+    # مدة الخدمة التي تخصها الدفعة المقدمة (بند ٢٢/٢٦): بوجودها يُولَّد جدول
+    # إطفاء شهري، ويُعترف بالإيراد سطرًا سطرًا بدل تصفير 2140 يوم القبض.
+    # مستند قديم بلا مدة يبقى على مساره القديم (اعتراف مباشر).
+    service_start_date = models.DateField("بداية مدة الخدمة", null=True, blank=True)
+    service_months = models.PositiveSmallIntegerField("عدد شهور الخدمة", null=True, blank=True)
     status = models.CharField("الحالة", max_length=24, choices=Status.choices, default=Status.OPEN)
+    # بند ٢٧: مفتاح عدم التكرار. ضغطة مزدوجة أو إعادة محاولة بعد انقطاع
+    # كانت تنشئ سلفتين وحركتي خزينة لنفس القبض. المفتاح فريد داخل الشركة
+    # (ولا يُشترط: المستندات القديمة والإنشاء اليدوي بلا مفتاح).
+    idempotency_key = models.CharField("مفتاح عدم التكرار", max_length=64, blank=True, default="")
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, verbose_name="أنشأها"
@@ -2379,6 +2900,13 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
         verbose_name_plural = "الدفعات المقدمة من العملاء"
         unique_together = [("company", "number")]
         ordering = ["-advance_date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=("company", "idempotency_key"),
+                condition=~models.Q(idempotency_key=""),
+                name="uq_customer_advance_idempotency_key",
+            )
+        ]
 
     def __str__(self):
         return f"{self.number} — {self.amount}"
@@ -2434,6 +2962,54 @@ class CustomerAdvanceRecognition(models.Model):
 
     def __str__(self):
         return f"{self.advance.number} — {self.amount}"
+
+
+class CustomerAdvanceScheduleLine(models.Model):
+    """سطر إطفاء شهري لدفعة مقدمة ذات مدة خدمة (بند ٢٢/٢٦).
+
+    الجدول يُولَّد مرة واحدة عند تسجيل المدة، ويقسّم مبلغ الدفعة على
+    شهور الخدمة. الإيراد لا يُعترف به إلا بترحيل سطر شهره (مدين 2140 /
+    دائن الإيراد)، فلا يُصفَّر الالتزام يوم القبض لخدمة لم تُؤدَّ بعد.
+    السطر المرحّل يبقى مرتبطًا بقيد الاعتراف؛ وعكس الاعتراف يعيده
+    PENDING ليُرحَّل من جديد.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "غير مرحّل"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    advance = models.ForeignKey(
+        "retail.CustomerAdvance",
+        on_delete=models.CASCADE,
+        verbose_name="الدفعة المقدمة",
+        related_name="schedule_lines",
+    )
+    sequence = models.PositiveSmallIntegerField("الترتيب")
+    period_year = models.PositiveSmallIntegerField("السنة")
+    period_month = models.PositiveSmallIntegerField("الشهر")
+    period_end = models.DateField("نهاية الشهر")
+    amount = models.DecimalField("المبلغ", **MONEY)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.PENDING)
+    recognition = models.OneToOneField(
+        "retail.CustomerAdvanceRecognition",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد الاعتراف",
+        related_name="schedule_line",
+    )
+    posted_at = models.DateTimeField("تاريخ الترحيل", null=True, blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "سطر إطفاء دفعة مقدمة"
+        verbose_name_plural = "سطور إطفاء الدفعات المقدمة"
+        ordering = ["advance", "sequence"]
+        unique_together = [("advance", "sequence")]
+
+    def __str__(self):
+        return f"{self.advance.number} — {self.period_year}-{self.period_month:02d} ({self.amount})"
 
 
 class CustomerAdvanceAllocation(models.Model):
@@ -2607,6 +3183,16 @@ class SalesInvoiceAdjustment(models.Model):
     name = models.CharField("الاسم", max_length=128)
     kind = models.CharField("النوع", max_length=12, choices=SalesInvoiceAdjustmentItem.Kind.choices)
     amount = models.DecimalField("المبلغ", **MONEY)
+    # لقطة تعريف البند وقت التطبيق: النسبة أو المبلغ المقطوع. `amount`
+    # ناتج الحساب، وهذان يبقيان للعرض على الورقة مهما تغيّر التعريف بعدها
+    # (تغيير «2%» إلى «5%» لا يغيّر ورقة فاتورة قديمة).
+    calc_type = models.CharField(
+        "طريقة الحساب",
+        max_length=12,
+        choices=SalesInvoiceAdjustmentItem.CalcType.choices,
+        default=SalesInvoiceAdjustmentItem.CalcType.FIXED,
+    )
+    value = models.DecimalField("قيمة التعريف وقت التطبيق", max_digits=14, decimal_places=4, default=Decimal("0"))
     account = models.ForeignKey(
         "accounting.ChartOfAccount", on_delete=models.PROTECT, related_name="applied_sales_adjustments"
     )

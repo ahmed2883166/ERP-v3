@@ -77,9 +77,11 @@ describe("InvoicesPage — تأكيد تجاوز حد الائتمان", () => {
   it("lets a read-only user open invoice details and printing without offering posting", async () => {
     allowed = ["retail:view"];
     render(<MemoryRouter><InvoicesPage /></MemoryRouter>);
-    expect(await screen.findByRole("button", { name: "التفاصيل" })).toBeVisible();
+    // عمود الإجراءات بقى «ترحيل + ⋯»: التفاصيل والطباعة جوه المنيو.
+    expect(await screen.findByTitle("إجراءات أخرى")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "ترحيل" })).not.toBeInTheDocument();
     openRowMenu();
+    expect(await screen.findByRole("button", { name: "التفاصيل" })).toBeVisible();
     expect(await screen.findByRole("button", { name: "طباعة" })).toBeVisible();
   });
 

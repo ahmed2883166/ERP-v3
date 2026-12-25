@@ -80,6 +80,11 @@ export interface WarehouseStockRow {
   quantity: string;
   average_cost: string;
   value: string;
+  // بند ٢٠٦: القيمة الدفترية مقابل قيمة الطبقات، وحالة الصف.
+  book_value: string;
+  layers_value: string;
+  book_value_gap: string;
+  book_value_state: "OK" | "BELOW_LAYERS" | "UNVALUED" | "NEGATIVE";
 }
 
 // قراءة خفيفة لكل مخازن الشركة (كود + اسم + فرع) — لاختيار وجهة تحويل
@@ -132,8 +137,14 @@ export const warehousesApi = {
   remove: (id: number) => apiDelete(`/warehouses/warehouses/${id}/`),
   setDefault: (id: number) =>
     apiPostNoBody<Warehouse>(`/warehouses/warehouses/${id}/set-default/`),
+  // الـendpoint بيرجّع كائنًا لا مصفوفة (بند ٢٠٦): الصفوف مع عدّادي
+  // القيمة الدفترية. النوع القديم كان يكذب على الكود ويكسر أول مستخدم.
   stock: (id: number) =>
-    apiGet<WarehouseStockRow[]>(`/warehouses/warehouses/${id}/stock/`),
+    apiGet<{
+      rows: WarehouseStockRow[];
+      below_layers_count: number;
+      unvalued_count: number;
+    }>(`/warehouses/warehouses/${id}/stock/`),
   lookup: (companyId: number | null) =>
     apiGet<WarehouseLookupRow[]>(
       `/warehouses/warehouses/lookup/?company=${companyId ?? ""}`,

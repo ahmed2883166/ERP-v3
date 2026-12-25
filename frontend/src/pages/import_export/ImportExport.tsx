@@ -14,6 +14,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, Notice, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
+import OpeningBalances from "./OpeningBalances";
 
 /**
  * اقتراح تلقائي للمطابقة: عنوان العمود يحوي اسم الحقل أو العكس.
@@ -80,7 +81,15 @@ export default function ImportExportPage() {
   const canCreate = hasPerm("import_export:create");
   void user;
 
-  const [entityKey, setEntityKey] = useState("products");
+  // شاشتان تحت نفس القائمة: الاستيراد العام، واستيراد الأرصدة الافتتاحية
+  // (له معاينة إلزامية وحفظ «الكل أو لا شيء»). تبويب واحد بدل تكرار نفس
+  // منطق الرفع/المطابقة في صفحتين.
+  const [view, setView] = useState<"general" | "opening">("general");
+
+  // زر «استيراد Excel» في شاشتي الفواتير يفتح الشاشة على كيانه مباشرة.
+  const [entityKey, setEntityKey] = useState(
+    () => new URLSearchParams(window.location.search).get("entity") || "products",
+  );
   const [file, setFile] = useState<File | null>(null);
   const [columns, setColumns] = useState<ImportColumn[]>([]);
   const [totalRows, setTotalRows] = useState(0);
@@ -169,8 +178,40 @@ export default function ImportExportPage() {
   if (entitiesLoad.error)
     return <ErrorBox message={entitiesLoad.error} />;
 
+  // شاشتان تحت نفس القائمة: الاستيراد العام، واستيراد الأرصدة الافتتاحية
+  // (له معاينة إلزامية وحفظ «الكل أو لا شيء»). تبويب واحد بدل تكرار نفس
+  // منطق الرفع/المطابقة في صفحتين.
+  const tabs = (
+    <div className="row" style={{ marginBottom: "0.75rem" }}>
+      <Button
+        variant={view === "general" ? "primary" : "secondary"}
+        type="button"
+        onClick={() => setView("general")}
+      >
+        استيراد وتصدير عام
+      </Button>
+      <Button
+        variant={view === "opening" ? "primary" : "secondary"}
+        type="button"
+        onClick={() => setView("opening")}
+      >
+        أرصدة افتتاحية
+      </Button>
+    </div>
+  );
+
+  if (view === "opening") {
+    return (
+      <div>
+        {tabs}
+        <OpeningBalances />
+      </div>
+    );
+  }
+
   return (
     <div>
+      {tabs}
       <PageHeader
         title="استيراد وتصدير Excel"
         subtitle="ارفع ملف Excel وطابِق الأعمدة التي تحتاجها فقط — الأعمدة الزيادة تُتجاهل، وكل صف فاسد يُدرَج في تقرير الأخطاء برقمه."
@@ -318,6 +359,8 @@ export default function ImportExportPage() {
               <p>
                 إجمالي الصفوف: {preview.total_rows} — صالحة:{" "}
                 {preview.valid_rows} — فاسدة: {preview.invalid_rows}
+                {preview.valid_invoices != null &&
+                  ` — ستُنشأ ${preview.valid_invoices} فاتورة مسودة (تجميع بمرجع الفاتورة)`}
               </p>
               {preview.preview.length > 0 && (
                 <div className="table-wrap">
@@ -355,7 +398,11 @@ export default function ImportExportPage() {
           {result && (
             <Card title="نتيجة الاستيراد">
               <p>
-                تم إنشاء: {result.created} — تم تخطّيه: {result.skipped}
+                تم إنشاء: {result.created}
+                {result.created_rows != null && result.created_rows !== result.created
+                  ? ` فاتورة مسودة من ${result.created_rows} صف بند`
+                  : ""}{" "}
+                — تم تخطّيه: {result.skipped} صف
               </p>
               {result.errors.length > 0 && (
                 <>

@@ -1,16 +1,19 @@
 // التزامات مقاولي الباطن لكل عقد: المستحق على 2000 والمحجوز على 2300،
 // منفصلة بصريًا عن تقرير أعمار الذمم الدائنة للموردين العاديين.
 import { useState } from "react";
+import { DetailLine, WideTableToggle, useWideTable } from "../../components/WideTable";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import {
   Card,
+  DataTable,
   ErrorBox,
   Loading,
   PageHeader,
   StatusBadge,
   useLoad,
   type BadgeTone,
+  type DataTableColumn,
 } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
@@ -36,6 +39,7 @@ interface SubcontractorPayablesData {
   label: string;
   count: number;
   total_outstanding: string;
+  total_ledger_payable?: string;
   total_retention_held: string;
   rows: SubcontractorPayableRow[];
   read_only: boolean;
@@ -85,6 +89,67 @@ export function SubcontractorPayablesPage() {
   );
   const report = rep.data;
 
+  const { wide, toggle } = useWideTable();
+  // «مين / كام» على الشاشة (المقاول والمستحق)، والوسطاء في سطر تحت السجل.
+  const keepKeys = ["contract_number", "project", "subcontractor", "outstanding"];
+  const allColumns: DataTableColumn<SubcontractorPayableRow>[] = [
+                  {
+                    key: "contract_number",
+                    header: "العقد",
+                    emphasis: "name",
+                    render: (row) => row.contract_number,
+                    secondary: (row) => row.title,
+                  },
+                  {
+                    key: "project",
+                    header: "المشروع",
+                    text: true,
+                    render: (row) => row.project,
+                  },
+                  {
+                    key: "subcontractor",
+                    header: "المقاول",
+                    text: true,
+                    render: (row) => row.subcontractor,
+                  },
+                  {
+                    key: "status",
+                    header: "حالة العقد",
+                    width: "9rem",
+                    render: (row) => (
+                      <StatusBadge tone={statusTone(row.status)} dot>
+                        {statusLabel(row.status)}
+                      </StatusBadge>
+                    ),
+                  },
+                  {
+                    key: "contract_amount",
+                    header: "قيمة العقد",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.contract_amount),
+                  },
+                  {
+                    key: "certified",
+                    header: "المعتمد",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.certified),
+                  },
+                  {
+                    key: "outstanding",
+                    header: "المستحق (2000)",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.outstanding),
+                  },
+                  {
+                    key: "retention_held",
+                    header: "المحجوز (2300)",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.retention_held),
+                  },
+  ];
+  const visibleColumns = allColumns.filter((column) => keepKeys.includes(column.key));
+
+
   return (
     <div>
       <PageHeader
@@ -116,8 +181,12 @@ export function SubcontractorPayablesPage() {
                 <strong>{report.count}</strong>
               </div>
               <div className="kpi">
-                <span>إجمالي المستحق</span>
+                <span>باقي قيمة العقود (غير معتمد بعد)</span>
                 <strong>{fmtMoney(report.total_outstanding)}</strong>
+              </div>
+              <div className="kpi">
+                <span>المستحق الدفتري (2000)</span>
+                <strong>{fmtMoney(report.total_ledger_payable ?? 0)}</strong>
               </div>
               <div className="kpi">
                 <span>إجمالي المحجوز</span>
@@ -127,47 +196,30 @@ export function SubcontractorPayablesPage() {
             {report.rows.length === 0 ? (
               <p className="muted">لا عقود مقاولي باطن.</p>
             ) : (
-              <div className="table-wrap">
-                <table className="table">
-                  <thead>
-                    <tr>
-                      <th>العقد</th>
-                      <th>المشروع</th>
-                      <th>المقاول</th>
-                      <th>حالة العقد</th>
-                      <th className="num">قيمة العقد</th>
-                      <th className="num">المعتمد</th>
-                      <th className="num">المستحق (2000)</th>
-                      <th className="num">المحجوز (2300)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {report.rows.map((row) => (
-                      <tr key={row.contract_id}>
-                        <td>
-                          <div className="nowrap">{row.contract_number}</div>
-                          <div className="muted">{row.title}</div>
-                        </td>
-                        <td>{row.project}</td>
-                        <td>{row.subcontractor}</td>
-                        <td>
-                          <StatusBadge tone={statusTone(row.status)} dot>
-                            {statusLabel(row.status)}
-                          </StatusBadge>
-                        </td>
-                        <td className="num">
-                          {fmtMoney(row.contract_amount)}
-                        </td>
-                        <td className="num">{fmtMoney(row.certified)}</td>
-                        <td className="num">{fmtMoney(row.outstanding)}</td>
-                        <td className="num">
-                          {fmtMoney(row.retention_held)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <>
+              <WideTableToggle wide={wide} onToggle={toggle} />
+              <DataTable
+                wrapClassName={wide ? "table-wrap--wide" : undefined}
+                renderDetailRow={
+                  wide
+                    ? undefined
+                    : (row) => (
+                        <DetailLine
+                          items={[
+                            ["حالة العقد", statusLabel(row.status)],
+                            ["قيمة العقد", fmtMoney(row.contract_amount)],
+                            ["المعتمد", fmtMoney(row.certified)],
+                            ["المحجوز (2300)", fmtMoney(row.retention_held)],
+                          ]}
+                        />
+                      )
+                }
+                columns={wide ? allColumns : visibleColumns}
+                rows={report.rows}
+                rowKey={(row) => row.contract_id}
+                searchable={false}
+              />
+              </>
             )}
           </>
         )}

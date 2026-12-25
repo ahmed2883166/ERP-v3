@@ -333,18 +333,40 @@ class BranchScopedMixin:
 
     branch_field = "branch"
 
+    # L-013: بعض الشاشات لا يصح فيها ظهور الصفوف بلا فرع في كل فرع.
+    # القاعدة العامة (branch_scope_q) أن الصف القديم بلا فرع يبقى ظاهرًا في
+    # كل الفروع، وهي مقصودة للمستندات. أما بيانات فرد (ملف موظف وراتبه)
+    # فليست مستندًا: الصف بلا فرع فيها لا يملكه مستخدم داخل فرع، بل صاحب
+    # نطاق الشركة (branch:all). الشاشات التي تضع هذا العلم False تُظهر
+    # صفوف الفرع النشط وحدها. (Employee.branch إلزامي اليوم، فالعلم حزام
+    # أمان لا إصلاح حالة قائمة.)
+    branch_scope_include_null = True
+
     def get_active_branch(self):
         return branch_from_request(self.request)
+
+    # L-013: مستخدم بلا فرع ولا صلاحية «كل الفروع» كان نطاقه يُفرَّغ
+    # بصمت (`qs.none()`)، فيرى «مفيش بيانات» ويظن أن الشركة فاضية أو أن
+    # حسابه اتقفل. الصفوف بلا فرع تظهر في كل الفروع تبقى قاعدة مقصودة
+    # (branch_scope_q)؛ اللي بيتغيّر هو الصمت: رفض صريح يقول السبب
+    # واللي يفتحه. الاستثناء المقصود الوحيد لموظف HR بلا فرع يمرّ من
+    # مساره الخاص في hr/views.py، لا من هنا.
+    # نفس صياغة الحارس المركزي في branch_from_request حتى لا يرى المستخدم
+    # رسالتين مختلفتين للحالة نفسها.
+    branchless_refusal_message = "حسابك غير مرتبط بفرع؛ اطلب من المدير ربطه بفرع."
 
     def apply_branch_filter(self, qs):
         branch = self.get_active_branch()
         if branch is None:
-            # None = كل الفروع لمدير/branch:all فقط؛ غيره (بلا فرع)
-            # نطاقه فارغ دفاعيًا حتى لو تجاوز مسارٌ فحصَ الفرع.
+            # None = كل الفروع لمدير/branch:all فقط.
             user = getattr(self.request, "user", None)
             if can_view_all_branches(user, company_from_request(self.request)):
                 return qs
-            return qs.none()
+            from rest_framework.exceptions import PermissionDenied
+
+            raise PermissionDenied(self.branchless_refusal_message)
+        if not self.branch_scope_include_null:
+            return qs.filter(**{self.branch_field: branch})
         return qs.filter(branch_scope_q(branch, self.branch_field))
 
     def perform_create(self, serializer):

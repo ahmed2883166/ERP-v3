@@ -6187,6 +6187,7 @@ def create_customer_receipt(
     # — دفعة مقدمة تُستهلك في أول فاتورة. رفض قبض استلمه المستخدم فعليًا
     # يوقفه عن الشغل، والمال لا يختفي من الواقع لأنه مرفوض في البرنامج.
     excess_warning = ""
+    excess_to_advance = Decimal("0")
     if not manual_allocations and outstanding > 0:
         guard_amount = settled_total if checked_allocations else amount
         if guard_amount > outstanding:
@@ -6204,6 +6205,7 @@ def create_customer_receipt(
             # ويُستهلك في أول فاتورة، ويُعاد تنبيه صريح بالمبلغ الزائد بدل
             # رفض يترك المال خارج البرنامج.
             excess = (guard_amount - outstanding).quantize(CENT, rounding=ROUND_HALF_UP)
+            excess_to_advance = excess
             excess_warning = (
                 f"المبلغ يزيد عن المستحق على العميل ({outstanding}) بـ {excess} — "
                 "سيُسجَّل الزائد دفعة مقدمة للعميل ويُستهلك في أول فاتورة."
@@ -6303,7 +6305,12 @@ def create_customer_receipt(
     # يظهر مدينًا وهو دافع، ولا دفعة مقدمة تُخصم على أول فاتورة.
     # إيصال بتوزيع تلقائي (FIFO) على فواتير قائمة لا يُنشئ دفعة مقدمة،
     # وإلا صار المبلغ مخصومًا مرتين: مرة بالعرض FIFO ومرة بالاستهلاك.
-    if unallocated > 0 and (manual_allocations or (not checked_allocations and outstanding <= 0)):
+    # الزائد عن المستحق ليس رصيدًا سالبًا على 1100: يُعاد تصنيفه دفعة مقدمة
+    # مستندية (مدين 1100 / دائن 2140) تُستهلك في أول فاتورة قادمة، فيبقى حساب
+    # العملاء معبّرًا عن الذمم وحدها وحساب السلف عن السلف.
+    if excess_to_advance > 0:
+        record_customer_advance_from_receipt(receipt, excess_to_advance, created_by=created_by)
+    elif unallocated > 0 and (manual_allocations or (not checked_allocations and outstanding <= 0)):
         record_customer_advance_from_receipt(receipt, unallocated, created_by=created_by)
     for invoice, alloc_amount, fx in checked_allocations:
         ReceiptAllocation.objects.create(

@@ -11,6 +11,7 @@ from accounting.models import JournalEntry
 from accounting.services import get_account
 from partners.services import create_customer_with_opening
 from retail.models import (
+    CustomerAdvance,
     PosSession,
     Product,
     SalesInvoice,
@@ -415,7 +416,11 @@ class CommercialFlowTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         # تنبيه صريح بالزائد (50) بدل المرور بصمت.
         self.assertIn("50.00", resp.data["warning_ar"])
-        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("-50.00"))
+        # الزائد رُحّل دفعة مقدمة مستندية (2140) لا رصيدًا سالبًا على 1100.
+        self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("0.00"))
+        advance = CustomerAdvance.objects.get(company=self.company, customer=self.customer)
+        self.assertEqual(advance.amount, Decimal("50.00"))
+        self.assertEqual(advance.source_receipt_id, resp.data["id"])
         # القبض سُجّل كاملًا: 10,000 + 250.
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance, Decimal("10250"))

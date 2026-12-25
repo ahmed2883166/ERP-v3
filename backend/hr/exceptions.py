@@ -29,3 +29,21 @@ class DeductionOnPayrollPayableConfirmationRequired(Exception):
     def __init__(self, message, warnings=None):
         super().__init__(message)
         self.warnings = warnings or []
+
+
+class SheetTaxChangedConfirmationRequired(Exception):
+    """ضريبة الكشف اتغيّرت بعد ما المستخدم شافها: تأكيد صريح قبل الصرف.
+
+    الأساس التراكمي لضريبة الكشف المنفصل يُبنى على المصروف فعلًا حتى تاريخ
+    الصرف. لو اتصرف كشف آخر (أو اتعمله عكس) بين لحظة عرض الشاشة ولحظة
+    الصرف، الرقم اللي المستخدم شافه بقى قديم: يُترجم إلى 409 بكود
+    sheet_tax_changed بالرقمين، والواجهة تسأله وتعيد الطلب بعلم
+    confirm_tax_correction بعد موافقته — فلا يمضي تغيير صامت على الفلوس،
+    ولا يقف الصرف بلا مخرج.
+    """
+
+    code = "sheet_tax_changed"
+
+    def __init__(self, message, warnings=None):
+        super().__init__(message)
+        self.warnings = warnings or []

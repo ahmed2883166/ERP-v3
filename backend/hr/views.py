@@ -972,6 +972,9 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         # صرف كشف منفصل يخرج نقدًا من الخزينة: صلاحية خزينة لا صلاحية مرتبات،
         # وعكسه صلاحية عكس خزينة — نفس قواعد حركات الخزينة.
         "application_pay": ("treasury", "post"),
+        # تحديث ضريبة الكشف على الوعاء التراكمي قبل عرض الصرف: يكتب ضريبة
+        # وصافي المستند (لا يحرّك خزينة) — نفس صلاحية من سيدفع.
+        "application_refresh_tax": ("treasury", "post"),
         "application_cancel_payment": ("treasury", "reverse"),
     }
 
@@ -1091,8 +1094,33 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
             actor=request.user,
             payment_date=request.data.get("payment_date") or None,
             branch=branch,
+            confirm_tax_correction=bool(request.data.get("confirm_tax_correction")),
         )
         return Response(ComponentApplicationSerializer(application).data)
+
+    @action(detail=False, methods=["post"], url_path=r"applications/(?P<application_id>\d+)/refresh-tax")
+    def application_refresh_tax(self, request, application_id=None):
+        """تحديث ضريبة الكشف وصافيه على الوعاء التراكمي قبل عرض نافذة الصرف.
+
+        الرقم اللي المستخدم بيشوفه هو الرقم اللي هيتدفع: الشاشة تنادي هنا
+        وهي بتفتح نافذة الصرف، والفرق (لو حصل) يرجع في `tax_refresh` ليُعرض
+        على الشاشة ويُسجَّل في التدقيق.
+        """
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+        from .services import refresh_component_application_tax
+
+        application = ComponentApplication.objects.filter(company=self.get_company(), pk=application_id).first()
+        if application is None:
+            raise DRFValidationError({"detail": "الكشف غير موجود."})
+        application = refresh_component_application_tax(
+            application.pk,
+            actor=request.user,
+            payment_date=request.data.get("payment_date") or None,
+        )
+        payload = ComponentApplicationSerializer(application).data
+        payload["tax_refresh"] = getattr(application, "tax_refresh", None)
+        return Response(payload)
 
     @action(detail=False, methods=["post"], url_path=r"applications/(?P<application_id>\d+)/cancel-payment")
     def application_cancel_payment(self, request, application_id=None):

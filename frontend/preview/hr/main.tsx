@@ -393,6 +393,17 @@ function pick(url: string, init?: RequestInit): unknown {
   }
   if (url.includes("/employee-components/apply/")) return APPLIED_SEPARATE;
   if (url.includes("/treasury/accounts/")) return TREASURY_ACCOUNTS;
+  // تحديث ضريبة الكشف قبل فتح حوار الصرف: الرد الوهمي يحمل تغييرًا على
+  // الوعاء التراكمي ليظهر الإشعار على الشاشة قبل «تأكيد الصرف».
+  if (url.includes("/refresh-tax")) {
+    const applied = APPLICATIONS.find((item) => item.status === "applied" && item.payout_mode === "separate");
+    return {
+      ...(applied ?? APPLICATIONS[0]),
+      tax_amount: "750.00",
+      net_amount: "2955.00",
+      tax_refresh: { from_tax: "705.50", to_tax: "750.00", from_net: "2999.50", to_net: "2955.00" },
+    };
+  }
   if (url.includes("/employee-components/applications")) return APPLICATIONS;
   if (url.includes("/hr/payroll-components/tax-exempt-review")) {
     return {
@@ -504,6 +515,24 @@ function ComponentApplyPreview() {
     let tries = 0;
     const tick = () => {
       tries += 1;
+      // حوار الصرف من تاب السجل: نفتح التاب ثم نضغط «صرف» (الزر مش في تاب التطبيق).
+      if (params.get("sheetpay") === "1") {
+        const logTab = Array.from(document.querySelectorAll("button[role=tab]")).find((el) =>
+          (el.textContent ?? "").startsWith("السجل"),
+        ) as HTMLButtonElement | undefined;
+        if (logTab && logTab.getAttribute("aria-selected") !== "true") {
+          logTab.click();
+          if (tries < 90) setTimeout(tick, 150);
+          return;
+        }
+        const pay = clickButton("صرف");
+        if (pay && !pay.disabled) {
+          pay.click();
+          return;
+        }
+        if (tries < 90) setTimeout(tick, 150);
+        return;
+      }
       const ready = fillField("البند *", params.get("sep") === "1" ? "7" : "1");
       if (!ready) {
         if (tries < 80) setTimeout(tick, 100);

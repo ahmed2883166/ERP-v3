@@ -3,7 +3,39 @@
 import django.core.validators
 import django.db.models.deletion
 from decimal import Decimal
+
 from django.db import migrations, models
+
+
+def bind_owner_holding_accounts(apps, schema_editor):
+    """ربط حسابات احتجازات تسوية صاحب العربية للشركات القائمة.
+
+    خصم المنبع والتأمين والادخار كانوا يُقيَّدون على أكواد محفورة
+    (2130 / 2320 / 2321). صاروا من «ربط الحسابات المحاسبية»، وغياب
+    الربط يوقف التسوية برسالة تسمّي المفتاح الناقص — فلا تحاسب شركة
+    على حساب لم تختره. الشركة القائمة التي شجرتها تحمل الحساب القياسي
+    تُربط به هنا مرة واحدة، **وفقط إن كان الحقل فارغًا**: ربط اختاره
+    المستخدم لا يُلمس. شركة شجرتها مختلفة تبقى بلا ربط وتُطالب به
+    صراحةً بدل التخمين.
+    """
+    AccountingSettings = apps.get_model("accounting", "AccountingSettings")
+    ChartOfAccount = apps.get_model("accounting", "ChartOfAccount")
+    bindings = {
+        "owner_wht_account": "2130",
+        "owner_insurance_account": "2320",
+        "owner_savings_account": "2321",
+    }
+    for settings_row in AccountingSettings.objects.all().iterator():
+        changed = []
+        for field, code in bindings.items():
+            if getattr(settings_row, f"{field}_id") is not None:
+                continue
+            account = ChartOfAccount.objects.filter(company_id=settings_row.company_id, code=code).first()
+            if account is not None:
+                setattr(settings_row, field, account)
+                changed.append(field)
+        if changed:
+            settings_row.save(update_fields=changed)
 
 
 class Migration(migrations.Migration):
@@ -38,4 +70,5 @@ class Migration(migrations.Migration):
             model_name='accountingsettings',
             constraint=models.CheckConstraint(condition=models.Q(('owner_wht_rate__gte', 0), ('owner_wht_rate__lte', 100)), name='ck_accounting_settings_owner_wht_rate_range'),
         ),
+        migrations.RunPython(bind_owner_holding_accounts, migrations.RunPython.noop),
     ]

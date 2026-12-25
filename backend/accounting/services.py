@@ -565,6 +565,25 @@ def seed_default_chart(company: Company):
         if notes_account is not None:
             settings_row.notes_receivable_account = notes_account
             settings_row.save(update_fields=["notes_receivable_account"])
+    # احتجازات تسوية صاحب العربية (خصم المنبع ١٪، والتأمين، والادخار):
+    # تُربط بحساباتها القياسية من الدليل عند إنشائه — الربط الصريح لا
+    # كود محفور في خدمة التسوية، فلا تحاسب شركة على حساب لم تختره.
+    # يُكتب الحقل فقط إن كان فارغًا، فلا يُلمس ربط اختاره المستخدم.
+    owner_holding_bindings = {
+        "owner_wht_account": "2130",
+        "owner_insurance_account": "2320",
+        "owner_savings_account": "2321",
+    }
+    bound_fields = []
+    for field, code in owner_holding_bindings.items():
+        if getattr(settings_row, f"{field}_id") is not None:
+            continue
+        account = ChartOfAccount.objects.filter(company=company, code=code).first()
+        if account is not None:
+            setattr(settings_row, field, account)
+            bound_fields.append(field)
+    if bound_fields:
+        settings_row.save(update_fields=bound_fields)
     # خريطة الزكاة تُبذر بعد الدليل: لا تُبذر إلا إذا كان الدليل مطابقًا
     # تمامًا للدليل الافتراضي (راجع integrations.services.seed_zakat_roles)،
     # فلا تُخمّن دورًا لحساب في دليل مخصص.

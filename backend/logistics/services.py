@@ -111,21 +111,6 @@ def money(value) -> Decimal:
         raise ValueError(f"مبلغ غير صالح: {value!r} — اكتب رقمًا.") from exc
 
 
-def _settlement_account(company, field: str, fallback_code: str):
-    """حساب احتجاز في تسوية صاحب العربية: من ربط الشركة، وإلا الكود القياسي.
-
-    التأمين والادخار وخصم المنبع كانت تُقيَّد على أكواد محفورة
-    (2320 / 2321 / 2130). صارت من «ربط الحسابات المحاسبية» فيختار كل
-    عميل حسابه من شجرته. وغياب الربط **لا يوقف** تسوية قائمة: يرجع
-    للكود القياسي نفسه الذي كان يُستعمل قبل الربط، فلا تتوقف شركة
-    قائمة عن العمل بعد التحديث. الربط المضبوط يُفحص بمساره الرسمي
-    (linked_account) فيرفض حسابًا غير نشط أو تابعًا لشركة أخرى.
-    """
-    if getattr(accounting_settings(company), field, None) is not None:
-        return linked_account(company, field)
-    return get_or_create_account(company, fallback_code)
-
-
 class NegativeProfitConfirmationRequired(Exception):
     """تحذير: تسليم بوليصة بربح سالب يحتاج تأكيدًا صريحًا.
 
@@ -2869,14 +2854,14 @@ def create_owner_settlement(
         if withholding_insurance > 0:
             journal_lines.append(
                 {
-                    "account": _settlement_account(company, "owner_insurance_account", "2320"),
+                    "account": linked_account(company, "owner_insurance_account"),
                     "credit": withholding_insurance,
                 }
             )
         if withholding_savings > 0:
             journal_lines.append(
                 {
-                    "account": _settlement_account(company, "owner_savings_account", "2321"),
+                    "account": linked_account(company, "owner_savings_account"),
                     "credit": withholding_savings,
                 }
             )
@@ -2885,7 +2870,7 @@ def create_owner_settlement(
         # المنبع مع بقية ما احتُجز من الغير.
         if wht_amount > 0:
             journal_lines.append(
-                {"account": _settlement_account(company, "owner_wht_account", "2130"), "credit": wht_amount}
+                {"account": linked_account(company, "owner_wht_account"), "credit": wht_amount}
             )
         if cost_credit > 0:
             # مصروف على صاحب العربية دفعناه نحن: خرج من الخزينة على التكلفة

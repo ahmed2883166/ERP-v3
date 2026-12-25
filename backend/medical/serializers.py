@@ -1123,3 +1123,24 @@ class DoctorSerializer(serializers.ModelSerializer):
             "visits_count",
         ]
         read_only_fields = fields
+
+
+class DoctorUpdateSerializer(serializers.ModelSerializer):
+    """تعديل بيانات الطبيب على سجل الموظف — الحقول الطبية وحدها.
+
+    الشاشة تعدّل الطبيب ولا تنشئ موظفًا: العقد والمرتب والحضور في الموارد
+    البشرية، وإنشاء موظف من هنا كان يعني إما صلاحية `hr:create` في الدور
+    الطبي أو سجل موظف ناقص. الحقول المفتوحة هنا هي التي تُعرّف الطبيب
+    وتُستخدم في المواعيد والزيارات.
+    """
+
+    class Meta:
+        model = Employee
+        fields = [
+            "is_doctor",
+            "medical_specialty",
+            "consultation_fee",
+            "department",
+            "phone",
+            "email",
+        ]

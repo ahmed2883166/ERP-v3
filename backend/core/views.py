@@ -1647,6 +1647,9 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 confirmed_logistics_insurance_draft=_truthy(
                     request.query_params.get("confirm_logistics_insurance_draft")
                 ),
+                confirmed_bank_reconciliation_unreconciled=_truthy(
+                    request.query_params.get("confirm_bank_reconciliation_unreconciled")
+                ),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -1677,6 +1680,10 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
                 confirm_leave_provision_unposted=_truthy(request.data.get("confirm_leave_provision_unposted")),
                 confirm_logistics_waybills_open=_truthy(request.data.get("confirm_logistics_waybills_open")),
                 confirm_logistics_insurance_draft=_truthy(request.data.get("confirm_logistics_insurance_draft")),
+                # تأكيد صريح مُسجَّل: إقفال سنة وحساب بنك بلا مطابقة كشف متاحة.
+                confirm_bank_reconciliation_unreconciled=_truthy(
+                    request.data.get("confirm_bank_reconciliation_unreconciled")
+                ),
             )
         except ValueError as exc:
             return Response(

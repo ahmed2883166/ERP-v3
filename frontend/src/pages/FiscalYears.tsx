@@ -78,6 +78,8 @@ export default function FiscalYearsPage() {
   const [confirmLeaveProvision, setConfirmLeaveProvision] = useState(false);
   const [confirmWaybills, setConfirmWaybills] = useState(false);
   const [confirmInsuranceDraft, setConfirmInsuranceDraft] = useState(false);
+  // تأكيد صريح: إقفال سنة وحساب بنك بلا مطابقة كشف متاحة (يُسجَّل في التدقيق).
+  const [confirmBankRecon, setConfirmBankRecon] = useState(false);
 
   // فترات الشهر: قفل الفترة يمنع أي ترحيل بتاريخ داخلها، فالتحكم فيه
   // من نفس شاشة السنوات المالية مع بيان الحالة لكل شهر.
@@ -242,6 +244,7 @@ export default function FiscalYearsPage() {
       leaveProvision?: boolean;
       waybills?: boolean;
       insuranceDraft?: boolean;
+      bankRecon?: boolean;
     },
   ) => {
     if (!canPreviewClose) return;
@@ -255,11 +258,13 @@ export default function FiscalYearsPage() {
     const leaveProvision = overrides?.leaveProvision ?? confirmLeaveProvision;
     const waybills = overrides?.waybills ?? confirmWaybills;
     const insuranceDraft = overrides?.insuranceDraft ?? confirmInsuranceDraft;
+    const bankRecon = overrides?.bankRecon ?? confirmBankRecon;
     const params = new URLSearchParams({ company: String(companyId) });
     months.forEach((month) => params.append("confirm_no_payroll_months", month));
     if (leaveProvision) params.set("confirm_leave_provision_unposted", "1");
     if (waybills) params.set("confirm_logistics_waybills_open", "1");
     if (insuranceDraft) params.set("confirm_logistics_insurance_draft", "1");
+    if (bankRecon) params.set("confirm_bank_reconciliation_unreconciled", "1");
     try {
       const data = await apiGet<ClosingPreview>(
         `/core/fiscal-years/${id}/preview_close/?${params.toString()}`,
@@ -291,6 +296,7 @@ export default function FiscalYearsPage() {
           confirm_leave_provision_unposted: confirmLeaveProvision,
           confirm_logistics_waybills_open: confirmWaybills,
           confirm_logistics_insurance_draft: confirmInsuranceDraft,
+          confirm_bank_reconciliation_unreconciled: confirmBankRecon,
         },
       );
       setActionMsg(
@@ -687,6 +693,19 @@ export default function FiscalYearsPage() {
                           </li>
                         ))}
                       </ul>
+                      {b.kind === "bank_reconciliation" ? (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={confirmBankRecon}
+                            onChange={(event) => {
+                              setConfirmBankRecon(event.target.checked);
+                              if (selected) void loadPreview(selected.id, { bankRecon: event.target.checked });
+                            }}
+                          />{" "}
+                          أكّد الإقفال رغم غياب مطابقة كشف البنك لشهر نهاية السنة (يُسجَّل في التدقيق)
+                        </label>
+                      ) : null}
                       {b.kind === "leave_provision_due" ? (
                         <label>
                           <input

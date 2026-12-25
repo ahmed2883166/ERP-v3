@@ -2261,6 +2261,8 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
     وتعديل فاتورة قديمة لا يغيّر مستندًا صادرًا. الفترة الواحدة لها
     مستند واحد (قيد الوحدة) فلا تُسوّى مرة ثانية.
     """
+    from contracting.models import Subcontractor, SubcontractorCertificate
+    from partners.models import Supplier
     from purchasing.models import PurchaseInvoice
 
     from .models import WhtSettlement, WhtSettlementLine
@@ -2299,34 +2301,93 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
         notes=str(notes or "")[:300],
         created_by=user,
     )
-    total = Decimal("0")
+    # الطرف الواحد سطر واحد: مقاول باطن مربوط بمورّد، وعنده فاتورة شراء
+    # في الفترة نفسها، كان يطلع صفين في التقرير وسطرين في المستند لنفس
+    # المورّد — وخصم المنبع في المستند يُجمَّع لكل مورّد. فتُدمج الصفوف
+    # بالمورّد (أو بالمقاول حين لا مورّد له)، ويبقى تفصيل المصدر — فاتورة
+    # شراء أم شهادة باطن — في لقطة المستند لا في سطوره.
+    parties = {}
     for row in rows:
+        subcontractor_id = row.get("subcontractor_id")
         supplier_id = row.get("supplier_id")
-        wht = _to_cents(Decimal(str(row.get("wht_amount") or "0")))
-        documents = [
-            {
-                "number": inv["number"],
-                "date": inv["invoice_date"].isoformat(),
-                "base": str(_to_cents(inv["subtotal"] or Decimal("0"))),
-                "wht": str(_to_cents(inv["wht_amount"] or Decimal("0"))),
-            }
-            for inv in PurchaseInvoice.objects.filter(
-                company=company,
-                supplier_id=supplier_id,
-                status=PurchaseInvoice.Status.POSTED,
-                invoice_date__gte=period_start,
-                invoice_date__lte=period_end,
-                wht_amount__gt=0,
+        if subcontractor_id is not None:
+            # شهادة مقاول باطن: الطرف مقاول لا مورّد فاتورة. يُربط بمورّد
+            # المقاول إن كان في بطاقته مورّد مرتبط، وإلا يبقى بلا مورّد.
+            supplier_id = (
+                Subcontractor.objects.filter(pk=subcontractor_id).values_list("supplier_id", flat=True).first()
             )
-            .order_by("invoice_date", "pk")
-            .values("number", "invoice_date", "subtotal", "wht_amount")
-        ]
+        key = ("supplier", supplier_id) if supplier_id is not None else ("subcontractor", subcontractor_id)
+        party = parties.setdefault(
+            key,
+            {
+                "supplier_id": supplier_id,
+                "subcontractor_ids": [],
+                "name": str(row.get("supplier_name") or ""),
+                "count": 0,
+                "base": Decimal("0"),
+                "wht": Decimal("0"),
+            },
+        )
+        if supplier_id is not None:
+            party["name"] = (
+                Supplier.objects.filter(pk=supplier_id).values_list("name", flat=True).first() or party["name"]
+            )
+        if subcontractor_id is not None and subcontractor_id not in party["subcontractor_ids"]:
+            party["subcontractor_ids"].append(subcontractor_id)
+        party["count"] += int(row.get("invoices") or 0)
+        party["base"] += _to_cents(Decimal(str(row.get("base") or "0")))
+        party["wht"] += _to_cents(Decimal(str(row.get("wht_amount") or "0")))
+
+    total = Decimal("0")
+    for party in parties.values():
+        documents = []
+        if party["supplier_id"] is not None:
+            documents += [
+                {
+                    "number": inv["number"],
+                    "date": inv["invoice_date"].isoformat(),
+                    "base": str(_to_cents(inv["subtotal"] or Decimal("0"))),
+                    "wht": str(_to_cents(inv["wht_amount"] or Decimal("0"))),
+                    "kind": "purchase_invoice",
+                }
+                for inv in PurchaseInvoice.objects.filter(
+                    company=company,
+                    supplier_id=party["supplier_id"],
+                    status=PurchaseInvoice.Status.POSTED,
+                    invoice_date__gte=period_start,
+                    invoice_date__lte=period_end,
+                    wht_amount__gt=0,
+                )
+                .order_by("invoice_date", "pk")
+                .values("number", "invoice_date", "subtotal", "wht_amount")
+            ]
+        for subcontractor_id in party["subcontractor_ids"]:
+            documents += [
+                {
+                    "number": cert["number"] or f"شهادة {cert['pk']}",
+                    "date": cert["certificate_date"].isoformat(),
+                    "base": str(_to_cents(cert["amount"] or Decimal("0"))),
+                    "wht": str(_to_cents(cert["withholding_amount"] or Decimal("0"))),
+                    "kind": "subcontractor_certificate",
+                }
+                for cert in SubcontractorCertificate.objects.filter(
+                    company=company,
+                    contract__subcontractor_id=subcontractor_id,
+                    status=SubcontractorCertificate.Status.APPROVED,
+                    certificate_date__gte=period_start,
+                    certificate_date__lte=period_end,
+                    withholding_amount__gt=0,
+                )
+                .order_by("certificate_date", "pk")
+                .values("pk", "number", "certificate_date", "amount", "withholding_amount")
+            ]
+        wht = _to_cents(party["wht"])
         WhtSettlementLine.objects.create(
             settlement=settlement,
-            supplier_id=supplier_id,
-            supplier_name=str(row.get("supplier_name") or "")[:255],
-            invoices_count=int(row.get("invoices") or 0),
-            base_amount=_to_cents(Decimal(str(row.get("base") or "0"))),
+            supplier_id=party["supplier_id"],
+            supplier_name=str(party["name"] or "")[:255],
+            invoices_count=party["count"],
+            base_amount=_to_cents(party["base"]),
             wht_amount=wht,
             documents=documents,
         )
@@ -2343,7 +2404,7 @@ def create_wht_settlement(company, period_start, period_end, user=None, notes=""
         details={
             "total_withheld": str(total),
             "ledger_balance": str(settlement.ledger_balance),
-            "suppliers": len(rows),
+            "suppliers": len(parties),
         },
     )
     return settlement

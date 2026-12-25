@@ -315,6 +315,36 @@ def _medical_invoice_for_cheque(company, invoice_id):
     return invoice
 
 
+def _assert_medical_cheque_within_due(invoice, party_type, amount):
+    """شيك المريض/التأمين لا يتجاوز متبقي ذمة الفاتورة (بند ٢).
+
+    شيك «رصيد» أكبر من المستحق يُقيّد 1100/1120 دائنًا بلا دين يقابله: تُقفل
+    الذمة في الدفتر وتبقى الفاتورة ظاهرة في المستحق، فيصير للمبلغ باب تحصيل
+    ثانٍ (سيناريو 16,000 على فاتورة 16,000). المقدمة قبل الفاتورة لها مستندها:
+    سلفة مريض (PatientAdvance) تُستهلك تلقائيًا على الفاتورة عند ترحيلها.
+
+    المتبقي يُقاس بنفس منطق `patient_outstanding`/`insurance_outstanding`
+    (يحسب الشيكات والسلف غير الملغاة)، فشيكان على نفس الذمة لا يتجاوزانها
+    معًا. المبلغ محلي والذمة بعملة الفاتورة، فالمقارنة بالأساسي.
+    """
+    from medical.services import insurance_outstanding, patient_outstanding
+
+    if party_type == Cheque.PartyType.PATIENT:
+        remaining = patient_outstanding(invoice)
+        label = "حصة المريض المتبقية"
+        hint = "لو المبلغ دفعة مقدمة قبل الفاتورة، سجّله سلفة مريض — تُستهلك تلقائيًا على الفاتورة."
+    else:
+        remaining = insurance_outstanding(invoice)
+        label = "متبقي المطالبة المعتمدة"
+        hint = "شيك التأمين يُسدد مطالبة معتمدة، لا أكثر من متبقيها."
+    remaining_base = invoice.to_base(remaining) if hasattr(invoice, "to_base") else remaining
+    if amount > remaining_base:
+        raise ValueError(
+            f"مبلغ الشيك ({amount}) أكبر من {label} على فاتورة الزيارة {invoice.number or invoice.pk} "
+            f"({remaining_base}) — شيك أكبر من الذمة يترك رصيدًا دائنًا بلا فاتورة تحمله. {hint}"
+        )
+
+
 def _validate_plan_rows(*, company, kind, customer, supplier, branch, plan, amount, check_remaining=False):
     """خطة التوزيع: فواتير الطرف نفسه، مرحّلة، وفي حدود مبلغ الشيك.
 
@@ -514,6 +544,7 @@ def create_cheque(
                 raise ValueError("شيك المريض/التأمين يحتاج فاتورة زيارة مرتبطة — هي ما يسدده الشيك.")
             medical_invoice = _medical_invoice_for_cheque(company, medical_invoice_id)
             medical_invoice_id = medical_invoice.pk
+            _assert_medical_cheque_within_due(medical_invoice, party_type, amount)
         if supplier is not None:
             raise ValueError("الشيك الوارد لا يرتبط بمورّد.")
         if customer is not None and customer.company_id != company.pk:

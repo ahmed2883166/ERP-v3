@@ -1754,6 +1754,20 @@ class SalesInvoiceSerializer(
             if discount_input is not None:
                 instance.discount_total_fc = Decimal(str(discount_input))
             if lines_data is not None:
+                if instance.sales_order_id:
+                    # بنود المسودة تُعاد بناؤها: حرّر حجز الأمر القديم قبل
+                    # الحذف ثم أعد حجزه على الكميات الجديدة بعده، وإلا بقي
+                    # الأمر محجوزًا بكمية لا تطابق فاتورته.
+                    from .services import _release_order_invoiced
+
+                    # الربط القديم لكل صنف: إعادة الحجز بعده تُبقيه على
+                    # سطر الأمر نفسه الذي كانت الفاتورة مربوطة به.
+                    _preferred_order_lines = {
+                        line.product_id: line.sales_order_line_id
+                        for line in instance.lines.all()
+                        if line.sales_order_line_id
+                    }
+                    _release_order_invoiced(instance)
                 instance.lines.all().delete()
                 price_list_discount_fc = Decimal("0")
                 for line_data in lines_data:
@@ -1827,6 +1841,10 @@ class SalesInvoiceSerializer(
                     instance.discount_total_fc = list_document_discount
                     price_list_discount_fc += list_document_discount
                 instance.price_list_discount_fc = price_list_discount_fc
+                if instance.sales_order_id:
+                    from .services import _reserve_order_invoiced
+
+                    _reserve_order_invoiced(instance, preferred=_preferred_order_lines)
             if payments_data is not None:
                 instance.payments.all().delete()
                 for pay_data in payments_data:
@@ -3658,8 +3676,15 @@ class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.S
     lines = SalesOrderConvertLineSerializer(many=True, required=False, allow_null=True)
 
     def validate_lines(self, value):
-        if not value:
+        # None = الحقل مُرسل بلا قيمة (أو غائب فلا يُستدعى أصلًا) ⇒ فوترة كل
+        # المتبقي. أما [] فهو طلب صريح بلا سطور: كان يسقط إلى «كل المتبقي»
+        # فتحوّل ضغطة خاطئة إلى فوترة أمر كامل.
+        if value is None:
             return None
+        if not value:
+            raise serializers.ValidationError(
+                "اختر سطرًا واحدًا على الأقل للفوترة — أو احذف الحقل «lines» لفوترة كل المتبقي."
+            )
         ids = [row["line"] for row in value]
         duplicated = sorted({line_id for line_id in ids if ids.count(line_id) > 1})
         if duplicated:

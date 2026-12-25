@@ -2802,6 +2802,11 @@ def post_sales_invoice(
                 created_by=created_by,
                 warehouse=warehouse,
                 location=location,
+                # بند ٤٤: تاريخ الحركة من تاريخ الفاتورة — بلا تمريره كانت
+                # حركة البيع وحدها بلا `movement_date` (بينما المرتجع
+                # والتسوية والافتتاحي يعبّئونه)، فتقارير المخزون حتى تاريخ
+                # تقرأ البيع بتاريخ لحظة الترحيل لا تاريخه فلا تراه في موضعه.
+                movement_date=invoice.invoice_date,
                 # تشغيلة محددة: الصرف من طبقاتها هي لا من أقدم طبقة FIFO.
                 batch=line.batch
                 if tracking == Product.TrackingMode.BATCH
@@ -3072,7 +3077,27 @@ def _release_order_invoiced(invoice):
     if not invoice.sales_order_id:
         return
     order = invoice.sales_order
+    # التحرير يمشي على الرابط أولًا: مطابقة المنتج كانت تحرّر حجز سطر آخر
+    # لنفس المنتج (أمر فيه الصنف على سطرين، أو بند يدوي أُضيف لمسودة من
+    # أمر)، فيبقى السطر الحقيقي محجوزًا أبدًا والآخر يُفوتر مرتين.
+    by_link: dict[int, Decimal] = {}
+    unlinked = []
     for line in invoice.lines.all():
+        if line.sales_order_line_id:
+            by_link[line.sales_order_line_id] = by_link.get(line.sales_order_line_id, Decimal("0")) + line.quantity
+        else:
+            unlinked.append(line)
+    if by_link:
+        for ol in order.lines.filter(pk__in=list(by_link)):
+            take = min(by_link[ol.pk], ol.invoiced_quantity)
+            if take > 0:
+                ol.invoiced_quantity -= take
+                ol.save(update_fields=["invoiced_quantity"])
+    # ⚠ مؤقت: مطابقة المنتج لسطور أُنشئت قبل هجرة 0081 ولا رابط لها.
+    # تُزال بعد أن تُعبَّأ sales_order_line للفواتير القديمة (أو بعد
+    # دورة إقفال كاملة على قاعدة لم يعد فيها سطر بلا رابط) — لا تُترك
+    # للأبد فتُغطّي على عيب جديد في الربط.
+    for line in unlinked:
         remaining = line.quantity
         for ol in order.lines.filter(product=line.product).all():
             if remaining <= 0:
@@ -3082,6 +3107,43 @@ def _release_order_invoiced(invoice):
                 ol.invoiced_quantity -= take
                 ol.save(update_fields=["invoiced_quantity"])
                 remaining -= take
+    _refresh_order_status(order)
+
+
+def _reserve_order_invoiced(invoice, preferred=None):
+    """حجز كميات أمر البيع لسطور فاتورة مسودة أُعيد بناء بنودها.
+
+    تعديل بنود المسودة يحذف السطور ويعيد إنشاءها، فيضيع الربط بسطر الأمر
+    ويبقى الأمر محجوزًا بكمية قديمة لا تطابق فاتورته (حجز أبدي، أو فوترة
+    مزدوجة للفرق). هنا تُحجز الكميات من جديد على سطور الأمر بالترتيب،
+    وتُربط السطور بالرابط الذي يمشي عليه التحرير لاحقًا.
+    """
+    order = invoice.sales_order
+    # ترتيب ثابت بالمعرّف: بلا ترتيب كان «أول سطر فيه الكمية» يعتمد على
+    # ترتيب القاعدة، فينزل حجز الصنف المكرر على سطر غير المتوقع.
+    order_lines = list(order.lines.select_for_update().order_by("pk"))
+    preferred = preferred or {}
+    for line in invoice.lines.all():
+        need = line.quantity
+        # السطر الذي كانت الفاتورة مربوطة به قبل التعديل أولًا (المستخدم
+        # عدّل الكمية لا السطر)، ثم بقية سطور نفس الصنف بالترتيب.
+        wanted = preferred.get(line.product_id)
+        candidates = [ol for ol in order_lines if ol.pk == wanted]
+        candidates += [ol for ol in order_lines if ol.pk != wanted and ol.product_id == line.product_id]
+        for ol in candidates:
+            if need <= 0:
+                break
+            if ol.product_id != line.product_id:
+                continue
+            free = ol.quantity - ol.invoiced_quantity
+            if free <= 0:
+                continue
+            take = min(need, free)
+            ol.invoiced_quantity += take
+            ol.save(update_fields=["invoiced_quantity"])
+            line.sales_order_line = ol
+            line.save(update_fields=["sales_order_line"])
+            need -= take
     _refresh_order_status(order)
 
 
@@ -5506,6 +5568,9 @@ def convert_order_to_invoice(
         SalesInvoiceLine.objects.create(
             invoice=invoice,
             product=line.product,
+            # الرابط بسطر الأمر: التحرير لاحقًا (حذف المسودة/العكس) يمشي
+            # عليه لا على مطابقة المنتج.
+            sales_order_line=line,
             quantity=qty,
             unit_price=line.unit_price,
             tax_rate=line.tax_rate,

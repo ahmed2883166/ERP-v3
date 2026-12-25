@@ -57,6 +57,7 @@ from audit.services import audit_changes, audit_snapshot, audit_values, log_acti
 
 
 from .services import (
+    backdate_payroll_rulesets,
     build_periods,
     rebuild_periods,
     create_company_with_full_setup,
@@ -1559,6 +1560,10 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         with transaction.atomic():
             fy = serializer.save(company=self.get_company())
             build_periods(fy)
+            # بند ٤٨: سنة أقدم تُنشأ من الشاشة كانت تسيب قواعد المرتبات سارية
+            # من سنة البذر فتُرفض دورات السنوات الأقدم — نفس ما تفعله
+            # create_fiscal_year، وإلا اختلف السلوك بين الشاشة والأمر.
+            backdate_payroll_rulesets(self.get_company(), fy.start_date)
             _log_admin_change(
                 self.request,
                 action="create",

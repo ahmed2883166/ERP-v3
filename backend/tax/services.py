@@ -588,6 +588,36 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
             b["count"] += row["count"]
             b["base"] += row["base"] or Decimal("0")
             b["wht"] += row["wht"] or Decimal("0")
+        # تسويات أصحاب العربيات: خصم المنبع (١٪ على مستحقات المقاول)
+        # يُقيَّد دائن حساب خصم المنبع في الدفتر، فغيابه من التقرير يجعل
+        # التقرير أقل من رصيد 2130 بنفس المبلغ ويُسدَّد ما لم يُعلن. التسوية
+        # المعكوسة لا تدخل: قيدها العكسي بتاريخ التسوية نفسه فيصفر أثرها.
+        from logistics.models import OwnerSettlement
+
+        for row in (
+            OwnerSettlement.objects.filter(
+                branch_q,
+                company=company,
+                status=OwnerSettlement.Status.POSTED,
+                settlement_date__gte=date_from,
+                settlement_date__lte=date_to,
+                wht_amount__gt=0,
+            )
+            .values("owner__id", "owner__name")
+            .annotate(count=dj_models.Count("id"), base=dj_models.Sum("wht_base"), wht=dj_models.Sum("wht_amount"))
+        ):
+            b = bucket.setdefault(
+                row["owner__id"],
+                {
+                    "identity": {"supplier_id": row["owner__id"], "supplier_name": row["owner__name"]},
+                    "count": 0,
+                    "base": Decimal("0"),
+                    "wht": Decimal("0"),
+                },
+            )
+            b["count"] += row["count"]
+            b["base"] += row["base"] or Decimal("0")
+            b["wht"] += row["wht"] or Decimal("0")
         return _rows(bucket)
 
     def _per_customer():

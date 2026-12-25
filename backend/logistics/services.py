@@ -51,6 +51,7 @@ from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
+    accounting_settings,
     branch_line_q,
     first_open_entry_date,
     effective_journal_lines,
@@ -108,6 +109,21 @@ def money(value) -> Decimal:
         return Decimal(str(value or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError, TypeError) as exc:
         raise ValueError(f"مبلغ غير صالح: {value!r} — اكتب رقمًا.") from exc
+
+
+def _settlement_account(company, field: str, fallback_code: str):
+    """حساب احتجاز في تسوية صاحب العربية: من ربط الشركة، وإلا الكود القياسي.
+
+    التأمين والادخار وخصم المنبع كانت تُقيَّد على أكواد محفورة
+    (2320 / 2321 / 2130). صارت من «ربط الحسابات المحاسبية» فيختار كل
+    عميل حسابه من شجرته. وغياب الربط **لا يوقف** تسوية قائمة: يرجع
+    للكود القياسي نفسه الذي كان يُستعمل قبل الربط، فلا تتوقف شركة
+    قائمة عن العمل بعد التحديث. الربط المضبوط يُفحص بمساره الرسمي
+    (linked_account) فيرفض حسابًا غير نشط أو تابعًا لشركة أخرى.
+    """
+    if getattr(accounting_settings(company), field, None) is not None:
+        return linked_account(company, field)
+    return get_or_create_account(company, fallback_code)
 
 
 class NegativeProfitConfirmationRequired(Exception):
@@ -2629,6 +2645,7 @@ def create_owner_settlement(
     actor=None,
     allow_partial_deductions=False,
     deduction_priority=None,
+    wht_rate=None,
 ):
     """تسوية مرحّلة ذرية؛ الخصومات الزائدة تبقى أرصدة موثقة لا تختفي.
 
@@ -2725,9 +2742,21 @@ def create_owner_settlement(
             if obj.branch_id not in (None, branch.pk):
                 raise ValueError("عنصر خصم من فرع آخر — لا يُخصم في تسوية هذا الفرع.")
 
-    available = money(gross - withholding - owner_extras)
+    # خصم المنبع على مستحقات المقاول (١٪ قياسًا على م.٥٩): أساسه إجمالي
+    # مستحق صاحب العربية قبل التأمين/الادخار وقبل أي خصم آخر — الخصم على
+    # قيمة الخدمة لا على ما تبقّى منها. النسبة من إعدادات الشركة ويمكن
+    # تجاوزها للتسوية الواحدة (٠ = بلا خصم)، وتُثبَّت على المستند لأن
+    # تغيير النسبة لاحقًا لا يغيّر مستندًا صادرًا.
+    wht_rate_applied = money(
+        accounting_settings(company).owner_wht_rate if wht_rate is None else wht_rate
+    )
+    if wht_rate_applied < 0 or wht_rate_applied > 100:
+        raise ValueError("نسبة خصم المنبع يجب أن تكون بين 0 و100.")
+    wht_base = money(gross)
+    wht_amount = money(wht_base * wht_rate_applied / Decimal("100"))
+    available = money(gross - withholding - wht_amount - owner_extras)
     if available < 0:
-        raise ValueError("الاحتجاز ومصروفات صاحب العربية أكبر من مستحقه — راجع البوالص قبل التسوية.")
+        raise ValueError("الاحتجاز وخصم المنبع ومصروفات صاحب العربية أكبر من مستحقه — راجع البوالص قبل التسوية.")
     # أولوية الخصم: افتراضيًا مطالبات ← عهد ← دفعات، وقابلة للاختيار الصريح
     # (ترتيب كامل للنطاقات الثلاثة بلا تكرار أو نقص).
     order = ("claims", "custodies", "advances")
@@ -2801,6 +2830,11 @@ def create_owner_settlement(
         gross_entitlement=money(gross),
         commission_total=money(commission),
         withholding_total=money(withholding),
+        insurance_total=money(withholding_insurance),
+        savings_total=money(withholding_savings),
+        wht_rate=wht_rate_applied,
+        wht_base=wht_base,
+        wht_amount=wht_amount,
         custody_total=money(custody_total),
         claims_total=money(claims_total),
         advances_total=money(advances_total),
@@ -2833,9 +2867,26 @@ def create_owner_settlement(
     if debit_2000 > 0:
         journal_lines.append({"account": owner_payable_account, "debit": debit_2000})
         if withholding_insurance > 0:
-            journal_lines.append({"account": get_or_create_account(company, "2320"), "credit": withholding_insurance})
+            journal_lines.append(
+                {
+                    "account": _settlement_account(company, "owner_insurance_account", "2320"),
+                    "credit": withholding_insurance,
+                }
+            )
         if withholding_savings > 0:
-            journal_lines.append({"account": get_or_create_account(company, "2321"), "credit": withholding_savings})
+            journal_lines.append(
+                {
+                    "account": _settlement_account(company, "owner_savings_account", "2321"),
+                    "credit": withholding_savings,
+                }
+            )
+        # خصم المنبع على مستحقات المقاول: التزام للمصلحة، لا إيراد ولا
+        # تخفيض تكلفة. يُقيَّد على حسابه المربوط فيدخل تقرير وتسوية خصم
+        # المنبع مع بقية ما احتُجز من الغير.
+        if wht_amount > 0:
+            journal_lines.append(
+                {"account": _settlement_account(company, "owner_wht_account", "2130"), "credit": wht_amount}
+            )
         if cost_credit > 0:
             # مصروف على صاحب العربية دفعناه نحن: خرج من الخزينة على التكلفة
             # فعلًا، فيُسترد من مستحقه ويُخفَّض به المصروف المسجل — لا إيراد
@@ -2910,6 +2961,11 @@ def create_owner_settlement(
             "owner": owner.pk,
             "waybills": ids,
             "net_paid": str(net_paid),
+            "wht_rate": str(wht_rate_applied),
+            "wht_base": str(wht_base),
+            "wht_amount": str(wht_amount),
+            "insurance_total": str(money(withholding_insurance)),
+            "savings_total": str(money(withholding_savings)),
             # الترتيب المختار جزء من أثر التسوية: ترتيبان مختلفان يوزّعان
             # المبالغ المتاحة على بنود مختلفة.
             "deduction_priority": list(order),

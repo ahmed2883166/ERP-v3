@@ -944,6 +944,67 @@ def build_subcontractor_certificate(certificate, company, template: str) -> dict
     return doc
 
 
+def build_owner_settlement(settlement, company, template: str) -> dict:
+    """ورقة تصفية صاحب العربية: بوالصها وكل احتجاز وخصم بنوعه حتى الصافي.
+
+    الأعمدة تقرأ المستند لا تُحسب من جديد: البوالص التي دخلت التسوية
+    بمستحقاتها واحتجازها ومصروفها، ثم كتلة إجماليات تفصل التأمين عن
+    الادخار عن خصم المنبع — وهو ما تحتاجه الشركة للاطمئنان إلى ما
+    احتُجز ومن أين، ولأن الورقة دليل يُسلَّم لصاحب العربية.
+    """
+    doc = _base(
+        company,
+        "owner_settlement",
+        f"تصفية صاحب عربية رقم {display_number(settlement)}",
+        settlement.branch,
+        company.currency,
+        template,
+    )
+    doc["meta"] = [
+        {"label": "التاريخ", "value": _date(settlement.settlement_date)},
+        {"label": "صاحب العربية", "value": _text(settlement.owner.name if settlement.owner_id else "")},
+        {"label": "الحالة", "value": _text(settlement.get_status_display())},
+        {"label": "الخزينة", "value": _text(settlement.treasury_account.name if settlement.treasury_account_id else "")},
+    ]
+    doc["columns"] = ["البوليصة", "الخط", "المستحق", "احتجاز", "مصروف عليه"]
+    doc["numeric_columns"] = [2, 3, 4]
+    rows = []
+    for line in settlement.lines.select_related("waybill", "waybill__shipper").all():
+        waybill = line.waybill
+        route = f"{waybill.origin} → {waybill.destination}"
+        rows.append(
+            _row(
+                _text(display_number(waybill)),
+                _text(route),
+                fmt_money(line.entitlement),
+                fmt_money(line.withholding),
+                fmt_money(line.owner_extras),
+            )
+        )
+    doc["rows"] = rows
+    totals = [("إجمالي المستحق", settlement.gross_entitlement, True)]
+    if _money(settlement.commission_total) > 0:
+        totals.append(("العمولة", settlement.commission_total, False))
+    if _money(settlement.insurance_total) > 0:
+        totals.append(("تأمين محتجَز", settlement.insurance_total, False))
+    if _money(settlement.savings_total) > 0:
+        totals.append(("ادخار محتجَز", settlement.savings_total, False))
+    if _money(settlement.wht_amount) > 0:
+        totals.append((f"خصم منبع {fmt_percent(settlement.wht_rate)}%", settlement.wht_amount, False))
+    for label, value in (
+        ("عهد سائق مخصومة", settlement.custody_total),
+        ("مطالبات مخصومة", settlement.claims_total),
+        ("دفعات مقدمة مخصومة", settlement.advances_total),
+        ("مصروفات على صاحب العربية", settlement.owner_extras_total),
+    ):
+        if _money(value) > 0:
+            totals.append((label, value, False))
+    totals.append(("الصافي المدفوع", settlement.net_paid, True))
+    doc["totals"] = _totals(totals)
+    doc["amount_in_words"] = amount_in_words(settlement.net_paid, company.currency)
+    return doc
+
+
 def build_waybill(waybill, company, template: str) -> dict:
     doc = _base(
         company,
@@ -1104,6 +1165,12 @@ DOCUMENTS = {
         ("logistics", "view"),
         build_waybill,
     ),
+    "owner_settlement": DocumentSpec(
+        "تصفية صاحب عربية",
+        "logistics.OwnerSettlement",
+        ("logistics", "view"),
+        build_owner_settlement,
+    ),
 }
 
 
@@ -1139,6 +1206,7 @@ _SELECT_RELATED = {
     "cheque": ("branch", "customer", "supplier"),
     "subcontractor_certificate": ("contract__project__branch", "contract__subcontractor"),
     "waybill": ("branch", "shipper", "vehicle", "driver"),
+    "owner_settlement": ("branch", "owner", "treasury_account"),
     "journal_entry": ("branch", "currency", "reversal_of", "created_by"),
 }
 

@@ -41,10 +41,11 @@ class PrintingTests(TestCase):
         self.assertEqual(len(TEMPLATES), 3)
         self.assertEqual(set(TEMPLATES), {"classic", "modern", "compact"})
         # كل مستندات التشغيل المطبوعة صارت أنواعًا لها قوالب: 9 أصلية +
-        # 13 مستندًا (عرض سعر، أمر بيع/شراء، إذن استلام، مردودان، سندان،
-        # شيك، مستخلص مقاول، بوليصة نقل، قسيمة راتب، قيد يومية).
-        self.assertEqual(len(DOC_TYPES), 22)
-        for key in ("sales_quotation", "goods_receipt", "waybill", "payslip"):
+        # 14 مستندًا (عرض سعر، أمر بيع/شراء، إذن استلام، مردودان، سندان،
+        # شيك، مستخلص مقاول، بوليصة نقل، تصفية صاحب عربية، قسيمة راتب،
+        # قيد يومية).
+        self.assertEqual(len(DOC_TYPES), 23)
+        for key in ("sales_quotation", "goods_receipt", "waybill", "owner_settlement", "payslip"):
             self.assertIn(key, dict(DOC_TYPES))
 
     def test_default_template_is_classic(self):
@@ -54,9 +55,9 @@ class PrintingTests(TestCase):
         resp = self.client.get(f"/api/printing/print-templates/templates/{self.qs}")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(resp.data["templates"]), 3)
-        self.assertEqual(len(resp.data["doc_types"]), 22)
+        self.assertEqual(len(resp.data["doc_types"]), 23)
         # كل الأنواع حاضرة بقالبها الافتراضي قبل أي حفظ.
-        self.assertEqual(len(resp.data["settings"]), 22)
+        self.assertEqual(len(resp.data["settings"]), 23)
         self.assertEqual(resp.data["settings"]["sales_invoice"], "classic")
 
     def test_set_and_remember_template_per_doc_type(self):

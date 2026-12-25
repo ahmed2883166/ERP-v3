@@ -35,6 +35,7 @@ from permissions.services import user_has_permission_in_request
 from .audit_trail import HrAuditMixin, hr_audit_fields
 from .models import (
     AttendanceRecord,
+    DeductionRule,
     BonusLine,
     BonusRun,
     BusinessTrip,
@@ -75,6 +76,7 @@ from .payslips import (
     bank_transfer_rows,
     bank_workbook,
     payslips_payload,
+    salary_increase_workbook,
 )
 from .serializers import (
     AttendanceSerializer,
@@ -95,8 +97,10 @@ from .serializers import (
     EmployeeBonusSerializer,
     EmployeeComponentSerializer,
     EmployeeContractSerializer,
+    DeductionRuleSerializer,
     EmployeeDisciplinarySerializer,
     EmployeeLoanSerializer,
+    LoanRepaymentSerializer,
     EmployeeSalaryHistorySerializer,
     EmployeeSerializer,
     JobGradeSerializer,
@@ -123,6 +127,7 @@ from .insurance_settlement import (
 )
 from .services import (
     rehire_employee,
+    sync_insurance_assignments_on_flag_change,
     approve_bonus_run,
     approve_cycle,
     approve_salary_increase,
@@ -158,7 +163,13 @@ from .services import (
     calculate_payroll_cycle,
     change_employee_salary,
     cancel_loan_disbursement,
+    change_installment_amount,
     disburse_loan,
+    freeze_loan,
+    record_loan_repayment,
+    reverse_loan_repayment,
+    set_installment_override,
+    unfreeze_loan,
     end_of_service_amount,
     leave_balance,
     leave_policy_for,
@@ -300,6 +311,12 @@ class _EmployeeRecordBranchMixin(BranchScopedMixin):
     """
 
     branch_field = "employee__branch"
+    # L-013: سجلات الموظف التابعة (عقد، راتب، مكوّن، حضور، إجازة...) تتبع
+    # فرع الموظف نفسه — فلا تظهر لمستخدم مقيّد بفرع لموظف في فرع آخر.
+    # وهذا يشمل الصف بلا فرع لو وُجد: بيانات فرد ليست مستندًا، فلا تنطبق
+    # عليها قاعدة «الصف بلا فرع يظهر في كل الفروع». (Employee.branch
+    # إلزامي اليوم، فالعلم حزام أمان.)
+    branch_scope_include_null = False
 
     def assert_employee_in_branch(self, employee):
         """كتابة سجل على موظف فرع آخر مرفوضة لمستخدم محدود بفرع.
@@ -445,6 +462,12 @@ class JobPositionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet
 class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "employee"
     audit_fields = hr_audit_fields(Employee)
+    # L-013: عزل فرع ملف الموظف. `Employee.branch` إلزامي اليوم (NOT NULL)
+    # فلا يوجد موظف بلا فرع؛ لكن القاعدة العامة `branch_scope_q` تعرض الصف
+    # بلا فرع في كل الفروع، فلو صار الفرع اختياريًا يومًا ما يعود راتب
+    # الموظف وسجله يظهران لكل مستخدم موارد بشرية في أي فرع. هنا صفوف
+    # الفرع النشط وحدها، ومن لا فرع له يبقى لصاحب «كل الفروع».
+    branch_scope_include_null = False
     queryset = Employee.objects.select_related("branch", "department", "position", "currency").all()
     serializer_class = EmployeeSerializer
     permission_map = {
@@ -602,6 +625,9 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         self.log_audit("create", employee)
 
     def perform_update(self, serializer):
+        # علامة «خاضع للتأمينات» تُقارن بقيمتها **قبل** الحفظ: تغييرها هو
+        # الحدث الذي يسند حصتي التأمين أو يوقفهما (sync_insurance_...).
+        was_insured = serializer.instance.is_insured
         before = audit_values(serializer.instance, self.audit_fields)
         branch = self.get_active_branch()
         new_branch = serializer.validated_data.get("branch")
@@ -619,6 +645,9 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
                 exc.message_dict if hasattr(exc, "message_dict") else "؛ ".join(exc.messages)
             ) from exc
         self.log_audit("update", employee, before=before)
+        # بعد نجاح الحفظ وتسجيل التدقيق: تغيير العلامة يسند حصتي التأمين أو
+        # يوقفهما بآخر يوم في شهر التغيير (idempotent، وبلا أثر رجعي).
+        sync_insurance_assignments_on_flag_change(employee, was_insured=was_insured, actor=self.request.user)
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -846,7 +875,40 @@ class PayrollComponentViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVi
         "update": ("hr", "edit"),
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
+        "tax_exempt_review": HR_PAYROLL_READ,
     }
+
+    @action(detail=False, methods=["get"], url_path="tax-exempt-review")
+    def tax_exempt_review(self, request):
+        """بنود استحقاق غير خاضعة للضريبة وبلا سند إعفاء — تُعرض للعين.
+
+        migration 0055 بتصحّح الافتراضي للأمام ولا تعيد كتابة صفوف قائمة
+        (مفيش backfill: الدورات المحسوبة والمصروفة تفضل كما هي). فالصفوف
+        القديمة اللي اتولدت بـFalse بلا سند تفضل معفاة، ولازم تظهر للمحاسب
+        بدل ما تفضل مدفونة وتنقص وعاء الضريبة بصمت.
+        """
+        company = self.get_company()
+        if company is None:
+            return Response({"count": 0, "components": []})
+        queryset = (
+            PayrollComponent.objects.filter(
+                company=company,
+                kind=PayrollComponent.Kind.EARNING,
+                affects_taxable_base=False,
+            )
+            .exclude(tax_exemption_reference__gt="")
+            .order_by("code")
+        )
+        rows = [
+            {
+                "id": component.pk,
+                "code": component.code,
+                "name_ar": component.name_ar,
+                "is_active": component.is_active,
+            }
+            for component in queryset
+        ]
+        return Response({"count": len(rows), "components": rows})
 
     def _assert_company_wide(self, verb):
         """بنود المرتبات إعداد على مستوى الشركة كلها — لا يعدّلها دور فرعي."""
@@ -878,6 +940,15 @@ class PayrollComponentViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVi
             raise DRFValidationError({"detail": "البند مسند لموظفين ولا يمكن حذفه؛ أوقفه من الحالة بدل حذفه."}) from exc
 
 
+def _branch_or_none(company, value):
+    """الفرع المطلوب كفلتر لتطبيق بند — بلا استيراد الموديل في أعلى الملف."""
+    if not value:
+        return None
+    from core.models import Branch
+
+    return Branch.objects.filter(company=company, pk=value).first()
+
+
 class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "employee_component"
     audit_fields = hr_audit_fields(EmployeeComponent)
@@ -893,6 +964,18 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         "partial_update": ("hr", "edit"),
         "destroy": ("hr", "delete"),
         "bulk": ("hr", "create"),
+        # تطبيق بند: إنشاء إسنادات، والمعاينة تحمل رواتب — نفس صلاحية المرتبات.
+        "apply_preview": ("hr", "create"),
+        "apply": ("hr", "create"),
+        "applications": HR_PAYROLL_READ,
+        "application_export": HR_PAYROLL_READ,
+        # صرف كشف منفصل يخرج نقدًا من الخزينة: صلاحية خزينة لا صلاحية مرتبات،
+        # وعكسه صلاحية عكس خزينة — نفس قواعد حركات الخزينة.
+        "application_pay": ("treasury", "post"),
+        # تحديث ضريبة الكشف على الوعاء التراكمي قبل عرض الصرف: يكتب ضريبة
+        # وصافي المستند (لا يحرّك خزينة) — نفس صلاحية من سيدفع.
+        "application_refresh_tax": ("treasury", "post"),
+        "application_cancel_payment": ("treasury", "reverse"),
     }
 
     def get_queryset(self):
@@ -901,6 +984,194 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         if employee:
             qs = qs.filter(employee_id=employee)
         return self.apply_branch_filter(qs)
+
+    @action(detail=False, methods=["post"], url_path="apply-preview")
+    def apply_preview(self, request):
+        """معاينة «تطبيق بند» في شهر: من هياخد، بكام، والأثر على الصافي.
+
+        نفس دالة التطبيق، بلا كتابة. المتعارض يظهر في «المستبعدين» بسببه
+        بدل أن يسقط بصمت.
+        """
+        return Response(self._component_application(request, commit=False))
+
+    @action(detail=False, methods=["post"], url_path="apply")
+    def apply(self, request):
+        """تطبيق البند: إسنادات سارية في الشهر المختار + مستند تطبيق موثّق."""
+        result = self._component_application(request, commit=True)
+        return Response(result)
+
+    def _component_application(self, request, *, commit):
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+        from .services import apply_component_application, preview_component_application
+
+        company = self.get_company()
+        data = request.data
+        component = PayrollComponent.objects.filter(company=company, pk=data.get("component")).first()
+        if component is None:
+            raise DRFValidationError({"component": "اختر بندًا من الشركة."})
+        scope = (data.get("scope") or ComponentApplication.Scope.ALL).lower()
+        if scope not in ComponentApplication.Scope.values:
+            raise DRFValidationError({"scope": "نطاق غير معروف."})
+        try:
+            year = int(data.get("year"))
+            month = int(data.get("month"))
+        except (TypeError, ValueError):
+            raise DRFValidationError({"month": "اختر شهر التطبيق."}) from None
+        raw_value = data.get("value")
+        try:
+            value = Decimal(str(raw_value)) if raw_value not in (None, "") else None
+        except (InvalidOperation, TypeError, ValueError):
+            raise DRFValidationError({"value": "أدخل رقمًا صحيحًا."}) from None
+        if value is not None and value < 0:
+            raise DRFValidationError({"value": "القيمة لا يمكن أن تكون سالبة."})
+        listed = []
+        if scope == ComponentApplication.Scope.LIST:
+            listed = Employee.objects.filter(company=company, pk__in=data.get("employees") or [])
+        branch_filter = data.get("branch") or None
+        active_branch = None if can_view_all_branches(request.user, company) else self.get_active_branch()
+        kwargs = dict(
+            component=component,
+            year=year,
+            month=month,
+            value=value,
+            scope=scope,
+            department=Department.objects.filter(company=company, pk=data.get("department")).first()
+            if data.get("department")
+            else None,
+            listed=listed,
+            grade=JobGrade.objects.filter(company=company, pk=data.get("grade")).first() if data.get("grade") else None,
+            position=JobPosition.objects.filter(company=company, pk=data.get("position")).first()
+            if data.get("position")
+            else None,
+            branch=_branch_or_none(company, branch_filter),
+            contract_type=(data.get("contract_type") or "").strip(),
+            active_branch=active_branch,
+            from_date=data.get("from_date") or None,
+            to_date=data.get("to_date") or None,
+        )
+        if not commit:
+            return preview_component_application(company, **kwargs)
+        mode = (data.get("mode") or ComponentApplication.Mode.ONCE).lower()
+        if mode not in ComponentApplication.Mode.values:
+            raise DRFValidationError({"mode": "طريقة إسناد غير معروفة."})
+        application = apply_component_application(company, mode=mode, actor=request.user, **kwargs)
+        payload = ComponentApplicationSerializer(application).data
+        payload["preview"] = {
+            "rows": application.rows,
+            "excluded": application.skipped,
+            "totals": {
+                "count": application.applied_count,
+                "amount": str(application.total_amount),
+                "excluded": len(application.skipped),
+            },
+        }
+        return payload
+
+    @action(detail=False, methods=["post"], url_path=r"applications/(?P<application_id>\d+)/pay")
+    def application_pay(self, request, application_id=None):
+        """صرف كشف بند منفصل من الخزينة/البنك — حركة خزينة بقواعدها الكاملة."""
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+        from .services import pay_component_application
+
+        company = self.get_company()
+        application = ComponentApplication.objects.filter(company=company, pk=application_id).first()
+        if application is None:
+            raise DRFValidationError({"detail": "الكشف غير موجود."})
+        account_id = request.data.get("treasury_account")
+        if not account_id:
+            raise DRFValidationError({"treasury_account": "اختر حساب الخزينة أو البنك للصرف."})
+        from treasury.models import TreasuryAccount
+
+        account = TreasuryAccount.objects.filter(company=company, pk=account_id).first()
+        if account is None:
+            raise DRFValidationError({"treasury_account": "حساب الخزينة غير موجود في هذه الشركة."})
+        branch = None if can_view_all_branches(request.user, company) else self.get_active_branch()
+        application = pay_component_application(
+            application.pk,
+            treasury_account=account,
+            actor=request.user,
+            payment_date=request.data.get("payment_date") or None,
+            branch=branch,
+            confirm_tax_correction=bool(request.data.get("confirm_tax_correction")),
+        )
+        return Response(ComponentApplicationSerializer(application).data)
+
+    @action(detail=False, methods=["post"], url_path=r"applications/(?P<application_id>\d+)/refresh-tax")
+    def application_refresh_tax(self, request, application_id=None):
+        """تحديث ضريبة الكشف وصافيه على الوعاء التراكمي قبل عرض نافذة الصرف.
+
+        الرقم اللي المستخدم بيشوفه هو الرقم اللي هيتدفع: الشاشة تنادي هنا
+        وهي بتفتح نافذة الصرف، والفرق (لو حصل) يرجع في `tax_refresh` ليُعرض
+        على الشاشة ويُسجَّل في التدقيق.
+        """
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+        from .services import refresh_component_application_tax
+
+        application = ComponentApplication.objects.filter(company=self.get_company(), pk=application_id).first()
+        if application is None:
+            raise DRFValidationError({"detail": "الكشف غير موجود."})
+        application = refresh_component_application_tax(
+            application.pk,
+            actor=request.user,
+            payment_date=request.data.get("payment_date") or None,
+        )
+        payload = ComponentApplicationSerializer(application).data
+        payload["tax_refresh"] = getattr(application, "tax_refresh", None)
+        return Response(payload)
+
+    @action(detail=False, methods=["post"], url_path=r"applications/(?P<application_id>\d+)/cancel-payment")
+    def application_cancel_payment(self, request, application_id=None):
+        """عكس صرف الكشف: حركة الخزينة تُعكس والكشف يرجع «بانتظار الصرف»."""
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+        from .services import cancel_component_application_payment
+
+        application = ComponentApplication.objects.filter(company=self.get_company(), pk=application_id).first()
+        if application is None:
+            raise DRFValidationError({"detail": "الكشف غير موجود."})
+        application = cancel_component_application_payment(
+            application.pk,
+            actor=request.user,
+            confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+        )
+        return Response(ComponentApplicationSerializer(application).data)
+
+    @action(detail=False, methods=["get"], url_path="applications")
+    def applications(self, request):
+        """آخر تطبيقات البنود: مين طبّق إيه على مين وإمتى وبكام."""
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+
+        qs = ComponentApplication.objects.filter(company=self.get_company()).select_related(
+            "component", "department", "created_by"
+        )
+        if not can_view_all_branches(request.user, self.get_company()):
+            qs = qs.filter(created_by=request.user)
+        component = request.query_params.get("component")
+        if component:
+            qs = qs.filter(component_id=component)
+        return Response(ComponentApplicationSerializer(qs[:200], many=True).data)
+
+    @action(detail=False, methods=["get"], url_path=r"applications/(?P<application_id>\d+)/export")
+    def application_export(self, request, application_id=None):
+        """تصدير تطبيق محفوظ Excel — من اللقطة المحفوظة، لا حساب جديد."""
+        from .models import ComponentApplication
+        from .payslips import component_application_workbook
+
+        application = ComponentApplication.objects.filter(company=self.get_company(), pk=application_id).first()
+        if application is None:
+            raise DRFValidationError({"detail": "التطبيق غير موجود."})
+        part = "excluded" if request.query_params.get("part") == "excluded" else "rows"
+        buf = component_application_workbook(application, part=part)
+        response = HttpResponse(
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = 'attachment; filename="component-application.xlsx"'
+        return response
 
     @action(detail=False, methods=["post"], url_path="bulk")
     def bulk(self, request):
@@ -926,7 +1197,7 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         ):
             raise DRFValidationError({"component": "بند يُحسب من قواعد التأمينات والضرائب يُسند تلقائيًا؛ لا يُسند يدويًا."})
         scope = (data.get("scope") or "list").lower()
-        if scope not in ("employee", "list", "department", "all"):
+        if scope not in ("employee", "list", "department", "grade", "position", "branch", "all"):
             raise DRFValidationError({"scope": "نطاق غير معروف."})
         effective_from = data.get("effective_from")
         if not effective_from:
@@ -957,6 +1228,23 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
             if not department:
                 raise DRFValidationError({"department": "اختر الإدارة."})
             employees = employees.filter(department_id=department)
+        elif scope == "grade":
+            # الدرجة تُقرأ من المسمى الوظيفي (Employee.position.grade): الموظف
+            # بلا مسمى لا درجة له، فلا يدخل نطاق درجة أصلًا — لا تخمين.
+            grade = data.get("grade")
+            if not grade:
+                raise DRFValidationError({"grade": "اختر الدرجة الوظيفية."})
+            employees = employees.filter(position__grade_id=grade)
+        elif scope == "position":
+            position = data.get("position")
+            if not position:
+                raise DRFValidationError({"position": "اختر المسمى الوظيفي."})
+            employees = employees.filter(position_id=position)
+        elif scope == "branch":
+            branch = data.get("branch")
+            if not branch:
+                raise DRFValidationError({"branch": "اختر الفرع."})
+            employees = employees.filter(branch_id=branch)
         if not can_view_all_branches(request.user, company):
             # get_active_branch يرفع «حسابك غير مرتبط بفرع» بدل «لا موظفين
             # في هذا النطاق» لمستخدم بلا فرع (L-013).
@@ -1474,6 +1762,12 @@ class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
         "destroy": ("hr", "delete"),
         "disburse": ("hr", "post"),
         "cancel_disbursement": ("hr", "post"),
+        "freeze": ("hr", "edit"),
+        "unfreeze": ("hr", "edit"),
+        "repay": ("hr", "post"),
+        "reverse_repayment": ("hr", "post"),
+        "installment_plan": ("hr", "edit"),
+        "cycle_override": ("hr", "edit"),
     }
 
     def get_queryset(self):
@@ -1517,6 +1811,113 @@ class EmployeeLoanViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
         """إلغاء صرف السلفة: عكس حركة الخزينة وقيدها وإلغاء الأقساط غير المخصومة."""
         loan = cancel_loan_disbursement(self.get_object(), actor=request.user)
         return Response({"loan": self.get_serializer(loan).data})
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def freeze(self, request, pk=None):
+        """تجميد خصم السلفة من المرتب (الموظف يسددها خارج المرتب)."""
+        loan = freeze_loan(
+            self.get_object(),
+            reason=request.data.get("reason"),
+            frozen_at=request.data.get("frozen_at"),
+            actor=request.user,
+        )
+        return Response({"loan": self.get_serializer(loan).data})
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def unfreeze(self, request, pk=None):
+        """فك التجميد: الخصم يعود من الشهر التالي بأقساط معاد جدولتها."""
+        loan = unfreeze_loan(
+            self.get_object(),
+            unfrozen_at=request.data.get("unfrozen_at"),
+            actor=request.user,
+        )
+        return Response({"loan": self.get_serializer(loan).data})
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def repay(self, request, pk=None):
+        """سداد مباشر من الخزينة/البنك: يقفل من رصيد السلفة لا إيرادًا."""
+        treasury_account_id = request.data.get("treasury_account")
+        if not treasury_account_id:
+            raise DRFValidationError("treasury_account مطلوب.")
+        treasury_account = _scoped_treasury_account(self.get_company(), treasury_account_id)
+        repayment = record_loan_repayment(
+            self.get_object(),
+            treasury_account=treasury_account,
+            amount=request.data.get("amount"),
+            payment_date=request.data.get("payment_date") or None,
+            notes=request.data.get("notes"),
+            actor=request.user,
+            branch=branch_from_request(request),
+            confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+        )
+        loan = EmployeeLoan.objects.select_related("employee").get(pk=repayment.loan_id)
+        return Response(
+            {
+                "repayment": LoanRepaymentSerializer(repayment).data,
+                "treasury_transaction_id": repayment.treasury_transaction_id,
+                "loan": self.get_serializer(loan).data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="installment-plan")
+    def installment_plan(self, request, pk=None):
+        """تعديل قيمة القسط الشهري — يسري من الشهر التالي لا بأثر رجعي."""
+        loan = change_installment_amount(
+            self.get_object(),
+            new_amount=request.data.get("amount"),
+            effective_from=request.data.get("effective_from"),
+            reason=request.data.get("reason"),
+            actor=request.user,
+        )
+        loan.refresh_from_db()
+        return Response({"loan": self.get_serializer(loan).data})
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="cycle-override")
+    def cycle_override(self, request, pk=None):
+        """تعديل قسط دورة واحدة بسقف الرصيد الباقي."""
+        loan = self.get_object()
+        installment_id = request.data.get("installment")
+        if not installment_id:
+            raise DRFValidationError("installment مطلوب.")
+        set_installment_override(
+            loan,
+            installment=installment_id,
+            amount=request.data.get("amount"),
+            reason=request.data.get("reason"),
+            actor=request.user,
+        )
+        loan.refresh_from_db()
+        return Response({"loan": self.get_serializer(loan).data})
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="reverse-repayment")
+    def reverse_repayment(self, request, pk=None):
+        """عكس سداد مباشر: الحركة والقيد والأقساط والرصيد معًا."""
+        loan = self.get_object()
+        repayment_id = request.data.get("repayment")
+        if not repayment_id:
+            raise DRFValidationError("repayment مطلوب.")
+        repayment = loan.repayments.filter(pk=repayment_id).first()
+        if repayment is None:
+            raise DRFValidationError("السداد غير موجود على هذه السلفة.")
+        repayment = reverse_loan_repayment(
+            repayment,
+            actor=request.user,
+            confirm_negative_treasury=request.data.get("confirm_negative_treasury"),
+        )
+        loan.refresh_from_db()
+        return Response(
+            {
+                "repayment": LoanRepaymentSerializer(repayment).data,
+                "loan": self.get_serializer(loan).data,
+            }
+        )
 
 
 def _company_country_or_none(request):
@@ -2485,6 +2886,19 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         return Response(result)
 
     @_service_error
+    @action(detail=True, methods=["post"], url_path="dismiss-disciplinary")
+    def dismiss_disciplinary(self, request, pk=None):
+        """إلغاء خصم جزاء من الدورة: يفضل في سجل الجزاء ويُشال من المرتب."""
+        from .services import dismiss_disciplinary_line
+
+        self._assert_company_wide_cycle("إلغاء خصم جزاء")
+        cycle = self.get_object()
+        line_id = request.data.get("line")
+        if not line_id:
+            raise DRFValidationError({"line": "حدد سطر خصم الجزاء."})
+        return Response(dismiss_disciplinary_line(cycle.pk, line_id, actor=request.user))
+
+    @_service_error
     @action(detail=True, methods=["post"], url_path="preview")
     def preview(self, request, pk=None):
         """معاينة احتساب بلا حفظ — نفس المحرك داخل معاملة تُلغى."""
@@ -2564,10 +2978,12 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         cycle = self.get_object()
         self._require_calculated(cycle)
         employee_id = request.query_params.get("employee")
+        department_id = request.query_params.get("department")
         payload = payslips_payload(
             cycle,
             branch=self._payslip_scope(),
             employee_id=int(employee_id) if employee_id else None,
+            department_id=int(department_id) if department_id else None,
         )
         return Response(payload)
 
@@ -2578,10 +2994,12 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         cycle = self.get_object()
         self._require_calculated(cycle)
         employee_id = request.query_params.get("employee")
+        department_id = request.query_params.get("department")
         payload = payslips_payload(
             cycle,
             branch=self._payslip_scope(),
             employee_id=int(employee_id) if employee_id else None,
+            department_id=int(department_id) if department_id else None,
         )
         html = render_to_string("hr/payslip_print.html", payload, request=request)
         return HttpResponse(html, content_type="text/html; charset=utf-8")
@@ -2597,7 +3015,14 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         file_format = (request.query_params.get("file") or "xlsx").lower()
         if file_format not in ("xlsx", "csv", "json"):
             raise DRFValidationError({"file": "الصيغة المدعومة xlsx أو csv (أو json للمعاينة)."})
-        data = bank_transfer_rows(cycle, branch=self._payslip_scope())
+        department_id = request.query_params.get("department")
+        employee_id = request.query_params.get("employee")
+        data = bank_transfer_rows(
+            cycle,
+            branch=self._payslip_scope(),
+            department_id=int(department_id) if department_id else None,
+            employee_id=int(employee_id) if employee_id else None,
+        )
         if file_format == "json":
             # معاينة الشاشة: صفوف وما استُبعد وأسبابه — لا ملف.
             # الرقم كاملًا لا يخرج في المعاينة: من يفتح الشاشة قبل الاعتماد
@@ -3133,6 +3558,29 @@ class EmployeeBonusViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScop
         return self.apply_branch_filter(qs)
 
 
+class DeductionRuleViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """قواعد الاستقطاع: تعريف فوق بنود المرتب من نوع استقطاع، لا بنود جديدة."""
+
+    audit_resource_type = "deduction_rule"
+    audit_fields = hr_audit_fields(DeductionRule)
+
+    queryset = DeductionRule.objects.select_related("component", "department", "grade", "position").all()
+    serializer_class = DeductionRuleSerializer
+    permission_map = {
+        "list": HR_READ,
+        "retrieve": HR_READ,
+        "create": ("hr", "create"),
+        "update": ("hr", "edit"),
+        "partial_update": ("hr", "edit"),
+        "destroy": ("hr", "delete"),
+    }
+
+    def perform_destroy(self, instance):
+        if instance.is_system:
+            raise DRFValidationError({"detail": "القاعدة النظامية لا تُحذف — أوقفها من الشاشة بدل حذفها."})
+        super().perform_destroy(instance)
+
+
 class EmployeeDisciplinaryViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """سجل الجزاءات والمخالفات — سجلات فقط، لا خصم تلقائي من المرتب."""
 
@@ -3468,6 +3916,8 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
         "apply": ("hr", "post"),
         # المعاينة والسجل يحملان الراتب القديم والجديد لكل موظف.
         "preview": HR_PAYROLL_READ,
+        # تصدير المعاينة Excel يحمل نفس أرقامها (رواتب) — نفس صلاحيتها.
+        "preview_export": HR_PAYROLL_READ,
         "contract_types": HR_READ,
         "history": HR_PAYROLL_READ,
     }
@@ -3551,6 +4001,53 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
                 branch=_document_branch(request, self.get_company()),
             )
         )
+
+    @_service_error
+    @action(detail=False, methods=["get"], url_path="preview-export")
+    def preview_export(self, request):
+        """تصدير جدول المعاينة Excel: نفس الأرقام المعروضة على الشاشة.
+
+        لا يكتب شيئًا ولا ينشئ قرارًا — الحساب من الخدمة نفسها التي تحسب
+        المعاينة والتطبيق، فالملف الذي يراجعه المحاسب هو ما سيُطبَّق.
+        `part=excluded` يصدّر جدول المستبعدين وحده.
+        """
+        company = self.get_company()
+        if company is None:
+            raise DRFValidationError("لا توجد شركة نشطة لهذا المستخدم.")
+        raw = {key: value for key, value in request.query_params.items()}
+        for key in ("employees", "excluded_employees"):
+            value = raw.get(key) or ""
+            raw[key] = [int(chunk) for chunk in str(value).split(",") if chunk.strip().isdigit()]
+        serializer = SalaryIncreasePreviewSerializer(data=raw, context=self.get_serializer_context())
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        preview = preview_salary_increase(
+            company,
+            scope=data["scope"],
+            department=data.get("department"),
+            employees=data.get("employees", []),
+            excluded_employees=data.get("excluded_employees", []),
+            contract_type=data.get("contract_type", ""),
+            increase_type=data["increase_type"],
+            value=data["value"],
+            effective_year=data["effective_year"],
+            effective_month=data["effective_month"],
+            branch=_document_branch(request, company),
+            grade=data.get("grade"),
+            position=data.get("position"),
+        )
+        part = "excluded" if request.query_params.get("part") == "excluded" else "rows"
+        buf = salary_increase_workbook(preview, part=part)
+        response = HttpResponse(
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = (
+            'attachment; filename="salary-increase-preview.xlsx"'
+            if part == "rows"
+            else 'attachment; filename="salary-increase-excluded.xlsx"'
+        )
+        return response
 
     @_service_error
     @action(detail=True, methods=["post"])

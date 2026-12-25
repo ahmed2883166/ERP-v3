@@ -12,6 +12,7 @@ import {
   type AccountingPeriod,
   type CostCenter,
   type Journal,
+  type Partner,
 } from "../api";
 import { useAuth } from "../auth";
 import { searchParam } from "../deepLink";
@@ -40,6 +41,18 @@ interface DraftLine {
   credit: number;
   // مركز التكلفة اختياري — يُعرض لسطور حسابات المصروفات فقط.
   cost_center?: string;
+  // طرف السطر (اختياري): "customer:12" أو "supplier:5" — عميل أو مورّد من
+  // دليل الأطراف. وصف للسطر لا حساب: لا يغيّر مبلغًا ولا توازنًا.
+  partner?: string;
+}
+
+// قيمة اختيار الطرف ← حقول الطلب: عميل واحد أو مورّد واحد، لا الاثنان.
+function partnerPayload(value?: string): { customer?: number; supplier?: number } {
+  if (!value) return {};
+  const [kind, rawId] = value.split(":");
+  const id = Number(rawId);
+  if (!id) return {};
+  return kind === "supplier" ? { supplier: id } : { customer: id };
 }
 
 // قيود المستندات تُعكس من شاشة مستندها لا من اليومية (CF-02)؛
@@ -167,6 +180,22 @@ export default function JournalsPage() {
     () => costCentersApi.list(companyId ?? 0),
     [companyId],
   );
+  // دليل الأطراف لاختيار الطرف على السطر: يُقرأ في شاشة الإنشاء وحدها،
+  // لا في قائمة القيود (لا حاجة له هناك).
+  const customers = useLoad<Partner[]>(
+    () =>
+      isNew
+        ? apiGet<Partner[]>(`/partners/customers/?company=${companyId}`)
+        : Promise.resolve([] as Partner[]),
+    [companyId, isNew],
+  );
+  const suppliers = useLoad<Partner[]>(
+    () =>
+      isNew
+        ? apiGet<Partner[]>(`/partners/suppliers/?company=${companyId}`)
+        : Promise.resolve([] as Partner[]),
+    [companyId, isNew],
+  );
 
   // الصفوف المعروضة بعد البحث المحلي — نفس ترتيب القادم من الخادم.
   const visibleRows = filterRows(journals.data ?? [], rowSearch, journalRowText);
@@ -212,6 +241,7 @@ export default function JournalsPage() {
           debit: Number(l.debit) || 0,
           credit: Number(l.credit) || 0,
           ...(l.cost_center ? { cost_center: Number(l.cost_center) } : {}),
+          ...partnerPayload(l.partner),
         })),
       });
       setDescription("");
@@ -349,6 +379,36 @@ export default function JournalsPage() {
                     </option>
                   ))}
                 </select>
+                {l.account && (
+                  <select
+                    className="line-partner"
+                    value={l.partner ?? ""}
+                    onChange={(e) =>
+                      setLine(i, { partner: e.target.value || undefined })
+                    }
+                    title="الطرف (اختياري) — عميل أو مورّد"
+                  >
+                    <option value="">— الطرف —</option>
+                    {(customers.data ?? []).length > 0 && (
+                      <optgroup label="عملاء">
+                        {(customers.data ?? []).map((p) => (
+                          <option key={`c-${p.id}`} value={`customer:${p.id}`}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {(suppliers.data ?? []).length > 0 && (
+                      <optgroup label="موردون">
+                        {(suppliers.data ?? []).map((p) => (
+                          <option key={`s-${p.id}`} value={`supplier:${p.id}`}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                )}
                 {(accounts.data ?? []).find((a) => String(a.id) === l.account)
                   ?.kind === "expense" && (
                   <select

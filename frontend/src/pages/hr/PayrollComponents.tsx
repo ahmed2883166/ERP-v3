@@ -156,8 +156,8 @@ export default function PayrollComponentsPage() {
   return (
     <div>
       <PageHeader
-        title="بنود المرتب"
-        subtitle="الاستحقاقات والاستقطاعات: البنود المرتبطة بالنظام وبنودك اليدوية"
+        title="تعريف البنود"
+        subtitle="كل بند مرة واحدة: الاسم وطريقة الحساب والنوع والمعالجة الضريبية والتأمينية وقواعد تطبيقه — ولا بند يُعرَّف في شاشتين"
       />
 
       {flash && (
@@ -256,7 +256,7 @@ export default function PayrollComponentsPage() {
         ) : (
           <>
             <div className="table-wrap">
-              <table className="table sticky-actions">
+              <table className="table sticky-actions table--excel">
                 <thead>
                   <tr>
                     <th>الكود</th>
@@ -293,9 +293,14 @@ export default function PayrollComponentsPage() {
                                 {node.account.code} — {node.account.name_ar}
                               </div>
                             ) : (
-                              <span key={`missing-${index}`} className="badge bg-danger">
+                              <Link
+                                key={`missing-${index}`}
+                                className="badge bg-danger"
+                                to={`/hr/payroll-components/${component.id}/edit`}
+                                title="اربط البند بالحساب الناقص — البند بلا حساب لا يُطبَّق"
+                              >
                                 بلا حساب
-                              </span>
+                              </Link>
                             ),
                           )}
                         </td>

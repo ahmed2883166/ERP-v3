@@ -2274,6 +2274,10 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
             # صرف مواد لمشروع = صرف فعلي: لا يُصرف من تشغيلة منتهية.
             skip_expired=True,
             on_date=issue.issue_date,
+            # تشغيلات مخزن الصرف وحده: رصيد التشغيلة على مستوى الفرع،
+            # والطبقات على مستوى المخزن — بلا الفلتر تُحسم تشغيلة من
+            # مخزن آخر ثم تُطلب طبقتها من مخزن الصرف فتُوقف الصرفية.
+            warehouse=issue_warehouse,
         )
         for batch, taken in slices:
             # تشغيلة بلا أي طبقة تكلفة (بيانات قديمة: تشغيلة أُنشئت بلا
@@ -2292,6 +2296,11 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
                 source_type="material_issue",
                 source_id=issue.pk,
                 created_by=actor,
+                # مخزن الصرف يقيّد استهلاك الطبقات أيضًا في مسار التشغيلة:
+                # كان يُمرَّر في المسار العادي وحده، فصرفية صنف متتبع
+                # بالتشغيلة تفحص رصيد المخزن المحدد ثم تسحب طبقة تكلفة من
+                # مخزن آخر — فينقص مخزن ويزيد آخر والمستند يقول غير ذلك.
+                warehouse=issue_warehouse,
                 **({} if not batch_has_layers else {"batch": batch}),
             )
             total_cost += slice_cost
@@ -2338,6 +2347,7 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
                 branch=issue.branch,
                 product=issue.product,
                 quantity=issue.quantity,
+                warehouse=issue_warehouse,
             )
     accounts = _accounts(issue.company)
     entry = post_journal(

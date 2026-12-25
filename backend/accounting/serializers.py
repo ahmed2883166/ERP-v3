@@ -241,6 +241,11 @@ class JournalLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
     account_name = serializers.CharField(source="account.name_ar", read_only=True)
     cost_center_code = serializers.CharField(source="cost_center.code", read_only=True)
     cost_center_name = serializers.CharField(source="cost_center.name", read_only=True)
+    # طرف السطر: عمودان في القاعدة (عميل/مورّد) وثلاثة حقول للقراءة —
+    # الشاشة تحتاج نوع الطرف ومعرّفه واسمه معًا بلا معرفة الجدول.
+    partner_kind = serializers.CharField(read_only=True)
+    partner_id = serializers.IntegerField(read_only=True, allow_null=True)
+    partner_name = serializers.CharField(read_only=True)
 
     class Meta:
         model = JournalLine
@@ -257,6 +262,11 @@ class JournalLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "cost_center",
             "cost_center_code",
             "cost_center_name",
+            "customer",
+            "supplier",
+            "partner_kind",
+            "partner_id",
+            "partner_name",
         ]
 
 
@@ -319,10 +329,12 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
         return numbers.get((obj.source_type, obj.source_id), "")
 
     def get_partner_name(self, obj):
-        """طرف القيد من مستنده الأصلي، أو None حين لا مستند أو لا طرف له.
+        """طرف القيد: من مستنده الأصلي، أو من سطوره حين لا مستند.
 
         تُقرأ أطراف الصفحة كلها باستعلام واحد لكل نوع مصدر (نمط
         `resolve_source_numbers`) وتُحفظ على المُسلسِل، فلا استعلام لكل صف.
+        وإن لم يكن للمستند طرف (قيد يدوي، أو مصدر بلا طرف) يُعرض طرف
+        السطور إن كان واحدًا لا لبس فيه.
         """
         cache = getattr(self, "_partner_names", None)
         if cache is None:
@@ -331,7 +343,15 @@ class JournalEntrySerializer(DisplayNumberMixin, CompanyScopedRelatedFieldsMixin
             cache = resolve_source_partners(page if page is not None else [obj])
             self._partner_names = cache
         key = ((obj.source_type or "").strip(), (obj.source_id or "").strip())
-        return cache.get(key) or None
+        return cache.get(key) or self._line_partner_name(obj)
+
+    @staticmethod
+    def _line_partner_name(obj):
+        """اسم طرف السطور إن كان طرفًا واحدًا فقط؛ تعدد الأطراف يرجع None
+        (الشاشة تعرض طرف كل سطر بنفسه، فلا يُختار اسم من بينها)."""
+        names = {(line.partner_name or "").strip() for line in obj.lines.all()}
+        names.discard("")
+        return names.pop() if len(names) == 1 else None
 
 
 class JournalLineInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
@@ -341,6 +361,15 @@ class JournalLineInputSerializer(CompanyScopedRelatedFieldsMixin, serializers.Se
     description = serializers.CharField(required=False, allow_blank=True, default="", max_length=500)
     # مركز التكلفة اختياري — يُعرض في نموذج القيد اليدوي لخطوط المصروفات.
     cost_center = serializers.IntegerField(required=False, allow_null=True, default=None)
+    # طرف السطر (اختياري): عميل أو مورّد من دليل الأطراف — طرف واحد لا اثنان.
+    customer = serializers.IntegerField(required=False, allow_null=True, default=None)
+    supplier = serializers.IntegerField(required=False, allow_null=True, default=None)
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if attrs.get("customer") and attrs.get("supplier"):
+            raise serializers.ValidationError("السطر يحمل عميلًا ومورّدًا معًا — طرف واحد لكل سطر.")
+        return attrs
 
 
 class JournalCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

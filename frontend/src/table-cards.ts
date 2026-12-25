@@ -68,8 +68,16 @@ function labelTable(table: HTMLTableElement) {
           return;
         }
         const label = heads[index];
-        if (label) cell.dataset.label = label;
-        else delete cell.dataset.label;
+        if (label) {
+          cell.dataset.label = label;
+          // وضع «البطاقة» (.table--mobile-cards) بيقرأ data-mobile-label،
+          // ووضع «الكروت» (.table-cards) بيقرأ data-label — نكتب الاتنين
+          // من نفس العنوان عشان الجدولين ياخدوا التسمية.
+          cell.dataset.mobileLabel = label;
+        } else {
+          delete cell.dataset.label;
+          delete cell.dataset.mobileLabel;
+        }
       });
     }
   }

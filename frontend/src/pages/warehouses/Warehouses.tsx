@@ -240,10 +240,21 @@ export default function WarehousesPage() {
             rowKey={(r) => r.id}
             columns={[
               { key: "c0", header: "الكود", width: "6rem", render: (r) => r.code },
-              { key: "c1", header: "الاسم", text: true, width: "14rem", render: (r) => r.name },
-              { key: "c2", header: "الفرع", text: true, width: "9rem", render: (r) => r.branch_name ?? "—" },
-              { key: "c3", header: "عابر", width: "5rem", render: (r) => (r.is_transit ? <StatusBadge tone="blue">عابر</StatusBadge> : "—") },
-              { key: "c4", header: "افتراضي", width: "6rem", render: (r) => (r.is_default ? <StatusBadge tone="green">افتراضي</StatusBadge> : "—") },
+              {
+                // «الفرع» و«عابر» و«افتراضي» كانوا ثلاثة أعمدة (20rem) تخرج
+                // الجدول عن الحاوية عند 1024؛ بقوا سطرًا ثانويًا تحت الاسم.
+                key: "c1",
+                header: "الاسم",
+                emphasis: "name",
+                render: (r) => (
+                  <>
+                    {r.name}
+                    {r.is_default ? <StatusBadge tone="green">افتراضي</StatusBadge> : null}
+                    {r.is_transit ? <StatusBadge tone="blue">عابر</StatusBadge> : null}
+                  </>
+                ),
+                secondary: (r) => r.branch_name ?? "—",
+              },
               { key: "c5", header: "المواقع", numeric: true, width: "5rem", render: (r) => r.locations_count ?? 0 },
               {
                 key: "actions",

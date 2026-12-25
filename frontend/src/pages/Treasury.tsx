@@ -124,6 +124,9 @@ export default function TreasuryPage() {
   const [trAmount, setTrAmount] = useState("");
   // تحويل أحد طرفيه بعملة أجنبية: المبلغ الأجنبي وسعر الصرف إلزاميان.
   const [trAmountFc, setTrAmountFc] = useState("");
+  // بند ٥٠: التحويل بين عملتين مختلفتين — المبلغ المستلم بعملة الحساب الوجهة
+  // يُدخل صراحة فقط حين تكون العملتان أجنبيتين ومختلفتين (لا سعر واحد يربطهما).
+  const [trToAmount, setTrToAmount] = useState("");
   const [trRate, setTrRate] = useState("");
   const [trDate, setTrDate] = useState(today());
   const [trDesc, setTrDesc] = useState("");
@@ -188,11 +191,34 @@ export default function TreasuryPage() {
     name: string;
     kind: string;
     branch_name: string;
+    /** عملة الحساب (فارغة = عملة الشركة) — بها يظهر سعر الصرف ويُحسب الفرق. */
+    currency?: string | null;
   };
   const trDestinations = useLoad<TreasuryDestination[]>(
     () => apiGet<TreasuryDestination[]>(`/treasury/accounts/transfer-destinations/?company=${companyId}`),
     [companyId],
   );
+  // عملة كل حساب (فارغة = عملة الشركة): بها تُعرف الحاجة لسعر الصرف، والفرق
+  // بين سعر التحويل وسعر الدفتر. القائمة تشمل كل حسابات الشركة.
+  const trCurrencyOf = (id: string): string => {
+    if (!id) return "";
+    const row = (trDestinations.data ?? []).find((a) => a.id === Number(id));
+    return row?.currency ?? "";
+  };
+  const trCrossCurrency = Boolean(trFrom && trTo && trFrom !== trTo && trCurrencyOf(trFrom) !== trCurrencyOf(trTo));
+  const trFromForeign = trCurrencyOf(trFrom) !== "";
+  const trToForeign = trCurrencyOf(trTo) !== "";
+  const trBothForeign = trCrossCurrency && trFromForeign && trToForeign;
+  // المبلغ المستلم كما سيحسبه السيرفر (المستلم بعملة الشركة: المصدر × السعر،
+  // والمستلم بعملة أجنبية: المصدر ÷ السعر).
+  const trReceivedAmount = (): number | null => {
+    if (!trCrossCurrency) return null;
+    if (trBothForeign) return Number(trToAmount) > 0 ? Number(trToAmount) : null;
+    const amount = Number(trAmount);
+    const rate = Number(trRate);
+    if (!(amount > 0) || !(rate > 0)) return null;
+    return trToForeign ? amount / rate : amount * rate;
+  };
   // حسابات نقدية/بنكية في دليل الحسابات بلا سجل خزينة — حساب أُنشئ قبل
   // الربط التلقائي. تُعرض هنا بزر واحد بدل إعادة إدخال البنك مرتين.
   const unlinked = useLoad<{ id: number; code: string; name_ar: string; kind: string }[]>(
@@ -310,6 +336,11 @@ export default function TreasuryPage() {
       return setTrError("أدخل مبلغ تحويل أكبر من صفر.");
     if (!trFrom || !trTo) return setTrError("اختر حسابي التحويل.");
     if (trFrom === trTo) return setTrError("لا يمكن التحويل إلى نفس الحساب.");
+    // بند ٥٠: سعر الصرف إلزامي وأكبر من صفر بين عملتين مختلفتين.
+    if (trCrossCurrency && !(Number(trRate) > 0))
+      return setTrError("سعر الصرف مطلوب وأكبر من صفر للتحويل بين عملتين مختلفتين.");
+    if (trBothForeign && !(Number(trToAmount) > 0))
+      return setTrError("أدخل المبلغ المستلم بعملة الحساب الوجهة.");
     setTrError(null);
     setSavingTr(true);
     try {
@@ -317,16 +348,22 @@ export default function TreasuryPage() {
         company: companyId,
         from_account: trFrom ? Number(trFrom) : null,
         to_account: trTo ? Number(trTo) : null,
-        amount: Number(trAmount),
+        // بين عملتين مختلفتين: مبلغ المصدر بعملته، والسعر، والمبلغ المستلم عند
+        // اختلاف العملتين الأجنبيتين. بعملة واحدة: المبلغ الأساسي (والمبلغ
+        // الأجنبي إن كان الطرفان بعملة أجنبية واحدة) كما كان بالحرف.
+        amount: trCrossCurrency ? null : Number(trAmount),
+        from_amount: Number(trAmount),
         // الحقلان يُرسلان دائمًا (بقيمة null عند عدم إدخالهما) لأن عقد شاشات الإنشاء
         // يقرأ المفاتيح من الحمولة نصًّا؛ الخادم يرفض أحدهما بلا الآخر برسالته.
-        amount_fc: trAmountFc ? Number(trAmountFc) : null,
+        amount_fc: !trCrossCurrency && trAmountFc ? Number(trAmountFc) : null,
         exchange_rate: trRate ? Number(trRate) : null,
+        to_amount: trBothForeign && trToAmount ? Number(trToAmount) : null,
         transfer_date: trDate,
         description: trDesc,
       });
       setTrAmount("");
       setTrAmountFc("");
+      setTrToAmount("");
       setTrRate("");
       setTrDesc("");
       await refreshTransfers();
@@ -679,23 +716,16 @@ export default function TreasuryPage() {
             rowKey={(a) => a.id}
             columns={[
               {
+                // «النوع» و«حساب الدليل» نزلوا سطرًا ثانويًا تحت الاسم: عمودان
+                // كانا يخرجان الجدول عن الحاوية عند 1024.
                 key: "c0",
                 header: "الاسم",
+                emphasis: "name",
                 render: (a) => a.name,
-              },
-              {
-                key: "c1",
-                header: "النوع",
-                render: (a) => labelOf(TREASURY_KIND_AR, a.kind),
-              },
-              {
-                key: "c2",
-                header: "حساب الدليل",
-                render: (a) => (
-                  <>
-  {a.account_code ? `${a.account_code} — ${a.account_name ?? ""}` : "—"}
-                  </>
-                ),
+                secondary: (a) =>
+                  `${labelOf(TREASURY_KIND_AR, a.kind)} · ${
+                    a.account_code ? `${a.account_code} — ${a.account_name ?? ""}` : "—"
+                  }`,
               },
               {
                 key: "c3",
@@ -964,7 +994,7 @@ export default function TreasuryPage() {
                 </select>
               </label>
               <label className="field">
-                <span>المبلغ *</span>
+                <span>المبلغ {trCrossCurrency ? "بعملة الحساب المصدر" : ""} *</span>
                 <input
                   type="number"
                   step="0.01"
@@ -974,26 +1004,52 @@ export default function TreasuryPage() {
                   required
                 />
               </label>
-              <label className="field">
-                <span>المبلغ الأجنبي (إن كان أحد الطرفين بعملة أجنبية) *</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={trAmountFc}
-                  onChange={(e) => setTrAmountFc(e.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span>سعر الصرف (مع الأجنبي) *</span>
-                <input
-                  type="number"
-                  step="0.000001"
-                  min="0"
-                  value={trRate}
-                  onChange={(e) => setTrRate(e.target.value)}
-                />
-              </label>
+              {!trCrossCurrency && (
+                <label className="field">
+                  <span>المبلغ الأجنبي (إن كان أحد الطرفين بعملة أجنبية) *</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={trAmountFc}
+                    onChange={(e) => setTrAmountFc(e.target.value)}
+                  />
+                </label>
+              )}
+              {(trCrossCurrency || trFromForeign || trToForeign) && (
+                <label className="field">
+                  <span>سعر الصرف {trCrossCurrency ? "(عملة الشركة لكل وحدة من الطرف الأجنبي) *" : "(مع الأجنبي) *"}</span>
+                  <input
+                    type="number"
+                    step="0.000001"
+                    min="0"
+                    value={trRate}
+                    onChange={(e) => setTrRate(e.target.value)}
+                    required={trCrossCurrency}
+                  />
+                </label>
+              )}
+              {trBothForeign ? (
+                <label className="field">
+                  <span>المبلغ المستلم بعملة الحساب الوجهة *</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={trToAmount}
+                    onChange={(e) => setTrToAmount(e.target.value)}
+                    required
+                  />
+                </label>
+              ) : (
+                trCrossCurrency &&
+                trReceivedAmount() !== null && (
+                  <div className="field">
+                    <span>المبلغ المستلم</span>
+                    <strong>{fmtMoney(trReceivedAmount() as number)}</strong>
+                  </div>
+                )
+              )}
               <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={trDate} onChange={(v) => setTrDate(v)} required />
@@ -1038,14 +1094,23 @@ export default function TreasuryPage() {
                 render: (t) => fmtDateDMY(t.transfer_date),
               },
               {
+                // «إلى» نزل سطرًا ثانويًا تحت «من»: عمودان كانا يخرجان جدول
+                // التحويلات عن الحاوية عند 1024.
                 key: "c1",
                 header: "من",
+                emphasis: "name",
                 render: (t) => t.from_account_name ?? t.from_account,
-              },
-              {
-                key: "c2",
-                header: "إلى",
-                render: (t) => t.to_account_name ?? t.to_account,
+                // بند ٥٠: سجل التحويل بين عملتين — المصدر × السعر = المستلم،
+                // والفرق إن وُجد — في السطر الثانوي المخصص للحقول الزايدة.
+                secondary: (t) =>
+                  `إلى ${t.to_account_name ?? t.to_account}` +
+                  (t.exchange_rate
+                    ? // المعادلة معزولة LTR (U+2066/U+2069): بلا العزل يقرأها
+                      // المتصفح من اليمين فيقلب ترتيب المبلغ والسعر.
+                      ` · \u2066${fmtMoney(t.from_amount ?? t.amount)} × ${Number(t.exchange_rate)} = ${fmtMoney(
+                        t.to_amount ?? t.amount,
+                      )}\u2069${Number(t.fx_difference) ? ` · فرق ${fmtMoney(t.fx_difference)}` : ""}`
+                    : ""),
               },
               {
                 key: "c3",
@@ -1243,6 +1308,13 @@ export default function TreasuryPage() {
             tableClassName="table--mobile-cards"
             rows={fxDocs.data ?? []}
             rowKey={(d) => d.id}
+            renderDetailRow={(d) => (
+              <div className="report-detail-row">
+                <span><span className="muted">النوع: </span>{d.kind_display}</span>
+                <span><span className="muted">الحالة: </span>{d.status_display}</span>
+                <span><span className="muted">سعر الصرف: </span>{d.exchange_rate}</span>
+              </div>
+            )}
             columns={[
               {
                 key: "c0",
@@ -1255,29 +1327,15 @@ export default function TreasuryPage() {
                 render: (d) => d.treasury_account_name,
               },
               {
-                key: "c2",
-                header: "النوع",
-                render: (d) => d.kind_display,
-              },
-              {
                 key: "c3",
                 header: "المبلغ الأجنبي",
                 render: (d) => `${d.amount_fc} ${d.currency_code}`,
               },
-              {
-                key: "c4",
-                header: "سعر الصرف",
-                render: (d) => d.exchange_rate,
-              },
+
               {
                 key: "c5",
                 header: "المبلغ الأساسي",
                 render: (d) => fmtMoney(d.base_amount),
-              },
-              {
-                key: "c6",
-                header: "الحالة",
-                render: (d) => d.status_display,
               },
               {
                 key: "c7",

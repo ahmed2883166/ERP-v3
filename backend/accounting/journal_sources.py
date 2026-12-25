@@ -413,8 +413,9 @@ DOCUMENT_SOURCES: dict[str, SourceDocument] = {
 }
 
 
-# طرف القيد: من مستنده الأصلي لا من سطر القيد — `JournalLine` بلا حقل
-# طرف، فالنسبة لعميل أو مورّد تُقرأ من المستند الذي أنتج القيد.
+# طرف القيد كما يُعرض من المستند الأصلي (عمود «الطرف» في تفاصيل القيد
+# للقيود القديمة والقيود التي لم يُملأ طرف سطورها). السطر نفسه صار يحمل
+# طرفه (`JournalLine.customer/supplier`)، وهذا المسار احتياط للعرض فقط.
 # القيمة: (نموذج المستند، مسار اسم الطرف).
 PARTNER_SOURCES: dict[str, tuple[str, str]] = {
     "sales_invoice": ("retail.SalesInvoice", "customer__name"),
@@ -429,6 +430,67 @@ OPENING_ADJUSTMENT_PARTNERS: dict[str, str] = {
     "customer_opening_adjustment": "partners.Customer",
     "supplier_opening_adjustment": "partners.Supplier",
 }
+
+# الطرف الذي يورّثه المستند لسطور قيده عند الترحيل: (نموذج المستند،
+# حقل المعرّف في المستند، نوع الطرف). مصدر واحد يخدم مسارين: تعبئة
+# السطر عند الترحيل (`post_journal`) وتعبئة القيود القديمة في الهجرة.
+# تعديل الرصيد الافتتاحي يحمل معرّف الشريك نفسه، فحقله هو `id`.
+LINE_PARTNER_SOURCES: dict[str, tuple[str, str, str]] = {
+    "sales_invoice": ("retail.SalesInvoice", "customer_id", "customer"),
+    "purchase_invoice": ("purchasing.PurchaseInvoice", "supplier_id", "supplier"),
+    "customer_receipt": ("retail.CustomerReceipt", "customer_id", "customer"),
+    "supplier_payment": ("purchasing.SupplierPayment", "supplier_id", "supplier"),
+    "customer_opening_adjustment": ("partners.Customer", "id", "customer"),
+    "supplier_opening_adjustment": ("partners.Supplier", "id", "supplier"),
+    "sales_return": ("retail.SalesReturn", "customer_id", "customer"),
+    "purchase_return": ("purchasing.PurchaseReturn", "supplier_id", "supplier"),
+    "customer_advance": ("retail.CustomerAdvance", "customer_id", "customer"),
+    # الشيك طرفه بحسب اتجاهه: وارد من عميل، وصادر لمورّد. الحقلان موجودان
+    # على الشيك نفسه، فحقل المعرّف هنا فارغ ويُقرأ المملوء منهما.
+    "cheque": ("cheques.Cheque", "", ""),
+}
+
+
+def line_partner_for(source_type: str, source_id: str, company=None) -> tuple[str, int] | None:
+    """طرف المستند الأصلي لسطور قيده: ("customer"/"supplier", المعرّف) أو None.
+
+    استعلام واحد لكل قيد يُرحَّل من مستند معروف الطرف. نوع مصدر خارج
+    الخريطة، أو معرّف غير رقمي، أو مستند محذوف أو بلا طرف: None — فلا
+    يُخترع طرف ولا يُكتب فوق طرف صريح على السطر.
+    """
+    from django.apps import apps
+    from django.core.exceptions import FieldError
+
+    spec = LINE_PARTNER_SOURCES.get((source_type or "").strip())
+    if spec is None:
+        return None
+    raw_id = str(source_id or "").strip()
+    if not raw_id.isdigit():
+        return None
+    model_path, field, kind = spec
+    app_label, model_name = model_path.split(".")
+    model = apps.get_model(app_label, model_name)
+    queryset = model.objects.filter(pk=int(raw_id))
+    if company is not None:
+        try:
+            queryset = queryset.filter(company=company)
+        except FieldError:  # نموذج بلا حقل company: يكفي معرّفه
+            pass
+    if not field:
+        # طرفان محتملان على المستند (الشيك): المملوء منهما هو الطرف.
+        row = queryset.values_list("customer_id", "supplier_id").first()
+        if not row:
+            return None
+        customer_pk, supplier_pk = row
+        if customer_pk:
+            return "customer", int(customer_pk)
+        if supplier_pk:
+            return "supplier", int(supplier_pk)
+        return None
+    partner_pk = queryset.values_list(field, flat=True).first()
+    if not partner_pk:
+        return None
+    return kind, int(partner_pk)
 
 
 def source_label(source_type: str) -> str:

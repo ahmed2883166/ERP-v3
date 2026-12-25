@@ -1000,9 +1000,16 @@ export default function PosPage() {
             rowKey={(s) => s.id}
             emptyMessage="لا توجد جلسات بعد."
             columns={[
-              { key: "branch", header: "الفرع", text: true, render: (s) => s.branch_name ?? s.branch },
-              { key: "treasury", header: "الخزينة", width: "9rem", render: (s) => s.treasury_account_name ?? "—" },
-              { key: "status", header: "الحالة", width: "7rem", render: (s) => statusAr(s.status) },
+              {
+                // «الخزينة» نزلت سطرًا ثانويًا تحت الفرع: عمود 9rem كان يخرج
+                // الجدول عن الحاوية عند 1024.
+                key: "branch",
+                header: "الفرع",
+                emphasis: "name",
+                render: (s) => s.branch_name ?? s.branch,
+                secondary: (s) => `${s.treasury_account_name ?? "—"} · ${statusAr(s.status)}`,
+              },
+
               {
                 key: "opening",
                 header: "رصيد الافتتاح",

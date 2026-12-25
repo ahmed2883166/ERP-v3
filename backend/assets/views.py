@@ -285,7 +285,7 @@ class AssetCategoryViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.M
             if field not in ASSET_ACCOUNT_ROOTS:
                 return Response({"detail": "حدّد الحقل الذي يُربط به الحساب."}, status=status.HTTP_400_BAD_REQUEST)
             rows = [{"id": account.pk, "code": account.code, "name_ar": account.name_ar, "field": field}]
-        created = []
+        created, linked, already, payload = [], [], [], []
         for row in rows:
             account = ChartOfAccount.objects.get(pk=row["id"])
             category, is_new = AssetCategory.objects.get_or_create(
@@ -302,10 +302,37 @@ class AssetCategoryViewSet(CompanyWideWriteMixin, CompanyScopedMixin, viewsets.M
                     user=request.user,
                     label=f"{category.code} — {category.name_ar}",
                 )
-            created.append(AssetCategorySerializer(category, context=self.get_serializer_context()).data)
-        if not created:
+                created.append(category)
+            elif getattr(category, f"{row['field']}_id", None) != account.pk:
+                # الفئة موجودة بالكود من قبل (فئة أنشأها المستخدم بنفس الكود،
+                # أو حسابان يتساويان بعد قص الكود على ٣٢ حرفًا). الحقل يُربط
+                # فعلاً هنا بدل ما الطلب يقول «تم الربط» وهو لم يربط شيئًا.
+                before = audit_values(category, _ASSET_CATEGORY_AUDIT_FIELDS)
+                setattr(category, row["field"], account)
+                category.save(update_fields=[row["field"]])
+                log_model_change(
+                    instance=category,
+                    fields=_ASSET_CATEGORY_AUDIT_FIELDS,
+                    action="update",
+                    resource_type="asset_category",
+                    user=request.user,
+                    label=f"{category.code} — {category.name_ar}",
+                    before=before,
+                )
+                linked.append(category)
+            else:
+                already.append(category)
+            payload.append(AssetCategorySerializer(category, context=self.get_serializer_context()).data)
+        if not payload:
             return Response({"detail": "لا توجد حسابات غير مربوطة."}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(created, status=status.HTTP_201_CREATED)
+        if not linked and not created:
+            # كل الصفوف كانت مربوطة بالحساب نفسه بالفعل: لا تغيير حدث، ولا
+            # يصح أن يقرأ المستخدم «تم ربط الحساب» على لا شيء.
+            return Response(
+                {"detail": ("الحساب مربوط بالفئة «" + already[0].name_ar + "» بالفعل — مفيش حاجة اتغيرت.")},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(payload, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"], url_path="sync-accounts")
     def sync_accounts(self, request, pk=None):

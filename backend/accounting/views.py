@@ -284,7 +284,15 @@ class AccountingSettingsView(APIView):
 
 class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     history_resource_type = "journal_entry"
-    queryset = JournalEntry.objects.select_related("company", "currency").prefetch_related("lines__account")
+    queryset = JournalEntry.objects.select_related("company", "currency").prefetch_related(
+        # السطور تُجلب مع حساباتها وأطرافها ومراكز تكلفتها في استعلامات
+        # الصفحة وحدها: عمود الطرف في التفاصيل واسم طرف القيد لا يفتحان
+        # استعلامًا لكل سطر.
+        "lines__account",
+        "lines__cost_center",
+        "lines__customer",
+        "lines__supplier",
+    )
     serializer_class = JournalEntrySerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "description", "source_id"]
@@ -496,6 +504,10 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
                         if line.get("cost_center")
                         else None
                     ),
+                    # طرف السطر يُمرَّر بمعرّفه، وpost_journal يتحقق من
+                    # أنه من شركة القيد (كائن أو معرّف).
+                    "customer": line.get("customer"),
+                    "supplier": line.get("supplier"),
                 }
                 for line in data["lines"]
             ]

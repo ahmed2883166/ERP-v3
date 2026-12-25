@@ -2,6 +2,7 @@
 
 from core.clock import local_date
 from django.db.models import Q
+from django.utils import timezone
 from django.http import HttpResponse
 from rest_framework import status, viewsets
 from rest_framework.exceptions import ValidationError
@@ -412,7 +413,16 @@ class CsidRegistrationView(APIView):
         settings_obj.environment = (
             settings_obj.Environment.SANDBOX if compliance else settings_obj.Environment.PRODUCTION
         )
-        settings_obj.save(update_fields=["certificate", "client_secret", "environment", "updated_at"])
+        update_fields = ["certificate", "client_secret", "environment", "updated_at"]
+        # تاريخ كل شهادة يغذّي خطوات الإعداد: «تم» تُبنى على شهادة صدرت
+        # فعلًا، لا على وجود حقل ممتلئ.
+        if compliance:
+            settings_obj.csid_compliance_issued_at = timezone.now()
+            update_fields.append("csid_compliance_issued_at")
+        else:
+            settings_obj.csid_production_issued_at = timezone.now()
+            update_fields.append("csid_production_issued_at")
+        settings_obj.save(update_fields=update_fields)
         log_action(
             user=request.user,
             company=company,
@@ -429,6 +439,109 @@ class CsidRegistrationView(APIView):
                 "request_id": result.get("request_id", ""),
                 "has_certificate": bool(settings_obj.certificate),
                 "ready_to_submit": settings_obj.ready_to_submit,
+                "setup_state": settings_obj.setup_state,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ComplianceCheckView(APIView):
+    """فحص امتثال ZATCA بعيّنة فاتورة — خطوة إلزامية قبل شهادة الإنتاج.
+
+    الرسائل تعود كما وردت من الجهة (كود + نص) ليصلح المستخدم السبب من
+    الشاشة، وتُخزَّن بلا أسرار.
+    """
+
+    permission_map = {"post": TAX_MANAGE}
+
+    def post(self, request):
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        assert_company_wide_admin(request.user, company, action="فحص امتثال الفاتورة الإلكترونية")
+        invoice = None
+        raw_invoice = request.data.get("sales_invoice")
+        if raw_invoice not in (None, ""):
+            from retail.models import SalesInvoice
+
+            invoice = SalesInvoice.objects.filter(company=company, pk=raw_invoice).first()
+            if invoice is None:
+                return Response({"detail": "الفاتورة غير موجودة."}, status=status.HTTP_404_NOT_FOUND)
+        from .clients import TransportError
+        from .crypto import CryptoError
+        from .services import IntegrationUnavailable, run_compliance_check
+
+        try:
+            settings_obj, result = run_compliance_check(company, invoice=invoice)
+        except (IntegrationUnavailable, ValueError) as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except CryptoError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except TransportError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="integration_settings",
+            object_id=settings_obj.pk,
+            label="فحص امتثال ZATCA",
+            details={
+                "status": result["status"],
+                "errors": len(result["errors"]),
+                "warnings": len(result["warnings"]),
+            },
+        )
+        return Response(
+            {
+                "status": result["status"],
+                "passed": result["passed"],
+                "errors": result["errors"],
+                "warnings": result["warnings"],
+                "compliance_check_status": settings_obj.compliance_check_status,
+                "checked_at": settings_obj.compliance_checked_at,
+                "setup_state": settings_obj.setup_state,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class ConnectionTestView(APIView):
+    """تحقق من الاتصال بلا إرسال مستند — ETA: طلب توكن فقط.
+
+    طلب التوكن يثبت صحة معرّف العميل والسر والمضيف. ZATCA لا توفر نداءً
+    محايدًا بلا مستند، فتحققها الحقيقي هو فحص الامتثال.
+    """
+
+    permission_map = {"post": TAX_MANAGE}
+
+    def post(self, request):
+        company, error = _company_or_400(request)
+        if error:
+            return error
+        assert_company_wide_admin(request.user, company, action="اختبار اتصال الربط")
+        settings_obj = get_settings(company)
+        if settings_obj.authority != "eta":
+            return Response(
+                {
+                    "detail": "ZATCA لا توفر نداء تحقق محايد — استخدم «فحص الامتثال» بعيّنة فاتورة للتحقق الفعلي.",
+                    "ok": False,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not (settings_obj.client_id and settings_obj.client_secret):
+            return Response({"detail": "أدخل معرّف العميل والسر أولًا."}, status=status.HTTP_400_BAD_REQUEST)
+        from .clients import EtaClient, TransportError
+
+        try:
+            EtaClient(settings_obj).get_token()
+        except TransportError as exc:
+            return Response({"detail": str(exc), "ok": False}, status=status.HTTP_502_BAD_GATEWAY)
+        return Response(
+            {
+                "ok": True,
+                "detail": "تم الحصول على توكن من مصلحة الضرائب — بيانات الاعتماد صحيحة.",
+                "setup_state": settings_obj.setup_state,
             },
             status=status.HTTP_200_OK,
         )
@@ -452,6 +565,7 @@ class EInvoiceRecordViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Read
         "queue": TAX_MANAGE,
         "submissions": TAX_READ,
         "resubmit": TAX_MANAGE,
+        "refresh_status": TAX_MANAGE,
     }
 
     def get_queryset(self):
@@ -524,6 +638,30 @@ class EInvoiceRecordViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Read
         record = self.get_object()
         return Response(EInvoiceSubmissionSerializer(record.submissions.all(), many=True).data)
 
+    @action(detail=True, methods=["post"], url_path="refresh-status")
+    def refresh_status(self, request, pk=None):
+        """تحديث حالة السجل من آخر محاولة إرسال — بلا نجاح مفترض."""
+        from .clients import TransportError
+        from .services import refresh_submission_status
+
+        record = self.get_object()
+        submission = record.submissions.order_by("-created_at").first()
+        if submission is None:
+            return Response({"detail": "لا يوجد إرسال لهذا السجل بعد."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            submission = refresh_submission_status(submission)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except TransportError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
+        record.refresh_from_db()
+        return Response(
+            {
+                "record": EInvoiceRecordSerializer(record).data,
+                "submission": EInvoiceSubmissionSerializer(submission).data,
+            }
+        )
+
     @action(detail=True, methods=["post"])
     def resubmit(self, request, pk=None):
         """إعادة إرسال فاتورة مرفوضة بعد إصلاحها — بحمولة مبنية من جديد.
@@ -550,7 +688,12 @@ class EInvoiceSubmissionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
     serializer_class = EInvoiceSubmissionSerializer
     company_field = "record__company"
     branch_field = "record__sales_invoice__branch"
-    permission_map = {"list": TAX_READ, "retrieve": TAX_READ, "process": TAX_MANAGE}
+    permission_map = {
+        "list": TAX_READ,
+        "retrieve": TAX_READ,
+        "process": TAX_MANAGE,
+        "refresh_status": TAX_MANAGE,
+    }
 
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset())
@@ -561,6 +704,20 @@ class EInvoiceSubmissionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
             submission = process_submission(self.get_object())
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(EInvoiceSubmissionSerializer(submission).data)
+
+    @action(detail=True, methods=["post"], url_path="refresh-status")
+    def refresh_status(self, request, pk=None):
+        """متابعة حالة المستند عند الجهة — لا نجاح مفترض بعد الإرسال."""
+        from .clients import TransportError
+        from .services import refresh_submission_status
+
+        try:
+            submission = refresh_submission_status(self.get_object())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except TransportError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
         return Response(EInvoiceSubmissionSerializer(submission).data)
 
 

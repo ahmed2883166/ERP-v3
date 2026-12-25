@@ -102,6 +102,14 @@ class BonusTypeApiTests(TestCase):
         self.assertFalse(component.affects_insurance_base)
 
     def test_accountant_can_mark_the_exemption(self):
-        resp = self.client.post(URL, self._body(affects_taxable_base=False), format="json")
+        # الإعفاء بسند مكتوب — الحقل وحده لا يعفي.
+        resp = self.client.post(
+            URL,
+            self._body(
+                affects_taxable_base=False,
+                tax_exemption_reference="م ١٣ — مكافأة مناسبات اجتماعية جماعية",
+            ),
+            format="json",
+        )
         self.assertEqual(resp.status_code, 201, resp.data)
         self.assertFalse(PayrollComponent.objects.get(pk=resp.data["id"]).affects_taxable_base)

@@ -365,11 +365,20 @@ export default function RFQsPage() {
           rows={list.data ?? []}
           rowKey={(r) => r.id}
           columns={[
-            { key: "number", header: "الرقم", className: "nowrap", width: "8.5rem", render: (r) => r.number ?? r.id },
             {
+              // «الفرع» نزل سطرًا ثانويًا تحت الرقم: عمود كان يخرج الجدول
+              // عن الحاوية عند 1024.
+              key: "number",
+              header: "الرقم",
+              emphasis: "name",
+              render: (r) => r.number ?? r.id,
+              secondary: (r) => r.branch_name ?? "—",
+            },
+            {
+              // «البنود» نزلت سطرًا ثانويًا تحت العنوان بدل عمود نصي تاني.
               key: "title",
               header: "العنوان",
-              text: true,
+              emphasis: "name",
               render: (r) => (
                 <span
                   title={r.title || "—"}
@@ -378,25 +387,11 @@ export default function RFQsPage() {
                   {r.title || "—"}
                 </span>
               ),
+              secondary: (r) =>
+                linesSummary((r.lines ?? []).map((l) => ({ product_name: l.product_name, quantity: l.quantity }))),
             },
             { key: "date", header: "التاريخ", className: "nowrap", render: (r) => fmtDateDMY(r.rfq_date) },
-            { key: "branch", header: "الفرع", render: (r) => r.branch_name ?? "—" },
-            {
-              key: "lines",
-              header: "البنود",
-              text: true,
-              render: (r) => {
-                const full = linesSummary((r.lines ?? []).map((l) => ({ product_name: l.product_name, quantity: l.quantity })));
-                return (
-                  <span
-                    title={full}
-                    style={{ display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden", whiteSpace: "normal" }}
-                  >
-                    {full}
-                  </span>
-                );
-              },
-            },
+
             { key: "quotes", header: "العروض", numeric: true, render: (r) => r.quotes_count ?? (quotesByRfq[r.id] ?? []).length },
             { key: "status", header: "الحالة", render: (r) => statusAr(r.status) },
             {
@@ -441,7 +436,7 @@ export default function RFQsPage() {
                               <EmptyState title="لا توجد عروض بعد — سجّل عرض كل مورد أدناه." />
                             ) : (
                               <DataTable
-                              tableClassName="table--mobile-cards"
+                              tableClassName="table--mobile-cards table--rfq-quotes"
                               rows={quotesByRfq[r.id] ?? []}
                               rowKey={(q) => q.id}
                               columns={[

@@ -1,5 +1,29 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Children, isValidElement, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+
+
+/** نص الزر كما يراه المستخدم — للمقارنة وإزالة التكرار. */
+function labelOfNode(node: ReactNode): string {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node).trim();
+  if (Array.isArray(node)) return node.map(labelOfNode).join(" ").trim();
+  if (isValidElement(node)) return labelOfNode((node.props as { children?: ReactNode }).children);
+  return "";
+}
+
+/**
+ * يمنع تكرار نفس الزر مرتين في القائمة: بعض الشاشات تبعت نفس الأزرار في
+ * mobileActions وفي children، والـFragment كان بيتعامل كعنصر واحد فما
+ * فيش مقارنة. نفكّ العناصر (Children.toArray) ونقارن النص.
+ */
+function dedupeActions(mobileActions: ReactNode, children: ReactNode): ReactNode[] {
+  const childLabels = new Set(Children.toArray(children).map(labelOfNode).filter(Boolean));
+  const mobile = Children.toArray(mobileActions).flat(Infinity) as ReactNode[];
+  return mobile.filter((node) => {
+    const label = labelOfNode(node);
+    return !label || !childLabels.has(label);
+  });
+}
 
 /** إجراءات الصف: الأساسي ظاهر افتراضيًا، ويمكن جمع كل الأزرار في «…» عند ضيق مساحة الصف. */
 export function RowActions({
@@ -44,7 +68,12 @@ export function RowActions({
     };
   }, [open]);
 
-  const hasMenu = Boolean(children) || (compact && Boolean(primary || mobileActions));
+  // في وضع «كل الإجراءات في ⋯» القائمة لازم تفتح حتى لو مفيش children
+  // (بعض الشاشات بتبعت primary + mobileActions بس).
+  const hasMenu =
+    Boolean(children) ||
+    (compact && Boolean(primary || mobileActions)) ||
+    (menuOnly && Boolean(primary || mobileActions));
 
   return (
     <div className={`row-actions-menu${compact ? " row-actions-menu--compact" : ""}${menuOnly ? " row-actions-menu--only" : ""}`} ref={box}>
@@ -74,7 +103,12 @@ export function RowActions({
                   style={{ position: "fixed", top: pos.top, left: pos.left, right: "auto" }}
                   onClick={() => setOpen(false)}
                 >
-                  {compact && <div className="row-actions-mobile">{mobileActions}{primary}</div>}
+                  {compact && (
+                    <div className="row-actions-mobile">
+                      {dedupeActions(mobileActions, children)}
+                      {primary}
+                    </div>
+                  )}
                   {children}
                 </div>,
                 document.body,

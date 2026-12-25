@@ -316,6 +316,9 @@ PLAIN_ID_EXEMPT = {
     ("integrations.IntegrationSettings", "client_id"): "معرّف عند جهة خارجية",
     ("integrations.IntegrationSettings", "device_id"): "معرّف جهاز خارجي",
     ("integrations.RawPunch", "external_id"): "معرّف عند جهة خارجية",
+    # معرّف الإرسال عند مصلحة الضرائب (submissionId): نص من الجهة، لا صف
+    # في القاعدة — ينتقل كما هو حتى تبقى متابعة الحالة ممكنة بعد الاستعادة.
+    ("integrations.EInvoiceSubmission", "authority_submission_id"): "معرّف عند جهة خارجية",
 }
 
 

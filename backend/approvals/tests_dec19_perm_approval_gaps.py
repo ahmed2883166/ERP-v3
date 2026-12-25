@@ -201,6 +201,27 @@ class BranchlessDocumentApprovalTests(ApprovalTests):
         req.refresh_from_db()
         self.assertEqual(req.status, FinancialApprovalRequest.Status.APPROVED)
 
+    def test_branch_scoped_approver_is_refused_by_the_service_itself(self):
+        """L-019 — الحارس في الخدمة لا في العرض وحده.
+
+        كان الحارس في `approvals/views.py` فقط، فأي مسار آخر ينادي
+        `approve_approval_request` (أمر إداري، سكربت، إجراء جماعي جديد)
+        يعتمد مستندًا على مستوى الشركة بصلاحية فرع.
+        """
+        from rest_framework.exceptions import PermissionDenied
+
+        from approvals.services import approve_approval_request, reject_approval_request
+
+        req = self._pending_request()
+        approver = self._branch_approver()
+        with self.assertRaises(PermissionDenied):
+            approve_approval_request(req, user=approver)
+        with self.assertRaises(PermissionDenied):
+            reject_approval_request(req, user=approver, reason="قرار فرع على مستند الشركة")
+        req.refresh_from_db()
+        self.assertEqual(req.status, FinancialApprovalRequest.Status.PENDING)
+        self.assertIsNone(req.approved_by_id)
+
 
 class SalesInvoiceDecisionRaceTests(ApprovalTests):
     """M-033 — قرار الاعتماد يُقرأ مقفولًا فلا يكتب فوق قرار آخر."""

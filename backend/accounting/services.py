@@ -1506,6 +1506,30 @@ def post_draft_journal(
     return locked
 
 
+def _resolve_line_partner(value, model, by_pk, company, label, missing_message):
+    """طرف سطر القيد: كائن أو معرّف أو None — ومن شركة القيد نفسها.
+
+    الطرف وصف للسطر لا حساب: لا يدخل في التوازن ولا في أي قاعدة ترحيل،
+    لكن سطرًا يشير إلى عميل شركة أخرى يخلط كشوف الشركاء، فيُرفض كما
+    تُرفض الحسابات والفروع من شركة أخرى.
+    """
+    if value is None:
+        return None
+    if isinstance(value, model):
+        if value.company_id != company.pk:
+            raise ValueError(f"{label} لا ينتمي إلى هذه الشركة.")
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        partner = by_pk.get(value)
+        if partner is None:
+            raise ValueError(missing_message)
+        return partner
+    try:
+        return model.objects.get(pk=value, company=company)
+    except (model.DoesNotExist, ValueError, TypeError):
+        raise ValueError(missing_message) from None
+
+
 @transaction.atomic
 def post_journal(
     *,
@@ -1651,6 +1675,40 @@ def post_journal(
     )
     if line_branch_ids:
         branches_by_pk = {b.pk: b for b in Branch.objects.filter(company=company, pk__in=line_branch_ids)}
+    # طرف السطور من المستند الأصلي: فاتورة البيع تورّث عميلها لسطورها،
+    # والشراء مورّدها. استعلام واحد لكل قيد مستند، ولا يُكتب فوق طرف
+    # صريح على السطر. (الطرف وصف السطر: لا يغيّر مبلغًا ولا رصيدًا.)
+    inherited_partner = None
+    if source_type and not any(raw.get("customer") or raw.get("supplier") for raw in lines):
+        from .journal_sources import line_partner_for
+
+        inherited_partner = line_partner_for(source_type, source_id, company)
+    from partners.models import Customer, Supplier
+
+    customers_by_pk = {}
+    suppliers_by_pk = {}
+    partner_ids = {
+        "customer": {
+            raw["customer"]
+            for raw in lines
+            if isinstance(raw.get("customer"), int) and not isinstance(raw.get("customer"), bool)
+        },
+        "supplier": {
+            raw["supplier"]
+            for raw in lines
+            if isinstance(raw.get("supplier"), int) and not isinstance(raw.get("supplier"), bool)
+        },
+    }
+    if inherited_partner is not None:
+        partner_ids[inherited_partner[0]].add(inherited_partner[1])
+    if partner_ids["customer"]:
+        customers_by_pk = {
+            c.pk: c for c in Customer.objects.filter(company=company, pk__in=sorted(partner_ids["customer"]))
+        }
+    if partner_ids["supplier"]:
+        suppliers_by_pk = {
+            s.pk: s for s in Supplier.objects.filter(company=company, pk__in=sorted(partner_ids["supplier"]))
+        }
 
     total_debit = Decimal("0")
     total_credit = Decimal("0")
@@ -1784,12 +1842,51 @@ def post_journal(
                     raise ValueError("فرع سطر القيد غير موجود في هذه الشركة.") from None
         elif isinstance(line_branch, Branch) and line_branch.company_id != company.pk:
             raise ValueError("فرع سطر القيد لا ينتمي إلى هذه الشركة.")
+        # طرف السطر (اختياري): عميل أو مورّد، كائن أو معرّف. طرف واحد
+        # لا اثنان، ومن شركة القيد نفسها — وإلا صار السطر يشير إلى شريك
+        # شركة أخرى. وفي غياب طرف صريح يُورَّث طرف المستند الأصلي.
+        line_customer = raw.get("customer") or None
+        line_supplier = raw.get("supplier") or None
+        if line_customer is None and line_supplier is None and inherited_partner is not None:
+            if inherited_partner[0] == "customer":
+                line_customer = inherited_partner[1]
+            else:
+                line_supplier = inherited_partner[1]
+        if line_customer is not None and line_supplier is not None:
+            raise ValueError("السطر يحمل عميلًا ومورّدًا معًا — طرف واحد لكل سطر.")
+        line_customer = _resolve_line_partner(
+            line_customer,
+            Customer,
+            customers_by_pk,
+            company,
+            "العميل",
+            "العميل غير موجود في هذه الشركة.",
+        )
+        line_supplier = _resolve_line_partner(
+            line_supplier,
+            Supplier,
+            suppliers_by_pk,
+            company,
+            "المورّد",
+            "المورّد غير موجود في هذه الشركة.",
+        )
         total_debit += debit
         total_credit += credit
         total_debit_fc += debit_fc
         total_credit_fc += credit_fc
         prepared.append(
-            [account, debit, credit, raw.get("description") or "", cost_center, debit_fc, credit_fc, line_branch]
+            [
+                account,
+                debit,
+                credit,
+                raw.get("description") or "",
+                cost_center,
+                debit_fc,
+                credit_fc,
+                line_branch,
+                line_customer,
+                line_supplier,
+            ]
         )
     if not is_base and derived_fc and total_debit_fc != total_credit_fc:
         # الأجنبي مشتق من الأساسي سطرًا سطرًا: كل سطر يُقرَّب لأقرب قرش،
@@ -1903,16 +2000,19 @@ def post_journal(
         [
             JournalLine(
                 entry=entry,
-                account=acc,
-                debit=d,
-                credit=c,
-                description=(desc or "")[:500],
-                cost_center=cc,
-                debit_fc=dfc,
-                credit_fc=cfc,
-                branch=lb,
+                account=p[0],
+                debit=p[1],
+                credit=p[2],
+                description=(p[3] or "")[:500],
+                cost_center=p[4],
+                debit_fc=p[5],
+                credit_fc=p[6],
+                branch=p[7],
+                # الطرفان في آخر السطر: سطر قديم/داخلي قد يصل بلا خانة طرف.
+                customer=p[8] if len(p) > 8 else None,
+                supplier=p[9] if len(p) > 9 else None,
             )
-            for acc, d, c, desc, cc, dfc, cfc, lb in prepared
+            for p in prepared
         ]
     )
     log_action(
@@ -2522,6 +2622,12 @@ def reverse_journal(
             # نطاق التقرير حينها — وقابلية عكسه لا تُسقط بالتقادم.
             "cost_center": line.cost_center,
             "branch": line.branch,
+            # طرف السطر يُنسخ معه: العكس يلغي أثر السطر في الدفتر، وطرف
+            # السطر جزء من السطر نفسه — قيد عكس بلا طرف كان يفتح فجوة
+            # في كشف الطرف لا يقفلها إلا التعبئة اليدوية. يُمرَّر بالمعرّف
+            # (لا الكائن) فتُقرأ الأطراف في استعلام واحد داخل الترحيل.
+            "customer": line.customer_id,
+            "supplier": line.supplier_id,
         }
         for line in entry.lines.all()
     ]
@@ -2616,10 +2722,14 @@ def reverse_journal(
         sender = locked[transfer.from_account_id]
         receiver = locked[transfer.to_account_id]
         applied = depth % 2 == 0
-        delta = transfer.amount if applied else -transfer.amount
-        sender.current_balance += delta
+        # طرفا التحويل بعملتين مختلفتين ليسا بالمبلغ نفسه (بند ٥٠): المرسل خرج
+        # بقيمته الدفترية والمستلم دخل بقيمة سعر التحويل. ردّ مبلغ واحد للطرفين
+        # كان يترك فرقًا دائمًا في المطابقة بعد العكس.
+        out_amount = transfer.amount
+        in_amount = transfer.to_base_amount if transfer.to_base_amount is not None else transfer.amount
+        sender.current_balance += out_amount if applied else -out_amount
         sender.save(update_fields=["current_balance"])
-        receiver.current_balance -= delta
+        receiver.current_balance += -in_amount if applied else in_amount
         receiver.save(update_fields=["current_balance"])
         transfer.status = TreasuryTransfer.Status.REVERSED if applied else TreasuryTransfer.Status.POSTED
         transfer.reversal_entry = new_entry if applied else None

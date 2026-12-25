@@ -307,14 +307,20 @@ export function CartradeTradeInsPage() {
         ) : (
           <DataTable
             columns={[
-              { key: "c1", header: "العميل", render: (r) => r.customer_name ?? "—" },
-              { key: "c2", header: "القديمة", className: "nowrap", render: (r) => r.old_vehicle_chassis ?? "—" },
-              { key: "c3", header: "فاتورة الجديدة", className: "nowrap", render: (r) => r.sale_invoice_number ?? "—" },
+              {
+                // «القديمة» و«فاتورة الجديدة» (أرقام شاسيه وفواتير nowrap) كانوا
+                // عمودين يخرجان الجدول عن الحاوية عند 1024؛ بقوا سطرًا ثانويًا.
+                key: "c1",
+                header: "العميل",
+                emphasis: "name",
+                render: (r) => r.customer_name ?? "—",
+                secondary: (r) =>
+                  `قديمة: ${r.old_vehicle_chassis ?? "—"} · فاتورة: ${r.sale_invoice_number ?? "—"}`,
+              },
               { key: "c4", header: "التقييم", numeric: true, render: (r) => fmtMoney(r.appraised_value) },
               { key: "c5", header: "قيمة المبادلة", numeric: true, render: (r) => fmtMoney(r.trade_in_value) },
               { key: "c6", header: "الفرق", numeric: true, render: (r) => fmtMoney(r.appraisal_variance) },
-              { key: "c7", header: "التمويل", numeric: true, render: (r) => fmtMoney(r.lien_amount) },
-              { key: "c8", header: "المخصوم من الفاتورة", numeric: true, render: (r) => fmtMoney(r.net_applied) },
+
               {
                 key: "c9",
                 header: "التاريخ",
@@ -338,6 +344,12 @@ export function CartradeTradeInsPage() {
               },
             ]}
             rows={rows}
+              renderDetailRow={(r) => (
+                <div className="report-detail-row">
+                  <span><span className="muted">التمويل: </span>{fmtMoney(r.lien_amount)}</span>
+                  <span><span className="muted">المخصوم من الفاتورة: </span>{fmtMoney(r.net_applied)}</span>
+                </div>
+              )}
             rowKey={(r) => r.id}
             tableClassName="table--mobile-cards"
           />

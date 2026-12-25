@@ -1087,16 +1087,34 @@ export default function InvoicesPage() {
 
   return (
     <div>
-      <PageHeader
-        title={editing ? "تعديل مسودة فاتورة بيع" : isNew ? "فاتورة بيع جديدة" : "فواتير البيع"}
-        subtitle={
-          editing
-            ? "عدّل بيانات المسودة وبنودها — الحفظ يرجع لصفحة عرض الفاتورة"
-            : isNew
-              ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا بعد الحفظ"
-              : "قائمة الفواتير: ابحث، اعتمد، رحّل، أو اعكس — واضغط على الصف لفتح الفاتورة"
-        }
-      />
+      <div className="invoice-page-head">
+        <PageHeader
+          title={editing ? "تعديل مسودة فاتورة بيع" : isNew ? "فاتورة بيع جديدة" : "فواتير البيع"}
+          subtitle={
+            editing
+              ? "عدّل بيانات المسودة وبنودها — الحفظ يرجع لصفحة عرض الفاتورة"
+              : isNew
+                ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا بعد الحفظ"
+                : "قائمة الفواتير: ابحث، اعتمد، رحّل، أو اضغط على الصف لفتح الفاتورة"
+          }
+        />
+        {isNew && (
+          <div className="invoice-topbar">
+            <span className="invoice-create-status">مسودة</span>
+            <button
+              type="button"
+              className="btn btn-outline-secondary btn-sm"
+              onClick={() => setHelpOpen(true)}
+              title="اختصارات لوحة المفاتيح (F1)"
+            >
+              ⌨ الاختصارات
+            </button>
+            <Link className="btn btn-outline-secondary btn-sm" to="/retail/invoices">
+              ← رجوع للقائمة
+            </Link>
+          </div>
+        )}
+      </div>
       {dueFilter && (
         <p className="muted">
           مفلتر: الفواتير المتأخرة (تجاوزت الاستحقاق وما زال عليها متبقٍّ) —{" "}
@@ -1106,57 +1124,12 @@ export default function InvoicesPage() {
         </p>
       )}
 
-      {isNew && (
-        <div className="doc-hero" aria-label="حالة الفاتورة">
-          <div>
-            {/* قرار ١٨/١٢: خانة رقم الفاتورة في الترويسة وحدها — كان الرقم
-                يظهر مرتين (ترويسة + حقل في «بيانات الفاتورة») بعد الدفعة ٤. */}
-            <label className="invoice-hero-number">
-              <span className="invoice-create-caption">رقم الفاتورة</span>
-              <input
-                type="text"
-                maxLength={32}
-                className="invoice-create-number"
-                placeholder="اتركه فارغًا ليأخذ الرقم التالي عند الترحيل"
-                value={manualNumber}
-                onChange={(e) => setManualNumber(e.target.value)}
-                disabled={!canPost}
-                title={
-                  canPost
-                    ? "رقم تكتبه بنفسك — يُفحص عند الترحيل ويرفض لو مستخدم"
-                    : "كتابة الرقم يدويًا تحتاج صلاحية ترحيل فواتير البيع"
-                }
-              />
-            </label>
-            <div className="doc-hero-note">
-              {editing
-                ? "تعديل مسودة — لا يُرحَّل المستند من هنا، والرقم النهائي يُثبَّت عند الترحيل"
-                : manualNumber.trim()
-                  ? "رقم مكتوب يدويًا — يُفحص عند الترحيل ويرفض لو مستخدم"
-                  : `الرقم التالي المتوقع: ${nextNumber.data?.next_number ?? "INV-…"} — يُثبَّت فعليًا عند الترحيل`}
-            </div>
-          </div>
-          <div className="doc-hero-actions">
-            <button
-              type="button"
-              className="btn btn-outline-secondary btn-sm"
-              onClick={() => setHelpOpen(true)}
-              title="اختصارات لوحة المفاتيح (F1)"
-            >
-              ⌨ الاختصارات
-            </button>
-            <span className="invoice-create-status">مسودة</span>
-            <Link className="btn btn-outline-secondary" to="/retail/invoices">
-              ← رجوع للقائمة
-            </Link>
-          </div>
-        </div>
-      )}
       {editing && editLoading && <Loading label="جارٍ تحميل المسودة…" />}
       {isNew && !editLoading && (editing ? canEdit : canCreate) && (
-        <form className="form-col" onSubmit={submit} ref={formRef}>
+        <form className="form-col invoice-form" onSubmit={submit} ref={formRef}>
           <div className="invoice-doc-layout">
             <div className="invoice-doc-main">
+              <Card title="بيانات الفاتورة">
               {selectedCustomer && (
                 <div className="invoice-customer-strip" aria-label="بيانات العميل">
                   <strong>{selectedCustomer.name}</strong>
@@ -1176,8 +1149,33 @@ export default function InvoicesPage() {
                   )}
                 </div>
               )}
-              <Card title="بيانات الفاتورة">
             <div className="form-grid invoice-fields-grid">
+              {/* رقم الفاتورة أول حقل في الشبكة بدل كارت ترويسة كامل:
+                  فراغه يعني الرقم التلقائي عند الترحيل. */}
+              <label className="field invoice-field-number">
+                <span>رقم الفاتورة</span>
+                <input
+                  type="text"
+                  maxLength={32}
+                  className="invoice-create-number"
+                  placeholder="اتركه فارغًا ليأخذ الرقم التالي عند الترحيل"
+                  value={manualNumber}
+                  onChange={(e) => setManualNumber(e.target.value)}
+                  disabled={!canPost}
+                  title={
+                    canPost
+                      ? "رقم تكتبه بنفسك — يُفحص عند الترحيل ويرفض لو مستخدم"
+                      : "كتابة الرقم يدويًا تحتاج صلاحية ترحيل فواتير البيع"
+                  }
+                />
+                <small className="muted">
+                  {editing
+                    ? "يُثبَّت عند الترحيل."
+                    : manualNumber.trim()
+                      ? "يُفحص عند الترحيل."
+                      : `فارغ = التالي ${nextNumber.data?.next_number ?? "INV-…"}`}
+                </small>
+              </label>
               <label className="field invoice-field-date">
                 <span>تاريخ الفاتورة</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />
@@ -1191,7 +1189,7 @@ export default function InvoicesPage() {
                     setDueEdited(true);
                   }}
                 />
-                <small className="muted">يُحسب من شرط سداد العميل — عدّله بيدك إن لزم.</small>
+                <small className="muted">يُحسب من شرط السداد.</small>
               </label>
               <label className="field invoice-field-customer">
                 <span>العميل</span>
@@ -1336,22 +1334,6 @@ export default function InvoicesPage() {
                     )}
                 </div>
               )}
-              <label className="field invoice-field-price-list">
-                <span>قائمة الأسعار (اختياري)</span>
-                <select
-                  value={priceList}
-                  onChange={(e) => setPriceList(e.target.value)}
-                >
-                  <option value="">— سعر المنتج الافتراضي —</option>
-                  {(priceLists.data ?? []).map((pl) => (
-                    <option key={pl.id} value={String(pl.id)}>
-                      {pl.name}
-                      {pl.is_default ? " (افتراضية)" : ""}
-                      {pl.target_display ? ` — ${pl.target_display}` : ""}
-                    </option>
-                  ))}
-                </select>
-              </label>
               <label className="field invoice-field-cost-center">
                 <span>مركز التكلفة</span>
                 <select
@@ -1376,16 +1358,6 @@ export default function InvoicesPage() {
                     <option key={w.id} value={String(w.id)}>{w.name}</option>
                   ))}
                 </select>
-              </label>
-              <label className="field invoice-field-po">
-                <span>مرجع أمر شراء العميل (PO)</span>
-                <input
-                  type="text"
-                  maxLength={64}
-                  placeholder="مثال: PO-8841"
-                  value={poReference}
-                  onChange={(e) => setPoReference(e.target.value)}
-                />
               </label>
               <label className="field invoice-field-salesman">
                 <span>البائع</span>
@@ -1423,13 +1395,93 @@ export default function InvoicesPage() {
                 )}
               </label>
             </div>
+            {/* الحقول اللي مش محاسبية ولا بتتطلب على كل فاتورة: مطوية
+                افتراضيًا عشان الصفحة تقصر، وكلها لسه موجودة وتتحفظ زي ما
+                هي (مش متشالة). */}
+            <details className="invoice-optional">
+              <summary>بيانات اختيارية — مرجع أمر الشراء · قائمة الأسعار · ملاحظات · الشروط</summary>
+              <div className="invoice-optional-grid">
+                <label className="field invoice-field-po">
+                  <span>مرجع أمر شراء العميل (PO)</span>
+                  <input
+                    type="text"
+                    maxLength={64}
+                    placeholder="مثال: PO-8841"
+                    value={poReference}
+                    onChange={(e) => setPoReference(e.target.value)}
+                  />
+                </label>
+                <label className="field invoice-field-price-list">
+                  <span>قائمة الأسعار (اختياري)</span>
+                  <select
+                    value={priceList}
+                    onChange={(e) => setPriceList(e.target.value)}
+                  >
+                    <option value="">— سعر المنتج الافتراضي —</option>
+                    {(priceLists.data ?? []).map((pl) => (
+                      <option key={pl.id} value={String(pl.id)}>
+                        {pl.name}
+                        {pl.is_default ? " (افتراضية)" : ""}
+                        {pl.target_display ? ` — ${pl.target_display}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>ملاحظات (اختياري)</span>
+                  <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+                </label>
+                <label className="field">
+                  <span>الشروط (اختياري)</span>
+                  <textarea
+                    value={terms}
+                    onChange={(e) => setTerms(e.target.value)}
+                    rows={2}
+                    placeholder="مثال: السداد خلال 14 يوم من الاستلام"
+                  />
+                </label>
+              </div>
+            </details>
               </Card>
             </div>
           </div>
-              <Card title="بنود الفاتورة">
+              <Card
+              title={
+                /* الزر فوق الجدول في متناول اليد، والإجمالي في فوتره. */
+                <span className="invoice-lines-head">
+                  <span>بنود الفاتورة</span>
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() =>
+                      setLines((prev) => [
+                        ...prev,
+                        { product: "", unit: "", quantity: 1, price: 0, batch: "", serial_numbers: "" },
+                      ])
+                    }
+                  >
+                    + إضافة سطر
+                  </Button>
+                </span>
+              }
+            >
             <DocumentTable
               className="invoice-lines-table"
               label="بنود فاتورة البيع"
+              footer={
+                <tr className="invoice-qty-row">
+                  <td colSpan={8} className="invoice-qty-label">
+                    إجمالي الكمية
+                    <strong>
+                      {lines
+                        .filter((l) => l.product)
+                        .reduce((sum, l) => sum + (Number.isFinite(l.quantity) ? l.quantity : 0), 0)
+                        .toLocaleString("en-US", { maximumFractionDigits: 3 })}
+                    </strong>
+                  </td>
+                </tr>
+              }
               columns={[
                 { key: "product", label: "الصنف" },
                 { key: "stock", label: "المخزون المتاح" },
@@ -1456,14 +1508,6 @@ export default function InvoicesPage() {
                       <tr>
                         <td className="invoice-product-cell erp-table-product-cell">
                           <div className="invoice-product-control">
-                            {!narrowLines && (
-                              <BarcodeLineInput
-                                companyId={companyId}
-                                lineIndex={i}
-                                onPick={(picked) => pickProduct(i, String(picked.id))}
-                                onError={setFormError}
-                              />
-                            )}
                             {product && (
                               <ProductThumb
                                 productId={product.id}
@@ -1498,6 +1542,18 @@ export default function InvoicesPage() {
                               </span>
                             )}
                           </div>
+                          {/* على الشاشة الواسعة خانة «باركود / كود» تحت الاختيار
+                              جوه نفس الخلية: جنبه كانت بتسرق عرضه (٩٠px للصنف). */}
+                          {!narrowLines && (
+                            <div className="invoice-product-barcode">
+                              <BarcodeLineInput
+                                companyId={companyId}
+                                lineIndex={i}
+                                onPick={(picked) => pickProduct(i, String(picked.id))}
+                                onError={setFormError}
+                              />
+                            </div>
+                          )}
                           {product && (
                             <div className="invoice-product-meta">
                               {/* على شاشة ضيقة الاختيار بيعرض جزء من الاسم بـ…
@@ -1686,81 +1742,14 @@ export default function InvoicesPage() {
                     );
                   })}
             </DocumentTable>
-            <div className="invoice-total-qty-bar" aria-label="إجمالي الكمية">
-              <span>إجمالي الكمية</span>
-              <strong>
-                {lines
-                  .filter((l) => l.product)
-                  .reduce((sum, l) => sum + (Number.isFinite(l.quantity) ? l.quantity : 0), 0)
-                  .toLocaleString("en-US", { maximumFractionDigits: 3 })}
-              </strong>
-            </div>
-            <Button variant="outline-secondary" type="button" onClick={() =>
-                setLines((prev) => [
-                  ...prev,
-                  {
-                    product: "",
-                    unit: "",
-                    quantity: 1,
-                    price: 0,
-                    batch: "",
-                    serial_numbers: "",
-                  },
-                ])
-              }
-            >
-              + إضافة سطر
-            </Button>
             <AdjustmentSelection
               items={adjustmentSelection.items}
               selected={adjustmentSelection.selected}
               setSelected={adjustmentSelection.setSelected}
             />
-            <div className="invoice-notes-grid">
-              <label className="field">
-                <span>ملاحظات (اختياري)</span>
-                <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
-              </label>
-              <label className="field">
-                <span>الشروط (اختياري)</span>
-                <textarea
-                  value={terms}
-                  onChange={(e) => setTerms(e.target.value)}
-                  rows={2}
-                  placeholder="مثال: السداد خلال 14 يوم من الاستلام"
-                />
-              </label>
-            </div>
-              </Card>
-            <div className="invoice-footer">
-            <div className="invoice-action-bar">
-            <ErrorBox message={formError} />
-            <div className="form-actions">
-              <Button variant="primary" type="submit" disabled={saving || editLoading}>
-                {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ الفاتورة"}
-              </Button>
-              {!editing && (
-                <Button variant="outline-secondary" type="submit" disabled={saving}>
-                  حفظ مسودة
-                </Button>
-              )}
-            </div>
-            <p className="muted small">
-              الحفظ يُنشئ مسودة — الترحيل من قائمة الفواتير بعد المراجعة.
-            </p>
-            </div>
-            <aside className="invoice-totals" aria-label="تفصيلة الحساب">
+            <div className="invoice-totals invoice-totals--inline" aria-label="تفصيلة الحساب">
               <h3>تفصيلة الحساب</h3>
             <div className="invoice-summary" aria-label="ملخص إجماليات الفاتورة">
-              <div className="invoice-summary-row">
-                <span>إجمالي الكمية</span>
-                <strong>
-                  {lines
-                    .filter((l) => l.product)
-                    .reduce((sum, l) => sum + (Number.isFinite(l.quantity) ? l.quantity : 0), 0)
-                    .toLocaleString("en-US", { maximumFractionDigits: 3 })}
-                </strong>
-              </div>
               <div className="invoice-summary-row">
                 <span>إجمالي البنود قبل الضريبة والخصم</span>
                 <strong>{fmtMoney(totalsPreview.subtotal)}</strong>
@@ -1812,7 +1801,25 @@ export default function InvoicesPage() {
                 <strong>{totalsPreview.total == null ? "—" : fmtMoney(totalsPreview.total)}</strong>
               </div>
             </div>
-            </aside>
+            </div>              </Card>
+            <div className="invoice-footer">
+            <div className="invoice-action-bar">
+            <ErrorBox message={formError} />
+            <div className="form-actions">
+              <Button variant="primary" type="submit" disabled={saving || editLoading}>
+                {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ الفاتورة"}
+              </Button>
+              {!editing && (
+                <Button variant="outline-secondary" type="submit" disabled={saving}>
+                  حفظ مسودة
+                </Button>
+              )}
+            </div>
+            <p className="muted small">
+              الحفظ يُنشئ مسودة — الترحيل من قائمة الفواتير بعد المراجعة.
+            </p>
+            </div>
+
             </div>
         </form>
       )}

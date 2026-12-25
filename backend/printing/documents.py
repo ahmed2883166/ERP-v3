@@ -826,26 +826,44 @@ def build_journal_entry(entry, company, template: str) -> dict:
         meta.append({"label": "أنشأه", "value": creator})
     doc["meta"] = meta
 
-    doc["columns"] = ["الحساب", "مدين", "دائن", "مركز التكلفة", "البيان"]
-    doc["column_widths"] = [38, 14, 14, 16, 18]
-    doc["numeric_columns"] = [1, 2]
+    # عمود «الطرف» يُضاف فقط حين يحمله سطر واحد على الأقل: الورقة التي
+    # لا أطراف فيها تبقى كما هي (خمسة أعمدة) بلا عمود فارغ.
+    entry_lines = list(entry.lines.all())
+    partner_names = {(line.partner_name or "").strip() for line in entry_lines}
+    partner_names.discard("")
+    has_partner = bool(partner_names)
+    if len(partner_names) == 1:
+        # طرف واحد للقيد كله (فاتورة، إيصال، قيد يدوي على حساب طرف):
+        # يُكتب في ترويسة الورقة كما في المستندات الأخرى.
+        doc["meta"] = [*doc["meta"], {"label": "الطرف", "value": next(iter(partner_names))}]
+    if has_partner:
+        doc["columns"] = ["الحساب", "الطرف", "مدين", "دائن", "مركز التكلفة", "البيان"]
+        doc["column_widths"] = [32, 18, 12, 12, 14, 12]
+        doc["numeric_columns"] = [2, 3]
+    else:
+        doc["columns"] = ["الحساب", "مدين", "دائن", "مركز التكلفة", "البيان"]
+        doc["column_widths"] = [38, 14, 14, 16, 18]
+        doc["numeric_columns"] = [1, 2]
     rows = []
     total_debit = Decimal("0")
     total_credit = Decimal("0")
-    for line in entry.lines.all():
+    for line in entry_lines:
         debit = _money(line.debit)
         credit = _money(line.credit)
         total_debit += debit
         total_credit += credit
-        rows.append(
-            _row(
-                _account_cell(line),
-                fmt_money(debit),
-                fmt_money(credit),
-                _cost_center_cell(line),
-                _text(line.description, ""),
-            )
-        )
+        cells = [
+            _account_cell(line),
+            _text(line.partner_name, ""),
+            fmt_money(debit),
+            fmt_money(credit),
+            _cost_center_cell(line),
+            _text(line.description, ""),
+        ]
+        if not has_partner:
+            # بلا عمود طرف: نفس الخمس خانات السابقة بلا خانة فارغة.
+            cells = [cells[0], cells[2], cells[3], cells[4], cells[5]]
+        rows.append(_row(*cells))
     doc["rows"] = rows
     doc["totals"] = _totals(
         [
@@ -1127,5 +1145,10 @@ _SELECT_RELATED = {
 # سطور مستندات تُجلب مع المستند في استعلام واحد بدل استعلام لكل سطر
 # (القيد قد يحمل عشرات السطور، وكل سطر يقرأ حسابه ومركز تكلفته).
 _PREFETCH = {
-    "journal_entry": ("lines__account", "lines__cost_center"),
+    "journal_entry": (
+        "lines__account",
+        "lines__cost_center",
+        "lines__customer",
+        "lines__supplier",
+    ),
 }

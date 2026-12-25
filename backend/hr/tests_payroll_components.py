@@ -107,7 +107,9 @@ class PayrollComponentApiTests(HrTestBase):
                 "kind": "earning",
                 "method": "fixed",
                 "default_value": "750.0000",
+                # إعفاء بسند مكتوب (م ١٣) — العلامة وحدها لا تعفي.
                 "affects_taxable_base": False,
+                "tax_exemption_reference": "م ١٣ — بدل انتقال بمستندات",
                 "is_active": True,
                 "expense_account": accounts["expense"].pk,
             },

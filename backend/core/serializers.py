@@ -162,6 +162,12 @@ class CompanyScopedRelatedFieldsMixin(OptionalTextFieldsMixin):
 
     company_lookups = {}
 
+    # حقول تُفحص شركتها صراحةً في validate() برسالة تسمّي السبب، فلا
+    # تُضيَّق بالاستعلام هنا: التضييق يجعل المفتاح «غير موجود» عند التحقق،
+    # فيقرأ المستخدم «معرف العنصر غير صالح» بدل «الحساب تابع لشركة أخرى».
+    # لا يفتح بابًا: الفحص الصريح يرفض نفس القيم، لكنه يقول السبب.
+    company_exempt_fields = ()
+
     def _company(self):
         # شركة المستند نفسه عند التعديل أولى من شركة الطلب،
         # وسياق company الصريح (تحقنه بعض الواجهات) قبل الطلب.
@@ -187,7 +193,10 @@ class CompanyScopedRelatedFieldsMixin(OptionalTextFieldsMixin):
         company = self._company()
         if company is None:
             return fields
-        for field in fields.values():
+        exempt = set(self.company_exempt_fields)
+        for name, field in fields.items():
+            if name in exempt:
+                continue
             # حقل مرجعي مفرد، أو متعدد عبر child_relation.
             target = getattr(field, "child_relation", field)
             qs = getattr(target, "queryset", None)

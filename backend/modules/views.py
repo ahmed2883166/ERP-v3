@@ -201,7 +201,11 @@ class ActivateActivityView(APIView):
 
 
 class MyMenusView(APIView):
-    """قوائم التنقل للشركة من موديولاتها المفعّلة: GET ?company=<id>"""
+    """قوائم التنقل للمستخدم من موديولات شركته المفعّلة: GET ?company=<id>
+
+    L-015: القائمة تُصفّى على السيرفر بصلاحية الطالب — المستخدم لا يستلم
+    أسماء شاشات لا يملك فتحها، ولا يُعتمد على الواجهة في الإخفاء.
+    """
 
     required_permission = ("core", "view")
 
@@ -209,4 +213,4 @@ class MyMenusView(APIView):
         company = _resolve_company(request)
         if company is None:
             return Response([])
-        return Response(get_company_menus(company))
+        return Response(get_company_menus(company, user=request.user))

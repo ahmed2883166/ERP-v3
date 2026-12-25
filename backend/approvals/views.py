@@ -21,7 +21,6 @@ from .services import (
     create_approval_request,
     delete_approval_request_draft,
     discount_policy_snapshot,
-    document_branch,
     log_approval_request_update,
     log_discount_policy_change,
     parse_requested_amount,
@@ -417,30 +416,19 @@ class FinancialApprovalRequestViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def _assert_branch_scope_for_decision(self, request, req):
-        """مستند بلا فرع لا يعتمده معتمِد مقيّد بفرع.
+        """مستند بلا فرع لا يعتمده معتمِد مقيّد بفرع (L-019).
 
-        مستند بلا فرع (قديم أو قيد شركة) يظهر في كل الفروع، فكان معتمِد
-        فرع واحد يعتمد مبلغًا على مستوى الشركة كلها من داخل فرعه. صاحب
-        صلاحية «كل الفروع» وحده يقرر في مستند بلا فرع.
+        الحارس نفسه في الخدمة (`assert_branch_scope_for_decision`) لا هنا،
+        فلا يمر قرار من مسار آخر لا يمر بهذا العرض. وهذا النداء يبقى حتى
+        يرد الإجراء 403 قبل أي تغيير حالة.
         """
-        from rest_framework.exceptions import PermissionDenied
+        from approvals.services import assert_branch_scope_for_decision
 
-        from core.permissions import can_view_all_branches
-
-        branch = branch_from_request(request)
-        if branch is None:
-            return
         try:
-            doc, _snapshot, _total, _pct, _amount = resolve_document(req.company, req.doc_type, req.document_id)
+            assert_branch_scope_for_decision(req, request.user)
         except ValueError:
+            # مستند غير موجود: الاعتماد نفسه يرد بالخطأ المناسب.
             return
-        if document_branch(doc, req.doc_type) is not None:
-            return
-        if can_view_all_branches(request.user, req.company):
-            return
-        raise PermissionDenied(
-            "المستند بلا فرع (على مستوى الشركة) — اعتماده يحتاج صلاحية «كل الفروع»؛ اطلب من مدير الشركة قراره."
-        )
 
     @action(detail=True, methods=["post"])
     def submit(self, request, pk=None):

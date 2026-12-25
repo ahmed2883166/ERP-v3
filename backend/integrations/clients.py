@@ -360,6 +360,9 @@ class EtaClient:
                 "status": "accepted",
                 "reference": str(first.get("uuid") or first.get("longId") or ""),
                 "submission_id": str(body.get("submissionId") or ""),
+                # القبول هنا يعني «قُبض للفحص»، لا «صالح ضريبيًا»: الحالة
+                # النهائية تُقرأ من Get Submission بعد المعالجة.
+                "authority_status": str(first.get("status") or "submitted").lower(),
                 "raw": body,
             }
         if rejected:
@@ -369,6 +372,63 @@ class EtaClient:
             retryable=True,
             outcome_uncertain=True,
         )
+
+    # -----------------------------------------------------------------
+    # متابعة الحالة بعد الإرسال
+    # -----------------------------------------------------------------
+
+    def _authorized_get(self, path: str) -> HttpResponse:
+        """GET بتوكن ETA، مع تجديد واحد عند 401 كما في الإرسال."""
+        url = f"{self.base_url}{path}"
+        response = self.transport.request("GET", url, headers={"Authorization": f"Bearer {self.get_token()}"})
+        if response.status_code == 401:
+            self.invalidate_token()
+            response = self.transport.request("GET", url, headers={"Authorization": f"Bearer {self.get_token()}"})
+        if response.status_code == 401:
+            raise TransportError(
+                "رفضت ETA التوكن بعد تجديده — راجع بيانات الاعتماد أو صلاحية النظام.",
+                retryable=False,
+                status_code=401,
+            )
+        return response
+
+    def get_submission(self, submission_id: str, *, page_no: int = 1, page_size: int = 20) -> dict:
+        """حالة إرسال كامل — GET /api/v1.0/documentsubmissions/{uuid}.
+
+        هذه هي الواجهة الرسمية لمتابعة الإرسال بعد قبضه: التوثيق يسمّي
+        البحث بالحالة عبر واجهات المستندات المفردة نمطًا خاطئًا صريحًا.
+        https://sdk.invoicing.eta.gov.eg/einvoicingapi/09-get-submission/
+        https://sdk.invoicing.eta.gov.eg/integrationpractices/ — Polling
+        Approach وCommon Integration Anti-patterns، البند 1.
+        """
+        identifier = urllib.parse.quote(str(submission_id or "").strip(), safe="")
+        if not identifier:
+            raise ValueError("لا يوجد معرّف إرسال (submissionId) لمتابعته.")
+        path = f"/api/v1.0/documentsubmissions/{identifier}?pageNo={int(page_no)}&pageSize={int(page_size)}"
+        response = self._authorized_get(path)
+        body = response.body if isinstance(response.body, dict) else {}
+        if not body:
+            raise TransportError(
+                "رد ETA بلا جسم عند قراءة حالة الإرسال — أعد المحاولة.",
+                retryable=True,
+            )
+        return body
+
+    def get_document_details(self, document_uuid: str) -> dict:
+        """تفاصيل مستند مع نتيجة الفحص — GET /api/v1.0/documents/{uuid}/details.
+
+        تُستدعى بعد انتهاء معالجة الإرسال فقط (حالة نهائية)، لأن التوثيق
+        يمنع استخدامها أثناء الإرسال لمتابعة الحالة.
+        https://sdk.invoicing.eta.gov.eg/einvoicingapi/11-get-document-details/
+        """
+        identifier = urllib.parse.quote(str(document_uuid or "").strip(), safe="")
+        if not identifier:
+            raise ValueError("لا يوجد معرّف مستند لقراءة تفاصيله.")
+        response = self._authorized_get(f"/api/v1.0/documents/{identifier}/details")
+        body = response.body if isinstance(response.body, dict) else {}
+        if not body:
+            raise TransportError("رد ETA بلا جسم عند قراءة تفاصيل المستند — أعد المحاولة.", retryable=True)
+        return body
 
 
 # ---------------------------------------------------------------------------
@@ -457,7 +517,10 @@ class ZatcaClient:
             return {
                 "status": "accepted",
                 "reference": str(body.get("requestID") or invoice_uuid),
-                "warnings": _as_list(results.get("warningMessages")),
+                "warnings": _message_rows(results.get("warningMessages")),
+                # CLEARED/REPORTED حالة نهائية في رد الإخلاء/الإبلاغ نفسه؛
+                # لا واجهة استعلام لاحقة عند ZATCA.
+                "authority_status": status,
                 "raw": body,
             }
         errors = _as_list(results.get("errorMessages"))
@@ -469,6 +532,48 @@ class ZatcaClient:
             retryable=True,
             outcome_uncertain=True,
         )
+
+    def compliance_check(
+        self,
+        signed_xml: str,
+        *,
+        invoice_hash: str,
+        invoice_uuid: str,
+        csid: str | None = None,
+        secret: str | None = None,
+    ) -> dict:
+        """فحص امتثال عيّنة — POST /compliance/invoices بشهادة الامتثال.
+
+        خطوة إلزامية قبل شهادة الإنتاج: كل عيّنة يجب أن تعود PASS. التحذير
+        لا يوقف الانتقال لكنه يكشف ضعفًا سيتكرر في الإنتاج، والخطأ يوقفه.
+        https://sandbox.zatca.gov.sa/IntegrationSandbox/preInvoice-api
+        (Compliance Invoice — POST /compliance/invoices)
+        """
+        headers = {
+            **self._csid_headers(csid, secret),
+            "Content-Type": "application/json",
+            "Accept-Language": "ar",
+        }
+        payload = {
+            "invoiceHash": invoice_hash,
+            "uuid": str(invoice_uuid),
+            "invoice": base64.b64encode(signed_xml.encode("utf-8")).decode("ascii"),
+        }
+        response = self.transport.post_json(f"{self.base_url}/compliance/invoices", payload, headers=headers)
+        body = response.body if isinstance(response.body, dict) else {}
+        results = body.get("validationResults")
+        if not isinstance(results, dict):
+            results = {}
+        status = str(results.get("status") or "").upper()
+        errors = _message_rows(results.get("errorMessages"))
+        warnings = _message_rows(results.get("warningMessages"))
+        return {
+            "passed": status == "PASS" and not errors,
+            "status": status,
+            "errors": errors,
+            "warnings": warnings,
+            "raw": body,
+        }
 
 
 def _as_list(value) -> list:
@@ -490,6 +595,27 @@ def _rejection_message(item, fallback: str) -> str:
     if isinstance(item, str) and item.strip():
         return item.strip()
     return fallback
+
+
+def _message_rows(value) -> list[dict]:
+    """رسائل الجهة كصفوف {code, message, category} — بلا أي حقل غريب.
+
+    ZATCA تعيد الرسائل كائنات أحيانًا وكائنًا مفردًا أحيانًا؛ الشكل
+    الموحّد هنا هو ما يُخزَّن ويُعرض، فلا تتسرّب حقول غير متوقعة للواجهة.
+    """
+    rows = []
+    for item in _as_list(value):
+        if isinstance(item, dict):
+            rows.append(
+                {
+                    "code": str(item.get("code") or ""),
+                    "message": str(item.get("message") or ""),
+                    "category": str(item.get("category") or ""),
+                }
+            )
+        elif isinstance(item, str) and item.strip():
+            rows.append({"code": "", "message": item.strip(), "category": ""})
+    return rows
 
 
 def _csr_body(csr_pem: str) -> str:

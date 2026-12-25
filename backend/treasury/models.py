@@ -318,11 +318,31 @@ class TreasuryTransfer(models.Model):
         verbose_name="إلى حساب",
         related_name="transfers_in",
     )
+    # المبلغ بعملة الشركة الخارج من حساب المصدر (قيمة دفتره عند المصدر
+    # الأجنبي). هو ما يتحرك به رصيد المرسِل في الدليل والخزينة.
     amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2)
     # تحويل بين حسابين بعملة أجنبية: المبلغ الأجنبي وسعر الصرف إلزاميان،
     # فالمبلغ الأساسي وحده لا يمكن تقييمه بعدها بسعر الإقفال (IAS 21).
+    # يُبقى للتوافق مع المستندات القديمة؛ الجديد يُكتب في from_amount/to_amount.
     amount_fc = models.DecimalField("المبلغ الأجنبي", max_digits=15, decimal_places=2, null=True, blank=True)
+    # سعر الصرف المستخدم: بعملة الشركة لكل وحدة من الطرف الأجنبي (الوجهة إن
+    # كانت أجنبية، وإلا المصدر). الصفر والسالب مرفوضان.
     exchange_rate = models.DecimalField("سعر الصرف", max_digits=18, decimal_places=6, null=True, blank=True)
+    # بند ٥٠ — تحويل بين عملتين مختلفتين: كل طرف بمبلغه بعملته هو، فلا
+    # يختلط رصيدان ولا يُخمَّن مبلغ الطرف الثاني من الأول.
+    from_amount = models.DecimalField(
+        "المبلغ من الحساب المصدر بعملته", max_digits=15, decimal_places=2, null=True, blank=True
+    )
+    to_amount = models.DecimalField(
+        "المبلغ المستلم بعملة الحساب الوجهة", max_digits=15, decimal_places=2, null=True, blank=True
+    )
+    # قيمة الطرف المستلم بعملة الشركة بسعر التحويل المستخدم — الطرف المدين
+    # في القيد. تختلف عن amount عند اختلاف العملتين، والفرق بينهما فرق
+    # عملة محقق (fx_difference) يُقيَّد على حساب فروق العملة لا إيرادًا ولا مصروفًا تشغيليًا.
+    to_base_amount = models.DecimalField(
+        "قيمة المبلغ المستلم بعملة الشركة", max_digits=15, decimal_places=2, null=True, blank=True
+    )
+    fx_difference = models.DecimalField("فرق العملة المحقق", max_digits=15, decimal_places=2, default=Decimal("0"))
     transfer_date = models.DateField("التاريخ")
     description = models.CharField("البيان", max_length=500, blank=True)
     status = models.CharField("الحالة", max_length=16, choices=Status.choices, default=Status.DRAFT)

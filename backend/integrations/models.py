@@ -31,6 +31,25 @@ class IntegrationSettings(models.Model):
         SANDBOX = "sandbox", "بيئة اختبار"
         PRODUCTION = "production", "بيئة حقيقية"
 
+    class ComplianceCheckStatus(models.TextChoices):
+        NONE = "none", "لم يُفحص"
+        PASSED = "passed", "اجتاز الفحص"
+        WARNINGS = "warnings", "اجتاز بتحذيرات"
+        FAILED = "failed", "لم يجتز الفحص"
+
+    class SetupState(models.TextChoices):
+        """حالة الإعداد كما يراها المستخدم — لا «تم» بغير تحقق فعلي.
+
+        ``READY`` تعني: الربط مفعّل، والاعتماد المطلوب للجهة محفوظ، وأي
+        خطوة تسجيل إلزامية عند الجهة أُكملت. أي نقص يعود بحالة صريحة
+        تسمّي الخطوة الناقصة، فلا يظن المستخدم أن الإرسال يعمل.
+        """
+
+        DISABLED = "disabled", "الربط متوقف"
+        INCOMPLETE = "incomplete", "بيانات الاعتماد ناقصة"
+        CSID_COMPLIANCE = "csid_compliance", "شهادة امتثال — فحص العيّنات"
+        READY = "ready", "جاهز للإرسال"
+
     company = models.OneToOneField(
         "core.Company",
         on_delete=models.CASCADE,
@@ -63,6 +82,19 @@ class IntegrationSettings(models.Model):
     eta_token_expires_at = models.DateTimeField("انتهاء توكن ETA", null=True, blank=True)
     # معرّف جهاز/وحدة الفوترة عند ZATCA (EGS) عند توفره.
     device_id = models.CharField("معرّف الجهاز", max_length=128, blank=True)
+    # مسار التسجيل عند ZATCA: شهادة امتثال ← فحص عيّنات ← شهادة إنتاج.
+    # الحقول تسجّل الحالة فقط؛ الشهادة والسرّ يبقيان في الحقلين المشفّرين.
+    csid_compliance_issued_at = models.DateTimeField("تاريخ شهادة الامتثال", null=True, blank=True)
+    csid_production_issued_at = models.DateTimeField("تاريخ شهادة الإنتاج", null=True, blank=True)
+    compliance_checked_at = models.DateTimeField("تاريخ فحص الامتثال", null=True, blank=True)
+    compliance_check_status = models.CharField(
+        "نتيجة فحص الامتثال",
+        max_length=16,
+        choices=ComplianceCheckStatus.choices,
+        default=ComplianceCheckStatus.NONE,
+    )
+    # رسائل الجهة بعد الفحص (أكواد ونصوص) — بلا أي سر أو شهادة.
+    compliance_check_detail = models.JSONField("تفصيل فحص الامتثال", default=dict, blank=True)
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
 
     class Meta:
@@ -79,6 +111,33 @@ class IntegrationSettings(models.Model):
     @property
     def ready_to_submit(self) -> bool:
         return bool(self.enabled and self.authority != self.Authority.NONE and self.has_credentials)
+
+    @property
+    def setup_state(self) -> str:
+        """حالة الإعداد الكاملة — أساس شاشة الإعداد خطوة بخطوة."""
+        if not self.enabled or self.authority == self.Authority.NONE:
+            return self.SetupState.DISABLED
+        if self.authority == self.Authority.ZATCA:
+            # الشهادة والسرّ يُصدرهما ZATCA عبر OTP؛ المفتاح الخاص محلي
+            # لأنه أساس التوقيع (XAdES) ولا يُصدره أحد عنك.
+            if not (self.certificate and self.client_secret and self.private_key):
+                return self.SetupState.INCOMPLETE
+            # «جاهز» تشترط كل خطوات التسجيل عند الجهة في أي بيئة — بيئة
+            # الاختبار لا تُرخّص الشارة: شارة «جاهز» وقائمة فيها خطوة فاضية
+            # هي الغلط اللي بيخلي المستخدم يبعت على شهادة امتثال ويستغرب
+            # الرفض. كل خطوة ناقصة ترجع بحالتها لا بحالة «جاهز».
+            if self.compliance_check_status not in (
+                self.ComplianceCheckStatus.PASSED,
+                self.ComplianceCheckStatus.WARNINGS,
+            ):
+                return self.SetupState.CSID_COMPLIANCE
+            if not self.csid_production_issued_at:
+                return self.SetupState.CSID_COMPLIANCE
+            return self.SetupState.READY
+        # ETA: معرّف العميل والسر للتوكن، والشهادة والمفتاح للختم.
+        if not (self.client_id and self.client_secret and self.certificate and self.private_key):
+            return self.SetupState.INCOMPLETE
+        return self.SetupState.READY
 
 
 class EInvoiceRecord(models.Model):
@@ -105,6 +164,10 @@ class EInvoiceRecord(models.Model):
     buyer_tax_number = models.CharField("الرقم الضريبي للمشتري", max_length=64, blank=True)
     status = models.CharField("حالة الإرسال", max_length=16, choices=Status.choices, default=Status.NOT_SUBMITTED)
     authority_reference = models.CharField("مرجع الجهة", max_length=255, blank=True)
+    # حالة المستند عند الجهة بعد الإرسال (ETA: submitted/valid/invalid/
+    # rejected/cancelled — ZATCA: CLEARED/REPORTED). «مقبولة» في السجل
+    # تعني أن الجهة قبضت المستند، لا أن الفحص الضريبي انتهى بنجاح.
+    authority_status = models.CharField("حالة المستند عند الجهة", max_length=32, blank=True)
     qr_payload = models.TextField("حمولة رمز QR", blank=True)
     payload_hash = models.CharField("بصمة الحمولة", max_length=64, blank=True)
     # ZATCA: العدّاد التسلسلي للفاتورة (ICV، KSA-16) وبصمة الفاتورة
@@ -149,6 +212,12 @@ class EInvoiceSubmission(models.Model):
     next_retry_at = models.DateTimeField("إعادة المحاولة التالية", null=True, blank=True)
     request_payload = models.TextField("حمولة الطلب", blank=True)
     response_payload = models.JSONField("رد الجهة", default=dict, blank=True)
+    # معرّف الإرسال عند الجهة (submissionId في ETA): أساس متابعة الحالة
+    # بعد الإرسال عبر GET /api/v1.0/documentsubmissions/{uuid}. بلا هذا
+    # المعرّف لا يمكن معرفة هل قُبل المستند فعلًا بعد «قيد المعالجة».
+    authority_submission_id = models.CharField("معرّف الإرسال عند الجهة", max_length=128, blank=True)
+    authority_status = models.CharField("حالة المستند عند الجهة", max_length=32, blank=True)
+    status_checked_at = models.DateTimeField("آخر فحص للحالة", null=True, blank=True)
     error = models.TextField("الخطأ", blank=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)

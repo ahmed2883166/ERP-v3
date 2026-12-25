@@ -27,6 +27,8 @@ frontend/.vite/
 
 # Database backups — never commit (they carry the whole database)
 backend/backups/
+# Field-encryption key and backup key live here — never commit (they decrypt data)
+backend/keys/
 *.dump
 *.pgdump
 
@@ -40,3 +42,6 @@ playwright-report/
 
 # صور المراجعة البصرية (تُولَّد بـ npx playwright test e2e/shots.spec.ts)
 frontend/e2e/shots/
+
+# بناء هارنس التصوير — مخرَج، مش مصدر
+frontend/preview/preview-hr-dist/

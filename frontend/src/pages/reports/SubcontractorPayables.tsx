@@ -1,6 +1,7 @@
 // التزامات مقاولي الباطن لكل عقد: المستحق على 2000 والمحجوز على 2300،
 // منفصلة بصريًا عن تقرير أعمار الذمم الدائنة للموردين العاديين.
 import { useState } from "react";
+import { DetailLine, WideTableToggle, useWideTable } from "../../components/WideTable";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import {
@@ -12,6 +13,7 @@ import {
   StatusBadge,
   useLoad,
   type BadgeTone,
+  type DataTableColumn,
 } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
@@ -87,54 +89,10 @@ export function SubcontractorPayablesPage() {
   );
   const report = rep.data;
 
-  return (
-    <div>
-      <PageHeader
-        title="التزامات مقاولي الباطن"
-        subtitle="المستحق على 2000 والمحجوز على 2300 لكل عقد — منفصل عن تقرير الموردين العاديين"
-      />
-      <Card title="التزامات العقود">
-        <ReportToolbar
-          path="/reports/subcontractor-payables/"
-          query={`company=${companyId}`}
-          disabled={!report}
-          onPrint={() => setShowPrint(true)}
-        />
-        <div className="notice-box">
-          هذا التقرير منفصل عن أعمار الذمم الدائنة للموردين — لا يُجمع معه،
-          لأن التزام مقاول الباطن يُقيَّد على حساب الموردين 2000
-        </div>
-        {rep.loading ? (
-          <Loading />
-        ) : rep.error ? (
-          <ErrorBox message={rep.error} />
-        ) : !report ? (
-          <EmptyState title="لا توجد بيانات." />
-        ) : (
-          <>
-            <div className="kpi-row">
-              <div className="kpi">
-                <span>عدد العقود</span>
-                <strong>{report.count}</strong>
-              </div>
-              <div className="kpi">
-                <span>باقي قيمة العقود (غير معتمد بعد)</span>
-                <strong>{fmtMoney(report.total_outstanding)}</strong>
-              </div>
-              <div className="kpi">
-                <span>المستحق الدفتري (2000)</span>
-                <strong>{fmtMoney(report.total_ledger_payable ?? 0)}</strong>
-              </div>
-              <div className="kpi">
-                <span>إجمالي المحجوز</span>
-                <strong>{fmtMoney(report.total_retention_held)}</strong>
-              </div>
-            </div>
-            {report.rows.length === 0 ? (
-              <p className="muted">لا عقود مقاولي باطن.</p>
-            ) : (
-              <DataTable
-                columns={[
+  const { wide, toggle } = useWideTable();
+  // «مين / كام» على الشاشة (المقاول والمستحق)، والوسطاء في سطر تحت السجل.
+  const keepKeys = ["contract_number", "project", "subcontractor", "outstanding"];
+  const allColumns: DataTableColumn<SubcontractorPayableRow>[] = [
                   {
                     key: "contract_number",
                     header: "العقد",
@@ -188,11 +146,80 @@ export function SubcontractorPayablesPage() {
                     numeric: true,
                     render: (row) => fmtMoney(row.retention_held),
                   },
-                ]}
+  ];
+  const visibleColumns = allColumns.filter((column) => keepKeys.includes(column.key));
+
+
+  return (
+    <div>
+      <PageHeader
+        title="التزامات مقاولي الباطن"
+        subtitle="المستحق على 2000 والمحجوز على 2300 لكل عقد — منفصل عن تقرير الموردين العاديين"
+      />
+      <Card title="التزامات العقود">
+        <ReportToolbar
+          path="/reports/subcontractor-payables/"
+          query={`company=${companyId}`}
+          disabled={!report}
+          onPrint={() => setShowPrint(true)}
+        />
+        <div className="notice-box">
+          هذا التقرير منفصل عن أعمار الذمم الدائنة للموردين — لا يُجمع معه،
+          لأن التزام مقاول الباطن يُقيَّد على حساب الموردين 2000
+        </div>
+        {rep.loading ? (
+          <Loading />
+        ) : rep.error ? (
+          <ErrorBox message={rep.error} />
+        ) : !report ? (
+          <EmptyState title="لا توجد بيانات." />
+        ) : (
+          <>
+            <div className="kpi-row">
+              <div className="kpi">
+                <span>عدد العقود</span>
+                <strong>{report.count}</strong>
+              </div>
+              <div className="kpi">
+                <span>باقي قيمة العقود (غير معتمد بعد)</span>
+                <strong>{fmtMoney(report.total_outstanding)}</strong>
+              </div>
+              <div className="kpi">
+                <span>المستحق الدفتري (2000)</span>
+                <strong>{fmtMoney(report.total_ledger_payable ?? 0)}</strong>
+              </div>
+              <div className="kpi">
+                <span>إجمالي المحجوز</span>
+                <strong>{fmtMoney(report.total_retention_held)}</strong>
+              </div>
+            </div>
+            {report.rows.length === 0 ? (
+              <p className="muted">لا عقود مقاولي باطن.</p>
+            ) : (
+              <>
+              <WideTableToggle wide={wide} onToggle={toggle} />
+              <DataTable
+                wrapClassName={wide ? "table-wrap--wide" : undefined}
+                renderDetailRow={
+                  wide
+                    ? undefined
+                    : (row) => (
+                        <DetailLine
+                          items={[
+                            ["حالة العقد", statusLabel(row.status)],
+                            ["قيمة العقد", fmtMoney(row.contract_amount)],
+                            ["المعتمد", fmtMoney(row.certified)],
+                            ["المحجوز (2300)", fmtMoney(row.retention_held)],
+                          ]}
+                        />
+                      )
+                }
+                columns={wide ? allColumns : visibleColumns}
                 rows={report.rows}
                 rowKey={(row) => row.contract_id}
                 searchable={false}
               />
+              </>
             )}
           </>
         )}

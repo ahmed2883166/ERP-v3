@@ -16,6 +16,6 @@ export { default as RecruitmentPage } from "./Recruitment";
 export { default as SalaryIncreasesPage } from "./SalaryIncreases";
 export { default as EndOfServicePage } from "./EndOfService";
 export { default as BonusRunsPage } from "./BonusRuns";
-export { default as BonusTypesPage } from "./BonusTypes";
+export { default as DisciplinaryPage } from "./Disciplinary";
 export { default as BusinessTripsPage } from "./BusinessTrips";
 export { default as AnnualLedgerPage } from "./AnnualLedger";

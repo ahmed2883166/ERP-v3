@@ -217,6 +217,21 @@ class UpdateDefaultChartTests(TestCase):
         with self.assertRaises(CommandError):
             _run("--company", "999999")
 
+    def test_apply_without_a_target_is_refused(self):
+        """--apply بلا --company ولا --all كان يكتب على كل الشركات."""
+        before = ChartOfAccount.objects.count()
+        with self.assertRaises(CommandError):
+            _run("--apply")
+        self.assertEqual(ChartOfAccount.objects.count(), before)
+
+    def test_preview_without_a_target_is_still_allowed(self):
+        """المعاينة بلا هدف مسموحة: تقرأ ولا تكتب."""
+        self._make_old_company()
+        before = self._account_snapshot()
+        output = _run()
+        self.assertEqual(self._account_snapshot(), before)
+        self.assertIn("معاينة لكل الشركات", output)
+
     def test_apply_and_dry_run_together_are_rejected(self):
         with self.assertRaises(CommandError):
             _run("--company", str(self.company.pk), "--apply", "--dry-run")

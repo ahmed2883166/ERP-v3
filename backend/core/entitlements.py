@@ -205,6 +205,24 @@ def _claim_int(license_obj: licensing.License, key: str) -> int:
     return max(number, 0)
 
 
+def _activities_text(allowed: set[str]) -> str:
+    """الأنشطة المرخّصة في سطر واحد بأسمائها العربية — «المسموح» لا «ممنوع» وحده.
+
+    الأسماء تُقرأ من جدول الأنشطة (نفس المصدر الذي تعرضه الشاشة)، فإن تعذّر
+    الوصول إليه (جدول لم يُبذر بعد) بقي الكود كما هو: الرسالة تبقى مفهومة.
+    """
+    if not allowed:
+        return "لا شيء"
+    labels: dict[str, str] = {}
+    try:
+        from modules.models import ActivityType  # noqa: PLC0415  (تفادي الاستيراد الدائري)
+
+        labels = {row.code: (row.name_ar or row.code) for row in ActivityType.objects.filter(code__in=allowed)}
+    except Exception:  # noqa: BLE001 — الرسالة تُبنى ولا يجوز أن تسقط بسبب جدول مرجعي
+        labels = {}
+    return "، ".join(sorted(labels.get(code, code) for code in allowed))
+
+
 def activity_limit(license_obj: licensing.License | None) -> set[str] | None:
     """الأنشطة المسموحة، أو None حين لا حد (ترخيص قديم أو بلا أنشطة)."""
     if license_obj is None:
@@ -259,7 +277,10 @@ def assert_activity_allowed(activity_code: str, *, label: str = "") -> None:
         return
     if code not in allowed:
         name = label or code
-        raise EntitlementError(f"نشاط «{name}» غير مشمول في ترخيص هذا الجهاز — راجع المورّد لإضافته قبل تفعيله.")
+        raise EntitlementError(
+            f"نشاط «{name}» غير مشمول في ترخيص هذا الجهاز — الأنشطة المرخّصة: {_activities_text(allowed)}. "
+            "راجع المورّد لإضافته قبل تفعيله."
+        )
 
 
 def branch_limit(license_obj: licensing.License | None) -> int:
@@ -304,7 +325,10 @@ def assert_can_add_branch(company, user=None) -> None:
 
     used = Branch.objects.filter(company=company).count()
     if used >= limit:
-        raise EntitlementError(f"ترخيصك يسمح بـ{limit} فرعًا، وعدد الفروع الحالي {used}. راجع المورّد لزيادة الحد.")
+        raise EntitlementError(
+            f"لا يمكن إضافة فرع: ترخيص هذا الجهاز يسمح بـ{limit} فرعًا، والمسجَّل الآن {used} فرعًا. "
+            "راجع المورّد لزيادة الحد."
+        )
 
 
 def assert_can_add_user(company, user=None) -> None:
@@ -324,7 +348,37 @@ def assert_can_add_user(company, user=None) -> None:
 
     used = User.objects.filter(company=company, is_active=True).count()
     if used >= limit:
-        raise EntitlementError(f"ترخيصك يسمح بـ{limit} مستخدمًا، والعدد الحالي {used}. راجع المورّد لزيادة الحد.")
+        raise EntitlementError(
+            f"لا يمكن إضافة مستخدم: ترخيص هذا الجهاز يسمح بـ{limit} مستخدمًا نشطًا، والنشط الآن {used}. "
+            "أوقف حسابًا لا تحتاجه أولًا، أو راجع المورّد لزيادة الحد."
+        )
+
+
+def assert_can_activate_user(company, user=None) -> None:
+    """يرفض إعادة تفعيل حساب موقوف متى كان عدد النشطين قد بلغ حد الترخيص.
+
+    المقعد في الترخيص حساب **نشط**، فإيقاف حساب ثم إنشاء آخر يمرّ (مقعد
+    واحد اشتغل ثم فُرغ)، لكن إعادة تفعيل الموقوف بعد ملء المقعد كانت تمرّ
+    بلا فحص: `perform_update` كان يحرس الإيقاف وحده. النتيجة: مسار بديل
+    لإنشاء «مستخدم زيادة» — أوقف واحدًا، أضف جديدًا، ثم أعِد تفعيل الأول.
+    الفحص هنا يقفل المسار بنفس رسالة حد الإنشاء.
+    """
+    if user is not None and getattr(user, "is_superuser", False):
+        return
+    if not enforcement_on():
+        return
+    license_obj = verified_license()
+    limit = user_limit(license_obj)
+    if limit <= 0:
+        return
+    from .models import User
+
+    used = User.objects.filter(company=company, is_active=True).count()
+    if used >= limit:
+        raise EntitlementError(
+            f"لا يمكن إعادة تفعيل هذا الحساب: ترخيص هذا الجهاز يسمح بـ{limit} مستخدمًا نشطًا، "
+            f"والنشط الآن {used}. أوقف حسابًا آخر أولًا، أو راجع المورّد لزيادة الحد."
+        )
 
 
 def summary_ar(license_obj: licensing.License) -> str:

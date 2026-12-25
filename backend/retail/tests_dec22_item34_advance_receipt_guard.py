@@ -22,6 +22,7 @@ from modules.tests import make_company
 from partners.services import create_customer_with_opening
 from retail.costing import receive_stock
 from retail.models import Product, SalesInvoice, SalesInvoiceLine
+from retail.models import CustomerAdvance
 from retail.services import create_customer_receipt, customer_outstanding, post_sales_invoice
 from treasury.models import TreasuryAccount
 
@@ -115,15 +116,25 @@ class AdvanceChequeReceiptGuardTests(TestCase):
         self.assertIn("دفعة مقدمة", receipt.warning_ar)
         self.assertIn("1000", receipt.warning_ar)
 
-        # الزائد 1,000 رصيد لصالح العميل: المستحق سالب بقدره، لا مستحق وهمي
-        # موجب — ويطابق رصيد 1100 نفسه (16,000 − 15,000 − 2,000 = −1,000).
+        # قرار ٢٥ ديسمبر: الزائد 1,000 يُرحَّل دفعة مقدمة مستندية على 2140
+        # (مدين 1100 / دائن 2140) لا رصيدًا سالبًا على حساب العملاء، فحساب
+        # العملاء يعبّر عن الذمم وحدها ويطابق الدفتر عند صفر.
+        # `customer_outstanding` مجموع حسابي (فواتير − تحصيل) فبيقرأ −1,000،
+        # لكن الدفتر بقى نضيف: 1100 صفر و2140 عليها الألف.
         outstanding = customer_outstanding(self.company, customer)
         self.assertEqual(outstanding, Decimal("-1000.00"))
         ledger = sum(
             (row.debit - row.credit for row in effective_journal_lines(self.company).filter(account__code="1100")),
             Decimal("0"),
         )
-        self.assertEqual(outstanding, ledger)
+        self.assertEqual(ledger, Decimal("0"))
+        advance = CustomerAdvance.objects.get(company=self.company, customer=customer, source_receipt=receipt)
+        self.assertEqual(advance.amount, Decimal("1000.00"))
+        advance_ledger = sum(
+            (row.debit - row.credit for row in effective_journal_lines(self.company).filter(account__code="2140")),
+            Decimal("0"),
+        )
+        self.assertEqual(advance_ledger, Decimal("-1000.00"))
 
     def test_receipt_within_the_remaining_amount_has_no_warning(self):
         customer = self._customer_with_advance("عميل ٣٤ ب")

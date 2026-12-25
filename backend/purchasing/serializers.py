@@ -283,6 +283,7 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "unit_name",
             "unit_factor",
             "unit_cost",
+            "discount_amount",
             "tax_rate",
             "tax_code",
             "tax_code_name",
@@ -339,6 +340,19 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
         error = line_tax_rate_error(attrs.get("tax_rate"))
         if error:
             raise serializers.ValidationError({"tax_rate": error})
+        # خصم البند: لا سالب ولا أكبر من قيمة البند — قيمة سالبة كانت
+        # تمرّ إلى compute_totals ثم إلى الطبقة والقيد.
+        discount = attrs.get("discount_amount", getattr(self.instance, "discount_amount", Decimal("0")))
+        if discount is not None and Decimal(str(discount)) < 0:
+            raise serializers.ValidationError({"discount_amount": "خصم البند لا يكون سالبًا."})
+        quantity = attrs.get("quantity", getattr(self.instance, "quantity", None))
+        unit_cost = attrs.get("unit_cost", getattr(self.instance, "unit_cost", None))
+        if discount and quantity is not None and unit_cost is not None:
+            gross = (Decimal(str(quantity)) * Decimal(str(unit_cost))).quantize(Decimal("0.01"))
+            if Decimal(str(discount)) > gross:
+                raise serializers.ValidationError(
+                    {"discount_amount": f"خصم البند ({discount}) أكبر من قيمة البند ({gross})."}
+                )
         # وحدة السطر ومعاملها من وحدات الصنف نفسها — لا رقم من الواجهة.
         if "unit" in attrs or self.instance is None:
             product = attrs.get("product", getattr(self.instance, "product", None))
@@ -354,9 +368,10 @@ def _line_duplicate_signature(line):
     """مفتاح تكرار بند فاتورة الشراء.
 
     المقارنة على: المنتج، والتشغيلة (للمنتج المتتبع بالتشغيلة فقط)، وسعر
-    الوحدة، ونسبة الضريبة. الكمية مستبعدة عمدًا: سطران متطابقان بكميتين
-    مختلفتين تكرار يُرفض. الوحدة والخصم ليسا حقلين على بند الفاتورة
-    (الوحدة صفة على المنتج)، فلا مقارنة عليهما.
+    الوحدة، ونسبة الضريبة، وخصم البند. الكمية مستبعدة عمدًا: سطران
+    متطابقان بكميتين مختلفتين تكرار يُرفض. الوحدة صفة على المنتج، فلا
+    مقارنة عليها. الخصم داخل المقارنة: سطران بنفس السعر وخصمين مختلفين
+    ليسا تكرارًا — جمعهما كان يمحو أحد الخصمين.
     """
     product = line.get("product")
     batch = ""
@@ -367,6 +382,7 @@ def _line_duplicate_signature(line):
         getattr(product, "pk", product),
         getattr(unit, "pk", unit),
         Decimal(str(line.get("unit_cost") or 0)),
+        Decimal(str(line.get("discount_amount") or 0)),
         Decimal(str(line.get("tax_rate") or 0)),
         batch,
     )
@@ -423,6 +439,8 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "subtotal",
             "discount_amount",
             "discount_amount_fc",
+            "payment_method",
+            "treasury_account",
             "tax_total",
             "total",
             "currency",
@@ -496,6 +514,32 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         if supplier_obj is not None and not supplier_obj.is_active:
             raise serializers.ValidationError(
                 {"supplier": f"المورّد {supplier_obj.name} موقوف — لا تُسجَّل له فاتورة شراء."}
+            )
+        # شراء نقدي: خزينة الدفع من شركة الفاتورة وفرعها، ولا تُغيّر على
+        # فاتورة صادرة من الترحيل (دفعتها قائمة عليها).
+        method = attrs.get("payment_method", getattr(self.instance, "payment_method", None))
+        treasury_obj = attrs.get("treasury_account", getattr(self.instance, "treasury_account", None))
+        if self.instance is not None and self.instance.status != PurchaseInvoice.Status.DRAFT:
+            changed = ("payment_method" in attrs and attrs["payment_method"] != self.instance.payment_method) or (
+                "treasury_account" in attrs and attrs["treasury_account"] != self.instance.treasury_account
+            )
+            if changed:
+                raise serializers.ValidationError(
+                    {"payment_method": "طريقة الدفع والخزينة على فاتورة صادرة من الترحيل لا تُعدَّل — اعكسها وأصدر غيرها."}
+                )
+        if method == PurchaseInvoice.PaymentMethod.CASH:
+            if treasury_obj is None:
+                raise serializers.ValidationError({"treasury_account": "الشراء النقدي يحتاج حساب خزينة يُدفع منه."})
+            if company is not None and treasury_obj.company_id != company.pk:
+                raise serializers.ValidationError({"treasury_account": "حساب الخزينة لا يتبع شركة الفاتورة."})
+            branch_obj = attrs.get("branch", getattr(self.instance, "branch", None))
+            if branch_obj is not None and treasury_obj.branch_id not in (None, branch_obj.pk):
+                raise serializers.ValidationError(
+                    {"treasury_account": "حساب الخزينة يتبع فرعًا آخر — اختر خزينة من فرع الفاتورة."}
+                )
+        elif treasury_obj is not None:
+            raise serializers.ValidationError(
+                {"treasury_account": "الفاتورة الآجلة لا تحمل خزينة دفع — اجعلها نقدية أو اترك الخزينة فارغة."}
             )
         # مخزن الاستلام (MH-007): من شركة الفاتورة وفرعها، ونشط. الحكم
         # النهائي عند الترحيل (post_purchase_invoice) حتى لا تمر مسودة

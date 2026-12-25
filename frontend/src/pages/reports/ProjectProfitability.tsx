@@ -11,6 +11,24 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { fmtDateArLong } from "../../datesAr";
 
+
+/**
+ * الحقل اللي مش موجود في رد الـAPI ما يظهرش `NaN` على الشاشة: النسبة تبقى «—».
+ * «—» تقول «مش موجود»؛ الصفر بيكذب لأنه بيقول «النسبة صفر».
+ */
+function pctOrDash(value: string | number | null | undefined): string {
+  if (value == null || value === "") return "—";
+  const n = Number(value);
+  if (!Number.isFinite(n)) return "—";
+  return `${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+}
+
+/** عدد صحيح أو «—» لو الحقل غاب — نفس قاعدة النسبة. */
+function countOrDash(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  return Number(value).toLocaleString("en-US");
+}
+
 interface ProjectProfitRow {
   project_id: number;
   project_name: string;
@@ -158,11 +176,11 @@ export function ProjectProfitabilityPage() {
               </div>
               <div className="kpi">
                 <span>هامش الربح</span>
-                <strong>{Number(report.total_margin_pct).toLocaleString("en-US")}%</strong>
+                <strong>{pctOrDash(report.total_margin_pct)}</strong>
               </div>
               <div className="kpi">
                 <span>مشاريع خاسرة</span>
-                <strong>{Number(report.loss_projects).toLocaleString("en-US")}</strong>
+                <strong>{countOrDash(report.loss_projects)}</strong>
               </div>
             </div>
 
@@ -177,23 +195,20 @@ export function ProjectProfitabilityPage() {
                     header: "المشروع",
                     emphasis: "name",
                     render: (row) => row.project_name,
+                    // «قيمة العقد» نزلت سطرًا ثانويًا تحت المشروع (سياق لا رقم
+                    // مقارنة): العمودان كانا يخرجان الجدول 51px عن الحاوية عند
+                    // 1024 ويقصّان رأس «المشروع».
                     secondary: (row) => row.client_name || undefined,
                   },
                   {
                     key: "status",
                     header: "الحالة",
-                    width: "8.5rem",
+                    width: "6.5rem",
                     render: (row) => (
                       <StatusBadge tone={statusTone(row.status)} dot>
                         {statusLabel(row.status)}
                       </StatusBadge>
                     ),
-                  },
-                  {
-                    key: "contract_value",
-                    header: "قيمة العقد",
-                    numeric: true,
-                    render: (row) => fmtMoney(row.contract_value),
                   },
                   { key: "revenue", header: "الإيراد", numeric: true, render: (row) => fmtMoney(row.revenue) },
                   {
@@ -212,17 +227,7 @@ export function ProjectProfitabilityPage() {
                     key: "margin_pct",
                     header: "الهامش %",
                     numeric: true,
-                    render: (row) =>
-                      `${Number(row.margin_pct).toLocaleString("en-US", {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}%`,
-                  },
-                  {
-                    key: "outstanding",
-                    header: "غير محصّل",
-                    numeric: true,
-                    render: (row) => fmtMoney(row.outstanding),
+                    render: (row) => pctOrDash(row.margin_pct),
                   },
                   {
                     key: "details",
@@ -253,6 +258,14 @@ export function ProjectProfitabilityPage() {
                       }}
                     >
                       <span>
+                        <span className="muted">قيمة العقد: </span>
+                        <strong className="num">{fmtMoney(row.contract_value)}</strong>
+                      </span>
+                      <span>
+                        <span className="muted">غير محصّل: </span>
+                        <strong className="num">{fmtMoney(row.outstanding)}</strong>
+                      </span>
+                      <span>
                         <span className="muted">التكلفة عند الإتمام: </span>
                         <strong className="num">{fmtMoney(row.estimate_at_completion)}</strong>
                       </span>
@@ -266,12 +279,10 @@ export function ProjectProfitabilityPage() {
                 footer={[
                   "الإجمالي",
                   null,
-                  fmtMoney(report.totals.contract_value),
                   fmtMoney(report.totals.revenue),
                   fmtMoney(report.totals.total_cost),
                   fmtMoney(report.totals.gross_profit),
-                  `${Number(report.total_margin_pct).toLocaleString("en-US")}%`,
-                  fmtMoney(report.totals.outstanding),
+                  pctOrDash(report.total_margin_pct),
                   null,
                 ]}
               />
@@ -307,10 +318,7 @@ export function ProjectProfitabilityPage() {
                 fmtMoney(row.revenue),
                 fmtMoney(row.total_cost),
                 fmtMoney(row.gross_profit),
-                Number(row.margin_pct).toLocaleString("en-US", {
-                  minimumFractionDigits: 2,
-                  maximumFractionDigits: 2,
-                }),
+                pctOrDash(row.margin_pct),
                 fmtMoney(row.outstanding),
                 fmtMoney(row.estimate_at_completion),
               ]),
@@ -322,7 +330,7 @@ export function ProjectProfitabilityPage() {
                 fmtMoney(report.totals.revenue),
                 fmtMoney(report.totals.total_cost),
                 fmtMoney(report.totals.gross_profit),
-                Number(report.total_margin_pct).toLocaleString("en-US"),
+                pctOrDash(report.total_margin_pct),
                 fmtMoney(report.totals.outstanding),
                 fmtMoney(report.totals.estimate_at_completion),
               ],

@@ -362,6 +362,25 @@ def vat_by_code(company: Company, period_start, period_end) -> dict:
     output_tax = Decimal(output["total_tax"]) - sales_ret["tax"]
     input_tax = purch_split["recoverable"] - purch_ret_split["recoverable"]
     input_nonrec = purch_split["non_recoverable"] - purch_ret_split["non_recoverable"]
+    # بند ٤٣: ضريبة الاستيراد سطر مدخلات مستقل بلا كود ضريبي (نسبتها على
+    # البيان الجمركي) — بلا هذا السطر لا تجمع تفصيلة الأكواد أرقام الإقرار.
+    import_vat = _import_vat_in_period(company, period_start, period_end)
+    if import_vat:
+        input_["rows"].append(
+            {
+                "tax_code_id": None,
+                "code": None,
+                "name": "ضريبة استيراد (بيانات جمركية)",
+                "category": None,
+                "rate": None,
+                "is_recoverable": True,
+                "base": "0.00",
+                "tax": str(_to_cents(import_vat)),
+                "invoices": 0,
+            }
+        )
+        input_["total_tax"] = str(_to_cents(Decimal(input_["total_tax"]) + import_vat))
+        input_tax = _to_cents(input_tax + import_vat)
     return {
         "output": {
             **output,
@@ -963,6 +982,30 @@ def vat_net_payable(output_tax, input_tax, opening_balance, adjustment=Decimal("
     )
 
 
+def _import_vat_in_period(company: Company, period_start, period_end) -> Decimal:
+    """ضريبة القيمة المضافة على الاستيراد داخل الفترة — مدين 2100 في قيود الجمارك.
+
+    البيان الجمركي يرحّل الضريبة مدين 2100 (مدخلات) / دائن 2120، ولا فاتورة
+    شراء تحملها. فكان الإقرار يقرأها «حركات أخرى» سالبة بدل سطر المدخلات:
+    مدخلات متوقعة 8,400 (7,700 استيراد + 700 محلي) كانت تُعرض 700 و«حركات
+    أخرى» −7,700. الصافي كان صحيحًا والقراءة خاطئة.
+    """
+    from django.db.models import Sum
+
+    from accounting.models import JournalLine
+    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+
+    totals = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        entry__entry_date__gte=period_start,
+        entry__entry_date__lte=period_end,
+        entry__source_type="foreigntrade_customs",
+        account=get_or_create_account(company, "2100"),
+    ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+    return _to_cents((totals["debit"] or Decimal("0")) - (totals["credit"] or Decimal("0")))
+
+
 def vat_preview(company: Company, period_start, period_end) -> dict:
     """أرقام إقرار عن فترة من الفواتير المرحّلة (ملخص ضريبة المبيعات).
 
@@ -976,6 +1019,10 @@ def vat_preview(company: Company, period_start, period_end) -> dict:
     summary = sales_tax(company, period_start, period_end)
     output = Decimal(str(summary["output"]["net_output_tax"]))
     input_tax = Decimal(str(summary["input"]["net_input_tax"]))
+    # بند ٤٣: ضريبة الاستيراد مدخلاتٌ مثل فاتورة الشراء — تُضاف لسطر المدخلات
+    # وتُستبعد من «حركات أخرى» بنفس المقدار (الصافي لا يتغير، القراءة تصح).
+    import_vat = _import_vat_in_period(company, period_start, period_end)
+    input_tax = _to_cents(input_tax + import_vat)
     opening = vat_opening_balance(company, period_start, period_end)
     # حركات 2100 التي لا تفسّرها الفواتير ولا قيود الإقرار (قيود يدوية:
     # تسويات ضريبية مشروعة) تدخل الإقرار صراحةً، وإلا بقيت في الحساب
@@ -997,6 +1044,7 @@ def vat_preview(company: Company, period_start, period_end) -> dict:
         "opening_balance": str(opening),
         "output_tax": str(_to_cents(output)),
         "input_tax": str(_to_cents(input_tax)),
+        "import_vat": str(_to_cents(import_vat)),
         "other_movements": str(other),
         "net_payable": str(net),
         # سطر التسوية: المستحق على الإقرارات السابقة (آخر الفترة) + صافي

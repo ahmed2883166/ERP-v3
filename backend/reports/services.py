@@ -2952,6 +2952,43 @@ def _medical_cheques_as_of(company, invoices, as_of_date, branch=None):
     return out
 
 
+def _medical_advance_allocations_as_of(invoices, as_of_date):
+    """تخصيصات سلف المرضى على فواتير الزيارة حتى تاريخ التقرير — {فاتورة: مبلغ}.
+
+    تخصيص السلفة قيده مدين 2145 / دائن 1100 (سداد ذمة الفاتورة من سلفة
+    مقبوضة سابقًا)، فهو كالتحصيل النقدي والشيك. وتاريخه `allocation_date`
+    لا تاريخ الفاتورة: تخصيص مارس لا يُخصم من أعمار فبراير. والقيد المعكوس
+    أو المخصَّص ثم المعكوس (`reversed`) لا يُحسب.
+    """
+    from accounting.services import entry_active_as_of
+    from medical.models import PatientAdvanceAllocation
+
+    invoice_ids = [inv.pk for inv in invoices]
+    if not invoice_ids:
+        return {}
+    rows = list(
+        PatientAdvanceAllocation.objects.filter(
+            invoice_id__in=invoice_ids,
+            reversed=False,
+            allocation_date__lte=as_of_date,
+        ).select_related("journal_entry")
+    )
+    if not rows:
+        return {}
+    flips = journal_reversal_flips([row.journal_entry_id for row in rows])
+    out = {}
+    for row in rows:
+        if not entry_active_as_of(
+            row.journal_entry_id,
+            flips,
+            as_of_date,
+            entry_status=row.journal_entry.status if row.journal_entry_id else None,
+        ):
+            continue
+        out[row.invoice_id] = out.get(row.invoice_id, Decimal("0")) + (row.amount or Decimal("0"))
+    return out
+
+
 def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     """أعمار ذمم المرضى وشركات التأمين — فاتورة الزيارة المرحّلة.
 
@@ -3003,6 +3040,11 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     # وتنفصل عن الدفتر بمئات الآلاف. تُحمَّل مرة واحدة وتُخصم من مستحق
     # الفاتورة بنفس منطق `medical._cheque_settled` لكن «حتى تاريخ».
     cheque_settled = _medical_cheques_as_of(company, invoices, as_of_date, branch)
+    # بند ١٥: تخصيص سلفة المريض على الفاتورة سدادٌ كذلك (مدين 2145 / دائن
+    # 1100). كان `patient_outstanding` يخصمه والأعمار لا تخصمه، فمقدمة
+    # 16,000 استُهلكت على فاتورة 16,000 ثم حصة 10,000 على أخرى أظهرت
+    # الأعمار 26,000 بدل 10,000 — أي ذمة مسدَّدة تُطالب مرتين.
+    advance_allocated = _medical_advance_allocations_as_of(invoices, as_of_date)
     paid = {"PATIENT": {}, "INSURANCE": {}}
     # بند ١٨٠: تحصيل فبراير لا يُخصم من أعمار يناير — بلا فلتر التاريخ كان
     # تقرير أي تاريخ سابق للتحصيل يقرأه مسدَّدًا (حصة يناير 10,000 حُصّلت
@@ -3064,6 +3106,7 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
             invoice.base_patient_share
             - paid["PATIENT"].get(invoice.pk, Decimal("0"))
             - cheque_settled.get(("PATIENT", invoice.pk), Decimal("0"))
+            - advance_allocated.get(invoice.pk, Decimal("0"))
         )
         insurance_due = (
             invoice.base_insurance_share

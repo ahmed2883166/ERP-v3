@@ -2802,6 +2802,11 @@ def post_sales_invoice(
                 created_by=created_by,
                 warehouse=warehouse,
                 location=location,
+                # بند ٤٤: تاريخ الحركة من تاريخ الفاتورة — بلا تمريره كانت
+                # حركة البيع وحدها بلا `movement_date` (بينما المرتجع
+                # والتسوية والافتتاحي يعبّئونه)، فتقارير المخزون حتى تاريخ
+                # تقرأ البيع بتاريخ لحظة الترحيل لا تاريخه فلا تراه في موضعه.
+                movement_date=invoice.invoice_date,
                 # تشغيلة محددة: الصرف من طبقاتها هي لا من أقدم طبقة FIFO.
                 batch=line.batch
                 if tracking == Product.TrackingMode.BATCH

@@ -158,7 +158,10 @@ def check_bank_reference(value: str | None) -> dict:
             "reason": "رقم حساب غير مكتمل (أقل من 6 أرقام)",
         }
     country = normalized[:2]
-    if country not in IBAN_LENGTHS:
+    from countries.services import iban_length
+
+    pack_length = iban_length(country)
+    if pack_length is None:
         return {
             "status": REFERENCE_INVALID,
             "value": normalized,
@@ -170,7 +173,7 @@ def check_bank_reference(value: str | None) -> dict:
             "value": normalized,
             "reason": "خانتا التحقق في الآيبان ليستا رقمين",
         }
-    expected = IBAN_LENGTHS[country]
+    expected = pack_length
     if len(normalized) != expected:
         return {
             "status": REFERENCE_INVALID,

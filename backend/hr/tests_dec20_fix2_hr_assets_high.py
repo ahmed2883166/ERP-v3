@@ -15,7 +15,6 @@ from accounting.closing import pre_close_check
 from audit.models import AuditLog
 from core.models import FiscalYear
 from core.services import create_fiscal_year
-from hr import tax_packs
 from hr.models import Employee, EmployeeInsuranceEvent, PayrollCycle, PayrollResult
 from hr.services import (
     assign_default_components,
@@ -116,6 +115,28 @@ class DatedInsuranceStateTests(HrTestBase):
         self.assertEqual(employee.insurance_wage, Decimal("10000.00"))
 
 
+def add_insurance_version(test, valid_from, valid_to, min_base, max_base):
+    """يضيف إصدار تأمينات مؤرخًا لحزمة مصر في القاعدة (ويُنظَّف بعد التست)."""
+    from decimal import Decimal
+
+    from countries.models import CountryPack, PackInsuranceVersion
+
+    pack = CountryPack.objects.get(version="EG-2026.1")
+    row = PackInsuranceVersion.objects.create(
+        pack=pack,
+        valid_from=valid_from,
+        valid_to=valid_to,
+        confirmed=True,
+        source="اختبار",
+        min_base=Decimal(str(min_base)),
+        max_base=Decimal(str(max_base)),
+        employee_rate=Decimal("11"),
+        employer_rate=Decimal("18.75"),
+    )
+    test.addCleanup(lambda: PackInsuranceVersion.objects.filter(pk=row.pk).delete())
+    return row
+
+
 class EgyptDatedInsurancePackTests(HrTestBase):
     """مصر-٥: إصدار مؤرخ أحدث يُقرأ، وcarried_forward بتأكيد مسجَّل."""
 
@@ -125,30 +146,23 @@ class EgyptDatedInsurancePackTests(HrTestBase):
             "insurance_version": "2026-01-01",
             "insurance": {"min_base": "2700", "max_base": "16700", "employee_rate": "11", "employer_rate": "18.75"},
         }
-        history = tax_packs.COUNTRY_PACKS["EG"]["insurance_history"]
-        original = list(history)
-        try:
-            history.append(
-                {
-                    "valid_from": "2027-01-01",
-                    "valid_to": "2027-12-31",
-                    "confirmed": True,
-                    "source": "اختبار",
-                    "min_base": "3000",
-                    "max_base": "18000",
-                    "employee_rate": "11",
-                    "employer_rate": "18.75",
-                }
-            )
-            config = insurance_config_for(self.company, employee, on_date=datetime.date(2027, 3, 1), stored=stored)
-            self.assertEqual(config["min_base"], "3000")
-            self.assertEqual(config["max_base"], "18000")
-            # إعداد يدوي بلا نسخة مخزّنة لا يُستبدل بالحزمة.
-            manual = {"insurance": dict(stored["insurance"])}
-            config = insurance_config_for(self.company, employee, on_date=datetime.date(2027, 3, 1), stored=manual)
-            self.assertEqual(config["min_base"], "2700")
-        finally:
-            history[:] = original
+        # الإصدار الأحدث يُضاف صفًّا في حزمة البلد في قاعدة البيانات —
+        # المحرك يقرأ الحزمة، لا قاموسًا في الذاكرة.
+        row = add_insurance_version(
+            self,
+            valid_from=datetime.date(2027, 1, 1),
+            valid_to=datetime.date(2027, 12, 31),
+            min_base="3000",
+            max_base="18000",
+        )
+        config = insurance_config_for(self.company, employee, on_date=datetime.date(2027, 3, 1), stored=stored)
+        self.assertEqual(config["min_base"], "3000")
+        self.assertEqual(config["max_base"], "18000")
+        # إعداد يدوي بلا نسخة مخزّنة لا يُستبدل بالحزمة.
+        manual = {"insurance": dict(stored["insurance"])}
+        config = insurance_config_for(self.company, employee, on_date=datetime.date(2027, 3, 1), stored=manual)
+        self.assertEqual(config["min_base"], "2700")
+        row.delete()
 
     def test_carried_forward_confirmation_is_explicit_and_audited(self):
         self._employee(code="F2-5B", basic="10000", insured=True, insurance_wage="10000")

@@ -76,7 +76,13 @@ def ensure_default_authority(company):
     authority = default_authority(company)
     if authority is not None:
         return authority
-    return InsuranceAuthority.objects.create(company=company, name=DEFAULT_AUTHORITY_NAME, is_default=True)
+    from countries.services import insurance_authority_name
+
+    return InsuranceAuthority.objects.create(
+        company=company,
+        name=insurance_authority_name(company.country) or DEFAULT_AUTHORITY_NAME,
+        is_default=True,
+    )
 
 
 def month_insurance_totals(company, period_start: date, period_end: date) -> dict:

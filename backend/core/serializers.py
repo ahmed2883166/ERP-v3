@@ -438,35 +438,55 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             )
 
     def _validate_frozen_base_settings(self, attrs):
-        """العملة الأساسية وبلد الشركة يتجمّدان بعد أول قيد مرحّل.
+        """العملة الأساسية وبلد الشركة يتجمّدان بعد بدء العمل بالشركة.
 
-        كل قيد مرحّل محفوظ بعملة الشركة وقت ترحيله؛ تغييرها بعد ذلك يعيد
-        تسمية دفاتر الشركة كلها بصمت: التقارير وإعادة التقييم تقرأ العملة
-        الجديدة، والفواتير القديمة تصير «أجنبية» بسعر 1 بلا سعر صرف مسجّل.
-        وتغيير البلد يبدّل جداول ضريبة/تأمين المرتبات. التغيير الصحيح بعد
-        وجود قيود هو معالجة محاسبية (عكس/إعادة ترحيل)، لا تعديل إعداد.
+        العملة: كل قيد مرحّل محفوظ بعملة الشركة وقت ترحيله؛ تغييرها بعد ذلك
+        يعيد تسمية دفاتر الشركة كلها بصمت — التقارير وإعادة التقييم تقرأ
+        العملة الجديدة، والفواتير القديمة تصير «أجنبية» بسعر 1 بلا سعر صرف
+        مسجّل. فالتجميد عند أول قيد مرحّل.
+
+        البلد: أشدّ — يُقفل بأول بيانات حقيقية (قيد، مستند، طرف، موظف،
+        مرتبات، إقفال)، لا بالقيود المرحّلة وحدها. الأرقام المرجعية
+        (أكواد الضريبة، نسب الخصم، التأمينات، الدليل) تُبذر من حزمة البلد
+        وقت الإعداد، فتبديله بعد أي بيانات يخلط قاعدتين في دفاتر واحدة.
         """
         instance = self.instance
         if instance is None or instance.pk is None:
             return
-        changed = []
+        if "country" in attrs and attrs["country"] != instance.country:
+            from .services import country_change_blocked_message, first_country_change_blocker
+
+            blocker = first_country_change_blocker(instance)
+            if blocker:
+                raise serializers.ValidationError({"country": country_change_blocked_message(blocker)})
+        currency_changed = False
         if "currency" in attrs:
             new_currency = attrs["currency"]
             if getattr(new_currency, "pk", None) != instance.currency_id:
-                changed.append("currency")
-        if "country" in attrs and attrs["country"] != instance.country:
-            changed.append("country")
-        if not changed:
+                currency_changed = True
+        if not currency_changed:
             return
         from accounting.models import JournalEntry
 
         if JournalEntry.objects.filter(company=instance, status=JournalEntry.Status.POSTED).exists():
             raise serializers.ValidationError(
-                {
-                    field: "لا يمكن تغييره بعد وجود قيود مرحّلة — يحتاج معالجة محاسبية لا تعديل إعداد."
-                    for field in changed
-                }
+                {"currency": "لا يمكن تغييره بعد وجود قيود مرحّلة — يحتاج معالجة محاسبية لا تعديل إعداد."}
             )
+
+    def update(self, instance, validated_data):
+        """حفظ تعديل الشركة، وتبديل البيانات المرجعية إن تغيّر البلد.
+
+        التغيير مسموح فقط لشركة بلا بيانات (الحارس في validate)، وعندها
+        تُبنى الأكواد والنسب والدليل من حزمة البلد الجديد بدل أن تبقى
+        بيانات البلد القديم بجواره.
+        """
+        old_country = instance.country
+        company = super().update(instance, validated_data)
+        if company.country != old_country:
+            from .services import refresh_country_reference_data
+
+            refresh_country_reference_data(company)
+        return company
 
     def _validate_self_approval(self, attrs):
         """«منع اعتماد المنشئ لمستنده»: يغيّره مدير الشركة لشركته، أو المشرف العام.

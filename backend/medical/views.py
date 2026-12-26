@@ -962,6 +962,8 @@ class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
         "retrieve": READ,
         "create": ("medical", "create"),
         "reverse": ("medical", "reverse"),
+        # تسوية باقة منتهية تُرحّل قيدًا (اعتراف إيراد أو رد نقدي).
+        "settle_expired": ("medical", "post"),
     }
 
     def get_queryset(self):

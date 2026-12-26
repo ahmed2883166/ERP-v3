@@ -2919,6 +2919,8 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         "reverse": either(("retail", "reverse"), ("partners", "reverse")),
         "reverse_allocation": either(("retail", "reverse"), ("partners", "reverse")),
         "reverse_refund": either(("retail", "reverse"), ("partners", "reverse")),
+        # عكس اعتراف بالإيراد على مقدمة: عكس قيد — صلاحية العكس.
+        "reverse_recognition": either(("retail", "reverse"), ("partners", "reverse")),
     }
 
     def get_queryset(self):

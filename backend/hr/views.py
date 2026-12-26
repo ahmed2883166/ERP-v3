@@ -2943,6 +2943,8 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "payslips": HR_PAYROLL_READ,
         "payslips_print": HR_PAYROLL_READ,
         "bank_file": HR_PAYROLL_READ,
+        # إلغاء خصم جزاء من الدورة يعدّل مرتبات الدورة قبل الصرف — كالاحتساب.
+        "dismiss_disciplinary": ("hr", "post"),
     }
 
     def _assert_company_wide_cycle(self, verb):

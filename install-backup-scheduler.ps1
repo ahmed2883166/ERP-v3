@@ -122,6 +122,13 @@ function Initialize-PackageEnvironment {
       بيئة، فلولا ENV_FILE كان erp-backend.exe يدوّر .env في مجلد البناء القديم
       بدل جذر الحزمة، وياخد نسخه في backend\backups بدل مجلد النسخ اللي البرنامج
       بيعرضه. شجرة التطوير مش محتاجة ده (settings بتقرا .env من جذر الريبو).
+
+      BACKUP_DIR مش بيتضبط هنا بقصد: مكانه مش مسار من مسارات الحزمة، ولو
+      ضبطناه على <جذر الحزمة>\backups (زي الأول) كان بيتغلب على قيمة .env
+      وبيحط النسخ جوه مجلد البرنامج — عكس قاعدة أحمد «إجباري»، ومجلد
+      البرنامج بيتبدل عند التحديث فالنسخ تضيع معاه. القيمة بتيجي من .env،
+      ولو مش موجودة الباك إند بيختار مجلدًا بره البرنامج بنفسه (ويقول
+      للمالك فين).
     #>
     param([string]$AppRoot, [string]$RunnerDirectory)
     $envRoot = $AppRoot
@@ -133,7 +140,6 @@ function Initialize-PackageEnvironment {
         [Environment]::SetEnvironmentVariable("ENV_FILE", $envFile, "Process")
     }
     foreach ($pair in @(
-        @{ Key = "BACKUP_DIR"; Path = "backups" },
         @{ Key = "ERP_MEDIA_ROOT"; Path = "media" },
         @{ Key = "ERP_STATIC_ROOT"; Path = "static" })) {
         $folder = Join-Path $envRoot $pair.Path

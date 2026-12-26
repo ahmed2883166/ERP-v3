@@ -134,6 +134,18 @@ function readScheduler(source: Loose | null): BackupSchedulerStatus | null {
         ? raw.last_restore_trial_ok
         : null,
     last_restore_trial_file: str(raw.last_restore_trial_file),
+    // حالة التجربة والمجلد الفعلي: كانت في الرد ولا تصل للشاشة، فما كانش
+    // فيه حاجة تقول إن التجربة وقفت أو إن النسخ اتنقلت بره مجلد البرنامج.
+    restore_trial_due: bool(raw.restore_trial_due),
+    restore_trial_age_days:
+      typeof raw.restore_trial_age_days === "number"
+        ? raw.restore_trial_age_days
+        : null,
+    restore_trial_message: str(raw.restore_trial_message),
+    backup_dir: str(raw.backup_dir),
+    backup_dir_configured: str(raw.backup_dir_configured),
+    backup_dir_moved: bool(raw.backup_dir_moved),
+    backup_dir_message: str(raw.backup_dir_message),
     overdue,
     failed_schedules: failed,
     last_run_at: lastRun,

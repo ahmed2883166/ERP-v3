@@ -558,6 +558,7 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
             invoice_number=data.get("invoice_number") or None,
             invoice_date=data.get("invoice_date"),
             amount=data["amount"],
+            tax_rate=data.get("tax_rate"),
             user=request.user,
         )
         return Response(

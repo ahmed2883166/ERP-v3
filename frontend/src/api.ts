@@ -1806,6 +1806,15 @@ export interface BackupSchedulerStatus {
   last_restore_trial_at?: string | null;
   last_restore_trial_ok?: boolean | null;
   last_restore_trial_file?: string;
+  /** تجربة الاستعادة مستحقة: ما اتعملتش، أو فشلت، أو قدمت عن ٣٠ يوم. */
+  restore_trial_due?: boolean;
+  restore_trial_age_days?: number | null;
+  restore_trial_message?: string;
+  /** مجلد النسخ الفعلي (قد يختلف عن المضبوط لو كان جوه مجلد البرنامج). */
+  backup_dir?: string;
+  backup_dir_configured?: string;
+  backup_dir_moved?: boolean;
+  backup_dir_message?: string;
   overdue: boolean;
   failed_schedules: number;
   last_run_at: string | null;
@@ -4425,6 +4434,8 @@ export const assetsApi = {
       body: {
         supplier: number;
         amount: number;
+        // نسبة الضريبة المئوية: المبلغ أعلاه إجمالي الفاتورة شاملها.
+        tax_rate?: number | null;
         invoice_date?: string;
         invoice_number?: string;
       },

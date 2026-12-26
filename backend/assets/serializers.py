@@ -1202,11 +1202,26 @@ class AssetTreasuryActionSerializer(CompanyScopedRelatedFieldsMixin, serializers
 
 
 class AssetAcquireInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """اقتناء بفاتورة مورّد: المورّد من شركة الطلب والمبلغ موجب."""
+    """اقتناء بفاتورة مورّد: المورّد من شركة الطلب والمبلغ موجب.
+
+    ``amount`` إجمالي الفاتورة شاملًا الضريبة، و``tax_rate`` نسبتها المئوية.
+    بلا ``tax_rate`` تبقى الفاتورة بلا ضريبة (السلوك القديم)، وبها تُفصل
+    الضريبة عن تكلفة الأصل: مدين الأصل بالصافي ومدين 2100 بالضريبة ودائن
+    المورّد بالإجمالي — وإلا رُسملت الضريبة في تكلفة الأصل وضاعت مدخلاتها
+    من الإقرار ومن 2100 (بند ٧ العالي، تقرير ٢٦ ديسمبر).
+    """
 
     company = serializers.PrimaryKeyRelatedField(read_only=True)
     supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all())
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    tax_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+        required=False,
+        allow_null=True,
+    )
     invoice_date = BlankableDateField()
     invoice_number = serializers.CharField(max_length=64, required=False, allow_blank=True, allow_null=True)
 

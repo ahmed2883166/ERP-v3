@@ -89,6 +89,7 @@ from .services import (
     reverse_patient_advance,
     reverse_patient_advance_allocation,
     reverse_patient_package,
+    settle_expired_patient_package,
     reverse_visit_invoice,
     reverse_visit_payment,
     settle_insurance_claim,
@@ -398,7 +399,8 @@ class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         "dispense_precheck": ("medical", "view"),
         "flagged_count": ("medical", "view"),
     }
-    company_field = "visit__company"
+    # الحقل المباشر لا الزيارة (نفس سبب LabOrderViewSet).
+    company_field = "company"
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -523,7 +525,10 @@ class LabOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         "record_result": ("medical", "edit"),
         "cancel": ("medical", "edit"),
     }
-    company_field = "visit__company"
+    # الحقل المباشر لا الزيارة: المستند يحمل شركته، والفلترة بالزيارة كانت
+    # عزلًا بالتبعية — صف تنفصل فيه الشركتان (تصحيح يدوي/استرجاع نسخة)
+    # يختفي من شركته ويظهر لشركة الزيارة.
+    company_field = "company"
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -994,6 +999,30 @@ class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
             ledger_account=data.get("ledger_account"),
         )
         return Response(PatientPackageSerializer(sale).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="settle-expired")
+    def settle_expired(self, request, pk=None):
+        """تسوية باقة انتهت صلاحيتها: اعتراف بالمتبقي إيرادًا أو رده نقدًا."""
+        treasury_account = None
+        treasury_id = request.data.get("treasury_account")
+        if treasury_id:
+            from treasury.models import TreasuryAccount
+
+            treasury_account = TreasuryAccount.objects.filter(company=self.get_company(), pk=treasury_id).first()
+            if treasury_account is None:
+                return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        sale = settle_expired_patient_package(
+            self.get_object().pk,
+            company=self.get_company(),
+            mode=request.data.get("mode") or "",
+            actor=request.user,
+            treasury_account=treasury_account,
+            settlement_date=request.data.get("settlement_date") or None,
+            notes=request.data.get("notes") or "",
+            confirm_negative_treasury=_flag(request.data.get("confirm_negative_treasury")),
+        )
+        return Response(self.get_serializer(sale).data)
 
     @_service_error
     @action(detail=True, methods=["post"])

@@ -870,7 +870,17 @@ def create_subcontractor_payment(
             raise ValueError("لا يمكن الدفع على شهادة غير معتمَدة.")
         if retention_held > 0 and (locked_certificate.retention_amount or Decimal("0")) > 0:
             raise ValueError("محجوز الشهادة احتُجز عند اعتمادها — ادفع الصافي فقط بلا محجوز إضافي.")
-        remaining = _money(locked_certificate.amount - certificate_paid_total(locked_certificate))
+        # سقف الشهادة = ذمة 2000 الدفترية التي أنشأها الاعتماد: الأعمال + الضريبة
+        # − الخصم من المنبع − المحجوز، ناقص ما سبق سداده. كان السقف
+        # `amount − certificate_paid_total` فيتجاهل الضريبة (فيمنع سداد ذمة
+        # قائمة ويترك رصيدًا عالقًا على 2000) والخصم من المنبع (فيسمح بدفع
+        # زائد صامت فوق الذمة). بلا ضريبة ولا خصم (شهادات قديمة) الرقم كما كان.
+        booked_liability = _money(
+            locked_certificate.amount
+            + (locked_certificate.tax_amount or Decimal("0"))
+            - (locked_certificate.withholding_amount or Decimal("0"))
+        )
+        remaining = _money(booked_liability - certificate_paid_total(locked_certificate))
         if certified > remaining:
             raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المتبقي من الشهادة ({remaining}).")
         counterpart = get_or_create_account(company, "2000")

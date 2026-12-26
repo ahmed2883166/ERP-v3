@@ -82,6 +82,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/accounting/journals",
   "/accounting/trial-balance",
   "/accounting/fiscal-years",
+  "/accounting/pre-close",
   "/accounting/opening-entry",
   "/currency",
   "/budgets",

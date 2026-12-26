@@ -1690,7 +1690,10 @@ export interface Invoice {
 }
 
 export interface AuditLogChange {
+  /** مفتاح الحقل في الموديل — للتمييز في القائمة. */
   field: string;
+  /** اسم الحقل بالعربي كما يظهر للقارئ. */
+  label?: string;
   old: string;
   new: string;
 }
@@ -1699,14 +1702,34 @@ export interface AuditLogEntry {
   id: number;
   user?: number | null;
   user_name?: string;
+  branch?: number | null;
+  branch_name?: string | null;
   action: string;
   action_label?: string;
   resource_type: string;
   resource_label?: string;
+  /** موديول الحدث (retail، purchasing…) واسمه العربي — للتصفية والعرض. */
+  module?: string;
+  module_label?: string;
   object_id?: number | null;
   label?: string;
+  /** جملة عربية واحدة تقول الحدث كاملًا (يبنيها الخادم). */
+  sentence?: string;
+  /** الحقول التي تغيّرت بعناوين عربية وقيم مفهومة — قديم ← جديد. */
+  changes?: AuditLogChange[];
+  /** انتقال الحالة إن وُجد، بأسماء عربية. */
+  status?: { from: string; to: string } | null;
+  /** بقية التفاصيل بعناوين عربية — لا مفاتيح إنجليزية. */
+  details_rows?: { label: string; value: string }[];
   details?: { changes?: AuditLogChange[]; [key: string]: unknown };
   created_at: string;
+}
+
+/** خيارات تصفية سجل التدقيق كما لها أحداث فعلًا في الشركة. */
+export interface AuditLogFilters {
+  modules: { value: string; label: string; resource_types: string[] }[];
+  resources: { value: string; label: string; module: string }[];
+  actions: { value: string; label: string; used: boolean }[];
 }
 
 /** حدث في سجل المستند (chatter): كل ما يعرضه السطر يصل جاهزًا من الـAPI. */

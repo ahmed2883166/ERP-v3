@@ -71,6 +71,7 @@ const SupplierAdvancesPage = lazy(() => import("./pages/SupplierAdvances"));
 const SupplierPaymentsPage = lazy(() => import("./pages/SupplierPayments"));
 const TransfersPage = lazy(() => import("./pages/Transfers"));
 const FiscalYearsPage = lazy(() => import("./pages/FiscalYears"));
+const PreClosePage = lazy(() => import("./pages/accounting/PreClose"));
 const AdjustmentsPage = lazy(() => import("./pages/Adjustments"));
 const ArAgingPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.ArAgingPage })));
 const BalanceSheetPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.BalanceSheetPage })));
@@ -1307,6 +1308,7 @@ export default function App() {
                   <Route path="/documents/:docType/:id" element={<SourceDocumentPage />} />
                   <Route path="/accounting/trial-balance" element={<TrialBalancePage />} />
                   <Route path="/accounting/fiscal-years" element={<FiscalYearsPage />} />
+                  <Route path="/accounting/pre-close" element={<PreClosePage />} />
                   <Route path="/accounting/opening-entry" element={<OpeningEntryPage />} />
                   <Route path="/currency" element={<CurrencyPage />} />
                   <Route path="/currency/new" element={<CurrencyPage />} />

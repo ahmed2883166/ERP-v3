@@ -11967,6 +11967,57 @@ def _cfi_opening_movements(company, date_from, date_to, branch=None):
     return movements
 
 
+def _cfi_noncash_equity_movements(company, date_from, date_to, branch=None):
+    """حركة الفترة في القيود التي تمس حقوق الملكية وبلا أي سطر نقدي.
+
+    مساهمة عينية (مخزون 10,000 مقابل رأس مال 3000) ليست تدفقًا نقديًا في
+    أي طرف، لكن تغير المخزون يدخل تسوية رأس المال العامل فتنزل التشغيلية
+    10,000 بلا مقابل نقدي، فيخرج فرق «غير مصنف» و`reconciles=false`
+    و`unclassified_accounts` فارغة (لا تقرأ حقوق الملكية). تُستبعد حركة
+    هذه القيود من التغير كما تُستبعد فروق إعادة التقييم والأرصدة
+    الافتتاحية، وتُعرض صراحة في `non_cash_movements`.
+    """
+    from accounting.services import effective_journal_lines
+
+    qs = effective_journal_lines(company).filter(
+        entry__entry_date__gte=date_from,
+        entry__entry_date__lte=date_to,
+    )
+    if branch is not None:
+        from accounting.services import branch_line_q
+
+        qs = qs.filter(branch_line_q(branch))
+    equity_entries = set(qs.filter(account__kind="equity").values_list("entry_id", flat=True))
+    if not equity_entries:
+        return {}
+    cash_entries = set(
+        qs.filter(entry_id__in=equity_entries, account__code__in=_cash_codes(company)).values_list(
+            "entry_id", flat=True
+        )
+    )
+    non_cash_entries = equity_entries - cash_entries
+    if not non_cash_entries:
+        return {}
+    movements = defaultdict(lambda: ZERO)
+    for row in qs.filter(entry_id__in=non_cash_entries).values("account__code", "account__kind", "debit", "credit"):
+        net = Decimal(row["debit"] or 0) - Decimal(row["credit"] or 0)
+        if row["account__kind"] in ("liability", "equity", "revenue"):
+            net = -net
+        movements[row["account__code"]] += net
+    return dict(movements)
+
+
+def _cfi_non_cash_rows(company, movements):
+    """أسطر حقوق الملكية التي حركتها غير نقدية (للعرض في `non_cash_movements`)."""
+    codes = [code for code, amount in movements.items() if amount != ZERO]
+    if not codes:
+        return []
+    names = dict(
+        ChartOfAccount.objects.filter(company=company, code__in=codes, kind="equity").values_list("code", "name_ar")
+    )
+    return [(code, names[code], movements[code]) for code in sorted(names)]
+
+
 def _cfi_unclassified_accounts(index, claimed, company):
     """حسابات لها رصيد ولم تدخل أي مجموعة ولا هي نقد — للتشخيص.
 
@@ -12197,6 +12248,9 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
     # تشغيلي وهمي (الطبية 2020: 13,080 من افتتاحيات غير نقدية). تُستبعد
     # من التغير كما تُستبعد فروق إعادة التقييم.
     opening_movements = _cfi_opening_movements(company, date_from, date_to, branch=branch)
+    # مساهمة عينية/سحب عيني مقابل حقوق ملكية: حركة غير نقدية لا تدفق،
+    # فتُستبعد من تغير رأس المال العامل (بند متوسط — موديول التقارير).
+    non_cash_equity = _cfi_noncash_equity_movements(company, date_from, date_to, branch=branch)
     working_capital = []
     working_capital_total = ZERO
     product_accounts = _product_account_codes(company)
@@ -12214,6 +12268,8 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         liability_change -= sum((fx_movements.get(code, ZERO) for code in liability_codes), ZERO)
         asset_change -= sum((opening_movements.get(code, ZERO) for code in asset_codes), ZERO)
         liability_change -= sum((opening_movements.get(code, ZERO) for code in liability_codes), ZERO)
+        asset_change -= sum((non_cash_equity.get(code, ZERO) for code in asset_codes), ZERO)
+        liability_change -= sum((non_cash_equity.get(code, ZERO) for code in liability_codes), ZERO)
         if key == "inventory":
             # تخفيض NRV أنقص المخزون بلا نقد: يُستبعد من التغير النقدي.
             asset_change += nrv_amount
@@ -12237,6 +12293,8 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         other_liability_change = _cfi_sum(closing_index, other_liabilities) - _cfi_sum(opening_index, other_liabilities)
         other_asset_change -= sum((fx_movements.get(code, ZERO) for code in other_assets), ZERO)
         other_liability_change -= sum((fx_movements.get(code, ZERO) for code in other_liabilities), ZERO)
+        other_asset_change -= sum((non_cash_equity.get(code, ZERO) for code in other_assets), ZERO)
+        other_liability_change -= sum((non_cash_equity.get(code, ZERO) for code in other_liabilities), ZERO)
         other_amount = (other_liability_change - other_asset_change).quantize(CENT, rounding=ROUND_HALF_UP)
         working_capital.append(
             {
@@ -12293,6 +12351,12 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         # بند ١٨: الحسابات ذات الرصيد التي لم تدخل أي مجموعة ولا هي نقد.
         # تُعرض صراحة («بنود تحتاج تصنيف») فلا يبقى الفرق رقمًا مجهولًا.
         "unclassified_accounts": _cfi_unclassified_accounts(closing_index, claimed, company),
+        # الحركات غير النقدية مقابل حقوق الملكية: تُعرض بندًا صريحًا (لا تدخل
+        # القائمة) فيعرف قارئ `reconciles` أن الفرق مصدره تصنيف لا نقدية.
+        "non_cash_movements": [
+            {"code": code, "account": account, "amount": _money(amount)}
+            for code, account, amount in _cfi_non_cash_rows(company, non_cash_equity)
+        ],
         "reconciles": unclassified == ZERO,
         "net_cash_flow": _money(total_net),
         "direct_net_cash_flow": _money(direct_net),

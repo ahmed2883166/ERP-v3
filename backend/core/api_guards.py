@@ -47,6 +47,51 @@ class CountryFeatureForbidden(APIException):
     default_code = "country_feature_forbidden"
 
 
+class ModuleInactive(APIException):
+    """طلب على شاشة موديولها غير مفعّل للشركة — 403 برسالة عربية."""
+
+    status_code = 403
+    default_detail = "هذه الشاشة تخص موديولًا غير مفعّل للشركة."
+    default_code = "module_inactive"
+
+
+def module_inactive_reason(module_code):
+    """رسالة رفض واحدة لتعطيل الموديول — مصدرها الوحيد هنا.
+
+    الرسالة تقول السبب الحقيقي (الموديول معطّل) لا «ليس لديك صلاحية»،
+    وإلا بحث المستخدم عن صلاحية لا تُصلح شيئًا.
+    """
+    from modules.models import Module
+
+    module = Module.objects.filter(code=module_code).first()
+    label = module.name_ar if module is not None else module_code
+    return f"وحدة «{label}» غير مفعّلة لهذه الشركة — فعّلها من شاشة الوحدات."
+
+
+def assert_screen_module_active(company, path=None, module_code=None):
+    """يرفض شاشة موديولها غير مفعّل للشركة (403).
+
+    الموديول المالك يُقرأ من مصدرين أحدهما معلن أصلًا في الشاشة:
+      * ``module_code`` — نشاط الشاشة (``required_activity``)، وأكواد
+        أنشطة النواة الخمسة تساوي أكواد موديولاتها (retail/logistics/…)،
+        فكل تقرير نشاط — قديم أو جديد — داخل الحارس بلا سطر جديد.
+      * مسار الشاشة — من بند قائمتها (``"module"`` في module_meta)،
+        فيُخفى البند ويُرفض من التعريف الواحد نفسه.
+    """
+    if company is None:
+        return
+    from .activity_scope import screen_module_for_path
+
+    module_code = module_code or screen_module_for_path(path)
+    if not module_code:
+        return
+    from permissions.services import module_is_active_for_permissions
+
+    if module_is_active_for_permissions(company, module_code):
+        return
+    raise ModuleInactive(module_inactive_reason(module_code))
+
+
 class ActivityBlocked(APIException):
     """طلب على شاشة نشاط غير مفعّل للشركة — 400 برسالة عربية."""
 

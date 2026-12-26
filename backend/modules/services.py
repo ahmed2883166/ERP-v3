@@ -4,7 +4,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from core import entitlements
-from core.activity_scope import visible_menus_for_company
+from core.activity_scope import menu_owning_module, visible_menus_for_company
 from core.country_features import (
     CountryFeatureError,
     assert_module_supports_country,
@@ -291,12 +291,19 @@ def get_company_menus(company, user=None):
     menus = []
     known_view_modules, allowed_view_modules = _view_modules_for_user(company, user)
     purchased = {code for code in (getattr(company, "activities", None) or []) if code}
-    for module in get_active_modules(company).order_by("is_core", "code"):
+    active_modules = list(get_active_modules(company).order_by("is_core", "code"))
+    active_codes = {module.code for module in active_modules}
+    for module in active_modules:
         if not _module_menus_visible(company, module, purchased):
             continue
         if module.code in known_view_modules and module.code not in allowed_view_modules:
             continue
         for menu in visible_menus_for_company(company, module.menus or []):
+            # بند شاشة يخص موديولًا آخر (تقرير النقل داخل «التقارير»):
+            # تعطيل ذلك الموديول يُخفيه من القائمة، والسيرفر يرفضه.
+            owning = menu_owning_module(menu)
+            if owning and owning not in active_codes:
+                continue
             menus.append(
                 {
                     "key": menu.get("key"),

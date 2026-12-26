@@ -73,12 +73,13 @@ def _permission_denied_message(module_code, action):
 
 
 def _module_inactive_message(module_code):
-    """رسالة 403 لسببها الحقيقي: الوحدة معطّلة للشركة لا الصلاحية."""
-    from modules.models import Module
+    """رسالة 403 لسببها الحقيقي: الوحدة معطّلة للشركة لا الصلاحية.
 
-    module = Module.objects.filter(code=module_code).first()
-    label = module.name_ar if module is not None else module_code
-    return f"وحدة «{label}» غير مفعّلة لهذه الشركة — فعّلها من شاشة الوحدات."
+    النص نفسه يخدم حراس الشاشات (``core.api_guards``) — نسخة واحدة.
+    """
+    from core.api_guards import module_inactive_reason
+
+    return module_inactive_reason(module_code)
 
 
 class ModulePermission(BasePermission):

@@ -8301,7 +8301,15 @@ def approve_bonus_run(run_id, actor=None, branch=None):
             )
             if amount <= 0:
                 raise ValidationError(f"مكافأة الموظف {employee.code} صفر؛ راجع القيمة أو الراتب.")
-            BonusLine.objects.create(run=run, employee=employee, amount=amount)
+            # لقطة الأساسي مع السطر: كشف «نسبة من الأساسي» يطبع الأساسي
+            # الذي ضُربت به النسبة، فزيادة الراتب بعد الاعتماد لا تغيّر ورقة
+            # وقّع عليها الموظف.
+            BonusLine.objects.create(
+                run=run,
+                employee=employee,
+                amount=amount,
+                basic_salary_snapshot=employee.basic_salary,
+            )
     if run.lines.filter(amount__lte=0).exists():
         raise ValidationError("يوجد سطر مكافأة بمبلغ غير موجب.")
     run.status = BonusRun.Status.APPROVED

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import csv
 import io
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from django.db.models import Q, Sum
 from django.utils import timezone
@@ -770,3 +770,81 @@ def component_application_workbook(application, part: str = "rows") -> io.BytesI
     wb.save(buf)
     buf.seek(0)
     return buf
+
+
+# --- كشف المكافآت للطباعة ----------------------------------------------------
+
+
+def bonus_run_sheet(run) -> dict:
+    """حزمة ورقة طباعة دورة مكافآت: صف لكل موظف + إجماليات.
+
+    الورقة أربعة أعمدة لدورة «مبلغ ثابت» (الكود · اسم الموظف · المستحق ·
+    التوقيع) وخمسة لدورة «نسبة من الأساسي» (الكود · اسم الموظف · الأساسي ·
+    المستحق · التوقيع) — لا عمود غيرهما: الورقة تُطبع ليوقّعها الموظف.
+
+    الأساسي يُقرأ من لقطة السطر (basic_salary_snapshot) التي تُكتب وقت
+    توليد السطور، فلا يتغيّر المطبوع بعد زيادة راتب. سطر قديم بلا لقطة (أو
+    سطر أُدخل يدويًا في دورة نسبة) يُشتق أساسه من المبلغ والنسبة ليبقى
+    «الأساسي × النسبة = المستحق» مطابقًا على الورقة، وبلا نسبة معروفة
+    يُطبع «—» لا صفر.
+    """
+    company = run.company
+    is_percent = run.calculation == run.Calculation.PERCENT_BASIC
+    percent = Decimal(str(run.value or 0))
+    lines = run.lines.select_related("employee").order_by("employee__code", "employee_id")
+    rows = []
+    total_amount = Decimal("0")
+    total_basic = Decimal("0")
+    for line in lines:
+        amount = Decimal(str(line.amount))
+        total_amount += amount
+        basic = None
+        if is_percent:
+            basic = line.basic_salary_snapshot
+            if basic is None and percent > 0:
+                basic = (amount * Decimal("100") / percent).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if basic is not None:
+                total_basic += Decimal(str(basic))
+        rows.append(
+            {
+                "code": line.employee.code,
+                "name": line.employee.full_name_ar,
+                "basic": fmt_money(basic) if basic is not None else "—",
+                "amount": fmt_money(amount),
+            }
+        )
+    return {
+        "company": {
+            "name": company.name,
+            "name_en": company.name_en,
+            "tax_number": company.tax_number,
+            "phone": company.phone,
+            "address": company.address,
+            "currency": company.currency.code,
+            "currency_symbol": company.currency.symbol or company.currency.code,
+        },
+        "run": {
+            "title": run.title,
+            "component_name": run.component.name_ar,
+            "scope_display": run.get_scope_display(),
+            "is_percent": is_percent,
+            # سطر طريقة الاحتساب على الورقة: دورة بلا قيمة وبسطور يدوية
+            # لا يُكتب عليها «مبلغ ثابت 0.00».
+            "method_label": (
+                f"نسبة {percent.normalize():f}٪ من الأساسي"
+                if is_percent
+                else (f"مبلغ ثابت {fmt_money(run.value)}" if percent > 0 else "بنود مُدخلة يدويًا")
+            ),
+            "status": run.status,
+            "status_display": run.get_status_display(),
+            "target_period_start": fmt_date(run.target_period_start),
+            "target_period_end": fmt_date(run.target_period_end),
+        },
+        "printed_at": timezone.localtime().strftime("%d/%m/%Y %H:%M"),
+        "rows": rows,
+        "totals": {
+            "count": len(rows),
+            "basic": fmt_money(total_basic),
+            "amount": fmt_money(total_amount),
+        },
+    }

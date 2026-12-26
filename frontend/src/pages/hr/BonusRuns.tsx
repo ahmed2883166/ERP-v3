@@ -3,6 +3,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
+  apiOpenHtml,
   apiPatch,
   apiPost,
   companyIdOf,
@@ -194,9 +195,18 @@ export default function BonusRunsPage() {
                       فك القفل
                     </Button>
                   )}{r.lines.length > 0 && (
-                    <Button variant="primary" size="sm" type="button" onClick={() => setSelectedRun(selectedRun === r.id ? null : r.id)}>
-                      {selectedRun === r.id ? "إخفاء" : "التفاصيل"}
-                    </Button>
+                    <>
+                      {/* ورقة يوقّعها الموظف: الكود · الاسم · المستحق · التوقيع —
+                          وزيادة الأساسي في دورة «نسبة من الأساسي». */}
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => {
+                          void apiOpenHtml(`/hr/bonus-runs/${r.id}/print/`).catch((err) =>
+                            setError(err instanceof Error ? err.message : "تعذّر فتح ورقة الطباعة"),
+                          );
+                        }}>طباعة</Button>{" "}
+                      <Button variant="primary" size="sm" type="button" onClick={() => setSelectedRun(selectedRun === r.id ? null : r.id)}>
+                        {selectedRun === r.id ? "إخفاء" : "التفاصيل"}
+                      </Button>
+                    </>
                   )}</>
                 ),
               },

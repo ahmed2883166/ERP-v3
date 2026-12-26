@@ -76,6 +76,7 @@ from .payslips import (
     bank_csv,
     bank_transfer_rows,
     bank_workbook,
+    bonus_run_sheet,
     payslips_payload,
     salary_increase_workbook,
 )
@@ -4261,6 +4262,7 @@ class BonusRunViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyScopedMixin, vi
         "approve": ("hr", "approve"),
         "release": ("hr", "edit"),
         "history": HR_READ,
+        "print_sheet": HR_PAYROLL_READ,
     }
 
     def get_serializer_context(self):
@@ -4337,6 +4339,18 @@ class BonusRunViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyScopedMixin, vi
                 )
             ).data
         )
+
+    @_service_error
+    @action(detail=True, methods=["get"], url_path="print")
+    def print_sheet(self, request, pk=None):
+        """كشف المكافآت للطباعة/الحفظ PDF — ورقة يوقّعها الموظف.
+
+        أربعة أعمدة لدورة «مبلغ ثابت» وخمسة لدورة «نسبة من الأساسي»، من
+        سطور الدورة نفسها بلا محرك ثانٍ: ما يُطبع هو ما يُصرف.
+        """
+        run = self.get_object()
+        html = render_to_string("hr/bonus_run_print.html", bonus_run_sheet(run), request=request)
+        return HttpResponse(html, content_type="text/html; charset=utf-8")
 
     @_service_error
     @action(detail=True, methods=["post"])

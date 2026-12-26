@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>كشف مكافآت — {{ run.title }}</title>
+<style>
+  @page { size: A4; margin: 10mm; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Cairo", "Noto Naskh Arabic", "Amiri", "Segoe UI", Tahoma, Arial, sans-serif;
+    color: #101828; background: #eef1f5; font-size: 12.5px; line-height: 1.5;
+  }
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    max-width: 190mm; margin: 10px auto; padding: 10px 14px; background: #fff;
+    border: 1px solid #d0d5dd; border-radius: 8px;
+  }
+  .toolbar h1 { font-size: 15px; margin: 0; font-weight: 700; }
+  .toolbar p { margin: 0; color: #667085; font-size: 11.5px; }
+  .toolbar button {
+    font: inherit; font-weight: 700; cursor: pointer; border: 0; border-radius: 6px;
+    background: #1f4e79; color: #fff; padding: 8px 18px;
+  }
+  .sheet {
+    width: 190mm; margin: 0 auto 16px; background: #fff; padding: 9mm 9mm 7mm;
+    border: 1px solid #d0d5dd;
+  }
+  /* جدول بدل flex: wkhtmltopdf (WebKit قديم) بيرسم flex العربي متراكبًا. */
+  .head { display: table; width: 100%; table-layout: fixed; border-collapse: separate;
+    border-spacing: 12px 0; margin-bottom: 6px; }
+  .head > div { display: table-cell; vertical-align: top; }
+  .head > div:first-child { width: 58%; word-wrap: break-word; overflow-wrap: anywhere; }
+  .head > div:last-child { width: 42%; text-align: left; }
+  .company-name { font-size: 17px; font-weight: 800; color: #1f4e79; }
+  .company-meta { color: #475467; font-size: 11px; margin-top: 3px; }
+  .doc-title { text-align: left; }
+  .doc-title .title { font-size: 16px; font-weight: 800; }
+  .doc-title .run { font-size: 11.5px; color: #344054; }
+  .doc-title .status { display: inline-block; margin-top: 4px; font-size: 10.5px;
+                       background: #ecfdf3; color: #067647; border: 1px solid #abefc6;
+                       border-radius: 20px; padding: 1px 10px; }
+  /* كل بند على سطر: wkhtmltopdf بيرسم خلايا RTL الجانبية متراكبة. */
+  .info-line { display: block; clear: both; margin: 8px 0 2px; font-size: 11.5px;
+    color: #344054; line-height: 1.7; }
+  .info-line span { display: inline-block; margin-inline-end: 14px; white-space: nowrap; }
+  .info-line span + span::before { content: "·"; color: #98a2b3; margin-inline-end: 14px; }
+  .info-line b { color: #101828; }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { border: 1px solid #d0d5dd; padding: 5px 7px; font-size: 11.5px; }
+  thead th { background: #f2f4f7; font-weight: 700; color: #344054; }
+  tbody td { height: 26px; }
+  td.num, th.num { text-align: left; font-variant-numeric: tabular-nums; direction: ltr; }
+  /* خانة التوقيع فاضية عمدًا: تُطبع ليوقّعها الموظف بخط اليد. */
+  td.sign { height: 26px; }
+  tfoot td { font-weight: 700; background: #f9fafb; }
+  /* اللون على الخلية لا على الصف: خلفية tfoot td تغطي خلفية tr فيختفي
+     نص الإجمالي الأبيض على رمادي فاتح. */
+  tfoot tr.total td { background: #1f4e79; color: #fff; }
+  tfoot tr.total .amount { direction: ltr; font-variant-numeric: tabular-nums; }
+  .empty { color: #98a2b3; font-size: 11px; }
+  .note { margin-top: 8px; font-size: 10.5px; color: #475467; border-right: 3px solid #f79009;
+          background: #fffaeb; padding: 6px 9px; border-radius: 4px; }
+  .foot { margin-top: 12px; border-top: 1px solid #e4e7ec; padding-top: 5px; font-size: 10px; color: #98a2b3;
+          display: flex; justify-content: space-between; }
+  @media print {
+    body { background: #fff; }
+    .toolbar { display: none; }
+    .sheet { width: auto; margin: 0; border: 0; padding: 0; }
+    thead { display: table-header-group; }
+    tr { page-break-inside: avoid; }
+    thead th, tfoot tr.total td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div>
+    <h1>كشف مكافآت «{{ run.title }}» — {{ totals.count }} موظف</h1>
+    <p>للحفظ PDF: من نافذة الطباعة اختر «حفظ كملف PDF».</p>
+  </div>
+  <button type="button" onclick="window.print()">طباعة / حفظ PDF</button>
+</div>
+
+<section class="sheet">
+  <div class="head">
+    <div>
+      <div class="company-name">{{ company.name }}</div>
+      <div class="company-meta">
+        {% if company.tax_number %}الرقم الضريبي: {{ company.tax_number }}{% endif %}
+        {% if company.phone %} · هاتف: {{ company.phone }}{% endif %}
+        {% if company.address %}<br>{{ company.address }}{% endif %}
+      </div>
+    </div>
+    <div class="doc-title">
+      <div class="title">كشف مكافآت</div>
+      <div class="run">{{ run.title }}</div>
+      {% if run.target_period_start %}
+      <div class="run">الفترة المستهدفة: {{ run.target_period_start }} — {{ run.target_period_end }}</div>
+      {% endif %}
+      <div class="status">{{ run.status_display }}</div>
+    </div>
+  </div>
+
+  <div class="info-line">
+    <span>البند: <b>{{ run.component_name }}</b></span>
+    <span>طريقة الاحتساب: <b>{{ run.method_label }}</b></span>
+    <span>النطاق: <b>{{ run.scope_display }}</b></span>
+    <span>عدد الموظفين: <b>{{ totals.count }}</b></span>
+  </div>
+
+  <table>
+    <thead>
+      {% if run.is_percent %}
+      <tr>
+        <th style="width:16%">الكود</th>
+        <th>اسم الموظف</th>
+        <th class="num" style="width:18%">الأساسي</th>
+        <th class="num" style="width:18%">المستحق</th>
+        <th style="width:24%">التوقيع</th>
+      </tr>
+      {% else %}
+      <tr>
+        <th style="width:18%">الكود</th>
+        <th>اسم الموظف</th>
+        <th class="num" style="width:22%">المستحق</th>
+        <th style="width:26%">التوقيع</th>
+      </tr>
+      {% endif %}
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      {% if run.is_percent %}
+      <tr>
+        <td>{{ row.code }}</td>
+        <td>{{ row.name }}</td>
+        <td class="num">{{ row.basic }}</td>
+        <td class="num">{{ row.amount }}</td>
+        <td class="sign"></td>
+      </tr>
+      {% else %}
+      <tr>
+        <td>{{ row.code }}</td>
+        <td>{{ row.name }}</td>
+        <td class="num">{{ row.amount }}</td>
+        <td class="sign"></td>
+      </tr>
+      {% endif %}
+      {% empty %}
+      <tr><td colspan="{% if run.is_percent %}5{% else %}4{% endif %}" class="empty">لا توجد سطور في هذه الدورة بعد.</td></tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      {% if run.is_percent %}
+      <tr class="total">
+        <td colspan="2">الإجمالي — {{ totals.count }} موظف</td>
+        <td class="num">{{ totals.basic }}</td>
+        <td class="num amount">{{ totals.amount }} {{ company.currency_symbol }}</td>
+        <td></td>
+      </tr>
+      {% else %}
+      <tr class="total">
+        <td colspan="2">الإجمالي — {{ totals.count }} موظف</td>
+        <td class="num amount">{{ totals.amount }} {{ company.currency_symbol }}</td>
+        <td></td>
+      </tr>
+      {% endif %}
+    </tfoot>
+  </table>
+
+  {% if run.status == "draft" %}
+  <div class="note">هذه الدورة ما زالت مسودة — المبالغ قابلة للتعديل، ولا تُصرف إلا بعد اعتمادها.</div>
+  {% endif %}
+
+  <div class="foot">
+    <span>{{ company.name }} — كشف مكافآت: {{ run.title }}</span>
+    <span>طُبعت في {{ printed_at }}</span>
+  </div>
+</section>
+
+</body>
+</html>

@@ -4687,7 +4687,53 @@ def claim_discounts_by_invoice(company, invoice_ids, *, as_of_date=None, branch=
     return out
 
 
-def _waybill_ledger_cost(waybill, amounts) -> Decimal:
+def _waybill_extras_entries(company, waybill_ids) -> dict:
+    """{waybill_pk: قيد دفع الإضافات} لعدة بوالص باستعلام واحد.
+
+    نفس اختيار ``_waybill_ledger_cost`` (آخر قيد مرحّل لكل بوليصة) لكن مرة
+    واحدة بدل استعلام لكل بوليصة — تقرير بمئات البوالص كان يستعلم لكل صف.
+    """
+    ids = [str(pk) for pk in waybill_ids if pk]
+    if not ids:
+        return {}
+    rows = JournalEntry.objects.filter(
+        company=company,
+        source_type="waybill_extras_payment",
+        source_id__in=ids,
+        status="POSTED",
+    ).order_by("id")
+    result = {}
+    for entry in rows:
+        try:
+            result[int(entry.source_id)] = entry
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
+def _entry_sums_by_prefix(entry_ids, prefixes) -> dict:
+    """{entry_id: صافي (مدين − دائن) على الحسابات ذات البادئة} لعدة قيود مرة واحدة.
+
+    نفس حساب ``_entry_amount`` بالحرف، لكن باستعلام واحد بدل استعلام بنود
+    لكل قيد.
+    """
+    from accounting.models import JournalLine
+
+    ids = [entry_id for entry_id in entry_ids if entry_id]
+    if not ids:
+        return {}
+    query = Q()
+    for prefix in prefixes:
+        query |= Q(account__code__startswith=prefix)
+    rows = (
+        JournalLine.objects.filter(query, entry_id__in=ids)
+        .values("entry_id")
+        .annotate(total=Sum(F("debit") - F("credit")))
+    )
+    return {row["entry_id"]: money(row["total"] or ZERO) for row in rows}
+
+
+def _waybill_ledger_cost(waybill, amounts, *, cost_sums=None, extras_entry=None) -> Decimal:
     """تكلفة البوليصة من قيودها: التسليم + الإضافات التي دفعناها − استرداد التسوية.
 
     البوالص القديمة (قبل نقل الاعتراف) تكلفتها في قيد إثبات التكلفة،
@@ -4697,19 +4743,11 @@ def _waybill_ledger_cost(waybill, amounts) -> Decimal:
     cost = ZERO
     for journal in (waybill.owner_journal, waybill.cost_recognition_journal):
         if journal is not None and journal_entry_is_effective(journal):
-            cost += _entry_amount(journal, ("5", "6"))
-    extras_entry = (
-        JournalEntry.objects.filter(
-            company=waybill.company,
-            source_type="waybill_extras_payment",
-            source_id=str(waybill.pk),
-            status="POSTED",
-        )
-        .order_by("-id")
-        .first()
-    )
+            cost += cost_sums.get(journal.pk, ZERO) if cost_sums is not None else _entry_amount(journal, ("5", "6"))
     if extras_entry is not None and journal_entry_is_effective(extras_entry):
-        cost += _entry_amount(extras_entry, ("5", "6"))
+        cost += (
+            cost_sums.get(extras_entry.pk, ZERO) if cost_sums is not None else _entry_amount(extras_entry, ("5", "6"))
+        )
     if waybill.settlement_id:
         # التسوية تدائن التكلفة بالاسترداد: البوالص القديمة قُيّدت بالإجمالي
         # فتُسترد كل إضافات المالك، والجديدة قُيّدت بالصافي فتُسترد فقط
@@ -4797,14 +4835,18 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
     «للمقارنة» مع الفرق بينهما، ولا يُجمع في إجمالي الربح المعتمد.
     """
     _assert_report_period(date_from, date_to)
-    waybills_qs = Waybill.objects.filter(company=company).select_related(
-        "shipper",
-        "owner",
-        "sales_invoice",
-        "sales_invoice__journal_entry",
-        "cost_recognition_journal",
-        "owner_journal",
-        "unbilled_revenue_journal",
+    waybills_qs = (
+        Waybill.objects.filter(company=company)
+        .select_related(
+            "shipper",
+            "owner",
+            "sales_invoice",
+            "sales_invoice__journal_entry",
+            "cost_recognition_journal",
+            "owner_journal",
+            "unbilled_revenue_journal",
+        )
+        .prefetch_related("extra_charges")
     )
     # بند ٢٣٠: مرجع التقرير نهاية فترته لا اليوم.
     as_of = date_to
@@ -4826,9 +4868,29 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         for row in (
             Waybill.objects.filter(company=company, sales_invoice_id__in=invoice_ids)
             .select_related("sales_invoice__journal_entry")
-            .prefetch_related("sales_invoice__returns__journal_entry")
+            .prefetch_related("sales_invoice__returns__journal_entry", "extra_charges")
         ):
             invoice_waybills.setdefault(row.sales_invoice_id, []).append(row)
+
+    # قراءات الدفتر المجمّعة مرة واحدة لكل البوالص (كانت استعلامات لكل صف):
+    # بنود قيود التكلفة (5/6) وقيود الإيراد (4)، وقيود دفع الإضافات.
+    all_waybills = list(waybills) + [row for group in invoice_waybills.values() for row in group]
+    extras_entries = _waybill_extras_entries(company, [wb.pk for wb in all_waybills])
+    entry_ids = set()
+    for wb in all_waybills:
+        entry_ids.update(
+            pk
+            for pk in (
+                wb.owner_journal_id,
+                wb.cost_recognition_journal_id,
+                wb.unbilled_revenue_journal_id,
+            )
+            if pk
+        )
+    entry_ids.update(entry.pk for entry in extras_entries.values())
+    # إيراد التسليم = سالب (مدين − دائن) على 4xxx، بنفس إشارة _waybill_delivery_revenue.
+    delivery_revenue = {pk: money(-total) for pk, total in _entry_sums_by_prefix(entry_ids, ("4",)).items()}
+    cost_sums = _entry_sums_by_prefix(entry_ids, ("5", "6"))
     invoice_revenue = {}
     returns_by_waybill = {}
     for invoice_id, group in invoice_waybills.items():
@@ -4864,7 +4926,16 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         # الحالي، فلا يتغيّر نصيب بوليصة من إيراد فاتورة قديمة بعد تعديل سعرها.
         # البوليصة الملغاة لا وزن لها ولا تستهلك نصيبًا (بند ١٩٢).
         live = [wb for wb in group if wb.status != Waybill.Status.CANCELLED]
-        weights = [_waybill_weight(wb, as_of=as_of)[0] for wb in live]
+        weights = [
+            _waybill_weight(
+                wb,
+                as_of=as_of,
+                ledger_revenue=delivery_revenue.get(wb.unbilled_revenue_journal_id, ZERO)
+                if wb.unbilled_revenue_journal_id
+                else ZERO,
+            )[0]
+            for wb in live
+        ]
         weight_total = sum(weights, ZERO)
         for waybill, weight in zip(live, weights):
             share = ZERO if weight_total == 0 else money(total * weight / weight_total)
@@ -4884,10 +4955,18 @@ def waybill_profit_report(company, *, branch=None, date_from=None, date_to=None)
         ledger_revenue = invoice_revenue.get(waybill.pk, ZERO)
         # التكلفة من قيود البوليصة كلها (التسليم/الإثبات + إضافات دفعناها
         # − استرداد التسوية)، لا من قيد إثبات التكلفة وحده.
-        ledger_cost = _waybill_ledger_cost(waybill, amounts)
+        ledger_cost = _waybill_ledger_cost(
+            waybill, amounts, cost_sums=cost_sums, extras_entry=extras_entries.get(waybill.pk)
+        )
         ledger_profit = money(ledger_revenue - ledger_cost)
         document_profit = money(amounts["profit_amount"])
-        weight_value, weight_source = _waybill_weight(waybill, as_of=as_of)
+        weight_value, weight_source = _waybill_weight(
+            waybill,
+            as_of=as_of,
+            ledger_revenue=delivery_revenue.get(waybill.unbilled_revenue_journal_id, ZERO)
+            if waybill.unbilled_revenue_journal_id
+            else ZERO,
+        )
         rows.append(
             {
                 "id": waybill.pk,

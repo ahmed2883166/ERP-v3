@@ -1681,6 +1681,12 @@ def pay_installment(installment, *, treasury_account, payment_date, amount=None,
     if plan.status == plan.Status.CANCELLED:
         raise ValueError("جدول الأقساط ملغى.")
     check(treasury_account, plan.company, "حساب الخزينة")
+    # خزينة فرع الجدول: جزء الأصل يمرّ بإيصال عميل فيه حارس فرع، لكن جزء
+    # الفائدة يُرحَّل بحركة خزينة مباشرة — فبلا هذا الحارس كان سداد فائدة
+    # قسط (أو أي سداد لا يمسّ الأصل) يضع النقد في خزينة فرع آخر ويقيّده في
+    # فرع الجدول. الحساب بلا فرع (قديم) يبقى مقبولًا كاتفاق بقية الشاشات.
+    if treasury_account.branch_id is not None and treasury_account.branch_id != plan.branch_id:
+        raise ValueError("حساب الخزينة في فرع آخر — سداد القسط يُقبض في خزينة فرع الجدول.")
     remaining = money(inst.remaining_amount)
     if remaining <= 0:
         raise ValueError("القسط مسدد بالفعل.")

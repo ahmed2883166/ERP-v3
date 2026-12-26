@@ -21,6 +21,7 @@ from cartrade.models import VehicleInstallmentPlan
 from cartrade.services import create_installment_plan, sell_vehicle
 from cartrade import tests_cartrade as cartrade_base
 from core.models import Branch
+from treasury.models import TreasuryAccount
 from modules.services import activate_module
 
 
@@ -90,6 +91,39 @@ class InstallmentScreenTests(TestCase):
         rows = {row["id"]: row for row in self.client.get("/api/cartrade/installments/").json()["results"]}
         self.assertEqual(rows[first.pk]["status"], "PAID")
         self.assertEqual(Decimal(rows[first.pk]["remaining_amount"]), Decimal("0"))
+
+    def test_pay_rejects_treasury_account_of_another_branch(self):
+        """سداد القسط يُقبض في خزينة فرع الجدول: خزينة فرع آخر تُرفض.
+
+        مسار الأصل يمرّ بإيصال عميل فيه حارس فرع، لكن الفائدة وحدها تُرحَّل
+        بحركة خزينة مباشرة بلا حارس، فسداد فائدة قسط من خزينة فرع آخر كان
+        يمرّ ويضع النقد في خزينة فرع غير فرع الجدول.
+        """
+        plan = self._plan(chassis="INST-SCR-7", finance_charge=Decimal("60000"), interest_method="FLAT")
+        first = plan.installments.order_by("sequence").first()
+        other_branch = Branch.objects.create(company=self.company, name="فرع الخزينة")
+        other_cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="صندوق فرع آخر",
+            kind=TreasuryAccount.Kind.CASH,
+            account=self.cash.account,
+            branch=other_branch,
+        )
+
+        res = self.client.post(
+            f"/api/cartrade/installments/{first.pk}/pay/",
+            {
+                "treasury_account": other_cash.pk,
+                "payment_date": "2026-02-05",
+                "amount": str(first.interest_amount),
+            },
+            format="json",
+        )
+
+        self.assertEqual(res.status_code, 400, res.content[:400])
+        first.refresh_from_db()
+        self.assertEqual(first.status, "PENDING")
+        self.assertEqual(first.paid_interest, Decimal("0"))
 
     def test_aging_report_is_routed(self):
         """تقرير أعمار الأقساط: الزخرفة كانت على `_as_of` فضاع المسار (404)."""

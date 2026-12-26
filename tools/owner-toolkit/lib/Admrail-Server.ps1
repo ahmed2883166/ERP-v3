@@ -460,18 +460,21 @@ function Get-ErpStatus {
         $probe = Invoke-HttpProbe -Url $status.Url -TimeoutSec 3
         $status.FrontendRunning = [bool]$probe.Ok
     }
-    if ($envValues.Contains("DATABASE_URL") -and $envValues["DATABASE_URL"]) {
+    # بيانات الاتصال من مصدر واحد: الاسم من DATABASE_URL، وكلمة السر تحترم
+    # تجاوز POSTGRES_PASSWORD/DB_PASSWORD — نفس ترتيب settings.py، فلا تقول
+    # الأداة «غير متصلة» والبرنامج شغال.
+    $connection = Get-EnvDatabaseConnection -AppRoot $appRoot
+    if ($connection.Name) {
         try {
-            $parts = Get-DatabaseUrlParts -Url $envValues["DATABASE_URL"]
-            $status.DatabaseName = $parts.Database
-            $check = Test-PgAppConnection -Database $parts.Database -User $parts.User -Password $parts.Password -HostName $parts.Host -Port $parts.Port
+            $status.DatabaseName = $connection.Name
+            $check = Test-PgAppConnection -Database $connection.Name -User $connection.User -Password $connection.Password -HostName $connection.HostName -Port $connection.Port
             $status.DatabaseOk = [bool]$check.Ok
             if ($check.Ok) { $status.ServerVersion = [string]$check.ServerVersion } else { $status.DatabaseError = $check.Error }
         } catch {
             $status.DatabaseError = $_.Exception.Message
         }
     } else {
-        $status.DatabaseError = "DATABASE_URL غير مضبوط في .env"
+        if ($connection.Error) { $status.DatabaseError = $connection.Error } else { $status.DatabaseError = "DATABASE_URL غير مضبوط في .env" }
     }
     return [pscustomobject]$status
 }

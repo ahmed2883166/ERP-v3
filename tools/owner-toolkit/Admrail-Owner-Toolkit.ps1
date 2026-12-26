@@ -40,6 +40,7 @@ if ($script:ToolkitLogPath) { Write-Host ("السجل: " + $script:ToolkitLogPat
 $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Common.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Postgres.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-ActiveDb.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Backup.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-BackupKeyNote.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-ClientKeys.ps1")
@@ -70,6 +71,9 @@ $script:Form = $null
 $script:StatusText = $null
 $script:UrlText = $null
 $script:DbGrid = $null
+$script:DbStack = $null
+$script:ActiveDbNameLabel = $null
+$script:ActiveDbCountsLabel = $null
 $script:RoleGrid = $null
 $script:BackupGrid = $null
 $script:DoctorGrid = $null
@@ -935,9 +939,27 @@ function Update-UiStatus {
         elseif ($status.BackendRunning) { $parts += "الخلفية تعمل فقط" }
         elseif ($status.FrontendRunning) { $parts += "الواجهة تعمل فقط" }
         else { $parts += "البرنامج متوقف" }
-        if ($status.DatabaseOk) { $parts += ("قاعدة " + $status.DatabaseName + " متصلة") }
+        # سطر واحد يقول القاعدة الشغالة بالاسم — من .env — وأعدادها،
+        # حتى يبان من نظرة واحدة إن البرنامج على قاعدة فاضية.
+        $snapshot = $null
+        try { $snapshot = Get-ActiveDatabaseSnapshot } catch { $snapshot = $null }
+        if ($snapshot) {
+            # القرار نفسه داخل Format-ActiveDatabaseStatusLine: نجاح الأعداد = متصلة
+            $parts += (Format-ActiveDatabaseStatusLine -Info $snapshot.Info -Contents $snapshot.Contents -Connected ([bool]$status.DatabaseOk))
+        } elseif ($status.DatabaseOk) { $parts += ("قاعدة " + $status.DatabaseName + " متصلة") }
         elseif ($status.EnvFile) { $parts += "قاعدة البيانات غير متصلة" }
         else { $parts += "لم يُنفّذ الإعداد الأول" }
+        if ($snapshot -and $script:ActiveDbNameLabel) {
+            $script:ActiveDbNameLabel.Text = Format-ActiveDatabaseLine -Info $snapshot.Info
+        }
+        if ($snapshot -and $script:ActiveDbCountsLabel) {
+            $countLine = Format-ActiveDatabaseContentsLine -Info $snapshot.Info -Contents $snapshot.Contents
+            $script:ActiveDbCountsLabel.Text = $countLine.Text
+            try { $script:ActiveDbCountsLabel.ForeColor = [System.Drawing.ColorTranslator]::FromHtml($countLine.Color) } catch { }
+        }
+        if ($snapshot -and $script:DbStack) {
+            try { Reflow-Stack -Key 'db' -StackHost $script:DbStack -Force } catch { }
+        }
         if (-not $status.FrontendBuilt) { $parts += "الواجهة غير مبنية" }
         try {
             $licenseState = Get-LicenseMode
@@ -1037,20 +1059,60 @@ function Invoke-Doctor {
     }
 }
 
+function Update-ActiveDbPanel {
+    <#
+      لوحة «القاعدة الشغالة الآن» في تبويب قاعدة البيانات: اسم القاعدة والبورت
+      والمستخدم من .env، وأعداد الشركات والمستخدمين من القاعدة نفسها.
+      -Refresh يتجاوز الحفظ المؤقت (بعد تبديل القاعدة أو الترحيل أو زر التحديث).
+    #>
+    param([switch]$Refresh)
+    if (-not $script:ActiveDbNameLabel -and -not $script:ActiveDbCountsLabel) { return }
+    $snapshot = Get-ActiveDatabaseSnapshot -Refresh:$Refresh
+    if ($script:ActiveDbNameLabel) {
+        $script:ActiveDbNameLabel.Text = Format-ActiveDatabaseLine -Info $snapshot.Info
+    }
+    if ($script:ActiveDbCountsLabel) {
+        $line = Format-ActiveDatabaseContentsLine -Info $snapshot.Info -Contents $snapshot.Contents
+        $script:ActiveDbCountsLabel.Text = $line.Text
+        try { $script:ActiveDbCountsLabel.ForeColor = [System.Drawing.ColorTranslator]::FromHtml($line.Color) } catch { }
+    }
+    # النص العربي الطويل يلتف ويتمدّد: إعادة الرصّ تحفظ العناصر تحت اللوحة في مكانها
+    if ($script:DbStack) {
+        try { Reflow-Stack -Key 'db' -StackHost $script:DbStack -Force } catch { }
+    }
+}
+
 function Update-DbGrid {
     if (-not $script:DbGrid) { Write-ToolkitLog "جدول القواعد غير جاهز — تخطي التحديث" "WARN"; return }
     Invoke-Ui {
         if (-not (Get-PgAdminFromUi)) { return }
         $active = Get-ActiveDatabaseName
         $list = Get-PgDatabaseList -ActiveDatabase $active
+        $endpoint = Get-PgEndpoint
         $script:DbGrid.Rows.Clear()
         foreach ($db in $list) {
             $flags = @()
-            if ($db.Active) { $flags += "قاعدة البرنامج الحالية" }
-            if ($db.IsErp) { $flags += "تحتوي جداول البرنامج" }
-            $null = $script:DbGrid.Rows.Add($db.Name, $db.Owner, $db.Size, ($flags -join " — "))
+            if ($db.Active) { $flags += "القاعدة الشغالة الآن" }
+            if ($db.IsErp) {
+                $flags += "جداول البرنامج"
+                # عدد الشركات في كل قاعدة فيها جداول البرنامج: يبان على الطول
+                # اللي فيها شغل المالك، حتى لو البرنامج فاتح على قاعدة فاضية.
+                $counts = Get-DatabaseTableCounts -Database $db.Name -User $script:PgAdminUser -Password $script:PgAdminPassword -HostName $endpoint.HostName -Port $endpoint.Port
+                if ($counts.Ok) { $flags += ("الشركات: " + $counts.Companies + " — المستخدمون: " + $counts.Users) }
+            }
+            $index = $script:DbGrid.Rows.Add($db.Name, $db.Owner, $db.Size, ($flags -join " — "))
+            if ($db.Active) {
+                # الصف الشغال عريض وأخضر: ما ينفعش يتلخبط مع قاعدة تانية في نفس السيرفر
+                $row = $script:DbGrid.Rows[$index]
+                foreach ($cell in $row.Cells) {
+                    $cell.Style.Font = New-Object System.Drawing.Font("Segoe UI", (Get-UiScale "FontSize"), [System.Drawing.FontStyle]::Bold)
+                    $cell.Style.ForeColor = [System.Drawing.Color]::FromArgb(26, 127, 55)
+                }
+            }
         }
-        Write-Ui ("عدد قواعد البيانات: " + $list.Count)
+        $line = "عدد قواعد البيانات: " + $list.Count
+        if ($active) { $line += " — الشغالة: " + $active }
+        Write-Ui $line
     }
 }
 
@@ -1118,6 +1180,9 @@ function Set-ActiveDatabase {
         Set-EnvValues -Path $envPath -Values ([ordered]@{ DATABASE_URL = $url; POSTGRES_DB = $Database })
         Write-Ui ("قاعدة البرنامج الحالية أصبحت: " + $Database)
         Write-Ui "أعد تشغيل البرنامج ليأخذ التغيير."
+        # اللوحة تاخد القاعدة الجديدة فورًا — وشريط الحالة يتحدّث في نهاية Invoke-Ui
+        Reset-ActiveDatabaseCache
+        Update-ActiveDbPanel -Refresh
         Show-UiInfo ("تم تحويل البرنامج إلى قاعدة: " + $Database + "`nأعد التشغيل من تبويب «الحالة والتشغيل».")
     }
 }
@@ -1860,9 +1925,19 @@ function Build-ToolkitWindowCore {
     # عمود واحد: كل عنصر تحت الذي قبله، والعرض من الحاوية — مستحيل أن يتراكب عنصران.
     $stackDb = New-StackPanel -Key 'db'
     $tabDb.Controls.Add($stackDb)
+    $script:DbStack = $stackDb
     Reset-Stack 'db'
 
-    Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-GroupHeader -Text "قواعد البيانات"))
+    # القاعدة الشغالة الآن: أول ما يقع عليه النظر في التبويب — لأن الشاشات
+    # الفاضية معناها غالبًا قاعدة غلط، مش بيانات ضاعت.
+    Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-GroupHeader -Text "القاعدة الشغالة الآن"))
+    $script:ActiveDbNameLabel = New-UiLabel -Text "القاعدة الشغالة: جارٍ القراءة من .env ..." -X 20 -Y 0 -W 900 -H 26 -Size 9 -Bold -Color "#1f3a5f" -Grow
+    Add-StackItem -Key 'db' -StackHost $stackDb -Control ($script:ActiveDbNameLabel)
+    $script:ActiveDbCountsLabel = New-UiLabel -Text "عدد الشركات والمستخدمين: جارٍ العدّ ..." -X 20 -Y 0 -W 900 -H 26 -Size 9 -Color "#555555" -Grow
+    Add-StackItem -Key 'db' -StackHost $stackDb -Control ($script:ActiveDbCountsLabel)
+    Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiButton -Text "تحديث القاعدة الشغالة" -X 660 -Y 0 -W 260 -H 36 -OnClick { Invoke-Ui { Update-ActiveDbPanel -Refresh; Write-Ui "حُدّثت حالة القاعدة الشغالة." } }))
+
+    Add-StackItem -Key 'db' -StackHost $stackDb -Gap (Get-UiScale "GroupGap") -Control ((New-GroupHeader -Text "قواعد البيانات"))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiLabel -Text "قواعد البيانات على هذا الجهاز (يتطلب كلمة سر postgres):" -X 20 -Y 12 -W 700 -H 24))
     $script:DbGrid = New-UiGrid -X 20 -Y 40 -W 900 -H 240 -Columns @("القاعدة", "المالك", "الحجم", "ملاحظات")
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ($script:DbGrid)
@@ -1930,6 +2005,9 @@ function Build-ToolkitWindowCore {
             $result = Invoke-ErpManage -Arguments @("migrate", "--noinput") -OnLine { param($line) Write-Ui $line }
             if ($result.ExitCode -ne 0) { throw "فشلت الترقية — البيانات كما هي، والنسخة محفوظة." }
             Write-Ui "تمت ترقية المخطط."
+            # بعد الترحيل تظهر جداول البرنامج: نعيد قراءة الأعداد بدل انتظار دقيقة
+            Reset-ActiveDatabaseCache
+            Update-ActiveDbPanel -Refresh
         }
     }))
     Add-StackItem -Key 'db' -StackHost $stackDb -Control ((New-UiButton -Text "استعادة نسخة إلى قاعدة جديدة" -X 660 -Y 424 -W 200 -H 36 -OnClick { Invoke-RestoreBackup }))
@@ -2321,6 +2399,7 @@ function Build-ToolkitWindowCore {
         # كل خطوة معزولة: خطأ في واحدة لا يمنع الباقي، ويُسجَّل بتتبّع كامل يحدد السطر.
         $steps = @(
             @{ Name = "الحالة"; Action = { Update-UiStatus } },
+            @{ Name = "القاعدة الشغالة"; Action = { Update-ActiveDbPanel } },
             @{ Name = "المتطلبات"; Action = { Update-PrereqText } },
             @{ Name = "تبويب التثبيت"; Action = { Update-InstallTabText } },
             @{ Name = "جدول النسخ"; Action = { Update-BackupGrid } },

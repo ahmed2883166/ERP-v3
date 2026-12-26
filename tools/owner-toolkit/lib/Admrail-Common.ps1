@@ -354,6 +354,87 @@ function New-DatabaseUrl {
     return "postgres://${u}:${p}@${HostName}:${Port}/${Database}"
 }
 
+function Get-EnvDatabaseConnection {
+    <#
+      بيانات اتصال قاعدة البرنامج الشغالة، مقروءة من .env — مصدر واحد للحقيقة
+      تستخدمه الأداة كلها (فحص الاتصال، شريط الحالة، تبويب قاعدة البيانات، التشخيص).
+
+      الترتيب نفس ترتيب backend/erp_v3/settings.py بالحرف:
+        * الاسم والخادم والبورت والمستخدم من DATABASE_URL (إلزامي في البرنامج).
+        * كلمة السر من POSTGRES_PASSWORD ثم DB_PASSWORD لو موجودة: تتجاوز
+          المكتوبة داخل الرابط، لأن محرفًا مثل @ أو : يقطع الرابط فيُقرأ جزء
+          من كلمة السر فقط، فيفشل الاتصال بخطأ مصادقة لا يشرح السبب. تجاهل
+          هذا التجاوز هو ما يجعل الأداة تقول «غير متصلة» والبرنامج شغال.
+        * بلا DATABASE_URL: DB_NAME ثم POSTGRES_DB، مع POSTGRES_HOST/PORT/USER.
+
+      لا ترمي استثناء: ملف ناقص أو رابط مكسور حالة تُوصف في Error.
+    #>
+    param([string]$AppRoot)
+    $envPath = Get-EnvFilePath -AppRoot $AppRoot
+    $connection = [pscustomobject]@{
+        EnvPath      = $envPath
+        EnvExists    = (Test-Path -LiteralPath $envPath -PathType Leaf)
+        Source       = ""
+        Name         = ""
+        HostName     = ""
+        Port         = 0
+        User         = ""
+        Password     = ""
+        PasswordFrom = ""
+        HasUrl       = $false
+        Error        = ""
+    }
+    if (-not $connection.EnvExists) {
+        $connection.Error = "ملف الإعداد .env غير موجود — لم يُنفّذ الإعداد الأول بعد."
+        return $connection
+    }
+    $values = Read-EnvFile -Path $envPath
+    $url = ""
+    if ($values.Contains("DATABASE_URL")) { $url = [string]$values["DATABASE_URL"] }
+    if (-not [string]::IsNullOrWhiteSpace($url)) {
+        try {
+            $parts = Get-DatabaseUrlParts -Url $url
+            $connection.Name = [string]$parts.Database
+            $connection.HostName = [string]$parts.Host
+            $connection.Port = [int]$parts.Port
+            $connection.User = [string]$parts.User
+            $connection.Password = [string]$parts.Password
+            $connection.PasswordFrom = "DATABASE_URL"
+            $connection.HasUrl = $true
+            $connection.Source = "DATABASE_URL"
+        } catch {
+            $connection.Error = ("تعذّر تحليل DATABASE_URL في .env: " + $_.Exception.Message)
+        }
+    }
+    # الرابط غائب أو مكسور: نقرأ الاسم من المفاتيح المفردة — والبرنامج نفسه
+    # يرفض التشغيل بلا DATABASE_URL، وهذا ما يقوله Error للمالك.
+    if (-not $connection.HasUrl) {
+        foreach ($key in @("DB_NAME", "POSTGRES_DB")) {
+            if ($values.Contains($key) -and -not [string]::IsNullOrWhiteSpace([string]$values[$key])) {
+                if (-not $connection.Name) { $connection.Name = [string]$values[$key] }
+                if (-not $connection.Source) { $connection.Source = $key }
+                break
+            }
+        }
+        if ($values.Contains("POSTGRES_HOST") -and $values["POSTGRES_HOST"]) { $connection.HostName = [string]$values["POSTGRES_HOST"] }
+        if ($values.Contains("POSTGRES_PORT") -and $values["POSTGRES_PORT"]) {
+            try { $connection.Port = [int]$values["POSTGRES_PORT"] } catch { $connection.Port = 5432 }
+        }
+        if ($values.Contains("POSTGRES_USER") -and $values["POSTGRES_USER"]) { $connection.User = [string]$values["POSTGRES_USER"] }
+        if (-not $connection.HostName) { $connection.HostName = "127.0.0.1" }
+        if ($connection.Port -le 0) { $connection.Port = 5432 }
+    }
+    # كلمة السر: نفس ترتيب settings.py — المتغير الصريح يتجاوز الرابط
+    foreach ($key in @("POSTGRES_PASSWORD", "DB_PASSWORD")) {
+        if ($values.Contains($key) -and -not [string]::IsNullOrWhiteSpace([string]$values[$key])) {
+            $connection.Password = [string]$values[$key]
+            $connection.PasswordFrom = $key
+            break
+        }
+    }
+    return $connection
+}
+
 # ----------------------------------------------------------------------------
 # أسرار
 # ----------------------------------------------------------------------------

@@ -81,11 +81,14 @@ function Get-ErpDoctorReport {
     # 5) اتصال قاعدة البيانات
     $dbOk = $false
     $dbName = ""
-    if (-not [string]::IsNullOrWhiteSpace($envValues["DATABASE_URL"])) {
+    # بيانات الاتصال من مصدر واحد (Get-EnvDatabaseConnection): كلمة السر تحترم
+    # تجاوز POSTGRES_PASSWORD/DB_PASSWORD مثل settings.py، فلا يفشل التشخيص
+    # على تثبيت سليم كلمة سره فيها @ أو :
+    $dbConnection = Get-EnvDatabaseConnection -AppRoot $appRoot
+    if ($dbConnection.Name) {
         try {
-            $parts = Get-DatabaseUrlParts -Url $envValues["DATABASE_URL"]
-            $dbName = $parts.Database
-            $check = Test-PgAppConnection -Database $parts.Database -User $parts.User -Password $parts.Password -HostName $parts.Host -Port $parts.Port
+            $dbName = $dbConnection.Name
+            $check = Test-PgAppConnection -Database $dbConnection.Name -User $dbConnection.User -Password $dbConnection.Password -HostName $dbConnection.HostName -Port $dbConnection.Port
             if ($check.Ok) {
                 $dbOk = $true
                 Add-Check "اتصال قاعدة البيانات" "OK" ("قاعدة " + $check.Database + " — PostgreSQL " + $check.ServerVersion + " — " + $check.Size + " — " + $check.Tables + " جدولًا")

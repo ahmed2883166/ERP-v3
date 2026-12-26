@@ -1,5 +1,7 @@
 """واجهات المشتريات (REST) — كل إجراءات الترحيل محمية بالأذونات."""
 
+from datetime import date
+
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from rest_framework import status, viewsets
@@ -263,8 +265,19 @@ class PurchaseInvoiceViewSet(
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
+        # تاريخ قيد العكس: كان الحقل يُقبل ويُتجاهل بصمت فيُؤرَّخ العكس
+        # بيوم التنفيذ، فتقارير «حتى تاريخ» التاريخية تحمل الاستهلاك كأنه
+        # لم يُعكس (بند منخفض — موديول المشتريات). يُقرأ ويُمرَّر للخدمة،
+        # والتاريخ غير الصالح يُرفض 400 بدل التجاهل.
+        raw_date = (request.data or {}).get("entry_date")
+        entry_date = None
+        if raw_date:
+            try:
+                entry_date = date.fromisoformat(str(raw_date))
+            except (TypeError, ValueError):
+                return Response({"detail": "تاريخ قيد العكس غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            reverse_purchase_invoice(self.get_object(), user=request.user)
+            reverse_purchase_invoice(self.get_object(), user=request.user, entry_date=entry_date)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)

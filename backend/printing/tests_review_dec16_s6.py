@@ -8,7 +8,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import SimpleTestCase, TestCase
+from django.test import TestCase
 
 from printing.documents import _einvoice_qr
 

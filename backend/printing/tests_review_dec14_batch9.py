@@ -3,7 +3,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import SimpleTestCase, TestCase
+from django.test import TestCase
 
 from printing.documents import _qr_for_sales_invoice
 

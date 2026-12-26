@@ -2278,6 +2278,25 @@ def _restore_loan_installments(results):
         loan.save(update_fields=("outstanding_balance", "status"))
 
 
+def _newer_posted_cycle(cycle):
+    """أحدث دورة مرحّلة/مصروفة بعد هذه الدورة — تكسر ترتيب الترحيل الزمني.
+
+    الترحيل يرفض دورة أقدم من آخر دورة مرحّلة. فلو انعكس ترحيل/صرف دورة
+    قديمة وهي محاطة بدورات أحدث، تبقى بلا سبيل للعودة: إعادة ترحيلها
+    تُرفض، فمرتباتها تخرج من الدفتر حتى تُعكس كل الأحدث بالترتيب.
+    """
+    return (
+        PayrollCycle.objects.filter(
+            company=cycle.company,
+            period_end__gt=cycle.period_end,
+            status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+        )
+        .exclude(pk=cycle.pk)
+        .order_by("period_end")
+        .first()
+    )
+
+
 @transaction.atomic
 def post_payroll_cycle(cycle_id, actor=None):
     """ترحيل استحقاق دورة المرتبات: قيد لكل فرع عبر post_journal."""
@@ -2306,16 +2325,7 @@ def post_payroll_cycle(cycle_id, actor=None):
         raise ValidationError("يوجد ترحيل حالي لهذه الدورة في أحد الفروع؛ لا يمكن الترحيل مرتين.")
     # الترحيل بالترتيب الزمني: دورة أقدم من آخر دورة مرحّلة كانت تُرحَّل بعدها
     # فتدخل استقطاعاتها بعد حساب تسوية سنوية، فتخرج السنة باستقطاع زائد.
-    newer_posted = (
-        PayrollCycle.objects.filter(
-            company=cycle.company,
-            period_end__gt=cycle.period_end,
-            status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
-        )
-        .exclude(pk=cycle.pk)
-        .order_by("period_end")
-        .first()
-    )
+    newer_posted = _newer_posted_cycle(cycle)
     if newer_posted is not None:
         raise ValidationError(
             f"فيه دورة أحدث مرحّلة ({newer_posted.period_start} — {newer_posted.period_end}). "
@@ -2798,6 +2808,15 @@ def reverse_payroll_payment(cycle_id, actor=None):
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.PAID:
         raise ValidationError("لا يوجد صرف منشور لعكسه في هذه الدورة.")
+    # عكس الصرف يرجّع الدورة «مرحّلة»، وإعادة صرفها تعتمد على ترحيلها.
+    # بعد دورات أحدث مرحّلة تُرفض إعادة ترحيلها، فالصرف يبقى معلّقًا.
+    newer = _newer_posted_cycle(cycle)
+    if newer is not None:
+        raise ValidationError(
+            f"فيه دورة أحدث مرحّلة ({newer.period_start} — {newer.period_end}). "
+            "اعكس الدورات الأحدث الأول بالترتيب (عكس الصرف ثم عكس الترحيل)، "
+            "وإلا تعذّرت إعادة صرف هذه الدورة."
+        )
     postings = list(cycle.postings.filter(is_current=True).select_related("branch").order_by("branch__name"))
     # فرع بصافي صفر لم تُسجَّل له حركة صرف عند الدفع، فلا عكس له.
     paying = [item for item in postings if item.payment_treasury_transaction_id]
@@ -2852,6 +2871,15 @@ def reverse_payroll_posting(cycle_id, actor=None, entry_date=None):
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.POSTED:
         raise ValidationError("لا يوجد ترحيل منشور لعكسه في هذه الدورة.")
+    # نفس حارس الترتيب: عكس ترحيل دورة قديمة وهي محاطة بدورات أحدث يخرج
+    # مرتباتها من الدفتر بلا طريق للعودة — إعادة ترحيلها تُرفض.
+    newer = _newer_posted_cycle(cycle)
+    if newer is not None:
+        raise ValidationError(
+            f"فيه دورة أحدث مرحّلة ({newer.period_start} — {newer.period_end}). "
+            "اعكس الدورات الأحدث الأول بالترتيب (عكس الصرف ثم عكس الترحيل)، "
+            "وإلا تعذّرت إعادة ترحيل هذه الدورة."
+        )
     # سداد الجهة (ضريبة 2110 / تأمينات 2210) لا يُعكس مع ترحيل الدورة:
     # عكس الترحيل بعد سداد جزئي يقلب الالتزام مدينًا ويُخرج الأستاذ عن
     # الواقع. يُعكس السداد أولًا ثم الترحيل.

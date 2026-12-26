@@ -35,13 +35,29 @@ def company_activities(company):
     codes = {code for code in (company.activities or []) if code}
     from modules.models import CompanyModule
 
-    codes |= set(
-        CompanyModule.objects.filter(
+    # موديول «حزمة» يُفعَّل بترخيص نشاط آخر (المشتريات مع الطبي/الاستيراد)
+    # لا يُحسب نشاطه نشاطًا للشركة: كان يفتح شاشات التجزئة لعميل طبي.
+    bundled_only = _bundle_only_module_codes()
+    codes |= {
+        activity_code
+        for module_code, activity_code in CompanyModule.objects.filter(
             company=company,
             is_active=True,
             module__activity__isnull=False,
-        ).values_list("module__activity__code", flat=True)
-    )
+        ).values_list("module__code", "module__activity__code")
+        if module_code not in bundled_only
+    }
+    return codes
+
+
+def _bundle_only_module_codes():
+    """موديولات تظهر في ``bundled_modules`` لموديول نشاط آخر."""
+    from modules.registry import REGISTRY_BY_CODE
+
+    codes = set()
+    for meta in REGISTRY_BY_CODE.values():
+        for code in (meta or {}).get("bundled_modules") or []:
+            codes.add(code)
     return codes
 
 

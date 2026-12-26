@@ -788,13 +788,16 @@ class ShipmentSupplierPayment(models.Model):
     # السطر يربطها بالشحنة **بلا قيد جديد** ويُنقص متبقيها. بلا الربط
     # كانت المقدمة تُقفل 2000 في الدفتر ويبقى متبقي الشحنة كاملًا،
     # فيُقبل سداد ثانٍ = سداد مزدوج فعلي (بند ١ حرج في تقرير الخارجي).
-    supplier_payment = models.OneToOneField(
+    # علاقة متعدد-إلى-واحد لا فردية: المقدمة الأكبر من الشحنة تُطبَّق
+    # جزئيًا هنا ويُطبَّق فائضها على شحنة تالية (بند ٢٦ ديسمبر العالي ١)،
+    # والقيد الفريد أدناه يمنع تطبيقين لنفس الدفعة على الشحنة نفسها.
+    supplier_payment = models.ForeignKey(
         "purchasing.SupplierPayment",
         on_delete=models.PROTECT,
         null=True,
         blank=True,
         verbose_name="دفعة المورّد المطبَّقة",
-        related_name="applied_shipment_settlement",
+        related_name="applied_shipment_settlements",
     )
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(
@@ -814,6 +817,10 @@ class ShipmentSupplierPayment(models.Model):
         constraints = [
             models.CheckConstraint(condition=Q(amount_fc__gt=0), name="ck_trade_supplier_payment_amount_positive"),
             models.CheckConstraint(condition=Q(rate__gt=0), name="ck_trade_supplier_payment_rate_positive"),
+            models.UniqueConstraint(
+                fields=["supplier_payment", "shipment"],
+                name="uq_trade_supplier_payment_per_shipment",
+            ),
         ]
 
     def __str__(self):

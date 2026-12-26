@@ -507,6 +507,10 @@ def receive_shipment(
             # أساس التكلفة المرحّلة بنصيب المستلم (ب42): بدونه أي تكلفة
             # متأخرة تُحسب على الشحنة كلها لا على ما دخل المخزن.
             _record_partial_baseline(shipment)
+            # مقدمة المورّد تُطبَّق على ذمة الحصة المستلمة فورًا (بند ٢٦ ديسمبر
+            # العالي ٢): الذمة تُثبت عند الاستلام الجزئي بقدر ما دخل المخزن،
+            # فبقاء المتبقي كاملًا هنا يُقبل سدادًا ثانيًا على نفس الحصة.
+            _apply_available_supplier_advances(shipment, company=shipment.company, actor=actor)
             _log(
                 actor,
                 shipment.company,
@@ -1527,23 +1531,35 @@ def _apply_available_supplier_advances(shipment: Shipment, *, company, actor=Non
 
     الربط هنا تلقائي بأقدم دفعة أولًا (FIFO) بلا قيد جديد — إسناد مستندي
     فقط. ما لا يدخل في المتبقي يُترك كما هو، ولا يُفشل الاستلام/السداد.
+
+    بندَا ٢٦ ديسمبر العاليان (١ و٢):
+    * الحرّاس هنا تسأل `shipment_has_receipt` لا `received_at`، فالاستلام
+      الجزئي يفتح ذمة بقدر الحصة المستلمة ويجب أن تُطبَّق عليها المقدمة في
+      وقته — لا بعد اكتمال الشحنة.
+    * المقدمة الأكبر من الذمة تُطبَّق جزئيًا بقدر المتبقي ويبقى الفائض مقدمة
+      (`allow_partial`)، بدل أن يُرفض التطبيق كله فيبقى المتبقي كاملًا.
+    * المقدمة المطبَّقة جزئيًا لا تُستبعد من المرشّحين: فائضها يُطبَّق على شحنة
+      تالية، والمتبقي منها يُحسب في `apply_supplier_payment_to_shipment`.
     """
     from purchasing.models import PaymentAllocation, SupplierPayment
 
-    if shipment.supplier_id is None or shipment.received_at is None:
+    if shipment.supplier_id is None or not shipment_has_receipt(shipment):
         return []
     if shipment_supplier_carrying(shipment)["remaining_fc"] <= 0:
         return []
-    already_applied = ShipmentSupplierPayment.objects.filter(supplier_payment__isnull=False).values(
-        "supplier_payment_id"
-    )
+    # ما استُهلك من كل دفعة على شحنات سابقة — الفائض وحده يظل مرشحًا.
+    consumed: dict = {}
+    for row in ShipmentSupplierPayment.objects.filter(supplier_payment__isnull=False).values(
+        "supplier_payment_id", "amount_base"
+    ):
+        key = row["supplier_payment_id"]
+        consumed[key] = consumed.get(key, Decimal("0")) + money(row["amount_base"] or 0)
     candidates = (
         SupplierPayment.objects.filter(
             company=company,
             supplier_id=shipment.supplier_id,
             status=SupplierPayment.Status.POSTED,
         )
-        .exclude(pk__in=already_applied)
         .exclude(pk__in=PaymentAllocation.objects.values("payment_id"))
         .order_by("payment_date", "id")
     )
@@ -1551,6 +1567,12 @@ def _apply_available_supplier_advances(shipment: Shipment, *, company, actor=Non
     for payment in candidates:
         if shipment.branch_id and payment.branch_id and payment.branch_id != shipment.branch_id:
             continue
+        paid_base = money(payment.settled_carrying or payment.settled_base or payment.amount)
+        if money(paid_base - consumed.get(payment.pk, Decimal("0"))) <= 0:
+            # الدفعة استُهلكت بالكامل على شحنات سابقة.
+            continue
+        if shipment_supplier_carrying(shipment)["remaining_fc"] <= 0:
+            break
         try:
             applied.append(
                 apply_supplier_payment_to_shipment(
@@ -1559,13 +1581,12 @@ def _apply_available_supplier_advances(shipment: Shipment, *, company, actor=Non
                     payment_id=payment.pk,
                     actor=actor,
                     notes=f"تطبيق تلقائي لمقدمة مورّد {payment.number or payment.pk} على الشحنة",
+                    allow_partial=True,
                 )
             )
         except (ValueError, DjangoValidationError):
-            # دفعة أكبر من المتبقي أو معكوسة القيد: تبقى غير مربوطة.
+            # قيد معكوس أو دفعة مخصَّصة على فواتير: تبقى غير مربوطة.
             continue
-        if shipment_supplier_carrying(shipment)["remaining_fc"] <= 0:
-            break
     return applied
 
 
@@ -1592,7 +1613,9 @@ def _link_cheque_shipment(payment, shipment) -> None:
     )
 
 
-def apply_supplier_payment_to_shipment(shipment_id, *, company, payment_id, actor=None, branch_scope=None, notes=""):
+def apply_supplier_payment_to_shipment(
+    shipment_id, *, company, payment_id, actor=None, branch_scope=None, notes="", allow_partial=False
+):
     """مقدمة/شيك مورّد صُرف على الحساب يُحتسب سدادًا لشحنة استيراد — بلا قيد جديد.
 
     السيناريو (بند ١ حرج في تقرير الخارجي 2026-12-22): شيك مقدمة 40,000
@@ -1606,6 +1629,12 @@ def apply_supplier_payment_to_shipment(shipment_id, *, company, payment_id, acto
     لا يُنشئ قيدًا: دفعة المورّد رحّلت قيدها (مدين 2000 / دائن الخزينة)،
     وهذا السطر إسناد مستندي فقط. ولذلك يُشترط أن تكون الدفعة على الحساب
     (بلا تخصيص فواتير) ومرحّلة وقيدها فعّال — وإلا فهي سداد فواتير لا مقدمة.
+
+    المقدمة قد تزيد على الذمة (بند ٢٦ ديسمبر العالي ١): مع `allow_partial`
+    (المسار التلقائي) تُطبَّق بقدر متبقي الشحنة ويبقى الفائض مقدمةً على حساب
+    المورّد، ويُطبَّق لاحقًا على شحنة تالية لأن ما استُهلك يُقرأ من مجموع
+    `amount_base` لا من وجود سطر واحد. الربط اليدوي (بلا `allow_partial`)
+    يبقى يرفض مقدارًا أكبر من الذمة برسالة صريحة للمستخدم.
     """
     from decimal import Decimal as _Decimal
 
@@ -1635,28 +1664,43 @@ def apply_supplier_payment_to_shipment(shipment_id, *, company, payment_id, acto
             raise ValueError("دفعة المورّد في فرع آخر — سداد الشحنة يُقيَّد على فرعها.")
         if PaymentAllocation.objects.filter(payment=payment).exists():
             raise ValueError("دفعة المورّد مخصَّصة على فواتير شراء — تخصيصها لشحنة استيراد يسدد الدين مرتين.")
-        if ShipmentSupplierPayment.objects.filter(supplier_payment=payment).exists():
+        if ShipmentSupplierPayment.objects.filter(supplier_payment=payment, shipment=shipment).exists():
             raise ValueError("دفعة المورّد مطبَّقة على شحنة بالفعل.")
         rate = _Decimal(str(shipment.exchange_rate or "1"))
         if rate <= 0:
             raise ValueError("سعر صرف الشحنة غير صحيح.")
         paid_base = money(payment.settled_carrying or payment.settled_base or payment.amount)
-        amount_fc = money(paid_base / rate)
+        # المتاح من الدفعة = مبلغها ناقص ما استُهلك منها على شحنات سابقة
+        # (تطبيق جزئي سابق) — لا وجود السطر من عدمه.
+        already_base = money(
+            sum(
+                (row.amount_base for row in ShipmentSupplierPayment.objects.filter(supplier_payment=payment)),
+                _Decimal("0"),
+            )
+        )
+        available_base = money(paid_base - already_base)
+        if available_base <= 0:
+            raise ValueError("دفعة المورّد مطبَّقة على شحنة بالفعل.")
+        amount_fc = money(available_base / rate)
         if amount_fc <= 0:
             raise ValueError("مبلغ دفعة المورّد صفر — لا شيء يُطبَّق.")
         carrying = shipment_supplier_carrying(shipment)
         if amount_fc > carrying["remaining_fc"]:
-            raise ValueError(
-                f"مبلغ المقدمة ({amount_fc}) أكبر من المتبقي على الشحنة ({carrying['remaining_fc']}) — "
-                "لا تُطبَّق مقدمة أكبر من الذمة."
-            )
+            if not allow_partial:
+                raise ValueError(
+                    f"مبلغ المقدمة ({amount_fc}) أكبر من المتبقي على الشحنة ({carrying['remaining_fc']}) — "
+                    "لا تُطبَّق مقدمة أكبر من الذمة."
+                )
+            # تطبيق جزئي: بقدر المتبقي على الشحنة، والفائض يبقى مقدمة.
+            amount_fc = money(carrying["remaining_fc"])
+            available_base = money(min(available_base, money(amount_fc * rate)))
         applied = ShipmentSupplierPayment.objects.create(
             shipment=shipment,
             amount_fc=amount_fc,
             rate=rate,
-            amount_base=paid_base,
-            carrying_settled=paid_base,
-            settled_base_original=paid_base,
+            amount_base=available_base,
+            carrying_settled=available_base,
+            settled_base_original=available_base,
             payment_date=payment.payment_date,
             treasury_account=payment.treasury_account,
             journal_entry=entry,
@@ -1672,7 +1716,7 @@ def apply_supplier_payment_to_shipment(shipment_id, *, company, payment_id, acto
             "foreigntrade_shipment",
             shipment,
             f"تطبيق مقدمة مورّد {payment.number or payment.pk} على شحنة {shipment.display_number}",
-            {"payment": payment.pk, "amount_fc": str(amount_fc), "amount_base": str(paid_base)},
+            {"payment": payment.pk, "amount_fc": str(amount_fc), "amount_base": str(available_base)},
         )
         return applied
 

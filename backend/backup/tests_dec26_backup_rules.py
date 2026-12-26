@@ -31,7 +31,7 @@ from unittest import mock
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
-from backup import services
+from backup import crypto, services
 
 
 class ClientBackupDirTests(SimpleTestCase):
@@ -207,3 +207,42 @@ class RestoreTrialStateTests(SimpleTestCase):
         old = services.restore_trial_alert(self.now, last=self._last(services.RESTORE_TRIAL_MAX_AGE_DAYS + 5))
         self.assertEqual(old["severity"], "warning")
         self.assertIsNone(services.restore_trial_alert(self.now, last=self._last(1)))
+
+
+class NewInstallTrialAlertTests(SimpleTestCase):
+    """تثبيت جديد لسه ما خدش ولا نسخة: «ما اتعملتش تجربة» معلومة، مش تنبيه.
+
+    كان التنبيه بيطلع من أول يوم على أي تثبيت جديد — ضجيج يعلّم المالك
+    يتجاهل التنبيه، فيضيع التنبيه الحقيقي بعد شهور من نسخ بلا تجربة.
+    """
+
+    def setUp(self):
+        self.now = timezone.now()
+
+    def test_no_alert_before_any_successful_backup(self):
+        with mock.patch.object(services, "_has_successful_backup_runs", return_value=False):
+            self.assertIsNone(services.restore_trial_alert(self.now, last={}))
+
+    def test_alert_once_backups_run_without_any_trial(self):
+        with mock.patch.object(services, "_has_successful_backup_runs", return_value=True):
+            alert = services.restore_trial_alert(self.now, last={})
+        self.assertEqual(alert["kind"], "backup_restore_trial_missing")
+        self.assertEqual(alert["severity"], "warning")
+        self.assertIn("تجربة استعادة", alert["detail"])
+
+
+class KeyCheckSideEffectTests(SimpleTestCase):
+    """فحص مكان المفتاح لا يعمل مجلدًا على القرص (دالة قراءة تبقى قراءة)."""
+
+    def test_key_check_lists_the_effective_folder_without_creating_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "backend").mkdir()
+            (root / "VERSION.txt").write_text("v1", encoding="utf-8")
+            configured = root / "backups"
+            with override_settings(BASE_DIR=root / "backend", BACKUP_DIR=str(configured)):
+                dirs = crypto.backup_dirs()
+                effective = services.backup_dir_target()[0]
+            self.assertIn(Path(effective).resolve(), dirs)
+            self.assertFalse(configured.exists(), "فحص المفتاح أنشأ مجلد النسخ المضبوط")
+            self.assertFalse(Path(effective).exists(), "فحص المفتاح أنشأ مجلد النسخ الفعلي")

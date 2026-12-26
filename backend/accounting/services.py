@@ -1626,6 +1626,7 @@ def post_journal(
     branch=None,
     reversal_of=None,
     allow_inactive=False,
+    allow_parent_account=False,
     as_draft=False,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
@@ -1730,6 +1731,11 @@ def post_journal(
     codes = sorted({raw["account"] for raw in lines if isinstance(raw.get("account"), str)})
     if codes:
         accounts_by_code = {acc.code: acc for acc in ChartOfAccount.objects.filter(company=company, code__in=codes)}
+    # الحسابات الأب (لها أبناء) في استعلام واحد: الفحص لكل سطر كان سيضيف
+    # استعلامًا لكل سطر، وقيود المستندات تمرّ من هنا بكثافة.
+    parent_account_ids = set(
+        ChartOfAccount.objects.filter(company=company, parent__isnull=False).values_list("parent_id", flat=True)
+    )
     cost_centers_by_pk = {}
     cost_center_ids = sorted(
         {
@@ -1809,6 +1815,21 @@ def post_journal(
         # فحساب أُوقف بعد ترحيل قيوده كان يمنع عكسها ويحجب إقفال سنتها.
         if isinstance(account, ChartOfAccount) and not account.is_active and not allow_inactive:
             raise ValueError(f"الحساب {account.code} معطّل — لا يُرحَّل عليه.")
+        # حساب له أبناء «حساب تجميع»: الترحيل عليه يخلط حركة الحساب بمجموع
+        # شجرته في الميزان والتقارير، ويترك التفصيل الذي أُنشئت الأبناء له
+        # فارغًا. المنع في نواة الترحيل يغطي كل المصادر (يدوي ومستندات)،
+        # ولا يمسّ قيدًا قديمًا مرحّلًا: العكس يمرّر reversal_of فيُستثنى،
+        # وإعادة إنتاج قيد قديم تبقى ممكنة.
+        if (
+            isinstance(account, ChartOfAccount)
+            and not allow_parent_account
+            and reversal_of is None
+            and account.pk in parent_account_ids
+        ):
+            raise ValueError(
+                f"الحساب {account.code} — {account.name_ar} حساب أب له حسابات فرعية؛ "
+                "رحّل على الحساب الفرعي المناسب."
+            )
         has_base = raw.get("debit") is not None or raw.get("credit") is not None
         has_fc = raw.get("debit_fc") is not None or raw.get("credit_fc") is not None
         debit = Decimal(str(raw.get("debit") or "0"))

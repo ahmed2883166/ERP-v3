@@ -1504,6 +1504,104 @@ textarea:focus {
   height: 100%;
   border-radius: 999px;
 }
+/* ---------- لوحة الاستحقاقات — «اللي جاي» ---------- */
+.dues-group {
+  margin-bottom: 1.1rem;
+}
+.dues-group:last-child {
+  margin-bottom: 0;
+}
+.dues-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.2rem 0 0.45rem;
+  font-size: 0.9rem;
+}
+.dues-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  align-self: center;
+}
+.dues-group-overdue .dues-dot {
+  background: var(--danger);
+}
+.dues-group-today .dues-dot {
+  background: var(--warning);
+}
+.dues-group-week .dues-dot {
+  background: var(--accent);
+}
+.dues-group-month .dues-dot {
+  background: var(--muted);
+}
+.dues-group-total {
+  margin-inline-start: auto;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dues-table {
+  margin-bottom: 0;
+}
+.dues-table tbody tr:hover {
+  background: var(--surface-hover);
+}
+.dues-doc-link {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  text-decoration: none;
+  color: inherit;
+  font-weight: 600;
+}
+.dues-doc-link:hover .dues-doc-title {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+.dues-doc-detail {
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-top: 0.15rem;
+}
+.dues-kind {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.dues-kind-out {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.dues-kind-in {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.dues-col-date {
+  width: 9.5rem;
+  white-space: nowrap;
+}
+.dues-days {
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+.dues-group-overdue .dues-days {
+  color: var(--danger);
+  font-weight: 600;
+}
+.dues-amount {
+  font-weight: 700;
+}
+.dues-more {
+  margin: 0.35rem 0 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
 /* التفاف الرسم البياني — تمرير أفقي على الشاشات الضيقة بدل تصغير التسميات. */
 .dash-chart-scroll {
   overflow-x: auto;

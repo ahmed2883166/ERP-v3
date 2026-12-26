@@ -16,6 +16,7 @@ import { Link } from "react-router-dom";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
 import { EmptyState } from "../components/EmptyState";
 import { Button } from "../components/Button";
+import { DuesBoardCard } from "../components/DuesBoard";
 
 /** رقم آمن من قيمة قد تكون نصًا (المبالغ من الـAPI نصوص). */
 function num(v: number | string | null | undefined): number {
@@ -630,6 +631,11 @@ export default function DashboardPage() {
               value={money(data.treasuryTotal)}
               sub="الخزينة والبنوك"
             />
+          </div>
+
+          {/* الاستحقاقات — اللي جاي خلال ٣٠ يوم */}
+          <div style={{ marginBottom: "1.5rem" }}>
+            <DuesBoardCard companyId={companyId} branch={branch} />
           </div>
 
           {/* الإيراد مقابل المصروفات — آخر 6 أشهر */}

@@ -126,7 +126,7 @@ def tax_due_periods(company, today=None):
             {
                 **p,
                 "status": status,
-                "label_ar": _period_label(p["period_key"], setting),
+                "label_ar": period_label(p["period_key"], setting.frequency),
                 "filed": False,
                 "period_start": str(p["period_start"]),
                 "period_end": str(p["period_end"]),
@@ -136,7 +136,7 @@ def tax_due_periods(company, today=None):
     return {"setting": setting, "periods": out}
 
 
-def _period_label(period_key: str, setting) -> str:
+def period_label(period_key: str, frequency: str = "monthly") -> str:
     """اسم عربي للفترة: «نوفمبر 2026» / «الربع 4 من 2026» / «2026»."""
     months = [
         "يناير",
@@ -152,10 +152,10 @@ def _period_label(period_key: str, setting) -> str:
         "نوفمبر",
         "ديسمبر",
     ]
-    if setting.frequency == "quarterly" and "-Q" in period_key:
+    if frequency == "quarterly" and "-Q" in period_key:
         year, quarter = period_key.split("-Q")
         return f"الربع {quarter} من {year}"
-    if setting.frequency == "annual" or "-" not in period_key:
+    if frequency == "annual" or "-" not in period_key:
         return period_key
     year, month = period_key.split("-")
     return f"{months[int(month) - 1]} {year}"

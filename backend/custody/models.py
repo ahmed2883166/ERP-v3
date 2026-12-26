@@ -139,11 +139,18 @@ class Custody(models.Model):
     @property
     def covered_amount(self) -> Decimal:
         """ما غطّته التسويات المرحّلة من العهدة (مصروفات مغطاة + مرتجع نقدي)."""
-        posted = self.settlements.filter(status=CustodySettlement.Status.POSTED)
-        covered = posted.aggregate(total=Sum("covered_expense"))["total"] or Decimal("0")
-        returned = posted.aggregate(total=Sum("returned_amount"))["total"] or Decimal("0")
-        shortage = posted.aggregate(total=Sum("shortage_amount"))["total"] or Decimal("0")
-        return covered + returned + shortage
+        # تجميعة واحدة لا ثلاث: كل استدعاء كان يضرب استعلامًا مستقلًا،
+        # ولوحة الاستحقاقات تقرأ المتبقي لكل عهدة مع كل فتح للرئيسية.
+        totals = self.settlements.filter(status=CustodySettlement.Status.POSTED).aggregate(
+            covered=Sum("covered_expense"),
+            returned=Sum("returned_amount"),
+            shortage=Sum("shortage_amount"),
+        )
+        return (
+            (totals["covered"] or Decimal("0"))
+            + (totals["returned"] or Decimal("0"))
+            + (totals["shortage"] or Decimal("0"))
+        )
 
     @property
     def remaining_balance(self) -> Decimal:

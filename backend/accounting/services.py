@@ -543,6 +543,7 @@ LEAVE_PROVISION_DEFAULT_CODES = {
 def seed_missing_chart_accounts(company: Company, existing_codes: set[str]):
     """Add only missing template accounts, without changing accounting settings."""
     from .statement_class import derive_statement_class as _derive
+    from countries.services import chart_for_seed
 
     to_create = [
         ChartOfAccount(
@@ -559,7 +560,7 @@ def seed_missing_chart_accounts(company: Company, existing_codes: set[str]):
             # القائمة (0026) ونفس الدالة، فلا يختلف حساب جديد عن قديم.
             statement_class=_derive(kind, [name], [code])[0],
         )
-        for code, name, kind in DEFAULT_CHART
+        for code, name, kind in chart_for_seed(company.country)
         if code not in existing_codes
     ]
     ChartOfAccount.objects.bulk_create(to_create)

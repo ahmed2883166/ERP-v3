@@ -185,7 +185,9 @@ def _einvoice_qr(invoice) -> tuple[str, str]:
     - التسمية تتبع جهة البلد: ETA لمصر وZATCA للسعودية، لا اسم جهة واحدة.
     """
     company = invoice.company
-    entry = EINVOICE_AUTHORITY_LABELS.get((company.country or "").upper())
+    from countries.services import einvoice_authority
+
+    entry = einvoice_authority((company.country or "").upper())
     if entry is None:
         return "", ""
     authority, note = entry

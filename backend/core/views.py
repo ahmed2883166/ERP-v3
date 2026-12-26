@@ -316,6 +316,22 @@ class SetupView(APIView):
 
     permission_classes = [AllowAny]
 
+    def get(self, request):  # noqa: ARG002
+        """خيارات معالج الإعداد: البلدان المتاحة والعملات.
+
+        المعالج يعمل قبل تسجيل الدخول، فلا يستطيع قراءة `/api/countries/options/`
+        (تحتاج صلاحية). القائمة هنا بيانات مرجعية فقط: بلد له حزمة قواعد،
+        واسم عملة — بلا أي بيانات شركة.
+        """
+        from countries.services import selectable_country_options
+
+        return Response(
+            {
+                "countries": selectable_country_options(),
+                "currencies": list(Currency.objects.values("code", "name_ar", "symbol")),
+            }
+        )
+
     @transaction.atomic
     def post(self, request):
         # حد معدل لكل IP: الإعداد الأولي عملية نادرة، والمحاولات
@@ -650,6 +666,8 @@ class CompanyViewSet(viewsets.ModelViewSet):
     # عملة وهمية بصمت.
     STANDARD_CURRENCIES = ("EGP", "USD", "SAR", "AED", "KWD", "EUR")
     # طول الرقم الضريبي الرسمي: مصر 9 أرقام، السعودية 15 رقمًا (ضريبة القيمة المضافة).
+    # الأطوال انتقلت إلى حزمة البلد (countries.services.tax_number_length)، وهذا
+    # الجدول بقي **جسرًا مؤقتًا** لبلد بلا حزمة بعد (السعودية حتى مرحلتها).
     TAX_NUMBER_LENGTHS = {"EG": 9, "SA": 15}
 
     def _validate_company_setup(self, data):
@@ -671,9 +689,11 @@ class CompanyViewSet(viewsets.ModelViewSet):
         else:
             cleaned["name"] = name
 
+        from countries.services import is_selectable_country
+
         country = str(data.get("country") or Company.Country.EGYPT).strip().upper()
-        if country not in self.TAX_NUMBER_LENGTHS:
-            errors["country"] = "بلد غير مدعوم — مصر أو السعودية فقط."
+        if not is_selectable_country(country):
+            errors["country"] = "بلد غير مدعوم — اختر بلدًا له حزمة ضرائب ومرتبات."
         else:
             cleaned["country"] = country
 
@@ -687,7 +707,9 @@ class CompanyViewSet(viewsets.ModelViewSet):
         tax_number = str(data.get("tax_number") or "").strip()
         if tax_number:
             digits = tax_number.replace("-", "").replace(" ", "")
-            expected = self.TAX_NUMBER_LENGTHS.get(cleaned.get("country") or country)
+            from countries.services import tax_number_length
+
+            expected = tax_number_length(cleaned.get("country") or country)
             if not digits.isdigit():
                 errors["tax_number"] = "الرقم الضريبي أرقام فقط."
             elif expected is not None and len(digits) != expected:

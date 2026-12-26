@@ -12,7 +12,6 @@ from decimal import Decimal
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
-from hr import tax_packs
 from hr.models import EmployeeLoan
 from hr.services import disburse_loan, insurance_pack_status
 from hr.tests import HrTestBase
@@ -133,14 +132,34 @@ class InsurancePackStalenessTests(TestCase):
         self.assertEqual(resp.data["insurance_pack_warning"], "")
 
     def test_updated_legal_pack_raises_a_warning(self):
+        """إصدار قانوني أحدث في حزمة البلد = تنبيه صريح لشركة قائمة.
+
+        الحزمة صارت صفوفًا في قاعدة البيانات، فالإصدار الجديد يُضاف صفًّا
+        مؤرَّخًا (كما يحدث فعلًا عند تغيّر أرقام التأمينات)، لا بتعديل قاموس
+        في الذاكرة — التعديل في الذاكرة لم يعد يصل إلى المحرك.
+        """
+        from decimal import Decimal
+
+        from countries.models import CountryPack, PackInsuranceVersion
+        from countries.services import insurance_pack_version, pack_insurance_config
+
         rule_set = self._rule_set()
-        pack = tax_packs.COUNTRY_PACKS["EG"]
-        old_version = pack["insurance_version"]
-        old_max = pack["insurance"]["max_base"]
-        pack["insurance_version"] = "2027-01-01"
-        pack["insurance"]["max_base"] = "20000"
-        self.addCleanup(lambda: pack.update(insurance_version=old_version))
-        self.addCleanup(lambda: pack["insurance"].update(max_base=old_max))
+        pack = CountryPack.objects.get(version="EG-2026.1")
+        row = PackInsuranceVersion.objects.create(
+            pack=pack,
+            valid_from=datetime.date(2027, 1, 1),
+            valid_to=datetime.date(2027, 12, 31),
+            confirmed=True,
+            source="اختبار — إصدار قانوني أحدث",
+            min_base=Decimal("2700"),
+            max_base=Decimal("20000"),
+            employee_rate=Decimal("11"),
+            employer_rate=Decimal("18.75"),
+        )
+        self.addCleanup(lambda: PackInsuranceVersion.objects.filter(pk=row.pk).delete())
+        # الحزمة هي المصدر فعلًا: الإصدار الساري صار الجديد.
+        self.assertEqual(insurance_pack_version("EG"), "2027-01-01")
+        self.assertEqual(pack_insurance_config("EG", on_date=datetime.date(2027, 3, 1))["max_base"], "20000")
 
         status = insurance_pack_status(self.company)
         self.assertTrue(status["stale"])

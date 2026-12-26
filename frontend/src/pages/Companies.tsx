@@ -19,8 +19,13 @@ import { Button } from "../components/Button";
 import { useCompanyHeader } from "../components/PrintPreview";
 import { EmptyState } from "../components/EmptyState";
 
-/** العملات المعروضة في نموذج الشركة — نفس قائمة الإعداد الأولي. */
-const CURRENCIES = [
+/**
+ * قوائم الاحتياط للنموذج: تُستخدم فقط إن لم يرجع الخادم قائمة (شبكة/صلاحية).
+ * المصدر الحقيقي هو `/api/core/currencies/` و`/api/countries/options/`:
+ * البلد يظهر هناك إذا كان متاحًا وله حزمة ضرائب ومرتبات، فلا تكتب الشاشة
+ * قائمة بلدانها بنفسها.
+ */
+const CURRENCY_FALLBACK = [
   { code: "EGP", label: "جنيه مصري (EGP)" },
   { code: "SAR", label: "ريال سعودي (SAR)" },
   { code: "AED", label: "درهم إماراتي (AED)" },
@@ -29,10 +34,15 @@ const CURRENCIES = [
   { code: "KWD", label: "دينار كويتي (KWD)" },
 ];
 
-const COUNTRIES = [
+const COUNTRY_FALLBACK = [
   { code: "EG", label: "مصر" },
   { code: "SA", label: "السعودية" },
 ];
+
+/** خيار بلد كما يرجعه الخادم (countries.CountryOptionSerializer). */
+type CountryOption = { code: string; name_ar: string; name_en?: string; currency_code?: string };
+/** خيار عملة كما يرجعه الخادم (core.CurrencySerializer). */
+type CurrencyOption = { code: string; name_ar: string };
 
 /** شهور بداية السنة المالية — يناير افتراضيًا، ويوليو لسنة ١/٧–٣٠/٦. */
 const FISCAL_START_MONTHS = [
@@ -51,10 +61,10 @@ const FISCAL_START_MONTHS = [
 ];
 
 const COUNTRY_LABELS: Record<string, string> = Object.fromEntries(
-  COUNTRIES.map((c) => [c.code, c.label]),
+  COUNTRY_FALLBACK.map((c) => [c.code, c.label]),
 );
 const CURRENCY_LABELS: Record<string, string> = Object.fromEntries(
-  CURRENCIES.map((c) => [c.code, c.label.replace(/\s*\([A-Z]{3}\)$/, "")]),
+  CURRENCY_FALLBACK.map((c) => [c.code, c.label.replace(/\s*\([A-Z]{3}\)$/, "")]),
 );
 
 /** اسم البلد بالعربية بدل الكود — «مصر» لا «EG». */
@@ -96,6 +106,25 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
   const [error, setError] = useState<string | null>(null);
 
   const activities = useLoad<Activity[]>(() => apiGet<Activity[]>("/modules/activities/"), [], "/modules/activities/");
+  // البلدان من الخادم: متاح + له حزمة قواعد. والعملات من جدول العملات.
+  const countryOptions = useLoad<CountryOption[]>(
+    () => apiGet<CountryOption[]>("/countries/options/"),
+    [],
+    "/countries/options/",
+  );
+  const currencyOptions = useLoad<CurrencyOption[]>(
+    () => apiGet<CurrencyOption[]>("/core/currencies/"),
+    [],
+    "/core/currencies/",
+  );
+  const countries =
+    countryOptions.data && countryOptions.data.length > 0
+      ? countryOptions.data.map((c) => ({ code: c.code, label: c.name_ar }))
+      : COUNTRY_FALLBACK;
+  const currencies =
+    currencyOptions.data && currencyOptions.data.length > 0
+      ? currencyOptions.data.map((c) => ({ code: c.code, label: `${c.name_ar} (${c.code})` }))
+      : CURRENCY_FALLBACK;
   const candidates = useLoad<EligibleManager[]>(
     () => apiGet<EligibleManager[]>("/core/companies/eligible-managers/"),
     [],
@@ -153,7 +182,7 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
       <label className="field">
         <span>العملة *</span>
         <select value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)}>
-          {CURRENCIES.map((c) => (
+          {currencies.map((c) => (
             <option key={c.code} value={c.code}>
               {c.label}
             </option>
@@ -163,7 +192,7 @@ function NewCompanyForm({ onCreated }: { onCreated: (result: CompanySetupResult)
       <label className="field">
         <span>البلد *</span>
         <select value={country} onChange={(e) => setCountry(e.target.value)}>
-          {COUNTRIES.map((c) => (
+          {countries.map((c) => (
             <option key={c.code} value={c.code}>
               {c.label}
             </option>

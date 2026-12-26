@@ -263,28 +263,49 @@ class DatedInsurancePackTests(TestCase):
         self.assertEqual(entry["valid_from"], "2026-01-01")
 
     def test_a_new_dated_year_is_the_one_used(self):
-        from hr import tax_packs
+        """إصدار تأمينات أحدث يسري على دورات تاريخه — من الحزمة في القاعدة.
 
-        history = tax_packs.COUNTRY_PACKS["EG"]["insurance_history"]
-        original = list(history)
-        try:
-            history.append(
-                {
-                    "valid_from": "2027-01-01",
-                    "valid_to": "2027-12-31",
-                    "confirmed": True,
-                    "source": "اختبار",
-                    "min_base": "3000",
-                    "max_base": "18000",
-                    "employee_rate": "11",
-                    "employer_rate": "18.75",
-                }
-            )
-            config = tax_packs.pack_insurance_config("EG", on_date=datetime.date(2027, 3, 1))
-            self.assertEqual(config["min_base"], "3000")
-            self.assertEqual(tax_packs.insurance_valid_until("EG"), datetime.date(2027, 12, 31))
-        finally:
-            history[:] = original
+        الإصدار الجديد يُضاف صفًّا مؤرَّخًا في حزمة البلد (كما يحدث عند تغيّر
+        أرقام التأمينات)، والمحرك يقرأه عبر `insurance_config_for` — نفس مسار
+        الاحتساب — لا عبر قاموس في الذاكرة. إعداد يدوي بلا نسخة حزمة محفوظة
+        لا يُستبدل، فالتنبيه لا يغيّر أرقام شركة اختارت قواعدها بنفسها.
+        """
+        from countries.models import CountryPack, PackInsuranceVersion
+        from countries.services import insurance_valid_until
+        from hr.services import insurance_config_for
+
+        pack = CountryPack.objects.get(version="EG-2026.1")
+        row = PackInsuranceVersion.objects.create(
+            pack=pack,
+            valid_from=datetime.date(2027, 1, 1),
+            valid_to=datetime.date(2027, 12, 31),
+            confirmed=True,
+            source="اختبار — إصدار أحدث",
+            min_base=Decimal("3000"),
+            max_base=Decimal("18000"),
+            employee_rate=Decimal("11"),
+            employer_rate=Decimal("18.75"),
+        )
+        self.addCleanup(lambda: PackInsuranceVersion.objects.filter(pk=row.pk).delete())
+        stored = {
+            "insurance_version": "2026-01-01",
+            "insurance": {"min_base": "2700", "max_base": "16700", "employee_rate": "11", "employer_rate": "18.75"},
+        }
+
+        class _EgyptCompany:
+            """المحرك يقرأ من الشركة بلدها فقط في هذا المسار."""
+
+            country = "EG"
+
+        config = insurance_config_for(_EgyptCompany(), None, on_date=datetime.date(2027, 3, 1), stored=stored)
+        self.assertEqual(config["min_base"], "3000")
+        self.assertEqual(config["max_base"], "18000")
+        manual = {"insurance": dict(stored["insurance"])}
+        self.assertEqual(
+            insurance_config_for(_EgyptCompany(), None, on_date=datetime.date(2027, 3, 1), stored=manual)["min_base"],
+            "2700",
+        )
+        self.assertEqual(insurance_valid_until("EG"), datetime.date(2027, 12, 31))
 
     def test_a_date_before_the_first_entry_is_refused(self):
         from django.core.exceptions import ValidationError

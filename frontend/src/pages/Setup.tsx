@@ -14,6 +14,29 @@ interface SetupResponse {
   warnings?: string[];
 }
 
+/** خيار بلد/عملة كما يرجعه `/api/setup/` قبل تسجيل الدخول. */
+interface SetupOptions {
+  countries: { code: string; name_ar: string; name_en?: string; currency_code?: string }[];
+  currencies: { code: string; name_ar: string; symbol?: string }[];
+}
+
+/**
+ * احتياط المعالج: يُستخدم فقط إن لم ترجع حمولة `/api/setup/` قوائم
+ * (خادم أقدم أو شبكة). المصدر هو الحمولة، وفيها البلدان التي لها حزمة
+ * ضرائب ومرتبات فقط.
+ */
+const COUNTRY_FALLBACK = [
+  { code: "EG", label: "مصر" },
+  { code: "SA", label: "السعودية" },
+];
+const CURRENCY_FALLBACK = [
+  { code: "EGP", label: "جنيه مصري (EGP)" },
+  { code: "SAR", label: "ريال سعودي (SAR)" },
+  { code: "AED", label: "درهم إماراتي (AED)" },
+  { code: "USD", label: "دولار أمريكي (USD)" },
+  { code: "EUR", label: "يورو (EUR)" },
+];
+
 export default function SetupPage() {
   const { applyAuth, user: currentUser } = useAuth();
   const navigate = useNavigate();
@@ -41,6 +64,16 @@ export default function SetupPage() {
   const [licenseKey, setLicenseKey] = useState("");
 
   const activities = useLoad<Activity[]>(() => apiGet<Activity[]>("/modules/activities/"));
+  // المعالج قبل تسجيل الدخول: الحمولة العامة الوحيدة المتاحة هي /api/setup/.
+  const options = useLoad<SetupOptions>(() => apiGet<SetupOptions>("/setup/", { auth: false }), [], "/setup/");
+  const countries =
+    options.data?.countries && options.data.countries.length > 0
+      ? options.data.countries.map((c) => ({ code: c.code, label: c.name_ar }))
+      : COUNTRY_FALLBACK;
+  const currencies =
+    options.data?.currencies && options.data.currencies.length > 0
+      ? options.data.currencies.map((c) => ({ code: c.code, label: `${c.name_ar} (${c.code})` }))
+      : CURRENCY_FALLBACK;
 
   const toggleActivity = (code: string) =>
     setSelected((prev) =>
@@ -120,18 +153,21 @@ export default function SetupPage() {
               <label className="field">
                 <span>العملة</span>
                 <select value={currencyCode} onChange={(e) => setCurrencyCode(e.target.value)}>
-                  <option value="EGP">جنيه مصري (EGP)</option>
-                  <option value="SAR">ريال سعودي (SAR)</option>
-                  <option value="AED">درهم إماراتي (AED)</option>
-                  <option value="USD">دولار أمريكي (USD)</option>
-                  <option value="EUR">يورو (EUR)</option>
+                  {currencies.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.label}
+                    </option>
+                  ))}
                 </select>
               </label>
               <label className="field">
                 <span>البلد *</span>
                 <select value={country} onChange={(e) => setCountry(e.target.value)}>
-                  <option value="EG">مصر</option>
-                  <option value="SA">السعودية</option>
+                  {countries.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.label}
+                    </option>
+                  ))}
                 </select>
               </label>
               <p className="muted small">

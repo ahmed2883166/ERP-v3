@@ -75,7 +75,10 @@ from .tax_data import (
     EGYPT_LAW_7_2024_EXEMPTION,
     EGYPT_LAW_7_2024_VALID_FROM,
 )
-from .tax_packs import (
+
+# أرقام البلد من حزمته في قاعدة البيانات (countries.services) — نفس الأسماء
+# ونفس الأشكال التي كانت في hr.tax_packs، والمصدر صفوف مؤرَّخة لا ثوابت.
+from countries.services import (
     contract_types_for_country,
     get_tax_pack,
     insurance_entry_for_date,

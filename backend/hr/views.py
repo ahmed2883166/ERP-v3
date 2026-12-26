@@ -118,7 +118,7 @@ from .serializers import (
     TaxTableSerializer,
     TaxTableVersionSerializer,
 )
-from .tax_packs import contract_types_for_country, insurance_uses_live_pack
+from countries.services import contract_types_for_country, insurance_uses_live_pack
 from .insurance_settlement import (
     cancel_insurance_settlement,
     cancel_insurance_settlement_payment,
@@ -2690,7 +2690,7 @@ class TaxSettingsView(APIView):
             raise PermissionDenied("إعدادات الضريبة على مستوى الشركة كلها — تحتاج صلاحية hr من دور عام غير مقيّد بفرع.")
 
     def _table_for(self, company):
-        from .tax_packs import get_tax_pack
+        from countries.services import get_tax_pack
 
         pack = get_tax_pack(company.country)
         if not pack["has_income_tax"]:

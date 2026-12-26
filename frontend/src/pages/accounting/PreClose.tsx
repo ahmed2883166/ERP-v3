@@ -47,6 +47,15 @@ export interface PreCloseBoard {
 }
 
 /**
+ * عنوان المجموعة على ورقة الطباعة: مختصر لأن عمود «المجموعة» ضيق،
+ * فالعنوان الطويل («بنود الإقفال الناقصة (جرد، إهلاك، مطابقة بنك)») كان
+ * يُقطع بـ«…» على الورق. الشاشة تعرض العنوان الكامل كما هو.
+ */
+const PRINT_SECTION_TITLES: Record<string, string> = {
+  closing_items: "بنود الإقفال الناقصة",
+};
+
+/**
  * شاشة «قبل ما تقفل السنة»: تجمع كل ما هو معلّق قبل الإقفال في مكان واحد.
  *
  * الأرقام كلها من الخادم (accounting/pre_close_board.py) وهي نفس موانع
@@ -286,7 +295,7 @@ export default function PreClosePage() {
           <table className="table table-sm align-middle">
             <thead>
               <tr>
-                <th>المجموعة</th>
+                <th style={{ width: "16%" }}>المجموعة</th>
                 <th>البند</th>
                 <th className="text-center text-nowrap">العدد</th>
                 <th className="text-end text-nowrap">المبلغ</th>
@@ -296,7 +305,7 @@ export default function PreClosePage() {
               {pendingSections.flatMap((section) =>
                 section.rows.map((row) => (
                   <tr key={`${section.key}-${row.kind}`}>
-                    <td>{section.title}</td>
+                    <td>{PRINT_SECTION_TITLES[section.key] ?? section.title}</td>
                     <td>
                       {row.title}
                       {row.hint && <div className="muted small">{row.hint}</div>}

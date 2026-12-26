@@ -231,6 +231,26 @@ class EmployeeLifecycleSheetTests(TestCase):
             for key in ("kind", "item", "old", "new", "by", "notes"):
                 self.assertNotEqual(str(row[key]).strip(), "", f"خلية فاضية: {key}")
 
+    def test_file_change_row_without_notes_prints_dash(self):
+        """صف تغيير في الملف بلا ملاحظات ⇒ «—» في خانة الملاحظات.
+
+        سجل التدقيق لا يحمل ملاحظة لتغيير الوظيفة، فبلا التصفير تظهر خلية
+        فاضية في ورقة رسمية تُقرأ كبيانات ناقصة.
+        """
+        from audit.models import AuditLog
+
+        AuditLog.objects.create(
+            company=self.company,
+            action=AuditLog.Action.UPDATE,
+            resource_type="employee",
+            object_id=self.employee.pk,
+            details={"changes": [{"field": "position", "old": None, "new": None}]},
+        )
+        sheet = employee_lifecycle_sheet(self.employee)
+        row = next(row for row in sheet["rows"] if row["item"] == "الوظيفة")
+        self.assertEqual(row["notes"], "—")
+        self.assertEqual(row["kind"], "تغيير في الملف")
+
     def test_termination_and_dues_appear(self):
         EndOfServiceSettlement.objects.create(
             company=self.company,

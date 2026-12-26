@@ -25,6 +25,7 @@ from decimal import Decimal
 from django.utils import timezone
 
 from audit.models import AuditLog
+from core.clock import today as clock_today
 from core.models import Branch
 
 from .models import (
@@ -333,7 +334,9 @@ def employee_lifecycle_sheet(employee) -> dict:
             if value is None or not str(value).strip():
                 row[key] = "—"
     # الترتيب بالتاريخ ثم بالوقت المحفوظ؛ سطر بلا تاريخ يبقى في الآخر.
-    rows.sort(key=lambda row: (row["date"] is None, row["date"] or timezone.localdate(), row["kind"]))
+    # السطر بلا تاريخ يُرتَّب على تاريخ اليوم من ساعة النظام المالية (core.clock)
+    # لا من ساعة العملية: وحدات التقارير والمال لا تقرأ ساعة النظام مباشرة.
+    rows.sort(key=lambda row: (row["date"] is None, row["date"] or clock_today(), row["kind"]))
     for row in rows:
         row["date_display"] = fmt_date(row["date"]) if row["date"] else "—"
 

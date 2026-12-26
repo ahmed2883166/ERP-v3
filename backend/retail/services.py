@@ -6544,11 +6544,30 @@ def create_customer_receipt(
             # الزائد عن المستحق يُسجَّل رصيدًا لصالح العميل (دفعة مقدمة)
             # ويُستهلك في أول فاتورة، ويُعاد تنبيه صريح بالمبلغ الزائد بدل
             # رفض يترك المال خارج البرنامج.
+            # الزائد عن المستحق لا يزيد عن الجزء **غير الموزَّع** من الإيصال:
+            # إيصال موزَّع بالكامل على فواتير لا يولّد سلفة، ولو كان العميل
+            # يحمل سلفة قائمة. المقارنة كانت بصافي المستحق (بعد خصم السلف
+            # القائمة)، فإيصال 6,000 على فاتورة 6,000 لعميل عنده سلفة 500
+            # سجّل سلفة 500 جديدة: 1100 يبقى فيه 500 مدين بلا فاتورة، و2140
+            # يتضاعف. السلفة القائمة تبقى كما هي وتُستهلك بمسار
+            # recognized_amount وحده (قرار أحمد، ٢٧ ديسمبر ٢٠٢٦).
+            allocated_so_far = sum((alloc for _inv, alloc, _fx in checked_allocations), Decimal("0"))
+            unallocated_now = amount - allocated_so_far
             excess = (guard_amount - outstanding).quantize(CENT, rounding=ROUND_HALF_UP)
+            if unallocated_now <= 0:
+                excess = Decimal("0")
+            else:
+                excess = min(excess, unallocated_now.quantize(CENT, rounding=ROUND_HALF_UP))
             excess_to_advance = excess
+            # التحذير يتبنى لما فيه زيادة فعلية فقط: إيصال موزَّع بالكامل
+            # لعميل عنده سلفة قائمة يطلع فيه `excess` صفرًا بعد الحد، فلا
+            # رسالة «زيادة بصفر» تعد بسلفة لن تُسجَّل — الرسالة تُحفظ على
+            # الإيصال وتظهر للمستخدم.
             excess_warning = (
                 f"المبلغ يزيد عن المستحق على العميل ({outstanding}) بـ {excess} — "
                 "سيُسجَّل الزائد دفعة مقدمة للعميل ويُستهلك في أول فاتورة."
+                if excess > 0
+                else ""
             )
     counterpart_lines = None
     settled_carrying = None

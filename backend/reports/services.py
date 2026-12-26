@@ -3954,6 +3954,10 @@ def period_depreciation(company, date_from, date_to, branch=None) -> dict:
 ACTIVITY_SOURCE_PREFIXES = (
     ("restaurant_", "restaurant"),
     ("cartrade_", "cartrade"),
+    # التجارة الخارجية كانت بلا سلة أصلًا فتقع «غير مُوزَّعة»، وبادئة
+    # shipment العامة تخص النقل فلا تلتقط foreigntrade_shipment.
+    ("foreigntrade_", "foreigntrade"),
+    ("trade_supplier_settlement", "foreigntrade"),
     ("visit_invoice", "medical"),
     ("prescription_", "medical"),
     ("insurance_claim", "medical"),
@@ -3992,7 +3996,83 @@ ACTIVITY_LABELS = {
     "services": "الخدمات",
     "logistics": "النقل",
     "cartrade": "تجارة العربيات",
+    "foreigntrade": "التجارة الخارجية",
 }
+
+# فواتير البيع والمرتجعات مصدرها واحد (`sales_invoice`/`sales_return`) لكل
+# الأنشطة، فلا يكفي نوع المصدر لمعرفة النشاط: يُقرأ المستند الذي أنشأ
+# الفاتورة (أمر خدمة، دورة اشتراك، بوليصة نقل، بيع شحنة، بيع عربية).
+INVOICE_SOURCE_TYPES = ("sales_invoice", "sales_return")
+
+
+def _invoice_source_activity(company, source_ids):
+    """مفتاح مصدر فاتورة/مرتجع → نشاط المستند الذي أنشأه.
+
+    المصدر `sales_invoice` واحد لكل الأنشطة، فرقم الفاتورة أو معرّفها
+    يُترجم إلى النشاط عبر رابطها في موديولها: أمر خدمة أو دورة اشتراك
+    (خدمات)، بوليصة أو تسوية مالك (نقل)، بيع شحنة (خارجي)، حجز أو تقسيط
+    أو استبدال أو بند بيع عربية (عربيات). بلا رابط = تجزئة (الافتراض).
+    """
+    from cartrade.models import Vehicle, VehicleInstallmentPlan, VehicleReservation, VehicleTradeIn
+    from foreigntrade.models import ShipmentSale
+    from logistics.models import OwnerClaimSettlement, Waybill
+    from services.models import ServiceBillingCycle, ServiceOrder
+
+    keys = {str(key) for key in source_ids if key}
+    if not keys:
+        return {}
+    numeric = {int(key) for key in keys if key.isdigit()}
+    numbers = {key for key in keys if not key.isdigit()}
+    lookup = Q()
+    if numeric:
+        lookup |= Q(pk__in=numeric)
+    if numbers:
+        lookup |= Q(number__in=numbers)
+    invoices = list(SalesInvoice.objects.filter(company=company).filter(lookup).values_list("id", "number"))
+    if not invoices:
+        return {}
+    invoice_ids = [pk for pk, _ in invoices]
+    activity_by_invoice = {}
+
+    def mark(queryset, field, activity):
+        for invoice_id in queryset.values_list(field, flat=True):
+            if invoice_id is not None:
+                activity_by_invoice.setdefault(invoice_id, activity)
+
+    mark(ServiceOrder.objects.filter(sales_invoice_id__in=invoice_ids), "sales_invoice_id", "services")
+    mark(ServiceBillingCycle.objects.filter(sales_invoice_id__in=invoice_ids), "sales_invoice_id", "services")
+    mark(ShipmentSale.objects.filter(invoice_id__in=invoice_ids), "invoice_id", "foreigntrade")
+    mark(Waybill.objects.filter(sales_invoice_id__in=invoice_ids), "sales_invoice_id", "logistics")
+    mark(
+        OwnerClaimSettlement.objects.filter(sales_invoice_id__in=invoice_ids),
+        "sales_invoice_id",
+        "logistics",
+    )
+    mark(VehicleReservation.objects.filter(sale_invoice_id__in=invoice_ids), "sale_invoice_id", "cartrade")
+    mark(VehicleInstallmentPlan.objects.filter(invoice_id__in=invoice_ids), "invoice_id", "cartrade")
+    mark(VehicleTradeIn.objects.filter(sale_invoice_id__in=invoice_ids), "sale_invoice_id", "cartrade")
+    mark(
+        Vehicle.objects.filter(sale_invoice_line__invoice_id__in=invoice_ids),
+        "sale_invoice_line__invoice_id",
+        "cartrade",
+    )
+
+    resolved = {}
+    for invoice_id, number in invoices:
+        activity = activity_by_invoice.get(invoice_id)
+        if activity is None:
+            continue
+        resolved[str(invoice_id)] = activity
+        resolved[str(number)] = activity
+
+    # المرتجعات: مفتاحها رقم المرتجع لا الفاتورة، فنُنسبها بنشاط فاتورتها.
+    for number, invoice_id in SalesReturn.objects.filter(company=company, number__in=numbers).values_list(
+        "number", "sales_invoice_id"
+    ):
+        activity = activity_by_invoice.get(invoice_id)
+        if activity is not None:
+            resolved[str(number)] = activity
+    return resolved
 
 
 def _activity_of_source(source_type):
@@ -4020,23 +4100,30 @@ def activity_profitability(company, date_from, date_to, branch=None) -> dict:
     **بالقرش** (قرار معتمد). التكلفة هنا = المصروفات المباشرة المرحّلة
     بمصدر النشاط؛ المصروفات العامة تبقى في غير المُوزَّع.
     """
+    period_q = JournalLine.objects.filter(
+        entry__company=company,
+        entry__status__in=EFFECTIVE_STATUSES,
+        entry__entry_date__gte=date_from,
+        entry__entry_date__lte=date_to,
+    )
+    if branch is not None:
+        period_q = period_q.filter(entry__branch=branch)
     rows_q = (
-        JournalLine.objects.filter(
-            entry__company=company,
-            entry__status__in=EFFECTIVE_STATUSES,
-            entry__entry_date__gte=date_from,
-            entry__entry_date__lte=date_to,
-        )
-        .exclude(entry__source_type="closing")
+        period_q.exclude(entry__source_type="closing")
+        .exclude(entry__source_type__in=INVOICE_SOURCE_TYPES)
         .values("entry__source_type", "account__kind")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
     )
-    if branch is not None:
-        rows_q = rows_q.filter(entry__branch=branch)
+    invoice_rows_q = (
+        period_q.filter(entry__source_type__in=INVOICE_SOURCE_TYPES)
+        .values("entry__source_type", "entry__source_id", "account__kind")
+        .annotate(debit=Sum("debit"), credit=Sum("credit"))
+    )
 
     buckets = defaultdict(lambda: {"revenue": Decimal("0"), "cost": Decimal("0")})
     unallocated_sources = defaultdict(lambda: Decimal("0"))
-    for row in rows_q:
+
+    def add(row, activity):
         kind = row["account__kind"]
         debit = row["debit"] or Decimal("0")
         credit = row["credit"] or Decimal("0")
@@ -4047,16 +4134,23 @@ def activity_profitability(company, date_from, date_to, branch=None) -> dict:
             amount = debit - credit
             slot = "cost"
         else:
-            continue
+            return
         if amount == Decimal("0"):
-            continue
-        activity = _activity_of_source(row["entry__source_type"])
+            return
         if activity is None:
             buckets[None][slot] += amount
-            if slot == "cost" or amount:
-                unallocated_sources[(row["entry__source_type"] or "بلا مصدر")] += amount
+            unallocated_sources[(row["entry__source_type"] or "بلا مصدر")] += amount
         else:
             buckets[activity][slot] += amount
+
+    for row in rows_q:
+        add(row, _activity_of_source(row["entry__source_type"]))
+
+    invoice_rows = list(invoice_rows_q)
+    invoice_activity = _invoice_source_activity(company, {row["entry__source_id"] for row in invoice_rows})
+    for row in invoice_rows:
+        activity = invoice_activity.get(str(row["entry__source_id"])) or "retail"
+        add(row, activity)
 
     def _pct(value, base):
         if base <= Decimal("0"):

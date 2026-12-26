@@ -1,0 +1,130 @@
+"""شاشة أقساط السيارات — البند العالي ٥ من تقرير المراجعة العميقة 2026-12-26.
+
+`GET /api/cartrade/installments/` كان ينهار 500
+(FieldError: Cannot resolve keyword 'company') لأن `VehicleInstallmentViewSet`
+يرث `Base` الذي يفلتر بـ`company` ثم `branch`، ونموذج `VehicleInstallment`
+لا يحمل الحقلين: الشركة والفرع على الخطة (`plan__company` / `plan__branch`).
+فلا قائمة أقساط في الشاشة ولا سداد قسط منها، رغم سلامة محرك التقسيط.
+
+الاختبار يفتح القائمة، ويسدد قسطًا من نفس المسار الذي تستدعيه الشاشة،
+ويتحقق أن العزل بالشركة والفرع يعمل عبر الخطة.
+"""
+
+import datetime
+from decimal import Decimal
+
+from django.test import TestCase
+from rest_framework.test import APIClient
+
+from accounting.tests import make_company
+from cartrade.models import VehicleInstallmentPlan
+from cartrade.services import create_installment_plan, sell_vehicle
+from cartrade import tests_cartrade as cartrade_base
+from core.models import Branch
+from modules.services import activate_module
+
+
+class InstallmentScreenTests(TestCase):
+    vehicle = cartrade_base.CartradeTests.vehicle
+
+    def setUp(self):
+        cartrade_base.CartradeTests.setUp(self)
+        # موديول السيارات غير مفعّل في CartradeTests (نواة فقط)، وحارس
+        # الموديول يرد 403 قبل أي فلترة.
+        activate_module(self.company, "cartrade")
+
+    def _plan(self, chassis="INST-SCR-1", price="600000", **kwargs):
+        v = self.vehicle(chassis)
+        v = sell_vehicle(
+            v,
+            customer=self.customer,
+            sale_price=Decimal(price),
+            sale_date=datetime.date(2026, 1, 5),
+            payment_method="CREDIT",
+            tax_code=self.tax,
+            user=self.user,
+        )
+        invoice = v.sale_invoice_line.invoice
+        invoice.refresh_from_db()
+        params = {"installments_count": 6, "first_due_date": datetime.date(2026, 2, 1)}
+        params.update(kwargs)
+        plan = create_installment_plan(invoice, user=self.user, **params)
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        return plan
+
+    def test_list_returns_installments_instead_of_500(self):
+        plan = self._plan()
+
+        res = self.client.get("/api/cartrade/installments/")
+
+        self.assertEqual(res.status_code, 200, res.content[:500])
+        body = res.json()
+        rows = body["results"]
+        self.assertEqual(body["count"], 6)
+        self.assertEqual({row["plan"] for row in rows}, {plan.pk})
+        self.assertEqual(rows[0]["customer_name"], self.customer.name)
+        self.assertEqual(rows[0]["plan_number"], plan.display_number)
+        # المتبقي معروض للشاشة (عمود السداد) = كامل القسط قبل السداد
+        self.assertEqual(Decimal(rows[0]["remaining_amount"]), Decimal(rows[0]["amount"]))
+
+    def test_pay_installment_from_the_screen_path(self):
+        plan = self._plan(chassis="INST-SCR-2", finance_charge=Decimal("60000"), interest_method="FLAT")
+        first = plan.installments.order_by("sequence").first()
+
+        res = self.client.post(
+            f"/api/cartrade/installments/{first.pk}/pay/",
+            {
+                "treasury_account": self.cash.pk,
+                "payment_date": "2026-02-05",
+                "amount": str(first.amount),
+            },
+            format="json",
+        )
+
+        self.assertEqual(res.status_code, 201, res.content[:500])
+        body = res.json()
+        self.assertEqual(body["status"], "PAID")
+        self.assertTrue(body["receipt_number"])
+        # القائمة بعد السداد تعكس الحالة، فالشاشة تُحدَّث من نفس المسار
+        rows = {row["id"]: row for row in self.client.get("/api/cartrade/installments/").json()["results"]}
+        self.assertEqual(rows[first.pk]["status"], "PAID")
+        self.assertEqual(Decimal(rows[first.pk]["remaining_amount"]), Decimal("0"))
+
+    def test_other_company_sees_no_installments(self):
+        plan = self._plan(chassis="INST-SCR-3")
+        other_company, other_user = make_company(username="other-admin")
+        activate_module(other_company, "cartrade")
+        client = APIClient()
+        client.force_authenticate(other_user)
+
+        res = client.get("/api/cartrade/installments/")
+
+        self.assertEqual(res.status_code, 200, res.content[:500])
+        self.assertEqual(res.json()["count"], 0)
+        self.assertEqual(res.json()["results"], [])
+        # والتفاصيل/السداد لا يصلان إلى قسط شركة أخرى
+        first = plan.installments.order_by("sequence").first()
+        self.assertEqual(client.get(f"/api/cartrade/installments/{first.pk}/").status_code, 404)
+        self.assertEqual(
+            client.post(
+                f"/api/cartrade/installments/{first.pk}/pay/",
+                {"treasury_account": self.cash.pk, "payment_date": "2026-02-05"},
+                format="json",
+            ).status_code,
+            404,
+        )
+
+    def test_installments_filtered_by_active_branch(self):
+        plan = self._plan(chassis="INST-SCR-4")
+        second_branch = Branch.objects.create(company=self.company, name="فرع ثانٍ")
+
+        other_branch = self.client.get("/api/cartrade/installments/", {"branch": second_branch.pk})
+        own_branch = self.client.get("/api/cartrade/installments/", {"branch": self.branch.pk})
+
+        self.assertEqual(other_branch.status_code, 200, other_branch.content[:500])
+        self.assertEqual(other_branch.json()["count"], 0)
+        self.assertEqual(other_branch.json()["results"], [])
+        self.assertEqual(own_branch.status_code, 200, own_branch.content[:500])
+        self.assertEqual(own_branch.json()["count"], 6)
+        self.assertTrue(VehicleInstallmentPlan.objects.filter(pk=plan.pk, branch=self.branch).exists())

@@ -325,6 +325,13 @@ class VehicleInstallmentPlanViewSet(Base):
 class VehicleInstallmentViewSet(Base):
     """أقساط العربيات: القائمة والمستحق والمتأخر وسداد القسط (بند ٥٣)."""
 
+    # الشركة والفرع على الخطة لا على القسط: `Base` يفلتر بـ`company` ثم
+    # `branch`، والنموذج لا يحملهما — فكان الطلب يقع FieldError و500 على
+    # القائمة والتفاصيل وسداد القسط (`get_object` يمر بنفس الـqueryset)،
+    # فالشاشة بلا أقساط ولا سداد. المسار عبر الخطة هو مصدر النطاق الوحيد.
+    company_field = "plan__company"
+    branch_field = "plan__branch"
+
     queryset = VehicleInstallment.objects.select_related(
         "plan__customer", "plan__invoice", "plan__company", "plan__branch"
     ).all()

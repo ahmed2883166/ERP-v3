@@ -119,10 +119,13 @@ class AdvanceChequeReceiptGuardTests(TestCase):
         # قرار ٢٥ ديسمبر: الزائد 1,000 يُرحَّل دفعة مقدمة مستندية على 2140
         # (مدين 1100 / دائن 2140) لا رصيدًا سالبًا على حساب العملاء، فحساب
         # العملاء يعبّر عن الذمم وحدها ويطابق الدفتر عند صفر.
-        # `customer_outstanding` مجموع حسابي (فواتير − تحصيل) فبيقرأ −1,000،
-        # لكن الدفتر بقى نضيف: 1100 صفر و2140 عليها الألف.
+        # تعديل مقصود ٢٦ ديسمبر: `customer_outstanding` كان يقرأ −1,000
+        # لأنه يجمع (فواتير − تحصيل) ولا يخصم نصيب الإيصال الذي صار مقدمة؛
+        # فتقرير الأعمار يقول صفر والشاشة تقول −1,000 لنفس العميل. القرار:
+        # الدفتر هو الحكم — 1100 صفر ⇒ المستحق صفر، والمقدمة تُعرض في
+        # عمود 2140 المستقل. (البند: أعمار سالبة بعد مقدمة مستهلكة.)
         outstanding = customer_outstanding(self.company, customer)
-        self.assertEqual(outstanding, Decimal("-1000.00"))
+        self.assertEqual(outstanding, Decimal("0.00"))
         ledger = sum(
             (row.debit - row.credit for row in effective_journal_lines(self.company).filter(account__code="1100")),
             Decimal("0"),
@@ -162,4 +165,7 @@ class AdvanceChequeReceiptGuardTests(TestCase):
             created_by=self.user,
         )
         self.assertEqual(receipt.warning_ar, "")
-        self.assertEqual(customer_outstanding(self.company, customer), Decimal("-1000.00"))
+        # نفس التعديل المقصود ٢٦ ديسمبر: الإيصال اليدوي بلا تخصيص صار كله
+        # مقدمة على 2140 (2,000)، فحساب العميل 1100 يحمل الفاتورة المفتوحة
+        # 1,000 وحدها ⇒ المستحق 1,000 (كان −1,000: خصم المقدمة من الذمة).
+        self.assertEqual(customer_outstanding(self.company, customer), Decimal("1000.00"))

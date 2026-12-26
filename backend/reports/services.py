@@ -2164,6 +2164,25 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         if invoices
         else {}
     )
+    # مقدمات 2140 القائمة لكل عميل (غير المستهلكة): عمود مستقل لا يخصم من
+    # الذمم — المقدمة التزام لا ذمة، لكن العميل يجب أن يظل ظاهرًا برصيده.
+    from retail.models import CustomerAdvance
+
+    advance_2140 = {}
+    advance_queryset = CustomerAdvance.objects.filter(company=company, advance_date__lte=as_of_date).exclude(
+        status=CustomerAdvance.Status.REVERSED
+    )
+    if branch is not None:
+        advance_queryset = advance_queryset.filter(branch=branch)
+    for cust_id, gross, tax, recognized, allocated, refunded in advance_queryset.values_list(
+        "customer_id", "amount", "tax_amount", "recognized_amount", "allocated_amount", "refunded_amount"
+    ):
+        # الصافي بعد الضريبة: الضريبة استحقت يوم القبض وخرجت من 2140.
+        remaining = (gross or Decimal("0")) - (tax or Decimal("0"))
+        remaining -= (recognized or Decimal("0")) + (allocated or Decimal("0")) + (refunded or Decimal("0"))
+        if remaining > 0:
+            advance_2140[cust_id] = advance_2140.get(cust_id, Decimal("0")) + remaining
+
     per_customer_advances = {}
     for inv in invoices:
         excess = excess_map.get(inv.id, {}).get("excess_amount", Decimal("0"))
@@ -2205,6 +2224,21 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         if leftover > 0:
             per_customer_advances[cust_id] = per_customer_advances.get(cust_id, Decimal("0")) + leftover
     advances_total = sum(per_customer_advances.values(), Decimal("0"))
+    for cust_id in advance_2140:
+        if cust_id not in per_customer:
+            cust = customers_by_id.get(cust_id) or Customer.objects.filter(company=company, pk=cust_id).first()
+            if cust is not None:
+                customers_by_id[cust_id] = cust
+            per_customer[cust_id] = {
+                "customer_id": cust_id,
+                "customer_name": cust.name if cust else "",
+                "current": Decimal("0"),
+                "1_30": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            }
     for cust_id in per_customer_advances:
         if cust_id not in per_customer:
             cust = customers_by_id.get(cust_id) or Customer.objects.filter(company=company, pk=cust_id).first()
@@ -2253,6 +2287,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             "over_90": _money(c["over_90"]),
             "total": _money(c["total"]),
             "advances": _money(per_customer_advances.get(c["customer_id"], Decimal("0"))),
+            "advance_2140": _money(advance_2140.get(c["customer_id"], Decimal("0"))),
             "net_total": _money(c["total"] - per_customer_advances.get(c["customer_id"], Decimal("0"))),
             "overdue": _money(per_customer_overdue.get(c["customer_id"], Decimal("0"))),
         }
@@ -2272,6 +2307,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         "total": _money(total),
         "advances": _money(advances_total),
         "ledger_advance_balance_2140": _money(ledger_advances),
+        "advance_2140_total": _money(sum(advance_2140.values(), Decimal("0"))),
         "net_total": _money(total - advances_total),
         "overdue": _money(overdue_total),
         "customers": customers,
@@ -12061,6 +12097,57 @@ def _cfi_opening_movements(company, date_from, date_to, branch=None):
     return movements
 
 
+def _cfi_noncash_equity_movements(company, date_from, date_to, branch=None):
+    """حركة الفترة في القيود التي تمس حقوق الملكية وبلا أي سطر نقدي.
+
+    مساهمة عينية (مخزون 10,000 مقابل رأس مال 3000) ليست تدفقًا نقديًا في
+    أي طرف، لكن تغير المخزون يدخل تسوية رأس المال العامل فتنزل التشغيلية
+    10,000 بلا مقابل نقدي، فيخرج فرق «غير مصنف» و`reconciles=false`
+    و`unclassified_accounts` فارغة (لا تقرأ حقوق الملكية). تُستبعد حركة
+    هذه القيود من التغير كما تُستبعد فروق إعادة التقييم والأرصدة
+    الافتتاحية، وتُعرض صراحة في `non_cash_movements`.
+    """
+    from accounting.services import effective_journal_lines
+
+    qs = effective_journal_lines(company).filter(
+        entry__entry_date__gte=date_from,
+        entry__entry_date__lte=date_to,
+    )
+    if branch is not None:
+        from accounting.services import branch_line_q
+
+        qs = qs.filter(branch_line_q(branch))
+    equity_entries = set(qs.filter(account__kind="equity").values_list("entry_id", flat=True))
+    if not equity_entries:
+        return {}
+    cash_entries = set(
+        qs.filter(entry_id__in=equity_entries, account__code__in=_cash_codes(company)).values_list(
+            "entry_id", flat=True
+        )
+    )
+    non_cash_entries = equity_entries - cash_entries
+    if not non_cash_entries:
+        return {}
+    movements = defaultdict(lambda: ZERO)
+    for row in qs.filter(entry_id__in=non_cash_entries).values("account__code", "account__kind", "debit", "credit"):
+        net = Decimal(row["debit"] or 0) - Decimal(row["credit"] or 0)
+        if row["account__kind"] in ("liability", "equity", "revenue"):
+            net = -net
+        movements[row["account__code"]] += net
+    return dict(movements)
+
+
+def _cfi_non_cash_rows(company, movements):
+    """أسطر حقوق الملكية التي حركتها غير نقدية (للعرض في `non_cash_movements`)."""
+    codes = [code for code, amount in movements.items() if amount != ZERO]
+    if not codes:
+        return []
+    names = dict(
+        ChartOfAccount.objects.filter(company=company, code__in=codes, kind="equity").values_list("code", "name_ar")
+    )
+    return [(code, names[code], movements[code]) for code in sorted(names)]
+
+
 def _cfi_unclassified_accounts(index, claimed, company):
     """حسابات لها رصيد ولم تدخل أي مجموعة ولا هي نقد — للتشخيص.
 
@@ -12291,6 +12378,9 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
     # تشغيلي وهمي (الطبية 2020: 13,080 من افتتاحيات غير نقدية). تُستبعد
     # من التغير كما تُستبعد فروق إعادة التقييم.
     opening_movements = _cfi_opening_movements(company, date_from, date_to, branch=branch)
+    # مساهمة عينية/سحب عيني مقابل حقوق ملكية: حركة غير نقدية لا تدفق،
+    # فتُستبعد من تغير رأس المال العامل (بند متوسط — موديول التقارير).
+    non_cash_equity = _cfi_noncash_equity_movements(company, date_from, date_to, branch=branch)
     working_capital = []
     working_capital_total = ZERO
     product_accounts = _product_account_codes(company)
@@ -12308,6 +12398,8 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         liability_change -= sum((fx_movements.get(code, ZERO) for code in liability_codes), ZERO)
         asset_change -= sum((opening_movements.get(code, ZERO) for code in asset_codes), ZERO)
         liability_change -= sum((opening_movements.get(code, ZERO) for code in liability_codes), ZERO)
+        asset_change -= sum((non_cash_equity.get(code, ZERO) for code in asset_codes), ZERO)
+        liability_change -= sum((non_cash_equity.get(code, ZERO) for code in liability_codes), ZERO)
         if key == "inventory":
             # تخفيض NRV أنقص المخزون بلا نقد: يُستبعد من التغير النقدي.
             asset_change += nrv_amount
@@ -12331,6 +12423,8 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         other_liability_change = _cfi_sum(closing_index, other_liabilities) - _cfi_sum(opening_index, other_liabilities)
         other_asset_change -= sum((fx_movements.get(code, ZERO) for code in other_assets), ZERO)
         other_liability_change -= sum((fx_movements.get(code, ZERO) for code in other_liabilities), ZERO)
+        other_asset_change -= sum((non_cash_equity.get(code, ZERO) for code in other_assets), ZERO)
+        other_liability_change -= sum((non_cash_equity.get(code, ZERO) for code in other_liabilities), ZERO)
         other_amount = (other_liability_change - other_asset_change).quantize(CENT, rounding=ROUND_HALF_UP)
         working_capital.append(
             {
@@ -12387,6 +12481,12 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
         # بند ١٨: الحسابات ذات الرصيد التي لم تدخل أي مجموعة ولا هي نقد.
         # تُعرض صراحة («بنود تحتاج تصنيف») فلا يبقى الفرق رقمًا مجهولًا.
         "unclassified_accounts": _cfi_unclassified_accounts(closing_index, claimed, company),
+        # الحركات غير النقدية مقابل حقوق الملكية: تُعرض بندًا صريحًا (لا تدخل
+        # القائمة) فيعرف قارئ `reconciles` أن الفرق مصدره تصنيف لا نقدية.
+        "non_cash_movements": [
+            {"code": code, "account": account, "amount": _money(amount)}
+            for code, account, amount in _cfi_non_cash_rows(company, non_cash_equity)
+        ],
         "reconciles": unclassified == ZERO,
         "net_cash_flow": _money(total_net),
         "direct_net_cash_flow": _money(direct_net),

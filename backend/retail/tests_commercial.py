@@ -417,10 +417,9 @@ class CommercialFlowTests(TestCase):
         # تنبيه صريح بالزائد (50) بدل المرور بصمت.
         self.assertIn("50.00", resp.data["warning_ar"])
         # الزائد رُحّل دفعة مقدمة مستندية (2140) لا رصيدًا سالبًا على 1100.
-        # تعديل ٢٦ ديسمبر (قرار «الدفتر هو الحكم»): `customer_outstanding` كان
-        # يجمع (فواتير − تحصيل) فيقرأ −50 رغم أن 1100 صفر والزائد على 2140؛
-        # صار يخصم نصيب الإيصال الذي صار مقدمة، فالمستحق صفر. نفس التست يثبت
-        # أن المقدمة 50 موجودة على 2140 وأن النقد 10,250 كامل في الخزينة.
+        # تعديل ٢٦ ديسمبر (قرار «الدفتر هو الحكم»): المقدمة غير المستهلكة بقت
+        # في عمود advance_2140، والذمة على 1100 صفر — فالمستحق 0.00 لا −50.
+        # نفس التست يثبت أن المقدمة 50 على 2140 وأن النقد 10,250 كامل في الخزينة.
         self.assertEqual(customer_outstanding(self.company, self.customer), Decimal("0.00"))
         advance = CustomerAdvance.objects.get(company=self.company, customer=self.customer)
         self.assertEqual(advance.amount, Decimal("50.00"))

@@ -799,7 +799,7 @@ export function ArAgingPage() {
               <table className="table sticky-first table--aging">
                 <thead>
                   <tr>
-                    <th>العميل</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
+                    <th>العميل</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">مقدمات 2140</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -814,6 +814,7 @@ export function ArAgingPage() {
                       <td className="num">{fmtMoney(c["61_90"])}</td>
                       <td className="num">{fmtMoney(c.over_90)}</td>
                       <td className="num">{fmtMoney(c.advances ?? 0)}</td>
+                      <td className="num">{fmtMoney(c.advance_2140 ?? 0)}</td>
                       <td className="num">{fmtMoney(c.total)}</td>
                       <td className="num col-pin-end"><strong>{fmtMoney(c.net_total ?? c.total)}</strong></td>
                     </tr>
@@ -887,6 +888,8 @@ type MedicalAgingRow = {
   total: string;
   overdue: string;
   advances?: string;
+  // مقدمات 2140 القائمة لكل عميل (عمود مستقل في تقرير الأعمار).
+  advance_2140?: string;
   net_total?: string;
 };
 

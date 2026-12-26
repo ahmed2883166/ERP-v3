@@ -2550,6 +2550,8 @@ export interface ArAgingCustomerRow extends ArAgingBuckets {
   customer_name: string;
   total: number;
   advances?: number;
+  // مقدمات 2140 القائمة (غير المستهلكة) — عمود مستقل لا يخصم من الذمة.
+  advance_2140?: number;
   net_total?: number;
   overdue?: number;
 }
@@ -2558,6 +2560,7 @@ export interface ArAging {
   buckets: ArAgingBuckets;
   total: number;
   advances?: number;
+  advance_2140_total?: number;
   ledger_advance_balance_2140?: number;
   net_total?: number;
   overdue?: number;

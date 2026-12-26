@@ -3,6 +3,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDownload,
   apiGet,
+  apiOpenHtml,
   apiPatch,
   apiPost,
   companyIdOf,
@@ -993,6 +994,16 @@ export default function EmployeesPage() {
               </Button>
             ))}
           </div>
+
+          {canViewPayroll && (
+            // ورقة دورة الحياة: تُفتح في تبويب جديد بنفس ورقة الطباعة الموحّدة.
+            <div style={{ margin: "0.5rem 0 0.25rem" }}>
+              <Button variant="outline-secondary" size="sm" type="button"
+                onClick={() => void apiOpenHtml(`/hr/employees/${selected.id}/lifecycle-print/`)}>
+                طباعة دورة حياة الموظف
+              </Button>
+            </div>
+          )}
 
           <div hidden={cardTab !== "components"}>
             <EmployeeComponentsTab

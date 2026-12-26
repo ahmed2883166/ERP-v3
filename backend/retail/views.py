@@ -983,6 +983,27 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
                 highest = max(highest, int(match.group(1)))
         return Response({"next_number": f"INV-{highest + 1:05d}"})
 
+    def get_object(self):
+        """تفاصيل فاتورة خارج الفرع النشط: 404 برسالة تقول السبب.
+
+        DRF يرمي `No SalesInvoice matches the given query.` وهي رسالة لا
+        تفهم شيئًا: تبدو عطلًا لا عزلاً بفرع. الفاتورة قد تكون في فرع آخر
+        (أو الفلتر تغيّر بعد فتح القائمة) — نقول أي فرع تخص.
+        """
+        from django.http import Http404
+        from rest_framework.exceptions import NotFound
+
+        try:
+            return super().get_object()
+        except Http404:
+            other = SalesInvoice.objects.filter(pk=self.kwargs.get("pk"), company=self.get_company()).first()
+            if other is None:
+                raise
+            branch_name = other.branch.name if other.branch_id else "بلا فرع"
+            raise NotFound(
+                f"الفاتورة {other.display_number} تخص فرع «{branch_name}» — اختر فرعها من فلتر الفرع لعرضها."
+            ) from None
+
     def get_serializer_class(self):
         # صفحة التفاصيل وحدها تحتاج «بماذا سُدِّدت» — القائمة تبقى خفيفة.
         if self.action == "retrieve":

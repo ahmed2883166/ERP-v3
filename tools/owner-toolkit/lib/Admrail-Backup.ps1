@@ -556,15 +556,29 @@ function Resolve-BackupKeySource {
     }
     $keyFile = [System.IO.Path]::GetFullPath($keyFile)
     # ملف المفتاح داخل مجلد البرنامج: النسخة تُرفض قبل أخذها، برسالة تقول أين تنقله.
-    # استثناء واحد: مكانه الافتراضي keys\backup_encryption.key — حزمة العميل
-    # تُسلَّم بمفتاحها هناك (تعليمات أحمد ٢٥/١٢/٢٠٢٦: المفتاح جنب النسخة محليًا
-    # حتى يسترجع العميل بلا تعب)، ونسخة منه مسجّلة عند المالك في سجل المفاتيح.
-    # رفضه كان يمنع أخذ أي نسخة على جهاز العميل من أول يوم.
-    $defaultKeyDir = [System.IO.Path]::GetFullPath((Join-Path (Get-AppRoot) "keys"))
+    # استثناء: مكانه الافتراضي — وهو مكانان:
+    #   keys\backup_encryption.key         (ما كانت الأداة تفترضه، وحزمة العميل
+    #                                       تُسلَّم بمفتاحها هناك)
+    #   backend\keys\backup_encryption.key (الافتراضي الحقيقي للباك إند: BASE_DIR
+    #                                       هو مجلد backend، و crypto.key_file_path
+    #                                       بيبني عليه، و record_key_file_in_env
+    #                                       بيكتب المسار ده في .env)
+    # بدون المكان التاني، أي تثبيت مفتاحه جاي من ملف في مكانه الافتراضي كان
+    # بيترفض ظلم، والنسخة ما كانتش تتعمل أصلًا.
+    $defaultKeyDirs = @(
+        [System.IO.Path]::GetFullPath((Join-Path (Get-AppRoot) "keys")),
+        [System.IO.Path]::GetFullPath((Join-Path (Join-Path (Get-AppRoot) "backend") "keys"))
+    )
     $isDefaultKeyLocation = $false
     try {
         $fullKeyFile = [System.IO.Path]::GetFullPath($keyFile)
-        $isDefaultKeyLocation = $fullKeyFile.StartsWith($defaultKeyDir + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)
+        foreach ($defaultKeyDir in $defaultKeyDirs) {
+            $prefix = $defaultKeyDir + [System.IO.Path]::DirectorySeparatorChar
+            if ($fullKeyFile.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $isDefaultKeyLocation = $true
+                break
+            }
+        }
     } catch { $isDefaultKeyLocation = $false }
     if ((Test-PathInsideAppRoot -Path $keyFile) -and -not $isDefaultKeyLocation) {
         throw ("ملف مفتاح النسخ داخل مجلد البرنامج: " + $keyFile + " — انقل الملف إلى مكان خارج مجلد البرنامج (مثل المستندات أو فلاشة) واضبط BACKUP_ENCRYPTION_KEY_FILE على المسار الجديد، ثم أعد المحاولة. النسخة المشفرة بمفتاح داخل مجلد البرنامج تُفقد مع إعادة تثبيت البرنامج.")

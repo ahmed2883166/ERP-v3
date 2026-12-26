@@ -2531,6 +2531,29 @@ def post_payroll_cycle(cycle_id, actor=None):
                                 "cost_center": _center(account),
                             }
                         )
+                elif line.code_snapshot.startswith("DISC-") and not line.display_only:
+                    # خصم الجزاء ليس التزامًا على أحد: الشركة تحتفظ به فيخفّض
+                    # مصروف المرتب نفسه على حساب سطر BASIC — مثل SICK-DED.
+                    # السطر مولَّد بلا مكوّن مرتبات، فبلا هذا الفرع كان يسقط
+                    # على مسار الاستقطاع العام فيُطلب له حساب مستحقات غير
+                    # موجود، فيُرفض ترحيل الدورة كلها بسبب جزاء واحد.
+                    basic_account = _snapshot_account(line, "expense_account_id")
+                    if basic_account is None:
+                        for basic_line in result.lines.all():
+                            if basic_line.code_snapshot == "BASIC":
+                                basic_account = _snapshot_account(basic_line, "expense_account_id")
+                                break
+                    account = basic_account or accounts["expense"]
+                    if line.amount > 0:
+                        lines.append(
+                            {
+                                "account": account,
+                                "debit": Decimal("0"),
+                                "credit": line.amount,
+                                "description": line.name_snapshot,
+                                "cost_center": _center(account),
+                            }
+                        )
                 elif line.kind_snapshot == "deduction" and not line.display_only:
                     if line.code_snapshot.startswith("LOAN-"):
                         installment_id = line.calculation_snapshot.get("installment_id")

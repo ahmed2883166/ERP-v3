@@ -231,7 +231,13 @@ def _bind_logistics_defaults(company):
     for field, code in defaults:
         if getattr(settings_row, f"{field}_id", None):
             continue
-        setattr(settings_row, field, get_or_create_account(company, code))
+        try:
+            account = get_or_create_account(company, code)
+        except ValueError:
+            # دليل حسابات الشركة لا يحمل الحساب (دليل مخصّص أو شركة قديمة):
+            # الربط تحسين لا شرط للتفعيل — تفعيل النشاط لا يسقط بسببه.
+            continue
+        setattr(settings_row, field, account)
         changed.append(field)
     if changed:
         settings_row.save(update_fields=[*changed, "updated_at"])

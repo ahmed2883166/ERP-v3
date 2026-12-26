@@ -42,14 +42,6 @@ class WithholdingTaxRate(models.Model):
         return f"{self.name} — {self.rate}%"
 
 
-# النسب المصرية القياسية (تُبذَر عند أول استخدام لكل شركة).
-DEFAULT_WHT_RATES = [
-    ("توريدات", Decimal("1")),
-    ("خدمات", Decimal("3")),
-    ("مهن حرة واستشارات", Decimal("5")),
-]
-
-
 class TaxCode(models.Model):
     """كود ضريبي معرَّف للشركة: معدل + سريان + فئة + قابلية استرداد.
 
@@ -131,19 +123,9 @@ class TaxCode(models.Model):
         return None
 
 
-# الأكواد المصرية القياسية (قانون القيمة المضافة 67 لسنة 2016):
-# 14% السعر العام، وصفر للتصدير (خاضع بسعر صفر — يُسترد معه ضريبة
-# المدخلات)، وصفر للمعفى (لا ضريبة ولا استرداد)، و5% ضريبة جدول على
-# بعض السلع والخدمات (غير قابلة للخصم كضريبة مدخلات).
-# البرنامج القديم (erpsystem) لم يكن فيه جدول أكواد أصلًا — نسبة حرة
-# على كل سطر (افتراضي 0)؛ فالقائمة هنا من الممارسة المصرية لا منه.
-DEFAULT_TAX_CODES = [
-    # (code, name, rate, category, is_recoverable)
-    ("VAT-14", "قيمة مضافة عامة 14%", Decimal("14"), TaxCode.Category.GENERAL, True),
-    ("VAT-0-EXPORT", "تصدير — خاضعة بسعر صفر", Decimal("0"), TaxCode.Category.ZERO_RATED, True),
-    ("VAT-0-EXEMPT", "معفاة من القيمة المضافة", Decimal("0"), TaxCode.Category.EXEMPT, False),
-    ("VAT-5-SCHEDULE", "ضريبة جدول 5%", Decimal("5"), TaxCode.Category.SCHEDULE, False),
-]
+# أكواد الضريبة القياسية ونسب خصم المنبع انتقلت إلى حزمة البلد
+# (`countries.PackTaxCode` / `countries.PackWhtRate`)، ويُبذر بها
+# `tax.services.seed_tax_codes` و`seed_wht_rates`. لا تُكتب هنا مرة أخرى.
 
 
 class VatReturn(models.Model):

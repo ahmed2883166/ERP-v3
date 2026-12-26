@@ -1,0 +1,693 @@
+{
+  "country": "EG",
+  "chart": [
+    {
+      "code": "1000",
+      "name_ar": "النقدية بالصندوق",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1010",
+      "name_ar": "البنك",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1100",
+      "name_ar": "العملاء — ذمم مدينة",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1200",
+      "name_ar": "المخزون",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1240",
+      "name_ar": "أعمال تحت التنفيذ",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1260",
+      "name_ar": "هامش اعتماد مستندي",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1300",
+      "name_ar": "مصروفات مدفوعة مقدمًا",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "2000",
+      "name_ar": "الموردون — ذمم دائنة",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "2100",
+      "name_ar": "ضريبة مستحقة",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "2105",
+      "name_ar": "شيكات صادرة مستحقة",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "3000",
+      "name_ar": "رأس المال",
+      "kind": "equity",
+      "statement_class": "EQUITY"
+    },
+    {
+      "code": "3100",
+      "name_ar": "رصيد افتتاحي",
+      "kind": "equity",
+      "statement_class": "EQUITY"
+    },
+    {
+      "code": "3200",
+      "name_ar": "أرباح مرحلة",
+      "kind": "equity",
+      "statement_class": "EQUITY"
+    },
+    {
+      "code": "3210",
+      "name_ar": "احتياطي إعادة تقييم",
+      "kind": "equity",
+      "statement_class": "EQUITY"
+    },
+    {
+      "code": "4000",
+      "name_ar": "إيرادات المبيعات",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "4100",
+      "name_ar": "إيرادات الخدمات",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "4200",
+      "name_ar": "إيرادات أخرى",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "4230",
+      "name_ar": "إيرادات فوائد التقسيط",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "5000",
+      "name_ar": "تكلفة البضاعة المباعة",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "5100",
+      "name_ar": "فروقات التكلفة المعيارية",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "5200",
+      "name_ar": "فروقات جرد المخزون",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "5700",
+      "name_ar": "شطب أدوية مصروفة",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "5790",
+      "name_ar": "فروقات جرد النقدية (عجز/زيادة)",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "6000",
+      "name_ar": "مصروفات عمومية وإدارية",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "6010",
+      "name_ar": "مصروفات بنكية وعمولات",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "6100",
+      "name_ar": "مصروفات النقل والشحن",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "6110",
+      "name_ar": "مصروفات التصدير والشحن الخارجي",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "1150",
+      "name_ar": "سلف الموظفين",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1155",
+      "name_ar": "عجز عهدة محمَّل على الموظف",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1157",
+      "name_ar": "ذمم الموظفين — صافي مرتب سالب",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1160",
+      "name_ar": "عهد الموظفين",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "2110",
+      "name_ar": "ضريبة كسب العمل المستحقة",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "2190",
+      "name_ar": "قبض غير مصنّف",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "2200",
+      "name_ar": "مستحقات المرتبات",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "2210",
+      "name_ar": "اشتراكات تأمينات اجتماعية مستحقة",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "2120",
+      "name_ar": "مصروفات مستحقة",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "2125",
+      "name_ar": "مخصص الإجازات",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "6200",
+      "name_ar": "مصروفات المرتبات والأجور",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "6210",
+      "name_ar": "حصة صاحب العمل في التأمينات الاجتماعية",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "6215",
+      "name_ar": "مصروف مخصص الإجازات",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "1310",
+      "name_ar": "محجوز ضمان مستخلصات — مدين",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "2300",
+      "name_ar": "محجوز ضمان مقاولي الباطن",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "4300",
+      "name_ar": "إيرادات عقود المقاولات",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "6300",
+      "name_ar": "تكاليف المشاريع",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "1400",
+      "name_ar": "الأصول الثابتة",
+      "kind": "asset",
+      "statement_class": "NON_CURRENT_ASSET"
+    },
+    {
+      "code": "1410",
+      "name_ar": "مجمع إهلاك الأصول الثابتة",
+      "kind": "asset",
+      "statement_class": "NON_CURRENT_ASSET"
+    },
+    {
+      "code": "6400",
+      "name_ar": "مصروف إهلاك الأصول الثابتة",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "4210",
+      "name_ar": "أرباح استبعاد الأصول الثابتة",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "6401",
+      "name_ar": "خسائر استبعاد الأصول الثابتة",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "1120",
+      "name_ar": "مدينون متنوعون (مطالبات)",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1125",
+      "name_ar": "أوراق قبض — شيكات تحت التحصيل",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "4310",
+      "name_ar": "إيرادات الخدمات الطبية",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "2150",
+      "name_ar": "مخصص مطالبات التأمين المشكوك في تحصيلها",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "6490",
+      "name_ar": "مصروف مخصص مطالبات مشكوك في تحصيلها",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "2145",
+      "name_ar": "إيرادات مقدمة من المرضى",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "1140",
+      "name_ar": "ضريبة خصم منبع مدينة",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "2130",
+      "name_ar": "ضريبة خصم منبع مستحقة",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "2140",
+      "name_ar": "إيرادات مقدمة من العملاء",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "4710",
+      "name_ar": "أرباح فروق عملة",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "4720",
+      "name_ar": "أرباح فروق عملة غير محققة",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "5710",
+      "name_ar": "خسائر فروق عملة",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "5720",
+      "name_ar": "خسائر فروق عملة غير محققة",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "1210",
+      "name_ar": "بضاعة مسلّمة لم تُفوتر",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1170",
+      "name_ar": "عهد السائقين",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1180",
+      "name_ar": "دفعات ومطالبات أصحاب العربيات",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1190",
+      "name_ar": "دفعات مقدمة للموردين",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1220",
+      "name_ar": "تكلفة نقل مؤجلة — بوالص مسلمة لم تُفوتر",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "1230",
+      "name_ar": "ذمم غير مفوترة — بوالص مسلمة",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
+      "code": "2320",
+      "name_ar": "تأمين أصحاب العربيات المحتجَز",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "2321",
+      "name_ar": "ادخار أصحاب العربيات المحتجَز",
+      "kind": "liability",
+      "statement_class": "CURRENT_LIABILITY"
+    },
+    {
+      "code": "5300",
+      "name_ar": "مصروفات خدمات مشتراة",
+      "kind": "expense",
+      "statement_class": "EXPENSE"
+    },
+    {
+      "code": "4010",
+      "name_ar": "إيرادات نقل غير مفوترة",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "1990",
+      "name_ar": "إيداعات وتحويلات خزينة غير مصنفة",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    }
+  ],
+  "tax_codes": [
+    {
+      "code": "VAT-0-EXEMPT",
+      "name_ar": "معفاة من القيمة المضافة",
+      "rate": "0",
+      "category": "EXEMPT",
+      "is_recoverable": false
+    },
+    {
+      "code": "VAT-0-EXPORT",
+      "name_ar": "تصدير — خاضعة بسعر صفر",
+      "rate": "0",
+      "category": "ZERO_RATED",
+      "is_recoverable": true
+    },
+    {
+      "code": "VAT-14",
+      "name_ar": "قيمة مضافة عامة 14%",
+      "rate": "14",
+      "category": "GENERAL",
+      "is_recoverable": true
+    },
+    {
+      "code": "VAT-5-SCHEDULE",
+      "name_ar": "ضريبة جدول 5%",
+      "rate": "5",
+      "category": "SCHEDULE",
+      "is_recoverable": false
+    }
+  ],
+  "wht_rates": [
+    {
+      "name": "توريدات",
+      "rate": "1"
+    },
+    {
+      "name": "خدمات",
+      "rate": "3"
+    },
+    {
+      "name": "مهن حرة واستشارات",
+      "rate": "5"
+    }
+  ],
+  "income_tax_versions": [
+    {
+      "valid_from": "2024-03-01",
+      "annual_personal_exemption": "20000",
+      "bracket_groups": [
+        {
+          "income_max": "600000",
+          "brackets": [
+            {
+              "up_to": "40000",
+              "rate": "0"
+            },
+            {
+              "up_to": "55000",
+              "rate": "10"
+            },
+            {
+              "up_to": "70000",
+              "rate": "15"
+            },
+            {
+              "up_to": "200000",
+              "rate": "20"
+            },
+            {
+              "up_to": "400000",
+              "rate": "22.5"
+            },
+            {
+              "up_to": null,
+              "rate": "25"
+            }
+          ]
+        },
+        {
+          "income_max": "700000",
+          "brackets": [
+            {
+              "up_to": "55000",
+              "rate": "10"
+            },
+            {
+              "up_to": "70000",
+              "rate": "15"
+            },
+            {
+              "up_to": "200000",
+              "rate": "20"
+            },
+            {
+              "up_to": "400000",
+              "rate": "22.5"
+            },
+            {
+              "up_to": null,
+              "rate": "25"
+            }
+          ]
+        },
+        {
+          "income_max": "800000",
+          "brackets": [
+            {
+              "up_to": "70000",
+              "rate": "15"
+            },
+            {
+              "up_to": "200000",
+              "rate": "20"
+            },
+            {
+              "up_to": "400000",
+              "rate": "22.5"
+            },
+            {
+              "up_to": null,
+              "rate": "25"
+            }
+          ]
+        },
+        {
+          "income_max": "900000",
+          "brackets": [
+            {
+              "up_to": "200000",
+              "rate": "20"
+            },
+            {
+              "up_to": "400000",
+              "rate": "22.5"
+            },
+            {
+              "up_to": null,
+              "rate": "25"
+            }
+          ]
+        },
+        {
+          "income_max": "1200000",
+          "brackets": [
+            {
+              "up_to": "400000",
+              "rate": "22.5"
+            },
+            {
+              "up_to": null,
+              "rate": "25"
+            }
+          ]
+        },
+        {
+          "income_max": null,
+          "brackets": [
+            {
+              "up_to": "1200000",
+              "rate": "25"
+            },
+            {
+              "up_to": null,
+              "rate": "27.5"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "insurance_history": [
+    {
+      "valid_from": "2026-01-01",
+      "valid_to": "2026-12-31",
+      "confirmed": true,
+      "min_base": "2700",
+      "max_base": "16700",
+      "employee_rate": "11",
+      "employer_rate": "18.75"
+    }
+  ],
+  "insurance_config": {
+    "2025-06-30": {
+      "error": "['تاريخ 2025-06-30 يسبق أول إصدار مؤرخ لأرقام تأمينات البلد (EG).']"
+    },
+    "2026-01-01": {
+      "employee_rate": "11",
+      "employer_rate": "18.75",
+      "max_base": "16700",
+      "min_base": "2700"
+    },
+    "2026-07-01": {
+      "employee_rate": "11",
+      "employer_rate": "18.75",
+      "max_base": "16700",
+      "min_base": "2700"
+    },
+    "2027-01-01": {
+      "employee_rate": "11",
+      "employer_rate": "18.75",
+      "max_base": "16700",
+      "min_base": "2700"
+    }
+  },
+  "insurance_state": {
+    "2025-06-30": "error",
+    "2026-01-01": "confirmed",
+    "2026-07-01": "confirmed",
+    "2027-01-01": "carried_forward"
+  },
+  "income_tax": {
+    "3000": {
+      "annual_taxable": "16000",
+      "annual_tax": "0"
+    },
+    "10000": {
+      "annual_taxable": "100000",
+      "annual_tax": "9750"
+    },
+    "25000": {
+      "annual_taxable": "280000",
+      "annual_tax": "47750"
+    },
+    "60000": {
+      "annual_taxable": "700000",
+      "annual_tax": "153750"
+    },
+    "200000": {
+      "annual_taxable": "2380000",
+      "annual_tax": "624500"
+    }
+  },
+  "leave_defaults": {
+    "annual_days": "21",
+    "sick_days": "7",
+    "emergency_days": "6",
+    "long_service_years": 10,
+    "long_service_annual_days": "30",
+    "long_service_age": 50,
+    "sick_paid_days_first": 90,
+    "sick_first_rate": "75",
+    "sick_paid_days_second": 90,
+    "sick_second_rate": "85"
+  },
+  "verification": {
+    "tax_number_length": 9,
+    "iban_length": 29,
+    "einvoice_authority": "eta",
+    "einvoice_label": "رمز الفاتورة الإلكترونية (ETA)"
+  }
+}

@@ -180,7 +180,7 @@ jobs:
               {"shard": 9, "of": 16, "apps": "integrations logistics warehouses"},
               {"shard": 10, "of": 16, "apps": "core permissions reconciliation"},
               {"shard": 11, "of": 16, "apps": "assets"},
-              {"shard": 12, "of": 16, "apps": "custody tax"},
+              {"shard": 12, "of": 16, "apps": "countries custody tax"},
               {"shard": 13, "of": 16, "apps": "cheques import_export"},
               {"shard": 14, "of": 16, "apps": "medical purchasing"},
               {"shard": 15, "of": 16, "apps": "attachments procurement"},
@@ -196,7 +196,7 @@ jobs:
               {"shard": 3, "of": 5, "apps": "cost_centers hr price_lists restaurant "
                                             "modules treasury"},
               {"shard": 4, "of": 5, "apps": "cheques import_export medical purchasing "
-                                            "assets custody tax"},
+                                            "assets countries custody tax"},
               {"shard": 5, "of": 5, "apps": "approvals audit budgets "
                                             "attachments backup procurement retail cartrade "
                                             "accounting"},
@@ -212,7 +212,7 @@ jobs:
                                             "accruals cash_commitments petty_cash printing"},
               {"shard": 3, "of": 3, "apps": "integrations logistics warehouses "
                                             "core permissions reconciliation "
-                                            "assets custody tax "
+                                            "assets countries custody tax "
                                             "cheques import_export medical purchasing"},
           ]
           # عمّال متوازيين لكل تطبيق: backup = ١ لأن اختباراته بتستخدم مسارات
@@ -222,7 +222,7 @@ jobs:
           workers = {"accounting": 4, "modules": 4, "treasury": 4, "backup": 1}
           # عدد التطبيقات الكلي: أي تطبيق جديد لازم يتحدّث هنا، وإلا فحص
           # الاكتمال هيفشل البناء — وده المقصود، عشان تطبيق ما يختفيش بصمت.
-          total_apps = 40
+          total_apps = 41
           want = (sys.argv[1] or "16").strip()
           # 12 مرادف للـ13: نفس المصفوفة الكاملة بعد ما backup بقى لوحده.
           matrix = {"3": three, "5": five, "12": full, "13": full, "16": full}.get(want, full)

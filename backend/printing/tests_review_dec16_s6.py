@@ -8,7 +8,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
 from printing.documents import _einvoice_qr
 
@@ -30,7 +30,7 @@ class _Invoice:
         self.status = status
 
 
-class EInvoiceQrGatingTests(SimpleTestCase):
+class EInvoiceQrGatingTests(TestCase):
     def test_posted_egyptian_invoice_gets_the_eta_qr(self):
         svg, note = _einvoice_qr(_Invoice(country="EG", status="POSTED"))
         self.assertTrue(svg.startswith("data:image/svg+xml;base64,"))

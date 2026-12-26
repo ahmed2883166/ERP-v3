@@ -25,7 +25,7 @@ from accounting.services import (
 from core.models import Branch
 from hr.models import PayrollCycle, TaxTableVersion
 from hr.services import insurance_config_for
-from hr.tax_packs import get_tax_pack, pack_insurance_config
+from countries.services import get_tax_pack, pack_insurance_config
 from partners.models import Customer, Supplier
 from purchasing.models import (
     PurchaseInvoice,
@@ -8853,7 +8853,9 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
                 row["hazard_base"] = _money(hazard_capped) if hazard_capped is not None else None
                 row["hazard_rate"] = str(cfg.get("hazard_rate"))
             rows.append(row)
-    system = "التأمينات الاجتماعية" if company.country == "EG" else "التأمينات الاجتماعية GOSI"
+    from countries.services import insurance_report_label
+
+    system = insurance_report_label(company.country)
     ledger_insurance = _payroll_ledger_movement(company, "2210", date_from, date_to)
     posted_total = totals["employee_share_posted"] + totals["employer_share_posted"] + totals["receivable_posted"]
     return {

@@ -22,8 +22,6 @@ from core.country_features import is_feature_available
 from core.dates_ar import fmt_date_ar
 from core.models import Company
 from .models import (
-    DEFAULT_TAX_CODES,
-    DEFAULT_WHT_RATES,
     TaxCode,
     VatReturn,
     VatReturnPayment,
@@ -71,6 +69,28 @@ def _to_cents(value: Decimal) -> Decimal:
     return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def _pack_tax_codes(country):
+    """أكواد الضريبة القياسية من حزمة البلد.
+
+    المصدر الوحيد صفوف الحزمة. بلد بلا حزمة لا يُبذر له شيء — وبوابة
+    `eg_standard_tax_codes` أصلًا تقصر البذر على مصر، وحزمتها موجودة.
+    """
+    from countries.services import active_pack, tax_codes
+
+    if active_pack(country) is None:
+        return []
+    return [(row.code, row.name_ar, row.rate, row.category, row.is_recoverable) for row in tax_codes(country)]
+
+
+def _pack_wht_rates(country):
+    """نسب خصم المنبع القياسية من حزمة البلد."""
+    from countries.services import active_pack, wht_rates
+
+    if active_pack(country) is None:
+        return []
+    return [(row.name, row.rate) for row in wht_rates(country)]
+
+
 def seed_tax_codes(company: Company):
     """بذر الأكواد الضريبية المصرية القياسية للشركة (مرة واحدة).
 
@@ -84,7 +104,7 @@ def seed_tax_codes(company: Company):
     existing = set(TaxCode.objects.filter(company=company).values_list("code", flat=True))
     to_create = [
         TaxCode(company=company, code=code, name=name, rate=rate, category=category, is_recoverable=recoverable)
-        for code, name, rate, category, recoverable in DEFAULT_TAX_CODES
+        for code, name, rate, category, recoverable in _pack_tax_codes(company.country)
         if code not in existing
     ]
     TaxCode.objects.bulk_create(to_create)
@@ -419,7 +439,7 @@ def seed_wht_rates(company: Company):
     existing = set(WithholdingTaxRate.objects.filter(company=company).values_list("name", flat=True))
     to_create = [
         WithholdingTaxRate(company=company, name=name, rate=rate)
-        for name, rate in DEFAULT_WHT_RATES
+        for name, rate in _pack_wht_rates(company.country)
         if name not in existing
     ]
     WithholdingTaxRate.objects.bulk_create(to_create)

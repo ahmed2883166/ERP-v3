@@ -21,7 +21,7 @@ from django.utils import timezone
 
 from core.country_features import is_feature_available
 from core.fields import EncryptedCharField
-from hr.tax_packs import contract_type_entry
+from countries.services import contract_type_entry
 
 
 class CompanyScopedModel(models.Model):
@@ -1492,7 +1492,7 @@ class TaxTableVersion(models.Model):
         إصدار الشركة (إن وُجد ساريًا في التاريخ) يتقدّم على الإصدار العام،
         فيبقى للمالك تحكم في أرقام شركته دون المساس ببيانات الشركات الأخرى.
         """
-        from .tax_packs import get_tax_pack
+        from countries.services import get_tax_pack
 
         pack = get_tax_pack(country)
         if not pack["has_income_tax"]:

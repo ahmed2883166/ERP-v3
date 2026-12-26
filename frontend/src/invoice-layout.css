@@ -79,6 +79,7 @@
     "order receipt number"
     "warehouse currency due"
     "withholding price-list price-list"
+    "payment treasury treasury"
     "notes notes notes";
 }
 .invoice-field-supplier { grid-area: supplier; }

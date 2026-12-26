@@ -2071,6 +2071,8 @@ export interface PurchaseInvoice {
   number?: string;
   invoice_date: string;
   due_date?: string | null;
+  payment_method?: "CREDIT" | "CASH";
+  treasury_account?: number | null;
   status?: string;
   supplier?: number | null;
   supplier_name?: string;

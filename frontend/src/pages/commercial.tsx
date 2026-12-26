@@ -48,10 +48,13 @@ export interface LookupOptions {
    *  الطلب كان يرد 403 «الوحدة غير مفعّلة» فيظهر شريط خطأ أحمر في كل
    *  شاشات النشاط الطبي الخالص. */
   products?: boolean;
+  /** الشاشة لها اختيار خزينة خاص بفرع المستند بدل الفرع النشط. */
+  treasury?: boolean;
 }
 
 export function useLookups(companyId: number | null, options: LookupOptions = {}): Lookups {
   const wantProducts = options.products ?? true;
+  const wantTreasury = options.treasury ?? true;
   const products = useLoad<Product[]>(
     () => (wantProducts ? apiGet<Product[]>(`/retail/products/?company=${companyId}`) : Promise.resolve([])),
     [companyId, wantProducts],
@@ -69,8 +72,8 @@ export function useLookups(companyId: number | null, options: LookupOptions = {}
     [companyId],
   );
   const treasury = useLoad<TreasuryAccount[]>(
-    () => apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`),
-    [companyId],
+    () => (wantTreasury ? apiGet<TreasuryAccount[]>(`/treasury/accounts/?company=${companyId}`) : Promise.resolve([])),
+    [companyId, wantTreasury],
   );
   return { products, branches, customers, suppliers, treasury };
 }

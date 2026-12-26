@@ -277,16 +277,22 @@ def change_label(model, change):
     return field_label(model, key)
 
 
-def build_changes(resource_type, entries):
+def build_changes(resource_type, entries, details_of=None):
     """قائمة تغييرات كل حدث، بلا استعلام لكل حقل.
 
     يُقرأ كل حدث مرة واحدة، وتُجمع معرّفات العلاقات لكل حقل، ثم
     يُحلّ الحقل باستعلام واحد (`in_bulk`) يخدم كل أحداث المستند.
+
+    `details_of` يُرجع تفاصيل الحدث المعروضة (بعد حجب ما يُحجب)، وإلا
+    فتفاصيله كما حُفظت. سجل التدقيق العام يمرّره ليحجب الرواتب وأسرار
+    النسخ من التغييرات كما يحجبها من التفاصيل نفسها.
     """
+    read_details = details_of or (lambda entry: entry.details)
     model = document_model(resource_type)
     wanted = {}
     for entry in entries:
-        details = entry.details if isinstance(entry.details, dict) else {}
+        details = read_details(entry)
+        details = details if isinstance(details, dict) else {}
         for change in details.get("changes") or []:
             if not isinstance(change, dict):
                 continue
@@ -313,7 +319,8 @@ def build_changes(resource_type, entries):
 
     built = []
     for entry in entries:
-        details = entry.details if isinstance(entry.details, dict) else {}
+        details = read_details(entry)
+        details = details if isinstance(details, dict) else {}
         rows = []
         for change in details.get("changes") or []:
             if not isinstance(change, dict):

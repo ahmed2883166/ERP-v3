@@ -77,7 +77,8 @@ export type PrintDocType =
   | "subcontractor_statement"
   | "service_contract_profitability"
   | "owner_profitability"
-  | "pre_close_board";
+  | "pre_close_board"
+  | "audit_log";
 
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_invoice: "فاتورة بيع",
@@ -123,6 +124,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   service_contract_profitability: "ربحية العقود الخدمية",
   owner_profitability: "ربحية أصحاب العربيات",
   pre_close_board: "قبل ما تقفل السنة",
+  audit_log: "سجل التدقيق",
   working_capital: "رأس المال العامل",
   period_comparison: "مقارنة فترة بفترة",
   income_statement: "قائمة الدخل",

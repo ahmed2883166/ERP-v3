@@ -41,6 +41,11 @@ BACKUP_ALERT_KINDS = (
     "backup_remote_failed",
     "backup_scheduler_overdue",
     "backup_stale",
+    # مجلد النسخ جوه مجلد البرنامج، وتجربة الاستعادة اللي وقفت/فشلت:
+    # التنبيه بيطلع من لوحة التنبيهات، واللستة دي هي اللي بتمرره
+    # للبريد/webhook — من غيرها يشوفه اللي يفتح اللوحة بس.
+    "backup_dir_inside_program",
+    "backup_restore_trial_missing",
 )
 STALE_DAYS = 7
 DEDUPE_HOURS = int(getattr(django_settings, "BACKUP_ALERT_DEDUPE_HOURS", 24) or 24)

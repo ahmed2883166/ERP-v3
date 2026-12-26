@@ -192,4 +192,46 @@ describe("صلاحية تنزيل النسخة", () => {
 
     expect(await screen.findByRole("button", { name: "تحميل" })).toBeTruthy();
   });
+
+  it("تعرض مكان النسخ الفعلي وتجربة الاستعادة المستحقة لما يرسلهم الخادم", async () => {
+    // العيب: الحقلان كانا في رد الخادم ولا يمرّان من readBackupHealth،
+    // فما كانش فيه حاجة تقول إن النسخ اتنقلت بره مجلد البرنامج أو إن
+    // تجربة الاستعادة وقفت.
+    mockStatus({
+      system_admin: false,
+      auto_backups: [],
+      backup_health: {
+        scheduler: {
+          configured: true,
+          active_schedules: 1,
+          setup_ok: true,
+          overdue: false,
+          failed_schedules: 0,
+          last_run_at: "2026-12-26T02:00:00Z",
+          last_status: "OK",
+          last_error: "",
+          last_success_at: "2026-12-26T02:00:41Z",
+          next_due_at: "2026-12-27T02:00:00Z",
+          command: "erp-backend.exe run_scheduled_backups",
+          setup_hint: "شغّل المجدول كل ساعة.",
+          backup_dir: "C:\\ProgramData\\Admrail\\Backups",
+          backup_dir_configured: "C:\\ERP-v3\\backups",
+          backup_dir_moved: true,
+          backup_dir_message: "مجلد النسخ جوه مجلد البرنامج — النسخ بتتحفظ في ProgramData.",
+          restore_trial_due: true,
+          restore_trial_age_days: 34,
+          restore_trial_message: "آخر تجربة استعادة ناجحة من 34 يوم — التجربة المفروض تتكرر كل 30 يوم.",
+        },
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/backup"]}>
+        <BackupPage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/النسخ بتتحفظ في ProgramData/)).toBeTruthy();
+    expect(screen.getByText(/المفروض تتكرر كل 30 يوم/)).toBeTruthy();
+  });
 });

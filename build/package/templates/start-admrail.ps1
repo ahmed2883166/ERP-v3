@@ -126,11 +126,15 @@ $env:ENV_FILE = Join-Path $Root '.env'
 $env:FRONTEND_DIST = Join-Path $Root 'frontend\dist'
 $env:ERP_STATIC_ROOT = Join-Path $Root 'static'
 $env:ERP_MEDIA_ROOT = Join-Path $Root 'media'
-$env:BACKUP_DIR = Join-Path $Root 'backups'
+# BACKUP_DIR مش بيتضبط هنا بقصد: <جذر الحزمة>\backups جوه مجلد البرنامج،
+# ومجلد البرنامج بيتبدل عند التحديث أو يتشال عند إعادة التثبيت — فالنسخ
+# تضيع معاه (قاعدة أحمد: النسخ خارج مجلد البرنامج «إجباري»). القيمة بتيجي
+# من .env لو المالك ظبطها، وإلا الباك إند بيختار مجلدًا بره البرنامج بنفسه
+# ويقول فين في شاشة النسخ. نفس السبب في install-backup-scheduler.ps1.
 $env:ERP_LICENSE_FILE = Join-Path $Root 'license\license.json'
 $env:ERP_MACHINE_ID = Get-MachineId
 $env:DJANGO_SETTINGS_MODULE = 'erp_v3.settings'
-foreach ($dir in @($env:ERP_STATIC_ROOT, $env:ERP_MEDIA_ROOT, $env:BACKUP_DIR)) {
+foreach ($dir in @($env:ERP_STATIC_ROOT, $env:ERP_MEDIA_ROOT)) {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
 }
 if (-not (Test-Path -LiteralPath $env:FRONTEND_DIST)) {

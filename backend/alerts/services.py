@@ -567,6 +567,16 @@ def collect_alerts(company, branch=None, today=None):
                 )
             )
 
+    # 11ب) حالتان على مستوى السيرفر مش الشركة، وكانتا صامتتين: مجلد
+    #     النسخ جوه مجلد البرنامج (بيتنقل تلقائيًا، والملاك لازم يعرف
+    #     عشان يظبط BACKUP_DIR)، وتجربة الاستعادة لما تقف أو تفشل —
+    #     نسخ «بتنجح» سنين بلا تجربة استعادة لا تثبت أن الاستعادة تعمل.
+    from backup.services import backup_dir_alert, restore_trial_alert
+
+    for extra in (backup_dir_alert(), restore_trial_alert()):
+        if extra:
+            alerts.append(extra)
+
     order = {"danger": 0, "warning": 1, "info": 2}
     alerts.sort(key=lambda a: order[a["severity"]])
     return {

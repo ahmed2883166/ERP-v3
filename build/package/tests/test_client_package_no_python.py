@@ -88,9 +88,25 @@ class SchedulerNeedsNoPythonTests(unittest.TestCase):
 
     def test_task_run_mode_sets_the_package_environment(self):
         body = read(SCHEDULER)
-        for key in ("ENV_FILE", "BACKUP_DIR", "ERP_MEDIA_ROOT"):
+        for key in ("ENV_FILE", "ERP_MEDIA_ROOT"):
             with self.subTest(key=key):
                 self.assertIn('"%s"' % key, body)
+
+    def test_scheduler_does_not_pin_the_backup_folder_inside_the_package(self):
+        """BACKUP_DIR مش مسار حزمة: قيمته من .env أو يختارها الباك إند بره مجلد البرنامج.
+
+        كان `@{ Key = "BACKUP_DIR"; Path = "backups" }` بيضبطه على
+        <جذر الحزمة>\\backups — جوه مجلد البرنامج، وبيتغلب على .env،
+        فالنسخ المجدولة تضيع مع التحديث أو إعادة التثبيت.
+        """
+        body = read(SCHEDULER)
+        self.assertNotIn('@{ Key = "BACKUP_DIR"', body)
+        self.assertNotIn("Join-Path $Root 'backups'", body)
+
+    def test_launcher_does_not_pin_the_backup_folder_inside_the_package(self):
+        body = read(TEMPLATES / "start-admrail.ps1")
+        self.assertNotIn("$env:BACKUP_DIR = Join-Path $Root 'backups'", body)
+        self.assertNotIn("$env:BACKUP_DIR", body)
 
     def test_scheduler_reports_in_arabic_instead_of_throwing(self):
         body = read(SCHEDULER)

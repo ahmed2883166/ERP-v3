@@ -1,5 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
+import { useCompanyModule } from "../hooks/useCompanyModule";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -60,10 +61,13 @@ export default function CustomerAdvancesPage() {
   const isNew = Boolean(useMatch("/retail/customer-advances/new"));
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
-  // عقود خدمة الشركة: تُصفّى لعميل الدفعة المختار في القائمة نفسها.
+  // عقود الخدمة اختيارية: شركة موديول الخدمات عندها متوقف لا تُطلب لها
+  // عقود أصلًا — الطلب كان يرد 403 «وحدة الخدمات غير مفعّلة» فيظهر تحذير
+  // على شاشة الدفعات المقدمة وهي من موديول التجزئة/العملاء لا الخدمات.
+  const servicesActive = useCompanyModule(companyId, "services");
   const serviceContracts = useLoad<{ id: number; title: string; customer: number | null }[]>(
-    () => apiGet(`/services/contracts/?company=${companyId ?? 0}`),
-    [companyId],
+    () => (servicesActive ? apiGet(`/services/contracts/?company=${companyId ?? 0}`) : Promise.resolve([])),
+    [companyId, servicesActive],
   );
   const ledgerTree = useLedgerTree(companyId, "2140");
 
@@ -161,7 +165,7 @@ export default function CustomerAdvancesPage() {
         company: companyId,
         branch: branch ? Number(branch) : null,
         customer: customer ? Number(customer) : null,
-        contract: contract ? Number(contract) : null,
+        contract: servicesActive && contract ? Number(contract) : null,
         treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         ledger_account: ledgerAccount ? Number(ledgerAccount) : null,
         advance_date: advanceDate,
@@ -430,20 +434,22 @@ export default function CustomerAdvancesPage() {
                   ))}
                 </select>
               </label>
-              <label className="field">
-                <span>عقد الخدمة</span>
-                <select value={contract} onChange={(e) => setContract(e.target.value)}>
-                  <option value="">— بلا عقد (دفعة عامة) —</option>
-                  {(serviceContracts.data ?? [])
-                    .filter((c) => !customer || String(c.customer) === customer)
-                    .map((c) => (
-                      <option key={c.id} value={String(c.id)}>{c.title}</option>
-                    ))}
-                </select>
-                <small className="muted">
-                  اختر العقد إن كانت الدفعة مقدمة عقد معيّن — تخصيصها التلقائي يبقى داخل هذا العقد.
-                </small>
-              </label>
+              {servicesActive && (
+                <label className="field">
+                  <span>عقد الخدمة</span>
+                  <select value={contract} onChange={(e) => setContract(e.target.value)}>
+                    <option value="">— بلا عقد (دفعة عامة) —</option>
+                    {(serviceContracts.data ?? [])
+                      .filter((c) => !customer || String(c.customer) === customer)
+                      .map((c) => (
+                        <option key={c.id} value={String(c.id)}>{c.title}</option>
+                      ))}
+                  </select>
+                  <small className="muted">
+                    اختر العقد إن كانت الدفعة مقدمة عقد معيّن — تخصيصها التلقائي يبقى داخل هذا العقد.
+                  </small>
+                </label>
+              )}
               <label className="field">
                 <span>الفرع *</span>
                 <select value={branch} onChange={(e) => setBranch(e.target.value)} required>

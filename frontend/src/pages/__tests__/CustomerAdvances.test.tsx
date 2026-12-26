@@ -133,11 +133,14 @@ const auditEntries = [
 
 describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60000 }, () => {
   let list: unknown[] = [advance];
+  /** هل موديول الخدمات مفعّل للشركة في هذا الاختبار؟ */
+  let servicesActive = false;
 
   beforeEach(() => {
     vi.clearAllMocks();
     perms.audit = true;
     list = [advance];
+    servicesActive = false;
     vi.mocked(apiGet).mockImplementation((path: string) => {
       if (path.includes("/audit/logs/")) return Promise.resolve(auditEntries);
       if (path.includes("/retail/invoices/")) return Promise.resolve(openInvoices);
@@ -147,6 +150,11 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
       if (path.includes("/partners/customers/"))
         return Promise.resolve([{ id: 1, name: "عميل اختبار" }]);
       if (path.includes("/partners/suppliers/")) return Promise.resolve([]);
+      if (path.includes("/modules/available/"))
+        return Promise.resolve([
+          { code: "retail", is_active: true },
+          { code: "services", is_active: servicesActive },
+        ]);
       if (path.includes("/treasury/accounts/"))
         return Promise.resolve([{ id: 1, name: "الخزينة", kind: "CASH" }]);
       return Promise.reject(new Error(`unexpected ${path}`));
@@ -315,6 +323,24 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
     // الحدث يظهر بعنوانه واسم صاحبه لا بمعرّف خام.
     expect(await screen.findByText(/تخصيص على فاتورة/)).toBeInTheDocument();
     expect(screen.getByText(/مدير النظام/)).toBeInTheDocument();
+  });
+
+  it("شركة موديول الخدمات متوقف عندها: الشاشة تفتح ولا نطلب عقود الخدمة", async () => {
+    // العيب المبلَّغ: الشاشة كانت تطلب /services/contracts/ دائمًا فيرد السيرفر
+    // 403 «وحدة الخدمات غير مفعّلة» — تحذير على شاشة ليست من الخدمات.
+    servicesActive = false;
+    await renderPage("/retail/customer-advances/new");
+    expect(apiGet).not.toHaveBeenCalledWith(expect.stringContaining("/services/contracts/"));
+    expect(screen.queryByText("عقد الخدمة")).toBeNull();
+    // والشاشة نفسها تعمل: الفورم جاهز للحفظ.
+    expect(screen.getByRole("button", { name: "حفظ الدفعة المقدمة" })).toBeInTheDocument();
+  });
+
+  it("شركة موديول الخدمات مفعّل عندها: حقل عقد الخدمة يظهر وتُطلب العقود", async () => {
+    servicesActive = true;
+    await renderPage("/retail/customer-advances/new");
+    await waitFor(() => expect(apiGet).toHaveBeenCalledWith(expect.stringContaining("/services/contracts/")));
+    expect(await screen.findByText("عقد الخدمة")).toBeInTheDocument();
   });
 
   it("بلا صلاحية audit:view لا يُطلب السجل ولا يُعرض", async () => {

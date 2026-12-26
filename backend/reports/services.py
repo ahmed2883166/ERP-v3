@@ -3527,9 +3527,17 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
     # أولًا ثم يظهر مقدمًا — بلا هذا تبقى شريحة افتتاحي وهمية رغم
     # سدادها ضمن تخصيص أكبر من فاتورته.
     allocation_excess = {}
+    # استرداد نقدي مرحّل على مرتجع الفاتورة يعكس الرصيد المدين الذي فتحه
+    # المرتجع، فلا يكون «فائض سداد» وهميًا (بند متوسط — موديول المشتريات).
+    from purchasing.services import _supplier_refunds_by_invoice
+
+    refunds_by_invoice = _supplier_refunds_by_invoice(company, as_of_date=as_of_date, branch=branch)
     for inv in invoices:
         if balances.get(inv.id, Decimal("0")) < 0:
             excess = -balances[inv.id]
+            refunded = refunds_by_invoice.get(inv.id, Decimal("0"))
+            if refunded > 0:
+                excess = max(excess - min(refunded, excess), Decimal("0"))
             balances[inv.id] = Decimal("0")
             if branch is None and opening_remaining.get(inv.supplier_id, Decimal("0")) > 0:
                 take = min(opening_remaining[inv.supplier_id], excess)

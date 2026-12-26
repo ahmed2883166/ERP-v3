@@ -1448,7 +1448,10 @@ class ContractAdvanceRefundViewSet(BranchScopedMixin, CompanyScopedMixin, viewse
         "advance", "advance__contract", "advance__contract__project", "treasury_account", "treasury_transaction"
     ).all()
     serializer_class = ContractAdvanceRefundSerializer
-    # الرد بلا فرع مباشر: فرعه فرع الدفعة المقدمة.
+    # الرد بلا شركة ولا فرع مباشر: الشركة والفرع على الدفعة المقدمة.
+    # `CompanyScopedMixin` يفلتر بـ`company` افتراضيًا، والنموذج لا يحمله،
+    # فكانت القائمة تقع FieldError/500 قبل أي تصفية فرع.
+    company_field = "advance__company"
     branch_field = "advance__branch"
     permission_map = {
         "list": C_READ,

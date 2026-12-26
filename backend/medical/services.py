@@ -2682,6 +2682,89 @@ def reverse_patient_package_consumption(
 
 
 @transaction.atomic
+def settle_expired_patient_package(
+    sale_id,
+    *,
+    company,
+    mode,
+    actor=None,
+    treasury_account=None,
+    settlement_date=None,
+    notes="",
+    confirm_negative_treasury=None,
+) -> PatientPackage:
+    """تسوية باقة انتهت صلاحيتها وبقي منها رصيد: اعتراف إيراد أو رد نقدي.
+
+    كانت الباقة المنتهية بمتبقٍّ تبقى التزامًا على 2145 للأبد: الاستهلاك بعد
+    الانتهاء مرفوض بحق، وعكس البيع مرفوض لوجود استهلاك قائم، ولا مسار
+    للتخلص من المتبقي. هنا يُسوّى المتبقي بتاريخ الانتهاء بإرادة المستخدم:
+    - mode="revenue": الاعتراف بالمتبقي إيرادًا (مدين 2145 / دائن الإيراد).
+    - mode="refund": رد المتبقي نقدًا (مدين 2145 / دائن الخزينة).
+    والحالة تصير EXPIRED فلا تُستهلك ولا تُسوّى مرة ثانية.
+    """
+    sale = PatientPackage.objects.select_for_update().get(pk=sale_id, company=company)
+    if sale.status == PatientPackage.Status.REVERSED:
+        raise ValueError("الباقة معكوسة — لا تسوية لها.")
+    if sale.status == PatientPackage.Status.EXPIRED:
+        raise ValueError("الباقة مسوّاة بالفعل (منتهية).")
+    if sale.expires_on is None:
+        raise ValueError("الباقة بلا تاريخ انتهاء — لا تنتهي صلاحيتها ولا تُسوّى بهذا المسار.")
+    day = settlement_date or clock_today()
+    if isinstance(day, str):
+        day = datetime.date.fromisoformat(day)
+    if day <= sale.expires_on:
+        raise ValueError(f"الباقة {sale.number} لم تنتهِ صلاحيتها بعد (تنتهي {sale.expires_on}).")
+    remaining = (Decimal(sale.price) - sale.consumed_value).quantize(Decimal("0.01"))
+    if remaining <= 0:
+        raise ValueError(f"الباقة {sale.number} بلا رصيد متبقٍّ — لا تسوية.")
+    deferred = _patient_deferred_account(sale.company, sale.ledger_account)
+    mode = (mode or "").strip().lower()
+    if mode == "revenue":
+        revenue = _package_revenue_account(sale.company, sale.package)
+        lines = [
+            {"account": deferred, "debit": remaining, "credit": Decimal("0")},
+            {"account": revenue, "debit": Decimal("0"), "credit": remaining},
+        ]
+        description = f"اعتراف بمتبقي باقة منتهية {sale.number} — {sale.patient.name}"
+    elif mode == "refund":
+        if treasury_account is None:
+            raise ValueError("رد المتبقي يحتاج حساب خزينة.")
+        if treasury_account.company_id != company.pk:
+            raise ValueError("حساب الخزينة لا ينتمي لهذه الشركة.")
+        lines = [
+            {"account": deferred, "debit": remaining, "credit": Decimal("0")},
+            {"account": treasury_account.account, "debit": Decimal("0"), "credit": remaining},
+        ]
+        description = f"رد متبقي باقة منتهية {sale.number} — {sale.patient.name}"
+    else:
+        raise ValueError("حدد طريقة التسوية: revenue (اعتراف إيراد) أو refund (رد نقدي).")
+    entry = post_journal(
+        company=sale.company,
+        entry_date=day,
+        description=description,
+        lines=lines,
+        source_type="patient_package_expiry",
+        source_id=str(sale.pk),
+        created_by=actor,
+        branch=sale.branch,
+        confirm_negative_treasury=confirm_negative_treasury,
+    )
+    sale.status = PatientPackage.Status.EXPIRED
+    sale.save(update_fields=("status",))
+    log_action(
+        user=actor,
+        company=sale.company,
+        action="settle_expired",
+        resource_type="patient_package",
+        object_id=sale.pk,
+        branch=sale.branch,
+        label=sale.number,
+        details={"mode": mode, "amount": str(remaining), "entry": entry.pk},
+    )
+    return sale
+
+
+@transaction.atomic
 def reverse_patient_package(
     sale_id, *, company, actor=None, reason="", confirm_negative_treasury=None
 ) -> PatientPackage:

@@ -489,6 +489,8 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         # والكشف السنوي فأرقام مالية مشتقة من الراتب — صلاحية مشاهدة المرتبات
         # (بند 18/12 LM-003).
         "leave_balance": HR_READ,
+        # ورقة دورة الحياة تحمل الأساسي والأجر التأميني: صلاحية المرتبات.
+        "lifecycle_print": HR_PAYROLL_READ,
         "end_of_service": HR_PAYROLL_READ,
         "annual_ledger": HR_PAYROLL_READ,
         "payroll_debt_aging": HR_PAYROLL_READ,
@@ -722,6 +724,20 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
                 EmployeeModel.objects.filter(pk=employee.pk).update(insurance_wage=wage_now)
                 employee.insurance_wage = wage_now
         return event
+
+    @action(detail=True, methods=["get"], url_path="lifecycle-print")
+    def lifecycle_print(self, request, pk=None):
+        """ورقة دورة حياة الموظف للطباعة/الحفظ PDF.
+
+        نفس ورقة الطباعة الموحّدة (A4 · RTL · أرقام مصفوفة)، والأرقام من
+        السجلات المؤرخة لا من الحالة الحالية. الصلاحية `hr:view_payroll`،
+        ونطاق الفرع محترم عبر `get_object` (الكويريسيت مفلتر بالفرع).
+        """
+        from .lifecycle import employee_lifecycle_sheet
+
+        employee = self.get_object()
+        html = render_to_string("hr/employee_lifecycle_print.html", employee_lifecycle_sheet(employee), request=request)
+        return HttpResponse(html, content_type="text/html; charset=utf-8")
 
     @_service_error
     @action(detail=True, methods=["post"])

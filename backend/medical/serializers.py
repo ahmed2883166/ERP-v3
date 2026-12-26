@@ -1125,7 +1125,31 @@ class DoctorSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class DoctorUpdateSerializer(serializers.ModelSerializer):
+class _CompanyScopedFieldsMixin:
+    """تضييق المفاتيح المرجعية إلى شركة الطلب — بلا رفض الحقول غير المعروفة.
+
+    `CompanyScopedRelatedFieldsMixin` الكاملة تضيّق وتضيف رفض أي حقل غير
+    معروف في الجسم؛ مسلسلات الموديل دي بتستقبل أجسام الشاشات مباشرة، فأي
+    حقل زائد كان يتحوّل ٤٠٠ بعد ما كان يمرّ. هنا التضييق وحده.
+    """
+
+    def get_fields(self):
+        fields = super().get_fields()
+        from core.serializers import CompanyScopedRelatedFieldsMixin
+
+        company = CompanyScopedRelatedFieldsMixin._company(self)
+        if company is None:
+            return fields
+        for field in fields.values():
+            target = getattr(field, "child_relation", field)
+            queryset = getattr(target, "queryset", None)
+            if queryset is None or not hasattr(queryset.model, "company"):
+                continue
+            target.queryset = queryset.filter(company=company)
+        return fields
+
+
+class DoctorUpdateSerializer(_CompanyScopedFieldsMixin, serializers.ModelSerializer):
     """تعديل بيانات الطبيب على سجل الموظف — الحقول الطبية وحدها.
 
     الشاشة تعدّل الطبيب ولا تنشئ موظفًا: العقد والمرتب والحضور في الموارد

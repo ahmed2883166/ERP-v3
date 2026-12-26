@@ -108,6 +108,7 @@ if (-not (Test-InWindowsTerminal)) {
 $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Common.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Postgres.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-ActiveDb.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Backup.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Server.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-Setup.ps1")
@@ -295,6 +296,10 @@ function Show-Databases {
     $list = Get-PgDatabaseList -ActiveDatabase $active
     Write-Line ""
     Write-Line "=== قواعد البيانات ===" "Cyan"
+    # القاعدة الشغالة أولًا وباسمها وأعدادها: نفس منطق الواجهة (من .env)
+    $snapshot = Get-ActiveDatabaseSnapshot -Refresh
+    Write-Line ("  " + (Format-ActiveDatabaseLine -Info $snapshot.Info)) "Cyan"
+    if ($snapshot.Contents) { Write-Line ("  " + (Format-ActiveDatabaseContentsLine -Info $snapshot.Info -Contents $snapshot.Contents).Text) }
     foreach ($db in $list) {
         $mark = @()
         if ($db.Active) { $mark += "الحالية" }

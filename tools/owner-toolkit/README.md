@@ -69,9 +69,15 @@ Everything above also works from the console fallback (`Owner-Toolkit-Console.cm
 ## Tabs
 
 Status/run (health, start, stop, ports, PostgreSQL service), first-time setup,
-database manager (list, create, rename, delete-after-encrypted-backup, switch
+database manager (the database actually in use, read from `.env` with its company
+and user counts, plus list, create, rename, delete-after-encrypted-backup, switch
 active database, migrate, role password, restore to a new database), roles and
 permissions, encrypted backups (create, restore, verify key), and diagnostics.
+
+The active database is shown by name, port and user at the top of the database
+tab and in the status line, with a live count of companies and users. An empty
+database is called out in red: an empty program screen usually means the wrong
+database, not lost data.
 
 ## Notes and limits
 

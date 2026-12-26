@@ -31,6 +31,7 @@ import {
   isMenuVisible,
   KNOWN_ROUTES,
   moduleForPath,
+  modulesForPath,
   navSearchMatches,
   openKeysForPath,
   pathNeedsViewPayroll,
@@ -358,7 +359,7 @@ const TaxCodesPage = lazy(() => import("./pages/tax").then((m) => ({ default: m.
 const OpeningEntryPage = lazy(() => import("./pages/accounting/OpeningEntry").then((m) => ({ default: m.OpeningEntryPage })));
 const UserPanelPage = lazy(() => import("./pages/UserPanel"));
 import { CreatePermissionNotice, Loading, Notice, onLoadError } from "./components/ui";
-import { createPermsFor, isCreatePath } from "./createPerm";
+import { createAnyPermsFor, createPermsFor, isCreatePath } from "./createPerm";
 import ForcePasswordChange from "./pages/ForcePasswordChange";
 import ForceMfaEnrollment from "./pages/ForceMfaEnrollment";
 
@@ -459,6 +460,12 @@ function RoutePermissionGate({
   const { hasPerm, loading } = usePermissions();
   const location = useLocation();
   const module = useMemo(() => moduleForPath(location.pathname, menus), [location.pathname, menus]);
+  // شاشة مشتركة بين موديولين (إيصال عميل، دفعة مقدمة، مدفوعات وسلف
+  // الموردين): يكفي view على أي منهما — بديل لا استبدال.
+  const moduleAlternatives = useMemo(
+    () => modulesForPath(location.pathname, menus),
+    [location.pathname, menus],
+  );
   // فشل تحميل القوائم كان يجعل module=null فتُفتح الشاشة بلا أي بوابة.
   // الحارس يفشل مغلقًا: بلا قوائم لا تُعرف بوابة الشاشة، فلا تُعرض.
   if (!menusLoaded) return <Loading label="جارٍ تحميل صلاحيات الشاشات…" />;
@@ -482,7 +489,11 @@ function RoutePermissionGate({
   if (!needed) return <>{children}</>;
   // أثناء تحميل الصلاحيات كانت الشاشة تُعرض كاملة فتومض بيانات وأزرار.
   if (loading) return <Loading label="جارٍ التحقق من الصلاحيات…" />;
-  if (!hasPerm(needed)) {
+  const allowedByAlternative =
+    module !== null &&
+    moduleAlternatives.length > 1 &&
+    moduleAlternatives.some((code) => hasPerm(`${code}:view`));
+  if (!hasPerm(needed) && !allowedByAlternative) {
     return (
       <div className="page">
         <Notice tone="warning">
@@ -496,6 +507,20 @@ function RoutePermissionGate({
   // الصلاحية من خريطة createPerm نفسها التي تحرس زر «+ جديد»، والمنع
   // قبل عرض النموذج أصلًا — رسالة عربية وعودة للقائمة.
   if (isCreatePath(location.pathname)) {
+    // مسارات لها أكثر من صلاحية إنشاء (بديل لا استبدال): يكفي واحدة.
+    const createAny = createAnyPermsFor(location.pathname);
+    if (createAny) {
+      if (createAny.some(hasPerm)) return <>{children}</>;
+      return (
+        <div className="page">
+          <CreatePermissionNotice
+            subject="مستند جديد"
+            permission={createAny.join(" أو ")}
+            returnTo={location.pathname.replace(/\/new\/?$/, "") || "/"}
+          />
+        </div>
+      );
+    }
     const createPerms = createPermsFor(location.pathname);
     if (createPerms && !createPerms.every(hasPerm)) {
       return (

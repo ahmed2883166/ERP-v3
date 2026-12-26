@@ -3,7 +3,7 @@ import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiGet, apiPost, apiPostNoBody, companyIdOf, fmtMoney, type SupplierAdvance } from "../api";
 import { useAuth } from "../auth";
-import { usePermissions } from "../permissions";
+import { hasAnyPerm, usePermissions } from "../permissions";
 import { DOCUMENT_STATUS_AR, labelOf } from "../labels";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../components/ui";
 import { today, useLookups } from "./commercial";
@@ -36,8 +36,9 @@ function newAdvanceKey(): string {
 export default function SupplierAdvancesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canPost = hasPerm("purchasing:post");
-  const canReverse = hasPerm("purchasing:reverse");
+  // دفعات مقدمة للموردين: مشتريات أو شراكات (بديل إضافي).
+  const canPost = hasAnyPerm(hasPerm, ["purchasing:post", "partners:post"]);
+  const canReverse = hasAnyPerm(hasPerm, ["purchasing:reverse", "partners:reverse"]);
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/purchasing/supplier-advances/new"));

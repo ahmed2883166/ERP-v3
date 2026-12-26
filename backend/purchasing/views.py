@@ -12,6 +12,7 @@ from audit.history import DocumentHistoryMixin
 from audit.services import log_action
 from core.list_filters import filter_by_date_range, filter_by_status, filter_overdue_unpaid
 from core.numbering import display_number
+from permissions.permissions import either
 from core.permissions import (
     BranchScopedMixin,
     CompanyScopedMixin,
@@ -358,16 +359,16 @@ class SupplierPaymentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
     filter_backends = [SearchFilter]
     search_fields = ["number", "supplier__name"]
     permission_map = {
-        "list": ("purchasing", "view"),
-        "retrieve": ("purchasing", "view"),
-        "history": ("purchasing", "view"),
-        "create": ("purchasing", "post"),
-        "update": ("purchasing", "edit"),
-        "partial_update": ("purchasing", "edit"),
-        "destroy": ("purchasing", "delete"),
-        "outstanding": ("purchasing", "view"),
-        "reverse": ("purchasing", "reverse"),
-        "post": ("purchasing", "post"),
+        "list": either(("purchasing", "view"), ("partners", "view")),
+        "retrieve": either(("purchasing", "view"), ("partners", "view")),
+        "history": either(("purchasing", "view"), ("partners", "view")),
+        "create": either(("purchasing", "post"), ("partners", "post")),
+        "update": either(("purchasing", "edit"), ("partners", "edit")),
+        "partial_update": either(("purchasing", "edit"), ("partners", "edit")),
+        "destroy": either(("purchasing", "delete"), ("partners", "delete")),
+        "outstanding": either(("purchasing", "view"), ("partners", "view")),
+        "reverse": either(("purchasing", "reverse"), ("partners", "reverse")),
+        "post": either(("purchasing", "post"), ("partners", "post")),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
 
@@ -730,10 +731,10 @@ class SupplierAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
     search_fields = ["number", "supplier__name"]
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
-        "list": ("purchasing", "view"),
-        "retrieve": ("purchasing", "view"),
-        "create": ("purchasing", "post"),
-        "reverse": ("purchasing", "reverse"),
+        "list": either(("purchasing", "view"), ("partners", "view")),
+        "retrieve": either(("purchasing", "view"), ("partners", "view")),
+        "create": either(("purchasing", "post"), ("partners", "post")),
+        "reverse": either(("purchasing", "reverse"), ("partners", "reverse")),
     }
 
     def get_queryset(self):

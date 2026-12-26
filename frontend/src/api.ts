@@ -946,6 +946,8 @@ export interface MenuItem {
   label_ar: string;
   path: string;
   module?: string;
+  /** موديولات بديلة تُقبل لفتح الشاشة (بديل لا استبدال) — مستندات مشتركة. */
+  modules_any?: string[];
 }
 
 export interface Branch {

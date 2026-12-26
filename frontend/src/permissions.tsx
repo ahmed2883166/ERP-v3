@@ -115,6 +115,20 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/**
+ * هل يملك المستخدم أيًّا من هذه الصلاحيات؟
+ *
+ * المستندات المشتركة بين موديولين (إيصال عميل، دفعة مقدمة من عميل،
+ * مدفوعات وسلف الموردين) تُقبل بالصلاحية الأصلية أو بصلاحية `partners` —
+ * بديل إضافي لا استبدال، فلا يُسحب شيء ممن كان يعمل.
+ */
+export function hasAnyPerm(
+  hasPerm: (code: string) => boolean,
+  codes: string[],
+): boolean {
+  return codes.some((code) => hasPerm(code));
+}
+
 export function usePermissions(): PermissionsState {
   const ctx = useContext(PermissionsContext);
   if (!ctx) throw new Error("usePermissions must be used inside PermissionsProvider");

@@ -57,6 +57,28 @@ const CREATE_PERMISSIONS_BY_PATH: Readonly<Record<string, readonly string[]>> = 
 };
 
 /** كل الصلاحيات المطلوبة للعملية؛ null تعني أن المسار غير معروف. */
+/**
+ * مسارات تُقبل فيها أكثر من صلاحية للإنشاء — بديل لا استبدال.
+ *
+ * إيصال عميل/دفعة مقدمة من عميل/مدفوعات وسلف الموردين صارت مستندات
+ * مشتركة: تُنشأ بصلاحية موديولها الأصلي أو بصلاحية `partners`، لأن
+ * الشاشة تخص كل شركة ولو بلا موديول تجارة/مشتريات.
+ */
+export const CREATE_ANY_PERMISSIONS_BY_PATH: Readonly<
+  Record<string, readonly string[]>
+> = {
+  "retail/receipts/new": ["retail:create", "partners:create"],
+  "retail/customer-advances/new": ["retail:create", "partners:create"],
+  "purchasing/payments/new": ["purchasing:post", "partners:post"],
+  "purchasing/supplier-advances/new": ["purchasing:post", "partners:post"],
+};
+
+/** صلاحيات إنشاء بديلة للمسار (يكفي واحدة منها)، أو null. */
+export function createAnyPermsFor(path: string): readonly string[] | null {
+  const clean = path.split(/[?#]/, 1)[0].replace(/^\/+|\/+$/g, "");
+  return CREATE_ANY_PERMISSIONS_BY_PATH[clean] ?? null;
+}
+
 export function createPermsFor(path: string): readonly string[] | null {
   const clean = path.split(/[?#]/, 1)[0].replace(/^\/+|\/+$/g, "");
   if (Object.hasOwn(CREATE_PERMISSIONS_BY_PATH, clean)) return CREATE_PERMISSIONS_BY_PATH[clean];

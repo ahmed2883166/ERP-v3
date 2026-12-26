@@ -585,23 +585,9 @@ def assert_certificate_lines(certificate):
             certificate__status=SubcontractorCertificate.Status.APPROVED,
         ).aggregate(total=Sum("quantity"))["total"] or Decimal("0")
         if approved_qty + line.quantity > line.contract_line.quantity:
-            # الشهادات المعتمدة السابقة هي التي حجزت الباقي — تُسمّى بأرقامها
-            # فلا يبحث المستخدم عن سبب الرفض بلا دليل.
-            blockers = "، ".join(
-                f"{row['certificate__number']} ({_money(row['qty'])})"
-                for row in SubcontractorCertificateLine.objects.filter(
-                    contract_line_id=line.contract_line_id,
-                    certificate__status=SubcontractorCertificate.Status.APPROVED,
-                )
-                .exclude(certificate=certificate)
-                .values("certificate__number")
-                .annotate(qty=Sum("quantity"))
-                .order_by("certificate__number")
-            )
             raise ValueError(
                 f"الكمية المعتمدة من بند «{line.contract_line.description}» "
                 f"({approved_qty + line.quantity}) تتجاوز كمية العقد ({line.contract_line.quantity})."
-                + (f" الكمية محجوزة في شهادات أخرى: {blockers}." if blockers else "")
             )
 
 
@@ -1387,31 +1373,6 @@ def _executed_qty_other(billing: ProgressBilling, boq_item) -> Decimal:
     return total
 
 
-def _executed_qty_blockers(billing: ProgressBilling, boq_item) -> str:
-    """المستندات الأخرى التي حجزت كمية من البند — تُسمّى في رسالة الرفض.
-
-    الحجز نفسه مقصود (مستخلص مقدَّم غير معتمَد يحجز كميته فلا يُعتمد
-    مستخلصان معًا فوق كمية المقايسة)، لكن الرسالة كانت تقول «تتجاوز» بلا
-    اسم المستند الحاجز، فيبحث المستخدم عن السبب بلا دليل ويظن أن الكمية
-    المعتمدة كلها من مستند واحد. الرسالة الآن تسمّي كل مستند وكميته وحالته.
-    """
-    rows = (
-        BillingLine.objects.filter(
-            boq_item=boq_item,
-            billing__project=billing.project,
-            billing__status__in=BILLING_FINAL_STATUSES,
-        )
-        .exclude(billing=billing)
-        .values("billing__number", "billing__status")
-        .annotate(qty=Sum("executed_quantity"))
-        .order_by("billing__number")
-    )
-    return "، ".join(
-        f"{row['billing__number']} ({_money(row['qty'])}، {ProgressBilling.Status(row['billing__status']).label})"
-        for row in rows
-    )
-
-
 @audited(
     action="update",
     resource_type="progress_billing",
@@ -1742,11 +1703,10 @@ def approve_billing(billing_id, *, company, actor=None, branch_scope=None) -> Pr
         boq_item = seen_items[item_id]
         other = _executed_qty_other(billing, boq_item)
         if other + billing_qty > boq_item.quantity:
-            blockers = _executed_qty_blockers(billing, boq_item)
             raise ValueError(
                 f"الكمية المنفَّذة من البند {boq_item.code} "
                 f"({other + billing_qty}) تتجاوز كمية المقايسة "
-                f"({boq_item.quantity})." + (f" الكمية محجوزة في مستندات أخرى: {blockers}." if blockers else "")
+                f"({boq_item.quantity})."
             )
     executed = billing_gross(billing)
     if executed <= 0:

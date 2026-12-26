@@ -28,6 +28,7 @@ from django.db.models import Q, Sum
 from django.utils import dateparse, timezone
 
 from core.clock import today as clock_today
+from core.models import Period
 from core.posting_dates import assert_not_future
 
 from accounting.services import (
@@ -937,6 +938,11 @@ def _adjustment_events(asset: Asset, component):
     """
     events = []
     for adj in asset.adjustments.filter(component=component).order_by("event_date", "created_at", "id"):
+        # تعديل أُلغي بمستند عكس مرحّل لا وجود له في تاريخ الإهلاك: العكس
+        # تصحيح خطأ، فيُرجع الأساس الأصلي كاملًا — بما في ذلك الأقساط التي
+        # حُسبت على الأساس الخاطئ بين تاريخي التعديل والعكس (بند ٢٢).
+        if _posted_reversal_date(adj) is not None:
+            continue
         if adj.kind == AssetAdjustment.Kind.IMPAIRMENT:
             # القيمة التاريخية في تاريخ الحدث تشمل الاضمحلال نفسه.
             snapshot = _historical_unit_value(asset, component, adj.event_date)[3]
@@ -973,30 +979,9 @@ def _adjustment_events(asset: Asset, component):
                 "target": None,
             }
         )
-    # مستند عكس تعديل قيمة (بند ١٨ — الشق الثاني): التعديل كان يبقى حدثًا
-    # ساريًا في محرك الإهلاك بعد عكسه، فتُحسب الأقساط اللاحقة على أساس
-    # أُلغي من الدفاتر. العكس نفسه حدث بتاريخه: يعكس أثر التعديل على القيمة
-    # الدفترية، فتُشتق منه المعدلات اللاحقة، وتبقى أقساط الفترة بين التاريخين
-    # كما رُحّلت فعلًا.
-    for rev in (
-        asset.adjustment_reversals.filter(component=component, status=AssetAdjustmentReversal.Status.POSTED)
-        .select_related("adjustment")
-        .order_by("event_date", "created_at", "id")
-    ):
-        adj = rev.adjustment
-        if adj.kind == AssetAdjustment.Kind.IMPAIRMENT:
-            delta = _q(adj.amount)
-        else:
-            delta = -_q(adj.amount) if _is_revaluation_up(adj) else _q(adj.amount)
-        events.append(
-            {
-                "date": rev.event_date,
-                "created_at": rev.created_at,
-                "delta": delta,
-                "snapshot": _historical_unit_value(asset, component, rev.event_date)[3],
-                "target": None,
-            }
-        )
+    # التعديل المعكوس وعكسه لا حدث لأي منهما (انظر التخطي أعلاه):
+    # إبقاء حدث عكس بقيمة معاكسة كان يُبقي القيمة الدفترية منقوصة بقيمة
+    # التقييم الملغى، فتُحسب الأقساط اللاحقة على أساس لا وجود له (بند ٢٢).
     if component is None:
         # رسملة إضافية بفاتورة لاحقة: القيمة الدفترية بعدها = قيمتها
         # التاريخية قبل الفاتورة + مبلغها، ومنها يُشتق معدل الإهلاك
@@ -1196,6 +1181,30 @@ def _closes_useful_life(asset: Asset, component, start, life, seg_end, changes) 
     return _remaining_months_at(asset, component, start, life, seg_end, changes) <= 0
 
 
+def _has_closed_depreciation_before(asset, component, interval_start):
+    """هل سبق تاريخَ الفترة قسطٌ إهلاك مرحّل في فترة مقفلة؟
+
+    إن سبق، فأقساط تلك الفترة لا تُصحَّح بعد اليوم (السنة المقفلة لا تُلمس)،
+    فيُحسب المعدل من القيمة الدفترية الفعلية المُرحّلة على المتبقي — تعديل
+    تقدير مستقبلي — لا من التكلفة على العمر الكلي.
+    """
+    closed = list(
+        Period.objects.filter(fiscal_year__company=asset.company)
+        .filter(Q(is_closed=True) | Q(fiscal_year__is_closed=True))
+        .values_list("start_date", "end_date")
+    )
+    if not closed:
+        return False
+    for period_date in (
+        _effective_depreciations()
+        .filter(asset=asset, component=component, period_date__lt=interval_start)
+        .values_list("period_date", flat=True)
+    ):
+        if any(start <= period_date <= end for start, end in closed):
+            return True
+    return False
+
+
 def _depreciation_charge(asset: Asset, component, interval_start, interval_end) -> Decimal:
     """إهلاك وحدة عن فترة [البداية، النهاية] بالمعدلات السارية فيها.
 
@@ -1206,6 +1215,7 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
     مستقبلي فقط، والأقساط المرحّلة قبل السريان لا تُمس.
     يُسقَف كل مقطع بالقيمة القابلة للإهلاك المتبقية لحظتها فلا
     تنزل القيمة عن التخريدية السارية في المقطع.
+
     """
     _cost_now, _salvage_now, life, start = _unit_params(asset, component)
     if interval_end < start or interval_end < interval_start:
@@ -1279,7 +1289,15 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
     else:
         original_salvage = _salvage_at(asset, component, interval_start, changes)
         original_life = declining_denominator
+        # المعدل الابتدائي من القيمة الدفترية الحالية على المتبقي لا من
+        # التكلفة على العمر الكلي. القيمة الدفترية هنا محسوبة من الأقساط
+        # المُرحّلة فعلًا (`_historical_unit_value`)، فالفرق الذي رُحّل في
+        # فترة مقفلة ولم يُصحَّح فيها يُحمَّل تلقائيًا على المتبقي — تعديل
+        # تقدير مستقبلي — بدل تصحيح رجعي يمس سنة مقفلة. بلا فرق القيمتان
+        # متساويتان تمامًا.
         monthly = (Decimal(str(cost_at_start)) - original_salvage) / original_life
+        if _has_closed_depreciation_before(asset, component, interval_start):
+            monthly, _unused = rates_at(book_value, interval_start, original_salvage)
         if method == Asset.Method.UNITS_OF_PRODUCTION:
             remaining_units = _remaining_units_at(asset, component, interval_start, changes)
             produced_before = (
@@ -3445,8 +3463,13 @@ def _historical_unit_value(asset, component, event_date):
         # والقيمة التاريخية تحمله فقط في الفترة التي كان ساريًا فيها
         # (من تاريخه حتى تاريخ عكسه) — الفرق بين الحالتين يُعدَّل هنا.
         reversed_on = _posted_reversal_date(adj)
-        in_effect_at_date = adj.event_date <= event_date and (reversed_on is None or reversed_on > event_date)
-        in_current_cost = reversed_on is None
+        if reversed_on is not None:
+            # العكس تصحيح خطأ لا حدث لاحق: التقييم الملغى لا أثر له في أي
+            # تاريخ، لا في القيمة الحالية ولا في القيمة التاريخية لفترة
+            # سريانه — وإلا حُسبت أقساط تلك الفترة على أساس أُلغي من الدفاتر.
+            continue
+        in_effect_at_date = adj.event_date <= event_date
+        in_current_cost = True
         if in_effect_at_date and not in_current_cost:
             cost += delta
         elif not in_effect_at_date and in_current_cost:
@@ -3546,12 +3569,20 @@ def _check_no_later_value_events(asset, component, event_date, label):
 def _recalculate_later_depreciation(asset, component, event_date, user=None):
     """إعادة حساب أقساط إهلاك الوحدة المرحّلة بعد تاريخ حدث القيمة.
 
-    كل قسط لاحق يُعاد حسابه بالمعدل المعدَّل (القيمة الدفترية بعد
-    الحدث على العمر المتبقي)، والفرق يُرحَّل بقيد تصحيح بتاريخ
-    القسط نفسه (مدين/دائن مصروف الإهلاك مقابل المجمع) فيبقى القيد
-    الأصلي وقيد التصحيح ظاهرين، ويُحدَّث مبلغ سطر القسط فيطابق
-    السجلُّ دفترَ الأستاذ. قسط صار صفرًا يُحذف سطره ويبقى قيد
-    تصحيحه عاكسًا مبلغه كاملًا.
+    القاعدة: **الماضي كما رُحّل، والمستقبل على القيمة المصححة**، والثابت
+    الذي يحكم الاثنين: مجموع الجدول = رصيد مجمع الإهلاك في الأستاذ في أي
+    تاريخ، ومجموع العمر كله = التكلفة − التخريدية عند نهاية العمر.
+
+    - قسط في **فترة مفتوحة**: يُعاد حسابه بالمعدل المعدَّل (القيمة الدفترية
+      بعد الحدث على العمر المتبقي)، والفرق يُرحَّل بقيد تصحيح بتاريخ القسط
+      نفسه (مدين/دائن مصروف الإهلاك مقابل المجمع) فيبقى القيد الأصلي وقيد
+      التصحيح ظاهرين، ويُحدَّث مبلغ سطر القسط فيطابق السجلُّ دفترَ الأستاذ.
+      قسط صار صفرًا يُحذف سطره ويبقى قيد تصحيحه عاكسًا مبلغه كاملًا.
+    - قسط في **فترة مقفلة**: لا يُمس — لا مبلغه ولا قيده. الفرق بين ما
+      رُحّل وما تحسبه الأحداث يُجمَّع ويُحمَّل على الأقساط المفتوحة اللاحقة
+      (تعديل تقدير بعد الإقفال: تعدّل المستقبل لا الماضي)، فتنزل الأقساط
+      الجاية بمقدار الفرق وتنتهي القيمة الدفترية على التخريدية بالضبط.
+      لا سطر تصحيح سالب ولا صف مكرر ولا ميجريشن.
     """
     rows = list(
         _effective_depreciations()
@@ -3567,7 +3598,16 @@ def _recalculate_later_depreciation(asset, component, event_date, user=None):
         .order_by("-period_date", "-id")
         .first()
     )
+    # فرق التصحيح الذي وقع في فترة مقفلة لا يُرحَّل قيدًا رجعيًا ولا يُكتب
+    # على سطرها: السنة المقفلة تبقى كما رُحّلت في الأستاذ وفي جدولها معًا.
+    # الفرق يُحمَّل على الأقساط اللاحقة (تعديل تقدير مستقبلي): كل قسط مفتوح
+    # يُحسب من القيمة الدفترية **الفعلية** المُرحّلة لا من المقترحة، فينتهي
+    # العمر على التخريدية بالضبط ويظل مجموع الجدول مساويًا لرصيد الأستاذ في
+    # أي تاريخ، بلا سطر سالب ولا صف مكرر.
     for row in rows:
+        if first_open_entry_date(asset.company, row.period_date) != row.period_date:
+            previous = row
+            continue
         interval_start = previous.period_date + timedelta(days=1) if previous else start
         correct = _depreciation_charge(asset, component, interval_start, row.period_date)
         delta = _q(correct - row.amount)
@@ -5345,7 +5385,14 @@ def reverse_asset_adjustment(adjustment, *, user=None, reason="", event_date=Non
         # العكس يعيد التكلفة كما كانت ثم يعيد حساب الأقساط اللاحقة على
         # الأساس الأصلي (بقيود تصحيح مؤرخة عند كل قسط).
         _apply_cost_change(adjustment.asset, adjustment.component, -cost_delta)
-        _recalculate_later_depreciation(adjustment.asset, adjustment.component, event_date, user=user)
+        # إعادة الحساب من تاريخ التعديل لا من تاريخ العكس: الأقساط التي
+        # حُسبت على الأساس الملغى بين التاريخين تُصحَّح هي أيضًا.
+        _recalculate_later_depreciation(
+            adjustment.asset,
+            adjustment.component,
+            adjustment.event_date - timedelta(days=1),
+            user=user,
+        )
     log_action(
         user=user,
         company=adjustment.asset.company,
@@ -5389,7 +5436,14 @@ def reverse_adjustment_reversal(reversal, *, user=None, reason="", event_date=No
             reversal.adjustment.amount if _is_revaluation_up(reversal.adjustment) else -reversal.adjustment.amount
         )
         _apply_cost_change(reversal.asset, reversal.component, cost_delta)
-        _recalculate_later_depreciation(reversal.asset, reversal.component, event_date, user=user)
+        # إلغاء العكس يعيد أثر التعديل كاملًا: إعادة الحساب من تاريخ التعديل
+        # نفسه فتعود أقساط الفترة بين التاريخين كما كانت عليه.
+        _recalculate_later_depreciation(
+            reversal.asset,
+            reversal.component,
+            reversal.adjustment.event_date - timedelta(days=1),
+            user=user,
+        )
     log_action(
         user=user,
         company=reversal.asset.company,

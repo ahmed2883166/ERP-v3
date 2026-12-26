@@ -4191,7 +4191,12 @@ def purchase_invoice_settlements(invoice):
                 "method": "",
             }
         )
-    rows.sort(key=lambda row: (row["date"], row["source_id"]))
+    # ترتيب ثابت: التاريخ أولًا، ثم نوع السداد (السلفة تُستهلك عند الترحيل
+    # قبل دفعة الخزينة في نفس اليوم)، ثم المعرّف. الترتيب بالتاريخ والمعرّف
+    # وحدهما كان يعتمد على ترتيب UUID عشوائي، فكان الجدول يقلب سطرين في
+    # نفس اليوم بين تشغيل وآخر.
+    source_rank = {"advance": 0, "payment": 1, "cheque": 2}
+    rows.sort(key=lambda row: (row["date"], source_rank.get(row["source"], 9), row["source_id"]))
     return rows
 
 

@@ -68,10 +68,7 @@ class BonusRunPrintTests(HrTestBase):
         والصياغة وعدد الأعمدة كلها محكومة، وأي عمود زائد يُسقط التست.
         """
         thead = html.split("<thead>", 1)[1].split("</thead>", 1)[0]
-        cells = [
-            re.sub(r"\s+", " ", cell).strip()
-            for cell in re.findall(r"<th[^>]*>(.*?)</th>", thead, re.S)
-        ]
+        cells = [re.sub(r"\s+", " ", cell).strip() for cell in re.findall(r"<th[^>]*>(.*?)</th>", thead, re.S)]
         self.assertEqual(cells, list(headers), f"أعمدة الرأس اختلفت: {cells}")
 
     def _assert_no_extra_columns(self, html):

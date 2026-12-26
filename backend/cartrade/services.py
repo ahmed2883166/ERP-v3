@@ -61,6 +61,21 @@ def scope(doc, branch_scope=None):
         raise ValueError("خارج نطاق فرعك.")
 
 
+def check_treasury_branch(treasury_account, branch, *, label="حساب الخزينة"):
+    """الحساب المختار يدويًا يخص فرع المستند.
+
+    حركة الخزينة المباشرة تتحقق من الشركة فقط (treasury.services)، فبلا هذا
+    الحارس كان عربون حجز في فرع أ يُقبض في صندوق فرع ب، وسداد تمويل مبادلة
+    يُدفع من صندوق فرع آخر، وفائدة قسط تُقبض في خزينة فرع غير فرع الجدول —
+    نقد فرع ودفتر فرع آخر. الحساب بلا فرع (صف قديم) يبقى مقبولًا، كاتفاق
+    بقية الشاشات.
+    """
+    if treasury_account is None or branch is None:
+        return
+    if treasury_account.branch_id is not None and treasury_account.branch_id != branch.pk:
+        raise ValueError(f"{label} في فرع آخر — الحركة تُسجَّل في فرع المستند.")
+
+
 def audit(obj, user, action, details=None):
     log_action(
         user=user,
@@ -331,6 +346,7 @@ def reserve_vehicle(
     scope(v, branch_scope)
     check(customer, v.company, "العميل")
     check(treasury_account, v.company, "حساب الخزينة")
+    check_treasury_branch(treasury_account, v.branch)
     if v.status != Vehicle.Status.AVAILABLE:
         raise ValueError("العربية غير متاحة للحجز.")
     doc = VehicleReservation(
@@ -1684,9 +1700,8 @@ def pay_installment(installment, *, treasury_account, payment_date, amount=None,
     # خزينة فرع الجدول: جزء الأصل يمرّ بإيصال عميل فيه حارس فرع، لكن جزء
     # الفائدة يُرحَّل بحركة خزينة مباشرة — فبلا هذا الحارس كان سداد فائدة
     # قسط (أو أي سداد لا يمسّ الأصل) يضع النقد في خزينة فرع آخر ويقيّده في
-    # فرع الجدول. الحساب بلا فرع (قديم) يبقى مقبولًا كاتفاق بقية الشاشات.
-    if treasury_account.branch_id is not None and treasury_account.branch_id != plan.branch_id:
-        raise ValueError("حساب الخزينة في فرع آخر — سداد القسط يُقبض في خزينة فرع الجدول.")
+    # فرع الجدول.
+    check_treasury_branch(treasury_account, plan.branch, label="حساب الخزينة")
     remaining = money(inst.remaining_amount)
     if remaining <= 0:
         raise ValueError("القسط مسدد بالفعل.")
@@ -1944,6 +1959,7 @@ def create_trade_in(
     if lien > 0 and treasury_account is None:
         raise ValueError("حساب الخزينة مطلوب لسداد تمويل العربية القديمة.")
     check(treasury_account, inv.company, "حساب الخزينة")
+    check_treasury_branch(treasury_account, inv.branch)
 
     supplier = get_or_create_individual_supplier(
         company=inv.company,

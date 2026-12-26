@@ -19,7 +19,9 @@ from rest_framework.test import APIClient
 from accounting.tests import make_company
 from cartrade.models import VehicleInstallmentPlan
 from cartrade.services import create_installment_plan, sell_vehicle
+from cartrade import services
 from cartrade import tests_cartrade as cartrade_base
+from cartrade.models import VehicleTradeIn
 from core.models import Branch
 from treasury.models import TreasuryAccount
 from modules.services import activate_module
@@ -124,6 +126,67 @@ class InstallmentScreenTests(TestCase):
         first.refresh_from_db()
         self.assertEqual(first.status, "PENDING")
         self.assertEqual(first.paid_interest, Decimal("0"))
+
+    def test_reserve_rejects_treasury_account_of_another_branch(self):
+        """عربون الحجز يُقبض في خزينة فرع العربية — لا فرع آخر."""
+        vehicle = self.vehicle("INST-SCR-8")
+        other_branch = Branch.objects.create(company=self.company, name="فرع العربون")
+        other_cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="صندوق فرع العربون",
+            kind=TreasuryAccount.Kind.CASH,
+            account=self.cash.account,
+            branch=other_branch,
+        )
+
+        with self.assertRaisesMessage(ValueError, "في فرع آخر"):
+            services.reserve_vehicle(
+                vehicle,
+                customer=self.customer,
+                deposit_amount=Decimal("10000"),
+                reserved_until=datetime.date(2026, 3, 1),
+                treasury_account=other_cash,
+                user=self.user,
+            )
+        self.assertEqual(vehicle.reservations.count(), 0)
+
+    def test_trade_in_lien_rejects_treasury_account_of_another_branch(self):
+        """سداد تمويل العربية القديمة من خزينة فرع فاتورة البيع."""
+        new_vehicle = self.vehicle("INST-SCR-9")
+        sold = sell_vehicle(
+            new_vehicle,
+            customer=self.customer,
+            sale_price=Decimal("600000"),
+            sale_date=datetime.date(2026, 1, 5),
+            payment_method="CREDIT",
+            tax_code=self.tax,
+            user=self.user,
+        )
+        invoice = sold.sale_invoice_line.invoice
+        invoice.refresh_from_db()
+        old_vehicle = self.vehicle("INST-SCR-10", receive=False)
+        other_branch = Branch.objects.create(company=self.company, name="فرع المبادلة")
+        other_cash = TreasuryAccount.objects.create(
+            company=self.company,
+            name="صندوق فرع المبادلة",
+            kind=TreasuryAccount.Kind.CASH,
+            account=self.cash.account,
+            branch=other_branch,
+        )
+
+        with self.assertRaisesMessage(ValueError, "في فرع آخر"):
+            services.create_trade_in(
+                invoice,
+                old_vehicle=old_vehicle,
+                appraised_value=Decimal("400000"),
+                trade_in_value=Decimal("400000"),
+                appraisal_date=datetime.date(2026, 1, 6),
+                lien_amount=Decimal("200000"),
+                lien_holder="بنك القاهرة",
+                treasury_account=other_cash,
+                user=self.user,
+            )
+        self.assertEqual(VehicleTradeIn.objects.count(), 0)
 
     def test_aging_report_is_routed(self):
         """تقرير أعمار الأقساط: الزخرفة كانت على `_as_of` فضاع المسار (404)."""

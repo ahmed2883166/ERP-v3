@@ -596,6 +596,13 @@ def seed_default_chart(company: Company):
         "owner_wht_account": "2130",
         "owner_insurance_account": "2320",
         "owner_savings_account": "2321",
+        # بند ٦ (٢٦ ديسمبر): فروق العملة المحققة والإيرادات/الفروق البنكية.
+        # بلا بذرها كانت شركة جديدة ترفض أول تحويل عملة لعملة «حساب أرباح
+        # فروق عملة محققة غير مربوط» وأول فائدة كشف بنك «حساب إيرادات/فروق
+        # بنكية غير مربوط» رغم وجود 4710/5710/4200 في دليلها.
+        "realized_fx_gain_account": "4710",
+        "realized_fx_loss_account": "5710",
+        "bank_income_account": "4200",
     }
     linked_fields = []
     for field, code in default_links.items():
@@ -617,6 +624,10 @@ def seed_default_chart(company: Company):
         }
         updated = []
         for field, code in defaults.items():
+            # دليل مخصص قد لا يحمل أحد هذه الأكواد: التخطي لا الانفجار.
+            # `accounts[code]` كانت ترمي KeyError فيقع بذر الشركة كلها.
+            if code not in accounts:
+                continue
             if getattr(settings_row, f"{field}_id") is None:
                 setattr(settings_row, field, accounts[code])
                 updated.append(field)

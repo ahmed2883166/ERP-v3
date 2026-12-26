@@ -1009,6 +1009,10 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "create": ("assets", "create"),
         "update": ("assets", "edit"),
         "partial_update": ("assets", "edit"),
+        # الحذف كان مسارًا مفعّلًا بلا مدخل هنا، فيرد 403 «ليس لديك صلاحية»
+        # لمدير الشركة وخريطته لا تُمنح أصلًا. الجرد المسودة يُحذف بصلاحية
+        # حذف الأصول، والمكتمل تقرير مسجَّل لا يُحذف (انظر destroy).
+        "destroy": ("assets", "delete"),
         "complete": ("assets", "post"),
         "summary": READ,
         "mark_line": ("assets", "post"),
@@ -1026,6 +1030,16 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         context = super().get_serializer_context()
         context["branch"] = branch_read_scope(self.request)
         return context
+
+    def destroy(self, request, *args, **kwargs):
+        """الجرد المكتمل تقرير مسجَّل في التدقيق — حذفه يُفقد الأثر."""
+        count = self.get_object()
+        if count.status != AssetCount.Status.DRAFT:
+            return Response(
+                {"detail": "الجرد المكتمل تقرير مسجَّل — لا يُحذف. أنشئ جردًا جديدًا بدلًا منه."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
 
     @_service_error
     def create(self, request, *args, **kwargs):

@@ -194,6 +194,8 @@ def activate_activity(company, activity_code: str):
         activated_codes.add(module.code)
     if "foreigntrade" in activated_codes:
         _bind_foreigntrade_defaults(company)
+    if "logistics" in activated_codes:
+        _bind_logistics_defaults(company)
     # الحقل هو مصدر ترخيص النشاط (انظر core.activity_scope): تفعيل النشاط
     # من أي مسار يسجّله، وإلا بقيت الشركة «بلا أنشطة» فتُستنبط أنشطتها من
     # الموديولات المفعّلة — وهي تشمل موديولات جرّتها الاعتمادات.
@@ -201,6 +203,34 @@ def activate_activity(company, activity_code: str):
     if activity_code not in current:
         company.activities = [*current, activity_code]
         company.save(update_fields=["activities"])
+
+
+def _bind_logistics_defaults(company):
+    """ربط حسابات البوليصة الافتراضية عند تفعيل نشاط النقل.
+
+    تسليم أول بوليصة لشركة جديدة كان يُرفض «اربط حساب تكلفة النقل من دليل
+    الحسابات» قبل أن يوجد في البرنامج ما يربطه، فيتوقف المالك عند أول بوليصة
+    (بند الربط المجمع ٢). التفعيل يربط حسابات مسار التسليم الأربعة على أرصدة
+    قياسية، وكل ربط يبقى قابلًا للتغيير من ربط الحسابات المحاسبية. الربط
+    اليدوي القائم لا يُستبدل.
+    """
+    from accounting.services import accounting_settings, get_or_create_account
+
+    defaults = (
+        ("transport_cost_account", "6100"),
+        ("unbilled_revenue_account", "4010"),
+        ("unbilled_receivable_account", "1230"),
+        ("owner_payable_account", "2000"),
+    )
+    settings_row = accounting_settings(company)
+    changed = []
+    for field, code in defaults:
+        if getattr(settings_row, f"{field}_id", None):
+            continue
+        setattr(settings_row, field, get_or_create_account(company, code))
+        changed.append(field)
+    if changed:
+        settings_row.save(update_fields=[*changed, "updated_at"])
 
 
 def _bind_foreigntrade_defaults(company):

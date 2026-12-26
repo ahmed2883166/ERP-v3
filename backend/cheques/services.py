@@ -273,7 +273,14 @@ def _resolve_cheque_currency(company, *, currency, exchange_rate, amount_fc, amo
             raise ValueError("المبلغ الأجنبي وسعر الصرف يحتاجان عملة شيك أجنبية — حدّد العملة أولًا.")
         return None, None, None
     if currency.pk == company.currency_id:
-        # عملة الشركة نفسها: لا معنى لحقول أجنبية.
+        # عملة الشركة نفسها: لا معنى لحقول أجنبية — وكانت تُهمَل بصمت،
+        # فيُدخل المستخدم مبلغًا بعملة أخرى أو سعر صرف ويُحفظ الشيك بلا
+        # أثر لهما ويظن أن الورقة أجنبية. الرفض الصريح أوضح (بند ٨).
+        if amount_fc not in (None, "") or exchange_rate not in (None, ""):
+            raise ValueError(
+                "عملة الشيك هي عملة الشركة — لا تُدخل مبلغًا بعملة أجنبية أو سعر صرف. "
+                "لتسجيل شيك بعملة أخرى اختر عملته أولًا."
+            )
         return None, None, None
     amount = _money(amount, label="مبلغ الشيك")
     fc = _money(amount_fc, label="المبلغ بعملة الشيك") if amount_fc not in (None, "") else None

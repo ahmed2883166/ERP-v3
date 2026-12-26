@@ -133,6 +133,8 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         # الرسوم صرف من الخزينة — صلاحية الترحيل.
         "fee": ("cheques", "post"),
         "reverse_clearance": ("cheques", "reverse"),
+        # عكس الارتداد يعيد الشيك محصَّلًا ودفعته: عكس أثر محاسبي — صلاحية العكس.
+        "reverse_bounce": ("cheques", "reverse"),
         "revert_action": ("cheques", "reverse"),
         # CHQ-02: إلغاء الشيك يعكس أثره المحاسبي، فيحتاج صلاحية العكس لا التعديل.
         "cancel": ("cheques", "reverse"),

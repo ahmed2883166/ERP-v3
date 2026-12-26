@@ -52,7 +52,11 @@ class DashboardQueryCountTests(TestCase):
         # المخزّن، وتجميع صفوف النطاق (استعلام واحد لا واحد لكل شهر)، وفحص
         # قيود الإقفال في نطاق الرسم، وتجميع الشهر الجزئي حيًّا. الحد نفسه
         # يحمي الغرض: لا استعلام يتبع عدد الشهور (يشهد به الاختبار التالي).
-        self.assertLessEqual(len(ctx.captured_queries), 44, "عدد استعلامات اللوحة ارتفع — راجع تجميع رسم الأشهر")
+        # 45 = 44 + استعلام ثابت واحد من إصلاح ٢٦ ديسمبر: مقدمات 2140
+        # القائمة لكل عميل في تقرير الأعمار (عمود advance_2140) — مجمّع مرة
+        # واحدة لكل الشركة، لا يتبع عدد العملاء ولا الشهور. الحد يحمي الغرض
+        # نفسه: لا استعلام يتبع عدد الشهور (يشهد به الاختبار التالي).
+        self.assertLessEqual(len(ctx.captured_queries), 45, "عدد استعلامات اللوحة ارتفع — راجع تجميع رسم الأشهر")
 
     def test_dashboard_query_count_does_not_grow_with_months(self):
         """العدد ثابت مهما طال عمر الشركة — لا استعلام لكل شهر."""
@@ -83,6 +87,8 @@ class DashboardQueryCountTests(TestCase):
         recompute_all_balances(self.company)
         with CaptureQueriesContext(connection) as ctx:
             dashboard_summary(self.company)
+        # 45 = 44 + نفس الاستعلام الثابت الواحد (مقدمات 2140 في الأعمار):
+        # العدد بعد ١٢ شهرًا يساوي عدده في الاختبار السابق — لا نمو بالشهور.
         self.assertLessEqual(
-            len(ctx.captured_queries), 44, "عدد الاستعلامات يكبر مع الشهور — راجع مسار الأرصدة المخزّنة"
+            len(ctx.captured_queries), 45, "عدد الاستعلامات يكبر مع الشهور — راجع مسار الأرصدة المخزّنة"
         )

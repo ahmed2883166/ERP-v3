@@ -994,10 +994,16 @@ def _customer_invoice_carrying_remaining(
     # معالجة مستقلة، فيُبقى السلوك السابق (الإيصال غير المخصص كاملًا فقط)
     # حتى لا يُخصم المتبقي من القيمة الدفترية مرتين.
     fx_customer = any(inv.currency_id for inv in posted)
+    # نصيب الإيصال الذي صار دفعة مقدمة 2140 ليس رصيدًا دائنًا في 1100:
+    # خصمه هنا أيضًا حتى يتفق `customer_outstanding` مع تقرير الأعمار
+    # (قرار ٢٦ ديسمبر: الشاشتان تعرضان ما يقوله الدفتر — 1100 صفر).
+    advance_by_receipt = _advance_amounts_by_receipt(
+        company, [receipt.pk for receipt in pool_qs], as_of_date=as_of_date, branch=branch
+    )
     for receipt in pool_qs:
         receipt_total = receipt.amount
         refund = refunds.get((customer.pk, receipt.pk), Decimal("0"))
-        cash = max(Decimal("0"), receipt_total - refund)
+        cash = max(Decimal("0"), receipt_total - refund - advance_by_receipt.get(receipt.pk, Decimal("0")))
         settled, _allocated, _refund = cash_left_by_receipt.get(receipt.pk, (Decimal("0"), Decimal("0"), refund))
         remainder = cash - min(settled, cash)
         if fx_customer:
@@ -1151,6 +1157,35 @@ def _apply_post_dated_settlements(company, *, as_of_date, branch, posted_for, st
             stored[invoice_id] = already + take
         if settlement["amount"] - take > 0:
             pool[settlement_customer_id] = pool.get(settlement_customer_id, Decimal("0")) + settlement["amount"] - take
+
+
+def _advance_amounts_by_receipt(company, receipt_ids, as_of_date=None, branch=None):
+    """مبلغ كل إيصال سُجّل دفعة مقدمة على 2140 — ليس رصيدًا دائنًا في 1100.
+
+    إيصال قبض بلا فاتورة (أو بزيادة عن المستحق) تُحوَّل زيادته إلى
+    CustomerAdvance على 2140. نقد الإيصال يظل في مجمع الإيصالات، وتخصيص
+    المقدمة لاحقًا على فاتورة يدخل `stored` فيُخفّض متبقيها؛ فبلا استبعاد
+    المقدمة من المجمع يُخصم المبلغ مرتين: مرة تخصيصًا ومرة بقيةً في المجمع،
+    فيظهر «مقدم» وهمي وصافٍ سالب (بند ٩: إيصال/مقدمة 100,000 ثم فاتورة
+    100,000 استهلكتها ⇒ advances 100,000 وnet_total −100,000 و2140 صفر).
+
+    يُستخدم في مسار تقرير الأعمار (البيانات المحمّلة مسبقًا) وحده.
+    `customer_outstanding` يبقى على دلالة (فواتير − تحصيل) المقررة في
+    ٢٥ ديسمبر — قرار موثّق في تستاته، لا يُغيَّر من هنا.
+    """
+    from collections import defaultdict
+
+    if not receipt_ids:
+        return {}
+    qs = CustomerAdvance.objects.filter(company=company, source_receipt_id__in=receipt_ids)
+    if as_of_date is not None:
+        qs = qs.filter(advance_date__lte=as_of_date)
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    amounts = defaultdict(Decimal)
+    for receipt_id, amount in qs.values_list("source_receipt_id", "amount"):
+        amounts[receipt_id] += amount or Decimal("0")
+    return amounts
 
 
 def _carrying_prefetch(company, as_of_date=None, branch=None):
@@ -1342,16 +1377,18 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
             allocated_by_receipt[(customer_id, row["receipt_id"])] += row["total"] or Decimal("0")
     pool = defaultdict(Decimal)
     # المجمع من نفس الإيصالات المحمّلة أصلًا — بلا استعلام إضافي.
+    advance_by_receipt = _advance_amounts_by_receipt(company, active_receipt_ids, as_of_date=as_of_date, branch=branch)
     for receipt in receipt_candidates:
         if receipt.pk not in active_receipt_ids:
             continue
         if receipt.pk in allocated.get(receipt.customer_id, ()):
             continue
-        # النقد المحصَّل = مبلغ الإيصال، ناقص استرداداته، ناقص ما سدده من
-        # فواتير — والمتبقي يدخل المجمع (A13).
+        # النقد المحصَّل = مبلغ الإيصال، ناقص استرداداته، ناقص نصيبه الذي
+        # صار دفعة مقدمة 2140، ناقص ما سدده من فواتير — والمتبقي يدخل
+        # المجمع (A13).
         receipt_total = receipt.amount
         refund = refunds.get((receipt.customer_id, receipt.pk), Decimal("0"))
-        cash = max(Decimal("0"), receipt_total - refund)
+        cash = max(Decimal("0"), receipt_total - refund - advance_by_receipt.get(receipt.pk, Decimal("0")))
         settled = min(cash, allocated_by_receipt.get((receipt.customer_id, receipt.pk), Decimal("0")))
         pool[receipt.customer_id] += cash - settled
         refund_leftover[receipt.customer_id] += max(Decimal("0"), refund - receipt_total)

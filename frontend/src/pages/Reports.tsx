@@ -787,6 +787,9 @@ export function ArAgingPage() {
                 <MoneyRow label="الإجمالي" value={rep.data.total} bold />
                 <MoneyRow label="مقدمات/فائض سداد العملاء (مستندية)" value={rep.data.advances ?? 0} />
                 <MoneyRow label="رصيد مقدمات العملاء في الدفتر (2140)" value={rep.data.ledger_advance_balance_2140 ?? 0} />
+                {/* المقدمات غير المستهلكة صارت تُعرض على عمود 2140 وحده: عمود
+                    «advances» بقي لنقد الإيصالات غير المخصص. */}
+                <MoneyRow label="مقدمات غير مستهلكة (2140)" value={rep.data.advance_2140_total ?? 0} />
                 <MoneyRow label="الصافي" value={rep.data.net_total ?? rep.data.total} bold />
               </tbody>
             </table>
@@ -799,7 +802,7 @@ export function ArAgingPage() {
               <table className="table sticky-first table--aging">
                 <thead>
                   <tr>
-                    <th>العميل</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
+                    <th>العميل</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">مقدمات 2140</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -814,6 +817,7 @@ export function ArAgingPage() {
                       <td className="num">{fmtMoney(c["61_90"])}</td>
                       <td className="num">{fmtMoney(c.over_90)}</td>
                       <td className="num">{fmtMoney(c.advances ?? 0)}</td>
+                      <td className="num">{fmtMoney(c.advance_2140 ?? 0)}</td>
                       <td className="num">{fmtMoney(c.total)}</td>
                       <td className="num col-pin-end"><strong>{fmtMoney(c.net_total ?? c.total)}</strong></td>
                     </tr>
@@ -887,6 +891,8 @@ type MedicalAgingRow = {
   total: string;
   overdue: string;
   advances?: string;
+  // مقدمات 2140 القائمة لكل عميل (عمود مستقل في تقرير الأعمار).
+  advance_2140?: string;
   net_total?: string;
 };
 

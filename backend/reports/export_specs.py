@@ -206,14 +206,22 @@ def _aging(payload, rows_key, name_key, name_label, title):
         ("61_90", "61-90 يوم"),
         ("over_90", "أكثر من 90 يومًا"),
     )
-    summary = _kv(
-        _pairs(
-            ("إجمالي الذمم", payload.get("total")),
-            ("السلف", payload.get("advances")),
-            ("الصافي", payload.get("net_total")),
-            ("المتأخر", payload.get("overdue")),
-        )
-    )
+    # عمود «مقدمات 2140» يخص أعمار العملاء وحدهم: المقدمات غير المستهلكة
+    # صارت تُعرض هناك وحدها، وبقي «السلف» لنقد الإيصالات غير المخصص. يظهر
+    # العمود فقط حين يرسله الخادم، فلا يتغيّر تصدير أعمار الموردين.
+    rows = list(payload.get(rows_key) or [])
+    has_advance_2140 = payload.get("advance_2140_total") is not None or any("advance_2140" in row for row in rows)
+    summary_pairs = [
+        ("إجمالي الذمم", payload.get("total")),
+        ("السلف", payload.get("advances")),
+    ]
+    if has_advance_2140:
+        summary_pairs.append(("مقدمات غير مستهلكة (2140)", payload.get("advance_2140_total")))
+    summary_pairs += [
+        ("الصافي", payload.get("net_total")),
+        ("المتأخر", payload.get("overdue")),
+    ]
+    summary = _kv(_pairs(*summary_pairs))
     bucket_section = Section(
         title="شرائح الأعمار",
         columns=[_text("label", "الشريحة"), _money("value", "القيمة")],
@@ -225,6 +233,10 @@ def _aging(payload, rows_key, name_key, name_label, title):
     columns += [
         _money("total", "الإجمالي"),
         _money("advances", "السلف"),
+    ]
+    if has_advance_2140:
+        columns.append(_money("advance_2140", "مقدمات (2140)"))
+    columns += [
         _money("net_total", "الصافي"),
         _money("overdue", "المتأخر"),
     ]
@@ -237,10 +249,12 @@ def _aging(payload, rows_key, name_key, name_label, title):
             "overdue": payload.get("overdue"),
         }
     )
+    if has_advance_2140:
+        totals["advance_2140"] = payload.get("advance_2140_total")
     table = Section(
         title=title,
         columns=columns,
-        rows=list(payload.get(rows_key) or []),
+        rows=rows,
         totals=totals,
     )
     return Document(title=title, sections=[summary, bucket_section, table])

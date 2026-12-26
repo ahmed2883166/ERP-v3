@@ -165,6 +165,7 @@ def pre_close_check(
     confirmed_leave_provision_unposted=False,
     confirmed_logistics_waybills_open=False,
     confirmed_logistics_insurance_draft=False,
+    confirmed_bank_reconciliation_unreconciled=False,
 ):
     """قائمة موانع الإقفال: كل مستند غير مرحّل/غير معتمد داخل السنة.
 
@@ -1113,18 +1114,22 @@ def pre_close_check(
         .order_by("name")
         if account.pk not in reconciled
     ]
-    _block(
-        "bank_reconciliation",
-        "حسابات بنك بلا مطابقة كشف مكتملة لشهر نهاية السنة",
-        "/reconciliation",
-        unreconciled_banks,
-        lambda a: {
-            "label": a.name,
-            "date": str(end),
-            "detail": f"{end.year}-{end.month:02d}",
-        },
-        hint="أكمل مطابقة كشف البنك لهذا الشهر قبل الإقفال؛ بعد الإقفال لا تُرحَّل قيود تسوية الفرق.",
-    )
+    # تأكيد صريح مُسجَّل في الأثر (نظير مخصص الإجازات): عميل بلا مطابقة
+    # متاحة (حساب جديد، أو كشف بنك متأخر) يقدر يقفل بتأكيد مكتوب بدل ما
+    # يتقفل عليه الباب. بلا التأكيد يبقى المانع قائمًا كما هو.
+    if not confirmed_bank_reconciliation_unreconciled:
+        _block(
+            "bank_reconciliation",
+            "حسابات بنك بلا مطابقة كشف مكتملة لشهر نهاية السنة",
+            "/reconciliation",
+            unreconciled_banks,
+            lambda a: {
+                "label": a.name,
+                "date": str(end),
+                "detail": f"{end.year}-{end.month:02d}",
+            },
+            hint="أكمل مطابقة كشف البنك لهذا الشهر قبل الإقفال؛ بعد الإقفال لا تُرحَّل قيود تسوية الفرق.",
+        )
 
     # فروق العملة غير المحققة: إقفال سنة بلا إعادة تقييم لأرصدة العملات
     # الأجنبية يثبّت سعر صرف قديم على أصل/التزام قائم، فيظهر الربح أو
@@ -1298,6 +1303,7 @@ def preview_close(
     confirmed_leave_provision_unposted=False,
     confirmed_logistics_waybills_open=False,
     confirmed_logistics_insurance_draft=False,
+    confirmed_bank_reconciliation_unreconciled=False,
 ):
     """معاينة قيد الإقفال قبل تنفيذه: صفوف الإقفال وصافي الربح/الخسارة
     + قائمة موانع الإقفال (إن وُجدت) — بلا ترحيل.
@@ -1317,6 +1323,7 @@ def preview_close(
         confirmed_leave_provision_unposted=confirmed_leave_provision_unposted,
         confirmed_logistics_waybills_open=confirmed_logistics_waybills_open,
         confirmed_logistics_insurance_draft=confirmed_logistics_insurance_draft,
+        confirmed_bank_reconciliation_unreconciled=confirmed_bank_reconciliation_unreconciled,
     )
     prior_open = _prior_open_year_blocker(company, fiscal_year)
     if prior_open is not None:
@@ -1513,6 +1520,7 @@ def close_fiscal_year(
     confirm_leave_provision_unposted=False,
     confirm_logistics_waybills_open=False,
     confirm_logistics_insurance_draft=False,
+    confirm_bank_reconciliation_unreconciled=False,
 ):
     """إقفال سنة مالية: قيد إقفال واحد + غلق السنة وفتراتها.
 
@@ -1575,6 +1583,9 @@ def close_fiscal_year(
         confirmed_leave_provision_unposted=coerce_confirm_flag(confirm_leave_provision_unposted) is True,
         confirmed_logistics_waybills_open=coerce_confirm_flag(confirm_logistics_waybills_open) is True,
         confirmed_logistics_insurance_draft=coerce_confirm_flag(confirm_logistics_insurance_draft) is True,
+        confirmed_bank_reconciliation_unreconciled=(
+            coerce_confirm_flag(confirm_bank_reconciliation_unreconciled) is True
+        ),
     )
     if blockers:
         summary = "؛ ".join(f"{b['title']}: {b['count']}" for b in blockers)
@@ -1582,6 +1593,7 @@ def close_fiscal_year(
     for action, confirmed in (
         ("confirm_logistics_waybills_open", confirm_logistics_waybills_open),
         ("confirm_logistics_insurance_draft", confirm_logistics_insurance_draft),
+        ("confirm_bank_reconciliation_unreconciled", confirm_bank_reconciliation_unreconciled),
     ):
         if confirmed:
             log_action(

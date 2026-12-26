@@ -8,6 +8,10 @@ MODULE_META = {
     "is_core": False,
     # يعتمد على المخزون (الاستلام بتكلفة واقعة) والشركاء (المورّد) والعملات.
     "dependencies": ["accounting", "partners", "retail", "warehouses", "currency"],
+    # بند ٢٠: المشتريات حزمة مع النشاط — الطبي يشتري مستلزماته والخارجي
+    # يشتري بضاعته، فالمشتريات تُفتح بترخيص النشاط نفسه لا بترخيص زيادة
+    # (نفس مبدأ المطعم: بند ٢٩).
+    "bundled_modules": ["purchasing"],
     "description_ar": "شحنات الاستيراد والتصدير: بوليصة وشحن ووصول، اعتماد مستندي، تجميع تكلفة واقعة، جمارك، وبيع الشحنة وربحيتها.",
     "menus": [
         {"key": "shipments", "label_ar": "الشحنات", "path": "/foreigntrade/shipments", "icon": "truck"},

@@ -194,6 +194,13 @@ def activate_activity(company, activity_code: str):
         activated_codes.add(module.code)
     if "foreigntrade" in activated_codes:
         _bind_foreigntrade_defaults(company)
+    # الحقل هو مصدر ترخيص النشاط (انظر core.activity_scope): تفعيل النشاط
+    # من أي مسار يسجّله، وإلا بقيت الشركة «بلا أنشطة» فتُستنبط أنشطتها من
+    # الموديولات المفعّلة — وهي تشمل موديولات جرّتها الاعتمادات.
+    current = list(company.activities or [])
+    if activity_code not in current:
+        company.activities = [*current, activity_code]
+        company.save(update_fields=["activities"])
 
 
 def _bind_foreigntrade_defaults(company):

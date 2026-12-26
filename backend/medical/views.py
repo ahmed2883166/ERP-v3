@@ -398,7 +398,8 @@ class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         "dispense_precheck": ("medical", "view"),
         "flagged_count": ("medical", "view"),
     }
-    company_field = "visit__company"
+    # الحقل المباشر لا الزيارة (نفس سبب LabOrderViewSet).
+    company_field = "company"
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -523,7 +524,10 @@ class LabOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         "record_result": ("medical", "edit"),
         "cancel": ("medical", "edit"),
     }
-    company_field = "visit__company"
+    # الحقل المباشر لا الزيارة: المستند يحمل شركته، والفلترة بالزيارة كانت
+    # عزلًا بالتبعية — صف تنفصل فيه الشركتان (تصحيح يدوي/استرجاع نسخة)
+    # يختفي من شركته ويظهر لشركة الزيارة.
+    company_field = "company"
 
     def get_queryset(self):
         qs = super().get_queryset()

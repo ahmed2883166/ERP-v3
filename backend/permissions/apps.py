@@ -51,13 +51,18 @@ def _connect_module_cache_signals():
     request_started.connect(_clear, dispatch_uid="permissions.module_cache_request_started")
     request_finished.connect(_clear, dispatch_uid="permissions.module_cache_request_finished")
     for sender in (Module, CompanyModule):
+        # weak=False: المستقبل دالة داخلية بلا مرجع آخر، فمرجع Django الضعيف
+        # يُجمعها ويُسقط الاتصال بصمت — فيتوقف إبطال الكاش عن العمل بعد أول
+        # جمع قمامة، ويظل موديول معطّل يفتح بياناته حتى تصفير الطلب التالي.
         post_save.connect(
             _on_module_change,
             sender=sender,
             dispatch_uid=f"permissions.module_cache_saved_{sender.__name__}",
+            weak=False,
         )
         post_delete.connect(
             _on_module_change,
             sender=sender,
             dispatch_uid=f"permissions.module_cache_deleted_{sender.__name__}",
+            weak=False,
         )

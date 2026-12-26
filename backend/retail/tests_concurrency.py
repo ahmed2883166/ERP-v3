@@ -92,7 +92,11 @@ class PartnerConcurrencyTests(TransactionTestCase):
         self.assertEqual(receipts.count(), 2)
         self.assertEqual(sum((row.amount for row in receipts), Decimal("0")), Decimal("16000.00"))
         # الزائد 6,000 رُحّل دفعة مقدمة مستندية (2140)، فالذمة صفر لا سالبة.
-        self.assertEqual(customer_outstanding(self.company, customer), Decimal("-6000.00"))
+        # تعديل ٢٦ ديسمبر (قرار «الدفتر هو الحكم»): التست كان بيقول «صفر» في
+        # التعليق ويؤكد «−6,000» في الـassertion. صار `customer_outstanding`
+        # يخصم نصيب الإيصال الذي صار مقدمة، فالرقم بقى مطابقًا للتعليق
+        # وللدفتر (1100 صفر)، والمقدمة 6,000 مؤكَّدة في السطر التالي على 2140.
+        self.assertEqual(customer_outstanding(self.company, customer), Decimal("0.00"))
         advances = CustomerAdvance.objects.filter(company=self.company, customer=customer)
         self.assertEqual(sum((row.amount for row in advances), Decimal("0")), Decimal("6000.00"))
         self.cash.refresh_from_db()

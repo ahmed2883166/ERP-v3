@@ -53,6 +53,9 @@ export default function CustomerReceiptsPage() {
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [receiptDate, setReceiptDate] = useState(today());
   const [amount, setAmount] = useState("");
+  // نسبة ضريبة المخرجات على الزائد عن المستحق (الدفعة المقدمة).
+  // فاضية = الخادم يستنبطها: نسبة فواتير الإيصال، ثم آخر فاتورة للعميل.
+  const [taxRate, setTaxRate] = useState("");
   const [notes, setNotes] = useState("");
   // سداد مجموعة فواتير (الحزمة ب): تخصيص مخزَّن على فواتير محددة.
   const [allocations, setAllocations] = useState<Record<number, number>>({});
@@ -188,6 +191,7 @@ export default function CustomerReceiptsPage() {
         treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         receipt_date: receiptDate,
         amount: Number(amount),
+        tax_rate: taxRate === "" ? undefined : Number(taxRate),
         notes: notes || undefined,
         allocations_input: hasAllocations
           ? Object.entries(allocations).map(([invoice, amt]) => ({
@@ -203,6 +207,7 @@ export default function CustomerReceiptsPage() {
       // إيصال جديد بعد النجاح: مفتاح جديد، فلا يُعاد استخدام مفتاح إيصال محفوظ.
       setReceiptKey(newReceiptKey());
       setAmount("");
+      setTaxRate("");
       setNotes("");
       setAllocations({});
       setAllocationsFc({});
@@ -282,12 +287,26 @@ export default function CustomerReceiptsPage() {
                 <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} required />
               </label>
               <label className="field">
+                <span>ضريبة المخرجات على الزائد %</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="100"
+                  value={taxRate}
+                  onChange={(e) => setTaxRate(e.target.value)}
+                  placeholder="تلقائي"
+                />
+              </label>
+              <label className="field">
                 <span>ملاحظات</span>
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} />
               </label>
             </div>
             <p className="muted small">
               الباقي غير الموزَّع يبقى رصيدًا دائنًا للعميل (دفعة مقدمة) — قبض العميل بلا فواتير مفتوحة مسموح.
+              والزائد عن المستحق «أداء ثمن» لتوريد قادم، فتستحق ضريبته يوم القبض: اترك النسبة فاضية ليأخذها
+              من فواتير الإيصال أو آخر فاتورة للعميل، أو اكتبها لتتغلب على الاثنين.
             </p>
             {customer && (
               <>

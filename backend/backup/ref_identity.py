@@ -103,6 +103,7 @@ JOURNAL_SOURCE_MODELS = {
     "customer_advance_recognition": "retail.CustomerAdvance",
     "customer_advance_allocation": "retail.CustomerAdvance",
     "customer_advance_allocation_fx": "retail.CustomerAdvance",
+    "customer_advance_allocation_tax": "retail.CustomerAdvance",
     "customer_receipt": "retail.CustomerReceipt",
     "customer_refund": "procurement.CustomerRefund",
     "pos_sale": "retail.SalesInvoice",

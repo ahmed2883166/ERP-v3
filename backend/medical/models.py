@@ -1253,6 +1253,12 @@ class PatientAdvanceAllocation(models.Model):
         VisitInvoice, on_delete=models.PROTECT, verbose_name="الفاتورة", related_name="advance_allocations"
     )
     amount = models.DecimalField("المبلغ المخصص", **MONEY)
+    # فاتورة أجنبية: المبلغ الأجنبي المسدد (بعملة الفاتورة) وأصله وقيمته
+    # الدفترية بالأساسي — بلا الثلاثة يبقى رصيد 1100 الأجنبي كاملًا بعد
+    # سداد جزء منه، ويظهر المريض مدينًا رغم سداده من سلفته.
+    settled_fc = models.DecimalField("المبلغ الأجنبي المسدد", null=True, blank=True, **MONEY)
+    settled_base = models.DecimalField("المسدد بالأساسي (المستحق الأصلي)", null=True, blank=True, **MONEY)
+    carrying_settled = models.DecimalField("القيمة الدفترية للجزء المسدد", null=True, blank=True, **MONEY)
     allocation_date = models.DateField("تاريخ التخصيص")
     origin = models.CharField("مصدر التخصيص", max_length=8, choices=Origin.choices, default=Origin.AUTO)
     journal_entry = models.OneToOneField(

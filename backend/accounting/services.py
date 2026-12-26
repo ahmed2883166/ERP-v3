@@ -3549,13 +3549,25 @@ def _stored_totals(company, date_from, date_to):
     months = _month_range(date_from, date_to)
     if not months:
         return None
+    months_set = set(months)
 
     # تجميع: opening من أول شهر فقط، وdebit/credit مجموع كل الشهور.
+    # صفوف النطاق كله باستعلام واحد (كان استعلامًا لكل شهر: ٢٤ استعلامًا
+    # لتاريخ من ٢٤ شهرًا في كل فتحة لوحة، والعدد يكبر مع عمر الشركة).
+    first_year, first_month = months[0]
+    last_year, last_month = months[-1]
+    stored_rows = AccountPeriodBalance.objects.filter(
+        company=company,
+        year__gte=first_year,
+        year__lte=last_year,
+    ).select_related("account")
+    by_month = {}
+    for row in stored_rows:
+        if (row.year, row.month) in months_set:
+            by_month.setdefault((row.year, row.month), []).append(row)
     totals = {}
     for idx, (year, month) in enumerate(months):
-        stored = list(
-            AccountPeriodBalance.objects.filter(company=company, year=year, month=month).select_related("account")
-        )
+        stored = by_month.get((year, month), [])
         if not stored:
             # شهر بلا صفوف مخزّنة: شهر ساكن يُتخطى، وافتتاح الحساب يأتي من
             # أول شهر مخزّن له. أما شهر فيه حركة فغياب صفوفه يعني أرصدة
@@ -3599,7 +3611,29 @@ def _stored_trial_balance(company, date_from, date_to):
     return _trial_balance_result(totals)
 
 
-def _hybrid_trial_balance(company, date_from, date_to):
+def _stored_history_start(company):
+    """أول يوم في أقدم شهر له أرصدة مخزّنة — أو None إن كان قبله حركة
+    فعّالة (فلا تصلح الأرصدة المخزّنة لتمثيل «من البداية» بلا فرق)."""
+    import datetime
+
+    from .models import AccountPeriodBalance
+
+    earliest = (
+        AccountPeriodBalance.objects.filter(company=company)
+        .order_by("year", "month")
+        .values_list("year", "month")
+        .first()
+    )
+    if earliest is None:
+        return None
+    year, month = earliest
+    start = datetime.date(year, month, 1)
+    if effective_journal_lines(company).filter(entry__entry_date__lt=start).exists():
+        return None
+    return start
+
+
+def _hybrid_trial_balance(company, date_from, date_to, allow_history=False):
     """نطاق يبدأ أول شهر وينتهي وسط شهر: الأشهر الكاملة من الأرصدة
     المخزّنة + أيام الشهر الأخير الجزئية حيّة (بدل تجميع كل السطور).
     النتيجة نفسها كالحساب الحي؛ يعيد None إن لم تتوفر الأرصدة المخزّنة
@@ -3614,6 +3648,19 @@ def _hybrid_trial_balance(company, date_from, date_to):
         d_to = datetime.date.fromisoformat(date_to) if isinstance(date_to, str) else date_to
     except ValueError:
         return None
+    from_history = d_from is None
+    if from_history and not allow_history:
+        # «من البداية» من الأرصدة المخزّنة يحتاج قراءتين إضافيتين (أقدم شهر،
+        # وفحص حركة قبله). يُفعَّل حيث يستحق (لوحة التحكم) لا لكل مستدعٍ:
+        # تقارير لها ميزانية استعلامات محسوبة كانت تدفع الثمن بلا فائدة.
+        return None
+    if d_from is None:
+        # «من بداية التاريخ حتى تاريخ»: تبدأ من أقدم شهر مخزّن بشرط ألا
+        # تكون هناك حركة قبله. الأرصدة المخزّنة تُحسب من كل السطور، فحركة
+        # سابقة لأول شهر مخزّن تدخل افتتاحه؛ أما الحساب الحي بلا تاريخ بداية
+        # فيضعها في debit/credit — فرق في عمودَي الحركة. مع وجود حركة قبل
+        # أول شهر مخزّن نرجع للحساب الحي كما هي القاعدة.
+        d_from = _stored_history_start(company)
     if not d_from or not d_to or d_from.day != 1 or d_to < d_from:
         return None
     if d_to.day == calendar.monthrange(d_to.year, d_to.month)[1]:
@@ -3644,10 +3691,26 @@ def _hybrid_trial_balance(company, date_from, date_to):
         )
         agg["debit"] += row["debit"] or Decimal("0")
         agg["credit"] += row["credit"] or Decimal("0")
+    if from_history:
+        # نفس تنسيق الحساب الحي تمامًا: الصفر غير المقيس يُعرض «0» لا
+        # «0.00»، والأرصدة المخزّنة تُرجع أصفارًا بخانتين. القيم متساوية
+        # لكن الشاشة تعرض النص كما هو، فلا نغيّر شكلها.
+        for agg in totals.values():
+            for key in ("opening", "debit", "credit"):
+                if agg[key] == 0:
+                    agg[key] = Decimal("0")
     return _trial_balance_result(totals)
 
 
-def trial_balance(company: Company, date_from=None, date_to=None, exclude_closing=False, branch=None):
+def trial_balance(
+    company: Company,
+    date_from=None,
+    date_to=None,
+    exclude_closing=False,
+    branch=None,
+    with_opening=True,
+    prefer_stored_history=False,
+):
     """ميزان المراجعة: رصيد أول المدة وحركة الفترة ورصيد آخر المدة
     لكل حساب من القيود الفعّالة (مرحّلة + معكوسة يلغيها قيد العكس؛
     المسودة مستبعدة)، بإجماليات مدين/دائن متطابقة لكل قسم.
@@ -3659,6 +3722,15 @@ def trial_balance(company: Company, date_from=None, date_to=None, exclude_closin
     branch: فرع واحد فقط — قيود بلا فرع (قديمة/يدوية) لا تدخل
     ميزان فرع واحد، فتظهر في «كل الفروع» فقط. مع فرع تُحسب حيًا
     دائمًا لأن الأرصدة المخزّنة على مستوى الشركة لا الفرع.
+
+    prefer_stored_history: «من البداية حتى تاريخ» تُقرأ من الأرصدة الشهرية
+    المخزّنة بدل تجميع الدفتر كله (لوحة التحكم). يحتاج قراءتين إضافيتين
+    صغيرتين، فلا يُفعَّل إلا حيث يستحق.
+
+    with_opening=False: لا تُحسب أرصدة أول المدة (تجميع كل السطور قبل
+    تاريخ البداية). قائمة الدخل تقرأ حركة الفترة وحدها ولا تقرأ
+    «opening» أصلًا، فحسابه كان قراءةً كاملة للدفتر تُهمَل — وهذا هو
+    الفرق الذي كان يجعل قائمة دخل يوم واحد تكلّف ثانية كاملة.
 
     exclude_closing: استبعاد قيود الإقفال (source_type="closing" —
     وقيد عكس الإقفال يحمل المصدر نفسه فيُستبعد معه)؛ لقائمة الدخل
@@ -3673,7 +3745,7 @@ def trial_balance(company: Company, date_from=None, date_to=None, exclude_closin
     if stored is not None:
         return stored
     if not (exclude_closing or branch is not None):
-        hybrid = _hybrid_trial_balance(company, date_from, date_to)
+        hybrid = _hybrid_trial_balance(company, date_from, date_to, allow_history=prefer_stored_history)
         if hybrid is not None:
             return hybrid
 
@@ -3700,7 +3772,7 @@ def trial_balance(company: Company, date_from=None, date_to=None, exclude_closin
             "debit": row["debit"] or Decimal("0"),
             "credit": row["credit"] or Decimal("0"),
         }
-    if date_from:
+    if date_from and with_opening:
         # الرصيد تراكمي كالمسار المخزّن: افتتاحي حتى بداية الفترة
         # (بنفس فلتري الفرع واستبعاد الإقفال) + حركة الفترة، وإلا
         # اختلف رصيد الحساب باختلاف المسار (110,000 أو 10,000).

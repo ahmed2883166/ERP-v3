@@ -649,7 +649,9 @@ def _sales_returned_revaluation_portion(invoice, as_of_date=None) -> Decimal:
         return Decimal("0")
     returns = SalesReturn.objects.filter(
         company=invoice.company,
-        sales_invoice=invoice,
+        # بالمعرّف لا بالكائن: تقرير الأعمار يمرّر صفًّا خفيفًا (بلا موديل)
+        # والقيمة نفسها في الحالتين.
+        sales_invoice_id=invoice.pk,
         status=SalesReturn.Status.POSTED,
         journal_entry__status=JournalEntry.Status.POSTED,
     )
@@ -1179,7 +1181,7 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
         posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
     if branch is not None:
         posted_qs = posted_qs.filter(branch=branch)
-    for invoice in posted_qs:
+    for invoice in _invoice_rows(posted_qs, company):
         posted[invoice.customer_id].append(invoice)
 
     returns = defaultdict(dict)
@@ -1563,6 +1565,67 @@ PAYMENT_STATUS_REVERSED = "reversed"
 PAYMENT_STATUS_RETURNED = "returned"
 
 
+class _InvoiceRow:
+    """صف فاتورة بأعمدة الحساب فقط — بديل خفيف عن كائن الفاتورة الكامل.
+
+    خرائط السداد والقيمة الدفترية تُبنى لكل فواتير الشركة مرة واحدة،
+    فتحميل كل فاتورة ككائن (أربعون حقلًا بينها نصوص وJSON) كان يُنشئ
+    عشرات الآلاف من الكائنات لكل فتحة لوحة. الصف هنا يحمل ما تقرأه
+    الخريطتان فعلًا، ويُرفض أي حقل زائد بخطأ صريح بدل استعلام صامت لكل
+    صف (وهو ما حدث حين جرّبنا تأجيل الحقول بـ only).
+    """
+
+    __slots__ = (
+        "pk",
+        "customer_id",
+        "invoice_date",
+        "due_date",
+        "total",
+        "wht_amount",
+        "status",
+        "currency_id",
+        "branch_id",
+        "company",
+    )
+
+    def __init__(self, row, company=None):
+        # الشركة كائن محمّل عند المستدعي: مسار القيمة الدفترية يقرأ
+        # ``invoice.company.currency_id`` فلا يجوز أن يفتح استعلامًا لكل صف.
+        self.company = company
+        self.pk = row["id"]
+        self.customer_id = row["customer_id"]
+        self.invoice_date = row["invoice_date"]
+        self.due_date = row["due_date"]
+        self.total = row["total"]
+        self.wht_amount = row["wht_amount"]
+        self.status = row["status"]
+        self.currency_id = row["currency_id"]
+        self.branch_id = row["branch_id"]
+
+    @property
+    def id(self):
+        """الاسم الذي يقرأه تقرير الأعمار (`inv.id`) — نفس المفتاح."""
+        return self.pk
+
+
+_INVOICE_ROW_FIELDS = (
+    "id",
+    "customer_id",
+    "invoice_date",
+    "due_date",
+    "total",
+    "wht_amount",
+    "status",
+    "currency_id",
+    "branch_id",
+)
+
+
+def _invoice_rows(queryset, company=None):
+    """الفواتير كصفوف خفيفة (نفس ترتيب الاستعلام)."""
+    return [_InvoiceRow(row, company) for row in queryset.values(*_INVOICE_ROW_FIELDS)]
+
+
 def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, customers=None):
     """بيانات خريطة السداد لكل العملاء — استعلامات مجمّعة بدل ٥ لكل عميل.
 
@@ -1586,7 +1649,7 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
         posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
     if branch is not None:
         posted_qs = posted_qs.filter(branch=branch)
-    for invoice in posted_qs:
+    for invoice in _invoice_rows(posted_qs, company):
         posted[invoice.customer_id].append(invoice)
     posted_ids = [inv.pk for group in posted.values() for inv in group]
 

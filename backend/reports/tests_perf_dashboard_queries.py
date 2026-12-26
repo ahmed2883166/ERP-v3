@@ -1,5 +1,6 @@
 """عدد استعلامات لوحة التحكم — ملف مستقل ليُشغَّل قبل الإصلاح أيضًا."""
 
+import datetime
 from decimal import Decimal
 
 from django.db import connection
@@ -47,4 +48,41 @@ class DashboardQueryCountTests(TestCase):
         # التكلفة اللذين يظهران فقط حين توجد أصناف (٣٩ → ٤١)، فلا نمو بالصفوف.
         # 40 = 39 + استعلام ثابت واحد لصفوف مقاصة مبادلة العربيات (بند ٥٤)
         # في تقرير الأعمار — عدده لا يزيد بعدد المبادلات (prefetch للسطور).
-        self.assertLessEqual(len(ctx.captured_queries), 40, "عدد استعلامات اللوحة ارتفع — راجع تجميع رسم الأشهر")
+        # 44 = 40 + أربعة ثابتة من مسار الأرصدة المخزّنة: بداية التاريخ
+        # المخزّن، وتجميع صفوف النطاق (استعلام واحد لا واحد لكل شهر)، وفحص
+        # قيود الإقفال في نطاق الرسم، وتجميع الشهر الجزئي حيًّا. الحد نفسه
+        # يحمي الغرض: لا استعلام يتبع عدد الشهور (يشهد به الاختبار التالي).
+        self.assertLessEqual(len(ctx.captured_queries), 44, "عدد استعلامات اللوحة ارتفع — راجع تجميع رسم الأشهر")
+
+    def test_dashboard_query_count_does_not_grow_with_months(self):
+        """العدد ثابت مهما طال عمر الشركة — لا استعلام لكل شهر."""
+        from decimal import Decimal
+
+        from accounting.services import get_or_create_account, post_journal, recompute_all_balances
+
+        for month in range(1, 13):
+            post_journal(
+                company=self.company,
+                entry_date=datetime.date(self.today.year, month, 3),
+                description=f"قيد شهر {month}",
+                lines=[
+                    {
+                        "account": get_or_create_account(self.company, "1000"),
+                        "debit": Decimal("100"),
+                        "credit": 0,
+                    },
+                    {
+                        "account": get_or_create_account(self.company, "4000"),
+                        "debit": 0,
+                        "credit": Decimal("100"),
+                    },
+                ],
+                created_by=self.user,
+                confirm_negative_treasury=True,
+            )
+        recompute_all_balances(self.company)
+        with CaptureQueriesContext(connection) as ctx:
+            dashboard_summary(self.company)
+        self.assertLessEqual(
+            len(ctx.captured_queries), 44, "عدد الاستعلامات يكبر مع الشهور — راجع مسار الأرصدة المخزّنة"
+        )

@@ -33,6 +33,8 @@ export interface PreviewTaxRow {
 export interface SalesInvoiceTotalsPreview {
   subtotal: number;
   discount: number;
+  /** صافي البنود بعد الخصم والإضافات/الخصومات وقبل الضريبة (= الإجمالي − الضريبة). */
+  beforeTax: number;
   additions: number;
   deductions: number;
   taxTotal: number;
@@ -144,6 +146,7 @@ export function previewSalesInvoiceTotals(args: {
   return {
     subtotal: subtotalCents / 100,
     discount: discountCents / 100,
+    beforeTax: (subtotalCents - discountCents + additionsCents - deductionsCents) / 100,
     additions: additionsCents / 100,
     deductions: deductionsCents / 100,
     taxTotal: taxTotalCents / 100,

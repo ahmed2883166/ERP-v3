@@ -67,6 +67,14 @@ function labelTable(table: HTMLTableElement) {
           delete cell.dataset.label;
           return;
         }
+        // خلية تحمل عنوانها بنفسها (صفوف خاصة كسطر خصم الفاتورة): العنوان
+        // المكتوب في الشاشة أدق من عنوان العمود المقابل.
+        const explicit = cell.dataset.cardLabel;
+        if (explicit) {
+          cell.dataset.label = explicit;
+          cell.dataset.mobileLabel = explicit;
+          return;
+        }
         const label = heads[index];
         if (label) {
           cell.dataset.label = label;

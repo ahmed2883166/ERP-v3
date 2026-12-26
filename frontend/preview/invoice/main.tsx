@@ -13,6 +13,7 @@ import "../../src/invoice-layout.css";
 import "../../src/tables.css";
 import "../../src/shape.css";
 import "../../src/statements.css";
+import { installTableCards } from "../../src/table-cards.ts";
 import { AuthProvider } from "../../src/auth";
 import { PermissionsProvider } from "../../src/permissions";
 import InvoicesPage from "../../src/pages/Invoices";
@@ -97,10 +98,33 @@ const PRODUCTS = [
     sku: "SKU-001",
     barcode: "6221000000011",
     price: "100.00",
+    // sale_price/purchase_price هما ما تقرأه الشاشة فعليًا (catalogPrice)؛
+    // price وحده كان يجعل سعر البند NaN في المعاينة.
+    sale_price: "100.00",
+    purchase_price: "80.00",
     tax_rate: "14.00",
     unit: 1,
     unit_name: "كرتونة",
+    base_unit: 1,
+    base_unit_name: "كرتونة",
     on_hand: "120.000",
+    track_batches: false,
+    has_serial: false,
+  },
+  {
+    id: 2,
+    name: "ورق طباعة A4 — رزمة",
+    sku: "SKU-002",
+    barcode: "6221000000028",
+    price: "250.00",
+    sale_price: "250.00",
+    purchase_price: "210.00",
+    tax_rate: "5.00",
+    unit: 1,
+    unit_name: "رزمة",
+    base_unit: 1,
+    base_unit_name: "رزمة",
+    on_hand: "40.000",
     track_batches: false,
     has_serial: false,
   },
@@ -202,6 +226,12 @@ function pick(url: string): unknown {
   if (url.includes("/core/companies/")) return COMPANY;
   if (url.includes("/currency/rates/")) return [];
   if (url.includes("/price-lists/")) return [];
+  // أرصدة المخزون: بدونها يظهر تحذير «المتاح 0» أحمر على كل سطر.
+  if (url.includes("/retail/stock/"))
+    return [
+      { product: 1, quantity: "120.000" },
+      { product: 2, quantity: "40.000" },
+    ];
   if (url.includes("/stock/")) return [];
   return [];
 }
@@ -216,6 +246,9 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 localStorage.setItem("erp_token", "preview-token");
 localStorage.setItem("erp_user", JSON.stringify(USER));
 localStorage.setItem("erp_branch", "1");
+
+// نفس التطبيق الحقيقي: تحويل جداول ٦ أعمدة وأكتر لكروت تحت 700px.
+installTableCards();
 
 const route = new URLSearchParams(window.location.search).get("route") ?? "/retail/invoices/new";
 

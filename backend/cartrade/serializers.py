@@ -141,7 +141,36 @@ class VehicleReservationSerializer(CompanyScopedRelatedFieldsMixin, serializers.
         ]
 
 
-class ReceiveSerializer(serializers.Serializer):
+class _CompanyScopedInputMixin:
+    """تضييق المفاتيح المرجعية في مسلسل إدخال إلى شركة الطلب.
+
+    مسلسلات الإدخال هنا (`serializers.Serializer`) كانت تقبل مفتاح فاتورة أو
+    عربية أو حساب خزينة من شركة أخرى لمجرد وجوده: الخدمة تفحص الشركة على
+    مستندها (أو على الفرع)، فمستخدم «كل الفروع» في شركة أ كان يقدر ينشئ
+    جدول أقساط أو مبادلة أو حجزًا **في دفاتر شركة ب**. التضييق هنا على
+    الاستعلام نفسه فيصير المفتاح «غير موجود» عند التحقق.
+
+    لا نستخدم CompanyScopedRelatedFieldsMixin كاملة لأنها ترفض أيضًا أي حقل
+    غير معروف في الجسم، ومسلسلات الإدخال تستقبل جسم الشاشة كما هو.
+    """
+
+    def get_fields(self):
+        fields = super().get_fields()
+        from core.serializers import CompanyScopedRelatedFieldsMixin
+
+        company = CompanyScopedRelatedFieldsMixin._company(self)
+        if company is None:
+            return fields
+        for field in fields.values():
+            target = getattr(field, "child_relation", field)
+            queryset = getattr(target, "queryset", None)
+            if queryset is None or not hasattr(queryset.model, "company"):
+                continue
+            target.queryset = queryset.filter(company=company)
+        return fields
+
+
+class ReceiveSerializer(_CompanyScopedInputMixin, serializers.Serializer):
     supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all(), required=False, allow_null=True)
     supplier_name = serializers.CharField(required=False, allow_blank=True)
     supplier_phone = serializers.CharField(required=False, allow_blank=True)
@@ -157,7 +186,7 @@ class ReceiveSerializer(serializers.Serializer):
         return attrs
 
 
-class SellSerializer(serializers.Serializer):
+class SellSerializer(_CompanyScopedInputMixin, serializers.Serializer):
     customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all())
     sale_price = serializers.DecimalField(max_digits=18, decimal_places=2)
     sale_date = serializers.DateField()
@@ -169,7 +198,7 @@ class SellSerializer(serializers.Serializer):
     tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, required=False)
 
 
-class ReserveSerializer(serializers.Serializer):
+class ReserveSerializer(_CompanyScopedInputMixin, serializers.Serializer):
     vehicle = serializers.PrimaryKeyRelatedField(queryset=Vehicle.objects.all())
     customer = serializers.PrimaryKeyRelatedField(queryset=Customer.objects.all())
     deposit_amount = serializers.DecimalField(max_digits=18, decimal_places=2)
@@ -188,7 +217,7 @@ class ReserveSerializer(serializers.Serializer):
         return attrs
 
 
-class ConvertReservationSerializer(serializers.Serializer):
+class ConvertReservationSerializer(_CompanyScopedInputMixin, serializers.Serializer):
     """بيانات البيع عند تحويل حجز قائم — العميل من الحجز نفسه لا من الطلب."""
 
     sale_price = serializers.DecimalField(max_digits=18, decimal_places=2)
@@ -282,7 +311,7 @@ class VehicleInstallmentSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class CreateInstallmentPlanSerializer(serializers.Serializer):
+class CreateInstallmentPlanSerializer(_CompanyScopedInputMixin, serializers.Serializer):
     """مدخلات بناء جدول الأقساط على فاتورة بيع مرحّلة."""
 
     invoice = serializers.PrimaryKeyRelatedField(queryset=SalesInvoice.objects.all())
@@ -297,7 +326,7 @@ class CreateInstallmentPlanSerializer(serializers.Serializer):
     notes = serializers.CharField(required=False, allow_blank=True)
 
 
-class PayInstallmentSerializer(serializers.Serializer):
+class PayInstallmentSerializer(_CompanyScopedInputMixin, serializers.Serializer):
     treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
     payment_date = serializers.DateField()
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, required=False, allow_null=True)
@@ -327,7 +356,7 @@ class VehicleTradeInSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
         fields = "__all__"
 
 
-class CreateTradeInSerializer(serializers.Serializer):
+class CreateTradeInSerializer(_CompanyScopedInputMixin, serializers.Serializer):
     sale_invoice = serializers.PrimaryKeyRelatedField(queryset=SalesInvoice.objects.all())
     old_vehicle = serializers.PrimaryKeyRelatedField(queryset=Vehicle.objects.all())
     appraised_value = serializers.DecimalField(max_digits=18, decimal_places=2)

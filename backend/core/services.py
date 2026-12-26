@@ -120,7 +120,7 @@ def rebuild_periods(fy: FiscalYear) -> None:
     build_periods(fy)
 
 
-def _backdate_payroll_rulesets(company, start_date) -> None:
+def backdate_payroll_rulesets(company, start_date) -> None:
     """ب32 (بند ٤٨): سنة مالية أقدم تُنشأ بعد بذر قواعد المرتبات.
 
     القواعد تُبذر مرة واحدة على أقدم سنة موجودة وقت البذر. لو أُنشئت سنة
@@ -159,7 +159,7 @@ def create_fiscal_year_for_company(company, start_month: int | None = None) -> F
     )
     if fy.periods.count() == 0:
         build_periods(fy)
-    _backdate_payroll_rulesets(company, fy.start_date)
+    backdate_payroll_rulesets(company, fy.start_date)
     return fy
 
 
@@ -172,7 +172,7 @@ def create_fiscal_year(company, year: int) -> FiscalYear:
     )
     if fy.periods.count() == 0:
         build_periods(fy)
-    _backdate_payroll_rulesets(company, fy.start_date)
+    backdate_payroll_rulesets(company, fy.start_date)
     return fy
 
 

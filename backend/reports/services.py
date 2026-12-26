@@ -1851,7 +1851,8 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         )
         .filter(_invoice_active_as_of_q(SalesInvoice, as_of_date))
         .distinct()
-        .order_by("invoice_date", "id")
+        .order_by("invoice_date", "id"),
+        company,
     )
     # الأرصدة بالقيمة الدفترية (لا بالنقد): مساعد القيمة الدفترية
     # يطابق 1100 — فاتورة أجنبية أُعيد تقييمها ثم حُصّل جزء منها

@@ -382,7 +382,6 @@ class VehicleInstallmentViewSet(Base):
         )
         return Response(data, status=201)
 
-    @action(detail=False, methods=["get"])
     @staticmethod
     def _as_of(request):
         """تاريخ التقرير من الطلب — نص ISO يُحوَّل تاريخًا، والافتراضي اليوم."""
@@ -394,6 +393,10 @@ class VehicleInstallmentViewSet(Base):
             raise ValidationError({"as_of": "تاريخ غير صحيح (YYYY-MM-DD)."})
         return parsed
 
+    # الزخرفة كانت على `_as_of` (staticmethod) بدل `aging`، فضاع المسار:
+    # الشاشة تنادي /installments/aging/ فترجع 404 وتقرير أعمار الأقساط
+    # لا يظهر أصلًا. الزخرفة الآن على الفعل نفسه.
+    @action(detail=False, methods=["get"])
     def aging(self, request):
         return Response(
             services.installment_aging(self.get_company(), self._as_of(request), branch=branch_from_request(request))

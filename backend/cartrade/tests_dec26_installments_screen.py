@@ -91,6 +91,34 @@ class InstallmentScreenTests(TestCase):
         self.assertEqual(rows[first.pk]["status"], "PAID")
         self.assertEqual(Decimal(rows[first.pk]["remaining_amount"]), Decimal("0"))
 
+    def test_aging_report_is_routed(self):
+        """تقرير أعمار الأقساط: الزخرفة كانت على `_as_of` فضاع المسار (404)."""
+        plan = self._plan(chassis="INST-SCR-5")
+        expected = sum((row.amount for row in plan.installments.all()), Decimal("0"))
+
+        res = self.client.get("/api/cartrade/installments/aging/")
+
+        self.assertEqual(res.status_code, 200, res.content[:500])
+        body = res.json()
+        self.assertEqual(set(body["buckets"]), {"current", "1_30", "31_60", "61_90", "over_90"})
+        self.assertEqual(Decimal(body["total"]), expected)
+        self.assertEqual(len(body["rows"]), 6)
+        self.assertEqual({row["customer_name"] for row in body["rows"]}, {self.customer.name})
+        # المعرّف المساعد لا يُنشر كمسار
+        self.assertEqual(self.client.get("/api/cartrade/installments/_as_of/").status_code, 404)
+
+    def test_due_and_overdue_reports_answer(self):
+        plan = self._plan(chassis="INST-SCR-6")
+        expected = sum((row.amount for row in plan.installments.all()), Decimal("0"))
+
+        due = self.client.get("/api/cartrade/installments/due/", {"days": 400})
+        overdue = self.client.get("/api/cartrade/installments/overdue/")
+
+        self.assertEqual(due.status_code, 200, due.content[:300])
+        self.assertEqual(overdue.status_code, 200, overdue.content[:300])
+        self.assertEqual(Decimal(due.json()["total"]), expected)
+        self.assertEqual(Decimal(overdue.json()["total"]), expected)
+
     def test_other_company_sees_no_installments(self):
         plan = self._plan(chassis="INST-SCR-3")
         other_company, other_user = make_company(username="other-admin")

@@ -46,6 +46,7 @@ import {
   type PricedLineDraft,
 } from "./commercial";
 import { DateInput } from "../components/DateInput";
+import { InvoiceTotalsBar } from "../components/InvoiceTotalsBar";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { Button } from "../components/Button";
 import { RowActions } from "../components/RowActions";
@@ -270,7 +271,15 @@ export default function PurchaseInvoicesPage() {
     });
     const taxes = [...taxByRate.values()].sort((a, b) => a.rate - b.rate);
     const taxCents = taxes.reduce((sum, tax) => sum + tax.cents, 0);
-    return { subtotal: subtotalCents / 100, discount: 0, taxes, taxTotal: taxCents / 100, total: (subtotalCents + taxCents) / 100 };
+    // صافي ما قبل الضريبة: لا خصم على مستوى فاتورة الشراء، فهو إجمالي البنود.
+    return {
+      subtotal: subtotalCents / 100,
+      discount: 0,
+      beforeTax: subtotalCents / 100,
+      taxes,
+      taxTotal: taxCents / 100,
+      total: (subtotalCents + taxCents) / 100,
+    };
   }, [lines]);
 
   const currencies = useLoad<{
@@ -684,9 +693,26 @@ export default function PurchaseInvoicesPage() {
         <Card title="بيانات الفاتورة">
           <form className="form-col" onSubmit={submit} ref={formRef}>
             <div className="form-grid invoice-fields-grid purchase-invoice-fields">
-              <label className="field invoice-field-notes" style={{ gridColumn: "1 / -1" }}>
-                <span>ملاحظات</span>
-                <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+              <label className="field invoice-field-number">
+                <span>رقم الفاتورة</span>
+                <input
+                  type="text"
+                  maxLength={32}
+                  placeholder="اتركه فارغًا ليأخذ الرقم التالي عند الترحيل"
+                  value={manualNumber}
+                  onChange={(e) => setManualNumber(e.target.value)}
+                  disabled={!canPost}
+                  title={
+                    canPost
+                      ? "رقم تكتبه بنفسك — يُفحص عند الترحيل ويُرفض لو مستخدم"
+                      : "كتابة الرقم يدويًا تحتاج صلاحية ترحيل فواتير الشراء"
+                  }
+                />
+                <small className="muted">
+                  {canPost
+                    ? "بصيغة PI-00042، أو اتركه فارغًا ليأخذ الرقم التالي تلقائيًا عند الترحيل."
+                    : "يُرقّم تلقائيًا عند الترحيل."}
+                </small>
               </label>
               <label className="field invoice-field-order">
                 <span>أمر الشراء (اختياري — يعبئ البنود)</span>
@@ -770,27 +796,6 @@ export default function PurchaseInvoicesPage() {
                   </select>
                 </label>
               )}
-              <label className="field invoice-field-number">
-                <span>رقم الفاتورة</span>
-                <input
-                  type="text"
-                  maxLength={32}
-                  placeholder="اتركه فارغًا ليأخذ الرقم التالي عند الترحيل"
-                  value={manualNumber}
-                  onChange={(e) => setManualNumber(e.target.value)}
-                  disabled={!canPost}
-                  title={
-                    canPost
-                      ? "رقم تكتبه بنفسك — يُفحص عند الترحيل ويُرفض لو مستخدم"
-                      : "كتابة الرقم يدويًا تحتاج صلاحية ترحيل فواتير الشراء"
-                  }
-                />
-                <small className="muted">
-                  {canPost
-                    ? "بصيغة PI-00042، أو اتركه فارغًا ليأخذ الرقم التالي تلقائيًا عند الترحيل."
-                    : "يُرقّم تلقائيًا عند الترحيل."}
-                </small>
-              </label>
               <label className="field invoice-field-date">
                 <span>التاريخ *</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />
@@ -875,6 +880,10 @@ export default function PurchaseInvoicesPage() {
                   onChange={setPriceList}
                 />
               </label>
+              <label className="field invoice-field-notes" style={{ gridColumn: "1 / -1" }}>
+                <span>ملاحظات</span>
+                <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
+              </label>
             </div>
             {goodsReceipt && (
               <p className="muted small">
@@ -910,41 +919,15 @@ export default function PurchaseInvoicesPage() {
                 units={productUnits.data ?? []}
               />
             </div>
-            <div className="invoice-summary invoice-total-bar" aria-label="ملخص إجماليات فاتورة الشراء">
-              <div className="invoice-summary-row">
-                <span>إجمالي البنود قبل الضريبة والخصم</span>
-                <strong>{fmtMoney(purchaseTotalsPreview.subtotal)}</strong>
-              </div>
-              <div className="invoice-summary-row">
-                <span>الخصم</span>
-                <strong>− {fmtMoney(purchaseTotalsPreview.discount)}</strong>
-              </div>
-              <div className="invoice-tax-breakdown">
-                <span className="invoice-summary-label">الضريبة</span>
-                {purchaseTotalsPreview.taxes.length > 0 ? (
-                  purchaseTotalsPreview.taxes.map((tax) => (
-                    <div key={tax.rate} className="invoice-summary-row invoice-tax-row">
-                      <span>الضريبة {tax.rate.toString()}%</span>
-                      <strong>{fmtMoney(tax.cents / 100)}</strong>
-                    </div>
-                  ))
-                ) : (
-                  <div className="invoice-summary-row invoice-tax-row">
-                    <span>الضريبة 0%</span><strong>{fmtMoney(0)}</strong>
-                  </div>
-                )}
-                {purchaseTotalsPreview.taxes.length > 1 && (
-                  <div className="invoice-summary-row invoice-tax-total">
-                    <span>إجمالي الضريبة</span>
-                    <strong>{fmtMoney(purchaseTotalsPreview.taxTotal)}</strong>
-                  </div>
-                )}
-              </div>
-              <div className="invoice-summary-final">
-                <span>الإجمالي النهائي</span>
-                <strong>{fmtMoney(purchaseTotalsPreview.total)}</strong>
-              </div>
-            </div>
+            <InvoiceTotalsBar
+              beforeTax={purchaseTotalsPreview.beforeTax}
+              subtotal={purchaseTotalsPreview.subtotal}
+              discount={purchaseTotalsPreview.discount}
+              taxTotal={purchaseTotalsPreview.taxTotal}
+              taxes={purchaseTotalsPreview.taxes.map((tax) => ({ rate: tax.rate, amount: tax.cents / 100 }))}
+              total={purchaseTotalsPreview.total}
+              ariaLabel="ملخص إجماليات فاتورة الشراء"
+            />
             <ErrorBox message={formError} />
             <div className="form-actions">
               <button

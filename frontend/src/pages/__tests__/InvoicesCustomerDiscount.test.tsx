@@ -57,7 +57,10 @@ function setup() {
       <InvoicesPage />
     </MemoryRouter>,
   );
-  const rows = () => Array.from(view.container.querySelectorAll(".invoice-lines-table tbody tr")) as HTMLElement[];
+  // سطر خصم الفاتورة صف داخل tbody لكنه ليس بندًا: لا يُحسب ضمن السطور.
+  const rows = () => Array.from(
+    view.container.querySelectorAll(".invoice-lines-table tbody tr:not(.invoice-discount-row)"),
+  ) as HTMLElement[];
   return { ...view, rows };
 }
 
@@ -69,15 +72,24 @@ async function prepareInvoice(rows: () => HTMLElement[]) {
   fireEvent.change(product, { target: { value: "23" } });
   fireEvent.change(within(rows()[0]).getByLabelText("الكمية"), { target: { value: "3" } });
   await waitFor(() => expect((within(rows()[0]).getByLabelText("السعر") as HTMLInputElement).value).toBe("1250"));
-  await waitFor(() => expect((screen.getByLabelText("خصم العميل %") as HTMLInputElement).value).toBe(partnerDiscount.discount_percent));
+  // خصم العميل الافتراضي يملأ خانة الخصم الواحدة: النسبة أولًا وإلا المبلغ.
+  const expectedDefault = Number(partnerDiscount.discount_percent) > 0
+    ? partnerDiscount.discount_percent
+    : partnerDiscount.discount_fixed;
+  await waitFor(() =>
+    expect((screen.getByLabelText("قيمة الخصم") as HTMLInputElement).value).toBe(expectedDefault),
+  );
 }
 
 describe("فاتورة البيع: خصم العميل", () => {
-  it("يعرض نسبة ومبلغ العميل، ويحدّث الإجمالي ويرسل مبلغ الخصم الصريح", async () => {
+  it("يعرض خصم العميل في سطر الخصم داخل الجدول، ويحدّث الإجمالي ويرسل مبلغ الخصم الصريح", async () => {
     const { rows } = setup();
     await prepareInvoice(rows);
-    expect((screen.getByLabelText("خصم العميل مبلغ ثابت") as HTMLInputElement).value).toBe("25");
-    fireEvent.change(screen.getByLabelText("خصم العميل %"), { target: { value: "5" } });
+    // الخصم الواحد: خانة في جدول البنود، ونوعها نسبة لأن العميل خصمه نسبة.
+    expect((screen.getByLabelText("نوع الخصم") as HTMLSelectElement).value).toBe("PERCENT");
+    expect(screen.queryByLabelText("خصم العميل %")).toBeNull();
+    expect(screen.queryByLabelText("خصم العميل مبلغ ثابت")).toBeNull();
+    fireEvent.change(screen.getByLabelText("قيمة الخصم"), { target: { value: "5" } });
     const summary = screen.getByLabelText("ملخص إجماليات الفاتورة");
     expect(within(summary).getByText("الخصم")).toBeTruthy();
     expect(summary.textContent).toContain("187.50");
@@ -101,11 +113,12 @@ describe("فاتورة البيع: خصم العميل", () => {
     expect(body).not.toHaveProperty("discount_total");
   });
 
-  it("يستخدم المبلغ الثابت عند تصفير النسبة، ولا يخلطه بخصم المنبع", async () => {
+  it("يستخدم المبلغ عند غياب نسبة العميل، ولا يخلطه بخصم المنبع", async () => {
     partnerDiscount = { discount_percent: "0", discount_fixed: "25" };
     const { rows } = setup();
     await prepareInvoice(rows);
-    fireEvent.change(screen.getByLabelText("خصم العميل مبلغ ثابت"), { target: { value: "40" } });
+    expect((screen.getByLabelText("نوع الخصم") as HTMLSelectElement).value).toBe("AMOUNT");
+    fireEvent.change(screen.getByLabelText("قيمة الخصم"), { target: { value: "40" } });
     fireEvent.change(screen.getByLabelText("طريقة الدفع"), { target: { value: "CREDIT" } });
     fireEvent.change(screen.getByLabelText(/خصم المنبع/), { target: { value: "2" } });
     const summary = screen.getByLabelText("ملخص إجماليات الفاتورة");

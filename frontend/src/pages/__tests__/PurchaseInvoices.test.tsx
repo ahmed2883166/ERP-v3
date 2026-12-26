@@ -165,7 +165,7 @@ describe("فاتورة شراء: تحقق البنود قبل الحفظ", () =>
     fireEvent.change(within(rows()[1]).getByLabelText("نسبة الضريبة"), { target: { value: "5" } });
 
     const summary = screen.getByLabelText("ملخص إجماليات فاتورة الشراء");
-    expect(within(summary).getByText("إجمالي البنود قبل الضريبة والخصم")).toBeVisible();
+    expect(within(summary).getByText("الإجمالي قبل الضريبة")).toBeVisible();
     expect(within(summary).getByText("الخصم")).toBeVisible();
     expect(within(summary).getByText("الضريبة 5%")).toBeVisible();
     expect(within(summary).getByText("الضريبة 14%")).toBeVisible();

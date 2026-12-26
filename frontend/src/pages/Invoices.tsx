@@ -57,6 +57,7 @@ import { EmptyState } from "../components/EmptyState";
 import { DocumentTable } from "../components/DocumentTable";
 import { rowLinkProps } from "../components/DocumentView";
 import { previewSalesInvoiceTotals } from "../invoiceTotals";
+import { InvoiceTotalsBar } from "../components/InvoiceTotalsBar";
 import { ProductCardLink, ProductThumb } from "../components/ProductCard";
 import { BarcodeLineInput } from "../components/BarcodeLineInput";
 import { ShortcutsHelp } from "../components/ShortcutsHelp";
@@ -216,9 +217,12 @@ export default function InvoicesPage() {
   // تاريخ الاستحقاق: فارغ = يحدده الخادم من شروط دفع العميل.
   const [dueDate, setDueDate] = useState("");
   const [customer, setCustomer] = useState("");
-  const [customerDiscountPercent, setCustomerDiscountPercent] = useState("0");
-  const [customerDiscountFixed, setCustomerDiscountFixed] = useState("0");
-  const [customerDiscountEdited, setCustomerDiscountEdited] = useState(false);
+  // خصم واحد للفاتورة: نسبة أو مبلغ، في سطر داخل جدول البنود (قرار ٢٦/١٢).
+  // يُخصم من الإجمالي قبل الضريبة بنفس معادلة previewSalesInvoiceTotals
+  // والخادم، ومش بند مخزون (لا كمية ولا تكلفة).
+  const [discountMode, setDiscountMode] = useState<"PERCENT" | "AMOUNT">("PERCENT");
+  const [discountValue, setDiscountValue] = useState("0");
+  const [discountEdited, setDiscountEdited] = useState(false);
   // ملاحظات حرة على المستند — الخادم يقبلها، والشاشة كانت بلا خانة لها.
   const [notes, setNotes] = useState("");
   // شروط مكتوبة للعميل + مرجع أمر شرائه (PO) + البائع المسؤول —
@@ -280,9 +284,11 @@ export default function InvoicesPage() {
         setNotes(doc.notes ?? "");
         setTerms(doc.terms ?? "");
         setPoReference(doc.po_reference ?? "");
-        setCustomerDiscountPercent("0");
-        setCustomerDiscountFixed(String(Number(doc.discount_total ?? 0)));
-        setCustomerDiscountEdited(false);
+        // المستند المحفوظ يحمل مبلغ الخصم وحده (لا نوعه): يُعرض كمبلغ.
+        const savedDiscount = Number(doc.discount_total ?? 0);
+        setDiscountMode("AMOUNT");
+        setDiscountValue(String(savedDiscount));
+        setDiscountEdited(savedDiscount > 0);
         setLines(
           (doc.lines ?? []).map((line) => ({
             product: String(line.product),
@@ -454,9 +460,12 @@ export default function InvoicesPage() {
       discountFromDocument.current = false;
       return;
     }
-    setCustomerDiscountPercent(String(selectedCustomer?.discount_percent ?? 0));
-    setCustomerDiscountFixed(String(selectedCustomer?.discount_fixed ?? 0));
-    setCustomerDiscountEdited(false);
+    // خصم العميل الافتراضي يملأ الخانة الوحيدة: النسبة أولًا وإلا المبلغ.
+    const defaultPercent = Number(selectedCustomer?.discount_percent ?? 0);
+    const defaultFixed = Number(selectedCustomer?.discount_fixed ?? 0);
+    setDiscountMode(defaultPercent > 0 ? "PERCENT" : "AMOUNT");
+    setDiscountValue(String(defaultPercent > 0 ? defaultPercent : defaultFixed));
+    setDiscountEdited(false);
   }, [selectedCustomer?.id]);
   // هيدر افتراضياته ممتلئة لا فارغة: المخزن الافتراضي للفرع، أول حساب
   // خزينة يناسب طريقة الدفع، قائمة الأسعار الافتراضية، والبائع هو
@@ -494,13 +503,14 @@ export default function InvoicesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCustomer?.id, selectedTerm?.days, invoiceDate, dueEdited]);
 
+  // الخصم الواحد يُترجم إلى حقلي المعاينة نفسيهما (نسبة أو مبلغ) حتى تبقى
+  // المعادلة واحدة: دالة previewSalesInvoiceTotals نفسها.
   const discountPreviewCustomer = useMemo(
-    () => selectedCustomer ? {
-      ...selectedCustomer,
-      discount_percent: customerDiscountPercent,
-      discount_fixed: customerDiscountFixed,
-    } : undefined,
-    [selectedCustomer, customerDiscountPercent, customerDiscountFixed],
+    () => ({
+      discount_percent: discountMode === "PERCENT" ? discountValue : 0,
+      discount_fixed: discountMode === "AMOUNT" ? discountValue : 0,
+    }),
+    [discountMode, discountValue],
   );
 
   const invoiceExchangeRate = useMemo(() => {
@@ -769,14 +779,13 @@ export default function InvoicesPage() {
       setFormError("أضف سطرًا واحدًا على الأقل بمنتج وكمية صحيحة.");
       return;
     }
-    const discountPercentValue = Number(customerDiscountPercent || 0);
-    const discountFixedValue = Number(customerDiscountFixed || 0);
-    if (!Number.isFinite(discountPercentValue) || discountPercentValue < 0 || discountPercentValue > 100) {
-      setFormError("نسبة خصم العميل بين 0 و100.");
+    const discountInputValue = Number(discountValue || 0);
+    if (!Number.isFinite(discountInputValue) || discountInputValue < 0) {
+      setFormError("قيمة الخصم لا تكون سالبة.");
       return;
     }
-    if (!Number.isFinite(discountFixedValue) || discountFixedValue < 0) {
-      setFormError("مبلغ خصم العميل الثابت لا يكون سالبًا.");
+    if (discountMode === "PERCENT" && discountInputValue > 100) {
+      setFormError("نسبة الخصم بين 0 و100.");
       return;
     }
     setFormError(null);
@@ -789,9 +798,9 @@ export default function InvoicesPage() {
         due_date: dueDate || null,
         branch: branch ? Number(branch) : null,
         customer: customer ? Number(customer) : null,
-        ...(customerDiscountEdited && selectedCustomer
-          ? { discount_total: totalsPreview.discount }
-          : {}),
+        // خصم مكتوب في الشاشة يُرسل صريحًا؛ وإن لم يُلمس يحسب الخادم خصم
+        // قائمة الأسعار أو خصم العميل الافتراضي كما كان.
+        ...(discountEdited ? { discount_total: totalsPreview.discount } : {}),
         payment_method: paymentMethod,
         treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         currency: currency ? Number(currency) : null,
@@ -849,9 +858,9 @@ export default function InvoicesPage() {
       ]);
       setCurrency("");
       setWhtRate("");
-      setCustomerDiscountPercent(String(selectedCustomer?.discount_percent ?? 0));
-      setCustomerDiscountFixed(String(selectedCustomer?.discount_fixed ?? 0));
-      setCustomerDiscountEdited(false);
+      setDiscountMode("PERCENT");
+      setDiscountValue("0");
+      setDiscountEdited(false);
       setManualNumber("");
       setInvoiceDate(today());
       setNotes("");
@@ -1288,40 +1297,6 @@ export default function InvoicesPage() {
                   الفاتورة.
                 </div>
               )}
-              <label className="field invoice-field-customer-discount-percent">
-                <span>خصم العميل %</span>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  step="0.01"
-                  value={customerDiscountPercent}
-                  onChange={(e) => {
-                    setCustomerDiscountPercent(e.target.value);
-                    setCustomerDiscountEdited(true);
-                  }}
-                  disabled={!selectedCustomer}
-                />
-              </label>
-              <label className="field invoice-field-customer-discount-fixed">
-                <span>خصم العميل مبلغ ثابت</span>
-                <input
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={customerDiscountFixed}
-                  onChange={(e) => {
-                    setCustomerDiscountFixed(e.target.value);
-                    setCustomerDiscountEdited(true);
-                  }}
-                  disabled={!selectedCustomer}
-                />
-              </label>
-              <div className="muted small invoice-field-customer-discount-note">
-                {selectedCustomer
-                  ? "النسبة لها الأولوية؛ يُستخدم المبلغ الثابت إذا كانت النسبة 0%. المبلغ بعملة الفاتورة."
-                  : "اختر عميلًا لتفعيل خصم العميل."}
-              </div>
               {selectedCustomer && (
                 <div className="muted small invoice-field-customer-meta">
                   شرط السداد: {selectedTerm
@@ -1473,7 +1448,7 @@ export default function InvoicesPage() {
               label="بنود فاتورة البيع"
               footer={
                 <tr className="invoice-qty-row">
-                  <td colSpan={8} className="invoice-qty-label">
+                  <td colSpan={9} className="invoice-qty-label">
                     إجمالي الكمية
                     <strong>
                       {lines
@@ -1490,6 +1465,7 @@ export default function InvoicesPage() {
                 { key: "unit", label: "الوحدة" },
                 { key: "quantity", label: "الكمية" },
                 { key: "price", label: "السعر" },
+                { key: "discount", label: "الخصم" },
                 { key: "tax", label: "الضريبة" },
                 { key: "total", label: "إجمالي السطر" },
                 { key: "action", label: "حذف" },
@@ -1696,14 +1672,16 @@ export default function InvoicesPage() {
                             }}
                           />
                         </td>
+                        <td className="invoice-discount-cell erp-table-numeric">
+                          {(l.discount_amount ?? 0) > 0
+                            ? `− ${fmtMoney(l.discount_amount ?? 0)}`
+                            : "—"}
+                        </td>
                         <td className="invoice-tax-cell erp-table-numeric">
                           {product ? `${Number(product.tax_rate ?? 0)}%` : "—"}
                         </td>
                         <td className="invoice-line-total-cell erp-table-total-value erp-table-numeric">
                           {fmtMoney(l.quantity * l.price - (l.discount_amount ?? 0))}
-                          {(l.discount_amount ?? 0) > 0 && (
-                            <span className="muted small"> خصم {fmtMoney(l.discount_amount ?? 0)}</span>
-                          )}
                         </td>
                         <td className="invoice-line-action-cell erp-table-action-cell">
                           <IconButton
@@ -1730,7 +1708,7 @@ export default function InvoicesPage() {
                       </tr>
                       {narrowLines && (
                         <tr className="invoice-line-detail-row">
-                          <td colSpan={8}>
+                          <td colSpan={9}>
                             <BarcodeLineInput
                               companyId={companyId}
                               lineIndex={i}
@@ -1743,67 +1721,73 @@ export default function InvoicesPage() {
                       </Fragment>
                     );
                   })}
+              {/* خصم واحد للفاتورة في سطر داخل جدول البنود: نسبة أو مبلغ،
+                  يُخصم من الإجمالي قبل الضريبة. ليس بندًا: بلا كمية ولا
+                  تكلفة، فلا يمسّ المخزون — والخادم يخصمه من الوعاء الضريبي
+                  بنفس معادلة خصم الفاتورة القائمة. */}
+              <tr className="invoice-discount-row">
+                <td colSpan={5} className="invoice-discount-label-cell">
+                  <div className="invoice-discount-label">
+                  <span className="invoice-discount-text">
+                    <strong>خصم الفاتورة</strong>
+                    <span className="muted small">قبل الضريبة · مش بند مخزون</span>
+                  </span>
+                  <span className="invoice-discount-control">
+                    <select
+                      aria-label="نوع الخصم"
+                      value={discountMode}
+                      onChange={(e) => {
+                        setDiscountMode(e.target.value as "PERCENT" | "AMOUNT");
+                        setDiscountEdited(true);
+                      }}
+                    >
+                      <option value="PERCENT">%</option>
+                      <option value="AMOUNT">مبلغ</option>
+                    </select>
+                    <input
+                      className="erp-table-numeric"
+                      aria-label="قيمة الخصم"
+                      type="number"
+                      min="0"
+                      max={discountMode === "PERCENT" ? 100 : undefined}
+                      step="0.01"
+                      value={discountValue}
+                      onChange={(e) => {
+                        setDiscountValue(e.target.value);
+                        setDiscountEdited(true);
+                      }}
+                    />
+                  </span>
+                  </div>
+                </td>
+                <td
+                  className="invoice-discount-cell invoice-discount-amount erp-table-numeric"
+                  data-card-label="الخصم"
+                >
+                  {totalsPreview.discount > 0 ? `− ${fmtMoney(totalsPreview.discount)}` : "—"}
+                </td>
+                <td className="invoice-tax-cell" />
+                <td className="invoice-line-total-cell" />
+                <td className="invoice-line-action-cell erp-table-action-cell" />
+              </tr>
             </DocumentTable>
             <AdjustmentSelection
               items={adjustmentSelection.items}
               selected={adjustmentSelection.selected}
               setSelected={adjustmentSelection.setSelected}
             />
-            <div className="invoice-totals invoice-totals--inline" aria-label="تفصيلة الحساب">
-              <h3>تفصيلة الحساب</h3>
-            <div className="invoice-summary" aria-label="ملخص إجماليات الفاتورة">
-              <div className="invoice-summary-row">
-                <span>إجمالي البنود قبل الضريبة والخصم</span>
-                <strong>{fmtMoney(totalsPreview.subtotal)}</strong>
-              </div>
-              <div className="invoice-summary-row">
-                <span>الخصم</span>
-                <strong>− {fmtMoney(totalsPreview.discount)}</strong>
-              </div>
-              {totalsPreview.additions > 0 && (
-                <div className="invoice-summary-row">
-                  <span>إضافات العميل</span>
-                  <strong>+ {fmtMoney(totalsPreview.additions)}</strong>
-                </div>
-              )}
-              {totalsPreview.deductions > 0 && (
-                <div className="invoice-summary-row">
-                  <span>خصومات أخرى</span>
-                  <strong>− {fmtMoney(totalsPreview.deductions)}</strong>
-                </div>
-              )}
-              <div className="invoice-tax-breakdown">
-                <span className="invoice-summary-label">الضريبة</span>
-                {totalsPreview.taxes.length > 0 ? (
-                  totalsPreview.taxes.map((tax) => (
-                    <div key={tax.rate} className="invoice-summary-row invoice-tax-row">
-                      <span>الضريبة {tax.rate.toString()}%</span>
-                      <strong>{fmtMoney(tax.amount)}</strong>
-                    </div>
-                  ))
-                ) : (
-                  <div className="invoice-summary-row invoice-tax-row">
-                    <span>الضريبة 0%</span><strong>0.00</strong>
-                  </div>
-                )}
-                {totalsPreview.taxes.length > 1 && (
-                  <div className="invoice-summary-row invoice-tax-total">
-                    <span>إجمالي الضريبة</span>
-                    <strong>{fmtMoney(totalsPreview.taxTotal)}</strong>
-                  </div>
-                )}
-              </div>
-              {totalsPreview.exchangeRateMissing && (
-                <p className="invoice-summary-warning">
-                  لا يوجد سعر صرف مسجل في تاريخ الفاتورة؛ لا يمكن تأكيد الضريبة والإجمالي النهائي.
-                </p>
-              )}
-              <div className="invoice-summary-final">
-                <span>الإجمالي النهائي</span>
-                <strong>{totalsPreview.total == null ? "—" : fmtMoney(totalsPreview.total)}</strong>
-              </div>
-            </div>
-            </div>              </Card>
+            <InvoiceTotalsBar
+              beforeTax={totalsPreview.beforeTax}
+              subtotal={totalsPreview.subtotal}
+              discount={totalsPreview.discount}
+              additions={totalsPreview.additions}
+              deductions={totalsPreview.deductions}
+              taxTotal={totalsPreview.taxTotal}
+              taxes={totalsPreview.taxes}
+              total={totalsPreview.total}
+              exchangeRateMissing={totalsPreview.exchangeRateMissing}
+            />
+              </Card>
             <div className="invoice-footer">
             <div className="invoice-action-bar">
             <ErrorBox message={formError} />

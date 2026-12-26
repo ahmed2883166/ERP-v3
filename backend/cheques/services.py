@@ -1276,6 +1276,9 @@ def clear_cheque(
                 created_by=user,
                 confirm_negative_treasury=confirm_negative_treasury,
                 manual_allocations=manual_allocations,
+                # تحصيل الشيك يخصّص على فواتير: مبلغ أكبر من إجمالي المستحق
+                # خطأ تسجيل يُرفض، لا دفعة مقدمة (بخلاف إيصال العميل).
+                refuse_above_outstanding=True,
             )
         if receipt is not None:
             cheque.clearance_receipt_id = receipt.pk
@@ -1451,6 +1454,40 @@ def has_post_dated_entry_posted(cheque):
     return False
 
 
+def has_posted_financial_effect(cheque):
+    """هل للشيك أثر محاسبي قائم من أي مسار — لا الشيك المؤجل وحده؟
+
+    ``has_post_dated_entry_posted`` يفحص قيدَي الشيك المؤجل فقط، فشيك
+    رُحّل له أثر آخر (تحصيل/صرف/إيصال) بقي مبلغه وطرفه وتاريخه قابلًا
+    للتعديل من الشاشة، والمستند يخالف قيده. هنا تُجمع كل روابط الأثر:
+    قيد الشيك نفسه، قيدا المؤجل، وقيود التحصيل — ويُعدّ الأثر قائمًا ما
+    دام أحد قيوده غير معكوس.
+    """
+    from accounting.models import JournalEntry
+
+    entry_ids = [
+        cheque.journal_entry_id,
+        cheque.post_dated_interim_entry_id,
+        cheque.post_dated_receipt_entry_id,
+    ]
+    entry_ids.extend(cheque.clearances.values_list("journal_entry_id", flat=True))
+    entry_ids = [entry_id for entry_id in entry_ids if entry_id]
+    if not entry_ids:
+        return False
+    return JournalEntry.objects.filter(pk__in=entry_ids).exclude(status=JournalEntry.Status.REVERSED).exists()
+
+
+def has_allocation_plan(cheque):
+    """هل على الشيك خطة توزيع على فواتير؟
+
+    الخطة التزام مبني على مبلغ الشيك: تعديل المبلغ بعد توزيعه يترك
+    فواتير مخصَّصة بمبلغ لا يخص الشيك الذي يغطيها — حتى لو لم يُرحَّل
+    قيد بعد. القرار (٢٥ كانون الأول): الشيك الموزَّع يُقفل مبلغه وطرفه
+    وتاريخه، والتعديل بعكس التوزيع ثم إعادة التوزيع أو بشيك جديد.
+    """
+    return cheque.allocations.exists()
+
+
 def assert_amount_edit_allowed(cheque, new_amount):
     """بند 40 + جديد2: منع تعديل مبلغ شيك مؤجل رُحّل قيده — صادرًا أو واردًا.
 
@@ -1462,28 +1499,48 @@ def assert_amount_edit_allowed(cheque, new_amount):
     """
     if new_amount is None or _money(new_amount, label="مبلغ الشيك") == cheque.amount:
         return
-    if not has_post_dated_entry_posted(cheque):
-        return
-    raise ValueError(
-        "الشيك المؤجل رُحّل قيده بمبلغ "
-        f"{cheque.amount} — لا يمكن تعديل مبلغه بعد الترحيل، وإلا بقي فرق دائم في 2105/أوراق القبض. "
-        "اعكس الإصدار/الاستلام (ألغِ الشيك أو اعكس ارتداده) ثم سجّل شيكًا جديدًا بالمبلغ الصحيح."
-    )
+    if has_allocation_plan(cheque):
+        raise ValueError(
+            "الشيك موزَّع على فواتير — لا يمكن تعديل مبلغه قبل عكس توزيعه. "
+            "احذف التوزيع (أو اعكسه) ثم عدّل المبلغ وأعد التوزيع، أو سجّل شيكًا جديدًا."
+        )
+    if has_post_dated_entry_posted(cheque):
+        raise ValueError(
+            "الشيك المؤجل رُحّل قيده بمبلغ "
+            f"{cheque.amount} — لا يمكن تعديل مبلغه بعد الترحيل، وإلا بقي فرق دائم في 2105/أوراق القبض. "
+            "اعكس الإصدار/الاستلام (ألغِ الشيك أو اعكس ارتداده) ثم سجّل شيكًا جديدًا بالمبلغ الصحيح."
+        )
+    # أي أثر آخر (تحصيل/صرف/إيصال) يقفل المبلغ كذلك: مستند بمبلغ وقيد
+    # بمبلغ آخر يترك فرقًا دائمًا في ذمة الطرف لا يظهر في أي تقرير.
+    if has_posted_financial_effect(cheque):
+        raise ValueError(
+            f"الشيك رُحّل له أثر محاسبي بمبلغ {cheque.amount} — لا يمكن تعديل مبلغه بعد الترحيل. "
+            "اعكس الأثر (تحصيل/صرف/إيصال) ثم سجّل شيكًا جديدًا بالمبلغ الصحيح."
+        )
 
 
-def assert_post_dated_terms_edit_allowed(cheque, *, field_label):
+def assert_post_dated_terms_edit_allowed(cheque, *, field_label, plan_lock=False):
     """جديد2: منع تعديل طرف/استحقاق/بنك شيك مؤجل رُحّل قيده.
 
     تغيير المورّد/العميل بعد قيد الإصدار/الاستلام يترك الطرف القديم
     مسددًا/مخصومًا والجديد قائمًا بلا قيد، وتغيير الاستحقاق/البنك يفصل
     الشيك عن قيد وسيطه وتاريخه. التصحيح: عكس القيد ثم شيك جديد.
     """
-    if not has_post_dated_entry_posted(cheque):
-        return
-    raise ValueError(
-        f"الشيك المؤجل رُحّل قيده بالفعل — لا يمكن تعديل {field_label} بعد الترحيل، "
-        "وإلا انفصل الشيك عن قيده وذمة طرفه. اعكس الإصدار/الاستلام ثم سجّل شيكًا جديدًا."
-    )
+    if plan_lock and has_allocation_plan(cheque):
+        raise ValueError(
+            f"الشيك موزَّع على فواتير — لا يمكن تعديل {field_label} قبل عكس توزيعه. "
+            "احذف التوزيع (أو اعكسه) ثم عدّل وأعد التوزيع، أو سجّل شيكًا جديدًا."
+        )
+    if has_post_dated_entry_posted(cheque):
+        raise ValueError(
+            f"الشيك المؤجل رُحّل قيده بالفعل — لا يمكن تعديل {field_label} بعد الترحيل، "
+            "وإلا انفصل الشيك عن قيده وذمة طرفه. اعكس الإصدار/الاستلام ثم سجّل شيكًا جديدًا."
+        )
+    if has_posted_financial_effect(cheque):
+        raise ValueError(
+            f"الشيك رُحّل له أثر محاسبي بالفعل — لا يمكن تعديل {field_label} بعد الترحيل، "
+            "وإلا انفصل الشيك عن قيده وذمة طرفه. اعكس الأثر ثم سجّل شيكًا جديدًا."
+        )
 
 
 @transaction.atomic
@@ -2434,6 +2491,7 @@ def _replacement_plan(cheque, new_amount):
     return plan or None
 
 
+@transaction.atomic
 def replace_cheque(
     cheque,
     *,

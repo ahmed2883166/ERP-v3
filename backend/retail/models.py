@@ -1637,6 +1637,34 @@ class CustomerReceipt(NumberedDocumentMixin, models.Model):
     number = models.CharField("رقم الإيصال", max_length=32)
     receipt_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)
+    # بند ٣٨: عملة القبض وسعره وقيمته الأجنبية. القبض بعملة أجنبية كان
+    # يُرفض «حقل غير معروف» لأن المستند لا يوصف بعملته، فيُقيَّد كل قبض
+    # بالعملة الأساسية وحده ولا يمكن تسجيل نقد استُلم بالدولار. `amount`
+    # يبقى القيمة بالأساسي (أساس كل التقارير والقيود)، وهذه الحقول تصف
+    # النقد المستلم نفسه. فرق العملة المحقق عند سداد فاتورة أجنبية يُحسب
+    # كما كان من عملة الفاتورة وسعر يوم التحصيل (settled_invoice_fx).
+    currency = models.ForeignKey(
+        "core.Currency",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="عملة القبض",
+        related_name="customer_receipts",
+    )
+    exchange_rate = models.DecimalField(
+        "سعر الصرف",
+        max_digits=18,
+        decimal_places=6,
+        null=True,
+        blank=True,
+    )
+    amount_fc = models.DecimalField(
+        "المبلغ بعملة القبض",
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
     # جزء المستحق الأصلي بالأساسي الذي أُقفل فعلًا (يختلف عن النقد
     # المحصّل عند سداد فاتورة أجنبية بفرق عملة محقق). فارغ = amount.
     settled_base = models.DecimalField("المسدد من المستحق الأصلي", null=True, blank=True, **MONEY)

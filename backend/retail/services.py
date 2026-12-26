@@ -5899,7 +5899,17 @@ def _validate_allocations(company, branch, customer, allocations, amount, receip
 
 
 def customer_receipt_idempotency_payload_hash(
-    *, branch, customer, treasury_account, amount, receipt_date, notes="", allocations=None, manual_allocations=False
+    *,
+    branch,
+    customer,
+    treasury_account,
+    amount,
+    receipt_date,
+    notes="",
+    allocations=None,
+    manual_allocations=False,
+    currency=None,
+    amount_fc=None,
 ):
     """بصمة الحقول المؤثرة في إيصال العميل، لمقارنة إعادة الإرسال بنفس المفتاح."""
 
@@ -5941,6 +5951,10 @@ def customer_receipt_idempotency_payload_hash(
         "customer": _pk(customer),
         "treasury_account": _pk(treasury_account),
         "amount": _money(amount),
+        # بند ٣٨: قبضان بالمبلغ الأساسي نفسه وبعملتين مختلفتين مستندان
+        # مختلفان — بلا هذين الحقلين تُقرأ إعادة الإرسال تطابقًا كاذبًا.
+        "currency": _pk(currency),
+        "amount_fc": _money(amount_fc),
         "receipt_date": day.isoformat() if day else None,
         "notes": (notes or "").strip(),
         "allocations": normalized_allocations,
@@ -6113,18 +6127,27 @@ def create_customer_receipt(
     branch,
     customer,
     treasury_account,
-    amount,
+    # المبلغ الأساسي اختياري: قبض بعملة أجنبية قد يوصل بمبلغه الأجنبي وسعره
+    # وحدهما، والخدمة تشتق الأساسي منهما. (المسلسل بيسيب `amount` برضه.)
+    amount=None,
     receipt_date=None,
     notes="",
     allocations=None,
+    currency=None,
+    exchange_rate=None,
+    amount_fc=None,
     created_by=None,
     confirm_negative_treasury=None,
     manual_allocations=False,
     idempotency_key="",
+    refuse_above_outstanding=False,
 ) -> CustomerReceipt:
     """إيصال تحصيل: قبض خزينة مقابل ذمم العميل (حساب 1100).
 
-    يُرفض التحصيل الزائد عن المستحق. allocations اختياري:
+    الزائد عن المستحق يُسجَّل دفعة مقدمة بتنبيه (`excess_warning`) — إلا حين
+    يمرّ النداء من تحصيل شيك (`refuse_above_outstanding=True`): الشيك
+    يُخصَّص على فواتير محددة، فمبلغ أكبر من إجمالي المستحق ليس دفعة مقدمة بل
+    شيك مسجَّل بأكثر مما يُحصَّل، فيبقى الرفض هناك. allocations اختياري:
     [{invoice, amount, amount_fc?}] — تخصيص مخزَّن على فواتير محددة
     (مجموعه يساوي مبلغ الإيصال)؛ بدونه يبقى الإيصال على مستوى
     العميل ويُوزَّع FIFO للعرض فقط كما كان، وبلا فرق عملة محقق لأن
@@ -6142,7 +6165,43 @@ def create_customer_receipt(
     from accounting.services import get_or_create_account
     from treasury.services import post_treasury_transaction
 
-    amount = Decimal(str(amount))
+    if amount in (None, "") and amount_fc in (None, ""):
+        raise ValueError("المبلغ مطلوب.")
+    amount = Decimal(str(amount)) if amount not in (None, "") else Decimal("0")
+    # بند ٣٨: عملة القبض — تُحل بسعر يوم القبض، والمبلغ الأساسي يُشتق من
+    # المبلغ الأجنبي إن أُرسل وحده، ويُرفض تناقضهما. لا سعر ١:١ بصمت.
+    if currency is not None and currency.pk == getattr(company, "currency_id", None):
+        currency = None
+    if currency is None:
+        if exchange_rate not in (None, "") or amount_fc not in (None, ""):
+            raise ValueError("حدد عملة القبض قبل سعر الصرف أو المبلغ الأجنبي.")
+        exchange_rate = None
+        amount_fc = None
+    else:
+        from currency.services import resolve_rate_for_invoice
+
+        rate_date = receipt_date or clock_today()
+        if isinstance(rate_date, str):
+            from django.utils.dateparse import parse_date
+
+            rate_date = parse_date(rate_date) or clock_today()
+        try:
+            _, rate = resolve_rate_for_invoice(company, currency, rate_date, exchange_rate)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+        exchange_rate = rate
+        if amount_fc in (None, ""):
+            amount_fc = (amount / rate).quantize(CENT, rounding=ROUND_HALF_UP) if amount else None
+        else:
+            amount_fc = Decimal(str(amount_fc)).quantize(CENT, rounding=ROUND_HALF_UP)
+            derived = (amount_fc * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+            if amount <= 0:
+                amount = derived
+            elif derived != amount:
+                raise ValueError(
+                    f"المبلغ الأجنبي ({amount_fc}) × سعر الصرف ({rate}) = {derived} "
+                    f"ولا يساوي المبلغ ({amount}) — صحّح أحدهما."
+                )
     if amount <= 0:
         raise ValueError("المبلغ يجب أن يكون أكبر من صفر.")
     # فرع الإيصال يجب أن يتبع الشركة نفسها — خزينة مشتركة بلا فرع
@@ -6170,6 +6229,8 @@ def create_customer_receipt(
             notes=notes,
             allocations=allocations,
             manual_allocations=manual_allocations,
+            currency=currency,
+            amount_fc=amount_fc,
         )
         existing = CustomerReceipt.objects.filter(company=company, idempotency_key=idempotency_key).first()
         if existing is not None:
@@ -6190,17 +6251,29 @@ def create_customer_receipt(
     # (أو عميل لا مستحق عليه أصلًا) يمرّ القبض والباقي يبقى رصيدًا دائنًا
     # — دفعة مقدمة تُستهلك في أول فاتورة. رفض قبض استلمه المستخدم فعليًا
     # يوقفه عن الشغل، والمال لا يختفي من الواقع لأنه مرفوض في البرنامج.
+    excess_warning = ""
+    excess_to_advance = Decimal("0")
     if not manual_allocations and outstanding > 0:
         guard_amount = settled_total if checked_allocations else amount
         if guard_amount > outstanding:
-            # بند ٣٤ (قرار: يفضل الرفض بلا تحويل تلقائي لدفعة مقدمة): الحركة
-            # المالية تكون بإرادة المستخدم، والرسالة تدلّه على المسار الصحيح
-            # بدل أن تتركه أمام رفض بلا حل.
-            # النص يحتفظ بعبارة «أكبر من المستحق» التي تعتمد عليها رسائل
-            # واجهات وتستات قائمة، ويضيف المتبقي والمسار الصحيح.
-            raise ValueError(
-                f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding}). "
-                f"المتبقي {outstanding} — لو دفعة مقدمة سجّلها من شاشة الدفعات المقدمة."
+            if refuse_above_outstanding:
+                # تحصيل شيك: الشيك مخصَّص على فواتير، فالمبلغ الأكبر من إجمالي
+                # المستحق خطأ تسجيل لا دفعة مقدمة — الرفض هنا هو الحارس القديم
+                # نفسه (نفس النص الذي تعتمد عليه الرسائل والتستات).
+                raise ValueError(
+                    f"المبلغ ({amount}) أكبر من المستحق على العميل ({outstanding}). "
+                    f"المتبقي {outstanding} — لو دفعة مقدمة سجّلها من شاشة الدفعات المقدمة."
+                )
+            # قرار ٢٥ كانون الأول ٢٠٢٦ (بعد قرار ١٩ كانون الأول: «العميل دفع
+            # ومفيش فاتورة. لا توقفنى»): لا نردّ نقدًا استلمه المستخدم فعلًا.
+            # الزائد عن المستحق يُسجَّل رصيدًا لصالح العميل (دفعة مقدمة)
+            # ويُستهلك في أول فاتورة، ويُعاد تنبيه صريح بالمبلغ الزائد بدل
+            # رفض يترك المال خارج البرنامج.
+            excess = (guard_amount - outstanding).quantize(CENT, rounding=ROUND_HALF_UP)
+            excess_to_advance = excess
+            excess_warning = (
+                f"المبلغ يزيد عن المستحق على العميل ({outstanding}) بـ {excess} — "
+                "سيُسجَّل الزائد دفعة مقدمة للعميل ويُستهلك في أول فاتورة."
             )
     counterpart_lines = None
     settled_carrying = None
@@ -6277,6 +6350,9 @@ def create_customer_receipt(
         number=number,
         receipt_date=receipt_date,
         amount=amount,
+        currency=currency,
+        exchange_rate=exchange_rate,
+        amount_fc=amount_fc,
         settled_base=settled_total if checked_allocations else None,
         settled_carrying=settled_carrying,
         notes=notes,
@@ -6294,7 +6370,12 @@ def create_customer_receipt(
     # يظهر مدينًا وهو دافع، ولا دفعة مقدمة تُخصم على أول فاتورة.
     # إيصال بتوزيع تلقائي (FIFO) على فواتير قائمة لا يُنشئ دفعة مقدمة،
     # وإلا صار المبلغ مخصومًا مرتين: مرة بالعرض FIFO ومرة بالاستهلاك.
-    if unallocated > 0 and (manual_allocations or (not checked_allocations and outstanding <= 0)):
+    # الزائد عن المستحق ليس رصيدًا سالبًا على 1100: يُعاد تصنيفه دفعة مقدمة
+    # مستندية (مدين 1100 / دائن 2140) تُستهلك في أول فاتورة قادمة، فيبقى حساب
+    # العملاء معبّرًا عن الذمم وحدها وحساب السلف عن السلف.
+    if excess_to_advance > 0:
+        record_customer_advance_from_receipt(receipt, excess_to_advance, created_by=created_by)
+    elif unallocated > 0 and (manual_allocations or (not checked_allocations and outstanding <= 0)):
         record_customer_advance_from_receipt(receipt, unallocated, created_by=created_by)
     for invoice, alloc_amount, fx in checked_allocations:
         ReceiptAllocation.objects.create(
@@ -6325,8 +6406,12 @@ def create_customer_receipt(
                 {"invoice": inv.pk, "invoice_number": inv.number, "amount": str(alloc)}
                 for inv, alloc, _fx in checked_allocations
             ],
+            **({"excess_advance_warning": excess_warning} if excess_warning else {}),
         },
     )
+    # التنبيه يُعاد مع المستند في الرد نفسه (الشاشة تعرضه)، ولا يُحفظ حقلًا:
+    # إيصال قُبض فعلًا لا يصير مستندًا مختلفًا لأن الزائد صار مقدمة.
+    receipt.warning_ar = excess_warning
     return receipt
 
 

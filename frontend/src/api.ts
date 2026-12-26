@@ -2278,6 +2278,8 @@ export interface CustomerReceipt {
   reversal_entry?: number | null;
   created_at?: string;
   allocations?: Allocation[];
+  /** تنبيه القبض الزائد عن المستحق (سُجّل الزائد دفعة مقدمة) — عند الإنشاء فقط. */
+  warning_ar?: string;
 }
 
 export interface CustomerAdvanceRecognition {

@@ -347,7 +347,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
                 changed.append("amount")
             if "due_date" in data and data["due_date"] != cheque.due_date:
                 try:
-                    assert_post_dated_terms_edit_allowed(cheque, field_label="تاريخ الاستحقاق")
+                    assert_post_dated_terms_edit_allowed(cheque, field_label="تاريخ الاستحقاق", plan_lock=True)
                 except ValueError as exc:
                     return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
                 new_due = data["due_date"]
@@ -378,7 +378,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
                     "supplier" in data and supplier != cheque.supplier
                 ):
                     try:
-                        assert_post_dated_terms_edit_allowed(cheque, field_label="طرف الشيك")
+                        assert_post_dated_terms_edit_allowed(cheque, field_label="طرف الشيك", plan_lock=True)
                     except ValueError as exc:
                         return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
                 if "customer" in data and customer != cheque.customer:

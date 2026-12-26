@@ -597,6 +597,14 @@ NOT_SENT = {
             "والشاشة مش بترسله زي amount_fc في باقي المستندات."
         ),
     },
+    ("CustomerReceipts.tsx", "CustomerReceiptSerializer"): {
+        "currency": (
+            "السند من الشاشة يُسجَّل بالمبلغ المحلي؛ القبض بعملة أجنبية على مستوى السند مسار API "
+            "(`amount_fc` + `exchange_rate`)، والشاشة ترسل `amount_fc` داخل كل تخصيص فقط."
+        ),
+        "exchange_rate": "سعر الصرف يُحدَّد في الخادم من تاريخ السند، لا يُدخل يدويًا في الفورم.",
+        "amount_fc": "المبلغ الأجنبي يُدخل لكل تخصيص (`allocations_input[].amount_fc`)، لا على رأس السند.",
+    },
     ("PriceLists.tsx", "PriceListSerializer"): {
         "lines": "بنود القائمة تُضاف بعد حفظ الهيدر من صفحة القائمة نفسها (سعر وسريان لكل بند).",
     },

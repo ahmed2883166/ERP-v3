@@ -2522,6 +2522,9 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     )
     # قيد الإيصال هو قيد حركة الخزينة التي أنشأها؛ رقمه للعرض والربط فقط.
     journal_number = serializers.SerializerMethodField()
+    # تنبيه القبض الزائد عن المستحق (صار دفعة مقدمة) — يُقرأ من الكائن
+    # عند الإنشاء فقط، فلا يظهر على إيصال قديم بلا سبب.
+    warning_ar = serializers.SerializerMethodField()
 
     class Meta:
         model = CustomerReceipt
@@ -2538,11 +2541,15 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "number",
             "receipt_date",
             "amount",
+            "currency",
+            "exchange_rate",
+            "amount_fc",
             "notes",
             "created_at",
             "status",
             "reversal_entry",
             "journal_number",
+            "warning_ar",
             "allocations",
             "allocations_input",
             "manual_allocations",
@@ -2550,7 +2557,12 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         ]
         read_only_fields = ["company", "number", "treasury_transaction", "created_at", "status", "reversal_entry"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
-        extra_kwargs = {"branch": {"required": False}}
+        # المبلغ غير إلزامي في الطلب: قبض بعملة أجنبية قد يُرسل مبلغه
+        # الأجنبي وسعره وحدهما، والخدمة تشتق الأساسي منهما.
+        extra_kwargs = {"branch": {"required": False}, "amount": {"required": False}}
+
+    def get_warning_ar(self, obj):
+        return getattr(obj, "warning_ar", "") or ""
 
     def get_journal_number(self, obj):
         entry = getattr(getattr(obj, "treasury_transaction", None), "journal_entry", None)
@@ -2610,7 +2622,10 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             branch=validated_data["branch"],
             customer=validated_data["customer"],
             treasury_account=validated_data["treasury_account"],
-            amount=validated_data["amount"],
+            amount=validated_data.get("amount"),
+            currency=validated_data.get("currency"),
+            exchange_rate=validated_data.get("exchange_rate"),
+            amount_fc=validated_data.get("amount_fc"),
             receipt_date=validated_data.get("receipt_date"),
             notes=validated_data.get("notes", ""),
             allocations=allocations,

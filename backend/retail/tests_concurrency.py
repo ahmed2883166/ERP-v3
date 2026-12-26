@@ -12,8 +12,8 @@ from partners.services import create_customer_with_opening, create_supplier_with
 from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine, SupplierPayment
 from purchasing.services import create_supplier_payment, post_purchase_invoice
 from purchasing.tests import make_company
-from retail.models import CustomerReceipt, Product, SalesInvoice, SalesInvoiceLine
-from retail.services import create_customer_receipt, post_sales_invoice
+from retail.models import CustomerAdvance, CustomerReceipt, Product, SalesInvoice, SalesInvoiceLine
+from retail.services import create_customer_receipt, customer_outstanding, post_sales_invoice
 from treasury.models import TreasuryAccount
 
 
@@ -79,9 +79,24 @@ class PartnerConcurrencyTests(TransactionTestCase):
                 created_by=self.user,
             ).pk
 
+        before = TreasuryAccount.objects.get(pk=self.cash.pk).current_balance
         results = run_concurrent(collect)
-        self.assertEqual(sorted(kind for kind, _ in results), ["err", "ok"], results)
-        self.assertEqual(CustomerReceipt.objects.filter(customer=customer).count(), 1)
+        # قرار ٢٥ ديسمبر: نقد استلمه المستخدم لا يُرفض، فالتحصيلان يمرّان.
+        # الحماية اللي كان الرفض بيضمنها، بشكلها الجديد:
+        # ١) مفيش دبل تحصيل: المستحق 10,000 يُقفل مرة واحدة، والباقي 6,000
+        #    رصيد دائن للعميل (دفعة مقدمة) لا إيراد ولا تحصيل مزدوج.
+        # ٢) مفيش فلوس بتضيع: مجموع الإيصالات = اللي اتقبض فعلًا (16,000).
+        # ٣) مفيش رصيد سالب في الخزينة.
+        self.assertEqual(sorted(kind for kind, _ in results), ["ok", "ok"], results)
+        receipts = CustomerReceipt.objects.filter(customer=customer)
+        self.assertEqual(receipts.count(), 2)
+        self.assertEqual(sum((row.amount for row in receipts), Decimal("0")), Decimal("16000.00"))
+        # الزائد 6,000 رُحّل دفعة مقدمة مستندية (2140)، فالذمة صفر لا سالبة.
+        self.assertEqual(customer_outstanding(self.company, customer), Decimal("-6000.00"))
+        advances = CustomerAdvance.objects.filter(company=self.company, customer=customer)
+        self.assertEqual(sum((row.amount for row in advances), Decimal("0")), Decimal("6000.00"))
+        self.cash.refresh_from_db()
+        self.assertEqual(self.cash.current_balance - before, Decimal("16000.00"))
 
     def test_concurrent_supplier_payments_reject_excess(self):
         supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)

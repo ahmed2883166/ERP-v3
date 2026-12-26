@@ -8,6 +8,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from accounting.services import (
@@ -949,6 +950,38 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
 # ------------------------------------------------------------------ البيع
 
 
+def _invoice_serials(line, row, quantity, used: set) -> list[str]:
+    """أرقام سيريال بند الشحنة في فاتورة البيع (بند ٥ — ٢٦ ديسمبر).
+
+    `create_invoice_from_shipment` كانت تبني بنود الفاتورة بلا تمرير
+    `serial_numbers`، فمنتج متتبع بالسيريال يُستلم من الشحنة ويُباع منها
+    بفاتورة يفشل بـ«حدّد أرقام السيريال» ولا طريق لتمريرها. هنا تُقرأ من
+    سطر الطلب، ويُتحقق أن عددها = الكمية وأنها من سيريالات بند الشحنة نفسه
+    وغير مكررة في الفاتورة؛ التوفر والفرع والصنف يتحقق منها محلل فاتورة
+    البيع نفسه (`validate_serials_for_sale`) عند الإنشاء.
+    """
+    raw = row.get("serial_numbers") or []
+    if isinstance(raw, str):
+        raw = raw.replace("،", ",").split(",")
+    serials = [str(number).strip() for number in raw if str(number).strip()]
+    if line.product.tracking_mode != Product.TrackingMode.SERIAL:
+        return []
+    if not serials:
+        raise ValueError(f"الصنف «{line.product.name}» متتبع بالسيريال — حدّد أرقام السيريال في الفاتورة.")
+    if Decimal(len(serials)) != quantity:
+        raise ValueError(
+            f"عدد سيريالات «{line.product.name}» ({len(serials)}) لا يساوي الكمية ({quantity}) — سيريال واحد لكل وحدة."
+        )
+    planned = {str(number).strip() for number in (line.serial_numbers or []) if str(number).strip()}
+    for number in serials:
+        if number not in planned:
+            raise ValueError(f"السيريال {number} ليس من سيريالات بند الشحنة «{line.product.name}».")
+        if number in used:
+            raise ValueError(f"السيريال {number} مكرر في الفاتورة.")
+        used.add(number)
+    return serials
+
+
 @transaction.atomic
 def create_invoice_from_shipment(
     shipment_id,
@@ -988,6 +1021,7 @@ def create_invoice_from_shipment(
     # على شحنة 100 كان كلٌّ منهما ≤ المتبقي فيمرّان، والفاتورة 120
     # تُباع 20 منها من مخزون خارج الشحنة ومتبقي الشحنة يصير سالبًا.
     requested_by_shipment_line: dict[int, Decimal] = {}
+    invoice_serials: set = set()
     for row in lines:
         line_id = row.get("shipment_line") or row.get("line")
         try:
@@ -1006,6 +1040,7 @@ def create_invoice_from_shipment(
                 f"الكمية المطلوبة من «{line.product.name}» ({requested_by_shipment_line[line.pk]}) "
                 f"أكبر من المتبقي ({line.remaining_quantity})."
             )
+        serials = _invoice_serials(line, row, quantity, invoice_serials)
         unit_price = row.get("unit_price")
         # سعر صفر مسموح **موثّقًا** (عينة/هدية): يُشترط سبب في سطر البند،
         # والسعر السالب مرفوض دائمًا. الصفر بلا سبب يبقى مرفوضًا.
@@ -1032,6 +1067,7 @@ def create_invoice_from_shipment(
             )
         if existing is not None:
             existing[2]["quantity"] += quantity
+            existing[2]["serial_numbers"].extend(serials)
         else:
             invoice_lines.append(
                 (
@@ -1048,6 +1084,7 @@ def create_invoice_from_shipment(
                         ),
                         "tax_rate": Decimal(str(row.get("tax_rate") or 0)),
                         "discount_amount": Decimal("0"),
+                        "serial_numbers": list(serials),
                     },
                 )
             )
@@ -1474,6 +1511,45 @@ def shipment_supplier_balance(shipment: Shipment, *, as_of_date=None) -> dict:
     }
 
 
+def shipment_receipt_documents(shipment: Shipment) -> list[dict]:
+    """مستندات استلام الشحنة: تاريخ كل استلام ونصيبه من قيمة البضاعة المدينة.
+
+    بند ٤ (٢٦ ديسمبر): عمر الذمة كان يُقرأ من `received_at` — وهو طابع وقت
+    التنفيذ لا تاريخ المستند. استلام بحركة مؤرخة ٢٠٢٥-٠٣-١٠ نُفِّذ بعدها
+    يغيب عن أعمار ٣١/٠٣/٢٠٢٥ رغم أن الذمة قائمة في الدفتر بتاريخ الحركة.
+    الأساس هنا تاريخ قيد الاستلام نفسه (وهو تاريخ الحركة، انظر
+    `receive_shipment`)، ونصيب كل استلام من 2000 هو ما يوزَّع عليه المتبقي.
+
+    بند ٣: الشحنة المستلمة جزئيًا لها أكثر من مستند (`receipt_entry_ids`)،
+    وكل مستند له تاريخه؛ شحنة قديمة بلا قيود مسجّلة ترجع مستندًا واحدًا
+    بتاريخ `received_at` ونصيبًا `None` (يُؤخذ المتبقي كله).
+    """
+    from accounting.models import JournalLine
+
+    entry_ids = [pk for pk in (shipment.receipt_entry_ids or []) if pk]
+    documents = []
+    if entry_ids:
+        lines = (
+            JournalLine.objects.filter(entry_id__in=entry_ids, account__code=SUPPLIER_PAYABLE_CODE)
+            .select_related("entry")
+            .order_by("entry__entry_date", "entry_id")
+        )
+        for line in lines:
+            amount = money((line.credit or Decimal("0")) - (line.debit or Decimal("0")))
+            if amount <= 0:
+                continue
+            documents.append({"date": line.entry.entry_date, "amount": amount})
+    if not documents and shipment.received_at is not None:
+        received = shipment.received_at
+        documents.append(
+            {
+                "date": timezone.localtime(received).date() if timezone.is_aware(received) else received.date(),
+                "amount": None,
+            }
+        )
+    return documents
+
+
 def shipment_supplier_liabilities(company, *, branch=None, as_of_date=None) -> list[dict]:
     """ذمم الموردين عن شحنات مستلمة لم تُسدد — مصدر واحد للمستحق والأعمار.
 
@@ -1482,21 +1558,27 @@ def shipment_supplier_liabilities(company, *, branch=None, as_of_date=None) -> l
     والافتتاحي والمرتجعات فقط — فذمة أكبر التزام في شركة استيراد (107,527.20
     في سيناريو الست سنوات) كانت صفرًا في كشف المورد. هنا تُقرأ من مستند
     الشحنة نفسه: المتبقي بالقيمة الدفترية (`shipment_supplier_balance`)
-    وعمره من تاريخ الاستلام.
+    وعمره من تاريخ مستند الاستلام.
 
     تُستثنى الشحنات الملغاة وغير المستلمة (لا ذمة على 2000 قبل الاستلام)،
     والشحنة المسددة كاملًا (متبقٍ صفر).
+
+    بند ٣ (٢٦ ديسمبر): كانت تُرشَّح بـ`received_at__isnull=False`، فالاستلام
+    الجزئي — الذي لا يختم `received_at` — دينه 16,000 على 2000 يغيب تمامًا
+    عن أعمار ومستحق المورد. الآن تدخل أي شحنة دخل منها أي قدر المخزن، ويُوزَّع
+    متبقيها على مستندات استلامها بتاريخ كل مستند (بند ٤) — فالمجموع نفسه،
+    لكن بلا اختفاء وبعمر صحيح.
     """
     queryset = (
-        Shipment.objects.filter(company=company, received_at__isnull=False)
+        Shipment.objects.filter(company=company)
+        .filter(Q(received_at__isnull=False) | Q(lines__received_quantity__gt=0))
         .exclude(status=Shipment.Status.CANCELLED)
+        .distinct()
         .select_related("supplier", "branch")
-        .order_by("received_at", "id")
+        .order_by("id")
     )
     if branch is not None:
         queryset = queryset.filter(branch=branch)
-    if as_of_date is not None:
-        queryset = queryset.filter(received_at__date__lte=as_of_date)
     rows = []
     for shipment in queryset:
         if shipment.supplier_id is None:
@@ -1504,20 +1586,36 @@ def shipment_supplier_liabilities(company, *, branch=None, as_of_date=None) -> l
         remaining = shipment_supplier_balance(shipment, as_of_date=as_of_date)["remaining_base"]
         if remaining <= 0:
             continue
-        received = shipment.received_at
-        received_date = timezone.localtime(received).date() if timezone.is_aware(received) else received.date()
-        if as_of_date is not None and received_date > as_of_date:
+        documents = shipment_receipt_documents(shipment)
+        if as_of_date is not None:
+            documents = [document for document in documents if document["date"] <= as_of_date]
+        if not documents:
             continue
-        rows.append(
-            {
-                "supplier_id": shipment.supplier_id,
-                "supplier_name": shipment.supplier.name if shipment.supplier_id else "",
-                "shipment_id": shipment.pk,
-                "number": shipment.number,
-                "document_date": received_date,
-                "remaining": money(remaining),
-            }
-        )
+        total = sum((document["amount"] or Decimal("0")) for document in documents)
+        if len(documents) == 1 or total <= 0:
+            shares = [(documents[-1]["date"], money(remaining))]
+        else:
+            shares = []
+            allocated = Decimal("0")
+            for document in documents[:-1]:
+                share = money(remaining * (document["amount"] / total))
+                allocated += share
+                shares.append((document["date"], share))
+            # الباقي (تقريبًا كان أو نصيبًا) على آخر مستند حتى يجمع الصفوف المتبقي.
+            shares.append((documents[-1]["date"], money(remaining - allocated)))
+        for document_date, amount in shares:
+            if amount <= 0:
+                continue
+            rows.append(
+                {
+                    "supplier_id": shipment.supplier_id,
+                    "supplier_name": shipment.supplier.name if shipment.supplier_id else "",
+                    "shipment_id": shipment.pk,
+                    "number": shipment.number,
+                    "document_date": document_date,
+                    "remaining": amount,
+                }
+            )
     return rows
 
 
@@ -1594,9 +1692,27 @@ def _link_cheque_shipment(payment, shipment) -> None:
     """بند ٤١: شيك صادر سدّد شحنة يحمل رقمها على مستنده (ربط موثّق).
 
     ربط دفعة المورّد بالشحنة كان يعمل، لكن الشيك نفسه — المستند الذي
-    بيد المحاسب — لا يعرف الشحنة. هنا يُقرأ الشيك من قيد حركة الخزينة
-    التي سددّت، ويُختم برقم الشحنة؛ بلا قيد جديد وبلا ربط يدوي.
+    بيد المحاسب — لا يعرف الشحنة. هنا يُقرأ الشيك من دفعة المورّد نفسها
+    ويُختم برقم الشحنة؛ بلا قيد جديد وبلا ربط يدوي.
+
+    بند ٧ (٢٦ ديسمبر): كان الربط يُخمَّن من نوع مصدر قيد الخزينة
+    (`startswith("cheque")`)، وقيد صرف الشيك نوعه `treasury_transaction`
+    فيفشل الربط صامتًا ويبقى الشيك بلا رقم شحنة. العلاقة الحقيقية موجودة
+    على الشيك نفسه (`clearance_payment_id` عند التحصيل و
+    `post_dated_issue_payment_id` عند إصدار المؤجل)، فيُقرأ منها أولًا،
+    ويبقى مسار نوع المصدر احتياطًا للشيكات المرتبطة بقيدها وحده.
     """
+    from cheques.models import Cheque
+
+    linked = Cheque.objects.filter(company=shipment.company).filter(
+        Q(clearance_payment_id=payment.pk) | Q(post_dated_issue_payment_id=payment.pk)
+    )
+    if linked.exists():
+        linked.update(
+            related_shipment_id=shipment.pk,
+            related_shipment_number=shipment.display_number,
+        )
+        return
     entry = payment.treasury_transaction.journal_entry if payment.treasury_transaction_id else None
     source_type = getattr(entry, "source_type", "") or ""
     if not source_type.startswith("cheque") or not getattr(entry, "source_id", None):
@@ -1605,8 +1721,6 @@ def _link_cheque_shipment(payment, shipment) -> None:
         cheque_id = int(entry.source_id)
     except (TypeError, ValueError):
         return
-    from cheques.models import Cheque
-
     Cheque.objects.filter(pk=cheque_id, company=shipment.company).update(
         related_shipment_id=shipment.pk,
         related_shipment_number=shipment.display_number,

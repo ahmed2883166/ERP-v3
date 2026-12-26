@@ -375,7 +375,9 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
     branch: فرع واحد فقط — تُصفّى قيود الفترة بفرعها، فيتفق إيراد
     الداش بورد مع ميزان الفرع نفسه.
     """
-    rows = trial_balance(company, date_from=date_from, date_to=date_to, exclude_closing=True, branch=branch)["rows"]
+    rows = trial_balance(
+        company, date_from=date_from, date_to=date_to, exclude_closing=True, branch=branch, with_opening=False
+    )["rows"]
     # الإجماليات بحسب النوع حتى لا يسقط حساب إيراد/مصروف مخصص أو
     # منشأ عند الحاجة؛ التصنيفات الفرعية تبقى بمجموعات الأكواد.
     # فائض الجرد كان يُعترف به داخل 4200 فيظهر ضمن «إيراد» القائمة
@@ -1839,14 +1841,15 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     """
     from retail.services import _invoice_active_as_of_q
 
-    invoices = list(
+    from retail.services import _invoice_rows
+
+    invoices = _invoice_rows(
         SalesInvoice.objects.filter(
             company=company,
             invoice_date__lte=as_of_date,
             **({"branch": branch} if branch is not None else {}),
         )
         .filter(_invoice_active_as_of_q(SalesInvoice, as_of_date))
-        .select_related("customer")
         .distinct()
         .order_by("invoice_date", "id")
     )
@@ -2059,7 +2062,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             inv.customer_id,
             {
                 "customer_id": inv.customer_id,
-                "customer_name": inv.customer.name,
+                "customer_name": (customers_by_id[inv.customer_id].name if inv.customer_id in customers_by_id else ""),
                 "current": Decimal("0"),
                 "1_30": Decimal("0"),
                 "31_60": Decimal("0"),
@@ -6895,6 +6898,107 @@ def _current_month(monthly, today):
     return monthly.get(today.strftime("%Y-%m"), {"revenue": ZERO, "expenses": ZERO})
 
 
+def _monthly_totals_from_stored(company, start_date, end_date):
+    """إيراد/مصروف كل شهر من الأرصدة الشهرية المخزّنة — أو None إن لم
+    تصلح (قيود إقفال في النطاق، أو شهر كامل فيه حركة بلا صفوف مخزّنة).
+
+    الشهور الجزئية على طرفي النطاق (تاريخ بداية ليس أول الشهر، أو نهاية
+    داخل الشهر) تُحسب حيًّا من سطورها وحدها: الأرصدة المخزّنة للشهر كله،
+    فاستخدامها لشهر جزئي يضخّم الرقم بأيام لم تُطلب (كشفه قياس لوحة
+    بتاريخ ١٥/١١: إيراد الشهر ٢٫٨٤ مليون بدل ١٫٤٠)."""
+    import calendar
+
+    from django.db.models import Sum
+
+    from accounting.models import AccountPeriodBalance, JournalEntry
+
+    if not start_date or not end_date or start_date > end_date:
+        return None
+    if JournalEntry.objects.filter(
+        company=company,
+        source_type="closing",
+        entry_date__gte=start_date,
+        entry_date__lte=end_date,
+    ).exists():
+        return None
+    months = []
+    year, month = start_date.year, start_date.month
+    while (year, month) <= (end_date.year, end_date.month):
+        months.append((year, month))
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    complete, partial = [], []
+    for year, month in months:
+        first = datetime.date(year, month, 1)
+        last = datetime.date(year, month, calendar.monthrange(year, month)[1])
+        if first >= start_date and last <= end_date:
+            complete.append((year, month))
+        else:
+            partial.append((first, last))
+    rows = []
+    if complete:
+        month_filter = Q()
+        for year, month in complete:
+            month_filter |= Q(year=year, month=month)
+        rows = list(
+            AccountPeriodBalance.objects.filter(company=company)
+            .filter(month_filter)
+            .values("year", "month", "account__kind")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        )
+        present = {(row["year"], row["month"]) for row in rows}
+        missing = [ym for ym in complete if ym not in present]
+        if missing:
+            # استعلام واحد لكل الشهور الناقصة (كان استعلامًا لكل شهر): أي
+            # شهر منها فيه حركة فعّالة يعني أرصدة مخزّنة ناقصة ← الحساب الحي.
+            from django.db.models.functions import TruncMonth
+
+            range_start = datetime.date(missing[0][0], missing[0][1], 1)
+            last_year, last_month = missing[-1]
+            range_end = datetime.date(last_year, last_month, calendar.monthrange(last_year, last_month)[1])
+            active_months = {
+                (row.year, row.month)
+                for row in effective_journal_lines(company)
+                .filter(entry__entry_date__gte=range_start, entry__entry_date__lte=range_end)
+                .annotate(month=TruncMonth("entry__entry_date"))
+                .values_list("month", flat=True)
+                .distinct()
+            }
+            if active_months & set(missing):
+                return None
+    totals: dict[str, dict[str, Decimal]] = defaultdict(lambda: {"revenue": ZERO, "expenses": ZERO})
+    for row in rows:
+        key = f"{row['year']}-{row['month']:02d}"
+        debit = row["debit"] or ZERO
+        credit = row["credit"] or ZERO
+        if row["account__kind"] == "revenue":
+            totals[key]["revenue"] += credit - debit
+        elif row["account__kind"] == "expense":
+            totals[key]["expenses"] += debit - credit
+    for first, last in partial:
+        lo = max(first, start_date)
+        hi = min(last, end_date)
+        live = (
+            effective_journal_lines(company)
+            .filter(entry__entry_date__gte=lo, entry__entry_date__lte=hi)
+            .values("account__kind")
+            .annotate(debit=Sum("debit"), credit=Sum("credit"))
+        )
+        for row in live:
+            key = f"{lo.year}-{lo.month:02d}"
+            debit = row["debit"] or ZERO
+            credit = row["credit"] or ZERO
+            if row["account__kind"] == "revenue":
+                totals[key]["revenue"] += credit - debit
+            elif row["account__kind"] == "expense":
+                totals[key]["expenses"] += debit - credit
+    if not totals:
+        return None
+    return {
+        key: {name: value.quantize(CENT, rounding=ROUND_HALF_UP) for name, value in values.items()}
+        for key, values in totals.items()
+    }
+
+
 def monthly_income_totals(company, start_date, end_date, branch=None):
     """إيراد ومصروف كل شهر في نطاق واحد — استعلام تجميع واحد.
 
@@ -6905,6 +7009,15 @@ def monthly_income_totals(company, start_date, end_date, branch=None):
     بلا قيود الإقفال، وبنطاق الفرع نفسه.
     """
     from django.db.models.functions import TruncMonth
+
+    if branch is None:
+        # مسار الأرصدة المخزّنة: نفس أرقام التجميع الحي بلا قراءة سطور
+        # الدفتر (٢ مليون سطر في بيانات القياس = ٣٨٠ms لكل فتحة لوحة).
+        # الشرطان: لا قيود إقفال في النطاق (الحي يستبعدها والأرصدة تشملها)،
+        # وكل شهر فيه حركة له صفوف مخزّنة (وإلا فالأرصدة ناقصة).
+        stored = _monthly_totals_from_stored(company, start_date, end_date)
+        if stored is not None:
+            return stored
 
     base = effective_journal_lines(company)
     if branch is not None:

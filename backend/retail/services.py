@@ -10317,8 +10317,8 @@ def _log_advance_recognition_reversal(recognition, advance, created_by):
 def generate_advance_schedule(advance, *, created_by=None):
     """يولّد جدول إطفاء شهري لمقدمة لها مدة خدمة (بند ٢٢/٢٦).
 
-    يقسّم المبلغ على شهور الخدمة وآخر سطر يستوعب فرق التقريب، فلا يضيع
-    قرش ولا يزيد الإجمالي على المبلغ المسجَّل. يُشترط أن تكون الدفعة
+    يقسّم الصافي بعد الضريبة على شهور الخدمة وآخر سطر يستوعب فرق التقريب،
+    فلا يضيع قرش ولا يزيد مجموع الأسطر على الصافي. يُشترط أن تكون الدفعة
     بلا أي استهلاك بعد (اعتراف/تخصيص/رد)، وإلا فسد الجدول مع الواقع.
     """
     advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
@@ -10337,12 +10337,18 @@ def generate_advance_schedule(advance, *, created_by=None):
     if advance.schedule_lines.exists():
         raise ValueError("لهذه الدفعة جدول إطفاء بالفعل.")
     months = advance.service_months
-    base = (advance.amount / months).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    # الضريبة استحقت يوم القبض في 2100، فالالتزام الباقي في 2140 صافٍ:
+    # الجدول يقسم الصافي وحده. تقسيم الإجمالي كان يعترف بالضريبة إيرادًا
+    # مرة ثانية، ويستنزف 2140 بمعدل الإجمالي فيبقى جزء بلا مسار ترحيل،
+    # ثم تُرفض آخر سطور بحارس «الالتزام الصافي المتبقي» فيبقى الالتزام
+    # عالقًا ويُحجب إقفال السنة (مراجعة ٢٦ ديسمبر — موديول الخدمات).
+    net_total = advance.net_amount
+    base = (net_total / months).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     year, month = advance.service_start_date.year, advance.service_start_date.month
     lines = []
     allocated = Decimal("0")
     for index in range(months):
-        amount = base if index < months - 1 else advance.amount - allocated
+        amount = base if index < months - 1 else net_total - allocated
         allocated += amount
         period_end = _month_end_date(year, month)
         lines.append(
@@ -10365,7 +10371,12 @@ def generate_advance_schedule(advance, *, created_by=None):
         object_id=advance.pk,
         branch=getattr(advance, "branch", None),
         label=advance.number,
-        details={"months": months, "amount": str(advance.amount), "service_start": str(advance.service_start_date)},
+        details={
+            "months": months,
+            "amount": str(advance.amount),
+            "net_amount": str(net_total),
+            "service_start": str(advance.service_start_date),
+        },
     )
     return list(advance.schedule_lines.order_by("sequence"))
 

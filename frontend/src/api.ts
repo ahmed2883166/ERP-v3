@@ -4359,8 +4359,8 @@ export interface DepreciationRunResult {
   assets_posted: number;
   assets_skipped: number;
   total_amount: string;
-  posted: { asset: string; amount: string; journal: string | null }[];
-  skipped: { asset: string; reason: string }[];
+  posted: { asset: string; name: string; amount: string; journal: string | null }[];
+  skipped: { asset: string; name: string; reason: string }[];
   errors: { asset: string; error: string }[];
 }
 

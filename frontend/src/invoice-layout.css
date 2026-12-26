@@ -74,10 +74,12 @@
 .invoice-field-cost-center { grid-area: cost-center; }
 .invoice-field-treasury { grid-area: treasury; }
 .purchase-invoice-fields {
+  /* رقم الفاتورة أول خانة في الصف الأول (يمين في RTL) — نفس ترتيب فاتورة
+     البيع، ثم المورد والفرع، والتاريخ والاستحقاق في الصف الثاني. */
   grid-template-areas:
-    "supplier branch date"
-    "order receipt number"
-    "warehouse currency due"
+    "number supplier branch"
+    "date due order"
+    "receipt warehouse currency"
     "withholding price-list price-list"
     "payment treasury treasury"
     "notes notes notes";
@@ -289,3 +291,93 @@
 }
 .invoice-qty-row .invoice-qty-label { text-align: start; }
 .invoice-qty-row strong { margin-inline-start: 0.5rem; font-variant-numeric: tabular-nums; }
+
+/* ---------- شريط الإجماليات الملوّن تحت سطور الفاتورة ---------- */
+/* كل لون من متغيّرات الثيم نفسها (accent/danger/warning ونسخها --soft)،
+   فلا لون جديد يتعارض مع الثيمات ولا مع الوضع الليلي. */
+.invoice-totals-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem;
+  margin: 0.6rem 0 0;
+}
+.invoice-totals-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+.invoice-totals-cell-label {
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.invoice-totals-cell-value {
+  color: var(--text);
+  font-size: 1.05rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  line-height: 1.35;
+}
+.invoice-totals-cell-note {
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+.invoice-totals-cell--discount.is-active {
+  border-color: var(--danger-soft);
+  background: var(--danger-soft);
+}
+.invoice-totals-cell--discount.is-active .invoice-totals-cell-label,
+.invoice-totals-cell--discount.is-active .invoice-totals-cell-value { color: var(--danger); }
+.invoice-totals-cell--tax {
+  border-color: var(--warning-soft);
+  background: var(--warning-soft);
+}
+.invoice-totals-cell--tax .invoice-totals-cell-label,
+.invoice-totals-cell--tax .invoice-totals-cell-value { color: var(--warning); }
+.invoice-totals-cell--total {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.invoice-totals-cell--total .invoice-totals-cell-label { color: var(--accent-strong); }
+.invoice-totals-cell--total .invoice-totals-cell-value {
+  color: var(--accent-strong);
+  font-size: 1.55rem;
+  line-height: 1.2;
+}
+/* الشاشة الضيقة: خانتان في السطر بدل أربع، بلا تمرير أفقي. */
+@media (max-width: 900px) {
+  .invoice-totals-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* الضريبة (بتفصيلها) والإجمالي يمتدان بعرض الشريط على الشاشة الضيقة:
+     الخانتان العلويتان قبل الضريبة والخصم، ثم الضريبة، ثم الإجمالي. */
+  .invoice-totals-cell--tax,
+  .invoice-totals-cell--total { grid-column: 1 / -1; }
+}
+@media (max-width: 460px) {
+  .invoice-totals-cell { padding: 0.45rem 0.55rem; }
+  .invoice-totals-cell-label { font-size: 0.72rem; }
+  .invoice-totals-cell-value { font-size: 0.95rem; }
+  .invoice-totals-cell--total .invoice-totals-cell-value { font-size: 1.25rem; }
+}
+.invoice-totals-cell-note {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 0.35rem;
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.invoice-totals-cell-note--sum {
+  padding-top: 0.2rem;
+  border-top: 1px dashed currentColor;
+  font-weight: 700;
+}

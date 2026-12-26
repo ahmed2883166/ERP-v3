@@ -57,6 +57,7 @@ import { EmptyState } from "../components/EmptyState";
 import { DocumentTable } from "../components/DocumentTable";
 import { rowLinkProps } from "../components/DocumentView";
 import { previewSalesInvoiceTotals } from "../invoiceTotals";
+import { InvoiceTotalsBar } from "../components/InvoiceTotalsBar";
 import { ProductCardLink, ProductThumb } from "../components/ProductCard";
 import { BarcodeLineInput } from "../components/BarcodeLineInput";
 import { ShortcutsHelp } from "../components/ShortcutsHelp";
@@ -1749,61 +1750,18 @@ export default function InvoicesPage() {
               selected={adjustmentSelection.selected}
               setSelected={adjustmentSelection.setSelected}
             />
-            <div className="invoice-totals invoice-totals--inline" aria-label="تفصيلة الحساب">
-              <h3>تفصيلة الحساب</h3>
-            <div className="invoice-summary" aria-label="ملخص إجماليات الفاتورة">
-              <div className="invoice-summary-row">
-                <span>إجمالي البنود قبل الضريبة والخصم</span>
-                <strong>{fmtMoney(totalsPreview.subtotal)}</strong>
-              </div>
-              <div className="invoice-summary-row">
-                <span>الخصم</span>
-                <strong>− {fmtMoney(totalsPreview.discount)}</strong>
-              </div>
-              {totalsPreview.additions > 0 && (
-                <div className="invoice-summary-row">
-                  <span>إضافات العميل</span>
-                  <strong>+ {fmtMoney(totalsPreview.additions)}</strong>
-                </div>
-              )}
-              {totalsPreview.deductions > 0 && (
-                <div className="invoice-summary-row">
-                  <span>خصومات أخرى</span>
-                  <strong>− {fmtMoney(totalsPreview.deductions)}</strong>
-                </div>
-              )}
-              <div className="invoice-tax-breakdown">
-                <span className="invoice-summary-label">الضريبة</span>
-                {totalsPreview.taxes.length > 0 ? (
-                  totalsPreview.taxes.map((tax) => (
-                    <div key={tax.rate} className="invoice-summary-row invoice-tax-row">
-                      <span>الضريبة {tax.rate.toString()}%</span>
-                      <strong>{fmtMoney(tax.amount)}</strong>
-                    </div>
-                  ))
-                ) : (
-                  <div className="invoice-summary-row invoice-tax-row">
-                    <span>الضريبة 0%</span><strong>0.00</strong>
-                  </div>
-                )}
-                {totalsPreview.taxes.length > 1 && (
-                  <div className="invoice-summary-row invoice-tax-total">
-                    <span>إجمالي الضريبة</span>
-                    <strong>{fmtMoney(totalsPreview.taxTotal)}</strong>
-                  </div>
-                )}
-              </div>
-              {totalsPreview.exchangeRateMissing && (
-                <p className="invoice-summary-warning">
-                  لا يوجد سعر صرف مسجل في تاريخ الفاتورة؛ لا يمكن تأكيد الضريبة والإجمالي النهائي.
-                </p>
-              )}
-              <div className="invoice-summary-final">
-                <span>الإجمالي النهائي</span>
-                <strong>{totalsPreview.total == null ? "—" : fmtMoney(totalsPreview.total)}</strong>
-              </div>
-            </div>
-            </div>              </Card>
+            <InvoiceTotalsBar
+              beforeTax={totalsPreview.beforeTax}
+              subtotal={totalsPreview.subtotal}
+              discount={totalsPreview.discount}
+              additions={totalsPreview.additions}
+              deductions={totalsPreview.deductions}
+              taxTotal={totalsPreview.taxTotal}
+              taxes={totalsPreview.taxes}
+              total={totalsPreview.total}
+              exchangeRateMissing={totalsPreview.exchangeRateMissing}
+            />
+              </Card>
             <div className="invoice-footer">
             <div className="invoice-action-bar">
             <ErrorBox message={formError} />

@@ -24,41 +24,29 @@ class ActivityScopeError(ValueError):
 def company_activities(company):
     """رموز أنشطة الشركة المفعّلة.
 
-    مصدران يتكاملان ولا يتناقضان: حقل ``Company.activities`` (يضبطه مسار
-    تفعيل النشاط)، وموديولات النشاط المفعّلة فعلًا في ``CompanyModule``
-    (سجل الموديولات نفسه: ``MODULE_META["activity"]``). الثاني يغطي
-    التفعيل الذي تم من مسار الموديولات أو من بيانات قديمة، فلا يظهر بند
-    نشاط لشركة نشاطها مفعّل، ولا يمر بند نشاط غير مفعّل.
+    المصدر الرسمي حقل ``Company.activities`` (يضبطه مسار تفعيل النشاط).
+    موديول يُفعَّل تبعًا لنشاط آخر — اعتمادًا أو حزمة (المشتريات مع الطبي،
+    وموديول التجزئة الذي تعتمد عليه المشتريات) — لا يمنح نشاطه للشركة،
+    وإلا ظهرت شاشات التجزئة لعميل طبي أو لمطعم. للشركات القديمة التي بلا
+    حقل أنشطة نستنبط من موديولات النشاط المفعّلة كما كان.
     """
     if company is None or not getattr(company, "pk", None):
         return {code for code in (getattr(company, "activities", None) or []) if code}
     codes = {code for code in (company.activities or []) if code}
+    if codes:
+        # الحقل هو المصدر الرسمي للترخيص: موديول يُفعَّل كاعتماد أو حزمة
+        # (المشتريات مع الطبي، والتجزئة تحتها) لا يمنح نشاطه للشركة.
+        return codes
     from modules.models import CompanyModule
 
-    # موديول «حزمة» يُفعَّل بترخيص نشاط آخر (المشتريات مع الطبي/الاستيراد)
-    # لا يُحسب نشاطه نشاطًا للشركة: كان يفتح شاشات التجزئة لعميل طبي.
-    bundled_only = _bundle_only_module_codes()
-    codes |= {
-        activity_code
-        for module_code, activity_code in CompanyModule.objects.filter(
+    # شركة قديمة بلا حقل أنشطة: نستنبط من الموديولات المفعّلة كما كان.
+    return set(
+        CompanyModule.objects.filter(
             company=company,
             is_active=True,
             module__activity__isnull=False,
-        ).values_list("module__code", "module__activity__code")
-        if module_code not in bundled_only
-    }
-    return codes
-
-
-def _bundle_only_module_codes():
-    """موديولات تظهر في ``bundled_modules`` لموديول نشاط آخر."""
-    from modules.registry import REGISTRY_BY_CODE
-
-    codes = set()
-    for meta in REGISTRY_BY_CODE.values():
-        for code in (meta or {}).get("bundled_modules") or []:
-            codes.add(code)
-    return codes
+        ).values_list("module__activity__code", flat=True)
+    )
 
 
 def company_has_activity(company, activity):

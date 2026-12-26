@@ -159,14 +159,23 @@ class _CompanyScopedInputMixin:
         from core.serializers import CompanyScopedRelatedFieldsMixin
 
         company = CompanyScopedRelatedFieldsMixin._company(self)
-        if company is None:
-            return fields
-        for field in fields.values():
+        scoped = []
+        for name, field in fields.items():
             target = getattr(field, "child_relation", field)
             queryset = getattr(target, "queryset", None)
             if queryset is None or not hasattr(queryset.model, "company"):
                 continue
+            if company is None:
+                scoped.append(f"{name}->{queryset.model.__name__}")
+                continue
             target.queryset = queryset.filter(company=company)
+        if scoped:
+            # لا رجوع صامت للسلوك القديم: مسلسل إدخال بمفاتيح شركة بلا سياق
+            # طلب كان يقبل مفتاح أي شركة بلا أي خطأ — الغلطة تظهر في أول
+            # تشغيل لا في أول تسريب.
+            raise AssertionError(
+                "مسلسل إدخال بلا سياق شركة (context/request) — مفاتيح مرجعية بلا تضييق شركة: " + ", ".join(scoped)
+            )
         return fields
 
 

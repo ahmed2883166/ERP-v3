@@ -20,7 +20,7 @@ from audit.services import log_action
 from core.clock import today as clock_today, local_date
 from core.confirmations import coerce_confirm_flag
 
-from .models import ChartOfAccount, JournalEntry
+from .models import ChartOfAccount, JournalEntry, JournalLine
 from .services import (
     effective_journal_lines,
     get_or_create_account,
@@ -1191,6 +1191,25 @@ def pre_close_check(
         .exclude(currency=company.currency)
         .order_by("name")
     )
+    # حساب بعملة أجنبية رصيده صفر ولم يتحرك خلال السنة المالية الجاري
+    # إقفالها ليس رصيدًا قائمًا يحتاج إعادة تقييم: حسابات العملات
+    # المهيأة بلا استخدام (أو التي تصفّرت) كانت تحجب إقفال السنة كلها.
+    # الفحص على حركة السنة نفسها لا على كل التاريخ، فحساب اتحرك سنة
+    # سابقة وتصفّر يخرج من المانع، وحساب تحرك هذه السنة يبقى فيه.
+    if foreign_accounts:
+        moved_this_year = JournalLine.objects.filter(
+            entry__company=company,
+            entry__status=JournalEntry.Status.POSTED,
+            entry__entry_date__gte=start,
+            entry__entry_date__lte=end,
+        ).values("account_id")
+        idle_zero = set(
+            TreasuryAccount.objects.filter(company=company, currency__isnull=False, current_balance=0)
+            .exclude(currency=company.currency)
+            .exclude(account_id__in=moved_this_year)
+            .values_list("pk", flat=True)
+        )
+        foreign_accounts = [account for account in foreign_accounts if account.pk not in idle_zero]
     if foreign_accounts:
         # ب-١١: إعادة تقييم يناير لا تكفي لإقفال ديسمبر — المطلوب تقييم
         # بتاريخ نهاية السنة نفسه، وإلا ثُبّت سعر

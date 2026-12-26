@@ -296,13 +296,19 @@ def get_company_menus(company, user=None):
     for module in active_modules:
         if not _module_menus_visible(company, module, purchased):
             continue
-        if module.code in known_view_modules and module.code not in allowed_view_modules:
-            continue
         for menu in visible_menus_for_company(company, module.menus or []):
+            # موديولات البند: المالك المعلن (أو موديول التطبيق) ثم بدائله.
             # بند شاشة يخص موديولًا آخر (تقرير النقل داخل «التقارير»):
             # تعطيل ذلك الموديول يُخفيه من القائمة، والسيرفر يرفضه.
-            owning = menu_owning_module(menu)
-            if owning and owning not in active_codes:
+            owners = [menu_owning_module(menu) or module.code]
+            owners += list(menu.get("modules_any") or [])
+            if not any(code in active_codes for code in owners):
+                continue
+            # L-015: لا تُرسل أسماء شاشات لا يملك المستخدم عرضها — ويكفي
+            # أن يملك view على أحد موديولات البند (إيصال عميل يظهر لمن
+            # يملك partners:view أو retail:view).
+            known_owners = [code for code in owners if code in known_view_modules]
+            if known_owners and not any(code in allowed_view_modules for code in known_owners):
                 continue
             menus.append(
                 {
@@ -311,6 +317,9 @@ def get_company_menus(company, user=None):
                     "path": menu.get("path"),
                     "icon": menu.get("icon", ""),
                     "module": module.code,
+                    # موديولات بديلة تُقبل لفتح الشاشة (حارس المسارات في
+                    # الواجهة يقرأها) — بديل إضافي لا استبدال.
+                    "modules_any": list(menu.get("modules_any") or []),
                 }
             )
     return menus

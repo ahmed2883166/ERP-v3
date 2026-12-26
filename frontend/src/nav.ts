@@ -699,6 +699,27 @@ export function navSearchMatches(label: string, query: string): boolean {
 الواحد لخريطة «مسار ← موديول» — تُستخدم لحارس المسارات المركزي في App.tsx
 بدل تكرار الشرط في كل مسار. مسار غير موجود في القوائم يُرجع null.
 */
+/**
+ * موديولات الشاشة: المالك ثم بدائله (``modules_any``).
+ *
+ * مستندات العملاء والموردين تعيش في موديول الشراكات وتُقبل أيضًا بصلاحية
+ * التجزئة/المشتريات — فالحارس المركزي يكفيه view على أي منها.
+ */
+export function modulesForPath(path: string, menus: MenuItem[]): string[] {
+  const clean = path.replace(/\/+$/, "") || "/";
+  let best: { len: number; modules: string[] } | null = null;
+  for (const item of menus) {
+    if (!item.module) continue;
+    const menuPath = item.path.replace(/\/+$/, "") || "/";
+    if (clean === menuPath || clean.startsWith(`${menuPath}/`)) {
+      if (!best || menuPath.length > best.len) {
+        best = { len: menuPath.length, modules: [item.module, ...(item.modules_any ?? [])] };
+      }
+    }
+  }
+  return best ? best.modules : [];
+}
+
 export function moduleForPath(path: string, menus: MenuItem[]): string | null {
   const clean = path.replace(/\/+$/, "") || "/";
   let best: { len: number; module: string } | null = null;
@@ -732,7 +753,10 @@ export function isMenuVisible(
   if (m.key === "users") return hasPerm("core:manage");
   if (m.path === "/permissions/roles") return hasPerm("permissions:manage");
   if (pathNeedsViewPayroll(m.path)) return hasPerm("hr:view_payroll");
-  if (m.module) return hasPerm(`${m.module}:view`);
+  if (m.module) {
+    // يكفي view على الموديول المالك أو على أحد بدائله.
+    return [m.module, ...(m.modules_any ?? [])].some((code) => hasPerm(`${code}:view`));
+  }
   return true;
 }
 

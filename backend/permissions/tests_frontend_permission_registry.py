@@ -170,7 +170,10 @@ class FrontendPermissionRegistryTests(SimpleTestCase):
             with self.subTest(route=route, endpoint=endpoint):
                 callback = resolve(endpoint).func
                 action = callback.actions["post"]
-                server = [":".join(callback.cls.permission_map[action])]
+                pairs = callback.cls.permission_map[action]
+                # زوج واحد (module, action) أو بدائل either(...) — يُقارَن
+                # كل بديل باسمه المركّب، والواجهة لازم تطابق المجموعة نفسها.
+                server = [":".join(pair) for pair in ((pairs,) if isinstance(pairs[0], str) else pairs)]
                 if route in all_branches:
                     server.append("core:branch_all")
                 if route in overrides:

@@ -12,7 +12,7 @@ import {
   type SupplierPayment,
 } from "../api";
 import { useAuth } from "../auth";
-import { usePermissions } from "../permissions";
+import { hasAnyPerm, usePermissions } from "../permissions";
 import { CreatePermissionNotice, Card, DataTable, DocumentStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
@@ -30,11 +30,12 @@ export default function SupplierPaymentsPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   // Creating a supplier payment requires purchasing:post on the backend.
-  const canCreate = hasPerm("purchasing:post");
+  // مدفوعات الموردين: مشتريات أو شراكات (بديل إضافي).
+  const canCreate = hasAnyPerm(hasPerm, ["purchasing:post", "partners:post"]);
   // Reversing one maps to purchasing:post too (SupplierPaymentViewSet).
-  const canReverse = hasPerm("purchasing:post");
+  const canReverse = hasAnyPerm(hasPerm, ["purchasing:post", "partners:post"]);
   // حذف المسودة (دفعة لم تُرحّل بعد) — منفصل عن صلاحية العكس.
-  const canDelete = hasPerm("purchasing:delete");
+  const canDelete = hasAnyPerm(hasPerm, ["purchasing:delete", "partners:delete"]);
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/purchasing/payments/new"));

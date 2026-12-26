@@ -15,7 +15,7 @@ import {
   type TreasuryAccount,
 } from "../api";
 import { useAuth } from "../auth";
-import { usePermissions } from "../permissions";
+import { hasAnyPerm, usePermissions } from "../permissions";
 import { FloatingMenu } from "../components/FloatingMenu";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../components/ui";
@@ -51,9 +51,10 @@ const STATUS_BADGE: Record<AdvanceStatus, { label: string; tone: BadgeTone }> = 
 export default function CustomerAdvancesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canCreate = hasPerm("retail:create");
-  const canPost = hasPerm("retail:post");
-  const canReverse = hasPerm("retail:reverse");
+  // دفعة مقدمة من عميل: تجزئة أو شراكات (بديل إضافي لشركة بلا تجارة).
+  const canCreate = hasAnyPerm(hasPerm, ["retail:create", "partners:create"]);
+  const canPost = hasAnyPerm(hasPerm, ["retail:post", "partners:post"]);
+  const canReverse = hasAnyPerm(hasPerm, ["retail:reverse", "partners:reverse"]);
   // سجل التدقيق يحتاج صلاحية audit:view — بلا الصلاحية لا يُطلب ولا يُعرض.
   const canViewAudit = hasPerm("audit:view");
   const companyId = companyIdOf(user);
@@ -63,7 +64,7 @@ export default function CustomerAdvancesPage() {
   const lookups = useLookups(companyId);
   // عقود الخدمة اختيارية: شركة موديول الخدمات عندها متوقف لا تُطلب لها
   // عقود أصلًا — الطلب كان يرد 403 «وحدة الخدمات غير مفعّلة» فيظهر تحذير
-  // على شاشة الدفعات المقدمة وهي من موديول التجزئة/العملاء لا الخدمات.
+  // على شاشة الدفعات المقدمة وهي من مستندات العملاء لا الخدمات.
   const servicesActive = useCompanyModule(companyId, "services");
   const serviceContracts = useLoad<{ id: number; title: string; customer: number | null }[]>(
     () => (servicesActive ? apiGet(`/services/contracts/?company=${companyId ?? 0}`) : Promise.resolve([])),

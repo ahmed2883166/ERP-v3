@@ -31,7 +31,10 @@ PER_MODULE_ACTIONS = {
     "treasury": ["view", "create", "edit", "delete", "post", "reverse"],
     # view_payroll: شاشة المرتبات صلاحية مستقلة عن بقية الموارد البشرية (قرار 16/12).
     "hr": ["view", "view_payroll", "create", "edit", "delete", "post", "reverse", "approve"],
-    "partners": ["view", "create", "edit", "delete"],
+    # post/reverse: مستندات العملاء والموردين (إيصال عميل، دفعة مقدمة،
+    # مدفوعات وسلف الموردين) تُرحَّل وتُعكس من موديول الشراكات أيضًا —
+    # مسار إضافي لشركة بلا تجارة/مشتريات، ولا يُمنح لأي دور تلقائيًا.
+    "partners": ["view", "create", "edit", "delete", "post", "reverse"],
     # view_cost: رؤية متوسط التكلفة وقيمة المخزون صلاحية مستقلة (قرار 18/12):
     # أي مستخدم retail كان يرى تكاليف المخزون وقيمه.
     "retail": ["view", "view_cost", "create", "edit", "delete", "post", "reverse", "approve"],

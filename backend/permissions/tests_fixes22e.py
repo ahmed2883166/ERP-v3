@@ -28,12 +28,33 @@ class Fixes22eTests(TestCase):
         self.branch = self.company.branches.filter(is_main=True).first()
         self.branch2 = Branch.objects.create(company=self.company, name="فرع ثانٍ")
 
+    @staticmethod
+    def _permission_pairs(value):
+        """زوج واحد أو بدائل `either(...)` — قائمة أزواج (موديول، إجراء)."""
+        return (value,) if isinstance(value[0], str) else tuple(value)
+
     def test_reverse_actions_require_reverse_not_post(self):
-        self.assertEqual(SupplierPaymentViewSet.permission_map["reverse"], ("purchasing", "reverse"))
-        self.assertEqual(SupplierAdvanceViewSet.permission_map["reverse"], ("purchasing", "reverse"))
-        self.assertEqual(CustomerAdvanceViewSet.permission_map["reverse"], ("retail", "reverse"))
-        self.assertEqual(CustomerAdvanceViewSet.permission_map["reverse_recognition"], ("retail", "reverse"))
-        self.assertEqual(CustomerAdvanceViewSet.permission_map["recognize"], ("retail", "post"))
+        """العكس يُشترط له reverse لا post — ولو صار للمستند بدائل.
+
+        البدائل (`partners`) مسار إضافي، لكن كل بديل لازم يحمل إجراء
+        ``reverse`` نفسه: لو دخل بديل بإجراء ``post`` لأصبح من يملك
+        الترحيل وحده قادرًا على العكس.
+        """
+        for viewset, module in (
+            (SupplierPaymentViewSet, "purchasing"),
+            (SupplierAdvanceViewSet, "purchasing"),
+            (CustomerAdvanceViewSet, "retail"),
+        ):
+            for action in ("reverse", "reverse_recognition"):
+                if action not in viewset.permission_map:
+                    continue
+                pairs = self._permission_pairs(viewset.permission_map[action])
+                self.assertIn((module, "reverse"), pairs, (viewset.__name__, action))
+                self.assertTrue(all(a == "reverse" for _, a in pairs), (viewset.__name__, action, pairs))
+        for action in ("recognize", "allocate", "refund", "post_line"):
+            pairs = self._permission_pairs(CustomerAdvanceViewSet.permission_map[action])
+            self.assertIn(("retail", "post"), pairs)
+            self.assertTrue(all(a == "post" for _, a in pairs), (action, pairs))
 
     def test_branch_limited_user_cannot_set_branch_to_other(self):
         user = User.objects.create_user(

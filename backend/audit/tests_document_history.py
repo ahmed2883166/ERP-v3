@@ -47,13 +47,24 @@ class DocumentHistoryWiringTests(SimpleTestCase):
         (WaybillViewSet, "waybill", ("logistics", "view")),
     )
 
+    @staticmethod
+    def _permission_pairs(value):
+        """زوج (موديول، إجراء) واحد أو بدائل `either(...)` — قائمة أزواج."""
+        return (value,) if isinstance(value[0], str) else tuple(value)
+
     def test_each_document_declares_its_history(self):
         for viewset, resource_type, read_permission in self.cases:
             with self.subTest(viewset=viewset.__name__):
                 self.assertEqual(viewset.history_resource_type, resource_type)
-                self.assertEqual(viewset.permission_map["history"], read_permission)
+                for key in ("history", "notes"):
+                    pairs = self._permission_pairs(viewset.permission_map[key])
+                    # السجل والملاحظات تُقرأ بصلاحية العرض الأصلية للمستند.
+                    # البدائل (either) مسموحة، لكن الأصل لازم يبقى ضمنها،
+                    # وكل بديل لازم يكون «view» — لا صلاحية كتابة تفتح السجل.
+                    self.assertIn(read_permission, pairs)
+                    self.assertTrue(all(action == read_permission[1] for _, action in pairs), pairs)
                 # الملاحظات تُقرأ بنفس صلاحية السجل (تُضاف تلقائيًا).
-                self.assertEqual(viewset.permission_map["notes"], read_permission)
+                self.assertEqual(viewset.permission_map["notes"], viewset.permission_map["history"])
                 actions = {action.__name__ for action in viewset.get_extra_actions()}
                 self.assertIn("history", actions)
 

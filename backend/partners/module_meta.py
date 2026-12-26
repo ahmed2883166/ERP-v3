@@ -10,5 +10,36 @@ MODULE_META = {
     "description_ar": "بيانات العملاء والموردين وأرصدتهم الافتتاحية.",
     "menus": [
         {"key": "partners", "label_ar": "العملاء والموردون", "path": "/partners", "icon": "handshake"},
+        # مستندات العملاء والموردين: تخص كل شركة (ذمم مدينة/دائنة)، فمكانها
+        # موديول النواة لا موديول تجارة/مشتريات. ``modules_any`` يبقي البند
+        # ظاهرًا لمن يملك view على أحد الموديولين (التجزئة/المشتريات) كما كان.
+        {
+            "key": "receipts",
+            "label_ar": "إيصالات العملاء",
+            "path": "/retail/receipts",
+            "icon": "receipt-cash",
+            "modules_any": ["partners", "retail"],
+        },
+        {
+            "key": "customer-advances",
+            "label_ar": "الدفعات المقدمة من العملاء",
+            "path": "/retail/customer-advances",
+            "icon": "receipt-cash",
+            "modules_any": ["partners", "retail"],
+        },
+        {
+            "key": "payments",
+            "label_ar": "مدفوعات الموردين",
+            "path": "/purchasing/payments",
+            "icon": "receipt-cash",
+            "modules_any": ["partners", "purchasing"],
+        },
+        {
+            "key": "supplier-advances",
+            "label_ar": "دفعات مقدمة للموردين",
+            "path": "/purchasing/supplier-advances",
+            "icon": "wallet",
+            "modules_any": ["partners", "purchasing"],
+        },
     ],
 }

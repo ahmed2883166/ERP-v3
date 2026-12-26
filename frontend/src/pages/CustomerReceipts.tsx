@@ -10,7 +10,7 @@ import {
   type SalesInvoice,
 } from "../api";
 import { useAuth } from "../auth";
-import { usePermissions } from "../permissions";
+import { hasAnyPerm, usePermissions } from "../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink, PaymentStatusBadge } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { today, useLookups } from "./commercial";
@@ -34,8 +34,9 @@ export default function CustomerReceiptsPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
-  const canCreate = hasPerm("retail:create");
-  const canReverse = hasPerm("retail:reverse");
+  // إيصال عميل: يُقبل بصلاحية التجزئة أو بصلاحية الشراكات (بديل إضافي).
+  const canCreate = hasAnyPerm(hasPerm, ["retail:create", "partners:create"]);
+  const canReverse = hasAnyPerm(hasPerm, ["retail:reverse", "partners:reverse"]);
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/receipts/new"));

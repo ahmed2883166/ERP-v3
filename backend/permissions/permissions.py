@@ -21,6 +21,18 @@ from rest_framework.permissions import BasePermission
 
 from .services import user_has_permission_in_request
 
+
+def either(*pairs):
+    """بدائل صلاحية: يُقبل الطلب بأي زوج (موديول، إجراء) منها.
+
+    مستندات العملاء والموردين (إيصال عميل، دفعة مقدمة، مدفوعات وسلف
+    الموردين) كانت حبيسة موديولي التجزئة والمشتريات، فشركة بلا تجارة
+    لا تستطيع تسجيلها. البديل **إضافة** لا استبدال: من يملك
+    ``retail:post`` يعمل كما كان، ومن يملك ``partners:post`` يعمل أيضًا.
+    """
+    return tuple(pairs)
+
+
 _METHOD_FALLBACK = {
     "GET": "view",
     "POST": "create",
@@ -104,25 +116,29 @@ class ModulePermission(BasePermission):
         # وبين مالك الشركة (200 مقابل 403) على مورد واحد. الاستثناء
         # الوحيد هو وحدات النواة (وفيها شاشة الوحدات، فتبقى مفتوحة
         # لإعادة التفعيل)، وطلب بلا شركة لا حكم فيه.
-        required = self._required_pair(request, view)
-        if required is _NOT_IMPLEMENTED:
+        alternatives = self._required_alternatives(request, view)
+        if alternatives is _NOT_IMPLEMENTED:
             return True
-        if required is None:
+        if not alternatives:
             return bool(user.is_superuser)
-        module_code, action = required
         company = self._company(request)
-        if not self._module_active(company, module_code):
-            # تعطيل الوحدة ليس نقص صلاحية: الرسالة تقول السبب الحقيقي
-            # وإلا بحث المستخدم عن صلاحية لا تُصلح شيئًا.
-            self.message = _module_inactive_message(module_code)
-            return False
-        if user.is_superuser:
-            return True
-        if user_has_permission_in_request(request, company, module_code, action):
-            return True
+        inactive = None
+        denied = None
+        for module_code, action in alternatives:
+            if not self._module_active(company, module_code):
+                inactive = inactive or module_code
+                continue
+            if user.is_superuser or user_has_permission_in_request(request, company, module_code, action):
+                return True
+            denied = denied or (module_code, action)
         # الرسالة تُحدد قبل الرفض: DRF يقرأ `message` من نسخة الصلاحية
         # التي رفضت، فتصبح كل 403 تسمّي صلاحيتها بدل نص عام واحد.
-        self.message = _permission_denied_message(module_code, action)
+        if denied is not None:
+            self.message = _permission_denied_message(*denied)
+        else:
+            # كل البدائل موديولاتها معطّلة: تعطيل الوحدة ليس نقص صلاحية،
+            # والرسالة تقول السبب الحقيقي.
+            self.message = _module_inactive_message(inactive)
         return False
 
     def _license_allows_write(self, request, view):
@@ -142,19 +158,31 @@ class ModulePermission(BasePermission):
         allowed = allowed_activities_now()
         if allowed is None:
             return True
-        module_code = self._license_module_code(request, view)
-        if not module_code:
+        codes = self._license_module_codes(request, view)
+        if not codes:
             return True
         from modules.models import Module
 
-        module = Module.objects.filter(code=module_code).select_related("activity").first()
-        if module is None or module.activity_id is None or module.activity.code in allowed:
-            return True
-        label = module.activity.name_ar if module.activity.name_ar else module.activity.code
+        blocked = None
+        for module_code in codes:
+            module = Module.objects.filter(code=module_code).select_related("activity").first()
+            if module is None or module.activity_id is None or module.activity.code in allowed:
+                # بديل مسموح بالترخيص يكفي: البديل إضافة لا استبدال.
+                return True
+            blocked = blocked or module
+        label = blocked.activity.name_ar if blocked.activity.name_ar else blocked.activity.code
         self.message = (
             f"الترخيص الحالي لا يتضمن نشاط «{label}»: الإضافة والتعديل موقوفان، والعرض والتصدير والطباعة متاحة."
         )
         return False
+
+    @classmethod
+    def _license_module_codes(cls, request, view):
+        """أكواد الموديولات البديلة التي تحكم هذا الطلب (واحد أو أكثر)."""
+        alternatives = cls._required_alternatives(request, view)
+        if alternatives is None or alternatives is _NOT_IMPLEMENTED:
+            return []
+        return [pair[0] for pair in alternatives]
 
     @classmethod
     def _license_module_code(cls, request, view):
@@ -169,6 +197,17 @@ class ModulePermission(BasePermission):
         if required is None or required is _NOT_IMPLEMENTED:
             return None
         return required[0] if isinstance(required, (tuple, list)) else None
+
+    @staticmethod
+    def _required_alternatives(request, view):
+        """قائمة أزواج (موديول، إجراء) المقبولة، أو [] أو _NOT_IMPLEMENTED."""
+        required = ModulePermission._required_pair(request, view)
+        if required is _NOT_IMPLEMENTED or required is None:
+            return required if required is _NOT_IMPLEMENTED else []
+        # زوج واحد (module, action) أو عدة أزواج من either()
+        if isinstance(required[0], str):
+            return [required]
+        return list(required)
 
     @staticmethod
     def _required_pair(request, view):

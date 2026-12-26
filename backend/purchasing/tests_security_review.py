@@ -281,8 +281,8 @@ class SupplierOutstandingCompanyScopeTests(TestCase):
 
     def test_superuser_is_refused_on_disabled_module_like_anyone(self):
         # module activation is a company licence, not a personal permission (deep review item 6/2)
+        # مستندات المدفوعات صارت تُرخَّص بموديول الشراكات أيضًا، فالبوابة هنا
+        # تُقاس على شاشة ما زالت مرخَّصة بموديول المشتريات وحده (فواتير الشراء).
         self.client.force_authenticate(user=self.superuser)
-        resp = self.client.get(
-            f"/api/purchasing/payments/outstanding/?supplier={self.other_supplier.pk}&company={self.other.pk}"
-        )
+        resp = self.client.get(f"/api/purchasing/invoices/?company={self.other.pk}")
         self.assertEqual(resp.status_code, 403, resp.content)

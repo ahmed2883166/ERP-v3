@@ -787,6 +787,9 @@ export function ArAgingPage() {
                 <MoneyRow label="الإجمالي" value={rep.data.total} bold />
                 <MoneyRow label="مقدمات/فائض سداد العملاء (مستندية)" value={rep.data.advances ?? 0} />
                 <MoneyRow label="رصيد مقدمات العملاء في الدفتر (2140)" value={rep.data.ledger_advance_balance_2140 ?? 0} />
+                {/* المقدمات غير المستهلكة صارت تُعرض على عمود 2140 وحده: عمود
+                    «advances» بقي لنقد الإيصالات غير المخصص. */}
+                <MoneyRow label="مقدمات غير مستهلكة (2140)" value={rep.data.advance_2140_total ?? 0} />
                 <MoneyRow label="الصافي" value={rep.data.net_total ?? rep.data.total} bold />
               </tbody>
             </table>

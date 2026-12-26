@@ -580,3 +580,107 @@ def branch_documents(branch):
         if count:
             blockers[str(model._meta.verbose_name)] = count
     return blockers
+
+
+# ------------------------------------------------------------------ تغيير بلد الشركة
+#
+# البلد إعداد يُضبط مرة واحدة عند الإعداد، لا مفتاح يُقلب على شركة شغالة:
+# كل رقم في الدفاتر (أكواد الضريبة، نسب الخصم، حدود التأمينات، شجرة
+# الحسابات، أرقام التحقق) مبني على قواعد البلد الأول. تبديله بعد أي بيانات
+# يخلط قواعد بلدين في دفاتر واحدة، ويجعل تقارير الفترة الواحدة تُقرأ
+# بقاعدتين. لذلك: تغيير مسموح على شركة بلا أي بيانات فقط، ومع التغيير
+# تُبدَّل البيانات المرجعية المبذورة (أكواد الضريبة ونسب الخصم والدليل)
+# من حزمة البلد الجديد — لا تبقى بيانات البلد القديم بجوار البلد الجديد.
+
+# (التطبيق، الموديل، ما يظهر في الرسالة) — أول ما يوجد يمنع التغيير.
+COUNTRY_CHANGE_BLOCKERS = (
+    ("accounting", "JournalEntry", "قيد يومية"),
+    ("retail", "SalesInvoice", "فاتورة بيع"),
+    ("retail", "SalesQuotation", "عرض سعر بيع"),
+    ("retail", "SalesOrder", "أمر بيع"),
+    ("retail", "SalesReturn", "مرتجع بيع"),
+    ("retail", "CustomerReceipt", "سند قبض عميل"),
+    ("purchasing", "PurchaseInvoice", "فاتورة شراء"),
+    ("purchasing", "PurchaseOrder", "أمر شراء"),
+    ("purchasing", "PurchaseReturn", "مرتجع شراء"),
+    ("purchasing", "GoodsReceiptNote", "إذن استلام"),
+    ("purchasing", "SupplierPayment", "سند صرف مورد"),
+    ("hr", "Employee", "موظف"),
+    ("hr", "PayrollCycle", "دورة مرتبات"),
+    ("hr", "PayrollRuleSet", "مجموعة قواعد مرتبات"),
+    ("partners", "Customer", "عميل"),
+    ("partners", "Supplier", "مورد"),
+)
+
+
+def first_country_change_blocker(company):
+    """أول بيانات حقيقية تمنع تغيير بلد الشركة — أو None لو الشركة بلا بيانات.
+
+    السنة المالية التي تُفتح تلقائيًا مع إنشاء الشركة ليست «بيانات»: كل شركة
+    لها واحدة قبل أن يدخل أحد شيئًا. المقصود ما يدل على عمل فعلي — إقفال
+    فترة أو سنة، أو سنة مالية إضافية، أو أي مستند/قيد/طرف/موظف.
+    """
+    from django.apps import apps
+
+    for app_label, model_name, label in COUNTRY_CHANGE_BLOCKERS:
+        model = apps.get_model(app_label, model_name)
+        if model.objects.filter(company=company).exists():
+            return label
+    from .models import FiscalYear, Period
+
+    if Period.objects.filter(fiscal_year__company=company, is_closed=True).exists():
+        return "فترة محاسبية مقفلة"
+    if FiscalYear.objects.filter(company=company, is_closed=True).exists():
+        return "سنة مالية مقفلة"
+    if FiscalYear.objects.filter(company=company).count() > 1:
+        return "سنة مالية إضافية"
+    return None
+
+
+def country_change_blocked_message(label):
+    """رسالة عربية واحدة تسمّي أول بيانات موجودة."""
+    return f"مينفعش تغيّر البلد بعد وجود بيانات — عندك {label} مثلًا. تغيير البلد بيتم مرة واحدة عند الإعداد."
+
+
+def refresh_country_reference_data(company):
+    """يبدّل البيانات المرجعية المبذورة لتتبع حزمة بلد الشركة الجديد.
+
+    يُستدعى فقط حين يُسمح بتغيير البلد (شركة بلا بيانات):
+      * أكواد الضريبة ونسب خصم المنبع: تُحذف وتُبذر من حزمة البلد الجديد.
+      * دليل الحسابات: الأكواد نفسها في كل حزمة، فالاسم والنوع وتصنيف
+        القوائم تُحدَّث في مكانها — لا حذف حسابات، لأن الربط المحاسبي
+        وإعدادات الشركة تشير إليها.
+    """
+    from django.db.models.deletion import ProtectedError
+
+    from accounting.models import ChartOfAccount
+    from accounting.services import seed_missing_chart_accounts
+    from accounting.statement_class import derive_statement_class
+    from countries.services import chart_for_seed
+    from tax.models import TaxCode, WithholdingTaxRate
+    from tax.services import seed_tax_codes, seed_wht_rates
+
+    try:
+        TaxCode.objects.filter(company=company).delete()
+    except ProtectedError:  # مرتبطة بمستند: تُعطَّل بدل الحذف
+        TaxCode.objects.filter(company=company).update(is_active=False)
+    try:
+        WithholdingTaxRate.objects.filter(company=company).delete()
+    except ProtectedError:
+        WithholdingTaxRate.objects.filter(company=company).update(is_active=False)
+
+    accounts = {account.code: account for account in ChartOfAccount.objects.filter(company=company)}
+    for code, name, kind in chart_for_seed(company.country):
+        account = accounts.get(code)
+        if account is None:
+            continue
+        statement_class = derive_statement_class(kind, [name], [code])[0]
+        if (account.name_ar, account.kind, account.statement_class) != (name, str(kind), statement_class):
+            account.name_ar = name
+            account.kind = str(kind)
+            account.statement_class = statement_class
+            account.save(update_fields=["name_ar", "kind", "statement_class"])
+    seed_missing_chart_accounts(company, set(accounts))
+
+    seed_tax_codes(company)
+    seed_wht_rates(company)

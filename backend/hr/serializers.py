@@ -591,6 +591,18 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
 
 class EmployeeComponentSerializer(ValidatedModelSerializer):
     component_name = serializers.CharField(source="component.name_ar", read_only=True)
+    # تاب «بنود المرتبات» يفصل الاستحقاق عن الاستقطاع ويعرف البند المحسوب
+    # بالقواعد من غيره — كلها قراءة من تعريف البند.
+    component_code = serializers.CharField(source="component.code", read_only=True)
+    component_kind = serializers.CharField(source="component.kind", read_only=True)
+    component_method = serializers.CharField(source="component.method", read_only=True)
+    is_statutory = serializers.SerializerMethodField()
+    deactivated_at = serializers.DateTimeField(read_only=True)
+
+    def get_is_statutory(self, obj):
+        from .services import component_is_statutory
+
+        return component_is_statutory(obj.component) if obj.component_id else False
 
     class Meta:
         model = EmployeeComponent
@@ -599,13 +611,18 @@ class EmployeeComponentSerializer(ValidatedModelSerializer):
             "employee",
             "component",
             "component_name",
+            "component_code",
+            "component_kind",
+            "component_method",
+            "is_statutory",
             "value",
             "effective_from",
             "effective_to",
             "is_active",
+            "deactivated_at",
             "created_at",
         ]
-        read_only_fields = ["created_at"]
+        read_only_fields = ["created_at", "deactivated_at"]
 
     def validate(self, attrs):
         attrs = super().validate(attrs)

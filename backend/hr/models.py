@@ -793,6 +793,25 @@ class EmployeeComponent(models.Model):
     effective_to = models.DateField("سارٍ حتى", null=True, blank=True)
     is_active = models.BooleanField("نشط", default=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    # من أسند البند ومن أوقفه ومتى: دورة حياة الموظف تُقرأ من هذه التواريخ
+    # (إضافة/إيقاف)، فلا يعود الإيقاف مجرد علم بلا تاريخ.
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="hr_component_assignments_created",
+        verbose_name="أسنده",
+    )
+    deactivated_at = models.DateTimeField("أُوقف في", null=True, blank=True)
+    deactivated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="hr_component_assignments_deactivated",
+        verbose_name="أوقفه",
+    )
 
     class Meta:
         ordering = ("-effective_from",)

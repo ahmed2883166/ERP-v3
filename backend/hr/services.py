@@ -4099,6 +4099,147 @@ def assign_default_components(employee):
     return assigned
 
 
+# البنود المحسوبة بالقواعد: تُسند من علامة الموظف (مؤمّن/خاضع) لا يدويًا،
+# وتظهر في تاب «بنود المرتبات» للعلم وحده — لا تعديل مبلغ ولا إيقاف.
+STATUTORY_COMPONENT_METHODS = (
+    PayrollComponent.Method.EMPLOYEE_INSURANCE,
+    PayrollComponent.Method.EMPLOYER_INSURANCE,
+    PayrollComponent.Method.PROGRESSIVE_TAX,
+)
+
+
+def component_is_statutory(component):
+    """هل يُحسب البند بقواعد (ضريبة/تأمينات) بدل مبلغ يُحرَّر؟"""
+    return getattr(component, "method", None) in STATUTORY_COMPONENT_METHODS
+
+
+def _auto_assignable_components(company_id):
+    """البنود النشطة التي تُنزل تلقائيًا على كل الموظفين.
+
+    خارجها: البنود القانونية (مسارها علامة التأمين وقواعد الضريبة) و**أنواع
+    المكافآت** — «مكافأة أداء/عيد» بند استحقاق لكنه ليس مستحقًا شهريًا
+    ثابتًا، وإسناده للكل كان سيضع مكافأة صفرية في كل قسيمة ويخلط المكافأة
+    بالبدلات. المكافأة تُصرف بدورة مكافآت أو سجل مكافأة، لا بإسناد دائم.
+    """
+    bonus_codes = tuple(code for code, _name, _method in BONUS_TYPE_SPECS)
+    return (
+        PayrollComponent.objects.filter(company_id=company_id, is_active=True)
+        .exclude(method__in=STATUTORY_COMPONENT_METHODS)
+        .exclude(code__in=bonus_codes)
+    )
+
+
+def auto_assign_components(employee, *, effective_from=None, actor=None):
+    """إسناد كل بنود المرتبات النشطة لموظف — بلا إعادة ما أوقفه المستخدم.
+
+    القاعدة (قرار أحمد ٢٦/١٢): البنود تنزل على الكل تلقائيًا، واللي مش خاضع
+    لبند يوقفه من عنده هو وحده. لذلك الشرط هو «لا يوجد صف للبند أصلًا» — لا
+    «لا يوجد صف نشط»: الإيقاف يُبقي الصف بتاريخه، فلا تعيد المزامنة بندًا
+    أوقفه إنسان. والبنود القانونية خارج هذه الدالة: مسارها علامة التأمين
+    في assign_default_components.
+    """
+    if employee is None or employee.pk is None or not employee.company_id:
+        return []
+    start = effective_from or employee.hire_date or clock_today()
+    existing = set(EmployeeComponent.objects.filter(employee_id=employee.pk).values_list("component_id", flat=True))
+    created = [
+        EmployeeComponent(
+            employee=employee,
+            component=component,
+            effective_from=start,
+            is_active=True,
+            created_by=actor,
+        )
+        for component in _auto_assignable_components(employee.company_id)
+        if component.pk not in existing
+    ]
+    if not created:
+        return []
+    EmployeeComponent.objects.bulk_create(created)
+    log_action(
+        user=actor,
+        company=employee.company,
+        action="create",
+        resource_type="employee_component",
+        object_id=employee.pk,
+        branch=employee.branch,
+        label=employee.full_name_ar,
+        details={
+            "event": "components_auto_assigned",
+            "components": [obj.component.code for obj in created],
+            "effective_from": str(start),
+        },
+    )
+    return created
+
+
+def sync_company_employee_components(company, actor=None):
+    """مزامنة إسنادات بنود المرتبات لكل موظفي الشركة (متكررة بلا أثر ثانٍ).
+
+    تُنادى عند فتح قائمة الموظفين وعند إنشاء بند جديد، فتلحق أي موظف أُنشئ
+    قبل بند أو أُضيف من استيراد. لا تعيد بندًا أوقفه المستخدم ولا تلمس صفًا
+    موجودًا ولا تغيّر تاريخ سريانه.
+    """
+    if company is None:
+        return 0
+    component_ids = list(_auto_assignable_components(company.pk).values_list("id", flat=True))
+    if not component_ids:
+        return 0
+    created_total = 0
+    employees = (
+        Employee.objects.filter(company=company)
+        .exclude(status__in=(Employee.Status.RESIGNED, Employee.Status.RETIRED))
+        .only("id", "company_id", "hire_date", "full_name_ar", "branch_id")
+    )
+    for employee in employees:
+        existing = set(EmployeeComponent.objects.filter(employee_id=employee.pk).values_list("component_id", flat=True))
+        missing = [cid for cid in component_ids if cid not in existing]
+        if not missing:
+            continue
+        start = employee.hire_date or clock_today()
+        EmployeeComponent.objects.bulk_create(
+            [
+                EmployeeComponent(
+                    employee=employee,
+                    component_id=cid,
+                    effective_from=start,
+                    is_active=True,
+                    created_by=actor,
+                )
+                for cid in missing
+            ]
+        )
+        created_total += len(missing)
+    if created_total:
+        log_action(
+            user=actor,
+            company=company,
+            action="create",
+            resource_type="employee_component",
+            label="مزامنة بنود المرتبات",
+            details={"event": "components_synced", "assignments": created_total},
+        )
+    return created_total
+
+
+def company_needs_component_sync(company):
+    """هل فيه موظف ناقصه إسناد بند نشط؟ فحص رخيص قبل أي كتابة في القائمة."""
+    if company is None:
+        return False
+    component_ids = set(_auto_assignable_components(company.pk).values_list("id", flat=True))
+    if not component_ids:
+        return False
+    for employee_id in (
+        Employee.objects.filter(company=company)
+        .exclude(status__in=(Employee.Status.RESIGNED, Employee.Status.RETIRED))
+        .values_list("id", flat=True)
+    ):
+        assigned = set(EmployeeComponent.objects.filter(employee_id=employee_id).values_list("component_id", flat=True))
+        if component_ids - assigned:
+            return True
+    return False
+
+
 # أنواع المكافآت الجاهزة التي تُبذر لكل شركة: (الكود، الاسم، طريقة الاحتساب).
 # قرار أحمد (١٧ ديسمبر): نوع المكافأة يفضل بند مرتبات (لا كيان مستقل)،
 # خاضع للضريبة افتراضيًا، ونوعان جاهزان فقط: أداء وعيد. «نهاية الخدمة» لا

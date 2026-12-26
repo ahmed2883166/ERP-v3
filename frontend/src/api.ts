@@ -2932,10 +2932,17 @@ export interface EmployeeComponent {
   employee: number;
   component: number;
   component_name?: string;
+  /** كود البند ونوعه وطريقته — بها يفصل تاب «بنود المرتبات» الاستحقاق عن الاستقطاع. */
+  component_code?: string;
+  component_kind?: string;
+  component_method?: string;
+  /** بند يُحسب بالقواعد (ضريبة/تأمينات): للعلم فقط، لا مبلغ ولا شيل. */
+  is_statutory?: boolean;
   value?: number | null;
   effective_from: string;
   effective_to?: string | null;
   is_active?: boolean;
+  deactivated_at?: string | null;
   created_at?: string;
 }
 

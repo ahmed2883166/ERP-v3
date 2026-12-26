@@ -9,10 +9,10 @@ import datetime
 from decimal import Decimal
 
 from accounting.closing import close_fiscal_year, pre_close_check
+from accounting.services import seed_default_chart
 from accounting.services import get_or_create_account, post_journal
 from audit.models import AuditLog
-from core.models import FiscalYear
-from core.services import create_company_with_setup
+from core.services import create_company_with_setup, create_fiscal_year
 from django.test import TestCase
 from treasury.models import TreasuryAccount
 from treasury.services import post_treasury_opening
@@ -24,7 +24,12 @@ class YearCloseBankReconOverrideTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.company = create_company_with_setup(name="شركة إقفال")
-        cls.fy = FiscalYear.objects.filter(company=cls.company).order_by("start_date").first()
+        # دليل الحسابات الافتراضي: create_company_with_setup لا يبذره،
+        # فـ1010/6300 غير موجودين ويقع التجهيز.
+        seed_default_chart(cls.company)
+        # سنة مالية **منتهية** (٢٠٢٥): إقفال السنة الجارية مرفوض بحق
+        # («لا تُقفل سنة جارية»)، فالتست يحتاج سنة انتهت فعلًا.
+        cls.fy = create_fiscal_year(cls.company, 2025)
         cls.bank = TreasuryAccount.objects.create(
             company=cls.company,
             name="البنك",
@@ -41,7 +46,9 @@ class YearCloseBankReconOverrideTests(TestCase):
             description="مصروف إيجار",
             lines=[
                 {"account": get_or_create_account(cls.company, "6300"), "debit": D("1000"), "credit": D("0")},
-                {"account": get_or_create_account(cls.company, "1000"), "debit": D("0"), "credit": D("1000")},
+                # من البنك لا من الصندوق: الصندوق بلا رصيد فيقع تحذير
+                # الخزينة السالبة. البنك هو موضوع التست أصلًا.
+                {"account": get_or_create_account(cls.company, "1010"), "debit": D("0"), "credit": D("1000")},
             ],
             source_type="manual",
             source_id="1",

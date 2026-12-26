@@ -5910,6 +5910,7 @@ def customer_receipt_idempotency_payload_hash(
     manual_allocations=False,
     currency=None,
     amount_fc=None,
+    tax_rate=None,
 ):
     """بصمة الحقول المؤثرة في إيصال العميل، لمقارنة إعادة الإرسال بنفس المفتاح."""
 
@@ -5951,6 +5952,9 @@ def customer_receipt_idempotency_payload_hash(
         "customer": _pk(customer),
         "treasury_account": _pk(treasury_account),
         "amount": _money(amount),
+        # قبضان بالمبلغ نفسه وبضريبة مختلفة مستندان مختلفان. تُضاف للمفتاح
+        # فقط حين تُرسل النسبة صراحةً، فبصمات الإيصالات القديمة لا تتغير.
+        **(({"tax_rate": _money(tax_rate)}) if tax_rate not in (None, "") else {}),
         # بند ٣٨: قبضان بالمبلغ الأساسي نفسه وبعملتين مختلفتين مستندان
         # مختلفان — بلا هذين الحقلين تُقرأ إعادة الإرسال تطابقًا كاذبًا.
         "currency": _pk(currency),
@@ -5964,8 +5968,60 @@ def customer_receipt_idempotency_payload_hash(
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
+def _invoice_effective_tax_rate(invoice) -> Decimal:
+    """نسبة الضريبة الفعلية على فاتورة: الضريبة ÷ الصافي × ١٠٠.
+
+    الفاتورة قد تحمل سطورًا بنسب مختلفة؛ المتوسط المرجَّح على إجماليها هو
+    أصدق تقدير متاح من الفاتورة نفسها بلا قراءة سطورها.
+    """
+    total = Decimal(str(invoice.total or 0))
+    tax = Decimal(str(invoice.tax_total or 0))
+    net = total - tax
+    if tax <= 0 or net <= 0:
+        return Decimal("0.00")
+    return (tax * Decimal("100") / net).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def receipt_advance_tax_rate(company, customer, invoices, *, explicit=None, day=None) -> Decimal:
+    """نسبة ضريبة المخرجات على الزائد من إيصال التحصيل — مصدر واحد للقرار.
+
+    الزائد عن الفاتورة دفعة مقدمة لتوريد قادم، فيستحق الضريبة يوم القبض
+    (قانون ٦٧/٢٠١٦ م.١ «أداء الثمن كله أو بعضه» وم.٥، ولائحة ٦٦/٢٠١٧
+    م.١٠/١: القيمة = المدفوع فعلًا) بنفس نسبة التوريد:
+
+    ١. النسبة المرسلة صراحةً من الشاشة/الـAPI.
+    ٢. نسبة الفواتير المخصصة على الإيصال — وعند اختلافها نسبة أكبر مبلغ
+       مخصص، فالزائد يخص التوريد الذي دفع العميل أكثره.
+    ٣. نسبة آخر فاتورة مرحّلة للعميل — أقرب دليل على نوع توريده.
+    ٤. صفر: عميل بلا أي فاتورة ولا نسبة مرسلة لا نستنبط له نسبة من فراغ
+       (الشاشة ترسل النسبة عبر tax_rate، وهي المرجع حين تُرسل).
+
+    النسبة العامة للشركة لا تُستخدم افتراضًا: شركة تبيع معفى أو بسعر صفر
+    كانت ستُضري سلف كل عميل جديد بـ ١٤٪ بلا سند.
+
+    invoices: قائمة (الفاتورة، المبلغ المخصص) — تُمرَّر من الإيصال نفسه.
+    """
+    if explicit not in (None, ""):
+        rate = Decimal(str(explicit))
+        if rate < 0 or rate > 100:
+            raise ValueError("نسبة ضريبة الزائد يجب أن تكون بين 0 و 100.")
+        return rate.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    rows = [(invoice, Decimal(str(allocated or 0))) for invoice, allocated in (invoices or []) if invoice is not None]
+    if rows:
+        rows.sort(key=lambda row: row[1], reverse=True)
+        return _invoice_effective_tax_rate(rows[0][0])
+    last_invoice = (
+        SalesInvoice.objects.filter(company=company, customer=customer, status=SalesInvoice.Status.POSTED)
+        .order_by("-invoice_date", "-id")
+        .first()
+    )
+    if last_invoice is not None:
+        return _invoice_effective_tax_rate(last_invoice)
+    return Decimal("0.00")
+
+
 @transaction.atomic
-def record_customer_advance_from_receipt(receipt, amount, *, created_by=None):
+def record_customer_advance_from_receipt(receipt, amount, *, created_by=None, tax_rate=None, invoices=None):
     """رصيد دائن من إيصال جزئي التخصيص ⇒ دفعة مقدمة حقيقية قابلة للاستهلاك.
 
     الإيصال دفع الخزينة وائتمن ذمة العميل (1100) بالمبلغ كله؛ الجزء غير
@@ -5973,6 +6029,13 @@ def record_customer_advance_from_receipt(receipt, amount, *, created_by=None):
     تصنيفه إلى دفعة مقدمة (مدين 1100 / دائن 2140) — لا حركة نقدية جديدة —
     فيصير مستندًا يستهلكه ترحيل فاتورة قادمة أو تخصيص يدوي، ويردّه
     الإيصال عند عكسه.
+
+    ضريبة المخرجات (قرار ٢٦ كانون الأول ٢٠٢٦): الزائد «أداء ثمن» لتوريد
+    قادم، فتستحق ضريبته يوم القبض كسلفة شاشة الدفعات المقدمة تمامًا. القيد
+    هنا إعادة تصنيف لا قبض جديد، فالمبلغ المقبوض شامل للضريبة ويُقسَّم:
+    مدين 1100 بالإجمالي، دائن 2140 بالصافي، دائن 2100 بفرق الضريبة — نفس
+    حساب create_customer_advance ونفس حساب الضريبة. والمسدَّد على الفواتير
+    يُخصم أولًا (الزائد وحده هو محل الضريبة) فلا تُحتسب ضريبة الفاتورة مرتين.
     """
     from accounting.services import post_journal
 
@@ -5980,10 +6043,22 @@ def record_customer_advance_from_receipt(receipt, amount, *, created_by=None):
     if amount <= 0:
         return None
     company = receipt.company
+    rate = receipt_advance_tax_rate(company, receipt.customer, invoices, explicit=tax_rate, day=receipt.receipt_date)
+    # المقبوض شامل للضريبة: الضريبة = الإجمالي × النسبة ÷ (١٠٠ + النسبة).
+    tax_amount = (
+        (amount * rate / (Decimal("100") + rate)).quantize(CENT, rounding=ROUND_HALF_UP)
+        if rate > 0
+        else Decimal("0.00")
+    )
+    net_amount = amount - tax_amount
     idempotency_key = f"receipt:{receipt.pk}"
     existing = CustomerAdvance.objects.filter(company=company, idempotency_key=idempotency_key).first()
     if existing is not None:
-        if existing.source_receipt_id != receipt.pk or existing.amount != amount:
+        if (
+            existing.source_receipt_id != receipt.pk
+            or existing.amount != amount
+            or Decimal(str(existing.tax_amount or 0)) != tax_amount
+        ):
             raise ValueError("مفتاح دفعة الإيصال مستخدم لبيانات مختلفة.")
         return existing
     advance_account = resolve_tree_account(company, DEFERRED_REVENUE_CODE, None, label="الدفعة المقدمة: ")
@@ -6000,6 +6075,8 @@ def record_customer_advance_from_receipt(receipt, amount, *, created_by=None):
                 number=number,
                 advance_date=receipt.receipt_date,
                 amount=amount,
+                tax_rate=rate,
+                tax_amount=tax_amount,
                 notes=f"رصيد دائن من إيصال التحصيل {receipt.number}",
                 created_by=created_by,
                 idempotency_key=idempotency_key,
@@ -6009,17 +6086,28 @@ def record_customer_advance_from_receipt(receipt, amount, *, created_by=None):
         existing = CustomerAdvance.objects.filter(company=company, idempotency_key=idempotency_key).first()
         if existing is None:
             raise
-        if existing.source_receipt_id != receipt.pk or existing.amount != amount:
+        if (
+            existing.source_receipt_id != receipt.pk
+            or existing.amount != amount
+            or Decimal(str(existing.tax_amount or 0)) != tax_amount
+        ):
             raise ValueError("مفتاح دفعة الإيصال مستخدم لبيانات مختلفة.")
         return existing
+    advance_lines = [
+        {"account": get_account(company, "1100"), "debit": amount, "credit": Decimal("0")},
+        {"account": advance_account, "debit": Decimal("0"), "credit": net_amount},
+    ]
+    if tax_amount > 0:
+        # الضريبة المستحقة على المقبوض تدخل 2100 يوم القبض، وتُطفأ لاحقًا
+        # بحصة التخصيص مقابل ضريبة الفاتورة فلا تُحتسب مرتين.
+        advance_lines.append(
+            {"account": get_or_create_account(company, "2100"), "debit": Decimal("0"), "credit": tax_amount}
+        )
     post_journal(
         company=company,
         entry_date=receipt.receipt_date,
         description=f"دفعة مقدمة من العميل {receipt.customer.name} — {number} (من إيصال {receipt.number})",
-        lines=[
-            {"account": get_account(company, "1100"), "debit": amount, "credit": Decimal("0")},
-            {"account": advance_account, "debit": Decimal("0"), "credit": amount},
-        ],
+        lines=advance_lines,
         source_type="customer_advance",
         source_id=str(advance.pk),
         created_by=created_by,
@@ -6035,6 +6123,8 @@ def record_customer_advance_from_receipt(receipt, amount, *, created_by=None):
         label=number,
         details={
             "amount": str(amount),
+            "tax_rate": str(rate),
+            "tax_amount": str(tax_amount),
             "customer": receipt.customer.name,
             "source_receipt": receipt.number,
         },
@@ -6139,6 +6229,9 @@ def create_customer_receipt(
     created_by=None,
     confirm_negative_treasury=None,
     manual_allocations=False,
+    # نسبة ضريبة المخرجات على الزائد (الدفعة المقدمة). غيابها = تُستنبط من
+    # الفواتير المخصصة أو من نوع توريد العميل (receipt_advance_tax_rate).
+    tax_rate=None,
     idempotency_key="",
     refuse_above_outstanding=False,
 ) -> CustomerReceipt:
@@ -6231,6 +6324,7 @@ def create_customer_receipt(
             manual_allocations=manual_allocations,
             currency=currency,
             amount_fc=amount_fc,
+            tax_rate=tax_rate,
         )
         existing = CustomerReceipt.objects.filter(company=company, idempotency_key=idempotency_key).first()
         if existing is not None:
@@ -6374,9 +6468,21 @@ def create_customer_receipt(
     # مستندية (مدين 1100 / دائن 2140) تُستهلك في أول فاتورة قادمة، فيبقى حساب
     # العملاء معبّرًا عن الذمم وحدها وحساب السلف عن السلف.
     if excess_to_advance > 0:
-        record_customer_advance_from_receipt(receipt, excess_to_advance, created_by=created_by)
+        record_customer_advance_from_receipt(
+            receipt,
+            excess_to_advance,
+            created_by=created_by,
+            tax_rate=tax_rate,
+            invoices=[(inv, alloc) for inv, alloc, _fx in checked_allocations],
+        )
     elif unallocated > 0 and (manual_allocations or (not checked_allocations and outstanding <= 0)):
-        record_customer_advance_from_receipt(receipt, unallocated, created_by=created_by)
+        record_customer_advance_from_receipt(
+            receipt,
+            unallocated,
+            created_by=created_by,
+            tax_rate=tax_rate,
+            invoices=[(inv, alloc) for inv, alloc, _fx in checked_allocations],
+        )
     for invoice, alloc_amount, fx in checked_allocations:
         ReceiptAllocation.objects.create(
             receipt=receipt,
@@ -10267,19 +10373,20 @@ def _post_customer_advance_allocation(
     دفعة وفاتورة محددتين). كل تخصيص يدوي يُسجَّل في سجل التدقيق بمن
     أنشأه ووقته والمبلغ والدفعة والفاتورة.
     """
-    if fx is not None and Decimal(str(getattr(advance, "tax_amount", 0) or 0)) > 0:
-        raise ValueError(
-            "تخصيص دفعة مقدمة عليها ضريبة مخرجات على فاتورة بعملة أجنبية غير مدعوم بعد — "
-            "الضريبة تُقيَّد بالجنيه وحصتها في قيد العملة الأجنبية تحتاج سعر صرف مستقل."
-        )
     # فاتورة أجنبية: القيد بعملة الفاتورة وبسعرها، والمبلغ الأجنبي
     # المقابل = الأساسي ÷ سعر الفاتورة — فلا تبقى ذمة 1100 الأجنبية
     # كاملة بعد سداد جزء منها، وتُحسب إعادة التقييم على المتبقي وحده.
     # سعر القيد = المبلغ ÷ المبلغ الأجنبي (فرق تقريب أقل من مليم) حتى
     # يتحقق شرط post_journal: الأساسي = الأجنبي × السعر.
+    tax_share = Decimal("0")
     if fx is not None:
         currency = invoice.currency
         rate = fx["rate"]
+        # حصة ضريبة الدفعة من هذا الجزء: تُقيَّد بالجنيه في قيد مستقل بعد
+        # قيد العملة الأجنبية (القيد الأجنبي يلزمه توازن بالأجنبي، والضريبة
+        # لا عملة لها في الفاتورة). أثرها الصافي نفس أثر المسار المحلي:
+        # مدين 2140 بالصافي + مدين 2100 بحصة الضريبة / دائن 1100 بالإجمالي.
+        tax_share = _advance_tax_for(advance, amount)
         lines = [
             {
                 "account": resolve_tree_account(advance.company, DEFERRED_REVENUE_CODE, advance.ledger_account),
@@ -10342,6 +10449,31 @@ def _post_customer_advance_allocation(
         notes=notes,
         created_by=created_by,
     )
+    if fx is not None and tax_share > 0:
+        # إطفاء ضريبة القبض مقابل ضريبة الفاتورة: 2140 دائن بحصة الضريبة
+        # و2100 مدين بها، فتصير ضريبة الدفعة معلنة مرة واحدة يوم القبض
+        # وتُخصم من ضريبة الفاتورة يوم ترحيلها — بلا ازدواج على 2100.
+        post_journal(
+            company=advance.company,
+            entry_date=allocation_date,
+            description=f"ضريبة تخصيص دفعة مقدمة {advance.number} على فاتورة {invoice.number}",
+            lines=[
+                {
+                    "account": get_or_create_account(advance.company, "2100"),
+                    "debit": tax_share,
+                    "credit": Decimal("0"),
+                },
+                {
+                    "account": resolve_tree_account(advance.company, DEFERRED_REVENUE_CODE, advance.ledger_account),
+                    "debit": Decimal("0"),
+                    "credit": tax_share,
+                },
+            ],
+            source_type="customer_advance_allocation_tax",
+            source_id=str(allocation.pk),
+            created_by=created_by,
+            branch=advance.branch,
+        )
     # فرق العملة المحقق عند التخصيص — كما في الإيصال: النقد (المقدم)
     # مقابل القيمة الدفترية للجزء المسدد. القيد الأجنبي يحمل حركة الأجنبي
     # وحدها، وفرق الأساسي لا يدخل قيدًا بعملة أجنبية (يلزمه توازن أجنبي)،
@@ -10643,7 +10775,7 @@ def reverse_customer_advance_allocation(allocation, *, created_by=None, entry_da
         # التخصيص التالي (settled_portion من صف لم يعد قائمًا).
         for extra in JournalEntry.objects.filter(
             company_id=advance.company_id,
-            source_type="customer_advance_allocation_fx",
+            source_type__in=("customer_advance_allocation_fx", "customer_advance_allocation_tax"),
             source_id=str(allocation.pk),
             status=JournalEntry.Status.POSTED,
             reversal_of__isnull=True,

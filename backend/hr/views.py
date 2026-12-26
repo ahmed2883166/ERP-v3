@@ -1063,13 +1063,22 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
-        """البند المحسوب بقواعد لا يُسند يدويًا — مساره علامة الموظف."""
+        """نطاق الفرع أولًا، ثم منع إسناد البند المحسوب بقواعد، ثم الحفظ.
+
+        `_EmployeeRecordBranchMixin.perform_create` بيفحص فرع الموظف
+        (`assert_employee_in_branch`) و`AuditLogMixin` بيسجّل الحدث — أي
+        تجاوز لهما بيضيّع حارس الفرع وأثر التدقيق. فالفحص هنا صريح بنفس
+        الترتيب، والحفظ والتدقيق يمرّان من `super()`.
+        """
+        self.assert_employee_in_branch(serializer.validated_data.get("employee"))
         component = serializer.validated_data.get("component")
         if component_is_statutory(component):
             raise DRFValidationError(
                 "هذا البند يُحسب بالقواعد من علامة الموظف (مؤمّن عليه / خاضع للضريبة) — لا يُسند يدويًا."
             )
-        serializer.save(created_by=self.request.user)
+        super().perform_create(serializer)
+        serializer.instance.created_by = self.request.user
+        serializer.instance.save(update_fields=["created_by"])
 
     def perform_update(self, serializer):
         """تعديل المبلغ أو إيقاف البند عند الموظف — بتواريخ ومن فعل.
@@ -1078,6 +1087,9 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         التلقائية من إعادة البند الذي أوقفه إنسان.
         """
         instance = serializer.instance
+        # نفس فحص الفرع الذي يفرضه `_EmployeeRecordBranchMixin.perform_update`:
+        # نقل الإسناد لموظف فرع آخر مرفوض لمستخدم محدود بفرع.
+        self.assert_employee_in_branch(serializer.validated_data.get("employee", instance.employee))
         if component_is_statutory(instance.component):
             raise DRFValidationError("هذا البند يُحسب بالقواعد — لا تعديل مبلغ ولا إيقاف يدوي.")
         before = audit_values(instance, self.audit_fields)

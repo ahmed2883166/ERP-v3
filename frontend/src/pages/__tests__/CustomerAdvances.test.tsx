@@ -25,6 +25,7 @@ vi.mock("../../auth", () => ({
 }));
 const perms = { audit: true };
 vi.mock("../../permissions", () => ({
+  hasAnyPerm: (p: (code: string) => boolean, codes: string[]) => codes.some((c) => p(c)),
   usePermissions: () => ({
     roles: [],
     permissions: [],

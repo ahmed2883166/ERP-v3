@@ -11,7 +11,6 @@
 """
 
 import datetime
-from decimal import Decimal
 
 from hr.models import BonusRun, PayrollComponent, PayrollCycle
 from hr.tests import HrTestBase

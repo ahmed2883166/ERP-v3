@@ -1011,11 +1011,11 @@ export function ApAgingPage() {
   const companyId = companyIdOf(user);
   const [asOf, setAsOf] = useState(today());
   const [applied, setApplied] = useState(today());
+  const [showZero, setShowZero] = useState(false);
   const [showPrint, setShowPrint] = useState(false);
-  const rep = useReport<ApAging>(
-    `/reports/ap-aging/?company=${companyId}&as_of=${applied}`,
-    [companyId, applied],
-  );
+  // الفلتر على الخادم: الصفوف الصفرية تُبنى هناك، ولا تُخفي في المتصفح.
+  const apUrl = `/reports/ap-aging/?company=${companyId}&as_of=${applied}${showZero ? "&include_zero=1" : ""}`;
+  const rep = useReport<ApAging>(apUrl, [companyId, applied, showZero]);
   const companyName = typeof user?.company === "object" ? user.company?.name : "";
   return (
     <>
@@ -1023,13 +1023,17 @@ export function ApAgingPage() {
       title="أعمار الذمم الدائنة"
       onPrint={() => setShowPrint(true)}
       printDisabled={!rep.data}
-      exportUrl={`/reports/ap-aging/?company=${companyId}&as_of=${applied}`}
+      exportUrl={apUrl}
       subtitle="مستحقات الموردين حسب عمر الفاتورة — مرآة أعمار الذمم المدينة"
       filters={
         <div className="form-grid-inline">
           <label className="field">
             <span>في تاريخ</span>
             <DateInput value={asOf} onChange={setAsOf} />
+          </label>
+          <label className="field checkbox-field">
+            <input type="checkbox" checked={showZero} onChange={(e) => setShowZero(e.target.checked)} />
+            <span>إظهار الأرصدة الصفرية</span>
           </label>
           <div className="form-actions">
             <Button variant="primary" type="button" onClick={() => setApplied(asOf)}>
@@ -1083,7 +1087,13 @@ export function ApAgingPage() {
                   {rep.data.suppliers.map((s, i) => (
                     <tr key={`${s.supplier_name}-${i}`}>
                       <td className="name">{s.supplier_name}
-                        <span className="cell-sub">متأخر: {fmtMoney(s.overdue ?? 0)}</span>
+                        {s.zero_balance ? (
+                          <span className="badge badge-off" title="الرصيد صفر — لا مستحقات قائمة">
+                            رصيد صفر
+                          </span>
+                        ) : (
+                          <span className="cell-sub">متأخر: {fmtMoney(s.overdue ?? 0)}</span>
+                        )}
                       </td>
                       <td className="num">{fmtMoney(s.current)}</td>
                       <td className="num">{fmtMoney(s["1_30"])}</td>

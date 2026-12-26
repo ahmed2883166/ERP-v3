@@ -2986,6 +2986,11 @@ class BonusLine(models.Model):
     run = models.ForeignKey(BonusRun, on_delete=models.PROTECT, related_name="lines")
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="bonus_lines")
     amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=4)
+    # الأساسي وقت توليد السطر: كشف «نسبة من الأساسي» يطبع الأساسي الذي
+    # ضُربت به النسبة، فلا يتغيّر الرقم المطبوع بعد زيادة راتب الموظف.
+    basic_salary_snapshot = models.DecimalField(
+        "الأساسي وقت الدورة", max_digits=18, decimal_places=4, null=True, blank=True
+    )
     # قفل الاحتساب: الدورة التي سحبت السطر؛ included_at = تأكيد الاعتماد.
     included_cycle = models.ForeignKey(
         PayrollCycle, null=True, blank=True, on_delete=models.PROTECT, related_name="bonus_lines"

@@ -80,7 +80,19 @@ class HrBranchScopeTests(TestCase):
 
     def _seed_records(self):
         day = datetime.date(2027, 1, 15)
-        component = PayrollComponent.objects.filter(company=self.company).first()
+        # بند غير قانوني: البنود المحسوبة بقواعد (ضريبة/تأمينات) صار إسنادها
+        # اليدوي مرفوضًا، وهذا الاختبار يقيس **نطاق الفرع** لا قواعد البند.
+        component = (
+            PayrollComponent.objects.filter(company=self.company)
+            .exclude(
+                method__in=(
+                    PayrollComponent.Method.EMPLOYEE_INSURANCE,
+                    PayrollComponent.Method.EMPLOYER_INSURANCE,
+                    PayrollComponent.Method.PROGRESSIVE_TAX,
+                )
+            )
+            .first()
+        )
         records = {}
 
         def add(path, model, own, other):

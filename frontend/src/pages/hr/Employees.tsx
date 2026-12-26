@@ -3,6 +3,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDownload,
   apiGet,
+  apiPatch,
   apiPost,
   companyIdOf,
   fmtMoney,
@@ -19,7 +20,6 @@ import {
   type EndOfService,
   type JobPosition,
   type LeaveBalance,
-  type PayrollComponent,
   type SalaryHistoryEntry,
 } from "../../api";
 import { useAuth } from "../../auth";
@@ -73,6 +73,16 @@ const STATUS_TABS: { value: string; label: string }[] = [
 ];
 
 const PAGE_SIZE = 8;
+
+/** تابات ملف الموظف: كل موضوع في تاب (بند ١٦/١٢) — البنود أولًا لأنها
+ *  أكثر ما يُراجع، ثم الراتب والعقود، ثم الإجازات، ثم المزايا، ثم المرفقات. */
+const CARD_TABS: { value: "components" | "salary" | "leave" | "benefits" | "files"; label: string }[] = [
+  { value: "components", label: "بنود المرتبات" },
+  { value: "salary", label: "الراتب والعقود" },
+  { value: "leave", label: "الإجازات والمكافآت" },
+  { value: "benefits", label: "الأقسام والمزايا" },
+  { value: "files", label: "المرفقات" },
+];
 
 /** حرف الأفاتار: أول حرف من الاسم، ويتحمل الاسم الفارغ. */
 function initialOf(name: string): string {
@@ -190,10 +200,8 @@ export default function EmployeesPage() {
   const [salaryReason, setSalaryReason] = useState("");
 
   // Assign component
-  const [compId, setCompId] = useState("");
-  const [compValue, setCompValue] = useState("");
-  const [compFrom, setCompFrom] = useState(today());
-  const [compTo, setCompTo] = useState("");
+  // تاب ملف الموظف المفتوح — البنود أولًا (قرار أحمد ٢٦/١٢).
+  const [cardTab, setCardTab] = useState<(typeof CARD_TABS)[number]["value"]>("components");
 
   // Contract
   const [contractType, setContractType] = useState("permanent");
@@ -231,10 +239,6 @@ export default function EmployeesPage() {
   const company = useLoad<Company[]>(
     () => apiGet<Company[]>("/core/companies/"),
     [],
-  );
-  const payrollComponents = useLoad<PayrollComponent[]>(
-    () => hrApi.payrollComponents.list(companyId ?? 0),
-    [companyId],
   );
   const empComponents = useLoad<EmployeeComponent[]>(
     () =>
@@ -454,41 +458,6 @@ export default function EmployeesPage() {
       setDetailError(err instanceof Error ? err.message : "تعذّر تغيير الراتب");
     } finally {
       setDetailBusy(false);
-    }
-  };
-
-  const submitComponent = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!selected) return;
-    setDetailError(null);
-    setDetailBusy(true);
-    try {
-      await hrApi.employeeComponents.create({
-        employee: selected.id,
-        component: Number(compId),
-        value: compValue ? Number(compValue) : null,
-        effective_from: compFrom,
-        effective_to: compTo || null,
-        is_active: true,
-      });
-      setCompId("");
-      setCompValue("");
-      setCompTo("");
-      await refreshDetail(selected.id);
-    } catch (err) {
-      setDetailError(err instanceof Error ? err.message : "تعذّر إسناد العنصر");
-    } finally {
-      setDetailBusy(false);
-    }
-  };
-
-  const removeComponent = async (id: number) => {
-    if (!selected) return;
-    try {
-      await hrApi.employeeComponents.remove(id);
-      await refreshDetail(selected.id);
-    } catch (err) {
-      setDetailError(err instanceof Error ? err.message : "تعذّر حذف العنصر");
     }
   };
 
@@ -941,7 +910,11 @@ export default function EmployeesPage() {
                     <div className="row-actions">
                       <RowActions
                         primary={
-                          <Button plain type="button" onClick={() => setSelected(emp)}>
+                          // زر عادي بحجم الجداول: «plain» كان يرسمه كنص عادي
+                          // جانب «…» فبدا خارج ستايل أزرار الجداول (ملاحظة
+                          // أحمد ٢٦/١٢). «…» تفضل لقائمة تعديل/إعادة تعيين/حذف.
+                          <Button variant="outline-primary" size="sm" type="button"
+                            onClick={() => setSelected(emp)}>
                             التفاصيل
                           </Button>
                         }
@@ -1012,6 +985,25 @@ export default function EmployeesPage() {
           }`}
         >
           <ErrorBox message={detailError} />
+          <div className="chip-tabs" role="tablist" aria-label="أقسام ملف الموظف">
+            {CARD_TABS.map((tab) => (
+              <Button plain key={tab.value} type="button" className="chip-tab" role="tab"
+                aria-selected={cardTab === tab.value} onClick={() => setCardTab(tab.value)}>
+                {tab.label}
+              </Button>
+            ))}
+          </div>
+
+          <div hidden={cardTab !== "components"}>
+            <EmployeeComponentsTab
+              components={empComponents.data ?? []}
+              loading={empComponents.loading}
+              canEdit={canEdit}
+              onChanged={() => refreshDetail(selected.id)}
+            />
+          </div>
+
+          <div hidden={cardTab !== "salary"}>
           {canEdit && canViewPayroll && (
             <form className="form-grid" onSubmit={submitSalaryChange}>
               <h3 className="card-subtitle">تغيير الراتب</h3>
@@ -1053,88 +1045,6 @@ export default function EmployeesPage() {
               <div className="form-actions">
                 <Button variant="primary" type="submit" disabled={detailBusy}>
                   {detailBusy ? "جارٍ الحفظ…" : "تسجيل تغيير الراتب"}
-                </Button>
-              </div>
-            </form>
-          )}
-
-          <h3 className="card-subtitle">العناصر المسندة</h3>
-          {empComponents.loading ? (
-            <Loading />
-          ) : (empComponents.data ?? []).length === 0 ? (
-            <p className="muted">
-              لا توجد عناصر مسندة (العناصر القانونية تُسند تلقائيًا عند إنشاء
-              الموظف).
-            </p>
-          ) : (
-            <DataTable
-              columns={[
-                { key: "c1", header: "العنصر", render: (c) => c.component_name ?? c.component },
-                {
-                  key: "c2",
-                  header: "القيمة",
-                  numeric: true,
-                  render: (c) => c.value != null ? fmtMoney(c.value) : "—",
-                },
-                { key: "c3", header: "سارٍ من", render: (c) => c.effective_from },
-                { key: "c4", header: "سارٍ حتى", render: (c) => c.effective_to ?? "—" },
-                { key: "c5", header: "نشط", render: (c) => c.is_active ? "نعم" : "لا" },
-                {
-                  key: "actions",
-                  header: "",
-                  render: (c) => (
-                    canEdit && (
-                     <Button variant="outline-danger" size="sm" type="button" onClick={() => void removeComponent(c.id)}
-                     >
-                       حذف
-                     </Button>
-                   )
-                  ),
-                },
-              ]}
-              rows={empComponents.data ?? []}
-              rowKey={(c) => c.id}
-  tableClassName="table--mobile-cards"
-/>
-          )}
-          {canCreate && (
-            <form className="form-grid" onSubmit={submitComponent}>
-              <label className="field">
-                <span>العنصر *</span>
-                <select
-                  value={compId}
-                  onChange={(e) => setCompId(e.target.value)}
-                  required
-                >
-                  <option value="">— اختر العنصر —</option>
-                  {(payrollComponents.data ?? []).map((p) => (
-                    <option key={p.id} value={String(p.id)}>
-                      {p.code} — {p.name_ar}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>القيمة (فارغ = قيمة العنصر الافتراضية)</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={compValue}
-                  onChange={(e) => setCompValue(e.target.value)}
-                />
-              </label>
-              <label className="field">
-                <span>سارٍ من *</span>
-                <DateInput value={compFrom} onChange={(v) => setCompFrom(v)} required />
-              </label>
-              <label className="field">
-                <span>سارٍ حتى</span>
-                <DateInput value={compTo} onChange={(v) => setCompTo(v)} />
-              </label>
-              <div className="form-actions">
-                <Button variant="primary" type="submit" disabled={detailBusy}>
-                  إسناد العنصر
                 </Button>
               </div>
             </form>
@@ -1247,10 +1157,20 @@ export default function EmployeesPage() {
               </div>
             </form>
           )}
-          <EmployeeExtras employee={selected} canCreate={canCreate} canViewPayroll={canViewPayroll} />
-          <EmployeeFamilyBenefits employee={selected} canCreate={canCreate} canDelete={canDelete} />
-          {/* عقود ومستندات الموظف: كان hr.employee مسموحًا في الخادم بلا شاشة. */}
-          <AttachmentsCard model="hr.employee" objectId={selected.id} title="مرفقات الموظف (عقد، مستندات)" />
+          </div>
+
+          <div hidden={cardTab !== "leave"}>
+            <EmployeeExtras employee={selected} canCreate={canCreate} canViewPayroll={canViewPayroll} />
+          </div>
+
+          <div hidden={cardTab !== "benefits"}>
+            <EmployeeFamilyBenefits employee={selected} canCreate={canCreate} canDelete={canDelete} />
+          </div>
+
+          <div hidden={cardTab !== "files"}>
+            {/* عقود ومستندات الموظف: كان hr.employee مسموحًا في الخادم بلا شاشة. */}
+            <AttachmentsCard model="hr.employee" objectId={selected.id} title="مرفقات الموظف (عقد، مستندات)" />
+          </div>
         </Card>
       )}
 
@@ -1302,9 +1222,6 @@ export function EmployeeExtras({
       ),
     [employee.id, reloadKey],
   );
-  const [bonusAmount, setBonusAmount] = useState("");
-  const [bonusDate, setBonusDate] = useState(today());
-  const [bonusReason, setBonusReason] = useState("");
   const [discDate, setDiscDate] = useState(today());
   const [discType, setDiscType] = useState("warning");
   const [discReason, setDiscReason] = useState("");
@@ -1312,28 +1229,6 @@ export function EmployeeExtras({
   const [discDeduction, setDiscDeduction] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  const submitBonus = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!canCreate) return;
-    setError(null);
-    setBusy(true);
-    try {
-      await apiPost<EmployeeBonus>("/hr/employee-bonuses/", {
-        employee: employee.id,
-        bonus_date: bonusDate,
-        amount: Number(bonusAmount),
-        reason: bonusReason,
-      });
-      setBonusAmount("");
-      setBonusReason("");
-      setReloadKey((k) => k + 1);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذّر حفظ المكافأة");
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const submitDisciplinary = async (e: FormEvent) => {
     e.preventDefault();
@@ -1448,36 +1343,6 @@ export function EmployeeExtras({
       />
       {canCreate && (
         <>
-          <form className="form-grid" onSubmit={submitBonus}>
-            <h3 className="card-subtitle">تسجيل مكافأة</h3>
-            <label className="field">
-              <span>المبلغ *</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={bonusAmount}
-                onChange={(e) => setBonusAmount(e.target.value)}
-                required
-              />
-            </label>
-            <label className="field">
-              <span>التاريخ *</span>
-              <DateInput value={bonusDate} onChange={(v) => setBonusDate(v)} required />
-            </label>
-            <label className="field">
-              <span>السبب</span>
-              <input
-                value={bonusReason}
-                onChange={(e) => setBonusReason(e.target.value)}
-              />
-            </label>
-            <div className="form-actions">
-              <Button variant="primary" type="submit" disabled={busy}>
-                تسجيل المكافأة
-              </Button>
-            </div>
-          </form>
           <form className="form-grid" onSubmit={submitDisciplinary}>
             <h3 className="card-subtitle">تسجيل جزاء</h3>
             <label className="field">
@@ -1524,5 +1389,165 @@ export function EmployeeExtras({
         </>
       )}
     </>
+  );
+}
+
+/**
+ * تاب «بنود المرتبات»: جدولان قصيران — استحقاق واستقطاع — المبلغ جنب الاسم
+ * وقابل للتعديل للموظف ده وحده، وزر «شيل» يوقف البند عنده هو بس.
+ * البنود المحسوبة بالقواعد (ضريبة/تأمينات) تظهر للعلم فقط: لا مبلغ ولا شيل،
+ * لأنها تُحسب من علامة «مؤمّن عليه» وقواعد الضريبة.
+ */
+export function EmployeeComponentsTab({
+  components,
+  loading,
+  canEdit,
+  onChanged,
+}: {
+  components: EmployeeComponent[];
+  loading: boolean;
+  canEdit: boolean;
+  onChanged: () => Promise<void> | void;
+}) {
+  const [draft, setDraft] = useState<Record<number, string>>({});
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const active = components.filter((c) => c.is_active !== false);
+  const earnings = active.filter((c) => c.component_kind === "earning");
+  const deductions = active.filter((c) => c.component_kind === "deduction");
+  const employerShare = active.filter((c) => c.component_kind === "employer_share");
+  const removed = components.filter((c) => c.is_active === false);
+  const totalOf = (rows: EmployeeComponent[]) => rows.reduce((sum, row) => sum + Number(row.value ?? 0), 0);
+
+  const run = async (id: number, body: unknown) => {
+    setBusyId(id);
+    setError(null);
+    try {
+      await apiPatch(`/hr/employee-components/${id}/`, body);
+      await onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر حفظ التعديل");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const saveValue = async (row: EmployeeComponent) => {
+    const raw = draft[row.id];
+    if (raw === undefined) return;
+    const current = row.value == null ? "" : String(row.value);
+    if (raw.trim() === current.trim()) {
+      setDraft((d) => {
+        const next = { ...d };
+        delete next[row.id];
+        return next;
+      });
+      return;
+    }
+    await run(row.id, { value: raw.trim() === "" ? null : Number(raw) });
+    setDraft((d) => {
+      const next = { ...d };
+      delete next[row.id];
+      return next;
+    });
+  };
+
+  const section = (title: string, rows: EmployeeComponent[], emptyText: string) => (
+    <>
+      <h3 className="card-subtitle">{title}</h3>
+      {rows.length === 0 ? (
+        <p className="muted">{emptyText}</p>
+      ) : (
+        <div className="comp-list">
+          {rows.map((row) => (
+            <div
+              key={row.id}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "0.75rem",
+                padding: "0.35rem 0",
+                borderBottom: "1px solid var(--line, #eef1f5)",
+              }}
+            >
+              <span style={{ flex: "0 1 auto" }}>
+                {row.component_name ?? row.component}
+                {row.is_statutory ? <span className="muted small"> — يُحسب بالقواعد</span> : null}
+              </span>
+              {row.is_statutory ? (
+                <span className="muted small" style={{ minWidth: "7rem", textAlign: "left" }}>
+                  بالقواعد
+                </span>
+              ) : (
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  aria-label={`مبلغ ${row.component_name ?? row.component}`}
+                  style={{ width: "8.5rem", textAlign: "left", flex: "0 0 auto" }}
+                  value={draft[row.id] ?? (row.value == null ? "" : String(Number(row.value)))}
+                  placeholder="الافتراضي"
+                  disabled={!canEdit || busyId === row.id}
+                  onChange={(e) => setDraft((d) => ({ ...d, [row.id]: e.target.value }))}
+                  onBlur={() => void saveValue(row)}
+                />
+              )}
+              <span style={{ flex: "1 1 auto" }} />
+              {canEdit && !row.is_statutory ? (
+                <Button variant="outline-danger" size="sm" type="button" disabled={busyId === row.id}
+                  onClick={() => void run(row.id, { is_active: false })}>
+                  شيل
+                </Button>
+              ) : (
+                <span style={{ width: "3.5rem" }} />
+              )}
+            </div>
+          ))}
+          <div style={{ display: "flex", justifyContent: "space-between", padding: "0.4rem 0", fontWeight: 700 }}>
+            <span>الإجمالي</span>
+            <span style={{ textAlign: "left" }}>{fmtMoney(totalOf(rows))}</span>
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  if (loading) return <Loading />;
+  return (
+    <div>
+      <ErrorBox message={error} />
+      <p className="muted small">
+        كل بنود المرتبات النشطة بتنزل على الموظف تلقائيًا. المبلغ هنا للموظف ده لوحده — تعديله
+        لا يمسّ تعريف البند ولا باقي الموظفين. «شيل» يوقف البند عند الموظف ده وحده، وترجّعه من
+        «البنود المشالة» تحت.
+      </p>
+      {section("استحقاقات", earnings, "لا استحقاقات مسندة.")}
+      {section("استقطاعات", deductions, "لا استقطاعات مسندة.")}
+      {employerShare.length > 0 ? section("حصة صاحب العمل", employerShare, "") : null}
+      {removed.length > 0 ? (
+        <details>
+          <summary className="card-subtitle">البنود المشالة ({removed.length})</summary>
+          <table className="table table-sm">
+            <tbody>
+              {removed.map((row) => (
+                <tr key={row.id}>
+                  <td>{row.component_name ?? row.component}</td>
+                  <td className="num">{row.value == null ? "—" : fmtMoney(row.value)}</td>
+                  <td>
+                    {canEdit ? (
+                      <Button plain type="button" disabled={busyId === row.id}
+                        onClick={() => void run(row.id, { is_active: true })}>
+                        رجّعه
+                      </Button>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      ) : null}
+    </div>
   );
 }

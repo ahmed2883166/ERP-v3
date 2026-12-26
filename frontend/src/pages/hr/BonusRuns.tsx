@@ -72,6 +72,13 @@ export default function BonusRunsPage() {
   const [lineAmounts, setLineAmounts] = useState<Record<number, string>>({});
   const [newLineEmployee, setNewLineEmployee] = useState("");
   const [newLineAmount, setNewLineAmount] = useState("");
+  // «مكافأة فردية»: سجل مكافأة لموظف واحد (EmployeeBonus) — نفس مكان
+  // المكافأة في الشاشة، بدل فورم كان مكررًا داخل كارت الموظف (قرار أحمد ٢٦/١٢).
+  const [singleEmployee, setSingleEmployee] = useState("");
+  const [singleAmount, setSingleAmount] = useState("");
+  const [singleDate, setSingleDate] = useState("");
+  const [singleReason, setSingleReason] = useState("");
+  const [singleSaved, setSingleSaved] = useState<string | null>(null);
 
   const run = async (fn: () => Promise<unknown>) => {
     setError(null); setBusy(true);
@@ -82,6 +89,23 @@ export default function BonusRunsPage() {
 
   // اسم بديل: داخل لوحة التفاصيل يوجد متغير محلي باسم run (الدورة المختارة).
   const performRun = run;
+
+  /** تسجيل مكافأة لموظف واحد — سجل فقط، لا يدخل المرتب ولا يصرف. */
+  const submitSingleBonus = (e: FormEvent) => {
+    e.preventDefault();
+    setSingleSaved(null);
+    void run(async () => {
+      await apiPost("/hr/employee-bonuses/", {
+        employee: Number(singleEmployee),
+        bonus_date: singleDate,
+        amount: Number(singleAmount),
+        reason: singleReason,
+      });
+      setSingleSaved(`اتسجلت مكافأة ${singleAmount} للموظف المختار.`);
+      setSingleAmount("");
+      setSingleReason("");
+    });
+  };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -150,6 +174,40 @@ export default function BonusRunsPage() {
             )}
             <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button><Link className="btn btn-outline-secondary" to="/hr/bonus-runs">رجوع للقائمة</Link></div>
           </form>
+        </Card>
+      )}
+      {!isNew && canCreate && (
+        <Card title="مكافأة فردية">
+          <form className="form-grid" onSubmit={submitSingleBonus}>
+            <label className="field">
+              <span>الموظف *</span>
+              <select value={singleEmployee} onChange={(e) => setSingleEmployee(e.target.value)} required>
+                <option value="">— اختر الموظف —</option>
+                {(employees.data ?? [])
+                  .filter((emp) => emp.status === "active")
+                  .map((emp) => (
+                    <option key={emp.id} value={String(emp.id)}>{emp.code} — {emp.full_name_ar}</option>
+                  ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>المبلغ *</span>
+              <input type="number" step="0.01" min="0" value={singleAmount}
+                onChange={(e) => setSingleAmount(e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>التاريخ *</span>
+              <input type="date" value={singleDate} onChange={(e) => setSingleDate(e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>السبب</span>
+              <input value={singleReason} onChange={(e) => setSingleReason(e.target.value)} />
+            </label>
+            <div className="form-actions">
+              <Button variant="primary" type="submit" disabled={busy}>تسجيل المكافأة</Button>
+            </div>
+          </form>
+          {singleSaved ? <p className="muted">{singleSaved}</p> : null}
         </Card>
       )}
       {!isNew && (

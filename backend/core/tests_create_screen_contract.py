@@ -115,7 +115,6 @@ from hr.serializers import (
     BusinessTripSerializer,
     EmployeeBonusSerializer,
     EmployeeDisciplinarySerializer,
-    EmployeeInsuranceEventSerializer,
     EndOfServiceSettlementSerializer,
     RecruitmentCandidateSerializer,
     RecruitmentRequestSerializer,
@@ -447,7 +446,9 @@ SCREENS = [
     ),
     ("Companies.tsx", ("apiPost", "/core/branches/"), BranchSerializer, frozenset()),
     ("currency/Currency.tsx", ("apiPost", "/currency/rates/"), ExchangeRateSerializer, frozenset()),
-    ("hr/Employees.tsx", ("apiPost", "/hr/employee-bonuses/"), EmployeeBonusSerializer, frozenset()),
+    # المكافأة صارت في شاشة المكافآت («مكافأة فردية») لا في كارت الموظف:
+    # الفورم المكرر اتشال بقرار أحمد ٢٦/١٢، والمسار الوحيد للتسجيل هو الشاشة.
+    ("hr/BonusRuns.tsx", ("apiPost", "/hr/employee-bonuses/"), EmployeeBonusSerializer, frozenset()),
     ("hr/Employees.tsx", ("apiPost", "/hr/employee-disciplinary/"), EmployeeDisciplinarySerializer, frozenset()),
     ("hr/Recruitment.tsx", ("apiPost", "/hr/recruitment-requests/"), RecruitmentRequestSerializer, frozenset()),
     ("hr/Recruitment.tsx", ("apiPost", "/hr/recruitment-candidates/"), RecruitmentCandidateSerializer, frozenset()),
@@ -461,12 +462,9 @@ SCREENS = [
     ("hr/BonusRuns.tsx", ("apiPost", "/hr/bonus-runs/"), BonusRunSerializer, frozenset()),
     ("hr/BonusRuns.tsx", ("apiPost", "/hr/bonus-lines/"), BonusLineSerializer, frozenset()),
     ("hr/BusinessTrips.tsx", ("apiPost", "/hr/business-trips/"), BusinessTripSerializer, frozenset()),
-    (
-        "hr/EmployeeFamilyBenefits.tsx",
-        ("apiPost", "/hr/employee-insurance-events/"),
-        EmployeeInsuranceEventSerializer,
-        frozenset(),
-    ),
+    # الأحداث التأمينية لم تعد شاشة تُنشئ: الخادم يسجّل الحدث تلقائيًا من
+    # تعديل الأجر التأميني أو العلامة في كارت الموظف (EmployeeViewSet)،
+    # والقسم اتشال من الواجهة. حارس باقي الشاشات كما هو.
     ("logistics/index.tsx", ("factory", "vehiclePayload"), VehicleSerializer, frozenset()),
     ("logistics/index.tsx", ("factory", "driverPayload"), DriverSerializer, frozenset()),
     ("logistics/trips.tsx", ("apiPost", "/logistics/trips/"), TripSerializer, frozenset()),
@@ -648,9 +646,6 @@ NOT_SENT = {
     ("hr/BusinessTrips.tsx", "BusinessTripSerializer"): {
         "expense_account": "حساب المصروف يُحلّ من الإعدادات الافتراضية في الخادم.",
         "payable_account": "حساب الالتزام يُحلّ من الإعدادات الافتراضية في الخادم.",
-    },
-    ("hr/EmployeeFamilyBenefits.tsx", "EmployeeInsuranceEventSerializer"): {
-        "notes": "الملاحظات تُضاف من صفحة حدث التأمين بعد تسجيله.",
     },
     ("logistics/index.tsx", "VehicleSerializer"): {
         "driver_name": "اسم السائق حقل عرض يُشتق من السائق المرتبط بالعربية.",

@@ -161,6 +161,10 @@ from .services import (
     settle_trip_difference,
     transition_recruitment_request,
     assign_default_components,
+    auto_assign_components,
+    company_needs_component_sync,
+    component_is_statutory,
+    sync_company_employee_components,
     available_liability_balance,
     calculate_payroll_cycle,
     change_employee_salary,
@@ -529,6 +533,19 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
             qs = qs.filter(matches)
         return qs
 
+    def list(self, request, *args, **kwargs):
+        """فتح قائمة الموظفين يزامن إسنادات بنود المرتبات الناقصة.
+
+        كل بند نشط ينزل على كل الموظفين تلقائيًا (قرار أحمد ٢٦/١٢)، فالموظف
+        الموجود قبل إنشاء بند أو اللي أُضيف من استيراد كان يفضل بلا البند
+        حتّى يُسند يدويًا. الفحص رخيص: بعد أول مزامنة كل موظف له صف لكل
+        بند، فلا كتابة في الطلبات التالية.
+        """
+        company = self.get_company()
+        if company is not None and company_needs_component_sync(company):
+            sync_company_employee_components(company, actor=request.user)
+        return super().list(request, *args, **kwargs)
+
     @action(detail=False, methods=["get"], url_path="export")
     def export(self, request):
         """تصدير قائمة الموظفين (بنفس البحث وفلتر الحالة) إلى ملف Excel.
@@ -622,14 +639,18 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
             employee = serializer.save(company=company)
         else:
             employee = serializer.save()
-        # العناصر القانونية تُسند تلقائيًا للموظف الجديد.
+        # العناصر القانونية تُسند تلقائيًا للموظف الجديد، ثم كل بنود المرتبات
+        # النشطة (قرار أحمد ٢٦/١٢): البند ينزل على الكل، واللي مش خاضع له
+        # يوقفه من عنده هو وحده.
         assign_default_components(employee)
+        auto_assign_components(employee, actor=self.request.user)
         self.log_audit("create", employee)
 
     def perform_update(self, serializer):
         # علامة «خاضع للتأمينات» تُقارن بقيمتها **قبل** الحفظ: تغييرها هو
         # الحدث الذي يسند حصتي التأمين أو يوقفهما (sync_insurance_...).
         was_insured = serializer.instance.is_insured
+        was_insurance_wage = serializer.instance.insurance_wage
         before = audit_values(serializer.instance, self.audit_fields)
         branch = self.get_active_branch()
         new_branch = serializer.validated_data.get("branch")
@@ -650,6 +671,57 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         # بعد نجاح الحفظ وتسجيل التدقيق: تغيير العلامة يسند حصتي التأمين أو
         # يوقفهما بآخر يوم في شهر التغيير (idempotent، وبلا أثر رجعي).
         sync_insurance_assignments_on_flag_change(employee, was_insured=was_insured, actor=self.request.user)
+        # الأجر التأميني و«مؤمّن عليه» يُدخلان يدويًا من كارت الموظف (قرار
+        # أحمد ٢٦/١٢)، فتعديلهما يسجّل حدثًا تأمينيًا مؤرخًا تلقائيًا — بلا
+        # خطوة إضافية على المستخدم. ده مصدر تقرير دورة الحياة، وبه يتقسم
+        # الشهر عند منتصفه (insurance_base_segments).
+        self._record_manual_insurance_change(employee, was_insured=was_insured, was_wage=was_insurance_wage)
+
+    def _record_manual_insurance_change(self, employee, *, was_insured, was_wage):
+        """حدث تأميني واحد لكل حفظ يغيّر الأجر أو العلامة — وصفر بلا تغيير.
+
+        `record_insurance_event` يقرأ «الأجر السابق» من ملف الموظف ثم يقلب
+        الحقول بنفسه؛ والحفظ هنا وقع بالفعل، فبلا إرجاع القيم لقبلها تطلع
+        اللقطة السابقة مساوية للجديدة. لذلك نُرجع الحقلين أولًا في نفس
+        المعاملة ثم نسلّم للخدمة، فلا كتابة مزدوجة ولا لقطة خاطئة.
+        """
+        from .models import Employee as EmployeeModel
+        from .models import EmployeeInsuranceEvent
+        from .services import record_insurance_event
+
+        insured_now = bool(employee.is_insured)
+        wage_now = employee.insurance_wage
+        flag_changed = bool(was_insured) != insured_now
+        wage_changed = was_wage is not None and wage_now != was_wage
+        if not flag_changed and not wage_changed:
+            return None
+        if not flag_changed and not insured_now:
+            # غير مؤمّن وتعديل أجر تأميني بلا تغيير في العلامة: مفيش حدث.
+            # حدث WAGE_CHANGE في الخدمة بيفتح التأمين (is_insured=True)،
+            # فتمريره هنا كان بيسجّل اشتراكًا صامتًا ويبدأ خصم تأمينات في
+            # المرتب من غير ما المستخدم يلمس علامة «مؤمّن عليه».
+            return None
+        if flag_changed:
+            action = EmployeeInsuranceEvent.Action.ENROLL if insured_now else EmployeeInsuranceEvent.Action.TERMINATE
+        else:
+            action = EmployeeInsuranceEvent.Action.WAGE_CHANGE
+        with transaction.atomic():
+            EmployeeModel.objects.filter(pk=employee.pk).update(insurance_wage=was_wage, is_insured=was_insured)
+            employee.refresh_from_db(fields=["insurance_wage", "is_insured"])
+            event = record_insurance_event(
+                employee,
+                action=action,
+                event_date=clock_today(),
+                insurance_wage=wage_now,
+                notes="من تعديل كارت الموظف",
+                actor=self.request.user,
+            )
+            # إنهاء الاشتراك لا يقلب الأجر في الخدمة: نُبقي الأجر الذي كتبه
+            # المستخدم كما هو، فالحدث لقطة والسجل هو اللي يقلب الحالة.
+            if action == EmployeeInsuranceEvent.Action.TERMINATE and employee.insurance_wage != wage_now:
+                EmployeeModel.objects.filter(pk=employee.pk).update(insurance_wage=wage_now)
+                employee.insurance_wage = wage_now
+        return event
 
     @_service_error
     @action(detail=True, methods=["post"])
@@ -924,6 +996,9 @@ class PayrollComponentViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVi
     def perform_create(self, serializer):
         self._assert_company_wide("edit")
         super().perform_create(serializer)
+        # بند جديد ينزل على كل الموظفين فورًا (قرار أحمد ٢٦/١٢): مفيش إسناد
+        # يدوي لكل موظف. المزامنة لا تمس صفًا موجودًا ولا تعيد ما أُوقف.
+        sync_company_employee_components(self.get_company(), actor=self.request.user)
 
     def perform_update(self, serializer):
         self._assert_company_wide("edit")
@@ -986,6 +1061,58 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         if employee:
             qs = qs.filter(employee_id=employee)
         return self.apply_branch_filter(qs)
+
+    def perform_create(self, serializer):
+        """نطاق الفرع أولًا، ثم منع إسناد البند المحسوب بقواعد، ثم الحفظ.
+
+        `_EmployeeRecordBranchMixin.perform_create` بيفحص فرع الموظف
+        (`assert_employee_in_branch`) و`AuditLogMixin` بيسجّل الحدث — أي
+        تجاوز لهما بيضيّع حارس الفرع وأثر التدقيق. فالفحص هنا صريح بنفس
+        الترتيب، والحفظ والتدقيق يمرّان من `super()`.
+        """
+        self.assert_employee_in_branch(serializer.validated_data.get("employee"))
+        component = serializer.validated_data.get("component")
+        if component_is_statutory(component):
+            raise DRFValidationError(
+                "هذا البند يُحسب بالقواعد من علامة الموظف (مؤمّن عليه / خاضع للضريبة) — لا يُسند يدويًا."
+            )
+        super().perform_create(serializer)
+        serializer.instance.created_by = self.request.user
+        serializer.instance.save(update_fields=["created_by"])
+
+    def perform_update(self, serializer):
+        """تعديل المبلغ أو إيقاف البند عند الموظف — بتواريخ ومن فعل.
+
+        الإيقاف إيقاف لا حذف: الصف الباقي بتاريخه هو ما يمنع المزامنة
+        التلقائية من إعادة البند الذي أوقفه إنسان.
+        """
+        instance = serializer.instance
+        # نفس فحص الفرع الذي يفرضه `_EmployeeRecordBranchMixin.perform_update`:
+        # نقل الإسناد لموظف فرع آخر مرفوض لمستخدم محدود بفرع.
+        self.assert_employee_in_branch(serializer.validated_data.get("employee", instance.employee))
+        if component_is_statutory(instance.component):
+            raise DRFValidationError("هذا البند يُحسب بالقواعد — لا تعديل مبلغ ولا إيقاف يدوي.")
+        before = audit_values(instance, self.audit_fields)
+        was_active = instance.is_active
+        is_active = serializer.validated_data.get("is_active", was_active)
+        if is_active and not was_active:
+            obj = serializer.save(is_active=True, deactivated_at=None, deactivated_by=None)
+        elif not is_active and was_active:
+            obj = serializer.save(is_active=False, deactivated_at=timezone.now(), deactivated_by=self.request.user)
+        else:
+            obj = serializer.save()
+        self.log_audit("update", obj, before=before)
+
+    def perform_destroy(self, instance):
+        """حذف الإسناد من الواجهة = إيقاف مؤرخ (لا حذف صف)."""
+        if component_is_statutory(instance.component):
+            raise DRFValidationError("هذا البند يُحسب بالقواعد — لا يُوقف يدويًا.")
+        before = audit_values(instance, self.audit_fields)
+        instance.is_active = False
+        instance.deactivated_at = timezone.now()
+        instance.deactivated_by = self.request.user
+        instance.save(update_fields=["is_active", "deactivated_at", "deactivated_by"])
+        self.log_audit("update", instance, before=before)
 
     @action(detail=False, methods=["post"], url_path="apply-preview")
     def apply_preview(self, request):

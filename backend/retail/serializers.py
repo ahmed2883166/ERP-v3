@@ -2517,6 +2517,11 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     # توزيع يدوي: المستخدم اختار الفواتير بنفسه، فالباقي غير الموزَّع يبقى
     # على حساب العميل بدل توزيع FIFO تلقائي على فواتير لم يخترها.
     manual_allocations = serializers.BooleanField(write_only=True, required=False, default=False)
+    # نسبة ضريبة المخرجات على الزائد عن المستحق (الدفعة المقدمة): اختيارية —
+    # بلاها تُستنبط من الفواتير المخصصة أو من نوع توريد العميل.
+    tax_rate = serializers.DecimalField(
+        max_digits=5, decimal_places=2, write_only=True, required=False, allow_null=True
+    )
     idempotency_key = serializers.CharField(
         write_only=True, required=False, allow_blank=True, allow_null=True, max_length=64
     )
@@ -2544,6 +2549,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "currency",
             "exchange_rate",
             "amount_fc",
+            "tax_rate",
             "notes",
             "created_at",
             "status",
@@ -2632,6 +2638,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             created_by=self.context["request"].user,
             manual_allocations=manual_allocations,
             idempotency_key=idempotency_key,
+            tax_rate=validated_data.get("tax_rate"),
         )
 
 

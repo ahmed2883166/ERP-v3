@@ -103,11 +103,18 @@ from .models import (
 from cost_centers.services import assert_expense_cost_center
 
 CENT = Decimal("0.01")
+# الكمية المنفَّذة من بند المقايسة = أعمال معتمَدة فقط (معتمَد/مدفوع).
+# «المقدَّم» ليس تنفيذًا: مستخلص يتجاوز الكمية يُرفض عند الاعتماد ويبقى
+# SUBMITTED — لا توجد حالة REJECTED في ProgressBilling.Status — فعدّه
+# كان يحجز كمية المقايسة إلى الأبد ويمنع اعتماد مستخلص سليم بعد رفض
+# مستخلص متجاوز. حارس التجاوز بين مستخلصين قائم على قفل العقد في
+# approve_billing، فلا يعتمد على عدّ «المقدَّم».
 BILLING_FINAL_STATUSES = (
-    ProgressBilling.Status.SUBMITTED,
     ProgressBilling.Status.APPROVED,
     ProgressBilling.Status.PAID,
 )
+
+
 
 
 def _next_number(company, counter_field: str, prefix: str) -> str:

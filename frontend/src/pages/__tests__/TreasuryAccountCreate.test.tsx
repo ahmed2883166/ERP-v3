@@ -112,6 +112,8 @@ describe("TreasuryPage — إنشاء حساب خزينة", () => {
       account: 12,
       currency: null,
       opening_balance: 5000,
+      // تاريخ الرصيد الافتتاحي: فارغ ⇒ الخادم يستخدم بداية أقدم سنة مالية.
+      opening_date: null,
       opening_amount_fc: null,
       opening_rate: null,
     });

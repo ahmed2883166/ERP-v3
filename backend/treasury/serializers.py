@@ -35,6 +35,10 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     # posted_balance لمرجع المطابقة الدفتري.
     current_balance = serializers.SerializerMethodField()
     posted_balance = serializers.SerializerMethodField()
+    # تاريخ الرصيد الافتتاحي: الشاشة ترسله في جسم الإنشاء، وtreasury/views
+    # يقرأه ويقيّد الرصيد عليه (أو على بداية أقدم سنة مالية). يُقبل هنا
+    # ويُسقط قبل الحفظ لأنه ليس حقلًا على الموديل.
+    opening_date = BlankableDateField(required=False, allow_null=True, write_only=True)
 
     class Meta:
         model = TreasuryAccount
@@ -43,6 +47,7 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "company",
             "name",
             "kind",
+            "opening_date",
             "kind_display",
             "account",
             "account_code",
@@ -58,6 +63,15 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "is_active",
         ]
         read_only_fields = ["company", "current_balance", "posted_balance"]
+
+    def create(self, validated_data):
+        # opening_date يقرأه العرض ويقيّد عليه القيد؛ ليس حقلًا على الموديل.
+        validated_data.pop("opening_date", None)
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        validated_data.pop("opening_date", None)
+        return super().update(instance, validated_data)
 
     def get_current_balance(self, obj):
         # الأرصدة محمّلة مسبقًا للقائمة كلها (قائمة الخزائن) — بلا

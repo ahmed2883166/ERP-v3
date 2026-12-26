@@ -204,18 +204,32 @@ def activate_activity(company, activity_code: str):
 
 
 def _bind_foreigntrade_defaults(company):
-    """ربط حساب الرسوم الجمركية العابرة افتراضيًا عند تفعيل نشاط الاستيراد.
+    """ربط الحسابات الافتراضية لنشاط التجارة الخارجية عند تفعيله.
 
-    أول بيان جمركي لشركة جديدة كان يُرفض «اربطه من إعدادات الشركة» ولا
-    طريق في البرنامج لربطه (بند ١٣). الربط هنا على حساب أصل مخصص (1235)
-    يُنشأ إن لم يكن، ويبقى قابلًا للتغيير من إعدادات الشركة.
+    * الرسوم الجمركية العابرة (1235): أول بيان جمركي لشركة جديدة كان يُرفض
+      «اربطه من إعدادات الشركة» ولا طريق في البرنامج لربطه (بند ١٣).
+    * مصروفات التصدير (6110): تسليم شحنة تصدير بمصروفات في شركة جديدة
+      بنشاط تجارة خارجية كان يُرفض «حساب «مصروفات التصدير» غير مربوط لهذه
+      الشركة» (بند ٢٠ / البند ٦ في مراجعة ٢٦ ديسمبر) — الربط اليدوي من
+      إعدادات الشركة هو المسار الوحيد، وشركة جديدة لا تعرف أنها تحتاجه
+      قبل أن تفشل أول شحنة تصدير.
+
+    الربط على حسابات الدليل الافتراضي (يُنشأ الحساب إن لم يكن)، ويبقى
+    قابلًا للتغيير من إعدادات الشركة.
     """
-    if getattr(company, "customs_transit_account_id", None):
-        return
+    from accounting.models import AccountingSettings
     from accounting.services import get_or_create_account
 
-    company.customs_transit_account = get_or_create_account(company, "1235")
-    company.save(update_fields=["customs_transit_account"])
+    updated = []
+    if not getattr(company, "customs_transit_account_id", None):
+        company.customs_transit_account = get_or_create_account(company, "1235")
+        updated.append("customs_transit_account")
+    if updated:
+        company.save(update_fields=updated)
+    settings_row = AccountingSettings.objects.filter(company=company).first()
+    if settings_row is not None and settings_row.export_cost_account_id is None:
+        settings_row.export_cost_account = get_or_create_account(company, "6110")
+        settings_row.save(update_fields=["export_cost_account"])
 
 
 @transaction.atomic

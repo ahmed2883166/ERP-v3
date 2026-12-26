@@ -2038,7 +2038,10 @@ def transfer_stock(
             layer_source=((from_source_type, from_source_id) if from_source_type else None),
             layer_ids=restore_by_id.keys() if restore_by_id else None,
             strict_layers=strict_layers or bool(restore_by_id),
-            movement_date=movement_date if fifo_trace else None,
+            # تاريخ الحركة لكل طريقة تكلفة: كان يُمرَّر لـFIFO وحده، فحركة
+            # الخروج في المتوسط المرجّح تبقى بلا تاريخ وتُقرأ بتاريخ إنشائها
+            # — تقرير مخزن تاريخي يرى الداخل بلا خارجه (بند ٢، ٢٦ ديسمبر).
+            movement_date=movement_date,
         )
     if restore_by_id and partial_reverse_trace:
         # إرجاع جزئي: الشرائح مجموعة فرعية من الدليل، كل واحدة بكمية لا

@@ -6892,6 +6892,10 @@ def post_stock_transfer(
             product=line.product,
             quantity=line.quantity,
             source_type="stock_transfer",
+            # تاريخ حركة التحويل = تاريخ مستنده (بند ٢، ٢٦ ديسمبر): بلا تمريره
+            # كانت الحركات الأربع بلا تاريخ تُقرأ بتاريخ إنشائها، فتقرير مخزن
+            # تاريخي يُظهر صفرًا ولو كان التحويل قديمًا.
+            movement_date=transfer.transfer_date,
             source_id=transfer.number,
             created_by=created_by,
             from_warehouse=from_warehouse,
@@ -9158,6 +9162,7 @@ def ship_stock_transfer(transfer: StockTransfer, *, created_by=None, shipped_dat
                 product=line.product,
                 quantity=chunk_quantity,
                 source_type="stock_transfer",
+                movement_date=transfer.transfer_date,
                 # مصدر مميّز لكل شريحة: تسوية قيمة طبقات الوجهة تُحسب لكل
                 # (source_type، source_id)، فمشاركة المصدر بين شريحتين
                 # كانت تُعيد ضبط مجموع الشريحة الأولى على قيمة الثانية.
@@ -9414,6 +9419,7 @@ def receive_stock_transfer(
                     product=line.product,
                     quantity=take,
                     source_type="stock_transfer_receipt",
+                    movement_date=receipt.receipt_date,
                     # مصدر مميّز لكل شريحة — تسوية قيمة الطبقات تُحسب لكل
                     # (source_type، source_id).
                     source_id=(receipt.number if len(moves) == 1 else f"{receipt.number}#{index}"),
@@ -9445,6 +9451,7 @@ def receive_stock_transfer(
                 product=line.product,
                 quantity=qty,
                 source_type="stock_transfer_receipt",
+                movement_date=receipt.receipt_date,
                 source_id=receipt.number,
                 created_by=created_by,
                 from_warehouse=transfer.transit_warehouse,

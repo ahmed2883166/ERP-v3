@@ -20,7 +20,13 @@ class ShipmentSupplierLiabilityTests(TradeBase):
         self.today = datetime.date.today()
         # ٦٠ × ١٠ دولار × ٥٠ = ٣٠٬٠٠٠ جنيه ذمة على 2000.
         self.shipment = self.make_shipment(quantity="60", unit_price="10", rate="50")
-        self.shipment = receive_shipment(self.shipment.pk, company=self.company, actor=self.admin)
+        # تاريخ حركة الاستلام = اليوم: تاريخ مستند الاستلام هو أساس العمر
+        # (بند ٤ في مراجعة ٢٦ ديسمبر)، فبلا تمريره يصبح تاريخ الوصول
+        # (2026-12-10) أساسًا — وهو الأصح محاسبيًا لكنه يغيّر معنى «قبل
+        # الاستلام» في التست الأخير.
+        self.shipment = receive_shipment(
+            self.shipment.pk, company=self.company, actor=self.admin, movement_date=self.today
+        )
 
     def test_supplier_outstanding_includes_the_received_shipment(self):
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("30000.00"))

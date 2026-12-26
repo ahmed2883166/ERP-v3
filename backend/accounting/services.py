@@ -1827,8 +1827,7 @@ def post_journal(
             and account.pk in parent_account_ids
         ):
             raise ValueError(
-                f"الحساب {account.code} — {account.name_ar} حساب أب له حسابات فرعية؛ "
-                "رحّل على الحساب الفرعي المناسب."
+                f"الحساب {account.code} — {account.name_ar} حساب أب له حسابات فرعية؛ رحّل على الحساب الفرعي المناسب."
             )
         has_base = raw.get("debit") is not None or raw.get("credit") is not None
         has_fc = raw.get("debit_fc") is not None or raw.get("credit_fc") is not None

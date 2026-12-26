@@ -115,8 +115,6 @@ BILLING_FINAL_STATUSES = (
 )
 
 
-
-
 def _next_number(company, counter_field: str, prefix: str) -> str:
     """ترقيم عبر عدّاد Sequence المركزي (قفل صف النوع وحده)."""
     return next_number(company, counter_field, prefix)

@@ -139,7 +139,11 @@ class PartnersMovementsTests(TestCase):
             ("supplier", self.supplier),
         ):
             statement = partner_statement(self.company, partner_type, partner, None, datetime.date.today())
-            rows = [row for row in payload["rows"] if row["partner_id"] == partner.pk]
+            rows = [
+                row
+                for row in payload["rows"]
+                if row["partner_id"] == partner.pk and row["partner_type"] == partner_type
+            ]
             self.assertTrue(rows)
             self.assertEqual(rows[-1]["balance"], statement["closing_balance"])
             self.assertEqual([row["balance"] for row in rows], [line["balance"] for line in statement["lines"]])
@@ -307,7 +311,13 @@ class PartnersMovementsTests(TestCase):
         self._cash_customer_invoice(customer, "CASH-1", "150", self.day + datetime.timedelta(days=20))
 
         payload = partners_movements(self.company, None, datetime.date.today())
-        rows = [row for row in payload["rows"] if row["partner_id"] == customer.pk]
+        # المعرّف وحده لا يكفي: العميل والمورّد جدولان مستقلان، فمعرّف
+        # العميل قد يساوي معرّف مورّد آخر ويختلط سطوره بسطوره.
+        rows = [
+            row
+            for row in payload["rows"]
+            if row["partner_id"] == customer.pk and row["partner_type"] == "customer"
+        ]
 
         self.assertEqual([row["doc_type"] for row in rows], ["فاتورة مبيعات نقدية", "سداد فوري للفاتورة النقدية"])
         self.assertEqual(rows[0]["debit"], "150.00")

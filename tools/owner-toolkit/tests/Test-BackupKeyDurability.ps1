@@ -94,6 +94,33 @@ try {
     Check "يرفض مفتاحًا داخل مجلد البرنامج" { -not [string]::IsNullOrWhiteSpace($refusal) }
     Check "الرسالة تقول أين تنقل الملف" { $refusal.Contains("انقل الملف") -and $refusal.Contains($insideKey) }
 
+    Write-Host "3ب) المفتاح في backend\keys (الافتراضي الحقيقي للباك إند) => النسخة تُقبل"
+    # BASE_DIR هو مجلد backend، و crypto.key_file_path بيبني عليه، و
+    # record_key_file_in_env بيكتب المسار ده في .env — فهو المكان الافتراضي
+    # اللي البرنامج نفسه بينتجه، ولازم الحارس يسمح بيه.
+    $backendKeys = Join-Path (Join-Path $appRoot "backend") "keys"
+    New-Item -ItemType Directory -Force -Path $backendKeys | Out-Null
+    $backendKey = Join-Path $backendKeys "backup_encryption.key"
+    [System.IO.File]::WriteAllText($backendKey, $key2, $utf8)
+    [System.IO.File]::WriteAllLines((Join-Path $appRoot ".env"), @("BACKUP_ENCRYPTION_KEY=", ("BACKUP_ENCRYPTION_KEY_FILE=" + $backendKey)), $utf8)
+    $backendRefusal = ""
+    $backendSource = $null
+    try { $backendSource = Resolve-BackupKeySource } catch { $backendRefusal = $_.Exception.Message }
+    Check "يقبل المفتاح في backend\keys (الافتراضي)" {
+        [string]::IsNullOrWhiteSpace($backendRefusal) -and $null -ne $backendSource -and
+        $backendSource.Source -eq "file" -and $backendSource.Key -eq $key2
+    }
+    Check "رفض الافتراضي ما اشتغلتش" { [string]::IsNullOrWhiteSpace($backendRefusal) }
+
+    Write-Host "3ج) مفتاح في backend بلا keys => يفضل مرفوض (الاستثناء ضيق)"
+    $backendRootKey = Join-Path (Join-Path $appRoot "backend") "backup_encryption.key"
+    [System.IO.File]::WriteAllText($backendRootKey, $key2, $utf8)
+    [System.IO.File]::WriteAllLines((Join-Path $appRoot ".env"), @("BACKUP_ENCRYPTION_KEY=", ("BACKUP_ENCRYPTION_KEY_FILE=" + $backendRootKey)), $utf8)
+    $narrowRefusal = ""
+    try { $null = Resolve-BackupKeySource } catch { $narrowRefusal = $_.Exception.Message }
+    Check "يفضل يرفض مفتاحًا في backend بلا keys" { -not [string]::IsNullOrWhiteSpace($narrowRefusal) }
+    Check "رسالة الرفض تذكر المسار" { $narrowRefusal.Contains($backendRootKey) }
+
     Write-Host "4) ملف مفتاح مفقود => رسالة واضحة لا خطأ غامض"
     [System.IO.File]::WriteAllLines((Join-Path $appRoot ".env"), @("BACKUP_ENCRYPTION_KEY=", ("BACKUP_ENCRYPTION_KEY_FILE=" + (Join-Path $outside "ghost.key"))), $utf8)
     $missing = ""

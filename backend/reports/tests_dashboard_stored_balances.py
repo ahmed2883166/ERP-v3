@@ -44,7 +44,7 @@ class StoredHistoryTrialBalanceTests(TestCase):
     def test_from_history_matches_live_calculation(self):
         """«من البداية حتى منتصف شهر» من الأرصدة المخزّنة = الحساب الحي."""
         as_of = datetime.date(self.year, 3, 15)
-        stored = trial_balance(self.company, date_to=as_of)
+        stored = trial_balance(self.company, date_to=as_of, prefer_stored_history=True)
         # exclude_closing يفرض الحساب الحي من السطور (لا قيود إقفال في العينة).
         live = trial_balance(self.company, date_to=as_of, exclude_closing=True)
         self.assertEqual(self._rows(stored), self._rows(live))
@@ -52,7 +52,7 @@ class StoredHistoryTrialBalanceTests(TestCase):
 
     def test_from_history_at_month_end_matches_live(self):
         as_of = datetime.date(self.year, 3, 31)
-        stored = trial_balance(self.company, date_to=as_of)
+        stored = trial_balance(self.company, date_to=as_of, prefer_stored_history=True)
         live = trial_balance(self.company, date_to=as_of, exclude_closing=True)
         self.assertEqual(self._rows(stored), self._rows(live))
 
@@ -76,7 +76,7 @@ class StoredHistoryTrialBalanceTests(TestCase):
         """اللوحة كاملة: نفس مخرجات ميزان المراجعة المخزّن والحساب الحي."""
         today = timezone.localdate()
         payload = dashboard_summary(self.company)
-        stored = trial_balance(self.company, date_to=today)
+        stored = trial_balance(self.company, date_to=today, prefer_stored_history=True)
         live = trial_balance(self.company, date_to=today, exclude_closing=True)
         self.assertEqual(Decimal(payload["trial_balance_totals"]["debit"]), Decimal(live["totals"]["debit"]))
         self.assertEqual(Decimal(payload["trial_balance_totals"]["credit"]), Decimal(live["totals"]["credit"]))

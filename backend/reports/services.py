@@ -6580,7 +6580,8 @@ def dashboard_summary(company, branch=None, as_of=None) -> dict:
     bfilter = {"branch": branch} if branch is not None else {}
     active = {m.code for m in get_active_modules(company)}
 
-    tb = trial_balance(company, date_to=today, branch=branch)
+    # لوحة التحكم: «من البداية حتى اليوم» تُقرأ من الأرصدة الشهرية المخزّنة.
+    tb = trial_balance(company, date_to=today, branch=branch, prefer_stored_history=True)
     today_stmt = income_statement(company, today, today, branch=branch)
     # نطاق الرسم (آخر ٦ أشهر) يُجمَّع مرة واحدة، ومنه يأتي إيراد ومصروف
     # الشهر الحالي أيضًا بدل استدعاء قائمة دخل ثانية.

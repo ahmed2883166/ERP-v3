@@ -3633,7 +3633,7 @@ def _stored_history_start(company):
     return start
 
 
-def _hybrid_trial_balance(company, date_from, date_to):
+def _hybrid_trial_balance(company, date_from, date_to, allow_history=False):
     """نطاق يبدأ أول شهر وينتهي وسط شهر: الأشهر الكاملة من الأرصدة
     المخزّنة + أيام الشهر الأخير الجزئية حيّة (بدل تجميع كل السطور).
     النتيجة نفسها كالحساب الحي؛ يعيد None إن لم تتوفر الأرصدة المخزّنة
@@ -3649,6 +3649,11 @@ def _hybrid_trial_balance(company, date_from, date_to):
     except ValueError:
         return None
     from_history = d_from is None
+    if from_history and not allow_history:
+        # «من البداية» من الأرصدة المخزّنة يحتاج قراءتين إضافيتين (أقدم شهر،
+        # وفحص حركة قبله). يُفعَّل حيث يستحق (لوحة التحكم) لا لكل مستدعٍ:
+        # تقارير لها ميزانية استعلامات محسوبة كانت تدفع الثمن بلا فائدة.
+        return None
     if d_from is None:
         # «من بداية التاريخ حتى تاريخ»: تبدأ من أقدم شهر مخزّن بشرط ألا
         # تكون هناك حركة قبله. الأرصدة المخزّنة تُحسب من كل السطور، فحركة
@@ -3698,7 +3703,13 @@ def _hybrid_trial_balance(company, date_from, date_to):
 
 
 def trial_balance(
-    company: Company, date_from=None, date_to=None, exclude_closing=False, branch=None, with_opening=True
+    company: Company,
+    date_from=None,
+    date_to=None,
+    exclude_closing=False,
+    branch=None,
+    with_opening=True,
+    prefer_stored_history=False,
 ):
     """ميزان المراجعة: رصيد أول المدة وحركة الفترة ورصيد آخر المدة
     لكل حساب من القيود الفعّالة (مرحّلة + معكوسة يلغيها قيد العكس؛
@@ -3711,6 +3722,10 @@ def trial_balance(
     branch: فرع واحد فقط — قيود بلا فرع (قديمة/يدوية) لا تدخل
     ميزان فرع واحد، فتظهر في «كل الفروع» فقط. مع فرع تُحسب حيًا
     دائمًا لأن الأرصدة المخزّنة على مستوى الشركة لا الفرع.
+
+    prefer_stored_history: «من البداية حتى تاريخ» تُقرأ من الأرصدة الشهرية
+    المخزّنة بدل تجميع الدفتر كله (لوحة التحكم). يحتاج قراءتين إضافيتين
+    صغيرتين، فلا يُفعَّل إلا حيث يستحق.
 
     with_opening=False: لا تُحسب أرصدة أول المدة (تجميع كل السطور قبل
     تاريخ البداية). قائمة الدخل تقرأ حركة الفترة وحدها ولا تقرأ
@@ -3730,7 +3745,7 @@ def trial_balance(
     if stored is not None:
         return stored
     if not (exclude_closing or branch is not None):
-        hybrid = _hybrid_trial_balance(company, date_from, date_to)
+        hybrid = _hybrid_trial_balance(company, date_from, date_to, allow_history=prefer_stored_history)
         if hybrid is not None:
             return hybrid
 

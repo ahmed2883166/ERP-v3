@@ -314,9 +314,7 @@ class PartnersMovementsTests(TestCase):
         # المعرّف وحده لا يكفي: العميل والمورّد جدولان مستقلان، فمعرّف
         # العميل قد يساوي معرّف مورّد آخر ويختلط سطوره بسطوره.
         rows = [
-            row
-            for row in payload["rows"]
-            if row["partner_id"] == customer.pk and row["partner_type"] == "customer"
+            row for row in payload["rows"] if row["partner_id"] == customer.pk and row["partner_type"] == "customer"
         ]
 
         self.assertEqual([row["doc_type"] for row in rows], ["فاتورة مبيعات نقدية", "سداد فوري للفاتورة النقدية"])

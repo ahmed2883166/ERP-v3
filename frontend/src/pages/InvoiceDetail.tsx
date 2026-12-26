@@ -5,7 +5,7 @@
 // المسودة تُعدَّل من شاشة التعديل (/retail/invoices/:id/edit)، والمرحّلة لا
 // تُعدَّل: تُعكس بقيد بسبب مكتوب.
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -54,6 +54,7 @@ const EDITABLE = new Set(["DRAFT", "REJECTED"]);
 
 export default function SalesInvoiceDetailPage() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
@@ -170,10 +171,14 @@ export default function SalesInvoiceDetailPage() {
 
   const removeDraft = () => {
     if (!window.confirm(`حذف مسودة الفاتورة ${doc?.number ?? id} نهائيًا؟ لا يمكن التراجع.`)) return;
-    void run(
-      () => apiDelete(`/retail/invoices/${id}/?company=${companyId}`),
-      "تعذّر حذف المسودة",
-    );
+    // بعد الحذف نرجع للقائمة فورًا: البقاء على مسار المستند كان يعيد قراءته
+    // المحذوفة فيظهر «No SalesInvoice matches the given query» وبانر تحميل.
+    setBusy(true);
+    setActionError(null);
+    apiDelete(`/retail/invoices/${id}/?company=${companyId}`)
+      .then(() => navigate("/retail/invoices"))
+      .catch((err) => setActionError(err instanceof Error ? err.message : "تعذّر حذف المسودة"))
+      .finally(() => setBusy(false));
   };
 
   const actions = (

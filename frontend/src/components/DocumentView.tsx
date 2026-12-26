@@ -9,6 +9,35 @@ function isEmpty(value: ReactNode): boolean {
   return value === null || value === undefined || value === "" || value === "—";
 }
 
+/**
+ * 404 عام يعني «المستند مش موجود» لا «تعذّر تحميل البيانات»: المستند اتحذف
+ * والشاشة لسه على مساره، أو الرابط قديم. الرسالة الإنجليزية الخام
+ * (`No SalesInvoice matches the given query`) كانت تظهر كعطل مع بانر تحميل.
+ *
+ * 404 برسالة عربية صريحة (مثل «الفاتورة … تخص فرع …») تفضل خطأً معروضًا:
+ * فيها سبب يفهمه المستخدم.
+ */
+export function isMissingDocumentError(message?: string | null): boolean {
+  if (!message) return false;
+  const text = message.trim();
+  return (
+    text === "خطأ 404" ||
+    /^not found\.?$/i.test(text) ||
+    text.includes("matches the given query")
+  );
+}
+
+function MissingDocument({ message, backTo, backLabel }: { message: string; backTo: string; backLabel: string }) {
+  return (
+    <div className="doc-missing">
+      <p className="muted">{message}</p>
+      <Link className="btn btn-outline-secondary btn-sm" to={backTo}>
+        {backLabel}
+      </Link>
+    </div>
+  );
+}
+
 export function DocViewPage({
   title,
   subtitle,
@@ -49,10 +78,16 @@ export function DocViewPage({
       </div>
       {loading ? (
         <Loading />
+      ) : isMissingDocumentError(error) ? (
+        <MissingDocument
+          message="المستند مش موجود — يمكن أن يكون اتحذف أو الرابط قديم."
+          backTo={backTo}
+          backLabel={backLabel}
+        />
       ) : error ? (
         <ErrorBox message={error} />
       ) : missing ? (
-        <p className="muted">{missing}</p>
+        <MissingDocument message={missing} backTo={backTo} backLabel={backLabel} />
       ) : (
         children
       )}

@@ -3492,7 +3492,7 @@ export const hrApi = {
       ),
     // إلغاء الصرف: عكس حركة الخزينة وقيدها وإلغاء الأقساط غير المخصومة.
     cancelDisbursement: (id: number) =>
-      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/cancel_disbursement/`, {}),
+      apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/cancel-disbursement/`, {}),
     // تجميد الخصم من المرتب (الموظف يسددها خارج المرتب).
     freeze: (id: number, body: { reason?: string; frozen_at?: string }) =>
       apiPost<{ loan: EmployeeLoan }>(`/hr/employee-loans/${id}/freeze/`, body),
@@ -4434,7 +4434,7 @@ export const assetsApi = {
     ),
     // إلغاء اقتناء نقدي: عكس حركة الخزينة وقيدها ووسم الأصل ملغى.
     cancelAcquisition: (id: number) =>
-      apiPost<Asset>(`/assets/assets/${id}/cancel_acquisition/`, {}),
+      apiPost<Asset>(`/assets/assets/${id}/cancel-acquisition/`, {}),
     dispose: (
       id: number,
       body: {

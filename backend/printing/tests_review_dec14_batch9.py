@@ -3,7 +3,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
 
 from printing.documents import _qr_for_sales_invoice
 
@@ -27,7 +27,7 @@ class _Invoice:
         self.status = "POSTED"
 
 
-class QrFailureTests(SimpleTestCase):
+class QrFailureTests(TestCase):
     def test_qr_failure_is_loud_not_silently_empty(self):
         # اسم بائع أطول من حد TLV (255 بايت) كان يُبتلع فيُطبع المستند بلا رمز.
         with self.assertRaises(ValueError):

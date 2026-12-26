@@ -11,7 +11,7 @@
       backend/            خلفية مترجمة (erp-backend.exe + مكتباتها)
       frontend/dist/      الواجهة المبنية (index.html + assets)
       license/            license.json + تعليمات الترخيص
-      backups/            مجلد النسخ الاحتياطية (BACKUP_DIR)
+      backups/            مجلد قديم للتوافق — النسخ بتتحفظ خارجه (BACKUP_DIR أو %ProgramData%\Admrail\Backups)
       static/ media/ logs/  تُنشأ عند أول تشغيل
       Install-Admrail.cmd  المثبّت (دوسة واحدة، بلا أسئلة، بلا Python)
       install-admrail.ps1  منطقه: يكتب .env بمفاتيح عشوائية لهذا الجهاز
@@ -385,10 +385,16 @@ def write_readmes(out: Path, *, version: str, has_license: bool) -> None:
     shutil.copy2(TEMPLATES / "license" / "README-AR.txt", license_dir / "README-AR.txt")
     for name in ("static", "media", "backups", "logs"):
         (out / name).mkdir(exist_ok=True)
+    # النسخ ما بتتخزنش هنا: المجلد ده جوه مجلد البرنامج، ومجلد البرنامج
+    # بيتبدل عند التحديث أو يتشال عند إعادة التثبيت (قاعدة أحمد: النسخ
+    # خارجه «إجباري»). المجلد بيفضل موجود للتوافق ومعاه ورقة تقول الحقيقة.
     (out / "backups" / "README-AR.txt").write_text(
-        "هذا مجلد النسخ الاحتياطية (BACKUP_DIR). لا تحذف محتواه، وانقل نسخة منه دوريًا\n"
-        "إلى قرص خارجي أو إلى BACKUP_SECONDARY_ROOT. النسخ مشفّرة بمفتاح\n"
-        "BACKUP_ENCRYPTION_KEY في .env — بدونه لا تُستعاد أي نسخة.\n",
+        "مجلد النسخ الاحتياطية ما بقاش هنا: النسخ بتتحفظ خارج مجلد البرنامج\n"
+        "(%ProgramData%\\Admrail\\Backups افتراضيًا، أو المجلد اللي بتضبطه\n"
+        "BACKUP_DIR في .env) — عشان مجلد البرنامج بيتبدل عند التحديث أو يتشال\n"
+        "عند إعادة التثبيت، فالنسخ جواه تضيع معاه. مكان النسخ الفعلي ظاهر في\n"
+        "شاشة النسخ الاحتياطي. النسخ مشفّرة بمفتاح BACKUP_ENCRYPTION_KEY في\n"
+        ".env — بدونه لا تُستعاد أي نسخة.\n",
         encoding="utf-8",
     )
     version_text = (

@@ -241,7 +241,7 @@ export default function ReportsPage() {
                          { key: "c7", header: "الحالة", render: (r) => r.status === "ACTIVE" ? "نشط" : "مستبعد" },
                          {
                   key: "actions",
-                  header: "",
+                  header: "إجراءات",
                   render: (r) => (
                     <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(r.id)}
                     >
@@ -439,7 +439,7 @@ export default function ReportsPage() {
               },
                        {
                 key: "actions",
-                header: "إجراء",
+                header: "إجراءات",
                 render: (d) => (
                   <>
                   {d.reversal_journal || d.reversed_at ? (
@@ -510,7 +510,7 @@ export default function ReportsPage() {
                        { key: "c8", header: "الحالة", render: (r) => r.status === "REVERSED" ? "معكوس" : "مرحّل" },
                        {
                 key: "actions",
-                header: "",
+                header: "إجراءات",
                 render: (r) => (
                   <>
                   {canReverseReplacement && r.status !== "REVERSED" ? (

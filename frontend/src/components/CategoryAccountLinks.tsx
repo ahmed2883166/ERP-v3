@@ -461,6 +461,10 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
     }
   };
 
+  // عمود الحفظ يظهر فقط لما يبقى فيه صف متغيّر: عمود «إجراءات» فاضي في كل
+  // الصفوف كان بيترسم كصندوق أبيض فاضي على حافة الجدول (شكوى ٢٦/١٢).
+  const anyDirty = state.rows.some((row) => isDirty(state.drafts[row.id], assetRowDraft(row)));
+
   if (state.loading || accounts.loading) return <Loading />;
 
   return (
@@ -503,10 +507,10 @@ export function AssetCategoryAccounts({ companyId, canEdit }: { companyId: numbe
               />
             ),
           },
-          ...(canEdit
+          ...(canEdit && anyDirty
             ? [{
                 key: "actions",
-                header: "إجراء",
+                header: "إجراءات",
                 render: (row: AssetCategory) =>
                   isDirty(state.drafts[row.id], assetRowDraft(row)) ? (
                     <>

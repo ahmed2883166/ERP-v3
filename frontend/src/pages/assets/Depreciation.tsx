@@ -31,7 +31,7 @@ export default function DepreciationPage() {
     assets_posted: number;
     assets_skipped: number;
     total_amount: string;
-    posted: { asset: string; amount: string; journal: string | null }[];
+    posted: { asset: string; name: string; amount: string; journal: string | null }[];
     errors: { asset: string; error: string }[];
   } | null>(null);
   const [running, setRunning] = useState(false);
@@ -143,9 +143,10 @@ export default function DepreciationPage() {
           {result && result.posted.length > 0 && (
             <DataTable
               columns={[
-                { key: "c1", header: "الأصل", render: (p) => p.asset },
-                { key: "c2", header: "المبلغ", numeric: true, render: (p) => fmtMoney(p.amount) },
-                { key: "c3", header: "القيد", render: (p) => p.journal ?? "—" },
+                { key: "c1", header: "كود الأصل", render: (p) => p.asset },
+                { key: "c2", header: "اسم الأصل", text: true, render: (p) => p.name || "—" },
+                { key: "c3", header: "المبلغ", numeric: true, render: (p) => fmtMoney(p.amount) },
+                { key: "c4", header: "القيد", render: (p) => p.journal ?? "—" },
               ]}
               rows={result.posted}
               rowKey={(p) => p.asset}

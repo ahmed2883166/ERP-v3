@@ -213,7 +213,7 @@ export default function InsuranceClaimsPage() {
                        { key: "c9", header: "الحالة", render: (c) => c.status_label },
                        {
                 key: "actions",
-                header: "",
+                header: "إجراءات",
                 render: (c) => (
                   <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(c)}>
                     إجراءات

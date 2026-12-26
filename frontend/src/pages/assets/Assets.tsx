@@ -806,7 +806,7 @@ export default function RegisterPage() {
               { key: "c9", header: "الحالة", render: (a) => labelOfStatus(STATUS_LABELS, a.status) },
               {
                 key: "actions",
-                header: "",
+                header: "إجراءات",
                 // زرّان ظاهران كانا يخرجان الجدول عن الحاوية عند 1024؛ بقوا في «…»
                 render: (a) => (
                   <RowActions compact menuOnly>
@@ -1312,7 +1312,7 @@ export default function RegisterPage() {
                     },
                     {
                       key: "actions",
-                      header: "",
+                      header: "إجراءات",
                       render: (r) => (
                         <Button
                           variant="outline-secondary"
@@ -1456,7 +1456,7 @@ export default function RegisterPage() {
                     },
                              {
                       key: "actions",
-                      header: "",
+                      header: "إجراءات",
                       render: (r) => (
                         <>{r.status === "DRAFT" && canPost && (
                           <Button variant="primary" size="sm" type="button" onClick={() => {
@@ -1730,7 +1730,7 @@ export function AssetCountCard({ companyId, canCreate, canPost }: { companyId: n
             },
             {
               key: "actions",
-              header: "",
+              header: "إجراءات",
               render: (c) => (
                 <Button variant="outline-secondary" size="sm" type="button" onClick={() => setOpenId(openId === c.id ? null : c.id)}
                 >
@@ -1756,6 +1756,7 @@ export function AssetCountCard({ companyId, canCreate, canPost }: { companyId: n
                 ...(open.status === "DRAFT" && canPost
                   ? [{
                       key: "actions",
+                      header: "إجراءات",
                       render: (line: (typeof open.lines)[number]) => (
                         <Button variant="outline-secondary" size="sm" type="button" onClick={() => void mark(open.id, line.id, !line.found)}
                         >

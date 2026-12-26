@@ -1648,7 +1648,7 @@ def run_monthly_depreciation(company, year, month, user=None, branch=None):
                             defaults={"created_by": user},
                         )
                 if not items:
-                    skipped.append({"asset": locked.code, "reason": "لا قسط مستحق"})
+                    skipped.append({"asset": locked.code, "name": locked.name_ar, "reason": "لا قسط مستحق"})
                     continue
                 entry, amount = _post_depreciation(
                     locked,
@@ -1658,7 +1658,14 @@ def run_monthly_depreciation(company, year, month, user=None, branch=None):
                     user,
                     is_partial=False,
                 )
-                posted.append({"asset": locked.code, "amount": str(amount), "journal": entry.number if entry else None})
+                posted.append(
+                    {
+                        "asset": locked.code,
+                        "name": locked.name_ar,
+                        "amount": str(amount),
+                        "journal": entry.number if entry else None,
+                    }
+                )
                 total_amount += amount
         except ValueError as exc:
             errors.append({"asset": asset.code, "error": str(exc)})

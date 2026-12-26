@@ -64,6 +64,7 @@
 assert_system_backup_admin)، لأن العملية تتجاوز فرعه بكثير.
 """
 
+import datetime
 import hashlib
 import json
 import logging
@@ -582,16 +583,152 @@ def database_size_bytes():
 # ---------------------------------------------------------------------------
 
 
+# علامات حزمة العميل في جذر مجلد البرنامج — نفس علامات أدوات الحزم
+# والتحديث (build/package، tools/owner-toolkit/py/erp_upgrade.py).
+CLIENT_INSTALL_MARKERS = ("VERSION.txt", "client.json", "system/client.json")
+
+
+def client_install_root():
+    """جذر حزمة العميل — المجلد الذي يُنسخ/يُستبدل عند تحديث البرنامج.
+
+    None في شجرة تطوير: قاعدة «النسخ خارج مجلد البرنامج» تحمي تثبيت
+    العميل، حيث يُستبدل مجلد البرنامج كله عند التحديث أو يُعاد تثبيته
+    بعد تلف ويندوز — لا مجلد تطوير مؤقت. العلامة هي ما تستخدمه أدوات
+    الحزم والتحديث نفسها لتعرف أن المجلد حزمة عميل.
+    """
+    try:
+        base = Path(settings.BASE_DIR).resolve()
+    except OSError:
+        return None
+    if base.name.lower() != "backend":
+        return None
+    root = base.parent
+    for marker in CLIENT_INSTALL_MARKERS:
+        if (root / marker).is_file():
+            return root
+    return None
+
+
+def _path_inside(path, root):
+    """هل المسار داخل الجذر (أو هو نفسه)؟"""
+    try:
+        return Path(path).resolve().is_relative_to(Path(root).resolve())
+    except OSError:
+        return False
+
+
+def other_drive_letters(exclude=None):
+    """حروف أقراص أخرى على ويندوز (بلا درايف البرنامج) — فارغة على غيره.
+
+    `os.listdrives` موجود في ويندوز فقط (Python 3.12+)، فنقرأه بـgetattr
+    حتى يعمل نفس المسار على لينكس (تطوير/CI) بلا أقراص.
+    """
+    lister = getattr(os, "listdrives", None)
+    if lister is None:
+        return []
+    excluded = str(exclude or "").strip().upper().rstrip(":\\/")
+    try:
+        drives = lister()
+    except OSError:
+        return []
+    letters = []
+    for drive in drives:
+        letter = _windows_drive(str(drive))
+        if letter and letter != excluded:
+            letters.append(letter)
+    return letters
+
+
+def safe_default_backup_dir(root):
+    """مجلد نسخ افتراضي خارج مجلد البرنامج — ثابت بين كل التشغيلات.
+
+    ويندوز: %ProgramData%\\Admrail\\Backups — مجلد يكتب فيه المستخدم
+    العادي (بخلاف جذر C:) ولا يتحرك مع تحديث البرنامج. غيره: مجلد شقيق
+    لمجلد البرنامج. لا نختار «درايف آخر» تلقائيًا: قرص قابل للفصل يغيب
+    في التشغيل التالي فتصير كل نسخة في مكان جديد؛ التنبيه يقول للمالك
+    إن درايف آخر أفضل.
+    """
+    program_data = str(os.environ.get("ProgramData", "") or "").strip()
+    if _IS_WINDOWS and program_data:
+        return Path(program_data) / "Admrail" / "Backups"
+    root = Path(root)
+    return root.parent / f"{root.name}-Backups"
+
+
+def backup_dir_target():
+    """(مجلد النسخ الفعلي، ملاحظة الإعداد).
+
+    مجلد النسخ داخل مجلد البرنامج مرفوض بقاعدة أحمد («إجباري»): مجلد
+    البرنامج يُستبدل عند التحديث أو يُعاد تثبيته بعد تلف ويندوز، فالنسخ
+    داخله تضيع معه — وهي بالضبط الحالة اللي الباك أب موجود عشانها. في
+    حزمة عميل تُقرأ القيمة المرفوضة كأنها غير مضبوطة ويُستخدم الافتراضي
+    الآمن خارج البرنامج، والملاحظة تقول للمالك أين صارت النسخ وكيف يظبط
+    BACKUP_DIR بنفسه. لا رفض هنا: رفض النسخ كله أسوأ من نسخة في مكان
+    أفضل، والقاعدة نفسها محفوظة (لا شيء يُكتب داخل مجلد البرنامج).
+    """
+    configured = str(getattr(settings, "BACKUP_DIR", "") or "").strip()
+    base = Path(configured) if configured else (settings.BASE_DIR / "backups")
+    notice = {"configured": str(base), "effective": str(base), "moved": False, "message": ""}
+    root = client_install_root()
+    if root is None or not _path_inside(base, root):
+        return base, notice
+    effective = safe_default_backup_dir(root)
+    others = other_drive_letters(exclude=_windows_drive(str(root)))
+    drive_hint = (
+        f" وفيه درايف تاني على الجهاز ({'، '.join(sorted(others))}:) — الأفضل تحط مجلد النسخ عليه." if others else ""
+    )
+    notice.update(
+        {
+            "effective": str(effective),
+            "moved": True,
+            "message": (
+                f"مجلد النسخ «{base}» جوه مجلد البرنامج، ومجلد البرنامج بيتبدل عند التحديث "
+                f"أو يتشال عند إعادة التثبيت — فالنسخ كانت هتضيع معاه. النسخ بتتحفظ دلوقتي "
+                f"في «{effective}». ظبط BACKUP_DIR في .env على مجلد خارج مجلد البرنامج "
+                f"(والأفضل على درايف تاني) عشان كل الأدوات تستخدمه من غير تحويل — "
+                f"والنسخ القديمة اللي في «{base}» انقلها بيدك.{drive_hint}"
+            ),
+        }
+    )
+    return effective, notice
+
+
+def backup_dir_notice():
+    """ملاحظة إعداد مجلد النسخ كما هي — بلا إنشاء مجلد ولا كتابة."""
+    return backup_dir_target()[1]
+
+
+_BACKUP_DIR_NOTICE_LOGGED = False
+
+
+def _log_backup_dir_notice(notice):
+    """سطر واحد في اللوج لكل عملية: التحويل حدث، والملاحظة الكاملة في الشاشة."""
+    global _BACKUP_DIR_NOTICE_LOGGED
+    if _BACKUP_DIR_NOTICE_LOGGED:
+        return
+    _BACKUP_DIR_NOTICE_LOGGED = True
+    logger.warning(
+        "مجلد النسخ «%s» جوه مجلد البرنامج — النسخ بتتحفظ في «%s»",
+        notice["configured"],
+        notice["effective"],
+    )
+
+
 def backup_dir():
-    """مجلد النسخ التلقائية — من BACKUP_DIR أو backend/backups/.
+    """مجلد النسخ التلقائية — BACKUP_DIR، أو بديل آمن خارج مجلد البرنامج.
 
     المجلد يحمل نسخًا كاملة مشفرة ونسخ شركات: على POSIX يُضيَّق لمالكه
     فقط (0700) عند كل وصول، فلا يقرأ مستخدم آخر على نفس الجهاز أسماء
     النسخ وأحجامها ولا يزرع رابطًا رمزيًا بينها (بند حزمة ٥٢). الوجهة
     الثانية مجلد يختاره المدير على درايف آخر ولا تُمسّ صلاحياته هنا.
+
+    المجلد الفعلي هو ما يعيده ``backup_dir_target``: قيمة داخل مجلد
+    البرنامج في حزمة عميل لا تُستخدم (انظر الشرح هناك)، وكل المسارات
+    (النسخ والاستعادة والتجربة والتقليم والقائمة) تقرأ من هنا فلا تختلف.
     """
-    configured = getattr(settings, "BACKUP_DIR", "") or ""
-    base = Path(configured) if configured else (settings.BASE_DIR / "backups")
+    base, notice = backup_dir_target()
+    if notice["moved"]:
+        _log_backup_dir_notice(notice)
     base.mkdir(parents=True, exist_ok=True)
     _harden_private_path(base, 0o700)
     return base
@@ -780,12 +917,42 @@ def _windows_drive(path_str):
     return None
 
 
+def program_drive():
+    """حرف درايف البرنامج على ويندوز، أو None خارج ويندوز.
+
+    من BASE_DIR وحده: `backup_dir()` بيعمل المجلد، ودالة فحص مش المفروض
+    تكتب على القرص.
+    """
+    return _windows_drive(str(settings.BASE_DIR)) or _windows_drive(str(getattr(settings, "BACKUP_DIR", "") or ""))
+
+
+def secondary_drive_problem(path_str):
+    """رسالة رفض إن كانت الوجهة الثانية على درايف البرنامج وفيه درايف تاني.
+
+    قاعدة أحمد (١٣ ديسمبر): النسخة على درايف تاني **إجباري** لما الجهاز
+    فيه أكتر من درايف، وتحذير بس لما الجهاز كله درايف واحد. التحذير وحده
+    كان بيسمح بالوجهتين على نفس القرص، فالنسختين تضيعان مع بعض.
+    """
+    drive = _windows_drive(path_str)
+    primary_drive = program_drive()
+    if not drive or not primary_drive or drive != primary_drive:
+        return None
+    others = other_drive_letters(exclude=primary_drive)
+    if not others:
+        return None
+    return (
+        f"مجلد النسخة الثانية «{path_str}» على درايف البرنامج ({drive}:) وفيه درايف تاني على "
+        f"الجهاز ({'، '.join(sorted(others))}:) — اختار مجلدًا على درايف مختلف، "
+        "وإلا النسختان على نفس القرص وتضيعان مع بعض."
+    )
+
+
 def secondary_drive_warning(path_str):
     """تنبيه إن كانت الوجهة الثانية على نفس درايف البرنامج أو C:."""
     drive = _windows_drive(path_str)
     if not drive:
         return None
-    primary_drive = _windows_drive(str(backup_dir())) or _windows_drive(str(settings.BASE_DIR))
+    primary_drive = program_drive()
     if drive == "C" or (primary_drive and drive == primary_drive):
         return (
             f"تنبيه: الوجهة على الدرايف {drive}: وهو نفس درايف البرنامج/النظام — "
@@ -822,6 +989,9 @@ def validate_secondary_dir(path_str):
         raise BackupError(f"تعذّر تحليل مسار النسخة الثانية «{text}». ({exc.strerror or exc})")
     if not resolved.is_relative_to(root_path):
         raise BackupError(f"مجلد النسخة الثانية «{text}» خارج الجذر المسموح «{root}» — اختر مجلدًا داخله.")
+    problem = secondary_drive_problem(text)
+    if problem:
+        raise BackupError(problem)
     path = Path(text)
     try:
         path.mkdir(parents=True, exist_ok=True)
@@ -1402,6 +1572,122 @@ def _last_restore_trial():
     }
 
 
+RESTORE_TRIAL_MAX_AGE_DAYS = 30
+
+
+def restore_trial_state(now=None, *, last=None):
+    """حالة تجربة الاستعادة الدورية: هل النسخ بتفتح فعلًا؟
+
+    التجربة هي الدليل الوحيد إن النسخة بتستعاد. غيابها أو فشلها أو قدمها
+    مشكلة تُقال بالاسم — لا فراغ في الشاشة ولا صمت. `last` يُمرَّر في
+    الاختبارات (نفس شكل `_last_restore_trial`).
+    """
+    last = _last_restore_trial() if last is None else last
+    now = now or timezone.now()
+    if not last:
+        return {
+            "last_at": None,
+            "last_ok": None,
+            "file": "",
+            "age_days": None,
+            "due": True,
+            "message": (
+                "ما اتعملتش ولا تجربة استعادة — النسخ بتنجح من غير ما نتأكد إنها بتفتح. "
+                "شغّل restore_trial (أو مهمة «ERP-v3 Restore Trial» في المجدول)."
+            ),
+        }
+    age_days = None
+    try:
+        at = datetime.datetime.fromisoformat(str(last.get("at") or ""))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=datetime.timezone.utc)
+        age_days = max(0, int((now - at).total_seconds() // 86400))
+    except (TypeError, ValueError):
+        age_days = None
+    file_name = str(last.get("file") or "")
+    if not last.get("ok"):
+        return {
+            "last_at": last.get("at"),
+            "last_ok": False,
+            "file": file_name,
+            "age_days": age_days,
+            "due": True,
+            "message": (
+                f"آخر تجربة استعادة فشلت ({file_name or '—'}) — النسخة اللي عليها الدور مش مضمونة. "
+                "راجع سجل التدقيق وتأكد إن مفتاح النسخ موجود."
+            ),
+        }
+    if age_days is None or age_days >= RESTORE_TRIAL_MAX_AGE_DAYS:
+        age_text = f"من {age_days} يوم" if age_days is not None else "من مدة"
+        return {
+            "last_at": last.get("at"),
+            "last_ok": True,
+            "file": file_name,
+            "age_days": age_days,
+            "due": True,
+            "message": (
+                f"آخر تجربة استعادة ناجحة {age_text} ({file_name or '—'}) — "
+                f"التجربة المفروض تتكرر كل {RESTORE_TRIAL_MAX_AGE_DAYS} يوم على الأكثر."
+            ),
+        }
+    return {
+        "last_at": last.get("at"),
+        "last_ok": True,
+        "file": file_name,
+        "age_days": age_days,
+        "due": False,
+        "message": "",
+    }
+
+
+def backup_dir_alert():
+    """تنبيه إن كان مجلد النسخ جوه مجلد البرنامج واتنقل تلقائيًا — أو None."""
+    notice = backup_dir_notice()
+    if not notice["moved"]:
+        return None
+    return {
+        "kind": "backup_dir_inside_program",
+        "severity": "warning",
+        "title": "مجلد النسخ كان جوه مجلد البرنامج — اتنقل تلقائيًا",
+        "detail": notice["message"],
+        "link": "/backup",
+        "amount": None,
+    }
+
+
+def _has_successful_backup_runs():
+    """هل فيه نسخة ناجحة مسجّلة أصلًا؟ (بلا نسخ مفيش حاجة نتأكد منها)."""
+    from .models import BackupRun
+
+    try:
+        return BackupRun.objects.filter(status__in=(BackupRun.STATUS_OK, BackupRun.STATUS_PARTIAL)).exists()
+    except Exception:  # noqa: BLE001 — التنبيه لا يكسر قراءة اللوحة
+        logger.warning("تعذّر فحص سجل النسخ الناجحة لتجربة الاستعادة", exc_info=True)
+        return False
+
+
+def restore_trial_alert(now=None, *, last=None):
+    """تنبيه إن كانت تجربة الاستعادة مستحقة (فشلت/قدمت/ما اتعملتش مع نسخ شغالة).
+
+    «ما اتعملتش ولا مرة» تتنبّه بعد ما تبقى فيه نسخ ناجحة مسجّلة: تثبيت
+    جديد لسه ما خدش نسخة أصلًا مش مشكلة، لكن نسخ بتنجح شهور بلا تجربة
+    استعادة هي بالظبط اللي بنحمّي منه.
+    """
+    state = restore_trial_state(now, last=last)
+    if not state["due"]:
+        return None
+    if state["last_ok"] is None and not _has_successful_backup_runs():
+        return None
+    return {
+        "kind": "backup_restore_trial_missing",
+        "severity": "danger" if state["last_ok"] is False else "warning",
+        "title": "تجربة استعادة النسخة محتاجة تشغيل",
+        "detail": state["message"],
+        "link": "/backup",
+        "amount": None,
+    }
+
+
 def latest_backup_file():
     """أحدث ملف نسخة كاملة في مجلد النسخ (بلا روابط رمزية)، أو None."""
     candidates = [path for path in backup_dir().glob("erp-v3-*.dump") if path.is_file() and not path.is_symlink()]
@@ -1521,8 +1807,13 @@ def scheduler_status(company, now=None):
     secondary_failed = bool(last_run and last_run.status == BackupRun.STATUS_PARTIAL)
     # آخر تجربة استعادة دورية (بند ٥٦): نسخ تنجح شهورًا لا تثبت أن
     # الاستعادة تعمل؛ التجربة تُسجَّل في التدقيق وتظهر هنا بتاريخها
-    # ونتيجتها، وغيابها أصلًا معلومة يراها المدير لا فراغ صامت.
-    last_trial = _last_restore_trial()
+    # ونتيجتها، وغيابها أصلًا معلومة يراها المدير لا فراغ صامت. «مستحقة»
+    # تعني ما اتعملتش/فشلت/قدمت عن ٣٠ يوم — مش صمت.
+    trial = restore_trial_state(now)
+    # مجلد النسخ الفعلي: القيمة المضبوطة داخل مجلد البرنامج لا تُستخدم
+    # (قاعدة أحمد «إجباري») — الشاشة لازم تقول المجلد اللي النسخ بتتكتب
+    # فيه فعلًا، ومعه سبب التحويل لو حصل.
+    dir_notice = backup_dir_notice()
     return {
         "configured": bool(active),
         "active_schedules": len(active),
@@ -1531,9 +1822,16 @@ def scheduler_status(company, now=None):
         # نسخ عملها المالك بيده من الأداة ولم تُحذف (قراره): بالاسم
         # والحجم والعمر — الحذف من تاب قاعدة البيانات بضغطته.
         "manual_backups_not_pruned": report_manual_backups() if company else [],
-        "last_restore_trial_at": last_trial["at"] if last_trial else None,
-        "last_restore_trial_ok": last_trial["ok"] if last_trial else None,
-        "last_restore_trial_file": last_trial["file"] if last_trial else "",
+        "last_restore_trial_at": trial["last_at"],
+        "last_restore_trial_ok": trial["last_ok"],
+        "last_restore_trial_file": trial["file"],
+        "restore_trial_due": trial["due"],
+        "restore_trial_age_days": trial["age_days"],
+        "restore_trial_message": trial["message"],
+        "backup_dir": dir_notice["effective"],
+        "backup_dir_configured": dir_notice["configured"],
+        "backup_dir_moved": dir_notice["moved"],
+        "backup_dir_message": dir_notice["message"],
         "overdue": bool(overdue),
         "failed_schedules": len(failed),
         "last_run_at": last_run.started_at.isoformat() if last_run else None,

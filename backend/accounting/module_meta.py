@@ -29,5 +29,13 @@ MODULE_META = {
             "path": "/accounting/fiscal-years",
             "icon": "calendar",
         },
+        {
+            # لوحة واحدة تجمع كل ما هو معلّق قبل الإقفال (موانع المعاينة نفسها
+            # بعددها ومبلغها) — تفتح قبل شاشة الإقفال لا بدلًا منها.
+            "key": "pre-close",
+            "label_ar": "قبل ما تقفل السنة",
+            "path": "/accounting/pre-close",
+            "icon": "check",
+        },
     ],
 }

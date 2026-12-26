@@ -1570,6 +1570,9 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         # الإقفال وإعادة الفتح من صلاحية الإدارة (ترحيل محاسبي) — ليس
         # المدير المالي وحده، وليس المحاسب العادي بلا صلاحية ترحيل.
         "preview_close": ("accounting", "view"),
+        # لوحة «قبل ما تقفل السنة» تجمع موانع الشركة كلها ومبالغها، فنفس
+        # حارس المعاينة: عرض محاسبي + إدارة على مستوى الشركة.
+        "pre_close_board": ("accounting", "view"),
         "close": ("accounting", "post"),
         "reopen": ("accounting", "post"),
     }
@@ -1664,6 +1667,42 @@ class FiscalYearViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         )
         try:
             data = preview_close(
+                self.get_company(),
+                fy,
+                confirmed_no_payroll_months=confirm,
+                confirmed_leave_provision_unposted=_truthy(
+                    request.query_params.get("confirm_leave_provision_unposted")
+                ),
+                confirmed_logistics_waybills_open=_truthy(request.query_params.get("confirm_logistics_waybills_open")),
+                confirmed_logistics_insurance_draft=_truthy(
+                    request.query_params.get("confirm_logistics_insurance_draft")
+                ),
+                confirmed_bank_reconciliation_unreconciled=_truthy(
+                    request.query_params.get("confirm_bank_reconciliation_unreconciled")
+                ),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(data)
+
+    @action(detail=True, methods=["get"])
+    def pre_close_board(self, request, pk=None):
+        """لوحة «قبل ما تقفل السنة»: كل ما هو معلّق قبل الإقفال في مكان واحد.
+
+        لا فحص جديد هنا: الموانع هي موانع المعاينة نفسها (pre_close_check
+        ومانعا السنة الجارية/السنة الأقدم) والتنبيهات غير المانعة، مجمَّعة
+        بعددها ومبلغها ومسار شاشتها. نفس حارس المعاينة: الأرقام للشركة
+        كلها، فمحاسب فرع لا يقرؤها.
+        """
+        assert_company_wide_admin(self.request.user, self.get_company(), action="إقفال السنة المالية")
+        from accounting.pre_close_board import pre_close_board
+
+        fy = self.get_object()
+        confirm = request.query_params.getlist("confirm_no_payroll_months") or request.data.get(
+            "confirm_no_payroll_months"
+        )
+        try:
+            data = pre_close_board(
                 self.get_company(),
                 fy,
                 confirmed_no_payroll_months=confirm,

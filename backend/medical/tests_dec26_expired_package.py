@@ -66,7 +66,9 @@ class ExpiredPackageSettlementTests(MedicalBase):
         )
         self.assertEqual(settled.status, PatientPackage.Status.EXPIRED)
         self.assertEqual(gl(self.company, "2145"), Decimal("0.00"), "الالتزام يتصفّر بالتسوية")
-        self.assertEqual(gl(self.company, "4310"), Decimal("-10000.00"), "3,000 استهلاك + 7,000 اعتراف")
+        # سياسة M9: المتبقي إيراد مستقل على 4315، و4310 يبقى على الاستهلاك فقط.
+        self.assertEqual(gl(self.company, "4310"), Decimal("-3000.00"), "3,000 استهلاك فقط")
+        self.assertEqual(gl(self.company, "4315"), Decimal("-7000.00"), "7,000 اعتراف على 4315")
 
         with self.assertRaisesMessage(ValueError, "مسوّاة"):
             settle_expired_patient_package(

@@ -2420,6 +2420,33 @@ def _patient_deferred_account(company, chosen=None):
     return resolve_tree_account(company, PATIENT_DEFERRED_REVENUE_CODE, chosen, label="إيرادات مقدمة من المرضى: ")
 
 
+def medical_settings(company):
+    """إعدادات الموديول الطبي للشركة (تُنشأ بالافتراضي عند أول طلب)."""
+    from .models import MedicalSettings
+
+    row, _created = MedicalSettings.objects.get_or_create(company=company)
+    return row
+
+
+def _expired_package_revenue_account(company):
+    """حساب «إيرادات باقات منتهية» (4315) — ربط على إعدادات المحاسبة.
+
+    الاعتراف بمتبقي باقة انتهت صلاحيتها لا يُخلط بإيراد الخدمة العادي
+    (4310) حتى يظهر بندًا مستقلًا في قائمة الدخل. الربط يُنشأ تلقائيًا
+    ويبقى قابلًا للتغيير من ربط الحسابات المحاسبية.
+    """
+    from accounting.services import accounting_settings, get_or_create_account
+
+    settings_row = accounting_settings(company)
+    account = settings_row.expired_package_revenue_account
+    if account is not None:
+        return account
+    account = get_or_create_account(company, "4315")
+    settings_row.expired_package_revenue_account = account
+    settings_row.save(update_fields=["expired_package_revenue_account", "updated_at"])
+    return account
+
+
 def _package_revenue_account(company, package):
     """حساب إيراد الباقة: حساب التعريف إن وُجد، وإلا 4310."""
     account = package.revenue_account if package is not None and package.revenue_account_id else None
@@ -2720,7 +2747,10 @@ def settle_expired_patient_package(
     deferred = _patient_deferred_account(sale.company, sale.ledger_account)
     mode = (mode or "").strip().lower()
     if mode == "revenue":
-        revenue = _package_revenue_account(sale.company, sale.package)
+        # قرار المحاسبة: المتبقي عند الانتهاء إيراد مستقل على «إيرادات
+        # باقات منتهية» (4315)، لا إيراد الخدمة (4310) — يظهر بندًا منفصلًا
+        # في قائمة الدخل، وقابل للعكس بقيد عكسي لو قررت الشركة ردّه.
+        revenue = _expired_package_revenue_account(sale.company)
         lines = [
             {"account": deferred, "debit": remaining, "credit": Decimal("0")},
             {"account": revenue, "debit": Decimal("0"), "credit": remaining},
@@ -2762,6 +2792,44 @@ def settle_expired_patient_package(
         details={"mode": mode, "amount": str(remaining), "entry": entry.pk},
     )
     return sale
+
+
+def settle_expired_packages_by_policy(company, as_of=None):
+    """يطبّق سياسة انتهاء الباقة على كل باقة منتهية فعّالة بمتبقٍّ.
+
+    - `revenue` (الافتراضي): اعتراف بالمتبقي إيرادًا على 4315 وتصفير 2145.
+    - `none`: لا قيد — المتبقي يبقى التزامًا حتى قرار يدوي.
+    - الرد النقدي ليس سياسة: لا يخرج مال بلا قرار مستخدم صريح.
+
+    إعادة التشغيل آمنة: الباقة تصير EXPIRED فلا تُلتقط مرة ثانية.
+    """
+    from .models import MedicalSettings
+
+    row = medical_settings(company)
+    if row.package_expiry_policy != MedicalSettings.PackageExpiryPolicy.REVENUE:
+        return []
+    day = as_of or clock_today()
+    if isinstance(day, str):
+        day = datetime.date.fromisoformat(day)
+    settled = []
+    candidates = PatientPackage.objects.filter(
+        company=company,
+        status=PatientPackage.Status.ACTIVE,
+        expires_on__lt=day,
+    ).order_by("id")
+    for sale in candidates:
+        remaining = (Decimal(sale.price) - sale.consumed_value).quantize(Decimal("0.01"))
+        if remaining <= 0:
+            continue
+        settled.append(
+            settle_expired_patient_package(
+                sale.pk,
+                company=company,
+                mode="revenue",
+                settlement_date=day,
+            )
+        )
+    return settled
 
 
 @transaction.atomic

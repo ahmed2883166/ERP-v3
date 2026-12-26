@@ -30,6 +30,7 @@ from .models import (
     VisitInvoice,
     VisitInvoiceLine,
     VisitPayment,
+    MedicalSettings,
 )
 from .scoping import scope_patients
 from .services import (
@@ -1168,3 +1169,12 @@ class DoctorUpdateSerializer(_CompanyScopedFieldsMixin, serializers.ModelSeriali
             "phone",
             "email",
         ]
+
+
+class MedicalSettingsSerializer(serializers.ModelSerializer):
+    """إعدادات الموديول الطبي: سياسة انتهاء الباقة على مستوى الشركة."""
+
+    class Meta:
+        model = MedicalSettings
+        fields = ("package_expiry_policy", "updated_at")
+        read_only_fields = ("updated_at",)

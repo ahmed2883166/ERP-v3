@@ -428,6 +428,9 @@ DEFAULT_CHART = [
     # ذمم شركات التأمين حتى لا يختلط رصيد الشيكات برصيد المطالبات.
     ("1125", "أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
     ("4310", "إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
+    # بند الباقة المنتهية: الاعتراف بمتبقي باقة انتهت صلاحيتها إيرادًا يُعرض
+    # في حساب مستقل حتى يُقرأ منفصلًا في قائمة الدخل ولا يختلط بإيراد الخدمة.
+    ("4315", "إيرادات باقات منتهية", ChartOfAccount.Kind.REVENUE),
     # بند ٥١: مخصص مطالبات التأمين المشكوك في تحصيلها. التزام تقديري
     # يقابل 1120 في الميزانية، فالمطالبة المرفوضة نهائيًا تُخصم منه بقيد
     # صريح بدل شطب صامت يخفي الخسارة. ومصروف تكوينه في 6490 — آخر شريط
@@ -705,6 +708,7 @@ _KNOWN_ACCOUNTS = {
     "1120": ("مدينون متنوعون (مطالبات)", ChartOfAccount.Kind.ASSET),
     "1125": ("أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
+    "4315": ("إيرادات باقات منتهية", ChartOfAccount.Kind.REVENUE),
     "4230": ("إيرادات فوائد التقسيط", ChartOfAccount.Kind.REVENUE),
     "3200": ("أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
     "3210": ("احتياطي إعادة تقييم", ChartOfAccount.Kind.EQUITY),
@@ -764,6 +768,7 @@ ACCOUNT_SETTING_LABELS = {
     "unbilled_revenue_account": "الإيراد غير المفوتر",
     "unbilled_receivable_account": "الذمم غير المفوترة",
     "transport_cost_account": "تكلفة النقل",
+    "expired_package_revenue_account": "إيرادات الباقات المنتهية",
     "owner_payable_account": "مستحق صاحب العربية",
     "owner_wht_account": "خصم منبع أصحاب العربيات",
     "owner_insurance_account": "تأمين أصحاب العربيات المحتجَز",

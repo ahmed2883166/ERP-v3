@@ -23,6 +23,7 @@ MODULE_META = {
             "label_ar": "أعمار ذمم المرضى والتأمين",
             "path": "/reports/medical-receivables-aging",
             "activity": "medical",
+            "module": "medical",
             "icon": "clock",
         },
         {
@@ -30,6 +31,7 @@ MODULE_META = {
             "label_ar": "المبيعات حسب المنتج",
             "path": "/reports/sales-by-product",
             "activity": "retail",
+            "module": "retail",
             "icon": "box",
         },
         {
@@ -37,6 +39,7 @@ MODULE_META = {
             "label_ar": "المبيعات حسب العميل",
             "path": "/reports/sales-by-customer",
             "activity": "retail",
+            "module": "retail",
             "icon": "user",
         },
         {
@@ -44,6 +47,7 @@ MODULE_META = {
             "label_ar": "المبيعات حسب الفترة",
             "path": "/reports/sales-by-period",
             "activity": "retail",
+            "module": "retail",
             "icon": "calendar",
         },
         {
@@ -51,6 +55,7 @@ MODULE_META = {
             "label_ar": "تقرير المخزون",
             "path": "/reports/stock",
             "activity": "retail",
+            "module": "retail",
             "icon": "warehouse",
         },
         {
@@ -58,6 +63,7 @@ MODULE_META = {
             "label_ar": "دفتر حركة المخزون",
             "path": "/reports/stock-ledger",
             "activity": "retail",
+            "module": "retail",
             "icon": "warehouse",
         },
         {
@@ -65,6 +71,7 @@ MODULE_META = {
             "label_ar": "المخزون الراكد",
             "path": "/reports/dead-stock",
             "activity": "retail",
+            "module": "retail",
             "icon": "warehouse",
         },
         {
@@ -72,6 +79,7 @@ MODULE_META = {
             "label_ar": "دوران المخزون",
             "path": "/reports/inventory-turnover",
             "activity": "retail",
+            "module": "retail",
             "icon": "gauge",
         },
         {
@@ -79,6 +87,7 @@ MODULE_META = {
             "label_ar": "مطابقة المخزون والتشغيلات",
             "path": "/reports/batch-reconciliation",
             "activity": "retail",
+            "module": "retail",
             "icon": "warehouse",
         },
         # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية.
@@ -136,6 +145,7 @@ MODULE_META = {
             "label_ar": "كشف حساب مريض",
             "path": "/reports/patient-statement",
             "activity": "medical",
+            "module": "medical",
             "icon": "user",
         },
         {
@@ -157,6 +167,7 @@ MODULE_META = {
             "label_ar": "التزامات مقاولي الباطن",
             "path": "/reports/subcontractor-payables",
             "activity": "contracting",
+            "module": "contracting",
             "icon": "layers",
         },
         {
@@ -164,6 +175,7 @@ MODULE_META = {
             "label_ar": "ربحية المشاريع",
             "path": "/reports/project-profitability",
             "activity": "contracting",
+            "module": "contracting",
             "icon": "chart",
         },
         {
@@ -171,6 +183,7 @@ MODULE_META = {
             "label_ar": "كشف حساب مقاول باطن",
             "path": "/reports/subcontractor-statement",
             "activity": "contracting",
+            "module": "contracting",
             "icon": "book",
         },
         {
@@ -178,6 +191,7 @@ MODULE_META = {
             "label_ar": "ربحية العقود الخدمية",
             "path": "/reports/service-contract-profitability",
             "activity": "services",
+            "module": "services",
             "icon": "chart",
         },
         {
@@ -185,6 +199,7 @@ MODULE_META = {
             "label_ar": "ربحية أصحاب العربيات",
             "path": "/reports/owner-profitability",
             "activity": "logistics",
+            "module": "logistics",
             "icon": "chart",
         },
         {
@@ -192,6 +207,7 @@ MODULE_META = {
             "label_ar": "انحراف أسعار الشراء",
             "path": "/reports/purchase-price-variance",
             "activity": "retail",
+            "module": "retail",
             "icon": "percent",
         },
         {
@@ -199,6 +215,7 @@ MODULE_META = {
             "label_ar": "أكبر الموردين إنفاقًا",
             "path": "/reports/top-suppliers",
             "activity": "retail",
+            "module": "retail",
             "icon": "layers",
         },
         # الحزمة (ب): تحليلات المشتريات.
@@ -207,6 +224,7 @@ MODULE_META = {
             "label_ar": "تحليلات المشتريات",
             "path": "/reports/purchase-analytics",
             "activity": "retail",
+            "module": "retail",
             "icon": "chart",
         },
     ],

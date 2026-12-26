@@ -6,7 +6,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.api_guards import assert_company_activity
+from core.api_guards import assert_company_activity, assert_screen_module_active
 from core.permissions import company_from_request, report_branch_from_request
 
 # ملاحظة: ModulePermission كلاس افتراضي في REST_FRAMEWORK — يكفي تعريف
@@ -59,7 +59,15 @@ class _ReportView(APIView):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        assert_company_activity(company_from_request(request), getattr(self, "required_activity", None))
+        company = company_from_request(request)
+        assert_company_activity(company, getattr(self, "required_activity", None))
+        # شاشة تقرير لموديولها: تعطيل الموديول يرفض تقريره (403) لا يعرضه
+        # بالبيانات. الموديول من نشاط الشاشة أو من بند قائمتها — تعريف واحد.
+        assert_screen_module_active(
+            company,
+            request.path,
+            module_code=getattr(self, "required_activity", None),
+        )
 
     def _respond(self, request, key, payload):
         """التقرير كما تعرضه الشاشة، أو ملف تصديره إن طُلب ?export=xlsx|csv.

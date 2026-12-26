@@ -96,3 +96,47 @@ def visible_menus_for_company(company, menus, activities=None):
             continue
         visible.append(menu)
     return visible
+
+
+# خريطة «مسار شاشة ← الموديول المالك» — تُبنى من بيانات القوائم نفسها.
+#
+# بند القائمة يحمل ``"module": "<code>"`` حين تخص الشاشة موديولًا غير
+# الموديول الذي يعرض البند (تقرير النقل داخل موديول «التقارير» النواة،
+# مثلًا). التعريف الواحد يكفي لشيئين: إخفاء البند من القوائم، ورفض
+# واجهته على السيرفر — فلا يُكرَّر الشرط في كل view.
+_SCREEN_MODULE_MAP = None
+
+
+def normalize_screen_path(path):
+    """مسار الشاشة بصيغة القوائم: بلا ``/api`` وبلا شرطة أخيرة."""
+    path = (path or "").split("?", 1)[0].rstrip("/")
+    if path.startswith("/api/"):
+        path = path[len("/api") :]
+    return path
+
+
+def _screen_module_map():
+    global _SCREEN_MODULE_MAP
+    if _SCREEN_MODULE_MAP is None:
+        from modules.registry import REGISTRY
+
+        mapping = {}
+        for module in REGISTRY:
+            for menu in module.get("menus") or []:
+                menu = menu or {}
+                code = menu.get("module")
+                path = menu.get("path")
+                if code and path:
+                    mapping[normalize_screen_path(path)] = code
+        _SCREEN_MODULE_MAP = mapping
+    return _SCREEN_MODULE_MAP
+
+
+def screen_module_for_path(path):
+    """كود الموديول المالك لشاشة من مسارها، أو None لشاشة النواة."""
+    return _screen_module_map().get(normalize_screen_path(path))
+
+
+def menu_owning_module(menu):
+    """الموديول المالك لبند قائمة (أو None لبند الموديول نفسه)."""
+    return (menu or {}).get("module")

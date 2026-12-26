@@ -592,7 +592,9 @@ class ApAgingView(_ReportView):
         as_of = _parse_date(request.query_params.get("as_of"), clock_today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
-        payload = services.ap_aging(company, as_of, branch=self._branch(request))
+        # include_zero فلتر على الخادم: الصفوف الصفرية تُبنى هنا لا في المتصفح.
+        include_zero = str(request.query_params.get("include_zero", "")).lower() in ("1", "true", "yes")
+        payload = services.ap_aging(company, as_of, branch=self._branch(request), include_zero=include_zero)
         return self._respond(request, "ap-aging", payload)
 
 

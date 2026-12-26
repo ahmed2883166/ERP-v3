@@ -4425,6 +4425,8 @@ export const assetsApi = {
       body: {
         supplier: number;
         amount: number;
+        // نسبة الضريبة المئوية: المبلغ أعلاه إجمالي الفاتورة شاملها.
+        tax_rate?: number | null;
         invoice_date?: string;
         invoice_number?: string;
       },

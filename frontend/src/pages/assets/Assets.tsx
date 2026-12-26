@@ -127,7 +127,20 @@ export default function RegisterPage() {
   const [acqTreasury, setAcqTreasury] = useState("");
   const [acqSupplier, setAcqSupplier] = useState("");
   const [acqAmount, setAcqAmount] = useState("");
+  const [acqTaxRate, setAcqTaxRate] = useState("");
   const [acqInvoiceDate, setAcqInvoiceDate] = useState(today());
+  // معاينة فصل الضريبة قبل الترحيل: الشاشة ترسل الإجمالي ونسبته، والخادم
+  // يفصل الصافي (تكلفة الأصل) والضريبة (مدين 2100). العرض هنا للتحقق
+  // البصري فقط — لا يُرسل رقم محسوب هنا، بل الإجمالي والنسبة كما هما.
+  const acqTaxRateNumber = Number(acqTaxRate);
+  const acqAmountNumber = Number(acqAmount);
+  const acqTaxSplit =
+    acqTaxRateNumber > 0 && acqAmountNumber > 0
+      ? (() => {
+          const net = Math.round((acqAmountNumber / (1 + acqTaxRateNumber / 100)) * 100) / 100;
+          return { net: net.toFixed(2), tax: (acqAmountNumber - net).toFixed(2) };
+        })()
+      : null;
 
   // انخفاض قيمة / إعادة تقييم / إنتاج
   const [impairAmount, setImpairAmount] = useState("");
@@ -958,19 +971,37 @@ export default function RegisterPage() {
                 </select>
               </label>
               <label>
-                مبلغ الفاتورة
+                إجمالي الفاتورة (شامل الضريبة)
                 <input type="number" min="0" step="0.01" value={acqAmount} onChange={(e) => setAcqAmount(e.target.value)} />
+              </label>
+              <label>
+                نسبة الضريبة %
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  placeholder="0 — بلا ضريبة"
+                  value={acqTaxRate}
+                  onChange={(e) => setAcqTaxRate(e.target.value)}
+                />
               </label>
               <label>
                 تاريخ الفاتورة
                 <DateInput value={acqInvoiceDate} onChange={setAcqInvoiceDate} />
               </label>
+              {acqTaxSplit && (
+                <p className="muted small" style={{ gridColumn: "1 / -1", margin: 0 }}>
+                  الصافي {fmtMoney(acqTaxSplit.net)} — الضريبة {fmtMoney(acqTaxSplit.tax)} (مدين 2100)
+                </p>
+              )}
               <Button variant="primary" type="button" disabled={!acqSupplier || !acqAmount} onClick={() =>
                   runAction(
                     () =>
                       assetsApi.assets.acquireInvoice(selected.id, {
                         supplier: Number(acqSupplier),
                         amount: Number(acqAmount),
+                        tax_rate: acqTaxRate === "" ? null : Number(acqTaxRate),
                         invoice_date: acqInvoiceDate,
                       }),
                     "تم ترحيل فاتورة المورّد: مدين الأصول الثابتة / دائن الموردين.",

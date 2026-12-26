@@ -2150,6 +2150,8 @@ class BonusRunSerializer(ValidatedModelSerializer):
             "value",
             "status",
             "payroll_cycle",
+            "target_period_start",
+            "target_period_end",
             "created_by",
             "approved_by",
             "approved_at",
@@ -2178,6 +2180,16 @@ class BonusRunSerializer(ValidatedModelSerializer):
                     raise serializers.ValidationError({"employees": "كل الموظفين يجب أن يتبعوا نفس الشركة."})
         if self.instance and self.instance.status != "draft":
             raise serializers.ValidationError("دورة المكافآت لا تُعدَّل بعد اعتمادها.")
+        # الفترة المستهدفة بطرفيها معًا: القيد في قاعدة البيانات يرفض الطرف
+        # الواحد بـIntegrityError (خطأ 500)، فالرفض هنا 400 برسالة واضحة.
+        start = attrs.get("target_period_start", getattr(self.instance, "target_period_start", None))
+        end = attrs.get("target_period_end", getattr(self.instance, "target_period_end", None))
+        if (start is None) != (end is None):
+            raise serializers.ValidationError(
+                {"target_period_start": "الفترة المستهدفة تُحدَّد بطرفيها معًا (بداية ونهاية)."}
+            )
+        if start is not None and end is not None and end < start:
+            raise serializers.ValidationError({"target_period_end": "نهاية الفترة المستهدفة قبل بدايتها."})
         return attrs
 
 

@@ -994,10 +994,16 @@ def _customer_invoice_carrying_remaining(
     # معالجة مستقلة، فيُبقى السلوك السابق (الإيصال غير المخصص كاملًا فقط)
     # حتى لا يُخصم المتبقي من القيمة الدفترية مرتين.
     fx_customer = any(inv.currency_id for inv in posted)
+    # نصيب الإيصال الذي صار دفعة مقدمة 2140 ليس رصيدًا دائنًا في 1100:
+    # خصمه هنا أيضًا حتى يتفق `customer_outstanding` مع تقرير الأعمار
+    # (قرار ٢٦ ديسمبر: الشاشتان تعرضان ما يقوله الدفتر — 1100 صفر).
+    advance_by_receipt = _advance_amounts_by_receipt(
+        company, [receipt.pk for receipt in pool_qs], as_of_date=as_of_date, branch=branch
+    )
     for receipt in pool_qs:
         receipt_total = receipt.amount
         refund = refunds.get((customer.pk, receipt.pk), Decimal("0"))
-        cash = max(Decimal("0"), receipt_total - refund)
+        cash = max(Decimal("0"), receipt_total - refund - advance_by_receipt.get(receipt.pk, Decimal("0")))
         settled, _allocated, _refund = cash_left_by_receipt.get(receipt.pk, (Decimal("0"), Decimal("0"), refund))
         remainder = cash - min(settled, cash)
         if fx_customer:

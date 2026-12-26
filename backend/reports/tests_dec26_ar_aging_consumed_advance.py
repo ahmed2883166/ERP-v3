@@ -115,6 +115,11 @@ class ArAgingConsumedAdvanceTests(TestCase):
             Decimal("40000.00"),
             "المقدمة غير المستهلكة تظهر في رصيد 2140 الدفتري",
         )
+        row = self._row(payload)
+        self.assertIsNotNone(row, "عميل له مقدمة يبقى ظاهرًا في الأعمار")
+        self.assertEqual(Decimal(row["advance_2140"]), Decimal("40000.00"), "عمود مقدم 2140 لكل عميل")
+        self.assertEqual(Decimal(row["total"]), Decimal("0.00"), "المقدمة لا تُحسب ذمة")
+        self.assertEqual(Decimal(payload["advance_2140_total"]), Decimal("40000.00"))
 
     def test_receipt_settled_by_invoice_stays_clean(self):
         self._receipt("60000")

@@ -2164,6 +2164,25 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         if invoices
         else {}
     )
+    # مقدمات 2140 القائمة لكل عميل (غير المستهلكة): عمود مستقل لا يخصم من
+    # الذمم — المقدمة التزام لا ذمة، لكن العميل يجب أن يظل ظاهرًا برصيده.
+    from retail.models import CustomerAdvance
+
+    advance_2140 = {}
+    advance_queryset = CustomerAdvance.objects.filter(company=company, advance_date__lte=as_of_date).exclude(
+        status=CustomerAdvance.Status.REVERSED
+    )
+    if branch is not None:
+        advance_queryset = advance_queryset.filter(branch=branch)
+    for cust_id, gross, tax, recognized, allocated, refunded in advance_queryset.values_list(
+        "customer_id", "amount", "tax_amount", "recognized_amount", "allocated_amount", "refunded_amount"
+    ):
+        # الصافي بعد الضريبة: الضريبة استحقت يوم القبض وخرجت من 2140.
+        remaining = (gross or Decimal("0")) - (tax or Decimal("0"))
+        remaining -= (recognized or Decimal("0")) + (allocated or Decimal("0")) + (refunded or Decimal("0"))
+        if remaining > 0:
+            advance_2140[cust_id] = advance_2140.get(cust_id, Decimal("0")) + remaining
+
     per_customer_advances = {}
     for inv in invoices:
         excess = excess_map.get(inv.id, {}).get("excess_amount", Decimal("0"))
@@ -2205,6 +2224,21 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         if leftover > 0:
             per_customer_advances[cust_id] = per_customer_advances.get(cust_id, Decimal("0")) + leftover
     advances_total = sum(per_customer_advances.values(), Decimal("0"))
+    for cust_id in advance_2140:
+        if cust_id not in per_customer:
+            cust = customers_by_id.get(cust_id) or Customer.objects.filter(company=company, pk=cust_id).first()
+            if cust is not None:
+                customers_by_id[cust_id] = cust
+            per_customer[cust_id] = {
+                "customer_id": cust_id,
+                "customer_name": cust.name if cust else "",
+                "current": Decimal("0"),
+                "1_30": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+            }
     for cust_id in per_customer_advances:
         if cust_id not in per_customer:
             cust = customers_by_id.get(cust_id) or Customer.objects.filter(company=company, pk=cust_id).first()
@@ -2253,6 +2287,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
             "over_90": _money(c["over_90"]),
             "total": _money(c["total"]),
             "advances": _money(per_customer_advances.get(c["customer_id"], Decimal("0"))),
+            "advance_2140": _money(advance_2140.get(c["customer_id"], Decimal("0"))),
             "net_total": _money(c["total"] - per_customer_advances.get(c["customer_id"], Decimal("0"))),
             "overdue": _money(per_customer_overdue.get(c["customer_id"], Decimal("0"))),
         }
@@ -2272,6 +2307,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
         "total": _money(total),
         "advances": _money(advances_total),
         "ledger_advance_balance_2140": _money(ledger_advances),
+        "advance_2140_total": _money(sum(advance_2140.values(), Decimal("0"))),
         "net_total": _money(total - advances_total),
         "overdue": _money(overdue_total),
         "customers": customers,

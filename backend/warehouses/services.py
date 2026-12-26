@@ -615,6 +615,8 @@ def post_warehouse_transfer(
             to_warehouse=transfer.to_warehouse,
             source_type="warehouse_transfer",
             source_id=transfer.number,
+            # تاريخ حركة التحويل = تاريخ مستنده (بند ٢، ٢٦ ديسمبر).
+            movement_date=transfer.transfer_date,
             created_by=created_by,
             batch=batch_arg,
             to_batch=dest_batch,

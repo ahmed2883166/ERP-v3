@@ -1546,6 +1546,35 @@ def _cheque_settled(invoice, kind):
     return _money(total)
 
 
+def _invoice_base_rate(invoice) -> Decimal:
+    """سعر تحويل مبالغ الفاتورة إلى العملة الأساسية (١ للفاتورة المحلية)."""
+    if not invoice.currency_id or invoice.currency_id == invoice.company.currency_id:
+        return Decimal("1")
+    rate = Decimal(str(invoice.exchange_rate or 0))
+    return rate if rate > 0 else Decimal("1")
+
+
+def _advance_settled_in_invoice_currency(invoice) -> Decimal:
+    """إجمالي تخصيصات السلف على الفاتورة بوحدة عملة الفاتورة.
+
+    الفاتورة الأجنبية: `settled_fc` هو المسدد بعملة الفاتورة، و`amount`
+    بالأساسي. الخلط بين الوحدتين كان يخصم 7,500 جنيه من مستحق 150 دولار،
+    فيطلع المستحق سالبًا بعد تخصيص كامل.
+    """
+    total = Decimal("0")
+    foreign = invoice.currency_id and invoice.currency_id != invoice.company.currency_id
+    rate = _invoice_base_rate(invoice)
+    for row in invoice.advance_allocations.filter(reversed=False):
+        if foreign:
+            settled_fc = row.settled_fc
+            if settled_fc is None:
+                settled_fc = (Decimal(str(row.amount or 0)) / rate).quantize(CENT, rounding=ROUND_HALF_UP)
+            total += Decimal(str(settled_fc))
+        else:
+            total += Decimal(str(row.amount or 0))
+    return total
+
+
 def patient_outstanding(invoice: VisitInvoice) -> Decimal:
     """متبقي حصة المريض = الحصة − التحصيلات النقدية − شيكات المريض − تخصيصات السلف.
 
@@ -1557,9 +1586,9 @@ def patient_outstanding(invoice: VisitInvoice) -> Decimal:
         kind=VisitPayment.Kind.PATIENT,
         status=VisitPayment.Status.POSTED,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    allocated = invoice.advance_allocations.filter(reversed=False).aggregate(total=Sum("amount"))["total"] or Decimal(
-        "0"
-    )
+    # تخصيصات السلف بوحدة عملة الفاتورة: الأجنبية بـ settled_fc لا بالمبلغ
+    # الأساسي (وإلا خُصم جنيه من دولار).
+    allocated = _advance_settled_in_invoice_currency(invoice)
     return _money(invoice.patient_share - paid - allocated - _cheque_settled(invoice, VisitPayment.Kind.PATIENT))
 
 
@@ -2765,37 +2794,95 @@ def create_patient_advance(
     return advance
 
 
+def _patient_advance_allocation_fx(company, invoice, amount):
+    """المبلغ الأجنبي والقيمة الدفترية لتخصيص سلفة على فاتورة زيارة أجنبية.
+
+    السلفة بالجنيه والذمة بعملة الفاتورة، فيُقيَّد الأجنبي = المبلغ ÷ سعر
+    الفاتورة، وسعر القيد يُضبط على المبلغ ÷ الأجنبي ليبقى الأساسي = الأجنبي
+    × السعر بمليم التقريب.
+
+    فواتير الزيارة لا تدخل إعادة التقييم في currency (لا VisitInvoice هناك)،
+    فالقيمة الدفترية للجزء المسدد = أصله بالأساسي، وفرق الصرف المحقق صفر
+    اليوم — لكنه محسوب صريحًا، فأي إعادة تقييم تُضاف لفواتير الزيارة لاحقًا
+    تُظهر الفرق هنا بدل أن يعلق في 2145.
+    """
+    if not invoice.currency_id or invoice.currency_id == company.currency_id:
+        return None
+    rate = Decimal(str(invoice.exchange_rate or 0))
+    if rate <= 0:
+        return None
+    fc = (Decimal(str(amount)) / rate).quantize(CENT, rounding=ROUND_HALF_UP)
+    if fc <= 0:
+        return None
+    settled_base = (fc * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+    carrying_settled = settled_base
+    realized = (Decimal(str(amount)) - carrying_settled).quantize(CENT, rounding=ROUND_HALF_UP)
+    return {
+        "fc_settled": fc,
+        "rate": (Decimal(str(amount)) / fc).quantize(Decimal("0.000001")),
+        "settled_original_base": settled_base,
+        "carrying_settled": carrying_settled,
+        "realized_signed": realized,
+    }
+
+
 def _post_patient_advance_allocation(
-    advance, invoice, amount, *, allocation_date, notes="", created_by=None, origin="AUTO"
+    advance, invoice, amount, *, allocation_date, notes="", created_by=None, origin="AUTO", fx=None
 ):
     """قيد التخصيص: مدين 2145 / دائن 1100 — يسدّد ذمة الفاتورة بلا إيراد.
 
-    بند ٤٧ (عملة الفاتورة): السلفة تُقبض بالعملة الأساسية، وذمة الفاتورة
-    الأجنبية مسجَّلة بعملتها بسعر يوم الفاتورة. الخلط بينهما بلا حساب فرق
-    صرف يترك 1100 أو 2145 بفرق، فالتخصيص على فاتورة بعملة أجنبية مرفوض
-    صراحةً بدل قيد خاطئ — تُحصَّل الفاتورة الأجنبية من الخزينة (المسار
-    الذي يحسب فرق الصرف على 4710/5710).
+    بند ٤٧ (عملة الفاتورة): السلفة تُقبض بالعملة الأساسية وذمة الفاتورة
+    الأجنبية مسجَّلة بعملتها بسعر يوم الفاتورة. القيد الأجنبي يحمل المبلغ
+    بالأجنبي (مدين 2145 / دائن 1100) فيُقفل نصيب الذمة الأجنبية، وأي فرق
+    بين النقد والقيمة الدفترية يُرحَّل في قيد مستقل بالعملة الأساسية على
+    4710/5710 — لا يبقى فرق معلّقًا في 2145.
     """
-    if _money(getattr(invoice, "exchange_rate", None) or Decimal("1")) != Decimal("1.00"):
-        raise ValueError(
-            "فاتورة بعملة أجنبية: لا تُخصم عليها سلفة بالعملة الأساسية — حصّلها من الخزينة "
-            "(يحسب فرق الصرف) أو سجّل السلفة بعملة الفاتورة."
-        )
+    if fx is None:
+        fx = _patient_advance_allocation_fx(advance.company, invoice, amount)
     deferred = _patient_deferred_account(advance.company, advance.ledger_account)
     receivable = get_or_create_account(advance.company, "1100")
-    entry = post_journal(
-        company=advance.company,
-        entry_date=allocation_date,
-        description=f"تخصيص سلفة {advance.number} على فاتورة زيارة {invoice.number or invoice.pk}",
-        lines=[
-            {"account": deferred, "debit": amount, "credit": Decimal("0")},
-            {"account": receivable, "debit": Decimal("0"), "credit": amount},
-        ],
-        source_type="patient_advance_allocation",
-        source_id=str(advance.pk),
-        created_by=created_by,
-        branch=invoice.branch,
-    )
+    if fx is not None:
+        entry = post_journal(
+            company=advance.company,
+            entry_date=allocation_date,
+            description=f"تخصيص سلفة {advance.number} على فاتورة زيارة {invoice.number or invoice.pk}",
+            lines=[
+                {
+                    "account": deferred,
+                    "debit": amount,
+                    "credit": Decimal("0"),
+                    "debit_fc": fx["fc_settled"],
+                    "credit_fc": Decimal("0"),
+                },
+                {
+                    "account": receivable,
+                    "debit": Decimal("0"),
+                    "credit": amount,
+                    "debit_fc": Decimal("0"),
+                    "credit_fc": fx["fc_settled"],
+                },
+            ],
+            source_type="patient_advance_allocation",
+            source_id=str(advance.pk),
+            created_by=created_by,
+            branch=invoice.branch,
+            currency=invoice.currency,
+            exchange_rate=fx["rate"],
+        )
+    else:
+        entry = post_journal(
+            company=advance.company,
+            entry_date=allocation_date,
+            description=f"تخصيص سلفة {advance.number} على فاتورة زيارة {invoice.number or invoice.pk}",
+            lines=[
+                {"account": deferred, "debit": amount, "credit": Decimal("0")},
+                {"account": receivable, "debit": Decimal("0"), "credit": amount},
+            ],
+            source_type="patient_advance_allocation",
+            source_id=str(advance.pk),
+            created_by=created_by,
+            branch=invoice.branch,
+        )
     allocation = PatientAdvanceAllocation.objects.create(
         advance=advance,
         invoice=invoice,
@@ -2803,9 +2890,49 @@ def _post_patient_advance_allocation(
         allocation_date=allocation_date,
         origin=origin,
         journal_entry=entry,
+        settled_fc=fx["fc_settled"] if fx else None,
+        settled_base=(fx.get("settled_original_base") or amount) if fx else None,
+        carrying_settled=(fx.get("carrying_settled") or amount) if fx else None,
         notes=notes,
         created_by=created_by,
     )
+    # فرق الصرف المحقق: النقد (السلفة) مقابل القيمة الدفترية للجزء المسدد.
+    # قيد الأجنبي يلزمه توازن بالأجنبي، والفرق بالأساسي وحده، فيُرحّل في
+    # قيد مستقل بالعملة الأساسية على 4710/5710 — كما في إيصال العميل.
+    if fx is not None and fx.get("realized_signed"):
+        realized = Decimal(str(fx["realized_signed"]))
+        if realized != 0:
+            realized_lines = (
+                [
+                    {
+                        "account": get_or_create_account(advance.company, "5710"),
+                        "debit": -realized,
+                        "credit": Decimal("0"),
+                    },
+                    {"account": receivable, "debit": Decimal("0"), "credit": -realized},
+                ]
+                if realized < 0
+                else [
+                    {"account": receivable, "debit": realized, "credit": Decimal("0")},
+                    {
+                        "account": get_or_create_account(advance.company, "4710"),
+                        "debit": Decimal("0"),
+                        "credit": realized,
+                    },
+                ]
+            )
+            post_journal(
+                company=advance.company,
+                entry_date=allocation_date,
+                description=(
+                    f"فرق عملة محقق — تخصيص سلفة {advance.number} على فاتورة زيارة {invoice.number or invoice.pk}"
+                ),
+                lines=realized_lines,
+                source_type="patient_advance_allocation_fx",
+                source_id=str(allocation.pk),
+                created_by=created_by,
+                branch=invoice.branch,
+            )
     advance.allocated_amount = _money(Decimal(advance.allocated_amount) + amount)
     advance.status = _patient_advance_status(advance)
     advance.save(update_fields=("allocated_amount", "status"))
@@ -2842,7 +2969,10 @@ def allocate_patient_advance(
         raise ValueError("السلفة لمريض آخر — لا تُخصم من فاتورة غيره.")
     if invoice.status != VisitInvoice.Status.POSTED:
         raise ValueError("لا يُخصَّص سلفة على فاتورة غير مرحّلة.")
-    outstanding = patient_outstanding(invoice)
+    # المقارنة بالأساسي دائمًا: السلفة بالجنيه، ومستحق الفاتورة الأجنبية
+    # بعملة الفاتورة — مقارنة الرقمين مباشرة ترفض تخصيصًا صحيحًا.
+    rate = _invoice_base_rate(invoice)
+    outstanding = _money(patient_outstanding(invoice) * rate)
     if outstanding <= 0:
         raise ValueError("لا مستحق على الفاتورة — لا شيء يُخصَّص.")
     remaining = advance.remaining_amount
@@ -2868,6 +2998,7 @@ def allocate_patient_advance(
         notes=notes,
         created_by=created_by,
         origin=PatientAdvanceAllocation.Origin.MANUAL,
+        fx=_patient_advance_allocation_fx(advance.company, invoice, amount),
     )
 
 
@@ -2880,12 +3011,10 @@ def consume_patient_advances_on_invoice(invoice, user=None):
     """
     if invoice.status != VisitInvoice.Status.POSTED:
         return []
-    # فاتورة بعملة أجنبية: لا تخصيص تلقائي من سلفة أساسية (انظر قيد
-    # التخصيص) — التحصيل من الخزينة هو المسار الذي يحسب فرق الصرف.
-    if _money(getattr(invoice, "exchange_rate", None) or Decimal("1")) != Decimal("1.00"):
-        return []
     allocations = []
-    outstanding = patient_outstanding(invoice)
+    # بالأساسي: السلفة بالجنيه ومستحق الفاتورة الأجنبية بعملة الفاتورة.
+    rate = _invoice_base_rate(invoice)
+    outstanding = _money(patient_outstanding(invoice) * rate)
     if outstanding <= 0:
         return allocations
     advances = (
@@ -2932,11 +3061,23 @@ def reverse_patient_advance_allocation(
         raise ValueError("التخصيص معكوس بالفعل.")
     advance = PatientAdvance.objects.select_for_update().get(pk=allocation.advance_id)
     if allocation.journal_entry_id:
-        reverse_journal(
+        reversal = reverse_journal(
             allocation.journal_entry,
             created_by=created_by,
             entry_date=entry_date or max(clock_today(), allocation.journal_entry.entry_date),
         )
+        # قيد فرق الصرف المرتبط بالتخصيص يُعكس معه: بدونه يبقى الفرق
+        # المحقق قائمًا بعد إلغاء التخصيص، ويظهر في 4710/5710 بلا مستند.
+        from accounting.models import JournalEntry
+
+        for extra in JournalEntry.objects.filter(
+            company_id=advance.company_id,
+            source_type="patient_advance_allocation_fx",
+            source_id=str(allocation.pk),
+            status=JournalEntry.Status.POSTED,
+            reversal_of__isnull=True,
+        ).order_by("pk"):
+            reverse_journal(extra, created_by=created_by, entry_date=reversal.entry_date)
     allocation.reversed = True
     allocation.save(update_fields=("reversed",))
     advance.allocated_amount = _money(Decimal(advance.allocated_amount) - Decimal(allocation.amount))

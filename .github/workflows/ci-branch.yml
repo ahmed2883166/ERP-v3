@@ -14,6 +14,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      shards:
+        description: "عدد شظايا الباك إند عند التشغيل اليدوي: 5 لمجموعة موديولات، 16 لرأس كامل"
+        required: false
+        default: "16"
 
 # مجموعة لكل فرع + إلغاء مقفول على المفتوح: **رن واحد لكل فرع في أي لحظة**.
 #

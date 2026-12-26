@@ -226,6 +226,15 @@ def backup_dirs():
         configured = str(getattr(settings, setting, "") or "").strip()
         if configured:
             dirs.add(Path(configured))
+    # المجلد اللي النسخ بتتكتب فيه فعلًا: في حزمة عميل قد يختلف عن
+    # BACKUP_DIR (قيمة داخل مجلد البرنامج بتستبدل بافتراضي آمن)، والمفتاح
+    # لازم يبقى بره المكان اللي النسخ فيه — لا بره قيمة ما بتُستخدمش.
+    try:
+        from . import services
+
+        dirs.add(services.backup_dir())
+    except Exception:  # noqa: BLE001 — فحص المفتاح لا يسقط بسبب مكان النسخ
+        pass
     resolved = set()
     for directory in dirs:
         try:

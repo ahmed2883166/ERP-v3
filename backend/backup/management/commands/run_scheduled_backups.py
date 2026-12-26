@@ -16,7 +16,13 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from backup.models import BackupRun, BackupSchedule
-from backup.services import run_scheduled_backups_batch, scheduler_status, sweep_backup_orphans
+from backup.services import (
+    backup_dir_notice,
+    restore_trial_state,
+    run_scheduled_backups_batch,
+    scheduler_status,
+    sweep_backup_orphans,
+)
 
 
 class Command(BaseCommand):
@@ -46,6 +52,16 @@ class Command(BaseCommand):
                 problems.append(f"{company}: جدول متأخر — المجدول الخارجي (Task Scheduler/cron) لا يعمل غالبًا.")
             if st["failed_schedules"]:
                 problems.append(f"{company}: آخر نسخة فاشلة — {st['last_error']}")
+        # ملاحظتان على مستوى السيرفر مش مشكلة توقف النسخ: مكان النسخ
+        # اتنقل تلقائيًا بره مجلد البرنامج (لازم المالك يظبط BACKUP_DIR)،
+        # وتجربة الاستعادة مستحقة. تظهران في نفس الفحص اللي المالك
+        # بيشغّله بعد التثبيت، وما تخلّيش الفحص أحمر ونسخ شغالة.
+        notice = backup_dir_notice()
+        if notice["moved"]:
+            self.stdout.write(self.style.WARNING(f"مجلد النسخ: {notice['message']}"))
+        trial = restore_trial_state()
+        if trial["due"]:
+            self.stdout.write(self.style.WARNING(f"تجربة الاستعادة: {trial['message']}"))
         if problems:
             raise CommandError("فحص المجدول فشل:\n" + "\n".join(problems))
         self.stdout.write(self.style.SUCCESS("إعداد المجدول سليم."))

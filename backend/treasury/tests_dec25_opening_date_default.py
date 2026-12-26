@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from accounting.models import JournalEntry
 from accounting.services import get_account
-from core.models import FiscalYear
+from core.services import create_fiscal_year
 from core.tests_branch_scoping import make_company
 from django.test import TestCase
 from treasury.models import TreasuryAccount
@@ -22,13 +22,10 @@ class OpeningDateDefaultTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.company, _branch, _user = make_company()
-        # سنة أقدم من سنة الإنشاء: الرصيد يخص بدايتها.
-        FiscalYear.objects.create(
-            company=cls.company,
-            name="2025",
-            start_date=datetime.date(2025, 1, 1),
-            end_date=datetime.date(2025, 12, 31),
-        )
+        # سنة أقدم من سنة الإنشاء: الرصيد يخص بدايتها. تُنشأ بالخدمة التي
+        # تبني فتراتها الشهرية، وإلا فلا فترة مفتوحة تغطي ١ يناير فيرفض
+        # الترحيل — وهو رفض صحيح (الفترة لازم تكون مفتوحة).
+        create_fiscal_year(cls.company, 2025)
 
     def test_default_is_the_oldest_fiscal_year_start(self):
         self.assertEqual(default_opening_entry_date(self.company), datetime.date(2025, 1, 1))

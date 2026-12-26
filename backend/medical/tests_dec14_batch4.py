@@ -121,7 +121,7 @@ class ClosedAppointmentEditTests(MedicalBase):
         other = self._make_patient()
         resp = self.client.patch(
             f"/api/medical/appointments/{appt['id']}/",
-            {"patient": other["id"], "doctor": self.doctor2.pk, "appointment_date": "2026-12-09T11:00:00Z"},
+            {"patient": other["id"], "doctor": self.doctor2.pk, "appointment_date": f"{self.today}T11:00:00Z"},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
@@ -132,16 +132,14 @@ class ClosedAppointmentEditTests(MedicalBase):
     def test_cancelled_appointment_cannot_be_rescheduled(self):
         appt = self._make_appointment()
         self._close(appt["id"], "cancel")
+        before = Appointment.objects.get(pk=appt["id"]).appointment_date
         resp = self.client.patch(
             f"/api/medical/appointments/{appt['id']}/",
-            {"appointment_date": "2026-12-10T09:00:00Z"},
+            {"appointment_date": f"{self.today}T09:00:00Z"},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertNotEqual(
-            Appointment.objects.get(pk=appt["id"]).appointment_date.isoformat(),
-            "2026-12-10T09:00:00+00:00",
-        )
+        self.assertEqual(Appointment.objects.get(pk=appt["id"]).appointment_date, before)
 
     def test_notes_still_editable_after_completion(self):
         appt = self._make_appointment()

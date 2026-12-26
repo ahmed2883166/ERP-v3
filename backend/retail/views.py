@@ -1055,6 +1055,23 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             details={"total": str(invoice.total)},
         )
 
+    def destroy(self, request, *args, **kwargs):
+        """حذف المسودة: يرجع تحذيرًا إن بقي حجز أمر بيع لم يُحرَّر."""
+        instance = self.get_object()
+        self.perform_destroy(instance)
+        warning = getattr(instance, "order_reservation_warning", None)
+        if warning:
+            return Response({"order_reservation_warning": warning})
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def _invoice_action_response(self, invoice):
+        """رد إجراء على الفاتورة، مع تحذير الحجز إن لم يُحرَّر."""
+        data = self.get_serializer(invoice).data
+        warning = getattr(invoice, "order_reservation_warning", None)
+        if warning:
+            data["order_reservation_warning"] = warning
+        return Response(data)
+
     def perform_destroy(self, instance):
         # حذف المسودة يحرّر حجز كميات أمر البيع؛ غير المسودة تُرفض.
         try:
@@ -1127,7 +1144,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(self.get_serializer(invoice).data)
+        return self._invoice_action_response(invoice)
 
     @action(detail=True, methods=["post"], url_path="return-to-draft")
     def return_to_draft(self, request, pk=None):
@@ -1214,7 +1231,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(self.get_serializer(invoice).data)
+        return self._invoice_action_response(invoice)
 
     @action(detail=True, methods=["post"], url_path="reverse-with-returns")
     def reverse_with_returns(self, request, pk=None):
@@ -1245,7 +1262,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(self.get_serializer(invoice).data)
+        return self._invoice_action_response(invoice)
 
     @action(detail=True, methods=["get"])
     def receipt(self, request, pk=None):

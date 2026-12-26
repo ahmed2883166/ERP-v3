@@ -15,6 +15,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from partners.services import create_customer_with_opening
+from audit.services import log_action
 from retail.models import Product, SalesInvoice, SalesInvoiceLine, SalesOrder, SalesOrderLine
 from retail.services import convert_order_to_invoice
 from retail.tests import make_company
@@ -107,6 +108,18 @@ class OrderLineLinkTests(TestCase):
             tax_rate=Decimal("0"),
         )
         self.assertIsNone(invoice.lines.get().sales_order_line_id)
+        # فاتورة تحويل حقيقية تحمل حدث إنشاء بمصدر الأمر في سجل التدقيق؛ هو
+        # الدليل الذي يفرّقها عن فاتورة رأسها مربوط بالأمر وسطورها يدوية
+        # (تلك لا تثبت أنها استهلكت حجزًا، فلا يجوز تحرير حجزها).
+        log_action(
+            user=self.user,
+            company=self.company,
+            branch=self.branch,
+            action="create",
+            resource_type="sales_invoice",
+            object_id=invoice.pk,
+            details={"source": "sales_order", "order": self.order.number},
+        )
         resp = self.client.delete(f"/api/retail/invoices/{invoice.pk}/?company={self.company.pk}")
         self.assertIn(resp.status_code, (200, 204), resp.content)
         self.assertEqual(self._invoiced(self.line_a), Decimal("0"))

@@ -36,6 +36,7 @@ import {
   DataTable,
   ErrorBox,
   Loading,
+  Notice,
   PageHeader,
   PaymentStatusBadge,
   useLoad, CreateLink } from "../components/ui";
@@ -154,6 +155,8 @@ export default function InvoicesPage() {
   // تظهر تحت الفاتورة مباشرة وتشتت عن بنود البيع.
   const [showAdjustments, setShowAdjustments] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
+  // تحذير من الخادم: تم الإجراء لكن حجز أمر البيع لم يُحرَّر (مصدر الكمية غير مثبت).
+  const [reservationWarning, setReservationWarning] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   // اختصارات الكيبورد: النموذج نفسه هو جذر التركيز، والمساعدة نافذة فوقه.
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -883,8 +886,12 @@ export default function InvoicesPage() {
     if (!window.confirm(`حذف مسودة الفاتورة ${label} نهائيًا؟ لا يمكن التراجع.`)) return;
     setDeletingId(inv.id);
     setFormError(null);
+    setReservationWarning(null);
     try {
-      await apiDelete(`/retail/invoices/${inv.id}/?company=${companyId}`);
+      const result = await apiDelete<{ order_reservation_warning?: string } | undefined>(
+        `/retail/invoices/${inv.id}/?company=${companyId}`,
+      );
+      setReservationWarning(result?.order_reservation_warning ?? null);
       await refresh();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حذف المسودة");
@@ -934,8 +941,13 @@ export default function InvoicesPage() {
     if (!ok) return;
     setBusyId(inv.id);
     setRowError(null);
+    setReservationWarning(null);
     try {
-      await apiPost(`/retail/invoices/${inv.id}/reverse/`, { reason: reason.trim() });
+      const result = await apiPost<{ order_reservation_warning?: string }>(
+        `/retail/invoices/${inv.id}/reverse/`,
+        { reason: reason.trim() },
+      );
+      setReservationWarning(result?.order_reservation_warning ?? null);
       await refresh();
     } catch (err) {
       setRowError(err instanceof Error ? err.message : "تعذّر عكس الفاتورة");
@@ -981,8 +993,12 @@ export default function InvoicesPage() {
     if (!ok) return;
     setBusyId(inv.id);
     setRowError(null);
+    setReservationWarning(null);
     try {
-      await apiPostNoBody(`/retail/invoices/${inv.id}/reverse-with-returns/`);
+      const result = await apiPostNoBody<{ order_reservation_warning?: string }>(
+        `/retail/invoices/${inv.id}/reverse-with-returns/`,
+      );
+      setReservationWarning(result?.order_reservation_warning ?? null);
       await refresh();
     } catch (err) {
       setRowError(
@@ -1915,6 +1931,7 @@ export default function InvoicesPage() {
               disabled={pendingOnly}
             />
           </div>
+          {reservationWarning && <Notice>{reservationWarning}</Notice>}
           {invoices.loading ? (
               <Loading />
             ) : invoices.error ? (

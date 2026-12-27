@@ -1433,9 +1433,12 @@ today={today}
               {
                 key: "actions",
                 header: "إجراءات",
-                width: "3.5rem",
+                // قاعدة أحمد (٢٧ ديسمبر): عمود الإجراءات بعرض أزراره فقط،
+                // وأعمدة البيانات هى التى تتوزع على عرض الجدول.
+                width: "1%",
                 render: (c) => (
                   <>
+  {/* v2: الطباعة والمرفقات تظهر في القائمة فقط (شاشة واسعة) — منقولة كما هي. */}
   <div className="row-actions-desktop-only row-actions-desktop-only--menu">
     <PrintDocumentButton docType="cheque" id={c.id} />{" "}
     <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
@@ -1443,6 +1446,8 @@ today={today}
       {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
     </Button>{" "}
   </div>
+  {/* العمود بعرض الأزرار فقط: max-content يمنع التفاف الأزرار وتطويل الصف. */}
+  <div style={{ minWidth: "max-content" }}>
   <RowActions
     compact
     primary={
@@ -1613,6 +1618,7 @@ today={today}
     </>
   )}
   </RowActions>
+                  </div>
                   </>
                 ),
               },

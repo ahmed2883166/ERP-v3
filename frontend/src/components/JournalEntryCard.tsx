@@ -62,7 +62,9 @@ export function JournalEntryCard({
     return apiGet<Journal[]>(`/accounting/journals/?${params}`);
   }, [entryId, sourceTypes, sourceId, companyId, hasTarget]);
 
-  const rows = entries.data ?? [];
+  // الخادم يرجّع قائمة قيود؛ أي شكل آخر (كائن خطأ، صفحة، رد غير متوقع) كان
+  // يكسر الشاشة عند `.map` — يُقرأ كـ«لا يوجد قيد» بدل ما يوقع المستند كله.
+  const rows = Array.isArray(entries.data) ? entries.data : [];
 
   return (
     <Card

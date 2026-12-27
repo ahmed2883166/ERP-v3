@@ -147,6 +147,9 @@ const GeneralLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ de
 const PartnerStatementPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnerStatementPage })));
 const PartnersMovementsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnersMovementsPage })));
 const PayrollTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PayrollTaxPage })));
+const EmployeeEarningsPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.EmployeeEarningsPage })),
+);
 const RatiosPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.RatiosPage })));
 const SalesTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SalesTaxPage })));
 const SocialInsurancePage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SocialInsurancePage })));
@@ -1296,6 +1299,7 @@ export default function App() {
                   <Route path="/reports/working-capital" element={<WorkingCapitalPage />} />
                   <Route path="/reports/period-comparison" element={<PeriodComparisonPage />} />
                   <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
+                  <Route path="/reports/employee-earnings" element={<EmployeeEarningsPage />} />
                   <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
                   <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
                   <Route path="/reports/general-ledger" element={<GeneralLedgerPage />} />

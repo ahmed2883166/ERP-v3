@@ -63,6 +63,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/working-capital",
   "/reports/period-comparison",
   "/reports/payroll-tax",
+  "/reports/employee-earnings",
   "/reports/social-insurance",
   "/reports/sales-tax",
   "/reports/general-ledger",
@@ -427,7 +428,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     // من المرتبات نفسها، لا من ضريبة المبيعات.
     test: (m) =>
       m.module === "hr" ||
-      ["/reports/social-insurance", "/reports/payroll-tax"].includes(m.path),
+      ["/reports/social-insurance", "/reports/payroll-tax", "/reports/employee-earnings"].includes(m.path),
     children: [
       {
         key: "hr-people",
@@ -508,6 +509,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/hr/settlements",
             "/reports/social-insurance",
             "/reports/payroll-tax",
+            "/reports/employee-earnings",
           ].includes(m.path),
       },
       {
@@ -524,7 +526,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         label: "أخرى",
         test: (m) =>
           m.module === "hr" ||
-          ["/reports/social-insurance", "/reports/payroll-tax"].includes(m.path),
+          ["/reports/social-insurance", "/reports/payroll-tax", "/reports/employee-earnings"].includes(m.path),
       },
     ],
   },

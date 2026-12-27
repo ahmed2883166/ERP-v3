@@ -13253,3 +13253,118 @@ def owner_profitability_report(company, date_from, date_to, branch=None) -> dict
         "read_only": True,
         "generated_at": timezone.localtime().isoformat(),
     }
+
+
+def employee_earnings(company, date_from, date_to, branch=None, employee=None) -> dict:
+    """بيان استحقاقات الموظفين: صف لكل موظف (أساسي · بدلات وحوافز · إجمالي).
+
+    الفترة حرة، والأرقام من الدورات **الكاملة** التي تقع فترتها داخل المدى،
+    لأن المرتب شهري: لا تقسيم لجزء شهر. لو المدى داخل شهر واحد تُقرأ دورات
+    ذلك الشهر كاملة ويُعلن ذلك في ``basis`` حتى لا يُقرأ الرقم كأنه لفترة
+    جزئية. الأرقام من نفس لقطات كشف المرتب (``basic_salary_snapshot`` وسطور
+    ``earning`` و``earnings_total``) فتطابق القسيمة بالقرش.
+    """
+    from hr.models import PayrollCycle
+
+    def _month_bounds(value):
+        start = value.replace(day=1)
+        return start, datetime.date(start.year, start.month, calendar.monthrange(start.year, start.month)[1])
+
+    cycles = PayrollCycle.objects.filter(
+        company=company,
+        status__in=POSTED_CYCLE_STATUSES,
+        period_start__gte=date_from,
+        period_end__lte=date_to,
+    )
+    basis = "cycles"
+    if not cycles.exists():
+        month_start, month_end = _month_bounds(date_from)
+        if date_to <= month_end:
+            cycles = PayrollCycle.objects.filter(
+                company=company,
+                status__in=POSTED_CYCLE_STATUSES,
+                period_start__gte=month_start,
+                period_end__lte=month_end,
+            )
+            basis = "whole_month"
+    if not cycles.exists():
+        # مدى يقطع شهرين (١٥ يناير ← ٢٠ فبراير) كان يرجع صفرًا بلا سبب مفهوم:
+        # الدورة لا تقع كاملة داخل المدى. هنا تُقرأ الدورات التي **تتقاطع**
+        # معه، والأساس يُعلن صريحًا فلا يُقرأ الرقم كأنه لفترة جزئية.
+        cycles = PayrollCycle.objects.filter(
+            company=company,
+            status__in=POSTED_CYCLE_STATUSES,
+            period_start__lte=date_to,
+            period_end__gte=date_from,
+        )
+        if cycles.exists():
+            basis = "intersecting"
+
+    rows = {}
+    for cycle in cycles.order_by("period_start", "pk"):
+        results = cycle.results.select_related("employee").prefetch_related("lines")
+        results = _payroll_results_in_branch(results, branch)
+        if employee is not None:
+            results = results.filter(employee=employee)
+        for result in results:
+            key = result.employee_id
+            row = rows.setdefault(
+                key,
+                {
+                    "employee_id": key,
+                    "employee_code": result.employee.code,
+                    "employee_name": result.employee.full_name_ar,
+                    "basic": Decimal("0"),
+                    "allowances": Decimal("0"),
+                    "total": Decimal("0"),
+                    "items": {},
+                },
+            )
+            row["basic"] += result.basic_salary_snapshot or Decimal("0")
+            row["total"] += result.earnings_total or Decimal("0")
+            # «بدلات وحوافز» = الإجمالي − الأساسي، فيضبط العمودان مع الإجمالي
+            # دائمًا. التفصيل يعرض بنود الاستحقاق الحقيقية فقط: سطور العرض،
+            # وحصة صاحب العمل، وتسوية الضريبة (خصم/ردّ) ليست بدلًا.
+            for line in result.lines.all():
+                if line.display_only or line.kind_snapshot != "earning":
+                    continue
+                if line.code_snapshot in ("BASIC", "EMPLOYER_SHARE_DISPLAY", "EMPLOYER_SHARE_OFFSET"):
+                    continue
+                if line.code_snapshot.startswith("TAX-SETTLE"):
+                    continue
+                bucket = row["items"].setdefault(line.name_snapshot, Decimal("0"))
+                row["items"][line.name_snapshot] = bucket + (line.amount or Decimal("0"))
+
+    payload_rows = []
+    totals = {"basic": Decimal("0"), "allowances": Decimal("0"), "total": Decimal("0")}
+    for row in sorted(rows.values(), key=lambda item: item["employee_code"]):
+        row["allowances"] = row["total"] - row["basic"]
+        for key in ("basic", "allowances", "total"):
+            totals[key] += row[key]
+        payload_rows.append(
+            {
+                "employee_id": row["employee_id"],
+                "employee_code": row["employee_code"],
+                "employee_name": row["employee_name"],
+                "basic": _money(row["basic"]),
+                "allowances": _money(row["allowances"]),
+                "total": _money(row["total"]),
+                "items": [{"name": name, "amount": _money(amount)} for name, amount in sorted(row["items"].items())],
+            }
+        )
+    return {
+        "company": company.pk,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "basis": basis,
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "cycle_ids": list(cycles.values_list("pk", flat=True)),
+        "rows": payload_rows,
+        "totals": {
+            "basic": _money(totals["basic"]),
+            "allowances": _money(totals["allowances"]),
+            "total": _money(totals["total"]),
+            "employee_count": len(payload_rows),
+        },
+    }

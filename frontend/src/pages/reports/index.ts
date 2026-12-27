@@ -4,6 +4,7 @@ export { CashFlowPage } from "./CashFlow";
 export { CashFlowIndirectPage } from "./CashFlowIndirect";
 // صفحات التقارير الضريبية حسب البلد.
 export { PayrollTaxPage } from "./PayrollTax";
+export { EmployeeEarningsPage } from "./EmployeeEarnings";
 export { SocialInsurancePage } from "./SocialInsurance";
 export { SalesTaxPage } from "./SalesTax";
 // دفتر الأستاذ العام + المساعد + المصروف التحليلي.

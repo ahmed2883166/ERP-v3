@@ -158,6 +158,13 @@ MODULE_META = {
             "icon": "receipt",
         },
         {
+            "key": "employee-earnings",
+            "label_ar": "بيان استحقاقات الموظفين",
+            "description_ar": "الأساسي والبدلات وإجمالي استحقاق كل موظف عن فترة",
+            "path": "/reports/employee-earnings",
+            "icon": "users",
+        },
+        {
             "key": "social-insurance",
             "label_ar": "تقرير التأمينات",
             "description_ar": "حركة استقطاعات التأمينات وسدادها",

@@ -1286,7 +1286,9 @@ today={today}
               {
                 key: "actions",
                 header: "إجراءات",
-                width: "3.5rem",
+                // ٣ أزرار ظاهرة في الصف (تعديل · تحصيل/صرف · إلغاء) — ٣.٥rem
+                // كانت تكفي زر «…» وحده، فالأزرار كانت بتتقص.
+                width: "11rem",
                 render: (c) => (
                   <>
   <div className="row-actions-desktop-only row-actions-desktop-only--menu">
@@ -1298,7 +1300,6 @@ today={today}
   </div>
   <RowActions
     compact
-    menuOnly
     mobileActions={
       <>
         <PrintDocumentButton docType="cheque" id={c.id} />

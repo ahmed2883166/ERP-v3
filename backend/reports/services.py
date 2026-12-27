@@ -119,6 +119,7 @@ ASSET_CODES = {
     "1100",
     "1120",
     "1125",  # أوراق قبض — شيكات تحت التحصيل (بند ٣٦)
+    "1130",  # شيكات برسم التحصيل (مودع للتحصيل) — أصل بين الإيداع والتحصيل
     "1140",  # ضريبة خصم منبع مدينة
     "1150",
     "1155",  # عجز عهدة محمَّل على الموظف (حساب مستقل عن سلف الموظفين)
@@ -172,6 +173,7 @@ CURRENT_ASSET_CODES = {
     "1100",
     "1120",
     "1125",  # أوراق قبض — شيكات تحت التحصيل (بند ٣٦)
+    "1130",  # شيكات برسم التحصيل (مودع للتحصيل) — أصل متداول
     "1140",
     "1150",
     "1155",
@@ -10084,7 +10086,7 @@ def partners_movements(
     }
 
 
-def _cheque_numbers_by_document(company):
+def _cheque_numbers_by_document(company, shared_cache=None):
     """{معرّف دفعة المورّد: رقم الشيك} و{معرّف إيصال العميل: رقم الشيك}.
 
     كشف الحساب يبني حركاته من المستندات، فالشيك الصادر يظهر «دفعة لمورّد»
@@ -10094,6 +10096,11 @@ def _cheque_numbers_by_document(company):
     """
     from cheques.models import Cheque
 
+    # استعلام واحد لكل الشركة: شاشة حركات كل الأطراف تستدعي الكشف لكل طرف،
+    # فبلا التخزين المشترك يتكرر الاستعلام نفسه مرة لكل طرف (اختبار الأداء
+    # يشترط ≤٢ على ٤٠ طرفًا).
+    if shared_cache is not None and "cheque_numbers" in shared_cache:
+        return shared_cache["cheque_numbers"]
     by_payment = {}
     by_receipt = {}
     rows = Cheque.objects.filter(company=company).values(
@@ -10106,7 +10113,10 @@ def _cheque_numbers_by_document(company):
                 by_payment[key] = number
         if row["clearance_receipt_id"]:
             by_receipt[row["clearance_receipt_id"]] = number
-    return by_payment, by_receipt
+    result = (by_payment, by_receipt)
+    if shared_cache is not None:
+        shared_cache["cheque_numbers"] = result
+    return result
 
 
 def partner_statement(company, partner_type, partner, date_from, date_to, branch=None, shared_cache=None) -> dict:
@@ -10310,7 +10320,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             .select_related("treasury_transaction__journal_entry")
             .prefetch_related("allocations__invoice")
         )
-        _, cheque_by_receipt = _cheque_numbers_by_document(company)
+        _, cheque_by_receipt = _cheque_numbers_by_document(company, shared_cache=shared_cache)
         # عمود المرجع لسطر الشيك: أرقام الفواتير المسدَّدة بالشيك، وإلا رقم الشيك.
         cheque_ref_by_receipt = {
             rcpt.pk: (
@@ -11136,7 +11146,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             .select_related("treasury_transaction__journal_entry")
             .prefetch_related("allocations__invoice")
         )
-        cheque_by_payment, _ = _cheque_numbers_by_document(company)
+        cheque_by_payment, _ = _cheque_numbers_by_document(company, shared_cache=shared_cache)
         cheque_ref_by_payment = {
             pay.pk: (
                 "، ".join(

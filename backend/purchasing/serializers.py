@@ -271,7 +271,10 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
     # وحدة الإدخال ومعاملها (يُحسب في الخادم ويُحفظ لقطةً على السطر).
     unit_name = serializers.CharField(source="unit.name", read_only=True)
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.0001"))
-    unit_cost = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"))
+    # التكلفة اختيارية كأمر الشراء تمامًا: تُحلّ من قائمة أسعار الشراء
+    # (الصريحة → قائمة المورّد → الافتراضية) ثم سعر شراء المنتج. إلزامها
+    # هنا كان يرفض 400 «unit_cost مطلوب» لبند سعّره أمر الشراء نفسه.
+    unit_cost = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"), required=False)
 
     class Meta:
         model = PurchaseInvoiceLine
@@ -655,6 +658,19 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         else:
             validated_data["exchange_rate"] = Decimal("1")
         invoice = PurchaseInvoice.objects.create(**validated_data)
+        # بند بلا تكلفة: السعر من قائمة أسعار الشراء كأمر الشراء — بنفس
+        # الترتيب (قائمة الفاتورة → قائمة المورّد → الافتراضية → سعر
+        # المنتج) وبنفس شريحة الكمية.
+        for d in lines_data:
+            if d.get("unit_cost") is None:
+                d["unit_cost"] = _purchase_price_from_list(
+                    invoice.company,
+                    invoice.supplier,
+                    invoice.price_list,
+                    d["product"],
+                    invoice.invoice_date,
+                    quantity=d.get("quantity"),
+                )
         lines = [PurchaseInvoiceLine(invoice=invoice, **d) for d in lines_data]
         for line in lines:
             line.save()
@@ -711,6 +727,16 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             setattr(instance, attr, value)
         if lines_data is not None:
             instance.lines.all().delete()
+            for d in lines_data:
+                if d.get("unit_cost") is None:
+                    d["unit_cost"] = _purchase_price_from_list(
+                        instance.company,
+                        instance.supplier,
+                        instance.price_list,
+                        d["product"],
+                        instance.invoice_date,
+                        quantity=d.get("quantity"),
+                    )
             lines = [PurchaseInvoiceLine(invoice=instance, **d) for d in lines_data]
             for line in lines:
                 line.save()

@@ -86,7 +86,7 @@ interface PartnerStatementData {
   };
 }
 
-export function PartnerStatementPage() {
+export function PartnerStatementPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   // «كل الحركات» افتراضيًا: بلا تاريخ بداية يبدأ الكشف من أول حركة للطرف.
@@ -127,10 +127,13 @@ export function PartnerStatementPage() {
 
   return (
     <div>
+      {!embedded && (
+
       <PageHeader
         title="كشف حساب عميل/مورد"
         subtitle="دفتر الأستاذ المساعد — رصيد افتتاحي + حركات برصيد متحرك"
       />
+      )}
       <Card title="الشريك والفترة">
         <div className="form-grid-inline">
           <label className="field">

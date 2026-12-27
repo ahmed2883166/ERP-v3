@@ -39,15 +39,15 @@ const MENUS: MenuItem[] = [
   menu("permissions", "/permissions/roles", "الأدوار والصلاحيات"),
 ];
 
-/** كل بند معروض داخل المجموعات (بما فيها المجموعات الفرعية). */
+/** كل بند معروض داخل المجموعات بأي عمق (تابات التقارير بقت في العمق الثاني
+ *  والثالث، فالمرور لازم يكون تعاوديًا). */
 function allPaths(groups: ReturnType<typeof groupMenus>): string[] {
   const paths: string[] = [];
-  for (const group of groups) {
+  const walk = (group: ReturnType<typeof groupMenus>[number]) => {
     for (const item of group.items) paths.push(item.path);
-    for (const child of group.children ?? []) {
-      for (const item of child.items) paths.push(item.path);
-    }
-  }
+    for (const child of group.children ?? []) walk(child);
+  };
+  for (const group of groups) walk(group);
   return paths;
 }
 
@@ -86,8 +86,33 @@ describe("تجميع القائمة الجانبية", () => {
       "/foreigntrade/shipments",
       "/foreigntrade/lcs",
       "/foreigntrade/customs",
-      "/foreigntrade/profitability",
     ]);
+    // ربحية الشحنات تقرير: بقت في تاب «التقارير» جوه القسم نفسه.
+    const reportsTab = child?.children?.find((c) => c.key === "foreigntrade-reports");
+    expect(reportsTab?.label).toBe("التقارير");
+    expect(reportsTab?.items.map((i) => i.path)).toEqual(["/foreigntrade/profitability"]);
+  });
+
+  it("تقارير المخزون اللي كانت بلا شاشة تحت تاب «التقارير» في المخازن", () => {
+    // مقترحات إعادة الطلب ومطابقة قيمة المخزون بالدفتر كانوا API بلا شاشة
+    // (٢٧/١٢). الشاشتين اتعملوا، والمكان اللي بيتفتحوا منه هو تاب «التقارير»
+    // جوه قسم المخازن — مش قسم «أخرى» ولا القوائم المالية المركزية.
+    const menus: MenuItem[] = [
+      menu("retail", "/retail/invoices", "فواتير المبيعات"),
+      menu("retail", "/reports/reorder-suggestions", "مقترحات إعادة الطلب"),
+      menu("retail", "/reports/inventory-book-value-reconciliation", "مطابقة قيمة المخزون بالدفتر"),
+    ];
+    const groups = groupMenus(menus);
+    const inventory = groups.find((g) => g.key === "ops")?.children?.find((c) => c.key === "inventory");
+    expect(inventory).toBeTruthy();
+    const reportsTab = inventory?.children?.find((c) => c.key === "inventory-reports");
+    expect(reportsTab?.label).toBe("التقارير");
+    expect(reportsTab?.items.map((i) => i.path).sort()).toEqual([
+      "/reports/inventory-book-value-reconciliation",
+      "/reports/reorder-suggestions",
+    ]);
+    // ومش بنود سايبة جوه المخازن نفسه.
+    expect(inventory?.items ?? []).toEqual([]);
   });
 
   it("لا يضيع أي بند من القوائم المعروضة", () => {

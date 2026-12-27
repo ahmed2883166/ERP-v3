@@ -23,7 +23,9 @@ MODULE_META = {
         {"key": "orders", "label_ar": "أوامر البيع", "path": "/retail/orders", "icon": "order"},
         {"key": "returns", "label_ar": "مرتجعات المبيعات", "path": "/retail/returns", "icon": "return"},
         {"key": "pos", "label_ar": "نقطة البيع", "path": "/retail/pos", "icon": "pos"},
-        {"key": "stock", "label_ar": "المخزون", "path": "/retail/stock", "icon": "warehouse"},
+        # «المخزون» اتشال (٢٧/١٢): كل أعمدته (الفرع/المخزن/كمية المخزن/
+        # إجمالي الفرع/التكلفة/القيمة/حد الطلب/الحالة/الراكد) موجودة في
+        # «تقرير المخزون» /reports/stock، وفلتر «الراكد فقط» انتقل معه.
         {
             "key": "opening-stock",
             "label_ar": "رصيد المخزون الافتتاحي",
@@ -35,12 +37,9 @@ MODULE_META = {
         # الحزمة (ب): أذونات التسليم، الجرد الفعلي، سجل حركة المخزون، التشغيلات/السيريالات.
         {"key": "delivery-notes", "label_ar": "أذونات التسليم", "path": "/retail/delivery-notes", "icon": "truck"},
         {"key": "stock-counts", "label_ar": "الجرد الفعلي", "path": "/retail/stock-counts", "icon": "clipboard"},
-        {
-            "key": "stock-movements",
-            "label_ar": "سجل حركة المخزون",
-            "path": "/retail/stock-movements",
-            "icon": "history",
-        },
+        # «سجل حركة المخزون» اتشال (٢٧/١٢): نفس الدفتر (تاريخ/نوع/مستند/
+        # داخل/خارج/رصيد جاري) موجود في «دفتر حركة المخزون»
+        # /reports/stock-ledger — وزيادة مطابقة طبقات التكلفة وتقييم NRV.
         {"key": "batches", "label_ar": "التشغيلات والسيريالات", "path": "/retail/batches", "icon": "barcode"},
         # طبقات التكلفة: كانت بياناتها تُقرأ من الـAPI بلا شاشة.
         {

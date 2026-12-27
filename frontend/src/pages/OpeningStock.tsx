@@ -154,7 +154,8 @@ export default function OpeningStockPage() {
     <div>
       <PageHeader title="رصيد المخزون الافتتاحي" subtitle="أرصدة أول المدة بكمية وتكلفة وقيد مقابل حساب 3100" />
       <div style={{ marginBottom: "0.75rem" }}>
-        <Link className="btn btn-outline-secondary" to="/retail/stock">
+        {/* شاشة المخزون اتشالت (٢٧/١٢) وكل أرصدتها في تقرير المخزون. */}
+        <Link className="btn btn-outline-secondary" to="/reports/stock">
           ← رجوع إلى الأرصدة
         </Link>
       </div>

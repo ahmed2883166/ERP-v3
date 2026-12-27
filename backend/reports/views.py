@@ -250,7 +250,20 @@ class OwnerProfitabilityView(_ReportView):
         date_from, date_to, err = self._period(request)
         if err:
             return err
-        payload = services.owner_profitability_report(company, date_from, date_to, branch=self._branch(request))
+        # owner: صاحب عربية واحد — كان الفلتر مطلوبًا بعد ما اتشال جدول
+        # الأرصدة من تقارير النقل (٢٧/١٢)، فبقيت دي الشاشة الوحيدة للأرباح.
+        owner = request.query_params.get("owner")
+        try:
+            owner_id = int(owner) if owner not in (None, "") else None
+        except (TypeError, ValueError):
+            return Response({"detail": "owner يجب أن يكون رقمًا."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.owner_profitability_report(
+            company,
+            date_from,
+            date_to,
+            branch=self._branch(request),
+            owner=owner_id,
+        )
         return self._respond(request, "owner-profitability", payload)
 
 
@@ -487,7 +500,20 @@ class UnifiedAgingView(_ReportView):
         as_of = _parse_date(request.query_params.get("as_of"), clock_today())
         if as_of is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
-        payload = services.unified_aging(company, as_of, branch=self._branch(request))
+        # include_zero: كان فلترًا في شاشة أعمار الذمم الدائنة قبل دمجها هنا
+        # (٢٧/١٢) — يُمرَّر لجانب الموردين حتى لا تضيع القدرة على إظهار
+        # الموردين ذوي الرصيد الصفري.
+        include_zero = str(request.query_params.get("include_zero", "")).lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        payload = services.unified_aging(
+            company,
+            as_of,
+            branch=self._branch(request),
+            include_zero=include_zero,
+        )
         return self._respond(request, "unified-aging", payload)
 
 
@@ -874,7 +900,17 @@ class ProjectProfitabilityView(_ReportView):
         date_to = _parse_date(raw_date_to, None)
         if raw_date_to and date_to is None:
             return Response({"detail": "صيغة التاريخ غير صحيحة (YYYY-MM-DD)."}, status=status.HTTP_400_BAD_REQUEST)
-        payload = services.project_profitability_report(company, date_to=date_to, branch=self._branch(request))
+        raw_project = (request.query_params.get("project") or "").strip()
+        try:
+            project_id = int(raw_project) if raw_project else None
+        except (TypeError, ValueError):
+            return Response({"detail": "project يجب أن يكون رقمًا."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.project_profitability_report(
+            company,
+            date_to=date_to,
+            branch=self._branch(request),
+            project=project_id,
+        )
         return self._respond(request, "project-profitability", payload)
 
 

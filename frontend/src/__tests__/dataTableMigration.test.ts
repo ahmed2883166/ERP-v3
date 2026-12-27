@@ -21,7 +21,6 @@ const relative = (key: string) => new URL(key, import.meta.url).pathname.split("
 /** الشاشات المحوَّلة في دفعة A (retail) — تُزاد مع كل شاشة تُحوَّل. */
 const CONVERTED = [
   "pages/Products.tsx",
-  "pages/Stock.tsx",
   "pages/Units.tsx",
   "pages/Quotations.tsx",
   "pages/SalesOrders.tsx",
@@ -33,7 +32,6 @@ const CONVERTED = [
   "pages/Adjustments.tsx",
   "pages/OpeningStock.tsx",
   "pages/Transfers.tsx",
-  "pages/StockMovements.tsx",
   "pages/CostLayers.tsx",
   "pages/Batches.tsx",
   "pages/ItemCard.tsx",

@@ -38,6 +38,14 @@ SUBPAGES = {
     # يدخلان كبنود مع فرع feat/foreigntrade-menu-items؛ يُحذفان من هنا بعده.
     "/foreigntrade/lc-margins",
     "/foreigntrade/cost-payments",
+    # شاشات اتوحّدت أو بقت تابّات (٢٧/١٢): المسار فضل حيّ كتحويل للشاشة
+    # الجديدة (App.tsx) عشان الإشارات المرجعية، فمفيش له بند قائمة مستقل.
+    "/reports/ar-aging",  # ← «أعمار موحدة» (/reports/unified-aging)
+    "/reports/ap-aging",  # ← «أعمار موحدة» (/reports/unified-aging)
+    "/retail/stock",  # ← «تقرير المخزون» (/reports/stock) في تاب تقارير المخازن
+    "/retail/stock-movements",  # ← «دفتر حركة المخزون» (/reports/stock-ledger)
+    "/contracting/cost-report",  # ← «ربحية المشاريع» بفلتر المشروع
+    "/hr/annual-ledger",  # ← «كشف حساب» بنوع الطرف: موظف
 }
 
 

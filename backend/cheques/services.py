@@ -2463,7 +2463,7 @@ def charge_bounce_fee(
 
 
 @transaction.atomic
-def _replacement_plan(cheque, new_amount):
+def _replacement_plan(cheque, new_amount, new_amount_fc=None):
     """خطة توزيع الشيك البديل — مقصوصة على مبلغه (بند ١٥).
 
     نسخ خطة الأصل حرفيًا كان يرفض البديل الأقل: «مجموع التوزيع (40,000)
@@ -2471,6 +2471,15 @@ def _replacement_plan(cheque, new_amount):
     بنفس التخصيص كان ينجح). هنا يُوزَّع بالمبلغ الجديد بالأقدم أولًا،
     والفرق يبقى على رصيد الطرف يُسوَّى بسند قبض/صرف — وهو ما كان يفعله
     المستخدم يدويًا.
+
+    بند ٦: السطر المقصوص جزئيًا كان يُسقط `amount_fc` (كانت تُنسخ مع
+    السطر الكامل وحده)، فيضيع المبلغ الأجنبي الموزَّع على تلك الفاتورة
+    ويُحسب سدادها بالعملة المحلية وحدها. القيمة الأجنبية تُقسم بنسبة
+    القص نفسها؛ والفرق الذي ينتج عن التقريب يبقى على السطر الأخير حتى
+    يساوي مجموع الخطة القيمة الأجنبية للشيك البديل.
+    التسوية نفسها في نهاية الدالة: مجموع القيم الأجنبية للأسطر = القيمة
+    الأجنبية للشيك البديل بالقرش، وإلا طالب التوزيع بعملة أجنبية أكبر
+    من التي تحملها الورقة فتسدد الفواتير أكثر مما حُصّل.
     """
     rows = list(cheque.allocations.all().order_by("id"))
     if not rows:
@@ -2484,11 +2493,112 @@ def _replacement_plan(cheque, new_amount):
         if take <= 0:
             continue
         entry = {"invoice": row.invoice_id, "amount": take}
-        if row.amount_fc and take == row.amount:
-            entry["amount_fc"] = row.amount_fc
+        if row.amount_fc:
+            if take == row.amount:
+                entry["amount_fc"] = row.amount_fc
+            else:
+                share = (Decimal(row.amount_fc) * take / Decimal(row.amount)).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                if share > 0:
+                    entry["amount_fc"] = share
         plan.append(entry)
         left -= take
     return plan or None
+
+
+def _rebalance_plan_foreign(plan, target_fc, *, rate=None, unchanged=False):
+    """تسوية القيم الأجنبية للخطة مع قيمة الشيك البديل (بند ٦).
+
+    نِسَب الأسطر تأتي من الشيك الأصلي، ونسبة الشيك الجديد من مبلغه، فقد
+    يطالب التوزيع بعملة أجنبية أكبر أو أقل من التي تحملها الورقة. القيد
+    الوحيد هنا: **مجموع** القيم الأجنبية للأسطر = قيمة الشيك البديل.
+
+    بلا قص (`unchanged`) لا يُعاد كتابة أي قرش: التوزيع يبقى كما هو، لأن
+    الورقة نفسها لم تتغيّر. وعند القص تُقاس كل الأسطر بالنسبة نفسها
+    (توزيع نسبي)، فلا ينتقل سداد من فاتورة إلى أخرى بغير نسبته، والقروش
+    الباقية بعد التقريب تُضاف إلى آخر سطر يحمل قيمة أجنبية.
+
+    لا سقف لكل سطر: علاقة `amount` بـ`amount_fc` ليست ثابتة في البرنامج
+    (شيك أجنبي أكبر محليًا من فاتورته حالة معتمدة)، فسطر بنسبة مختلفة عن
+    سعر الشيك بيانات مشروعة. فرق كبير في النسبة يُعاد كتحذير للعرض فقط،
+    ولا يمنع الاستبدال.
+    """
+    if not plan:
+        return []
+    rows = [entry for entry in plan if entry.get("amount_fc")]
+    if unchanged or target_fc in (None, "") or not rows:
+        return []
+    target = Decimal(str(target_fc))
+    allocated = sum((Decimal(entry["amount_fc"]) for entry in rows), Decimal("0"))
+    if allocated <= 0:
+        return []
+    if allocated != target:
+        factor = target / allocated
+        for entry in rows:
+            entry["amount_fc"] = (Decimal(entry["amount_fc"]) * factor).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        residual = (target - sum((Decimal(entry["amount_fc"]) for entry in rows), Decimal("0"))).quantize(
+            Decimal("0.01")
+        )
+        if residual != 0:
+            holder = rows[-1]
+            adjusted = Decimal(holder["amount_fc"]) + residual
+            holder["amount_fc"] = adjusted if adjusted > 0 else Decimal("0.00")
+    warnings = []
+    rate = Decimal(str(rate)) if rate not in (None, "") else None
+    if rate is not None and rate > 0:
+        for entry in rows:
+            local = Decimal(entry["amount"])
+            implied = Decimal(entry["amount_fc"]) * rate
+            if local > 0 and abs(implied - local) > (local * Decimal("0.01")):
+                warnings.append(
+                    f"توزيع الشيك البديل: قيمة السطر الأجنبية ({entry['amount_fc']}) "
+                    f"لا تناسب مبلغه المحلي ({entry['amount']}) بسعر {rate} — راجع التوزيع."
+                )
+    return warnings
+
+
+def _replacement_currency_fields(cheque, new_amount, *, currency=None, exchange_rate=None, amount_fc=None):
+    """عملة الشيك البديل وسعره وقيمته الأجنبية (بند ٦).
+
+    البديل كان يُنشأ بلا عملة ولا سعر ولا قيمة أجنبية: شيك أجنبي مرتد
+    يصير عند الاستبدال ورقة محلية، فيضيع بُعد العملة كلّه من الشيك
+    والتوزيع والتحصيل. هنا تُورَّث عملة الأصل وسعره، وتُشتق القيمة
+    الأجنبية بالنسبة نفسها حين يتغيّر المبلغ. ولو لم يستقم المبلغ الجديد
+    على السعر المورَّث عند تقريب القيمة الأجنبية إلى قرشين، يُشتق السعر
+    من القيمة الأجنبية المقروبة (فرق أقل من نصف قرش أجنبي) بدل رفض
+    الاستبدال أو تغيير مبلغ المستخدم.
+    """
+    if cheque.currency_id is None or cheque.currency_id == cheque.company.currency_id:
+        return currency, exchange_rate, amount_fc
+    if currency is None:
+        currency = cheque.currency
+    if currency.pk != cheque.currency_id:
+        # عملة أخرى غير عملة الأصل: لا تُورَّث قيمة أجنبية ولا سعر.
+        return currency, exchange_rate, amount_fc
+    if exchange_rate in (None, ""):
+        exchange_rate = cheque.exchange_rate
+    if amount_fc not in (None, "") or cheque.amount_fc is None:
+        return currency, exchange_rate, amount_fc
+    new_amount = Decimal(str(new_amount))
+    if new_amount == Decimal(cheque.amount):
+        return currency, exchange_rate, cheque.amount_fc
+    rate = Decimal(str(exchange_rate)) if exchange_rate not in (None, "") else Decimal("0")
+    if rate <= 0:
+        raise ValueError("سعر صرف الشيك البديل يجب أن يكون أكبر من صفر.")
+    fc = (new_amount / rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if fc <= 0:
+        raise ValueError("المبلغ بعملة الشيك البديل يجب أن يكون أكبر من صفر.")
+    expected = (fc * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if abs(expected - new_amount) > Decimal("0.01"):
+        # المبلغ المحلي لا يستقيم على السعر المورَّث عند تقريب القيمة
+        # الأجنبية إلى قرشين. لا نرفض الاستبدال (مبلغ المستخدم هو الأصل)
+        # ولا نغيّر المبلغ المحلي: نترك السعر يُشتق من القيمة الأجنبية
+        # المقروبة، فيبقى فرق السعر أقل من نصف قرش أجنبي.
+        exchange_rate = None
+    return currency, exchange_rate, fc
 
 
 @transaction.atomic
@@ -2501,6 +2611,9 @@ def replace_cheque(
     issue_date=None,
     due_date=None,
     notes="",
+    currency=None,
+    exchange_rate=None,
+    amount_fc=None,
     user=None,
     active_branch=None,
 ):
@@ -2520,6 +2633,17 @@ def replace_cheque(
     amount = cheque.amount if amount in (None, "") else amount
     issue_date = issue_date or clock_today()
     due_date = due_date or issue_date
+    # بند ٦: البديل يرث عملة الأصل وسعره وقيمته الأجنبية (أو يأخذها صراحةً).
+    currency, exchange_rate, amount_fc = _replacement_currency_fields(
+        cheque, amount, currency=currency, exchange_rate=exchange_rate, amount_fc=amount_fc
+    )
+    plan = _replacement_plan(cheque, Decimal(str(amount)))
+    warnings = _rebalance_plan_foreign(
+        plan,
+        amount_fc,
+        rate=exchange_rate or cheque.exchange_rate,
+        unchanged=Decimal(str(amount)) == Decimal(cheque.amount),
+    )
     replacement = create_cheque(
         company=cheque.company,
         kind=cheque.kind,
@@ -2540,11 +2664,14 @@ def replace_cheque(
         replaces=cheque,
         branch=cheque.branch,
         created_by=user,
+        currency=currency,
+        exchange_rate=exchange_rate,
+        amount_fc=amount_fc,
         # البديل ورقة أخرى للالتزام نفسه: توزيعه على الفواتير يُنسخ.
         # بند ٢٨: البديل ورقة أخرى للالتزام نفسه، فقيمة التخصيص الأجنبية
         # (amount_fc) تُنسخ معه — بلاها يضيع مبلغ العملة الأجنبية ويُعاد
         # حساب السداد بالعملة المحلية وحدها.
-        allocations=_replacement_plan(cheque, Decimal(str(amount))),
+        allocations=plan,
         # بند ٢٢٧: البديل يرث تصنيف الأصل — شيك وارد بلا خطة يبقى «رصيد
         # عميل» صريحًا، وإلا رُفض الاستبدال برسالة «لازم يتخصص».
         allocate_to_balance=(
@@ -2565,8 +2692,13 @@ def replace_cheque(
         resource_type="cheque",
         object_id=replacement.pk,
         label=f"شيك {replacement.cheque_number} — {replacement.amount}",
-        details={"replaces": cheque.cheque_number, "replaced_cheque_id": cheque.pk},
+        details={
+            "replaces": cheque.cheque_number,
+            "replaced_cheque_id": cheque.pk,
+            **({"warnings": warnings} if warnings else {}),
+        },
     )
+    replacement.warnings = warnings
     return replacement
 
 

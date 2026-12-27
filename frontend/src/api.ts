@@ -1510,6 +1510,8 @@ export interface ApAgingSupplierRow extends ArAgingBuckets {
   advances?: number;
   net_total?: number;
   overdue?: number;
+  /** صف ظهر لأن المستخدم طلب الأرصدة الصفرية — رصيده صفر فعلًا لا ناقص بيانات. */
+  zero_balance?: boolean;
 }
 
 /** افتتاحي بلا فرع خارج تقرير الفرع — إفصاح لا يدخل الإجماليات. */

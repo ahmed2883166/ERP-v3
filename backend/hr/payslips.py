@@ -293,6 +293,11 @@ def payslip_rows(
         employee = result.employee
         result_branch = result.branch or employee.branch
         earnings, deductions, employer_share, tax_adjustments = [], [], [], []
+        # الأساسي مكانه رأس القسيمة لا سطرًا بين بنود الاستحقاق (قرار أحمد
+        # ٢٧/١٢: الأساسي ← بنود الاستحقاق ← إجماليها ← بنود الاستقطاع ←
+        # إجماليها ← الصافي). المبلغ المحفوظ هنا هو **مبلغ سطر BASIC نفسه**
+        # (مقسومًا بأيام الاستحقاق عند شهر جزئي) حتى يطابق إجمالي الاستحقاق.
+        basic_line = None
         loan_deducted = Decimal("0")
         for line in result.lines.all():
             item = {
@@ -301,6 +306,9 @@ def payslip_rows(
                 "method": _method_label(line),
                 "amount": fmt_money(line.amount),
             }
+            if line.code_snapshot == "BASIC":
+                basic_line = item
+                continue
             if line.code_snapshot.startswith("LOAN-"):
                 loan_deducted += line.amount
             if line.code_snapshot == "TAX-SETTLE":
@@ -334,6 +342,7 @@ def payslip_rows(
         rows.append(
             {
                 "employee": employee_payload,
+                "basic_line": basic_line,
                 "earnings": earnings,
                 "tax_adjustments": tax_adjustments,
                 "deductions": deductions,

@@ -5,10 +5,10 @@
 """
 
 import datetime
-
-from django.test import override_settings
 import io
 from decimal import Decimal
+
+from django.test import override_settings
 
 from openpyxl import load_workbook
 
@@ -119,13 +119,54 @@ class PayslipDataTests(HrTestBase):
         self.assertEqual(payslip["employee"]["name"], "موظف بنكي")
         self.assertEqual(payslip["totals"]["net"], f"{Decimal(result.net_pay):,.2f}")
         self.assertEqual(payslip["totals"]["earnings"], f"{Decimal(result.earnings_total):,.2f}")
-        # الأساسي بند أول في الاستحقاقات باسمه العربي.
-        self.assertEqual(payslip["earnings"][0]["code"], "BASIC")
-        self.assertIn("الراتب الأساسي", payslip["earnings"][0]["name"])
+        # الأساسي في رأس القسيمة لا سطرًا بين بنود الاستحقاق (قرار أحمد ٢٧/١٢)،
+        # ومبلغه هو مبلغ سطر BASIC نفسه حتى يطابق إجمالي الاستحقاقات.
+        self.assertEqual(payslip["basic_line"]["code"], "BASIC")
+        self.assertIn("الراتب الأساسي", payslip["basic_line"]["name"])
+        self.assertNotIn("BASIC", [line["code"] for line in payslip["earnings"]])
+        # موظف الـfixture عنده BASIC وحده، فقائمة الاستحقاقات قد تكون فارغة —
+        # الفحص المفيد هو إعادة تركيب الإجمالي: الأساسي + بنود الاستحقاق.
+        basic_amount = Decimal(str(payslip["basic_line"]["amount"]).replace(",", ""))
+        earnings_sum = sum(
+            (Decimal(str(line["amount"]).replace(",", "")) for line in payslip["earnings"]),
+            Decimal("0"),
+        )
+        self.assertEqual(
+            basic_amount + earnings_sum,
+            Decimal(str(payslip["totals"]["earnings"]).replace(",", "")),
+        )
         # بيانات الشركة والدورة في الحزمة.
         self.assertEqual(data["company"]["name"], self.company.name)
         self.assertEqual(data["cycle"]["id"], cycle_id)
         self.assertIn(str(cycle_id), data["cycle"]["label"])
+
+    def test_partial_month_basic_line_is_the_prorated_amount_and_reconciles(self):
+        """شهر جزئي: الأساسي في الرأس = المحتسب بأيام الاستحقاق، ويجمع للإجمالي.
+
+        الأساسي كان ولا يزال **المحتسب فعلًا** (basic_salary_snapshot) لا الراتب
+        الكامل — انظر hr/tests.py (30000 × 28/30 = 28000). الفحص هنا يثبت أن
+        نقله إلى رأس القسيمة لم يغيّر رقمًا: مبلغه + بنود الاستحقاق = إجمالي
+        الاستحقاقات بالقرش.
+        """
+        employee = self._bank_employee()
+        employee.hire_date = datetime.date(2027, 1, 15)  # منتصف شهر الدورة
+        employee.save(update_fields=["hire_date"])
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "calculated")
+        result = PayrollResult.objects.get(cycle_id=cycle_id, employee=employee)
+
+        resp = self.client.get(f"/api/hr/payroll-cycles/{cycle_id}/payslips/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        payslip = resp.json()["payslips"][0]
+
+        def amount(value):
+            return Decimal(str(value).replace(",", ""))
+
+        basic = amount(payslip["basic_line"]["amount"])
+        self.assertEqual(basic, Decimal(result.basic_salary_snapshot).quantize(Decimal("0.01")))
+        self.assertEqual(basic, amount(payslip["totals"]["basic"]))
+        earnings_lines = sum((amount(line["amount"]) for line in payslip["earnings"]), Decimal("0"))
+        self.assertEqual(basic + earnings_lines, amount(payslip["totals"]["earnings"]))
 
     def test_draft_cycle_has_no_payslips(self):
         cycle_id = self._cycle()

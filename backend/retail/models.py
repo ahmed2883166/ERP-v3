@@ -2871,9 +2871,14 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
         verbose_name="عقد الخدمة",
         related_name="customer_advances",
     )
+    # فارغ = دفعة مصدرها شيك وارد مؤجل: الورقة في الدرج لا في خزينة،
+    # فالالتزام (2140) يقابله أوراق قبض (1125) لا نقد. الربط بالخزينة يبقى
+    # إلزاميًا في كل مسار قبض نقدي/بنكي (create_customer_advance).
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         verbose_name="حساب الخزينة/البنك",
         related_name="customer_advances",
     )

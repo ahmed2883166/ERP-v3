@@ -11171,6 +11171,8 @@ def refund_customer_advance(
     if amount > remaining:
         raise ValueError(f"مبلغ الرد ({amount}) أكبر من الرصيد غير المستهلك من الدفعة ({remaining}).")
     treasury_account = treasury_account or advance.treasury_account
+    if treasury_account is None:
+        raise ValueError("حدد حساب الخزينة الذي يُرد منه — الدفعة مصدرها شيك بلا حساب خزينة.")
     if treasury_account.company_id != advance.company_id:
         raise ValueError("حساب الخزينة لا ينتمي إلى شركة الدفعة المقدمة.")
     if treasury_account.branch_id is not None and treasury_account.branch_id != advance.branch_id:

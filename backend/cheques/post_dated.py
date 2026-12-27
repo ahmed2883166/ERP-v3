@@ -359,6 +359,64 @@ def _receipt_counterpart_lines(cheque, entry_date):
     return lines, unrealized
 
 
+def _is_advance_cheque(cheque) -> bool:
+    """شيك وارد مؤجل لرصيد العميل: دفعة مقدمة لا سداد فواتير.
+
+    بلا خطة توزيع وموجَّه لرصيد الطرف (allocate_to_balance) — نفس الحالة
+    التي كانت تُقيَّد دائنًا 1100، فيظهر العميل مدينًا وقد دفع، وتُسجَّل
+    الدفعة المقدمة مرة ثانية عند أي إيصال نقدي لاحق (تحصيل مزدوج).
+    """
+    if cheque.kind != "RECEIVED" or cheque.customer_id is None:
+        return False
+    if cheque.allocation_mode != "BALANCE":
+        return False
+    if cheque.allocations.exists():
+        return False
+    # شيك على رصيد عميل مدين يسدّد ذمته (يبقى دائن 1100 كما هو). الشيك
+    # دفعة مقدمة فقط حين لا يكون على العميل رصيد مفتوح يسدّده.
+    from retail.services import customer_outstanding
+
+    return customer_outstanding(cheque.company, cheque.customer) <= 0
+
+
+def _advance_ledger_account(company):
+    from accounting.services import get_or_create_account
+
+    return get_or_create_account(company, "2140")
+
+
+def _record_advance_from_cheque(cheque, entry, *, user=None):
+    """يسجّل الدفعة المقدمة على 2140 لقيد استلام شيك مؤجل — مرة واحدة."""
+    from core.services import next_number
+    from retail.models import CustomerAdvance
+
+    key = f"cheque-{cheque.pk}"
+    existing = CustomerAdvance.objects.filter(company=cheque.company, idempotency_key=key).first()
+    if existing is not None:
+        return existing
+    # الفرع إلزامي في الدفعة المقدمة: شيك بلا فرع (مستند قديم أو مسار خدمة)
+    # يأخذ فرع قيد الاستلام، وإلا الفرع الرئيسي.
+    branch = cheque.branch or getattr(entry, "branch", None)
+    if branch is None:
+        branch = cheque.company.branches.filter(is_main=True).first()
+    return CustomerAdvance.objects.create(
+        company=cheque.company,
+        branch=branch,
+        customer=cheque.customer,
+        # لا خزينة: الشيك ورقة لم تُحصَّل بعد (مدين أوراق قبض 1125).
+        treasury_account=None,
+        ledger_account=_advance_ledger_account(cheque.company),
+        number=next_number(cheque.company, "customer_advance_counter", "ADV"),
+        advance_date=entry.entry_date,
+        amount=cheque.amount,
+        tax_rate=Decimal("0"),
+        tax_amount=Decimal("0"),
+        notes=(f"شيك وارد مؤجل رقم {cheque.cheque_number} — {cheque.bank_name} (قيد الاستلام {entry.number})"),
+        created_by=user,
+        idempotency_key=key,
+    )
+
+
 @transaction.atomic
 def post_receipt(cheque, *, user=None, branch=None, force=False, entry_date=None):
     """بند ٣٢: الشيك الوارد المؤجل — قيد واحد مباشر عند الاستلام.
@@ -378,7 +436,17 @@ def post_receipt(cheque, *, user=None, branch=None, force=False, entry_date=None
         return None
     notes = notes_receivable_account(cheque.company, cheque)
     entry_date = entry_date or cheque.issue_date
-    counterpart_lines, unrealized = _receipt_counterpart_lines(cheque, entry_date)
+    # شيك مقدمة (بلا خطة توزيع، لرصيد العميل): الالتزام إيراد مقدم 2140 لا
+    # دائن 1100 — وإلا ظهر العميل مدينًا وقد دفع، وبقيت الدفعة غير مسجَّلة
+    # فتُحصَّل مرة ثانية بإيصال نقدي.
+    advance_cheque = _is_advance_cheque(cheque)
+    if advance_cheque:
+        counterpart_lines = [
+            {"account": _advance_ledger_account(cheque.company), "debit": Decimal("0"), "credit": cheque.amount}
+        ]
+        unrealized = Decimal("0")
+    else:
+        counterpart_lines, unrealized = _receipt_counterpart_lines(cheque, entry_date)
     entry = post_journal(
         company=cheque.company,
         # خامسًا-٢ / fix3-new2: إعادة استلام بعد ارتداد تُؤرخ بتاريخ
@@ -405,6 +473,8 @@ def post_receipt(cheque, *, user=None, branch=None, force=False, entry_date=None
             branch=branch,
             label="استلام شيك وارد مؤجل",
         )
+    if advance_cheque:
+        _record_advance_from_cheque(cheque, entry, user=user)
     cheque.post_dated_receipt_entry = entry
     cheque.save(update_fields=["post_dated_receipt_entry"])
     return entry

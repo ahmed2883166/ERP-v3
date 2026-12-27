@@ -224,6 +224,7 @@ _ACCOUNTING_SETTINGS_AUDIT_FIELDS = (
     "unbilled_revenue_account_id",
     "unbilled_receivable_account_id",
     "transport_cost_account_id",
+    "expired_package_revenue_account_id",
     "owner_payable_account_id",
     "owner_wht_account_id",
     "owner_insurance_account_id",

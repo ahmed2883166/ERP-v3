@@ -129,6 +129,12 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     transport_cost_account_name = serializers.CharField(
         source="transport_cost_account.name_ar", read_only=True, default=None
     )
+    expired_package_revenue_account_code = serializers.CharField(
+        source="expired_package_revenue_account.code", read_only=True, default=None
+    )
+    expired_package_revenue_account_name = serializers.CharField(
+        source="expired_package_revenue_account.name_ar", read_only=True, default=None
+    )
     owner_payable_account_code = serializers.CharField(
         source="owner_payable_account.code", read_only=True, default=None
     )
@@ -187,6 +193,9 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "transport_cost_account",
             "transport_cost_account_code",
             "transport_cost_account_name",
+            "expired_package_revenue_account",
+            "expired_package_revenue_account_code",
+            "expired_package_revenue_account_name",
             "owner_payable_account",
             "owner_payable_account_code",
             "owner_payable_account_name",

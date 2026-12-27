@@ -30,8 +30,9 @@ class EgyptChartFromPackTests(TestCase):
 
     def test_chart_has_73_unique_codes(self):
         rows = chart_for_seed("EG")
-        self.assertEqual(len(rows), 73)
-        self.assertEqual(len({code for code, _name, _kind in rows}), 73)
+        # 74 بعد إضافة 4315 «إيرادات باقات منتهية» لحزمة مصر (هجرة countries/0004).
+        self.assertEqual(len(rows), 74)
+        self.assertEqual(len({code for code, _name, _kind in rows}), 74)
 
 
 class EgyptVerificationNumbersTests(TestCase):

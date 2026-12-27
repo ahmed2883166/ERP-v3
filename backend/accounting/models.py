@@ -537,6 +537,14 @@ class AccountingSettings(models.Model):
         verbose_name="حساب تكلفة النقل",
         related_name="settings_transport_cost",
     )
+    expired_package_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيرادات الباقات المنتهية",
+        related_name="settings_expired_package_revenue",
+    )
     owner_payable_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

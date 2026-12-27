@@ -13,10 +13,12 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from core.confirmations import coerce_confirm_flag
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
+from core.permissions import company_from_request
 from hr.models import Employee
 
 from .models import (
@@ -63,6 +65,7 @@ from .serializers import (
     VisitInvoiceSerializer,
     VisitPaymentSerializer,
     VisitSerializer,
+    MedicalSettingsSerializer,
 )
 from .services import (
     allocate_patient_advance,
@@ -99,6 +102,7 @@ from .services import (
     sell_patient_package,
     submit_insurance_claim,
     update_draft_invoice,
+    medical_settings,
 )
 
 READ = ("medical", "view")
@@ -821,6 +825,8 @@ class VisitPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         "partial_update": ("medical", "edit"),
         "destroy": ("medical", "delete"),
         "reverse": ("medical", "reverse"),
+        # تسوية باقة منتهية تُرحّل قيدًا (اعتراف إيراد أو رد نقدي).
+        "settle_expired": ("medical", "post"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
 
@@ -1215,3 +1221,27 @@ class DoctorViewSet(
             .annotate(visits_count=Count("medical_visits", distinct=True))
             .order_by("full_name_ar")
         )
+
+
+class MedicalSettingsView(APIView):
+    """إعدادات الموديول الطبي: قراءة وتعديل سياسة انتهاء الباقة."""
+
+    permission_map = {"get": READ, "patch": ("medical", "edit"), "put": ("medical", "edit")}
+
+    def get(self, request):
+        company = company_from_request(request)
+        return Response(MedicalSettingsSerializer(medical_settings(company)).data)
+
+    def _save(self, request, partial):
+        company = company_from_request(request)
+        row = medical_settings(company)
+        serializer = MedicalSettingsSerializer(row, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    def patch(self, request):
+        return self._save(request, partial=True)
+
+    def put(self, request):
+        return self._save(request, partial=False)

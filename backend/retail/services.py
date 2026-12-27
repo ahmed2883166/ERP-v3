@@ -9867,11 +9867,14 @@ def _advance_status(advance) -> str:
     غطى المبلغ، وإلا ALLOCATED — والعمودان يبيّنان التوزيع بين اعتراف
     وتخصيص. والمتبقي الموجب يُسمّى بأحدث مسار استُهلك به.
     """
-    remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+    # الاستهلاك يقاس على الصافي: الاعتراف يستهلك الصافي وحده، فطرحه من
+    # الإجمالي كان يُبقي ضريبة الدفعة «متبقيًا» فتبقى الدفعة جزئية بعد
+    # إطفاء جدولها كاملًا. الحالة عرض فقط، ولا تُقرأ في أي مسار ضريبي.
+    remaining = advance.net_amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
     if remaining <= 0:
         if advance.refunded_amount >= advance.amount:
             return CustomerAdvance.Status.REFUNDED
-        if advance.recognized_amount >= advance.amount:
+        if advance.recognized_amount >= advance.net_amount:
             return CustomerAdvance.Status.RECOGNIZED
         return CustomerAdvance.Status.ALLOCATED
     if advance.refunded_amount > 0:
@@ -10032,6 +10035,28 @@ def _advance_tax_remaining(advance) -> Decimal:
     if total_tax <= 0:
         return Decimal("0.00")
     return (total_tax - _advance_tax_moved(advance)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def advance_refundable(advance) -> Decimal:
+    """السقف النقدي للرد من دفعة مقدمة — بلا مسّ `remaining_amount`.
+
+    `remaining_amount` إجمالي (الإجمالي − المعترف به − المخصَّص − المردود)،
+    والاعتراف يستهلك الصافي وحده، فيبقى بعد إطفاء الجدول كاملًا «متبقٍّ»
+    يساوي ضريبة الدفعة وهي ليست في 2140 أصلًا (قُيِّدت في 2100 يوم القبض).
+
+    السقف هنا = المتبقي الصافي مُعادًا إلى إجماليه بنسبة الدفعة نفسها:
+    قبل أي اعتراف يعطي الإجمالي كاملًا (فردّ الدفعة كاملة يرد الضريبة معها)،
+    وبعد الاعتراف الكامل يعطي صفرًا، وفي المنتصف بنسبة ما لم يُستهلك.
+    """
+    net_total = advance.net_amount
+    if net_total <= 0:
+        return Decimal("0.00")
+    net_remaining = net_total - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+    if net_remaining <= 0:
+        return Decimal("0.00")
+    gross_remaining = (net_remaining * advance.amount / net_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    paid_remaining = (advance.amount - advance.refunded_amount).quantize(CENT, rounding=ROUND_HALF_UP)
+    return min(gross_remaining, paid_remaining)
 
 
 def _advance_tax_for(advance, gross) -> Decimal:
@@ -11167,7 +11192,10 @@ def refund_customer_advance(
     advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
     if advance.status == CustomerAdvance.Status.REVERSED:
         raise ValueError("الدفعة المقدمة معكوسة — لا يمكن الرد منها.")
-    remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+    # السقف على ما لم يُستهلك فعليًا (الصافي مُعادًا لإجماليه): طرح الاعتراف
+    # من الإجمالي كان يترك ضريبة الدفعة «متبقيًا» وهميًا بعد إطفاء الجدول
+    # كاملًا، فيُقبل ردّها نقدًا من 2140 وهي ليست فيه.
+    remaining = advance_refundable(advance)
     if amount > remaining:
         raise ValueError(f"مبلغ الرد ({amount}) أكبر من الرصيد غير المستهلك من الدفعة ({remaining}).")
     treasury_account = treasury_account or advance.treasury_account

@@ -10,7 +10,7 @@
 
 from decimal import Decimal
 
-from django.db import models
+from django.db import models, transaction
 
 
 class PaymentTerm(models.Model):
@@ -159,3 +159,101 @@ class Supplier(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class PartnerContact(models.Model):
+    """جهة اتصال لعميل أو مورّد (ه١٥ — ٢٧ ديسمبر ٢٠٢٦).
+
+    الشريك كان له اسم وتليفون وبريد واحد فقط، والشركة تتعامل مع أكثر من
+    شخص عنده (المشتريات، الحسابات، الاستلام). هنا جهات متعددة لكل شريك
+    مع **جهة أساسية واحدة** تظهر على الفاتورة/الكشف.
+
+    الحقول القديمة على الشريك (`phone`/`email`) باقية كما هي ولا تُمسّ:
+    جهة الاتصال الأساسية إضافة لا بديل، فالشاشات والتقارير القديمة
+    تعمل بلا تغيير.
+
+    الجهة تخص عميلًا أو مورّدًا — لا الاثنين (`ck_partner_contact_one_side`)
+    — والفريد الجزئي يضمن أساسية واحدة لكل شريك.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="partner_contacts",
+    )
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        verbose_name="العميل",
+        related_name="contacts",
+    )
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        verbose_name="المورّد",
+        related_name="contacts",
+    )
+    name = models.CharField("الاسم", max_length=255)
+    job_title = models.CharField("الوظيفة", max_length=120, blank=True)
+    phone = models.CharField("التليفون", max_length=32, blank=True)
+    mobile = models.CharField("الموبايل", max_length=32, blank=True)
+    email = models.EmailField("البريد الإلكتروني", blank=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    is_primary = models.BooleanField("جهة الاتصال الأساسية", default=False)
+    is_active = models.BooleanField("نشطة", default=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "جهة اتصال شريك"
+        verbose_name_plural = "جهات اتصال الشركاء"
+        ordering = ["-is_primary", "name", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(customer__isnull=False, supplier__isnull=True)
+                    | models.Q(customer__isnull=True, supplier__isnull=False)
+                ),
+                name="ck_partner_contact_one_side",
+            ),
+            models.UniqueConstraint(
+                fields=["customer"],
+                condition=models.Q(is_primary=True),
+                name="uq_partner_contact_primary_customer",
+            ),
+            models.UniqueConstraint(
+                fields=["supplier"],
+                condition=models.Q(is_primary=True),
+                name="uq_partner_contact_primary_supplier",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.name} — {self.job_title}" if self.job_title else self.name
+
+    def save(self, *args, **kwargs):
+        """أساسية واحدة لكل شريك: تعيين جهة أساسية يخفض غيرها تلقائيًا."""
+        if self.customer_id is not None and self.supplier_id is not None:
+            raise ValueError("جهة الاتصال تخص عميلًا أو مورّدًا — لا الاثنين.")
+        if self.customer_id is None and self.supplier_id is None:
+            raise ValueError("جهة الاتصال تحتاج عميلًا أو مورّدًا.")
+        if self.company_id is None:
+            owner = self.customer or self.supplier
+            if owner is not None:
+                self.company_id = owner.company_id
+        with transaction.atomic():
+            if self.is_primary:
+                siblings = PartnerContact.objects.filter(
+                    company_id=self.company_id,
+                    is_primary=True,
+                ).exclude(pk=self.pk)
+                if self.customer_id is not None:
+                    siblings = siblings.filter(customer_id=self.customer_id)
+                else:
+                    siblings = siblings.filter(supplier_id=self.supplier_id)
+                siblings.update(is_primary=False)
+            super().save(*args, **kwargs)

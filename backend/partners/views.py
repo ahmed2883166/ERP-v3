@@ -11,10 +11,11 @@ from audit.mixins import AuditLogMixin
 from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin
 from permissions.services import user_has_permission_in_request
 
-from .models import Customer, PaymentTerm, Supplier
+from .models import Customer, PartnerContact, PaymentTerm, Supplier
 from .serializers import (
     CustomerSerializer,
     OpeningBalanceAdjustSerializer,
+    PartnerContactSerializer,
     PaymentTermSerializer,
     SupplierSerializer,
 )
@@ -131,7 +132,7 @@ class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         "is_active",
     )
     audit_label_field = "name"
-    queryset = Customer.objects.select_related("company")
+    queryset = Customer.objects.select_related("company").prefetch_related("contacts")
     serializer_class = CustomerSerializer
     filter_backends = [SearchFilter]
     search_fields = ["name", "phone", "tax_number", "email"]
@@ -213,7 +214,7 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         "is_active",
     )
     audit_label_field = "name"
-    queryset = Supplier.objects.select_related("company")
+    queryset = Supplier.objects.select_related("company").prefetch_related("contacts")
     serializer_class = SupplierSerializer
     filter_backends = [SearchFilter]
     search_fields = ["name", "phone", "tax_number", "email"]
@@ -276,3 +277,45 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(SupplierSerializer(supplier).data, status=status.HTTP_201_CREATED)
+
+
+class PartnerContactViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """جهات اتصال العملاء والموردين (ه١٥).
+
+    تُفلتر بالشريك عبر `?customer=` أو `?supplier=`، والأساسية واحدة لكل
+    شريك (الموديل يخفض غيرها تلقائيًا). الحقول القديمة على الشريك
+    (اسم/تليفون/بريد) باقية كما هي.
+    """
+
+    audit_resource_type = "partner_contact"
+    audit_fields = ("name", "job_title", "phone", "mobile", "email", "is_primary", "is_active")
+    audit_label_field = "name"
+    queryset = PartnerContact.objects.select_related("customer", "supplier", "company")
+    serializer_class = PartnerContactSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "phone", "mobile", "email", "job_title"]
+    http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]
+    permission_map = {
+        "list": ("partners", "view"),
+        "retrieve": ("partners", "view"),
+        "create": ("partners", "create"),
+        "update": ("partners", "edit"),
+        "partial_update": ("partners", "edit"),
+        "destroy": ("partners", "edit"),
+    }
+
+    def get_serializer_context(self):
+        """سياق الشركة إجباريًا: بلا سياق لا يضيّق المسلسل الشريك إلى الشركة."""
+        context = super().get_serializer_context()
+        context["company"] = self.get_company()
+        return context
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        customer = self.request.query_params.get("customer")
+        supplier = self.request.query_params.get("supplier")
+        if customer:
+            queryset = queryset.filter(customer_id=customer)
+        if supplier:
+            queryset = queryset.filter(supplier_id=supplier)
+        return queryset

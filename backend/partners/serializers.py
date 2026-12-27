@@ -6,7 +6,7 @@ from rest_framework import serializers
 from core.confirmations import coerce_confirm_flag
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-from .models import Customer, PaymentTerm, Supplier
+from .models import Customer, PartnerContact, PaymentTerm, Supplier
 
 
 class PaymentTermSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -95,6 +95,8 @@ class CustomerSerializer(
     # (حساب لكل عميل؛ القوائم قصيرة عادةً).
     outstanding = serializers.SerializerMethodField()
     credit_status = serializers.SerializerMethodField()
+    # جهات الاتصال (ه١٥): تُقرأ مع الشريك للاختيار في الفاتورة/الكشف.
+    contacts = serializers.SerializerMethodField()
     # حقل إدخال فقط: تأكيد صريح عند تكرار اسم عميل موجود (كالمورد).
     confirm_duplicate_name = serializers.BooleanField(write_only=True, required=False)
     # تاريخ قيد الرصيد الافتتاحي (M-001) — حقل إدخال فقط، لا عمود على الشريك.
@@ -161,10 +163,11 @@ class CustomerSerializer(
             "price_list",
             "outstanding",
             "credit_status",
+            "contacts",
             "created_at",
             "confirm_duplicate_name",
         ]
-        read_only_fields = ["company", "created_at", "outstanding", "credit_status"]
+        read_only_fields = ["company", "created_at", "outstanding", "credit_status", "contacts"]
         # قيود الموديل كانت ترمي IntegrityError 500 على خصم > 100% أو
         # خصم ثابت/حد ائتمان سالب — الآن 400 من المسلسل.
         extra_kwargs = {
@@ -172,6 +175,10 @@ class CustomerSerializer(
             "discount_percent": {"min_value": Decimal("0"), "max_value": Decimal("100")},
             "discount_fixed": {"min_value": Decimal("0")},
         }
+
+    def get_contacts(self, obj):
+        """جهات اتصال الشريك — الأساسية أولًا (ه١٥)."""
+        return PartnerContactSerializer(obj.contacts.filter(company=obj.company_id, is_active=True), many=True).data
 
     def get_outstanding(self, obj):
         from retail.services import customer_outstanding
@@ -198,6 +205,8 @@ class SupplierSerializer(
 ):
     # حقل إدخال فقط: تأكيد صريح عند تكرار اسم مورد موجود.
     confirm_duplicate_name = serializers.BooleanField(write_only=True, required=False)
+    # جهات الاتصال (ه١٥) — تُقرأ مع المورّد للاختيار في الفاتورة/الكشف.
+    contacts = serializers.SerializerMethodField()
     # تاريخ قيد الرصيد الافتتاحي (M-001) — حقل إدخال فقط، لا عمود على المورّد.
     opening_date = _OpeningDateField(write_only=True)
     price_list_kind = "PURCHASE"
@@ -226,10 +235,15 @@ class SupplierSerializer(
             "payment_terms_days",
             "price_list",
             "is_active",
+            "contacts",
             "created_at",
             "confirm_duplicate_name",
         ]
-        read_only_fields = ["company", "created_at"]
+        read_only_fields = ["company", "created_at", "contacts"]
+
+    def get_contacts(self, obj):
+        """جهات اتصال المورّد — الأساسية أولًا (ه١٥)."""
+        return PartnerContactSerializer(obj.contacts.filter(company=obj.company_id, is_active=True), many=True).data
 
     def validate(self, attrs):
         """تحذير (لا منع) عند تكرار اسم المورد — مع إمكانية التأكيد.
@@ -278,3 +292,38 @@ class OpeningBalanceAdjustSerializer(CompanyScopedRelatedFieldsMixin, serializer
     # دفعة مقدمة، أو مورد عليه دفعة لنا)، والإنشاء والخدمة يدعمونه.
     new_opening_balance = serializers.DecimalField(max_digits=18, decimal_places=2)
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+
+class PartnerContactSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """جهة اتصال شريك (ه١٥) — عميل أو مورّد، وأساسية واحدة لكل شريك."""
+
+    class Meta:
+        model = PartnerContact
+        fields = [
+            "id",
+            "company",
+            "customer",
+            "supplier",
+            "name",
+            "job_title",
+            "phone",
+            "mobile",
+            "email",
+            "notes",
+            "is_primary",
+            "is_active",
+            "created_at",
+        ]
+        read_only_fields = ["company", "created_at"]
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        customer = attrs.get("customer", getattr(self.instance, "customer", None))
+        supplier = attrs.get("supplier", getattr(self.instance, "supplier", None))
+        if (customer is None) == (supplier is None):
+            raise serializers.ValidationError({"customer": "جهة الاتصال تخص عميلًا أو مورّدًا — حدّد واحدًا فقط."})
+        owner = customer or supplier
+        company = self.context.get("company")
+        if company is not None and owner.company_id != company.pk:
+            raise serializers.ValidationError({"customer": "الشريك لا ينتمي إلى هذه الشركة."})
+        return attrs

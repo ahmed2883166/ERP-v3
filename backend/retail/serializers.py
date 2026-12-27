@@ -1003,6 +1003,10 @@ class SalesInvoiceSerializer(
     excess_amount = serializers.SerializerMethodField()
     # المرتجع المرحّل على الفاتورة — سطر صريح في التفاصيل.
     returned_amount = serializers.SerializerMethodField()
+    # شيك مستلَم لم يُصفَّ بعد: الحالة تبقى «مدفوعة» (الذمة انتقلت للشيك)،
+    # وهذان الحقلان يعرضان على الشاشة أن النقد لم يدخل بعد.
+    pending_cheque_amount = serializers.SerializerMethodField()
+    pending_cheques = serializers.SerializerMethodField()
     # حالة الفاتورة الإلكترونية (اختيارية) — فارغة إن لا سجل ربط.
     einvoice_status = serializers.SerializerMethodField()
 
@@ -1010,7 +1014,10 @@ class SalesInvoiceSerializer(
         model = SalesInvoice
         list_serializer_class = SalesInvoiceListSerializer
         # الفاتورة بلا تاريخ: يُؤخذ تاريخ اليوم بدل رفض المستند كله.
-        extra_kwargs = {"invoice_date": {"required": False}}
+        # وبلا فرع: يُملأ من الفرع النشط للطلب (هيدر X-Branch) كما في بقية
+        # المستندات — كان required على مستوى الحقل فيرفض 400 قبل أن يصل
+        # إلى default_branch_for_create الذي يملؤه.
+        extra_kwargs = {"invoice_date": {"required": False}, "branch": {"required": False}}
         fields = [
             "id",
             "company",
@@ -1068,6 +1075,8 @@ class SalesInvoiceSerializer(
             "remaining_amount",
             "excess_amount",
             "returned_amount",
+            "pending_cheque_amount",
+            "pending_cheques",
             "einvoice_status",
             "price_list",
         ]
@@ -1100,6 +1109,8 @@ class SalesInvoiceSerializer(
             "remaining_amount",
             "excess_amount",
             "returned_amount",
+            "pending_cheque_amount",
+            "pending_cheques",
         ]
 
     def get_adjustments_detail(self, obj):
@@ -1122,6 +1133,12 @@ class SalesInvoiceSerializer(
 
     def get_excess_amount(self, obj):
         return str(self._payment(obj).get("excess_amount", Decimal("0")))
+
+    def get_pending_cheque_amount(self, obj):
+        return str(self._payment(obj).get("pending_cheque_amount", Decimal("0")))
+
+    def get_pending_cheques(self, obj):
+        return self._payment(obj).get("pending_cheques", [])
 
     def get_returned_amount(self, obj):
         return str(self._payment(obj).get("returned_amount", Decimal("0")))
@@ -3479,6 +3496,10 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    # المتبقي الصافي غير المستهلك — رقم العرض. `remaining_amount` إجمالي
+    # (أساس مسارات الضريبة)، والاعتراف يستهلك الصافي وحده، فبعد إطفاء
+    # الجدول كاملًا يبقى فيه ضريبة الدفعة ظاهرة كأنها متبقٍّ.
+    net_unconsumed_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     recognitions = CustomerAdvanceRecognitionSerializer(many=True, read_only=True)
     allocations = CustomerAdvanceAllocationSerializer(many=True, read_only=True)
     refunds = CustomerAdvanceRefundSerializer(many=True, read_only=True)
@@ -3517,6 +3538,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "service_start_date",
             "service_months",
             "remaining_amount",
+            "net_unconsumed_amount",
             "status",
             "idempotency_key",
             "notes",

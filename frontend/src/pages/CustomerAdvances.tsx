@@ -600,6 +600,17 @@ export default function CustomerAdvancesPage() {
                 render: (adv) => fmtMoney(adv.remaining_amount),
               },
               {
+                // المتبقي الصافي: الاعتراف بالإيراد يستهلك الصافي وحده،
+                // فبعد إطفاء الجدول كاملًا يبقى في الإجمالي جزء الضريبة
+                // ظاهرًا كأنه متبقٍّ. هذا العمود هو رقم العرض الصحيح.
+                key: "net_unconsumed",
+                header: "المتبقي الصافي",
+                numeric: true,
+                align: "end",
+                render: (adv) =>
+                  adv.net_unconsumed_amount == null ? "—" : fmtMoney(adv.net_unconsumed_amount),
+              },
+              {
                 key: "status",
                 header: "الحالة",
                 width: "9.5rem",

@@ -917,6 +917,19 @@ textarea:focus {
   border-radius: 999px;
   white-space: nowrap;
 }
+/* وسم حالة المستند قد يحمل نصًا طويلًا (شيك تحت التحصيل برقمه واستحقاقه).
+   .badge أعلاه nowrap فيمدّ الصفحة ويقصّ العنوان على 390px؛ في ترويسة
+   المستند يلفّ داخل عرضها بدل أن يمدّد الصفحة. */
+.doc-hero-status {
+  min-width: 0;
+  max-width: 100%;
+}
+.doc-hero-status .badge {
+  white-space: normal;
+  text-align: center;
+  line-height: 1.5;
+  max-width: 100%;
+}
 .badge-core {
   background: var(--accent-soft);
   color: var(--accent-strong);

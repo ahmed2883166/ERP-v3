@@ -2036,6 +2036,9 @@ export interface SalesInvoice {
   wht_amount_fc?: string | number;
   customer?: number | null;
   customer_name?: string;
+  /** شيك مستلَم لم يُصفَّ بعد: الحالة «مدفوعة» والنقد لم يدخل — يُعرض وسمًا. */
+  pending_cheque_amount?: string | number;
+  pending_cheques?: { number: string; due_date: string; amount: string }[];
   /** فرع الفاتورة — شاشة المرتجع تختاره تلقائيًا. */
   branch?: number | null;
   branch_name?: string;
@@ -2417,6 +2420,11 @@ export interface CustomerAdvance {
   /** الضريبة المستحقة على الدفعة يوم القبض (محسوبة في الخادم). */
   tax_amount?: string | number;
   recognized_amount: number;
+  /**
+   * المتبقي الصافي غير المستهلك — رقم العرض. `remaining_amount` إجمالي
+   * (أساس مسارات الضريبة) فيبقى فيه جزء الضريبة بعد إطفاء الجدول كاملًا.
+   */
+  net_unconsumed_amount?: string | number;
   /** المخصص على فواتير والمردود للعميل — يُستقطعان من المتبقي. */
   allocated_amount?: string | number;
   refunded_amount?: string | number;
@@ -2624,6 +2632,10 @@ export interface BalanceSheet {
   difference: number;
   /** بنود الميزانية بمجموعاتها — ورقة الطباعة تعرضها سطرًا لكل حساب. */
   sections?: BalanceSheetSection[];
+  /** إفصاح جاري الفروع (1900): رصيد النطاق، الملغى في التجميع، ونصه. */
+  inter_branch_clearing?: number | string;
+  inter_branch_elimination?: number | string;
+  inter_branch_note_ar?: string | null;
 }
 
 export interface ArAgingBuckets {

@@ -30,7 +30,14 @@ import {
 } from "../components/DocumentView";
 import { InvoiceTabPanel, InvoiceTabs, type InvoiceTabKey } from "../components/InvoiceTabs";
 import { JournalEntryCard } from "../components/JournalEntryCard";
-import { DataTable, DocumentStatusBadge, ErrorBox, PaymentStatusBadge, useLoad } from "../components/ui";
+import {
+  DataTable,
+  DocumentStatusBadge,
+  ErrorBox,
+  PaymentStatusBadge,
+  StatusBadge,
+  useLoad,
+} from "../components/ui";
 import { fmtDateDMY } from "../dates";
 import { PAYMENT_METHOD_AR, labelOf } from "../labels";
 
@@ -284,6 +291,17 @@ export default function SalesInvoiceDetailPage() {
           <span className="doc-hero-actions">
             <DocumentStatusBadge status={doc.status} />
             {doc.status !== "REVERSED" && <PaymentStatusBadge status={doc.payment_status} />}
+            {/* شيك مستلَم لم يُصفَّ: الذمة انتقلت للشيك فالحالة «مدفوعة»، لكن
+                النقد لم يدخل. الوسم يقول ذلك صراحةً برقم الشيك واستحقاقه،
+                ويختفي بمجرد التحصيل أو الارتداد. */}
+            {Number(doc.pending_cheque_amount ?? 0) > 0 && (
+              <StatusBadge tone="amber">
+                مدفوعة بشيك تحت التحصيل —{" "}
+                {(doc.pending_cheques ?? [])
+                  .map((cheque) => `شيك ${cheque.number}${cheque.due_date ? ` (استحقاق ${fmtDateDMY(cheque.due_date)})` : ""}`)
+                  .join(" · ")}
+              </StatusBadge>
+            )}
           </span>
         ) : undefined
       }

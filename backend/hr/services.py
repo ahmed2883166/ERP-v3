@@ -604,14 +604,26 @@ def _prior_bonus_taxable(cycle, employee):
             result__cycle__period_start__lte=end,
         )
         .exclude(result__cycle=cycle)
-        .filter(calculation_snapshot__method="bonus_run")
+        .filter(calculation_snapshot__method__in=("bonus_run", "employee_bonus"))
         .values_list("calculation_snapshot", flat=True)
     )
     bonus_line_ids = [snap.get("bonus_line_id") for snap in snapshots if snap and snap.get("bonus_line_id")]
+    # المكافأة الفردية (EmployeeBonus) لا بند لها ولا affects_taxable_base:
+    # خاضعة للضريبة بطبيعتها، ومبلغها محفوظ في لقطة السطر.
+    individual_total = sum(
+        (
+            Decimal(str(snap.get("amount") or "0"))
+            for snap in snapshots
+            if snap and snap.get("method") == "employee_bonus"
+        ),
+        Decimal("0"),
+    )
     if not bonus_line_ids:
-        return Decimal("0")
+        return individual_total
     lines = BonusLine.objects.filter(pk__in=bonus_line_ids).select_related("run__component")
-    return sum((line.amount for line in lines if line.run.component.affects_taxable_base), Decimal("0"))
+    return individual_total + sum(
+        (line.amount for line in lines if line.run.component.affects_taxable_base), Decimal("0")
+    )
 
 
 class _PreviewRollback(Exception):
@@ -1491,6 +1503,31 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
             if bonus_line.run.payroll_cycle_id is None:
                 bonus_line.run.payroll_cycle = cycle
                 bonus_line.run.save(update_fields=("payroll_cycle",))
+        # المكافأة الفردية تدخل المرتب بندًا مستقلًا (بند ١٥): تدخل
+        # الاستحقاقات والوعاء الخاضع للضريبة، وتُصرف مع المرتب لا من الخزينة
+        # بقرار منفصل، فيظهر أثرها في الكشف والقيد وكشف حساب الموظف.
+        for bonus, bonus_amount in _employee_bonus_lines(cycle, employee):
+            earnings += bonus_amount
+            # كالمكافأة من دورة المكافآت: لا تدخل الوعاء الشهري (يُضرب × 12
+            # فيُضخَّم مبلغ يُصرف مرة واحدة) ولا وعاء التأمين — تُجمع في وعاء
+            # المكافأة السنوي فتُحسب بفرق سنوي.
+            cycle_bonus_taxable += bonus_amount
+            lines.append(
+                (
+                    None,
+                    f"BONUS-{bonus.pk}",
+                    f"مكافأة — {bonus.bonus_date:%Y-%m-%d}",
+                    PayrollComponent.Kind.EARNING,
+                    bonus_amount,
+                    False,
+                    {
+                        "method": "employee_bonus",
+                        "employee_bonus_id": bonus.pk,
+                        "reason": bonus.reason,
+                        "amount": str(bonus_amount),
+                    },
+                )
+            )
         # تأمينات الموظف أولًا: تخفض الوعاء الضريبي (مصر) قبل الضريبة.
         taxable_base_before_employee_insurance = taxable_base
         for assignment in statutory_assignments:
@@ -2516,6 +2553,29 @@ def post_payroll_cycle(cycle_id, actor=None):
                     # مصروف المرتب نفسه على حساب سطر BASIC. بلا هذا الفرع كان
                     # السطر يسقط على مسار الاستقطاع العام فيُطلب له حساب
                     # مستحقات غير موجود، فيُرفض ترحيل الدورة كلها.
+                    basic_account = _snapshot_account(line, "expense_account_id")
+                    if basic_account is None:
+                        for basic_line in result.lines.all():
+                            if basic_line.code_snapshot == "BASIC":
+                                basic_account = _snapshot_account(basic_line, "expense_account_id")
+                                break
+                    account = basic_account or accounts["expense"]
+                    if line.amount > 0:
+                        lines.append(
+                            {
+                                "account": account,
+                                "debit": Decimal("0"),
+                                "credit": line.amount,
+                                "description": line.name_snapshot,
+                                "cost_center": _center(account),
+                            }
+                        )
+                elif line.code_snapshot.startswith("DISC-") and not line.display_only:
+                    # جزاء: خصم من صافي المرتب لا يستحق لأي طرف خارجي، فيخفّض
+                    # مصروف المرتب نفسه على حساب سطر BASIC (نفس مسار SICK-DED).
+                    # بلا هذا الفرع كان السطر يسقط على مسار الاستقطاع العام
+                    # فيُطلب له حساب مستحقات غير موجود، فيُرفض ترحيل الدورة
+                    # كلها لأجل جزاء ٣٠٠ — وهو ما كان يوقف أي دورة فيها جزاء.
                     basic_account = _snapshot_account(line, "expense_account_id")
                     if basic_account is None:
                         for basic_line in result.lines.all():
@@ -6461,6 +6521,30 @@ def _disciplinary_deduction_lines(cycle, employee):
         ).values_list("disciplinary_id", flat=True)
     )
     return [(row, money(row.deduction_amount)) for row in candidates if row.pk not in already]
+
+
+def _employee_bonus_lines(cycle, employee):
+    """مكافآت الموظف الفردية المستحقة في فترة الدورة: (المكافأة، المبلغ).
+
+    بند ١٥: EmployeeBonus كان «سجلًا فقط» — لا يدخل المرتب ولا قيده، فيُصرف
+    من الخزينة خارج الرواتب ويضيع من كشف المرتب والوعاء الضريبي. الاستحقاق
+    بتاريخ المكافأة داخل فترة الدورة، ومنع التكرار بسطر قائم لنفس المكافأة
+    في الدورة نفسها (إعادة الاحتساب لا تُضاعفها).
+    """
+    candidates = EmployeeBonus.objects.filter(
+        employee=employee,
+        bonus_date__gte=cycle.period_start,
+        bonus_date__lte=cycle.period_end,
+        amount__gt=0,
+    ).order_by("bonus_date", "pk")
+    already = set(
+        PayrollResultLine.objects.filter(
+            result__cycle=cycle,
+            result__employee=employee,
+            code_snapshot__startswith="BONUS-",
+        ).values_list("code_snapshot", flat=True)
+    )
+    return [(row, money(row.amount)) for row in candidates if f"BONUS-{row.pk}" not in already]
 
 
 def _deduction_rule_lines(cycle, employee):

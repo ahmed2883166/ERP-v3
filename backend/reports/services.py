@@ -671,6 +671,31 @@ def _closed_year_result(company, as_of_date, branch=None):
     return (totals["debit"] or ZERO) - (totals["credit"] or ZERO)
 
 
+def _inter_branch_clearing(company, as_of_date, branch=None):
+    """صافي جاري الفروع (1900) في نطاق التقرير، والملغى منه في التجميع.
+
+    كل فرع يحمل طرفه: مدين (مستحق على الفرع المستلم) في المرسل، دائن في
+    المستلم. فمجموع ميزانيات الفروع يزيد عن الميزانية المجمّعة بمقدار
+    الجاري المدين، والمجمع يلغيه لأن الطرفين فيه. يُعاد (الصافي، الملغى):
+    الصافي هو رصيد 1900 في نطاق التقرير، والملغى هو مجموع الأرصدة المدينة
+    على مستوى الفروع — وهو الفرق الذي يجب أن يُعرض سطرًا في التجميع.
+    """
+    codes = _clearing_codes(company)
+    if not codes:
+        return ZERO, ZERO
+    qs = effective_journal_lines(company).filter(account__code__in=codes, entry__entry_date__lte=as_of_date)
+    if branch is not None:
+        qs = qs.filter(branch_line_q(branch))
+        totals = qs.aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        return (totals["debit"] or ZERO) - (totals["credit"] or ZERO), ZERO
+    nets = {}
+    for row in qs.values("branch_id").annotate(debit=Sum("debit"), credit=Sum("credit")):
+        nets[row["branch_id"]] = (row["debit"] or ZERO) - (row["credit"] or ZERO)
+    net = sum(nets.values(), ZERO)
+    eliminated = sum((value for value in nets.values() if value > 0), ZERO)
+    return net, eliminated
+
+
 def balance_sheet(company, as_of_date, branch=None) -> dict:
     """الميزانية في تاريخ: أصول = خصوم + حقوق ملكية + صافي ربح كل الفترات.
 
@@ -701,6 +726,7 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
     # الشاشة: كانت الإجماليات تصنّف 1900 الدائن التزامًا والتقسيم/الأقسام
     # تعرضه أصلًا سالبًا، فيختلف مجموع الأقسام عن إجمالي الميزانية.
     _clearing_reclass = clearing_codes if branch is not None and clearing < 0 else set()
+    inter_branch_clearing, inter_branch_eliminated = _inter_branch_clearing(company, as_of_date, branch)
     # تقسيم متداول/غير متداول: يُعرض حين يكون للحسابات تصنيف صريح
     # (statement_class)، وإلا يبقى البند غائبًا فلا يتغير شكل التقرير
     # لشركة لم تُصنَّف حساباتها بعد.
@@ -1022,6 +1048,47 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
                 "lines": lines,
             }
         )
+    # سطر الإلغاء داخل القائمة نفسها: الطرف المدين في الفرع المرسل والطرف
+    # الدائن في المستلم يظهران ثم يُلغى أحدهما، فيتساوى مجموع الفروع مع
+    # المجمع أمام القارئ لا في ملاحظة تحته. صافي القسم صفر فلا يتغيّر أي
+    # إجمالي، وبلا جاري بين الفروع لا يظهر القسم إطلاقًا.
+    if branch is None and inter_branch_eliminated != 0:
+        balance_sections.append(
+            {
+                "key": "eliminations",
+                "label": "تسويات التجميع — جاري بين الفروع",
+                "total": _money(ZERO),
+                "cost_total": _money(inter_branch_eliminated),
+                "contra_total": _money(-inter_branch_eliminated),
+                "net_total": _money(ZERO),
+                "lines": [
+                    {
+                        "code": "1900-1",
+                        "name": "جاري بين الفروع — طرف مدين (الفرع المرسل)",
+                        "debit": _money(inter_branch_eliminated),
+                        "credit": _money(ZERO),
+                        "balance": _money(inter_branch_eliminated),
+                        "is_zero": False,
+                        "contra_codes": [],
+                        "contra_of": None,
+                        "level": 0,
+                        "is_elimination": True,
+                    },
+                    {
+                        "code": "1900-2",
+                        "name": "إلغاء جاري بين الفروع — طرف دائن (الفرع المستلم)",
+                        "debit": _money(ZERO),
+                        "credit": _money(inter_branch_eliminated),
+                        "balance": _money(-inter_branch_eliminated),
+                        "is_zero": False,
+                        "contra_codes": [],
+                        "contra_of": None,
+                        "level": 0,
+                        "is_elimination": True,
+                    },
+                ],
+            }
+        )
     # صافي ربح كل الفترات = إيرادات − كل المصروفات.
     revenue = _kind_net(rows, "revenue")
     expenses = _kind_net(rows, "expense")
@@ -1047,6 +1114,19 @@ def balance_sheet(company, as_of_date, branch=None) -> dict:
             "السنة المالية مقفلة — نتيجة السنة نُقلت إلى الأرباح المرحلة (3200) داخل حقوق الملكية، وليست صافي ربح الفترة"
             if closed_result is not None
             else None
+        ),
+        # إفصاح جاري الفروع: مجموع ميزانيات الفروع يزيد عن المجمع بمقدار
+        # 1900 المدين، والمجمع يلغيه بلا سطر يُفسّر الفرق — فيُعلن هنا.
+        "inter_branch_clearing": _money(inter_branch_clearing),
+        "inter_branch_elimination": _money(inter_branch_eliminated),
+        "inter_branch_note_ar": (
+            None
+            if inter_branch_clearing == 0 and inter_branch_eliminated == 0
+            else (
+                f"جاري بين الفروع (1900) في هذا الفرع {_money(inter_branch_clearing)} — يُلغى في الميزانية المجمّعة"
+                if branch is not None
+                else f"جاري بين الفروع (1900) الملغى في التجميع {_money(inter_branch_eliminated)} — يظهر في ميزانيات الفروع وطرفاه يلغيان بعضهما هنا"
+            )
         ),
         "statement_split": statement_split,
         "sections": balance_sections,

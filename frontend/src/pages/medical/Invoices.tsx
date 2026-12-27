@@ -22,6 +22,7 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 
 export default function InvoicesPage() {
   const { hasPerm } = usePermissions();
@@ -31,6 +32,8 @@ export default function InvoicesPage() {
   const { companyId, treasury, patients } = useMedicalLookups();
 
   const [formError, setFormError] = useState<string | null>(null);
+  // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [selected, setSelected] = useState<VisitInvoice | null>(null);
   const [collectKind, setCollectKind] = useState("PATIENT");
   const [collectAccount, setCollectAccount] = useState("");
@@ -236,7 +239,16 @@ export default function InvoicesPage() {
                          {
                   key: "c8",
                   header: "الحالة",
-                  render: (inv) => <StatusPill status={inv.status} labels={INVOICE_STATUS_AR} />,
+                  render: (inv) => (
+                    <>
+                      <StatusPill status={inv.status} labels={INVOICE_STATUS_AR} />
+                      {inv.journal_entry ? (
+                        <div>
+                          <JournalInlineLink onClick={() => setJournalFor(inv.journal_entry ?? null)} />
+                        </div>
+                      ) : null}
+                    </>
+                  ),
                 },
                          {
                   key: "actions",
@@ -259,6 +271,9 @@ export default function InvoicesPage() {
           </div>
         )}
       </Card>
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد فاتورة الزيارة" onClose={() => setJournalFor(null)} />
+      )}
     </div>
   );
 }

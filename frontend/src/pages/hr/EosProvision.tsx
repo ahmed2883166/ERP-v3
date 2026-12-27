@@ -5,6 +5,7 @@ import { Card, ErrorBox, Loading, PageHeader,
   DataTable,
 } from "../../components/ui";
 import { Button } from "../../components/Button";
+import { JournalEntryCard } from "../../components/JournalEntryCard";
 import { usePermissions } from "../../permissions";
 
 // مخصص نهاية الخدمة: التزام تقديري (مكافأة كل موظف عامل حتى تاريخ) مقابل ما
@@ -48,6 +49,8 @@ export function EosProvisionPage() {
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
+  // القيد المرحَّل يُفتح بسطوره من نفس الشاشة بدل رسالة برقم لا يُنقر.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -79,6 +82,7 @@ export function EosProvisionPage() {
         `/hr/employees/eos-provision/?company=${companyId}`,
         { as_of: asOf },
       );
+      setJournalFor(result.entry_id ?? null);
       setFlash(
         result.entry_id
           ? `تم ترحيل فرق مخصص نهاية الخدمة حتى ${result.as_of} — قيد رقم ${result.entry_id}.`
@@ -165,6 +169,9 @@ export function EosProvisionPage() {
             ربط يوقف العملية برسالة تسمّي الربط الناقص.
           </p>
         </Card>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد مخصص نهاية الخدمة" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

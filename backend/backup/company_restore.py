@@ -27,6 +27,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from pathlib import Path
 
+from accounting.models import allow_posted_delete
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import FieldDoesNotExist
@@ -632,11 +633,15 @@ def _delete_company_data(company):
     order = model_dependency_order([label for label in scoped if label != COMPANY_LABEL])
     # سجل التدقيق لا يُحذف ولا يُستبدل (قاعدة المشروع: أثر لا يُمحى).
     deleted = 0
-    for label in reversed(order):
-        model, path = scoped[label]
-        queryset = company_graph.filter_for_company(model, company, path)
-        count, _ = queryset.delete()
-        deleted += count
+    # الاسترداد يستبدل بيانات الشركة، فحذف قيودها المرحّلة جزء من الاستبدال
+    # لا حذفًا يدويًا. حارس القيود يبقى مغلقًا على الشاشة والـAPI وأي سكربت
+    # آخر؛ هذا السياق يفتحه داخل هذا المسار وحده.
+    with allow_posted_delete():
+        for label in reversed(order):
+            model, path = scoped[label]
+            queryset = company_graph.filter_for_company(model, company, path)
+            count, _ = queryset.delete()
+            deleted += count
     return deleted
 
 

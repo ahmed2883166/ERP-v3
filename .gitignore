@@ -45,3 +45,6 @@ frontend/e2e/shots/
 
 # بناء هارنس التصوير — مخرَج، مش مصدر
 frontend/preview/preview-hr-dist/
+
+# معاينات الشاشات المبنية (مخرجات vite build للقطات)
+frontend/preview-*-dist/

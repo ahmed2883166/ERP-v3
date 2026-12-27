@@ -17,6 +17,7 @@ import {
 import { useAuth } from "../auth";
 import { hasAnyPerm, usePermissions } from "../permissions";
 import { FloatingMenu } from "../components/FloatingMenu";
+import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
@@ -121,6 +122,7 @@ export default function CustomerAdvancesPage() {
 
   // تفاصيل التخصيصات والردود لكل دفعة.
   const [detailsId, setDetailsId] = useState<number | null>(null);
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   // قائمة إجراءات الصف: صف واحد مفتوح في كل مرة (نمط شاشة المستخدمين).
   const [menuFor, setMenuFor] = useState<number | null>(null);
   // أزرار الإجراءات لكل صف — القائمة الطافية تُحسب من موضع زرها.
@@ -926,9 +928,19 @@ export default function CustomerAdvancesPage() {
                             key: "status",
                             header: "الحالة",
                             render: (allocation) => (
-                              <StatusBadge tone={allocation.reversed ? "red" : "green"}>
-                                {allocation.reversed ? "معكوس" : "قائم"}
-                              </StatusBadge>
+                              <>
+                                <StatusBadge tone={allocation.reversed ? "red" : "green"}>
+                                  {allocation.reversed ? "معكوس" : "قائم"}
+                                </StatusBadge>
+                                {allocation.journal_entry ? (
+                                  <div>
+                                    <JournalInlineLink
+                                      number={allocation.journal_number}
+                                      onClick={() => setJournalFor(Number(allocation.journal_entry))}
+                                    />
+                                  </div>
+                                ) : null}
+                              </>
                             ),
                           },
                           {
@@ -1020,6 +1032,9 @@ export default function CustomerAdvancesPage() {
         )}
       </Card>
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد تخصيص الدفعة المقدمة" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

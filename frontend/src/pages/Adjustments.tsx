@@ -22,6 +22,7 @@ import {
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { DocStatusBadge } from "./procurement/status";
 
 interface AdjLineDraft {
@@ -47,6 +48,8 @@ export default function AdjustmentsPage() {
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
+  // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useDefaultBranch();
   const [adjustmentDate, setAdjustmentDate] = useState(today());
@@ -319,7 +322,16 @@ export default function AdjustmentsPage() {
               {
                 key: "status",
                 header: "الحالة",
-                render: (a) => <DocStatusBadge status={a.status} label={statusAr(a.status)} />,
+                render: (a) => (
+                  <>
+                    <DocStatusBadge status={a.status} label={statusAr(a.status)} />
+                    {a.journal_entry ? (
+                      <div>
+                        <JournalInlineLink onClick={() => setJournalFor(Number(a.journal_entry))} />
+                      </div>
+                    ) : null}
+                  </>
+                ),
               },
               {
                 key: "lines",
@@ -357,6 +369,9 @@ export default function AdjustmentsPage() {
         )}
       </Card>
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد تسوية المخزون" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

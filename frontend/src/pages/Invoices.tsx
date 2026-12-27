@@ -2168,8 +2168,16 @@ export default function InvoicesPage() {
                                                           key: "line_total",
                                                           header: "الإجمالي",
                                                           numeric: true,
+                                                          // الإجمالي هو `line_total` من الخادم
+                                                          // (quantity × unit_price − discount_amount)،
+                                                          // وهو نفس الرقم اللى الترحيل بيمشى عليه.
+                                                          // الحساب فى المتصفح كان بيسقط خصم السطر:
+                                                          // ٢ × ١٠٠ بخصم ٣٠ كان يظهر ٢٠٠ والفاتورة ١٧٠.
                                                           render: (line) =>
-                                                            fmtMoney(line.quantity * (line.unit_price ?? 0)),
+                                                            fmtMoney(
+                                                              line.line_total ??
+                                                                line.quantity * (line.unit_price ?? 0),
+                                                            ),
                                                         },
                                                       ]}
                                                     />

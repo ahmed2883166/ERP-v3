@@ -2584,7 +2584,9 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
     """
 
     queryset = (
-        StockCountSession.objects.select_related("branch").prefetch_related("lines__product", "lines__batch").all()
+        StockCountSession.objects.select_related("branch", "adjustment")
+        .prefetch_related("lines__product", "lines__batch")
+        .all()
     )
     serializer_class = StockCountSessionSerializer
     permission_map = {
@@ -2909,9 +2911,9 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             "refunds",
             Prefetch(
                 "allocations",
-                queryset=CustomerAdvanceAllocation.objects.select_related("invoice", "created_by").order_by(
-                    "-allocation_date", "-id"
-                ),
+                queryset=CustomerAdvanceAllocation.objects.select_related(
+                    "invoice", "created_by", "journal_entry"
+                ).order_by("-allocation_date", "-id"),
             ),
         )
         .all()

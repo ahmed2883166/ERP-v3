@@ -22,11 +22,14 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 
 export default function SubPaymentsPage() {
   const { hasPerm } = usePermissions();
   // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const canPost = hasPerm("contracting:post");
   const canReverse = hasPerm("contracting:reverse");
   const { companyId, subContracts, branches, treasury } = useContractingLookups();
@@ -228,7 +231,19 @@ export default function SubPaymentsPage() {
                        {
                 key: "c8",
                 header: "الحالة",
-                render: (p) => <StatusPill status={p.status} labels={POSTED_STATUS_AR} />,
+                render: (p) => (
+                  <>
+                    <StatusPill status={p.status} labels={POSTED_STATUS_AR} />
+                    {p.journal_entry ? (
+                      <div>
+                        <JournalInlineLink
+                          number={p.journal_number}
+                          onClick={() => setJournalFor(p.journal_entry ?? null)}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                ),
               },
                        {
                 key: "actions",
@@ -269,6 +284,9 @@ export default function SubPaymentsPage() {
         )}
       </Card>
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد دفعة مقاول الباطن" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

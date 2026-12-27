@@ -269,6 +269,8 @@ export default function JournalsPage() {
     }
   };
 
+  // حذف المسودة مسموح (ما دخلتش الدفاتر)، والقيد المرحّل ممنوع حذفه —
+  // تصحيحه بقيد عكسي (قاعدة أحمد ٢٧ ديسمبر ٢٠٢٦).
   const deleteDraft = async (j: Journal) => {
     const label = j.number ?? `#${j.id}`;
     if (!window.confirm(`حذف مسودة القيد ${label} نهائيًا؟ لا يمكن التراجع.`)) return;

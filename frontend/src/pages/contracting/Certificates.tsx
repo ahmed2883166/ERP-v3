@@ -21,6 +21,7 @@ import { RowActions } from "../../components/RowActions";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 
 const CERT_STATUS_AR: Record<string, string> = {
   DRAFT: "مسودة",
@@ -36,6 +37,8 @@ export default function CertificatesPage() {
   const navigate = useNavigate();
 
   const [formError, setFormError] = useState<string | null>(null);
+  // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -333,7 +336,16 @@ export default function CertificatesPage() {
                 {
                   key: "c6",
                   header: "الحالة",
-                  render: (c) => <StatusPill status={c.status} labels={CERT_STATUS_AR} />,
+                  render: (c) => (
+                    <>
+                      <StatusPill status={c.status} labels={CERT_STATUS_AR} />
+                      {c.journal_entry ? (
+                        <div>
+                          <JournalInlineLink onClick={() => setJournalFor(c.journal_entry ?? null)} />
+                        </div>
+                      ) : null}
+                    </>
+                  ),
                 },
                 {
                   key: "actions",
@@ -362,6 +374,9 @@ export default function CertificatesPage() {
 />
           )}
         </Card>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد شهادة مقاول الباطن" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

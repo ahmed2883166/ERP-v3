@@ -49,6 +49,7 @@ from .services import (
     trial_balance,
 )
 from cost_centers.models import CostCenter
+from django.db import transaction
 from django.db.models import Q
 from core.clock import today as clock_today
 
@@ -309,20 +310,24 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
         "for_document": ("accounting", "view"),
         "create": ("accounting", "post"),
         "destroy": ("accounting", "delete"),
+        "cancel": ("accounting", "post"),
         "reverse": ("accounting", "reverse"),
         "post_draft": ("accounting", "post"),
         "source_groups": ("accounting", "view"),
     }
 
     def perform_destroy(self, instance):
-        """حذف المسودة فقط: القيد المرحّل أثر في الدفاتر، تصحيحه بالعكس."""
+        """حذف المسودة فقط — القيد المرحّل لا يُحذف أبدًا.
+
+        قاعدة أحمد (٢٧ ديسمبر ٢٠٢٦): القيد **المرحّل** ممنوع حذفه نهائيًا
+        (من الشاشة ومن قاعدة البيانات)، وتصحيحه بقيد عكسي. أما المسودة فما
+        دخلتش الدفاتر ولا الأرصدة، فحذفها مسموح ويُسجَّل لقطة كاملة في
+        التدقيق قبل اختفاء الصف. الحالة «ملغى» تبقى في السجل ولا تُحذف.
+        """
         from rest_framework.exceptions import ValidationError as DRFValidationError
 
         if instance.status != JournalEntry.Status.DRAFT:
-            raise DRFValidationError({"detail": "لا يمكن حذف قيد مرحّل — اعكسه بدلًا من حذفه."})
-        # حذف مسودة قيد يمحو مستندًا محاسبيًا: لقطة كاملة في التدقيق قبل
-        # اختفاء الصف. القيد المرحّل لا يُحذف أصلًا (يُعكس)، فالحذف هنا
-        # للمسودة وحدها ومع ذلك يُسجَّل.
+            raise DRFValidationError({"detail": "لا يمكن حذف قيد غير مسودة — القيد المرحّل يُعكس بدل أن يُحذف."})
         log_model_change(
             instance=instance,
             fields=("number", "entry_date", "description", "status", "branch", "source_type", "source_id"),
@@ -332,6 +337,42 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
             label=str(instance),
         )
         super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, pk=None):
+        """إلغاء مسودة قيد: تبقى في السجل بحالة «ملغى» ولا تُحذف أبدًا.
+
+        قاعدة أحمد (٢٧ ديسمبر ٢٠٢٦): القيد لا يُحذف — لا من الشاشة ولا من
+        قاعدة البيانات. المسودة كانت تُحذف حذفًا نهائيًا من هنا ومن شاشة
+        القيود (كان مخرجها الوحيد)؛ الآن لها مخرج يحفظ أثرها: الحالة تصير
+        CANCELLED، والسطور تبقى كما هي، والأرصدة لا تتأثر لأن
+        EFFECTIVE_STATUSES تشمل المرحّل والمعكوس وحدهما.
+
+        القيد المرحّل لا يُلغى من هنا: تصحيحه بقيد عكسي حتى يبقى الطرفان
+        ظاهرين في الدفاتر.
+        """
+        entry = self.get_object()
+        with transaction.atomic():
+            locked = JournalEntry.objects.select_for_update().get(pk=entry.pk)
+            if locked.status == JournalEntry.Status.CANCELLED:
+                return Response(JournalEntrySerializer(locked).data)
+            if locked.status != JournalEntry.Status.DRAFT:
+                return Response(
+                    {"detail": "لا يمكن إلغاء قيد مرحّل — اعكسه بدلًا من إلغائه."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            log_model_change(
+                instance=locked,
+                fields=("number", "entry_date", "description", "status", "branch", "source_type", "source_id"),
+                action="cancel",
+                resource_type="journal_entry",
+                user=request.user,
+                label=str(locked),
+                details={"event": "journal_draft_cancelled", "from_status": locked.status},
+            )
+            locked.status = JournalEntry.Status.CANCELLED
+            locked.save(update_fields=["status"])
+        return Response(JournalEntrySerializer(locked).data)
 
     def get_queryset(self):
         qs = super().get_queryset()

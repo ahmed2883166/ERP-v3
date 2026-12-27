@@ -3201,6 +3201,7 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
             "adjustment",
             "adjustment_number",
             "adjustment_status",
+            "adjustment_journal_entry",
             "notes",
             "lines",
             "products",
@@ -3219,12 +3220,18 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
 
     adjustment_number = serializers.SerializerMethodField()
     adjustment_status = serializers.SerializerMethodField()
+    # قيد تسوية الجرد الناتجة عن الجلسة: مرجع واحد قانوني (قيد التسوية)
+    # فيُقرأ من التعديل المرتبط بدل حقل مكرر على الجلسة.
+    adjustment_journal_entry = serializers.SerializerMethodField()
 
     def get_adjustment_number(self, obj):
         return obj.adjustment.number if obj.adjustment_id else None
 
     def get_adjustment_status(self, obj):
         return obj.adjustment.status if obj.adjustment_id else None
+
+    def get_adjustment_journal_entry(self, obj):
+        return obj.adjustment.journal_entry_id if obj.adjustment_id else None
 
     def validate(self, attrs):
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch في العرض
@@ -3413,6 +3420,10 @@ class CustomerAdvanceAllocationSerializer(CompanyScopedRelatedFieldsMixin, seria
     # التخصيص قرار محاسبي، فالسطر يجب أن يقول صاحبه لا المبلغ وحده.
     created_by = serializers.PrimaryKeyRelatedField(read_only=True)
     created_by_name = serializers.SerializerMethodField()
+    # قيد التخصيص نفسه (مدين 2140 / دائن 1100): مستقل عن قيد الفاتورة،
+    # فيُفتح من سطر التخصيص لا من الفاتورة.
+    journal_entry = serializers.PrimaryKeyRelatedField(read_only=True)
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
 
     class Meta:
         model = CustomerAdvanceAllocation
@@ -3427,6 +3438,8 @@ class CustomerAdvanceAllocationSerializer(CompanyScopedRelatedFieldsMixin, seria
             "settled_base",
             "carrying_settled",
             "reversed",
+            "journal_entry",
+            "journal_number",
             "notes",
             "created_by",
             "created_by_name",

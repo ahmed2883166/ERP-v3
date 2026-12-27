@@ -8,6 +8,7 @@ import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { labelOfStatus } from "../../labels";
 
 // تسوية نهاية خدمة مسجلة ومُرحَّلة بخطوات صريحة (فجوة HR 7).
@@ -58,6 +59,8 @@ export default function EndOfServicePage() {
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/hr/end-of-service/new"));
+  // كارت القيد المفتوح من عمود «القيد» في قائمة التسويات.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const navigate = useNavigate();
   const canCreate = hasPerm("hr:create");
   const canPost = hasPerm("hr:post");
@@ -234,7 +237,14 @@ export default function EndOfServicePage() {
                   <td className="nowrap">{fmtMoney(s.unused_leave_amount)} عن {s.unused_leave_days} يوم</td>
                   <td className="num">{fmtMoney(s.loan_deduction)}</td>
                   <td className="num"><strong>{fmtMoney(s.net_amount)}</strong></td>
-                  <td>{labelOfStatus(STATUS, s.status)}</td>
+                  <td>
+                    {labelOfStatus(STATUS, s.status)}
+                    {s.journal_entry ? (
+                      <div>
+                        <JournalInlineLink onClick={() => setJournalFor(s.journal_entry ?? null)} />
+                      </div>
+                    ) : null}
+                  </td>
                   <td>
                     {s.status === "draft" && canPost && (
                       <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("ترحيل التسوية ينهي خدمة الموظف ويصفّي سلفه ويرحّل القيد. متابعة؟")) void run(() => apiPost(`/hr/eos-settlements/${s.id}/post/`, {})); }}>
@@ -293,6 +303,9 @@ export default function EndOfServicePage() {
           </table></div>
         )}
       </Card>
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد تسوية نهاية الخدمة" onClose={() => setJournalFor(null)} />
+      )}
         </>
       )}
     </div>

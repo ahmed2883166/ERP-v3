@@ -11,6 +11,7 @@ import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { EmployeeChecklist } from "../../components/EmployeeChecklist";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { methodLabel } from "./payrollComponentOptions";
 
 /** تغيير الضريبة على الوعاء التراكمي بين العرض والصرف. */
@@ -169,6 +170,8 @@ export default function ComponentApplyPage() {
   const [previewBusy, setPreviewBusy] = useState(false);
   // تابّان: «تطبيق» للشغل، و«السجل» لآخر التطبيقات — الشاشة مش كشف حساب.
   const [view, setView] = useState<"apply" | "log">("apply");
+  // كارت القيد المفتوح من سجل التطبيقات (مصدر component_application).
+  const [journalApp, setJournalApp] = useState<number | null>(null);
   const [showExcluded, setShowExcluded] = useState(false);
   const [showResultExcluded, setShowResultExcluded] = useState(false);
   const [payTarget, setPayTarget] = useState<Application | null>(null);
@@ -862,17 +865,24 @@ export default function ComponentApplyPage() {
                 key: "c3c",
                 header: "الحالة",
                 render: (row) =>
-                  row.payout_mode === "separate" ? (
-                    <span
-                      className={`badge ${
-                        row.status === "paid" ? "bg-success" : row.status === "approved" ? "bg-info" : "bg-warning text-dark"
-                      }`}
-                    >
-                      {row.status === "paid" ? "مصروف" : row.status === "approved" ? "معتمد" : "بانتظار الاعتماد"}
-                    </span>
-                  ) : (
-                    <span className="badge bg-secondary">داخل المرتب</span>
-                  ),
+                  <>
+                    {row.payout_mode === "separate" ? (
+                      <span
+                        className={`badge ${
+                          row.status === "paid" ? "bg-success" : row.status === "approved" ? "bg-info" : "bg-warning text-dark"
+                        }`}
+                      >
+                        {row.status === "paid" ? "مصروف" : row.status === "approved" ? "معتمد" : "بانتظار الاعتماد"}
+                      </span>
+                    ) : (
+                      <span className="badge bg-secondary">داخل المرتب</span>
+                    )}
+                    {row.status !== "applied" ? (
+                      <div>
+                        <JournalInlineLink onClick={() => setJournalApp(row.id)} />
+                      </div>
+                    ) : null}
+                  </>,
               },
               { key: "c4", header: "عدد الموظفين", numeric: true, render: (row) => String(row.applied_count) },
               { key: "c5", header: "الإجمالي", numeric: true, render: (row) => fmtMoney(row.total_amount) },
@@ -966,6 +976,14 @@ export default function ComponentApplyPage() {
           />
           {payTarget && <div style={{ marginTop: "0.5rem" }}>{payDialog}</div>}
         </Card>
+      )}
+      {journalApp != null && (
+        <JournalEntryCard
+          sourceType="component_application"
+          sourceId={journalApp}
+          title="قيد تطبيق البند"
+          onClose={() => setJournalApp(null)}
+        />
       )}
     </div>
   );

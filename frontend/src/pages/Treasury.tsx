@@ -23,6 +23,7 @@ import { TreasuryReconciliation } from "../components/TreasuryReconciliation";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
+import { JournalEntryCard } from "../components/JournalEntryCard";
 
 type FxDoc = {
   id: number;
@@ -39,6 +40,8 @@ type FxDoc = {
   description: string;
   status: string;
   status_display: string;
+  /** القيد المرحّل للحركة — منه يُفتح كارت القيد بسطوره. */
+  journal_entry?: number | null;
 };
 
 type FxPreview = {
@@ -100,6 +103,8 @@ export default function TreasuryPage() {
   const navigate = useNavigate();
   const [accError, setAccError] = useState<string | null>(null);
   const [txError, setTxError] = useState<string | null>(null);
+  // كارت القيد المفتوح من عمود «القيد» في جدول الحركات.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [savingAcc, setSavingAcc] = useState(false);
   const [savingTx, setSavingTx] = useState(false);
 
@@ -1251,10 +1256,34 @@ export default function TreasuryPage() {
                 header: "البيان",
                 render: (t) => t.description ?? "—",
               },
+              {
+                // عمود «القيد»: كل حركة نقدية/بنكية لها قيد، وكانت الشاشة
+                // تعرض الحركة بلا أي طريق لقيدها (قاعدة أحمد ٢٧/١٢).
+                key: "cj",
+                header: "القيد",
+                width: "7rem",
+                render: (t) =>
+                  t.journal_entry ? (
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setJournalFor(t.journal_entry ?? null)}
+                      title="عرض القيد بسطوره"
+                    >
+                      عرض القيد
+                    </Button>
+                  ) : (
+                    <span className="muted">—</span>
+                  ),
+              },
             ]}
           />
         )}
       </Card>
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد الحركة النقدية" onClose={() => setJournalFor(null)} />
+      )}
       <Card title="الحركات السالبة المؤكدة — آخر أسبوع">
         {negativeWeekly.loading ? (
           <Loading />

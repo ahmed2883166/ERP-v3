@@ -34,6 +34,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 import { TablePrintPreview } from "../../components/TablePrint";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { fmtQty } from "../reports/format";
 
 type Money = string | number | null | undefined;
@@ -83,6 +84,8 @@ interface ServiceMaterial {
   charge_amount: string;
   consumed: boolean;
   total_cost: string;
+  /** قيد صرف الخامة (service_material_issue) — يفتح كارت القيد. */
+  journal_entry?: number | null;
 }
 
 interface ServiceOrder {
@@ -907,6 +910,8 @@ export function ServiceOrdersPage() {
   const [selected, setSelected] = useState<ServiceOrder | null>(null);
   // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  // كارت القيد المفتوح من سطر تفاصيل الخامة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [invoiceSelection, setInvoiceSelection] = useState<number[]>([]);
   const [assignTechnician, setAssignTechnician] = useState("");
   const [actualHours, setActualHours] = useState("0");
@@ -1704,6 +1709,9 @@ export function ServiceOrdersPage() {
                         {material.consumed ? "مصروفة" : "غير مصروفة"}
                       </StatusBadge>
                     )}</strong></span>
+            {material.journal_entry ? (
+              <JournalInlineLink onClick={() => setJournalFor(material.journal_entry ?? null)} />
+            ) : null}
           </div>
           ) : null
         }
@@ -1716,6 +1724,9 @@ export function ServiceOrdersPage() {
         </>
       )}
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد صرف خامة" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

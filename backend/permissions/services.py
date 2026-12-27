@@ -39,7 +39,12 @@ PER_MODULE_ACTIONS = {
     # أي مستخدم retail كان يرى تكاليف المخزون وقيمه.
     "retail": ["view", "view_cost", "create", "edit", "delete", "post", "reverse", "approve"],
     "purchasing": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
-    "reports": ["view", "view_payroll"],
+    # view_financials: أرقام الشركة المالية في لوحة المعلومات صلاحية مستقلة
+    # (بند ١٦ من تقرير إعادة الفحص): «مشاهدة فقط» كان يرى اللوحة كاملة —
+    # الخزينة والإيراد والمصروف وصافي الشهر وأعمار العملاء — لأنها كانت
+    # تعمل بصلاحية التقارير العامة. الإجراء اسمه ليس "view" فلا يأخذه
+    # المشاهد مع حزمة العرض العامة، ولا يُمنح لأي دور تلقائيًا.
+    "reports": ["view", "view_payroll", "view_financials"],
     "services": ["view", "create", "edit", "delete", "post"],
     "logistics": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
     "medical": ["view", "create", "edit", "delete", "post", "reverse", "approve"],
@@ -250,6 +255,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         ("import_export", "view"),
         ("import_export", "create"),
         ("reports", "view"),
+        ("reports", "view_financials"),
         ("permissions", "view"),
     ],
     "hr": [
@@ -394,6 +400,8 @@ DEFAULT_ROLE_PERMISSIONS["finance_manager"] = [
     # view_cost ليست إجراء "view" فتُضاف صراحةً: المدير المالي يرى التكاليف والقيم.
     ("retail", "view_cost"),
     ("reports", "view_payroll"),
+    # اللوحة المالية: إجراء ليس "view" فلا يدخل في فلتر pairs أعلاه.
+    ("reports", "view_financials"),
     # فتح إقرار قيمة مضافة مقفل مقابل رصيد دائن: قرار محاسب أول/مدير مالي،
     # لا يُمنح للمحاسب المبذور (قرار المالك ٢٠/١٢) — المحاسب ياخده بمنح فردي
     # حين تحتاجه شركته. فهو الوحيد غير «view» في هذا الدور، وذاك مقصود.
@@ -524,6 +532,11 @@ def _grant_split_permissions_to_existing_roles(roles):
         # المخزون ماليًا (مدير/محاسب/مدير مالي) يستمر في رؤية التكلفة.
         if code in ("admin", "accountant", "finance_manager") and "retail:view" in codes[code]:
             pairs.add(("retail", "view_cost"))
+        # لوحة المعلومات المالية: من كان يرى التقارير في الأدوار المالية
+        # يستمر في رؤية اللوحة بعد فصل صلاحيتها. «مشاهدة فقط» مستثنى
+        # أعلى الدالة (continue) فلا يأخذها.
+        if code in ("admin", "accountant", "senior_accountant", "finance_manager") and "reports:view" in codes[code]:
+            pairs.add(("reports", "view_financials"))
         if not pairs:
             continue
         for module_code, action in sorted(pairs):

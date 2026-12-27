@@ -630,9 +630,13 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
 
 
 class TrialBalanceView(APIView):
-    """ميزان المراجعة: GET ?company=<id>&date_from=&date_to="""
+    """ميزان المراجعة: GET ?company=<id>&date_from=&date_to=
 
-    required_permission = ("reports", "view")
+    صلاحية اللوحة المالية (`reports:view_financials`): الميزان أرقام الشركة
+    المالية صريحة، فلا يكفي `reports:view` العام الذي يملكه «مشاهدة فقط».
+    """
+
+    required_permission = ("reports", "view_financials")
 
     @staticmethod
     def _date_param(value):

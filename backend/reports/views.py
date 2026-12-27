@@ -325,6 +325,9 @@ class StockLedgerView(_ReportView):
 
 
 class IncomeStatementView(_ReportView):
+    # قائمة الدخل: أرقام الشركة المالية (إيراد/تكلفة/ربح) — صلاحية اللوحة المالية نفسها، لا reports:view العام.
+    permission_map = {"get": ("reports", "view_financials")}
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -348,6 +351,9 @@ class IncomeStatementView(_ReportView):
 
 
 class BalanceSheetView(_ReportView):
+    # الميزانية: أصول والتزامات وحقوق ملكية — أرقام مالية صريحة.
+    permission_map = {"get": ("reports", "view_financials")}
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -419,6 +425,9 @@ class TrialBalanceComparisonView(_ReportView):
 class CashFlowView(_ReportView):
     """قائمة التدفقات النقدية (الطريقة المباشرة) — مع سنة المقارنة اختياريًا."""
 
+    # قائمة التدفقات النقدية (الطريقة المباشرة) — أرقام مالية صريحة.
+    permission_map = {"get": ("reports", "view_financials")}
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -443,6 +452,9 @@ class CashFlowView(_ReportView):
 
 class CashFlowIndirectView(_ReportView):
     """قائمة التدفقات النقدية بالطريقة غير المباشرة — ومطابقتها مع المباشرة."""
+
+    # التدفقات النقدية بالطريقة غير المباشرة — أرقام مالية صريحة.
+    permission_map = {"get": ("reports", "view_financials")}
 
     def get(self, request):
         company, err = _get_company(request)
@@ -474,6 +486,9 @@ class RatiosView(_ReportView):
 
 
 class ArAgingView(_ReportView):
+    # أعمار العملاء: أرصدة مدينة بأعمارها — أرقام مالية صريحة.
+    permission_map = {"get": ("reports", "view_financials")}
+
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -610,6 +625,9 @@ class ControlAccountGapsView(_ReportView):
 
 class ApAgingView(_ReportView):
     """أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة لجانب الموردين."""
+
+    # أعمار الموردين: أرصدة دائنة بأعمارها — أرقام مالية صريحة.
+    permission_map = {"get": ("reports", "view_financials")}
 
     def get(self, request):
         company, err = _get_company(request)
@@ -950,7 +968,16 @@ class InventoryBookValueReconciliationView(_ReportView):
 
 class DashboardSummaryView(_ReportView):
     """ملخص لوحة التحكم — أعداد وإجماليات فقط من الخادم، بلا تحميل
-    قوائم كاملة في المتصفح. الفرع من الترويسة/?branch= كغيره."""
+    قوائم كاملة في المتصفح. الفرع من الترويسة/?branch= كغيره.
+
+    صلاحية منفصلة `reports:view_financials` (بند ١٦): اللوحة أرقام مالية
+    صريحة (الخزينة، الإيراد، المصروف، صافي الشهر، أعمار العملاء). كانت
+    تعمل بـ`reports:view` العام، فيقرأها «مشاهدة فقط» كاملة — و«مجمّعة»
+    ليست إخفاءً. من لا يملك الأرقام المالية لا يراها، ومن يملكها (المدير
+    المالي/المحاسب/المدير) يراها كما كانت.
+    """
+
+    permission_map = {"get": ("reports", "view_financials")}
 
     def get(self, request):
         company, err = _get_company(request)
@@ -1046,6 +1073,9 @@ class SalesTaxView(_ReportView):
 
 class GeneralLedgerView(_ReportView):
     """دفتر الأستاذ العام لحساب واحد — GET ?company=&account=<code>&date_from=&date_to="""
+
+    # دفتر الأستاذ: حركة الحسابات وأرصدتها — أرقام مالية صريحة.
+    permission_map = {"get": ("reports", "view_financials")}
 
     def get(self, request):
         company, err = _get_company(request)

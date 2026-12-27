@@ -298,7 +298,7 @@ export default function CustodyPage() {
               <DateInput value={issueDate} onChange={setIssueDate} required />
             </label>
             <div className="form-actions">
-              <Button plain type="submit" disabled={saving}>
+              <Button type="submit" disabled={saving}>
                 {saving ? "جارٍ الصرف…" : "صرف العهدة"}
               </Button>
               <Link className="btn btn-outline-secondary" to="/custody">رجوع للقائمة</Link>
@@ -478,7 +478,7 @@ export default function CustodyPage() {
                 </label>
               </div>
             ))}
-            <Button plain className="btn-small" type="button" onClick={() =>
+            <Button size="sm" variant="secondary" type="button" onClick={() =>
                 setSettleLines([
                   ...settleLines,
                   { expense_account: "", amount: "", receipt_ref: "", cost_center: "" },
@@ -510,10 +510,10 @@ export default function CustodyPage() {
               </label>
             </div>
             <div className="form-actions">
-              <Button plain type="submit" disabled={settling}>
+              <Button type="submit" disabled={settling}>
                 {settling ? "جارٍ التسوية…" : "حفظ التسوية"}
               </Button>
-              <Button plain className="btn-ghost" type="button" onClick={() => setSettleId(null)}>
+              <Button variant="secondary" type="button" onClick={() => setSettleId(null)}>
                 إلغاء
               </Button>
             </div>
@@ -545,7 +545,7 @@ export default function CustodyPage() {
                     <td>{s.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>
                       {canReverse && s.status !== "REVERSED" && (
-                        <Button plain className="btn-small btn-danger" type="button" onClick={() => reverseSettlement(s.id)}>
+                        <Button size="sm" variant="outline-danger" type="button" onClick={() => reverseSettlement(s.id)}>
                           عكس
                         </Button>
                       )}

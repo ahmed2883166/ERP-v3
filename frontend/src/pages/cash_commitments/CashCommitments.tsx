@@ -285,7 +285,7 @@ export default function CashCommitmentsPage() {
                 ))}
               </select>
             </label>
-            <Button plain type="submit" disabled={saving}>
+            <Button type="submit" disabled={saving}>
               {saving ? "جارٍ التسجيل…" : "تسجيل الالتزام"}
             </Button>
           </form>
@@ -314,13 +314,14 @@ export default function CashCommitmentsPage() {
         />
         <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.75rem", flexWrap: "wrap" }}>
           {(["", ...Object.keys(TYPE_LABELS)] as string[]).map((t) => (
-            <button type="button"
+            <Button type="button"
+              size="sm"
+              variant={filterType === t ? "primary" : "secondary"}
               key={t || "all"}
-              className={filterType === t ? "btn-small btn-primary" : "btn-small"}
               onClick={() => setFilterType(t)}
             >
               {t === "" ? "الكل" : TYPE_LABELS[t]}
-            </button>
+            </Button>
           ))}
         </div>
           <DataTable
@@ -372,9 +373,9 @@ export default function CashCommitmentsPage() {
                 render: (c) => (
                   <>
   {canPost && c.status !== "PAID" && (
-    <button type="button" className="btn-small" onClick={() => setSelectedId(c.id)}>
+    <Button type="button" size="sm" variant="secondary" onClick={() => setSelectedId(c.id)}>
       دفع
-    </button>
+    </Button>
   )}
                   </>
                 ),
@@ -414,7 +415,7 @@ export default function CashCommitmentsPage() {
               تاريخ الدفع
               <DateInput value={payDate} onChange={setPayDate} required />
             </label>
-            <Button plain type="submit" disabled={saving}>
+            <Button type="submit" disabled={saving}>
               ترحيل الدفعة
             </Button>
           </form>
@@ -453,9 +454,9 @@ export default function CashCommitmentsPage() {
                 render: (p) => (
                   <>
   {canReverse && p.status === "POSTED" && (
-    <button type="button" className="btn-small btn-danger" onClick={() => reversePayment(p.id)}>
+    <Button type="button" size="sm" variant="outline-danger" onClick={() => reversePayment(p.id)}>
       عكس
-    </button>
+    </Button>
   )}
                   </>
                 ),

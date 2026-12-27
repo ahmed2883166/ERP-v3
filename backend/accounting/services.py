@@ -603,6 +603,11 @@ def seed_default_chart(company: Company):
         "owner_wht_account": "2130",
         "owner_insurance_account": "2320",
         "owner_savings_account": "2321",
+        # فروق العملة المحققة: بلا الربط كان أول تحويل عملة في شركة جديدة
+        # يُرفض «الحساب غير مربوط»، فيُطلب من المستخدم ربط يدوي لحسابين
+        # قياسيين موجودين في الدليل الافتراضي أصلًا.
+        "realized_fx_gain_account": "4710",
+        "realized_fx_loss_account": "5710",
     }
     linked_fields = []
     for field, code in default_links.items():
@@ -614,6 +619,13 @@ def seed_default_chart(company: Company):
             linked_fields.append(field)
     if linked_fields:
         settings_row.save(update_fields=linked_fields)
+    # مصروف الفائدة/العمولات البنكية: حقل متعدد، يُبذر مرة واحدة فقط
+    # (قائمة فارغة) فلا يُلغى ربط اختاره المستخدم. بلا البذر كان أول
+    # تحويل بنكي بفائدة يرجع «لا حساب مصروف فائدة مربوط».
+    if not settings_row.interest_expense_accounts.exists():
+        bank_expense = ChartOfAccount.objects.filter(company=company, code="6010").first()
+        if bank_expense is not None:
+            settings_row.interest_expense_accounts.add(bank_expense)
     # اربط حسابات مخصصات الإجازة وهامش الاعتماد عند إنشاء الدليل أول مرة فقط؛
     # لا تغيّر ربط الدليل القائم. حقول مستقلة تمامًا عن الخريطة أعلاه.
     if not existing:

@@ -1149,6 +1149,10 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         # وصافي المستند (لا يحرّك خزينة) — نفس صلاحية من سيدفع.
         "application_refresh_tax": ("treasury", "post"),
         "application_cancel_payment": ("treasury", "reverse"),
+        # اعتماد كشف البند المنفصل (يُرحّل قيد الاستحقاق) وإلغاء اعتماده:
+        # قرار مالي على الشركة — بصلاحية الاعتماد، زى باقى مستندات HR.
+        "application_approve": ("hr", "approve"),
+        "application_cancel_approval": ("hr", "approve"),
     }
 
     def get_queryset(self):
@@ -1292,6 +1296,37 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
             },
         }
         return payload
+
+    @action(detail=False, methods=["post"], url_path=r"applications/(?P<application_id>\d+)/approve")
+    def application_approve(self, request, application_id=None):
+        """اعتماد كشف بند منفصل: يُثبت الاستحقاق (مصروف/التزام) قبل الصرف."""
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+        from .services import approve_component_application
+
+        application = ComponentApplication.objects.filter(company=self.get_company(), pk=application_id).first()
+        if application is None:
+            raise DRFValidationError({"detail": "الكشف غير موجود."})
+        branch = None if can_view_all_branches(request.user, self.get_company()) else self.get_active_branch()
+        application = approve_component_application(application.pk, actor=request.user, branch=branch)
+        return Response(ComponentApplicationSerializer(application).data)
+
+    @action(detail=False, methods=["post"], url_path=r"applications/(?P<application_id>\d+)/cancel-approval")
+    def application_cancel_approval(self, request, application_id=None):
+        """إلغاء اعتماد كشف لم يُصرف: يُعكس قيد الاستحقاق ويعود «مُطبَّق»."""
+        from .models import ComponentApplication
+        from .serializers import ComponentApplicationSerializer
+        from .services import cancel_component_application_approval
+
+        application = ComponentApplication.objects.filter(company=self.get_company(), pk=application_id).first()
+        if application is None:
+            raise DRFValidationError({"detail": "الكشف غير موجود."})
+        application = cancel_component_application_approval(
+            application.pk,
+            actor=request.user,
+            confirm_negative_treasury=coerce_confirm_flag(request.data.get("confirm_negative_treasury")) is True,
+        )
+        return Response(ComponentApplicationSerializer(application).data)
 
     @action(detail=False, methods=["post"], url_path=r"applications/(?P<application_id>\d+)/pay")
     def application_pay(self, request, application_id=None):

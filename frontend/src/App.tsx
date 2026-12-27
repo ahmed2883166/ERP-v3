@@ -627,7 +627,10 @@ function NavSubGroups({
               <div className="nav-subgroup-items">
                 {child.items.map((m) => (
                   <NavLink key={m.key} to={m.path} onClick={onNavigate}>
-                    {m.label_ar}
+                    <span className="nav-item-label">{m.label_ar}</span>
+                    {m.description_ar && (
+                      <small className="nav-item-desc">{m.description_ar}</small>
+                    )}
                   </NavLink>
                 ))}
                 {child.children && child.children.length > 0 && (
@@ -1004,7 +1007,10 @@ function Shell({ children }: { children: ReactNode }) {
                           to={m.path}
                           onClick={() => setSidebarOpen(false)}
                         >
-                          {m.label_ar}
+                          <span className="nav-item-label">{m.label_ar}</span>
+                          {m.description_ar && (
+                            <small className="nav-item-desc">{m.description_ar}</small>
+                          )}
                         </NavLink>
                       ))}
                       {g.children && (

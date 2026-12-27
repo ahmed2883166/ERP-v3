@@ -328,6 +328,28 @@ h3 {
   color: #fff;
   box-shadow: 0 2px 10px rgba(79, 70, 229, 0.45);
 }
+/* بند بوصف: الاسم فوق والوصف سطر صغير تحته — المسافات والأيقونات كما هي. */
+.nav a:has(.nav-item-desc) {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  line-height: 1.25;
+}
+.nav-item-label {
+  display: block;
+}
+.nav-item-desc {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: #93a1bd;
+}
+.nav a:hover .nav-item-desc {
+  color: #c9d3e6;
+}
+.nav a.active .nav-item-desc {
+  color: rgba(255, 255, 255, 0.85);
+}
 .main {
   flex: 1;
   min-width: 0;

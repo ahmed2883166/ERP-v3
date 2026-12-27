@@ -3434,7 +3434,9 @@ def seed_default_components(company):
         specs.append(
             (
                 "TAX",
-                "ضريبة كسب العمل",
+                # «بند» أول الاسم تفصله عن شاشة الإعدادات والتقرير — نفس
+                # الاسم كان يظهر في ثلاث شاشات بثلاث وظائف (قرار أحمد ٢٧/١٢).
+                "بند ضريبة كسب العمل",
                 PayrollComponent.Kind.DEDUCTION,
                 PayrollComponent.Method.PROGRESSIVE_TAX,
                 accounts["tax_payable"],
@@ -3445,7 +3447,7 @@ def seed_default_components(company):
         [
             (
                 "INS-EMP",
-                "اشتراكات التأمينات — الموظف",
+                "بند تأمينات الموظف",
                 PayrollComponent.Kind.DEDUCTION,
                 PayrollComponent.Method.EMPLOYEE_INSURANCE,
                 accounts["insurance_payable"],
@@ -3453,7 +3455,7 @@ def seed_default_components(company):
             ),
             (
                 "INS-EMPR",
-                "اشتراكات التأمينات — صاحب العمل",
+                "بند تأمينات صاحب العمل",
                 PayrollComponent.Kind.EMPLOYER_SHARE,
                 PayrollComponent.Method.EMPLOYER_INSURANCE,
                 accounts["insurance_payable"],
@@ -6798,6 +6800,162 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
 # --- صرف وعكس كشف بند منفصل ------------------------------------------------
 
 
+def _component_tax_payable(company):
+    """حساب التزام ضريبة كسب العمل — من ربط بند الضريبة لا من كود محفور.
+
+    `TAX.payable_account` هو نفس الحساب الذي يقيّد عليه محرك الدورة ضريبة
+    المرتبات، فسداد الكشف المنفصل يظهر في تقرير الضريبة نفسه.
+    """
+    component = PayrollComponent.objects.filter(company=company, code="TAX").first()
+    if component is None or component.payable_account_id is None:
+        return None
+    return component.payable_account
+
+
+@transaction.atomic
+def approve_component_application(application_id, *, actor=None, branch=None):
+    """اعتماد كشف بند منفصل: يُثبت الاستحقاق في الدفاتر قبل الصرف.
+
+    مدين **مصروف البند** بالإجمالي / دائن **التزام البند** بالصافي / دائن
+    **ضريبة كسب العمل** بالضريبة. الحسابان بالربط من بطاقة البند، وبند
+    الضريبة من بطاقة بند `TAX` — لا كود محفور ولا إنشاء حساب تلقائي: حساب
+    ناقص يُرفض برسالة تسمّى الحقل، كما في حارس التأمينات.
+    """
+    from accounting.services import first_open_entry_date, period_open_for, post_journal
+
+    application = (
+        ComponentApplication.objects.select_for_update(of=("self",))
+        .select_related("company", "component")
+        .get(pk=application_id)
+    )
+    if application.payout_mode != "separate":
+        raise ValidationError("هذا البند يُصرف مع دورة المرتبات؛ استحقاقه يُقيَّد مع الدورة لا بكشف منفصل.")
+    if application.status == "paid":
+        raise ValidationError("الكشف مصروف؛ لا يُعتمد بعد الصرف.")
+    if application.status == "approved":
+        raise ValidationError("الكشف معتمد من قبل؛ لا يُعتمد مرتين.")
+    if application.applied_count <= 0 or application.total_amount <= 0:
+        raise ValidationError("الكشف بلا مبالغ — لا شيء يُعتمد.")
+
+    component = application.component
+    missing = []
+    if component.expense_account_id is None:
+        missing.append("حساب المصروف")
+    if component.payable_account_id is None:
+        missing.append("حساب الالتزام")
+    tax_account = _component_tax_payable(application.company)
+    if application.tax_amount > 0 and tax_account is None:
+        missing.append("حساب ضريبة كسب العمل (بند TAX)")
+    if missing:
+        raise ValidationError(
+            {"component": (f"البند «{component.name_ar}» ناقصه: {'، '.join(missing)} — اربطه من شاشة تعريف البنود.")}
+        )
+
+    total = money(application.total_amount)
+    tax_amount = money(application.tax_amount or Decimal("0"))
+    net_amount = money(total - tax_amount)
+    lines = [
+        {"account": component.expense_account, "debit": total, "credit": Decimal("0")},
+        {"account": component.payable_account, "debit": Decimal("0"), "credit": net_amount},
+    ]
+    if tax_amount > 0:
+        lines.append({"account": tax_account, "debit": Decimal("0"), "credit": tax_amount})
+    # تاريخ الاستحقاق هو تاريخ سريان الكشف. لو فترته أُقفلت (أو قُدّم إقرار
+    # ضريبي عنها)، يُرحّل القيد على **أول فترة مفتوحة** بنفس آلية العكس
+    # (CLOSED_PERIOD_NEXT_OPEN) وسبب النقل مكتوب في القيد والسجل — لا كشف
+    # يعلق بين «مش قادر يعتمد» و«مش قادر يصرف»، ولا ترحيل صامت في فترة مقفلة.
+    entry_date = application.effective_from
+    shifted_from = None
+    if not period_open_for(application.company, entry_date):
+        try:
+            entry_date = first_open_entry_date(application.company, max(entry_date, clock_today()))
+        except ValueError:
+            raise ValidationError("لا توجد فترة محاسبية مفتوحة بعد تاريخ الكشف — افتح الفترة ثم اعتمد.") from None
+        shifted_from = application.effective_from
+    description = f"استحقاق كشف {component.name_ar} — {application.period_label}"
+    if shifted_from is not None:
+        description += f" (تاريخ الاستحقاق {shifted_from} في فترة مقفلة — رُحّل على أول فترة مفتوحة)"
+    journal = post_journal(
+        company=application.company,
+        entry_date=entry_date,
+        description=description,
+        lines=lines,
+        source_type="component_application",
+        source_id=str(application.pk),
+        created_by=actor,
+        branch=branch or application.branch,
+    )
+    application.accrual_journal = journal
+    application.status = "approved"
+    application.approved_by = actor
+    application.approved_at = timezone.now()
+    application.save(update_fields=("accrual_journal", "status", "approved_by", "approved_at"))
+    log_action(
+        user=actor,
+        company=application.company,
+        action="approve",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{component.name_ar} — {application.period_label}",
+        details={
+            "event": "component_sheet_approved",
+            "amount": str(total),
+            "tax": str(tax_amount),
+            "net": str(net_amount),
+            "accrual_journal": journal.pk,
+            "entry_date": str(entry_date),
+            "shifted_from_closed_period": str(shifted_from) if shifted_from is not None else None,
+        },
+    )
+    return application
+
+
+@transaction.atomic
+def cancel_component_application_approval(application_id, *, actor=None, confirm_negative_treasury=None):
+    """إلغاء اعتماد كشف منفصل لم يُصرف: يُعكس قيد الاستحقاق ويعود «مُطبَّق».
+
+    كشف مصروف لا يُلغى اعتماده من هنا — يُعكس صرفه أولًا (فيرجع «معتمد»)،
+    لأن إلغاء استحقاق مدفوع يترك نقدًا خرج بلا التزام يقابله.
+    """
+    from accounting.services import reverse_journal
+
+    application = (
+        ComponentApplication.objects.select_for_update(of=("self",))
+        .select_related("company", "component", "accrual_journal")
+        .get(pk=application_id)
+    )
+    if application.status == "paid":
+        raise ValidationError("الكشف مصروف؛ اعكس الصرف أولًا ثم ألغِ الاعتماد.")
+    if application.status != "approved":
+        raise ValidationError("الكشف غير معتمد؛ لا شيء يُلغى.")
+    reversal = None
+    if application.accrual_journal_id and application.accrual_journal.status == "POSTED":
+        reversal = reverse_journal(
+            application.accrual_journal,
+            created_by=actor,
+            confirm_negative_treasury=confirm_negative_treasury,
+            _document_reversal=True,
+        )
+    application.status = "applied"
+    application.approved_by = None
+    application.approved_at = None
+    application.save(update_fields=("status", "approved_by", "approved_at"))
+    log_action(
+        user=actor,
+        company=application.company,
+        action="reverse",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{application.component.name_ar} — {application.period_label}",
+        details={
+            "event": "component_sheet_approval_reversed",
+            "accrual_journal": application.accrual_journal_id,
+            "reversal": reversal.pk if reversal is not None else None,
+        },
+    )
+    return application
+
+
 @transaction.atomic
 def pay_component_application(
     application_id,
@@ -6831,6 +6989,8 @@ def pay_component_application(
         raise ValidationError("هذا البند يُصرف مع دورة المرتبات، لا بكشف منفصل.")
     if application.status == "paid":
         raise ValidationError("الكشف مصروف من قبل؛ اعكس الصرف أولًا لإعادة صرفه.")
+    if application.status != "approved":
+        raise ValidationError("الكشف لم يُعتمد بعد؛ اعتمده أولًا ليُثبت استحقاقه ثم اصرفه.")
     if application.applied_count <= 0 or application.total_amount <= 0:
         raise ValidationError("الكشف بلا مبالغ — لا شيء يُصرف.")
     component = application.component
@@ -6888,6 +7048,55 @@ def pay_component_application(
         application.save(update_fields=("rows", "tax_amount", "net_amount"))
     if net_amount <= 0:
         raise ValidationError("صافي الكشف صفر — راجع مبالغ التطبيق قبل الصرف.")
+    if component.payable_account_id is None:
+        raise ValidationError(
+            {"component": f"البند «{component.name_ar}» بلا حساب التزام؛ اربطه من شاشة تعريف البنود قبل الصرف."}
+        )
+    # فرق الضريبة بين الاعتماد والصرف (الوعاء التراكمي بيتحرك): يُسوّى قيد
+    # فرق على الالتزام وحساب الضريبة، فلا يتضخّم المصروف ولا يبقى التزام زائد.
+    # المرجع هو الضريبة **المثبتة في قيد الاستحقاق**، لا `application.tax_amount`
+    # — فالأخيرة قد تكون كُتبت للتو في فرع تصحيح الضريبة فوق (فتصير القيمة
+    # المخزنة هي المحسوبة نفسها ويطلع الفرق صفرًا دائمًا)، وقد يغيّرها
+    # `refresh-tax` من الشاشة بعد الاعتماد. الاعتماد هو لحظة الإثبات.
+    from accounting.models import JournalLine
+
+    accrued_tax = money(application.tax_amount or Decimal("0"))
+    if application.accrual_journal_id:
+        accrued_account = _component_tax_payable(application.company)
+        if accrued_account is not None:
+            posted_tax = JournalLine.objects.filter(
+                entry=application.accrual_journal, account=accrued_account
+            ).aggregate(total=Sum("credit"))["total"]
+            accrued_tax = money(posted_tax or Decimal("0"))
+    tax_delta = money(tax_amount - accrued_tax)
+    tax_adjustment = None
+    if tax_delta != 0:
+        tax_account = _component_tax_payable(application.company)
+        if tax_account is None:
+            raise ValidationError({"component": "حساب ضريبة كسب العمل (بند TAX) غير مربوط — اربطه قبل الصرف."})
+        tax_adjustment = post_journal(
+            company=application.company,
+            entry_date=payment_date or clock_today(),
+            description=f"فرق ضريبة كشف {component.name_ar} — {application.period_label}",
+            lines=[
+                {
+                    "account": component.payable_account,
+                    "debit": max(tax_delta, Decimal("0")),
+                    "credit": max(-tax_delta, Decimal("0")),
+                },
+                {
+                    "account": tax_account,
+                    "debit": max(-tax_delta, Decimal("0")),
+                    "credit": max(tax_delta, Decimal("0")),
+                },
+            ],
+            source_type="component_application",
+            source_id=str(application.pk),
+            created_by=actor,
+            branch=branch or treasury_account.branch,
+        )
+    # الخزينة تدفع الصافي مقابل **التزام البند** (لا المصروف): المصروف اتسجل
+    # عند الاعتماد مرة واحدة، والصرف هنا يقفل الالتزام فقط.
     transaction = post_treasury_transaction(
         company=application.company,
         treasury_account=treasury_account,
@@ -6895,27 +7104,11 @@ def pay_component_application(
         amount=net_amount,
         transaction_date=payment_date or clock_today(),
         description=f"صرف كشف {component.name_ar} — {application.period_label}",
-        counterpart_account=component.expense_account,
+        counterpart_account=component.payable_account,
         created_by=actor,
         branch=branch or treasury_account.branch,
     )
-    tax_journal = None
-    if tax_amount > 0:
-        accounts = _payroll_accounts(application.company)
-        tax_journal = post_journal(
-            company=application.company,
-            entry_date=payment_date or clock_today(),
-            description=f"ضريبة كشف {component.name_ar} — {application.period_label}",
-            lines=[
-                {"account": component.expense_account, "debit": tax_amount, "credit": Decimal("0")},
-                {"account": accounts["tax_payable"], "debit": Decimal("0"), "credit": tax_amount},
-            ],
-            # نفس وسم قيود المرتبات: تقرير الضريبة يطابق حركة 2110 من هذه القيود.
-            source_type="payroll",
-            source_id=str(application.pk),
-            created_by=actor,
-            branch=branch or treasury_account.branch,
-        )
+    tax_journal = tax_adjustment
     application.payment_transaction = transaction
     application.payment_reversal_transaction = None
     application.tax_journal = tax_journal
@@ -6988,7 +7181,9 @@ def cancel_component_application_payment(application_id, *, actor=None, confirm_
             confirm_negative_treasury=confirm_negative_treasury,
             _document_reversal=True,
         )
-    application.status = "applied"
+    # الصرف يُعكس والكشف يرجع «معتمد»: قيد الاستحقاق ما زال قائمًا، والالتزام
+    # لم يسقط بعكس النقد — يرجع «مُطبَّق» فقط بإلغاء الاعتماد نفسه.
+    application.status = "approved" if application.accrual_journal_id else "applied"
     application.paid_at = None
     application.save(update_fields=("payment_reversal_transaction", "status", "paid_at"))
     log_action(

@@ -949,6 +949,8 @@ export interface ModuleInfo {
 export interface MenuItem {
   key: string;
   label_ar: string;
+  /** وصف سطر واحد تحت الاسم — اختياري، لتفريق الشاشات المتشابهة الأسماء. */
+  description_ar?: string;
   path: string;
   module?: string;
   /** موديولات بديلة تُقبل لفتح الشاشة (بديل لا استبدال) — مستندات مشتركة. */

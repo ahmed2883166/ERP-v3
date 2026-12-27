@@ -2852,10 +2852,33 @@ def reserve_sales_order(order, *, actor=None):
                 quantity=pending,
             )
         )
+    if created:
+        log_action(
+            user=actor,
+            company=order.company,
+            action="update",
+            resource_type="sales_order",
+            object_id=order.pk,
+            branch=order.branch,
+            label=display_number(order),
+            details={
+                "code": "ORDER_RESERVATION_CREATED",
+                "warehouse": warehouse.pk if warehouse is not None else None,
+                "reservations": [
+                    {
+                        "order_line": reservation.order_line_id,
+                        "product": reservation.product_id,
+                        "quantity": str(reservation.quantity),
+                    }
+                    for reservation in created
+                ],
+            },
+        )
     return created
 
 
-def release_sales_order_reservations(order, *, only_line=None):
+@transaction.atomic
+def release_sales_order_reservations(order, *, only_line=None, actor=None):
     """يحرّر حجوزات أمر بيع (كله أو بندًا بعينه) عند الإلغاء أو الفوترة."""
     from django.utils import timezone
 
@@ -2864,7 +2887,23 @@ def release_sales_order_reservations(order, *, only_line=None):
     qs = SalesOrderReservation.objects.filter(order=order, released=False)
     if only_line is not None:
         qs = qs.filter(order_line=only_line)
-    return qs.update(released=True, released_at=timezone.now())
+    released = qs.update(released=True, released_at=timezone.now())
+    if released:
+        log_action(
+            user=actor,
+            company=order.company,
+            action="update",
+            resource_type="sales_order",
+            object_id=order.pk,
+            branch=order.branch,
+            label=display_number(order),
+            details={
+                "code": "ORDER_RESERVATION_RELEASED",
+                "released": released,
+                "order_line": only_line.pk if only_line is not None else None,
+            },
+        )
+    return released
 
 
 def reserved_quantity(*, company, product, branch=None, warehouse=None) -> Decimal:
@@ -2882,6 +2921,7 @@ def reserved_quantity(*, company, product, branch=None, warehouse=None) -> Decim
     return (total or Decimal("0")).quantize(Decimal("0.001"))
 
 
+@transaction.atomic
 def post_sales_invoice(
     invoice: SalesInvoice, *, created_by=None, pos=False, allow_over_limit=False, warehouse=None, location=None
 ) -> SalesInvoice:
@@ -3355,6 +3395,10 @@ def post_sales_invoice(
     recognize_waybill_costs_for_invoice(invoice, actor=created_by)
     reverse_waybill_unbilled_revenue_for_invoice(invoice, actor=created_by)
     if invoice.sales_order_id:
+        # حجز أمر البيع: يُحرَّر بعد نجاح الترحيل وحده (داخل معاملته)، فلا
+        # يخرج من المتاح كمية فاتورة لم تُرحّل بعد — ولو فشل الترحيل رجع
+        # الحجز كما كان. الإرسال/الاعتماد لا يمسّانه.
+        _sync_order_reservations(invoice.sales_order, actor=created_by)
         _refresh_order_status(invoice.sales_order)
         # فاتورة نقل: علّم بوالصها «مفوترة» بعد الترحيل فقط (لا وهي مسودة).
     from logistics.services import sync_waybill_invoice_status
@@ -3482,7 +3526,44 @@ def _release_order_invoiced(invoice, *, actor=None):
                         remaining -= take
         elif any(line.invoiced_quantity > 0 for line in order.lines.all()):
             _warn_unreleased_order_reservation(order, invoice, actor=actor)
+    _sync_order_reservations(order, actor=actor)
     _refresh_order_status(order)
+
+
+def _sync_order_reservations(order, *, actor=None):
+    """مزامنة الحجز النشط لكل سطر مع كمية الأمر غير المفوترة.
+
+    الحجز يُنشأ عند التأكيد على (الكمية − المفوتر). التحرير يحدث في
+    مسارين فقط: ترحيل فاتورة ناجح (تُحرَّر الكمية المفوترة) وإلغاء/حذف/
+    عكس فاتورة (تعود). الإرسال والاعتماد لا يمسّان الحجز: تحريره قبل نجاح
+    الترحيل يفتح نافذة بيع مزدوج لكمية لم تُبع بعد.
+    """
+    from retail.models import SalesOrderReservation
+
+    for line in order.lines.all():
+        pending = (line.quantity or Decimal("0")) - (line.invoiced_quantity or Decimal("0"))
+        active = SalesOrderReservation.objects.filter(order_line=line, released=False).first()
+        if pending <= 0:
+            if active is not None:
+                active.released = True
+                active.released_at = timezone.now()
+                active.save(update_fields=["released", "released_at"])
+            continue
+        if active is not None:
+            if active.quantity != pending:
+                active.quantity = pending
+                active.save(update_fields=["quantity"])
+            continue
+        # سطر كان محجوزًا ثم تحرر (فاتورة عُكست): يُعاد تفعيل حجزه بكميته
+        # الجديدة بدل إنشاء صف آخر — والتاريخ يبقى على السطر نفسه.
+        restored = SalesOrderReservation.objects.filter(order_line=line).order_by("-pk").first()
+        if restored is None:
+            # أمر أُنشئ قبل الميزة (بلا أي صف حجز): لا نُنشئ حجزًا من هنا.
+            continue
+        restored.released = False
+        restored.released_at = None
+        restored.quantity = pending
+        restored.save(update_fields=["released", "released_at", "quantity"])
 
 
 def _reserve_order_invoiced(invoice, preferred=None):

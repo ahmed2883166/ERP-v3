@@ -4,6 +4,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
   fmtMoney,
+  type SubcontractorCertificate,
   type SubcontractorPayment,
 } from "../../api";
 import { usePermissions } from "../../permissions";
@@ -46,6 +47,7 @@ export default function SubPaymentsPage() {
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [paymentDate, setPaymentDate] = useState(today());
   const [amount, setAmount] = useState("");
+  const [certificate, setCertificate] = useState("");
   const [retentionHeld, setRetentionHeld] = useState("0");
   const [notes, setNotes] = useState("");
 
@@ -54,6 +56,17 @@ export default function SubPaymentsPage() {
     [companyId],
   );
   const { search, setSearch, filtered } = useRowFilter(list.data ?? []);
+
+  // شهادات العقد المعتمدة: الدفعة على عقد له شهادات تُسقَّف بصافي الشهادة
+  // (أعمال + ضريبة − خصم منبع − محجوز)، فتُمرَّر الشهادة مع الدفعة.
+  const certificates = useLoad<SubcontractorCertificate[]>(
+    () =>
+      contract
+        ? contractingApi.certificates.list(companyId ?? 0, { contract: Number(contract) })
+        : Promise.resolve([]),
+    [companyId, contract],
+  );
+  const approvedCertificates = (certificates.data ?? []).filter((c) => c.status === "APPROVED");
 
   const refresh = async () => {
     list.setData(await contractingApi.subPayments.list(companyId ?? 0));
@@ -81,6 +94,7 @@ export default function SubPaymentsPage() {
         payment_date: paymentDate,
         amount: Number(amount),
         retention_held: Number(retentionHeld || 0),
+        certificate: certificate ? Number(certificate) : undefined,
         notes: notes || "",
       });
       setContract("");
@@ -89,6 +103,7 @@ export default function SubPaymentsPage() {
       setPaymentDate(today());
       setAmount("");
       setRetentionHeld("0");
+      setCertificate("");
       setNotes("");
       await refresh();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
@@ -169,6 +184,17 @@ export default function SubPaymentsPage() {
             <label className="field">
               <span>المبلغ المدفوع نقدًا *</span>
               <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} required />
+            </label>
+            <label className="field">
+              <span>شهادة الأعمال{certificate ? " *" : ""}</span>
+              <select value={certificate} onChange={(e) => setCertificate(e.target.value)}>
+                <option value="">— بلا شهادة (دفعة على العقد) —</option>
+                {approvedCertificates.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.number || `#${c.id}`} — {fmtMoney(c.amount)} — {fmtDateDMY(c.certificate_date)}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="field">
               <span>المحجوز من هذه الدفعة</span>

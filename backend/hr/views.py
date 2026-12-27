@@ -2270,10 +2270,20 @@ class TaxTableVersionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelVie
         return super().retrieve(request, *args, **kwargs)
 
     def _assert_system_table_admin(self, verb):
-        """جداول الضرائب عامة على كل الشركات (بلا شركة) — إدارتها للمشرف العام."""
+        """جداول الضرائب عامة على كل الشركات (بلا شركة) — إدارتها للمشرف العام.
+
+        الرسالة تشرح **لماذا** وماذا يفعل مدير الشركة، لأن أهم استخدام لها هو
+        مرتبات ما قبل مارس ٢٠٢٤: جدول مارس ٢٠٢٤ لا يصلح لدورة أقدم (يخرج
+        باستقطاع خاطئ لا يظهر)، والشركة لا تستطيع إضافة إصدار تاريخي بنفسها.
+        """
         user = getattr(self.request, "user", None)
         if not (user and user.is_authenticated and user.is_superuser):
-            raise PermissionDenied(f"جداول الضرائب عامة على كل الشركات — {verb} إصدار ضريبي للمشرف العام وحده.")
+            raise PermissionDenied(
+                f"جداول الضرائب عامة على كل الشركات، و{verb} إصدار ضريبي من صلاحية مشرف البرنامج وحده. "
+                "مرتبات ما قبل مارس ٢٠٢٤ تحتاج إصدار جدول ضريبي تاريخي يغطي تلك الفترات: "
+                "اطلب من مشرف البرنامج إضافته (بشرائحه وإعفائه القانوني وتاريخ سريانه)، "
+                "لأن استخدام جدول مارس ٢٠٢٤ لدورة أقدم يُخرج استقطاعًا خاطئًا بلا رسالة خطأ."
+            )
 
     def perform_create(self, serializer):
         self._assert_system_table_admin("إضافة")

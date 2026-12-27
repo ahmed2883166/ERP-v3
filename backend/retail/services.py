@@ -8860,7 +8860,15 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None, entry_date=None
 # ---------------------------------------------------------------------------
 
 
-def _open_count_session_for_branch(company, branch, exclude_pk=None):
+def _open_count_session_for_branch(company, branch, exclude_pk=None, warehouse=None):
+    """جلسة جرد مفتوحة تتعارض مع جلسة جديدة.
+
+    بلا مخزن: أي جلسة مفتوحة في الفرع (السلوك القائم).
+    بمخزن: جلسة نفس المخزن، أو جلسة على مستوى الفرع كله (تشمله) — أما جلسة
+    مخزن آخر في نفس الفرع فلا تتعارض.
+    """
+    from django.db.models import Q
+
     qs = StockCountSession.objects.filter(
         company=company,
         branch=branch,
@@ -8868,6 +8876,8 @@ def _open_count_session_for_branch(company, branch, exclude_pk=None):
     )
     if exclude_pk is not None:
         qs = qs.exclude(pk=exclude_pk)
+    if warehouse is not None:
+        qs = qs.filter(Q(warehouse__isnull=True) | Q(warehouse=warehouse))
     return qs.first()
 
 
@@ -8901,8 +8911,17 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
         exclude_pk=session.pk,
     )
     assign_number(session, "count_counter", "CNT")
-    if _open_count_session_for_branch(session.company, session.branch, exclude_pk=session.pk) is not None:
-        raise ValueError("توجد جلسة جرد مفتوحة أخرى لهذا الفرع.")
+    if (
+        _open_count_session_for_branch(
+            session.company, session.branch, exclude_pk=session.pk, warehouse=session.warehouse
+        )
+        is not None
+    ):
+        raise ValueError(
+            "توجد جلسة جرد مفتوحة أخرى لنفس المخزن."
+            if session.warehouse_id
+            else "توجد جلسة جرد مفتوحة أخرى لهذا الفرع."
+        )
     if not session.lines.exists():
         raise ValueError("جلسة الجرد بلا بنود.")
     # عزل التشغيلات: لا تكرار لتشغيلة أو منتج بلا تشغيلة، ولا خلط
@@ -8931,6 +8950,8 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
             )
         if line.batch_id and line.batch.branch_id != session.branch_id:
             raise ValueError(f"التشغيلة {line.batch.batch_number} ليست في فرع جلسة الجرد.")
+        if line.batch_id and session.warehouse_id and line.batch.warehouse_id != session.warehouse_id:
+            raise ValueError(f"التشغيلة {line.batch.batch_number} ليست في مخزن جلسة الجرد.")
         if line.product.tracking_mode == Product.TrackingMode.SERIAL:
             raise ValueError(
                 f"المنتج {line.product.name} متتبع بالسيريال — الجرد الكمي "
@@ -8939,12 +8960,14 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
         if line.batch_id:
             line.system_quantity = line.batch.quantity
         else:
-            # لقطة الفرع الإجمالية (مجموع مخازنه) — الجلسة على مستوى الفرع.
+            # لقطة الفرع الإجمالية (مجموع مخازنه)، أو مخزن الجلسة وحده إن
+            # حُدّد — الجرد على مستوى الفرع افتراضيًا وعلى مستوى المخزن باختياره.
             from django.db.models import Sum as _CountSum
 
-            total = Stock.objects.filter(
-                company=session.company, branch=session.branch, product=line.product
-            ).aggregate(total=_CountSum("quantity"))["total"]
+            stock_rows = Stock.objects.filter(company=session.company, branch=session.branch, product=line.product)
+            if session.warehouse_id:
+                stock_rows = stock_rows.filter(warehouse_id=session.warehouse_id)
+            total = stock_rows.aggregate(total=_CountSum("quantity"))["total"]
             line.system_quantity = total if total is not None else Decimal("0")
         line.save(update_fields=["system_quantity"])
     session.status = StockCountSession.Status.COUNTING
@@ -9129,6 +9152,9 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
     adjustment = StockAdjustment.objects.create(
         company=session.company,
         branch=session.branch,
+        # جلسة المخزن تُرحّل تسويتها على المخزن نفسه، فلا تُوزَّع على مخازن
+        # الفرع (وهو ما يفعله الترحيل بلا مخزن).
+        warehouse=session.warehouse,
         kind=StockAdjustment.Kind.COUNT,
         reason_kind=StockAdjustment.Reason.COUNT,
         number=number,
@@ -9146,7 +9172,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
             system_quantity=line.system_quantity,
             counted_quantity=line.counted_quantity or Decimal("0"),
         )
-    post_stock_adjustment(adjustment, created_by=created_by, count_session=session)
+    post_stock_adjustment(adjustment, created_by=created_by, count_session=session, warehouse=session.warehouse)
     # ضبط أرصدة التشغيلات على المعدود (بعد الترحيل).
     from .tracking import set_batch_quantity
 

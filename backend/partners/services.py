@@ -1,6 +1,8 @@
 """خدمة الشركاء: إنشاء عميل/مورّد مع ترحيل رصيده الافتتاحي إن وُجد."""
 
 import datetime
+import hashlib
+import json
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
@@ -11,7 +13,7 @@ from audit.services import log_action
 from core.models import Company
 
 from .audit_trail import CUSTOMER_AUDIT_FIELDS, SUPPLIER_AUDIT_FIELDS, opening_balance_created
-from .models import Customer, Supplier
+from .models import Customer, PartnerContact, PartnerMergeLog, Supplier
 from core.clock import today as clock_today
 
 # شروط السداد الافتراضية لأي شركة جديدة: نقدي + آجل 7/15/30/60 يومًا.
@@ -517,9 +519,29 @@ def partner_merge_preview(source, target) -> dict:
         for row in source_rows
         if row["open_count"] > 0
     ]
+    # علاقة فردية (OneToOne) محجوزة على الهدف: النقل هيكسر القيد، والقرار
+    # (أي الطرفين يفضل) مش قرار آلي — عائق بيتعرض على المحاسب.
+    for model, field_name in partner_relations(type(source)):
+        field = model._meta.get_field(field_name)
+        if not field.one_to_one:
+            continue
+        if (
+            model.objects.filter(**{field_name: source}).exists()
+            and model.objects.filter(**{field_name: target}).exists()
+        ):
+            blockers.append(
+                {
+                    "model": model._meta.label,
+                    "field": field_name,
+                    "open_count": 0,
+                    "statuses": {},
+                    "reason": "one_to_one_taken",
+                }
+            )
+
     source_balance = _partner_balance(source)
     target_balance = _partner_balance(target)
-    return {
+    result = {
         "source": {"id": source.pk, "name": source.name, "balance": str(source_balance)},
         "target": {"id": target.pk, "name": target.name, "balance": str(target_balance)},
         "documents_to_move": sum(row["count"] for row in source_rows),
@@ -529,3 +551,248 @@ def partner_merge_preview(source, target) -> dict:
         "can_merge": not blockers,
         "balance_after": str(source_balance + target_balance),
     }
+    result["preview_token"] = partner_preview_token(result)
+    return result
+
+
+def partner_preview_token(preview: dict) -> str:
+    """بصمة حالة الشريكين وقت المعاينة — التنفيذ بيرفض لو اختلفت.
+
+    بتشمل الأعداد والحالات والرصيد والعوائق: أي مستند جديد أو مرحّل أو
+    اتلغى بين المعاينة والتنفيذ بيغيّر البصمة، فالدمج بيتوقف بدل ما ينفّذ
+    على صورة قديمة.
+    """
+    payload = {
+        "source": preview["source"]["id"],
+        "target": preview["target"]["id"],
+        "balance_after": preview["balance_after"],
+        "blockers": preview["blockers"],
+        "documents": [
+            [row["model"], row["field"], row["count"], sorted(row["statuses"].items())]
+            for row in preview["source_inventory"]
+        ],
+        "target_documents": [
+            [row["model"], row["field"], row["count"], sorted(row["statuses"].items())]
+            for row in preview["target_inventory"]
+        ],
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
+def _keep_single_primary_contact(partner) -> None:
+    """جهة اتصال أساسية واحدة على الشريك الهدف بعد نقل جهات المصدر.
+
+    النقل بيجيب جهات المصدر الأساسية معاها؛ القيد الفريد بيسمح بواحدة،
+    فبنسيب أساسية الهدف ونخفّض الباقي (الجهات نفسها بتفضل موجودة).
+    """
+    side = {"customer": partner} if isinstance(partner, Customer) else {"supplier": partner}
+    contacts = list(PartnerContact.objects.filter(**side).order_by("-is_primary", "id"))
+    primaries = [contact for contact in contacts if contact.is_primary]
+    if len(primaries) <= 1:
+        return
+    for contact in primaries[1:]:
+        contact.is_primary = False
+        contact.save(update_fields=["is_primary"])
+
+
+def _post_merge_difference(*, company, partner, account, amount, side, created_by, entry_date):
+    """قيد تصفية رصيد المصدر المتبقي بعد نقل مستنداته.
+
+    الموجب للعميل = لسه مدين لنا (نقفل 1100 بالدائن)، وللمورّد = لسه له
+    عندنا (نقفل 2000 بالمدين). الطرف الآخر على حساب فروق الدمج المربوط
+    على الشركة.
+    """
+    from accounting.services import get_account, post_journal
+
+    is_customer = side == PartnerMergeLog.Side.CUSTOMER
+    partner_account = get_account(company, "1100" if is_customer else "2000")
+    magnitude = abs(amount)
+    partner_debit = Decimal("0")
+    partner_credit = Decimal("0")
+    if (is_customer and amount > 0) or (not is_customer and amount < 0):
+        partner_credit = magnitude
+    else:
+        partner_debit = magnitude
+    partner_line = {
+        "account": partner_account,
+        "debit": partner_debit,
+        "credit": partner_credit,
+        "description": f"تصفية رصيد {partner.name} بعد الدمج",
+    }
+    partner_line["customer" if is_customer else "supplier"] = partner.pk
+    lines = [
+        partner_line,
+        {
+            "account": account,
+            "debit": magnitude - partner_debit,
+            "credit": magnitude - partner_credit,
+            "description": f"فرق رصيد دمج {partner.name}",
+        },
+    ]
+    return post_journal(
+        company=company,
+        entry_date=entry_date,
+        description=f"فرق رصيد دمج الشريك {partner.name}",
+        lines=lines,
+        source_type="partner_merge",
+        source_id=str(partner.pk),
+        created_by=created_by,
+    )
+
+
+def partner_merge_execute(*, source, target, preview_token, reason="", created_by=None, entry_date=None):
+    """تنفيذ دمج شريكين بعد معاينة مطابقة (ه١٤).
+
+    شروط صريحة: مفيش عوائق، والبصمة مطابقة لحالة الطرفين لحظة التنفيذ،
+    وحساب فروق الدمج مربوط على الشركة. النقل بمستوى SQL (`update`) لكل
+    علاقة، والمعرّفات بتتحفظ في السجل للعكس.
+    """
+    from django.db import transaction
+    from django.utils import timezone
+
+    from audit.services import log_action
+
+    if entry_date is None:
+        entry_date = timezone.localdate()
+    preview = partner_merge_preview(source, target)
+    if not preview["can_merge"]:
+        raise ValueError("الدمج مرفوض: فيه مستندات مفتوحة أو علاقة فردية محجوزة — راجع عوائق المعاينة.")
+    if not preview_token or preview_token != preview["preview_token"]:
+        raise ValueError("المعاينة قديمة أو ناقصة: حالة الشريكين اتغيّرت — أعد المعاينة قبل التنفيذ.")
+    company = source.company
+    account = company.partner_merge_difference_account
+    if account is None:
+        raise ValueError(
+            "حساب فروق دمج الشركاء غير مربوط في إعدادات الشركة (partner_merge_difference_account) — اربطه قبل التنفيذ."
+        )
+    side = PartnerMergeLog.Side.CUSTOMER if isinstance(source, Customer) else PartnerMergeLog.Side.SUPPLIER
+    with transaction.atomic():
+        source_locked = type(source).objects.select_for_update().get(pk=source.pk)
+        target_locked = type(target).objects.select_for_update().get(pk=target.pk)
+        locked_preview = partner_merge_preview(source_locked, target_locked)
+        if locked_preview["preview_token"] != preview_token:
+            raise ValueError("المعاينة قديمة أو ناقصة: حالة الشريكين اتغيّرت — أعد المعاينة قبل التنفيذ.")
+        moved = []
+        for model, field_name in partner_relations(type(source)):
+            queryset = model.objects.filter(**{field_name: source_locked})
+            ids = list(queryset.values_list("pk", flat=True))
+            if not ids:
+                continue
+            queryset.update(**{field_name: target_locked})
+            moved.append({"model": model._meta.label, "field": field_name, "count": len(ids), "ids": ids})
+        _keep_single_primary_contact(target_locked)
+        # الرصيد الافتتاحي صفة على الشريك لا مستند: بينتقل للهدف بالجمع
+        # (العلاقة نفسها بتكمل عنده)، وإلا فضل رصيد المصدر معلّقًا بلا مستند
+        # يحرّكه فيتحول لفرق أرباح/خسائر بالغلط.
+        opening = source_locked.opening_balance or Decimal("0")
+        if opening:
+            target_locked.opening_balance = (target_locked.opening_balance or Decimal("0")) + opening
+            target_locked.save(update_fields=["opening_balance"])
+            source_locked.opening_balance = Decimal("0")
+            source_locked.save(update_fields=["opening_balance"])
+        balance_before = Decimal(str(preview["source"]["balance"]))
+        residual = _partner_balance(source_locked)
+        entry = None
+        if residual != 0:
+            entry = _post_merge_difference(
+                company=company,
+                partner=source_locked,
+                account=account,
+                amount=residual,
+                side=side,
+                created_by=created_by,
+                entry_date=entry_date,
+            )
+        source_locked.is_active = False
+        source_locked.merged_into = target_locked
+        source_locked.merged_reason = (reason or "")[:255]
+        source_locked.save(update_fields=["is_active", "merged_into", "merged_reason"])
+        log = PartnerMergeLog.objects.create(
+            company=company,
+            side=side,
+            source_id=source_locked.pk,
+            source_name=source_locked.name,
+            target_id=target_locked.pk,
+            target_name=target_locked.name,
+            reason=(reason or "")[:255],
+            preview_token=preview_token,
+            balance_before=balance_before,
+            balance_after=residual,
+            variance_amount=residual,
+            opening_moved=opening,
+            moved=moved,
+            journal_entry=entry,
+            created_by=created_by,
+        )
+        log_action(
+            user=created_by,
+            company=company,
+            action="merge",
+            resource_type="partner_merge",
+            object_id=str(log.pk),
+            label=f"{source_locked.name} → {target_locked.name}",
+            details={
+                "side": side,
+                "source_id": source_locked.pk,
+                "target_id": target_locked.pk,
+                "documents": sum(row["count"] for row in moved),
+                "variance": str(residual),
+                "reason": reason or "",
+            },
+        )
+    return log
+
+
+def reverse_partner_merge(log, *, created_by=None, reason="", entry_date=None):
+    """عكس دمج: يرجّع المعرّفات المنقولة، يفتح المصدر، ويعكس قيد الفرق."""
+    from django.apps import apps as django_apps
+    from django.db import transaction
+    from django.utils import timezone
+
+    from audit.services import log_action
+
+    if log.reversed_at is not None:
+        raise ValueError("الدمج ده اتعكس قبل كده.")
+    if entry_date is None:
+        entry_date = timezone.localdate()
+    model = Customer if log.side == PartnerMergeLog.Side.CUSTOMER else Supplier
+    with transaction.atomic():
+        source = model.objects.select_for_update().get(pk=log.source_id)
+        target = model.objects.select_for_update().get(pk=log.target_id)
+        for row in log.moved:
+            related = django_apps.get_model(row["model"])
+            related.objects.filter(pk__in=row["ids"]).update(**{row["field"]: source})
+        if log.opening_moved:
+            # الرصيد الافتتاحي اتنقل بالجمع وقت الدمج، فالعكس بيرجّعه.
+            source.opening_balance = (source.opening_balance or Decimal("0")) + log.opening_moved
+            source.save(update_fields=["opening_balance"])
+            target.opening_balance = (target.opening_balance or Decimal("0")) - log.opening_moved
+            target.save(update_fields=["opening_balance"])
+        if log.journal_entry_id and log.company.partner_merge_difference_account_id:
+            _post_merge_difference(
+                company=log.company,
+                partner=source,
+                account=log.company.partner_merge_difference_account,
+                amount=-Decimal(str(log.variance_amount)),
+                side=log.side,
+                created_by=created_by,
+                entry_date=entry_date,
+            )
+        source.is_active = True
+        source.merged_into = None
+        source.merged_reason = ""
+        source.save(update_fields=["is_active", "merged_into", "merged_reason"])
+        log.reversed_at = timezone.now()
+        log.reversed_by = created_by
+        log.save(update_fields=["reversed_at", "reversed_by"])
+        log_action(
+            user=created_by,
+            company=log.company,
+            action="unmerge",
+            resource_type="partner_merge",
+            object_id=str(log.pk),
+            label=f"عكس دمج {log.source_name} → {log.target_name}",
+            details={"reason": reason or "", "documents": sum(row["count"] for row in log.moved)},
+        )
+    return log

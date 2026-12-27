@@ -106,6 +106,18 @@ class Company(models.Model):
         related_name="+",
         verbose_name="حساب الرسوم الجمركية العابر (أصل)",
     )
+    # حساب فروق دمج الشركاء (أرباح/خسائر): الطرف اللي بيفضل له رصيد على
+    # الشريك بعد نقل مستنداته بيتقفل عليه بقيد فرق على الحساب ده. مربوط على
+    # الشركة (مش كود محفور) لأن كل شركة بتسمّي حساب فروقها بنفسها، ولو مش
+    # مربوط بيرفض الدمج برسالة بتسمّي الحقل.
+    partner_merge_difference_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+        verbose_name="حساب فروق دمج الشركاء",
+    )
     default_cost_method = models.CharField(
         "طريقة تقييم المخزون الافتراضية",
         max_length=8,

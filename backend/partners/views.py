@@ -21,6 +21,7 @@ from .serializers import (
 )
 from .services import (
     adjust_customer_opening_balance,
+    partner_merge_execute,
     partner_merge_preview,
     adjust_supplier_opening_balance,
     create_customer_with_opening,
@@ -142,6 +143,7 @@ class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         "list": ("partners", "view"),
         "retrieve": ("partners", "view"),
         "merge_preview": ("partners", "view"),
+        "merge": ("partners", "edit"),
         "create": ("partners", "create"),
         "update": ("partners", "edit"),
         "partial_update": ("partners", "edit"),
@@ -216,6 +218,27 @@ class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
+    @action(detail=True, methods=["post"], url_path="merge")
+    def merge(self, request, pk=None):
+        """تنفيذ دمج العميل في عميل آخر — بعد معاينة مطابقة (ه١٤)."""
+        into = request.data.get("into")
+        if not into:
+            return Response({"detail": "حدّد العميل الهدف في into."}, status=status.HTTP_400_BAD_REQUEST)
+        target = Customer.objects.filter(pk=into, company=self.get_company()).first()
+        if target is None:
+            return Response({"detail": "العميل الهدف غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            log = partner_merge_execute(
+                source=self.get_object(),
+                target=target,
+                preview_token=request.data.get("preview_token", ""),
+                reason=request.data.get("reason", ""),
+                created_by=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"merge_id": log.pk, "documents_moved": sum(row["count"] for row in log.moved)})
+
 
 class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     # تعديل حد ائتمان/خصم/شرط سداد/رقم ضريبي يغيّر تعاملًا ماليًا: حدث تدقيق (16 ديسمبر، ٦/٩).
@@ -239,6 +262,7 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         "list": ("partners", "view"),
         "retrieve": ("partners", "view"),
         "merge_preview": ("partners", "view"),
+        "merge": ("partners", "edit"),
         "create": ("partners", "create"),
         "update": ("partners", "edit"),
         "partial_update": ("partners", "edit"),
@@ -350,3 +374,24 @@ class PartnerContactViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelVie
             return Response(partner_merge_preview(self.get_object(), target))
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=True, methods=["post"], url_path="merge")
+    def merge(self, request, pk=None):
+        """تنفيذ دمج العميل في مورّد آخر — بعد معاينة مطابقة (ه١٤)."""
+        into = request.data.get("into")
+        if not into:
+            return Response({"detail": "حدّد المورّد الهدف في into."}, status=status.HTTP_400_BAD_REQUEST)
+        target = Supplier.objects.filter(pk=into, company=self.get_company()).first()
+        if target is None:
+            return Response({"detail": "المورّد الهدف غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            log = partner_merge_execute(
+                source=self.get_object(),
+                target=target,
+                preview_token=request.data.get("preview_token", ""),
+                reason=request.data.get("reason", ""),
+                created_by=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"merge_id": log.pk, "documents_moved": sum(row["count"] for row in log.moved)})

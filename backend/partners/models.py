@@ -108,6 +108,16 @@ class Customer(models.Model):
             ),
         ]
 
+    merged_into = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="merged_from",
+        verbose_name="دُمج في",
+    )
+    merged_reason = models.CharField("سبب الإغلاق بالدمج", max_length=255, blank=True)
+
     def __str__(self):
         return self.name
 
@@ -156,6 +166,16 @@ class Supplier(models.Model):
         verbose_name = "مورّد"
         verbose_name_plural = "الموردون"
         ordering = ["name"]
+
+    merged_into = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="merged_from",
+        verbose_name="دُمج في",
+    )
+    merged_reason = models.CharField("سبب الإغلاق بالدمج", max_length=255, blank=True)
 
     def __str__(self):
         return self.name
@@ -257,3 +277,58 @@ class PartnerContact(models.Model):
                     siblings = siblings.filter(supplier_id=self.supplier_id)
                 siblings.update(is_primary=False)
             super().save(*args, **kwargs)
+
+
+class PartnerMergeLog(models.Model):
+    """سجل دمج شريكين — يسمح بالعكس بالمعرّفات المنقولة (ه١٤).
+
+    الدمج بيحوّل كل مستندات المصدر للهدف ويقفل المصدر. السجل بيحفظ
+    المعرّفات نفسها مش الأعداد، فالعكس بيرجّعها لمكانها بدقة، ومعاه قيد
+    فرق الرصيد لو كان فيه فرق.
+    """
+
+    class Side(models.TextChoices):
+        CUSTOMER = "customer", "عميل"
+        SUPPLIER = "supplier", "مورّد"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, related_name="partner_merge_logs", verbose_name="الشركة"
+    )
+    side = models.CharField("النوع", max_length=16, choices=Side.choices)
+    source_id = models.BigIntegerField("معرّف المصدر")
+    source_name = models.CharField("اسم المصدر", max_length=255)
+    target_id = models.BigIntegerField("معرّف الهدف")
+    target_name = models.CharField("اسم الهدف", max_length=255)
+    reason = models.CharField("السبب", max_length=255, blank=True)
+    preview_token = models.CharField("بصمة المعاينة", max_length=64, blank=True)
+    balance_before = models.DecimalField("رصيد المصدر قبل", max_digits=15, decimal_places=2, default=Decimal("0"))
+    balance_after = models.DecimalField("رصيد المصدر بعد", max_digits=15, decimal_places=2, default=Decimal("0"))
+    variance_amount = models.DecimalField("قيد فرق الرصيد", max_digits=15, decimal_places=2, default=Decimal("0"))
+    opening_moved = models.DecimalField(
+        "الرصيد الافتتاحي المنقول", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    moved = models.JSONField("المعرّفات المنقولة", default=list, blank=True)
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        verbose_name="قيد فرق الرصيد",
+    )
+    created_by = models.ForeignKey(
+        "core.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+", verbose_name="نُفّذ بواسطة"
+    )
+    created_at = models.DateTimeField("تاريخ التنفيذ", auto_now_add=True)
+    reversed_at = models.DateTimeField("تاريخ العكس", null=True, blank=True)
+    reversed_by = models.ForeignKey(
+        "core.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+", verbose_name="عُكس بواسطة"
+    )
+
+    class Meta:
+        verbose_name = "سجل دمج شريك"
+        verbose_name_plural = "سجلات دمج الشركاء"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"{self.source_name} → {self.target_name}"

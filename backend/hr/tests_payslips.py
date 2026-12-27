@@ -6,6 +6,7 @@
 
 import datetime
 import io
+import re
 from decimal import Decimal
 
 from django.test import override_settings
@@ -18,7 +19,9 @@ from hr.models import (
     Employee,
     EmployeeLoan,
     LoanInstallment,
+    PayrollCycle,
     PayrollResult,
+    PayrollResultLine,
 )
 from hr.services import change_employee_salary
 from hr.payslips import (
@@ -281,6 +284,198 @@ class PayslipDataTests(HrTestBase):
         self.assertEqual(Decimal(line.amount).quantize(Decimal("0.01")), expected)
         # ولو حُسبت على الأساسي (20,000) لكانت أكبر — الفحص يفرّق بينهما.
         self.assertLess(Decimal(line.amount), (employee.basic_salary * rate / Decimal("100")).quantize(Decimal("0.01")))
+
+    def test_register_shows_tax_settlement_column_and_the_row_formula_closes(self):
+        """شهر التسوية الضريبية: عمود مستقل بإشارته، وصيغة الصف تقفل بالقرش.
+
+        الصافي (`result.net_pay`) يشمل سطر `TAX-SETTLE`، وأعمدة الكشف لا
+        تحمله؛ فبلا عمود له تنكسر الصيغة في شهر التسوية (خصم أو ردّ).
+        """
+        from hr.payslips import payslip_register_payload
+
+        deducted = self._bank_employee(code="E002", name="موظف عليه خصم")
+        refunded = self._bank_employee(code="E003", name="موظف له ردّ")
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "calculated")
+
+        # سطر تسوية استقطاع 1,500 لموظف، وردّ 800 لآخر — كما ينتجهما المحرك.
+        for employee, kind, amount in (
+            (deducted, "deduction", Decimal("1500.00")),
+            (refunded, "earning", Decimal("800.00")),
+        ):
+            result = PayrollResult.objects.get(cycle_id=cycle_id, employee=employee)
+            PayrollResultLine.objects.create(
+                result=result,
+                code_snapshot="TAX-SETTLE",
+                name_snapshot="تسوية ضريبية (خصم/ردّ)",
+                kind_snapshot=kind,
+                amount=amount,
+                calculation_snapshot={"annual_settlement": True, "annual_adjustment": str(amount)},
+            )
+            if kind == "deduction":
+                result.employee_deductions_total = result.employee_deductions_total + amount
+                result.net_pay = result.net_pay - amount
+            else:
+                result.earnings_total = result.earnings_total + amount
+                result.net_pay = result.net_pay + amount
+            result.save(update_fields=["earnings_total", "employee_deductions_total", "net_pay"])
+
+        cycle = PayrollCycle.objects.get(pk=cycle_id)
+        register = payslip_register_payload(cycle)
+        payslips = {
+            slip["employee"]["code"]: slip
+            for slip in self.client.get(f"/api/hr/payroll-cycles/{cycle_id}/payslips/").json()["payslips"]
+        }
+
+        # ١) العمود ظهر لأن فيه تسوية، وفي صف الإجماليات مكانه محسوب.
+        self.assertTrue(register["has_tax_settlement"])
+        self.assertEqual(
+            len(register["totals_cells"]),
+            9 + len(register["earnings_columns"]) + len(register["deduction_columns"]),
+        )
+        self.assertEqual(self._money(register["totals"]["tax_settlement"]), Decimal("700.00"))
+
+        for row in register["rows"]:
+            slip = payslips[row["code"]]
+            # ٢) صافي الكشف = صافي القسيمة لنفس الموظف، بالقرش.
+            self.assertEqual(row["net"], slip["totals"]["net"])
+            self.assertEqual(row["tax_settlement"], slip["totals"]["tax_settlement"])
+            # ٣) الصيغة: الأساسي + الاستحقاقات − الاستقطاعات − التسوية = الصافي.
+            self.assertEqual(
+                self._money(row["basic"])
+                + self._money(row["earnings_total"])
+                - self._money(row["deductions_total"])
+                - self._money(row["tax_settlement"]),
+                self._money(row["net"]),
+            )
+
+        by_code = {row["code"]: row for row in register["rows"]}
+        # الخصم موجب والردّ سالب — بالإشارة التي تقفل بها الصيغة.
+        self.assertEqual(self._money(by_code["E002"]["tax_settlement"]), Decimal("1500.00"))
+        self.assertEqual(self._money(by_code["E003"]["tax_settlement"]), Decimal("-800.00"))
+        # وصف الإجماليات: صافي الإجمالي = مجموع صافي الصفوف.
+        self.assertEqual(
+            self._money(register["totals"]["net"]),
+            sum((self._money(row["net"]) for row in register["rows"]), Decimal("0")),
+        )
+
+    def test_register_totals_row_cells_align_with_the_header_columns(self):
+        """خلية بخلية: صف الإجماليات تحت عموده بالحرف في شهر التسوية.
+
+        الاختبارات التانية بتعدّ الخلايا وبتحسب المجاميع، فما كانتش هتمسك
+        صفًا مقلوبًا: التسوية وحصة صاحب العمل كانا متبادلين في الصف الأخير.
+        """
+        from django.template.loader import render_to_string
+
+        from hr.payslips import payslip_register_payload
+
+        employee = self._bank_employee()
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "calculated")
+        result = PayrollResult.objects.get(cycle_id=cycle_id, employee=employee)
+        PayrollResultLine.objects.create(
+            result=result,
+            code_snapshot="TAX-SETTLE",
+            name_snapshot="تسوية ضريبية (خصم/ردّ)",
+            kind_snapshot="deduction",
+            amount=Decimal("1500.00"),
+            calculation_snapshot={"annual_settlement": True, "annual_adjustment": "1500.00"},
+        )
+        result.employee_deductions_total = result.employee_deductions_total + Decimal("1500.00")
+        result.net_pay = result.net_pay - Decimal("1500.00")
+        result.save(update_fields=["employee_deductions_total", "net_pay"])
+
+        register = payslip_register_payload(PayrollCycle.objects.get(pk=cycle_id))
+        html = render_to_string("hr/payslip_register.html", register)
+
+        header = [re.sub(r"<[^>]+>", "", cell).strip() for cell in re.findall(r"<th[^>]*>(.*?)</th>", html, re.S)]
+        footer_html = re.search(r"<tfoot>(.*?)</tfoot>", html, re.S).group(1)
+        footer = [
+            re.sub(r"<[^>]+>", "", cell).strip() for cell in re.findall(r"<td[^>]*>(.*?)</td>", footer_html, re.S)
+        ]
+
+        # نفس عدد الأعمدة، ولا خلية إجماليات بلا عمود.
+        self.assertEqual(len(header), len(footer), (header, footer))
+        by_column = dict(zip(header, footer, strict=True))
+
+        # كل رقم إجمالي تحت عموده بالحرف — والتبديل بين التسوية والحصة يفشل هنا.
+        self.assertEqual(by_column["الراتب الأساسي"], register["totals"]["basic"])
+        self.assertEqual(by_column["إجمالي الاستحقاقات"], register["totals"]["earnings_total"])
+        self.assertEqual(by_column["إجمالي الاستقطاعات"], register["totals"]["deductions_total"])
+        self.assertEqual(by_column["تسوية ضريبية (خصم/ردّ)"], register["totals"]["tax_settlement"])
+        self.assertEqual(by_column["حصة صاحب العمل"], register["totals"]["employer_share"])
+        self.assertEqual(by_column["الصافي"], register["totals"]["net"])
+        # والترتيب نفسه: التسوية قبل حصة صاحب العمل، والحصة قبل الصافي.
+        self.assertLess(header.index("تسوية ضريبية (خصم/ردّ)"), header.index("حصة صاحب العمل"))
+        self.assertLess(header.index("حصة صاحب العمل"), header.index("الصافي"))
+
+    def test_register_rows_match_payslips_and_totals_are_the_column_sums(self):
+        """كشف المرتبات: نفس أرقام القسيمة بالقرش، والمجاميع = مجموع الأعمدة."""
+        from hr.payslips import payslip_register_payload
+
+        self._bank_employee(code="E002", name="موظف أول")
+        self._bank_employee(code="E003", name="موظف تاني")
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "calculated")
+        cycle = PayrollCycle.objects.get(pk=cycle_id)
+
+        register = payslip_register_payload(cycle)
+        payslips = {
+            slip["employee"]["code"]: slip
+            for slip in self.client.get(f"/api/hr/payroll-cycles/{cycle_id}/payslips/").json()["payslips"]
+        }
+
+        self.assertEqual(register["count"], 2)
+        self.assertEqual(len(register["rows"]), 2)
+        # عدد الخلايا = كود + اسم + أساسي + بنود الاستحقاق + إجماليها +
+        # بنود الاستقطاع + إجماليها + حصة صاحب العمل + الصافي + التوقيع.
+        expected_cells = 8 + len(register["earnings_columns"]) + len(register["deduction_columns"])
+        self.assertEqual(len(register["totals_cells"]), expected_cells)
+        # دورة عادية بلا تسوية ضريبية: العمود لا يظهر أصلًا.
+        self.assertFalse(register["has_tax_settlement"])
+
+        for row in register["rows"]:
+            slip = payslips[row["code"]]
+            # ١) صافي الكشف = صافي القسيمة لنفس الموظف ونفس الدورة، بالقرش.
+            self.assertEqual(row["net"], slip["totals"]["net"])
+            self.assertEqual(row["basic"], slip["basic_line"]["amount"])
+            self.assertEqual(row["employer_share"], slip["totals"]["employer_share"])
+            # ٢) الإجماليان المعروضان = مجموع أعمدة بنودهما فقط: حصة صاحب
+            #    العمل عمود مستقل في الكشف ولا تدخل في أي منهما (قرار ٢٧/١٢)،
+            #    والأساسي عمود مستقل لا يدخل في إجمالي الاستحقاقات.
+            self.assertEqual(
+                self._money(row["earnings_total"]),
+                sum((self._money(cell) for cell in row["earnings_cells"] if cell), Decimal("0")),
+            )
+            self.assertEqual(
+                self._money(row["deductions_total"]),
+                sum((self._money(cell) for cell in row["deduction_cells"] if cell), Decimal("0")),
+            )
+            # ٣) صيغة الصف: الصافي = الأساسي + إجمالي الاستحقاقات − إجمالي
+            #    الاستقطاعات − التسوية الضريبية. الأساسي داخل الصافي، وإلا خرج
+            #    الكشف بمرتب ناقص.
+            self.assertEqual(
+                self._money(row["basic"])
+                + self._money(row["earnings_total"])
+                - self._money(row["deductions_total"])
+                - self._money(row["tax_settlement"]),
+                self._money(row["net"]),
+            )
+            self.assertEqual(self._money(row["tax_settlement"]), Decimal("0.00"))
+
+        # صف الإجماليات = مجموع الأعمدة.
+        self.assertEqual(
+            self._money(register["totals"]["net"]),
+            sum((self._money(row["net"]) for row in register["rows"]), Decimal("0")),
+        )
+        self.assertEqual(
+            self._money(register["totals"]["earnings_total"]),
+            sum((self._money(row["earnings_total"]) for row in register["rows"]), Decimal("0")),
+        )
+        self.assertEqual(
+            self._money(register["totals"]["basic"]),
+            sum((self._money(row["basic"]) for row in register["rows"]), Decimal("0")),
+        )
 
     def test_register_print_page_renders_one_row_per_employee(self):
         self._bank_employee(code="E002", name="موظف أول")

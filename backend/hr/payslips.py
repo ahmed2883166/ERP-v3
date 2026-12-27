@@ -433,6 +433,136 @@ def payslips_payload(
     }
 
 
+def payslip_register_payload(
+    cycle: PayrollCycle,
+    *,
+    branch=None,
+    employee_id: int | None = None,
+    department_id: int | None = None,
+) -> dict:
+    """كشف مرتبات مجمّع: كل موظف سطرًا واحدًا بأعمدة بنود الدورة + المجاميع.
+
+    الأرقام **نفس** أرقام القسيمة بالقرش: تُبنى من `payslips_payload` نفسها،
+    لا من حساب جديد. ترتيب الأعمدة هو ترتيب القسيمة (قرار أحمد ٢٧/١٢):
+    الأساسي ← بنود الاستحقاق ← إجماليها ← بنود الاستقطاع ← إجماليها ←
+    حصة صاحب العمل (عمود مستقل لا يدخل في الإجماليين) ← الصافي ← توقيع.
+    """
+    payload = payslips_payload(
+        cycle,
+        branch=branch,
+        employee_id=employee_id,
+        department_id=department_id,
+    )
+    slips = payload["payslips"]
+
+    def columns_of(key: str) -> list[dict]:
+        seen: set[str] = set()
+        columns: list[dict] = []
+        for slip in slips:
+            for item in slip[key]:
+                if item["code"] in seen:
+                    continue
+                seen.add(item["code"])
+                columns.append({"code": item["code"], "label": item["name"]})
+        return columns
+
+    earnings_columns = columns_of("earnings")
+    deduction_columns = columns_of("deductions")
+    # تسوية الضريبة السنوية: الصافي في `result.net_pay` يشملها، وأعمدة الكشف
+    # لا تحملها، فبلا عمود لها تنكسر صيغة الصف في شهر التسوية (خصم/ردّ).
+    # العمود يظهر فقط لما يكون فيه تسوية، زي القسيمة (قرار ٢٧/١٢).
+    tax_settlement_of = {slip["employee"]["code"]: _money_of(slip["totals"]["tax_settlement"]) for slip in slips}
+    has_tax_settlement = any(value != 0 for value in tax_settlement_of.values())
+
+    rows = []
+    totals = {
+        "basic": Decimal("0"),
+        "earnings": {column["code"]: Decimal("0") for column in earnings_columns},
+        "deductions": {column["code"]: Decimal("0") for column in deduction_columns},
+        "earnings_total": Decimal("0"),
+        "deductions_total": Decimal("0"),
+        "employer_share": Decimal("0"),
+        "tax_settlement": Decimal("0"),
+        "net": Decimal("0"),
+    }
+    for slip in slips:
+        earnings_by_code = {item["code"]: item["amount"] for item in slip["earnings"]}
+        deductions_by_code = {item["code"]: item["amount"] for item in slip["deductions"]}
+        share = slip["totals"]["employer_share"] if slip.get("has_employer_share") else ""
+        earnings_cells = [earnings_by_code.get(column["code"], "") for column in earnings_columns]
+        deduction_cells = [deductions_by_code.get(column["code"], "") for column in deduction_columns]
+        # قرار أحمد ٢٧/١٢: حصة صاحب العمل **عمود مستقل** في الكشف، لا تدخل في
+        # إجمالي الاستحقاقات ولا في إجمالي الاستقطاعات (خلافًا للقسيمة الفردية).
+        # فكل إجمالي = مجموع الأعمدة الظاهرة قبله بالحرف، والأساسي عمود مستقل
+        # يدخل في الصافي عبر صيغة الصف: الأساسي + الاستحقاقات − الاستقطاعات.
+        earnings_display_total = sum((_money_of(cell) for cell in earnings_cells), Decimal("0"))
+        deductions_display_total = sum((_money_of(cell) for cell in deduction_cells), Decimal("0"))
+        row = {
+            "code": slip["employee"]["code"],
+            "name": slip["employee"]["name"],
+            "basic": slip["basic_line"]["amount"] if slip.get("basic_line") else slip["totals"]["basic"],
+            "earnings_cells": earnings_cells,
+            "earnings_total": fmt_money(earnings_display_total),
+            "deduction_cells": deduction_cells,
+            "deductions_total": fmt_money(deductions_display_total),
+            "employer_share": share,
+            "tax_settlement": slip["totals"]["tax_settlement"],
+            "net": slip["totals"]["net"],
+        }
+        totals["basic"] += _money_of(row["basic"])
+        for column in earnings_columns:
+            totals["earnings"][column["code"]] += _money_of(earnings_by_code.get(column["code"], ""))
+        for column in deduction_columns:
+            totals["deductions"][column["code"]] += _money_of(deductions_by_code.get(column["code"], ""))
+        totals["earnings_total"] += _money_of(row["earnings_total"])
+        totals["deductions_total"] += _money_of(row["deductions_total"])
+        totals["employer_share"] += _money_of(share)
+        totals["tax_settlement"] += tax_settlement_of[slip["employee"]["code"]]
+        totals["net"] += _money_of(row["net"])
+        rows.append(row)
+
+    register = {
+        **{key: payload[key] for key in ("company", "cycle", "printed_at")},
+        "earnings_columns": earnings_columns,
+        "deduction_columns": deduction_columns,
+        "has_tax_settlement": has_tax_settlement,
+        "rows": rows,
+        "totals": {
+            "basic": fmt_money(totals["basic"]),
+            "earnings": {code: fmt_money(value) for code, value in totals["earnings"].items()},
+            "deductions": {code: fmt_money(value) for code, value in totals["deductions"].items()},
+            "earnings_total": fmt_money(totals["earnings_total"]),
+            "deductions_total": fmt_money(totals["deductions_total"]),
+            "employer_share": fmt_money(totals["employer_share"]),
+            "tax_settlement": fmt_money(totals["tax_settlement"]),
+            "net": fmt_money(totals["net"]),
+        },
+        "count": len(rows),
+    }
+    register["totals_cells"] = _register_totals_cells(register)
+    return register
+
+
+def _register_totals_cells(payload: dict) -> list[str]:
+    """صف الإجماليات كخلايا مرتّبة بنفس ترتيب أعمدة الكشف (للقوالب)."""
+    totals = payload["totals"]
+    return [
+        "",
+        "الإجمالي",
+        totals["basic"],
+        *[totals["earnings"][column["code"]] for column in payload["earnings_columns"]],
+        totals["earnings_total"],
+        *[totals["deductions"][column["code"]] for column in payload["deduction_columns"]],
+        totals["deductions_total"],
+        # الترتيب هنا هو ترتيب رأس الجدول بالحرف: التسوية الضريبية **قبل**
+        # حصة صاحب العمل. عكسُه كان يضع كل رقم تحت عمود غيره في شهر التسوية.
+        *([totals["tax_settlement"]] if payload.get("has_tax_settlement") else []),
+        totals["employer_share"],
+        totals["net"],
+        "",
+    ]
+
+
 def bank_transfer_rows(cycle: PayrollCycle, *, branch=None, department_id=None, employee_id=None) -> dict:
     """صفوف التحويل البنكي + المستبعدون وأسبابهم.
 

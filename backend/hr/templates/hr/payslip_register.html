@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>كشف مرتبات — {{ cycle.label }}</title>
+<style>
+  @page { size: A4 landscape; margin: 8mm; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Cairo", "Noto Naskh Arabic", "Amiri", "Segoe UI", Tahoma, Arial, sans-serif;
+    color: #101828; background: #eef1f5; font-size: 12px; line-height: 1.45;
+  }
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: 100%; max-width: 281mm; margin: 10px auto; padding: 10px 14px; background: #fff;
+    border: 1px solid #d0d5dd; border-radius: 8px;
+  }
+  .toolbar h1 { font-size: 15px; margin: 0; font-weight: 700; }
+  .toolbar p { margin: 0; color: #667085; font-size: 11.5px; }
+  .toolbar button {
+    font: inherit; font-weight: 700; cursor: pointer; border: 0; border-radius: 6px;
+    background: #1f4e79; color: #fff; padding: 8px 18px;
+  }
+  .sheet {
+    width: 100%; max-width: 281mm; margin: 0 auto 16px; background: #fff; padding: 7mm 7mm 6mm;
+    border: 1px solid #d0d5dd;
+  }
+  .head { display: table; width: 100%; table-layout: fixed; border-collapse: separate;
+    border-spacing: 12px 0; margin-bottom: 4px; }
+  .head > div { display: table-cell; vertical-align: top; }
+  .head > div:first-child { width: 58%; }
+  .head > div:last-child { width: 42%; text-align: left; }
+  .company-name { font-size: 16px; font-weight: 800; color: #1f4e79; }
+  .company-meta { color: #475467; font-size: 10.5px; margin-top: 2px; }
+  .doc-title .title { font-size: 15px; font-weight: 800; }
+  .doc-title .cycle { font-size: 11px; color: #344054; }
+  .meta-line { font-size: 10.5px; color: #344054; margin: 10px 0 6px; }
+  .meta-line b { color: #101828; }
+  table { width: 100%; border-collapse: collapse; table-layout: auto; }
+  caption { text-align: right; font-weight: 800; font-size: 12px; padding: 4px 0; color: #1f4e79; }
+  th, td { border: 1px solid #d0d5dd; padding: 3px 5px; font-size: 9.5px; }
+  thead th { background: #f2f4f7; font-weight: 700; color: #344054; text-align: center; }
+  tbody td { white-space: nowrap; }
+  td.num, th.num { text-align: left; font-variant-numeric: tabular-nums; direction: ltr; }
+  td.name { white-space: normal; min-width: 34mm; }
+  tfoot td { font-weight: 800; background: #f9fafb; }
+  td.sign { min-width: 26mm; }
+  .note { margin-top: 6px; font-size: 9.5px; color: #475467; }
+  .empty { color: #98a2b3; font-size: 11px; padding: 10px 0; }
+  @media print {
+    body { background: #fff; }
+    .toolbar { display: none; }
+    .sheet { width: auto; margin: 0; border: 0; padding: 0; }
+    thead { display: table-header-group; }   /* رأس الجدول يتكرر كل صفحة */
+    tfoot { display: table-footer-group; }
+    tr { page-break-inside: avoid; }
+    thead th, tfoot td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div>
+    <h1>كشف مرتبات {{ cycle.label }} — {{ count }} موظف</h1>
+    <p>للحفظ PDF: من نافذة الطباعة اختر «حفظ كملف PDF». الكشف يُقسم على صفحات تلقائيًا ورأس الجدول يتكرر في كل صفحة.</p>
+  </div>
+  <button type="button" onclick="window.print()">طباعة / حفظ PDF</button>
+</div>
+
+<section class="sheet">
+  <div class="head">
+    <div>
+      <div class="company-name">{{ company.name }}</div>
+      <div class="company-meta">
+        {% if company.tax_number %}الرقم الضريبي: {{ company.tax_number }}{% endif %}
+        {% if company.phone %} · هاتف: {{ company.phone }}{% endif %}
+        {% if company.address %}<br>{{ company.address }}{% endif %}
+      </div>
+    </div>
+    <div class="doc-title">
+      <div class="title">كشف مرتبات</div>
+      <div class="cycle">{{ cycle.label }}</div>
+      <div class="cycle">فترة الدورة: {{ cycle.period_start }} — {{ cycle.period_end }}</div>
+    </div>
+  </div>
+
+  <div class="meta-line">
+    تاريخ الصرف: <b>{{ cycle.payment_date }}</b> · عدد الموظفين: <b>{{ count }}</b> · العملة: <b>{{ company.currency_symbol }}</b> · طُبع في {{ printed_at }}
+  </div>
+
+  {% if count == 0 %}
+  <p class="empty">لا توجد نتائج احتساب في هذه الدورة داخل نطاقك — احسب الدورة أولًا أو راجع الفرع النشط.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th>الكود</th>
+        <th>اسم الموظف</th>
+        <th class="num">الراتب الأساسي</th>
+        {% for column in earnings_columns %}<th class="num">{{ column.label }}</th>{% endfor %}
+        <th class="num">إجمالي الاستحقاقات</th>
+        {% for column in deduction_columns %}<th class="num">{{ column.label }}</th>{% endfor %}
+        <th class="num">إجمالي الاستقطاعات</th>
+        {% if has_tax_settlement %}<th class="num">تسوية ضريبية (خصم/ردّ)</th>{% endif %}
+        <th class="num">حصة صاحب العمل</th>
+        <th class="num">الصافي</th>
+        <th>التوقيع</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.code }}</td>
+        <td class="name">{{ row.name }}</td>
+        <td class="num">{{ row.basic }}</td>
+        {% for cell in row.earnings_cells %}<td class="num">{{ cell|default:"—" }}</td>{% endfor %}
+        <td class="num"><strong>{{ row.earnings_total }}</strong></td>
+        {% for cell in row.deduction_cells %}<td class="num">{{ cell|default:"—" }}</td>{% endfor %}
+        <td class="num"><strong>{{ row.deductions_total }}</strong></td>
+        {% if has_tax_settlement %}<td class="num">{{ row.tax_settlement|default:"—" }}</td>{% endif %}
+        <td class="num">{{ row.employer_share|default:"—" }}</td>
+        <td class="num"><strong>{{ row.net }}</strong></td>
+        <td class="sign"></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr>
+        {% for cell in totals_cells %}
+          {% if forloop.counter <= 2 %}
+          <td>{{ cell }}</td>
+          {% elif forloop.last %}
+          <td class="sign"></td>
+          {% else %}
+          <td class="num">{{ cell }}</td>
+          {% endif %}
+        {% endfor %}
+      </tr>
+    </tfoot>
+  </table>
+  <p class="note">
+    الراتب الأساسي عمود مستقل، وإجمالي الاستحقاقات = بنود الاستحقاق فقط، وإجمالي الاستقطاعات = بنود الاستقطاع فقط.<br>
+    حصة صاحب العمل عمود مستقل لا يدخل في الإجماليين.{% if has_tax_settlement %}<br>
+    التسوية الضريبية عمود مستقل بإشارته: موجب خصم، سالب ردّ.{% endif %}<br>
+    الصافي = الراتب الأساسي + إجمالي الاستحقاقات − إجمالي الاستقطاعات{% if has_tax_settlement %} − التسوية الضريبية{% endif %}.<br>
+    الأرقام من نتيجة احتساب الدورة نفسها التي بُنيت عليها قسيمة الراتب، وصافي كل موظف مطابق لصافي قسيمته.
+  </p>
+  {% endif %}
+</section>
+
+</body>
+</html>

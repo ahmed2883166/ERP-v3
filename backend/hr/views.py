@@ -3022,6 +3022,7 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "reverse_posting": ("hr", "reverse"),
         "payslips": HR_PAYROLL_READ,
         "payslips_print": HR_PAYROLL_READ,
+        "payslips_register": HR_PAYROLL_READ,
         "bank_file": HR_PAYROLL_READ,
         # إلغاء خصم جزاء من الدورة يعدّل مرتبات الدورة قبل الصرف — كالاحتساب.
         "dismiss_disciplinary": ("hr", "post"),
@@ -3229,6 +3230,29 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             department_id=int(department_id) if department_id else None,
         )
         html = render_to_string("hr/payslip_print.html", payload, request=request)
+        return HttpResponse(html, content_type="text/html; charset=utf-8")
+
+    @action(detail=True, methods=["get"], url_path="payslips/register")
+    def payslips_register(self, request, pk=None):
+        """كشف المرتبات المجمّع للطباعة/PDF — نفس أرقام القسيمة، جدول واحد.
+
+        لكل موظف سطر، ورأس الجدول يتكرر كل صفحة، وصف إجماليات في الآخر.
+        مصدر الأرقام `payslip_register_payload` المبنية على `payslip_rows`
+        نفسها، فلا رقم يختلف بين الكشف والقسيمة.
+        """
+        from .payslips import payslip_register_payload
+
+        cycle = self.get_object()
+        self._require_calculated(cycle)
+        employee_id = request.query_params.get("employee")
+        department_id = request.query_params.get("department")
+        payload = payslip_register_payload(
+            cycle,
+            branch=self._payslip_scope(),
+            employee_id=int(employee_id) if employee_id else None,
+            department_id=int(department_id) if department_id else None,
+        )
+        html = render_to_string("hr/payslip_register.html", payload, request=request)
         return HttpResponse(html, content_type="text/html; charset=utf-8")
 
     @_service_error

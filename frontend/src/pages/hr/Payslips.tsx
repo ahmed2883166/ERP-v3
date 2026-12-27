@@ -152,6 +152,11 @@ export default function PayslipsPage() {
   };
   const currency = payslips.data?.company.currency ?? bank.data?.currency ?? "";
 
+  // رابط كشف المرتبات المجمّع — نفس فلتر الدورة/القسم/الموظف الظاهر.
+  const registerUrl = cycleId
+    ? `/api/hr/payroll-cycles/${cycleId}/payslips/register/${departmentId ? `?department=${departmentId}` : ""}`
+    : null;
+
   const downloadBankFile = async (file: "xlsx" | "csv") => {
     if (!cycleId) return;
     setBusy(file);
@@ -330,6 +335,14 @@ export default function PayslipsPage() {
                   title="من نافذة الطباعة اختر «حفظ كملف PDF»"
                 >
                   طباعة / حفظ PDF
+                </Button>
+                {/* كشف مجمّع: كل الموظفين سطورًا في جدول واحد — القسيمة الفردية
+                    تبقى كما هي (قرار أحمد ٢٧/١٢). نفس الدورة ونفس الفلتر. */}
+                <Button variant="outline-secondary" type="button"
+                  onClick={() => { if (registerUrl) window.open(registerUrl, "_blank", "noopener"); }}
+                  title="كشف واحد بكل الموظفين للطباعة والتوقيع"
+                >
+                  كشف المرتبات المجمّع
                 </Button>
               </div>
               <p className="muted small">

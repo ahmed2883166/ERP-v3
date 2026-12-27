@@ -64,6 +64,15 @@ class ChequeReplaceSerializer(serializers.Serializer):
     issue_date = serializers.DateField(required=False)
     due_date = serializers.DateField(required=False)
     notes = serializers.CharField(required=False, allow_blank=True, max_length=4000)
+    # بند ٦: الشيك البديل ورقة أجنبية مثل أصله. الحقول اختيارية: تُترك
+    # فارغة فتُورَّث من الشيك المرتد (العملة والسعر والقيمة الأجنبية).
+    currency = serializers.PrimaryKeyRelatedField(queryset=Currency.objects.all(), required=False, allow_null=True)
+    exchange_rate = serializers.DecimalField(
+        max_digits=18, decimal_places=6, required=False, allow_null=True, min_value=Decimal("0.000001")
+    )
+    amount_fc = serializers.DecimalField(
+        max_digits=15, decimal_places=2, required=False, allow_null=True, min_value=Decimal("0.01")
+    )
 
 
 class ChequePlanRowSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

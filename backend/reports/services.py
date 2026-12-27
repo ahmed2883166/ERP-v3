@@ -3370,13 +3370,18 @@ def medical_receivables_aging(company, as_of_date, branch=None) -> dict:
     }
 
 
-def ap_aging(company, as_of_date, branch=None) -> dict:
+def ap_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
     """أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة لجانب الموردين.
 
     مدفوعات المورّد تُخصَّص على أقدم الفواتير أولًا (FIFO) بعد استهلاك
     الرصيد الافتتاحي أولًا (أقدم دين)؛ والرصيد الافتتاحي المتبقي يُصنَّف
     بعمره من تاريخ سريانه (L-034) — نفس قاعدة أعمار العملاء — ولا يظهر
     قبل تاريخ سريانه. المتأخر = أرصدة فواتير تجاوزت تاريخ استحقاقها.
+
+    include_zero: صفوف الموردين الذين لهم حركة حتى التاريخ ورصيدهم صفر
+    (مورد سُدّدت فاتورته بالكامل بمقدمة مثلًا). مطفّي افتراضيًا لأن
+    التقرير يعرض الأرصدة القائمة وحدها؛ وصفوفه تُعلَّم `zero_balance`
+    حتى لا تُقرأ «بيانات ناقصة» بدل «رصيد صفر».
     """
     from purchasing.services import _invoice_active_as_of_q as _purchase_invoice_active_as_of_q
 
@@ -3791,6 +3796,27 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
                 "over_90": Decimal("0"),
                 "total": Decimal("0"),
             }
+    # صفوف الأرصدة الصفرية (اختياري): مورد له حركة حتى التاريخ — فاتورة أو
+    # تكاليف أو شحنة أو افتتاحي أو مرتجع — ورصيده صفر بعد السداد. غيابه
+    # الافتراضي قد يُقرأ «المورد اختفى»، والصف هنا يقول صفرًا صريحًا.
+    if include_zero:
+        zero_ids = [pid for pid in partner_ids if pid not in per_supplier and pid not in per_supplier_advances]
+        if zero_ids:
+            suppliers_by_id.update({sup.pk: sup for sup in Supplier.objects.filter(company=company, pk__in=zero_ids)})
+        for sup_id in zero_ids:
+            supplier = suppliers_by_id.get(sup_id)
+            per_supplier[sup_id] = {
+                "supplier_id": sup_id,
+                "supplier_name": supplier.name if supplier else "",
+                "current": Decimal("0"),
+                "1_30": Decimal("0"),
+                "31_60": Decimal("0"),
+                "61_90": Decimal("0"),
+                "over_90": Decimal("0"),
+                "total": Decimal("0"),
+                "zero_balance": True,
+            }
+
     overdue_total = Decimal("0")
     per_supplier_overdue = {}
     for inv in invoices:
@@ -3821,6 +3847,8 @@ def ap_aging(company, as_of_date, branch=None) -> dict:
             "advances": _money(per_supplier_advances.get(s["supplier_id"], Decimal("0"))),
             "net_total": _money(s["total"] - per_supplier_advances.get(s["supplier_id"], Decimal("0"))),
             "overdue": _money(per_supplier_overdue.get(s["supplier_id"], Decimal("0"))),
+            # صف ظهر لأن المستخدم طلب الأرصدة الصفرية — لا لأنه ناقص بيانات.
+            "zero_balance": bool(s.get("zero_balance", False)),
         }
         for s in sorted(
             per_supplier.values(),

@@ -7,6 +7,7 @@ import {
   clearChequeWithEarlyConfirm,
   companyIdOf,
   fmtMoney,
+  type Company,
   type Cheque,
   type ChequeAllocation,
   type DueCheques,
@@ -18,6 +19,7 @@ import {
 import { useAuth } from "../../auth";
 import { searchParam } from "../../deepLink";
 import { usePermissions } from "../../permissions";
+import { chequesSubtitle } from "./chequesSubtitle";
 import { DataTable, Card, ChequeStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError,  } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
@@ -88,6 +90,14 @@ export default function ChequesPage() {
   const canClear = hasPerm("cheques:post");
   const canBounce = hasPerm("cheques:reverse");
   const companyId = companyIdOf(user);
+  // مفتاح «الشيكات المؤجلة» في الشركة: العنوان تحته كان ثابتًا «بلا قيد»
+  // حتى مع تفعيل المؤجل، فيُضلّل المحاسب عن توقيت الأثر (بند منخفض).
+  // فشل الطلب (صلاحية عرض الشركة) يُبقي النص على الحالة الافتراضية.
+  const companyState = useLoad(
+    async () => (companyId ? apiGet<Company>(`/core/companies/${companyId}/`) : null),
+    [companyId],
+  );
+  const postDatedEnabled = companyState.data?.post_dated_cheques_enabled === true;
   const today = todayISO();
   const [kindFilter, setKindFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -679,11 +689,7 @@ today={today}
     <div>
       <PageHeader
         title={isNew ? "تسجيل شيك جديد" : "الشيكات الآجلة"}
-        subtitle={
-          isNew
-            ? "سجّل الشيك — لا يُنشأ قيد إلا عند التحصيل أو الصرف"
-            : "تسجيل الشيكات بلا قيد — والتحصيل/الصرف إجراء صريح عند الاستحقاق فقط"
-        }
+        subtitle={chequesSubtitle(isNew, postDatedEnabled)}
       />
       {isNew && (
         <div style={{ marginBottom: "0.75rem" }}>

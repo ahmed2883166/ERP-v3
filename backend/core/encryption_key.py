@@ -30,6 +30,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
+import sys
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -91,6 +92,39 @@ def _move_file(src: Path, dst: Path) -> None:
     src.unlink()
 
 
+def previous_keys_setting() -> str:
+    """قيمة FIELD_ENCRYPTION_KEY_PREVIOUS كما ضبطها المشغّل (مفاتيح بفاصلة)."""
+    from django.conf import settings
+
+    value = getattr(settings, "FIELD_ENCRYPTION_KEY_PREVIOUS", "") or ""
+    if not value:
+        value = os.environ.get("FIELD_ENCRYPTION_KEY_PREVIOUS", "")
+    return str(value).strip()
+
+
+def _previous_has(previous: str, key: str) -> bool:
+    """هل المفتاح ضمن مفاتيح FIELD_ENCRYPTION_KEY_PREVIOUS المفصولة بفاصلة؟"""
+    return bool(key) and key in {part.strip() for part in (previous or "").split(",") if part.strip()}
+
+
+def _console_only(line: str) -> bool:
+    """يطبع سطرًا للمشغّل على الكونسول وحده — لا لوج ولا ملف.
+
+    السطر الجاهز فيه قيمة المفتاح نفسه، والمفتاح ما ينفعش يروح لأي مكان
+    بيتحفظ: لا ملف لوج، ولا سجل تدقيق، ولا رد API. الكونسول الحقيقي (tty)
+    هو المكان الوحيد؛ ولو الخرج محوَّل لملف (خدمة أو حزمة بتشغّل الخلفية
+    في الخلفية) ما نطبعش، واللوج يقول للمشغّل إزاي يشوفه.
+    """
+    stream = sys.stderr
+    try:
+        if stream is None or not stream.isatty():
+            return False
+        print(line, file=stream)
+        return True
+    except (AttributeError, OSError, ValueError):  # pragma: no cover - كونسول غريب
+        return False
+
+
 def _adopt_legacy_key_file(key_path: Path) -> Path:
     """يُخرج مفتاح الحقول من مجلد النسخ إلى مكانه الجديد بلا فقدان قيمته.
 
@@ -98,7 +132,10 @@ def _adopt_legacy_key_file(key_path: Path) -> Path:
     - القديم فقط: يُنقل كما هو (نفس المفتاح) فيبقى فك الحقول ممكنًا.
     - الاثنان بنفس القيمة: القديم نسخة مكررة داخل مجلد النسخ → يُحذف.
     - الاثنان بقيمتين مختلفتين: لا حذف ولا نقل على عمى؛ يُستخدم الجديد
-      ويُحذَّر بصراحة (المفتاح القديم قد يحتاج FIELD_ENCRYPTION_KEY_PREVIOUS).
+      ويُحذَّر بصراحة، ويُطبع للمشغّل سطر جاهز
+      `FIELD_ENCRYPTION_KEY_PREVIOUS=<المفتاح القديم>` على الكونسول وحده
+      (المفتاح ما يتحفظش في لوج ولا تدقيق ولا API). ولو المضبوط أصلًا هو
+      نفس المفتاح القديم فالرسالة تصير «الإعداد صح — انقل الملف القديم».
     - فشل النقل (صلاحية/قرص): يُقرأ من مكانه القديم مع تحذير.
     """
     legacy = _backup_dir_key_path()
@@ -112,12 +149,38 @@ def _adopt_legacy_key_file(key_path: Path) -> Path:
     legacy_key = _read_key_file(legacy)
     current = _read_key_file(key_path)
     if current and legacy_key and current != legacy_key:
-        logger.warning(
-            "مفتاحان مختلفان لتشفير الحقول: %s هو المستخدم، و%s مفتاح قديم داخل مجلد النسخ — "
-            "لم يُحذف أي منهما. راجع أيهما الصحيح ثم انقل القديم إلى FIELD_ENCRYPTION_KEY_PREVIOUS.",
-            key_path,
-            legacy,
-        )
+        # المشغّل واقف قدام مفتاحين ومش عارف يكتب إيه. السطر الجاهز بالقيمة
+        # القديمة هو المطلوب — على الكونسول وحده، لأنه فيه المفتاح نفسه.
+        previous = previous_keys_setting()
+        if _previous_has(previous, legacy_key):
+            logger.warning(
+                "مفتاحان مختلفان لتشفير الحقول، وFIELD_ENCRYPTION_KEY_PREVIOUS مضبوط على مفتاح "
+                "%s — الإعداد صح: الحقول المشفّرة بالمفتاح القديم تُقرأ. الملف القديم لسه موجود "
+                "جوه مجلد النسخ (%s)؛ انقله أو احذفه بعد التأكد.",
+                legacy,
+                legacy,
+            )
+            return key_path
+        if previous:
+            logger.warning(
+                "FIELD_ENCRYPTION_KEY_PREVIOUS مضبوط لكنه لا يطابق مفتاح الملف القديم (%s) — "
+                "الحقول المشفّرة بذلك المفتاح لن تُفك. صحّح القيمة، أو انقل الملف القديم بعيدًا.",
+                legacy,
+            )
+        else:
+            logger.warning(
+                "مفتاحان مختلفان لتشفير الحقول: %s هو المستخدم، و%s مفتاح قديم داخل مجلد النسخ — "
+                "لم يُحذف أي منهما. راجع أيهما الصحيح ثم انقل القديم إلى FIELD_ENCRYPTION_KEY_PREVIOUS.",
+                key_path,
+                legacy,
+            )
+        if not _console_only(f"FIELD_ENCRYPTION_KEY_PREVIOUS={legacy_key}"):
+            logger.warning(
+                "السطر الجاهز بالقيمة القديمة (FIELD_ENCRYPTION_KEY_PREVIOUS=...) ما اطبعش لأن "
+                "الخرج محوَّل لملف — والمفتاح ما ينفعش يتحفظ في ملف. شغّل البرنامج من كونسول "
+                "لعرضه، أو خد القيمة من ملف المفتاح القديم %s بنفسك.",
+                legacy,
+            )
         return key_path
     if current:
         try:

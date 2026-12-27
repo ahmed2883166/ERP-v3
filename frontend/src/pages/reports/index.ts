@@ -32,6 +32,9 @@ export { SubcontractorStatementPage } from "./SubcontractorStatement";
 export { ServiceContractProfitabilityPage } from "./ServiceContractProfitability";
 export { OwnerProfitabilityPage } from "./OwnerProfitability";
 
+// ربحية كل فاتورة بيع: صافي الفاتورة ناقص تكلفة بنودها.
+export { SalesByInvoicePage } from "./SalesByInvoice";
+
 // رأس المال العامل ومقارنة فترة بفترة.
 export { WorkingCapitalPage } from "./WorkingCapital";
 export { PeriodComparisonPage } from "./PeriodComparison";

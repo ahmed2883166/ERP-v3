@@ -67,6 +67,14 @@ MODULE_META = {
             "icon": "warehouse",
         },
         {
+            "key": "sales-by-invoice",
+            "label_ar": "ربحية الفواتير",
+            "path": "/reports/sales-by-invoice",
+            "activity": "retail",
+            "module": "retail",
+            "icon": "chart",
+        },
+        {
             "key": "dead-stock",
             "label_ar": "المخزون الراكد",
             "path": "/reports/dead-stock",

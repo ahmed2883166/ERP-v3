@@ -193,7 +193,7 @@ class CustodySettlement(models.Model):
     payable_amount = models.DecimalField("المستحق للموظف", **MONEY, default=Decimal("0"))
     returned_amount = models.DecimalField("المرتجع النقدي", **MONEY, default=Decimal("0"))
     # العجز: جزء من العهدة لم يُغطَّ بمصروف موثّق ولم يُردّ نقدًا. يُحمَّل
-    # على الموظف ذمةً مدينة (1150 سلف الموظفين، فتُخصم من مرتبه أو تُحصَّل)
+    # على الموظف ذمةً مدينة على حساب عجز العهدة (1155، فتُخصم من مرتبه أو تُحصَّل)
     # بسبب مكتوب — بدونه تبقى العهدة معلّقة إلى الأبد وتمنع صرف عهدة جديدة.
     shortage_amount = models.DecimalField("العجز المحمّل على الموظف", **MONEY, default=Decimal("0"))
     shortage_reason = models.CharField("سبب العجز", max_length=255, blank=True, default="")

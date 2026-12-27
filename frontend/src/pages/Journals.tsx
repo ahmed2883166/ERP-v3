@@ -139,7 +139,15 @@ export default function JournalsPage() {
   const [status, setStatus] = useState("");
   // فلتر المصدر المتعدد: كل نوع مصدر بتسميته وعدده من الخادم، واختيار
   // أكثر من نوع في الطلب نفسه (‏?source_type=a,b).
-  const [sourceTypes, setSourceTypes] = useState<string[]>([]);
+  // فلتر جاهز من رابط: ?source_type=payroll&source_id=12 — يفتح قيود دورة
+  // مرتبات بعينها من زر «قيود اليومية» في شاشة المرتبات (بعد الترحيل).
+  const initialParams = new URLSearchParams(window.location.search);
+  const [sourceTypes, setSourceTypes] = useState<string[]>(() => {
+    const raw = initialParams.get("source_type") ?? "";
+    return raw ? raw.split(",").filter(Boolean) : [];
+  });
+  // مستند واحد بعينه (source_id): قيود الدورة المفتوحة من الرابط فقط.
+  const [sourceId, setSourceId] = useState<string>(() => initialParams.get("source_id") ?? "");
   const [sourceOpen, setSourceOpen] = useState(false);
   const sourceTypesKey = sourceTypes.join(",");
   const [dateFrom, setDateFrom] = useState("");
@@ -150,13 +158,14 @@ export default function JournalsPage() {
     if (debouncedSearch) q.set("search", debouncedSearch);
     if (status) q.set("status", status);
     if (sourceTypes.length) q.set("source_type", sourceTypes.map(sourceFilterValue).join(","));
+    if (sourceId) q.set("source_id", sourceId);
     if (dateFrom) q.set("date_from", dateFrom);
     if (dateTo) q.set("date_to", dateTo);
     return `/accounting/journals/?${q.toString()}`;
   };
   const journals = useLoad<Journal[]>(
     () => apiGet<Journal[]>(listUrl()),
-    [companyId, debouncedSearch, status, sourceTypesKey, dateFrom, dateTo],
+    [companyId, debouncedSearch, status, sourceTypesKey, sourceId, dateFrom, dateTo],
   );
   // بحث محلي داخل الجدول: يفلتر الصفوف المحمّلة وحدها، فلا يمس طلب
   // الخادم ولا الإجماليات التي يجلبها.
@@ -517,6 +526,11 @@ export default function JournalsPage() {
                   {sourceTypes.length > 0 && (
                     <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSourceTypes([])}>
                       مسح الاختيار
+                    </Button>
+                  )}
+                  {sourceId && (
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSourceId("")}>
+                      مستند محدد (رقم {sourceId}) — إظهار كل القيود
                     </Button>
                   )}
                 </div>

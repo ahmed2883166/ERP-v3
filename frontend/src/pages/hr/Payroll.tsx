@@ -69,6 +69,8 @@ export default function PayrollPage() {
   const canPost = hasPerm("hr:post") && companyWide;
   const canApprove = hasPerm("hr:approve") && companyWide;
   const canReverse = hasPerm("hr:reverse") && companyWide;
+  // قيود الدورة تُفتح في شاشة قيود اليومية، فتحتاج صلاحية عرض الحسابات.
+  const canViewJournals = hasPerm("accounting:view");
   const canDelete = hasPerm("hr:delete") && companyWide;
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
@@ -394,6 +396,19 @@ export default function PayrollPage() {
                   </Button>
                 )}
               </div>
+
+              {/* قيود الدورة: تظهر بعد الترحيل فقط — قبله مفيش قيود أصلًا
+                  (قرار أحمد ٢٧/١٢: اللينك بعد الحفظ/الترحيل، مش زرار دائم). */}
+              {(cycle.status === "posted" || cycle.status === "paid") && canViewJournals && (
+                <div style={{ marginBottom: "0.6rem" }}>
+                  <Link
+                    className="btn btn-sm btn-outline-secondary"
+                    to={`/accounting/journals?source_type=payroll&source_id=${cycle.id}`}
+                  >
+                    قيود اليومية — قيود هذه الدورة
+                  </Link>
+                </div>
+              )}
 
               {canPost && cycle.status === "posted" && (
                 <form

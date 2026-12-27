@@ -2134,6 +2134,17 @@ class BonusRunSerializer(ValidatedModelSerializer):
     lines = BonusLineSerializer(many=True, read_only=True)
     component_name = serializers.CharField(source="component.name_ar", read_only=True)
     total_amount = serializers.SerializerMethodField()
+    # دورة المكافآت لا تُقيَّد في الدفاتر بنفسها: تُسحب في دورة مرتبات، والقيد
+    # يُرحَّل معها. الشاشة تحتاج حالة تلك الدورة لتعرض لينك «قيود اليومية»
+    # بعد الترحيل فقط (قرار أحمد ٢٧/١٢)، فلا تفتح رابطًا بلا قيود.
+    # SerializerMethodField لا CharField(source=...): الحقل المصدر بمصدر متداخل
+    # **يُحذف المفتاح** من الـJSON لما تكون الدورة None، فتتوقع الواجهة مفتاحًا
+    # موجودًا وتقع. الطريقة ترجّع None صريحة فيبقى شكل الاستجابة ثابتًا.
+    payroll_cycle_status = serializers.SerializerMethodField()
+    payroll_cycle_period = serializers.SerializerMethodField()
+    # «2026-12 — دورة 42»: نفس عنوان الدورة الذي تحمله القسيمة وكشف المرتبات،
+    # فيجدها المستخدم بالرقم نفسه في شاشة المرتبات (قرار ٢٧/١٢).
+    payroll_cycle_label = serializers.SerializerMethodField()
 
     class Meta:
         model = BonusRun
@@ -2150,6 +2161,9 @@ class BonusRunSerializer(ValidatedModelSerializer):
             "value",
             "status",
             "payroll_cycle",
+            "payroll_cycle_status",
+            "payroll_cycle_period",
+            "payroll_cycle_label",
             "created_by",
             "approved_by",
             "approved_at",
@@ -2169,6 +2183,25 @@ class BonusRunSerializer(ValidatedModelSerializer):
 
     def get_total_amount(self, obj):
         return str(sum((line.amount for line in obj.lines.all()), Decimal("0")))
+
+    def get_payroll_cycle_status(self, obj):
+        """حالة دورة المرتبات التي ضمّت المكافأة، أو None قبل الإدراج."""
+        return obj.payroll_cycle.status if obj.payroll_cycle_id else None
+
+    def get_payroll_cycle_period(self, obj):
+        """فترة دورة المرتبات التي ضمّت المكافأة، لعرضها في اللينك والتنبيه."""
+        cycle = obj.payroll_cycle
+        if cycle is None:
+            return None
+        return f"{cycle.period_start} — {cycle.period_end}"
+
+    def get_payroll_cycle_label(self, obj):
+        """عنوان الدورة برقمها — نفس صيغة القسيمة وكشف المرتبات."""
+        from .payslips import cycle_label
+
+        if obj.payroll_cycle is None:
+            return None
+        return cycle_label(obj.payroll_cycle)
 
     def validate(self, attrs):
         company = self.context.get("company") or getattr(self.instance, "company", None)

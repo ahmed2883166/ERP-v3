@@ -29,6 +29,12 @@ interface BonusLineRow {
 interface BonusRun {
   id: number; title: string; component_name: string; scope: string; calculation: string;
   value: string; status: string; total_amount: string; lines: BonusLineRow[];
+  // دورة المرتبات التي سحبت المكافأة وحالتها: القيد يُرحَّل معها لا مع
+  // دورة المكافآت، فلينك «قيود اليومية» يظهر بعد ترحيلها فقط.
+  payroll_cycle: number | null;
+  payroll_cycle_status: string | null;
+  payroll_cycle_period: string | null;
+  payroll_cycle_label: string | null;
 }
 
 const STATUS: Record<string, string> = {
@@ -49,6 +55,8 @@ export default function BonusRunsPage() {
   const canApprove = hasPerm("hr:approve");
   // حذف بند يحتاج hr:delete في الخادم، والتعديل hr:edit — الزر يظهر بصلاحيته.
   const canDeleteLine = hasPerm("hr:delete");
+  // قيود المكافأة تُفتح في شاشة قيود اليومية، فتحتاج صلاحية عرض الحسابات.
+  const canViewJournals = hasPerm("accounting:view");
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -288,6 +296,24 @@ export default function BonusRunsPage() {
               <h3 style={{ fontSize: "0.95rem", marginBottom: "0.5rem" }}>
                 بنود دورة «{run.title}» — {run.lines.length} موظف بإجمالي {fmtMoney(run.total_amount)}
               </h3>
+              {/* قيود المكافأة: دورة المكافآت لا تُقيَّد بنفسها — تُسحب في دورة
+                  مرتبات والقيد يُرحَّل معها. فاللينك يظهر بعد ترحيل تلك الدورة
+                  فقط (نفس نمط المرتبات)، وقبلها تنبيه بالدورة التي تحملها. */}
+              {(run.payroll_cycle_status === "posted" || run.payroll_cycle_status === "paid") && canViewJournals && (
+                <div style={{ marginBottom: "0.6rem" }}>
+                  <Link
+                    className="btn btn-sm btn-outline-secondary"
+                    to={`/accounting/journals?source_type=payroll&source_id=${run.payroll_cycle}`}
+                  >
+                    قيود اليومية — قيود دورة المرتبات التي ضمّت المكافأة
+                  </Link>
+                </div>
+              )}
+              {run.status === "included" && run.payroll_cycle && !(run.payroll_cycle_status === "posted" || run.payroll_cycle_status === "paid") && (
+                <p style={{ color: "#667085", fontSize: "0.85rem", marginBottom: "0.6rem" }}>
+                  المكافأة محمّلة على دورة المرتبات «{run.payroll_cycle_label}» ({run.payroll_cycle_period}) — القيود تظهر بعد ترحيل الدورة.
+                </p>
+              )}
               <DataTable
                 columns={[
                   { key: "c1", header: "الموظف", text: true, render: (l) => l.employee_name },

@@ -60,6 +60,8 @@
   th, td { border: 1px solid #d0d5dd; padding: 4px 7px; font-size: 11.5px; }
   thead th { background: #f2f4f7; font-weight: 700; color: #344054; }
   td.num, th.num { text-align: left; font-variant-numeric: tabular-nums; direction: ltr; }
+  /* سطرا حصة صاحب العمل: عرض فقط — نفس شكل الصف، بلا لون جديد. */
+  tr.employer-share-line td { color: #475467; font-style: italic; }
   tfoot td { font-weight: 700; background: #f9fafb; }
   .empty { color: #98a2b3; font-size: 11px; }
   .totals { margin-top: 10px; border: 1.5px solid #1f4e79; border-radius: 6px; overflow: hidden; }
@@ -123,6 +125,8 @@
   <div class="grid">
     <div class="cell"><span class="k">كود الموظف</span><span class="v">{{ p.employee.code }}</span></div>
     <div class="cell"><span class="k">اسم الموظف</span><span class="v">{{ p.employee.name }}</span></div>
+    {% comment %} الأساسي في الرأس فوق البنود لا سطرًا بينها (قرار أحمد ٢٧/١٢). {% endcomment %}
+    <div class="cell"><span class="k">الراتب الأساسي</span><span class="v" dir="ltr">{{ p.basic_line.amount|default:p.totals.basic }}</span></div>
     <div class="cell"><span class="k">الوظيفة</span><span class="v">{{ p.employee.job|default:"—" }}</span></div>
     <div class="cell"><span class="k">الإدارة</span><span class="v">{{ p.employee.department|default:"—" }}</span></div>
     <div class="cell"><span class="k">تاريخ التعيين</span><span class="v">{{ p.employee.hire_date|default:"—" }}</span></div>
@@ -135,50 +139,92 @@
   <table>
     <caption>الاستحقاقات</caption>
     <thead>
-      <tr><th style="width:52%">البند</th><th style="width:28%">النوع</th><th class="num" style="width:20%">المبلغ</th></tr>
+      <tr><th style="width:78%">البند</th><th class="num" style="width:22%">المبلغ</th></tr>
     </thead>
     <tbody>
       {% for line in p.earnings %}
       <tr>
         <td>{{ line.name }}</td>
-        <td>{{ line.method|default:"—" }}</td>
         <td class="num">{{ line.amount }}</td>
       </tr>
       {% empty %}
-      <tr><td colspan="3" class="empty">لا توجد استحقاقات في هذه الدورة.</td></tr>
+      <tr><td colspan="2" class="empty">لا توجد استحقاقات في هذه الدورة.</td></tr>
       {% endfor %}
+      {% if p.has_employer_share %}
+      <tr class="employer-share-line">
+        <td>حصة صاحب العمل (لا تؤثر على الصافي)</td>
+        <td class="num">{{ p.totals.employer_share }}</td>
+      </tr>
+      {% endif %}
     </tbody>
     <tfoot>
-      <tr><td colspan="2">إجمالي الاستحقاقات</td><td class="num">{{ p.totals.earnings }}</td></tr>
+      <tr><td>إجمالي الاستحقاقات</td><td class="num">{{ p.totals.earnings_with_employer }}</td></tr>
     </tfoot>
   </table>
 
   <table>
     <caption>الاستقطاعات</caption>
     <thead>
-      <tr><th style="width:52%">البند</th><th style="width:28%">النوع</th><th class="num" style="width:20%">المبلغ</th></tr>
+      <tr><th style="width:78%">البند</th><th class="num" style="width:22%">المبلغ</th></tr>
     </thead>
     <tbody>
       {% for line in p.deductions %}
       <tr>
         <td>{{ line.name }}</td>
-        <td>{{ line.method|default:"—" }}</td>
         <td class="num">{{ line.amount }}</td>
       </tr>
       {% empty %}
-      <tr><td colspan="3" class="empty">لا توجد استقطاعات في هذه الدورة.</td></tr>
+      <tr><td colspan="2" class="empty">لا توجد استقطاعات في هذه الدورة.</td></tr>
       {% endfor %}
+      {% if p.has_employer_share %}
+      <tr class="employer-share-line">
+        <td>حصة صاحب العمل (لا تؤثر على الصافي)</td>
+        <td class="num">{{ p.totals.employer_share }}</td>
+      </tr>
+      {% endif %}
     </tbody>
     <tfoot>
-      <tr><td colspan="2">إجمالي الاستقطاعات</td><td class="num">{{ p.totals.deductions }}</td></tr>
+      <tr><td>إجمالي الاستقطاعات</td><td class="num">{{ p.totals.deductions_with_employer }}</td></tr>
     </tfoot>
   </table>
 
-  {% if p.employer_share %}
-  <div class="note">
-    حصة صاحب العمل (لا تُخصم من الموظف): {% for line in p.employer_share %}{{ line.name }} {{ line.amount }}{% if not forloop.last %} · {% endif %}{% endfor %}
-  </div>
+  {% if p.has_employer_share %}
+  <p class="note">
+    إجمالي الاستحقاقات هنا شامل حصة صاحب العمل، وإجمالي الاستقطاعات شاملها كذلك — السطر يظهر في الجدولين والصافي لا يتغيّر.
+    في كشف المرتبات المجمّع حصة صاحب العمل عمود مستقل خارج الإجماليين.
+  </p>
   {% endif %}
+
+  {% if p.tax_adjustments %}
+  <table>
+    <caption>تسوية ضريبية (خصم/ردّ)</caption>
+    <thead>
+      <tr><th style="width:78%">البند</th><th class="num" style="width:22%">المبلغ</th></tr>
+    </thead>
+    <tbody>
+      {% for line in p.tax_adjustments %}
+      <tr>
+        <td>{{ line.name }}</td>
+        <td class="num">{{ line.amount }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr><td>تسوية ضريبية (خصم/ردّ)</td><td class="num">{{ p.totals.tax_settlement }}</td></tr>
+    </tfoot>
+  </table>
+  {% endif %}
+
+  {% comment %}
+    الترتيب المطلوب (قرار أحمد ٢٧/١٢): الأساسي في الرأس ← بنود الاستحقاق ←
+    إجمالي الاستحقاقات ← بنود الاستقطاع ← إجمالي الاستقطاعات ← الصافي.
+    كل إجمالي يظهر مرة واحدة أسفل بنوده، والصندوق هنا للصافي وحده، ثم
+    المعلومات التكميلية (حصة صاحب العمل والسلف) بعده.
+  {% endcomment %}
+  <div class="totals">
+    <div class="row net"><span>صافي المستحق</span><span>{{ p.totals.net }} {{ company.currency_symbol }}</span></div>
+  </div>
+
 
   {% if p.has_loan %}
   <div class="loan">
@@ -186,35 +232,6 @@
     <div class="box">رصيد السلف المتبقي{% if cycle.status != "paid" %} (بعد هذه الدورة){% endif %}<b>{{ p.loan_remaining }}</b></div>
   </div>
   {% endif %}
-
-  {% if p.tax_adjustments %}
-  <table>
-    <caption>تسوية ضريبية (خصم/ردّ)</caption>
-    <thead>
-      <tr><th style="width:52%">البند</th><th style="width:28%">النوع</th><th class="num" style="width:20%">المبلغ</th></tr>
-    </thead>
-    <tbody>
-      {% for line in p.tax_adjustments %}
-      <tr>
-        <td>{{ line.name }}</td>
-        <td>{{ line.method|default:"—" }}</td>
-        <td class="num">{{ line.amount }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-    <tfoot>
-      <tr><td colspan="2">تسوية ضريبية (خصم/ردّ)</td><td class="num">{{ p.totals.tax_settlement }}</td></tr>
-    </tfoot>
-  </table>
-  {% endif %}
-
-  <div class="totals">
-    <div class="row"><span>الأساسي وقت الاحتساب</span><span dir="ltr">{{ p.totals.basic }}</span></div>
-    <div class="row"><span>إجمالي الاستحقاقات</span><span dir="ltr">{{ p.totals.earnings }}</span></div>
-    <div class="row"><span>إجمالي الاستقطاعات</span><span dir="ltr">{{ p.totals.deductions }}</span></div>
-    <div class="row"><span>تسوية ضريبية (خصم/ردّ)</span><span dir="ltr">{{ p.totals.tax_settlement }}</span></div>
-    <div class="row net"><span>صافي المستحق</span><span>{{ p.totals.net }} {{ company.currency_symbol }}</span></div>
-  </div>
 
   <div class="sign">
     <div>توقيع الموظف بالاستلام</div>

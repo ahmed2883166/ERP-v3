@@ -319,6 +319,41 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(SupplierSerializer(supplier).data, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=["get"], url_path="merge-preview")
+    def merge_preview(self, request, pk=None):
+        """معاينة دمج هذا المورّد في مورّد آخر — قراءة فقط (ه١٤)."""
+        into = request.query_params.get("into")
+        if not into:
+            return Response({"detail": "حدّد المورّد الهدف بـ?into=<id>."}, status=status.HTTP_400_BAD_REQUEST)
+        target = Supplier.objects.filter(pk=into, company=self.get_company()).first()
+        if target is None:
+            return Response({"detail": "المورّد الهدف غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            return Response(partner_merge_preview(self.get_object(), target))
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=True, methods=["post"], url_path="merge")
+    def merge(self, request, pk=None):
+        """تنفيذ دمج المورّد في مورّد آخر — بعد معاينة مطابقة (ه١٤)."""
+        into = request.data.get("into")
+        if not into:
+            return Response({"detail": "حدّد المورّد الهدف في into."}, status=status.HTTP_400_BAD_REQUEST)
+        target = Supplier.objects.filter(pk=into, company=self.get_company()).first()
+        if target is None:
+            return Response({"detail": "المورّد الهدف غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            log = partner_merge_execute(
+                source=self.get_object(),
+                target=target,
+                preview_token=request.data.get("preview_token", ""),
+                reason=request.data.get("reason", ""),
+                created_by=request.user,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"merge_id": log.pk, "documents_moved": sum(row["count"] for row in log.moved)})
+
 
 class PartnerContactViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """جهات اتصال العملاء والموردين (ه١٥).
@@ -360,38 +395,3 @@ class PartnerContactViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelVie
         if supplier:
             queryset = queryset.filter(supplier_id=supplier)
         return queryset
-
-    @action(detail=True, methods=["get"], url_path="merge-preview")
-    def merge_preview(self, request, pk=None):
-        """معاينة دمج هذا المورّد في مورّد آخر — قراءة فقط (ه١٤)."""
-        into = request.query_params.get("into")
-        if not into:
-            return Response({"detail": "حدّد المورّد الهدف بـ?into=<id>."}, status=status.HTTP_400_BAD_REQUEST)
-        target = Supplier.objects.filter(pk=into, company=self.get_company()).first()
-        if target is None:
-            return Response({"detail": "المورّد الهدف غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
-        try:
-            return Response(partner_merge_preview(self.get_object(), target))
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-
-    @action(detail=True, methods=["post"], url_path="merge")
-    def merge(self, request, pk=None):
-        """تنفيذ دمج العميل في مورّد آخر — بعد معاينة مطابقة (ه١٤)."""
-        into = request.data.get("into")
-        if not into:
-            return Response({"detail": "حدّد المورّد الهدف في into."}, status=status.HTTP_400_BAD_REQUEST)
-        target = Supplier.objects.filter(pk=into, company=self.get_company()).first()
-        if target is None:
-            return Response({"detail": "المورّد الهدف غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
-        try:
-            log = partner_merge_execute(
-                source=self.get_object(),
-                target=target,
-                preview_token=request.data.get("preview_token", ""),
-                reason=request.data.get("reason", ""),
-                created_by=request.user,
-            )
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response({"merge_id": log.pk, "documents_moved": sum(row["count"] for row in log.moved)})

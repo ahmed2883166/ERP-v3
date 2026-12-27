@@ -212,3 +212,13 @@ class PartnerMergeExecuteTests(TestCase):
         )
         self.assertEqual(ok.status_code, 200, ok.data)
         self.assertTrue(PartnerMergeLog.objects.filter(pk=ok.data["merge_id"]).exists())
+
+    def test_supplier_endpoints_live_on_the_supplier_viewset(self):
+        """فعلا المورّد لازم يكونوا على SupplierViewSet مش على جهات الاتصال."""
+        from partners.views import CustomerViewSet, PartnerContactViewSet, SupplierViewSet
+
+        self.assertIn("merge", SupplierViewSet.permission_map)
+        self.assertIn("merge_preview", SupplierViewSet.permission_map)
+        self.assertNotIn("merge", PartnerContactViewSet.permission_map)
+        self.assertNotIn("merge_preview", PartnerContactViewSet.permission_map)
+        self.assertEqual(CustomerViewSet.permission_map["merge"], ("partners", "edit"))

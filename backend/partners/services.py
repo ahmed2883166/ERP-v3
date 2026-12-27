@@ -649,12 +649,12 @@ def partner_merge_execute(*, source, target, preview_token, reason="", created_b
     علاقة، والمعرّفات بتتحفظ في السجل للعكس.
     """
     from django.db import transaction
-    from django.utils import timezone
 
     from audit.services import log_action
+    from core.clock import today as clock_today
 
     if entry_date is None:
-        entry_date = timezone.localdate()
+        entry_date = clock_today()
     preview = partner_merge_preview(source, target)
     if not preview["can_merge"]:
         raise ValueError("الدمج مرفوض: فيه مستندات مفتوحة أو علاقة فردية محجوزة — راجع عوائق المعاينة.")
@@ -751,11 +751,12 @@ def reverse_partner_merge(log, *, created_by=None, reason="", entry_date=None):
     from django.utils import timezone
 
     from audit.services import log_action
+    from core.clock import today as clock_today
 
     if log.reversed_at is not None:
         raise ValueError("الدمج ده اتعكس قبل كده.")
     if entry_date is None:
-        entry_date = timezone.localdate()
+        entry_date = clock_today()
     model = Customer if log.side == PartnerMergeLog.Side.CUSTOMER else Supplier
     with transaction.atomic():
         source = model.objects.select_for_update().get(pk=log.source_id)

@@ -463,8 +463,6 @@ class StockSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             "branch_name",
             "warehouse",
             "warehouse_name",
-            "warehouse",
-            "warehouse_name",
             "warehouse_is_transit",
             "in_transit",
             "product",
@@ -3216,6 +3214,10 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
             "company",
             "branch",
             "branch_name",
+            # بند ٢٣: المخزن الاختياري للجلسة واسمه — الحقل كان معرَّفًا في
+            # الصنف وخارج fields، فيفشل تحميل الـserializer بالكامل.
+            "warehouse",
+            "warehouse_name",
             "number",
             "count_date",
             "status",

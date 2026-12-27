@@ -2346,6 +2346,10 @@ export interface CustomerReceipt {
   allocations?: Allocation[];
   /** تنبيه القبض الزائد عن المستحق (سُجّل الزائد دفعة مقدمة) — عند الإنشاء فقط. */
   warning_ar?: string;
+  /** مقدمات العميل المتاحة غير المخصصة وقت الإنشاء (بند ١). */
+  available_advances?: { id: number; number?: string; amount: string; date: string }[];
+  /** تحذيرات الخادم — تُعرض بعد الحفظ وقبل أي قبض تالٍ. */
+  warnings?: string[];
 }
 
 export interface CustomerAdvanceRecognition {

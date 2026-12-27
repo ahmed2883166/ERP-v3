@@ -59,8 +59,6 @@ const PAGES = import.meta.glob("../pages/**/*.tsx", {
 // تحويل فلتر تقرير لفرع افتراضي يغيّر نتيجة التقرير نفسها، وده خارج البند.
 const FILTER_SCREENS = new Set([
   "Reports.tsx",
-  "Stock.tsx",
-  "StockMovements.tsx",
   "Batches.tsx",
   "Users.tsx",
   "Dashboard.tsx",

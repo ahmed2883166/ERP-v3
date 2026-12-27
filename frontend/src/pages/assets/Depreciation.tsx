@@ -7,11 +7,10 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
-import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad,
+import { Card, ErrorBox, Loading, PageHeader, useLoad,
   DataTable,
 } from "../../components/ui";
 import { TablePrintPreview } from "../../components/TablePrint";
-import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 
@@ -35,7 +34,53 @@ export default function DepreciationPage() {
     errors: { asset: string; error: string }[];
   } | null>(null);
   const [running, setRunning] = useState(false);
+  // حركة الإهلاك لشهر: الشهر يُفلتر على الخادم (period_from/period_to).
+  const [movementMonth, setMovementMonth] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  });
 
+  const movementRange = (() => {
+    const [yearPart, monthPart] = movementMonth.split("-").map((value) => Number(value));
+    if (!yearPart || !monthPart) return { from: "", to: "" };
+    const lastDay = new Date(yearPart, monthPart, 0).getDate();
+    return { from: `${movementMonth}-01`, to: `${movementMonth}-${String(lastDay).padStart(2, "0")}` };
+  })();
+  const movementDepreciations = useLoad(
+    () =>
+      assetsApi.depreciations.list(companyId ?? 0, {
+        periodFrom: movementRange.from,
+        periodTo: movementRange.to,
+      }),
+    [companyId, movementRange.from, movementRange.to],
+  );
+  const movement = (() => {
+    const rows = (movementDepreciations.data ?? []).filter((row) =>
+      String(row.period_date ?? "").startsWith(movementMonth),
+    );
+    const byAsset = new Map<
+      number,
+      { code: string; name: string; units: number; amount: number; entries: Set<string> }
+    >();
+    for (const row of rows) {
+      const entry = byAsset.get(row.asset) ?? {
+        code: row.asset_code ?? String(row.asset),
+        name: row.asset_name ?? "",
+        units: 0,
+        amount: 0,
+        entries: new Set<string>(),
+      };
+      entry.units += 1;
+      entry.amount += Number(row.amount ?? 0);
+      if (row.journal_number) entry.entries.add(row.journal_number);
+      byAsset.set(row.asset, entry);
+    }
+    const list = [...byAsset.values()].sort((a, b) => a.code.localeCompare(b.code));
+    const total = list.reduce((sum, row) => sum + row.amount, 0);
+    const entries = new Set<string>();
+    for (const row of list) for (const entry of row.entries) entries.add(entry);
+    return { rows: list, total, units: rows.length, entries: entries.size };
+  })();
   const depreciations = useLoad(
     () => assetsApi.depreciations.list(companyId ?? 0),
     [companyId],
@@ -90,7 +135,14 @@ export default function DepreciationPage() {
         subtitle="تشغيل القسط الثابت لكل الأصول النشطة المقتناة — قيد واحد لكل أصل (مصروف الإهلاك / مجمع الإهلاك). إعادة التشغيل للشهر نفسه آمنة: الوحدات المرحّلة تُتخطّى."
       />
 
-      <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+      <div className="no-print row-actions" style={{ marginBottom: "0.75rem" }}>
+        {/* مدخل تشغيل الشهر: المسار /assets/depreciation/run موجود، وبلا الرابط
+            ده صاحب assets:post مالوش طريق ظاهر ليه من الشاشة. */}
+        {!isRun && canPost && (
+          <Link className="btn btn-outline-secondary" to="/assets/depreciation/run">
+            تشغيل إهلاك شهر
+          </Link>
+        )}
         <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
           طباعة / PDF
         </button>
@@ -158,45 +210,59 @@ export default function DepreciationPage() {
 
       {!isRun && (
         <>
-      <Card title="أقساط الإهلاك المرحّلة">
-        <div style={{ marginBottom: "0.75rem" }}>
-          {/* الخادم يشترط assets:post للتشغيل: الرابط كان يظهر للجميع
-              فيصل من لا يملكها لصفحة فارغة بلا تفسير. */}
-          {canPost && (
-            <Link className="btn btn-primary" to="/assets/depreciation/run">
-              + تشغيل إهلاك شهر
-            </Link>
-          )}
+      {/* «حركة الإهلاك للفترة»: تجميع أقساط الشهر على الأصل مع عدد
+          الوحدات وقيود الشهر — انتقلت من شاشة تقارير الأصول اللي اتشالت
+          (٢٧/١٢). قائمة الأقساط الخام ما بقتش هنا: التفصيل لكل أصل في
+          «إهلاك الفترة ومطابقة 1400/1410» (/reports/period-depreciation). */}
+      <Card title="حركة الإهلاك للفترة">
+        <div className="form-grid">
+          <label className="field">
+            <span>الشهر</span>
+            <input
+              type="month"
+              value={movementMonth}
+              onChange={(event) => setMovementMonth(event.target.value)}
+            />
+          </label>
         </div>
-        {depreciations.loading ? (
+        {movementDepreciations.loading ? (
           <Loading />
-        ) : depreciations.error ? (
-          <ErrorBox message={depreciations.error} />
-        ) : (depreciations.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد أقساط مرحّلة بعد." />
+        ) : movementDepreciations.error ? (
+          <ErrorBox message={movementDepreciations.error} />
+        ) : movement.rows.length === 0 ? (
+          <EmptyState title={`لا إهلاك مرحّل في ${movementMonth} — شغّل إهلاك الشهر.`} />
         ) : (
-          <DataTable
-            columns={[
-              { key: "c1", header: "الأصل", render: (d) => <>{d.asset_code} — {d.asset_name}</> },
-              { key: "c2", header: "المكوّن", render: (d) => d.component_code ?? "الجزء الأساسي" },
-              {
-                key: "c3",
-                header: "التاريخ",
-                className: "nowrap",
-                render: (d) => fmtDateDMY(d.period_date),
-              },
-              { key: "c4", header: "المبلغ", numeric: true, render: (d) => fmtMoney(d.amount) },
-              {
-                key: "c5",
-                header: "جزئي",
-                render: (d) => d.is_partial ? <StatusBadge tone="amber">جزئي</StatusBadge> : <StatusBadge tone="green">كامل</StatusBadge>,
-              },
-              { key: "c6", header: "القيد", render: (d) => d.journal_number ?? "—" },
-            ]}
-            rows={depreciations.data ?? []}
-            rowKey={(d) => d.id}
-  tableClassName="table--mobile-cards"
-/>
+          <>
+            <p className="muted">
+              إجمالي الإهلاك المرحّل في {movementMonth.split("-").reverse().join("/")}:{" "}
+              <strong>{fmtMoney(movement.total)}</strong> — {movement.units} قسطًا على{" "}
+              {movement.rows.length} أصل في {movement.entries} قيدًا.
+            </p>
+            <DataTable
+              columns={[
+                {
+                  key: "asset",
+                  header: "الأصل",
+                  render: (row) => (
+                    <>
+                      {row.code}
+                      <span className="cell-sub">{row.name}</span>
+                    </>
+                  ),
+                },
+                { key: "units", header: "الوحدات", numeric: true, render: (row) => `${row.units} قسطًا` },
+                { key: "amount", header: "المبلغ", numeric: true, render: (row) => fmtMoney(row.amount) },
+                {
+                  key: "entries",
+                  header: "القيود",
+                  render: (row) => `${row.entries.size} قيدًا`,
+                },
+              ]}
+              rows={movement.rows}
+              rowKey={(row) => row.code}
+              tableClassName="table--mobile-cards"
+            />
+          </>
         )}
       </Card>
         </>

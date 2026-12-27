@@ -8,6 +8,7 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
+import { LegacyRedirect, StatementRedirect } from "./components/StatementRedirect";
 import {
   apiGet,
   apiPost,
@@ -55,6 +56,8 @@ import ResetPasswordPage from "./pages/ResetPassword";
 const ModulesPage = lazy(() => import("./pages/Modules"));
 const ItemCardPage = lazy(() => import("./pages/ItemCard"));
 const PartnersPage = lazy(() => import("./pages/Partners"));
+// شاشة الأطراف الموحّدة: نوع الطرف بيحدد الحقول المعروضة (٢٧/١٢).
+const PartiesPage = lazy(() => import("./pages/Parties"));
 const PosPage = lazy(() => import("./pages/Pos"));
 const ProductsPage = lazy(() => import("./pages/Products"));
 const UnitsPage = lazy(() => import("./pages/Units"));
@@ -73,7 +76,6 @@ const TransfersPage = lazy(() => import("./pages/Transfers"));
 const FiscalYearsPage = lazy(() => import("./pages/FiscalYears"));
 const PreClosePage = lazy(() => import("./pages/accounting/PreClose"));
 const AdjustmentsPage = lazy(() => import("./pages/Adjustments"));
-const ArAgingPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.ArAgingPage })));
 const BalanceSheetPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.BalanceSheetPage })));
 const IncomeStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.IncomeStatementPage })));
 const SalesByCustomerPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByCustomerPage })));
@@ -85,9 +87,6 @@ const BatchReconciliationPage = lazy(() =>
 );
 const AnalyticalExpensesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.AnalyticalExpensesPage })));
 // ميزان المراجعة بسنة مقارنة — كان الرابط يحوّل للميزان العادي بلا مقارنة.
-const TrialBalanceComparisonPage = lazy(() =>
-  import("./pages/reports/TrialBalanceComparison").then((m) => ({ default: m.TrialBalanceComparisonPage })),
-);
 const FxReclassReviewPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.FxReclassReviewPage })));
 const PurchasePriceVariancePage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.PurchasePriceVariancePage })),
@@ -120,14 +119,8 @@ const DeadStockPage = lazy(() => import("./pages/reports").then((m) => ({ defaul
 const InventoryTurnoverPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.InventoryTurnoverPage })),
 );
-const PatientStatementPage = lazy(() =>
-  import("./pages/reports").then((m) => ({ default: m.PatientStatementPage })),
-);
 const ProjectProfitabilityPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.ProjectProfitabilityPage })),
-);
-const SubcontractorStatementPage = lazy(() =>
-  import("./pages/reports").then((m) => ({ default: m.SubcontractorStatementPage })),
 );
 const ServiceContractProfitabilityPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.ServiceContractProfitabilityPage })),
@@ -136,7 +129,6 @@ const OwnerProfitabilityPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.OwnerProfitabilityPage })),
 );
 const SubcontractorPayablesPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SubcontractorPayablesPage })));
-const ApAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.ApAgingPage })));
 const MedicalReceivablesAgingPage = lazy(() =>
   import("./pages/Reports").then((m) => ({ default: m.MedicalReceivablesAgingPage })),
 );
@@ -144,7 +136,18 @@ const CashFlowPage = lazy(() => import("./pages/reports").then((m) => ({ default
 const CashFlowIndirectPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.CashFlowIndirectPage })));
 const EquityStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.EquityStatementPage })));
 const GeneralLedgerPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.GeneralLedgerPage })));
-const PartnerStatementPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnerStatementPage })));
+const StatementPage = lazy(() =>
+  import("./pages/reports/Statement").then((m) => ({ default: m.StatementPage })),
+);
+const ControlAccountGapsPage = lazy(() =>
+  import("./pages/reports/ExtraReports").then((m) => ({ default: m.ControlAccountGapsPage })),
+);
+const ReorderSuggestionsPage = lazy(() =>
+  import("./pages/reports/ExtraReports").then((m) => ({ default: m.ReorderSuggestionsPage })),
+);
+const InventoryBookValueReconciliationPage = lazy(() =>
+  import("./pages/reports/ExtraReports").then((m) => ({ default: m.InventoryBookValueReconciliationPage })),
+);
 const PartnersMovementsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnersMovementsPage })));
 const PayrollTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PayrollTaxPage })));
 const EmployeeEarningsPage = lazy(() =>
@@ -155,12 +158,10 @@ const SalesTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default
 const SocialInsurancePage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SocialInsurancePage })));
 const PurchaseAnalyticsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PurchaseAnalyticsPage })));
 import SetupPage from "./pages/Setup";
-const StockPage = lazy(() => import("./pages/Stock"));
 const OpeningStockPage = lazy(() => import("./pages/OpeningStock"));
 const PriceListsPage = lazy(() => import("./pages/PriceLists"));
 const DeliveryNotesPage = lazy(() => import("./pages/DeliveryNotes"));
 const StockCountsPage = lazy(() => import("./pages/StockCounts"));
-const StockMovementsPage = lazy(() => import("./pages/StockMovements"));
 const CostLayersPage = lazy(() => import("./pages/CostLayers").then((m) => ({ default: m.CostLayersPage })));
 const BatchesPage = lazy(() => import("./pages/Batches"));
 const InventoryNrvPage = lazy(() => import("./pages/InventoryNrv"));
@@ -213,11 +214,11 @@ const TripsPage = lazy(() => import("./pages/logistics/trips").then((m) => ({ de
 const TripProfitabilityPage = lazy(() =>
   import("./pages/logistics/trips").then((m) => ({ default: m.TripProfitabilityPage })),
 );
-const WaybillProfitPage = lazy(() =>
-  import("./pages/logistics/waybillProfit").then((m) => ({ default: m.WaybillProfitPage })),
-);
 const OwnersAgingPage = lazy(() =>
   import("./pages/logistics/ownersAging").then((m) => ({ default: m.OwnersAgingPage })),
+);
+const WaybillProfitPage = lazy(() =>
+  import("./pages/logistics/waybillProfit").then((m) => ({ default: m.WaybillProfitPage })),
 );
 const ShipperCollectionsPage = lazy(() =>
   import("./pages/logistics/shipperCollections").then((m) => ({ default: m.ShipperCollectionsPage })),
@@ -280,7 +281,6 @@ const BillingsPage = lazy(() => import("./pages/contracting").then((m) => ({ def
 const BillingAdjustmentsPage = lazy(() => import("./pages/contracting/BillingAdjustments"));
 const BoqPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.BoqPage })));
 const ContractingContractsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ContractsPage })));
-const CostReportPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.CostReportPage })));
 const ExpensesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ExpensesPage })));
 const MaterialIssuesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialIssuesPage })));
 const MaterialLossesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.MaterialLossesPage })));
@@ -335,10 +335,8 @@ const EndOfServicePage = lazy(() => import("./pages/hr").then((m) => ({ default:
 const BonusRunsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.BonusRunsPage })));
 const DisciplinaryPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.DisciplinaryPage })));
 const BusinessTripsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.BusinessTripsPage })));
-const AnnualLedgerPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.AnnualLedgerPage })));
 const AssetsDepreciationPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.DepreciationPage })));
 const AssetsRegisterPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.RegisterPage })));
-const AssetsReportsPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.ReportsPage })));
 const AssetsTransfersPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.TransfersPage })));
 const AssetsPhysicalCountsPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.PhysicalCountsPage })));
 const AssetsInsuranceClaimsPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.InsuranceClaimsPage })));
@@ -1223,7 +1221,6 @@ export default function App() {
                   <Route path="/retail/invoices/:id" element={<InvoiceDetailPage />} />
                   <Route path="/retail/invoices/:id/edit" element={<InvoicesPage />} />
                   <Route path="/retail/pos" element={<PosPage />} />
-                  <Route path="/retail/stock" element={<StockPage />} />
                   <Route path="/retail/opening-stock" element={<OpeningStockPage />} />
                   <Route path="/retail/quotations" element={<QuotationsPage />} />
                   <Route path="/retail/quotations/new" element={<QuotationsPage />} />
@@ -1245,7 +1242,6 @@ export default function App() {
                   <Route path="/retail/delivery-notes/new" element={<DeliveryNotesPage />} />
                   <Route path="/retail/stock-counts" element={<StockCountsPage />} />
                   <Route path="/retail/stock-counts/new" element={<StockCountsPage />} />
-                  <Route path="/retail/stock-movements" element={<StockMovementsPage />} />
                   <Route path="/retail/cost-layers" element={<CostLayersPage />} />
                   <Route path="/retail/batches" element={<BatchesPage />} />
                   <Route path="/retail/nrv-assessments" element={<InventoryNrvPage />} />
@@ -1275,8 +1271,6 @@ export default function App() {
                   <Route path="/reports/purchase-analytics" element={<PurchaseAnalyticsPage />} />
                   <Route path="/reports/income-statement" element={<IncomeStatementPage />} />
                   <Route path="/reports/balance-sheet" element={<BalanceSheetPage />} />
-                  <Route path="/reports/ar-aging" element={<ArAgingPage />} />
-                  <Route path="/reports/ap-aging" element={<ApAgingPage />} />
                   <Route
                     path="/reports/medical-receivables-aging"
                     element={<MedicalReceivablesAgingPage />}
@@ -1291,7 +1285,6 @@ export default function App() {
                   {/* المقارنة اندمجت داخل شاشتي قائمة الدخل والميزانية بخانة «سنة مقارنة»، فالروابط القديمة تحوّل للأصل. */}
                   <Route path="/reports/income-statement-comparison" element={<Navigate to="/reports/income-statement" replace />} />
                   <Route path="/reports/balance-sheet-comparison" element={<Navigate to="/reports/balance-sheet" replace />} />
-                  <Route path="/reports/trial-balance-comparison" element={<TrialBalanceComparisonPage />} />
                   <Route path="/reports/cash-flow" element={<CashFlowPage />} />
                   <Route path="/reports/cash-flow-indirect" element={<CashFlowIndirectPage />} />
                   <Route path="/reports/equity-statement" element={<EquityStatementPage />} />
@@ -1303,7 +1296,44 @@ export default function App() {
                   <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
                   <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
                   <Route path="/reports/general-ledger" element={<GeneralLedgerPage />} />
-                  <Route path="/reports/partner-statement" element={<PartnerStatementPage />} />
+                  <Route path="/reports/statement" element={<StatementPage />} />
+                  {/* كشوف الحساب القديمة: مسارات حيّة بتحوّل للشاشة الموحّدة
+                      بنوع طرفها، فلا رابط قديم بيوصل لصفحة فاضية. */}
+                  <Route path="/reports/partner-statement" element={<StatementRedirect party="partner" />} />
+                  <Route path="/reports/patient-statement" element={<StatementRedirect party="patient" />} />
+                  <Route
+                    path="/reports/subcontractor-statement"
+                    element={<StatementRedirect party="subcontractor" />}
+                  />
+                  {/* بقية المسارات اللى اتشالت/اتوحّدت (٢٧/١٢): كل واحد بيحوّل
+                      لبديله بنفس بارامترات الرابط — مفيش رابط قديم بيموت. */}
+                  <Route path="/reports/ar-aging" element={<LegacyRedirect to="/reports/unified-aging" />} />
+                  <Route path="/reports/ap-aging" element={<LegacyRedirect to="/reports/unified-aging" />} />
+                  <Route path="/retail/stock" element={<LegacyRedirect to="/reports/stock" />} />
+                  <Route
+                    path="/retail/stock-movements"
+                    element={<LegacyRedirect to="/reports/stock-ledger" />}
+                  />
+                  <Route
+                    path="/reports/trial-balance-comparison"
+                    element={<LegacyRedirect to="/accounting/trial-balance" />}
+                  />
+                  <Route
+                    path="/contracting/cost-report"
+                    element={<LegacyRedirect to="/reports/project-profitability" />}
+                  />
+                  <Route
+                    path="/hr/annual-ledger"
+                    element={<LegacyRedirect to="/reports/statement" params={{ party: "employee" }} />}
+                  />
+                  {/* تقارير الأصول بقت تابّات جوه سجل الأصول نفسه. */}
+                  <Route path="/assets/reports" element={<LegacyRedirect to="/assets/register" />} />
+                  <Route path="/reports/control-account-gaps" element={<ControlAccountGapsPage />} />
+                  <Route path="/reports/reorder-suggestions" element={<ReorderSuggestionsPage />} />
+                  <Route
+                    path="/reports/inventory-book-value-reconciliation"
+                    element={<InventoryBookValueReconciliationPage />}
+                  />
                   <Route path="/reports/partners-movements" element={<PartnersMovementsPage />} />
                   <Route path="/reports/analytical-expenses" element={<AnalyticalExpensesPage />} />
                   <Route path="/reports/fx-reclass-review" element={<FxReclassReviewPage />} />
@@ -1320,9 +1350,7 @@ export default function App() {
                   <Route path="/reports/activity-profitability" element={<ActivityProfitabilityPage />} />
                   <Route path="/reports/dead-stock" element={<DeadStockPage />} />
                   <Route path="/reports/inventory-turnover" element={<InventoryTurnoverPage />} />
-                  <Route path="/reports/patient-statement" element={<PatientStatementPage />} />
                   <Route path="/reports/project-profitability" element={<ProjectProfitabilityPage />} />
-                  <Route path="/reports/subcontractor-statement" element={<SubcontractorStatementPage />} />
                   <Route
                     path="/reports/service-contract-profitability"
                     element={<ServiceContractProfitabilityPage />}
@@ -1393,7 +1421,6 @@ export default function App() {
                   <Route path="/assets/register/new" element={<AssetsRegisterPage />} />
                   <Route path="/assets/depreciation" element={<AssetsDepreciationPage />} />
                   <Route path="/assets/depreciation/run" element={<AssetsDepreciationPage />} />
-                  <Route path="/assets/reports" element={<AssetsReportsPage />} />
                   <Route path="/assets/insurance-claims" element={<AssetsInsuranceClaimsPage />} />
                   <Route path="/assets/insurance-claims/new" element={<AssetsInsuranceClaimsPage />} />
                   <Route path="/hr/employees" element={<EmployeesPage />} />
@@ -1454,7 +1481,6 @@ export default function App() {
                   <Route path="/hr/disciplinary/new" element={<DisciplinaryPage />} />
                   <Route path="/hr/business-trips" element={<BusinessTripsPage />} />
                   <Route path="/hr/business-trips/new" element={<BusinessTripsPage />} />
-                  <Route path="/hr/annual-ledger" element={<AnnualLedgerPage />} />
                   <Route path="/treasury" element={<TreasuryPage />} />
                   <Route path="/treasury/transfers" element={<TreasuryPage />} />
                   <Route path="/treasury/transfers/new" element={<TreasuryPage />} />
@@ -1474,6 +1500,7 @@ export default function App() {
                   <Route path="/prepaid/scenarios" element={<PrepaidScenariosPage />} />
                   <Route path="/import-export" element={<ImportExportPage />} />
                   <Route path="/partners" element={<PartnersPage />} />
+                  <Route path="/parties" element={<PartiesPage />} />
                   <Route path="/services/contracts" element={<ServiceContractsPage />} />
                   <Route path="/services/contracts/new" element={<ServiceContractsPage />} />
                   <Route path="/services/orders" element={<ServiceOrdersPage />} />
@@ -1561,7 +1588,6 @@ export default function App() {
                   />
                   <Route path="/contracting/expenses" element={<ExpensesPage />} />
                   <Route path="/contracting/expenses/new" element={<ExpensesPage />} />
-                  <Route path="/contracting/cost-report" element={<CostReportPage />} />
                   <Route path="/restaurant/menu-items" element={<MenuItemsPage />} />
                   <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
                   <Route path="/restaurant/orders/new" element={<RestaurantOrderNewPage />} />

@@ -13,7 +13,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/retail/units",
   "/retail/invoices",
   "/retail/pos",
-  "/retail/stock",
   "/retail/opening-stock",
   "/retail/quotations",
   "/retail/orders",
@@ -24,7 +23,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/retail/adjustments",
   "/retail/delivery-notes",
   "/retail/stock-counts",
-  "/retail/stock-movements",
   "/retail/cost-layers",
   "/retail/batches",
   "/retail/nrv-assessments",
@@ -40,8 +38,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/purchasing/supplier-advances",
   "/reports/income-statement",
   "/reports/balance-sheet",
-  "/reports/ar-aging",
-  "/reports/ap-aging",
   "/reports/medical-receivables-aging",
   "/reports/sales-by-product",
   "/reports/sales-by-customer",
@@ -55,7 +51,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/batch-reconciliation",
   "/reports/income-statement-comparison",
   "/reports/balance-sheet-comparison",
-  "/reports/trial-balance-comparison",
   "/reports/cash-flow",
   "/reports/cash-flow-indirect",
   "/reports/equity-statement",
@@ -67,9 +62,11 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/social-insurance",
   "/reports/sales-tax",
   "/reports/general-ledger",
-  "/reports/partner-statement",
   "/reports/partners-movements",
-  "/reports/patient-statement",
+  "/reports/statement",
+  "/reports/control-account-gaps",
+  "/reports/reorder-suggestions",
+  "/reports/inventory-book-value-reconciliation",
   "/reports/analytical-expenses",
   "/reports/fx-reclass-review",
   "/reports/purchase-price-variance",
@@ -79,7 +76,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/inventory-turnover",
   "/reports/subcontractor-payables",
   "/reports/project-profitability",
-  "/reports/subcontractor-statement",
   "/reports/service-contract-profitability",
   "/reports/owner-profitability",
   "/cost-centers",
@@ -115,7 +111,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/backup",
   "/assets/register",
   "/assets/depreciation",
-  "/assets/reports",
   "/assets/insurance-claims",
   "/hr/employees",
   "/hr/departments",
@@ -142,7 +137,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/end-of-service",
   "/hr/bonus-runs",
   "/hr/business-trips",
-  "/hr/annual-ledger",
   "/treasury",
   "/treasury/daily-closing",
   "/reconciliation",
@@ -154,6 +148,16 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/prepaid/scenarios",
   "/import-export",
   "/partners",
+  "/parties",
+  // مسارات قديمة بقت تحويلات (App.tsx): معروفة عشان ما تتحسبش مسار مخفي.
+  "/hr/annual-ledger",
+  "/assets/reports",
+  "/reports/ar-aging",
+  "/reports/ap-aging",
+  "/retail/stock",
+  "/retail/stock-movements",
+  "/reports/trial-balance-comparison",
+  "/contracting/cost-report",
   "/services/contracts",
   "/services/orders",
   "/services/reports",
@@ -175,11 +179,11 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/logistics/shipments",
   "/logistics/cities",
   "/logistics/owners",
+  "/logistics/owners-aging",
   "/logistics/waybills/from-shipment",
   "/logistics/trips",
   "/logistics/trip-profitability",
   "/logistics/waybill-profit",
-  "/logistics/owners-aging",
   "/logistics/shipper-collections",
   "/cartrade/vehicles",
   "/cartrade/purchases",
@@ -214,7 +218,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/contracting/material-losses",
   "/contracting/resource-costs",
   "/contracting/expenses",
-  "/contracting/cost-report",
   "/restaurant/menu-items",
   "/restaurant/orders",
   "/restaurant/reports/activity",
@@ -284,7 +287,91 @@ export interface NavGroupDef {
 /** ترتيب المجموعات في القائمة الجانبية:
  *  كتلة الشغل اليومي أولًا، ثم القوائم المالية والتقارير،
  *  ثم خط فاصل وكتلة أخيرة واحدة للتنبيهات والرقابة والنسخ الاحتياطي والإعدادات. */
-export const NAV_GROUP_DEFS: NavGroupDef[] = [
+/** مسارات التقارير اللي بتتجمع تحت تاب «التقارير» جوه موديولها.
+ *
+ *  قرار أحمد (٢٧ ديسمبر ٢٠٢٦): فى كل موديول التقارير تبقى فى تابة لوحدها،
+ *  ومفيش تقرير متكرر في أكتر من مكان. التاب بيُبنى من نفس بيانات القوائم
+ *  (`/api/modules/my-menus/`) — مجرد تجميع في القائمة، مش مسار جديد ولا
+ *  صلاحية جديدة: نفس المسار ونفس الصلاحية اللي كانت.
+ *
+ *  التقرير اللي مالوش مكان في تاب موديول بيفضل في «القوائم المالية والتقارير»
+ *  (التقارير الإدارية العليا اللي بتقرأ كل الموديولات مع بعض). */
+export const REPORT_TAB_PATHS: Record<string, string[]> = {
+  sales: [
+    "/reports/sales-by-product",
+    "/reports/sales-by-customer",
+    "/reports/sales-by-period",
+    "/reports/sales-by-invoice",
+  ],
+  purchasing: [
+    "/reports/purchase-analytics",
+    "/reports/purchase-price-variance",
+    "/reports/top-suppliers",
+  ],
+  inventory: [
+    "/reports/stock",
+    "/reports/stock-ledger",
+    "/reports/dead-stock",
+    "/reports/inventory-turnover",
+    "/reports/batch-reconciliation",
+    "/reports/reorder-suggestions",
+    "/reports/inventory-book-value-reconciliation",
+  ],
+  foreigntrade: ["/foreigntrade/profitability"],
+  cartrade: ["/cartrade/profitability"],
+  // إقرار القيمة المضافة شاشة مستند (/tax/vat-return/new) مش تقرير، فمكانه
+  // جسم قسم «الضرائب» مش تاب التقارير (٢٧/١٢).
+  taxes: ["/reports/sales-tax"],
+  expenses: ["/reports/custody-petty-cash-aging"],
+  hr: ["/hr/payslips", "/reports/payroll-tax", "/reports/social-insurance"],
+  contracting: [
+    "/reports/project-profitability",
+    "/reports/subcontractor-payables",
+  ],
+  // الإهلاك الشهري شاشة تشغيل (/assets/depreciation/run) مش تقرير، فمكانه
+  // جسم قسم «الأصول الثابتة».
+  assets: ["/reports/period-depreciation"],
+  services: ["/services/reports", "/reports/service-contract-profitability"],
+  logistics: [
+    "/logistics/reports",
+    "/logistics/trip-profitability",
+    "/logistics/waybill-profit",
+    "/logistics/owners-aging",
+    "/logistics/shipper-collections",
+    "/reports/owner-profitability",
+  ],
+  medical: ["/reports/medical-receivables-aging"],
+  restaurant: ["/restaurant/reports/activity"],
+  partners: ["/reports/statement", "/reports/partners-movements"],
+};
+
+/** تاب «التقارير» لمجموعة موديول — بيفضل أول تعريف فرعي، فبيلتقط تقاريره
+ *  قبل أي تعريف تاني بالمسار (زي بنود المبيعات في قسم التشغيل). */
+function reportsTabFor(def: NavGroupDef): NavGroupDef | null {
+  const paths = REPORT_TAB_PATHS[def.key];
+  if (!paths || paths.length === 0) return null;
+  return {
+    key: `${def.key}-reports`,
+    label: "التقارير",
+    test: (m) => paths.includes(m.path),
+  };
+}
+
+/** يحقن تاب «التقارير» جوه كل مجموعة موديول عندها تقارير (بأي عمق). */
+function withReportsTabs(defs: NavGroupDef[]): NavGroupDef[] {
+  return defs.map((def) => {
+    const children = def.children ? withReportsTabs(def.children) : undefined;
+    const tab = reportsTabFor(def);
+    const next: NavGroupDef = { ...def };
+    if (children) next.children = children;
+    // تاب «التقارير» آخر تاب في القسم — التقارير بره طريق العمل اليومي،
+    // وده ترتيب البرامج المحاسبية: التشغيل أولًا ثم التقارير.
+    if (tab) next.children = [...(children ?? []), tab];
+    return next;
+  });
+}
+
+export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
   {
     key: "ops",
     label: "التشغيل اليومي",
@@ -308,6 +395,9 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
               "/retail/customer-advances",
               "/retail/pos",
             ].includes(m.path)) ||
+          // مستندات العملاء (إيصالات/دفعات مقدمة/استرداد نقدي) تحت المبيعات
+          // مش تحت «الشركاء»: الشاشة بتفتح من دورة البيع اليومية (٢٧/١٢).
+          ["/retail/receipts", "/retail/customer-advances", "/procurement/customer-refunds"].includes(m.path) ||
           // تقارير المبيعات تبقى تحت قسم المبيعات، لا في قسم التقارير.
           [
             "/reports/sales-by-product",
@@ -324,6 +414,9 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         test: (m) =>
           m.module === "purchasing" ||
           m.module === "procurement" ||
+          // مستندات الموردين (مدفوعات/دفعات مقدمة/استرداد من مورد) تحت
+          // المشتريات (٢٧/١٢). «استرداد نقدي للعملاء» مش هنا — مكانه المبيعات.
+          ["/purchasing/payments", "/purchasing/supplier-advances", "/procurement/supplier-refunds"].includes(m.path) ||
           // تقارير المشتريات تحت قسم المشتريات.
           [
             "/reports/purchase-analytics",
@@ -338,13 +431,11 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         test: (m) =>
           m.module === "warehouses" ||
           [
-            "/retail/stock",
             "/retail/opening-stock",
             "/retail/transfers",
             "/retail/adjustments",
             "/retail/delivery-notes",
             "/retail/stock-counts",
-            "/retail/stock-movements",
             "/retail/cost-layers",
             "/retail/batches",
             "/retail/nrv-assessments",
@@ -353,6 +444,9 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/reports/dead-stock",
             "/reports/inventory-turnover",
             "/reports/batch-reconciliation",
+            // تقارير مخزون كانت بلا شاشة (٢٧/١٢) — تحت تاب «التقارير» في المخازن.
+            "/reports/reorder-suggestions",
+            "/reports/inventory-book-value-reconciliation",
           ].includes(m.path),
       },
       {
@@ -434,7 +528,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         key: "hr-people",
         // اسم المجموعة الفرعية لا يكرر اسم أول بند تحتها («الموظفون»)
         label: "شؤون الموظفين",
-        test: (m) => ["/hr/employees", "/hr/annual-ledger"].includes(m.path),
+        test: (m) => m.path === "/hr/employees",
       },
       {
         // الإدارات والدرجات والمسميات كانت ثلاثة بنود متفرقة تحت «شؤون
@@ -470,10 +564,11 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             test: (m) => m.path === "/hr/bonus-runs",
           },
           {
-            // تقارير المرتبات وتقارير المكافآت في تاب واحد.
+            // قسائم الرواتب انتقلت لتاب «التقارير» العام للموارد البشرية؛
+            // اللي بيفضل هنا تسويات نهاية الخدمة (شاشة إدخال، مش تقرير).
             key: "hr-payroll-reports",
-            label: "التقارير",
-            test: (m) => ["/hr/payslips", "/hr/end-of-service"].includes(m.path),
+            label: "نهاية الخدمة",
+            test: (m) => m.path === "/hr/end-of-service",
           },
         ],
       },
@@ -550,7 +645,20 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     icon: "report",
     test: () => false,
     children: [
-      { key: "partners", label: "الشركاء", test: (m) => m.module === "partners" },
+      {
+        key: "partners",
+        label: "الشركاء",
+        // مستندات العملاء والموردين انتقلت لأقسام التشغيل اليومي (٢٧/١٢)،
+        // فقسم الشركاء بيفضل فيه ملفات العملاء والموردين وشروط السداد.
+        test: (m) =>
+          m.module === "partners" &&
+          ![
+            "/retail/receipts",
+            "/retail/customer-advances",
+            "/purchasing/payments",
+            "/purchasing/supplier-advances",
+          ].includes(m.path),
+      },
       { key: "reports", label: "القوائم المالية والتقارير", test: (m) => m.module === "reports" },
     ],
   },
@@ -577,7 +685,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     ],
   },
 
-];
+]);
 
 export interface NavGroup {
   key: string;
@@ -610,12 +718,24 @@ function matchesNavDef(def: NavGroupDef, menu: MenuItem): boolean {
 /** يبني مجموعة (وأبناءها بأي عمق) من مرشّحيها؛ كل بند يدخل أول مجموعة
  *  فرعية تطابقه، وما لا يطابق أيًّا منها يبقى بندًا مباشرًا في المجموعة. */
 function buildNavGroup(def: NavGroupDef, candidates: MenuItem[], taken: Set<string>): NavGroup {
-  const childGroups: NavGroup[] = [];
-  for (const child of def.children ?? []) {
+  const children = def.children ?? [];
+  // تاب «التقارير» بياخد بنوده الأول: تاب فرعي زي «التأمينات والضرائب» بيطابق
+  // تقاريره هو كمان، فلو سبق التاب كان سرقهم منه. الترتيب ده للمطابقة بس —
+  // العرض تحت بيرجّع تاب التقارير آخر تاب في القسم (ترتيب معتمد من صاحب البرنامج).
+  const matchOrder = [
+    ...children.filter((child) => child.key.endsWith("-reports")),
+    ...children.filter((child) => !child.key.endsWith("-reports")),
+  ];
+  const built: NavGroup[] = [];
+  for (const child of matchOrder) {
     const items = candidates.filter((m) => !taken.has(m.path) && matchesNavDef(child, m));
     if (items.length === 0) continue;
-    childGroups.push(buildNavGroup(child, items, taken));
+    built.push(buildNavGroup(child, items, taken));
   }
+  const childGroups: NavGroup[] = [
+    ...built.filter((group) => !group.key.endsWith("-reports")),
+    ...built.filter((group) => group.key.endsWith("-reports")),
+  ];
   const own = candidates.filter((m) => !taken.has(m.path));
   for (const item of own) taken.add(item.path);
   const group: NavGroup = { key: def.key, label: def.label, items: own };
@@ -626,19 +746,24 @@ function buildNavGroup(def: NavGroupDef, candidates: MenuItem[], taken: Set<stri
 
 /** يجمّع القوائم حسب NAV_GROUP_DEFS؛ لوحة التحكم ("/") خارج المجموعات
  *  لأنها رابط ثابت أعلى القائمة. أي عنصر لا يطابق تعريفًا يذهب لمجموعة "أخرى". */
+/** مسارات مسجّلة في السجل لأغراض التوافق لكن لا تظهر في الشريط الجانبي:
+ *  شاشتها اتشالت وبقت تابّات جوه شاشة تانية، والمسار القديم بيحوّل لها
+ *  (App.tsx). تفضل في قوائم الشركة عشان الحراس والروابط القديمة. */
+const HIDDEN_PATHS = new Set<string>(["/assets/reports"]);
+
 export function groupMenus(menus: MenuItem[]): NavGroup[] {
   const groups: NavGroup[] = [];
   const used = new Set<string>();
   for (const def of NAV_GROUP_DEFS) {
     const candidates = menus.filter(
-      (m) => m.path !== "/" && !used.has(m.path) && matchesNavDef(def, m),
+      (m) => m.path !== "/" && !HIDDEN_PATHS.has(m.path) && !used.has(m.path) && matchesNavDef(def, m),
     );
     if (candidates.length === 0) continue;
     const group = buildNavGroup(def, candidates, used);
     if (group.items.length === 0 && (group.children ?? []).length === 0) continue;
     groups.push(group);
   }
-  const rest = menus.filter((m) => m.path !== "/" && !used.has(m.path));
+  const rest = menus.filter((m) => m.path !== "/" && !HIDDEN_PATHS.has(m.path) && !used.has(m.path));
   if (rest.length > 0) groups.push({ key: "other", label: "أخرى", items: rest });
   return groups;
 }

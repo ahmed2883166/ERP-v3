@@ -1014,7 +1014,10 @@ class SalesInvoiceSerializer(
         model = SalesInvoice
         list_serializer_class = SalesInvoiceListSerializer
         # الفاتورة بلا تاريخ: يُؤخذ تاريخ اليوم بدل رفض المستند كله.
-        extra_kwargs = {"invoice_date": {"required": False}}
+        # وبلا فرع: يُملأ من الفرع النشط للطلب (هيدر X-Branch) كما في بقية
+        # المستندات — كان required على مستوى الحقل فيرفض 400 قبل أن يصل
+        # إلى default_branch_for_create الذي يملؤه.
+        extra_kwargs = {"invoice_date": {"required": False}, "branch": {"required": False}}
         fields = [
             "id",
             "company",

@@ -14,6 +14,7 @@ import "../../src/tables.css";
 import "../../src/shape.css";
 import "../../src/statements.css";
 import { installTableCards } from "../../src/table-cards.ts";
+import { applyTheme } from "../../src/theme";
 import { AuthProvider } from "../../src/auth";
 import { PermissionsProvider } from "../../src/permissions";
 import InvoicesPage from "../../src/pages/Invoices";
@@ -199,6 +200,49 @@ const INVOICE = {
   ],
 };
 
+/** نسخة مرحّلة من نفس الفاتورة: تاب «القيود المحاسبية» لازم يبان بقيد حقيقي. */
+const POSTED_INVOICE = { ...INVOICE, status: "POSTED", journal_number: "JV-00042" };
+
+/** مسودة: نفس الفاتورة بحالة مسودة — لصورة شريط الأزرار. */
+const DRAFT_INVOICE = { ...INVOICE, id: 3, number: null, status: "DRAFT", journal_number: null };
+
+/** القيد الذي أنشأته الفاتورة (نفس شكل /accounting/journals/). */
+const JOURNAL = {
+  id: 501,
+  number: "JV-00042",
+  entry_date: "2026-12-24",
+  status: "POSTED",
+  description: "فاتورة بيع INV-00003 — محمد عبد الرحمن للعمالة",
+  source_type: "sales_invoice",
+  source_id: "2",
+  source_label: "فاتورة بيع",
+  source_number: "INV-00003",
+  partner_name: "محمد عبد الرحمن للعمالة",
+  total_debit: "456.00",
+  total_credit: "456.00",
+  lines: [
+    {
+      id: 1,
+      account: 1,
+      account_code: "1201",
+      account_name: "عملاء",
+      debit: "456.00",
+      credit: "0.00",
+      description: "فاتورة بيع INV-00003 — محمد عبد الرحمن للعمالة",
+      partner_name: "محمد عبد الرحمن للعمالة",
+    },
+    {
+      id: 2,
+      account: 2,
+      account_code: "4101",
+      account_name: "إيرادات المبيعات",
+      debit: "0.00",
+      credit: "456.00",
+      description: "فاتورة بيع INV-00003",
+    },
+  ],
+};
+
 function json(body: unknown) {
   return new Response(JSON.stringify(body), {
     status: 200,
@@ -212,7 +256,12 @@ function pick(url: string): unknown {
   }
   if (url.includes("/auth/me") || url.includes("/users/me")) return USER;
   if (url.includes("/retail/invoices/next-number/")) return { next_number: "INV-00003" };
-  if (/\/retail\/invoices\/\d+\//.test(url)) return INVOICE;
+  if (/\/retail\/invoices\/\d+\/history\//.test(url)) return [];
+  // مسودة (id 3): شريط المستند بأزرار تعديل/نسخ/ترحيل/حذف المسودة.
+  if (/\/retail\/invoices\/3\//.test(url)) return DRAFT_INVOICE;
+  if (/\/accounting\/journals\/\d+\//.test(url)) return JOURNAL;
+  if (url.includes("/accounting/journals/")) return [JOURNAL];
+  if (/\/retail\/invoices\/\d+\//.test(url)) return POSTED_INVOICE;
   if (url.includes("/retail/invoices/")) return { count: 1, results: [INVOICE], next: null, previous: null };
   if (url.includes("/partners/customers/")) return CUSTOMERS;
   if (url.includes("/partners/payment-terms/")) return PAYMENT_TERMS;
@@ -243,6 +292,9 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   return realFetch(input, init);
 };
 
+// لون البرنامج الأخضر (ثيم «زمردي») — نفس لون شاشته، والخط المتحرك
+// في التابات بياخد var(--accent) من الثيم.
+applyTheme("emerald");
 localStorage.setItem("erp_token", "preview-token");
 localStorage.setItem("erp_user", JSON.stringify(USER));
 localStorage.setItem("erp_branch", "1");

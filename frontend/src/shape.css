@@ -23,18 +23,20 @@
   --doc-glass-blur: none;
 }
 :root[data-theme="emerald"] {
-  --doc-hero-bg: linear-gradient(120deg, #064e3b 0%, #059669 58%, #10b981 100%);
-  --doc-hero-text: #ffffff;
-  --doc-hero-muted: rgba(255, 255, 255, 0.82);
-  --doc-hero-border: transparent;
+  /* شريط المستند هادي: خلفية الصفحة وحدود عادية — اللون للزر الواحد
+     الأساسي (ترحيل) بس. */
+  --doc-hero-bg: var(--surface);
+  --doc-hero-text: var(--text);
+  --doc-hero-muted: var(--muted);
+  --doc-hero-border: var(--border);
   --doc-total-bg: linear-gradient(120deg, #065f46, #059669);
   --doc-total-text: #ffffff;
 }
 :root[data-theme="ocean"] {
-  --doc-hero-bg: linear-gradient(120deg, #0c2d48 0%, #0284c7 60%, #38bdf8 100%);
-  --doc-hero-text: #ffffff;
-  --doc-hero-muted: rgba(255, 255, 255, 0.82);
-  --doc-hero-border: transparent;
+  --doc-hero-bg: var(--surface);
+  --doc-hero-text: var(--text);
+  --doc-hero-muted: var(--muted);
+  --doc-hero-border: var(--border);
   --doc-total-bg: linear-gradient(120deg, #075985, #0284c7);
   --doc-total-text: #ffffff;
 }
@@ -465,3 +467,19 @@
   gap: 0.5rem;
 }
 .invoice-qty-row .invoice-qty-label { text-align: start; }
+
+/* ---------- شريط المستند: كلمة الحالة نص واضح، والأزرار كلها محدّدة ---------- */
+/* الحالة كانت شيب يبان زرارًا. صارت كلمة عادية مقروءة على طرف الشريط. */
+.doc-hero-status > *,
+.doc-hero-status .badge,
+.doc-hero-status .status-badge,
+.doc-hero-status .pill {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--doc-hero-text);
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+.doc-hero-status { color: var(--doc-hero-text); }

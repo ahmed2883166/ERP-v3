@@ -184,6 +184,8 @@ describe("وضع عرض المستندات", () => {
     mockedGet.mockImplementation((path: string) => {
       if (path.includes("/history")) return Promise.resolve([] as never);
       if (path.startsWith("/attachments")) return Promise.resolve([] as never);
+      // كارت القيد المشترك يقرأ قيود المصدر من شاشة اليومية.
+      if (path.startsWith("/accounting/journals")) return Promise.resolve([] as never);
       return Promise.resolve({ ...draftInvoice, status: "POSTED", journal_number: "JV-0007" } as never);
     });
 
@@ -194,8 +196,10 @@ describe("وضع عرض المستندات", () => {
     expect(
       screen.getByText(/الفاتورة مرحّلة: لا تُعدَّل بعد الترحيل/),
     ).toBeInTheDocument();
-    const journal = screen.getByRole("link", { name: "JV-0007" });
-    expect(journal).toHaveAttribute("href", "/accounting/journals?search=JV-0007");
+    // القيد في تاب «القيود المحاسبية»: كارت القيد المشترك يقرأه بمصدره.
+    fireEvent.click(screen.getByRole("tab", { name: "القيود المحاسبية" }));
+    // الـmock هنا لا يرجّع قيدًا، فالكارت يقولها صريحًا بدل ما يعرض رقمًا وهميًا.
+    expect(await screen.findByText(/لا يوجد قيد محاسبي بعد/)).toBeInTheDocument();
   });
 
   it("مرتجع بيع: بنود وإجماليات ورابط القيد", async () => {

@@ -60,6 +60,8 @@
   th, td { border: 1px solid #d0d5dd; padding: 4px 7px; font-size: 11.5px; }
   thead th { background: #f2f4f7; font-weight: 700; color: #344054; }
   td.num, th.num { text-align: left; font-variant-numeric: tabular-nums; direction: ltr; }
+  /* سطرا حصة صاحب العمل: عرض فقط — نفس شكل الصف، بلا لون جديد. */
+  tr.employer-share-line td { color: #475467; font-style: italic; }
   tfoot td { font-weight: 700; background: #f9fafb; }
   .empty { color: #98a2b3; font-size: 11px; }
   .totals { margin-top: 10px; border: 1.5px solid #1f4e79; border-radius: 6px; overflow: hidden; }
@@ -148,9 +150,15 @@
       {% empty %}
       <tr><td colspan="2" class="empty">لا توجد استحقاقات في هذه الدورة.</td></tr>
       {% endfor %}
+      {% if p.has_employer_share %}
+      <tr class="employer-share-line">
+        <td>حصة صاحب العمل (لا تؤثر على الصافي)</td>
+        <td class="num">{{ p.totals.employer_share }}</td>
+      </tr>
+      {% endif %}
     </tbody>
     <tfoot>
-      <tr><td>إجمالي الاستحقاقات</td><td class="num">{{ p.totals.earnings }}</td></tr>
+      <tr><td>إجمالي الاستحقاقات</td><td class="num">{{ p.totals.earnings_with_employer }}</td></tr>
     </tfoot>
   </table>
 
@@ -168,11 +176,24 @@
       {% empty %}
       <tr><td colspan="2" class="empty">لا توجد استقطاعات في هذه الدورة.</td></tr>
       {% endfor %}
+      {% if p.has_employer_share %}
+      <tr class="employer-share-line">
+        <td>حصة صاحب العمل (لا تؤثر على الصافي)</td>
+        <td class="num">{{ p.totals.employer_share }}</td>
+      </tr>
+      {% endif %}
     </tbody>
     <tfoot>
-      <tr><td>إجمالي الاستقطاعات</td><td class="num">{{ p.totals.deductions }}</td></tr>
+      <tr><td>إجمالي الاستقطاعات</td><td class="num">{{ p.totals.deductions_with_employer }}</td></tr>
     </tfoot>
   </table>
+
+  {% if p.has_employer_share %}
+  <p class="note">
+    إجمالي الاستحقاقات هنا شامل حصة صاحب العمل، وإجمالي الاستقطاعات شاملها كذلك — السطر يظهر في الجدولين والصافي لا يتغيّر.
+    في كشف المرتبات المجمّع حصة صاحب العمل عمود مستقل خارج الإجماليين.
+  </p>
+  {% endif %}
 
   {% if p.tax_adjustments %}
   <table>
@@ -204,11 +225,6 @@
     <div class="row net"><span>صافي المستحق</span><span>{{ p.totals.net }} {{ company.currency_symbol }}</span></div>
   </div>
 
-  {% if p.employer_share %}
-  <div class="note">
-    حصة صاحب العمل (لا تُخصم من الموظف): {% for line in p.employer_share %}{{ line.name }} {{ line.amount }}{% if not forloop.last %} · {% endif %}{% endfor %}
-  </div>
-  {% endif %}
 
   {% if p.has_loan %}
   <div class="loan">

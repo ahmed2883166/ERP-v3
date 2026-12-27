@@ -253,6 +253,11 @@ def _loan_balance_after_cycle(employee_id: int, cycle: PayrollCycle, deducted: D
     return max(Decimal("0"), Decimal(outstanding) - deducted)
 
 
+def _money_of(value: str) -> Decimal:
+    """مبلغ من نص منسّق (1,234.56) — لجمع أعمدة الكشف من نفس أرقام القسيمة."""
+    return Decimal(str(value or "0").replace(",", "")) if str(value or "").strip() else Decimal("0")
+
+
 def payslip_rows(
     cycle: PayrollCycle,
     *,
@@ -339,6 +344,21 @@ def payslip_rows(
         }
         if include_bank_reference:
             employee_payload["bank_account"] = employee.bank_account
+        # حصة صاحب العمل تظهر في القسيمة **سطرين متساويين** — واحد في
+        # الاستحقاقات وواحد في الاستقطاعات — فيرتفع الإجماليان المعروضان بنفس
+        # المبلغ ويبقى الصافي كما هو بالقرش (قرار أحمد ٢٧/١٢). عرض فقط: لا
+        # تدخل الوعاء الضريبي، ولا تضيف سطرًا إلى result.lines، ولا تمسّ القيد.
+        # المبلغ من result.employer_share_total لا من مجموع السطور: القسيمة
+        # تحمل سطور حصة صاحب العمل للعلم (بما فيها سطور العرض)، والمجموع
+        # المحسوب منها كان سيعدّها مرتين.
+        employer_total = Decimal(result.employer_share_total)
+        # الإجماليان المعروضان = **مجموع الصفوف الظاهرة** في الجدول فوقهما
+        # بالحرف (قرار البوابة/أحمد ٢٧/١٢). الأساسي في رأس القسيمة لا صفًا،
+        # فلا يدخل إجمالي الاستحقاقات؛ وتسوية الضريبة السنوية لها جدولها
+        # المستقل، فلا تدخل هي أيضًا. ولأن الصافي = الأساسي + الاستحقاقات −
+        # الاستقطاعات − التسوية، يبقى الرقم اللي بيجمعه القارئ مطابقًا.
+        earnings_total = sum((_money_of(item["amount"]) for item in earnings), Decimal("0"))
+        deductions_total = sum((_money_of(item["amount"]) for item in deductions), Decimal("0"))
         rows.append(
             {
                 "employee": employee_payload,
@@ -347,28 +367,15 @@ def payslip_rows(
                 "tax_adjustments": tax_adjustments,
                 "deductions": deductions,
                 "employer_share": employer_share,
+                "has_employer_share": employer_total > 0,
                 "totals": {
                     "basic": fmt_money(result.basic_salary_snapshot),
-                    "earnings": fmt_money(
-                        result.earnings_total
-                        - sum(
-                            (
-                                line.amount
-                                for line in result.lines.filter(code_snapshot="TAX-SETTLE", kind_snapshot="earning")
-                            ),
-                            Decimal("0"),
-                        )
-                    ),
-                    "deductions": fmt_money(
-                        result.employee_deductions_total
-                        - sum(
-                            (
-                                line.amount
-                                for line in result.lines.filter(code_snapshot="TAX-SETTLE", kind_snapshot="deduction")
-                            ),
-                            Decimal("0"),
-                        )
-                    ),
+                    "earnings": fmt_money(earnings_total),
+                    "deductions": fmt_money(deductions_total),
+                    # الإجماليان المعروضان في القسيمة = الحقيقي + حصة صاحب
+                    # العمل في الطرفين، فلا يتحرك الصافي.
+                    "earnings_with_employer": fmt_money(earnings_total + employer_total),
+                    "deductions_with_employer": fmt_money(deductions_total + employer_total),
                     "tax_settlement": fmt_money(
                         sum(
                             (

@@ -14,7 +14,13 @@ from openpyxl import load_workbook
 
 from audit.models import AuditLog
 from core.models import Branch, User
-from hr.models import Employee, EmployeeLoan, LoanInstallment, PayrollResult
+from hr.models import (
+    Employee,
+    EmployeeLoan,
+    LoanInstallment,
+    PayrollResult,
+)
+from hr.services import change_employee_salary
 from hr.payslips import (
     BANK_HEADERS,
     REFERENCE_EMPTY,
@@ -118,22 +124,31 @@ class PayslipDataTests(HrTestBase):
         self.assertEqual(payslip["employee"]["code"], "E002")
         self.assertEqual(payslip["employee"]["name"], "موظف بنكي")
         self.assertEqual(payslip["totals"]["net"], f"{Decimal(result.net_pay):,.2f}")
-        self.assertEqual(payslip["totals"]["earnings"], f"{Decimal(result.earnings_total):,.2f}")
         # الأساسي في رأس القسيمة لا سطرًا بين بنود الاستحقاق (قرار أحمد ٢٧/١٢)،
-        # ومبلغه هو مبلغ سطر BASIC نفسه حتى يطابق إجمالي الاستحقاقات.
+        # ومبلغه هو مبلغ سطر BASIC نفسه.
         self.assertEqual(payslip["basic_line"]["code"], "BASIC")
         self.assertIn("الراتب الأساسي", payslip["basic_line"]["name"])
         self.assertNotIn("BASIC", [line["code"] for line in payslip["earnings"]])
-        # موظف الـfixture عنده BASIC وحده، فقائمة الاستحقاقات قد تكون فارغة —
-        # الفحص المفيد هو إعادة تركيب الإجمالي: الأساسي + بنود الاستحقاق.
+        # إجمالي الاستحقاقات المعروض = **مجموع الصفوف الظاهرة** تحته بالحرف،
+        # والأساسي خارج المجموع لأنه في الرأس لا صفًا (قرار ٢٧/١٢): من يجمع
+        # العمود بيلاقي نفس الرقم، ومعه الأساسي يوصل لإجمالي نتيجة الاحتساب.
         basic_amount = Decimal(str(payslip["basic_line"]["amount"]).replace(",", ""))
         earnings_sum = sum(
             (Decimal(str(line["amount"]).replace(",", "")) for line in payslip["earnings"]),
             Decimal("0"),
         )
+        self.assertEqual(earnings_sum, Decimal(str(payslip["totals"]["earnings"]).replace(",", "")))
+        self.assertEqual(basic_amount + earnings_sum, Decimal(result.earnings_total).quantize(Decimal("0.01")))
+        deductions_sum = sum(
+            (Decimal(str(line["amount"]).replace(",", "")) for line in payslip["deductions"]),
+            Decimal("0"),
+        )
+        self.assertEqual(deductions_sum, Decimal(str(payslip["totals"]["deductions"]).replace(",", "")))
+        self.assertEqual(deductions_sum, Decimal(result.employee_deductions_total).quantize(Decimal("0.01")))
+        # وصيغة الصافي: الأساسي + الاستحقاقات − الاستقطاعات.
         self.assertEqual(
-            basic_amount + earnings_sum,
-            Decimal(str(payslip["totals"]["earnings"]).replace(",", "")),
+            basic_amount + earnings_sum - deductions_sum,
+            Decimal(result.net_pay).quantize(Decimal("0.01")),
         )
         # بيانات الشركة والدورة في الحزمة.
         self.assertEqual(data["company"]["name"], self.company.name)
@@ -166,7 +181,121 @@ class PayslipDataTests(HrTestBase):
         self.assertEqual(basic, Decimal(result.basic_salary_snapshot).quantize(Decimal("0.01")))
         self.assertEqual(basic, amount(payslip["totals"]["basic"]))
         earnings_lines = sum((amount(line["amount"]) for line in payslip["earnings"]), Decimal("0"))
-        self.assertEqual(basic + earnings_lines, amount(payslip["totals"]["earnings"]))
+        # الإجمالي المعروض = مجموع الصفوف، والأساسي في الرأس لا داخله:
+        # الأساسي المحتسب (28/30) + بنود الاستحقاق = إجمالي نتيجة الاحتساب.
+        self.assertEqual(earnings_lines, amount(payslip["totals"]["earnings"]))
+        self.assertEqual(basic + earnings_lines, Decimal(result.earnings_total).quantize(Decimal("0.01")))
+
+    def _payslip(self, cycle_id):
+        resp = self.client.get(f"/api/hr/payroll-cycles/{cycle_id}/payslips/")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.json()["payslips"][0]
+
+    @staticmethod
+    def _money(value):
+        return Decimal(str(value).replace(",", ""))
+
+    def test_employer_share_shows_in_both_tables_without_moving_the_net(self):
+        """حصة صاحب العمل سطرين متساويين: تزيد الطرفين، والصافي كما هو."""
+        employee = self._bank_employee()
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "calculated")
+        result = PayrollResult.objects.get(cycle_id=cycle_id, employee=employee)
+        payslip = self._payslip(cycle_id)
+
+        share = self._money(payslip["totals"]["employer_share"])
+        self.assertGreater(share, Decimal("0"))
+        self.assertTrue(payslip["has_employer_share"])
+        self.assertEqual(share, Decimal(result.employer_share_total).quantize(Decimal("0.01")))
+
+        earnings = self._money(payslip["totals"]["earnings"])
+        deductions = self._money(payslip["totals"]["deductions"])
+        shown_earnings = self._money(payslip["totals"]["earnings_with_employer"])
+        shown_deductions = self._money(payslip["totals"]["deductions_with_employer"])
+        self.assertEqual(shown_earnings, earnings + share)
+        self.assertEqual(shown_deductions, deductions + share)
+        # الصافي لم يتحرك بالقرش: الزيادة في الطرفين متساوية، والأساسي
+        # (في الرأس) داخل الصافي — الصافي = الأساسي + الاستحقاقات − الاستقطاعات.
+        basic = self._money(payslip["basic_line"]["amount"])
+        self.assertEqual(basic + shown_earnings - shown_deductions, self._money(payslip["totals"]["net"]))
+        self.assertEqual(self._money(payslip["totals"]["net"]), Decimal(result.net_pay).quantize(Decimal("0.01")))
+        # والمجاميع المعروضة = مجموع سطورها (سطر حصة صاحب العمل داخل الجدول).
+        rows_earnings = sum((self._money(line["amount"]) for line in payslip["earnings"]), Decimal("0")) + share
+        rows_deductions = sum((self._money(line["amount"]) for line in payslip["deductions"]), Decimal("0")) + share
+        self.assertEqual(rows_earnings, shown_earnings)
+        self.assertEqual(rows_deductions, shown_deductions)
+
+    def test_employer_share_display_does_not_touch_payroll_lines_or_tax(self):
+        """العرض لا يضيف سطرًا إلى نتيجة الاحتساب ولا يغيّر الضريبة."""
+        employee = self._bank_employee()
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "calculated")
+        result = PayrollResult.objects.get(cycle_id=cycle_id, employee=employee)
+        lines_before = sorted(result.lines.values_list("code_snapshot", "amount"))
+        payslip = self._payslip(cycle_id)
+
+        # لا سطر حصة صاحب العمل مكرر في بنود الاستحقاق/الاستقطاع بالـpayload.
+        self.assertNotIn("INS-EMPR", [line["code"] for line in payslip["earnings"]])
+        self.assertNotIn("INS-EMPR", [line["code"] for line in payslip["deductions"]])
+        # والنتيجة نفسها لم تتغيّر بعد بناء القسيمة.
+        self.assertEqual(sorted(result.lines.values_list("code_snapshot", "amount")), lines_before)
+        # الضريبة المعروضة = الضريبة المحسوبة بالقرش.
+        tax_line = result.lines.filter(code_snapshot="TAX").first()
+        self.assertIsNotNone(tax_line)
+        shown_tax = next(line for line in payslip["deductions"] if line["code"] == "TAX")
+        self.assertEqual(self._money(shown_tax["amount"]), Decimal(tax_line.amount).quantize(Decimal("0.01")))
+
+    def test_insurance_lines_are_computed_on_the_insured_wage(self):
+        """حصتا العامل والشركة على الأجر التأميني لا على الأساسي."""
+        # تغيير الأساسي يمرّ من خدمة تغيير الراتب وحدها: الكتابة المباشرة
+        # على basic_salary مرفوضة في Employee.save (حفظ الأثر التاريخي).
+        employee = self._bank_employee()  # الأساسي 12,000
+        change_employee_salary(
+            employee,
+            "20000",
+            datetime.date(2026, 12, 1),
+            "raise",
+            reason="تست حساب التأمينات على الأجر التأميني",
+            actor=self.user,
+        )
+        employee.refresh_from_db()
+        employee.insurance_wage = Decimal("9000")
+        employee.save(update_fields=["insurance_wage"])
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "calculated")
+        result = PayrollResult.objects.get(cycle_id=cycle_id, employee=employee)
+
+        insurance = (self.ruleset.configuration or {}).get("insurance") or {}
+        rate = Decimal(str(insurance["employee_rate"]))
+        minimum = Decimal(str(insurance.get("min_base") or 0))
+        maximum = Decimal(str(insurance.get("max_base") or 0))
+        base = employee.insurance_wage
+        if minimum:
+            base = max(base, minimum)
+        if maximum:
+            base = min(base, maximum)
+        expected = (base * rate / Decimal("100")).quantize(Decimal("0.01"))
+
+        line = result.lines.filter(code_snapshot="INS-EMP").first()
+        self.assertIsNotNone(line)
+        self.assertEqual(Decimal(line.amount).quantize(Decimal("0.01")), expected)
+        # ولو حُسبت على الأساسي (20,000) لكانت أكبر — الفحص يفرّق بينهما.
+        self.assertLess(Decimal(line.amount), (employee.basic_salary * rate / Decimal("100")).quantize(Decimal("0.01")))
+
+    def test_register_print_page_renders_one_row_per_employee(self):
+        self._bank_employee(code="E002", name="موظف أول")
+        self._bank_employee(code="E003", name="موظف تاني")
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "calculated")
+
+        resp = self.client.get(f"/api/hr/payroll-cycles/{cycle_id}/payslips/register/")
+
+        self.assertEqual(resp.status_code, 200, resp.content)
+        html = resp.content.decode()
+        self.assertIn("كشف مرتبات", html)
+        self.assertIn("موظف أول", html)
+        self.assertIn("موظف تاني", html)
+        self.assertIn("الإجمالي", html)
 
     def test_draft_cycle_has_no_payslips(self):
         cycle_id = self._cycle()

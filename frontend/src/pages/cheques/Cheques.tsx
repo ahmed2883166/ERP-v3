@@ -20,7 +20,7 @@ import {
 import { useAuth } from "../../auth";
 import { searchParam } from "../../deepLink";
 import { usePermissions } from "../../permissions";
-import { DataTable, Card, ChequeStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError,  } from "../../components/ui";
+import { DataTable, Card, ChequeStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError, PaymentStatusBadge } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
@@ -959,6 +959,9 @@ today={today}
                         <th>الفاتورة</th>
                         <th>التاريخ</th>
                         <th className="num">المتبقي</th>
+                        {/* حالة سداد الفاتورة محسوبة من التوزيع في الخادم —
+                            تظهر هنا حتى يرى المستخدم أثر توزيعه قبل الحفظ. */}
+                        <th>حالة السداد</th>
                         <th className="num">المبلغ الموزَّع</th>
                       </tr>
                     </thead>
@@ -985,6 +988,9 @@ today={today}
                               <td className="nowrap">{inv.number ?? `#${inv.id}`}</td>
                               <td className="nowrap">{fmtDateDMY(inv.invoice_date)}</td>
                               <td className="num">{fmtMoney(remaining)}</td>
+                              <td className="nowrap">
+                                <PaymentStatusBadge status={inv.payment_status} />
+                              </td>
                               <td className="num">
                                 <input
                                   type="number"

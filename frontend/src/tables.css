@@ -879,7 +879,9 @@ input[type="radio"]:disabled {
   display: flex;
   align-items: center;
   gap: 0.35rem;
-  flex-wrap: nowrap;
+  /* الأزرار الثلاثة الأساسية تلتف على سطرين داخل عمود ضيق بدل ما تفرض عرضًا
+     يكبّر الجدول عن حاويته (كان تمريرًا أفقيًا عند 1024px). */
+  flex-wrap: wrap;
 }
 .row-actions-more {
   min-width: 2rem;
@@ -1897,6 +1899,7 @@ table.table,
   display: flex;
   align-items: center;
   gap: 0.3rem;
+  flex-wrap: wrap;
 }
 
 /* وضع الكروت: خلية الشارة كانت بارتفاع ثابت و overflow: hidden، فالتسمية

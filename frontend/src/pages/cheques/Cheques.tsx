@@ -1291,23 +1291,8 @@ today={today}
                 width: "11rem",
                 render: (c) => (
                   <>
-  <div className="row-actions-desktop-only row-actions-desktop-only--menu">
-    <PrintDocumentButton docType="cheque" id={c.id} />{" "}
-    <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
-    >
-      {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
-    </Button>{" "}
-  </div>
   <RowActions
     compact
-    mobileActions={
-      <>
-        <PrintDocumentButton docType="cheque" id={c.id} />
-        <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}>
-          {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
-        </Button>
-      </>
-    }
     primary={
       <>
         {/* الأساسي ظاهر في الصف: تعديل · تحصيل/صرف · إلغاء (آخرها بلون تحذيري).
@@ -1361,6 +1346,12 @@ today={today}
           إيقاف صرف
         </Button>
       )}
+  {/* الطباعة والمرفقات في «…» — نفس مكانها القديم، ومتاحة على الديسكتوب
+      والموبايل (كانت في mobileActions فتختفي على الديسكتوب). */}
+  <PrintDocumentButton docType="cheque" id={c.id} />
+  <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}>
+    {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
+  </Button>
   {/* «تعديل» في الصف يفتح نموذج التعديل الكامل. الحالات اللي النموذج مش متاح
       فيها (بعد الإيداع/التحصيل) بيفضل لها التعديل السريع (المبلغ/الاستحقاق)
       هنا — نفس الإجراء، ومفيش زرار «تعديل» متكرر في مكانين. */}

@@ -568,7 +568,8 @@ export default function ReconciliationPage() {
                     <strong>مستندات بلا قيد محاسبي (استثناءات لا فروق مطابقة):</strong>
                     {(summary.exceptions ?? []).map((x) => (
                       <div key={`${x.document}-${x.date}`}>
-                        {x.document} — {x.date} — {fmtMoney(x.amount)}: {x.detail}
+                        {x.cheque ? <Link to={`/documents/cheque/${x.cheque}`}>{x.document}</Link> : x.document} —{" "}
+                        {x.date} — {fmtMoney(x.amount)}: {x.detail}
                       </div>
                     ))}
                   </div>

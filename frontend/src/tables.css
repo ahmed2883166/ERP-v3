@@ -2041,6 +2041,8 @@ table.table,
 }
 .cheque-detail__dates { display: flex; flex-wrap: wrap; gap: 0.15rem 1rem; }
 .cheque-detail__dates > div { white-space: nowrap; }
+/* سطر قيود اليومية داخل تفاصيل الشيك: يلتف على الشاشات الضيقة */
+.cheque-detail__entries { display: flex; flex-wrap: wrap; gap: 0.15rem 0.4rem; }
 
 /* ملخّص ربط الحسابات في صف الجدول */
 .linked-summary { display: flex; align-items: center; gap: 0.5rem; flex-wrap: nowrap; }

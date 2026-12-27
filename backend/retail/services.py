@@ -1061,29 +1061,51 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
     from accounting.services import entry_active_as_of, journal_reversal_flips
     from cheques.models import Cheque
 
+    from django.db.models import Q
+
     cheques = list(
         Cheque.objects.filter(
+            Q(post_dated_receipt_entry_id__isnull=False) | Q(under_collection_entry_id__isnull=False),
             company=company,
             kind=Cheque.Kind.RECEIVED,
-            post_dated_receipt_entry_id__isnull=False,
-            issue_date__lte=as_of_date if as_of_date is not None else datetime.date.max,
             **({"branch": branch} if branch is not None else {}),
             **({"customer_id": customer_id} if customer_id is not None else {}),
         )
-        .select_related("post_dated_receipt_entry")
+        .select_related("post_dated_receipt_entry", "under_collection_entry")
         .prefetch_related("allocations")
     )
     if not cheques:
         return []
-    flips = journal_reversal_flips([c.post_dated_receipt_entry_id for c in cheques])
-    rows = []
+    # قيد السداد لكل شيك: قيد الاستلام للمؤجل، وإلا قيد الإيداع للتحصيل
+    # (الشيك العادي صار سدادًا للعميل عند إيداعه في البنك). تاريخ السداد
+    # تاريخ القيد نفسه: الاستلام للشيك المؤجل والإيداع لغيره.
+    resolved = []
     for cheque in cheques:
-        entry = cheque.post_dated_receipt_entry
+        if cheque.post_dated_receipt_entry_id:
+            resolved.append(
+                (cheque, cheque.post_dated_receipt_entry_id, cheque.post_dated_receipt_entry, cheque.issue_date)
+            )
+        elif cheque.under_collection_entry_id:
+            resolved.append(
+                (
+                    cheque,
+                    cheque.under_collection_entry_id,
+                    cheque.under_collection_entry,
+                    cheque.deposit_date or cheque.issue_date,
+                )
+            )
+    if not resolved:
+        return []
+    flips = journal_reversal_flips([entry_id for _c, entry_id, _e, _d in resolved])
+    rows = []
+    for cheque, entry_id, entry, settlement_date in resolved:
+        if as_of_date is not None and settlement_date is not None and settlement_date > as_of_date:
+            continue
         # بلا تاريخ (customer_outstanding) يُفحص القيد حتى اليوم — تخطّي
         # الفحص كان يعدّ قيد استلام عُكس يدويًا سدادًا، فيتفرّق المستحق عن
         # الكشف والأعمار في نفس الحالة التي يقفلها هذا المسار.
         if not include_inactive and not entry_active_as_of(
-            cheque.post_dated_receipt_entry_id,
+            entry_id,
             flips,
             as_of_date if as_of_date is not None else clock_today(),
             entry_status=entry.status if entry is not None else None,
@@ -1099,8 +1121,8 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
                     "invoice_id": row.invoice_id,
                     "cheque_id": cheque.pk,
                     "cheque_number": cheque.cheque_number,
-                    "date": cheque.issue_date,
-                    "entry_id": cheque.post_dated_receipt_entry_id,
+                    "date": settlement_date,
+                    "entry_id": entry_id,
                     "entry_status": entry.status if entry is not None else None,
                 }
             )
@@ -1114,8 +1136,8 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
                     "invoice_id": cheque.related_invoice_id,
                     "cheque_id": cheque.pk,
                     "cheque_number": cheque.cheque_number,
-                    "date": cheque.issue_date,
-                    "entry_id": cheque.post_dated_receipt_entry_id,
+                    "date": settlement_date,
+                    "entry_id": entry_id,
                     "entry_status": entry.status if entry is not None else None,
                 }
             )

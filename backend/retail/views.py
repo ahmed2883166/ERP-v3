@@ -1020,6 +1020,21 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         customer = self.request.query_params.get("customer")
         if customer:
             qs = qs.filter(customer_id=customer)
+        # ?for_allocation=1: فواتير قابلة للتحصيل فقط — غير المسددة والمسددة
+        # جزئيًا (المتبقي > ٠)، بالفلتر في الخادم لا في الواجهة.
+        if self.request.query_params.get("for_allocation") in ("1", "true"):
+            from .services import sales_invoice_payment_map
+
+            # المرحّلة فقط: خريطة السداد تُرجع للمسودة متبقيًا وحالة «غير
+            # مسدد»، فبلا هذا الشرط تعبر المسودة إلى قائمة التحصيل.
+            qs = qs.filter(status="POSTED")
+            invoices = list(qs)
+            payments = sales_invoice_payment_map(self.get_company(), invoices)
+            qs = qs.filter(
+                pk__in=[
+                    invoice.pk for invoice in invoices if payments.get(invoice.pk, {}).get("remaining_amount", 0) > 0
+                ]
+            )
         qs = filter_overdue_unpaid(
             qs,
             self.request,

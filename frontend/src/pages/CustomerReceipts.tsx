@@ -85,7 +85,7 @@ export default function CustomerReceiptsPage() {
     () =>
       customer
         ? apiGet<SalesInvoice[]>(
-            `/retail/invoices/?company=${companyId}&customer=${customer}&status=POSTED`,
+            `/retail/invoices/?company=${companyId}&customer=${customer}&status=POSTED&for_allocation=1`,
           )
         : Promise.resolve([] as SalesInvoice[]),
     [companyId, customer],

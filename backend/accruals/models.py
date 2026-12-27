@@ -173,6 +173,17 @@ class AccrualPayment(models.Model):
         verbose_name="حركة الخزينة",
         related_name="accrual_payment",
     )
+    # الشيك الذي سدّد هذا الاستحقاق: الدفعة تُنشأ من مسار الشيك المؤجل عند
+    # الإصدار (مدين 2120 / دائن 1155 بعد زوج الحركة الوسيط)، والارتداد
+    # والإلغاء يعكسانها عبر هذا الربط.
+    cheque = models.ForeignKey(
+        "cheques.Cheque",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الشيك",
+        related_name="accrual_payments",
+    )
     reversal_transaction = models.OneToOneField(
         "treasury.TreasuryTransaction",
         on_delete=models.PROTECT,

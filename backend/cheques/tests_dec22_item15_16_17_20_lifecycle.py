@@ -186,8 +186,13 @@ class ChequeLifecycleGuardTests(TestCase):
 
         deposit_cheque(cheque, user=self.user)
         cheque.refresh_from_db()
-        # بعد إعادة الإيداع الورقة بالبنك: أوراق القبض تعود بمبلغ الشيك.
-        self.assertEqual(gl_balance(self.company, notes_code), Decimal("18000.00"))
+        # بعد إعادة الإيداع الورقة بالبنك: قيد الاستلام يُرحَّل من جديد (مدين
+        # أوراق قبض / دائن 1100) ثم ينقله قيد الإيداع إلى «شيكات برسم التحصيل»
+        # (مدين 1130 / دائن أوراق قبض) — فيعود رصيد أوراق القبض صفرًا والورقة
+        # تقف في 1130 حتى تُحصَّل. (قبل العُرف المحاسبي كانت أوراق القبض
+        # تُدان بالمبلغ لأن الإيداع لم يكن يرحّل شيئًا.)
+        self.assertEqual(gl_balance(self.company, notes_code), Decimal("0.00"))
+        self.assertEqual(gl_balance(self.company, "1130"), Decimal("18000.00"))
 
     # ————— بند ٢٠: تعديل مبلغ شيك مرحَّل —————
 

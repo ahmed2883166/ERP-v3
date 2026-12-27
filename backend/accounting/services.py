@@ -427,6 +427,10 @@ DEFAULT_CHART = [
     # أوراق قبض: شيكات في الدرج لم تدخل البنك بعد (بند ٣٦). حساب مستقل عن
     # ذمم شركات التأمين حتى لا يختلط رصيد الشيكات برصيد المطالبات.
     ("1125", "أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
+    # شيكات برسم التحصيل (بند أحمد — العرف المحاسبي): الشيك الوارد بعد
+    # إيداعه في البنك وقبل تحصيله. حساب مستقل عن أوراق القبض (1125) وعن
+    # ذمم العملاء (1100): الورقة خرجت من الدرج ولم تدخل النقد.
+    ("1130", "شيكات برسم التحصيل", ChartOfAccount.Kind.ASSET),
     ("4310", "إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
     # بند الباقة المنتهية: الاعتراف بمتبقي باقة انتهت صلاحيتها إيرادًا يُعرض
     # في حساب مستقل حتى يُقرأ منفصلًا في قائمة الدخل ولا يختلط بإيراد الخدمة.
@@ -707,6 +711,7 @@ _KNOWN_ACCOUNTS = {
     "4220": ("تعويضات تأمين الأصول", ChartOfAccount.Kind.REVENUE),
     "1120": ("مدينون متنوعون (مطالبات)", ChartOfAccount.Kind.ASSET),
     "1125": ("أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
+    "1130": ("شيكات برسم التحصيل", ChartOfAccount.Kind.ASSET),
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
     "4315": ("إيرادات باقات منتهية", ChartOfAccount.Kind.REVENUE),
     "4230": ("إيرادات فوائد التقسيط", ChartOfAccount.Kind.REVENUE),
@@ -769,6 +774,7 @@ ACCOUNT_SETTING_LABELS = {
     "unbilled_receivable_account": "الذمم غير المفوترة",
     "transport_cost_account": "تكلفة النقل",
     "expired_package_revenue_account": "إيرادات الباقات المنتهية",
+    "cheques_under_collection_account": "شيكات برسم التحصيل",
     "owner_payable_account": "مستحق صاحب العربية",
     "owner_wht_account": "خصم منبع أصحاب العربيات",
     "owner_insurance_account": "تأمين أصحاب العربيات المحتجَز",

@@ -884,11 +884,7 @@ textarea:focus {
 .row-actions {
   display: flex;
   gap: 0.4rem;
-  /* بند ١٣: nowrap كان يمنع أزرار الإجراءات من الالتفاف، فتُقص عند عرض
-     1400px في جداول كثيرة الأعمدة (نسخ الشركة). الالتفاف يحدث فقط عند
-     ضيق المساحة، فبقية الشاشات كما هي. */
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  flex-wrap: nowrap;
 }
 
 .stat-grid {

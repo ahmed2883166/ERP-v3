@@ -6,6 +6,7 @@ import {
   apiPost,
   companyIdOf,
   fmtMoney,
+  type CustomerAdvance,
   type CustomerReceipt,
   type SalesInvoice,
 } from "../api";
@@ -93,6 +94,30 @@ export default function CustomerReceiptsPage() {
   const openList = (openInvoices.data ?? []).filter(
     (inv) => Number(inv.remaining_amount ?? 0) > 0,
   );
+  // مقدمات العميل المتاحة (بند ١): القبض لا يُمنع، لكن المحاسب لازم يشوف
+  // الفلوس القديمة قبل ما يقبض نقدًا جديدًا — وإلا تكرر التحصيل صامتًا.
+  const openAdvances = useLoad<CustomerAdvance[]>(
+    async () => {
+      if (!customer) return [];
+      const list = await apiGet<CustomerAdvance[]>(
+        `/retail/customer-advances/?company=${companyId}&customer=${customer}`,
+      );
+      const exhausted = new Set(["ALLOCATED", "REFUNDED", "REVERSED"]);
+      return list.filter((row) => Number(row.remaining_amount ?? 0) > 0 && !exhausted.has(row.status ?? ""));
+    },
+    [companyId, customer],
+  );
+  const availableAdvanceRows = openAdvances.data ?? [];
+  const availableAdvanceTotal = availableAdvanceRows.reduce(
+    (sum, row) => sum + Number(row.remaining_amount ?? 0),
+    0,
+  );
+  const advanceWarning =
+    availableAdvanceTotal > 0
+      ? `العميل عنده مقدمة غير مخصصة ${fmtMoney(availableAdvanceTotal)} — ${availableAdvanceRows
+          .map((row) => `${row.number ?? row.id} (${fmtMoney(Number(row.remaining_amount ?? 0))})`)
+          .join("، ")}. خصصها على الفاتورة بدل قبض نقدي جديد، وإلا بقيت رصيدًا دائنًا.`
+      : null;
   const allocatedTotal = Object.values(allocations).reduce((s, v) => s + (v || 0), 0);
   const hasAllocations = Object.keys(allocations).length > 0;
 
@@ -215,7 +240,12 @@ export default function CustomerReceiptsPage() {
       receipts.setData(await apiGet<CustomerReceipt[]>(listUrl()));
       // الزائد عن المستحق صار دفعة مقدمة: تنبيه صريح قبل مغادرة الشاشة
       // (القرار: لا نرفض نقدًا استلمه المستخدم، لكن لا نمرّره بصمت).
-      if (saved.warning_ar) window.alert(saved.warning_ar);
+      // تحذير الخادم بعد الحفظ: الزائد دفعة مقدمة، ومقدمة قديمة غير مخصصة
+      // للعميل — التنبيه قبل مغادرة الشاشة حتى لا يتكرر التحصيل صامتًا.
+      const serverWarnings = [saved.warning_ar, ...(saved.warnings ?? [])].filter(
+        (line): line is string => Boolean(line),
+      );
+      if (serverWarnings.length > 0) window.alert(serverWarnings.join("\n\n"));
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/retail/receipts");
     } catch (err) {
@@ -287,6 +317,11 @@ export default function CustomerReceiptsPage() {
                 <span>المبلغ *</span>
                 <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} required />
               </label>
+              {advanceWarning && (
+                <p className="form-warning" style={{ color: "#b02a37", margin: 0 }}>
+                  {advanceWarning}
+                </p>
+              )}
               <label className="field">
                 <span>ضريبة المخرجات على الزائد %</span>
                 <input

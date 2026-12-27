@@ -1,15 +1,16 @@
 import { useState } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
+  apiDelete,
   apiGet,
   apiPatch,
   apiPost,
   clearChequeWithEarlyConfirm,
   companyIdOf,
   fmtMoney,
-  type Company,
   type Cheque,
   type ChequeAllocation,
+  type Company,
   type DueCheques,
   type Partner,
   type PurchaseInvoice,
@@ -19,7 +20,6 @@ import {
 import { useAuth } from "../../auth";
 import { searchParam } from "../../deepLink";
 import { usePermissions } from "../../permissions";
-import { chequesSubtitle } from "./chequesSubtitle";
 import { DataTable, Card, ChequeStatusBadge, ErrorBox, Loading, PageHeader, useLoad, CreateLink, LoadError,  } from "../../components/ui";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { todayISO, fmtDateDMY } from "../../dates";
@@ -28,9 +28,24 @@ import { AttachmentsCard } from "../../components/Attachments";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
+import { chequesSubtitle } from "./chequesSubtitle";
 import { EmptyState } from "../../components/EmptyState";
 
 const CLOSED_STATUSES = new Set(["CLEARED", "BOUNCED", "CANCELLED"]);
+
+// تسمية مختصرة لنوع قيد الشيك — تظهر بجوار أرقام القيود في تفاصيل الشيك.
+function journalSourceLabel(sourceType?: string | null): string {
+  const labels: Record<string, string> = {
+    cheque_post_dated: "إصدار",
+    cheque_post_dated_clearance: "تحصيل",
+    cheque_post_dated_reversal: "عكس",
+    cheque_under_collection_deposit: "إيداع للتحصيل",
+    cheque_under_collection_clearance: "تحصيل",
+    cheque_medical: "شيك طبي",
+    cheque_bounce_fee: "مصاريف ارتجاع",
+  };
+  return labels[sourceType ?? ""] ?? "";
+}
 
 /** عدد الأيام من تاريخ إلى آخر (موجب = ماضٍ، سالب = مستقبل). */
 function daysBetween(from: string | null | undefined, to: string): number | null {
@@ -87,12 +102,14 @@ export default function ChequesPage() {
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("cheques:create");
+  // الإيداع للتحصيل انتقال حالة بلا قيد، والخادم يطلبه بصلاحية التعديل
+  // (cheques:edit) لا الإنشاء — الزر يتبع الخادم حتى لا يُقفَل على من يملكها.
+  const canEdit = hasPerm("cheques:edit");
   const canClear = hasPerm("cheques:post");
   const canBounce = hasPerm("cheques:reverse");
   const companyId = companyIdOf(user);
   // مفتاح «الشيكات المؤجلة» في الشركة: العنوان تحته كان ثابتًا «بلا قيد»
-  // حتى مع تفعيل المؤجل، فيُضلّل المحاسب عن توقيت الأثر (بند منخفض).
-  // فشل الطلب (صلاحية عرض الشركة) يُبقي النص على الحالة الافتراضية.
+  // حتى مع تفعيل المؤجل، فيُضلّل المحاسب عن توقيت الأثر.
   const companyState = useLoad(
     async () => (companyId ? apiGet<Company>(`/core/companies/${companyId}/`) : null),
     [companyId],
@@ -113,6 +130,8 @@ export default function ChequesPage() {
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  // رسالة «مفيش قيد» تفتح إعدادات الشركة مباشرة — أحمد مش عارف منين يفعّل المفتاح.
+  const [msgNeedsSettings, setMsgNeedsSettings] = useState(false);
   // شاشتان: سجل الشيكات ومسار تسجيل شيك.
   const isNew = Boolean(useMatch("/cheques/new"));
   const navigate = useNavigate();
@@ -136,6 +155,11 @@ export default function ChequesPage() {
   const [allocateToBalance, setAllocateToBalance] = useState(true);
   const [invoiceQuery, setInvoiceQuery] = useState("");
   const [notes, setNotes] = useState("");
+  // إيداع الشيك في البنك للتحصيل: تاريخ الإيداع يُدخَل هنا. كان الزر يرسل
+  // الطلب بلا تاريخ فيأخذ الخادم تاريخ اليوم دائمًا، فيظهر الشيك في
+  // استثناءات مطابقة البنك بتاريخ غير يوم الإيداع الفعلي.
+  const [depositing, setDepositing] = useState<Cheque | null>(null);
+  const [depositDate, setDepositDate] = useState(today);
   // تحصيل/صرف مع تخصيص على فواتير (الحزمة ب): الشيك قيد التحصيل + مبالغ التخصيص.
   const [clearing, setClearing] = useState<Cheque | null>(null);
   // تعديل شيك قبل التحصيل (شيكات 11): رقم/بنك/مبلغ/استحقاق/ملاحظات.
@@ -316,6 +340,52 @@ export default function ChequesPage() {
     }
   };
 
+  const confirmDeposit = async () => {
+    if (!depositing) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await apiPost<Cheque>(`/cheques/cheques/${depositing.id}/deposit/`, {
+        ...(depositDate ? { deposit_date: depositDate } : {}),
+      });
+      setMsg(
+        `أُودع الشيك ${updated.cheque_number} للتحصيل بتاريخ ${fmtDateDMY(
+          updated.deposit_date ?? depositDate,
+        )} (بلا قيد محاسبي).`,
+      );
+      setDepositing(null);
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر إيداع الشيك.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeCheque = async (cheque: Cheque) => {
+    if (
+      !window.confirm(
+        `حذف الشيك ${cheque.cheque_number}؟ الحذف نهائي — يختفي من كل القوائم والتقارير والعدّادات، ` +
+          "ويتشال معاه قيد استلامه (يُعكس) فيبقى الدفتر متوازنًا. " +
+          "الشيك الذي سبق إيداعه أو تحصيله أو توزيعه على فواتير لا يُحذف (يُلغى أو يُعكس أثره).",
+      )
+    )
+      return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiDelete(`/cheques/cheques/${cheque.id}/`);
+      setMsg(`حُذف الشيك ${cheque.cheque_number}.`);
+      reload();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "تعذّر حذف الشيك.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const chequeHref = (id: number) => `/documents/cheque/${id}`;
+
   const cheques = useLoad<Cheque[]>(
     () => {
       const q = new URLSearchParams();
@@ -393,11 +463,15 @@ export default function ChequesPage() {
       setAllocateToBalance(true);
       setInvoiceQuery("");
       setNotes("");
+      const postingOff = created.post_dated_posting_enabled === false;
       setMsg(
         created.post_dated_posted
           ? "سُجّل الشيك ورُحّل قيده المؤجل عند التسجيل (مفتاح الشيكات المؤجلة مفعّل)."
-          : "سُجّل الشيك — بلا أي قيد محاسبي حتى تحصيله.",
+          : postingOff
+            ? "الشيك اتسجل، بس مش هيترحّل له قيد ولا هيأثر على ذمة الطرف ولا على الفاتورة — لأن «ترحيل الشيكات المؤجلة» مقفول في إعدادات الشركة. فعّله من إعدادات الشركة (بلا أثر رجعي على الشيكات المسجّلة قبل التفعيل)."
+            : "سُجّل الشيك — بلا أي قيد محاسبي حتى تحصيله.",
       );
+      setMsgNeedsSettings(postingOff && !created.post_dated_posted);
       reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/cheques");
@@ -410,7 +484,7 @@ export default function ChequesPage() {
 
   const runAction = async (
     cheque: Cheque,
-    actionName: "deposit" | "clear" | "bounce" | "cancel" | "reverse_clearance" | "revert_action",
+    actionName: "clear" | "bounce" | "cancel" | "reverse_clearance" | "revert_action",
     confirmText: string,
   ) => {
     if (!window.confirm(confirmText)) return;
@@ -471,9 +545,7 @@ export default function ChequesPage() {
       // رفض المستخدم التحصيل المبكر: لا تغيير ولا رسالة خطأ.
       if (updated === null) return;
       setMsg(
-        actionName === "deposit"
-          ? `أُودع الشيك ${cheque.cheque_number} للتحصيل (بلا قيد محاسبي).`
-          : actionName === "clear"
+        actionName === "clear"
           ? `تم تحصيل/صرف الشيك ${cheque.cheque_number} (قيد ${updated.journal_entry_number ?? ""}).`
           : actionName === "bounce"
             ? `ارتد الشيك ${cheque.cheque_number}.`
@@ -588,23 +660,6 @@ export default function ChequesPage() {
     } catch (e) { setError(e instanceof Error ? e.message : "تعذّر الاستبدال."); }
     finally { setBusy(false); }
   };
-  const editCheque = async (cheque: Cheque) => {
-    const enteredAmount = window.prompt(`مبلغ الشيك ${cheque.cheque_number}:`, String(cheque.amount));
-    if (enteredAmount === null) return;
-    const enteredDue = window.prompt("تاريخ الاستحقاق (YYYY-MM-DD):", cheque.due_date);
-    if (enteredDue === null) return;
-    setBusy(true); setError(null);
-    try {
-      await apiPatch(`/cheques/cheques/${cheque.id}/`, {
-        amount: Number(enteredAmount),
-        due_date: enteredDue.trim(),
-      });
-      setMsg(`عُدّل الشيك ${cheque.cheque_number}.`);
-      reload();
-    } catch (e) { setError(e instanceof Error ? e.message : "تعذّر التعديل."); }
-    finally { setBusy(false); }
-  };
-
   if (cheques.loading || due.loading) return <Loading />;
   // فشل التحميل كان يُعرض كـ«لا توجد شيكات مطابقة للفلاتر» — فيظن المستخدم
   // أن لا شيكات له أصلًا. الخطأ الآن برسالة موحّدة وزر إعادة محاولة.
@@ -697,8 +752,25 @@ today={today}
         </div>
       )}
       <ErrorBox message={error} />
-      {msg && <div className="success-box">{msg}</div>}
+      {msg && (
+        <div className="success-box">
+          {msg}
+          {msgNeedsSettings && (
+            <>
+              {" "}
+              <Link to="/core/companies">افتح إعدادات الشركة</Link>
+            </>
+          )}
+        </div>
+      )}
 
+      {!isNew && (cheques.data ?? []).some((c) => Boolean(c.accounting_warning_ar)) && (
+        <div className="notice-box">
+          فيه شيكات مسجّلة <strong>بلا قيد محاسبي</strong> لأن «ترحيل الشيكات المؤجلة» موقوف في إعدادات
+          الشركة — الشيك لا يمسّ ذمة الطرف ولا فاتورته حتى التحصيل/الصرف.{" "}
+          <Link to="/core/companies">افتح إعدادات الشركة</Link> لتفعيله للشيكات الجديدة (بلا أثر رجعي).
+        </div>
+      )}
       {!isNew && (
         <>
       {(overdue.length > 0 || dueToday.length > 0 || depositedOverdue.length > 0 || dueSoon.length > 0 || underCollection.length > 0) && (
@@ -706,31 +778,56 @@ today={today}
           {overdue.length > 0 && (
             <p style={{ color: "var(--danger)" }}>
               متأخرة ({groupCount("overdue", overdue)}):{" "}
-              {overdue.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
+              {overdue.map((c, index) => (
+                <span key={c.id}>
+                  {index > 0 ? "، " : ""}
+                  <Link to={chequeHref(c.id)}>{c.cheque_number}</Link> — {c.partner_name}
+                </span>
+              ))}
             </p>
           )}
           {depositedOverdue.length > 0 && (
             <p style={{ color: "var(--danger)" }}>
               منها مودعة للتحصيل وفات استحقاقها ({groupCount("under_collection_overdue", depositedOverdue)}):{" "}
-              {depositedOverdue.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
+              {depositedOverdue.map((c, index) => (
+                <span key={c.id}>
+                  {index > 0 ? "، " : ""}
+                  <Link to={chequeHref(c.id)}>{c.cheque_number}</Link> — {c.partner_name}
+                </span>
+              ))}
             </p>
           )}
           {dueToday.length > 0 && (
             <p>
               تستحق اليوم ({groupCount("due_today", dueToday)}):{" "}
-              {dueToday.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
+              {dueToday.map((c, index) => (
+                <span key={c.id}>
+                  {index > 0 ? "، " : ""}
+                  <Link to={chequeHref(c.id)}>{c.cheque_number}</Link> — {c.partner_name}
+                </span>
+              ))}
             </p>
           )}
           {underCollection.length > 0 && (
             <p>
               مودعة للتحصيل ولم تُصفَّ بعد ({groupCount("under_collection", underCollection)}):{" "}
-              {underCollection.map((c) => `${c.cheque_number} — ${c.partner_name}`).join("، ")}
+              {underCollection.map((c, index) => (
+                <span key={c.id}>
+                  {index > 0 ? "، " : ""}
+                  <Link to={chequeHref(c.id)}>{c.cheque_number}</Link> — {c.partner_name}
+                </span>
+              ))}
             </p>
           )}
           {dueSoon.length > 0 && (
             <p className="muted">
               تستحق خلال 7 أيام ({groupCount("due_soon", dueSoon)}):{" "}
-              {dueSoon.map((c) => `${c.cheque_number} (${fmtDateDMY(c.due_date)})`).join("، ")}
+              {dueSoon.map((c, index) => (
+                <span key={c.id}>
+                  {index > 0 ? "، " : ""}
+                  <Link to={chequeHref(c.id)}>{c.cheque_number}</Link> ({fmtDateDMY(c.due_date)})
+                </span>
+              ))}
             </p>
           )}
           {anyTruncated && (
@@ -994,6 +1091,28 @@ today={today}
           </div>
         </Card>
       )}
+      {depositing && (
+        <Card title={`إيداع الشيك ${depositing.cheque_number} في البنك — ${fmtMoney(depositing.amount)}`}>
+          <p className="muted">
+            الإيداع نقل حالة فقط: الشيك يخرج من الدرج إلى البنك، ولا يُرحَّل أي قيد حتى
+            التحصيل — ويظهر في مطابقة البنك ضمن المستندات بلا قيد محاسبي.
+          </p>
+          <div className="form-grid">
+            <label>
+              تاريخ الإيداع
+              <DateInput value={depositDate} onChange={setDepositDate} />
+            </label>
+          </div>
+          <div className="form-actions">
+            <Button variant="primary" type="button" disabled={busy || !canEdit} onClick={() => void confirmDeposit()}>
+              {busy ? "جارٍ الإيداع…" : "تأكيد الإيداع للتحصيل"}
+            </Button>
+            <Button variant="outline-secondary" type="button" onClick={() => setDepositing(null)}>
+              إلغاء
+            </Button>
+          </div>
+        </Card>
+      )}
       {clearing && (
         <Card title={`تحصيل/صرف الشيك ${clearing.cheque_number} — ${fmtMoney(clearing.amount)}`}>
           <p className="muted">
@@ -1200,6 +1319,27 @@ today={today}
                   {c.bank_name || "—"}
                 </div>
                 <div className="cheque-detail__dates">{renderChequeDates(c)}</div>
+                {c.accounting_warning_ar && <div className="notice-box">{c.accounting_warning_ar}</div>}
+                {(c.journal_entries ?? []).length > 0 && (
+                  <div className="cheque-detail__entries">
+                    <span className="muted">قيود اليومية: </span>
+                    {/* كل رقم قيد يفتح قيده بعينه (?open=) — البحث برقم الشيك
+                        كان يلمّ أرقامًا متشابهة (CHQ-1 مع CHQ-10). */}
+                    {(c.journal_entries ?? []).map((e, index) => (
+                      <span key={e.id}>
+                        {index > 0 && <span className="muted"> · </span>}
+                        <Link to={`/accounting/journals?open=${e.id}`}>{e.number}</Link>
+                      </span>
+                    ))}
+                    <span className="muted">
+                      {" "}
+                      ({(c.journal_entries ?? [])
+                        .map((e) => journalSourceLabel(e.source_type))
+                        .filter(Boolean)
+                        .join(" · ")})
+                    </span>
+                  </div>
+                )}
               </div>
             )}
             columns={[
@@ -1208,7 +1348,7 @@ today={today}
                 header: "الرقم",
                 width: "7rem",
                 emphasis: "name",
-                render: (c) => c.cheque_number,
+                render: (c) => <Link to={chequeHref(c.id)}>{c.cheque_number}</Link>,
                 // بند ٤١: رقم شحنة الاستيراد التي سدّدها الشيك (يُختم
                 // تلقائيًا عند تطبيق الدفعة على الشحنة).
                 secondary: (c) =>
@@ -1286,11 +1426,16 @@ today={today}
               {
                 key: "actions",
                 header: "إجراءات",
-                // ٣ أزرار ظاهرة في الصف (تعديل · تحصيل/صرف · إلغاء) + «…» —
-                // ٣.٥rem كانت تكفي زر «…» وحده، فالأزرار كانت بتتقص.
-                width: "13rem",
+                width: "3.5rem",
                 render: (c) => (
                   <>
+  <div className="row-actions-desktop-only row-actions-desktop-only--menu">
+    <PrintDocumentButton docType="cheque" id={c.id} />{" "}
+    <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}
+    >
+      {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
+    </Button>{" "}
+  </div>
   <RowActions
     compact
     primary={
@@ -1298,7 +1443,7 @@ today={today}
         {/* الأساسي ظاهر في الصف: تعديل · تحصيل/صرف · إلغاء (آخرها بلون تحذيري).
             إيداع/تحصيل جزئي/إيقاف صرف/ارتداد/سحب/عكس تبقى في «…». */}
         {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (
-          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => openEdit(c)}>
+          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canEdit} onClick={() => openEdit(c)}>
             تعديل
           </Button>
         )}
@@ -1323,19 +1468,28 @@ today={today}
       </>
     }
   >
+      {/* الإيداع يفتح بطاقة فيها تاريخ الإيداع (يبقى في «…» زي #966) — بلا
+          قيد محاسبي هنا؛ القيد يقع عند التحصيل. */}
       {(c.status === "PENDING" || c.status === "DUE") && (
-        <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
-            runAction(
-              c,
-              "deposit",
-              `إيداع الشيك ${c.cheque_number} في البنك للتحصيل؟ لا يُرحَّل أي قيد في هذه الخطوة.`,
-            )
-          }
+        <Button
+          variant="outline-primary"
+          size="sm"
+          type="button"
+          disabled={busy || !canEdit}
+          onClick={() => {
+            setDepositing(c);
+            setDepositDate(today);
+          }}
         >
           إيداع
         </Button>
       )}
-      {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION" || c.status === "PARTIAL") &&
+      {c.status === "PENDING" && (
+    <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canEdit} onClick={() => void removeCheque(c)}>
+      حذف
+    </Button>
+  )}
+  {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION" || c.status === "PARTIAL") &&
         Number(c.remaining_amount ?? c.amount) > 0 && (
           <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}>
             تحصيل جزئي
@@ -1352,17 +1506,8 @@ today={today}
   <Button variant="secondary" size="sm" type="button" onClick={() => setAttachFor(attachFor?.id === c.id ? null : c)}>
     {attachFor?.id === c.id ? "إخفاء" : "مرفقات"}
   </Button>
-  {/* «تعديل» في الصف يفتح نموذج التعديل الكامل. الحالات اللي النموذج مش متاح
-      فيها (بعد الإيداع/التحصيل) بيفضل لها التعديل السريع (المبلغ/الاستحقاق)
-      هنا — نفس الإجراء، ومفيش زرار «تعديل» متكرر في مكانين. */}
-  {canCreate &&
-    c.status !== "PENDING" &&
-    c.status !== "DUE" &&
-    c.status !== "UNDER_COLLECTION" && (
-      <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={() => void editCheque(c)}>
-        تعديل سريع
-      </Button>
-    )}
+  {/* «تعديل» ظاهر في الصف، ونموذج التعديل الكامل هو المصدر الوحيد:
+      «تعديل سريع» كان ينادي دالة محذوفة (editCheque) فبقى زرارًا ميتًا. */}
   {(c.status === "PENDING" || c.status === "DUE") && (
     <>
       <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>

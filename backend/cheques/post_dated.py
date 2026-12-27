@@ -131,6 +131,15 @@ def post_issue(cheque, *, user=None, branch=None, force=False, entry_date=None):
     account = interim_account(cheque.company)
     # القيد الوسيط أولًا: البنك يُدان بالمبلغ ثم تُخصم منه الدفعة، فلا
     # يمرّ الرصيد بمنطقة سالبة في منتصف العملية ولو كان الرصيد صفرًا.
+    # التخصيص: خطة الشيك إن غطّت المبلغ كاملًا، وإلا التخصيص الافتراضى
+    # المبنى على الفاتورة المربوطة (كما فى التحصيل). بلا هذا كان السند
+    # يوزّع المبلغ FIFO على أقدم فواتير المورّد، فتُسدَّد فاتورة أخرى وتبقى
+    # فاتورة الشيك «غير مسددة» فى نظر المستخدم.
+    allocations = _plan_allocations(cheque)
+    if allocations is None:
+        from .services import _default_allocations_for_linked_invoice
+
+        allocations = _default_allocations_for_linked_invoice(cheque, cheque.amount, branch)
     interim = post_treasury_transaction(
         company=cheque.company,
         treasury_account=cheque.treasury_account,
@@ -153,7 +162,7 @@ def post_issue(cheque, *, user=None, branch=None, force=False, entry_date=None):
         amount=cheque.amount,
         notes=f"شيك صادر مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
         user=user,
-        allocations=_plan_allocations(cheque),
+        allocations=allocations,
         # وسم قيد الدفعة بمصدر الشيك المؤجل: التسوية البنكية تستبعد زوج
         # الإصدار بمصدر قيده لا برابط حي يمسحه الارتداد/الإلغاء (جديد4).
         journal_source_type="cheque_post_dated",

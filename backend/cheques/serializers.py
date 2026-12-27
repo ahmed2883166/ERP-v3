@@ -143,6 +143,46 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "عند الإصدار (بلا أثر رجعي على هذا الشيك)."
         )
 
+    # قيود الشيك نفسه: تُقرأ من روابطه المحفوظة (تحصيل/صرف، إيداع للتحصيل،
+    # إصدار أو استلام مؤجل، وقيود التحصيل الجزئي) بلا استعلام إضافي لكل
+    # صف — الشاشة تعرضها كسطر «قيود اليومية» بلا بحث في دفتر اليومية.
+    journal_entries = serializers.SerializerMethodField()
+
+    def get_journal_entries(self, obj):
+        from accounting.models import JournalEntry
+
+        entry_ids = {
+            entry_id
+            for entry_id in (
+                obj.journal_entry_id,
+                obj.under_collection_entry_id,
+                obj.post_dated_interim_entry_id,
+                obj.post_dated_receipt_entry_id,
+            )
+            if entry_id
+        }
+        if obj.pk:
+            entry_ids |= {
+                entry_id for entry_id in obj.clearances.values_list("journal_entry_id", flat=True) if entry_id
+            }
+        if not entry_ids:
+            return []
+        rows = (
+            JournalEntry.objects.filter(pk__in=entry_ids)
+            .order_by("entry_date", "id")
+            .values("id", "number", "entry_date", "source_type", "status")
+        )
+        return [
+            {
+                "id": row["id"],
+                "number": row["number"],
+                "entry_date": str(row["entry_date"]),
+                "source_type": row["source_type"],
+                "status": row["status"],
+            }
+            for row in rows
+        ]
+
     def get_bounce_fees_total(self, obj):
         from .services import bounce_fees_total
 
@@ -255,6 +295,9 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "stop_presented_date",
             "post_dated_posting_enabled",
             "accounting_warning_ar",
+            # أرقام قيود الشيك وتواريخها — الشاشة تعرضها كلينكات مباشرة
+            # لدفتر اليومية بدل البحث برقم الشيك (البحث يلمّ أرقامًا متشابهة).
+            "journal_entries",
             "created_at",
         ]
         read_only_fields = [
@@ -286,6 +329,7 @@ class ChequeSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             "post_dated_posted",
             "post_dated_posting_enabled",
             "accounting_warning_ar",
+            "journal_entries",
             "created_at",
             "is_overdue",
         ]

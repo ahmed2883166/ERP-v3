@@ -308,6 +308,12 @@
       "statement_class": "CURRENT_ASSET"
     },
     {
+      "code": "1130",
+      "name_ar": "شيكات برسم التحصيل",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
       "code": "4310",
       "name_ar": "إيرادات الخدمات الطبية",
       "kind": "revenue",

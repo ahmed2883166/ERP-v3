@@ -1244,7 +1244,15 @@ export interface ReconciliationSummary {
   statement_lines: ReconciliationStatementLine[];
   unmatched_statement_lines: ReconciliationStatementLine[];
   blockers: ReconciliationBlocker[];
-  exceptions?: { kind: string; document: string; date: string; amount: string; detail: string }[];
+  exceptions?: {
+    kind: string;
+    document: string;
+    date: string;
+    amount: string;
+    detail: string;
+    /** معرّف الشيك إن كان الاستثناء شيكًا — يفتح الشيك من رقمه. */
+    cheque?: number | null;
+  }[];
   can_complete: boolean;
 }
 
@@ -1320,6 +1328,14 @@ export interface Cheque {
   post_dated_posting_enabled?: boolean;
   /** تحذير محاسبي صريح: شيك مؤجل بلا قيد أوراق قبض/مستحقة لأن العلم موقوف. */
   accounting_warning_ar?: string;
+  /** قيود اليومية التي أنشأها الشيك نفسه (إصدار/تحصيل/إيداع للتحصيل). */
+  journal_entries?: {
+    id: number;
+    number: string;
+    entry_date: string;
+    source_type?: string | null;
+    status?: string;
+  }[];
   status: string;
   status_display?: string;
   is_overdue?: boolean;

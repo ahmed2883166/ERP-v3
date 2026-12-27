@@ -38,7 +38,7 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from .models import Cheque, ChequeAllocation, ChequeClearance
 from core.clock import today as clock_today
 
-from . import post_dated
+from . import post_dated, under_collection
 
 ZERO = Decimal("0")
 
@@ -799,11 +799,14 @@ def _validate_invoice_link(kind, invoice_id, *, company):
 
 @transaction.atomic
 def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
-    """إيداع شيك في البنك للتحصيل — انتقال حالة بلا أي قيد.
+    """إيداع شيك في البنك للتحصيل.
 
-    الشيك المودع ليس نقدًا بعد: لا يرحّل قيدًا، ولا يمسّ 1010 ولا ذمة
-    العميل/المورّد ولا أعمارها، ولا يُحتسب في «المعلّق» ولا في
-    «المحصّل» — له خانة ثالثة حتى يُحصَّل (CLEARED) أو يرتد (BOUNCED).
+    مع تفعيل ترحيل الشيكات المؤجلة يفتح الإيداع قيد «شيكات برسم التحصيل»
+    (1130) مقابل حساب النقدية/البنك (انظر ``cheques.under_collection``)،
+    وبلا تفعيل يبقى انتقال حالة بلا قيد. في الحالتين الشيك المودع ليس
+    نقدًا بعد: لا يمسّ 1010 عند الإيداع، ولا ذمة العميل/المورّد ولا
+    أعمارها، ولا يُحتسب في «المعلّق» ولا في «المحصّل» — له خانة ثالثة حتى
+    يُحصَّل (CLEARED) أو يرتد (BOUNCED).
     """
     # قفل الصف وإعادة القراءة (نمط clear_cheque): إيداع متزامن مع
     # تحصيل/إلغاء آخر يتسلسل ويرى الحالة الجديدة.
@@ -846,6 +849,9 @@ def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
         cheque.first_deposit_date = deposit_date
     cheque.deposit_date = deposit_date
     cheque.save(update_fields=["status", "deposit_date", "first_deposit_date"])
+    # العُرف المحاسبي: الشيك المودع يقف في «شيكات برسم التحصيل» (مدين 1130 /
+    # دائن ذمة الطرف) — قيد واحد بلا أي سطر على البنك، يُعكس عند سحب الإيداع.
+    under_collection.post_deposit(cheque, user=user, branch=cheque.branch, entry_date=deposit_date)
     log_action(
         user=user,
         company=cheque.company,
@@ -1188,7 +1194,11 @@ def clear_cheque(
     # بند ٣٢: الشيك الوارد المؤجل ليس له إيصال عميل، فالتوزيع الذي عدّله
     # المستخدم في شاشة التحصيل يعيش على خطة الشيك ويُحسب منه في الأعمار.
     # بلا هذا الفحص كان التوزيع يُحفظ في الخطة ويُتجاهل في القيد بلا رسالة.
-    if cheque.kind == Cheque.Kind.RECEIVED and cheque.post_dated_receipt_entry_id and allocations:
+    if (
+        cheque.kind == Cheque.Kind.RECEIVED
+        and (cheque.post_dated_receipt_entry_id or under_collection.live_entry(cheque))
+        and allocations
+    ):
         _validate_plan_rows(
             company=cheque.company,
             kind=cheque.kind,
@@ -1206,7 +1216,9 @@ def clear_cheque(
             ],
             amount=portion,
         )
-    if cheque.kind == Cheque.Kind.RECEIVED and cheque.post_dated_receipt_entry_id:
+    if cheque.kind == Cheque.Kind.RECEIVED and (
+        cheque.post_dated_receipt_entry_id or under_collection.live_entry(cheque)
+    ):
         # بند ٣٢: السداد وقع عند الاستلام (خطة الشيك على الفواتير + قيد
         # 1120/1100)، فلا إيصال عميل جديد عند التحصيل. لكن التوزيع الذي
         # عدّله المستخدم في شاشة التحصيل يُكتب على خطة الشيك — الأعمار
@@ -1229,7 +1241,9 @@ def clear_cheque(
         # إعادة تحصيل شيك مؤجل ارتد: قيد استلامه معكوس — يُرحَّل من جديد
         # قبل التحصيل فيبقى الشيك مؤجلًا بدل أن يصير إيصال عميل عادي.
         post_dated.ensure_receipt_entry(cheque, user=user, branch=branch, entry_date=clear_date)
-        receipt_interim = post_dated.post_receipt_clearance(
+        # الشيك المودع للتحصيل: مدين البنك / دائن 1130 — سطر واحد، بلا
+        # إيصال عميل (ذمة العميل سُدّدت عند الإيداع).
+        deposited_txn = under_collection.post_clearance(
             cheque,
             user=user,
             treasury_account=account,
@@ -1238,7 +1252,23 @@ def clear_cheque(
             branch=branch,
             amount=portion,
         )
-        if receipt_interim is not None:
+        receipt_interim = (
+            None
+            if deposited_txn is not None
+            else post_dated.post_receipt_clearance(
+                cheque,
+                user=user,
+                treasury_account=account,
+                clear_date=clear_date,
+                confirm_negative_treasury=confirm_negative_treasury,
+                branch=branch,
+                amount=portion,
+            )
+        )
+        if deposited_txn is not None:
+            cheque.journal_entry = deposited_txn.journal_entry
+            receipt = None
+        elif receipt_interim is not None:
             cheque.journal_entry = receipt_interim.journal_entry
             receipt = None
         elif cheque.party_type != Cheque.PartyType.CUSTOMER:
@@ -1347,7 +1377,11 @@ def clear_cheque(
         # بند ٤٩: الباقي ما زال مستحقًا — خطته تبقى للباقي بعد خصم ما
         # نُفِّذ الآن، فلا يظهر توزيع صُرف فعلًا على أنه مستحق.
         _consume_plan(cheque, allocations, created_by=user)
-    elif allocations or not (cheque.post_dated_issue_payment_id or cheque.post_dated_receipt_entry_id):
+    elif allocations or not (
+        cheque.post_dated_issue_payment_id
+        or cheque.post_dated_receipt_entry_id
+        or under_collection.live_entry(cheque) is not None
+    ):
         _store_plan(
             cheque,
             [
@@ -1476,6 +1510,9 @@ def has_posted_financial_effect(cheque):
         cheque.journal_entry_id,
         cheque.post_dated_interim_entry_id,
         cheque.post_dated_receipt_entry_id,
+        # قيد الإيداع في «شيكات برسم التحصيل» أثر قائم كذلك: تعديل مبلغ
+        # الشيك بعده يترك قيدًا بمبلغ قديم.
+        cheque.under_collection_entry_id,
     ]
     entry_ids.extend(cheque.clearances.values_list("journal_entry_id", flat=True))
     entry_ids = [entry_id for entry_id in entry_ids if entry_id]
@@ -1609,6 +1646,9 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         # 2105). ارتداده قبل الصرف كان يُعلّمه مرتدًا ويترك قيد الإصدار
         # قائمًا، فيبقى 2000 مدينًا و2105 دائنًا على التزام سُدِّد مرتين
         # عند الاستبدال. محو أثر الإصدار هنا كالإلغاء تمامًا.
+        # الشيك المودع: قيد «شيكات برسم التحصيل» يُعكس فيرجع الشيك وذمته.
+        if under_collection.live_entry(cheque) is not None:
+            under_collection.reverse_deposit(cheque, user=user, entry_date=bounce_date)
         if (
             cheque.post_dated_issue_payment_id
             or cheque.post_dated_receipt_entry_id
@@ -1713,6 +1753,10 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
     # الشيك المؤجل: عكس التصفية وحده يترك 2105 دائنًا بقيد الإصدار،
     # فمحو أثر الإصدار واجب — وإلا بقيت ذمة المورد مسدَّدة على شيك ارتد.
+    # الشيك المودع: عكس التحصيل أعاد 1130، فقيد الإيداع يُعكس أيضًا وإلا
+    # بقيت الورقة في «شيكات برسم التحصيل» وهي عادت للدرج مرتدة.
+    if under_collection.live_entry(cheque) is not None:
+        under_collection.reverse_deposit(cheque, user=user, entry_date=bounce_date)
     if cheque.post_dated_issue_payment_id or cheque.post_dated_receipt_entry_id or cheque.post_dated_interim_entry_id:
         post_dated.undo_issue(cheque, user=user, entry_date=bounce_date)
     cheque.reversal_entry = reversal
@@ -1859,7 +1903,13 @@ def reverse_cheque_clearance(
     if entry is None:
         raise ValueError("الشيك المحصَّل بلا قيد تحصيل — راجع سجل التدقيق.")
     restore = (restore_status or "").strip().upper()
-    allowed = ("", Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.CANCELLED)
+    allowed = (
+        "",
+        Cheque.Status.PENDING,
+        Cheque.Status.DUE,
+        Cheque.Status.CANCELLED,
+        Cheque.Status.UNDER_COLLECTION,
+    )
     if restore not in allowed:
         raise ValueError("الحالة بعد عكس التحصيل يجب أن تكون PENDING أو DUE أو CANCELLED.")
     if not restore:
@@ -1868,6 +1918,10 @@ def reverse_cheque_clearance(
             if cheque.due_date is not None and cheque.due_date <= clock_today()
             else Cheque.Status.PENDING
         )
+    # الشيك المودع يعود «مودعًا للتحصيل» لا منتظرًا: الورقة ما زالت في البنك
+    # وقيد الإيداع قائم — إرجاعه «بانتظار» يجعل شيكًا مودعًا يبدو في الدرج.
+    if under_collection.live_entry(cheque) is not None and restore in (Cheque.Status.PENDING, Cheque.Status.DUE):
+        restore = Cheque.Status.UNDER_COLLECTION
     # بند ٤٩: عكس الجزء الأخير وحده — تحصيلات سابقة صحيحة لا تُمحى.
     latest_clearance = (
         cheque.clearances.select_related("journal_entry").order_by("-journal_entry__entry_date", "-id").first()
@@ -1888,6 +1942,9 @@ def reverse_cheque_clearance(
         action_date = parse_date(action_date)
         if action_date is None:
             raise ValueError("تاريخ عكس التحصيل غير صحيح.")
+    # إلغاء شيك مودع بعد عكس تحصيله: قيد الإيداع يُعكس مع الإلغاء.
+    if restore == Cheque.Status.CANCELLED and under_collection.live_entry(cheque) is not None:
+        under_collection.reverse_deposit(cheque, user=user, entry_date=action_date)
     # الخروج من CLEARED قبل عكس المستند: حارس reverse_supplier_payment يرفض
     # عكس دفعة «صرف شيك محصَّل». الفشل بعدها يتراجع بالمعاملة كاملة.
     if remaining_after > 0:
@@ -2121,6 +2178,9 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
         cheque.bounced_date = None
     if previous == Cheque.Status.UNDER_COLLECTION:
         cheque.deposit_date = None
+        # سحب الإيداع يعكس قيد «شيكات برسم التحصيل» (مدين 1130 / دائن ذمة
+        # الطرف) فيرجع الشيك وذمته وأعماره كما كانوا قبل الإيداع.
+        under_collection.reverse_deposit(cheque, user=user, entry_date=action_date)
     cheque.action_date = action_date
     cheque.save(
         update_fields=[
@@ -2168,6 +2228,83 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
         },
     )
     return cheque
+
+
+@transaction.atomic
+def delete_cheque(cheque, *, user=None, active_branch=None):
+    """حذف شيك لم يترك أثرًا إلا قيد إنشائه — يُعكس القيد ثم يُحذف المستند.
+
+    الشيك المسودة هو شيك أُدخل بالغلط ولم يُستخدم: لم يُودَع ولم يُحصَّل ولم
+    يُخصَّص على فواتير ولم يُسجَّل عليه إجراء. الشركة الجديدة تُرحّل قيد
+    استلام الشيك الوارد (أو إصدار الصادر المؤجل) لحظة الإنشاء، فالحذف يعكس
+    ذلك القيد **في نفس المعاملة** — وإلا بقيت ذمة معلّقة على شيك لم يبقَ له
+    وجود. أي أثر آخر (تحصيل · إيداع للتحصيل · ارتداد · إلغاء · إيقاف ·
+    رسوم · تخصيص فواتير · قيد ثانٍ) ⇒ رفض برسالة تسمّي السبب: المستخدم
+    يُلغى أو يُعكس أثره، ولا يُحذف.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    blockers = []
+    if cheque.status != Cheque.Status.PENDING:
+        blockers.append(f"حالته {cheque.get_status_display()}")
+    if cheque.journal_entry_id or cheque.reversal_entry_id:
+        blockers.append("عليه قيد تحصيل/صرف")
+    if cheque.under_collection_entry_id:
+        blockers.append("سبق إيداعه للتحصيل")
+    if cheque.clearance_receipt_id or cheque.clearance_payment_id or cheque.clearances.exists():
+        blockers.append("عليه تحصيل/صرف")
+    if cheque.deposit_date or cheque.first_deposit_date:
+        blockers.append("سبق إيداعه")
+    if cheque.collected_amount:
+        blockers.append("محصَّل جزئيًا")
+    if cheque.action_date or cheque.stop_date or cheque.stop_presented_date:
+        blockers.append("عليه إجراء (إيقاف/ارتداد/إلغاء)")
+    if bounce_fees_total(cheque):
+        blockers.append("عليه رسوم ارتداد")
+    if cheque.allocations.exists():
+        blockers.append("موزَّع على فواتير")
+    if blockers:
+        raise ValueError("لا يمكن حذف الشيك — " + "، ".join(blockers) + ". الشيك المستخدم يُلغى أو يُعكس أثره، ولا يُحذف.")
+    # قيد الإنشاء وحده هو المسموح بعكسه مع الحذف.
+    creation_entry = bool(
+        cheque.post_dated_issue_payment_id or cheque.post_dated_interim_entry_id or cheque.post_dated_receipt_entry_id
+    )
+    reversed_entries = []
+    if creation_entry:
+        post_dated.undo_issue(cheque, user=user, entry_date=clock_today())
+        reversed_entries = list(
+            JournalEntry.objects.filter(
+                company=cheque.company,
+                reversal_of__source_type="cheque_post_dated",
+                reversal_of__source_id=str(cheque.pk),
+            ).values_list("number", flat=True)
+        )
+    snapshot = {
+        "cheque_number": cheque.cheque_number,
+        "kind": cheque.kind,
+        "bank_name": cheque.bank_name,
+        "amount": str(cheque.amount),
+        "partner": cheque.partner_name,
+        "issue_date": str(cheque.issue_date),
+        "due_date": str(cheque.due_date),
+        "status": cheque.status,
+        "creation_entry_reversed": creation_entry,
+        "reversed_entries": reversed_entries,
+    }
+    company = cheque.company
+    cheque_pk = cheque.pk
+    cheque.delete()
+    log_action(
+        user=user,
+        company=company,
+        action="delete",
+        resource_type="cheque",
+        object_id=cheque_pk,
+        label=f"شيك {snapshot['cheque_number']} — {snapshot['amount']}",
+        details={"event": "cheque_deleted", **snapshot},
+    )
+    return cheque_pk
 
 
 CHEQUE_AGING_BUCKETS = (

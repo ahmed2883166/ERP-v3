@@ -193,6 +193,17 @@ class Cheque(models.Model):
         verbose_name="قيد التحصيل/الصرف",
         related_name="cleared_cheques",
     )
+    # قيد «شيكات برسم التحصيل» عند الإيداع في البنك: مدين 1130 / دائن
+    # ذمة الطرف (أو أوراق قبض للشيك المؤجل). قيد واحد بلا أي سطر على
+    # البنك — يُعكس عند سحب الإيداع أو الارتداد قبل التحصيل.
+    under_collection_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد شيكات برسم التحصيل",
+        related_name="under_collection_cheques",
+    )
     reversal_entry = models.ForeignKey(
         "accounting.JournalEntry",
         on_delete=models.PROTECT,

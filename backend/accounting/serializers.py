@@ -175,6 +175,12 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     trip_expense_account_name = serializers.CharField(
         source="trip_expense_account.name_ar", read_only=True, default=None
     )
+    cheques_under_collection_account_code = serializers.CharField(
+        source="cheques_under_collection_account.code", read_only=True, default=None
+    )
+    cheques_under_collection_account_name = serializers.CharField(
+        source="cheques_under_collection_account.name_ar", read_only=True, default=None
+    )
     interest_expense_accounts = serializers.PrimaryKeyRelatedField(
         many=True, required=False, queryset=ChartOfAccount.objects.all()
     )
@@ -196,6 +202,9 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "expired_package_revenue_account",
             "expired_package_revenue_account_code",
             "expired_package_revenue_account_name",
+            "cheques_under_collection_account",
+            "cheques_under_collection_account_code",
+            "cheques_under_collection_account_name",
             "owner_payable_account",
             "owner_payable_account_code",
             "owner_payable_account_name",

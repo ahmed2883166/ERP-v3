@@ -10084,6 +10084,31 @@ def partners_movements(
     }
 
 
+def _cheque_numbers_by_document(company):
+    """{معرّف دفعة المورّد: رقم الشيك} و{معرّف إيصال العميل: رقم الشيك}.
+
+    كشف الحساب يبني حركاته من المستندات، فالشيك الصادر يظهر «دفعة لمورّد»
+    والشيك الوارد «إيصال تحصيل» — ورقم الشيك يضيع، وصاحب الشيك لا يجد
+    حركته فى كشفه. هنا يُقرأ الرقم من الشيك نفسه: قيد الإصدار المؤجل، أو
+    الدفعة/الإيصال الذى أنشأه التحصيل.
+    """
+    from cheques.models import Cheque
+
+    by_payment = {}
+    by_receipt = {}
+    rows = Cheque.objects.filter(company=company).values(
+        "cheque_number", "post_dated_issue_payment_id", "clearance_payment_id", "clearance_receipt_id"
+    )
+    for row in rows:
+        number = row["cheque_number"]
+        for key in (row["post_dated_issue_payment_id"], row["clearance_payment_id"]):
+            if key:
+                by_payment[key] = number
+        if row["clearance_receipt_id"]:
+            by_receipt[row["clearance_receipt_id"]] = number
+    return by_payment, by_receipt
+
+
 def partner_statement(company, partner_type, partner, date_from, date_to, branch=None, shared_cache=None) -> dict:
     """دفتر الأستاذ المساعد — كشف حساب عميل أو مورّد.
 
@@ -10270,7 +10295,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
             .select_related("sales_invoice")
         )
-        receipts = (
+        receipts = list(
             CustomerReceipt.objects.filter(
                 company=company,
                 customer=partner,
@@ -10283,7 +10308,20 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 | Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
             )
             .select_related("treasury_transaction__journal_entry")
+            .prefetch_related("allocations__invoice")
         )
+        _, cheque_by_receipt = _cheque_numbers_by_document(company)
+        # عمود المرجع لسطر الشيك: أرقام الفواتير المسدَّدة بالشيك، وإلا رقم الشيك.
+        cheque_ref_by_receipt = {
+            rcpt.pk: (
+                "، ".join(
+                    sorted({a.invoice.number for a in rcpt.allocations.all() if a.invoice_id and a.invoice.number})
+                )
+                or cheque_by_receipt[rcpt.pk]
+            )
+            for rcpt in receipts
+            if rcpt.pk in cheque_by_receipt
+        }
         from logistics.models import OwnerClaimSettlement
 
         # مقاصة مطالبة (خصم غير نقدي على فاتورة نقل): قيد مدين ٢١٢٠ / دائن
@@ -10483,8 +10521,12 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None,
                     rcpt.receipt_date,
                     -(_gl_amount(rcpt.treasury_transaction, "1100", "credit") or _settled_amount(rcpt)),
-                    "إيصال تحصيل",
-                    "عكس إيصال تحصيل",
+                    (f"شيك وارد رقم {cheque_by_receipt[rcpt.pk]}" if rcpt.pk in cheque_by_receipt else "إيصال تحصيل"),
+                    (
+                        f"عكس شيك وارد رقم {cheque_by_receipt[rcpt.pk]}"
+                        if rcpt.pk in cheque_by_receipt
+                        else "عكس إيصال تحصيل"
+                    ),
                 )
                 if move_date < date_from
             ),
@@ -10916,8 +10958,12 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 rcpt.treasury_transaction.journal_entry_id if rcpt.treasury_transaction_id else None,
                 rcpt.receipt_date,
                 -amount,
-                "إيصال تحصيل",
-                "عكس إيصال تحصيل",
+                (f"شيك وارد رقم {cheque_by_receipt[rcpt.pk]}" if rcpt.pk in cheque_by_receipt else "إيصال تحصيل"),
+                (
+                    f"عكس شيك وارد رقم {cheque_by_receipt[rcpt.pk]}"
+                    if rcpt.pk in cheque_by_receipt
+                    else "عكس إيصال تحصيل"
+                ),
             ):
                 if date_from <= move_date <= date_to:
                     events.append(
@@ -10925,7 +10971,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             move_date,
                             3,
                             label,
-                            rcpt.number,
+                            cheque_ref_by_receipt.get(rcpt.pk) or rcpt.number,
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,
@@ -11075,7 +11121,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             .filter(Q(journal_entry__isnull=True) | Q(journal_entry__status__in=EFFECTIVE_STATUSES))
             .select_related("purchase_invoice")
         )
-        payments = (
+        payments = list(
             SupplierPayment.objects.filter(
                 company=company,
                 supplier=partner,
@@ -11088,7 +11134,19 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 | Q(treasury_transaction__journal_entry__status__in=EFFECTIVE_STATUSES)
             )
             .select_related("treasury_transaction__journal_entry")
+            .prefetch_related("allocations__invoice")
         )
+        cheque_by_payment, _ = _cheque_numbers_by_document(company)
+        cheque_ref_by_payment = {
+            pay.pk: (
+                "، ".join(
+                    sorted({a.invoice.number for a in pay.allocations.all() if a.invoice_id and a.invoice.number})
+                )
+                or cheque_by_payment[pay.pk]
+            )
+            for pay in payments
+            if pay.pk in cheque_by_payment
+        }
         doc_flips = journal_reversal_flips(
             [inv.journal_entry_id for inv in invoices]
             + [ret.journal_entry_id for ret in returns]
@@ -11136,8 +11194,12 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None,
                     pay.payment_date,
                     -(_gl_amount(pay.treasury_transaction, "2000", "debit") or _settled_amount(pay)),
-                    "دفعة لمورّد",
-                    "عكس دفعة لمورّد",
+                    (f"شيك صادر رقم {cheque_by_payment[pay.pk]}" if pay.pk in cheque_by_payment else "دفعة لمورّد"),
+                    (
+                        f"عكس شيك صادر رقم {cheque_by_payment[pay.pk]}"
+                        if pay.pk in cheque_by_payment
+                        else "عكس دفعة لمورّد"
+                    ),
                 )
                 if move_date < date_from
             ),
@@ -11379,8 +11441,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None,
                 pay.payment_date,
                 -amount,
-                "دفعة لمورّد",
-                "عكس دفعة لمورّد",
+                (f"شيك صادر رقم {cheque_by_payment[pay.pk]}" if pay.pk in cheque_by_payment else "دفعة لمورّد"),
+                (f"عكس شيك صادر رقم {cheque_by_payment[pay.pk]}" if pay.pk in cheque_by_payment else "عكس دفعة لمورّد"),
             ):
                 if date_from <= move_date <= date_to:
                     events.append(
@@ -11388,7 +11450,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             move_date,
                             3,
                             label,
-                            pay.number,
+                            cheque_ref_by_payment.get(pay.pk) or pay.number,
                             -delta if delta < 0 else Decimal("0"),
                             delta if delta > 0 else Decimal("0"),
                             delta,

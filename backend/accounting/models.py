@@ -687,6 +687,16 @@ class AccountingSettings(models.Model):
         verbose_name="أوراق قبض",
         related_name="+",
     )
+    # شيكات برسم التحصيل: حساب الأصل الذي يقف فيه الشيك الوارد من لحظة
+    # إيداعه في البنك حتى تحصيله. ربط صريح قابل للتغيير، والافتراضي 1130.
+    cheques_under_collection_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="شيكات برسم التحصيل",
+        related_name="settings_cheques_under_collection",
+    )
     eos_provision_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

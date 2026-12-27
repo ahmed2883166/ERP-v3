@@ -64,6 +64,35 @@ const server = http.createServer((req, res) => {
     if (!opened) console.error("invoice details button not found");
     await new Promise((r) => setTimeout(r, 500));
   };
+  // أمر الشغل: بنود الخامة تظهر بعد «التنفيذ»، وصف الخامة بيتفتح بـ«التفاصيل».
+  const clickByText = async (label, tries = 12) => {
+    for (let i = 0; i < tries; i += 1) {
+      const hit = await page.evaluate((text) => {
+        const btn = Array.from(document.querySelectorAll("button")).find(
+          (b) => (b.textContent || "").trim() === text,
+        );
+        if (!btn) return false;
+        btn.click();
+        return true;
+      }, label);
+      if (hit) return true;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    console.error("not found:", label);
+    return false;
+  };
+  const openServiceOrderMaterials = async () => {
+    await clickByText("التنفيذ");
+    await new Promise((r) => setTimeout(r, 800));
+    // آخر «التفاصيل» فى الصفحة = صف الخامة (صف الأمر بقى «إخفاء التفاصيل»).
+    await page.evaluate(() => {
+      const all = Array.from(document.querySelectorAll("button")).filter(
+        (b) => (b.textContent || "").trim() === "التفاصيل",
+      );
+      all[all.length - 1]?.click();
+    });
+    await new Promise((r) => setTimeout(r, 700));
+  };
   const expandNrv = expandDetails;
   const expandGrn = expandDetails;
 
@@ -89,6 +118,8 @@ const server = http.createServer((req, res) => {
     { screen: "customeradvances", file: "journal-advance-allocation.png", click: "JV-9020", before: expandGrn },
     { screen: "invoices", file: "journal-invoice-line-total.png", before: openInvoiceDetails },
     { screen: "subpayments", file: "journal-subpayment.png", click: "JV-9040" },
+    { screen: "serviceorders", file: "journal-service-order.png", click: "JV-9050" },
+    { screen: "serviceorders", file: "journal-service-return.png", click: "JV-9052", before: openServiceOrderMaterials },
   ];
 
   for (const shot of shots) {

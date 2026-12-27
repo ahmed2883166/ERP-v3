@@ -55,6 +55,7 @@ export type PrintDocType =
   | "cash_flow_indirect"
   | "sales_tax"
   | "payroll_tax"
+  | "employee_earnings"
   | "social_insurance"
   | "ratios"
   | "analytical_expenses"
@@ -110,6 +111,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   cash_flow_indirect: "التدفقات النقدية — غير المباشرة",
   sales_tax: "تقرير ضريبة المبيعات والمشتريات",
   payroll_tax: "تقرير ضريبة كسب العمل",
+  employee_earnings: "بيان استحقاقات الموظفين",
   social_insurance: "تقرير التأمينات الاجتماعية",
   ratios: "النسب المالية التحليلية",
   analytical_expenses: "تحليل المصروفات",

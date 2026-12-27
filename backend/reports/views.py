@@ -948,6 +948,33 @@ class PayrollTaxView(_ReportView):
         return self._respond(request, "payroll-tax", payload)
 
 
+class EmployeeEarningsView(_ReportView):
+    """بيان استحقاقات الموظفين — صف لكل موظف لفترة حرة.
+
+    نفس صلاحية الرواتب ``reports:view_payroll``: بيانات أفراد لا يكفيها
+    ``reports:view`` العام.
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        employee = request.query_params.get("employee") or None
+        payload = services.employee_earnings(
+            company,
+            date_from,
+            date_to,
+            branch=self._branch(request),
+            employee=employee,
+        )
+        return self._respond(request, "employee-earnings", payload)
+
+
 class SocialInsuranceView(_ReportView):
     """تقرير التأمينات الاجتماعية / GOSI حسب البلد — من دورات معتمدة فقط.
 

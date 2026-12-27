@@ -26,6 +26,7 @@ from .views import (
     PeriodComparisonView,
     PatientStatementView,
     PayrollTaxView,
+    EmployeeEarningsView,
     PeriodDepreciationView,
     PurchaseByProductView,
     PurchaseBySupplierView,
@@ -135,6 +136,7 @@ urlpatterns = [
     ),
     # التقارير الضريبية حسب البلد — من النواة (تقرأ النتائج المخزنة فقط).
     path("payroll-tax/", PayrollTaxView.as_view(), name="payroll-tax"),
+    path("employee-earnings/", EmployeeEarningsView.as_view(), name="employee-earnings"),
     path("social-insurance/", SocialInsuranceView.as_view(), name="social-insurance"),
     path("sales-tax/", SalesTaxView.as_view(), name="sales-tax"),
     # دفتر الأستاذ العام + المساعد + المصروف التحليلي — من النواة.

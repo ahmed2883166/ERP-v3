@@ -307,6 +307,7 @@ export function BalanceSheetPaper({
   const assetSections = sections.filter((section) => assetKeys.includes(section.key));
   const liabilitySections = sections.filter((section) => liabilityKeys.includes(section.key));
   const equitySection = sections.find((section) => section.key === "equity");
+  const eliminationSection = sections.find((section) => section.key === "eliminations");
   const totalLiabilitiesAndEquity = Number(data.liabilities) + Number(data.total_equity);
   const colSpan = options.columns === "balance" ? 2 : 4;
   const groupRow = (label: string, key: string) => (
@@ -416,6 +417,9 @@ export function BalanceSheetPaper({
             {Number(data.net_income) !== 0 &&
               subtotalRow("صافي ربح الفترات", String(data.net_income), "net-income")}
             {subtotalRow("إجمالي حقوق الملكية", String(data.total_equity), "equity-total")}
+            {/* إلغاء جاري الفروع في ورقة الطباعة كذلك: القسم لا يُطبع إلا إذا
+                رجّعه الخادم (لا جاري = لا قسم)، وصافيه صفر فلا يغيّر إجماليًا. */}
+            {eliminationSection && sectionBlock(eliminationSection)}
             {subtotalRow("إجمالي الخصوم وحقوق الملكية", String(totalLiabilitiesAndEquity), "total-both")}
           </tbody>
         </table>
@@ -424,6 +428,7 @@ export function BalanceSheetPaper({
         إجمالي الأصول {fmtMoney(data.assets)} = إجمالي الخصوم وحقوق الملكية{" "}
         {fmtMoney(totalLiabilitiesAndEquity)} — الفرق {fmtMoney(data.difference)}
       </p>
+      {data.inter_branch_note_ar && <p className="print-bs-note">{data.inter_branch_note_ar}</p>}
     </div>
   );
 }

@@ -38,6 +38,10 @@ export interface StmtBalanceSheet {
   sections?: StmtSection[];
   estimated_class_count?: number;
   net_income_note_ar?: string | null;
+  /** إفصاح جاري الفروع (1900) — يُطبع تحت الورقة حين يوجد جاري. */
+  inter_branch_clearing?: string | number;
+  inter_branch_elimination?: string | number;
+  inter_branch_note_ar?: string | null;
 }
 
 export interface StmtIncomeStatement {
@@ -196,6 +200,24 @@ export function balanceSheetRows(
     rows.push(amountRow("صافي ربح الفترات", sheet.net_income, withPrior, priorEquity, "line"));
   }
   rows.push(amountRow("إجمالي حقوق الملكية", sheet.total_equity, withPrior, prior ? num(prior.total_equity) : undefined, "total"));
+
+  // قسم إلغاء جاري الفروع: يُرسم صراحةً بعد حقوق الملكية — الطرف المدين في
+  // الفرع المرسل والطرف الدائن الذي يُلغيه، صافي القسم صفر فلا يتغيّر أي
+  // إجمالي. بلا جاري بين الفروع لا قسم في الرد، فلا سطر إطلاقًا.
+  const eliminationSection = sections.get("eliminations");
+  if (eliminationSection) {
+    rows.push(groupRow(eliminationSection.label, withPrior));
+    if (detail) rows.push(...lineRows(eliminationSection.lines, priorMap, options, withPrior));
+    rows.push(
+      amountRow(
+        `صافي ${eliminationSection.label}`,
+        eliminationSection.net_total ?? "0.00",
+        withPrior,
+        undefined,
+        "subtotal",
+      ),
+    );
+  }
 
   const totalLiabilitiesAndEquity = num(sheet.liabilities) + num(sheet.total_equity);
   const priorBoth = prior ? num(prior.liabilities) + num(prior.total_equity) : undefined;

@@ -2632,6 +2632,10 @@ export interface BalanceSheet {
   difference: number;
   /** بنود الميزانية بمجموعاتها — ورقة الطباعة تعرضها سطرًا لكل حساب. */
   sections?: BalanceSheetSection[];
+  /** إفصاح جاري الفروع (1900): رصيد النطاق، الملغى في التجميع، ونصه. */
+  inter_branch_clearing?: number | string;
+  inter_branch_elimination?: number | string;
+  inter_branch_note_ar?: string | null;
 }
 
 export interface ArAgingBuckets {

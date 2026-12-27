@@ -439,6 +439,21 @@ def certificate_paid_total(certificate: SubcontractorCertificate) -> Decimal:
     )
 
 
+def certificate_net_payable(certificate: SubcontractorCertificate) -> Decimal:
+    """صافي ما تستحقه الشهادة = أعمال + ضريبة − خصم منبع (المحجوز يُسوّى وحده).
+
+    المحجوز لا يُضاف هنا لأنه محتجَز عند الاعتماد ويظهر في
+    `certificate_paid_total`، فالسقف = الصافي − المسدَّد (نقدي + محجوز) =
+    أعمال + ضريبة − خصم منبع − محجوز − نقدي. القياس على `amount` وحدها
+    كان يسقّف الدفعة بأقل من الذمة بمقدار الضريبة وخصم المنبع.
+    """
+    return _money(
+        (certificate.amount or Decimal("0"))
+        + (certificate.tax_amount or Decimal("0"))
+        - (certificate.withholding_amount or Decimal("0"))
+    )
+
+
 def subcontractor_outstanding(company, contract: SubcontractorContract) -> Decimal:
     """**المتبقي التعاقدي** لعقد مقاول باطن = قيمة العقد − المعتمَد (شهادات
     معتمَدة + مدفوعات بلا شهادة). الدفعات المرتبطة بشهادة جزء من الشهادة
@@ -875,12 +890,23 @@ def create_subcontractor_payment(
             raise ValueError("لا يمكن الدفع على شهادة غير معتمَدة.")
         if retention_held > 0 and (locked_certificate.retention_amount or Decimal("0")) > 0:
             raise ValueError("محجوز الشهادة احتُجز عند اعتمادها — ادفع الصافي فقط بلا محجوز إضافي.")
-        remaining = _money(locked_certificate.amount - certificate_paid_total(locked_certificate))
+        remaining = _money(certificate_net_payable(locked_certificate) - certificate_paid_total(locked_certificate))
         if certified > remaining:
             raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المتبقي من الشهادة ({remaining}).")
         counterpart = get_or_create_account(company, "2000")
         retention_debit = get_or_create_account(company, "2000")
     else:
+        # عقد له شهادات معتمدة: الدفع عليه بلا شهادة كان يسقَّف بقيمة العقد
+        # وحدها (بلا ضريبة/خصم/محجوز) فيرفض ذمة صحيحة، أو يسمح بدفع يزيد
+        # على الذمة. السقف الصحيح هو صافي الشهادة، فيُطلب اختيارها.
+        has_certificates = SubcontractorCertificate.objects.filter(
+            contract=locked_contract, status=SubcontractorCertificate.Status.APPROVED
+        ).exists()
+        if has_certificates:
+            raise ValueError(
+                "هذا العقد له شهادات معتمدة — ادفع على الشهادة (اختر الشهادة) لا على العقد، "
+                "فسقف الدفعة هو صافي الشهادة: أعمال + ضريبة − خصم منبع − محجوز."
+            )
         outstanding = subcontractor_outstanding(company, locked_contract)
         if certified > outstanding:
             raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المستحق للعقد ({outstanding}).")

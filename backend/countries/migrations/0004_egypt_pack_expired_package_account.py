@@ -14,6 +14,7 @@ from django.db import migrations
 
 PACK_VERSION = "EG-2026.1"
 CODE = "4315"
+ANCHOR_CODE = "4310"
 NAME_AR = "إيرادات باقات منتهية"
 
 
@@ -25,18 +26,35 @@ def forwards(apps, schema_editor):
         return
     if PackChartAccount.objects.filter(pack=pack, code=CODE).exists():
         return
-    # الترتيب بعد آخر حساب في الحزمة: لا نُعيد ترقيم صفوف قائمة (الترتيب
-    # يخص عرض الشجرة، وتغييره كان سيُزحزح كل ما بعده بلا سبب).
-    last = (
-        PackChartAccount.objects.filter(pack=pack).order_by("-sort_order").values_list("sort_order", flat=True).first()
+    # الترتيب يتبع `DEFAULT_CHART` بالحرف: 4315 بعد 4310 مباشرة. حارس
+    # `tests_pack_verification` يقارن الحزمة بالقالب صفًّا بصف، فإلحاق
+    # الحساب بآخر الحزمة كان يجعل الترتيب مختلفًا عن القالب.
+    anchor = PackChartAccount.objects.filter(pack=pack, code=ANCHOR_CODE).values_list("sort_order", flat=True).first()
+    position = (
+        (anchor + 1)
+        if anchor is not None
+        else (
+            (
+                PackChartAccount.objects.filter(pack=pack)
+                .order_by("-sort_order")
+                .values_list("sort_order", flat=True)
+                .first()
+                or 0
+            )
+            + 1
+        )
     )
+    # إزاحة ما بعد الموضع بمقدار 1 ليبقى الترتيب متسلسلًا بلا فجوة.
+    for row in PackChartAccount.objects.filter(pack=pack, sort_order__gte=position).order_by("-sort_order"):
+        row.sort_order = row.sort_order + 1
+        row.save(update_fields=["sort_order"])
     PackChartAccount.objects.create(
         pack=pack,
         code=CODE,
         name_ar=NAME_AR,
         kind="revenue",
         statement_class="REVENUE",
-        sort_order=(last or 0) + 1,
+        sort_order=position,
     )
 
 

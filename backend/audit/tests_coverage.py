@@ -106,6 +106,10 @@ EXEMPT = {
     },
     "medical.services": {
         "check_doctor_free": "فحص تعارض مواعيد للقراءة فقط داخل معاملة — لا يغيّر شيئًا.",
+        "settle_expired_packages_by_policy": (
+            "مغلّف دفعة: يمرّ على الباقات المنتهية ويستدعي settle_expired_patient_package لكل واحدة، "
+            "وهي تكتب حدث patient_package/settle بنفسها (log_action) — تسجيله هنا يعطي حدثين لنفس القرار."
+        ),
         "allocate_patient_advance": (
             "مغلّف رفيع يتحقق ويمرّر إلى _post_patient_advance_allocation الذي يكتب حدث "
             "«allocate» على patient_advance بنفسه — تسجيله هنا يعطي حدثين لنفس القرار."

@@ -145,6 +145,8 @@ from .services import (
     post_stock_adjustment,
     post_stock_transfer,
     receive_stock_transfer,
+    release_sales_order_reservations,
+    reserve_sales_order,
     reverse_nrv_assessment,
     ship_stock_transfer,
     pos_sale,
@@ -1602,6 +1604,8 @@ class SalesOrderViewSet(
         assign_number(order, "sales_order_counter", "SO")
         order.status = SalesOrder.Status.CONFIRMED
         order.save(update_fields=["number", "status"])
+        # حجز كميات الأمر: أمر مؤكد يحمي كميته من بيعها لعميل آخر.
+        reserve_sales_order(order, actor=request.user)
         self.audit_status_change(order, "confirm", previous)
         return Response(self.get_serializer(order).data)
 
@@ -1620,6 +1624,7 @@ class SalesOrderViewSet(
         previous = order.status
         order.status = SalesOrder.Status.CANCELLED
         order.save(update_fields=["status"])
+        release_sales_order_reservations(order)
         self.audit_status_change(order, "cancel", previous)
         return Response(self.get_serializer(order).data)
 

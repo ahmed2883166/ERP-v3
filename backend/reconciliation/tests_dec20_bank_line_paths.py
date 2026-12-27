@@ -108,6 +108,9 @@ class BankLinePathTests(TestCase):
         self.assertEqual(compute_summary(recon)["statement_lines"][0]["unmatched_amount"], Decimal("0.00"))
 
     def test_positive_line_without_mapping_is_refused(self):
+        # بذر M11 ربط 4200 «إيرادات/فروق بنكية» تلقائيًا، فالحالة المقصودة
+        # (شركة بلا ربط) تُبنى صراحةً بفك الربط قبل الاختبار.
+        AccountingSettings.objects.filter(company=self.company).update(bank_income_account=None)
         recon = self._recon(2026, 3)
         line = add_statement_line(
             recon=recon, line_date=datetime.date(2026, 3, 12), description="إيداع", amount=Decimal("500")

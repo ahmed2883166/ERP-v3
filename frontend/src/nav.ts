@@ -46,6 +46,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/sales-by-product",
   "/reports/sales-by-customer",
   "/reports/sales-by-period",
+  "/reports/sales-by-invoice",
   "/reports/stock",
   "/reports/batch-reconciliation",
   "/reports/income-statement-comparison",
@@ -306,6 +307,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/reports/sales-by-product",
             "/reports/sales-by-customer",
             "/reports/sales-by-period",
+            "/reports/sales-by-invoice",
           ].includes(m.path) ||
           m.module === "price_lists",
       },

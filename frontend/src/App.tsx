@@ -103,6 +103,9 @@ const PeriodComparisonPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.PeriodComparisonPage })),
 );
 
+const SalesByInvoicePage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.SalesByInvoicePage })),
+);
 const DeadStockPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.DeadStockPage })));
 const InventoryTurnoverPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.InventoryTurnoverPage })),
@@ -1287,6 +1290,7 @@ export default function App() {
                   />
                   <Route path="/reports/top-suppliers" element={<TopSuppliersPage />} />
                   <Route path="/reports/stock-ledger" element={<StockLedgerPage />} />
+                  <Route path="/reports/sales-by-invoice" element={<SalesByInvoicePage />} />
                   <Route path="/reports/dead-stock" element={<DeadStockPage />} />
                   <Route path="/reports/inventory-turnover" element={<InventoryTurnoverPage />} />
                   <Route path="/reports/patient-statement" element={<PatientStatementPage />} />

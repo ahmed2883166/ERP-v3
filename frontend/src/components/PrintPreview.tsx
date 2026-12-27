@@ -70,6 +70,7 @@ export type PrintDocType =
   | "cartrade_installment_aging"
   | "cartrade_installment_due"
   | "cartrade_trade_ins"
+  | "sales_by_invoice"
   | "working_capital"
   | "period_comparison"
   | "patient_statement"
@@ -125,6 +126,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   owner_profitability: "ربحية أصحاب العربيات",
   pre_close_board: "قبل ما تقفل السنة",
   audit_log: "سجل التدقيق",
+  sales_by_invoice: "ربحية الفواتير",
   working_capital: "رأس المال العامل",
   period_comparison: "مقارنة فترة بفترة",
   income_statement: "قائمة الدخل",

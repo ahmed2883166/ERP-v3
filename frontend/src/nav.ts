@@ -658,7 +658,10 @@ function filterNavGroup(
   matches: (label: string) => boolean,
 ): NavGroup | null {
   if (matches(group.label)) return group;
-  const items = group.items.filter((item) => matches(item.label_ar));
+  // البحث يشمل الوصف: «الشرائح» توصل لإعدادات ضريبة المرتبات ولو مش في اسمها.
+  const items = group.items.filter(
+    (item) => matches(item.label_ar) || (!!item.description_ar && matches(item.description_ar)),
+  );
   const children = (group.children ?? [])
     .map((child) => filterNavGroup(child, matches))
     .filter((child): child is NavGroup => child !== null);

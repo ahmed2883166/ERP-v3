@@ -56,22 +56,34 @@ MODULE_META = {
             "path": "/hr/disciplinary",
             "icon": "rules",
         },
+        # «إعدادات» أول الاسم تفصل شاشة القواعد عن تقريرها في «التقارير»،
+        # والوصف يقول الوظيفة في سطر واحد (قرار أحمد ٢٧/١٢: الأسماء المتشابهة
+        # كانت تتلخبط — «التأمينات الاجتماعية» كانت مكررة حرفيًا مرتين).
         {
             "key": "insurance",
-            "label_ar": "التأمينات الاجتماعية",
+            "label_ar": "إعدادات التأمينات",
+            "description_ar": "النسب والحد الأدنى والأقصى للأجر التأميني",
             "path": "/hr/insurance",
             "icon": "rules",
         },
         {
             "key": "tax-settings",
-            "label_ar": "ضريبة المرتبات",
+            "label_ar": "إعدادات ضريبة المرتبات",
+            "description_ar": "الإعفاء الشخصي وشرائح الضريبة",
             "path": "/hr/tax-settings",
             "icon": "rules",
         },
-        {"key": "settlements", "label_ar": "تسويات الالتزامات", "path": "/hr/settlements", "icon": "settle"},
+        {
+            "key": "settlements",
+            "label_ar": "تسويات الالتزامات",
+            "description_ar": "خصم أو إضافة التزامات سابقة على الموظف",
+            "path": "/hr/settlements",
+            "icon": "settle",
+        },
         {
             "key": "insurance-settlements",
-            "label_ar": "سداد تأمينات الموظفين",
+            "label_ar": "سداد التأمينات للمصلحة",
+            "description_ar": "دفع المستحق عن فترة",
             "path": "/hr/insurance-settlements",
             "icon": "settle",
         },

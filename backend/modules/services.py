@@ -368,6 +368,9 @@ def get_company_menus(company, user=None):
                 {
                     "key": menu.get("key"),
                     "label_ar": menu.get("label_ar"),
+                    # وصف سطر واحد تحت الاسم (اختياري): يفرّق بين الشاشات
+                    # المتشابهة الأسماء — البنود بلا وصف تظهر كما كانت.
+                    "description_ar": menu.get("description_ar", ""),
                     "path": menu.get("path"),
                     "icon": menu.get("icon", ""),
                     "module": module.code,

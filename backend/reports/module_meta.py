@@ -150,10 +150,17 @@ MODULE_META = {
             "icon": "chart",
         },
         # التقارير الضريبية حسب البلد.
-        {"key": "payroll-tax", "label_ar": "ضريبة كسب العمل", "path": "/reports/payroll-tax", "icon": "receipt"},
+        {
+            "key": "payroll-tax",
+            "label_ar": "تقرير ضريبة كسب العمل",
+            "description_ar": "حركة الضريبة المستحقة والمسددة",
+            "path": "/reports/payroll-tax",
+            "icon": "receipt",
+        },
         {
             "key": "social-insurance",
-            "label_ar": "التأمينات الاجتماعية",
+            "label_ar": "تقرير التأمينات",
+            "description_ar": "حركة استقطاعات التأمينات وسدادها",
             "path": "/reports/social-insurance",
             "icon": "shield",
         },

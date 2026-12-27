@@ -107,6 +107,8 @@ export default function ComponentApplyPage() {
   const canApply = hasPerm("hr:create");
   // صرف الكشف يخرج نقدًا: صلاحية خزينة، وعكسه صلاحية عكس خزينة.
   const canPay = hasPerm("treasury:post");
+  // اعتماد كشف البند المنفصل يُرحّل الاستحقاق في الدفاتر: صلاحية اعتماد.
+  const canApprove = hasPerm("hr:approve");
   const canReverse = hasPerm("treasury:reverse");
 
   const components = useLoad<PayrollComponent[]>(
@@ -310,6 +312,45 @@ export default function ComponentApplyPage() {
         return;
       }
       setError(err instanceof Error ? err.message : "تعذّر صرف الكشف");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** اعتماد كشف منفصل: يُثبت الاستحقاق (مصروف/التزام) قبل الصرف. */
+  const approveSheet = async (application: Application) => {
+    if (!window.confirm(
+      `اعتماد كشف «${application.component_name}» بإجمالي ${fmtMoney(application.total_amount)}؟ `
+      + "يُثبت الاستحقاق في الدفاتر (مصروف البند / التزامه) قبل الصرف.",
+    )) return;
+    setBusy(true); setError(null);
+    try {
+      const updated = await apiPost<Application>(
+        `/hr/employee-components/applications/${application.id}/approve/`,
+        {},
+      );
+      setResult(updated);
+      setReloadKey((key) => key + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر اعتماد الكشف");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** إلغاء اعتماد كشف لم يُصرف: يُعكس قيد الاستحقاق ويعود «مُطبَّق». */
+  const cancelApproval = async (application: Application) => {
+    if (!window.confirm(`إلغاء اعتماد كشف «${application.component_name}» وعكس قيد استحقاقه؟`)) return;
+    setBusy(true); setError(null);
+    try {
+      const updated = await apiPost<Application>(
+        `/hr/employee-components/applications/${application.id}/cancel-approval/`,
+        {},
+      );
+      setResult(updated);
+      setReloadKey((key) => key + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر إلغاء الاعتماد");
     } finally {
       setBusy(false);
     }
@@ -578,7 +619,8 @@ export default function ComponentApplyPage() {
 
           {component?.payout_mode === "separate" && (
             <div className="small muted" style={{ marginTop: "0.4rem" }}>
-              كشف منفصل — لا يُسند ولا يدخل دورة المرتبات ولا تأميناتها؛ يُصرف من الخزينة أو البنك على حساب مصروف البند.
+              كشف منفصل — لا يُسند ولا يدخل دورة المرتبات ولا تأميناتها. يُعتمد أولًا فيُثبت استحقاقه
+              (مصروف البند / التزامه)، ثم يُصرف من الخزينة أو البنك على حساب الالتزام لا المصروف.
             </div>
           )}
 
@@ -729,17 +771,41 @@ export default function ComponentApplyPage() {
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                  {result.payout_mode === "separate" && result.status !== "paid" && (
+                  {result.payout_mode === "separate" && result.status === "applied" && (
                     <Button
                       variant="primary"
                       size="sm"
                       type="button"
-                      disabled={!canPay || busy}
-                      title={canPay ? undefined : "الصرف من الخزينة يحتاج صلاحية خزينة"}
-                      onClick={() => void openPay(result)}
+                      disabled={!canApprove || busy}
+                      title={canApprove ? undefined : "اعتماد الكشف يحتاج صلاحية اعتماد"}
+                      onClick={() => void approveSheet(result)}
                     >
-                      صرف
+                      اعتماد
                     </Button>
+                  )}
+                  {result.payout_mode === "separate" && result.status === "approved" && (
+                    <>
+                      <span className="badge bg-info">معتمد — استحقاقه مُقيَّد</span>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        type="button"
+                        disabled={!canPay || busy}
+                        title={canPay ? undefined : "الصرف من الخزينة يحتاج صلاحية خزينة"}
+                        onClick={() => void openPay(result)}
+                      >
+                        صرف
+                      </Button>
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        disabled={!canApprove || busy}
+                        onClick={() => void cancelApproval(result)}
+                      >
+                        إلغاء الاعتماد
+                      </Button>
+                    </>
                   )}
                   {result.payout_mode === "separate" && result.status === "paid" && (
                     <>
@@ -797,8 +863,12 @@ export default function ComponentApplyPage() {
                 header: "الحالة",
                 render: (row) =>
                   row.payout_mode === "separate" ? (
-                    <span className={`badge ${row.status === "paid" ? "bg-success" : "bg-warning text-dark"}`}>
-                      {row.status === "paid" ? "مصروف" : "بانتظار الصرف"}
+                    <span
+                      className={`badge ${
+                        row.status === "paid" ? "bg-success" : row.status === "approved" ? "bg-info" : "bg-warning text-dark"
+                      }`}
+                    >
+                      {row.status === "paid" ? "مصروف" : row.status === "approved" ? "معتمد" : "بانتظار الاعتماد"}
                     </span>
                   ) : (
                     <span className="badge bg-secondary">داخل المرتب</span>
@@ -838,17 +908,40 @@ export default function ComponentApplyPage() {
                     >
                       طباعة
                     </Button>
-                    {row.payout_mode === "separate" && row.status !== "paid" && (
+                    {row.payout_mode === "separate" && row.status === "applied" && (
                       <Button
                         variant="primary"
                         size="sm"
                         type="button"
-                        disabled={!canPay || busy}
-                        title={canPay ? undefined : "الصرف من الخزينة يحتاج صلاحية خزينة"}
-                        onClick={() => void openPay(row)}
+                        disabled={!canApprove || busy}
+                        title={canApprove ? undefined : "اعتماد الكشف يحتاج صلاحية اعتماد"}
+                        onClick={() => void approveSheet(row)}
                       >
-                        صرف
+                        اعتماد
                       </Button>
+                    )}
+                    {row.payout_mode === "separate" && row.status === "approved" && (
+                      <>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          type="button"
+                          disabled={!canPay || busy}
+                          title={canPay ? undefined : "الصرف من الخزينة يحتاج صلاحية خزينة"}
+                          onClick={() => void openPay(row)}
+                        >
+                          صرف
+                        </Button>
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          disabled={!canApprove || busy}
+                          onClick={() => void cancelApproval(row)}
+                        >
+                          إلغاء الاعتماد
+                        </Button>
+                      </>
                     )}
                     {row.payout_mode === "separate" && row.status === "paid" && (
                       <Button

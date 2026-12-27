@@ -882,7 +882,10 @@ class ComponentApplication(CompanyScopedModel):
     status = models.CharField(
         "الحالة",
         max_length=10,
-        choices=(("applied", "مُطبَّق"), ("paid", "مصروف")),
+        # الكشف المنفصل: مُطبَّق ← معتمد ← مصروف. «معتمد» هى اللحظة اللي
+        # يُثبت فيها الاستحقاق في الدفاتر (مدين مصروف البند / دائن التزامه)،
+        # فالصرف بعدها يقفل الالتزام ولا يمسّ المصروف مرة تانية.
+        choices=(("applied", "مُطبَّق"), ("approved", "معتمد"), ("paid", "مصروف")),
         default="applied",
     )
     payment_transaction = models.ForeignKey(
@@ -899,6 +902,24 @@ class ComponentApplication(CompanyScopedModel):
         on_delete=models.PROTECT,
         related_name="reversed_component_applications",
     )
+    # قيد الاستحقاق الذي يُرحَّل عند الاعتماد — يُعكس وحده لو أُلغي الاعتماد،
+    # ويبقى قائمًا لو عُكس الصرف (الكشف يرجع «معتمد» والالتزام ما زال مستحقًا).
+    accrual_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="component_application_accrual",
+        verbose_name="قيد استحقاق الكشف",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="component_applications_approved",
+    )
+    approved_at = models.DateTimeField("تاريخ الاعتماد", null=True, blank=True)
     paid_at = models.DateTimeField("تاريخ الصرف", null=True, blank=True)
     applied_count = models.PositiveIntegerField("عدد من طُبّق عليه", default=0)
     total_amount = models.DecimalField("إجمالي قيمة البند", max_digits=18, decimal_places=4, default=0)

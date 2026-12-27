@@ -241,7 +241,7 @@ async function handle<T>(res: Response): Promise<T> {
     data = null;
   }
   if (!res.ok) {
-    const d = data as { detail?: string; code?: string } | null;
+    const d = data as { detail?: string; code?: string; read_only?: boolean } | null;
     let msg = `خطأ ${res.status}`;
     if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
     if (res.status === 409 && d && typeof d.code === "string") {
@@ -250,8 +250,13 @@ async function handle<T>(res: Response): Promise<T> {
     else if (d && typeof d === "object") {
       const parts: string[] = [];
       for (const [k, v] of Object.entries(d)) {
-        // الكود المنظم للبرنامج لا للمستخدم: كان يظهر «code: xxx» خامًا.
-        if (k === "code") continue;
+        // حقول الآلة لا تُعرض: «code: xxx» كان يظهر خامًا، وردّ حجب الترخيص
+        // يضيف reason/read_only فتظهر «reason: تعذّر تنفيذ العملية» مرتين تحت
+        // الرسالة العربية الصحيحة. الشرطان مقصودان: code نصّ كود آلي يُتخطى،
+        // ومصفوفة تعني خطأ تحقق («هذا الحقل مطلوب.») فتُعرض؛ وreason حقله
+        // إلزامي في سيريالايزرات فعلية فلا يُتخطى إلا في ردّ الترخيص.
+        if (k === "code" && typeof v === "string") continue;
+        if (d.read_only === true && (k === "reason" || k === "read_only")) continue;
         const text = Array.isArray(v)
           ? v.map((item) => localizeDetail(flattenErrorValue(item))).join("، ")
           : localizeDetail(flattenErrorValue(v));

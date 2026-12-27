@@ -63,6 +63,9 @@ class TurnoverDefinitionTests(TestCase):
             ],
             source_type="opening_entry",
             source_id="TD-OPEN",
+            # 2000 صار له ابن (2009) في هذا الـfixture: الافتتاحي يحاكي قيدًا
+            # سابقًا على الجذر، والمنع الجديد في post_journal لا يمسّ قيدًا قديمًا.
+            allow_parent_account=True,
         )
         # مشتريات 20,000 على الموردين، بيع آجل 50,000، وتكلفة مبيعات 30,000.
         day = self.date_from + datetime.timedelta(days=30)
@@ -77,6 +80,7 @@ class TurnoverDefinitionTests(TestCase):
             ],
             source_type="purchase",
             source_id="TD-PUR",
+            allow_parent_account=True,
         )
         post_journal(
             company=self.company,

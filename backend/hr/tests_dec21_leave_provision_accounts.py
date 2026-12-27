@@ -158,6 +158,9 @@ class LeaveProvisionLinkedAccountTests(HrTestBase):
             ],
             created_by=self.user,
             branch=self.branch,
+            # 6200 صار له أبناء في هذا الـfixture (حساب المصروف المخصص)، والقيد
+            # هنا يحاكي سطرًا قديمًا مرحّلًا قبل منع الترحيل على الحسابات الأب.
+            allow_parent_account=True,
         )
         migration = import_module(MIGRATION)
         migration.move_legacy_lines(django_apps, None)

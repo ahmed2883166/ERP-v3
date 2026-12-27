@@ -13349,10 +13349,7 @@ def employee_earnings(company, date_from, date_to, branch=None, employee=None) -
                 "basic": _money(row["basic"]),
                 "allowances": _money(row["allowances"]),
                 "total": _money(row["total"]),
-                "items": [
-                    {"name": name, "amount": _money(amount)}
-                    for name, amount in sorted(row["items"].items())
-                ],
+                "items": [{"name": name, "amount": _money(amount)} for name, amount in sorted(row["items"].items())],
             }
         )
     return {

@@ -2965,6 +2965,20 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
         return self.amount - self.recognized_amount - self.allocated_amount - self.refunded_amount
 
     @property
+    def net_unconsumed_amount(self):
+        """المتبقي الصافي غير المستهلك — رقم العرض لا أساس حساب.
+
+        `remaining_amount` إجمالي ومسارات ضريبة الدفعة تقرأه كذلك، والاعتراف
+        بالإيراد يستهلك الصافي وحده، فبعد إطفاء الجدول كاملًا يبقى فيه
+        ضريبة الدفعة ظاهرة كأنها متبقٍّ. هذا الحقل يعيد الصافي غير المستهلك
+        مُعادًا إلى إجماليه بنسبة الدفعة (نفس `advance_refundable`)، فيساوي
+        صفرًا عند الإطفاء الكامل والإجمالي قبل أي استهلاك.
+        """
+        from retail.services import advance_refundable
+
+        return advance_refundable(self)
+
+    @property
     def net_amount(self):
         """المبلغ بلا ضريبة المخرجات — رصيد الالتزام الصافي في 2140."""
         return self.amount - self.tax_amount

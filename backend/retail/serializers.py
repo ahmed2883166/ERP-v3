@@ -3479,6 +3479,10 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    # المتبقي الصافي غير المستهلك — رقم العرض. `remaining_amount` إجمالي
+    # (أساس مسارات الضريبة)، والاعتراف يستهلك الصافي وحده، فبعد إطفاء
+    # الجدول كاملًا يبقى فيه ضريبة الدفعة ظاهرة كأنها متبقٍّ.
+    net_unconsumed_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     recognitions = CustomerAdvanceRecognitionSerializer(many=True, read_only=True)
     allocations = CustomerAdvanceAllocationSerializer(many=True, read_only=True)
     refunds = CustomerAdvanceRefundSerializer(many=True, read_only=True)
@@ -3517,6 +3521,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "service_start_date",
             "service_months",
             "remaining_amount",
+            "net_unconsumed_amount",
             "status",
             "idempotency_key",
             "notes",

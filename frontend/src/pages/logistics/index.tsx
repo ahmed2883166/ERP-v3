@@ -989,8 +989,9 @@ export function LogisticsReportsPage() {
         </>}
       </Card>
       {table("تحصيل الشركات",report.data?.shipper_receivables,[["name","الشركة"],["invoiced","مفوتر"],["collected","محصّل"],["outstanding","متبقٍ"]])}
-      <p className="muted">الأرصدة التالية على مستوى الشركة كلها، غير مقصورة على الفرع المختار.</p>
-      {table("أرصدة أصحاب العربيات",report.data?.owner_balances,[["name","صاحب العربية"],["insurance_balance","تأمين/ادخار"],["claims_remaining","مطالبات"],["custody_remaining","عهد"],["advances_remaining","دفعات مقدمة"]])}
+      {/* «أرصدة أصحاب العربيات» اتشالت من هنا (٢٧/١٢): المالك الوحيد
+          لأرباح وأرصدة أصحاب العربيات هو «ربحية أصحاب العربيات»
+          /reports/owner-profitability بفلتر صاحب عربية. */}
       {table("عهد السائقين",report.data?.driver_custody_balances,[["name","السائق"],["owner_name","صاحب العربية"],["balance","رصيد العهدة"]])}
     </>}
       {showPrint && (

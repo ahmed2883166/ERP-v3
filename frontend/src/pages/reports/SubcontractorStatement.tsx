@@ -76,7 +76,7 @@ interface SubcontractorStatementData {
   read_only: boolean;
 }
 
-export function SubcontractorStatementPage() {
+export function SubcontractorStatementPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [subcontractorId, setSubcontractorId] = useState<number | "">("");
@@ -114,10 +114,13 @@ export function SubcontractorStatementPage() {
 
   return (
     <div>
+      {!embedded && (
+
       <PageHeader
         title="كشف حساب مقاول باطن"
         subtitle="الشهادات المعتمدة والدفعات والرصيد الجاري — مطابقًا لرصيد حساب الموردين"
       />
+      )}
       <Card title="الفلاتر">
         <div className="form-grid">
           <label className="field">

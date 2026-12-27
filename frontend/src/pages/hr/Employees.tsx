@@ -836,7 +836,7 @@ export default function EmployeesPage() {
           </div>
           <div className="toolbar-meta">
             <span className="result-count">عدد النتائج: {filteredEmployees.length}</span>
-            <Button plain type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void exportExcel()}
+            <Button size="sm" variant="secondary" type="button" onClick={() => void exportExcel()}
               disabled={exporting}
             >
               {exporting ? "جارٍ التصدير…" : "تصدير Excel"}
@@ -942,7 +942,7 @@ export default function EmployeesPage() {
                         }
                       >
                         {canCreate && canRehire(emp) && (
-                          <Button plain type="button" onClick={() => void rehireEmployee(emp)}>
+                          <Button size="sm" variant="secondary" type="button" onClick={() => void rehireEmployee(emp)}>
                             إعادة تعيين
                           </Button>
                         )}
@@ -1558,7 +1558,7 @@ export function EmployeeComponentsTab({
                   <td className="num">{row.value == null ? "—" : fmtMoney(row.value)}</td>
                   <td>
                     {canEdit ? (
-                      <Button plain type="button" disabled={busyId === row.id}
+                      <Button size="sm" variant="secondary" type="button" disabled={busyId === row.id}
                         onClick={() => void run(row.id, { is_active: true })}>
                         رجّعه
                       </Button>

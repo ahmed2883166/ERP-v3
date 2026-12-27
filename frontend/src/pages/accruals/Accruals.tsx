@@ -243,7 +243,7 @@ export default function AccrualsPage() {
               <DateInput value={recordDate} onChange={setRecordDate} required />
             </label>
             <div className="form-actions">
-              <Button plain type="submit" disabled={saving}>
+              <Button type="submit" disabled={saving}>
                 {saving ? "جارٍ التسجيل…" : "تسجيل الاستحقاق"}
               </Button>
               <Link className="btn btn-outline-secondary" to="/accruals">رجوع للقائمة</Link>
@@ -302,7 +302,9 @@ export default function AccrualsPage() {
               <th>المدفوع</th>
               <th>المتبقي</th>
               <th>الحالة</th>
-              <th></th>
+              {/* عمود الإجراءات: عرض ثابت يكفي الأزرار في سطر واحد، وإلا ضغطت
+                  الأزرار بعضها أو خرجت عن حافة الجدول. */}
+              <th style={{ width: "9.5rem" }}></th>
             </tr>
           </thead>
           <tbody>
@@ -320,37 +322,40 @@ export default function AccrualsPage() {
                 <td className="num">{fmtMoney(a.paid_amount)}</td>
                 <td className="num">{fmtMoney(a.remaining_balance)}</td>
                 <td>{STATUS_LABELS[a.status] ?? a.status}</td>
-                <td className="row-actions nowrap">
+                <td className="nowrap" style={{ width: "9.5rem" }}>
                   {canPost && (a.status === "OPEN" || a.status === "PARTIALLY_PAID") && (
-                    <button
+                    <Button
                       type="button"
-                      className="btn-small"
+                      size="sm"
+                      variant="secondary"
                       title="دفع"
                       aria-label="دفع"
                       onClick={() => setPayId(a.id)}
                     >
                       دفع
-                    </button>
+                    </Button>
                   )}{" "}
-                  <button
+                  <Button
                     type="button"
-                    className="btn-small"
+                    size="sm"
+                    variant="secondary"
                     title="الأقساط"
                     aria-label="الأقساط"
                     onClick={() => setScheduleId(a.id)}
                   >
                     ☰
-                  </button>{" "}
+                  </Button>{" "}
                   {canReverse && a.status === "OPEN" && (
-                    <button
+                    <Button
                       type="button"
-                      className="btn-small btn-danger"
+                      size="sm"
+                      variant="outline-danger"
                       title="عكس الاستحقاق"
                       aria-label="عكس الاستحقاق"
                       onClick={() => reverseAccrual(a.id)}
                     >
                       ↺
-                    </button>
+                    </Button>
                   )}
                 </td>
               </tr>
@@ -393,7 +398,7 @@ export default function AccrualsPage() {
               تاريخ الدفع
               <DateInput value={payDate} onChange={setPayDate} required />
             </label>
-            <Button plain type="submit" disabled={paying}>
+            <Button type="submit" disabled={paying}>
               {paying ? "جارٍ الدفع…" : "دفع"}
             </Button>
           </form>
@@ -416,9 +421,9 @@ export default function AccrualsPage() {
                     <td>{p.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>
                       {canReverse && p.status !== "REVERSED" && (
-                        <button type="button" className="btn-small btn-danger" onClick={() => reversePayment(p.id)}>
+                        <Button type="button" size="sm" variant="outline-danger" onClick={() => reversePayment(p.id)}>
                           عكس
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

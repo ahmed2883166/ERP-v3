@@ -379,7 +379,7 @@ export default function PettyCashPage() {
                 ))}
               </select>
             </label>
-            <Button plain type="submit" disabled={saving}>
+            <Button type="submit" disabled={saving}>
               {saving ? "جارٍ الإنشاء…" : "إنشاء الصندوق وتمويله"}
             </Button>
           </form>
@@ -459,16 +459,16 @@ export default function PettyCashPage() {
                 header: "إجراءات",
                 render: (f) => (
                   <>
-  <Button plain className="btn-small" type="button" onClick={() => setSelectedId(f.id)}>
+  <Button size="sm" variant="secondary" type="button" onClick={() => setSelectedId(f.id)}>
     التفاصيل
   </Button>{" "}
   {canPost && f.status === "ACTIVE" && (
-    <Button plain className="btn-small btn-danger" type="button" onClick={() => closeFund(f)}>
+    <Button size="sm" variant="outline-danger" type="button" onClick={() => closeFund(f)}>
       إغلاق
     </Button>
   )}{" "}
   {canPost && f.status === "ACTIVE" && Boolean(f.funding_transaction) && (
-    <Button plain className="btn-small" type="button" onClick={() => void cancelFunding(f)}>
+    <Button size="sm" variant="secondary" type="button" onClick={() => void cancelFunding(f)}>
       إلغاء التمويل
     </Button>
   )}
@@ -526,7 +526,7 @@ export default function PettyCashPage() {
                   التاريخ
                   <DateInput value={expenseDate} onChange={setExpenseDate} required />
                 </label>
-                <Button plain type="submit" disabled={saving}>
+                <Button type="submit" disabled={saving}>
                   ترحيل المصروف
                 </Button>
               </form>
@@ -548,7 +548,7 @@ export default function PettyCashPage() {
                     ))}
                   </select>
                 </label>
-                <Button plain type="submit" disabled={saving}>
+                <Button type="submit" disabled={saving}>
                   تسوية (إعادة تعبئة)
                 </Button>
               </form>
@@ -559,7 +559,7 @@ export default function PettyCashPage() {
                   <input type="number" min="0" step="0.01" value={countedAmount}
                     onChange={(e) => setCountedAmount(e.target.value)} required />
                 </label>
-                <Button plain type="submit" disabled={saving}>
+                <Button type="submit" disabled={saving}>
                   جرد
                 </Button>
               </form>
@@ -583,7 +583,7 @@ export default function PettyCashPage() {
                   <input type="number" min="0" step="0.01" value={handoverCounted}
                     onChange={(e) => setHandoverCounted(e.target.value)} required />
                 </label>
-                <Button plain type="submit" disabled={saving}>
+                <Button type="submit" disabled={saving}>
                   تسليم الصندوق
                 </Button>
               </form>
@@ -631,8 +631,8 @@ export default function PettyCashPage() {
                       render: (ex: (typeof selected.expenses)[number]) =>
                         ex.status === "POSTED" ? (
                           <Button
-                            plain
-                            className="btn-small btn-danger"
+                            size="sm"
+                            variant="outline-danger"
                             type="button"
                             onClick={() => reverseExpense(ex.id)}
                           >
@@ -678,8 +678,8 @@ export default function PettyCashPage() {
                       render: (s: (typeof selected.settlements)[number]) =>
                         s.status === "POSTED" ? (
                           <Button
-                            plain
-                            className="btn-small btn-danger"
+                            size="sm"
+                            variant="outline-danger"
                             type="button"
                             onClick={() => reverseSettlement(s.id)}
                           >

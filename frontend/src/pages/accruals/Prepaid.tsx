@@ -330,7 +330,7 @@ export default function PrepaidPage() {
               <DateInput value={recordDate} onChange={setRecordDate} required />
             </label>
             <div className="form-actions">
-              <Button plain type="submit" disabled={saving}>
+              <Button type="submit" disabled={saving}>
                 {saving ? "جارٍ التسجيل…" : "تسجيل المصروف المقدم"}
               </Button>
               <Link className="btn btn-outline-secondary" to="/prepaid">رجوع للقائمة</Link>
@@ -354,7 +354,7 @@ export default function PrepaidPage() {
               <input type="number" min="1" max="12" value={runMonth}
                 onChange={(e) => setRunMonth(Number(e.target.value))} />
             </label>
-            <Button plain type="button" onClick={runAmortizationMonth} disabled={running}>
+            <Button type="button" onClick={runAmortizationMonth} disabled={running}>
               {running ? "جارٍ التشغيل…" : `تشغيل استهلاك ${monthName(runYear, runMonth)}`}
             </Button>
           </div>
@@ -509,9 +509,9 @@ export default function PrepaidPage() {
                     <td>{row.amortized ? "مُستهلك" : "لم يُستهلك"}</td>
                     <td>
                       {canReverse && posted && (
-                        <button type="button" className="btn-small btn-danger" onClick={() => reverseAmortization(posted.id)}>
+                        <Button type="button" size="sm" variant="outline-danger" onClick={() => reverseAmortization(posted.id)}>
                           عكس القسط
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>

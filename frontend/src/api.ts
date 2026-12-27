@@ -2565,6 +2565,28 @@ export interface BalanceSheetSection {
   lines: BalanceSheetLine[];
 }
 
+/** لقطة بتاريخ: الميزانية والميزان والأعمار والمخزون والنقدية معًا. */
+export interface AsOfSnapshot {
+  as_of: string;
+  branch: number | null;
+  balance_sheet: {
+    assets: string;
+    liabilities: string;
+    equity: string;
+    net_income: string;
+    total_equity: string;
+    difference: string;
+    balanced: boolean;
+  };
+  trial_balance: { account_count: number; debit_total: string; credit_total: string; balanced: boolean };
+  receivables: { total: string; advances: string; net_total: string; overdue: string; buckets: Record<string, string> };
+  payables: { total: string; advances: string; net_total: string; overdue: string; buckets: Record<string, string> };
+  inventory: { row_count: number; value: string };
+  cash: string;
+  read_only: boolean;
+  generated_at: string;
+}
+
 export interface BalanceSheet {
   assets: number;
   liabilities: number;

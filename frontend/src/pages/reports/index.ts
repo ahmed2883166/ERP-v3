@@ -32,6 +32,12 @@ export { SubcontractorStatementPage } from "./SubcontractorStatement";
 export { ServiceContractProfitabilityPage } from "./ServiceContractProfitability";
 export { OwnerProfitabilityPage } from "./OwnerProfitability";
 
+// الأعمار الموحدة وإهلاك الفترة وأعمار العهد والنثريات وربحية النشاط.
+export { UnifiedAgingPage } from "./UnifiedAging";
+export { PeriodDepreciationPage } from "./PeriodDepreciation";
+export { CustodyPettyCashAgingPage } from "./CustodyPettyCashAging";
+export { ActivityProfitabilityPage } from "./ActivityProfitability";
+
 // ربحية كل فاتورة بيع: صافي الفاتورة ناقص تكلفة بنودها.
 export { SalesByInvoicePage } from "./SalesByInvoice";
 

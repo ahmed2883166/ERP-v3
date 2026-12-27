@@ -67,6 +67,30 @@ MODULE_META = {
             "icon": "warehouse",
         },
         {
+            "key": "unified-aging",
+            "label_ar": "أعمار موحدة (عملاء وموردون)",
+            "path": "/reports/unified-aging",
+            "icon": "clock",
+        },
+        {
+            "key": "period-depreciation",
+            "label_ar": "إهلاك الفترة ومطابقة 1400/1410",
+            "path": "/reports/period-depreciation",
+            "icon": "chart",
+        },
+        {
+            "key": "custody-petty-cash-aging",
+            "label_ar": "أعمار العهد والنثريات",
+            "path": "/reports/custody-petty-cash-aging",
+            "icon": "clock",
+        },
+        {
+            "key": "activity-profitability",
+            "label_ar": "ربحية النشاط الموحدة",
+            "path": "/reports/activity-profitability",
+            "icon": "chart",
+        },
+        {
             "key": "sales-by-invoice",
             "label_ar": "ربحية الفواتير",
             "path": "/reports/sales-by-invoice",

@@ -103,6 +103,16 @@ const PeriodComparisonPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.PeriodComparisonPage })),
 );
 
+const UnifiedAgingPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.UnifiedAgingPage })));
+const PeriodDepreciationPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.PeriodDepreciationPage })),
+);
+const CustodyPettyCashAgingPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.CustodyPettyCashAgingPage })),
+);
+const ActivityProfitabilityPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.ActivityProfitabilityPage })),
+);
 const SalesByInvoicePage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.SalesByInvoicePage })),
 );
@@ -158,6 +168,9 @@ const ServiceContractsPage = lazy(() => import("./pages/services").then((m) => (
 const MenuItemsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.MenuItemsPage })));
 const RestaurantOrdersPage = lazy(() =>
   import("./pages/restaurant/RestaurantOrders").then((m) => ({ default: m.RestaurantOrdersPage })),
+);
+const RestaurantActivityPage = lazy(() =>
+  import("./pages/restaurant/RestaurantActivity").then((m) => ({ default: m.RestaurantActivityPage })),
 );
 const RestaurantOrderNewPage = lazy(() =>
   import("./pages/restaurant/RestaurantOrders").then((m) => ({ default: m.RestaurantOrderNewPage })),
@@ -1291,6 +1304,10 @@ export default function App() {
                   <Route path="/reports/top-suppliers" element={<TopSuppliersPage />} />
                   <Route path="/reports/stock-ledger" element={<StockLedgerPage />} />
                   <Route path="/reports/sales-by-invoice" element={<SalesByInvoicePage />} />
+                  <Route path="/reports/unified-aging" element={<UnifiedAgingPage />} />
+                  <Route path="/reports/period-depreciation" element={<PeriodDepreciationPage />} />
+                  <Route path="/reports/custody-petty-cash-aging" element={<CustodyPettyCashAgingPage />} />
+                  <Route path="/reports/activity-profitability" element={<ActivityProfitabilityPage />} />
                   <Route path="/reports/dead-stock" element={<DeadStockPage />} />
                   <Route path="/reports/inventory-turnover" element={<InventoryTurnoverPage />} />
                   <Route path="/reports/patient-statement" element={<PatientStatementPage />} />
@@ -1539,6 +1556,7 @@ export default function App() {
                   <Route path="/restaurant/orders" element={<RestaurantOrdersPage />} />
                   <Route path="/restaurant/orders/new" element={<RestaurantOrderNewPage />} />
                   <Route path="/restaurant/orders/:id" element={<RestaurantOrderDetailPage />} />
+                  <Route path="/restaurant/reports/activity" element={<RestaurantActivityPage />} />
                   <Route path="/permissions/roles" element={<RequirePerm perm="permissions:manage"><RolesPage /></RequirePerm>} />
                   <Route path="/permissions/roles/new" element={<RequirePerm perm="permissions:manage"><RolesPage /></RequirePerm>} />
                   <Route path="/permissions/roles/:id/edit" element={<RequirePerm perm="permissions:manage"><RolesPage /></RequirePerm>} />

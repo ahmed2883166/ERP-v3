@@ -86,15 +86,15 @@ export function SalesByInvoicePage() {
 
   const footer = [
     "الإجمالي",
-    "",
-    "",
+    null,
+    null,
     fmtMoney(report?.total_net_sales ?? "0"),
-    "",
+    null,
     ...(withCost
       ? [
           report?.total_cogs == null ? "—" : fmtMoney(report.total_cogs),
           report?.total_gross_profit == null ? "—" : fmtMoney(report.total_gross_profit),
-          "",
+          null,
         ]
       : []),
   ];

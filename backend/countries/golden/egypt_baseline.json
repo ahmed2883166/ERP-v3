@@ -314,6 +314,12 @@
       "statement_class": "REVENUE"
     },
     {
+      "code": "4315",
+      "name_ar": "إيرادات باقات منتهية",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
       "code": "2150",
       "name_ar": "مخصص مطالبات التأمين المشكوك في تحصيلها",
       "kind": "liability",

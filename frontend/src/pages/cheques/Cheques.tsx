@@ -184,13 +184,13 @@ export default function ChequesPage() {
       if (!clearing) return [];
       if (clearing.kind === "RECEIVED" && clearing.customer) {
         const list = await apiGet<SalesInvoice[]>(
-          `/retail/invoices/?company=${companyId}&customer=${clearing.customer}&status=POSTED`,
+          `/retail/invoices/?company=${companyId}&customer=${clearing.customer}&status=POSTED&for_allocation=1`,
         );
         return list.filter((i) => Number(i.remaining_amount ?? 0) > 0);
       }
       if (clearing.kind === "ISSUED" && clearing.supplier) {
         const list = await apiGet<PurchaseInvoice[]>(
-          `/purchasing/invoices/?company=${companyId}&supplier=${clearing.supplier}&status=POSTED`,
+          `/purchasing/invoices/?company=${companyId}&supplier=${clearing.supplier}&status=POSTED&for_allocation=1`,
         );
         return list.filter((i) => Number(i.remaining_amount ?? 0) > 0);
       }
@@ -205,14 +205,14 @@ export default function ChequesPage() {
       if (!partnerId) return [];
       if (kind === "RECEIVED") {
         const list = await apiGet<SalesInvoice[]>(
-          `/retail/invoices/?company=${companyId}&customer=${partnerId}&status=POSTED`,
+          `/retail/invoices/?company=${companyId}&customer=${partnerId}&status=POSTED&for_allocation=1`,
         );
-        return list.filter((i) => Number(i.remaining_amount ?? 0) > 0);
+        return list;
       }
       const list = await apiGet<PurchaseInvoice[]>(
-        `/purchasing/invoices/?company=${companyId}&supplier=${partnerId}&status=POSTED`,
+        `/purchasing/invoices/?company=${companyId}&supplier=${partnerId}&status=POSTED&for_allocation=1`,
       );
-      return list.filter((i) => Number(i.remaining_amount ?? 0) > 0);
+      return list;
     },
     [partnerId, kind, companyId],
   );
@@ -977,6 +977,7 @@ today={today}
                                 <input
                                   type="checkbox"
                                   checked={value > 0}
+                                  disabled={remaining <= 0}
                                   onChange={(e) =>
                                     setPlan((prev) => ({
                                       ...prev,

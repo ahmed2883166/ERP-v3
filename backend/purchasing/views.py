@@ -198,6 +198,19 @@ class PurchaseInvoiceViewSet(
         supplier = self.request.query_params.get("supplier")
         if supplier:
             qs = qs.filter(supplier_id=supplier)
+        # ?for_allocation=1: فواتير قابلة للتخصيص فقط — غير المسددة والمسددة
+        # جزئيًا (المتبقي > ٠). الفلتر في الخادم لا في الواجهة: المسددة
+        # بالكامل والمرتجعة والمعكوسة لا تُعرض أصلًا عند الدفع.
+        if self.request.query_params.get("for_allocation") in ("1", "true"):
+            from .services import purchase_invoice_payment_map
+
+            invoices = list(qs)
+            payments = purchase_invoice_payment_map(self.get_company(), invoices)
+            qs = qs.filter(
+                pk__in=[
+                    invoice.pk for invoice in invoices if payments.get(invoice.pk, {}).get("remaining_amount", 0) > 0
+                ]
+            )
         qs = filter_overdue_unpaid(
             qs,
             self.request,

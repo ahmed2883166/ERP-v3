@@ -272,8 +272,7 @@ describe("Purchase invoice action column", () => {
     render(<MemoryRouter initialEntries={["/purchasing/invoices"]}><PurchaseInvoicesPage /></MemoryRouter>);
     expect(await screen.findByRole("button", { name: "تفاصيل" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "ترحيل" })).not.toBeInTheDocument();
-    // حذف المسودة إجراء ثانوي: داخل قائمة «…» وليس ظاهرًا على الصف.
-    fireEvent.click(screen.getAllByTitle("إجراءات أخرى")[0]);
-    expect(await screen.findByRole("button", { name: "حذف المسودة" })).toBeVisible();
+    // «حذف المسودة» ظاهر على الصف (آخر الإجراءات الأساسية)، ومش مكرر جوه «…».
+    expect(screen.getByRole("button", { name: "حذف المسودة" })).toBeVisible();
   });
 });

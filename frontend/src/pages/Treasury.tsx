@@ -1152,28 +1152,26 @@ export default function TreasuryPage() {
                   return (
                     <RowActions
                       primary={
-                        canDeleteRow ? (
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            type="button"
-                            onClick={() => deleteDraft(`/treasury/transfers/${t.id}/`, refreshTransfers)}
-                          >
-                            حذف المسودة
-                          </Button>
-                        ) : canReverseRow ? (
-                          <Button variant="danger" size="sm" type="button" onClick={() => reverseTransfer(t.id)}>
-                            عكس
-                          </Button>
-                        ) : null
+                        <>
+                          {/* العكس أولًا، والحذف آخرًا بلون تحذيري — مفيش إجراء في مكانين. */}
+                          {canReverseRow && (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => reverseTransfer(t.id)}>
+                              عكس
+                            </Button>
+                          )}
+                          {canDeleteRow && (
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              onClick={() => deleteDraft(`/treasury/transfers/${t.id}/`, refreshTransfers)}
+                            >
+                              حذف المسودة
+                            </Button>
+                          )}
+                        </>
                       }
-                    >
-                      {canDeleteRow && canReverseRow && (
-                        <Button variant="danger" size="sm" type="button" onClick={() => reverseTransfer(t.id)}>
-                          عكس
-                        </Button>
-                      )}
-                    </RowActions>
+                    />
                   );
                 },
               },
@@ -1367,41 +1365,43 @@ export default function TreasuryPage() {
                   return (
                     <RowActions
                       primary={
-                        canPostRow ? (
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            type="button"
-                            disabled={fxBusyId === d.id}
-                            onClick={() => postFxDoc(d.id)}
-                          >
-                            ترحيل
-                          </Button>
-                        ) : canReverseRow ? (
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            type="button"
-                            disabled={fxBusyId === d.id}
-                            onClick={() => reverseFxDoc(d.id)}
-                          >
-                            عكس
-                          </Button>
-                        ) : null
+                        <>
+                          {canPostRow && (
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              type="button"
+                              disabled={fxBusyId === d.id}
+                              onClick={() => postFxDoc(d.id)}
+                            >
+                              ترحيل
+                            </Button>
+                          )}
+                          {canReverseRow && (
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              disabled={fxBusyId === d.id}
+                              onClick={() => reverseFxDoc(d.id)}
+                            >
+                              عكس
+                            </Button>
+                          )}
+                          {canDeleteRow && (
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              disabled={fxBusyId === d.id}
+                              onClick={() => deleteDraft(`/treasury/fx-transactions/${d.id}/`, refreshFx)}
+                            >
+                              حذف المسودة
+                            </Button>
+                          )}
+                        </>
                       }
-                    >
-                      {canDeleteRow && (
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          type="button"
-                          disabled={fxBusyId === d.id}
-                          onClick={() => deleteDraft(`/treasury/fx-transactions/${d.id}/`, refreshFx)}
-                        >
-                          حذف المسودة
-                        </Button>
-                      )}
-                    </RowActions>
+                    />
                   );
                 },
               },

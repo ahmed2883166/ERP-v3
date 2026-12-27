@@ -635,6 +635,14 @@ def stock_values_for_rows(*, company, stocks, own_scope_ids=None) -> dict:
     for stock in stocks:
         product = stock.product
         method = product.cost_method or default_method
+        # بند ٣ (٢٦ ديسمبر): القيمة الدفترية المرصودة على الصف هي ما رُحِّل
+        # فعلًا على 1200، وهي ما يقرأه كارت الصنف. تقييم التقرير بالكمية ×
+        # متوسط مقرَّب كان يترك فرق قرش/قرشين يتراكم ولا يتصفّر، فيقول
+        # التقرير رقمًا والدفتر رقمًا آخر. صف بلا قيمة مرحّلة (مخزون قديم
+        # لم يُقيَّم) يبقى على حسابه المعتاد أدناه.
+        if stock.book_value and stock.book_value > 0:
+            values[stock.pk] = stock.book_value.quantize(CENT, rounding=ROUND_HALF_UP)
+            continue
         if stock.pk in own_scope_ids:
             own_key = (stock.branch_id, stock.warehouse_id, stock.product_id)
             own_scope = scope_qty.get(own_key, Decimal("0"))

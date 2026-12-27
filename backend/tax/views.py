@@ -584,6 +584,10 @@ class WhtSettlementViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewse
     """
 
     settings_action = "تسوية خصم المنبع"
+    # المستند لقطة فترة صادرة لا تُعاد حسابها: لا تحديث بعد الإنشاء. كان
+    # PUT/PATCH يُوجَّه إلى تحديث عام غير مسجَّل في permission_map فيرد 403
+    # «ليس لديك صلاحية» لأي مدير؛ الصواب 405 «الطريقة غير مدعومة».
+    http_method_names = ["get", "post", "delete", "head", "options"]
     serializer_class = WhtSettlementSerializer
     queryset = (
         WhtSettlement.objects.select_related("company")
@@ -594,6 +598,10 @@ class WhtSettlementViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewse
         "list": READ,
         "retrieve": READ,
         "create": MANAGE,
+        # المساران يُوجَّهان إلى تحديث عام لا وجود له في المستند؛ يُسجَّلان
+        # هنا كي يصل حائز الصلاحية إلى 405 الصريحة بدل 403 المضللة.
+        "update": MANAGE,
+        "partial_update": MANAGE,
         "pay": MANAGE,
         "cancel_payment": MANAGE,
         "destroy": MANAGE,

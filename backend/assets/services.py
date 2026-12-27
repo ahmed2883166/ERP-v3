@@ -149,7 +149,7 @@ def _per_unit_rate(cost, salvage, total_units) -> Decimal:
     """قسط وحدة الإنتاج الواحدة = (التكلفة − التخريدية) / إجمالي الوحدات."""
     total_units = Decimal(str(total_units))
     if total_units <= 0:
-        raise ValueError("طريقة وحدات الإنتاج تحتاج إجمالي وحدات متوقعة أكبر من صفر.")
+        raise ValueError("طريقة الإهلاك «وحدات الإنتاج» تحتاج إجمالي وحدات متوقعة أكبر من صفر.")
     return (Decimal(str(cost)) - Decimal(str(salvage))) / total_units
 
 
@@ -1223,7 +1223,7 @@ def _depreciation_charge(asset: Asset, component, interval_start, interval_end) 
         # وحدات متبقية صفر بلا تغيير قادم يعيدها: لا أساس للحساب.
         # (إن نفدت الوحدات فعلًا فالسقف بالتخريدية يوقف الإهلاك.)
         if _unit_total_units(asset, component) <= 0:
-            raise ValueError("طريقة وحدات الإنتاج تحتاج إجمالي وحدات متوقعة أكبر من صفر.")
+            raise ValueError("طريقة الإهلاك «وحدات الإنتاج» تحتاج إجمالي وحدات متوقعة أكبر من صفر.")
     events = _adjustment_events(asset, component)
     cost_at_start, _salv, _acc, book_value = _historical_unit_value(
         asset, component, interval_start - timedelta(days=1)

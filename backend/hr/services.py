@@ -984,22 +984,14 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
     # HR-11: كل ما تحتاجه الحلقة يُقرأ مسبقًا على مستوى الدورة كلها —
     # استعلام واحد لكل نوع بدل استعلام لكل موظف (N+1).
     employee_ids = [employee.pk for employee in employees]
-    assignments_by_employee = {}
-    for assignment in (
-        EmployeeComponent.objects.filter(
-            employee_id__in=employee_ids,
-            is_active=True,
-            component__is_active=True,
-            effective_from__lte=cycle.period_end,
-        )
-        .filter(_models_q_end(cycle.period_start))
-        .select_related("component")
-        # LM-002: الترتيب صريح — الـMeta ترتّب بتاريخ السريان وحده، وبندان
-        # بنفس التاريخ كان ترتيبهما يتبع خطة الاستعلام. ترتيب السطور يحدد
-        # أي بند «أساسه الإجمالي» يرى ما قبله، فكان الرقم يتغيّر بين تشغيلين.
-        .order_by("component__code", "component_id", "id")
-    ):
-        assignments_by_employee.setdefault(assignment.employee_id, []).append(assignment)
+    assignments_by_employee = _cycle_assignments(cycle, employee_ids)
+    # موظف مؤمَّن عليه **بلا أي صف إسناد** لبند تأمينات نظامي: يُسند الآن
+    # بدل إيقاف الدورة برسالة لا يملك المستخدم طريقًا لتنفيذها (شركة أُنشئت
+    # قبل زرع البنود النظامية، أو علامة «خاضع للتأمينات» عُلِّمت قبل وجود
+    # سينك التعليم). لا يمسّ صفًا قائمًا: الموقوف أو المنتهي قرار مستخدم
+    # ويظل الحارس يوقف الدورة عليه.
+    if _heal_missing_statutory_assignments(cycle, employees, actor=actor):
+        assignments_by_employee = _cycle_assignments(cycle, employee_ids)
     attendance_by_employee = {}
     for record in AttendanceRecord.objects.filter(
         employee_id__in=employee_ids,
@@ -9377,18 +9369,119 @@ def insurance_assignment_gaps(company, *, as_of=None, period_start=None, period_
     return gaps
 
 
+def _cycle_assignments(cycle, employee_ids):
+    """إسنادات الدورة: صفوف سارية وبندها نشط في فترة الدورة، مجمَّعة بالموظف."""
+    grouped = {}
+    for assignment in (
+        EmployeeComponent.objects.filter(
+            employee_id__in=employee_ids,
+            is_active=True,
+            component__is_active=True,
+            effective_from__lte=cycle.period_end,
+        )
+        .filter(_models_q_end(cycle.period_start))
+        .select_related("component")
+        # LM-002: الترتيب صريح — الـMeta ترتّب بتاريخ السريان وحده، وبندان
+        # بنفس التاريخ كان ترتيبهما يتبع خطة الاستعلام. ترتيب السطور يحدد
+        # أي بند «أساسه الإجمالي» يرى ما قبله، فكان الرقم يتغيّر بين تشغيلين.
+        .order_by("component__code", "component_id", "id")
+    ):
+        grouped.setdefault(assignment.employee_id, []).append(assignment)
+    return grouped
+
+
+def _heal_missing_statutory_assignments(cycle, employees, actor=None):
+    """إسناد بنود التأمينات النظامية لموظف مؤمَّن عليه **لا يملك لها صفًا أصلًا**.
+
+    الحالة اللي بيعالجها: علامة «خاضع للتأمينات» قائمة والإسناد لم يُنشأ قط
+    — شركة أُنشئت قبل زرع البنود النظامية، أو تعليم العلامة سبق سينك
+    `sync_insurance_assignments_on_flag_change`. الاحتساب كان بيقف على
+    هؤلاء برسالة تطلب إسنادًا لا يملك المستخدم طريقة لإجرائه من الشاشة
+    (البند النظامي لا يُسند يدويًا، وشاشة بنود الموظف لا تعرض ما لم يُسند).
+
+    **لا يمسّ صفًا موجودًا** ولو كان موقوفًا أو منتهيًا: ده قرار مستخدم أو
+    فجوة فترة حقيقية، ويلزمها رسالة صريحة لا إسناد صامت. وغياب البند
+    النظامي من الشركة لا يُتجاوَز: يُترك للحارس ليقولها بالاسم.
+    """
+    wanted = [method for method, _label in _STATUTORY_INSURANCE_LABELS]
+    components = {}
+    for component in PayrollComponent.objects.filter(company=cycle.company, method__in=wanted, is_active=True).order_by(
+        "pk"
+    ):
+        components.setdefault(component.method, component)
+    if not components:
+        return []
+    created = []
+    for employee in employees:
+        if not employee.is_insured:
+            continue
+        for method, component in components.items():
+            # أي صف — نشط أو موقوف، بأي تاريخ — يعني إن الإسناد اتقرر، فلا نلمسه.
+            if EmployeeComponent.objects.filter(employee=employee, component__method=method).exists():
+                continue
+            EmployeeComponent.objects.create(
+                employee=employee,
+                component=component,
+                value=None,
+                effective_from=max(cycle.period_start, employee.hire_date),
+                is_active=True,
+            )
+            created.append((employee, component))
+    if created:
+        for employee, component in created:
+            log_action(
+                user=actor,
+                company=cycle.company,
+                action="create",
+                resource_type="employee",
+                object_id=employee.pk,
+                branch=employee.branch,
+                label=employee.full_name_ar,
+                details={
+                    "event": "statutory_components_backfilled",
+                    "component": component.code,
+                    "method": component.method,
+                    "cycle": cycle.pk,
+                },
+            )
+    return created
+
+
 def _assert_insured_statutory_assignments(employee, assignments):
     """موظف مؤمَّن عليه بلا إسناد نظامي: توقف صريح قبل أي احتساب أو ترحيل."""
     if not employee.is_insured:
         return
     present = {assignment.component.method for assignment in assignments}
-    missing = [label for method, label in _STATUTORY_INSURANCE_LABELS if method not in present]
+    missing = [(method, label) for method, label in _STATUTORY_INSURANCE_LABELS if method not in present]
     if missing:
+        # سبب الغياب يحدد التصرف: صف قائم موقوف/منتهٍ ≠ صف لم يُنشأ قط.
+        has_row = {
+            method
+            for method in (item[0] for item in missing)
+            if EmployeeComponent.objects.filter(employee=employee, component__method=method).exists()
+        }
+        stopped = [label for method, label in missing if method in has_row]
+        absent = [label for method, label in missing if method not in has_row]
+        reasons = []
+        if stopped:
+            reasons.append(
+                "الإسناد موجود لكنه موقوف أو خارج فترة الدورة: "
+                + "، ".join(stopped)
+                + " — فعّله من تاب «بنود المرتبات» في ملف الموظف بتاريخ سريان يغطي الدورة"
+            )
+        if absent:
+            reasons.append(
+                "لا يوجد إسناد أصلًا: "
+                + "، ".join(absent)
+                + " — لو البند نفسه غير معرَّف أو موقوف، عرِّفه من «تعريف البنود» ← «+ بند جديد» بحقوله: "
+                "الكود · الاسم · النوع · طريقة الحساب «تأمينات الموظف حسب القواعد» أو «تأمينات صاحب العمل حسب القواعد»، "
+                "واربطه بحساب التزام موجود عندك في دليل الحسابات (مثل 2210) — البرنامج لا يُنشئ حسابات في شجرة الشركة. "
+                "ثم احفظ كارت الموظف بعلامة «خاضع للتأمينات» ليُسند تلقائيًا"
+            )
         raise ValidationError(
-            f"الموظف {employee.full_name_ar} ({employee.code}) مؤمَّن عليه ولا يوجد له إسناد: "
-            + "، ".join(missing)
-            + " — عرّف/أسند البند النظامي الناقص (شاشة بنود المرتبات) ثم أعد الاحتساب. "
-            "لا يُحتسب مرتب ولا يُرحَّل بلا تأمينات."
+            f"الموظف {employee.full_name_ar} ({employee.code}) مؤمَّن عليه ولا يوجد له إسناد ساري: "
+            + " | ".join(reasons)
+            + ". لا يُحتسب مرتب ولا يُرحَّل بلا تأمينات."
         )
 
 

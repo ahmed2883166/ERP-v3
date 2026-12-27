@@ -71,6 +71,12 @@ export type PrintDocType =
   | "cartrade_installment_due"
   | "cartrade_trade_ins"
   | "sales_by_invoice"
+  | "unified_aging"
+  | "period_depreciation"
+  | "custody_petty_cash_aging"
+  | "activity_profitability"
+  | "restaurant_activity"
+  | "as_of_snapshot"
   | "working_capital"
   | "period_comparison"
   | "patient_statement"
@@ -127,6 +133,12 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   pre_close_board: "قبل ما تقفل السنة",
   audit_log: "سجل التدقيق",
   sales_by_invoice: "ربحية الفواتير",
+  unified_aging: "أعمار موحدة — عملاء وموردون",
+  period_depreciation: "إهلاك الفترة ومطابقة 1400/1410",
+  custody_petty_cash_aging: "أعمار العهد والنثريات",
+  activity_profitability: "ربحية النشاط الموحدة",
+  restaurant_activity: "تقرير نشاط المطعم",
+  as_of_snapshot: "لقطة بتاريخ",
   working_capital: "رأس المال العامل",
   period_comparison: "مقارنة فترة بفترة",
   income_statement: "قائمة الدخل",

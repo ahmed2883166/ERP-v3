@@ -7,6 +7,7 @@ import {
   fmtMoney,
   type ApAging,
   type ArAging,
+  type AsOfSnapshot,
   type BalanceSheet,
   type BalanceSheetLine,
   type BalanceSheetSection,
@@ -22,6 +23,7 @@ import { PrintPreview, useCompanyHeader } from "../components/PrintPreview";
 import { StatementSheet, type StatementColumn, type StatementRow } from "../components/StatementSheet";
 import { ScreenStatement } from "../components/ScreenStatement";
 import { ReportPrintHost, useReportPrint } from "../components/reportPrintHost";
+import { ReportPrint } from "../components/ReportPrint";
 import { balanceSheetRows, incomeStatementRows, statementColumns } from "../components/statementRows";
 import { monthStart, today } from "./commercial";
 import type { ReactNode } from "react";
@@ -461,6 +463,25 @@ export function BalanceSheetPage() {
         : Promise.resolve(null),
     [companyId, priorAsOf, appliedBranch],
   );
+  // لقطة بتاريخ: الميزانية والميزان والأعمار والمخزون والنقدية في ورقة واحدة
+  // من endpoint واحد (`as-of-snapshot`) — كل رقم كما هو من الخادم.
+  const [snapshot, setSnapshot] = useState<AsOfSnapshot | null>(null);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  const openSnapshot = async () => {
+    setSnapshotLoading(true);
+    setSnapshotError(null);
+    try {
+      const data = await apiGet<AsOfSnapshot>(
+        `/reports/as-of-snapshot/?company=${companyId}&as_of=${applied}${branchQuery}`,
+      );
+      setSnapshot(data);
+    } catch (err) {
+      setSnapshotError(err instanceof Error ? err.message : "تعذّر تجهيز اللقطة");
+    } finally {
+      setSnapshotLoading(false);
+    }
+  };
   const header = useCompanyHeader(true);
   const sheet = rep.data;
   const rows = sheet
@@ -530,6 +551,15 @@ export function BalanceSheetPage() {
               >
                 عرض
               </Button>
+              <Button
+                variant="outline-secondary"
+                type="button"
+                disabled={snapshotLoading}
+                onClick={() => void openSnapshot()}
+              >
+                {snapshotLoading ? "جارٍ تجهيز اللقطة…" : "لقطة بتاريخ"}
+              </Button>
+              {snapshotError && <span className="muted">{snapshotError}</span>}
             </div>
           </div>
         }
@@ -574,6 +604,69 @@ export function BalanceSheetPage() {
             }
           />
         </ReportPrintHost>
+      )}
+      {snapshot && (
+        <ReportPrint
+          docType="as_of_snapshot"
+          title="لقطة بتاريخ"
+          period={`في تاريخ ${fmtDateArLong(snapshot.as_of)}`}
+          note="كل رقم من تقريره المستقل على نفس تاريخ الفعّالية — قراءة فقط، والفرق في الميزانية معروض ولا يُسوّى."
+          sections={[
+            {
+              title: "الميزانية العمومية",
+              columns: ["البيان", "المبلغ"],
+              rows: [
+                ["إجمالي الأصول", fmtMoney(snapshot.balance_sheet.assets)],
+                ["إجمالي الخصوم", fmtMoney(snapshot.balance_sheet.liabilities)],
+                // ترتيب شاشة الميزانية نفسها: صافي ربح الفترة سطر «منها» قبل
+                // إجمالي حقوق الملكية (والأخير يشمل الأول) — فلا يُحسب مرتين.
+                ["منها: صافي ربح الفترة", fmtMoney(snapshot.balance_sheet.net_income)],
+                ["إجمالي حقوق الملكية", fmtMoney(snapshot.balance_sheet.total_equity)],
+                ["الفرق", fmtMoney(snapshot.balance_sheet.difference)],
+                ["متوازنة", snapshot.balance_sheet.balanced ? "نعم" : "لا"],
+              ],
+              numericFrom: 1,
+            },
+            {
+              title: "ميزان المراجعة",
+              columns: ["البيان", "القيمة"],
+              rows: [
+                ["عدد الحسابات", `${snapshot.trial_balance.account_count}`],
+                ["إجمالي مدين", fmtMoney(snapshot.trial_balance.debit_total)],
+                ["إجمالي دائن", fmtMoney(snapshot.trial_balance.credit_total)],
+                ["متوازن", snapshot.trial_balance.balanced ? "نعم" : "لا"],
+              ],
+              numericFrom: 1,
+            },
+            {
+              title: "أعمار الذمم",
+              columns: ["البيان", "عملاء (مدين)", "موردون (دائن)"],
+              rows: [
+                ["الإجمالي", fmtMoney(snapshot.receivables.total), fmtMoney(snapshot.payables.total)],
+                ["المقدمات / فائض السداد", fmtMoney(snapshot.receivables.advances), fmtMoney(snapshot.payables.advances)],
+                ["الصافي", fmtMoney(snapshot.receivables.net_total), fmtMoney(snapshot.payables.net_total)],
+                ["المتأخر", fmtMoney(snapshot.receivables.overdue), fmtMoney(snapshot.payables.overdue)],
+                ["غير مستحقة", fmtMoney(snapshot.receivables.buckets.current ?? "0"), fmtMoney(snapshot.payables.buckets.current ?? "0")],
+                ["من 1 إلى 30", fmtMoney(snapshot.receivables.buckets["1_30"] ?? "0"), fmtMoney(snapshot.payables.buckets["1_30"] ?? "0")],
+                ["من 31 إلى 60", fmtMoney(snapshot.receivables.buckets["31_60"] ?? "0"), fmtMoney(snapshot.payables.buckets["31_60"] ?? "0")],
+                ["من 61 إلى 90", fmtMoney(snapshot.receivables.buckets["61_90"] ?? "0"), fmtMoney(snapshot.payables.buckets["61_90"] ?? "0")],
+                ["أكثر من 90", fmtMoney(snapshot.receivables.buckets.over_90 ?? "0"), fmtMoney(snapshot.payables.buckets.over_90 ?? "0")],
+              ],
+              numericFrom: 1,
+            },
+            {
+              title: "المخزون والنقدية",
+              columns: ["البيان", "القيمة"],
+              rows: [
+                ["عدد أصناف المخزون", `${snapshot.inventory.row_count}`],
+                ["قيمة المخزون", fmtMoney(snapshot.inventory.value)],
+                ["رصيد النقدية", fmtMoney(snapshot.cash)],
+              ],
+              numericFrom: 1,
+            },
+          ]}
+          onClose={() => setSnapshot(null)}
+        />
       )}
     </>
   );

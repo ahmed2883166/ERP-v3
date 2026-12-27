@@ -465,9 +465,66 @@ class JobPositionViewSet(HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet
         super().perform_destroy(instance)
 
 
+# أسباب منع حذف الموظف: الرسالة تقول السبب وعدده، لا «لا يمكن الحذف» فقط.
+# المفاتيح أسماء الموديلات؛ ما ليس فيها يُسمّى بـ verbose_name من الموديل.
+_EMPLOYEE_DELETE_BLOCKERS = {
+    "PayrollResult": "دورة مرتبات محسوبة",
+    "EmployeeLoan": "سلفة",
+    "LoanInstallment": "قسط سلفة",
+    "LoanRepayment": "سداد سلفة",
+    "EmployeeDisciplinary": "جزاء",
+    "EmployeeBonus": "مكافأة",
+    "BonusLine": "سطر دورة مكافآت",
+    "EmployeeSalaryHistory": "تغيير راتب/علاوة",
+    "SalaryIncreaseLine": "سطر قرار زيادة",
+    "SalaryIncreaseSkip": "استبعاد من قرار زيادة",
+    "EmployeeContract": "عقد",
+    "AttendanceRecord": "سجل حضور",
+    "LeaveRequest": "طلب إجازة",
+    "EmployeeInsuranceEvent": "حدث تأميني",
+    "EndOfServiceSettlement": "تسوية نهاية خدمة",
+    "BusinessTrip": "مهمة عمل",
+    "EmployeeFamilyMember": "فرد أسرة",
+    "EmployeeBenefit": "ميزة",
+    "RecruitmentCandidate": "ملف توظيف",
+    "RecruitmentOffer": "عرض توظيف",
+    "AssetMovement": "حركة أصل",
+    "Custody": "عهدة",
+    "Employee": "سجل إعادة تعيين",
+}
+
+
+def _employee_delete_blocked_message(employee_label, exc):
+    """رسالة رفض حذف الموظف: كل مانع باسمه وعدده.
+
+    تجميع بـ `ProtectedError.protected_objects` يعني أن أي ارتباط جديد
+    في أي موديول يُحسب تلقائيًا بدل أن يُنسى من قائمة يدوية.
+    """
+    counts = {}
+    representative = {}
+    for obj in exc.protected_objects:
+        name = type(obj).__name__
+        counts[name] = counts.get(name, 0) + 1
+        representative.setdefault(name, obj)
+    reasons = []
+    for name, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+        label = _EMPLOYEE_DELETE_BLOCKERS.get(name) or str(representative[name]._meta.verbose_name)
+        reasons.append(f"{label} ({count})")
+    return (
+        f"لا يمكن حذف الموظف {employee_label}: له تعامل مسجّل — "
+        + "، ".join(reasons)
+        + ". الحذف مسموح للموظف بلا أي تعامل فقط؛ ومن عليه أثر استخدم «إنهاء الخدمة» أو الإيقاف بدل الحذف."
+    )
+
+
 class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource_type = "employee"
     audit_fields = hr_audit_fields(Employee)
+
+    def audit_label(self, instance):
+        """الاسم والكود في سجل التدقيق — مقطوعًا على حد العمود (١٢٠)."""
+        return f"{instance.full_name_ar} ({instance.code})"[:120]
+
     # L-013: عزل فرع ملف الموظف. `Employee.branch` إلزامي اليوم (NOT NULL)
     # فلا يوجد موظف بلا فرع؛ لكن القاعدة العامة `branch_scope_q` تعرض الصف
     # بلا فرع في كل الفروع، فلو صار الفرع اختياريًا يومًا ما يعود راتب
@@ -482,7 +539,7 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         "create": ("hr", "create"),
         "update": ("hr", "edit"),
         "partial_update": ("hr", "edit"),
-        "destroy": ("hr", "delete"),
+        "destroy": ("hr", "edit"),
         "change_salary": ("hr", "edit"),
         "rehire": ("hr", "create"),
         # رصيد الإجازات بالأيام بيانات موارد بشرية؛ أما مكافأة نهاية الخدمة
@@ -678,6 +735,29 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         # خطوة إضافية على المستخدم. ده مصدر تقرير دورة الحياة، وبه يتقسم
         # الشهر عند منتصفه (insurance_base_segments).
         self._record_manual_insurance_change(employee, was_insured=was_insured, was_wage=was_insurance_wage)
+
+    def destroy(self, request, *args, **kwargs):
+        """حذف الموظف — مسموح فقط لمن لا تعامل له.
+
+        صفوف بنود المرتبات (`compensation_items`) مشتقة من تعريف البنود
+        وتُسند تلقائيًا لكل موظف (قرار ٢٦/١٢)، فليست تعاملًا: تُحذف معه.
+        أي ارتباط آخر — دورة مرتبات، سلفة، جزاء، علاوة، عقد، حضور، إجازة،
+        حدث تأميني، مكافأة، تسوية نهاية خدمة، مهمة عمل، عهدة، حركة أصل… —
+        يمنع الحذف ويُسمّى في الرسالة بعدده. الموظف الذي عليه أثر يُمشى
+        بمسار «إنهاء الخدمة» أو الإيقاف، لا الحذف.
+        """
+        employee = self.get_object()
+        label = f"{employee.full_name_ar} ({employee.code})"
+        try:
+            with transaction.atomic():
+                # المشتق أولًا: بلا هذا السطر كل موظف جديد يُمنع من الحذف
+                # لأن الإسناد التلقائي ينشئ له صفوف بنود فور إنشائه.
+                employee.compensation_items.all().delete()
+                # الحذف نفسه يسجّل حدث التدقيق قبل التنفيذ (HrAuditMixin).
+                self.perform_destroy(employee)
+        except ProtectedError as exc:
+            raise DRFValidationError({"detail": _employee_delete_blocked_message(label, exc)}) from exc
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def _record_manual_insurance_change(self, employee, *, was_insured, was_wage):
         """حدث تأميني واحد لكل حفظ يغيّر الأجر أو العلامة — وصفر بلا تغيير.

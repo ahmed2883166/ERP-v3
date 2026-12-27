@@ -171,7 +171,9 @@ export default function EmployeesPage() {
   const editId = editMatch ? Number(editMatch.params.id) : null;
   const navigate = useNavigate();
   const canEdit = hasPerm("hr:edit");
-  const canDelete = hasPerm("hr:delete");
+  // حذف الموظف بلا أي تعامل يحتاج hr:edit لا hr:delete (قرار أحمد ٢٧/١٢:
+  // لا كود صلاحية جديد). الحارس الحقيقي هو منع الحذف عند وجود تعامل.
+  const canDelete = hasPerm("hr:edit");
   // الراتب والرقم القومي والحساب البنكي بيانات مرتّبات (hr:view_payroll)،
   // مفصولة عن صلاحية عرض ملف الموظف (بند 18/12 LM-003).
   const canViewPayroll = hasPerm("hr:view_payroll");
@@ -404,8 +406,14 @@ export default function EmployeesPage() {
   };
 
   const deleteEmployee = async (emp: Employee) => {
-    if (!window.confirm(`حذف الموظف ${emp.full_name_ar} (${emp.code})؟`))
-      return;
+    // الحذف نهائي: مفيش تراجع، والرسالة تقول كده صريح قبل التأكيد.
+    const confirmed = window.confirm(
+      `حذف الموظف ${emp.full_name_ar} (${emp.code})؟\n\n` +
+        "الحذف نهائي ومش بيرجع، والموظف بيختفي من كل القوائم والعدّادات والتقارير.\n" +
+        "مسموح فقط لو مفيش له أي تعامل (مرتبات · سلفة · جزاء · علاوة · تأمين · حضور · إجازة · عهد).\n" +
+        "لو عليه أي تعامل، النظام هيرفض ويقول السبب — استخدم «إنهاء الخدمة» أو الإيقاف بدل الحذف.",
+    );
+    if (!confirmed) return;
     try {
       await hrApi.employees.remove(emp.id);
       if (selected?.id === emp.id) setSelected(null);

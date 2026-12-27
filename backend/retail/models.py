@@ -2535,6 +2535,16 @@ class StockCountSession(NumberedDocumentMixin, models.Model):
         verbose_name="الفرع",
         related_name="stock_count_sessions",
     )
+    # بند ٢٣: جرد مخزن بعينه بدل جرد الفرع كله. اختياري: بلا مخزن تبقى
+    # الجلسة على مستوى الفرع (مجموع مخازنه) كما هي.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المخزن (اختياري)",
+        related_name="count_sessions",
+    )
     number = models.CharField("رقم الجلسة", max_length=32, blank=True, default="")
     count_date = models.DateField("التاريخ")
     status = models.CharField(

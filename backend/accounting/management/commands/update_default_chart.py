@@ -78,7 +78,14 @@ def build_plan(company):
     ما سينفّذه ``--apply`` بالحرف.
     """
     existing_codes = set(ChartOfAccount.objects.filter(company=company).values_list("code", flat=True))
-    accounts_to_add = [(code, name_ar) for code, name_ar, _kind in DEFAULT_CHART if code not in existing_codes]
+    # نفس مصدر ``seed_missing_chart_accounts`` بالحرف: بلد له حزمة يُبذر من
+    # حزمته لا من القالب العام. حساب في القالب وغير موجود في الحزمة كان
+    # يظهر في المعاينة «سيُضاف» ثم لا يُضاف في التنفيذ — معاينة تخالف الواقع.
+    from countries.services import chart_for_seed
+
+    accounts_to_add = [
+        (code, name_ar) for code, name_ar, _kind in chart_for_seed(company.country) if code not in existing_codes
+    ]
 
     category_codes = [code for code, _name in DEFAULT_CATEGORIES]
     existing_category_codes = set(

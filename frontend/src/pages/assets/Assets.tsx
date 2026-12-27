@@ -32,6 +32,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { AttachmentsCard } from "../../components/Attachments";
 import { TablePrintPreview } from "../../components/TablePrint";
+import { AssetsReportsTabs } from "./AssetsReportsTabs";
 import { labelOfStatus } from "../../labels";
 
 function today(): string {
@@ -1654,6 +1655,9 @@ export default function RegisterPage() {
         </>
       )}
       </div>
+      {/* تقارير الأصول (٢٧/١٢): سجل الأصول · الاستبعادات · استبدالات
+          المكونات — كانت شاشة /assets/reports منفصلة، وبقت تابّات هنا. */}
+      <AssetsReportsTabs onShowSchedule={(assetId) => setSelectedId(assetId)} />
       {showPrint && (
         <TablePrintPreview
           source={printRef}

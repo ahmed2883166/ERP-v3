@@ -12,4 +12,3 @@ export { default as MaterialLossesPage } from "./MaterialLosses";
 export { default as MaterialIssueReturnsPage } from "./MaterialIssueReturns";
 export { default as ResourceCostsPage } from "./ResourceCosts";
 export { default as ExpensesPage } from "./Expenses";
-export { default as CostReportPage } from "./CostReport";

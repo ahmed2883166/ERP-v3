@@ -38,7 +38,6 @@ const HR_PATHS: Array<[string, string]> = [
   ["/hr/bonus-runs", "دورات المكافآت"],
   ["/hr/business-trips", "مهمات العمل"],
   ["/hr/disciplinary", "الجزاءات والخصومات"],
-  ["/hr/annual-ledger", "الكشف السنوي للموظف"],
 ];
 
 const REPORT_PATHS: Array<[string, string]> = [
@@ -104,37 +103,44 @@ describe("قسم الموارد البشرية في القائمة الجانب�
     expect(rules.children ?? []).toEqual([]);
   });
 
-  it("«التأمينات والضرائب» فيها التسويات والتقريران", () => {
+  it("«التأمينات والضرائب» فيها التسويات والتعريفات (التقريران في تاب التقارير)", () => {
     expect(childPaths("hr-insurance-tax")).toEqual(
       [
         "/hr/insurance",
         "/hr/tax-settings",
         "/hr/insurance-settlements",
         "/hr/settlements",
-        "/reports/social-insurance",
-        "/reports/payroll-tax",
       ].sort(),
     );
   });
 
-  it("«احتساب المكافآت والمرتبات» فيها ثلاثة تابات: احتساب المرتبات والمكافآت والتقارير", () => {
+  // «الكشف السنوي للموظف» بقى نوع طرف في «كشف حساب» الموحّد (٢٧/١٢).
+  it("تاب «التقارير» في الموارد البشرية فيه تقاريره الثلاثة", () => {
+    const reports = childGroup("hr-reports");
+    expect(reports.label).toBe("التقارير");
+    expect(allPathsOf(reports)).toEqual(
+      ["/hr/payslips", "/reports/payroll-tax", "/reports/social-insurance"].sort(),
+    );
+  });
+
+  it("«احتساب المكافآت والمرتبات»: احتساب المرتبات والمكافآت ونهاية الخدمة", () => {
     const payroll = childGroup("hr-payroll");
     expect(payroll.label).toBe("احتساب المكافآت والمرتبات");
     expect(payroll.items).toEqual([]);
     expect(payroll.children?.map((child) => child.label)).toEqual([
       "احتساب المرتبات",
       "احتساب المكافآت",
-      "التقارير",
+      "نهاية الخدمة",
     ]);
     expect(allPathsOf(payroll)).toEqual(
-      ["/hr/payroll", "/hr/bonus-runs", "/hr/payslips", "/hr/end-of-service"].sort(),
+      ["/hr/payroll", "/hr/bonus-runs", "/hr/end-of-service"].sort(),
     );
     // «العلاوات» قاعدة حساب: في القواعد لا في تاب الاحتساب.
     expect(allPathsOf(payroll)).not.toContain("/hr/salary-increases");
   });
 
   it("«شؤون الموظفين» و«الحضور والإجازات» بعد سحب ما انتقل", () => {
-    expect(childPaths("hr-people")).toEqual(["/hr/annual-ledger", "/hr/employees"]);
+    expect(childPaths("hr-people")).toEqual(["/hr/employees"]);
     expect(childPaths("hr-attendance")).toEqual(
       ["/hr/attendance", "/hr/leave", "/integrations/fingerprint"].sort(),
     );
@@ -172,7 +178,7 @@ describe("قسم الموارد البشرية في القائمة الجانب�
 describe("فتح القائمة على الصفحة الحالية", () => {
   it("يفتح سلسلة الأقسام حتى الصفحة داخل تاب فرعي من العمق الثالث", () => {
     const groups = groupMenus(MENUS);
-    expect(openKeysForPath(groups, "/hr/payslips")).toEqual(["hr", "hr-payroll", "hr-payroll-reports"]);
+    expect(openKeysForPath(groups, "/hr/payslips")).toEqual(["hr", "hr-reports"]);
     expect(openKeysForPath(groups, "/hr/payroll-components")).toEqual(["hr", "hr-rules"]);
     expect(openKeysForPath(groups, "/hr/employees")).toEqual(["hr", "hr-people"]);
     expect(openKeysForPath(groups, "/no/such/screen")).toEqual([]);

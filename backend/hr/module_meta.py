@@ -92,6 +92,7 @@ MODULE_META = {
         {"key": "end-of-service", "label_ar": "تسويات نهاية الخدمة", "path": "/hr/end-of-service", "icon": "settle"},
         {"key": "bonus-runs", "label_ar": "احتساب المكافآت", "path": "/hr/bonus-runs", "icon": "payroll"},
         {"key": "business-trips", "label_ar": "مهمات العمل", "path": "/hr/business-trips", "icon": "truck"},
-        {"key": "annual-ledger", "label_ar": "الكشف السنوي للموظف", "path": "/hr/annual-ledger", "icon": "history"},
+        # «الكشف السنوي للموظف» بقى نوع طرف في «كشف حساب» الموحّد
+        # (/reports/statement?party=employee) — نفس الشاشة ونفس الـAPI.
     ],
 }

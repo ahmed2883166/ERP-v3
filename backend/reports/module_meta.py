@@ -16,8 +16,45 @@ MODULE_META = {
         {"key": "income-statement", "label_ar": "قائمة الدخل", "path": "/reports/income-statement", "icon": "chart"},
         {"key": "balance-sheet", "label_ar": "الميزانية العمومية", "path": "/reports/balance-sheet", "icon": "chart"},
         {"key": "trial-balance", "label_ar": "ميزان المراجعة", "path": "/accounting/trial-balance", "icon": "scale"},
-        {"key": "ar-aging", "label_ar": "أعمار الذمم المدينة", "path": "/reports/ar-aging", "icon": "clock"},
-        {"key": "ap-aging", "label_ar": "أعمار الذمم الدائنة", "path": "/reports/ap-aging", "icon": "clock"},
+        # كشف حساب واحد بنوع الطرف (٢٧/١٢): بدل ٤ شاشات (عميل/مورد ·
+        # مقاول باطن · مريض · موظف). نفس الـAPI لكل نوع، والتابات بتظهر
+        # حسب صلاحية موديول النوع.
+        # تقارير كانت بلا شاشة (٢٧/١٢): الـAPI موجود ومختبَر، والشاشة ناقصة.
+        {
+            "key": "control-account-gaps",
+            "label_ar": "فجوات الحسابات الرقابية",
+            "path": "/reports/control-account-gaps",
+            "icon": "scale",
+        },
+        {
+            "key": "reorder-suggestions",
+            "label_ar": "مقترحات إعادة الطلب",
+            "path": "/reports/reorder-suggestions",
+            "activity": "retail",
+            "module": "retail",
+            "icon": "box",
+        },
+        {
+            "key": "inventory-book-value-reconciliation",
+            "label_ar": "مطابقة قيمة المخزون بالدفتر",
+            "path": "/reports/inventory-book-value-reconciliation",
+            "activity": "retail",
+            "module": "retail",
+            "icon": "warehouse",
+        },
+        {
+            "key": "statement",
+            "label_ar": "كشف حساب",
+            "path": "/reports/statement",
+            "icon": "book",
+            # modules_any: البند كان ٤ شاشات، منها «الكشف السنوي للموظف» تحت
+            # الموارد البشرية. من غير ده مستخدم HR لوحده كان هيفقد البند بعد
+            # الدمج — فيفضل ظاهرًا لأي موديول من الأربعة.
+            "modules_any": ["hr", "partners", "contracting", "medical"],
+        },
+        # «أعمار الذمم المدينة» و«أعمار الذمم الدائنة» ما بقوش شاشتين (٢٧/١٢):
+        # نفس الأرقام بقت في «أعمار موحدة» — بينادي دالتي ar_aging/ap_aging
+        # نفسيهما ويعرض الجانبين مع سطر تسوية 1100/2000، فمافيش تكرار.
         {
             "key": "medical-receivables-aging",
             "label_ar": "أعمار ذمم المرضى والتأمين",
@@ -175,24 +212,10 @@ MODULE_META = {
         # دفتر الأستاذ العام + المساعد + المصروف التحليلي.
         {"key": "general-ledger", "label_ar": "دفتر الأستاذ العام", "path": "/reports/general-ledger", "icon": "book"},
         {
-            "key": "partner-statement",
-            "label_ar": "كشف حساب عميل/مورد",
-            "path": "/reports/partner-statement",
-            "icon": "user",
-        },
-        {
             "key": "partners-movements",
             "label_ar": "حركات العملاء والموردين",
             "path": "/reports/partners-movements",
             "icon": "book",
-        },
-        {
-            "key": "patient-statement",
-            "label_ar": "كشف حساب مريض",
-            "path": "/reports/patient-statement",
-            "activity": "medical",
-            "module": "medical",
-            "icon": "user",
         },
         {
             "key": "analytical-expenses",
@@ -223,14 +246,6 @@ MODULE_META = {
             "activity": "contracting",
             "module": "contracting",
             "icon": "chart",
-        },
-        {
-            "key": "subcontractor-statement",
-            "label_ar": "كشف حساب مقاول باطن",
-            "path": "/reports/subcontractor-statement",
-            "activity": "contracting",
-            "module": "contracting",
-            "icon": "book",
         },
         {
             "key": "service-contract-profitability",

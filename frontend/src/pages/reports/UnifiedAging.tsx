@@ -33,6 +33,8 @@ interface AgingRow {
   advances: string;
   net_total: string;
   overdue: string;
+  /** صف صفري صريح (مورد له حركة حتى التاريخ ورصيده صفر) — include_zero. */
+  zero_balance?: boolean;
 }
 
 interface Settlement {
@@ -120,7 +122,11 @@ function SideBlock({ side }: { side: AgingSide }) {
       render: (row) => (
         <>
           {row.partner_name}
-          <span className="cell-sub">متأخر: {fmtMoney(row.overdue)}</span>
+          {row.zero_balance ? (
+            <span className="cell-sub">رصيد صفر</span>
+          ) : (
+            <span className="cell-sub">متأخر: {fmtMoney(row.overdue)}</span>
+          )}
         </>
       ),
     },
@@ -180,9 +186,15 @@ export function UnifiedAgingPage() {
   const [asOf, setAsOf] = useState(today());
   const [showPrint, setShowPrint] = useState(false);
   const [applied, setApplied] = useState(today());
+  // فلتر الأرصدة الصفرية: كان في شاشة أعمار الذمم الدائنة قبل دمجها هنا
+  // (٢٧/١٢). يُطبَّق على الخادم (include_zero) لا في المتصفح.
+  const [showZero, setShowZero] = useState(false);
 
-  const query = `company=${companyId}&as_of=${applied}`;
-  const rep = useLoad<UnifiedAgingData>(() => apiGet<UnifiedAgingData>(`/reports/unified-aging/?${query}`), [companyId, applied]);
+  const query = `company=${companyId}&as_of=${applied}${showZero ? "&include_zero=1" : ""}`;
+  const rep = useLoad<UnifiedAgingData>(
+    () => apiGet<UnifiedAgingData>(`/reports/unified-aging/?${query}`),
+    [companyId, applied, showZero],
+  );
   const report = rep.data;
   const sides = report?.sides ?? [];
 
@@ -197,6 +209,15 @@ export function UnifiedAgingPage() {
           <label className="field">
             <span>في تاريخ</span>
             <DateInput value={asOf} onChange={setAsOf} />
+          </label>
+          <label className="field field-check">
+            <input
+              type="checkbox"
+              checked={showZero}
+              onChange={(event) => setShowZero(event.target.checked)}
+              aria-label="إظهار الأرصدة الصفرية"
+            />
+            <span>إظهار الأرصدة الصفرية</span>
           </label>
           <div className="form-actions">
             <Button variant="primary" type="button" onClick={() => setApplied(asOf)}>

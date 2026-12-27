@@ -950,7 +950,16 @@ class InventoryBookValueReconciliationView(_ReportView):
 
 class DashboardSummaryView(_ReportView):
     """ملخص لوحة التحكم — أعداد وإجماليات فقط من الخادم، بلا تحميل
-    قوائم كاملة في المتصفح. الفرع من الترويسة/?branch= كغيره."""
+    قوائم كاملة في المتصفح. الفرع من الترويسة/?branch= كغيره.
+
+    صلاحية منفصلة `reports:view_financials` (بند ١٦): اللوحة أرقام مالية
+    صريحة (الخزينة، الإيراد، المصروف، صافي الشهر، أعمار العملاء). كانت
+    تعمل بـ`reports:view` العام، فيقرأها «مشاهدة فقط» كاملة — و«مجمّعة»
+    ليست إخفاءً. من لا يملك الأرقام المالية لا يراها، ومن يملكها (المدير
+    المالي/المحاسب/المدير) يراها كما كانت.
+    """
+
+    permission_map = {"get": ("reports", "view_financials")}
 
     def get(self, request):
         company, err = _get_company(request)

@@ -2947,7 +2947,16 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
     def get_queryset(self):
         qs = super().get_queryset()
-        return self.apply_branch_filter(filter_by_date_range(qs, self.request, "advance_date"))
+        qs = self.apply_branch_filter(filter_by_date_range(qs, self.request, "advance_date"))
+        # ?customer=<id> يحصر المقدمات في عميل واحد. كان الباراميتر يُتجاهل
+        # (SearchFilter وحده)، فتظهر مقدمات عميل آخر لعميل لا يملك أي مقدمة
+        # — وتحذير «عنده مقدمة غير مخصصة» يقود المحاسب إلى تخصيص خاطئ.
+        customer = (self.request.query_params.get("customer") or "").strip()
+        if customer:
+            if not customer.isdigit():
+                return qs.none()
+            qs = qs.filter(customer_id=int(customer))
+        return qs
 
     def perform_create(self, serializer):
         fill_branch(serializer, self)

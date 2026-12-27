@@ -124,3 +124,42 @@ class AdvanceChequeDoubleCollectionTests(TestCase):
         row = sales_invoice_payment_map(self.company, [invoice])[invoice.pk]
         self.assertEqual(row["payment_status"], "paid")
         self.assertGreaterEqual(CustomerAdvance.objects.filter(customer=self.customer).count(), 1)
+
+    def test_advance_list_filters_by_customer(self):
+        """?customer= يحصر المقدمات في عميل واحد — لا مقدمات عميل آخر.
+
+        الباراميتر كان يُتجاهل (SearchFilter وحده)، فعميل بلا مقدمات كان
+        يرى مقدمات غيره ويُخصّصها بالخطأ.
+        """
+        other = Customer.objects.create(company=self.company, name="عميل آخر")
+        for number in ("ADV-0041", "ADV-0042"):
+            CustomerAdvance.objects.create(
+                company=self.company,
+                branch=self.branch,
+                customer=self.customer,
+                number=number,
+                advance_date=self.today,
+                amount=Decimal("8750"),
+            )
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        mine = client.get(
+            "/api/retail/customer-advances/",
+            {"company": self.company.pk, "customer": self.customer.pk},
+        )
+        self.assertEqual(mine.status_code, 200, mine.content)
+        rows = mine.json() if isinstance(mine.json(), list) else mine.json().get("results", [])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual({row["customer"] for row in rows}, {self.customer.pk})
+        # عميل بلا مقدمات: قائمة فارغة، لا مقدمات غيره.
+        theirs = client.get(
+            "/api/retail/customer-advances/",
+            {"company": self.company.pk, "customer": other.pk},
+        )
+        self.assertEqual(theirs.status_code, 200, theirs.content)
+        rows = theirs.json() if isinstance(theirs.json(), list) else theirs.json().get("results", [])
+        self.assertEqual(rows, [])
+        # بلا فلتر: الكل كما كان.
+        all_rows = client.get("/api/retail/customer-advances/", {"company": self.company.pk})
+        body = all_rows.json()
+        self.assertEqual(len(body if isinstance(body, list) else body.get("results", [])), 2)

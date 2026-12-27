@@ -730,12 +730,14 @@ def _default_allocations_for_linked_invoice(cheque, amount, branch):
     نفسها التي كان المستخدم سيكتبها يدويًا (فتُفحص وتُخزَّن بالمسار الصريح
     نفسه: فاتورة مرحّلة، نفس الطرف، نفس الفرع، المبلغ ≤ المتبقي).
 
-    تعيد None حين لا تكفي الفواتير المفتوحة لتغطية المبلغ، فيبقى السلوك
-    القديم (إيصال بلا تخصيص / سلفة).
+    تعيد **قائمة فارغة** حين لا تكفي الفواتير المفتوحة لتغطية المبلغ أو لا
+    فاتورة مربوطة، فيبقى السلوك القديم (إيصال بلا تخصيص / سلفة). كانت تعيد
+    None، ومسار الإصدار المؤجل كان يجمع على الناتج مباشرة فيرمي TypeError
+    لكل شيك صادر بلا فاتورة مربوطة — وهي الحالة الشائعة.
     """
     amount = Decimal(str(amount))
     if amount <= 0 or branch is None or cheque.related_invoice_id is None:
-        return None
+        return []
     from accounting.services import effective_linked_journal_q
 
     left = amount
@@ -785,7 +787,7 @@ def _default_allocations_for_linked_invoice(cheque, amount, branch):
             rows.append({"invoice": invoice.pk, "amount": take})
             left -= take
     if left > 0 or not rows:
-        return None
+        return []
     return rows
 
 

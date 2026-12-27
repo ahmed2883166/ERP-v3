@@ -162,8 +162,8 @@ def post_issue(cheque, *, user=None, branch=None, force=False, entry_date=None):
             from .services import _default_allocations_for_linked_invoice
 
             invoice_rows = _default_allocations_for_linked_invoice(cheque, cheque.amount, branch)
-    allocations = invoice_rows
-    invoice_total = sum((row["amount"] for row in allocations), Decimal("0"))
+    # حارس صريح: أى مسار تخصيص يرجّع None يعني «بلا تخصيص» لا خطأ.
+    allocations = invoice_rows or []
     interim = post_treasury_transaction(
         company=cheque.company,
         treasury_account=cheque.treasury_account,
@@ -178,17 +178,23 @@ def post_issue(cheque, *, user=None, branch=None, force=False, entry_date=None):
         journal_source_id=cheque.pk,
     )
     payment = None
-    if invoice_total > 0:
+    # الجزء غير الموزَّع على استحقاقات مصروف يقع على المورّد: بتخصيص إن وُجد،
+    # وبلا تخصيص (سلوك ما قبل الخطة: على مستوى المورّد) إن لم تُغطَّ الفواتير
+    # المبلغ أو لا فاتورة مربوطة. بلا هذا كان شيك بلا خطة يترك ذمة المورّد
+    # بلا خصم، فيبقى 1155 دائنًا وحده.
+    accrual_total = sum((row["amount"] for row in accrual_rows), Decimal("0"))
+    payment_amount = cheque.amount - accrual_total
+    if payment_amount > 0:
         payment = create_supplier_payment(
             company=cheque.company,
             branch=branch,
             supplier=cheque.supplier,
             treasury_account=cheque.treasury_account,
             payment_date=entry_date or cheque.issue_date,
-            amount=invoice_total,
+            amount=payment_amount,
             notes=f"شيك صادر مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
             user=user,
-            allocations=allocations,
+            allocations=allocations or None,
             # وسم قيد الدفعة بمصدر الشيك المؤجل: التسوية البنكية تستبعد زوج
             # الإصدار بمصدر قيده لا برابط حي يمسحه الارتداد/الإلغاء (جديد4).
             journal_source_type="cheque_post_dated",

@@ -35,6 +35,8 @@ interface BonusRun {
   payroll_cycle_status: string | null;
   payroll_cycle_period: string | null;
   payroll_cycle_label: string | null;
+  // الفترة المستهدفة: أي دورة مرتبات تُسحب فيها المكافأة (اختيارية، بطرفيها معًا).
+  target_period_start: string | null; target_period_end: string | null;
 }
 
 const STATUS: Record<string, string> = {
@@ -89,6 +91,10 @@ export default function BonusRunsPage() {
   const [bulkNote, setBulkNote] = useState<string | null>(null);
   const [calculation, setCalculation] = useState("fixed");
   const [value, setValue] = useState("");
+  // الفترة المستهدفة: بلا طرفيها تبقى المكافأة على السلوك القديم (أول دورة
+  // مرتبات تشمل الموظف بعد الاعتماد)، فالحقلان اختياريان.
+  const [targetStart, setTargetStart] = useState("");
+  const [targetEnd, setTargetEnd] = useState("");
   const [selectedRun, setSelectedRun] = useState<number | null>(null);
   // سطور المكافآت: الدورة تولّدها من النطاق عند الاعتماد، أو تُدخل يدويًا
   // في المسودة (سطر لكل موظف بمبلغ مختلف). الخادم يسمح بالإضافة والتعديل
@@ -133,14 +139,26 @@ export default function BonusRunsPage() {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    // نفس تحقق الخادم: الفترة بطرفيها معًا، والنهاية لا تسبق البداية.
+    if ((targetStart && !targetEnd) || (!targetStart && targetEnd)) {
+      setError("الفترة المستهدفة تُحدَّد بطرفيها معًا (بداية ونهاية).");
+      return;
+    }
+    if (targetStart && targetEnd && targetEnd < targetStart) {
+      setError("نهاية الفترة المستهدفة قبل بدايتها.");
+      return;
+    }
+    setError(null);
     void run(async () => {
       await apiPost("/hr/bonus-runs/", {
         title, component: Number(component), scope,
         department: scope === "department" ? Number(department) : null,
         employees: scope === "list" ? selected : [],
         calculation, value: Number(value),
+        target_period_start: targetStart || null,
+        target_period_end: targetEnd || null,
       });
-      setTitle(""); setValue(""); setSelected([]);
+      setTitle(""); setValue(""); setSelected([]); setTargetStart(""); setTargetEnd("");
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/hr/bonus-runs");
     });
@@ -183,6 +201,10 @@ export default function BonusRunsPage() {
                 <option value="percent_basic">نسبة من الراتب الأساسي</option>
               </select></label>
             <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => setValue(e.target.value)} required /></label>
+            <label className="field"><span>بداية الفترة المستهدفة</span>
+              <input type="date" value={targetStart} onChange={(e) => setTargetStart(e.target.value)} /></label>
+            <label className="field"><span>نهاية الفترة المستهدفة</span>
+              <input type="date" value={targetEnd} onChange={(e) => setTargetEnd(e.target.value)} /></label>
             {scope === "list" && (() => {
               const all = employees.data ?? [];
               const chosen = all.filter((emp) => selected.includes(emp.id));

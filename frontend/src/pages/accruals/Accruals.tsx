@@ -23,6 +23,7 @@ import { AccrualInstallmentsPanel } from "./AccrualInstallmentsPanel";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -302,9 +303,9 @@ export default function AccrualsPage() {
               <th>المدفوع</th>
               <th>المتبقي</th>
               <th>الحالة</th>
-              {/* عمود الإجراءات: عرض ثابت يكفي الأزرار في سطر واحد، وإلا ضغطت
-                  الأزرار بعضها أو خرجت عن حافة الجدول. */}
-              <th style={{ width: "9.5rem" }}></th>
+              {/* عمود الإجراءات بعرض أزراره فقط (1% = أضيق عرض ممكن للمحتوى)،
+                  وأعمدة البيانات هى التى تتوزع على عرض الجدول — فلا فراغ فى النص. */}
+              <th style={{ width: "1%" }}></th>
             </tr>
           </thead>
           <tbody>
@@ -322,41 +323,55 @@ export default function AccrualsPage() {
                 <td className="num">{fmtMoney(a.paid_amount)}</td>
                 <td className="num">{fmtMoney(a.remaining_balance)}</td>
                 <td>{STATUS_LABELS[a.status] ?? a.status}</td>
-                <td className="nowrap" style={{ width: "9.5rem" }}>
-                  {canPost && (a.status === "OPEN" || a.status === "PARTIALLY_PAID") && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      title="دفع"
-                      aria-label="دفع"
-                      onClick={() => setPayId(a.id)}
-                    >
-                      دفع
-                    </Button>
-                  )}{" "}
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    title="الأقساط"
-                    aria-label="الأقساط"
-                    onClick={() => setScheduleId(a.id)}
+                <td className="nowrap" style={{ width: "1%", whiteSpace: "nowrap" }}>
+                  {/* «مفيش زحمة»: الإجراءان المستخدمان يوميًا ظاهران (دفع · الأقساط)،
+                      والعكس — وهو الأقل استخدامًا والأخطر — داخل «…». */}
+                  {/* minWidth: max-content — العمود بعرض أزراره فقط، والأزرار
+                      تفضل في سطر واحد بدل ما تلتف وتطول الصف. */}
+                  <div style={{ minWidth: "max-content" }}>
+                  <RowActions
+                    compact
+                    primary={
+                      <>
+                        {canPost && (a.status === "OPEN" || a.status === "PARTIALLY_PAID") && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            title="دفع"
+                            aria-label="دفع"
+                            onClick={() => setPayId(a.id)}
+                          >
+                            دفع
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          title="الأقساط"
+                          aria-label="الأقساط"
+                          onClick={() => setScheduleId(a.id)}
+                        >
+                          ☰
+                        </Button>
+                      </>
+                    }
                   >
-                    ☰
-                  </Button>{" "}
-                  {canReverse && a.status === "OPEN" && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline-danger"
-                      title="عكس الاستحقاق"
-                      aria-label="عكس الاستحقاق"
-                      onClick={() => reverseAccrual(a.id)}
-                    >
-                      ↺
-                    </Button>
-                  )}
+                    {canReverse && a.status === "OPEN" && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline-danger"
+                        title="عكس الاستحقاق"
+                        aria-label="عكس الاستحقاق"
+                        onClick={() => reverseAccrual(a.id)}
+                      >
+                        ↺ عكس الاستحقاق
+                      </Button>
+                    )}
+                  </RowActions>
+                  </div>
                 </td>
               </tr>
             ))}

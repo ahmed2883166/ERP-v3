@@ -19,6 +19,7 @@ import { pettyCashApi, type PettyCashFund } from "./api";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -459,19 +460,29 @@ export default function PettyCashPage() {
                 header: "إجراءات",
                 render: (f) => (
                   <>
-  <Button size="sm" variant="secondary" type="button" onClick={() => setSelectedId(f.id)}>
-    التفاصيل
-  </Button>{" "}
-  {canPost && f.status === "ACTIVE" && (
-    <Button size="sm" variant="outline-danger" type="button" onClick={() => closeFund(f)}>
-      إغلاق
-    </Button>
-  )}{" "}
-  {canPost && f.status === "ACTIVE" && Boolean(f.funding_transaction) && (
-    <Button size="sm" variant="secondary" type="button" onClick={() => void cancelFunding(f)}>
-      إلغاء التمويل
-    </Button>
-  )}
+  {/* «مفيش زحمة»: التفاصيل والإغلاق ظاهران، وإلغاء التمويل (الأقل استخدامًا)
+      داخل «…». */}
+  <RowActions
+    compact
+    primary={
+      <>
+        <Button size="sm" variant="secondary" type="button" onClick={() => setSelectedId(f.id)}>
+          التفاصيل
+        </Button>
+        {canPost && f.status === "ACTIVE" && (
+          <Button size="sm" variant="outline-danger" type="button" onClick={() => closeFund(f)}>
+            إغلاق
+          </Button>
+        )}
+      </>
+    }
+  >
+    {canPost && f.status === "ACTIVE" && Boolean(f.funding_transaction) && (
+      <Button size="sm" variant="secondary" type="button" onClick={() => void cancelFunding(f)}>
+        إلغاء التمويل
+      </Button>
+    )}
+  </RowActions>
                   </>
                 ),
               },

@@ -2417,6 +2417,11 @@ export interface CustomerAdvance {
   /** الضريبة المستحقة على الدفعة يوم القبض (محسوبة في الخادم). */
   tax_amount?: string | number;
   recognized_amount: number;
+  /**
+   * المتبقي الصافي غير المستهلك — رقم العرض. `remaining_amount` إجمالي
+   * (أساس مسارات الضريبة) فيبقى فيه جزء الضريبة بعد إطفاء الجدول كاملًا.
+   */
+  net_unconsumed_amount?: string | number;
   /** المخصص على فواتير والمردود للعميل — يُستقطعان من المتبقي. */
   allocated_amount?: string | number;
   refunded_amount?: string | number;

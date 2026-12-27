@@ -526,10 +526,17 @@ class ChequeDepositSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
 
 
 class ChequeAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """تخصيص جزء من الشيك على فاتورة مفتوحة."""
+    """تخصيص جزء من الشيك على فاتورة مفتوحة أو استحقاق مصروف."""
 
-    invoice = serializers.IntegerField(min_value=1)
+    invoice = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    accrual = serializers.IntegerField(min_value=1, required=False, allow_null=True)
     amount = serializers.DecimalField(max_digits=15, decimal_places=2, min_value=Decimal("0.01"))
+
+    def validate(self, attrs):
+        # سطر واحد لمستند واحد: فاتورة أو استحقاق، لا الاثنان ولا لا شيء.
+        if bool(attrs.get("invoice")) == bool(attrs.get("accrual")):
+            raise serializers.ValidationError("كل سطر توزيع يحتاج فاتورة أو استحقاق مصروف — واحد فقط.")
+        return attrs
 
 
 class ChequeClearSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

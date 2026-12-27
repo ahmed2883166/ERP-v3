@@ -77,6 +77,22 @@ def interim_account(company):
     return get_or_create_account(company, INTERIM_ACCOUNT_CODE)
 
 
+def _allocation_split(cheque):
+    """خطة الشيك مقسومة: سطور الفواتير وسطور استحقاقات المصروف.
+
+    السطر القديم (بلا نوع مستند) فاتورة، فتبقى الخطط القائمة كما هي.
+    """
+    invoice_rows, accrual_rows = [], []
+    for row in cheque.allocations.all().order_by("id"):
+        if not row.amount:
+            continue
+        if row.accrual_id:
+            accrual_rows.append({"accrual": row.accrual, "amount": row.amount})
+        elif row.invoice_id:
+            invoice_rows.append({"invoice": row.invoice_id, "amount": row.amount, "amount_fc": row.amount_fc})
+    return invoice_rows, accrual_rows
+
+
 def _plan_allocations(cheque):
     """خطة الشيك كتخصيصات للدفعة — فقط لو غطّت المبلغ كاملًا.
 
@@ -135,11 +151,19 @@ def post_issue(cheque, *, user=None, branch=None, force=False, entry_date=None):
     # المبنى على الفاتورة المربوطة (كما فى التحصيل). بلا هذا كان السند
     # يوزّع المبلغ FIFO على أقدم فواتير المورّد، فتُسدَّد فاتورة أخرى وتبقى
     # فاتورة الشيك «غير مسددة» فى نظر المستخدم.
-    allocations = _plan_allocations(cheque)
-    if allocations is None:
-        from .services import _default_allocations_for_linked_invoice
+    invoice_rows, accrual_rows = _allocation_split(cheque)
+    planned_total = sum((row["amount"] for row in invoice_rows), Decimal("0")) + sum(
+        (row["amount"] for row in accrual_rows), Decimal("0")
+    )
+    if planned_total != cheque.amount:
+        # خطة ناقصة أو غائبة: كل المبلغ على الفواتير كما كان (توافق للخلف).
+        invoice_rows, accrual_rows = _plan_allocations(cheque), []
+        if invoice_rows is None:
+            from .services import _default_allocations_for_linked_invoice
 
-        allocations = _default_allocations_for_linked_invoice(cheque, cheque.amount, branch)
+            invoice_rows = _default_allocations_for_linked_invoice(cheque, cheque.amount, branch)
+    allocations = invoice_rows
+    invoice_total = sum((row["amount"] for row in allocations), Decimal("0"))
     interim = post_treasury_transaction(
         company=cheque.company,
         treasury_account=cheque.treasury_account,
@@ -153,22 +177,40 @@ def post_issue(cheque, *, user=None, branch=None, force=False, entry_date=None):
         journal_source_type="cheque_post_dated",
         journal_source_id=cheque.pk,
     )
-    payment = create_supplier_payment(
-        company=cheque.company,
-        branch=branch,
-        supplier=cheque.supplier,
-        treasury_account=cheque.treasury_account,
-        payment_date=entry_date or cheque.issue_date,
-        amount=cheque.amount,
-        notes=f"شيك صادر مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
-        user=user,
-        allocations=allocations,
-        # وسم قيد الدفعة بمصدر الشيك المؤجل: التسوية البنكية تستبعد زوج
-        # الإصدار بمصدر قيده لا برابط حي يمسحه الارتداد/الإلغاء (جديد4).
-        journal_source_type="cheque_post_dated",
-        journal_source_id=cheque.pk,
-    )
-    cheque.post_dated_issue_payment_id = payment.pk
+    payment = None
+    if invoice_total > 0:
+        payment = create_supplier_payment(
+            company=cheque.company,
+            branch=branch,
+            supplier=cheque.supplier,
+            treasury_account=cheque.treasury_account,
+            payment_date=entry_date or cheque.issue_date,
+            amount=invoice_total,
+            notes=f"شيك صادر مؤجل رقم {cheque.cheque_number} — {cheque.bank_name}",
+            user=user,
+            allocations=allocations,
+            # وسم قيد الدفعة بمصدر الشيك المؤجل: التسوية البنكية تستبعد زوج
+            # الإصدار بمصدر قيده لا برابط حي يمسحه الارتداد/الإلغاء (جديد4).
+            journal_source_type="cheque_post_dated",
+            journal_source_id=cheque.pk,
+        )
+    # الجزء الموزَّع على استحقاقات مصروف: دفعة استحقاق على البنك المسحوب
+    # عليه (مدين 2120 / دائن البنك). مع زوج الحركة الوسيط أعلاه يصير الصافي
+    # مدين 2120 / دائن 1155 — نفس شكل قيد الفاتورة بلا أي منطق جديد.
+    for row in accrual_rows:
+        from accruals.services import pay_accrual
+
+        accrual_payment = pay_accrual(
+            row["accrual"],
+            treasury_account=cheque.treasury_account,
+            amount=row["amount"],
+            payment_date=entry_date or cheque.issue_date,
+            created_by=user,
+            branch=branch,
+        )
+        accrual_payment.cheque = cheque
+        accrual_payment.save(update_fields=["cheque"])
+    cheque.post_dated_issue_payment_id = payment.pk if payment is not None else None
     cheque.post_dated_interim_entry = interim.journal_entry
     # جديد٤: سجل دائم بقيود زوج الإصدار — undo_issue يمسح الرابطين
     # الحيّين، فكانت التسوية البنكية تستبعدهما بالرابط وحده ويعودان
@@ -176,7 +218,9 @@ def post_issue(cheque, *, user=None, branch=None, force=False, entry_date=None):
     history = list(cheque.post_dated_issue_entry_ids or [])
     for entry_id in (
         interim.journal_entry_id,
-        payment.treasury_transaction.journal_entry_id if payment.treasury_transaction_id else None,
+        payment.treasury_transaction.journal_entry_id
+        if payment is not None and payment.treasury_transaction_id
+        else None,
     ):
         if entry_id and entry_id not in history:
             history.append(entry_id)
@@ -194,7 +238,9 @@ def post_clearance(
     يعيد حركة الخزينة (وقيدها) أو None لو الشيك ليس على المسار المؤجل.
     amount: الجزء المصروف الآن (بند ٤٩: التحصيل الجزئي يقفل الجزء وحده).
     """
-    if cheque.post_dated_issue_payment_id is None:
+    # شيك صادر كل توزيعه على استحقاقات مصروف: بلا دفعة مورّد، لكن قيد
+    # الإصدار (والوسيط 1155) قائم — فلا يُفوَّت قيد الصرف.
+    if cheque.post_dated_issue_payment_id is None and cheque.post_dated_interim_entry_id is None:
         return None
     account = interim_account(cheque.company)
     cleared_amount = Decimal(amount) if amount is not None else cheque.amount
@@ -426,10 +472,12 @@ def undo_issue(cheque, *, user=None, entry_date=None):
     البنك. الأثران معًا يمحوان قيد الإصدار، فيبقى الشيك بلا أثر محاسبي
     كأنه لم يُحرَّر — وهو الصحيح لشيك أُلغي أو ارتد قبل التحصيل.
     """
+    has_accrual_payments = cheque.accrual_payments.filter(status="POSTED").exists()
     if (
         not cheque.post_dated_issue_payment_id
         and not cheque.post_dated_interim_entry_id
         and not cheque.post_dated_receipt_entry_id
+        and not has_accrual_payments
     ):
         # بند ٣٢: الشيك الوارد المؤجل له قيد استلام وحده (بلا دفعة إصدار ولا
         # وسيط) — الحراسة القديمة كانت تُخرج منه فلا يُعكس قيده أبدًا.
@@ -444,6 +492,12 @@ def undo_issue(cheque, *, user=None, entry_date=None):
             raise ValueError("دفعة إصدار الشيك المؤجل غير موجودة — راجع سجل التدقيق.")
         if payment.status != "REVERSED":
             reversal = reverse_supplier_payment(payment, user=user, entry_date=entry_date).reversal_entry
+    # دفعات الاستحقاق المربوطة بالشيك: تُعكس بدالتها الموجودة (تُعيد المبلغ
+    # للالتزام وتردّ البنك)، فلا تبقى 2120 مدينة بعد إلغاء الشيك.
+    for accrual_payment in cheque.accrual_payments.filter(status="POSTED"):
+        from accruals.services import reverse_accrual_payment
+
+        reverse_accrual_payment(accrual_payment.pk, actor=user)
     if cheque.post_dated_interim_entry_id:
         entry = JournalEntry.objects.filter(pk=cheque.post_dated_interim_entry_id, company=cheque.company).first()
         if entry is not None and entry.status != JournalEntry.Status.REVERSED:

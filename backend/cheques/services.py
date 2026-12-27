@@ -213,8 +213,12 @@ def _allocation_rows(allocations):
     for row in allocations:
         if not isinstance(row, dict):
             raise ValueError("تخصيصات الشيك يجب أن تكون قائمة من {invoice, amount}.")
-        if _invoice_id(row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id")) is None:
-            raise ValueError("كل تخصيص يحتاج فاتورة.")
+        has_invoice = (
+            _invoice_id(row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id")) is not None
+        )
+        has_accrual = row.get("accrual") not in (None, "")
+        if not has_invoice and not has_accrual:
+            raise ValueError("كل تخصيص يحتاج فاتورة أو استحقاق مصروف.")
         rows.append(row)
     return rows
 
@@ -228,13 +232,29 @@ def _plan_rows(allocations):
     rows = _allocation_rows(allocations)
     if not rows:
         return []
-    seen = set()
+    seen_invoices = set()
+    seen_accruals = set()
     plan = []
     for row in rows:
+        raw_accrual = row.get("accrual")
+        if raw_accrual not in (None, ""):
+            # سطر استحقاق مصروف: لا فاتورة ولا مبلغ أجنبي (الاستحقاق بعملة
+            # الشركة)، والتكرار مرفوض مثل الفاتورة.
+            accrual_id = int(raw_accrual)
+            if accrual_id <= 0:
+                raise ValueError("استحقاق غير صالح في توزيع الشيك.")
+            if accrual_id in seen_accruals:
+                raise ValueError("استحقاق مكرر في توزيع الشيك.")
+            seen_accruals.add(accrual_id)
+            amount = _money(row.get("amount"), label="مبلغ التوزيع")
+            if amount <= 0:
+                raise ValueError("مبلغ التوزيع يجب أن يكون أكبر من صفر.")
+            plan.append({"invoice_id": None, "accrual_id": accrual_id, "amount": amount, "amount_fc": None})
+            continue
         invoice_id = _invoice_id(row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id"))
-        if invoice_id in seen:
+        if invoice_id in seen_invoices:
             raise ValueError("فاتورة مكررة في توزيع الشيك.")
-        seen.add(invoice_id)
+        seen_invoices.add(invoice_id)
         amount = _money(row.get("amount"), label="مبلغ التوزيع")
         if amount <= 0:
             raise ValueError("مبلغ التوزيع يجب أن يكون أكبر من صفر.")
@@ -242,6 +262,7 @@ def _plan_rows(allocations):
         plan.append(
             {
                 "invoice_id": invoice_id,
+                "accrual_id": None,
                 "amount": amount,
                 "amount_fc": _money(amount_fc, label="المبلغ الأجنبي الموزَّع") if amount_fc not in (None, "") else None,
             }
@@ -430,7 +451,13 @@ def _store_plan(cheque, plan, *, created_by=None):
         rows.append(
             ChequeAllocation(
                 cheque=cheque,
+                document_type=(
+                    ChequeAllocation.DocumentType.ACCRUAL
+                    if row.get("accrual_id")
+                    else ChequeAllocation.DocumentType.INVOICE
+                ),
                 invoice_id=row["invoice_id"],
+                accrual_id=row.get("accrual_id") or None,
                 amount=amount,
                 amount_fc=_money(amount_fc, label="المبلغ الأجنبي الموزَّع") if amount_fc not in (None, "") else None,
                 created_by=created_by,

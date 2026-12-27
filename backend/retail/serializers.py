@@ -2521,8 +2521,60 @@ class ReceiptAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
 
 class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
+    # بند ١: العميل قد يكون عنده مقدمة متاحة غير مخصصة — القبض لا يُمنع
+    # (قرار أحمد: «لا توقفني»)، لكن الرد يحمل تحذيرًا صريحًا ومقدار المقدمة
+    # حتى لا يتكرر التحصيل صامتًا: النقد يُقبض والقديم يبقى رصيدًا دائنًا.
+    available_advances = serializers.SerializerMethodField()
+    warnings = serializers.SerializerMethodField()
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
+
+    def _open_advances(self, obj):
+        """المقدمات المتاحة (غير المستهلكة) لعميل الإيصال."""
+        from .models import CustomerAdvance
+
+        if obj.customer_id is None:
+            return []
+        exhausted = (
+            CustomerAdvance.Status.ALLOCATED,
+            CustomerAdvance.Status.REFUNDED,
+            CustomerAdvance.Status.REVERSED,
+        )
+        rows = []
+        for advance in CustomerAdvance.objects.filter(company_id=obj.company_id, customer_id=obj.customer_id).exclude(
+            status__in=exhausted
+        ):
+            remaining = (
+                (advance.amount or Decimal("0"))
+                - (advance.recognized_amount or Decimal("0"))
+                - (advance.allocated_amount or Decimal("0"))
+                - (advance.refunded_amount or Decimal("0"))
+            )
+            if remaining > 0:
+                rows.append(
+                    {
+                        "id": advance.pk,
+                        "number": advance.number,
+                        "amount": str(remaining.quantize(Decimal("0.01"))),
+                        "date": str(advance.advance_date),
+                    }
+                )
+        return rows
+
+    def get_available_advances(self, obj):
+        return self._open_advances(obj)
+
+    def get_warnings(self, obj):
+        rows = self._open_advances(obj)
+        if not rows:
+            return []
+        total = sum((Decimal(row["amount"]) for row in rows), Decimal("0"))
+        numbers = "، ".join(f"{row['number']} ({row['amount']})" for row in rows)
+        return [
+            f"العميل عنده مقدمة غير مخصصة {total} — {numbers}. "
+            "خصصها على الفاتورة بدل قبض نقدي جديد، وإلا بقيت رصيدًا دائنًا."
+        ]
+
     # التخصيصات المخزَّنة على فواتير محددة (الحزمة ب) — تُقرأ هنا،
     # وتُكتب كقائمة [{invoice, amount}] عند الإنشاء.
     allocations = ReceiptAllocationSerializer(many=True, read_only=True)
@@ -2574,6 +2626,8 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "journal_number",
             "warning_ar",
             "allocations",
+            "available_advances",
+            "warnings",
             "allocations_input",
             "manual_allocations",
             "idempotency_key",

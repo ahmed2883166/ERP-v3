@@ -5,16 +5,22 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0042_owner_settlement_wht_and_insurance_savings'),
-        ('core', '0033_company_fiscal_year_start_month'),
+        ("accounting", "0042_owner_settlement_wht_and_insurance_savings"),
+        ("core", "0033_company_fiscal_year_start_month"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='company',
-            name='partner_merge_difference_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='+', to='accounting.chartofaccount', verbose_name='حساب فروق دمج الشركاء'),
+            model_name="company",
+            name="partner_merge_difference_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="+",
+                to="accounting.chartofaccount",
+                verbose_name="حساب فروق دمج الشركاء",
+            ),
         ),
     ]

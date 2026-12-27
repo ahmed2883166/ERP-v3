@@ -366,6 +366,15 @@ class Asset(models.Model):
             raise ValidationError({"category": "الفئة لا تتبع الشركة."})
         if self.salvage_value > self.original_cost:
             raise ValidationError({"salvage_value": "القيمة التخريدية لا يمكن أن تتجاوز التكلفة."})
+        # طريقة وحدات الإنتاج بلا إجمالي وحدات: القسمة على صفر في محرك
+        # الإهلاك (سعر الوحدة = القاعدة ÷ إجمالي الوحدات). المسلسل يرفضها
+        # عند الحفظ، وهذا حارس ثانٍ لكل مسار برمجي آخر (استيراد، سكربت).
+        if self.depreciation_method == self.Method.UNITS_OF_PRODUCTION and (
+            self.total_units is None or Decimal(str(self.total_units)) <= 0
+        ):
+            raise ValidationError(
+                {"total_units": "طريقة الإهلاك «وحدات الإنتاج» تحتاج إجمالي وحدات متوقعة أكبر من صفر."}
+            )
         if self.depreciation_start_date < self.acquisition_date:
             raise ValidationError({"depreciation_start_date": "بداية الإهلاك لا تسبق تاريخ الاقتناء."})
         for field in (

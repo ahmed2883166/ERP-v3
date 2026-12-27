@@ -543,7 +543,7 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             units = attrs.get("total_units", getattr(instance, "total_units", None))
             if method == Asset.Method.UNITS_OF_PRODUCTION and (units is None or Decimal(str(units)) <= 0):
                 raise serializers.ValidationError(
-                    {"total_units": "أدخل إجمالي الوحدات المتوقعة — طريقة وحدات الإنتاج تحتاج رقمًا أكبر من صفر."}
+                    {"total_units": "طريقة الإهلاك «وحدات الإنتاج» تحتاج إجمالي وحدات متوقعة أكبر من صفر."}
                 )
         return attrs
 

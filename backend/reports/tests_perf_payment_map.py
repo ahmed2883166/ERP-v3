@@ -190,7 +190,11 @@ class PaymentMapPrefetchEquivalenceTests(TestCase):
         # 2140 القائمة لكل عميل (عمود advance_2140). الاثنان مجمّعان لكل
         # الشركة مرة واحدة — لا يتبعان عدد العملاء ولا الفواتير، وهو ما
         # يحميه اختبار AgingQueryCountTests (٤٠ عميلًا بنفس العدد).
-        self.assertLessEqual(len(ctx.captured_queries), 31, len(ctx.captured_queries))
+        # 32 = 31 + استعلام واحد ثابت لتسويات الشيكات (٢٧ ديسمبر): الشيك
+        # سداد بقيد مباشر بلا إيصال، فأُدخل في خريطة حالة السداد من مصدره
+        # الواحد (`_post_dated_received_settlements`) مرة لكل الشركة، لا
+        # لكل عميل — وAgingQueryCountTests يحمي بقاءه ثابتًا.
+        self.assertLessEqual(len(ctx.captured_queries), 32, len(ctx.captured_queries))
         self.assertIn("buckets", report)
         self.assertEqual(len(report["customers"]), 3)
 

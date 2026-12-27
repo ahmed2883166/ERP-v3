@@ -2036,6 +2036,9 @@ export interface SalesInvoice {
   wht_amount_fc?: string | number;
   customer?: number | null;
   customer_name?: string;
+  /** شيك مستلَم لم يُصفَّ بعد: الحالة «مدفوعة» والنقد لم يدخل — يُعرض وسمًا. */
+  pending_cheque_amount?: string | number;
+  pending_cheques?: { number: string; due_date: string; amount: string }[];
   /** فرع الفاتورة — شاشة المرتجع تختاره تلقائيًا. */
   branch?: number | null;
   branch_name?: string;

@@ -1003,6 +1003,10 @@ class SalesInvoiceSerializer(
     excess_amount = serializers.SerializerMethodField()
     # المرتجع المرحّل على الفاتورة — سطر صريح في التفاصيل.
     returned_amount = serializers.SerializerMethodField()
+    # شيك مستلَم لم يُصفَّ بعد: الحالة تبقى «مدفوعة» (الذمة انتقلت للشيك)،
+    # وهذان الحقلان يعرضان على الشاشة أن النقد لم يدخل بعد.
+    pending_cheque_amount = serializers.SerializerMethodField()
+    pending_cheques = serializers.SerializerMethodField()
     # حالة الفاتورة الإلكترونية (اختيارية) — فارغة إن لا سجل ربط.
     einvoice_status = serializers.SerializerMethodField()
 
@@ -1068,6 +1072,8 @@ class SalesInvoiceSerializer(
             "remaining_amount",
             "excess_amount",
             "returned_amount",
+            "pending_cheque_amount",
+            "pending_cheques",
             "einvoice_status",
             "price_list",
         ]
@@ -1100,6 +1106,8 @@ class SalesInvoiceSerializer(
             "remaining_amount",
             "excess_amount",
             "returned_amount",
+            "pending_cheque_amount",
+            "pending_cheques",
         ]
 
     def get_adjustments_detail(self, obj):
@@ -1122,6 +1130,12 @@ class SalesInvoiceSerializer(
 
     def get_excess_amount(self, obj):
         return str(self._payment(obj).get("excess_amount", Decimal("0")))
+
+    def get_pending_cheque_amount(self, obj):
+        return str(self._payment(obj).get("pending_cheque_amount", Decimal("0")))
+
+    def get_pending_cheques(self, obj):
+        return self._payment(obj).get("pending_cheques", [])
 
     def get_returned_amount(self, obj):
         return str(self._payment(obj).get("returned_amount", Decimal("0")))

@@ -1121,6 +1121,11 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
                     "invoice_id": row.invoice_id,
                     "cheque_id": cheque.pk,
                     "cheque_number": cheque.cheque_number,
+                    # حالة الشيك وتاريخ استحقاقه: الشيك المستلَم غير المصفّى
+                    # سدادٌ للفاتورة لكن النقد لم يدخل بعد، فيُعرض وسمًا
+                    # صريحًا على الفاتورة (بند: الشيك تحت التحصيل).
+                    "cheque_status": cheque.status,
+                    "cheque_due_date": cheque.due_date,
                     "date": settlement_date,
                     "entry_id": entry_id,
                     "entry_status": entry.status if entry is not None else None,
@@ -1136,6 +1141,11 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
                     "invoice_id": cheque.related_invoice_id,
                     "cheque_id": cheque.pk,
                     "cheque_number": cheque.cheque_number,
+                    # حالة الشيك وتاريخ استحقاقه: الشيك المستلَم غير المصفّى
+                    # سدادٌ للفاتورة لكن النقد لم يدخل بعد، فيُعرض وسمًا
+                    # صريحًا على الفاتورة (بند: الشيك تحت التحصيل).
+                    "cheque_status": cheque.status,
+                    "cheque_due_date": cheque.due_date,
                     "date": settlement_date,
                     "entry_id": entry_id,
                     "entry_status": entry.status if entry is not None else None,
@@ -1685,6 +1695,54 @@ def _invoice_rows(queryset, company=None):
     return [_InvoiceRow(row, company) for row in queryset.values(*_INVOICE_ROW_FIELDS)]
 
 
+def _cheque_settlement_maps(company, *, as_of_date=None, branch=None, posted_for, customer_id=None):
+    """{معرّف العميل: {معرّف الفاتورة: ما سدّدته شيكاته}} و{العميل: الباقي المحصَّل}.
+
+    مصدر واحد للشيكات في خريطة حالة السداد: نفس `_post_dated_received_settlements`
+    الذي يغذي متبقي التوزيع والأعمار، فيتفق رقم الشاشة مع منطق التوزيع.
+    `posted_for(معرّف العميل)` يعيد فواتيره المرحّلة — من الذاكرة في المسار
+    المحمّل مسبقًا، فلا استعلام لكل عميل.
+    """
+    from collections import defaultdict
+
+    from cheques.models import Cheque as _Cheque
+
+    settlements = _post_dated_received_settlements(
+        company, as_of_date=as_of_date, branch=branch, customer_id=customer_id
+    )
+    stored = defaultdict(dict)
+    pool = defaultdict(Decimal)
+    # الشيكات التي لم تُصفَّ بعد: سدادٌ مسجَّل والنقد لم يدخل. تُجمع للفاتورة
+    # ليعرضها الوسم على الشاشة، فلا يقرأ المحاسب «مدفوعة» ويحسب الفلوس وصلت.
+    pending = defaultdict(lambda: defaultdict(list))
+    invoices_by_customer = {}
+    for settlement in settlements:
+        settlement_customer_id = settlement["customer_id"]
+        if settlement_customer_id not in invoices_by_customer:
+            invoices_by_customer[settlement_customer_id] = {inv.pk: inv for inv in posted_for(settlement_customer_id)}
+        invoice = invoices_by_customer[settlement_customer_id].get(settlement["invoice_id"])
+        if invoice is None:
+            pool[settlement_customer_id] += settlement["amount"]
+            continue
+        # الخطة لا تُسدد فوق مستحق الفاتورة: الزيادة نقد محصَّل يُوزَّع FIFO.
+        owed = invoice.total - (invoice.wht_amount or Decimal("0"))
+        already = stored[settlement_customer_id].get(invoice.pk, Decimal("0"))
+        take = min(settlement["amount"], max(owed - already, Decimal("0")))
+        if take > 0:
+            stored[settlement_customer_id][invoice.pk] = already + take
+            if settlement.get("cheque_status") != _Cheque.Status.CLEARED:
+                pending[settlement_customer_id][invoice.pk].append(
+                    {
+                        "number": settlement.get("cheque_number") or "",
+                        "due_date": str(settlement.get("cheque_due_date") or ""),
+                        "amount": str(take),
+                    }
+                )
+        if settlement["amount"] - take > 0:
+            pool[settlement_customer_id] += settlement["amount"] - take
+    return stored, pool, pending
+
+
 def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, customers=None):
     """بيانات خريطة السداد لكل العملاء — استعلامات مجمّعة بدل ٥ لكل عميل.
 
@@ -1846,7 +1904,18 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
     # المستدعي الذي حمّل العملاء أصلًا (تقرير الأعمار) يمرّرهم فلا يُعاد
     # استعلامهم؛ بلا تمرير يُحمَّلون هنا كما كان.
     if customers is None:
-        customers = {cust.pk: cust for cust in Customer.objects.filter(company=company, pk__in=customer_ids)}
+        # الرصيد الافتتاحي يُحتسب في المسار الكامل وحده (بلا فرع)، فطلب
+        # العملاء في تقرير مقيَّد بفرع استعلامٌ بلا مستخدم.
+        if branch is None:
+            customers = {cust.pk: cust for cust in Customer.objects.filter(company=company, pk__in=customer_ids)}
+        else:
+            customers = {}
+    _cheque_maps = _cheque_settlement_maps(
+        company,
+        as_of_date=as_of_date,
+        branch=branch,
+        posted_for=lambda cid: posted.get(cid, []),
+    )
     return {
         "posted": posted,
         "returns": returns,
@@ -1859,6 +1928,11 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
         "refund_leftover": refund_leftover,
         "pool_returns": pool_returns,
         "customers": customers,
+        # تسويات الشيكات: تُحسب مرة واحدة لكل الشركة، وإلا صار كل عميل
+        # استعلامات إضافية في تقرير الأعمار (نفس تكلفة ما أُلغيت هنا).
+        "cheque_stored": _cheque_maps[0],
+        "cheque_pool": _cheque_maps[1],
+        "cheque_pending": _cheque_maps[2],
     }
 
 
@@ -2060,6 +2134,31 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                 (sales_return_ar_amount(ret) for ret in unlinked_qs.select_related("sales_invoice", "company")),
                 Decimal("0"),
             )
+        # الشيكات سدادٌ بقيد مباشر بلا إيصال عميل: الشيك المؤجل المستلَم
+        # والشيك العادي المودَع للتحصيل. مصدرها نفسه الذي يغذي متبقي
+        # التوزيع والأعمار، فبلا إدخالها هنا تظهر الفاتورة المغطاة بشيك
+        # كامل «غير مدفوعة» بمتبقٍّ كامل بينما `invoice_remaining_for_allocation`
+        # يعدّها مسدَّدة.
+        stored = dict(stored)
+        if prefetched is not None:
+            cheque_stored = prefetched["cheque_stored"].get(customer_id, {})
+            cheque_pool = prefetched["cheque_pool"].get(customer_id, Decimal("0"))
+            cheque_pending = prefetched.get("cheque_pending", {}).get(customer_id, {})
+        else:
+            cheque_maps = _cheque_settlement_maps(
+                company,
+                as_of_date=as_of_date,
+                branch=branch,
+                posted_for=lambda _customer_id: posted,
+                customer_id=customer_id,
+            )
+            cheque_stored = cheque_maps[0].get(customer_id, {})
+            cheque_pool = cheque_maps[1].get(customer_id, Decimal("0"))
+            cheque_pending = cheque_maps[2].get(customer_id, {})
+        for cheque_invoice_id, cheque_amount in cheque_stored.items():
+            stored[cheque_invoice_id] = stored.get(cheque_invoice_id, Decimal("0")) + cheque_amount
+        # الباقي غير الموزَّع من الشيك نقدٌ محصَّل، فيُوزَّع FIFO كأي تحصيل.
+        pool += cheque_pool
         # التخصيص: الأقدم أولًا، بما لا يتجاوز المتبقي على كل فاتورة.
         allocated = {}
         for inv in posted:
@@ -2097,6 +2196,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             if inv.status == SalesInvoice.Status.REVERSED:
                 result[inv.pk] = {
                     "payment_status": PAYMENT_STATUS_REVERSED,
+                    "pending_cheque_amount": Decimal("0"),
+                    "pending_cheques": [],
                     "paid_amount": Decimal("0"),
                     "discount_amount": Decimal("0"),
                     "remaining_amount": Decimal("0"),
@@ -2119,6 +2220,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                     "remaining_amount": (inv.total or Decimal("0")) if unposted else Decimal("0"),
                     "excess_amount": Decimal("0"),
                     "returned_amount": Decimal("0"),
+                    "pending_cheque_amount": Decimal("0"),
+                    "pending_cheques": [],
                 }
             else:
                 owed, paid, excess = allocated.get(inv.pk, (inv.total, Decimal("0"), Decimal("0")))
@@ -2142,8 +2245,15 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                     )
                 else:
                     status = PAYMENT_STATUS_PARTIAL
+                # الشيك المستلَم غير المصفّى: الحالة تبقى «مدفوعة» (الذمة
+                # انتقلت للشيك)، ويُعرض وسم صريح حتى لا يُقرأ السداد نقدًا
+                # وصل. المرتد لا يظهر: قيد استلامه معكوس فلا يدخل الخريطة.
+                pending_rows = cheque_pending.get(inv.pk, [])
+                pending_total = sum((Decimal(row["amount"]) for row in pending_rows), Decimal("0"))
                 result[inv.pk] = {
                     "payment_status": status,
+                    "pending_cheque_amount": pending_total.quantize(CENT, rounding=ROUND_HALF_UP),
+                    "pending_cheques": pending_rows,
                     "paid_amount": paid.quantize(CENT, rounding=ROUND_HALF_UP),
                     "discount_amount": discount.quantize(CENT, rounding=ROUND_HALF_UP),
                     "remaining_amount": max(remaining, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),

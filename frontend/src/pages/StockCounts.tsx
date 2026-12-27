@@ -21,6 +21,7 @@ import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
+import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { DocStatusBadge } from "./procurement/status";
 
 interface CountDraft {
@@ -43,6 +44,8 @@ export default function StockCountsPage() {
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
+  // كارت القيد المفتوح من عمود «التسوية».
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useDefaultBranch();
   const [countDate, setCountDate] = useState(today());
@@ -341,6 +344,13 @@ export default function StockCountsPage() {
                       {s.adjustment_status ? (
                         <span className="muted small"> — {statusAr(s.adjustment_status)}</span>
                       ) : null}
+                      {s.adjustment_journal_entry ? (
+                        <div>
+                          <JournalInlineLink
+                            onClick={() => setJournalFor(Number(s.adjustment_journal_entry))}
+                          />
+                        </div>
+                      ) : null}
                     </>
                   ) : (
                     "—"
@@ -606,6 +616,9 @@ export default function StockCountsPage() {
         </div>
       )}
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد تسوية الجرد" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

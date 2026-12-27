@@ -24,6 +24,7 @@ import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { EmptyState } from "../../components/EmptyState";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -64,6 +65,8 @@ export default function AccrualsPage() {
   const [recordDate, setRecordDate] = useState(today());
 
   const [payId, setPayId] = useState<number | null>(null);
+  // كارت القيد المفتوح من عمود «القيد».
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [payAmount, setPayAmount] = useState("");
   const [payTreasury, setPayTreasury] = useState("");
   const [payDate, setPayDate] = useState(today());
@@ -322,7 +325,14 @@ export default function AccrualsPage() {
                 <td className="num">{fmtMoney(a.amount)}</td>
                 <td className="num">{fmtMoney(a.paid_amount)}</td>
                 <td className="num">{fmtMoney(a.remaining_balance)}</td>
-                <td>{STATUS_LABELS[a.status] ?? a.status}</td>
+                <td>
+                  {STATUS_LABELS[a.status] ?? a.status}
+                  {a.record_journal ? (
+                    <div>
+                      <JournalInlineLink onClick={() => setJournalFor(a.record_journal ?? null)} />
+                    </div>
+                  ) : null}
+                </td>
                 <td className="nowrap" style={{ width: "1%", whiteSpace: "nowrap" }}>
                   {/* «مفيش زحمة»: الإجراءان المستخدمان يوميًا ظاهران (دفع · الأقساط)،
                       والعكس — وهو الأقل استخدامًا والأخطر — داخل «…». */}
@@ -448,6 +458,9 @@ export default function AccrualsPage() {
             </div>
           )}
         </Card>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد إثبات الاستحقاق" onClose={() => setJournalFor(null)} />
       )}
         </>
       )}

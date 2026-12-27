@@ -28,6 +28,7 @@ import {
 } from "../../components/ui";
 import { monthEnd, monthStart, today } from "../commercial";
 import { ReportToolbar } from "../../components/ReportToolbar";
+import { JournalEntryCard } from "../../components/JournalEntryCard";
 import { DateInput } from "../../components/DateInput";
 import { PrintPreview } from "../../components/PrintPreview";
 import { fmtDateArLong, fmtPeriodArLong } from "../../datesAr";
@@ -146,6 +147,8 @@ export function VatReturnPage() {
   const [refreshKey, setRefreshKey] = useState(0);
 
   const [selected, setSelected] = useState<VatReturn | null>(null);
+  // كارت القيد المفتوح من «قيد التسوية» أو من قيد سداد.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [adjustment, setAdjustment] = useState("");
   const [adjustmentReason, setAdjustmentReason] = useState("");
   const [treasuryId, setTreasuryId] = useState("");
@@ -549,7 +552,15 @@ export function VatReturnPage() {
                         "—"
                       )}
                     </td>
-                    <td>{v.settlement_number ?? "—"}</td>
+                    <td>
+                      {v.settlement_entry ? (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setJournalFor(v.settlement_entry ?? null)} title="عرض قيد التسوية بسطوره">
+                          {v.settlement_number ? `قيد ${v.settlement_number}` : "عرض القيد"}
+                        </Button>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
                     <td>
                       <Button plain className="btn btn-ghost" type="button" onClick={() => openReturn(v)}>
                         فتح
@@ -627,7 +638,15 @@ export function VatReturnPage() {
                       <td>{fmtDateDMY(p.payment_date)}</td>
                       <td className="num">{fmtMoney(p.amount)}</td>
                       <td>{p.treasury_name}</td>
-                      <td>{p.entry_number ?? "—"}</td>
+                      <td>
+                        {p.entry_number ? (
+                          <Link className="btn btn-outline-secondary btn-sm" to={`/accounting/journals?search=${encodeURIComponent(p.entry_number)}`} title="فتح القيد في شاشة القيود">
+                            {p.entry_number}
+                          </Link>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
                       <td>
                         {p.cancelled_at ? (
                           <StatusBadge tone="red">ملغاة</StatusBadge>
@@ -859,6 +878,9 @@ export function VatReturnPage() {
             </tbody>
           </table>
         </PrintPreview>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد تسوية إقرار القيمة المضافة" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

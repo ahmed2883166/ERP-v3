@@ -5,6 +5,7 @@ import { useAuth } from "../auth";
 import { oneOfParam, searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
 import { DataTable, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
@@ -33,6 +34,9 @@ function PartnerSection({
   const canEdit = hasPerm("partners:edit");
   const canDelete = hasPerm("partners:edit");
   const [name, setName] = useState("");
+  // كارت قيد الرصيد الافتتاحي: القيد يُقرأ بمصدره (نوع الافتتاح + معرّف الطرف)
+  // فلا حاجة لحقل جديد فى مسلسل الطرف ولا استعلام لكل صف.
+  const [openingJournal, setOpeningJournal] = useState<number | null>(null);
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   // الرقم الضريبي مطلوب للفاتورة الإلكترونية، والعنوان يظهر في المستندات.
@@ -440,7 +444,16 @@ function PartnerSection({
                 key: "opening_balance",
                 header: "الرصيد الافتتاحي",
                 numeric: true,
-                render: (p) => fmtMoney(p.opening_balance ?? 0),
+                render: (p) => (
+                  <>
+                    {fmtMoney(p.opening_balance ?? 0)}
+                    {Number(p.opening_balance ?? 0) !== 0 ? (
+                      <div>
+                        <JournalInlineLink onClick={() => setOpeningJournal(p.id)} />
+                      </div>
+                    ) : null}
+                  </>
+                ),
               },
 
               ...(isCustomer
@@ -554,6 +567,18 @@ function PartnerSection({
             }
           />
         </>
+      )}
+      {openingJournal != null && (
+        <JournalEntryCard
+          sourceType={
+            isCustomer
+              ? ["customer_opening", "customer_opening_adjustment"]
+              : ["supplier_opening", "supplier_opening_adjustment"]
+          }
+          sourceId={openingJournal}
+          title="قيد الرصيد الافتتاحي"
+          onClose={() => setOpeningJournal(null)}
+        />
       )}
     </Card>
   );

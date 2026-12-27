@@ -44,6 +44,10 @@ class DestructiveDeleteAuditTests(TestCase):
         self.assertEqual(log.details["snapshot"]["kind"], TreasuryAccount.Kind.CASH)
 
     def test_draft_journal_delete_is_logged(self):
+        """حذف مسودة قيد يُسجَّل لقطة كاملة في التدقيق قبل اختفاء الصف.
+
+        القيد المرحّل لا يُحذف أصلًا (يُعكس)، والحذف هنا للمسودة وحدها.
+        """
         entry = JournalEntry.objects.create(
             company=self.company,
             branch=self.branch,

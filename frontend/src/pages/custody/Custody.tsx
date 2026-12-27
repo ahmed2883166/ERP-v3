@@ -27,6 +27,7 @@ import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { EmptyState } from "../../components/EmptyState";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -77,6 +78,8 @@ export default function CustodyPage() {
   const [filterAccount, setFilterAccount] = useState("");
 
   const [settleId, setSettleId] = useState<number | null>(null);
+  // كارت القيد المفتوح من عمود «القيد».
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [settleLines, setSettleLines] = useState<SettleLineDraft[]>([
     { expense_account: "", amount: "", receipt_ref: "", cost_center: "" },
   ]);
@@ -396,6 +399,11 @@ export default function CustodyPage() {
                   ) : (
                     (STATUS_LABELS[c.status] ?? c.status)
                   )}
+                  {c.expense_journal ? (
+                    <div>
+                      <JournalInlineLink onClick={() => setJournalFor(c.expense_journal ?? null)} />
+                    </div>
+                  ) : null}
                 </td>
                 <td className="nowrap">{fmtDateDMY(c.issue_date)}</td>
                 <td className="row-actions">
@@ -557,6 +565,9 @@ export default function CustodyPage() {
             </div>
           )}
         </Card>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد تسوية العهدة" onClose={() => setJournalFor(null)} />
       )}
         </>
       )}

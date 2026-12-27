@@ -3,6 +3,7 @@
 // المبالغ المخصومة لكل مورّد ولكل عميل في فترة (من الفواتير المرحّلة
 // فقط). خصم المنبع نسبة على الصافي قبل الضريبة، ويخفّض المستحق.
 import { useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -503,7 +504,19 @@ export function WithholdingPage() {
                         <td>{fmtDateDMY(p.payment_date)}</td>
                         <td className="num">{fmtMoney(p.amount)}</td>
                         <td>{p.treasury_name}</td>
-                        <td>{p.entry_number ?? "—"}</td>
+                        <td>
+                          {p.entry_number ? (
+                            <Link
+                              className="btn btn-outline-secondary btn-sm"
+                              to={`/accounting/journals?search=${encodeURIComponent(p.entry_number)}`}
+                              title="فتح القيد في شاشة القيود"
+                            >
+                              {p.entry_number}
+                            </Link>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
                         {canManage && (
                           <td className="row-actions">
                             {p.is_cancelled ? (

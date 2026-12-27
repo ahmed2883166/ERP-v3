@@ -4,6 +4,7 @@ import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf, fmtMoney } from "../
 import { useAuth } from "../../auth";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { DateInput } from "../../components/DateInput";
 import { usePermissions } from "../../permissions";
 import { fmtDateDMY, todayISO } from "../../dates";
@@ -126,6 +127,8 @@ export function ShipmentsPage() {
   const [shipperFilter, setShipperFilter] = useState("");
   const [cityFilter, setCityFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  // كارت القيد المفتوح من سطر تفاصيل الشحنة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [page, setPage] = useState(0);
 
   const options: Options = {
@@ -418,6 +421,9 @@ export function ShipmentsPage() {
                       <span className="muted">الحالة: </span>
                       {statusLabel(String(row.status ?? ""))}
                     </span>
+                    {row.journal_entry ? (
+                      <JournalInlineLink onClick={() => setJournalFor(Number(row.journal_entry))} />
+                    ) : null}
                   </div>
                 )}
               />
@@ -439,6 +445,9 @@ export function ShipmentsPage() {
             </>
           )}
         </Card>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد الشحنة" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

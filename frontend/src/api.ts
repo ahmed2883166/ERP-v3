@@ -1429,6 +1429,8 @@ export interface TreasuryTx {
   transaction_date: string;
   description?: string;
   counterpart_account?: number | null;
+  /** القيد المرحّل للحركة — يفتح كارت القيد بسطوره من جدول الحركات. */
+  journal_entry?: number | null;
 }
 
 export interface PaymentTerm {
@@ -2195,6 +2197,8 @@ export interface PurchaseReturn {
   total?: number;
   journal_number?: string | null;
   lines: PurchaseReturnLine[];
+  /** قيد المرتجع — يفتح كارت القيد بسطوره. */
+  journal_entry?: number | null;
 }
 
 export interface SupplierPayment {
@@ -2373,6 +2377,9 @@ export interface CustomerAdvanceAllocation {
   /** منشئ التخصيص واسمه المعروض (null للتخصيصات القديمة بلا فاعل). */
   created_by?: number | null;
   created_by_name?: string | null;
+  /** قيد التخصيص (مدين 2140 / دائن 1100) — مستقل عن قيد الفاتورة. */
+  journal_entry?: number | null;
+  journal_number?: string | null;
   reversed: boolean;
   notes?: string | null;
   created_at?: string;
@@ -2506,6 +2513,8 @@ export interface StockAdjustment {
   branch_name?: string;
   kind?: string;
   lines: StockAdjustmentLine[];
+  /** قيد تسوية المخزون عند الترحيل. */
+  journal_entry?: number | null;
 }
 
 export interface PosSession {
@@ -3856,6 +3865,9 @@ export interface SubcontractorPayment {
   certified_amount?: number;
   notes?: string;
   status?: string;
+  /** قيد الدفعة (بمصدره فى اليومية) — يُفتح من كارت القيد. */
+  journal_entry?: number | null;
+  journal_number?: string | null;
 }
 
 export interface BillingLine {
@@ -3892,6 +3904,8 @@ export interface ProgressBilling {
   tax_total?: number;
   applied_adjustments?: ContractingAdjustment[];
   status?: string;
+  /** قيد استحقاق المستخلص عند الاعتماد. */
+  journal_entry?: number | null;
   lines?: BillingLine[];
   collected?: number | string;
   outstanding?: number | string;
@@ -4768,6 +4782,8 @@ export interface InsuranceClaim {
   submitted_date?: string | null;
   decision_date?: string | null;
   decision_notes?: string;
+  /** قيد المطالبة (إثبات الاستحقاق أو رفضه). */
+  journal_entry?: number | null;
 }
 
 export const medicalApi = {
@@ -5096,6 +5112,8 @@ export interface Accrual {
   due_date: string;
   record_date: string;
   status: string;
+  /** قيد إثبات الاستحقاق — يفتح كارت القيد بسطوره. */
+  record_journal?: number | null;
   paid_amount: number;
   remaining_balance: number;
   payments: AccrualPayment[];
@@ -5108,6 +5126,8 @@ export interface Amortization {
   month: number;
   amount: number;
   period_date: string;
+  /** قيد إطفاء الشهر — يفتح كارت القيد بسطوره. */
+  journal_entry?: number | null;
   status: string;
 }
 
@@ -5640,6 +5660,8 @@ export interface DeliveryNote {
   notes?: string;
   lines: DeliveryNoteLine[];
   created_at?: string;
+  /** قيد إذن التسليم (إثبات البيع/تكلفة البضاعة). */
+  journal_entry?: number | null;
 }
 
 export interface StockCountLine {
@@ -5664,6 +5686,8 @@ export interface StockCountSession {
   adjustment?: number | null;
   adjustment_number?: string | null;
   adjustment_status?: string | null;
+  /** قيد تسوية الجرد الناتجة عن الجلسة (من التعديل المرتبط). */
+  adjustment_journal_entry?: number | null;
   notes?: string;
   lines?: StockCountLine[];
   created_at?: string;

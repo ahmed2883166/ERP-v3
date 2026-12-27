@@ -531,7 +531,15 @@ class SubcontractorRetentionReleaseViewSet(BranchScopedMixin, CompanyScopedMixin
 
 
 class SubcontractorPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = SubcontractorPayment.objects.select_related("contract", "branch", "treasury_account").all()
+    queryset = SubcontractorPayment.objects.select_related(
+        # قيد الدفعة هو قيد حركة الخزينة (post_treasury_transaction)،
+        # فيُقرأ من الحركة لا من مصدر مستقل — select_related حتى لا
+        # يستعلم الصف عن قيده.
+        "contract__subcontractor",
+        "branch",
+        "treasury_account",
+        "treasury_transaction__journal_entry",
+    ).all()
     serializer_class = SubcontractorPaymentSerializer
     permission_map = {
         "list": C_READ,

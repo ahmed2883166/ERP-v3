@@ -6,6 +6,7 @@ import { apiGet, companyIdOf, type Branch } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { fmtDateDMY } from "../../dates";
 import {
@@ -49,6 +50,8 @@ export default function WarehouseTransfersPage() {
   // التحويل المطلوب عكسه — نافذة تأكيد داخلية بدل window.confirm: أزرارها
   // عربية وبنفس ثيم الشاشة (الوضع الليلي)، ورسالتها متعددة السطور.
   const [reverseTarget, setReverseTarget] = useState<WarehouseTransfer | null>(null);
+  // كارت القيد المفتوح من عمود «القيد» (مصدر warehouse_transfer برقم التحويل).
+  const [journalSource, setJournalSource] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useDefaultBranch();
@@ -399,6 +402,11 @@ export default function WarehouseTransfersPage() {
                 render: (t) => (
                   <>
                     <DocStatusBadge status={t.status} label={statusAr(t.status)} />
+                    {t.status === "POSTED" ? (
+                      <div>
+                        <JournalInlineLink onClick={() => setJournalSource(t.number)} />
+                      </div>
+                    ) : null}
                     {t.reverses ? <div className="muted">عكس للتحويل {t.reverses}</div> : null}
                     {t.is_reversed ? (
                       <div className="muted">معكوس بالمستند {t.reversal_number ?? ""}</div>
@@ -510,6 +518,14 @@ export default function WarehouseTransfersPage() {
             </div>
           </div>
         </div>
+      )}
+      {journalSource && (
+        <JournalEntryCard
+          sourceType="warehouse_transfer"
+          sourceId={journalSource}
+          title="قيد التحويل المخزني"
+          onClose={() => setJournalSource(null)}
+        />
       )}
     </div>
   );

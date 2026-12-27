@@ -29,6 +29,7 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { chequesSubtitle } from "./chequesSubtitle";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { EmptyState } from "../../components/EmptyState";
 
 const CLOSED_STATUSES = new Set(["CLEARED", "BOUNCED", "CANCELLED"]);
@@ -138,6 +139,8 @@ export default function ChequesPage() {
   const [busy, setBusy] = useState(false);
   // شيك مفتوح لقائمة مرفقاته (cheques.cheque كان مسموحًا في الخادم بلا شاشة).
   const [attachFor, setAttachFor] = useState<Cheque | null>(null);
+  // كارت القيد: رقم القيد اللي المستخدم فتحه من عمود «القيد».
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [kind, setKind] = useState<"RECEIVED" | "ISSUED">("RECEIVED");
   const [number, setNumber] = useState("");
   const [bankName, setBankName] = useState("");
@@ -1406,16 +1409,23 @@ today={today}
                 render: (c) => (
                   <>
   <ChequeStatusBadge status={c.status} />
-  {c.journal_entry_number && (
-    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-      قيد {c.journal_entry_number}
+  {c.journal_entry ? (
+    <div>
+      <JournalInlineLink number={c.journal_entry_number} onClick={() => setJournalFor(c.journal_entry ?? null)} />
     </div>
-  )}
-  {c.reversal_entry_number && (
-    <div className="text-muted" style={{ fontSize: "0.75rem" }}>
-      قيد عكسي {c.reversal_entry_number}
+  ) : null}
+  {c.reversal_entry_number ? (
+    <div>
+      <Link
+        className="btn btn-link btn-sm p-0"
+        style={{ fontSize: "0.75rem", textDecoration: "none" }}
+        to={`/accounting/journals?search=${encodeURIComponent(c.reversal_entry_number)}`}
+        title="القيد العكسي في شاشة القيود"
+      >
+        عكسي {c.reversal_entry_number}
+      </Link>
     </div>
-  )}
+  ) : null}
   {c.stop_date && (
     <div className="text-muted" style={{ fontSize: "0.75rem" }}>
       إيقاف {fmtDateDMY(c.stop_date)}
@@ -1620,6 +1630,13 @@ today={today}
           />
         )}
       </Card>
+      {journalFor && (
+        <JournalEntryCard
+          entryId={journalFor}
+          title="قيد الشيك"
+          onClose={() => setJournalFor(null)}
+        />
+      )}
       {attachFor && (
         <AttachmentsCard
           model="cheques.cheque"

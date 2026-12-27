@@ -31,6 +31,7 @@ import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
+import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { ProcStatusBadge } from "./procurement/status";
 
 const STATUS_OPTIONS = [
@@ -41,6 +42,8 @@ const STATUS_OPTIONS = [
 
 export default function PurchaseReturnsPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
+  // كارت القيد المفتوح من عمود «رقم القيد».
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("purchasing:create");
@@ -350,7 +353,16 @@ export default function PurchaseReturnsPage() {
                     key: "journal",
                     header: "رقم القيد",
                     className: "col-code",
-                    render: (r) => r.journal_number ?? "—",
+                    // رقم القيد كان نصًّا لا يُفتح — صار يفتح الكارت بسطوره.
+                    render: (r) =>
+                      r.journal_entry ? (
+                        <JournalInlineLink
+                          number={r.journal_number}
+                          onClick={() => setJournalFor(Number(r.journal_entry))}
+                        />
+                      ) : (
+                        "—"
+                      ),
                   },
                   {
                     key: "actions",
@@ -393,6 +405,9 @@ export default function PurchaseReturnsPage() {
             </Button>
           </div>
         </Card>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد مرتجع الشراء" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

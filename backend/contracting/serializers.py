@@ -573,6 +573,10 @@ class SubcontractorPaymentSerializer(
     contract_number = serializers.CharField(source="contract.display_number", read_only=True)
     subcontractor_name = serializers.CharField(source="contract.subcontractor.name", read_only=True)
     certified_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    # قيد الدفعة هو قيد حركة الخزينة المرتبطة بها (post_treasury_transaction)،
+    # وليس قيدًا بمصدر منفصل — فيُقرأ من الحركة.
+    journal_entry = serializers.SerializerMethodField()
+    journal_number = serializers.SerializerMethodField()
 
     class Meta:
         model = SubcontractorPayment
@@ -592,6 +596,8 @@ class SubcontractorPaymentSerializer(
             "amount",
             "retention_held",
             "certified_amount",
+            "journal_entry",
+            "journal_number",
             "notes",
             "status",
         ]
@@ -602,6 +608,15 @@ class SubcontractorPaymentSerializer(
             "number",
             "status",
         ]
+
+    def get_journal_entry(self, obj):
+        txn = obj.treasury_transaction
+        return txn.journal_entry_id if txn is not None else None
+
+    def get_journal_number(self, obj):
+        txn = obj.treasury_transaction
+        entry = txn.journal_entry if txn is not None else None
+        return entry.number if entry is not None else None
 
     def validate(self, attrs):
         # الشهادة من عقد الدفعة نفسه — شهادة عقد آخر كانت تُسدَّد من

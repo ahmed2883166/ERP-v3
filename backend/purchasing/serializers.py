@@ -34,6 +34,9 @@ from .services import assert_rfq_in_branch, purchase_invoice_payment_for
 from retail.uom import resolve_line_unit
 from core.clock import today as clock_today
 
+# القرش: نفس وحدة تقريب القيد (retail.costing.CENT) — قيمة الإذن لازم تطابقه.
+CENT = Decimal("0.01")
+
 
 def _purchase_price_from_list(company, supplier, price_list, product, on_date, quantity=None):
     """سعر بند أمر شراء من قائمة أسعار الشراء (صريحة → قائمة
@@ -1249,6 +1252,10 @@ class GoodsReceiptNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFields
     purchase_order_number = serializers.CharField(source="purchase_order.number", read_only=True)
     warehouse_name = serializers.SerializerMethodField()
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
+    # قيمة الإذن تُحسب على الخادم مرة واحدة: مجموع (الكمية المستلمة × تكلفة
+    # الوحدة) مقرّبًا على القرش. كان المتصفح هو اللى يجمعها، فأى فرق بين
+    # تقريب السطر وتقريب الخادم يخلّى العمود يخالف القيد.
+    value = serializers.SerializerMethodField()
 
     class Meta:
         model = GoodsReceiptNote
@@ -1270,15 +1277,29 @@ class GoodsReceiptNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFields
             "status",
             "journal_entry",
             "journal_number",
+            "value",
             "notes",
             "lines",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
+        read_only_fields = ["company", "number", "status", "journal_entry", "value", "created_at"]
         extra_kwargs = {"branch": {"required": False}}
 
     def get_warehouse_name(self, obj):
         return obj.warehouse.name if obj.warehouse_id else ""
+
+    def get_value(self, obj):
+        """قيمة الإذن = مجموع قيم السطور، وكل سطر مقرَّب على القرش وحده.
+
+        نفس حساب القيد: `receive_stock` يقرّب (الكمية الأساسية × التكلفة
+        الأساسية) لكل سطر ثم يجمع، فبندان ٠٫٢٠١ × ٥٫٠٠ يعطيان ١٫٠١ + ١٫٠١
+        = ٢٫٠٢. الجمع قبل التقريب كان يعطي ٢٫٠١ ويخالف القيد بقرش.
+        """
+        total = Decimal("0")
+        for line in obj.lines.all():
+            line_value = line.base_quantity() * line.base_unit_cost()
+            total += line_value.quantize(CENT, rounding=ROUND_HALF_UP)
+        return str(total)
 
     def validate(self, attrs):
         order = attrs.get("purchase_order", getattr(self.instance, "purchase_order", None))

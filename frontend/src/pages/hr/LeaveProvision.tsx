@@ -5,6 +5,7 @@ import { Card, ErrorBox, Loading, PageHeader,
   DataTable,
 } from "../../components/ui";
 import { Button } from "../../components/Button";
+import { JournalEntryCard } from "../../components/JournalEntryCard";
 import { usePermissions } from "../../permissions";
 
 // مخصص الإجازات: الالتزام المتراكم على الشركة مقابل ما رُحّل فعليًا حتى تاريخ.
@@ -50,6 +51,8 @@ export function LeaveProvisionPage() {
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
+  // القيد المرحَّل يُفتح بسطوره من نفس الشاشة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -81,6 +84,7 @@ export function LeaveProvisionPage() {
         `/hr/employees/leave-provision/?company=${companyId}`,
         { as_of: asOf },
       );
+      setJournalFor(result.entry_id ?? null);
       setFlash(
         result.entry_id
           ? `تم ترحيل فرق المخصص حتى ${result.as_of} — قيد رقم ${result.entry_id}.`
@@ -159,6 +163,9 @@ export function LeaveProvisionPage() {
             موظف حتى لا يختلط ببقية المستحقات.
           </p>
         </Card>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد مخصص الإجازات" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

@@ -1309,44 +1309,68 @@ today={today}
     }
     primary={
       <>
-        {(c.status === "PENDING" || c.status === "DUE") && (
-          <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
-              runAction(
-                c,
-                "deposit",
-                `إيداع الشيك ${c.cheque_number} في البنك للتحصيل؟ لا يُرحَّل أي قيد في هذه الخطوة.`,
-              )
-            }
-          >
-            إيداع
-          </Button>
-        )}
+        {/* الأساسي ظاهر في الصف: تعديل · تحصيل/صرف · إلغاء (آخرها بلون تحذيري).
+            إيداع/تحصيل جزئي/إيقاف صرف/ارتداد/سحب/عكس تبقى في «…». */}
         {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION") && (
           <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => openEdit(c)}>
             تعديل
           </Button>
         )}
         {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION" || c.status === "PARTIAL") && (
-          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}
+          <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}
           >
             {c.status === "PARTIAL" ? "تحصيل الباقي" : "تحصيل/صرف"}
           </Button>
         )}
-        {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION" || c.status === "PARTIAL") &&
-          Number(c.remaining_amount ?? c.amount) > 0 && (
-            <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}>
-              تحصيل جزئي
-            </Button>
-          )}
-        {/* بند ٤٩: إيقاف الصرف للشيك الصادر وحده — تعليمة للمصرف لا إلغاء. */}
-        {c.kind === "ISSUED" && (c.status === "PENDING" || c.status === "DUE") && (
-          <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() => { setStopping(c); setStopReason(""); setStopDate(today); }}>
-            إيقاف صرف
+        {(c.status === "PENDING" || c.status === "DUE") && (
+          <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
+              runAction(
+                c,
+                "cancel",
+                `إلغاء الشيك ${c.cheque_number}؟`,
+              )
+            }
+          >
+            إلغاء
           </Button>
         )}
       </>
     }
   >
+      {(c.status === "PENDING" || c.status === "DUE") && (
+        <Button variant="outline-primary" size="sm" type="button" disabled={busy || !canCreate} onClick={() =>
+            runAction(
+              c,
+              "deposit",
+              `إيداع الشيك ${c.cheque_number} في البنك للتحصيل؟ لا يُرحَّل أي قيد في هذه الخطوة.`,
+            )
+          }
+        >
+          إيداع
+        </Button>
+      )}
+      {(c.status === "PENDING" || c.status === "DUE" || c.status === "UNDER_COLLECTION" || c.status === "PARTIAL") &&
+        Number(c.remaining_amount ?? c.amount) > 0 && (
+          <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canClear} onClick={() => openClear(c)}>
+            تحصيل جزئي
+          </Button>
+        )}
+      {c.kind === "ISSUED" && (c.status === "PENDING" || c.status === "DUE") && (
+        <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() => { setStopping(c); setStopReason(""); setStopDate(today); }}>
+          إيقاف صرف
+        </Button>
+      )}
+  {/* «تعديل» في الصف يفتح نموذج التعديل الكامل. الحالات اللي النموذج مش متاح
+      فيها (بعد الإيداع/التحصيل) بيفضل لها التعديل السريع (المبلغ/الاستحقاق)
+      هنا — نفس الإجراء، ومفيش زرار «تعديل» متكرر في مكانين. */}
+  {canCreate &&
+    c.status !== "PENDING" &&
+    c.status !== "DUE" &&
+    c.status !== "UNDER_COLLECTION" && (
+      <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={() => void editCheque(c)}>
+        تعديل سريع
+      </Button>
+    )}
   {(c.status === "PENDING" || c.status === "DUE") && (
     <>
       <Button variant="outline-danger" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
@@ -1358,19 +1382,6 @@ today={today}
         }
       >
         ارتداد
-      </Button>
-      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canBounce} onClick={() =>
-          runAction(
-            c,
-            "cancel",
-            `إلغاء الشيك ${c.cheque_number}؟`,
-          )
-        }
-      >
-        إلغاء
-      </Button>
-      <Button variant="outline-secondary" size="sm" type="button" disabled={busy || !canCreate} onClick={() => void editCheque(c)}>
-        تعديل
       </Button>
     </>
   )}

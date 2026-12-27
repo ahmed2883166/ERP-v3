@@ -1075,15 +1075,25 @@ export default function PurchaseInvoicesPage() {
                             <RowActions
                               compact
                               primary={
-                                canPost && inv.status === "DRAFT" ? (
-                                  <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() => void actions.act(inv.id, "post", inv.number)}>
-                                    ترحيل
-                                  </Button>
-                                ) : canView ? (
-                                  <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}>
-                                    تفاصيل
-                                  </Button>
-                                ) : null
+                                <>
+                                  {/* الأساسي ظاهر في الصف: عرض · تعديل · حذف (الحذف آخرها
+                                      بلون تحذيري)، والباقي في «…». */}
+                                  {canView && (
+                                    <Button variant="outline-primary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}>
+                                      تفاصيل
+                                    </Button>
+                                  )}
+                                  {canEdit && inv.status === "DRAFT" && (
+                                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}/edit`)}>
+                                      تعديل
+                                    </Button>
+                                  )}
+                                  {canDelete && inv.status === "DRAFT" && (
+                                    <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}>
+                                      {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
+                                    </Button>
+                                  )}
+                                </>
                               }
                             >
                               {canReverse && inv.status === "POSTED" && (
@@ -1091,9 +1101,9 @@ export default function PurchaseInvoicesPage() {
                                   عكس
                                 </Button>
                               )}
-                              {canDelete && inv.status === "DRAFT" && (
-                                <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}>
-                                  {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
+                              {canPost && inv.status === "DRAFT" && (
+                                <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() => void actions.act(inv.id, "post", inv.number)}>
+                                  ترحيل
                                 </Button>
                               )}
                               {canCreate && (
@@ -1110,11 +1120,6 @@ export default function PurchaseInvoicesPage() {
                                     مرفقات
                                   </Button>
                                 </>
-                              )}
-                              {canView && canPost && inv.status === "DRAFT" && (
-                                <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}>
-                                  تفاصيل
-                                </Button>
                               )}
                               <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === inv.id ? null : inv)}>
                                 سجل

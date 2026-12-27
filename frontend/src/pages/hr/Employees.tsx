@@ -917,30 +917,33 @@ export default function EmployeesPage() {
                   header: "إجراءات",
                   render: (emp) => (
                     <div className="row-actions">
+                      {/* الإجراءات الثلاثة الأساسية ظاهرة في الصف (عرض · تعديل · حذف)،
+                          والحذف آخرها بلون تحذيري، والباقي في «…». */}
                       <RowActions
                         primary={
-                          // زر عادي بحجم الجداول: «plain» كان يرسمه كنص عادي
-                          // جانب «…» فبدا خارج ستايل أزرار الجداول (ملاحظة
-                          // أحمد ٢٦/١٢). «…» تفضل لقائمة تعديل/إعادة تعيين/حذف.
-                          <Button variant="outline-primary" size="sm" type="button"
-                            onClick={() => setSelected(emp)}>
-                            التفاصيل
-                          </Button>
+                          <>
+                            <Button variant="outline-primary" size="sm" type="button"
+                              onClick={() => setSelected(emp)}>
+                              التفاصيل
+                            </Button>
+                            {canEdit && (
+                              <Button variant="outline-secondary" size="sm" type="button"
+                                onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}>
+                                تعديل
+                              </Button>
+                            )}
+                            {canDelete && (
+                              <Button variant="outline-danger" size="sm" type="button"
+                                onClick={() => void deleteEmployee(emp)}>
+                                حذف
+                              </Button>
+                            )}
+                          </>
                         }
                       >
-                        {canEdit && (
-                          <Button plain type="button" onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}>
-                            تعديل
-                          </Button>
-                        )}
                         {canCreate && canRehire(emp) && (
                           <Button plain type="button" onClick={() => void rehireEmployee(emp)}>
                             إعادة تعيين
-                          </Button>
-                        )}
-                        {canDelete && (
-                          <Button plain type="button" onClick={() => void deleteEmployee(emp)}>
-                            حذف
                           </Button>
                         )}
                       </RowActions>

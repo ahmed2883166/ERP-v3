@@ -1990,21 +1990,35 @@ export default function InvoicesPage() {
                                               compact
                                               primary={
                                                 <>
-                                                  {(inv.status === "APPROVED" ||
-                                                    (inv.status === "DRAFT" && !approvalRequired)) &&
-                                                    canPost && (
-                                                      <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "post")}
-                                                      >
-                                                        ترحيل
-                                                      </Button>
-                                                    )}
+                                                  {/* الأساسي ظاهر في الصف: عرض · تعديل · حذف
+                                                      (الحذف آخرها بلون تحذيري)، والباقي في «…». */}
+                                                  <Button variant="outline-primary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
+                                                  >
+                                                    {expandedId === inv.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                                                  </Button>
+                                                  {inv.status === "DRAFT" && canEdit && (
+                                                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/retail/invoices/${inv.id}/edit`)}
+                                                    >
+                                                      تعديل
+                                                    </Button>
+                                                  )}
+                                                  {inv.status === "DRAFT" && canDelete && (
+                                                    <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
+                                                    >
+                                                      {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
+                                                    </Button>
+                                                  )}
                                                 </>
                                               }
                                             >
-                                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
-                                            >
-                                              {expandedId === inv.id ? "إخفاء التفاصيل" : "التفاصيل"}
-                                            </Button>
+                                            {(inv.status === "APPROVED" ||
+                                              (inv.status === "DRAFT" && !approvalRequired)) &&
+                                              canPost && (
+                                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "post")}
+                                                >
+                                                  ترحيل
+                                                </Button>
+                                              )}
                                             {approvalRequired &&
                                               (inv.status === "DRAFT" || inv.status === "REJECTED") &&
                                               canEdit && (
@@ -2043,12 +2057,6 @@ export default function InvoicesPage() {
                                                   عكس مع المرتجعات
                                                 </Button>
                                               )}
-                                            {inv.status === "DRAFT" && canDelete && (
-                                              <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
-                                              >
-                                                {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
-                                              </Button>
-                                            )}
                                             {canCreate && (
                                               <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void copyInvoice(inv)}
                                                 title="نسخ كل البنود والبيانات إلى مسودة جديدة برقم جديد وتاريخ اليوم"

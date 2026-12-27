@@ -21,6 +21,7 @@ from .serializers import (
 )
 from .services import (
     adjust_customer_opening_balance,
+    partner_merge_preview,
     adjust_supplier_opening_balance,
     create_customer_with_opening,
     create_supplier_with_opening,
@@ -140,6 +141,7 @@ class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     permission_map = {
         "list": ("partners", "view"),
         "retrieve": ("partners", "view"),
+        "merge_preview": ("partners", "view"),
         "create": ("partners", "create"),
         "update": ("partners", "edit"),
         "partial_update": ("partners", "edit"),
@@ -200,6 +202,20 @@ class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(CustomerSerializer(customer).data, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=["get"], url_path="merge-preview")
+    def merge_preview(self, request, pk=None):
+        """معاينة دمج هذا العميل في عميل آخر — قراءة فقط (ه١٤)."""
+        into = request.query_params.get("into")
+        if not into:
+            return Response({"detail": "حدّد العميل الهدف بـ?into=<id>."}, status=status.HTTP_400_BAD_REQUEST)
+        target = Customer.objects.filter(pk=into, company=self.get_company()).first()
+        if target is None:
+            return Response({"detail": "العميل الهدف غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            return Response(partner_merge_preview(self.get_object(), target))
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
 
 class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     # تعديل حد ائتمان/خصم/شرط سداد/رقم ضريبي يغيّر تعاملًا ماليًا: حدث تدقيق (16 ديسمبر، ٦/٩).
@@ -222,6 +238,7 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     permission_map = {
         "list": ("partners", "view"),
         "retrieve": ("partners", "view"),
+        "merge_preview": ("partners", "view"),
         "create": ("partners", "create"),
         "update": ("partners", "edit"),
         "partial_update": ("partners", "edit"),
@@ -319,3 +336,17 @@ class PartnerContactViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelVie
         if supplier:
             queryset = queryset.filter(supplier_id=supplier)
         return queryset
+
+    @action(detail=True, methods=["get"], url_path="merge-preview")
+    def merge_preview(self, request, pk=None):
+        """معاينة دمج هذا المورّد في مورّد آخر — قراءة فقط (ه١٤)."""
+        into = request.query_params.get("into")
+        if not into:
+            return Response({"detail": "حدّد المورّد الهدف بـ?into=<id>."}, status=status.HTTP_400_BAD_REQUEST)
+        target = Supplier.objects.filter(pk=into, company=self.get_company()).first()
+        if target is None:
+            return Response({"detail": "المورّد الهدف غير موجود في هذه الشركة."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            return Response(partner_merge_preview(self.get_object(), target))
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

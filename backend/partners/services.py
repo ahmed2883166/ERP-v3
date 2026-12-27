@@ -410,3 +410,122 @@ def set_opening_balance(*, partner, kind: str, new_opening_balance, reason, entr
         actor=actor,
         entry_date=entry_date,
     )
+
+
+# ------------------------------------------------------------------ دمج الشركاء (ه١٤)
+
+# حالات المستند التي تُعدّ «مفتوحة» عند الدمج: مسودة/بانتظار الاعتماد/معتمد
+# ولم يُرحَّل. أي صف بها على الشريك الفرعي يمنع الدمج حتى لا تنتقل مستندات
+# نصف مكتملة إلى شريك آخر بلا قرار من المحاسب.
+_OPEN_STATUSES = {
+    "DRAFT",
+    "PENDING",
+    "PENDING_APPROVAL",
+    "SUBMITTED",
+    "APPROVED",
+    "IN_REVIEW",
+    "UNDER_COLLECTION",
+    "PENDING_CLEARANCE",
+    "PARTIAL",
+}
+
+
+def partner_relations(partner_model=None) -> list:
+    """جرد آلي لكل علاقة في البرنامج تشير إلى العميل/المورّد.
+
+    لا قائمة مكتوبة بيد: تُقرأ من سجل تطبيقات Django، فأي موديل جديد يربط
+    الشريك يدخل الجرد تلقائيًا — وإلا بقي الدمج ناقصًا بلا أن يلاحظ أحد.
+    يعيد [(الموديل، اسم الحقل)].
+    """
+    from django.apps import apps as django_apps
+
+    targets = {Customer, Supplier} if partner_model is None else {partner_model}
+    relations = []
+    for model in django_apps.get_models():
+        if model._meta.abstract or model._meta.proxy:
+            continue
+        for field in model._meta.get_fields():
+            if not getattr(field, "many_to_one", False) and not getattr(field, "one_to_one", False):
+                continue
+            if getattr(field, "remote_field", None) is None:
+                continue
+            if field.remote_field.model in targets:
+                relations.append((model, field.name))
+    return sorted(relations, key=lambda item: (item[0]._meta.label_lower, item[1]))
+
+
+def partner_merge_inventory(partner) -> list:
+    """عدد الصفوف على الشريك في كل علاقة، وتوزيع الحالات لو الموديل له حالة."""
+    rows = []
+    for model, field_name in partner_relations(type(partner)):
+        queryset = model.objects.filter(**{field_name: partner})
+        count = queryset.count()
+        if not count:
+            continue
+        statuses = {}
+        status_field = next(
+            (f for f in model._meta.get_fields() if getattr(f, "name", "") == "status" and getattr(f, "choices", None)),
+            None,
+        )
+        if status_field is not None:
+            for row in queryset.values("status").order_by():
+                key = row["status"]
+                statuses[key] = statuses.get(key, 0) + 1
+        rows.append(
+            {
+                "model": model._meta.label,
+                "field": field_name,
+                "count": count,
+                "statuses": statuses,
+                "open_count": sum(amount for status, amount in statuses.items() if status in _OPEN_STATUSES),
+            }
+        )
+    return rows
+
+
+def _partner_balance(partner) -> Decimal:
+    from retail.services import customer_outstanding
+    from purchasing.services import supplier_outstanding
+
+    if isinstance(partner, Customer):
+        return customer_outstanding(partner.company, partner)
+    return supplier_outstanding(partner.company, partner)
+
+
+def partner_merge_preview(source, target) -> dict:
+    """معاينة دمج شريكين — قراءة فقط، بلا أي كتابة.
+
+    تعيد: جرد العلاقات للطرفين، المستندات المفتوحة (عوائق)، والرصيد قبل
+    وبعد. الدمج نفسه غير منفَّذ هنا؛ هذه الأرقام هي ما يُعرض على المحاسب
+    قبل التنفيذ.
+    """
+    if type(source) is not type(target):
+        raise ValueError("الدمج بين شريكين من نفس النوع فقط (عميل مع عميل أو مورّد مع مورّد).")
+    if source.pk == target.pk:
+        raise ValueError("لا دمج لشريك مع نفسه.")
+    if source.company_id != target.company_id:
+        raise ValueError("الشريكان في شركتين مختلفتين — لا دمج بينهما.")
+    source_rows = partner_merge_inventory(source)
+    target_rows = partner_merge_inventory(target)
+    blockers = [
+        {
+            "model": row["model"],
+            "field": row["field"],
+            "open_count": row["open_count"],
+            "statuses": row["statuses"],
+        }
+        for row in source_rows
+        if row["open_count"] > 0
+    ]
+    source_balance = _partner_balance(source)
+    target_balance = _partner_balance(target)
+    return {
+        "source": {"id": source.pk, "name": source.name, "balance": str(source_balance)},
+        "target": {"id": target.pk, "name": target.name, "balance": str(target_balance)},
+        "documents_to_move": sum(row["count"] for row in source_rows),
+        "source_inventory": source_rows,
+        "target_inventory": target_rows,
+        "blockers": blockers,
+        "can_merge": not blockers,
+        "balance_after": str(source_balance + target_balance),
+    }

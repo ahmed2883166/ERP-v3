@@ -178,7 +178,13 @@ class CustomerSerializer(
 
     def get_contacts(self, obj):
         """جهات اتصال الشريك — الأساسية أولًا (ه١٥)."""
-        return PartnerContactSerializer(obj.contacts.filter(company=obj.company_id, is_active=True), many=True).data
+        # فلترة في بايثون لا في الاستعلام: `filter` على علاقة مُجهَّزة مسبقًا
+        # تتجاوز الكاش فتُعيد استعلامًا لكل شريك (N+1)، أما `.all()` فيقرأ
+        # الكاش. الترتيب من Meta الموديل يبقى كما هو.
+        contacts = [
+            contact for contact in obj.contacts.all() if contact.company_id == obj.company_id and contact.is_active
+        ]
+        return PartnerContactSerializer(contacts, many=True).data
 
     def get_outstanding(self, obj):
         from retail.services import customer_outstanding
@@ -243,7 +249,13 @@ class SupplierSerializer(
 
     def get_contacts(self, obj):
         """جهات اتصال المورّد — الأساسية أولًا (ه١٥)."""
-        return PartnerContactSerializer(obj.contacts.filter(company=obj.company_id, is_active=True), many=True).data
+        # فلترة في بايثون لا في الاستعلام: `filter` على علاقة مُجهَّزة مسبقًا
+        # تتجاوز الكاش فتُعيد استعلامًا لكل شريك (N+1)، أما `.all()` فيقرأ
+        # الكاش. الترتيب من Meta الموديل يبقى كما هو.
+        contacts = [
+            contact for contact in obj.contacts.all() if contact.company_id == obj.company_id and contact.is_active
+        ]
+        return PartnerContactSerializer(contacts, many=True).data
 
     def validate(self, attrs):
         """تحذير (لا منع) عند تكرار اسم المورد — مع إمكانية التأكيد.

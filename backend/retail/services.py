@@ -2812,6 +2812,76 @@ def assert_discount_authorized(invoice: SalesInvoice, *, created_by=None) -> Non
 
 
 @transaction.atomic
+def reserve_sales_order(order, *, actor=None):
+    """يحجز كميات بنود أمر بيع مؤكد (مرة واحدة لكل بند).
+
+    الحجز لا يمسّ الرصيد الدفتري: يزيد «المحجوز» الذي يُخصم من المتاح في
+    `product_availability` وفي فحص كفاية المخزون عند البيع، فلا يبيع
+    مستخدم آخر كمية موعودة لعميل.
+    """
+    from retail.models import SalesOrderReservation
+
+    if order.status != SalesOrder.Status.CONFIRMED:
+        return []
+    # المخزن الافتراضي للفرع هو ما يُحجز منه: بلا مخزن على الحجز لا تعرفه
+    # قراءة المتاح (المحجوز يُخصم لكل مخزن على حدة).
+    from warehouses.models import Warehouse
+
+    warehouse = (
+        Warehouse.objects.filter(company=order.company, branch=order.branch, is_default=True).first()
+        or Warehouse.objects.filter(company=order.company, branch=order.branch).first()
+    )
+    existing = set(
+        SalesOrderReservation.objects.filter(order=order, released=False).values_list("order_line_id", flat=True)
+    )
+    created = []
+    for line in order.lines.select_related("product"):
+        if line.pk in existing:
+            continue
+        pending = (line.quantity or Decimal("0")) - (line.invoiced_quantity or Decimal("0"))
+        if pending <= 0:
+            continue
+        created.append(
+            SalesOrderReservation.objects.create(
+                company=order.company,
+                branch=order.branch,
+                order=order,
+                order_line=line,
+                product=line.product,
+                warehouse=warehouse,
+                quantity=pending,
+            )
+        )
+    return created
+
+
+def release_sales_order_reservations(order, *, only_line=None):
+    """يحرّر حجوزات أمر بيع (كله أو بندًا بعينه) عند الإلغاء أو الفوترة."""
+    from django.utils import timezone
+
+    from retail.models import SalesOrderReservation
+
+    qs = SalesOrderReservation.objects.filter(order=order, released=False)
+    if only_line is not None:
+        qs = qs.filter(order_line=only_line)
+    return qs.update(released=True, released_at=timezone.now())
+
+
+def reserved_quantity(*, company, product, branch=None, warehouse=None) -> Decimal:
+    """الكمية المحجوزة النشطة لصنف (بمخزن/فرع محدَّدين أو على مستوى الشركة)."""
+    from django.db.models import Sum
+
+    from retail.models import SalesOrderReservation
+
+    qs = SalesOrderReservation.objects.filter(company=company, product=product, released=False)
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    if warehouse is not None:
+        qs = qs.filter(warehouse=warehouse)
+    total = qs.aggregate(total=Sum("quantity"))["total"]
+    return (total or Decimal("0")).quantize(Decimal("0.001"))
+
+
 def post_sales_invoice(
     invoice: SalesInvoice, *, created_by=None, pos=False, allow_over_limit=False, warehouse=None, location=None
 ) -> SalesInvoice:

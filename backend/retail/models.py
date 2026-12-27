@@ -1411,6 +1411,45 @@ class SalesOrderLine(models.Model):
         super().save(*args, **kwargs)
 
 
+class SalesOrderReservation(models.Model):
+    """حجز مخزون لأمر بيع مؤكد — كمية محجوزة تُخصم من المتاح لا من الرصيد.
+
+    بلا الحجز كان أمر مؤكد 40 لا يمنع بيع نفس الكمية لعميل آخر (البيع
+    يقرأ الرصيد الفعلي وحده). الحجز سطر لكل بند أمر، يُحرَّر عند الإلغاء
+    أو عند فوترة الكمية، فلا يبقى حجز معلّق على أمر انتهى.
+    """
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, verbose_name="الشركة")
+    branch = models.ForeignKey("core.Branch", on_delete=models.CASCADE, verbose_name="الفرع")
+    order = models.ForeignKey(
+        SalesOrder, on_delete=models.CASCADE, verbose_name="أمر البيع", related_name="reservations"
+    )
+    order_line = models.ForeignKey(
+        SalesOrderLine, on_delete=models.CASCADE, verbose_name="بند الأمر", related_name="reservations"
+    )
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, verbose_name="الصنف", related_name="reservations")
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        verbose_name="المخزن",
+        related_name="reservations",
+    )
+    quantity = models.DecimalField("الكمية المحجوزة", max_digits=14, decimal_places=3, default=Decimal("0"))
+    released = models.BooleanField("محرَّر", default=False)
+    released_at = models.DateTimeField("تاريخ التحرير", null=True, blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "حجز مخزون لأمر بيع"
+        verbose_name_plural = "حجوزات مخزون أوامر البيع"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"{self.order_id}/{self.product_id} — {self.quantity}"
+
+
 class SalesReturn(NumberedDocumentMixin, models.Model):
     """مرتجع مبيعات — يعيد المخزون بتكلفة البيع الأصلية ويعكس قيد البيع."""
 

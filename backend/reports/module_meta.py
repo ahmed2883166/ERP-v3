@@ -20,7 +20,12 @@ MODULE_META = {
         # مقاول باطن · مريض · موظف). نفس الـAPI لكل نوع، والتابات بتظهر
         # حسب صلاحية موديول النوع.
         # تقارير كانت بلا شاشة (٢٧/١٢): الـAPI موجود ومختبَر، والشاشة ناقصة.
-        {"key": "control-account-gaps", "label_ar": "فجوات الحسابات الرقابية", "path": "/reports/control-account-gaps", "icon": "scale"},
+        {
+            "key": "control-account-gaps",
+            "label_ar": "فجوات الحسابات الرقابية",
+            "path": "/reports/control-account-gaps",
+            "icon": "scale",
+        },
         {
             "key": "reorder-suggestions",
             "label_ar": "مقترحات إعادة الطلب",

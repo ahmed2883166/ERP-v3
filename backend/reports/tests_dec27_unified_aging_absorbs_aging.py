@@ -40,10 +40,7 @@ def make_company():
 
 
 def _rows(rows, name_key, id_key):
-    return {
-        row[name_key]: {key: Decimal(str(row.get(key) or "0")) for key in MONEY_KEYS}
-        for row in rows
-    }
+    return {row[name_key]: {key: Decimal(str(row.get(key) or "0")) for key in MONEY_KEYS} for row in rows}
 
 
 class UnifiedAgingAbsorbsAgingTests(TestCase):
@@ -71,7 +68,9 @@ class UnifiedAgingAbsorbsAgingTests(TestCase):
         ar = ar_aging(self.company, self.as_of)
         unified = unified_aging(self.company, self.as_of)
         ar_side = next(side for side in unified["sides"] if side["key"] == "ar")
-        self.assertEqual(_rows(ar_side["rows"], "partner_name", "partner_id"), _rows(ar["customers"], "customer_name", "customer_id"))
+        self.assertEqual(
+            _rows(ar_side["rows"], "partner_name", "partner_id"), _rows(ar["customers"], "customer_name", "customer_id")
+        )
         self.assertEqual(Decimal(str(ar_side["total"])), Decimal(str(ar["total"])))
 
     def test_unified_ap_side_matches_ap_aging_rows(self):
@@ -79,7 +78,9 @@ class UnifiedAgingAbsorbsAgingTests(TestCase):
         ap = ap_aging(self.company, self.as_of)
         unified = unified_aging(self.company, self.as_of)
         ap_side = next(side for side in unified["sides"] if side["key"] == "ap")
-        self.assertEqual(_rows(ap_side["rows"], "partner_name", "partner_id"), _rows(ap["suppliers"], "supplier_name", "supplier_id"))
+        self.assertEqual(
+            _rows(ap_side["rows"], "partner_name", "partner_id"), _rows(ap["suppliers"], "supplier_name", "supplier_id")
+        )
         self.assertEqual(Decimal(str(ap_side["total"])), Decimal(str(ap["total"])))
 
     def test_include_zero_reaches_the_supplier_side(self):

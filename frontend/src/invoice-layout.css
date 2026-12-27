@@ -422,3 +422,131 @@
 }
 .invoice-discount-amount { color: var(--danger); font-weight: 700; }
 .invoice-discount-cell { color: var(--muted); }
+
+/* ---------- تابات شاشة الفاتورة (بيع/شراء) ---------- */
+/* شريط هادي بلا صناديق ولا حدود ولا خلفيات: العناوين على الصفحة نفسها،
+   والتاب المفتوح عليه خط قصير رفيع بلون البرنامج (accent) يتحرك بين
+   التابات، وعنوانه أثقل. الباقي رمادي، والهوفر يغمّق العنوان وحده. */
+.invoice-tabs {
+  position: relative;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 1.6rem;
+  max-width: 100%;
+  margin: 1.1rem 0 0;
+  padding: 0 0 0.7rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.invoice-tabs::-webkit-scrollbar { display: none; }
+.invoice-tab {
+  flex: 0 0 auto;
+  padding: 0.15rem 0 0.35rem;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+.invoice-tab:hover { color: var(--text); }
+.invoice-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+.invoice-tab.is-active { color: var(--accent-strong); font-weight: 700; }
+/* الخط المتحرك: عنصر واحد ينزلق بين العناوين بدل ما يومض في كل تاب. */
+.invoice-tab-marker {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  pointer-events: none;
+  transition: left 0.22s ease, width 0.22s ease, opacity 0.15s ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .invoice-tab-marker { transition: opacity 0.15s ease; }
+}
+/* اللوحة المخفية تفضل مركّبة (ما يتفقدش ما كتبه المستخدم)، والمخفي هو
+   العرض وحده. */
+.invoice-tab-panel { display: none; }
+.invoice-tab-panel.is-active { display: block; }
+/* مساحة واضحة بين الشريط والمحتوى تحته. */
+.invoice-tab-panel > .card { margin-top: 1.15rem; }
+.invoice-tab-panel > .card:first-child { margin-top: 0; }
+.invoice-tab-panel > .doc-card:first-child,
+.invoice-tab-panel > section:first-child { margin-top: 0; }
+
+/* ترويسة الفاتورة: ٦ حقول في صفّين × ٣.
+   التكرار في أسماء الكلاسات مقصود: shape.css تُحمَّل بعد هذا الملف وتحمل
+   `.invoice-fields-grid:not(.purchase-invoice-fields)` بنفس الوزن، فبدون وزن
+   أعلى كانت قالبها القديم (٥ صفوف) يغلب ويترك المورد خارج الشبكة. */
+.invoice-fields-grid.invoice-fields-grid--six.invoice-fields-grid--six {
+  grid-template-areas:
+    "number branch customer"
+    "date due payment";
+}
+/* فاتورة الشراء: الطرف هو المورد مكان العميل. */
+.invoice-fields-grid.invoice-fields-grid--six.invoice-six-purchase {
+  grid-template-areas:
+    "number supplier branch"
+    "date due payment";
+}
+/* تاب «بيانات إضافية»: العملة والخزينة ومركز التكلفة والمندوب والمخزن
+   والخصم — نفس الحقول اللي كانت في الترويسة، ولا حقل جديد. */
+.invoice-fields-grid.invoice-extra-grid.invoice-extra-grid {
+  grid-template-areas:
+    "currency treasury cost-center"
+    "salesman warehouse withholding"
+    "customer-meta customer-meta customer-meta";
+}
+.invoice-fields-grid.invoice-extra-grid.purchase-invoice-extra.purchase-invoice-extra {
+  grid-template-areas:
+    "currency withholding price-list"
+    "warehouse treasury treasury"
+    "notes notes notes";
+}
+/* تاب القيود: كارت القيد تحت بعضه، وبلا ظل مزدوج. */
+.invoice-journal { display: flex; flex-direction: column; gap: 0.85rem; }
+/* مصدر البنود في فاتورة الشراء: أمر الشراء وإذن الاستلام فوق جدول السطور. */
+.invoice-fields-grid.purchase-source-grid.purchase-source-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-areas: "order receipt";
+  margin-bottom: 0.35rem;
+}
+
+
+/* الشاشة الضيقة: كل شبكات الفاتورة (الترويسة والتابات) تبقى أعمدة بلا
+   قوالب مناطق — القالب هنا بوزن أعلى من قالب shape.css فلازم يتلغّى بوزن
+   مثله، وإلا بقيت الترويسة ٣ أعمدة على الموبايل. */
+@media (max-width: 700px) {
+  .invoice-fields-grid.invoice-fields-grid--six.invoice-fields-grid--six,
+  .invoice-fields-grid.invoice-fields-grid--six.invoice-six-purchase,
+  .invoice-fields-grid.invoice-extra-grid.invoice-extra-grid,
+  .invoice-fields-grid.invoice-extra-grid.purchase-invoice-extra.purchase-invoice-extra,
+  .invoice-fields-grid.purchase-source-grid.purchase-source-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-areas: none;
+  }
+}
+@media (max-width: 460px) {
+  .invoice-fields-grid.invoice-fields-grid--six.invoice-fields-grid--six,
+  .invoice-fields-grid.invoice-fields-grid--six.invoice-six-purchase,
+  .invoice-fields-grid.invoice-extra-grid.invoice-extra-grid,
+  .invoice-fields-grid.invoice-extra-grid.purchase-invoice-extra.purchase-invoice-extra,
+  .invoice-fields-grid.purchase-source-grid.purchase-source-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

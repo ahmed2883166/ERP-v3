@@ -58,6 +58,8 @@ import { EmptyState } from "../components/EmptyState";
 import { DocumentTable } from "../components/DocumentTable";
 import { rowLinkProps } from "../components/DocumentView";
 import { previewSalesInvoiceTotals } from "../invoiceTotals";
+import { InvoiceTabPanel, InvoiceTabs, type InvoiceTabKey } from "../components/InvoiceTabs";
+import { JournalEntryCard } from "../components/JournalEntryCard";
 import { InvoiceTotalsBar } from "../components/InvoiceTotalsBar";
 import { ProductCardLink, ProductThumb } from "../components/ProductCard";
 import { BarcodeLineInput } from "../components/BarcodeLineInput";
@@ -161,6 +163,9 @@ export default function InvoicesPage() {
   // اختصارات الكيبورد: النموذج نفسه هو جذر التركيز، والمساعدة نافذة فوقه.
   const formRef = useRef<HTMLFormElement | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  // تاب شاشة الفاتورة: «البنود» مفتوح افتراضيًا (نفس الشكل الحالي)،
+  // و«بيانات إضافية» و«القيود المحاسبية» بيفتحهم المستخدم.
+  const [tab, setTab] = useState<InvoiceTabKey>("lines");
   // F9 يحفظ ويرحّل: الترحيل يجري بعد نجاح الحفظ فقط، وفشله يُبقي المسودة.
   const postAfterSave = useRef(false);
   // حذف مسودة الفاتورة من القائمة (المسودة وحدها؛ ما بعدها يُعكس).
@@ -1176,7 +1181,7 @@ export default function InvoicesPage() {
                   )}
                 </div>
               )}
-            <div className="form-grid invoice-fields-grid">
+            <div className="form-grid invoice-fields-grid invoice-fields-grid--six">
               {/* رقم الفاتورة أول حقل في الشبكة بدل كارت ترويسة كامل:
                   فراغه يعني الرقم التلقائي عند الترحيل. */}
               <label className="field invoice-field-number">
@@ -1263,6 +1268,14 @@ export default function InvoicesPage() {
                   ))}
                 </select>
               </label>
+            </div>
+          </Card>
+          {/* شريط التابات تحت الترويسة مباشرة: البنود (مفتوح) · بيانات
+              إضافية · القيود المحاسبية — زي أودو. */}
+          <InvoiceTabs active={tab} onChange={setTab} idPrefix="sales-invoice" />
+          <InvoiceTabPanel tab="extra" active={tab === "extra"} idPrefix="sales-invoice">
+          <Card title="بيانات إضافية">
+            <div className="form-grid invoice-fields-grid invoice-extra-grid">
               <label className="field invoice-field-currency">
                 <span>العملة</span>
                 <select
@@ -1435,9 +1448,16 @@ export default function InvoicesPage() {
                 </label>
               </div>
             </details>
-              </Card>
-            </div>
-          </div>
+          </Card>
+          </InvoiceTabPanel>
+          <InvoiceTabPanel tab="journal" active={tab === "journal"} idPrefix="sales-invoice">
+            <JournalEntryCard
+              sourceType="sales_invoice"
+              sourceId={editId ?? null}
+              title="القيود المحاسبية"
+            />
+          </InvoiceTabPanel>
+              <InvoiceTabPanel tab="lines" active={tab === "lines"} idPrefix="sales-invoice">
               <Card
               title={
                 /* الزر فوق الجدول في متناول اليد، والإجمالي في فوتره. */
@@ -1804,6 +1824,7 @@ export default function InvoicesPage() {
               exchangeRateMissing={totalsPreview.exchangeRateMissing}
             />
               </Card>
+              </InvoiceTabPanel>
             <div className="invoice-footer">
             <div className="invoice-action-bar">
             <ErrorBox message={formError} />
@@ -1822,6 +1843,8 @@ export default function InvoicesPage() {
             </p>
             </div>
 
+            </div>
+            </div>
             </div>
         </form>
       )}
@@ -2168,16 +2191,8 @@ export default function InvoicesPage() {
                                                           key: "line_total",
                                                           header: "الإجمالي",
                                                           numeric: true,
-                                                          // الإجمالي هو `line_total` من الخادم
-                                                          // (quantity × unit_price − discount_amount)،
-                                                          // وهو نفس الرقم اللى الترحيل بيمشى عليه.
-                                                          // الحساب فى المتصفح كان بيسقط خصم السطر:
-                                                          // ٢ × ١٠٠ بخصم ٣٠ كان يظهر ٢٠٠ والفاتورة ١٧٠.
                                                           render: (line) =>
-                                                            fmtMoney(
-                                                              line.line_total ??
-                                                                line.quantity * (line.unit_price ?? 0),
-                                                            ),
+                                                            fmtMoney(line.quantity * (line.unit_price ?? 0)),
                                                         },
                                                       ]}
                                                     />

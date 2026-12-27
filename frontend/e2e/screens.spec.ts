@@ -217,6 +217,8 @@ test.describe("الشاشات: فتح بلا تمرير أفقي وبلا أرق
     const availability = page.waitForResponse((response) => response.url().includes("/modules/available/"));
     await page.goto("/retail/invoices/new");
     await availability;
+    // التابات: قسم «بيانات اختيارية» بقى داخل تاب «بيانات إضافية» — الدوسة على التاب أولًا.
+    await page.getByRole("tab", { name: "بيانات إضافية" }).click();
     const details = page.getByText(/بيانات اختيارية/);
     await details.click();
     await expect(page.getByText("مرجع أمر شراء العميل (PO)", { exact: true })).toBeVisible();

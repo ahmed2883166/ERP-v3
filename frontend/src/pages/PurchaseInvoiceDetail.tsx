@@ -23,8 +23,10 @@ import {
   DocSection,
   DocTotals,
   DocViewPage,
-  JournalLink,
 } from "../components/DocumentView";
+import { InvoiceTabPanel, InvoiceTabs, type InvoiceTabKey } from "../components/InvoiceTabs";
+import { JournalEntryCard } from "../components/JournalEntryCard";
+import { PAYMENT_METHOD_AR, labelOf } from "../labels";
 import { DataTable, DocumentStatusBadge, ErrorBox, PaymentStatusBadge, useLoad } from "../components/ui";
 import { fmtDateDMY } from "../dates";
 
@@ -49,10 +51,14 @@ export default function PurchaseInvoiceDetailPage() {
   const companyId = companyIdOf(user);
   const navigate = useNavigate();
   const canEdit = hasPerm("purchasing:edit");
+  // النسخ يحتاج صلاحية الإنشاء نفسها اللي تحتاجها القائمة.
+  const canCreate = hasPerm("purchasing:create");
   const canPost = hasPerm("purchasing:post");
   const canReverse = hasPerm("purchasing:reverse");
   const canDelete = hasPerm("purchasing:delete");
   const [busy, setBusy] = useState(false);
+  // تاب المستند: البنود (مفتوح) · بيانات إضافية · القيود المحاسبية.
+  const [tab, setTab] = useState<InvoiceTabKey>("lines");
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -117,10 +123,40 @@ export default function PurchaseInvoiceDetailPage() {
       .finally(() => setBusy(false));
   };
 
+  // نسخ فاتورة الشراء: نفس مسار القائمة (/copy/) ثم فتح النسخة.
+  const copyDoc = async () => {
+    if (!canCreate) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const clone = await apiPost<PurchaseInvoice>(`/purchasing/invoices/${id}/copy/`, {
+        invoice_date: new Date().toISOString().slice(0, 10),
+      });
+      window.alert(`اتنسخت الفاتورة مسودة جديدة برقم ${clone.number ?? clone.id} وتاريخ اليوم.`);
+      navigate(`/purchasing/invoices/${clone.id}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر نسخ الفاتورة");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const actions = (
     <>
+      {canCreate && (
+        <Button
+          variant="outline-secondary"
+          size="sm"
+          type="button"
+          disabled={busy}
+          onClick={() => void copyDoc()}
+          title="نسخ كل البنود والبيانات إلى مسودة جديدة برقم جديد وتاريخ اليوم"
+        >
+          نسخ
+        </Button>
+      )}
       {status === "DRAFT" && canEdit && (
-        <Link className="btn btn-primary btn-sm" to={`/purchasing/invoices/${id}/edit`}>
+        <Link className="btn btn-outline-secondary btn-sm" to={`/purchasing/invoices/${id}/edit`}>
           تعديل
         </Link>
       )}
@@ -130,12 +166,12 @@ export default function PurchaseInvoiceDetailPage() {
         </Button>
       )}
       {status === "DRAFT" && canDelete && (
-        <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={removeDraft}>
+        <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={removeDraft}>
           حذف المسودة
         </Button>
       )}
       {status === "POSTED" && canReverse && (
-        <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={reverse}>
+        <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={reverse}>
           عكس بقيد
         </Button>
       )}
@@ -172,27 +208,23 @@ export default function PurchaseInvoiceDetailPage() {
           )}
 
           <DocFields
+            title="بيانات الفاتورة"
             rows={[
               { label: "الرقم", value: doc.number ?? "— (يُمنح عند الترحيل)" },
               { label: "التاريخ", value: fmtDateDMY(doc.invoice_date) },
               { label: "الاستحقاق", value: doc.due_date ? fmtDateDMY(doc.due_date) : "—", hideWhenEmpty: true },
               { label: "المورّد", value: doc.supplier_name ?? "—" },
               { label: "الفرع", value: doc.branch_name ?? "—" },
-              { label: "مخزن الاستلام", value: doc.warehouse_name ?? "—", hideWhenEmpty: true },
               {
-                label: "العملة",
-                value:
-                  doc.currency && Number(doc.exchange_rate ?? 1) !== 1
-                    ? `أجنبية — سعر الصرف ${doc.exchange_rate}`
-                    : "عملة الشركة",
-              },
-              {
-                label: "قيد الترحيل",
-                value: doc.journal_number ? <JournalLink number={doc.journal_number} /> : "لم تُرحَّل بعد",
+                label: "طريقة الدفع",
+                value: labelOf(PAYMENT_METHOD_AR, doc.payment_method ?? "") || "—",
               },
             ]}
           />
 
+          <InvoiceTabs active={tab} onChange={setTab} idPrefix="purchase-invoice" />
+
+          <InvoiceTabPanel tab="lines" active={tab === "lines"} idPrefix="purchase-invoice">
           <DocSection title="البنود">
             <DataTable<PurchaseInvoiceLine>
               tableClassName="table--mobile-cards"
@@ -305,6 +337,32 @@ export default function PurchaseInvoiceDetailPage() {
               />
             )}
           </DocSection>
+
+          </InvoiceTabPanel>
+
+          <InvoiceTabPanel tab="extra" active={tab === "extra"} idPrefix="purchase-invoice">
+            <DocFields
+              title="بيانات إضافية"
+              rows={[
+                { label: "مخزن الاستلام", value: doc.warehouse_name ?? "—", hideWhenEmpty: true },
+                {
+                  label: "العملة",
+                  value:
+                    doc.currency && Number(doc.exchange_rate ?? 1) !== 1
+                      ? `أجنبية — سعر الصرف ${doc.exchange_rate}`
+                      : "عملة الشركة",
+                },
+              ]}
+            />
+          </InvoiceTabPanel>
+
+          <InvoiceTabPanel tab="journal" active={tab === "journal"} idPrefix="purchase-invoice">
+            <JournalEntryCard
+              sourceType="purchase_invoice"
+              sourceId={doc.id}
+              title="القيود المحاسبية"
+            />
+          </InvoiceTabPanel>
 
           <AttachmentsCard model="purchasing.purchaseinvoice" objectId={doc.id} title="مرفقات الفاتورة" />
 

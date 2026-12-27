@@ -47,6 +47,8 @@ import {
 } from "./commercial";
 import { DateInput } from "../components/DateInput";
 import { InvoiceTotalsBar } from "../components/InvoiceTotalsBar";
+import { InvoiceTabPanel, InvoiceTabs, type InvoiceTabKey } from "../components/InvoiceTabs";
+import { JournalEntryCard } from "../components/JournalEntryCard";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { Button } from "../components/Button";
 import { RowActions } from "../components/RowActions";
@@ -250,6 +252,9 @@ export default function PurchaseInvoicesPage() {
   // اختصارات الكيبورد والباركود — نفس سلوك شاشة فاتورة البيع.
   const formRef = useRef<HTMLFormElement | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  // تاب شاشة الفاتورة: «البنود» مفتوح افتراضيًا، و«بيانات إضافية»
+  // و«القيود المحاسبية» بيفتحهم المستخدم.
+  const [tab, setTab] = useState<InvoiceTabKey>("lines");
   const postAfterSave = useRef(false);
   // Mirrors purchasing.services.compute_totals: round each line's net and tax
   // to cents before summing. Purchase invoices have no discount field, so the
@@ -690,9 +695,9 @@ export default function PurchaseInvoicesPage() {
       )}
       {editing && editLoading && <Loading label="جارٍ تحميل المسودة…" />}
       {isNew && !editLoading && (editing ? canEdit : canCreate) && (
-        <Card title="بيانات الفاتورة">
-          <form className="form-col" onSubmit={submit} ref={formRef}>
-            <div className="form-grid invoice-fields-grid purchase-invoice-fields">
+        <form className="form-col" onSubmit={submit} ref={formRef}>
+          <Card title="بيانات الفاتورة">
+            <div className="form-grid invoice-fields-grid invoice-fields-grid--six invoice-six-purchase">
               <label className="field invoice-field-number">
                 <span>رقم الفاتورة</span>
                 <input
@@ -713,39 +718,6 @@ export default function PurchaseInvoicesPage() {
                     ? "بصيغة PI-00042، أو اتركه فارغًا ليأخذ الرقم التالي تلقائيًا عند الترحيل."
                     : "يُرقّم تلقائيًا عند الترحيل."}
                 </small>
-              </label>
-              <label className="field invoice-field-order">
-                <span>أمر الشراء (اختياري — يعبئ البنود)</span>
-                <select
-                  value={purchaseOrder}
-                  onChange={(e) => pickOrder(e.target.value)}
-                >
-                  <option value="">— بدون أمر شراء —</option>
-                  {(orders.data ?? [])
-                    .filter(
-                      (o) => o.status === "APPROVED" || o.status === "PARTIAL",
-                    )
-                    .map((o) => (
-                      <option key={o.id} value={String(o.id)}>
-                        {o.number ?? o.id} — {o.supplier_name ?? ""}
-                      </option>
-                    ))}
-                </select>
-              </label>
-              <label className="field invoice-field-receipt">
-                <span>إذن استلام بضاعة (اختياري — بلا استلام مخزون ثانٍ)</span>
-                <select
-                  value={goodsReceipt}
-                  onChange={(e) => pickGoodsReceipt(e.target.value)}
-                >
-                  <option value="">— فاتورة مباشرة (تستلم المخزون) —</option>
-                  {(goodsReceipts.data ?? []).map((g) => (
-                    <option key={g.id} value={String(g.id)}>
-                      {g.number ?? g.id} — أمر {g.purchase_order_number ?? ""} —{" "}
-                      {g.supplier_name ?? ""}
-                    </option>
-                  ))}
-                </select>
               </label>
               <label className="field invoice-field-supplier">
                 <span>المورد *</span>
@@ -778,24 +750,6 @@ export default function PurchaseInvoicesPage() {
                   ))}
                 </select>
               </label>
-              {!goodsReceipt && (
-                <label className="field invoice-field-warehouse">
-                  <span>مخزن الاستلام</span>
-                  <select
-                    value={warehouse}
-                    onChange={(e) => setWarehouse(e.target.value)}
-                  >
-                    <option value="">— المخزن الافتراضي للفرع —</option>
-                    {(warehouses.data ?? [])
-                      .filter((w) => w.is_active !== false && !w.is_transit)
-                      .map((w) => (
-                        <option key={w.id} value={String(w.id)}>
-                          {w.name}
-                        </option>
-                      ))}
-                  </select>
-                </label>
-              )}
               <label className="field invoice-field-date">
                 <span>التاريخ *</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />
@@ -819,6 +773,32 @@ export default function PurchaseInvoicesPage() {
                   <option value="CASH">نقدي</option>
                 </select>
               </label>
+            </div>
+          </Card>
+          {/* شريط التابات تحت الترويسة مباشرة: البنود (مفتوح) · بيانات
+              إضافية · القيود المحاسبية — زي أودو. */}
+          <InvoiceTabs active={tab} onChange={setTab} idPrefix="purchase-invoice" />
+          <InvoiceTabPanel tab="extra" active={tab === "extra"} idPrefix="purchase-invoice">
+          <Card title="بيانات إضافية">
+            <div className="form-grid invoice-fields-grid invoice-extra-grid purchase-invoice-extra">
+              {!goodsReceipt && (
+                <label className="field invoice-field-warehouse">
+                  <span>مخزن الاستلام</span>
+                  <select
+                    value={warehouse}
+                    onChange={(e) => setWarehouse(e.target.value)}
+                  >
+                    <option value="">— المخزن الافتراضي للفرع —</option>
+                    {(warehouses.data ?? [])
+                      .filter((w) => w.is_active !== false && !w.is_transit)
+                      .map((w) => (
+                        <option key={w.id} value={String(w.id)}>
+                          {w.name}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              )}
               {cashInvoice && (
                 <label className="field invoice-field-treasury">
                   <span>حساب الخزينة / البنك *</span>
@@ -885,6 +865,47 @@ export default function PurchaseInvoicesPage() {
                 <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
               </label>
             </div>
+          </Card>
+          </InvoiceTabPanel>
+          <InvoiceTabPanel tab="lines" active={tab === "lines"} idPrefix="purchase-invoice">
+          <Card title="البنود">
+            {/* مصدر البنود (أمر الشراء/إذن الاستلام) فوق الجدول اللي يعبّيه:
+                مش حقل ترويسة، ومكانه الطبيعي مع السطور. */}
+            <div className="form-grid invoice-fields-grid purchase-source-grid">
+              <label className="field invoice-field-order">
+                <span>أمر الشراء (اختياري — يعبئ البنود)</span>
+                <select
+                  value={purchaseOrder}
+                  onChange={(e) => pickOrder(e.target.value)}
+                >
+                  <option value="">— بدون أمر شراء —</option>
+                  {(orders.data ?? [])
+                    .filter(
+                      (o) => o.status === "APPROVED" || o.status === "PARTIAL",
+                    )
+                    .map((o) => (
+                      <option key={o.id} value={String(o.id)}>
+                        {o.number ?? o.id} — {o.supplier_name ?? ""}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label className="field invoice-field-receipt">
+                <span>إذن استلام بضاعة (اختياري — بلا استلام مخزون ثانٍ)</span>
+                <select
+                  value={goodsReceipt}
+                  onChange={(e) => pickGoodsReceipt(e.target.value)}
+                >
+                  <option value="">— فاتورة مباشرة (تستلم المخزون) —</option>
+                  {(goodsReceipts.data ?? []).map((g) => (
+                    <option key={g.id} value={String(g.id)}>
+                      {g.number ?? g.id} — أمر {g.purchase_order_number ?? ""} —{" "}
+                      {g.supplier_name ?? ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
             {goodsReceipt && (
               <p className="muted small">
                 فاتورة مرتبطة بإذن استلام: البضاعة في المخزون أصلًا، فالترحيل
@@ -899,7 +920,7 @@ export default function PurchaseInvoicesPage() {
                 الصرف المسجلة في تاريخ الفاتورة — وإن لم يوجد سعر تُرفض الفاتورة.
               </p>
             )}
-            <h3 className="sub-title">البنود</h3>
+            <h3 className="sub-title">سطور الفاتورة</h3>
             <div className="purchase-invoice-lines">
               <PricedLinesEditor
                 lines={lines}
@@ -928,6 +949,15 @@ export default function PurchaseInvoicesPage() {
               total={purchaseTotalsPreview.total}
               ariaLabel="ملخص إجماليات فاتورة الشراء"
             />
+          </Card>
+          </InvoiceTabPanel>
+          <InvoiceTabPanel tab="journal" active={tab === "journal"} idPrefix="purchase-invoice">
+            <JournalEntryCard
+              sourceType="purchase_invoice"
+              sourceId={editId ?? null}
+              title="القيود المحاسبية"
+            />
+          </InvoiceTabPanel>
             <ErrorBox message={formError} />
             <div className="form-actions">
               <button
@@ -949,7 +979,6 @@ export default function PurchaseInvoicesPage() {
               </Link>
             </div>
           </form>
-        </Card>
       )}
 
       {!isNew && (

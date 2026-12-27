@@ -89,6 +89,7 @@ const server = http.createServer((req, res) => {
     { screen: "customeradvances", file: "journal-advance-allocation.png", click: "JV-9020", before: expandGrn },
     { screen: "invoices", file: "journal-invoice-line-total.png", before: openInvoiceDetails },
     { screen: "subpayments", file: "journal-subpayment.png", click: "JV-9040" },
+    { screen: "serviceorders", file: "journal-service-order.png", click: "JV-9050" },
   ];
 
   for (const shot of shots) {

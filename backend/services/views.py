@@ -3,7 +3,10 @@
 import datetime
 import functools
 
+from accounting.models import JournalEntry
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import CharField, OuterRef, Subquery
+from django.db.models.functions import Cast
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -232,9 +235,22 @@ class ServiceContractViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
 
 
 class ServiceOrderViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    # قيد أمر الشغل مربوط بمصدره لا بمفتاح على الأمر، فمعرّفه ورقمه يجيان
+    # من Subquery واحد على القائمة كلها — بلا استعلام لكل صف.
+    _WIP_ENTRY = JournalEntry.objects.filter(
+        source_type="service_wip_transfer",
+        source_id=Cast(OuterRef("pk"), output_field=CharField()),
+    ).order_by("-id")
+
     queryset = (
         ServiceOrder.objects.select_related("branch", "customer", "contract", "technician", "sales_invoice")
-        .prefetch_related("materials__product", "materials__warehouse")
+        # materials__journal_entry: رقم قيد الصرف يُقرأ من القيد نفسه، فبلا
+        # هذا الـprefetch يصير استعلام لكل خامة فى القائمة.
+        .prefetch_related("materials__product", "materials__warehouse", "materials__journal_entry")
+        .annotate(
+            wip_journal_id=Subquery(_WIP_ENTRY.values("id")[:1]),
+            wip_journal_number=Subquery(_WIP_ENTRY.values("number")[:1]),
+        )
         .all()
     )
     serializer_class = ServiceOrderSerializer

@@ -1,0 +1,1640 @@
+[
+ {
+  "key": "accounts",
+  "label_ar": "دليل الحسابات",
+  "path": "/accounting/accounts",
+  "module": "accounting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "journals",
+  "label_ar": "القيود اليومية",
+  "path": "/accounting/journals",
+  "module": "accounting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "opening-entry",
+  "label_ar": "القيد الافتتاحي",
+  "path": "/accounting/opening-entry",
+  "module": "accounting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "account-mapping",
+  "label_ar": "ربط الحسابات المحاسبية",
+  "path": "/accounting/account-mapping",
+  "module": "accounting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "fiscal-years",
+  "label_ar": "السنوات المالية والإقفال",
+  "path": "/accounting/fiscal-years",
+  "module": "accounting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "pre-close",
+  "label_ar": "قبل ما تقفل السنة",
+  "path": "/accounting/pre-close",
+  "module": "accounting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "accruals",
+  "label_ar": "المصروفات المستحقة",
+  "path": "/accruals",
+  "module": "accruals",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "prepaid",
+  "label_ar": "المصروفات المقدمة",
+  "path": "/prepaid",
+  "module": "accruals",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "alerts",
+  "label_ar": "التنبيهات",
+  "path": "/alerts",
+  "module": "alerts",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "approval-requests",
+  "label_ar": "طلبات الاعتماد المالي",
+  "path": "/approvals/requests",
+  "module": "approvals",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "discount-policy",
+  "label_ar": "سياسة اعتماد الخصومات",
+  "path": "/approvals/discount-policy",
+  "module": "approvals",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "assets-register",
+  "label_ar": "سجل الأصول",
+  "path": "/assets/register",
+  "module": "assets",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "assets-depreciation",
+  "label_ar": "الإهلاك الشهري",
+  "path": "/assets/depreciation",
+  "module": "assets",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "assets-movements",
+  "label_ar": "نقل الأصول",
+  "path": "/assets/movements",
+  "module": "assets",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "assets-physical-counts",
+  "label_ar": "جرد الأصول الفعلي",
+  "path": "/assets/physical-counts",
+  "module": "assets",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "assets-insurance-claims",
+  "label_ar": "مطالبات تأمين الأصول",
+  "path": "/assets/insurance-claims",
+  "module": "assets",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "audit-log",
+  "label_ar": "سجل التدقيق",
+  "path": "/audit-log",
+  "module": "audit",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "backup",
+  "label_ar": "النسخ الاحتياطي",
+  "path": "/backup",
+  "module": "backup",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "budgets",
+  "label_ar": "الموازنات",
+  "path": "/budgets",
+  "module": "budgets",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "vehicles",
+  "label_ar": "السيارات",
+  "path": "/cartrade/vehicles",
+  "module": "cartrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "purchases",
+  "label_ar": "الشراء",
+  "path": "/cartrade/purchases",
+  "module": "cartrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "expenses",
+  "label_ar": "المصاريف",
+  "path": "/cartrade/expenses",
+  "module": "cartrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "sales",
+  "label_ar": "البيع",
+  "path": "/cartrade/sales",
+  "module": "cartrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "reservations",
+  "label_ar": "الحجوزات",
+  "path": "/cartrade/reservations",
+  "module": "cartrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "installments",
+  "label_ar": "الأقساط",
+  "path": "/cartrade/installments",
+  "module": "cartrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "trade_ins",
+  "label_ar": "المبادلات",
+  "path": "/cartrade/trade-ins",
+  "module": "cartrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "profitability",
+  "label_ar": "تقرير الربحية",
+  "path": "/cartrade/profitability",
+  "module": "cartrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "cash_commitments",
+  "label_ar": "الالتزامات النقدية",
+  "path": "/cash_commitments",
+  "module": "cash_commitments",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "cheques",
+  "label_ar": "الشيكات",
+  "path": "/cheques",
+  "module": "cheques",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "projects",
+  "label_ar": "المشاريع",
+  "path": "/contracting/projects",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "contracts",
+  "label_ar": "العقود",
+  "path": "/contracting/contracts",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "boq",
+  "label_ar": "المقايسات",
+  "path": "/contracting/boq",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "subcontractors",
+  "label_ar": "مقاولو الباطن",
+  "path": "/contracting/subcontractors",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "subcontracts",
+  "label_ar": "عقود مقاولي الباطن",
+  "path": "/contracting/sub-contracts",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "subpayments",
+  "label_ar": "مدفوعات مقاولي الباطن",
+  "path": "/contracting/sub-payments",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "retention-releases",
+  "label_ar": "صرف محتجَزات مقاولي الباطن",
+  "path": "/contracting/retention-releases",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "subcertificates",
+  "label_ar": "شهادات مقاولي الباطن",
+  "path": "/contracting/sub-certificates",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "billings",
+  "label_ar": "المستخلصات",
+  "path": "/contracting/billings",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "billing-adjustments",
+  "label_ar": "بنود إضافات وخصومات",
+  "path": "/contracting/billings/adjustments",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "material-issues",
+  "label_ar": "صرفيات المواد",
+  "path": "/contracting/material-issues",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "material-losses",
+  "label_ar": "إتلاف وفاقد مواد",
+  "path": "/contracting/material-losses",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "resource-costs",
+  "label_ar": "تكاليف العمالة والمعدات",
+  "path": "/contracting/resource-costs",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "expenses",
+  "label_ar": "مصروفات المشاريع",
+  "path": "/contracting/expenses",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "dashboard",
+  "label_ar": "لوحة التحكم",
+  "path": "/",
+  "module": "core",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "companies",
+  "label_ar": "الشركات والفروع",
+  "path": "/core/companies",
+  "module": "core",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "users",
+  "label_ar": "المستخدمون",
+  "path": "/users",
+  "module": "core",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "cost-centers",
+  "label_ar": "مراكز التكلفة",
+  "path": "/cost-centers",
+  "module": "cost_centers",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "currency",
+  "label_ar": "العملات وأسعار الصرف",
+  "path": "/currency",
+  "module": "currency",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "custody",
+  "label_ar": "العهد",
+  "path": "/custody",
+  "module": "custody",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "shipments",
+  "label_ar": "الشحنات",
+  "path": "/foreigntrade/shipments",
+  "module": "foreigntrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "letters-of-credit",
+  "label_ar": "الاعتمادات المستندية",
+  "path": "/foreigntrade/lcs",
+  "module": "foreigntrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "customs",
+  "label_ar": "البيانات الجمركية",
+  "path": "/foreigntrade/customs",
+  "module": "foreigntrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "profitability",
+  "label_ar": "ربحية الشحنات",
+  "path": "/foreigntrade/profitability",
+  "module": "foreigntrade",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "employees",
+  "label_ar": "الموظفون",
+  "path": "/hr/employees",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "departments",
+  "label_ar": "الإدارات",
+  "path": "/hr/departments",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "job-grades",
+  "label_ar": "الدرجات الوظيفية",
+  "path": "/hr/job-grades",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "job-positions",
+  "label_ar": "المسميات الوظيفية",
+  "path": "/hr/job-positions",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "leave-policy",
+  "label_ar": "سياسة الإجازات",
+  "path": "/hr/leave-policy",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "attendance",
+  "label_ar": "الحضور",
+  "path": "/hr/attendance",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "leave",
+  "label_ar": "الإجازات",
+  "path": "/hr/leave",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "leave-provision",
+  "label_ar": "مخصص الإجازات",
+  "path": "/hr/leave-provision",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "eos-provision",
+  "label_ar": "مخصص نهاية الخدمة",
+  "path": "/hr/eos-provision",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "loans",
+  "label_ar": "السلف",
+  "path": "/hr/loans",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "payroll",
+  "label_ar": "دورات المرتبات",
+  "path": "/hr/payroll",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "payroll-components",
+  "label_ar": "تعريف البنود",
+  "path": "/hr/payroll-components",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "payroll-components-assign",
+  "label_ar": "تطبيق بند",
+  "path": "/hr/payroll-components/assign",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "payslips",
+  "label_ar": "قسائم الرواتب والتحويل البنكي",
+  "path": "/hr/payslips",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "rules",
+  "label_ar": "قواعد المرتبات والضرائب",
+  "path": "/hr/rules",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "disciplinary",
+  "label_ar": "الجزاءات والخصومات",
+  "path": "/hr/disciplinary",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "insurance",
+  "label_ar": "إعدادات التأمينات",
+  "path": "/hr/insurance",
+  "module": "hr",
+  "description_ar": "النسب والحد الأدنى والأقصى للأجر التأميني",
+  "modules_any": []
+ },
+ {
+  "key": "tax-settings",
+  "label_ar": "إعدادات ضريبة المرتبات",
+  "path": "/hr/tax-settings",
+  "module": "hr",
+  "description_ar": "الإعفاء الشخصي وشرائح الضريبة",
+  "modules_any": []
+ },
+ {
+  "key": "settlements",
+  "label_ar": "تسويات الالتزامات",
+  "path": "/hr/settlements",
+  "module": "hr",
+  "description_ar": "خصم أو إضافة التزامات سابقة على الموظف",
+  "modules_any": []
+ },
+ {
+  "key": "insurance-settlements",
+  "label_ar": "سداد التأمينات للمصلحة",
+  "path": "/hr/insurance-settlements",
+  "module": "hr",
+  "description_ar": "دفع المستحق عن فترة",
+  "modules_any": []
+ },
+ {
+  "key": "recruitment",
+  "label_ar": "التوظيف",
+  "path": "/hr/recruitment",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "salary-increases",
+  "label_ar": "العلاوات",
+  "path": "/hr/salary-increases",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "end-of-service",
+  "label_ar": "تسويات نهاية الخدمة",
+  "path": "/hr/end-of-service",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "bonus-runs",
+  "label_ar": "احتساب المكافآت",
+  "path": "/hr/bonus-runs",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "business-trips",
+  "label_ar": "مهمات العمل",
+  "path": "/hr/business-trips",
+  "module": "hr",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "import_export",
+  "label_ar": "استيراد وتصدير Excel",
+  "path": "/import-export",
+  "module": "import_export",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "e-invoice",
+  "label_ar": "الفاتورة الإلكترونية",
+  "path": "/integrations/e-invoice",
+  "module": "integrations",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "zakat",
+  "label_ar": "ضريبة الزكاة",
+  "path": "/integrations/zakat",
+  "module": "integrations",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "fingerprint",
+  "label_ar": "بصمة الحضور",
+  "path": "/integrations/fingerprint",
+  "module": "integrations",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "waybills",
+  "label_ar": "البوالص",
+  "path": "/logistics/waybills",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "shipments",
+  "label_ar": "الشحنات",
+  "path": "/logistics/shipments",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "cities",
+  "label_ar": "مدن خطوط السير",
+  "path": "/logistics/cities",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "owners",
+  "label_ar": "أصحاب العربيات",
+  "path": "/logistics/owners",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "route_prices",
+  "label_ar": "أسعار خطوط السير",
+  "path": "/logistics/route-prices",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "commission_types",
+  "label_ar": "أنواع العمولات",
+  "path": "/logistics/commission-types",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "owner_settlements",
+  "label_ar": "تسويات أصحاب العربيات",
+  "path": "/logistics/owner-settlements",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "claims",
+  "label_ar": "المطالبات والخصومات",
+  "path": "/logistics/claims",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "vehicles",
+  "label_ar": "العربيات والسائقون",
+  "path": "/logistics/vehicles",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "trips",
+  "label_ar": "الرحلات ومصروفاتها",
+  "path": "/logistics/trips",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "trip_profitability",
+  "label_ar": "ربحية الرحلات وتكلفة الكيلومتر",
+  "path": "/logistics/trip-profitability",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "waybill_profit",
+  "label_ar": "ربح البوليصة",
+  "path": "/logistics/waybill-profit",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "owners_aging",
+  "label_ar": "أعمار أصحاب العربيات",
+  "path": "/logistics/owners-aging",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "shipper_collections",
+  "label_ar": "تحصيلات الشاحنين",
+  "path": "/logistics/shipper-collections",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "logistics_reports",
+  "label_ar": "تقارير النقل",
+  "path": "/logistics/reports",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "doctors",
+  "label_ar": "الأطباء",
+  "path": "/medical/doctors",
+  "module": "medical",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "patients",
+  "label_ar": "المرضى",
+  "path": "/medical/patients",
+  "module": "medical",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "appointments",
+  "label_ar": "المواعيد",
+  "path": "/medical/appointments",
+  "module": "medical",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "visits",
+  "label_ar": "الزيارات",
+  "path": "/medical/visits",
+  "module": "medical",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "invoices",
+  "label_ar": "فواتير الزيارات",
+  "path": "/medical/invoices",
+  "module": "medical",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "claims",
+  "label_ar": "مطالبات التأمين",
+  "path": "/medical/claims",
+  "module": "medical",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "packages",
+  "label_ar": "الباقات العلاجية",
+  "path": "/medical/packages",
+  "module": "medical",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "patient-packages",
+  "label_ar": "باقات المرضى",
+  "path": "/medical/patient-packages",
+  "module": "medical",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "patient-advances",
+  "label_ar": "سلف المرضى",
+  "path": "/medical/patient-advances",
+  "module": "medical",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "claims-provisions",
+  "label_ar": "مخصص المطالبات",
+  "path": "/medical/claims-provisions",
+  "module": "medical",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "modules",
+  "label_ar": "إدارة الموديولات",
+  "path": "/modules",
+  "module": "modules",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "email-log",
+  "label_ar": "سجل البريد",
+  "path": "/email-log",
+  "module": "notifications",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "partners",
+  "label_ar": "العملاء والموردون",
+  "path": "/partners",
+  "module": "partners",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "parties",
+  "label_ar": "الأطراف",
+  "path": "/parties",
+  "module": "partners",
+  "description_ar": "",
+  "modules_any": [
+   "partners",
+   "contracting",
+   "medical",
+   "logistics"
+  ]
+ },
+ {
+  "key": "receipts",
+  "label_ar": "إيصالات العملاء",
+  "path": "/retail/receipts",
+  "module": "partners",
+  "description_ar": "",
+  "modules_any": [
+   "partners",
+   "retail"
+  ]
+ },
+ {
+  "key": "customer-advances",
+  "label_ar": "الدفعات المقدمة من العملاء",
+  "path": "/retail/customer-advances",
+  "module": "partners",
+  "description_ar": "",
+  "modules_any": [
+   "partners",
+   "retail"
+  ]
+ },
+ {
+  "key": "payments",
+  "label_ar": "مدفوعات الموردين",
+  "path": "/purchasing/payments",
+  "module": "partners",
+  "description_ar": "",
+  "modules_any": [
+   "partners",
+   "purchasing"
+  ]
+ },
+ {
+  "key": "supplier-advances",
+  "label_ar": "دفعات مقدمة للموردين",
+  "path": "/purchasing/supplier-advances",
+  "module": "partners",
+  "description_ar": "",
+  "modules_any": [
+   "partners",
+   "purchasing"
+  ]
+ },
+ {
+  "key": "roles",
+  "label_ar": "الأدوار والصلاحيات",
+  "path": "/permissions/roles",
+  "module": "permissions",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "petty_cash",
+  "label_ar": "صندوق النثريات",
+  "path": "/petty_cash",
+  "module": "petty_cash",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "price_lists",
+  "label_ar": "قوائم الأسعار",
+  "path": "/price-lists",
+  "module": "price_lists",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "purchase-requisitions",
+  "label_ar": "طلبات الشراء الداخلية",
+  "path": "/procurement/requisitions",
+  "module": "procurement",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "landed-costs",
+  "label_ar": "التكاليف الإضافية",
+  "path": "/procurement/landed-costs",
+  "module": "procurement",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "customer-refunds",
+  "label_ar": "استرداد نقدي للعملاء",
+  "path": "/procurement/customer-refunds",
+  "module": "procurement",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "supplier-refunds",
+  "label_ar": "استرداد نقدي من الموردين",
+  "path": "/procurement/supplier-refunds",
+  "module": "procurement",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "service-acceptances",
+  "label_ar": "استلام الخدمات",
+  "path": "/procurement/service-acceptances",
+  "module": "procurement",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "purchase-orders",
+  "label_ar": "أوامر الشراء",
+  "path": "/purchasing/orders",
+  "module": "purchasing",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "purchase-invoices",
+  "label_ar": "فواتير الشراء",
+  "path": "/purchasing/invoices",
+  "module": "purchasing",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "purchase-returns",
+  "label_ar": "مرتجعات الموردين",
+  "path": "/purchasing/returns",
+  "module": "purchasing",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "supplier-rfqs",
+  "label_ar": "طلبات عروض الأسعار",
+  "path": "/purchasing/rfqs",
+  "module": "purchasing",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "goods-receipts",
+  "label_ar": "أذونات استلام البضاعة",
+  "path": "/purchasing/goods-receipts",
+  "module": "purchasing",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "branch-policies",
+  "label_ar": "سياسات شراء الفروع",
+  "path": "/purchasing/branch-policies",
+  "module": "purchasing",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "reconciliation",
+  "label_ar": "مطابقة البنك",
+  "path": "/reconciliation",
+  "module": "reconciliation",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "income-statement",
+  "label_ar": "قائمة الدخل",
+  "path": "/reports/income-statement",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "balance-sheet",
+  "label_ar": "الميزانية العمومية",
+  "path": "/reports/balance-sheet",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "trial-balance",
+  "label_ar": "ميزان المراجعة",
+  "path": "/accounting/trial-balance",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "control-account-gaps",
+  "label_ar": "فجوات الحسابات الرقابية",
+  "path": "/reports/control-account-gaps",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "reorder-suggestions",
+  "label_ar": "مقترحات إعادة الطلب",
+  "path": "/reports/reorder-suggestions",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "inventory-book-value-reconciliation",
+  "label_ar": "مطابقة قيمة المخزون بالدفتر",
+  "path": "/reports/inventory-book-value-reconciliation",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "statement",
+  "label_ar": "كشف حساب",
+  "path": "/reports/statement",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": [
+   "hr",
+   "partners",
+   "contracting",
+   "medical"
+  ]
+ },
+ {
+  "key": "medical-receivables-aging",
+  "label_ar": "أعمار ذمم المرضى والتأمين",
+  "path": "/reports/medical-receivables-aging",
+  "module": "medical",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "medical"
+ },
+ {
+  "key": "sales-by-product",
+  "label_ar": "المبيعات حسب المنتج",
+  "path": "/reports/sales-by-product",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "sales-by-customer",
+  "label_ar": "المبيعات حسب العميل",
+  "path": "/reports/sales-by-customer",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "sales-by-period",
+  "label_ar": "المبيعات حسب الفترة",
+  "path": "/reports/sales-by-period",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "stock-report",
+  "label_ar": "تقرير المخزون",
+  "path": "/reports/stock",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "stock-ledger",
+  "label_ar": "دفتر حركة المخزون",
+  "path": "/reports/stock-ledger",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "unified-aging",
+  "label_ar": "أعمار موحدة (عملاء وموردون)",
+  "path": "/reports/unified-aging",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "period-depreciation",
+  "label_ar": "إهلاك الفترة ومطابقة 1400/1410",
+  "path": "/reports/period-depreciation",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "custody-petty-cash-aging",
+  "label_ar": "أعمار العهد والنثريات",
+  "path": "/reports/custody-petty-cash-aging",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "activity-profitability",
+  "label_ar": "ربحية النشاط الموحدة",
+  "path": "/reports/activity-profitability",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "sales-by-invoice",
+  "label_ar": "ربحية الفواتير",
+  "path": "/reports/sales-by-invoice",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "dead-stock",
+  "label_ar": "المخزون الراكد",
+  "path": "/reports/dead-stock",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "inventory-turnover",
+  "label_ar": "دوران المخزون",
+  "path": "/reports/inventory-turnover",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "batch-reconciliation",
+  "label_ar": "مطابقة المخزون والتشغيلات",
+  "path": "/reports/batch-reconciliation",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "cash-flow",
+  "label_ar": "التدفقات النقدية",
+  "path": "/reports/cash-flow",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "cash-flow-indirect",
+  "label_ar": "التدفقات النقدية غير المباشرة",
+  "path": "/reports/cash-flow-indirect",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "equity-statement",
+  "label_ar": "التغيرات في حقوق الملكية",
+  "path": "/reports/equity-statement",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "ratios",
+  "label_ar": "النسب المالية",
+  "path": "/reports/ratios",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "working-capital",
+  "label_ar": "رأس المال العامل",
+  "path": "/reports/working-capital",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "period-comparison",
+  "label_ar": "مقارنة فترة بفترة",
+  "path": "/reports/period-comparison",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "payroll-tax",
+  "label_ar": "تقرير ضريبة كسب العمل",
+  "path": "/reports/payroll-tax",
+  "module": "reports",
+  "description_ar": "حركة الضريبة المستحقة والمسددة",
+  "modules_any": []
+ },
+ {
+  "key": "social-insurance",
+  "label_ar": "تقرير التأمينات",
+  "path": "/reports/social-insurance",
+  "module": "reports",
+  "description_ar": "حركة استقطاعات التأمينات وسدادها",
+  "modules_any": []
+ },
+ {
+  "key": "sales-tax",
+  "label_ar": "ضريبة المبيعات والمشتريات",
+  "path": "/reports/sales-tax",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "general-ledger",
+  "label_ar": "دفتر الأستاذ العام",
+  "path": "/reports/general-ledger",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "partners-movements",
+  "label_ar": "حركات العملاء والموردين",
+  "path": "/reports/partners-movements",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "analytical-expenses",
+  "label_ar": "المصروفات التحليلية",
+  "path": "/reports/analytical-expenses",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "fx-reclass-review",
+  "label_ar": "مراجعة إعادة تصنيف فروق العملة",
+  "path": "/reports/fx-reclass-review",
+  "module": "reports",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "subcontractor-payables",
+  "label_ar": "التزامات مقاولي الباطن",
+  "path": "/reports/subcontractor-payables",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "contracting"
+ },
+ {
+  "key": "project-profitability",
+  "label_ar": "ربحية المشاريع",
+  "path": "/reports/project-profitability",
+  "module": "contracting",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "contracting"
+ },
+ {
+  "key": "service-contract-profitability",
+  "label_ar": "ربحية العقود الخدمية",
+  "path": "/reports/service-contract-profitability",
+  "module": "services",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "services"
+ },
+ {
+  "key": "owner-profitability",
+  "label_ar": "ربحية أصحاب العربيات",
+  "path": "/reports/owner-profitability",
+  "module": "logistics",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "logistics"
+ },
+ {
+  "key": "purchase-price-variance",
+  "label_ar": "انحراف أسعار الشراء",
+  "path": "/reports/purchase-price-variance",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "top-suppliers",
+  "label_ar": "أكبر الموردين إنفاقًا",
+  "path": "/reports/top-suppliers",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "purchase-analytics",
+  "label_ar": "تحليلات المشتريات",
+  "path": "/reports/purchase-analytics",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "menu-items",
+  "label_ar": "قائمة الطعام",
+  "path": "/restaurant/menu-items",
+  "module": "restaurant",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "orders",
+  "label_ar": "طلبات الطاولات",
+  "path": "/restaurant/orders",
+  "module": "restaurant",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "activity-report",
+  "label_ar": "تقرير النشاط",
+  "path": "/restaurant/reports/activity",
+  "module": "restaurant",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "products",
+  "label_ar": "المنتجات",
+  "path": "/retail/products",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "units",
+  "label_ar": "وحدات القياس",
+  "path": "/retail/units",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "invoices",
+  "label_ar": "فواتير المبيعات",
+  "path": "/retail/invoices",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "quotations",
+  "label_ar": "عروض الأسعار",
+  "path": "/retail/quotations",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "orders",
+  "label_ar": "أوامر البيع",
+  "path": "/retail/orders",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "returns",
+  "label_ar": "مرتجعات المبيعات",
+  "path": "/retail/returns",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "pos",
+  "label_ar": "نقطة البيع",
+  "path": "/retail/pos",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "opening-stock",
+  "label_ar": "رصيد المخزون الافتتاحي",
+  "path": "/retail/opening-stock",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "transfers",
+  "label_ar": "تحويل بين فروع",
+  "path": "/retail/transfers",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "adjustments",
+  "label_ar": "تسويات المخزون",
+  "path": "/retail/adjustments",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "delivery-notes",
+  "label_ar": "أذونات التسليم",
+  "path": "/retail/delivery-notes",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "stock-counts",
+  "label_ar": "الجرد الفعلي",
+  "path": "/retail/stock-counts",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "batches",
+  "label_ar": "التشغيلات والسيريالات",
+  "path": "/retail/batches",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "cost-layers",
+  "label_ar": "طبقات تكلفة المخزون",
+  "path": "/retail/cost-layers",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "nrv-assessments",
+  "label_ar": "تقييم المخزون NRV",
+  "path": "/retail/nrv-assessments",
+  "module": "retail",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "contracts",
+  "label_ar": "عقود الخدمة",
+  "path": "/services/contracts",
+  "module": "services",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "service-orders",
+  "label_ar": "أوامر الشغل",
+  "path": "/services/orders",
+  "module": "services",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "service-reports",
+  "label_ar": "تقارير الخدمات",
+  "path": "/services/reports",
+  "module": "services",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "vat-return",
+  "label_ar": "إقرار القيمة المضافة",
+  "path": "/tax/vat-return",
+  "module": "tax",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "withholding",
+  "label_ar": "خصم المنبع",
+  "path": "/tax/withholding",
+  "module": "tax",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "tax-codes",
+  "label_ar": "أكواد ضريبية",
+  "path": "/tax/tax-codes",
+  "module": "tax",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "treasury",
+  "label_ar": "الخزينة والبنوك",
+  "path": "/treasury",
+  "module": "treasury",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "treasury-daily-closing",
+  "label_ar": "الإقفال اليومي للخزينة",
+  "path": "/treasury/daily-closing",
+  "module": "treasury",
+  "description_ar": "",
+  "modules_any": []
+ },
+ {
+  "key": "warehouses",
+  "label_ar": "إدارة المخازن",
+  "path": "/warehouses/warehouses",
+  "module": "warehouses",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ },
+ {
+  "key": "warehouse-transfers",
+  "label_ar": "تحويل بين مخازن",
+  "path": "/warehouses/transfers",
+  "module": "warehouses",
+  "description_ar": "",
+  "modules_any": [],
+  "activity": "retail"
+ }
+]

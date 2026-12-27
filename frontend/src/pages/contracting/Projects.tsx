@@ -266,13 +266,19 @@ export default function ProjectsPage() {
                           تعديل
                         </Button>
                       ) : (
-                        <Link className="btn btn-sm btn-outline-secondary" to="/contracting/cost-report">
+                        <Link
+                          className="btn btn-sm btn-outline-secondary"
+                          to={`/reports/project-profitability?project=${p.id}`}
+                        >
                           تقرير التكلفة
                         </Link>
                       )
                     }
                   >
-                    <Link className="btn btn-sm btn-outline-primary" to="/contracting/cost-report">
+                    <Link
+                      className="btn btn-sm btn-outline-primary"
+                      to={`/reports/project-profitability?project=${p.id}`}
+                    >
                       تقرير التكلفة
                     </Link>
                     {canDelete && (

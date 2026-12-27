@@ -32,7 +32,7 @@ const LEAVE_KINDS: Record<string, string> = {
   annual: "سنوية", sick: "مرضية", emergency: "عارضة", unpaid: "بدون راتب",
 };
 
-export default function AnnualLedgerPage() {
+export default function AnnualLedgerPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [employee, setEmployee] = useState("");
@@ -47,7 +47,9 @@ export default function AnnualLedgerPage() {
 
   return (
     <div>
-      <PageHeader title="الكشف السنوي للموظف" subtitle="رواتب وإجازات وسلف ومكافآت وجزاءات واستحقاق نهاية خدمة في كشف واحد" />
+      {!embedded && (
+        <PageHeader title="الكشف السنوي للموظف" subtitle="رواتب وإجازات وسلف ومكافآت وجزاءات واستحقاق نهاية خدمة في كشف واحد" />
+      )}
       <Card title="اختيار الموظف والسنة">
         <div className="form-grid">
           <label className="field"><span>الموظف</span>

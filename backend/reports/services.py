@@ -2476,7 +2476,7 @@ def _subcontractor_2000_balance(company, as_of_date, branch=None) -> Decimal:
     return (agg["credit"] or Decimal("0")) - (agg["debit"] or Decimal("0"))
 
 
-def unified_aging(company, as_of_date, branch=None) -> dict:
+def unified_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
     """أعمار موحدة: العملاء والموردون في تقرير واحد بسطر تسوية 1100/2000.
 
     كل جانب يعرض أعماره كما يعرضها تقريره المستقل، ثم سطر «غير مُوزَّع»
@@ -2486,6 +2486,9 @@ def unified_aging(company, as_of_date, branch=None) -> dict:
 
     الاتجاه صريح: جانب العملاء مدين وجانب الموردين دائن، ورصيد الدفتر
     يُعرض أيضًا مدينًا/دائنًا كما في ميزان المراجعة.
+
+    include_zero: يُمرَّر لجانب الموردين كما كان في شاشة أعمار الذمم الدائنة
+    قبل دمجها هنا (٢٧/١٢) — مورد له حركة حتى التاريخ ورصيده صفر يظهر.
     """
     from core.activity_scope import company_has_activity
 
@@ -2493,7 +2496,7 @@ def unified_aging(company, as_of_date, branch=None) -> dict:
         return Decimal(str(value)).quantize(CENT)
 
     ar = ar_aging(company, as_of_date, branch=branch)
-    ap = ap_aging(company, as_of_date, branch=branch)
+    ap = ap_aging(company, as_of_date, branch=branch, include_zero=include_zero)
     # ذمم المرضى تدخل 1100 (حصة المريض) و1120 (حصة التأمين): إغفالها في
     # شركة طبية يجعل فرق التسوية وهميًا والدفتر سليمًا.
     medical = (
@@ -2529,6 +2532,9 @@ def unified_aging(company, as_of_date, branch=None) -> dict:
                 "advances": row["advances"],
                 "net_total": row["net_total"],
                 "overdue": row["overdue"],
+                # صف رصيده صفر صريح (include_zero): يوصل للشاشة كما هو حتى
+                # تعلن «رصيد صفر» بدل «متأخر: 0».
+                "zero_balance": bool(row.get("zero_balance")),
             }
             for row in rows
         ]
@@ -6655,7 +6661,7 @@ def patient_statement(company, patient, date_from, date_to, branch=None) -> dict
     }
 
 
-def project_profitability_report(company, date_to=None, branch=None) -> dict:
+def project_profitability_report(company, date_to=None, branch=None, project=None) -> dict:
     """ربحية كل المشاريع في تقرير واحد — تقرير تكلفة المشروع لكل مشروع.
 
     لا حساب موازٍ: كل صف هو `project_cost_report` نفسه (نفس الإيراد
@@ -6669,6 +6675,11 @@ def project_profitability_report(company, date_to=None, branch=None) -> dict:
     projects = Project.objects.filter(company=company).select_related("client")
     if branch is not None:
         projects = projects.filter(branch=branch)
+    # فلتر مشروع واحد: الشاشة دي بقت المالك الوحيد لتقرير تكلفة/ربحية
+    # المشروع (٢٧/١٢) بعد ما اتشالت شاشة «تقارير تكلفة المشاريع» — نفس
+    # الدالة `project_cost_report` بتُنادى لكل مشروع، فالرقم واحد.
+    if project is not None:
+        projects = projects.filter(pk=project)
     rows = []
     for project in projects.order_by("name"):
         report = project_cost_report(project, date_to=date_to)
@@ -13096,7 +13107,7 @@ def service_contract_profitability(company, date_from, date_to, branch=None, con
     }
 
 
-def owner_profitability_report(company, date_from, date_to, branch=None) -> dict:
+def owner_profitability_report(company, date_from, date_to, branch=None, owner=None) -> dict:
     """ربحية صاحب العربية — إيراد البوالص وربح الشركة وصافي التسوية لكل صاحب.
 
     الإيراد والتكلفة والربح من ``logistics_reports`` نفسها (تقرير النقل
@@ -13160,6 +13171,10 @@ def owner_profitability_report(company, date_from, date_to, branch=None) -> dict
 
     owner_ids = set(profit_rows) | set(settlement_rows) | set(unsettled)
     owner_ids.discard(None)
+    # فلتر «صاحب عربية واحد»: الشاشة هي المالك الوحيد لأرباح/أرصدة أصحاب
+    # العربيات (٢٧/١٢)، وجدول الأرصدة اللي كان في تقارير النقل اتشال.
+    if owner is not None:
+        owner_ids = {pk for pk in owner_ids if pk == owner}
     names = dict(Supplier.objects.filter(company=company, pk__in=owner_ids).values_list("pk", "name"))
     zero = Decimal("0")
     rows = []

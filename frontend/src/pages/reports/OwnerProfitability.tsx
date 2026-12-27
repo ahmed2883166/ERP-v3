@@ -1,7 +1,7 @@
 // ربحية أصحاب العربيات: إيراد البوالص وربح الشركة، ثم صافي التسوية
 // (محتجَز/عهد/مطالبات/دفعات مقدمة/مصروفات) والصافي المدفوع فعليًا.
 import { useState, type ReactNode } from "react";
-import { apiGet, companyIdOf, fmtMoney } from "../../api";
+import { apiGet, companyIdOf, fmtMoney, type Partner } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
@@ -74,13 +74,23 @@ export function OwnerProfitabilityPage() {
   const [dateTo, setDateTo] = useState(today());
   const [showPrint, setShowPrint] = useState(false);
   const [applied, setApplied] = useState({ from: monthStart(), to: today() });
+  // فلتر صاحب عربية واحد: الشاشة دي بقت المالك الوحيد لأرباح أصحاب
+  // العربيات (٢٧/١٢) بعد ما اتشال جدول الأرصدة من تقارير النقل.
+  const [ownerId, setOwnerId] = useState("");
+  const [appliedOwner, setAppliedOwner] = useState("");
+  const owners = useLoad<Partner[]>(
+    () => apiGet<Partner[]>(`/partners/suppliers/?company=${companyId ?? 0}`),
+    [companyId],
+  );
 
   const rep = useLoad<OwnerProfitabilityData>(
     () =>
       apiGet<OwnerProfitabilityData>(
-        `/reports/owner-profitability/?company=${companyId}&date_from=${applied.from}&date_to=${applied.to}`,
+        `/reports/owner-profitability/?company=${companyId}&date_from=${applied.from}&date_to=${applied.to}${
+          appliedOwner ? `&owner=${appliedOwner}` : ""
+        }`,
       ),
-    [companyId, applied.from, applied.to],
+    [companyId, applied.from, applied.to, appliedOwner],
   );
   const report = rep.data;
 
@@ -164,8 +174,26 @@ export function OwnerProfitabilityPage() {
             <span>إلى</span>
             <DateInput value={dateTo} onChange={setDateTo} />
           </label>
+          <label className="field">
+            <span>صاحب العربية</span>
+            <select value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
+              <option value="">كل أصحاب العربيات</option>
+              {(owners.data ?? []).map((owner) => (
+                <option key={owner.id} value={String(owner.id)}>
+                  {owner.name}
+                </option>
+              ))}
+            </select>
+          </label>
           <div className="form-actions">
-            <Button variant="primary" type="button" onClick={() => setApplied({ from: dateFrom, to: dateTo })}>
+            <Button
+              variant="primary"
+              type="button"
+              onClick={() => {
+                setApplied({ from: dateFrom, to: dateTo });
+                setAppliedOwner(ownerId);
+              }}
+            >
               عرض
             </Button>
           </div>

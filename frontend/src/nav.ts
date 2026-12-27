@@ -13,7 +13,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/retail/units",
   "/retail/invoices",
   "/retail/pos",
-  "/retail/stock",
   "/retail/opening-stock",
   "/retail/quotations",
   "/retail/orders",
@@ -24,7 +23,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/retail/adjustments",
   "/retail/delivery-notes",
   "/retail/stock-counts",
-  "/retail/stock-movements",
   "/retail/cost-layers",
   "/retail/batches",
   "/retail/nrv-assessments",
@@ -40,8 +38,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/purchasing/supplier-advances",
   "/reports/income-statement",
   "/reports/balance-sheet",
-  "/reports/ar-aging",
-  "/reports/ap-aging",
   "/reports/medical-receivables-aging",
   "/reports/sales-by-product",
   "/reports/sales-by-customer",
@@ -55,7 +51,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/batch-reconciliation",
   "/reports/income-statement-comparison",
   "/reports/balance-sheet-comparison",
-  "/reports/trial-balance-comparison",
   "/reports/cash-flow",
   "/reports/cash-flow-indirect",
   "/reports/equity-statement",
@@ -66,9 +61,11 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/social-insurance",
   "/reports/sales-tax",
   "/reports/general-ledger",
-  "/reports/partner-statement",
   "/reports/partners-movements",
-  "/reports/patient-statement",
+  "/reports/statement",
+  "/reports/control-account-gaps",
+  "/reports/reorder-suggestions",
+  "/reports/inventory-book-value-reconciliation",
   "/reports/analytical-expenses",
   "/reports/fx-reclass-review",
   "/reports/purchase-price-variance",
@@ -78,7 +75,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/inventory-turnover",
   "/reports/subcontractor-payables",
   "/reports/project-profitability",
-  "/reports/subcontractor-statement",
   "/reports/service-contract-profitability",
   "/reports/owner-profitability",
   "/cost-centers",
@@ -114,7 +110,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/backup",
   "/assets/register",
   "/assets/depreciation",
-  "/assets/reports",
   "/assets/insurance-claims",
   "/hr/employees",
   "/hr/departments",
@@ -141,7 +136,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/end-of-service",
   "/hr/bonus-runs",
   "/hr/business-trips",
-  "/hr/annual-ledger",
   "/treasury",
   "/treasury/daily-closing",
   "/reconciliation",
@@ -153,6 +147,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/prepaid/scenarios",
   "/import-export",
   "/partners",
+  "/parties",
   "/services/contracts",
   "/services/orders",
   "/services/reports",
@@ -174,11 +169,11 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/logistics/shipments",
   "/logistics/cities",
   "/logistics/owners",
+  "/logistics/owners-aging",
   "/logistics/waybills/from-shipment",
   "/logistics/trips",
   "/logistics/trip-profitability",
   "/logistics/waybill-profit",
-  "/logistics/owners-aging",
   "/logistics/shipper-collections",
   "/cartrade/vehicles",
   "/cartrade/purchases",
@@ -213,7 +208,6 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/contracting/material-losses",
   "/contracting/resource-costs",
   "/contracting/expenses",
-  "/contracting/cost-report",
   "/restaurant/menu-items",
   "/restaurant/orders",
   "/restaurant/reports/activity",
@@ -283,7 +277,85 @@ export interface NavGroupDef {
 /** ترتيب المجموعات في القائمة الجانبية:
  *  كتلة الشغل اليومي أولًا، ثم القوائم المالية والتقارير،
  *  ثم خط فاصل وكتلة أخيرة واحدة للتنبيهات والرقابة والنسخ الاحتياطي والإعدادات. */
-export const NAV_GROUP_DEFS: NavGroupDef[] = [
+/** مسارات التقارير اللي بتتجمع تحت تاب «التقارير» جوه موديولها.
+ *
+ *  قرار أحمد (٢٧ ديسمبر ٢٠٢٦): فى كل موديول التقارير تبقى فى تابة لوحدها،
+ *  ومفيش تقرير متكرر في أكتر من مكان. التاب بيُبنى من نفس بيانات القوائم
+ *  (`/api/modules/my-menus/`) — مجرد تجميع في القائمة، مش مسار جديد ولا
+ *  صلاحية جديدة: نفس المسار ونفس الصلاحية اللي كانت.
+ *
+ *  التقرير اللي مالوش مكان في تاب موديول بيفضل في «القوائم المالية والتقارير»
+ *  (التقارير الإدارية العليا اللي بتقرأ كل الموديولات مع بعض). */
+export const REPORT_TAB_PATHS: Record<string, string[]> = {
+  sales: [
+    "/reports/sales-by-product",
+    "/reports/sales-by-customer",
+    "/reports/sales-by-period",
+    "/reports/sales-by-invoice",
+  ],
+  purchasing: [
+    "/reports/purchase-analytics",
+    "/reports/purchase-price-variance",
+    "/reports/top-suppliers",
+  ],
+  inventory: [
+    "/reports/stock",
+    "/reports/stock-ledger",
+    "/reports/dead-stock",
+    "/reports/inventory-turnover",
+    "/reports/batch-reconciliation",
+    "/reports/reorder-suggestions",
+    "/reports/inventory-book-value-reconciliation",
+  ],
+  foreigntrade: ["/foreigntrade/profitability"],
+  cartrade: ["/cartrade/profitability"],
+  taxes: ["/reports/sales-tax", "/tax/vat-return"],
+  expenses: ["/reports/custody-petty-cash-aging"],
+  hr: ["/hr/payslips", "/reports/payroll-tax", "/reports/social-insurance"],
+  contracting: [
+    "/reports/project-profitability",
+    "/reports/subcontractor-payables",
+  ],
+  assets: ["/assets/depreciation", "/reports/period-depreciation"],
+  services: ["/services/reports", "/reports/service-contract-profitability"],
+  logistics: [
+    "/logistics/reports",
+    "/logistics/trip-profitability",
+    "/logistics/waybill-profit",
+    "/logistics/owners-aging",
+    "/logistics/shipper-collections",
+    "/reports/owner-profitability",
+  ],
+  medical: ["/reports/medical-receivables-aging"],
+  restaurant: ["/restaurant/reports/activity"],
+  partners: ["/reports/statement", "/reports/partners-movements"],
+};
+
+/** تاب «التقارير» لمجموعة موديول — بيفضل أول تعريف فرعي، فبيلتقط تقاريره
+ *  قبل أي تعريف تاني بالمسار (زي بنود المبيعات في قسم التشغيل). */
+function reportsTabFor(def: NavGroupDef): NavGroupDef | null {
+  const paths = REPORT_TAB_PATHS[def.key];
+  if (!paths || paths.length === 0) return null;
+  return {
+    key: `${def.key}-reports`,
+    label: "التقارير",
+    test: (m) => paths.includes(m.path),
+  };
+}
+
+/** يحقن تاب «التقارير» جوه كل مجموعة موديول عندها تقارير (بأي عمق). */
+function withReportsTabs(defs: NavGroupDef[]): NavGroupDef[] {
+  return defs.map((def) => {
+    const children = def.children ? withReportsTabs(def.children) : undefined;
+    const tab = reportsTabFor(def);
+    const next: NavGroupDef = { ...def };
+    if (children) next.children = children;
+    if (tab) next.children = [tab, ...(children ?? [])];
+    return next;
+  });
+}
+
+export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
   {
     key: "ops",
     label: "التشغيل اليومي",
@@ -337,13 +409,11 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         test: (m) =>
           m.module === "warehouses" ||
           [
-            "/retail/stock",
             "/retail/opening-stock",
             "/retail/transfers",
             "/retail/adjustments",
             "/retail/delivery-notes",
             "/retail/stock-counts",
-            "/retail/stock-movements",
             "/retail/cost-layers",
             "/retail/batches",
             "/retail/nrv-assessments",
@@ -352,6 +422,9 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             "/reports/dead-stock",
             "/reports/inventory-turnover",
             "/reports/batch-reconciliation",
+            // تقارير مخزون كانت بلا شاشة (٢٧/١٢) — تحت تاب «التقارير» في المخازن.
+            "/reports/reorder-suggestions",
+            "/reports/inventory-book-value-reconciliation",
           ].includes(m.path),
       },
       {
@@ -433,7 +506,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
         key: "hr-people",
         // اسم المجموعة الفرعية لا يكرر اسم أول بند تحتها («الموظفون»)
         label: "شؤون الموظفين",
-        test: (m) => ["/hr/employees", "/hr/annual-ledger"].includes(m.path),
+        test: (m) => m.path === "/hr/employees",
       },
       {
         // الإدارات والدرجات والمسميات كانت ثلاثة بنود متفرقة تحت «شؤون
@@ -469,10 +542,11 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
             test: (m) => m.path === "/hr/bonus-runs",
           },
           {
-            // تقارير المرتبات وتقارير المكافآت في تاب واحد.
+            // قسائم الرواتب انتقلت لتاب «التقارير» العام للموارد البشرية؛
+            // اللي بيفضل هنا تسويات نهاية الخدمة (شاشة إدخال، مش تقرير).
             key: "hr-payroll-reports",
-            label: "التقارير",
-            test: (m) => ["/hr/payslips", "/hr/end-of-service"].includes(m.path),
+            label: "نهاية الخدمة",
+            test: (m) => m.path === "/hr/end-of-service",
           },
         ],
       },
@@ -575,7 +649,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = [
     ],
   },
 
-];
+]);
 
 export interface NavGroup {
   key: string;

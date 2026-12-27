@@ -10,6 +10,7 @@ const pageSources = import.meta.glob("../../pages/**/*.tsx", {
   eager: true,
 }) as Record<string, string>;
 
+
 const SCOPE = [
   "pages/accruals/Accruals.tsx",
   "pages/accruals/Prepaid.tsx",
@@ -30,7 +31,7 @@ const SCOPE = [
   "pages/reports/Ratios.tsx",
   "pages/reports/SalesTax.tsx",
   "pages/reports/SocialInsurance.tsx",
-  "pages/reports/TrialBalanceComparison.tsx",
+  "pages/TrialBalance.tsx",
   "pages/Reports.tsx",
   "pages/accounting/OpeningEntry.tsx",
   "pages/audit/AuditLog.tsx",

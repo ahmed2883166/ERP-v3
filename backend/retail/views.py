@@ -1624,7 +1624,7 @@ class SalesOrderViewSet(
         previous = order.status
         order.status = SalesOrder.Status.CANCELLED
         order.save(update_fields=["status"])
-        release_sales_order_reservations(order)
+        release_sales_order_reservations(order, actor=request.user)
         self.audit_status_change(order, "cancel", previous)
         return Response(self.get_serializer(order).data)
 

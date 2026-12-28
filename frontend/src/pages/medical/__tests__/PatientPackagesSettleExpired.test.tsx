@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
-vi.mock("../../permissions", () => ({
+vi.mock("../../../permissions", () => ({
   usePermissions: () => ({ hasPerm: (code: string) => code === "medical:post" }),
 }));
 vi.mock("../shared", async (importOriginal) => {
@@ -20,7 +20,7 @@ vi.mock("../shared", async (importOriginal) => {
   };
 });
 
-import { medicalApi } from "../../api";
+import { medicalApi } from "../../../api";
 import PatientPackagesPage from "../PatientPackages";
 
 describe("تسوية الباقات المنتهية", () => {

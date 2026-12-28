@@ -17,7 +17,7 @@ class Migration(migrations.Migration):
         migrations.CreateModel(
             name="PayrollCyclePayment",
             fields=[
-                ("id", models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
                 ("amount", models.DecimalField(decimal_places=4, max_digits=18, verbose_name="المبلغ")),
                 ("payment_date", models.DateField(verbose_name="تاريخ الصرف")),
                 ("created_at", models.DateTimeField(auto_now_add=True)),

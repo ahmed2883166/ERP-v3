@@ -59,14 +59,18 @@ class BonusReportTests(PayrollReportsBase):
         super().setUp()
         self.first = self._employee(code="E001", basic="10000")
         self.second = self._employee(code="E002", basic="8000")
-        self.component = PayrollComponent.objects.create(
+        # «BONUS-PERF» بند مبذور مع الشركة (hr/services.py)؛ إنشاؤه مرة
+        # ثانية يخبط القيد الفريد (company, code) — نعيد استخدامه.
+        self.component, _ = PayrollComponent.objects.get_or_create(
             company=self.company,
             code="BONUS-PERF",
-            name_ar="مكافأة أداء",
-            kind=PayrollComponent.Kind.EARNING,
-            method=PayrollComponent.Method.FIXED,
-            default_value=Decimal("0"),
-            expense_account=get_account(self.company, "6200"),
+            defaults={
+                "name_ar": "مكافأة أداء",
+                "kind": PayrollComponent.Kind.EARNING,
+                "method": PayrollComponent.Method.FIXED,
+                "default_value": Decimal("0"),
+                "expense_account": get_account(self.company, "6200"),
+            },
         )
         self.run = self._bonus_run()
         BonusLine.objects.create(run=self.run, employee=self.first, amount=Decimal("1500"))

@@ -5,7 +5,6 @@ C5  إلغاء عقد اشتراك له أمر منفّذ غير مفوتر كا
 C11 تعديل العميل/الفرع/السعر/تاريخ النهاية بعد وجود دورة فوترة.
 """
 
-import datetime
 from decimal import Decimal
 
 
@@ -64,7 +63,7 @@ class ContractEditAfterBillingTests(ServicesBase):
         # الترتيب القديم ويترك الفترة المولّدة بلا غطاء.
         resp = self.client.patch(
             f"/api/services/contracts/{self.contract['id']}/",
-            {"end_date": str(self.today - datetime.timedelta(days=1))},
+            {"end_date": str(self.today.replace(day=27))},
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)

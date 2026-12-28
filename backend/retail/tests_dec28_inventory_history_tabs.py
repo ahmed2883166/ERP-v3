@@ -53,9 +53,7 @@ class InventoryHistoryTabTests(TestCase):
 
     def _assert_single_line_payload(self, entries, resource_type, doc_id):
         # نفس أحداث سجل التدقيق بالعدد نفسه: مفيش سجل مكرر للتاب.
-        logged = AuditLog.objects.filter(
-            company=self.company, resource_type=resource_type, object_id=doc_id
-        ).count()
+        logged = AuditLog.objects.filter(company=self.company, resource_type=resource_type, object_id=doc_id).count()
         self.assertEqual(len(entries), logged)
         self.assertTrue(entries, "السجل فاضي — التاب مش هيبان")
         first = entries[0]
@@ -113,12 +111,8 @@ class InventoryHistoryTabTests(TestCase):
         self.assertEqual(entries[0]["action"], "create")
 
     def test_warehouse_transfer_history(self):
-        warehouse_a = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="HIS-A", name="مخزن أ"
-        )
-        warehouse_b = Warehouse.objects.create(
-            company=self.company, branch=self.branch, code="HIS-B", name="مخزن ب"
-        )
+        warehouse_a = Warehouse.objects.create(company=self.company, branch=self.branch, code="HIS-A", name="مخزن أ")
+        warehouse_b = Warehouse.objects.create(company=self.company, branch=self.branch, code="HIS-B", name="مخزن ب")
         receive_stock(
             company=self.company,
             branch=self.branch,

@@ -171,9 +171,7 @@ class DocumentHistoryMixin:
             return None
         from accounting.models import JournalEntry
 
-        reversal = (
-            JournalEntry.objects.filter(reversal_of=journal_entry).order_by("-id").only("number").first()
-        )
+        reversal = JournalEntry.objects.filter(reversal_of=journal_entry).order_by("-id").only("number").first()
         return reversal.number if reversal is not None else None
 
     def note_permission(self):

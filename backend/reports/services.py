@@ -508,9 +508,7 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
     _mapped_depreciation = {
         code
         for model in (Asset, AssetCategory)
-        for code in model.objects.filter(company=company).values_list(
-            "depreciation_expense_account__code", flat=True
-        )
+        for code in model.objects.filter(company=company).values_list("depreciation_expense_account__code", flat=True)
         if code
     }
     # التقسيم على مستوى **الأكواد** لا المبالغ: كل سطر يقع في مجموعة واحدة
@@ -532,8 +530,7 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
         else:
             _split_buckets["misc_expenses"].append(line)
     _split_totals = {
-        key: sum((Decimal(line["balance"]) for line in lines), Decimal("0"))
-        for key, lines in _split_buckets.items()
+        key: sum((Decimal(line["balance"]) for line in lines), Decimal("0")) for key, lines in _split_buckets.items()
     }
     _income_labels = {
         "activity_revenue": "إيراد النشاط",
@@ -11183,9 +11180,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             move_date,
                             3,
                             label,
-                            cheque_ref_by_receipt.get(rcpt.pk)
-                            or receipt_ref_by_receipt.get(rcpt.pk)
-                            or rcpt.number,
+                            cheque_ref_by_receipt.get(rcpt.pk) or receipt_ref_by_receipt.get(rcpt.pk) or rcpt.number,
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,

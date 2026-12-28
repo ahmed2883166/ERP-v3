@@ -350,8 +350,7 @@ def _company_data_flags(company):
         "employees": Employee.objects.filter(company=company).exists(),
         # «أعمار العهد والنثريات» يغطي الاثنين: عهدة موظف أو صندوق نثريات.
         "custody": (
-            Custody.objects.filter(company=company).exists()
-            or PettyCashFund.objects.filter(company=company).exists()
+            Custody.objects.filter(company=company).exists() or PettyCashFund.objects.filter(company=company).exists()
         ),
     }
 

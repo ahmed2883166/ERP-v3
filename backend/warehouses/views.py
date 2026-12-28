@@ -365,9 +365,7 @@ def _warehouse_transfer_changes(old, new) -> list:
     return changes
 
 
-class WarehouseTransferViewSet(
-    DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
-):
+class WarehouseTransferViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     history_resource_type = "warehouse_transfer"
     queryset = (
         WarehouseTransfer.objects.select_related("branch", "from_warehouse", "to_warehouse")

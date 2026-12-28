@@ -624,10 +624,14 @@ class WaybillExtraChargeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
 
 
 class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
-    queryset = OwnerClaim.objects.select_related("branch", "waybill__shipper", "owner").prefetch_related(
+    queryset = OwnerClaim.objects.select_related(
+        "branch", "waybill__shipper", "owner", "journal_entry"
+    ).prefetch_related(
         Prefetch(
             "settlements",
-            queryset=OwnerClaimSettlement.objects.filter(status=OwnerClaimSettlement.Status.POSTED),
+            queryset=OwnerClaimSettlement.objects.filter(status=OwnerClaimSettlement.Status.POSTED).select_related(
+                "journal_entry", "write_off_journal_entry"
+            ),
             to_attr="_posted_shipper_settlements",
         )
     )
@@ -906,7 +910,7 @@ def _partial_deductions_allowed(request, data):
 
 class OwnerSettlementViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     queryset = (
-        OwnerSettlement.objects.select_related("branch", "owner", "treasury_account")
+        OwnerSettlement.objects.select_related("branch", "owner", "treasury_account", "journal_entry")
         .prefetch_related("lines__waybill__shipper", "deductions")
         .all()
     )

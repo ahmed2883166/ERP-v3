@@ -90,6 +90,8 @@ export default function BonusRunsPage() {
   const [employeeTab, setEmployeeTab] = useState<"eligible" | "excluded" | null>(null);
   // نتيجة «إضافة الكل»: كم اتضاف وكم اتجاهل (غير النشط لا يقبله الخادم).
   const [calculation, setCalculation] = useState("fixed");
+  // طريقة «عدد أيام»: الأيام على مستوى الدورة (قرار أحمد ٢٨/١٢).
+  const [days, setDays] = useState("");
   const [value, setValue] = useState("");
   // الفترة المستهدفة: بلا طرفيها تبقى المكافأة على السلوك القديم (أول دورة
   // مرتبات تشمل الموظف بعد الاعتماد)، فالحقلان اختياريان.
@@ -155,10 +157,11 @@ export default function BonusRunsPage() {
         department: scope === "department" ? Number(department) : null,
         employees: scope === "list" ? selected : [],
         calculation, value: Number(value),
+        days: calculation === "days" ? Number(days || 0) : 0,
         target_period_start: targetStart || null,
         target_period_end: targetEnd || null,
       });
-      setTitle(""); setValue(""); setSelected([]); setTargetStart(""); setTargetEnd("");
+      setTitle(""); setValue(""); setDays(""); setSelected([]); setTargetStart(""); setTargetEnd("");
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/hr/bonus-runs");
     });
@@ -199,7 +202,17 @@ export default function BonusRunsPage() {
               <select value={calculation} onChange={(e) => setCalculation(e.target.value)}>
                 <option value="fixed">مبلغ ثابت لكل موظف</option>
                 <option value="percent_basic">نسبة من الراتب الأساسي</option>
+                <option value="days">عدد أيام × أجر اليوم</option>
               </select></label>
+            {calculation === "days" && (
+              <label className="field"><span>عدد الأيام *</span>
+                <input type="number" min="1" step="1" value={days}
+                  onChange={(e) => setDays(e.target.value)} required />
+                <small className="muted">
+                  أجر اليوم = الأساسي الساري في شهر الاستحقاق ÷ مقسم مجموعة القواعد (٣٠ افتراضيًا).
+                </small>
+              </label>
+            )}
             <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => setValue(e.target.value)} required /></label>
             <label className="field"><span>بداية الفترة المستهدفة</span>
               <input type="date" value={targetStart} onChange={(e) => setTargetStart(e.target.value)} /></label>
@@ -231,7 +244,9 @@ export default function BonusRunsPage() {
               const amountOf = (emp: Employee) =>
                 calculation === "percent_basic"
                   ? (Number(value || 0) * Number(emp.basic_salary || 0)) / 100
-                  : Number(value || 0);
+                  : calculation === "days"
+                    ? (Number(emp.basic_salary || 0) / 30) * Number(days || 0)
+                    : Number(value || 0);
               const selectedEmployees = all.filter((emp) => selected.includes(emp.id));
               const totalSelected = selectedEmployees.reduce((total, emp) => total + amountOf(emp), 0);
               const toggle = (id: number) =>

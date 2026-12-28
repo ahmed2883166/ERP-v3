@@ -9,9 +9,8 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ("hr", "0062_payrollcomponent_excludes_from_eos_base"),
+        ("hr", "0066_payrollcomponent_excludes_from_eos_base"),
     ]
 
     operations = [

@@ -2720,9 +2720,21 @@ class SalaryIncreaseDecision(CompanyScopedModel):
         APPLIED = "applied", "مُطبَّق"
         CANCELLED = "cancelled", "ملغي"
 
+    class LimitType(models.TextChoices):
+        """نوع الحد الأدنى/الأقصى للزيادة: مبلغ أو نسبة من أساسي كل موظف."""
+
+        FIXED = "fixed", "مبلغ"
+        PERCENT = "percent", "نسبة من الأساسي"
+
     title = models.CharField("عنوان القرار", max_length=200)
     increase_type = models.CharField("نوع الزيادة", max_length=10, choices=IncreaseType.choices)
     value = models.DecimalField("القيمة (نسبة % أو مبلغ)", max_digits=18, decimal_places=4)
+    # حدود الزيادة (قرار أحمد ٢٨/١٢): اختيارية، وتُطبَّق لكل موظف على حدة —
+    # النسبة تُحسب من أساسيه هو. فاضية = بلا أي قيد (السلوك القديم).
+    min_value = models.DecimalField("الحد الأدنى", max_digits=18, decimal_places=4, null=True, blank=True)
+    min_type = models.CharField("نوع الحد الأدنى", max_length=10, choices=LimitType.choices, default=LimitType.FIXED)
+    max_value = models.DecimalField("الحد الأقصى", max_digits=18, decimal_places=4, null=True, blank=True)
+    max_type = models.CharField("نوع الحد الأقصى", max_length=10, choices=LimitType.choices, default=LimitType.FIXED)
     # قيمة لكل موظف لوحده (قرار أحمد ٢٨/١٢/٢٠٢٦): {"<employee_id>": {"type": "...", "value": "..."}}.
     # فاضي = كل الموظفين على نوع الزيادة وقيمتها أعلاه (قرارات قديمة تعمل كما هي).
     employee_values = models.JSONField("قيم الزيادة لكل موظف", default=dict, blank=True)
@@ -2818,6 +2830,20 @@ class SalaryIncreaseDecision(CompanyScopedModel):
         super().clean()
         if self.value <= 0:
             raise ValidationError({"value": "قيمة الزيادة يجب أن تكون أكبر من صفر."})
+        # الحدود اختيارية: فاضية = بلا قيد. والتحقق لما تُملأ فقط.
+        if self.min_value is not None and self.min_value < 0:
+            raise ValidationError({"min_value": "الحد الأدنى لا يكون سالبًا."})
+        if self.max_value is not None and self.max_value <= 0:
+            raise ValidationError({"max_value": "الحد الأقصى يجب أن يكون أكبر من صفر."})
+        # المقارنة ممكنة فقط لو الحدان من نفس النوع (مبلغ/مبلغ أو نسبة/نسبة)؛
+        # المختلط يُقارن لكل موظف على أساسيه وقت المعاينة/التطبيق.
+        if (
+            self.min_value is not None
+            and self.max_value is not None
+            and self.min_type == self.max_type
+            and self.min_value > self.max_value
+        ):
+            raise ValidationError({"max_value": "الحد الأقصى أقل من الحد الأدنى — راجع القيمتين."})
         if not (1 <= self.effective_month <= 12):
             raise ValidationError({"effective_month": "شهر السريان يجب أن يكون بين 1 و12."})
         if self.scope == self.Scope.DEPARTMENT and not self.department_id:
@@ -3013,6 +3039,8 @@ class BonusRun(CompanyScopedModel):
     class Calculation(models.TextChoices):
         FIXED = "fixed", "مبلغ ثابت لكل موظف"
         PERCENT_BASIC = "percent_basic", "نسبة من الراتب الأساسي"
+        # عدد أيام × أجر اليوم (الأساسي الساري ÷ مقسم مجموعة القواعد، ٣٠ افتراضيًا).
+        DAYS = "days", "عدد أيام × أجر اليوم"
 
     class Status(models.TextChoices):
         DRAFT = "draft", "مسودة"
@@ -3031,6 +3059,8 @@ class BonusRun(CompanyScopedModel):
         "طريقة الاحتساب", max_length=14, choices=Calculation.choices, default=Calculation.FIXED
     )
     value = models.DecimalField("القيمة (مبلغ أو نسبة %)", max_digits=18, decimal_places=4, default=0)
+    # طريقة «عدد أيام»: أيام المكافأة على مستوى الدورة، والمبلغ = الأيام × أجر اليوم.
+    days = models.PositiveIntegerField("عدد الأيام (طريقة عدد أيام)", default=0)
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     payroll_cycle = models.ForeignKey(
         PayrollCycle, null=True, blank=True, on_delete=models.PROTECT, related_name="bonus_runs"
@@ -3096,6 +3126,10 @@ class BonusLine(models.Model):
     run = models.ForeignKey(BonusRun, on_delete=models.PROTECT, related_name="lines")
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="bonus_lines")
     amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=4)
+    # لقطة عدد الأيام وأجر اليوم لطريقة «عدد أيام»: الكشف يطبع ما ضُرب فعلًا،
+    # فتغيير الأساسي بعد الاعتماد لا يغيّر ورقة وُقّعت.
+    days = models.PositiveIntegerField("عدد الأيام وقت الدورة", null=True, blank=True)
+    daily_rate = models.DecimalField("أجر اليوم وقت الدورة", max_digits=18, decimal_places=4, null=True, blank=True)
     # الأساسي وقت توليد السطر: كشف «نسبة من الأساسي» يطبع الأساسي الذي
     # ضُربت به النسبة، فلا يتغيّر الرقم المطبوع بعد زيادة راتب الموظف.
     basic_salary_snapshot = models.DecimalField(

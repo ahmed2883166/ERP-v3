@@ -2242,6 +2242,21 @@ PAYROLL_ACCOUNT_TYPES = {
 }
 
 
+def _monthly_daily_divisor(company):
+    """مقسم أجر اليوم الشهري من أحدث مجموعة قواعد — ٣٠ افتراضيًا."""
+    from .models import PayrollRuleSet
+
+    rule_set = (
+        PayrollRuleSet.objects.filter(company=company).order_by("-effective_from", "-pk").first()
+    )
+    raw = (rule_set.configuration if rule_set is not None else {}).get("monthly_daily_divisor", 30)
+    try:
+        divisor = Decimal(str(raw))
+    except (InvalidOperation, TypeError, ValueError):
+        return Decimal("30")
+    return divisor if divisor.is_finite() and divisor > 0 else Decimal("30")
+
+
 def payroll_type_accounts(company, account_type):
     """حسابا المصروف والمستحق لنوع بند من «ربط الحسابات» — بلا رجوع صامت.
 
@@ -2255,15 +2270,10 @@ def payroll_type_accounts(company, account_type):
     settings = AccountingSettings.objects.filter(company=company).first()
     expense = getattr(settings, expense_field, None) if settings is not None else None
     payable = getattr(settings, payable_field, None) if settings is not None else None
-    missing = [
-        field
-        for field, account in ((expense_field, expense), (payable_field, payable))
-        if account is None
-    ]
+    missing = [field for field, account in ((expense_field, expense), (payable_field, payable)) if account is None]
     if missing:
         raise ValidationError(
-            f"حسابات {label} غير مربوطة في «ربط الحسابات»: {'، '.join(missing)} — "
-            "اربطها قبل ترحيل الدورة."
+            f"حسابات {label} غير مربوطة في «ربط الحسابات»: {'، '.join(missing)} — اربطها قبل ترحيل الدورة."
         )
     return expense, payable
 
@@ -7110,6 +7120,32 @@ def normalise_increase_values(raw):
     return values
 
 
+def _increase_limit_amount(value, kind, previous):
+    """قيمة حد الزيادة بالمبلغ: النسبة تُحسب من أساسي الموظف نفسه."""
+    if value is None:
+        return None
+    if kind == SalaryIncreaseDecision.LimitType.PERCENT:
+        return money(previous * value / Decimal("100"))
+    return money(value)
+
+
+def clamp_increase(previous, increase, decision):
+    """تظبيط الزيادة على الحد الأدنى/الأقصى — يرجع (الزيادة، علامة الحد).
+
+    الحدود اختيارية: بلا حدود ترجع الزيادة كما هي بلا أي قيد. والعلامة
+    "min"/"max" لما تتظبط، فالشاشة تعلّم الصف بأنه وصل الحد.
+    """
+    low = _increase_limit_amount(decision.min_value, decision.min_type, previous)
+    high = _increase_limit_amount(decision.max_value, decision.max_type, previous)
+    if low is not None and high is not None and low > high:
+        raise ValidationError({"max_value": "الحد الأقصى أقل من الحد الأدنى لهذا الموظف — راجع القيمتين."})
+    if low is not None and increase < low:
+        return low, "min"
+    if high is not None and increase > high:
+        return high, "max"
+    return increase, ""
+
+
 def preview_salary_increase(
     company,
     *,
@@ -7188,6 +7224,9 @@ def preview_salary_increase(
         row_type, row_value = _employee_increase_terms(employee_values, increase_type, value, employee.pk)
         new_salary = _increase_new_salary(previous, row_type, row_value)
         increase = money(new_salary - previous)
+        # الحدود تُطبَّق على كل موظف على أساسيه، والصف يعلّم لما يتظبط.
+        increase, limit_hit = clamp_increase(previous, increase, decision)
+        new_salary = money(previous + increase)
         total_previous += previous
         total_increase += increase
         total_new += new_salary
@@ -7459,6 +7498,9 @@ def salary_increase_report(company, *, year=None, branch=None, contract_type="")
         previous = money(line.previous_salary)
         new_salary = money(line.new_salary)
         increase = money(new_salary - previous)
+        # حد القرار محسوب من الأساس السابق للسطر نفسه — نفس قاعدة المعاينة
+        # والتطبيق، فيعرض التقرير الشارة الصحيحة لكل صف.
+        _clamped, limit_hit = clamp_increase(previous, increase, line.decision)
         total_previous += previous
         total_increase += increase
         total_new += new_salary
@@ -7475,6 +7517,8 @@ def salary_increase_report(company, *, year=None, branch=None, contract_type="")
                 "previous_salary": str(previous),
                 "increase": str(increase),
                 "new_salary": str(new_salary),
+                # "min"/"max" لما الحد ظبّط الزيادة — الشاشة تعرض شارة.
+                "limit": limit_hit,
             }
         )
     return {
@@ -9331,19 +9375,25 @@ def approve_bonus_run(run_id, actor=None, branch=None):
             employees = employees.filter(branch=branch)
         if not employees.exists():
             raise ValidationError("لا موظفين نشطين في نطاق دورة المكافآت.")
+        # مقسم أجر اليوم من مجموعة القواعد (٣٠ افتراضيًا) — نفس مصدر احتساب
+        # المرتبات، فلا يختلف أجر اليوم بين المكافأة والمرتب.
+        divisor = _monthly_daily_divisor(run.company)
         for employee in employees:
             # الأساسي الساري في شهر الاستحقاق لا الأساسي الحالي (قرار أحمد
             # ٢٨/١٢): مكافأة نسبة لشهر قبل سريان زيادة تُحسب على الأساسي القديم،
             # ولشهر السريان أو بعده على الجديد. `salary_for_date` هي المرجع
             # الواحد لكل الحسابات المرتبطة بالأساسي.
             bonus_basic = salary_for_date(employee, run.target_period_end or clock_today())
-            amount = (
-                money(bonus_basic * run.value / Decimal("100"))
-                if run.calculation == BonusRun.Calculation.PERCENT_BASIC
-                else money(run.value)
-            )
+            daily_rate = None
+            if run.calculation == BonusRun.Calculation.DAYS:
+                daily_rate = money(bonus_basic / divisor) if divisor else Decimal("0")
+                amount = money(daily_rate * Decimal(run.days))
+            elif run.calculation == BonusRun.Calculation.PERCENT_BASIC:
+                amount = money(bonus_basic * run.value / Decimal("100"))
+            else:
+                amount = money(run.value)
             if amount <= 0:
-                raise ValidationError(f"مكافأة الموظف {employee.code} صفر؛ راجع القيمة أو الراتب.")
+                raise ValidationError(f"مكافأة الموظف {employee.code} صفر؛ راجع القيمة أو الأيام أو الراتب.")
             # لقطة الأساسي مع السطر: كشف «نسبة من الأساسي» يطبع الأساسي
             # الذي ضُربت به النسبة، فزيادة الراتب بعد الاعتماد لا تغيّر ورقة
             # وقّع عليها الموظف.
@@ -9351,8 +9401,11 @@ def approve_bonus_run(run_id, actor=None, branch=None):
                 run=run,
                 employee=employee,
                 amount=amount,
-                # اللقطة = الأساسي الذي ضُربت به النسبة فعلًا.
+                # اللقطة = الأساسي الذي ضُربت به النسبة فعلًا، وأيام/أجر اليوم
+                # لطريقة «عدد أيام» حتى يطبع الكشف ما حُسب بالضبط.
                 basic_salary_snapshot=bonus_basic,
+                days=run.days if run.calculation == BonusRun.Calculation.DAYS else None,
+                daily_rate=daily_rate,
             )
     if run.lines.filter(amount__lte=0).exists():
         raise ValidationError("يوجد سطر مكافأة بمبلغ غير موجب.")

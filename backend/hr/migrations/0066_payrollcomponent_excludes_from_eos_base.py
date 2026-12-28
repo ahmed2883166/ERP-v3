@@ -10,9 +10,8 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ("hr", "0061_seed_egypt_tax_versions_again"),
+        ("hr", "0063_payroll_cycle_payment"),
     ]
 
     operations = [

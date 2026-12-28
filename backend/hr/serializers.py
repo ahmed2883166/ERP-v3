@@ -1924,6 +1924,10 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "branch",
             "employees",
             "excluded_employees",
+            "min_value",
+            "min_type",
+            "max_value",
+            "max_type",
             "effective_year",
             "effective_month",
             "effective_date",
@@ -2136,7 +2140,18 @@ class BonusLineSerializer(ValidatedModelSerializer):
 
     class Meta:
         model = BonusLine
-        fields = ["id", "run", "employee", "employee_name", "employee_code", "amount", "included_cycle", "included_at"]
+        fields = [
+            "id",
+            "run",
+            "employee",
+            "employee_name",
+            "employee_code",
+            "amount",
+            "days",
+            "daily_rate",
+            "included_cycle",
+            "included_at",
+        ]
         read_only_fields = ["included_cycle", "included_at"]
 
     def validate(self, attrs):
@@ -2175,6 +2190,7 @@ class BonusRunSerializer(ValidatedModelSerializer):
             "employees",
             "calculation",
             "value",
+            "days",
             "status",
             "payroll_cycle",
             "payroll_cycle_status",

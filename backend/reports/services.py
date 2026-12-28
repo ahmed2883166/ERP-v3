@@ -13633,9 +13633,11 @@ def bonus_report(
         lines = lines.filter(run__status=status)
     if run is not None:
         # كشف التوقيعات لدورة واحدة: الفلتر يتخطى الفترة كلها.
-        lines = BonusLine.objects.filter(run__company=company, run=run).select_related(
-            "run", "run__component", "employee", "employee__department", "employee__branch"
-        ).order_by("employee__code", "pk")
+        lines = (
+            BonusLine.objects.filter(run__company=company, run=run)
+            .select_related("run", "run__component", "employee", "employee__department", "employee__branch")
+            .order_by("employee__code", "pk")
+        )
 
     rows = []
     totals = {"amount": Decimal("0"), "lines": 0}
@@ -13657,6 +13659,9 @@ def bonus_report(
                 "calculation_label": calculation_labels.get(run.calculation, run.calculation),
                 "component_name": getattr(run.component, "name_ar", "") or "",
                 "basic": _money(line.basic_salary_snapshot) if line.basic_salary_snapshot is not None else "",
+                # طريقة «عدد أيام»: الأيام وأجر اليوم اللي ضُربت فيهما.
+                "days": line.days or "",
+                "daily_rate": _money(line.daily_rate) if line.daily_rate is not None else "",
                 "amount": _money(line.amount),
                 "run_id": run.pk,
                 "run_title": run.title,
@@ -13696,10 +13701,7 @@ def bonus_report(
             "employee_count": len(employees_seen),
             "run_count": len(runs_seen),
         },
-        "basis_note": (
-            "الفترة على فترة الصرف المستهدفة للدورة، والدورة بلا فترة مستهدفة "
-            "تُنسب إلى تاريخ إنشائها."
-        ),
+        "basis_note": ("الفترة على فترة الصرف المستهدفة للدورة، والدورة بلا فترة مستهدفة تُنسب إلى تاريخ إنشائها."),
     }
 
 
@@ -13743,7 +13745,9 @@ def salary_increase_report(
     if branch is not None:
         lines = lines.filter(employee__branch=branch)
     if contract_type:
-        lines = lines.filter(Q(contract_type=contract_type) | Q(contract_type="", employee__contract_type=contract_type))
+        lines = lines.filter(
+            Q(contract_type=contract_type) | Q(contract_type="", employee__contract_type=contract_type)
+        )
 
     rows = []
     totals = {"previous": Decimal("0"), "increase": Decimal("0"), "new": Decimal("0"), "lines": 0}
@@ -13803,10 +13807,7 @@ def salary_increase_report(
             "employee_count": len(employees_seen),
             "decision_count": len(decisions_seen),
         },
-        "basis_note": (
-            "تاريخ السريان أول يوم من شهر سريان القرار — لا يظهر أثر الزيادة "
-            "في مرتبات الشهور السابقة."
-        ),
+        "basis_note": ("تاريخ السريان أول يوم من شهر سريان القرار — لا يظهر أثر الزيادة في مرتبات الشهور السابقة."),
     }
 
 
@@ -13827,7 +13828,9 @@ def payroll_cycle_report(company, cycle_id=None, date_from=None, date_to=None, b
     if cycle_id:
         cycle = cycles.filter(pk=cycle_id).first()
     elif date_from is not None and date_to is not None:
-        cycle = cycles.filter(period_start__lte=date_to, period_end__gte=date_from).order_by("-period_start", "-pk").first()
+        cycle = (
+            cycles.filter(period_start__lte=date_to, period_end__gte=date_from).order_by("-period_start", "-pk").first()
+        )
     else:
         cycle = cycles.order_by("-period_start", "-pk").first()
 
@@ -13898,7 +13901,9 @@ def payroll_cycle_report(company, cycle_id=None, date_from=None, date_to=None, b
             if line.display_only:
                 continue
             key = (line.kind_snapshot, line.name_snapshot)
-            bucket = items.setdefault(key, {"kind": line.kind_snapshot, "name": line.name_snapshot, "amount": Decimal("0")})
+            bucket = items.setdefault(
+                key, {"kind": line.kind_snapshot, "name": line.name_snapshot, "amount": Decimal("0")}
+            )
             bucket["amount"] += line.amount or Decimal("0")
 
     item_rows = [
@@ -13937,8 +13942,7 @@ def payroll_cycle_report(company, cycle_id=None, date_from=None, date_to=None, b
         },
         "basis": "cycle",
         "notes": [
-            "التأمينات والضريبة داخل «الاستقطاعات» (منها)، وحصة صاحب العمل خارجها: "
-            "تُحمَّل على الشركة ولا تُخصم من الموظف.",
+            "التأمينات والضريبة داخل «الاستقطاعات» (منها)، وحصة صاحب العمل خارجها: تُحمَّل على الشركة ولا تُخصم من الموظف.",
             "الصافي = إجمالي الاستحقاقات − استقطاعات الموظف.",
         ],
     }
@@ -13969,7 +13973,7 @@ def bonus_signature_sheet(company, run_id, branch=None) -> dict:
     mode = {
         BonusRun.Calculation.FIXED: "fixed",
         BonusRun.Calculation.PERCENT_BASIC: "percent",
-        "days": "days",
+        BonusRun.Calculation.DAYS: "days",
     }.get(run.calculation, "fixed")
 
     lines = (
@@ -13987,8 +13991,9 @@ def bonus_signature_sheet(company, run_id, branch=None) -> dict:
             {
                 "employee_name": line.employee.full_name_ar,
                 "basic": _money(line.basic_salary_snapshot) if line.basic_salary_snapshot is not None else "",
-                # عدد الأيام يُملأ من طريقة «عدد أيام» حين تُضاف؛ غيابه = عمود مخفي.
-                "days": str(getattr(line, "days", "") or ""),
+                # عدد الأيام لطريقة «عدد أيام»؛ غيابه = عمود مخفي في الكشف.
+                "days": str(line.days) if line.days else "",
+                "daily_rate": _money(line.daily_rate) if line.daily_rate is not None else "",
                 "amount": _money(line.amount),
             }
         )
@@ -14023,7 +14028,12 @@ def salary_increase_signature_sheet(company, decision_id, branch=None) -> dict:
         "company": company.pk,
         "decision": None,
         "rows": [],
-        "totals": {"previous": _money(Decimal("0")), "increase": _money(Decimal("0")), "new": _money(Decimal("0")), "employee_count": 0},
+        "totals": {
+            "previous": _money(Decimal("0")),
+            "increase": _money(Decimal("0")),
+            "new": _money(Decimal("0")),
+            "employee_count": 0,
+        },
         "notes": ["اختر قرار زيادة لعرض كشف التوقيعات."],
     }
     decision = SalaryIncreaseDecision.objects.filter(company=company, pk=decision_id).first()

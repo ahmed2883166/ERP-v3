@@ -37,6 +37,7 @@ from core.permissions import (
     company_from_request,
     fill_branch,
 )
+from permissions.permissions import either
 from permissions.services import user_has_permission, user_has_permission_in_request
 from reports.exporting import export_response
 from reports.invoice_export import invoice_export_response
@@ -1722,12 +1723,14 @@ class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
     filter_backends = [SearchFilter]
     search_fields = ["number", "customer__name"]
     http_method_names = ["get", "post", "head", "options"]
+    # الإيصالات مستندات ذمم: تُقرأ وتُنشأ بصلاحية التجزئة أو الشراكات
+    # (شركة بلا موديول تجارة تسجّل إيصالات عملائها من partners).
     permission_map = {
-        "list": RETAIL_READ,
-        "retrieve": RETAIL_READ,
-        "history": RETAIL_READ,
-        "create": ("retail", "create"),
-        "reverse": ("retail", "reverse"),
+        "list": either(("retail", "view"), ("partners", "view")),
+        "retrieve": either(("retail", "view"), ("partners", "view")),
+        "history": either(("retail", "view"), ("partners", "view")),
+        "create": either(("retail", "create"), ("partners", "create")),
+        "reverse": either(("retail", "reverse"), ("partners", "reverse")),
     }
 
     def get_queryset(self):
@@ -2887,20 +2890,21 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
     filter_backends = [SearchFilter]
     search_fields = ["number", "customer__name"]
     http_method_names = ["get", "post", "head", "options"]
+    # الدفعات المقدمة مستندات ذمم أيضًا: نفس بديل الشراكات على كل إجراء.
     permission_map = {
-        "list": RETAIL_READ,
-        "retrieve": RETAIL_READ,
-        "create": ("retail", "create"),
-        "schedule": RETAIL_READ,
-        "post_line": ("retail", "post"),
-        "recognize": ("retail", "post"),
-        "allocate": ("retail", "post"),
-        "refund": ("retail", "post"),
-        "auto_allocation_lock": ("retail", "post"),
-        "reverse": ("retail", "reverse"),
-        "reverse_allocation": ("retail", "reverse"),
-        "reverse_refund": ("retail", "reverse"),
-        "reverse_recognition": ("retail", "reverse"),
+        "list": either(("retail", "view"), ("partners", "view")),
+        "retrieve": either(("retail", "view"), ("partners", "view")),
+        "create": either(("retail", "create"), ("partners", "create")),
+        "schedule": either(("retail", "view"), ("partners", "view")),
+        "post_line": either(("retail", "post"), ("partners", "post")),
+        "recognize": either(("retail", "post"), ("partners", "post")),
+        "allocate": either(("retail", "post"), ("partners", "post")),
+        "refund": either(("retail", "post"), ("partners", "post")),
+        "auto_allocation_lock": either(("retail", "post"), ("partners", "post")),
+        "reverse": either(("retail", "reverse"), ("partners", "reverse")),
+        "reverse_allocation": either(("retail", "reverse"), ("partners", "reverse")),
+        "reverse_refund": either(("retail", "reverse"), ("partners", "reverse")),
+        "reverse_recognition": either(("retail", "reverse"), ("partners", "reverse")),
     }
 
     def get_queryset(self):

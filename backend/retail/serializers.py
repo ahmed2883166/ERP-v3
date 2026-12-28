@@ -2525,6 +2525,12 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     # تنبيه القبض الزائد عن المستحق (صار دفعة مقدمة) — يُقرأ من الكائن
     # عند الإنشاء فقط، فلا يظهر على إيصال قديم بلا سبب.
     warning_ar = serializers.SerializerMethodField()
+    # نسبة ضريبة المخرجات على الزائد (الدفعة المقدمة) — تُدخَل من الشاشة
+    # ولا تُخزَّن على الإيصال: الخدمة تستخدمها لحساب الضريبة على المقدمة،
+    # وغيابها يعني استنباتها من الفواتير أو من نوع توريد العميل.
+    tax_rate = serializers.DecimalField(
+        max_digits=5, decimal_places=2, required=False, allow_null=True, write_only=True
+    )
 
     class Meta:
         model = CustomerReceipt
@@ -2554,6 +2560,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "allocations_input",
             "manual_allocations",
             "idempotency_key",
+            "tax_rate",
         ]
         read_only_fields = ["company", "number", "treasury_transaction", "created_at", "status", "reversal_entry"]
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch) إن لم يُرسل.
@@ -2631,6 +2638,7 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             allocations=allocations,
             created_by=self.context["request"].user,
             manual_allocations=manual_allocations,
+            tax_rate=validated_data.get("tax_rate"),
             idempotency_key=idempotency_key,
         )
 
@@ -3188,6 +3196,9 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
             "company",
             "branch",
             "branch_name",
+            # جرد مخزن بعينه (بند ٢٣): كان الحقل على الموديل والشاشة ترسله،
+            # والسيريالايزر يهمله بصمت فتُحفظ الجلسة على مستوى الفرع.
+            "warehouse",
             "number",
             "count_date",
             "status",

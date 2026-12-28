@@ -2,9 +2,11 @@
 
 import functools
 
+from accounting.models import JournalEntry
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import CharField, OuterRef, Q, Subquery
+from django.db.models.functions import Cast
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
@@ -1178,7 +1180,19 @@ class RegisterReconciliationView(APIView):
 
 
 class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = AssetMovement.objects.select_related("asset", "from_branch", "to_branch", "from_employee", "to_employee")
+    # قيد النقل بمصدره (asset_branch_transfer + معرّف الحركة) — Subquery واحد
+    # على القائمة بدل استعلام لكل صف.
+    _TRANSFER_ENTRY = JournalEntry.objects.filter(
+        source_type="asset_branch_transfer",
+        source_id=Cast(OuterRef("pk"), output_field=CharField()),
+    ).order_by("-id")
+
+    queryset = AssetMovement.objects.select_related(
+        "asset", "from_branch", "to_branch", "from_employee", "to_employee"
+    ).annotate(
+        transfer_journal_id=Subquery(_TRANSFER_ENTRY.values("id")[:1]),
+        transfer_journal_number=Subquery(_TRANSFER_ENTRY.values("number")[:1]),
+    )
     serializer_class = AssetMovementSerializer
     permission_map = {
         "list": READ,

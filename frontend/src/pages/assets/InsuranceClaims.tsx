@@ -21,10 +21,13 @@ import { today } from "../commercial";
 import { insuranceClaimsApi, type AssetInsuranceClaim } from "./api";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { EmptyState } from "../../components/EmptyState";
 import { TablePrintPreview } from "../../components/TablePrint";
 
 export default function InsuranceClaimsPage() {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
+
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("assets:create");
@@ -210,7 +213,23 @@ export default function InsuranceClaimsPage() {
                 numeric: true,
                 render: (c) => fmtMoney(c.damage_loss_amount),
               },
-                       { key: "c9", header: "الحالة", render: (c) => c.status_label },
+                       {
+                         key: "c9",
+                         header: "الحالة",
+                         render: (c) => (
+                           <>
+                             {c.status_label}
+                             {c.entitlement_journal ? (
+                               <div>
+                                 <JournalInlineLink
+                                   number={c.entitlement_journal_number}
+                                   onClick={() => setJournalFor(Number(c.entitlement_journal))}
+                                 />
+                               </div>
+                             ) : null}
+                           </>
+                         ),
+                       },
                        {
                 key: "actions",
                 header: "إجراءات",
@@ -390,7 +409,10 @@ export default function InsuranceClaimsPage() {
               </ul>
             </div>
           )}
-        </Card>
+          {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد الأصل" onClose={() => setJournalFor(null)} />
+      )}
+    </Card>
       )}
       </div>
       {showPrint && (

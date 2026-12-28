@@ -10,6 +10,7 @@ import { POSTED_STATUS_AR, StatusPill, today, useContractingLookups, useRowFilte
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { RowActions } from "../../components/RowActions";
 import { DocumentChatter } from "../../components/DocumentChatter";
 import { EmptyState } from "../../components/EmptyState";
@@ -32,6 +33,8 @@ const REASON_AR: Record<string, string> = {
  * صراحةً قبل الترحيل حتى لا يختار المستخدم مشروعًا بلا قصد.
  */
 export default function MaterialLossesPage() {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
+
   const { hasPerm } = usePermissions();
   // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
   const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -313,7 +316,19 @@ export default function MaterialLossesPage() {
                            {
                     key: "c8",
                     header: "الحالة",
-                    render: (it) => <StatusPill status={it.status} labels={POSTED_STATUS_AR} />,
+                    render: (it) => (
+                      <>
+                        <StatusPill status={it.status} labels={POSTED_STATUS_AR} />
+                        {it.journal_entry ? (
+                          <div>
+                            <JournalInlineLink
+                              number={it.journal_number}
+                              onClick={() => setJournalFor(Number(it.journal_entry))}
+                            />
+                          </div>
+                        ) : null}
+                      </>
+                    ),
                   },
                            {
                     key: "actions",
@@ -393,6 +408,11 @@ export default function MaterialLossesPage() {
             </Card>
           )}
         </>
+      )}
+      {/* كارت القيد شقيق للـCard مش جوّه بلوك السجل: اللينك لازم يفتح القيد
+          لوحده من غير ما المستخدم يفتح السجل الأول. */}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد فاقد المواد" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

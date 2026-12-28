@@ -1053,6 +1053,8 @@ class MaterialIssueSerializer(
     project_name = serializers.CharField(source="project.name", read_only=True)
     product_name = serializers.CharField(source="product.name", read_only=True)
 
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+
     class Meta:
         model = MaterialIssue
         fields = [
@@ -1071,6 +1073,7 @@ class MaterialIssueSerializer(
             "remaining_quantity",
             "issue_date",
             "journal_entry",
+            "journal_number",
             "number",
             "notes",
             "status",
@@ -1174,6 +1177,8 @@ class MaterialLossSerializer(
     project_name = serializers.CharField(source="project.name", read_only=True)
     reason_display = serializers.CharField(source="get_reason_display", read_only=True)
 
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+
     class Meta:
         model = MaterialLoss
         fields = [
@@ -1194,6 +1199,7 @@ class MaterialLossSerializer(
             "notes",
             "status",
             "journal_entry",
+            "journal_number",
             "created_at",
         ]
         read_only_fields = ["company", "number", "unit_cost", "total_cost", "status", "journal_entry", "created_at"]
@@ -1214,6 +1220,8 @@ class MaterialIssueReturnSerializer(
     product_name = serializers.CharField(source="product.name", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
 
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+
     class Meta:
         model = MaterialIssueReturn
         fields = [
@@ -1232,6 +1240,7 @@ class MaterialIssueReturnSerializer(
             "total_cost",
             "return_date",
             "journal_entry",
+            "journal_number",
             "number",
             "notes",
             "status",

@@ -86,6 +86,10 @@ interface ServiceMaterial {
   total_cost: string;
   /** قيد صرف الخامة (service_material_issue) — يفتح كارت القيد. */
   journal_entry?: number | null;
+  journal_number?: string | null;
+  /** قيد ردّ الخامة (service_material_return) — الردّ الجزئي قيد مستقل. */
+  return_journal_entry?: number | null;
+  return_journal_number?: string | null;
 }
 
 interface ServiceOrder {
@@ -105,6 +109,9 @@ interface ServiceOrder {
   status_display: string;
   priority: string;
   priority_display: string;
+  /** قيد أمر الشغل (تحويل تكلفة الخامات من 1240 إلى 5000 عند الإنجاز). */
+  journal_entry?: number | null;
+  journal_number?: string | null;
   amount: string;
   hourly_rate: string;
   tax_rate: string;
@@ -912,6 +919,8 @@ export function ServiceOrdersPage() {
   const [expandedId, setExpandedId] = useState<number | null>(null);
   // كارت القيد المفتوح من سطر تفاصيل الخامة.
   const [journalFor, setJournalFor] = useState<number | null>(null);
+  // عنوان الكارت يفرّق بين قيد الأمر وقيد صرف الخامة — الاتنين بيفتحوا نفس الكارت.
+  const [journalTitle, setJournalTitle] = useState("قيد صرف خامة");
   const [invoiceSelection, setInvoiceSelection] = useState<number[]>([]);
   const [assignTechnician, setAssignTechnician] = useState("");
   const [actualHours, setActualHours] = useState("0");
@@ -1402,6 +1411,17 @@ export function ServiceOrdersPage() {
                 render: (order) => (
                   <>
                     <ServiceStatus status={order.status} label={order.status_display} />
+                    {order.journal_entry ? (
+                      <div>
+                        <JournalInlineLink
+                          number={order.journal_number}
+                          onClick={() => {
+                            setJournalTitle("قيد أمر الشغل");
+                            setJournalFor(Number(order.journal_entry));
+                          }}
+                        />
+                      </div>
+                    ) : null}
                     {order.invoice_number && (
                       <div className="muted">{order.invoice_number} <DocumentStatusBadge status={order.invoice_status} /></div>
                     )}
@@ -1710,7 +1730,24 @@ export function ServiceOrdersPage() {
                       </StatusBadge>
                     )}</strong></span>
             {material.journal_entry ? (
-              <JournalInlineLink onClick={() => setJournalFor(material.journal_entry ?? null)} />
+              <JournalInlineLink
+                number={material.journal_number}
+                onClick={() => {
+                  setJournalTitle("قيد صرف خامة");
+                  setJournalFor(material.journal_entry ?? null);
+                }}
+              />
+            ) : null}
+            {/* الردّ الكامل يعكس قيد الصرف ويُفرّغ journal_entry، فاللينك لازم
+                يبقى بره شرط الصرف وإلا اختفى قيد الردّ من الشاشة. */}
+            {material.return_journal_entry ? (
+              <JournalInlineLink
+                number={material.return_journal_number}
+                onClick={() => {
+                  setJournalTitle("قيد ردّ خامة");
+                  setJournalFor(material.return_journal_entry ?? null);
+                }}
+              />
             ) : null}
           </div>
           ) : null
@@ -1726,7 +1763,7 @@ export function ServiceOrdersPage() {
         </>
       )}
       {journalFor && (
-        <JournalEntryCard entryId={journalFor} title="قيد صرف خامة" onClose={() => setJournalFor(null)} />
+        <JournalEntryCard entryId={journalFor} title={journalTitle} onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

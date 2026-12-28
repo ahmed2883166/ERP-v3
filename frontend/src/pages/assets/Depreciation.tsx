@@ -12,9 +12,12 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad,
 } from "../../components/ui";
 import { TablePrintPreview } from "../../components/TablePrint";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { EmptyState } from "../../components/EmptyState";
 
 export default function DepreciationPage() {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
+
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canPost = hasPerm("assets:post");
@@ -60,7 +63,7 @@ export default function DepreciationPage() {
     );
     const byAsset = new Map<
       number,
-      { code: string; name: string; units: number; amount: number; entries: Set<string> }
+      { code: string; name: string; units: number; amount: number; entries: Set<string>; entryIds: Set<number> }
     >();
     for (const row of rows) {
       const entry = byAsset.get(row.asset) ?? {
@@ -69,10 +72,13 @@ export default function DepreciationPage() {
         units: 0,
         amount: 0,
         entries: new Set<string>(),
+        entryIds: new Set<number>(),
       };
       entry.units += 1;
       entry.amount += Number(row.amount ?? 0);
       if (row.journal_number) entry.entries.add(row.journal_number);
+      // معرّف القيد لازم لفتح الكارت: الرقم وحده مايفتحش حاجة.
+      if (row.journal_entry) entry.entryIds.add(row.journal_entry);
       byAsset.set(row.asset, entry);
     }
     const list = [...byAsset.values()].sort((a, b) => a.code.localeCompare(b.code));
@@ -255,7 +261,22 @@ export default function DepreciationPage() {
                 {
                   key: "entries",
                   header: "القيود",
-                  render: (row) => `${row.entries.size} قيدًا`,
+                  render: (row) => {
+                    const firstId = [...row.entryIds][0];
+                    return (
+                      <>
+                        {`${row.entries.size} قيدًا`}
+                        {firstId ? (
+                          <div>
+                            <JournalInlineLink
+                              number={[...row.entries][0]}
+                              onClick={() => setJournalFor(firstId)}
+                            />
+                          </div>
+                        ) : null}
+                      </>
+                    );
+                  },
                 },
               ]}
               rows={movement.rows}
@@ -264,7 +285,10 @@ export default function DepreciationPage() {
             />
           </>
         )}
-      </Card>
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد الإهلاك" onClose={() => setJournalFor(null)} />
+      )}
+    </Card>
         </>
       )}
       </div>

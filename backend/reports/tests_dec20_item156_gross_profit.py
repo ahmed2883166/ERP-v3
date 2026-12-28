@@ -53,10 +53,11 @@ class GrossProfitNoDoubleCountTests(TestCase):
         group_keys = ("selling_expenses", "admin_expenses", "depreciation_expense", "misc_expenses")
         for key in ("activity_revenue", "cogs", *group_keys):
             lines_total = sum((D(line["balance"]) for line in sections[key]["lines"]), D("0"))
-            self.assertEqual(str(lines_total), sections[key]["total"], key)
+            # مقارنة رقمية: Decimal("0") == Decimal("0.00")، والتنسيق مش موضوع الاختبار.
+            self.assertEqual(lines_total, D(sections[key]["total"]), key)
         # مجموع المجموعات = إجمالي المصروفات القديم بالقرش.
         groups_total = sum((D(sections[key]["total"]) for key in group_keys), D("0"))
-        self.assertEqual(str(groups_total), report["other_expenses"])
+        self.assertEqual(groups_total, D(report["other_expenses"]))
         # ومجموع الأقسام (إيراد − تكلفة − مصروفات) = صافي الدخل.
         sections_total = D(report["revenue"]) - D(report["cogs"]) - groups_total
         self.assertEqual(str(sections_total), report["net_income"])

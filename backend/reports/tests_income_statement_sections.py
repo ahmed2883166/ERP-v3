@@ -21,6 +21,9 @@ class IncomeStatementSectionsTests(TestCase):
         self.end = datetime.date(2026, 12, 31)
 
     def _journal(self, debit_code, credit_code, amount):
+        # الخزينة (1000) بتبدأ برصيد صفر في هذا الاختبار، فأي ترحيل عليها
+        # بينزل تحت الصفر. التأكيد هنا صريح لأن الغرض قياس بنود قائمة الدخل
+        # لا اختبار حاجز الرصيد السالب (له اختباراته في treasury).
         post_journal(
             company=self.company,
             entry_date=datetime.date(2026, 6, 15),
@@ -29,6 +32,7 @@ class IncomeStatementSectionsTests(TestCase):
                 {"account": debit_code, "debit": Decimal(amount)},
                 {"account": credit_code, "credit": Decimal(amount)},
             ],
+            confirm_negative_treasury=True,
         )
 
     EXPENSE_GROUP_KEYS = (

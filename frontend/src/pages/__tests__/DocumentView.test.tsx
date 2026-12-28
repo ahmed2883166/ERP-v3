@@ -164,6 +164,11 @@ beforeEach(() => {
 });
 
 describe("وضع عرض المستندات", () => {
+  /** هيد المستند: زر أساسي واحد ظاهر والباقي في «…» — نفتحها قبل قراءة إجراءاتها. */
+  const openHeaderMenu = async () => {
+    fireEvent.click(await screen.findByTitle("إجراءات أخرى"));
+  };
+
   it("فاتورة بيع مسودة: بيانات وبنود وإجماليات ورابط تعديل وقيد", async () => {
     route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
 
@@ -175,6 +180,7 @@ describe("وضع عرض المستندات", () => {
     // الإجمالي والمتبقي ظاهران.
     expect(screen.getAllByText("1,140.00").length).toBeGreaterThan(0);
     // المسودة قابلة للتعديل، والمرحّلة لا تُعرض لها أزرار العكس.
+    await openHeaderMenu();
     const edit = screen.getByRole("link", { name: "تعديل" });
     expect(edit).toHaveAttribute("href", "/retail/invoices/7/edit");
     expect(screen.queryByRole("button", { name: "عكس بقيد" })).toBeNull();
@@ -191,6 +197,8 @@ describe("وضع عرض المستندات", () => {
 
     route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
 
+    await screen.findByText(/الفاتورة مرحّلة: لا تُعدَّل بعد الترحيل/);
+    await openHeaderMenu();
     expect(await screen.findByRole("button", { name: "عكس بقيد" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "تعديل" })).toBeNull();
     expect(
@@ -227,6 +235,7 @@ describe("وضع عرض المستندات", () => {
 
   it("زر السداد ما يظهرش على مسودة ولا على فاتورة مسددة بالكامل", async () => {
     route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
+    await openHeaderMenu();
     expect(await screen.findByRole("link", { name: "تعديل" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "تسجيل شيك/دفعة" })).toBeNull();
     cleanup();
@@ -243,6 +252,7 @@ describe("وضع عرض المستندات", () => {
       } as never);
     });
     route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
+    await openHeaderMenu();
     expect(await screen.findByRole("button", { name: "عكس بقيد" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "تسجيل شيك/دفعة" })).toBeNull();
   });

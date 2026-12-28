@@ -24,7 +24,7 @@ from accounting.services import (
 )
 from core.models import Branch
 from hr.models import PayrollCycle, TaxTableVersion
-from hr.services import insurance_config_for
+from hr.services import insurance_config_for, money
 from countries.services import get_tax_pack, pack_insurance_config
 from partners.models import Customer, Supplier
 from purchasing.models import (
@@ -13808,6 +13808,186 @@ def salary_increase_report(
             "decision_count": len(decisions_seen),
         },
         "basis_note": ("تاريخ السريان أول يوم من شهر سريان القرار — لا يظهر أثر الزيادة في مرتبات الشهور السابقة."),
+    }
+
+
+def insurance_wage_report(company, date_from, date_to, branch=None, overrides=None) -> dict:
+    """تقرير الأجر التأميني الجديد (قرار أحمد ٢٨/١٢/٢٠٢٦).
+
+    لكل موظف **خاضع للتأمينات** (`is_insured`): الأساسي + كل بنود الأجر
+    المتغير التي دخلت **دورات مرتبات مرحّلة** داخل الفترة (مكافآت · بدل
+    عطلات · علاوات غير مضمومة · بنود متغيرة أخرى)، ثم الإجمالي ÷ **١٢ دايمًا**
+    (قرار أحمد: ثابت، مش الشهور الفعلية).
+
+    غير الخاضع للتأمينات لا يظهر إطلاقًا — الفلتر على علم الموظف لا على
+    وجود سطور تأمين.
+
+    الأعمدة (قرار أحمد ٢٨/١٢): الأساسي · **بدلات ثابتة** · المكافآت · بدل
+    العطلات · بنود متغيرة أخرى · الإجمالي · ÷ ١٢. الثابت/المتغيّر من علم
+    `PayrollComponent.is_variable`، وبند قديم بلا علم يُصنَّف بالتصنيف وطريقة
+    الحساب كبديل.
+
+    `overrides`: {employee_id: wage} لتعديل اليد — التصدير والطباعة والشاشة
+    تقرأ نفس القيم المعدّلة، فلا رقمان لنفس الحاجة.
+    """
+    from hr.models import PayrollCycle, PayrollResult, PayrollResultLine
+
+    cycles = PayrollCycle.objects.filter(
+        company=company,
+        status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+        period_start__lte=date_to,
+        period_end__gte=date_from,
+    )
+    cycle_ids = list(cycles.values_list("pk", flat=True))
+
+    results = (
+        PayrollResult.objects.filter(cycle_id__in=cycle_ids, employee__is_insured=True)
+        .select_related("employee", "employee__branch")
+        .order_by("employee__code")
+    )
+    if branch is not None:
+        results = results.filter(employee__branch=branch)
+
+    # تجميع لكل موظف على حدة: الأساسي والبنود المتغيرة.
+    buckets: dict[int, dict] = {}
+    result_ids = []
+    for result in results:
+        result_ids.append(result.pk)
+        row = buckets.setdefault(
+            result.employee_id,
+            {
+                "employee": result.employee,
+                "basic": Decimal("0"),
+                "fixed": Decimal("0"),
+                "bonus": Decimal("0"),
+                "holiday": Decimal("0"),
+                "other": Decimal("0"),
+                "months": set(),
+            },
+        )
+        row["months"].add(result.cycle_id)
+
+    lines = (
+        PayrollResultLine.objects.filter(result_id__in=result_ids, display_only=False)
+        .select_related("component")
+        .only(
+            "result_id",
+            "component__account_type",
+            "component__method",
+            "component__is_variable",
+            "code_snapshot",
+            "kind_snapshot",
+            "amount",
+            "display_only",
+            "result__employee_id",
+        )
+    )
+    result_employee = dict(PayrollResult.objects.filter(pk__in=result_ids).values_list("pk", "employee_id"))
+    for line in lines:
+        if line.kind_snapshot != "earning":
+            continue
+        employee_id = result_employee.get(line.result_id)
+        if employee_id is None:
+            continue
+        row = buckets.get(employee_id)
+        if row is None:
+            continue
+        code = (line.code_snapshot or "").upper()
+        # الأساسي يُقرأ من سطره لا يُجمع مرتين، والسطور النظامية ليست أجرًا متغيرًا.
+        if code == "BASIC":
+            row["basic"] += line.amount or Decimal("0")
+            continue
+        if code.startswith(("INS-", "TAX", "EMPLOYER_", "LOAN-")):
+            continue
+        account_type = getattr(line.component, "account_type", "") if line.component_id else ""
+        method = getattr(line.component, "method", "") if line.component_id else ""
+        is_variable = bool(getattr(line.component, "is_variable", False)) if line.component_id else False
+        variable_by_fallback = account_type in ("bonus", "holiday_allowance", "salary_increase") or method in (
+            "manual",
+            "formula",
+            "per_day",
+            "per_hour",
+        )
+        if account_type == "bonus":
+            row["bonus"] += line.amount or Decimal("0")
+        elif account_type == "holiday_allowance":
+            row["holiday"] += line.amount or Decimal("0")
+        elif is_variable or variable_by_fallback:
+            row["other"] += line.amount or Decimal("0")
+        else:
+            # ثابت: بدل سكن/مواصلات ثابت… يدخل الأجر التأميني (قرار أحمد ٢٨/١٢).
+            row["fixed"] += line.amount or Decimal("0")
+
+    rows = []
+    totals = {
+        "basic": Decimal("0"),
+        "fixed": Decimal("0"),
+        "bonus": Decimal("0"),
+        "holiday": Decimal("0"),
+        "other": Decimal("0"),
+        "total": Decimal("0"),
+        "insurance_wage": Decimal("0"),
+    }
+    wage_overrides = {int(k): v for k, v in (overrides or {}).items()}
+    for employee_id, row in sorted(buckets.items(), key=lambda item: item[1]["employee"].code):
+        basic = row["basic"] or (row["employee"].basic_salary or Decimal("0"))
+        total = basic + row["fixed"] + row["bonus"] + row["holiday"] + row["other"]
+        # ÷ ١٢ دايمًا — قرار أحمد، ثابت لا إعداد.
+        computed = money(total / Decimal("12"))
+        # تعديل اليد يتقدّم على المحسوب (وقيمة سالبة مرفوضة).
+        wage = computed
+        if employee_id in wage_overrides:
+            wage = money(Decimal(str(wage_overrides[employee_id])))
+        rows.append(
+            {
+                "employee": row["employee"].pk,
+                "employee_code": row["employee"].code,
+                "employee_name": row["employee"].full_name_ar,
+                "basic": money(basic),
+                "fixed": money(row["fixed"]),
+                "bonus": money(row["bonus"]),
+                "holiday": money(row["holiday"]),
+                "other": money(row["other"]),
+                "total": money(total),
+                "months": len(row["months"]),
+                "divisor": 12,
+                "computed_insurance_wage": money(computed),
+                "insurance_wage": money(wage),
+                "edited": employee_id in wage_overrides,
+            }
+        )
+        totals["basic"] += basic
+        totals["fixed"] += row["fixed"]
+        totals["bonus"] += row["bonus"]
+        totals["holiday"] += row["holiday"]
+        totals["other"] += row["other"]
+        totals["total"] += total
+        totals["insurance_wage"] += wage
+
+    return {
+        "company": company.pk,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "cycles": list(cycles.order_by("period_start").values("id", "period_start", "period_end", "status")),
+        "divisor": 12,
+        "rows": rows,
+        "totals": {
+            "basic": money(totals["basic"]),
+            "fixed": money(totals["fixed"]),
+            "bonus": money(totals["bonus"]),
+            "holiday": money(totals["holiday"]),
+            "other": money(totals["other"]),
+            "total": money(totals["total"]),
+            "insurance_wage": money(totals["insurance_wage"]),
+            "employee_count": len(rows),
+        },
+        "notes": [
+            "يشمل الموظفين الخاضعين للتأمينات فقط.",
+            "الدورات المرحّلة/المصروفة داخل الفترة فقط.",
+            "الإجمالي = الأساسي + البدلات الثابتة + المكافآت + بدل العطلات + البنود المتغيرة، ÷ ١٢ دائمًا.",
+        ],
     }
 
 

@@ -42,6 +42,7 @@ from .models import (
     BonusLine,
     BonusRun,
     BusinessTrip,
+    ComponentApplication,
     Employee,
     EmployeeBonus,
     EmployeeComponent,
@@ -49,22 +50,24 @@ from .models import (
     EmployeeLoan,
     EmployeeSalaryHistory,
     EndOfServiceSettlement,
+    HolidayAllowanceLine,
+    HolidayAllowanceRun,
     LeaveRequest,
     LoanInstallment,
     LoanRepayment,
     PayrollComponent,
     PayrollCycle,
-    PayrollLiabilitySettlement,
     PayrollCyclePayment,
+    PayrollLiabilitySettlement,
     PayrollPosting,
     PayrollResult,
     PayrollResultLine,
     PayrollRuleSet,
+    PublicHoliday,
     RecruitmentCandidate,
     RecruitmentInterview,
     RecruitmentOffer,
     RecruitmentRequest,
-    ComponentApplication,
     SalaryIncreaseDecision,
     SalaryIncreaseLine,
     SalaryIncreaseSkip,
@@ -1504,6 +1507,54 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
             if bonus_line.run.payroll_cycle_id is None:
                 bonus_line.run.payroll_cycle = cycle
                 bonus_line.run.save(update_fields=("payroll_cycle",))
+        # بدل العطلات المعتمد: يُسحب مرة واحدة مثل المكافأة، ويُقفل على الدورة
+        # التي تحتوي بداية فترته — فلا تسحبه دورة ثانية أبدًا.
+        holiday_lines = (
+            HolidayAllowanceLine.objects.select_for_update(of=("self",))
+            .filter(
+                run__company=cycle.company,
+                run__status=HolidayAllowanceRun.Status.APPROVED,
+                employee=employee,
+                included_at__isnull=True,
+                run__period_start__gte=cycle.period_start,
+                run__period_start__lte=cycle.period_end,
+            )
+            .filter(Q(included_cycle__isnull=True) | Q(included_cycle=cycle))
+            .select_related("run__component")
+            .order_by("id")
+        )
+        for holiday_line in holiday_lines:
+            component = holiday_line.run.component
+            if unpaid_leave_employee and not component.pay_during_unpaid_leave:
+                continue
+            amount = money(holiday_line.amount)
+            earnings += amount
+            # بدل العطلات يُصرف مرة واحدة عن عطلات الفترة، فيُعامل كالمكافأة:
+            # لا يدخل الوعاء الشهري (يُضرب × ١٢ فيُضخَّم) بل وعاء الضريبة
+            # السنوي بالفرق — إلا إذا كان البند معفى صراحةً بسند.
+            if component.affects_taxable_base:
+                cycle_bonus_taxable += amount
+            lines.append(
+                (
+                    component,
+                    component.code,
+                    f"{component.name_ar} — {holiday_line.run.title}",
+                    component.kind,
+                    amount,
+                    False,
+                    {
+                        "method": "holiday_allowance_run",
+                        "holiday_run_id": holiday_line.run_id,
+                        "holiday_line_id": holiday_line.pk,
+                    },
+                )
+            )
+            if holiday_line.included_cycle_id is None:
+                holiday_line.included_cycle = cycle
+                holiday_line.save(update_fields=("included_cycle",))
+            if holiday_line.run.payroll_cycle_id is None:
+                holiday_line.run.payroll_cycle = cycle
+                holiday_line.run.save(update_fields=("payroll_cycle",))
         # المكافأة الفردية تدخل المرتب بندًا مستقلًا (بند ١٥): تدخل
         # الاستحقاقات والوعاء الخاضع للضريبة، وتُصرف مع المرتب لا من الخزينة
         # بقرار منفصل، فيظهر أثرها في الكشف والقيد وكشف حساب الموظف.
@@ -2240,6 +2291,28 @@ PAYROLL_ACCOUNT_TYPES = {
         "بدل العطلات",
     ),
 }
+
+
+def _bonus_limit_amount(value, kind, basic):
+    """قيمة حد المكافأة بالمبلغ: النسبة تُحسب من أساسي الموظف نفسه."""
+    if value is None:
+        return None
+    if kind == "percent":
+        return money(basic * value / Decimal("100"))
+    return money(value)
+
+
+def clamp_bonus_amount(run, basic, amount):
+    """تظبيط مكافأة على حديها — (المبلغ، علامة الحد). فاضيين = بلا قيد."""
+    low = _bonus_limit_amount(run.min_value, run.min_type, basic)
+    high = _bonus_limit_amount(run.max_value, run.max_type, basic)
+    if low is not None and high is not None and low > high:
+        raise ValidationError({"max_value": "الحد الأقصى أقل من الحد الأدنى لهذا الموظف — راجع القيمتين."})
+    if low is not None and amount < low:
+        return low, "min"
+    if high is not None and amount > high:
+        return high, "max"
+    return amount, ""
 
 
 def _monthly_daily_divisor(company):
@@ -7144,6 +7217,68 @@ def clamp_increase(previous, increase, decision):
     return increase, ""
 
 
+def reverse_salary_increase(decision_id, actor=None, branch=None):
+    """عكس قرار زيادة مُطبَّق: المسودة تُحذف، والمُطبَّق يُعكس (قاعدة أحمد).
+
+    «تضم»: سجل راتب عكسي بتاريخ اليوم يرجّع الأساسي القديم (وليس حذف السجل
+    الأصلي — التاريخ لا يُمحى). «غير مضمومة»: بند الموظف يُوقَف فيخرج من
+    المرتبات القادمة. القرار يبقى في القائمة بحالة «معكوس» بلا حذف.
+    """
+    from .models import EmployeeSalaryHistory
+
+    decision = (
+        SalaryIncreaseDecision.objects.select_for_update(of=("self",))
+        .filter(pk=decision_id, company__isnull=False)
+        .select_related("company")
+        .first()
+    )
+    if decision is None:
+        raise ValidationError("قرار الزيادة غير موجود.")
+    if branch is not None and decision.branch_id and decision.branch_id != branch.pk:
+        raise ValidationError("القرار يخص فرعًا آخر خارج نطاقك.")
+    if decision.status != SalaryIncreaseDecision.Status.APPLIED:
+        raise ValidationError("يُعكس القرار المُطبَّق فقط؛ المسودة تُحذف.")
+
+    today = clock_today()
+    for line in decision.lines.select_related("employee", "employee__branch"):
+        if branch is not None and line.employee.branch_id != branch.pk:
+            continue
+        employee = line.employee
+        if decision.apply_mode == SalaryIncreaseDecision.ApplyMode.STANDALONE:
+            # البند المستقل: يُوقَف فلا يُسحب في دورة جديدة (السطور المحتسبة
+            # في دورات سابقة تبقى كما هي — الماضي لا يُعاد كتابته).
+            EmployeeComponent.objects.filter(
+                employee=employee, component__code=f"INC-{decision.pk}", is_active=True
+            ).update(is_active=False)
+            continue
+        current = money(salary_for_date(employee, today))
+        EmployeeSalaryHistory.objects.create(
+            employee=employee,
+            effective_date=today,
+            previous_salary=current,
+            new_salary=line.previous_salary,
+            change_type=EmployeeSalaryHistory.ChangeType.ADJUSTMENT,
+            reason=f"عكس قرار زيادة: {decision.title}",
+            changed_by=actor,
+        )
+        employee._salary_history_update = True
+        employee.basic_salary = line.previous_salary
+        employee.save(update_fields=("basic_salary", "updated_at"))
+
+    decision.status = SalaryIncreaseDecision.Status.REVERSED
+    decision.save(update_fields=("status", "updated_at"))
+    log_action(
+        user=actor,
+        company=decision.company,
+        action="reverse",
+        resource_type="salary_increase_decision",
+        object_id=decision.pk,
+        label=decision.title,
+        details={"lines": decision.lines.count(), "apply_mode": decision.apply_mode},
+    )
+    return decision
+
+
 def preview_salary_increase(
     company,
     *,
@@ -7372,6 +7507,10 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             decision.employee_values, decision.increase_type, decision.value, employee.pk
         )
         new_salary = _increase_new_salary(previous, row_type, row_value)
+        # نفس حد القرار المحسوب في المعاينة يُطبَّق هنا: الحدود اختيارية،
+        # وبلاها ترجع الزيادة كما هي — فلا يخرج المطبَّق عن اللي اتعرض على المستخدم.
+        _increase, _limit_hit = clamp_increase(previous, money(new_salary - previous), decision)
+        new_salary = money(previous + _increase)
         if decision.apply_mode == SalaryIncreaseDecision.ApplyMode.STANDALONE:
             # بند مستقل: الزيادة تُسند كبند باسمه ولا تلمس الأساسي، فلا تتأثر
             # بها نسبة من الأساسي ولا نهاية الخدمة (قرار أحمد).
@@ -9390,6 +9529,8 @@ def approve_bonus_run(run_id, actor=None, branch=None):
                 amount = money(bonus_basic * run.value / Decimal("100"))
             else:
                 amount = money(run.value)
+            # الحدود الاختيارية تُطبَّق بعد الحساب، وبنفس أسلوب قرار الزيادة.
+            amount, _limit_hit = clamp_bonus_amount(run, bonus_basic, amount)
             if amount <= 0:
                 raise ValidationError(f"مكافأة الموظف {employee.code} صفر؛ راجع القيمة أو الأيام أو الراتب.")
             # لقطة الأساسي مع السطر: كشف «نسبة من الأساسي» يطبع الأساسي
@@ -9964,6 +10105,49 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
     employee.save(update_fields=("is_insured", "insurance_wage", "updated_at"))
     _log_insurance_event(employee, event, actor, applied=True)
     return event
+
+
+@transaction.atomic
+def apply_insurance_wage_changes(company, changes, event_date, actor=None):
+    """تطبيق «الأجر التأميني الجديد» على ملفات الموظفين (قرار أحمد ٢٨/١٢/٢٠٢٦).
+
+    changes: قائمة (employee_id، الأجر الجديد). كل تعديل يُسجَّل حدثًا
+    تأمينيًا بتاريخ المراجعة (`WAGE_CHANGE`) — لا كتابة مباشرة على الحقل —
+    فيبقى السجل التاريخي كاملًا ويظهر في بطاقة الموظف. والحدث بتاريخ
+    مستقبلي لا يقلب الحالة اليوم بحكم `record_insurance_event` نفسها.
+
+    المبلغ المطبَّق هو ما يراه المستخدم في التقرير بعد تعديله بيده، لا
+    إعادة حساب — والقيمة السالبة مرفوضة.
+    """
+    from .models import Employee, EmployeeInsuranceEvent
+
+    if event_date is None:
+        raise ValidationError("حدّد تاريخ المراجعة قبل التطبيق.")
+    applied = []
+    for employee_id, wage in changes:
+        employee = Employee.objects.select_for_update().get(pk=employee_id, company=company)
+        amount = money(Decimal(str(wage)))
+        if amount < 0:
+            raise ValidationError({"wage": f"الأجر التأميني للموظف {employee.code} لا يكون سالبًا."})
+        if amount == money(employee.insurance_wage):
+            continue
+        record_insurance_event(
+            employee,
+            action=EmployeeInsuranceEvent.Action.WAGE_CHANGE,
+            event_date=event_date,
+            insurance_wage=amount,
+            notes="تطبيق تقرير الأجر التأميني (مراجعة يناير)",
+            actor=actor,
+        )
+        applied.append({"employee": employee.pk, "code": employee.code, "wage": str(amount)})
+    log_action(
+        user=actor,
+        company=company,
+        action="update",
+        resource_type="insurance_wage_review",
+        label=f"تطبيق الأجر التأميني على {len(applied)} موظف بتاريخ {event_date}",
+    )
+    return {"event_date": str(event_date), "applied_count": len(applied), "applied": applied}
 
 
 def insurance_state_as_of(employee, as_of):
@@ -10547,3 +10731,133 @@ def employee_annual_ledger(employee, year=None):
         "disciplinary": disciplinary,
         "eos_accrual": eos_accrual,
     }
+
+
+def holiday_days_attended(employee, start_date, end_date):
+    """أيام العطلات **المدفوعة** التي حضرها الموظف فعلًا داخل الفترة.
+
+    العطلة تُعلن في جدول العطلات، والحضور يسجّل الواقع: يوم عطلة مدفوعة
+    سجّل فيه الموظف «حضور» = عمل فيها فيستحق البدل. أي حالة أخرى
+    (غياب/إجازة/عطلة) لا تُحتسب.
+    """
+    paid_dates = PublicHoliday.objects.filter(
+        company_id=employee.company_id,
+        is_active=True,
+        is_paid=True,
+        date__gte=start_date,
+        date__lte=end_date,
+    ).values("date")
+    if not paid_dates:
+        return 0
+    return AttendanceRecord.objects.filter(
+        employee=employee,
+        status=AttendanceRecord.Status.PRESENT,
+        work_date__in=[row["date"] for row in paid_dates],
+    ).count()
+
+
+@transaction.atomic
+def approve_holiday_allowance_run(run_id, actor=None, branch=None):
+    """اعتماد دورة بدل عطلات: توليد السطور من جدول العطلات × الحضور.
+
+    المستحق = أجر اليوم × ٢ × عدد أيام العطلات المدفوعة التي حضرها، وأجر
+    اليوم من الأساسي الساري في نهاية الفترة ÷ مقسم مجموعة القواعد.
+    من لم يحضر أي عطلة مدفوعة لا سطر له — لا سطر بصفر.
+    """
+    run = (
+        HolidayAllowanceRun.objects.select_for_update(of=("self",))
+        .select_related("company", "component")
+        .get(pk=run_id)
+    )
+    if run.status != HolidayAllowanceRun.Status.DRAFT:
+        raise ValidationError("دورة بدل العطلات ليست مسودة؛ لا يمكن اعتمادها الآن.")
+    assert_not_self_approval(run.company_id, run.created_by_id, actor, exc=ValidationError)
+    component = run.component
+    if component is not None and component.account_type == component.AccountType.REGULAR:
+        component.account_type = component.AccountType.HOLIDAY_ALLOWANCE
+        component.save(update_fields=("account_type",))
+    if not run.lines.exists():
+        paid_holidays = PublicHoliday.objects.filter(
+            company=run.company,
+            is_active=True,
+            is_paid=True,
+            date__gte=run.period_start,
+            date__lte=run.period_end,
+        ).count()
+        if not paid_holidays:
+            raise ValidationError(
+                "لا عطلات مدفوعة في هذه الفترة؛ سجّل العطلات في جدول العطلات أولًا (تاريخ · اسم · مدفوعة)."
+            )
+        divisor = _monthly_daily_divisor(run.company)
+        employees = _active_employees(run.company)
+        if branch is not None:
+            employees = employees.filter(branch=branch)
+        created = 0
+        for employee in employees.order_by("code"):
+            days = holiday_days_attended(employee, run.period_start, run.period_end)
+            if not days:
+                continue
+            basic = salary_for_date(employee, run.period_end)
+            daily_rate = money(basic / divisor) if divisor else Decimal("0")
+            amount = money(daily_rate * Decimal("2") * Decimal(days))
+            if amount <= 0:
+                continue
+            HolidayAllowanceLine.objects.create(
+                run=run,
+                employee=employee,
+                holiday_days=days,
+                basic_salary_snapshot=basic,
+                daily_rate=daily_rate,
+                amount=amount,
+            )
+            created += 1
+        if not created:
+            raise ValidationError("لا موظف حاضر في أي عطلة مدفوعة داخل الفترة؛ لا مستحق لبدل العطلات.")
+    run.status = HolidayAllowanceRun.Status.APPROVED
+    run.approved_by = actor if getattr(actor, "pk", None) else None
+    run.approved_at = timezone.now()
+    run.save(update_fields=("status", "approved_by", "approved_at"))
+    log_action(
+        user=actor,
+        company=run.company,
+        action="approve",
+        resource_type="holiday_allowance_run",
+        object_id=run.pk,
+        label=f"اعتماد بدل عطلات {run.title}",
+    )
+    return run
+
+
+@transaction.atomic
+def release_holiday_allowance_run(run_id, actor=None):
+    """فك قفل سطور بدل العطلات المحجوزة في دورة مرتبات لم تُعتمد بعد."""
+    run = HolidayAllowanceRun.objects.select_for_update().get(pk=run_id)
+    if run.status != HolidayAllowanceRun.Status.APPROVED:
+        raise ValidationError("فك القفل لدورة بدل عطلات معتمدة لم تُدرج بعد فقط.")
+    claimed_cycles = {
+        line.included_cycle_id
+        for line in run.lines.filter(included_at__isnull=True, included_cycle__isnull=False).only("included_cycle_id")
+    }
+    committed = PayrollCycle.objects.filter(
+        pk__in=claimed_cycles,
+        status__in=(PayrollCycle.Status.APPROVED, PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+    )
+    if committed.exists():
+        cycle = committed.order_by("period_start").first()
+        raise ValidationError(
+            f"سطور هذه الدورة محجوزة في دورة مرتبات {cycle.pk} معتمدة/مرحّلة/مصروفة؛ "
+            "لا يُفك قفلها بعد الاعتماد — اعكس الدورة أو أعد احتسابها أولًا."
+        )
+    run.lines.filter(included_at__isnull=True, included_cycle__isnull=False).update(included_cycle=None)
+    if not run.lines.filter(included_cycle__isnull=False).exists():
+        run.payroll_cycle = None
+        run.save(update_fields=("payroll_cycle",))
+    log_action(
+        user=actor,
+        company=run.company,
+        action="release",
+        resource_type="holiday_allowance_run",
+        object_id=run.pk,
+        label=f"فك قفل بدل عطلات {run.title}",
+    )
+    return run

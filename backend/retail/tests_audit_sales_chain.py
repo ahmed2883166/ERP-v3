@@ -84,7 +84,7 @@ class SalesChainAuditTests(BundleBBase):
 
     def test_quotation_reject_and_delete_are_audited(self):
         resp = self.client.post("/api/retail/quotations/", self._quotation_body(), format="json")
-        qid, number = resp.data["id"], resp.data["number"]
+        qid = resp.data["id"]
         self.assertEqual(self.client.post(f"/api/retail/quotations/{qid}/reject/").status_code, 200)
         reject = self._events("sales_quotation", qid)[-1]
         self.assertEqual((reject.action, reject.details["to_status"]), ("reject", "REJECTED"))

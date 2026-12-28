@@ -907,6 +907,8 @@ export interface Company {
   post_dated_cheques_enabled?: boolean;
   /** شعار الشركة (رابط الملف) — يُطبع في ترويسة كل مستند وتقرير. */
   logo?: string;
+  /** طريقة تقييم المخزون الافتراضية للأصناف بلا طريقة خاصة (FIFO/AVG/STD). */
+  default_cost_method?: string;
 }
 
 export interface Activity {

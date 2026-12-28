@@ -389,6 +389,9 @@ export default function CompaniesPage() {
   );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // خطأ «طريقة التقييم» منفصل عن خطأ بقية الإعدادات: كل كارت يعرض خطأه مرة
+  // واحدة، بدل ما تظهر رسالة واحدة في كارتين معًا.
+  const [costError, setCostError] = useState<string | null>(null);
   const [showNewCompany, setShowNewCompany] = useState(false);
   const [created, setCreated] = useState<CompanySetupResult | null>(null);
   const current = (companies.data ?? []).find((c) => c.id === companyId);
@@ -455,6 +458,26 @@ export default function CompaniesPage() {
       );
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : "تعذر حفظ الإعداد.");
+    } finally {
+      setSaving(false);
+    }
+  };
+  // طريقة التقييم الافتراضية للشركة: الحقل كان في الموديل والـserializer وبلا
+  // شاشة، فما كانش في سبيل لتغييره غير صنف صنف. الرفض (أصناف وارثة لها مخزون
+  // قائم) يجي من الـserializer بنصه العربي ويُعرض كما هو في `saveError`.
+  const changeDefaultCostMethod = async (value: string) => {
+    if (!current || !canEditCompany) return;
+    setSaving(true);
+    setCostError(null);
+    try {
+      await apiPatch(`/core/companies/${current.id}/`, { default_cost_method: value });
+      companies.setData(
+        (companies.data ?? []).map((c) =>
+          c.id === current.id ? { ...c, default_cost_method: value } : c,
+        ),
+      );
+    } catch (e) {
+      setCostError(e instanceof Error ? e.message : "تعذر حفظ طريقة التقييم.");
     } finally {
       setSaving(false);
     }
@@ -917,6 +940,30 @@ export default function CompaniesPage() {
                   يغيّره مدير الشركة لشركته من هذه الصفحة.
                 </p>
               )}
+            </Card>
+            <Card title="تقييم المخزون">
+              <label className="field">
+                <span>طريقة تقييم المخزون الافتراضية</span>
+                <select
+                  value={current.default_cost_method ?? "FIFO"}
+                  disabled={!canEditCompany || saving}
+                  onChange={(e) => void changeDefaultCostMethod(e.target.value)}
+                >
+                  <option value="FIFO">الوارد أولًا يُصرف أولًا (FIFO)</option>
+                  <option value="AVG">المتوسط المرجح المتحرك</option>
+                  <option value="STD">التكلفة المعيارية</option>
+                </select>
+              </label>
+              <p className="muted">
+                تُطبَّق على كل صنف بلا طريقة خاصة به لحظة كل حركة مخزون. الصنف الذي
+                له طريقة صريحة لا يتأثر بهذا الاختيار.
+              </p>
+              <p className="muted">
+                لا تُغيَّر وأمامها أصناف بلا طريقة خاصة لها مخزون قائم: دفتر مخزونها
+                بُني بالطريقة الحالية وقيمته هي رصيد ١٢٠٠ — اضبط طريقة الصنف صراحةً
+                أو صفّر مخزونه أولًا.
+              </p>
+              {costError ? <ErrorBox message={costError} /> : null}
             </Card>
             </>
           ) : null}

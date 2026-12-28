@@ -2232,6 +2232,12 @@ class BusinessTripSerializer(ValidatedModelSerializer):
     days = serializers.IntegerField(read_only=True)
     allowance_total = serializers.SerializerMethodField()
     allowance_total_base = serializers.SerializerMethodField()
+    # رقم قيد التسوية: الشاشة كانت بتعرض الحالة بس (قاعدة ٢٧ ديسمبر).
+    settlement_journal_number = serializers.SerializerMethodField()
+
+    def get_settlement_journal_number(self, obj):
+        entry = obj.settlement_journal_entry
+        return entry.number if entry else None
 
     class Meta:
         model = BusinessTrip
@@ -2257,6 +2263,7 @@ class BusinessTripSerializer(ValidatedModelSerializer):
             "expense_account",
             "advance_transaction",
             "settlement_journal_entry",
+            "settlement_journal_number",
             "difference_transaction",
             "actual_amount",
             "actual_amount_base",

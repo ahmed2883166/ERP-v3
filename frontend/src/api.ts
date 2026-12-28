@@ -3668,6 +3668,9 @@ export const hrApi = {
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/reverse_payment/`),
     reversePosting: (id: number) =>
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/reverse_posting/`),
+    // إرجاع لمسودة: مسموح بلا صرف (حتى لو مرحّلة)، ومرفوض بعد الصرف.
+    revertToDraft: (id: number) =>
+      apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/revert-to-draft/`),
     payslips: (id: number, employee?: number) =>
       apiGet<PayslipsPayload>(
         `/hr/payroll-cycles/${id}/payslips/${employee ? `?employee=${employee}` : ""}`,

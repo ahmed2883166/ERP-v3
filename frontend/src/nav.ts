@@ -392,6 +392,10 @@ export const FINANCIAL_STATEMENT_PATHS = [
   "/reports/equity-statement",
 ];
 
+/** مسارات شاشات إعداد (لا شاشات تشغيلية): مكانها قسم «الإعدادات» في القائمة،
+ *  لا مع شاشات الموارد البشرية. قرار أحمد ٢٨/١٢. */
+const SETTINGS_PATHS = ["/hr/insurance", "/hr/tax-settings"];
+
 export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
   // البندان دول قبل مجموعات الموديولات: كل تقرير يتطابق مع أول مجموعة
   // تقبله، فلو جاءوا بعد المبيعات/المخزون كانت تابات تقارير الموديولات
@@ -561,9 +565,10 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
     label: "الموارد البشرية",
     icon: "users",
     // تقريرا التأمينات وضريبة المرتبات يتبعان الموارد البشرية: بياناتهما
-    // من المرتبات نفسها، لا من ضريبة المبيعات.
+    // من المرتبات نفسها، لا من ضريبة المبيعات. أما **إعدادات** التأمينات
+    // وضريبة المرتبات فليست شاشات تشغيلية: مكانها «الإعدادات» (٢٨/١٢).
     test: (m) =>
-      m.module === "hr" ||
+      (m.module === "hr" && !SETTINGS_PATHS.includes(m.path)) ||
       ["/reports/social-insurance", "/reports/payroll-tax", "/reports/employee-earnings"].includes(m.path),
     children: [
       {
@@ -639,9 +644,8 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
         label: "التأمينات والضرائب",
         test: (m) =>
           [
-            // تعريفات التأمين والضريبة هنا لا في «القواعد»: كانا مكررين.
-            "/hr/insurance",
-            "/hr/tax-settings",
+            // تعريفات التأمين والضريبة انتقلت إلى قسم «الإعدادات» (٢٨/١٢)،
+            // فما تعود تُطالب بها هنا — تبقى التسويات والتقارير المالية فقط.
             "/hr/insurance-settlements",
             "/hr/settlements",
             "/reports/social-insurance",
@@ -662,7 +666,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
         // اليوم: التوظيف ومهمات العمل (بنود منفردة، لا تستاهل مجموعة).
         label: "أخرى",
         test: (m) =>
-          m.module === "hr" ||
+          (m.module === "hr" && !SETTINGS_PATHS.includes(m.path)) ||
           ["/reports/social-insurance", "/reports/payroll-tax", "/reports/employee-earnings"].includes(m.path),
       },
     ],
@@ -721,7 +725,9 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
           m.module === "modules" ||
           m.module === "permissions" ||
           m.module === "core" ||
-          m.module === "notifications",
+          m.module === "notifications" ||
+          // إعدادات التأمينات وضريبة المرتبات إعدادات شركة، لا شاشات تشغيلية.
+          SETTINGS_PATHS.includes(m.path),
       },
     ],
   },

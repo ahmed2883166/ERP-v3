@@ -203,7 +203,7 @@ export default function TaxSettingsPage() {
   return (
     <div>
       <PageHeader
-        title="ضريبة المرتبات"
+        title="إعدادات ضريبة المرتبات"
         subtitle="الإعفاء الشخصي وشرائح الضريبة كإصدارات مؤرخة — الحساب على الخادم، والشاشة تعرض فقط"
       />
 

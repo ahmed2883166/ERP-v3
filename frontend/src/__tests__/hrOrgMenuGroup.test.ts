@@ -103,14 +103,11 @@ describe("قسم الموارد البشرية في القائمة الجانب�
     expect(rules.children ?? []).toEqual([]);
   });
 
-  it("«التأمينات والضرائب» فيها التسويات والتعريفات (التقريران في تاب التقارير)", () => {
+  it("«التأمينات والضرائب» فيها التسويات (التعريفان انتقلا لقسم «الإعدادات»)", () => {
+    // ٢٨/١٢: «إعدادات التأمينات» و«إعدادات ضريبة المرتبات» إعدادات شركة،
+    // مكانها قسم «الإعدادات» — انظر navGroups.test.ts.
     expect(childPaths("hr-insurance-tax")).toEqual(
-      [
-        "/hr/insurance",
-        "/hr/tax-settings",
-        "/hr/insurance-settlements",
-        "/hr/settlements",
-      ].sort(),
+      ["/hr/insurance-settlements", "/hr/settlements"].sort(),
     );
   });
 
@@ -152,7 +149,12 @@ describe("قسم الموارد البشرية في القائمة الجانب�
 
   it("لا يضيع بند ولا يظهر بند مرتين", () => {
     const shown = flattenNavItems([hrGroup()]).map((item) => item.path);
-    expect(shown.sort()).toEqual(MENUS.map((item) => item.path).sort());
+    // بندا الإعدادات (/hr/insurance و/hr/tax-settings) خارج قسم الموارد
+    // البشرية بقرار ٢٨/١٢ — يظهران في «الإعدادات» بلا تكرار.
+    const expected = MENUS.map((item) => item.path)
+      .filter((path) => path !== "/hr/insurance" && path !== "/hr/tax-settings")
+      .sort();
+    expect(shown.sort()).toEqual(expected);
     expect(new Set(shown).size).toBe(shown.length);
   });
 

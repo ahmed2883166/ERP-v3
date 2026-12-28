@@ -203,7 +203,7 @@ export default function InsurancePage() {
   return (
     <div>
       <PageHeader
-        title="التأمينات الاجتماعية"
+        title="إعدادات التأمينات الاجتماعية"
         subtitle="حدود الأجر التأميني ونسب الموظف وصاحب العمل — كل تعديل يُحفظ كفترة سريان مؤرخة"
       />
 

@@ -22,6 +22,9 @@ const MENUS: MenuItem[] = [
   menu("accounting", "/accounting/journals", "القيود اليومية"),
   menu("treasury", "/treasury/accounts", "الخزينة"),
   menu("hr", "/hr/employees", "الموظفون"),
+  // إعدادات لا شاشات تشغيلية (٢٨/١٢): مكانها قسم «الإعدادات».
+  menu("hr", "/hr/insurance", "إعدادات التأمينات"),
+  menu("hr", "/hr/tax-settings", "إعدادات ضريبة المرتبات"),
   menu("assets", "/assets/register", "سجل الأصول"),
   menu("contracting", "/contracting/projects", "المشاريع"),
   menu("logistics", "/logistics/trips", "الرحلات"),
@@ -82,6 +85,20 @@ describe("تجميع القائمة الجانبية", () => {
     const labels = groups.map((g) => g.label);
     expect(labels).not.toContain("القوائم المالية والتقارير");
     expect(labels).not.toContain("الشركاء والتقارير");
+  });
+
+  it("إعدادات التأمينات وضريبة المرتبات تحت «الإعدادات» لا «الموارد البشرية»", () => {
+    const groups = groupMenus(MENUS);
+    const admin = groups.find((group) => group.key === "admin");
+    const settings = admin?.children?.find((group) => group.key === "settings");
+    const settingsPaths = (settings?.items ?? []).map((item) => item.path);
+    expect(settingsPaths).toContain("/hr/insurance");
+    expect(settingsPaths).toContain("/hr/tax-settings");
+    // ومش متكررين تحت الموارد البشرية.
+    const hr = groups.find((group) => group.key === "hr");
+    const hrPaths = hr ? allPaths([hr]) : [];
+    expect(hrPaths).not.toContain("/hr/insurance");
+    expect(hrPaths).not.toContain("/hr/tax-settings");
   });
 
   it("مافيش بند في مكانين", () => {

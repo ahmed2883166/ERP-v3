@@ -4713,7 +4713,7 @@ class BusinessTripViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, CompanyScope
     audit_fields = hr_audit_fields(BusinessTrip)
     audit_branch_path = "employee__branch"
     audit_label_field = "destination"
-    queryset = BusinessTrip.objects.select_related("employee", "currency").all()
+    queryset = BusinessTrip.objects.select_related("employee", "currency", "settlement_journal_entry").all()
     serializer_class = BusinessTripSerializer
     permission_map = {
         **_HR_CRUD_PERMISSIONS,

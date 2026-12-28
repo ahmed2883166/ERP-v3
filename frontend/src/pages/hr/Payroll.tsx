@@ -30,6 +30,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { RowActions } from "../../components/RowActions";
 import { labelOfStatus } from "../../labels";
+import { JournalEntryCard } from "../../components/JournalEntryCard";
 
 /** الحالات اللي ينفع ترجع لمسودة: كل ما بعد الاحتساب وقبل الصرف. */
 const REVERTIBLE = new Set(["calculated", "review", "approved", "posted", "paid"]);
@@ -65,6 +66,8 @@ function today(): string {
 }
 
 export default function PayrollPage() {
+  // الدورة اللي قيدها مفتوح على الشاشة (قاعدة ٢٧ ديسمبر).
+  const [journalCycle, setJournalCycle] = useState<number | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const companyWide = hasPerm("core:branch_all");
@@ -426,12 +429,31 @@ export default function PayrollPage() {
                   (قرار أحمد ٢٧/١٢: اللينك بعد الحفظ/الترحيل، مش زرار دائم). */}
               {(cycle.status === "posted" || cycle.status === "paid") && canViewJournals && (
                 <div style={{ marginBottom: "0.6rem" }}>
+                  {/* القيد يبان هنا بسطوره (قاعدة ٢٧ ديسمبر) — واللينك للفتح في اليومية. */}
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => setJournalCycle(journalCycle === cycle.id ? null : cycle.id)}
+                  >
+                    {journalCycle === cycle.id ? "إخفاء القيد" : "عرض القيد هنا"}
+                  </Button>{" "}
                   <Link
                     className="btn btn-sm btn-outline-secondary"
                     to={`/accounting/journals?source_type=payroll&source_id=${cycle.id}`}
                   >
                     قيود اليومية — قيود هذه الدورة
                   </Link>
+                </div>
+              )}
+              {journalCycle === cycle.id && (
+                <div style={{ marginBottom: "0.6rem" }}>
+                  <JournalEntryCard
+                    sourceType="payroll"
+                    sourceId={cycle.id}
+                    title={`قيود دورة ${fmtDateDMY(cycle.period_start)} — ${fmtDateDMY(cycle.period_end)}`}
+                    onClose={() => setJournalCycle(null)}
+                  />
                 </div>
               )}
 

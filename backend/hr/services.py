@@ -2226,6 +2226,61 @@ def _payroll_accounts(company):
     }
 
 
+# تصنيف البند ⇒ (حقل حساب المصروف، حقل حساب المستحق، الاسم العربي) في «ربط الحسابات».
+PAYROLL_ACCOUNT_TYPES = {
+    "bonus": ("bonus_expense_account", "bonus_payable_account", "المكافآت"),
+    "salary_increase": (
+        "salary_increase_expense_account",
+        "salary_increase_payable_account",
+        "العلاوات",
+    ),
+    "holiday_allowance": (
+        "holiday_allowance_expense_account",
+        "holiday_allowance_payable_account",
+        "بدل العطلات",
+    ),
+}
+
+
+def payroll_type_accounts(company, account_type):
+    """حسابا المصروف والمستحق لنوع بند من «ربط الحسابات» — بلا رجوع صامت.
+
+    غياب الربط يوقف الترحيل برسالة تسمّي الحقل الناقص: نوع مصروفه أو مستحقه
+    غير مربوط لا يُرحَّل على 6200/2200 المجمّعين، وإلا اختلطت الأنواع في
+    قيد واحد بلا أثر يمكن تسويته.
+    """
+    from accounting.models import AccountingSettings
+
+    expense_field, payable_field, label = PAYROLL_ACCOUNT_TYPES[account_type]
+    settings = AccountingSettings.objects.filter(company=company).first()
+    expense = getattr(settings, expense_field, None) if settings is not None else None
+    payable = getattr(settings, payable_field, None) if settings is not None else None
+    missing = [
+        field
+        for field, account in ((expense_field, expense), (payable_field, payable))
+        if account is None
+    ]
+    if missing:
+        raise ValidationError(
+            f"حسابات {label} غير مربوطة في «ربط الحسابات»: {'، '.join(missing)} — "
+            "اربطها قبل ترحيل الدورة."
+        )
+    return expense, payable
+
+
+def _typed_earning_lines(result):
+    """سطور الاستحقاق المصنَّفة (مكافأة/علاوة/بدل عطلات) في نتيجة موظف."""
+    out = {}
+    for line in result.lines.all():
+        if line.display_only or line.kind_snapshot != "earning" or line.amount <= 0:
+            continue
+        component = line.component
+        account_type = getattr(component, "account_type", "") if component is not None else ""
+        if account_type in PAYROLL_ACCOUNT_TYPES:
+            out.setdefault(account_type, []).append(line)
+    return out
+
+
 def _payroll_loan_lines(results):
     """سطور أقساط السلف الفعلية في نتائج فرع (بلا سطور العرض)."""
     return [
@@ -2421,7 +2476,37 @@ def post_payroll_cycle(cycle_id, actor=None):
                         ),
                     }
                 )
+            # الأنواع المصنَّفة: قيد مستقل لكل نوع (مدين مصروف النوع / دائن
+            # مستحقه) بدل تجميعها على 6200/2200، والمبلغ يتشال من صافي 2200
+            # لأن الالتزام بقي على مستحق النوع لا على مستحق المرتب.
+            typed_line_ids = set()
+            typed_total = Decimal("0")
+            for account_type, typed_lines in _typed_earning_lines(result).items():
+                type_expense, type_payable = payroll_type_accounts(cycle.company, account_type)
+                for typed_line in typed_lines:
+                    typed_line_ids.add(typed_line.pk)
+                    typed_total += typed_line.amount
+                    lines.append(
+                        {
+                            "account": type_expense,
+                            "debit": typed_line.amount,
+                            "credit": Decimal("0"),
+                            "description": typed_line.name_snapshot,
+                            "cost_center": _center(type_expense),
+                        }
+                    )
+                    lines.append(
+                        {
+                            "account": type_payable,
+                            "debit": Decimal("0"),
+                            "credit": typed_line.amount,
+                            "description": typed_line.name_snapshot,
+                        }
+                    )
             for line in result.lines.all():
+                if line.pk in typed_line_ids:
+                    # اتحسب في زوج النوع فوق — لا يتكرر على 6200.
+                    continue
                 component = line.component
                 if line.code_snapshot in ("EMPLOYER_SHARE_DISPLAY", "EMPLOYER_SHARE_OFFSET"):
                     continue
@@ -2634,13 +2719,25 @@ def post_payroll_cycle(cycle_id, actor=None):
                                 "description": line.name_snapshot,
                             }
                         )
-            if result.net_pay > 0:
+            net_after_types = (result.net_pay or Decimal("0")) - typed_total
+            if net_after_types > 0:
                 lines.append(
                     {
                         "account": accounts["payable"],
                         "debit": Decimal("0"),
-                        "credit": result.net_pay,
+                        "credit": net_after_types,
                         "description": f"صافي مرتب {result.employee.full_name_ar}",
+                    }
+                )
+            elif net_after_types < 0:
+                # الاستقطاعات أكلت أكتر من نصيب المرتب بعد الأنواع المصنَّفة:
+                # الجزء السالب مدين على مستحق المرتب (يُسوّى مع الصافي السالب).
+                lines.append(
+                    {
+                        "account": accounts["payable"],
+                        "debit": -net_after_types,
+                        "credit": Decimal("0"),
+                        "description": f"عجز صافي مرتب {result.employee.full_name_ar} بعد الأنواع المصنَّفة",
                     }
                 )
         if len(lines) < 2:
@@ -2906,6 +3003,46 @@ def pay_payroll_cycle(
             counterpart_account=accounts["payable"],
             created_by=actor,
         )
+        # قيد الصرف قفل 2200 بكامل الصافي (بما فيه الأنواع المصنَّفة)، فالأنواع
+        # تُعاد تسويتها من مستحق المرتب إلى مستحق نوعها — فيقفل مستحق النوع
+        # نفسه ويبقى 2200 على المرتب وحده (قرار أحمد ٢٨/١٢/٢٠٢٦).
+        typed_by_type = {}
+        for result in results:
+            for account_type, typed_lines in _typed_earning_lines(result).items():
+                typed_by_type[account_type] = typed_by_type.get(account_type, Decimal("0")) + sum(
+                    (typed_line.amount for typed_line in typed_lines), Decimal("0")
+                )
+        if typed_by_type:
+            reclass_lines = []
+            for account_type, typed_amount in typed_by_type.items():
+                _type_expense, type_payable = payroll_type_accounts(cycle.company, account_type)
+                label = PAYROLL_ACCOUNT_TYPES[account_type][2]
+                reclass_lines.append(
+                    {
+                        "account": type_payable,
+                        "debit": typed_amount,
+                        "credit": Decimal("0"),
+                        "description": f"صرف {label} — دورة {cycle.pk}",
+                    }
+                )
+                reclass_lines.append(
+                    {
+                        "account": accounts["payable"],
+                        "debit": Decimal("0"),
+                        "credit": typed_amount,
+                        "description": f"تسوية {label} من مستحق المرتب — دورة {cycle.pk}",
+                    }
+                )
+            post_journal(
+                company=cycle.company,
+                entry_date=cycle.payment_date,
+                description=f"تسوية مستحقات الأنواع المصنَّفة مع صرف دورة {cycle.pk}",
+                lines=reclass_lines,
+                source_type="payroll_type_payment",
+                source_id=str(cycle.pk),
+                created_by=actor,
+                branch=posting.branch,
+            )
         posting.payment_treasury_transaction = txn
         posting.payment_journal_entry = txn.journal_entry
         posting.payment_reversal_transaction = None
@@ -5996,6 +6133,11 @@ def component_in_eos_base(component):
     """
     if component is None or component.kind != PayrollComponent.Kind.EARNING:
         return False
+    # العلاوة غير المضمومة معزولة عن وعاء نهاية الخدمة (قرار أحمد ٢٨/١٢/٢٠٢٦):
+    # العلامة تسبق قاعدة «الثابت والنسبي داخلان افتراضيًا»، وإلا دخل البند
+    # المستقل الوعاء بمجرد أن طريقته ثابتة أو نسبة.
+    if component.excludes_from_eos_base:
+        return False
     if component.is_recurring:
         return True
     return component.method in (PayrollComponent.Method.FIXED, PayrollComponent.Method.PERCENT_BASIC)
@@ -6678,17 +6820,31 @@ def _resolve_salary_increase_employees(
 
 
 def _standalone_allowance_component(decision):
-    """بند العلاوة المستقل: يُعاد استخدام بند بنفس الاسم إن وُجد."""
+    """بند العلاوة غير المضمومة: نسبة من الأساسي أو مبلغ ثابت، ومعزول عن نهاية الخدمة.
+
+    قرار أحمد ٢٨/١٢/٢٠٢٦: «غير المضمومة ما تلمسش الأساس ولا التأمين ولا نهاية
+    الخدمة». فالبند يُنشأ بعلامة `excludes_from_eos_base` فيخرج من الوعاء،
+    ولا يُعاد استخدام بند قائم داخل في الوعاء (وإلا صار البند القائم — مثل
+    بدل سكن مستمر — خارج الوعاء بلا قرار).
+    """
     from .models import PayrollComponent
 
     name = (decision.component_name or "").strip()
     if not name:
         raise ValidationError({"component_name": "اكتب اسم البند المستقل قبل التطبيق."})
+    percent = decision.increase_type == SalaryIncreaseDecision.IncreaseType.PERCENT
+    method = PayrollComponent.Method.PERCENT_BASIC if percent else PayrollComponent.Method.FIXED
+    # اسم السطر في كشف المرتب/القسيمة = عنوان القرار نفسه (قرار أحمد ٢٨/١٢):
+    # قرار «زيادة سنوية ٢٠٢٦» يبان سطر استحقاق باسمه. وبلا عنوان:
+    # «زيادة راتب — <رقم القرار>».
+    component_name = (decision.title or "").strip() or f"زيادة راتب — {decision.pk}"
     existing = (
         PayrollComponent.objects.filter(
             company=decision.company,
-            name_ar=name,
+            name_ar=component_name,
             kind=PayrollComponent.Kind.EARNING,
+            method=method,
+            excludes_from_eos_base=True,
         )
         .order_by("pk")
         .first()
@@ -6698,10 +6854,19 @@ def _standalone_allowance_component(decision):
     return PayrollComponent.objects.create(
         company=decision.company,
         code=f"INC-{decision.pk}",
-        name_ar=name,
+        name_ar=component_name,
         kind=PayrollComponent.Kind.EARNING,
-        method=PayrollComponent.Method.FIXED,
+        method=method,
+        # تصنيف صريح: العلاوة غير المضمومة بند «علاوة» فتقفل على حساب
+        # مصروفها ومستحقها في «ربط الحسابات» لا على 6200/2200.
+        account_type=PayrollComponent.AccountType.SALARY_INCREASE,
+        # نسبة من الأساسي: القيمة هي النسبة نفسها فيرتفع البند مع الأساسي؛
+        # مبلغ ثابت: القيمة الافتراضية صفر ويُسند المبلغ على الموظف.
         default_value=Decimal("0"),
+        base=PayrollComponent.Base.BASIC,
+        excludes_from_eos_base=True,
+        # القيد على حساب المرتبات المعتاد (6200) — قابل للتعديل من شاشة البنود.
+        expense_account=_payroll_accounts(decision.company)["expense"],
         # العلاوة دخل مرتبات خاضع (م ٩ — قانون ٩١/٢٠٠٥: كل المستحقات أيًا
         # كانت مسمياتها). الإعفاء للمادة (١٣) وحدها وبسند، ولا ينطبق على
         # علاوة تصرف نقدًا بلا مستندات.
@@ -7174,10 +7339,17 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             # بند مستقل: الزيادة تُسند كبند باسمه ولا تلمس الأساسي، فلا تتأثر
             # بها نسبة من الأساسي ولا نهاية الخدمة (قرار أحمد).
             component = _standalone_allowance_component(decision)
+            # نسبة من الأساسي: البند نفسه هو النسبة فيرتفع مع الأساسي تلقائيًا.
+            # مبلغ ثابت: فرق الزيادة كما هو.
+            standalone_value = (
+                money(decision.value)
+                if decision.increase_type == SalaryIncreaseDecision.IncreaseType.PERCENT
+                else money(new_salary - previous)
+            )
             EmployeeComponent.objects.create(
                 employee=employee,
                 component=component,
-                value=money(new_salary - previous),
+                value=standalone_value,
                 effective_from=effective,
                 is_active=True,
             )
@@ -9145,6 +9317,12 @@ def approve_bonus_run(run_id, actor=None, branch=None):
     )
     if branch is not None and run.lines.exclude(employee__branch=branch).exists():
         raise ValidationError("دورة المكافآت تضم سطورًا لموظفين من فرع آخر خارج نطاقك.")
+    # بند دورة المكافآت يُصنَّف «مكافأة» مرة واحدة عند الاعتماد (إن كان عاديًا)،
+    # فيقفل ترحيله على حساب المكافآت لا على حساب المرتبات المجمّع.
+    component = run.component
+    if component is not None and component.account_type == component.AccountType.REGULAR:
+        component.account_type = component.AccountType.BONUS
+        component.save(update_fields=("account_type",))
     if not run.lines.exists():
         if run.value <= 0:
             raise ValidationError("أدخل سطور المكافآت يدويًا أو قيمة موجبة لتوليدها من النطاق.")
@@ -9154,8 +9332,13 @@ def approve_bonus_run(run_id, actor=None, branch=None):
         if not employees.exists():
             raise ValidationError("لا موظفين نشطين في نطاق دورة المكافآت.")
         for employee in employees:
+            # الأساسي الساري في شهر الاستحقاق لا الأساسي الحالي (قرار أحمد
+            # ٢٨/١٢): مكافأة نسبة لشهر قبل سريان زيادة تُحسب على الأساسي القديم،
+            # ولشهر السريان أو بعده على الجديد. `salary_for_date` هي المرجع
+            # الواحد لكل الحسابات المرتبطة بالأساسي.
+            bonus_basic = salary_for_date(employee, run.target_period_end or clock_today())
             amount = (
-                money(employee.basic_salary * run.value / Decimal("100"))
+                money(bonus_basic * run.value / Decimal("100"))
                 if run.calculation == BonusRun.Calculation.PERCENT_BASIC
                 else money(run.value)
             )
@@ -9168,7 +9351,8 @@ def approve_bonus_run(run_id, actor=None, branch=None):
                 run=run,
                 employee=employee,
                 amount=amount,
-                basic_salary_snapshot=employee.basic_salary,
+                # اللقطة = الأساسي الذي ضُربت به النسبة فعلًا.
+                basic_salary_snapshot=bonus_basic,
             )
     if run.lines.filter(amount__lte=0).exists():
         raise ValidationError("يوجد سطر مكافأة بمبلغ غير موجب.")

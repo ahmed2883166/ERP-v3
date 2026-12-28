@@ -6,7 +6,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("retail", "0084_customeradvance_cheque_no_treasury"),
+        ("retail", "0085_sales_order_reservation"),
         ("warehouses", "0009_warehouse_code_per_branch"),
     ]
 

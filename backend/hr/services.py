@@ -2246,9 +2246,7 @@ def _monthly_daily_divisor(company):
     """مقسم أجر اليوم الشهري من أحدث مجموعة قواعد — ٣٠ افتراضيًا."""
     from .models import PayrollRuleSet
 
-    rule_set = (
-        PayrollRuleSet.objects.filter(company=company).order_by("-effective_from", "-pk").first()
-    )
+    rule_set = PayrollRuleSet.objects.filter(company=company).order_by("-effective_from", "-pk").first()
     raw = (rule_set.configuration if rule_set is not None else {}).get("monthly_daily_divisor", 30)
     try:
         divisor = Decimal(str(raw))

@@ -49,6 +49,8 @@ export default function AdjustmentsPage() {
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
+  // فلتر الحالة (طلب أحمد ٢٨/١٢): التسويات كانت بلا أي فلتر حالة.
+  const [statusFilter, setStatusFilter] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
   const [journalFor, setJournalFor] = useState<number | null>(null);
@@ -162,6 +164,9 @@ export default function AdjustmentsPage() {
     }
   };
 
+  const statusOptions = Array.from(
+    new Set((adjustments.data ?? []).map((row) => String(row.status ?? "").toUpperCase()).filter(Boolean)),
+  ).map((value) => ({ value, label: statusAr(value) }));
   return (
     <div>
       <PageHeader
@@ -302,6 +307,17 @@ export default function AdjustmentsPage() {
           <CreateLink className="btn btn-primary" to="/retail/adjustments/new">+ جديد</CreateLink>
         </div>
         <ErrorBox message={actions.error} />
+          <label className="field" style={{ maxWidth: "14rem", marginBottom: "0.6rem" }}>
+            <span>الحالة</span>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">كل الحالات</option>
+              {statusOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
         {adjustments.loading ? (
           <Loading />
         ) : adjustments.error ? (
@@ -310,7 +326,9 @@ export default function AdjustmentsPage() {
           <EmptyState title="لا توجد تسويات بعد." />
         ) : (
           <DataTable<StockAdjustment>
-            rows={adjustments.data ?? []}
+            rows={(adjustments.data ?? []).filter((row) =>
+              statusFilter ? String(row.status ?? "").toUpperCase() === statusFilter.toUpperCase() : true,
+            )}
             rowKey={(a) => a.id}
             columns={[
               { key: "number", header: "الرقم", render: (a) => a.number ?? a.id },

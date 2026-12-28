@@ -83,6 +83,8 @@ export default function PayrollPage() {
   const isNew = Boolean(useMatch("/hr/payroll/new"));
   const navigate = useNavigate();
 
+  // فلتر الحالة (طلب أحمد ٢٨/١٢): دورات المرتبات كانت بلا أي فلتر حالة.
+  const [statusFilter, setStatusFilter] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -228,6 +230,12 @@ export default function PayrollPage() {
 
   const cycle = detail.data ?? null;
 
+  const statusOptions = Array.from(
+    new Set((cycles.data ?? []).map((row) => String(row.status ?? "").toUpperCase()).filter(Boolean)),
+  ).map((value) => ({
+    value,
+    label: STATUS_LABELS[value.toLowerCase()] ?? labelOfStatus(STATUS_LABELS, value.toLowerCase()),
+  }));
   return (
     <div>
       <PageHeader
@@ -286,6 +294,17 @@ export default function PayrollPage() {
           <CreateLink className="btn btn-primary" to="/hr/payroll/new">+ جديد</CreateLink>
         </div>
         <ErrorBox message={actionError} />
+          <label className="field" style={{ maxWidth: "14rem", marginBottom: "0.6rem" }}>
+            <span>الحالة</span>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">كل الحالات</option>
+              {statusOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
         {cycles.loading ? (
           <Loading />
         ) : cycles.error ? (
@@ -338,7 +357,9 @@ export default function PayrollPage() {
                 ),
               },
             ]}
-            rows={cycles.data ?? []}
+            rows={(cycles.data ?? []).filter((row) =>
+              statusFilter ? String(row.status ?? "").toUpperCase() === statusFilter.toUpperCase() : true,
+            )}
             rowKey={(c) => c.id}
             rowClassName={(c) => selectedId === c.id ? "row-selected" : undefined}
   tableClassName="table--mobile-cards"

@@ -44,6 +44,8 @@ export default function QuotationsPage() {
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
+  // فلتر الحالة (طلب أحمد ٢٨/١٢): عروض الأسعار كانت بلا أي فلتر حالة.
+  const [statusFilter, setStatusFilter] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -117,6 +119,9 @@ export default function QuotationsPage() {
     }
   };
 
+  const statusOptions = Array.from(
+    new Set((quotations.data ?? []).map((row) => String(row.status ?? "").toUpperCase()).filter(Boolean)),
+  ).map((value) => ({ value, label: statusAr(value) }));
   return (
     <div>
       <PageHeader
@@ -231,6 +236,17 @@ export default function QuotationsPage() {
             </div>
           )}
           {notice && <div className="success-box">{notice}</div>}
+          <label className="field" style={{ maxWidth: "14rem", marginBottom: "0.6rem" }}>
+            <span>الحالة</span>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">كل الحالات</option>
+              {statusOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
           {quotations.loading ? (
             <Loading />
           ) : quotations.error ? (
@@ -239,7 +255,9 @@ export default function QuotationsPage() {
             <EmptyState title="لا توجد عروض أسعار بعد." />
           ) : (
             <DataTable<Quotation>
-              rows={quotations.data ?? []}
+              rows={(quotations.data ?? []).filter((row) =>
+                statusFilter ? String(row.status ?? "").toUpperCase() === statusFilter.toUpperCase() : true,
+              )}
               rowKey={(q) => q.id}
               columns={[
                 { key: "number", header: "الرقم", render: (q) => q.number ?? q.id },

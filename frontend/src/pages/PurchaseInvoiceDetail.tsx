@@ -16,6 +16,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Button } from "../components/Button";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { RowActions } from "../components/RowActions";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { AttachmentsCard } from "../components/Attachments";
 import {
@@ -141,8 +142,15 @@ export default function PurchaseInvoiceDetailPage() {
     }
   };
 
+  // هيد المستند: إجراء أساسي واحد ظاهر، والباقي في «…» (نفس قاعدة فاتورة البيع).
+  const primaryAction =
+    status === "DRAFT" && canPost ? (
+      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
+        {busy ? "جارٍ التنفيذ…" : "ترحيل"}
+      </Button>
+    ) : null;
   const actions = (
-    <>
+    <RowActions primary={primaryAction}>
       {canCreate && (
         <Button
           variant="outline-secondary"
@@ -160,11 +168,6 @@ export default function PurchaseInvoiceDetailPage() {
           تعديل
         </Link>
       )}
-      {status === "DRAFT" && canPost && (
-        <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
-          {busy ? "جارٍ التنفيذ…" : "ترحيل"}
-        </Button>
-      )}
       {status === "DRAFT" && canDelete && (
         <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={removeDraft}>
           حذف المسودة
@@ -176,7 +179,7 @@ export default function PurchaseInvoiceDetailPage() {
         </Button>
       )}
       <PrintDocumentButton docType="purchase_invoice" id={Number(id)} />
-    </>
+    </RowActions>
   );
 
   return (

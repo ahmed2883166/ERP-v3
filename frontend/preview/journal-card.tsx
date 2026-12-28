@@ -1327,6 +1327,11 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes("/services/orders")) return json(SERVICE_ORDERS);
   if (url.includes("/assets/movements")) return json(ASSET_MOVEMENTS);
   if (url.includes("/assets/depreciations")) return json(ASSET_DEPRECIATIONS);
+  if (/\/services\/orders\/\d+/.test(url)) return json(SERVICE_ORDERS[0]);
+  if (url.includes("/services/orders")) return json(SERVICE_ORDERS);
+  if (url.includes("/accounting/journals/9050/")) return json(JOURNAL_9050);
+  if (url.includes("/accounting/journals/9052/")) return json(JOURNAL_9052);
+
   if (url.includes("/accounting/journals/9601/")) return json(JOURNAL_9601);
   if (url.includes("/contracting/material-issues")) return json(MATERIAL_ISSUES);
   if (url.includes("/accounting/journals/9710/")) return json(JOURNAL_9710);

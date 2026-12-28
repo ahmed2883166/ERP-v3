@@ -267,6 +267,14 @@ class ServiceWorkOrderMaterialSerializer(CompanyScopedRelatedFieldsMixin, serial
     product_sku = serializers.CharField(source="product.sku", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
     charge_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
+    # رقم قيد صرف الخامة — اللينك كان بيفتح الكارت بلا رقم، والرقم هو اللى
+    # بيربط المستند بالقيد فى عين المحاسب.
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+    # ردّ الخامة: الردّ الجزئي يُرحّل قيدًا مستقلاً بمصدره (1200/5000)، والردّ
+    # الكامل يعكس قيد الصرف فيصير `journal_entry` فارغًا — فبلا الحقلين كان
+    # قيد الردّ يختفي من الشاشة تمامًا بعد الردّ.
+    return_journal_entry = serializers.SerializerMethodField()
+    return_journal_number = serializers.SerializerMethodField()
 
     class Meta:
         model = ServiceWorkOrderMaterial
@@ -291,6 +299,9 @@ class ServiceWorkOrderMaterialSerializer(CompanyScopedRelatedFieldsMixin, serial
             "unit_cost",
             "total_cost",
             "journal_entry",
+            "journal_number",
+            "return_journal_entry",
+            "return_journal_number",
             "created_by",
             "created_at",
             "updated_at",
@@ -345,6 +356,12 @@ class ServiceWorkOrderMaterialSerializer(CompanyScopedRelatedFieldsMixin, serial
                 raise serializers.ValidationError({"location": "موقع التخزين يجب أن يتبع فرع أمر الشغل."})
         return attrs
 
+    def get_return_journal_entry(self, obj):
+        return getattr(obj, "return_journal_id", None)
+
+    def get_return_journal_number(self, obj):
+        return getattr(obj, "return_journal_number", None)
+
 
 class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     # نفس قاعدة العقد: السالب يُرفض في الـ API برد 400، لا بقيد قاعدة البيانات.
@@ -392,6 +409,12 @@ class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     materials = ServiceWorkOrderMaterialSerializer(many=True, read_only=True)
     materials_cost = serializers.SerializerMethodField()
     materials_charge = serializers.SerializerMethodField()
+    # قيد أمر الشغل: تحويل تكلفة الخامات من أعمال تحت التنفيذ عند الإنجاز
+    # (1240/5000)، ويُعكس عند إعادة الفتح. القيد مخزَّن بمصدره
+    # (source_type=service_wip_transfer, source_id=معرّف الأمر) لا بمفتاح على
+    # الأمر، فيُقرأ من الـannotation فى الـqueryset (Subquery واحد للقائمة).
+    journal_entry = serializers.SerializerMethodField()
+    journal_number = serializers.SerializerMethodField()
     service_charge = serializers.SerializerMethodField()
     billable_amount = serializers.SerializerMethodField()
 
@@ -435,6 +458,8 @@ class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "materials",
             "materials_cost",
             "materials_charge",
+            "journal_entry",
+            "journal_number",
             "service_charge",
             "billable_amount",
             "created_by",
@@ -454,6 +479,12 @@ class ServiceOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "created_at",
             "updated_at",
         ]
+
+    def get_journal_entry(self, obj):
+        return getattr(obj, "wip_journal_id", None)
+
+    def get_journal_number(self, obj):
+        return getattr(obj, "wip_journal_number", None)
 
     def get_materials_cost(self, obj):
         return str(

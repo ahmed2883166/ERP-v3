@@ -978,29 +978,6 @@ class LineDiscountTotalMixin(serializers.Serializer):
         return format(total, ".2f")
 
 
-def _manual_price_gap(pricing, unit_price, quantity, unit=None, base_unit=None):
-    """فرق السعر اليدوي عن سعر قائمة الأسعار لسطر واحد، بعملة المستند.
-
-    تعديل السعر لأسفل خصمٌ فعلي (LM-001) لكنه لا يظهر في أي حقل خصم لأن
-    السعر نفسه هو المخفَّض، فكان يمرّ خارج سياسة الخصم وتقاريرها في
-    الفواتير العادية (نقطة البيع وحدها كانت تسجّله). هنا يُحسب الفرق
-    ليُسجَّل في `manual_price_discount` ويدخل فحص حد الاعتماد.
-    """
-    # وحدة بديلة: سعرها ليس سعر قائمة الأساس، فلا تُقارَن به (لا فرق وهمي).
-    unit_id = getattr(unit, "pk", None)
-    base_id = getattr(base_unit, "pk", None)
-    if unit_id is not None and base_id is not None and unit_id != base_id:
-        return Decimal("0")
-    list_price = getattr(pricing, "unit_price", None)
-    if list_price is None:
-        return Decimal("0")
-    list_price = Decimal(str(list_price))
-    typed = Decimal(str(unit_price or 0))
-    if list_price <= typed:
-        return Decimal("0")
-    return ((list_price - typed) * Decimal(str(quantity or 0))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-
 class SalesInvoiceSerializer(
     LineDiscountTotalMixin, DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
@@ -1026,34 +1003,14 @@ class SalesInvoiceSerializer(
     excess_amount = serializers.SerializerMethodField()
     # المرتجع المرحّل على الفاتورة — سطر صريح في التفاصيل.
     returned_amount = serializers.SerializerMethodField()
-    # شيك مستلَم لم يُصفَّ بعد: الحالة تبقى «مدفوعة» (الذمة انتقلت للشيك)،
-    # وهذان الحقلان يعرضان على الشاشة أن النقد لم يدخل بعد.
-    pending_cheque_amount = serializers.SerializerMethodField()
-    pending_cheques = serializers.SerializerMethodField()
     # حالة الفاتورة الإلكترونية (اختيارية) — فارغة إن لا سجل ربط.
     einvoice_status = serializers.SerializerMethodField()
-    # مرجع مستند العكس (رقمه وتاريخه) — يُقرأ من annotation في القائمة، فلا
-    # استعلام لكل صف. غائب خارج مسار القائمة/التفصيل ⇒ null بلا كسر.
-    reversal_entry_number = serializers.SerializerMethodField()
-    reversal_entry_date = serializers.SerializerMethodField()
-    # سبب تخفيض سعر بند عن قائمة الأسعار — إلزامي حين يوجد فرق، وكتابة فقط
-    # (يُسجَّل في تدقيق المستند، لا يُخزَّن في الفاتورة).
-    manual_price_discount_reason = serializers.CharField(
-        required=False, allow_blank=True, write_only=True, max_length=255
-    )
-    # مرجع مستند العكس (رقمه وتاريخه) — يُقرأ من annotation في القائمة، فلا
-    # استعلام لكل صف. غائب خارج مسار القائمة/التفصيل ⇒ null بلا كسر.
-    reversal_entry_number = serializers.SerializerMethodField()
-    reversal_entry_date = serializers.SerializerMethodField()
 
     class Meta:
         model = SalesInvoice
         list_serializer_class = SalesInvoiceListSerializer
         # الفاتورة بلا تاريخ: يُؤخذ تاريخ اليوم بدل رفض المستند كله.
-        # وبلا فرع: يُملأ من الفرع النشط للطلب (هيدر X-Branch) كما في بقية
-        # المستندات — كان required على مستوى الحقل فيرفض 400 قبل أن يصل
-        # إلى default_branch_for_create الذي يملؤه.
-        extra_kwargs = {"invoice_date": {"required": False}, "branch": {"required": False}}
+        extra_kwargs = {"invoice_date": {"required": False}}
         fields = [
             "id",
             "company",
@@ -1110,14 +1067,8 @@ class SalesInvoiceSerializer(
             "discount_amount",
             "remaining_amount",
             "excess_amount",
-            "reversal_entry_number",
-            "reversal_entry_date",
             "returned_amount",
-            "pending_cheque_amount",
-            "pending_cheques",
             "einvoice_status",
-            "reversal_entry_number",
-            "reversal_entry_date",
             "price_list",
         ]
         read_only_fields = [
@@ -1149,8 +1100,6 @@ class SalesInvoiceSerializer(
             "remaining_amount",
             "excess_amount",
             "returned_amount",
-            "pending_cheque_amount",
-            "pending_cheques",
         ]
 
     def get_adjustments_detail(self, obj):
@@ -1174,21 +1123,8 @@ class SalesInvoiceSerializer(
     def get_excess_amount(self, obj):
         return str(self._payment(obj).get("excess_amount", Decimal("0")))
 
-    def get_pending_cheque_amount(self, obj):
-        return str(self._payment(obj).get("pending_cheque_amount", Decimal("0")))
-
-    def get_pending_cheques(self, obj):
-        return self._payment(obj).get("pending_cheques", [])
-
     def get_returned_amount(self, obj):
         return str(self._payment(obj).get("returned_amount", Decimal("0")))
-
-    def get_reversal_entry_number(self, obj):
-        return getattr(obj, "reversal_entry_number", None) or None
-
-    def get_reversal_entry_date(self, obj):
-        value = getattr(obj, "reversal_entry_date", None)
-        return value.isoformat() if value else None
 
     def get_einvoice_status(self, obj):
         record = getattr(obj, "einvoice_record", None)
@@ -1566,8 +1502,6 @@ class SalesInvoiceSerializer(
         # (خصم صريح يلغي خصم العميل، ويمكن تعديله بعدها من الصفحة).
         auto_discount = "discount_total" not in validated_data
         discount_input = validated_data.pop("discount_total", None)
-        # سبب فرق السعر اليدوي: حقل كتابة فقط، يُسحب قبل create/setattr.
-        manual_reason_input = validated_data.pop("manual_price_discount_reason", "")
         self._assert_document_discount_allowed(
             discount_input,
             lines_data,
@@ -1601,7 +1535,6 @@ class SalesInvoiceSerializer(
             if discount_input is not None:
                 invoice.discount_total_fc = Decimal(str(discount_input))
             price_list_discount_fc = Decimal("0")
-            manual_price_gap_fc = Decimal("0")
             for line_data in lines_data:
                 product = line_data["product"]
                 serial_numbers = line_data.pop("serial_numbers", None)
@@ -1625,14 +1558,6 @@ class SalesInvoiceSerializer(
                     line_data["unit_price"]
                     if line_data.get("unit_price") is not None
                     else (pricing.unit_price if pricing.unit_price is not None else product.sale_price)
-                )
-                # فرق السعر اليدوي عن القائمة: خصم فعلي لم يكن يُسجَّل هنا.
-                manual_price_gap_fc += _manual_price_gap(
-                    pricing,
-                    resolved_price,
-                    line_data["quantity"],
-                    unit=line_data.get("unit"),
-                    base_unit=getattr(product, "base_unit", None),
                 )
                 # الخصم لا يتجاوز قيمة البند حتى حين لا ترسل الواجهة سعرًا
                 # (يُحلّ من قائمة الأسعار): فحص سطر البند لا يرى السعر حينها،
@@ -1693,17 +1618,6 @@ class SalesInvoiceSerializer(
 
                 invoice.discount_total_fc = customer_discount_amount(invoice.customer, subtotal)
             invoice.price_list_discount_fc = price_list_discount_fc
-            invoice.manual_price_discount = manual_price_gap_fc
-            if manual_price_gap_fc > 0:
-                # سبب إلزامي لأي فرق سعر يدوي (نفس قاعدة نقطة البيع).
-                from .services import validate_override_reason
-
-                try:
-                    self._manual_price_reason = validate_override_reason(
-                        manual_reason_input, label="تخفيض سعر بند عن قائمة الأسعار"
-                    )
-                except ValueError as exc:
-                    raise serializers.ValidationError({"manual_price_discount_reason": str(exc)})
             try:
                 apply_sales_invoice_adjustments(invoice, adjustments_data)
             except ValueError as exc:
@@ -1728,7 +1642,6 @@ class SalesInvoiceSerializer(
                     "wht_amount_fc",
                     "price_list_discount_fc",
                     "price_list_discount",
-                    "manual_price_discount",
                 ]
             )
         return invoice
@@ -1806,8 +1719,6 @@ class SalesInvoiceSerializer(
         customer_changed = "customer" in validated_data and validated_data["customer"] != instance.customer
         # الخصم المُدخل بعملة الفاتورة — يُحفظ في discount_total_fc.
         discount_input = validated_data.pop("discount_total", None)
-        # سبب فرق السعر اليدوي: حقل كتابة فقط، يُسحب قبل create/setattr.
-        manual_reason_input = validated_data.pop("manual_price_discount_reason", "")
         self._assert_document_discount_allowed(
             discount_input,
             lines_data
@@ -1859,7 +1770,6 @@ class SalesInvoiceSerializer(
                     _release_order_invoiced(instance)
                 instance.lines.all().delete()
                 price_list_discount_fc = Decimal("0")
-                manual_price_gap_fc = Decimal("0")
                 for line_data in lines_data:
                     product = line_data["product"]
                     serial_numbers = line_data.pop("serial_numbers", None)
@@ -1880,13 +1790,6 @@ class SalesInvoiceSerializer(
                         line_data["unit_price"]
                         if line_data.get("unit_price") is not None
                         else (pricing.unit_price if pricing.unit_price is not None else product.sale_price)
-                    )
-                    manual_price_gap_fc += _manual_price_gap(
-                        pricing,
-                        unit_price,
-                        line_data["quantity"],
-                        unit=line_data.get("unit"),
-                        base_unit=getattr(product, "base_unit", None),
                     )
                     gross = Decimal(str(line_data["quantity"])) * Decimal(str(unit_price or 0))
                     list_line_discount = pricing.discounts_for(gross)[2]
@@ -1938,16 +1841,6 @@ class SalesInvoiceSerializer(
                     instance.discount_total_fc = list_document_discount
                     price_list_discount_fc += list_document_discount
                 instance.price_list_discount_fc = price_list_discount_fc
-                instance.manual_price_discount = manual_price_gap_fc
-                if manual_price_gap_fc > 0:
-                    from .services import validate_override_reason
-
-                    try:
-                        self._manual_price_reason = validate_override_reason(
-                            manual_reason_input, label="تخفيض سعر بند عن قائمة الأسعار"
-                        )
-                    except ValueError as exc:
-                        raise serializers.ValidationError({"manual_price_discount_reason": str(exc)})
                 if instance.sales_order_id:
                     from .services import _reserve_order_invoiced
 
@@ -2611,60 +2504,8 @@ class ReceiptAllocationSerializer(CompanyScopedRelatedFieldsMixin, serializers.M
 
 class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     customer_name = serializers.CharField(source="customer.name", read_only=True)
-    # بند ١: العميل قد يكون عنده مقدمة متاحة غير مخصصة — القبض لا يُمنع
-    # (قرار أحمد: «لا توقفني»)، لكن الرد يحمل تحذيرًا صريحًا ومقدار المقدمة
-    # حتى لا يتكرر التحصيل صامتًا: النقد يُقبض والقديم يبقى رصيدًا دائنًا.
-    available_advances = serializers.SerializerMethodField()
-    warnings = serializers.SerializerMethodField()
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
-
-    def _open_advances(self, obj):
-        """المقدمات المتاحة (غير المستهلكة) لعميل الإيصال."""
-        from .models import CustomerAdvance
-
-        if obj.customer_id is None:
-            return []
-        exhausted = (
-            CustomerAdvance.Status.ALLOCATED,
-            CustomerAdvance.Status.REFUNDED,
-            CustomerAdvance.Status.REVERSED,
-        )
-        rows = []
-        for advance in CustomerAdvance.objects.filter(company_id=obj.company_id, customer_id=obj.customer_id).exclude(
-            status__in=exhausted
-        ):
-            remaining = (
-                (advance.amount or Decimal("0"))
-                - (advance.recognized_amount or Decimal("0"))
-                - (advance.allocated_amount or Decimal("0"))
-                - (advance.refunded_amount or Decimal("0"))
-            )
-            if remaining > 0:
-                rows.append(
-                    {
-                        "id": advance.pk,
-                        "number": advance.number,
-                        "amount": str(remaining.quantize(Decimal("0.01"))),
-                        "date": str(advance.advance_date),
-                    }
-                )
-        return rows
-
-    def get_available_advances(self, obj):
-        return self._open_advances(obj)
-
-    def get_warnings(self, obj):
-        rows = self._open_advances(obj)
-        if not rows:
-            return []
-        total = sum((Decimal(row["amount"]) for row in rows), Decimal("0"))
-        numbers = "، ".join(f"{row['number']} ({row['amount']})" for row in rows)
-        return [
-            f"العميل عنده مقدمة غير مخصصة {total} — {numbers}. "
-            "خصصها على الفاتورة بدل قبض نقدي جديد، وإلا بقيت رصيدًا دائنًا."
-        ]
-
     # التخصيصات المخزَّنة على فواتير محددة (الحزمة ب) — تُقرأ هنا،
     # وتُكتب كقائمة [{invoice, amount}] عند الإنشاء.
     allocations = ReceiptAllocationSerializer(many=True, read_only=True)
@@ -2676,11 +2517,6 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     # توزيع يدوي: المستخدم اختار الفواتير بنفسه، فالباقي غير الموزَّع يبقى
     # على حساب العميل بدل توزيع FIFO تلقائي على فواتير لم يخترها.
     manual_allocations = serializers.BooleanField(write_only=True, required=False, default=False)
-    # نسبة ضريبة المخرجات على الزائد عن المستحق (الدفعة المقدمة): اختيارية —
-    # بلاها تُستنبط من الفواتير المخصصة أو من نوع توريد العميل.
-    tax_rate = serializers.DecimalField(
-        max_digits=5, decimal_places=2, write_only=True, required=False, allow_null=True
-    )
     idempotency_key = serializers.CharField(
         write_only=True, required=False, allow_blank=True, allow_null=True, max_length=64
     )
@@ -2708,7 +2544,6 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "currency",
             "exchange_rate",
             "amount_fc",
-            "tax_rate",
             "notes",
             "created_at",
             "status",
@@ -2716,8 +2551,6 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "journal_number",
             "warning_ar",
             "allocations",
-            "available_advances",
-            "warnings",
             "allocations_input",
             "manual_allocations",
             "idempotency_key",
@@ -2799,7 +2632,6 @@ class CustomerReceiptSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             created_by=self.context["request"].user,
             manual_allocations=manual_allocations,
             idempotency_key=idempotency_key,
-            tax_rate=validated_data.get("tax_rate"),
         )
 
 
@@ -3340,8 +3172,6 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
     # فتُهمل بصمت وتبقى الجلسة بلا بنود لا يمكن إكمالها).
     lines = StockCountLineSerializer(many=True, required=False)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
-    # بند ٢٣: جرد مخزن بعينه — اختياري، ووجوده يحصر الجلسة في مخزنه.
-    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True, default="")
     # عند الإنشاء: قائمة منتجات (أو تشغيلات) للجرد؛ العدّ أعمى —
     # الكمية الدفترية لا تُرسل للعميل عند العدّ (تُحجب في العرض
     # أثناء COUNTING، انظر العرض في views).
@@ -3358,17 +3188,12 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
             "company",
             "branch",
             "branch_name",
-            # بند ٢٣: المخزن الاختياري للجلسة واسمه — الحقل كان معرَّفًا في
-            # الصنف وخارج fields، فيفشل تحميل الـserializer بالكامل.
-            "warehouse",
-            "warehouse_name",
             "number",
             "count_date",
             "status",
             "adjustment",
             "adjustment_number",
             "adjustment_status",
-            "adjustment_journal_entry",
             "notes",
             "lines",
             "products",
@@ -3387,9 +3212,6 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
 
     adjustment_number = serializers.SerializerMethodField()
     adjustment_status = serializers.SerializerMethodField()
-    # قيد تسوية الجرد الناتجة عن الجلسة: مرجع واحد قانوني (قيد التسوية)
-    # فيُقرأ من التعديل المرتبط بدل حقل مكرر على الجلسة.
-    adjustment_journal_entry = serializers.SerializerMethodField()
 
     def get_adjustment_number(self, obj):
         return obj.adjustment.number if obj.adjustment_id else None
@@ -3397,20 +3219,10 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
     def get_adjustment_status(self, obj):
         return obj.adjustment.status if obj.adjustment_id else None
 
-    def get_adjustment_journal_entry(self, obj):
-        return obj.adjustment.journal_entry_id if obj.adjustment_id else None
-
     def validate(self, attrs):
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch في العرض
         # لم يعد لازمًا)، وفرع آخر مرفوض إنشاءً وتعديلًا.
-        attrs = default_branch_for_create(self, attrs)
-        # بند ٢٣: مخزن الجلسة (إن حُدّد) لازم يكون في فرع الجلسة، وإلا جُرد
-        # مخزن فرع آخر بأرصدة فرع هذه الجلسة.
-        warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
-        branch = attrs.get("branch", getattr(self.instance, "branch", None))
-        if warehouse is not None and branch is not None and warehouse.branch_id != branch.pk:
-            raise serializers.ValidationError({"warehouse": "المخزن ليس في فرع الجلسة."})
-        return attrs
+        return default_branch_for_create(self, attrs)
 
     def _create_lines(self, session, lines_data, products_data):
         company = session.company
@@ -3594,10 +3406,6 @@ class CustomerAdvanceAllocationSerializer(CompanyScopedRelatedFieldsMixin, seria
     # التخصيص قرار محاسبي، فالسطر يجب أن يقول صاحبه لا المبلغ وحده.
     created_by = serializers.PrimaryKeyRelatedField(read_only=True)
     created_by_name = serializers.SerializerMethodField()
-    # قيد التخصيص نفسه (مدين 2140 / دائن 1100): مستقل عن قيد الفاتورة،
-    # فيُفتح من سطر التخصيص لا من الفاتورة.
-    journal_entry = serializers.PrimaryKeyRelatedField(read_only=True)
-    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
 
     class Meta:
         model = CustomerAdvanceAllocation
@@ -3612,8 +3420,6 @@ class CustomerAdvanceAllocationSerializer(CompanyScopedRelatedFieldsMixin, seria
             "settled_base",
             "carrying_settled",
             "reversed",
-            "journal_entry",
-            "journal_number",
             "notes",
             "created_by",
             "created_by_name",
@@ -3653,10 +3459,6 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
     remaining_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
-    # المتبقي الصافي غير المستهلك — رقم العرض. `remaining_amount` إجمالي
-    # (أساس مسارات الضريبة)، والاعتراف يستهلك الصافي وحده، فبعد إطفاء
-    # الجدول كاملًا يبقى فيه ضريبة الدفعة ظاهرة كأنها متبقٍّ.
-    net_unconsumed_amount = serializers.DecimalField(max_digits=14, decimal_places=2, read_only=True)
     recognitions = CustomerAdvanceRecognitionSerializer(many=True, read_only=True)
     allocations = CustomerAdvanceAllocationSerializer(many=True, read_only=True)
     refunds = CustomerAdvanceRefundSerializer(many=True, read_only=True)
@@ -3695,7 +3497,6 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "service_start_date",
             "service_months",
             "remaining_amount",
-            "net_unconsumed_amount",
             "status",
             "idempotency_key",
             "notes",

@@ -3864,6 +3864,9 @@ export interface SubcontractorRetentionRelease {
   retention_held?: string | number;
   notes?: string;
   created_at?: string;
+  /** قيد إفراج المحتجز. */
+  journal_entry?: number | null;
+  journal_number?: string | null;
 }
 
 export interface SubcontractorPayment {
@@ -3983,6 +3986,8 @@ export interface MaterialIssue {
   number?: string;
   notes?: string;
   status?: string;
+  journal_entry?: number | null;
+  journal_number?: string | null;
 }
 
 export interface MaterialLoss {
@@ -4003,6 +4008,7 @@ export interface MaterialLoss {
   notes?: string;
   status?: string;
   journal_entry?: number | null;
+  journal_number?: string | null;
 }
 
 export interface ProjectResourceCost {
@@ -4042,6 +4048,7 @@ export interface MaterialIssueReturn {
   total_cost?: number;
   return_date: string;
   journal_entry?: number | null;
+  journal_number?: string | null;
   number?: string;
   notes?: string;
   status?: string;

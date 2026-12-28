@@ -28,6 +28,10 @@ import PurchaseReturnsPage from "../src/pages/PurchaseReturns";
 import StockCountsPage from "../src/pages/StockCounts";
 import CustomerAdvancesPage from "../src/pages/CustomerAdvances";
 import InvoicesPage from "../src/pages/Invoices";
+import { ServiceOrdersPage } from "../src/pages/services";
+import { TransfersPage as AssetTransfersPage } from "../src/pages/assets";
+import { MaterialIssuesPage } from "../src/pages/contracting";
+import { DepreciationPage as AssetDepreciationPage } from "../src/pages/assets";
 import { SubPaymentsPage } from "../src/pages/contracting";
 import GoodsReceiptsPage from "../src/pages/procurement/GoodsReceipts";
 import InventoryNrvPage from "../src/pages/InventoryNrv";
@@ -952,6 +956,238 @@ const SUB_PAYMENTS = [
   },
 ];
 
+const JOURNAL_9050 = {
+  id: 9050,
+  number: "JV-9050",
+  entry_date: "2026-12-24",
+  status: "POSTED",
+  description: "إنجاز أمر شغل — صيانة مصعد البرج الشمالى",
+  source_type: "service_wip_transfer",
+  source_id: "77",
+  source_label: "تحويل أعمال تحت التنفيذ",
+  source_document_type: "",
+  source_number: "SO-2026-0031",
+  partner_name: "شركة النور",
+  lines: [
+    { account_code: "5000", account_name: "تكلفة الخدمات", debit: "1250.00", credit: "0", description: "تحويل تكلفة الخامات" },
+    { account_code: "1240", account_name: "أعمال تحت التنفيذ", debit: "0", credit: "1250.00", description: "إقفال أعمال تحت التنفيذ" },
+  ],
+  total_debit: "1250.00",
+  total_credit: "1250.00",
+};
+
+const JOURNAL_9052 = {
+  id: 9052,
+  number: "JV-9052",
+  entry_date: "2026-12-25",
+  status: "POSTED",
+  description: "ردّ خامة من أمر شغل خدمة — صيانة مصعد البرج الشمالى",
+  source_type: "service_material_return",
+  source_id: "501",
+  source_label: "ردّ خامة",
+  source_document_type: "",
+  source_number: "SO-2026-0031",
+  partner_name: "شركة النور",
+  lines: [
+    { account_code: "1200", account_name: "المخزون", debit: "250.00", credit: "0", description: "إرجاع الكمية للمخزون" },
+    { account_code: "5000", account_name: "تكلفة الخدمات", debit: "0", credit: "250.00", description: "تخفيض تكلفة الخدمة" },
+  ],
+  total_debit: "250.00",
+  total_credit: "250.00",
+};
+
+const JOURNAL_9600 = {
+  id: 9600,
+  number: "JV-9600",
+  entry_date: "2026-12-26",
+  status: "POSTED",
+  description: "نقل أصل بين فرعين: لابتوب Dell — MV-2026-0004",
+  source_type: "asset_branch_transfer",
+  source_id: "4",
+  source_label: "نقل أصل",
+  source_document_type: "",
+  source_number: "MV-2026-0004",
+  partner_name: "",
+  lines: [
+    { account_code: "1500", account_name: "الأصول الثابتة", debit: "18000.00", credit: "0", description: "الفرع المستقبِل" },
+    { account_code: "1500", account_name: "الأصول الثابتة", debit: "0", credit: "18000.00", description: "الفرع المُسلِّم" },
+  ],
+  total_debit: "18000.00",
+  total_credit: "18000.00",
+};
+
+const JOURNAL_9710 = {
+  id: 9710,
+  number: "JV-9710",
+  entry_date: "2026-12-23",
+  status: "POSTED",
+  description: "صرف مواد لمشروع برج النيل — MI-2026-0042",
+  source_type: "material_issue",
+  source_id: "42",
+  source_label: "صرف مواد",
+  source_document_type: "",
+  source_number: "MI-2026-0042",
+  partner_name: "",
+  lines: [
+    { account_code: "6300", account_name: "تكلفة مشروعات", debit: "7500.00", credit: "0", description: "صرف مواد للمشروع" },
+    { account_code: "1200", account_name: "المخزون", debit: "0", credit: "7500.00", description: "خروج من المخزن" },
+  ],
+  total_debit: "7500.00",
+  total_credit: "7500.00",
+};
+
+const MATERIAL_ISSUES = [
+  {
+    id: 42,
+    company: 1,
+    branch: 1,
+    project: 3,
+    project_name: "برج النيل",
+    product: 9,
+    product_name: "أسمنت",
+    warehouse: 2,
+    warehouse_name: "مخزن الموقع",
+    quantity: "50.000",
+    unit_cost: "150.00",
+    total_cost: "7500.00",
+    issue_date: "2026-12-23",
+    status: "POSTED",
+    number: "MI-2026-0042",
+    journal_entry: 9710,
+    journal_number: "JV-9710",
+    notes: "",
+  },
+];
+
+const ASSET_DEPRECIATIONS = [
+  {
+    id: 301,
+    asset: 12,
+    asset_code: "AST-0007",
+    asset_name: "لابتوب Dell",
+    component: null,
+    component_code: null,
+    period_date: "2026-12-01",
+    amount: "1250.00",
+    is_partial: false,
+    journal_entry: 9601,
+    journal_number: "JV-9601",
+  },
+  {
+    id: 302,
+    asset: 13,
+    asset_code: "AST-0009",
+    asset_name: "طابعة HP",
+    component: null,
+    component_code: null,
+    period_date: "2026-12-01",
+    amount: "300.00",
+    is_partial: true,
+    journal_entry: 9602,
+    journal_number: "JV-9602",
+  },
+];
+
+const JOURNAL_9601 = {
+  id: 9601,
+  number: "JV-9601",
+  entry_date: "2026-12-31",
+  status: "POSTED",
+  description: "إهلاك شهر ديسمبر ٢٠٢٦ — AST-0007",
+  source_type: "asset_depreciation",
+  source_id: "301",
+  source_label: "إهلاك",
+  source_document_type: "",
+  source_number: "DEP-2026-12",
+  partner_name: "",
+  lines: [
+    { account_code: "5500", account_name: "مصروف إهلاك", debit: "1250.00", credit: "0", description: "قسط الشهر" },
+    { account_code: "1590", account_name: "مجمع إهلاك الأصول", debit: "0", credit: "1250.00", description: "مجمع الإهلاك" },
+  ],
+  total_debit: "1250.00",
+  total_credit: "1250.00",
+};
+
+const ASSET_MOVEMENTS = [
+  {
+    id: 4,
+    asset: 12,
+    asset_code: "AST-0007",
+    asset_name: "لابتوب Dell",
+    document_number: "MV-2026-0004",
+    movement_date: "2026-12-26",
+    from_branch: 1,
+    from_branch_name: "الفرع الرئيسي",
+    to_branch: 2,
+    to_branch_name: "فرع طنطا",
+    from_custodian: "سامى فؤاد",
+    to_custodian: "منى سالم",
+    from_location: "الدور الثانى",
+    to_location: "المكتب",
+    reason: "نقل فريق",
+    notes: "",
+    status: "COMPLETED",
+    status_label: "منفذة",
+    journal_entry: 9600,
+    journal_number: "JV-9600",
+  },
+];
+
+const SERVICE_ORDERS = [
+  {
+    id: 77,
+    branch: 1,
+    branch_name: "الفرع الرئيسي",
+    contract: 5,
+    contract_title: "عقد صيانة سنوى",
+    contract_billing_mode: "PERIOD",
+    customer: 12,
+    customer_name: "شركة النور",
+    technician: 3,
+    technician_name: "سامى فؤاد",
+    title: "صيانة مصعد البرج الشمالى",
+    description: "",
+    status: "DONE",
+    status_display: "منفذ",
+    priority: "NORMAL",
+    priority_display: "عادي",
+    amount: "3000.00",
+    hourly_rate: "0.00",
+    tax_rate: "0.00",
+    order_date: "2026-12-20",
+    scheduled_date: "2026-12-24",
+    actual_hours: "3.000",
+    completed_date: "2026-12-24",
+    checklist: [],
+    completion_notes: "",
+    journal_entry: 9050,
+    journal_number: "JV-9050",
+    materials: [
+      {
+        id: 501,
+        order: 77,
+        product: 9,
+        product_name: "زيت هيدروليك",
+        quantity: "5.000",
+        unit_price: "0.00",
+        consumed: true,
+        serial_numbers: [],
+        batch: null,
+        location: null,
+        total_cost: "1250.00",
+        journal_entry: 9051,
+        journal_number: "JV-9051",
+        return_journal_entry: 9052,
+        return_journal_number: "JV-9052",
+      },
+    ],
+    materials_cost: "1250.00",
+    materials_charge: "0.00",
+    service_charge: "3000.00",
+    billable_amount: "3000.00",
+  },
+];
+
 const INVOICES = [
   {
     id: 142,
@@ -1087,6 +1323,16 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes("/retail/customer-advances")) return json(CUSTOMER_ADVANCES);
   if (/\/retail\/invoices\/\d+/.test(url)) return json(INVOICES[0]);
   if (url.includes("/retail/invoices")) return json(INVOICES);
+  if (/\/services\/orders\/\d+/.test(url)) return json(SERVICE_ORDERS[0]);
+  if (url.includes("/services/orders")) return json(SERVICE_ORDERS);
+  if (url.includes("/assets/movements")) return json(ASSET_MOVEMENTS);
+  if (url.includes("/assets/depreciations")) return json(ASSET_DEPRECIATIONS);
+  if (url.includes("/accounting/journals/9601/")) return json(JOURNAL_9601);
+  if (url.includes("/contracting/material-issues")) return json(MATERIAL_ISSUES);
+  if (url.includes("/accounting/journals/9710/")) return json(JOURNAL_9710);
+  if (url.includes("/accounting/journals/9600/")) return json(JOURNAL_9600);
+  if (url.includes("/accounting/journals/9050/")) return json(JOURNAL_9050);
+  if (url.includes("/accounting/journals/9052/")) return json(JOURNAL_9052);
   if (url.includes("/contracting/subcontractor-payments")) return json(SUB_PAYMENTS);
   if (url.includes("/accounting/journals/9040/")) return json(JOURNAL_9040);
   if (url.includes("/accounting/journals/9020/")) return json(JOURNAL_9020);
@@ -1135,6 +1381,10 @@ const PATHS: Record<string, string> = {
   invoices: "/retail/invoices",
   subpayments: "/contracting/sub-payments",
   goodsreceipt: "/purchasing/goods-receipts",
+  serviceorders: "/services/orders",
+  assettransfers: "/assets/transfers",
+  materialissues: "/contracting/material-issues",
+  depreciation: "/assets/depreciation",
 };
 const path = PATHS[screen] ?? "/cheques";
 
@@ -1167,6 +1417,10 @@ createRoot(document.getElementById("root")!).render(
                   <Route path="/purchasing/goods-receipts" element={<GoodsReceiptsPage />} />
                   <Route path="/retail/customer-advances" element={<CustomerAdvancesPage />} />
                   <Route path="/retail/invoices" element={<InvoicesPage />} />
+                  <Route path="/services/orders" element={<ServiceOrdersPage />} />
+                  <Route path="/assets/transfers" element={<AssetTransfersPage />} />
+                  <Route path="/contracting/material-issues" element={<MaterialIssuesPage />} />
+                  <Route path="/assets/depreciation" element={<AssetDepreciationPage />} />
                   <Route path="/contracting/sub-payments" element={<SubPaymentsPage />} />
                 </Routes>
               </main>

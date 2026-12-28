@@ -829,6 +829,8 @@ class AssetImpairmentReversalSerializer(CompanyScopedRelatedFieldsMixin, seriali
             "impairment",
             "status",
             "status_label",
+            "journal_entry",
+            "journal_number",
             "event_date",
             "recoverable_value",
             "hypothetical_book_value",
@@ -915,6 +917,10 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
     from_employee_name = serializers.CharField(source="from_employee.full_name_ar", read_only=True, default=None)
     to_employee_name = serializers.CharField(source="to_employee.full_name_ar", read_only=True, default=None)
     status_label = serializers.CharField(source="get_status_display", read_only=True)
+    # قيد نقل الأصل بين الفروع (asset_branch_transfer): القيد مربوط بمصدره لا
+    # بمفتاح على الحركة، فالحقلان يجيان من annotation فى الـqueryset.
+    journal_entry = serializers.SerializerMethodField()
+    journal_number = serializers.SerializerMethodField()
 
     class Meta:
         model = AssetMovement
@@ -942,6 +948,8 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "notes",
             "status",
             "status_label",
+            "journal_entry",
+            "journal_number",
             "created_at",
             "completed_at",
             "reversed_at",
@@ -949,6 +957,8 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         read_only_fields = [
             "company",
             "document_number",
+            "journal_entry",
+            "journal_number",
             "from_branch",
             "from_employee",
             "from_custodian",
@@ -996,6 +1006,12 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             if not changed:
                 raise serializers.ValidationError("الوجهة مطابقة للمكان الحالي — لا شيء يُنقل.")
         return attrs
+
+    def get_journal_entry(self, obj):
+        return getattr(obj, "transfer_journal_id", None)
+
+    def get_journal_number(self, obj):
+        return getattr(obj, "transfer_journal_number", None)
 
 
 class AssetPhysicalInventoryLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

@@ -33,6 +33,9 @@ export interface AssetMovement {
   status_label?: string;
   created_at?: string;
   completed_at?: string | null;
+  /** قيد نقل الأصل بين الفروع (asset_branch_transfer). */
+  journal_entry?: number | null;
+  journal_number?: string | null;
 }
 
 export interface AssetPhysicalInventoryLine {
@@ -186,6 +189,9 @@ export interface AssetImpairmentReversal {
   is_capped: boolean;
   notes?: string;
   journal_number?: string | null;
+  /** معرّفا القيدين: الأصلي والعكسي — بيفتحوا كارت القيد. */
+  journal_entry?: number | null;
+  reversal_journal?: number | null;
   reversal_journal_number?: string | null;
 }
 
@@ -238,6 +244,7 @@ export interface AssetInsuranceClaim {
   claimed_amount: string;
   approved_amount?: string | null;
   approval_date?: string | null;
+  entitlement_journal?: number | null;
   entitlement_journal_number?: string | null;
   collected_amount: string;
   outstanding_amount: string;

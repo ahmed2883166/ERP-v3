@@ -25,10 +25,13 @@ import {
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { TablePrintPreview } from "../../components/TablePrint";
 import { labelOfStatus } from "../../labels";
 
 export default function TransfersPage() {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
+
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
@@ -337,7 +340,23 @@ export default function TransfersPage() {
                      { key: "c2", header: "التاريخ", className: "nowrap", render: (m) => fmtDateDMY(m.movement_date) },
                      { key: "c3", header: "الأصل", render: (m) => <>{m.asset_code} — {m.asset_name}</> },
                      { key: "c4", header: "من", render: (m) => placeOf(m, "from") },
-                     { key: "c7", header: "الحالة", render: (m) => labelOfStatus(MOVEMENT_STATUS_LABELS, m.status) },
+                     {
+                       key: "c7",
+                       header: "الحالة",
+                       render: (m) => (
+                         <>
+                           {labelOfStatus(MOVEMENT_STATUS_LABELS, m.status)}
+                           {m.journal_entry ? (
+                             <div>
+                               <JournalInlineLink
+                                 number={m.journal_number}
+                                 onClick={() => setJournalFor(Number(m.journal_entry))}
+                               />
+                             </div>
+                           ) : null}
+                         </>
+                       ),
+                     },
                      {
               key: "actions",
               header: "إجراءات",
@@ -402,6 +421,9 @@ export default function TransfersPage() {
           title="حركات الأصول"
           onClose={() => setShowPrint(false)}
         />
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد نقل الأصل" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

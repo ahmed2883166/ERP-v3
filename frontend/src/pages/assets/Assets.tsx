@@ -29,6 +29,7 @@ import {
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { EmptyState } from "../../components/EmptyState";
 import { AttachmentsCard } from "../../components/Attachments";
 import { TablePrintPreview } from "../../components/TablePrint";
@@ -57,6 +58,8 @@ const ASSET_ACCOUNT_ROLES: { field: string; label: string; kind: string }[] = [
 const ACCOUNT_KIND_LABEL: Record<string, string> = { asset: "أصل", expense: "مصروف", revenue: "إيراد" };
 
 export default function RegisterPage() {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
+
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
@@ -1546,7 +1549,17 @@ export default function RegisterPage() {
             <span>الافتراضية بلا اضمحلال: <strong>{<>{fmtMoney(r.hypothetical_book_value)}{r.is_capped ? " (سقف)" : ""}</>}</strong></span>
             <span>مبلغ العكس: <strong>{fmtMoney(r.reversal_amount)}</strong></span>
             <span>بعد العكس: <strong>{fmtMoney(r.carrying_amount_after)}</strong></span>
-            <span>القيد: <strong>{r.reversal_journal_number ?? r.journal_number ?? "—"}</strong></span>
+            <span>
+              القيد:{" "}
+              {r.reversal_journal || r.journal_entry ? (
+                <JournalInlineLink
+                  number={r.reversal_journal_number ?? r.journal_number}
+                  onClick={() => setJournalFor(Number(r.reversal_journal ?? r.journal_entry))}
+                />
+              ) : (
+                "—"
+              )}
+            </span>
           </div>
           ) : null
         }
@@ -1666,11 +1679,15 @@ export default function RegisterPage() {
           onClose={() => setShowPrint(false)}
         />
       )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد الأصل" onClose={() => setJournalFor(null)} />
+      )}
     </div>
   );
 }
 
 export function AssetCountCard({ companyId, canCreate, canPost }: { companyId: number; canCreate: boolean; canPost: boolean }) {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const counts = useLoad(
     () => assetsApi.counts.list(companyId),
@@ -1814,6 +1831,9 @@ export function AssetCountCard({ companyId, canCreate, canPost }: { companyId: n
             </div>
           )}
         </div>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد الأصل" onClose={() => setJournalFor(null)} />
       )}
     </Card>
   );

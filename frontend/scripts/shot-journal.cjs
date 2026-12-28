@@ -67,6 +67,35 @@ const server = http.createServer((req, res) => {
   const expandNrv = expandDetails;
   const expandGrn = expandDetails;
 
+  // أمر الشغل: بنود الخامة تظهر بعد «التنفيذ»، وصف الخامة بيتفتح بـ«التفاصيل».
+  const clickByText = async (label, tries = 12) => {
+    for (let i = 0; i < tries; i += 1) {
+      const hit = await page.evaluate((text) => {
+        const btn = Array.from(document.querySelectorAll("button")).find(
+          (b) => (b.textContent || "").trim() === text,
+        );
+        if (!btn) return false;
+        btn.click();
+        return true;
+      }, label);
+      if (hit) return true;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    console.error("not found:", label);
+    return false;
+  };
+  const openServiceOrderMaterials = async () => {
+    await clickByText("التنفيذ");
+    await new Promise((r) => setTimeout(r, 800));
+    await page.evaluate(() => {
+      const all = Array.from(document.querySelectorAll("button")).filter(
+        (b) => (b.textContent || "").trim() === "التفاصيل",
+      );
+      all[all.length - 1]?.click();
+    });
+    await new Promise((r) => setTimeout(r, 700));
+  };
+
   const shots = [
     { screen: "cheques", file: "journal-cheques.png", click: "قيد JV-9001" },
     { screen: "treasury", file: "journal-treasury.png", click: "عرض القيد" },
@@ -89,6 +118,11 @@ const server = http.createServer((req, res) => {
     { screen: "customeradvances", file: "journal-advance-allocation.png", click: "JV-9020", before: expandGrn },
     { screen: "invoices", file: "journal-invoice-line-total.png", before: openInvoiceDetails },
     { screen: "subpayments", file: "journal-subpayment.png", click: "JV-9040" },
+    { screen: "serviceorders", file: "journal-service-order.png", click: "JV-9050" },
+    { screen: "serviceorders", file: "journal-service-return.png", click: "JV-9052", before: openServiceOrderMaterials },
+    { screen: "assettransfers", file: "journal-asset-transfer.png", click: "JV-9600" },
+    { screen: "materialissues", file: "journal-material-issue.png", click: "JV-9710" },
+    { screen: "depreciation", file: "journal-depreciation.png", click: "JV-9601" },
   ];
 
   for (const shot of shots) {

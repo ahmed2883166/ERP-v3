@@ -409,6 +409,9 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
     goods_receipt_number = serializers.CharField(source="goods_receipt.number", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
     payment_status = serializers.SerializerMethodField()
+    # شيك صادر مربوط بالفاتورة ولم يُحصَّل — للعرض فقط، من نفس خريطة السداد.
+    pending_cheque_amount = serializers.SerializerMethodField()
+    pending_cheques = serializers.SerializerMethodField()
     paid_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
     excess_amount = serializers.SerializerMethodField()
@@ -465,6 +468,8 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "created_at",
             "price_list",
             "payment_status",
+            "pending_cheque_amount",
+            "pending_cheques",
             "paid_amount",
             "remaining_amount",
             "excess_amount",
@@ -484,6 +489,8 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "asset",
             "created_at",
             "payment_status",
+            "pending_cheque_amount",
+            "pending_cheques",
             "paid_amount",
             "remaining_amount",
             "excess_amount",
@@ -494,6 +501,12 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
 
     def get_payment_status(self, obj):
         return self._payment(obj)["payment_status"]
+
+    def get_pending_cheque_amount(self, obj):
+        return str(self._payment(obj).get("pending_cheque_amount", "0"))
+
+    def get_pending_cheques(self, obj):
+        return self._payment(obj).get("pending_cheques", [])
 
     def get_paid_amount(self, obj):
         return str(self._payment(obj)["paid_amount"])

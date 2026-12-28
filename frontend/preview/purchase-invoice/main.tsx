@@ -200,6 +200,11 @@ const INVOICE = {
   po_reference: "",
   status: "DRAFT",
   payment_status: "UNPAID",
+  // شيك صادر مربوط بالفاتورة ولم يُحصَّل — وسم «شيك صادر بانتظار التحصيل».
+  pending_cheque_amount: "519.84",
+  pending_cheques: [
+    { id: 31, number: "CH-9001", amount: "519.84", due_date: "2027-01-10", status: "PENDING" },
+  ],
   subtotal: "456.00",
   discount_total: "0.00",
   tax_total: "0.00",
@@ -253,6 +258,12 @@ const PURCHASE_INVOICE = {
   paid_amount: "0.00",
   remaining_amount: "519.84",
   journal_number: "JV-00077",
+  // شيك صادر مربوط بالفاتورة ولم يُحصَّل — وسم «شيك صادر بانتظار التحصيل».
+  payment_status: "unpaid",
+  pending_cheque_amount: "519.84",
+  pending_cheques: [
+    { id: 31, number: "CH-9001", amount: "519.84", due_date: "2027-01-10", status: "PENDING" },
+  ],
   allocations: [],
   lines: [
     {

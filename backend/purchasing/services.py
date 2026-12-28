@@ -3896,8 +3896,57 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
                     "paid_amount": paid.quantize(CENT, rounding=ROUND_HALF_UP),
                     "remaining_amount": max(remaining, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
                     "excess_amount": excess.quantize(CENT, rounding=ROUND_HALF_UP),
+                    # شيك صادر مربوط بالفاتورة ولم يُحصَّل: الحالة تبقى «مستحق»
+                    # (الشيك الصادر لا يسدد الذمة إلا عند التحصيل)، والوسم
+                    # يقول إن عليها شيكًا. يُملأ أسفل الحلقة من نفس مصدر
+                    # بيانات الشيكات — لا حساب موازٍ هنا.
+                    "pending_cheque_amount": Decimal("0"),
+                    "pending_cheques": [],
                 }
+    _attach_pending_issued_cheques(company, invoices, result)
     return result
+
+
+# حالات الشيك الصادر التي لم تُقفل الالتزام بعد: الورقة خرجت ولم يُحصَّل
+# مقابلها. المصفّى/المرتد/الملغى/الموقوف لا تدخل: الأول انتهى، والباقي لن
+# يُحصَّل فلا يصح وسمه «بانتظار التحصيل».
+PENDING_ISSUED_CHEQUE_STATUSES = ("PENDING", "UNDER_COLLECTION", "DUE", "PARTIAL")
+
+
+def _attach_pending_issued_cheques(company, invoices, result):
+    """يضع على كل فاتورة شيكاتها الصادرة غير المحصّلة والمبلغ المعلّق.
+
+    المصدر هو `Cheque` نفسه الذي تقرأه شاشة الشيكات: المعلّق = قيمة الورقة
+    ناقص ما حُصّل منها. لا يمس `payment_status` ولا `paid_amount`.
+    """
+    from cheques.models import Cheque
+
+    ids = [inv.pk for inv in invoices if inv.pk]
+    if not ids:
+        return
+    cheques = Cheque.objects.filter(
+        company=company,
+        kind=Cheque.Kind.ISSUED,
+        related_invoice_id__in=ids,
+        status__in=PENDING_ISSUED_CHEQUE_STATUSES,
+    ).order_by("due_date", "pk")
+    for cheque in cheques:
+        pending = (cheque.amount or Decimal("0")) - (cheque.collected_amount or Decimal("0"))
+        if pending <= 0:
+            continue
+        row = result.get(cheque.related_invoice_id)
+        if row is None:
+            continue
+        row["pending_cheques"].append(
+            {
+                "id": cheque.pk,
+                "number": cheque.cheque_number,
+                "amount": pending.quantize(CENT, rounding=ROUND_HALF_UP),
+                "due_date": cheque.due_date.isoformat() if cheque.due_date else None,
+                "status": cheque.status,
+            }
+        )
+        row["pending_cheque_amount"] = (row["pending_cheque_amount"] + pending).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def purchase_invoice_payment_for(context, invoice):

@@ -5,7 +5,7 @@
     python manage.py seed_statement_demo
 
 ما يبنيه:
-- شركة + فرع + مستخدم admin (كلمة السر demo1234) + دليل حسابات وموديول البيع.
+- شركة + فرع + مستخدم admin (كلمة سر تُولَّد عشوائية وتُطبع مرة واحدة) + دليل حسابات وموديول البيع.
 - عميل «عميل العرض» + صنف + فاتورة مبيعات ١٠٠ مرحّلة.
 - إيصال تحصيل ١٠٠ بتوزيع يدوي ٤٠ على الفاتورة + **دفعة مقدمة ٦٠** مولودة منه.
 - مورّد «مورّد العرض» + فاتورة شراء ١٠٠ + شيك صادر ٦٠ مربوط بها ومصروف.
@@ -18,13 +18,19 @@
   دفعات مقدمة ٦٠ · الصافي ٠.
 - مطابقة البنك ← مطابقة الشهر: بند الإيداع ١٠٠ مطابَق، وفي عمود
   «الفواتير» رابط الفاتورة `S-DEMO-1` بحالتها.
+
+الحراسة: الأمر يرفض أي قاعدة فيها شركة أو قيد محاسبي إلا بـ`--force` صريح
+(نفس حراسة `seed_demo`)، ولا توجد أي كلمة سر مكتوبة في الكود — كلمة سر
+`demo_admin` تُولَّد عند إنشائه وتُعرض مرة واحدة على الشاشة.
 """
 
 from decimal import Decimal
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
+from django.utils.crypto import get_random_string
 
+from accounting.models import JournalEntry
 from accounting.services import get_account
 from cheques.services import clear_cheque, create_cheque
 from core.clock import today as clock_today
@@ -49,10 +55,48 @@ DEMO_USERNAME = "demo_admin"
 class Command(BaseCommand):
     help = "يبني سيناريو عرض: إيصال بتوزيع جزئي + دفعة مقدمة + شيك صادر + بند كشف بنك."
 
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--force",
+            action="store_true",
+            help="تجاوز الحراسة — للمطوّر على قاعدة اختبار فقط، ويفسد أي بيانات حقيقية.",
+        )
+
+    def _guard(self):
+        """يرفض الزرع على أي قاعدة فيها بيانات، إلا بـ--force صريح — نفس حراسة seed_demo.
+
+        استثناء واحد مقصود: شركة العرض نفسها لا تُعدّ «بيانات». إعادة التشغيل على
+        قاعدة عرض قائمة تبقى آمنة (الأمر يتخطى الموجود ولا يكرر)، وهي السلوك
+        الموصوف أعلى الملف واللي بيغطيه اختبار قائم.
+        """
+        from core.models import Company
+
+        if Company.objects.exclude(name=DEMO_COMPANY_NAME).exists():
+            return (
+                "القاعدة فيها شركة بالفعل. بيانات العرض تُزرع على قاعدة فارغة فقط، "
+                "ولن يلمس الأمر بياناتك. للعرض: أنشئ قاعدة جديدة ثم شغّل الأمر عليها."
+            )
+        if JournalEntry.objects.exclude(company__name=DEMO_COMPANY_NAME).exists():
+            return "القاعدة فيها قيود محاسبية بالفعل. بيانات العرض لا تُزرع على قاعدة فيها بيانات."
+        return ""
+
+    def _say_password(self, password):
+        """كلمة السر تُعرض مرة واحدة عند إنشاء المستخدم — لا قيمة ثابتة في الكود."""
+        if password:
+            self.stdout.write(self.style.WARNING(f"كلمة سر {DEMO_USERNAME} (تُعرض مرة واحدة): {password}"))
+        else:
+            self.stdout.write(f"المستخدم {DEMO_USERNAME} موجود من تشغيل سابق — كلمة السر لم تتغير.")
+
     @transaction.atomic
     def handle(self, *args, **options):
         from accounting.services import seed_default_chart
         from core.models import Company
+
+        reason = self._guard()
+        if reason and not options["force"]:
+            raise CommandError(reason)
+        if reason:
+            self.stdout.write(self.style.WARNING("تحذير: تجاوزت الحراسة بـ--force على قاعدة فيها بيانات."))
 
         today = clock_today()
         # idempotent: شركة العرض والمستخدم بأسماء ثابتة، والبناء يتخطى
@@ -66,10 +110,12 @@ class Command(BaseCommand):
         roles = seed_default_roles(company)
         branch = company.branches.filter(is_main=True).first()
         user = User.objects.filter(username=DEMO_USERNAME, company=company).first()
+        password = ""
         if user is None:
+            password = get_random_string(20)
             user = User.objects.create_user(
                 username=DEMO_USERNAME,
-                password="demo1234",
+                password=password,
                 role=User.Role.ADMIN,
                 company=company,
                 branch=branch,
@@ -77,7 +123,8 @@ class Command(BaseCommand):
         assign_role(user, roles["admin"], company, branch)
         if SalesInvoice.objects.filter(company=company, number="S-DEMO-1").exists():
             self.stdout.write(self.style.WARNING("بيانات العرض موجودة بالفعل — لم يُضف شيء."))
-            self.stdout.write(f"الشركة: {company.name} · المستخدم: {user.username} / demo1234")
+            self.stdout.write(f"الشركة: {company.name} · المستخدم: {user.username}")
+            self._say_password(password)
             return
 
         customer = create_customer_with_opening(company=company, name="عميل العرض", opening_balance=0)
@@ -191,7 +238,8 @@ class Command(BaseCommand):
         )
 
         self.stdout.write(self.style.SUCCESS("تم بناء بيانات العرض."))
-        self.stdout.write(f"الشركة: {company.name} · المستخدم: {user.username} / demo1234")
+        self.stdout.write(f"الشركة: {company.name} · المستخدم: {user.username}")
+        self._say_password(password)
         self.stdout.write(f"عميل كشف الحساب: {customer.name} · فاتورة {sales_invoice.number} · إيصال {receipt.number}")
         self.stdout.write(f"شيك صادر: {cheque.cheque_number} على فاتورة {purchase_invoice.number}")
         self.stdout.write(

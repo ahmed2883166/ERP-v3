@@ -404,7 +404,6 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
     key: "reports",
     label: "التقارير",
     icon: "report",
-<<<<<<< ours
     // تقارير الموديولات تجي بmodule الموديول لا "reports" (تقارير المخزون
     // والمشتريات والأصول والمرتبات)، فكانت تغيب عن مجموعة «التقارير» رغم
     // إنها تقارير — المطابقة بالمسار كذلك (طلب أحمد: تقارير المخازن في
@@ -412,9 +411,6 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
     test: (m) =>
       (m.module === "reports" || m.path.startsWith("/reports/")) &&
       !MODULE_REPORT_PATHS.has(m.path),
-=======
-    test: (m) => m.module === "reports",
->>>>>>> theirs
   },
   {
     key: "ops",

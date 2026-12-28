@@ -11,15 +11,11 @@ import { ReportEmpty } from "../../components/ReportEmpty";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
-<<<<<<< ours
 import { fmtDateDMY, todayISO } from "../../dates";
 import { fmtDateArLong } from "../../datesAr";
 import { useCompanyHeader } from "../../components/PrintPreview";
 import { ReportPrintHost, useReportPrint } from "../../components/reportPrintHost";
 import { StatementSheet } from "../../components/StatementSheet";
-=======
-import { fmtDateDMY } from "../../dates";
->>>>>>> theirs
 import { movementTypeAr } from "./PartnerStatement";
 import { today } from "../commercial";
 

@@ -2894,6 +2894,65 @@ def reverse_payroll_payment(cycle_id, actor=None):
 
 
 @transaction.atomic
+@transaction.atomic
+def revert_payroll_cycle_to_draft(cycle_id, actor=None):
+    """إرجاع دورة مرتبات إلى مسودة — **الصرف** هو الفيصل لا الترحيل.
+
+    قرار أحمد ٢٨/١٢/٢٠٢٦: «طالما لم تصرف من الخزينة».
+
+    - لا صرف من الخزينة: الرجوع مسموح ولو كان القيد مرحّلًا — يُعكس قيد
+      الدورة (قيد عكسي بتاريخ العكس)، ثم تُمسح نتائج الاحتساب وسطورها،
+      وتعود الدورة مسودة قابلة للتعديل وإعادة الاحتساب. كل ده في معاملة
+      واحدة، وأثره في سجل التدقيق.
+    - صرف من الخزينة (كلي أو جزئي) أو دورة مصروفة: مرفوض برسالة صريحة —
+      الصرف يُلغى أولًا. الصرف يمسّ النقد والبنك، فإرجاع مسودة فوقه يفتح
+      باب تعديل مرتبات مدفوعة.
+    """
+    cycle = PayrollCycle.objects.select_for_update(of=("self",)).select_related("company").get(pk=cycle_id)
+    if cycle.status == PayrollCycle.Status.DRAFT:
+        raise ValidationError("الدورة مسودة بالفعل — مفيش حاجة ترجعها.")
+    paid_posting = cycle.postings.filter(
+        payment_treasury_transaction__isnull=False,
+        payment_reversal_transaction__isnull=True,
+    ).first()
+    if paid_posting is not None or cycle.status == PayrollCycle.Status.PAID:
+        raise ValidationError("اتصرف من الخزينة — الغي الصرف الأول (عكس الصرف)، وبعدها ينفع ترجع الدورة مسودة.")
+    previous_status = cycle.status
+    reversed_posting = False
+    # الترحيل مش مانع: يُعكس قيد الدورة ثم تُمسح النتائج. عكس الترحيل نفسه
+    # يرفض لو فيه دورة أحدث مرحّلة أو سداد للجهة — ورسالته هي اللي تظهر.
+    if cycle.status == PayrollCycle.Status.POSTED:
+        reverse_payroll_posting(cycle.pk, actor=actor)
+        cycle.refresh_from_db()
+        reversed_posting = True
+    results_count = cycle.results.count()
+    lines_count = PayrollResultLine.objects.filter(result__cycle=cycle).count()
+    PayrollResultLine.objects.filter(result__cycle=cycle).delete()
+    cycle.results.all().delete()
+    cycle.status = PayrollCycle.Status.DRAFT
+    cycle.approved_by = None
+    cycle.approved_at = None
+    cycle.posted_by = None
+    cycle.posted_at = None
+    cycle.save(update_fields=("status", "approved_by", "approved_at", "posted_by", "posted_at", "updated_at"))
+    log_action(
+        user=actor,
+        company=cycle.company,
+        action="update",
+        resource_type="payroll_cycle",
+        object_id=cycle.pk,
+        label=f"دورة {cycle.period_start} — {cycle.period_end}",
+        details={
+            "event": "payroll_reverted_to_draft",
+            "from_status": previous_status,
+            "posting_reversed": reversed_posting,
+            "results_deleted": results_count,
+            "lines_deleted": lines_count,
+        },
+    )
+    return cycle
+
+
 def reverse_payroll_posting(cycle_id, actor=None, entry_date=None):
     """عكس ترحيل الاستحقاق: قيد عكسي لكل قيد فرع — الدورة تعود معتمدة
     ويمكن إعادة ترحيلها. لا يُسمح به بعد الصرف (اعكس الصرف أولًا)."""

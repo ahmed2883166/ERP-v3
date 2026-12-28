@@ -3063,6 +3063,8 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "approve": ("hr", "approve"),
         "post": ("hr", "post"),
         "pay": ("hr", "post"),
+        # الرجوع لمسودة يحتاج نفس صلاحية الاحتساب — لا صلاحية أعلى (قرار ٢٨/١٢).
+        "revert_to_draft": ("hr", "post"),
         "reverse_payment": ("hr", "reverse"),
         "reverse_posting": ("hr", "reverse"),
         "payslips": HR_PAYROLL_READ,
@@ -3215,6 +3217,20 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
             branch_scope=_document_branch(request, self.get_company()),
         )
         return Response(result)
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="revert-to-draft")
+    def revert_to_draft(self, request, pk=None):
+        """إرجاع الدورة لمسودة للتعديل — الصرف هو الفيصل لا الترحيل.
+
+        بلا صرف: يُعكس القيد (لو مرحّل) وتُمسح نتائج الاحتساب وتعود مسودة،
+        وكله في سجل التدقيق. بعد الصرف: يُرفض برسالة صريحة.
+        """
+        from .services import revert_payroll_cycle_to_draft
+
+        self._assert_company_wide_cycle("إرجاع")
+        cycle = revert_payroll_cycle_to_draft(self.get_object().pk, actor=request.user)
+        return Response(self.get_serializer(cycle).data)
 
     @_service_error
     @action(detail=True, methods=["post"])

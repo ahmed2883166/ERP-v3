@@ -31,6 +31,9 @@ import { EmptyState } from "../../components/EmptyState";
 import { RowActions } from "../../components/RowActions";
 import { labelOfStatus } from "../../labels";
 
+/** الحالات اللي ينفع ترجع لمسودة: كل ما بعد الاحتساب وقبل الصرف. */
+const REVERTIBLE = new Set(["calculated", "review", "approved", "posted", "paid"]);
+
 const STATUS_LABELS: Record<string, string> = {
   draft: "مسودة",
   calculated: "تم الاحتساب",
@@ -393,6 +396,28 @@ export default function PayrollPage() {
                   <Button variant="outline-danger" type="button" disabled={acting === `${cycle.id}:reverse_posting`} onClick={() => void runAction(cycle.id, "reverse_posting", () => hrApi.cycles.reversePosting(cycle.id))}
                   >
                     عكس الترحيل
+                  </Button>
+                )}
+                {/* إرجاع لمسودة (قرار ٢٨/١٢): الصرف هو الفيصل لا الترحيل —
+                    بلا صرف يرجع ولو القيد مرحّل (يُعكس القيد وتُمسح النتائج). */}
+                {canPost && REVERTIBLE.has(cycle.status) && (
+                  <Button
+                    variant="outline-secondary"
+                    type="button"
+                    disabled={acting === `${cycle.id}:revert`}
+                    title="يرجع الدورة مسودة للتعديل — لو مرحّلة يُعكس قيدها. ممنوع بعد الصرف."
+                    onClick={() => {
+                      const paid = cycle.status === "paid";
+                      const warning = paid
+                        ? "الدورة مصروفة من الخزينة — اعكس الصرف الأول قبل الإرجاع لمسودة."
+                        : cycle.status === "posted"
+                          ? "الدورة مرحّلة: هيتعمل قيد عكسي للترحيل، وتُمسح نتائج الاحتساب، وترجع مسودة. تكمل؟"
+                          : "هتُمسح نتائج الاحتساب وترجع الدورة مسودة للتعديل. تكمل؟";
+                      if (!window.confirm(warning)) return;
+                      void runAction(cycle.id, "revert", () => hrApi.cycles.revertToDraft(cycle.id));
+                    }}
+                  >
+                    {acting === `${cycle.id}:revert` ? "جارٍ الإرجاع…" : "إرجاع لمسودة"}
                   </Button>
                 )}
               </div>

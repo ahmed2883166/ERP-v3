@@ -296,6 +296,9 @@ const RolesPage = lazy(() => import("./pages/Roles"));
 const UsersPage = lazy(() => import("./pages/Users"));
 const EmailLogPage = lazy(() => import("./pages/notifications/EmailLog"));
 const BillingsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.BillingsPage })));
+const PenaltySettlementsPage = lazy(() =>
+  import("./pages/contracting").then((m) => ({ default: m.PenaltySettlementsPage })),
+);
 const BillingAdjustmentsPage = lazy(() => import("./pages/contracting/BillingAdjustments"));
 const BoqPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.BoqPage })));
 const ContractingContractsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ContractsPage })));
@@ -1589,6 +1592,8 @@ export default function App() {
                   <Route path="/medical/patient-packages" element={<PatientPackagesPage />} />
                   <Route path="/medical/patient-advances" element={<PatientAdvancesPage />} />
                   <Route path="/medical/claims-provisions" element={<ClaimsProvisionsPage />} />
+                  <Route path="/contracting/penalty-settlements" element={<PenaltySettlementsPage />} />
+                  <Route path="/contracting/penalty-settlements/new" element={<PenaltySettlementsPage />} />
                   <Route path="/contracting/projects" element={<ContractingProjectsPage />} />
                   <Route path="/contracting/projects/new" element={<ContractingProjectsPage />} />
                   <Route path="/contracting/contracts" element={<ContractingContractsPage />} />

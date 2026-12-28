@@ -13,6 +13,7 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today } from "../commercial";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 
 interface Branch {
   id: number;
@@ -70,7 +71,7 @@ export default function BonusReportPage() {
   const [applied, setApplied] = useState({ from: monthStart(), to: today() });
   const [employee, setEmployee] = useState("");
   const [department, setDepartment] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useDefaultBranch();
   const [calculation, setCalculation] = useState("");
   const [status, setStatus] = useState("");
   const [showPrint, setShowPrint] = useState(false);

@@ -450,6 +450,7 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         "treasury_account__name",
         "counterpart_account__name_ar",
     ]
+
     http_method_names = ["get", "post", "head", "options"]
     permission_map = {
         "list": ("treasury", "view"),
@@ -494,7 +495,25 @@ class TreasuryTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets
         return Response(weekly_negative_treasury_report(company, branch=branch))
 
     def get_queryset(self):
-        qs = self.apply_branch_filter(super().get_queryset())
+        """حركات الخزينة مع رقم قيد العكس — subquery واحد للصفحة كلها.
+
+        الحركة اليدوية المرحّلة كانت بلا أي طريق لعكسها من الشاشة، والشاشة
+        تحتاج حالتها في القائمة (معكوسة؟ قابلة للعكس؟) بلا استعلام لكل صف.
+        قيد العكس موسوم بمصدره: source_type="treasury_reversal" و
+        source_id = رقم الحركة (reverse_treasury_transaction).
+        """
+        from django.db.models import CharField, OuterRef, Subquery
+        from django.db.models.functions import Cast
+
+        from accounting.models import JournalEntry
+
+        reversal = JournalEntry.objects.filter(
+            source_type="treasury_reversal",
+            source_id=Cast(OuterRef("pk"), output_field=CharField()),
+        ).order_by("-id")
+        qs = self.apply_branch_filter(super().get_queryset()).annotate(
+            reversal_journal_number=Subquery(reversal.values("number")[:1]),
+        )
         # المعاملات ليس لها حقل status — النوع kind (قبض/صرف) يُفلتر عبر ?status=.
         qs = filter_by_status(qs, self.request, "kind")
         qs = filter_by_date_range(qs, self.request, "transaction_date")

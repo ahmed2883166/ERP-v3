@@ -96,6 +96,14 @@ const server = http.createServer((req, res) => {
     await new Promise((r) => setTimeout(r, 700));
   };
 
+  const openFirstRow = async () => {
+    await page.evaluate(() => {
+      const row = document.querySelector("tbody tr");
+      row?.click();
+    });
+    await new Promise((r) => setTimeout(r, 700));
+  };
+
   const shots = [
     { screen: "cheques", file: "journal-cheques.png", click: "قيد JV-9001" },
     { screen: "treasury", file: "journal-treasury.png", click: "عرض القيد" },
@@ -124,6 +132,10 @@ const server = http.createServer((req, res) => {
     { screen: "materialissues", file: "journal-material-issue.png", click: "JV-9710" },
     { screen: "materiallosses", file: "journal-material-loss.png", click: "JV-9602" },
     { screen: "depreciation", file: "journal-depreciation.png", click: "JV-9601" },
+    { screen: "patientpackages", file: "journal-patient-package-sale.png", click: "JV-9101" },
+    { screen: "patientpackages", file: "journal-patient-package-expiry.png", click: "JV-9102" },
+    { screen: "patientadvances", file: "journal-patient-advance-allocation.png", click: "JV-9103", before: openFirstRow },
+    { screen: "patientadvances", file: "journal-patient-advance-fx.png", click: "JV-9105", before: openFirstRow },
   ];
 
   for (const shot of shots) {

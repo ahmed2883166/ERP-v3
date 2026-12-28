@@ -4729,6 +4729,9 @@ export interface Prescription {
   status: string;
   notes?: string;
   lines?: PrescriptionLine[];
+  /** قيد صرف الروشتة (prescription_dispense). */
+  journal_entry?: number | null;
+  journal_number?: string | null;
 }
 
 export interface LabOrder {
@@ -5003,6 +5006,11 @@ export interface PatientPackage {
   status: string;
   notes?: string;
   consumptions: PatientPackageConsumption[];
+  journal_entry?: number | null;
+  journal_number?: string | null;
+  /** قيد انتهاء/تسوية الباقة (patient_package_expiry). */
+  expiry_journal_entry?: number | null;
+  expiry_journal_number?: string | null;
 }
 
 export interface PatientAdvanceAllocation {
@@ -5015,6 +5023,11 @@ export interface PatientAdvanceAllocation {
   origin: string;
   reversed: boolean;
   notes?: string;
+  journal_entry?: number | null;
+  journal_number?: string | null;
+  /** قيد فرق العملة المحقق (patient_advance_allocation_fx). */
+  fx_journal_entry?: number | null;
+  fx_journal_number?: string | null;
 }
 
 export interface PatientAdvance {

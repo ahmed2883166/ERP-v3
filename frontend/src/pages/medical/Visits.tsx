@@ -29,6 +29,7 @@ import {
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { EmptyState } from "../../components/EmptyState";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
@@ -62,6 +63,7 @@ const EMPTY_FORM: Omit<VisitForm, "branch"> = {
 };
 
 export default function VisitsPage() {
+
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("medical:create");
   const canPost = hasPerm("medical:post");
@@ -417,6 +419,7 @@ function VisitDetail({
   setDetailError: (v: string | null) => void;
   onRefresh: () => Promise<void>;
 }) {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   // عدّاد الشاشة: روشتات فيها بنود صُرفت بتشغيلة بلا طبقات تكلفة — الحالة
   // متسجّلة، والعدّاد بيخليها ظاهرة لحد ما تتصلح.
   const flagged = useLoad<{ count: number }>(
@@ -516,7 +519,15 @@ function VisitDetail({
         </div>
       )}
 
-      <h3>الروشتة {rx && <StatusPill status={rx.status} labels={RX_STATUS_AR} />}</h3>
+      <h3>
+        الروشتة {rx && <StatusPill status={rx.status} labels={RX_STATUS_AR} />}
+        {rx?.journal_entry ? (
+          <JournalInlineLink
+            number={rx.journal_number}
+            onClick={() => setJournalFor(Number(rx.journal_entry))}
+          />
+        ) : null}
+      </h3>
       {(flagged.data?.count ?? 0) > 0 && (
         <div className="alert alert-warning py-2" role="alert">
           {flagged.data?.count} روشتة فيها صرف بتشغيلة بلا طبقات تكلفة — راجع البنود المعلَّمة واصلّح التشغيلات.
@@ -731,6 +742,9 @@ function VisitDetail({
         </p>
       )}
       <ErrorBox message={detailError} />
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد صرف الروشتة" onClose={() => setJournalFor(null)} />
+      )}
     </Card>
   );
 }

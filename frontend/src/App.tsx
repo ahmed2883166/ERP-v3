@@ -154,6 +154,24 @@ const SalaryIncreasesReportPage = lazy(() => import("./pages/reports").then((m) 
 const EmployeeEarningsPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.EmployeeEarningsPage })),
 );
+const BonusReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.BonusReportPage })),
+);
+const SalaryIncreaseReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.SalaryIncreaseReportPage })),
+);
+const PayrollCycleReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.PayrollCycleReportPage })),
+);
+const BonusReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.BonusReportPage })),
+);
+const SalaryIncreaseReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.SalaryIncreaseReportPage })),
+);
+const PayrollCycleReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.PayrollCycleReportPage })),
+);
 const RatiosPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.RatiosPage })));
 const SalesTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SalesTaxPage })));
 const SocialInsurancePage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SocialInsurancePage })));
@@ -1301,6 +1319,9 @@ export default function App() {
                   <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
                   <Route path="/reports/salary-increases" element={<SalaryIncreasesReportPage />} />
                   <Route path="/reports/employee-earnings" element={<EmployeeEarningsPage />} />
+                  <Route path="/reports/bonus-report" element={<BonusReportPage />} />
+                  <Route path="/reports/salary-increase-report" element={<SalaryIncreaseReportPage />} />
+                  <Route path="/reports/payroll-cycle-report" element={<PayrollCycleReportPage />} />
                   <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
                   <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
                   <Route path="/reports/general-ledger" element={<GeneralLedgerPage />} />

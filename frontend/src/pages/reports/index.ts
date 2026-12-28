@@ -6,6 +6,9 @@ export { CashFlowIndirectPage } from "./CashFlowIndirect";
 export { PayrollTaxPage } from "./PayrollTax";
 export { SalaryIncreasesReportPage } from "./SalaryIncreasesReport";
 export { EmployeeEarningsPage } from "./EmployeeEarnings";
+export { default as BonusReportPage } from "./BonusReport";
+export { default as SalaryIncreaseReportPage } from "./SalaryIncreaseReport";
+export { default as PayrollCycleReportPage } from "./PayrollCycleReport";
 export { SocialInsurancePage } from "./SocialInsurance";
 export { SalesTaxPage } from "./SalesTax";
 // دفتر الأستاذ العام + المساعد + المصروف التحليلي.

@@ -3143,7 +3143,20 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     def perform_destroy(self, instance):
         self._assert_company_wide_cycle("حذف")
         cycle_id, company, label = instance.pk, instance.company, _payroll_cycle_label(instance)
-        instance.delete()
+        # دورة مرحّلة لها ترحيلات وقيد محمي: الرسالة العربية بدل ProtectedError ٥٠٠.
+        from django.db.models.deletion import ProtectedError
+
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        try:
+            instance.delete()
+        except ProtectedError:
+            raise DRFValidationError(
+                {
+                    "detail": "لا يمكن حذف دورة مرتبات مرحّلة — لها ترحيلات وقيد. "
+                    "اعكس الدورة أو ألغِ ترحيلها بقيد عكسي بدل الحذف."
+                }
+            ) from None
         log_model_change(
             instance=instance,
             fields=_PAYROLL_CYCLE_AUDIT_FIELDS,

@@ -7,6 +7,7 @@ import datetime
 import functools
 from decimal import Decimal
 
+from core.document_guards import assert_not_treasury_linked
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import Sum
@@ -319,6 +320,7 @@ class ContractViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScopedM
     scope_label = "المشروع"
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         # بعد خروج العقد من المسودة (ساري/منتهي) لا حذف: العقد أساس
         # المستخلصات وشهادات مقاولي الباطن، والحذف يقطع تاريخها.
         if instance.status != Contract.Status.DRAFT:
@@ -650,6 +652,7 @@ class SubcontractorCertificateViewSet(_ProjectDocumentBranchMixin, CompanyScoped
         serializer.instance = certificate
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         # المسودة بلا قيد استحقاق: حذفها هو المسار الوحيد لإخراجها من مانع
         # الإقفال (المعتمَدة لها قيد استحقاق ولا تُحذف). كان الحذف مرفوضًا
         # للمسودة أيضًا، فمسودة بتاريخ فترة مقفلة تحبس الإقفال بلا مخرج:
@@ -853,6 +856,7 @@ class BillingLineViewSet(AuditLogMixin, _ProjectDocumentBranchMixin, CompanyScop
         self.log_audit("update", serializer.instance, before=before)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         self._check_draft(instance.billing)
         self.log_audit("delete", instance)
         instance.delete()
@@ -1005,6 +1009,7 @@ class MaterialIssueViewSet(
         super().perform_update(serializer)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.status != MaterialIssue.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف صرفية غير مسودة — اعكسها بقيد عكسي.")
         self.log_audit("delete", instance)
@@ -1105,6 +1110,7 @@ class ProjectResourceCostViewSet(
         self.log_audit("create", serializer.instance)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.status != ProjectResourceCost.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف تكلفة مرحّلة — اعكسها بحركة عكسية.")
         self.log_audit("delete", instance)
@@ -1163,6 +1169,7 @@ class MaterialLossViewSet(
         self.log_audit("create", serializer.instance)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.status != MaterialLoss.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف مستند مرحّل — اعكسه بقيد عكسي.")
         self.log_audit("delete", instance)
@@ -1340,6 +1347,7 @@ class ContractingInvoiceAdjustmentItemViewSet(AuditLogMixin, CompanyScopedMixin,
         self.log_audit("create", serializer.instance)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.applied_adjustments.exists():
             raise DRFValidationError("البند مستخدم على مستخلصات — لا يُحذف، أوقفه بدلًا من حذفه.")
         self.log_audit("delete", instance)

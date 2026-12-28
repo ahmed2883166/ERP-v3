@@ -1,5 +1,6 @@
 """واجهات المشتريات الداخلية (REST) — كل إجراءات الترحيل محمية بالأذونات."""
 
+from core.document_guards import assert_not_treasury_linked
 from rest_framework import status, viewsets
 from rest_framework.exceptions import ValidationError
 from rest_framework.decorators import action
@@ -70,6 +71,10 @@ class _ProcurementViewSet(AuditLogMixin, BranchScopedMixin, CompanyScopedMixin, 
 
 
 class PurchaseRequisitionViewSet(_ProcurementViewSet):
+    def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
+        return super().perform_destroy(instance)
+
     audit_resource_type = "purchase_requisition"
     queryset = PurchaseRequisition.objects.select_related("branch", "requester", "reviewer").prefetch_related(
         "lines__product"
@@ -153,6 +158,10 @@ class PurchaseRequisitionViewSet(_ProcurementViewSet):
 
 
 class LandedCostViewSet(_ProcurementViewSet):
+    def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
+        return super().perform_destroy(instance)
+
     audit_resource_type = "landed_cost"
     queryset = LandedCostDocument.objects.select_related(
         "branch",
@@ -205,6 +214,10 @@ class LandedCostViewSet(_ProcurementViewSet):
 
 
 class CustomerRefundViewSet(_ProcurementViewSet):
+    def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
+        return super().perform_destroy(instance)
+
     audit_resource_type = "customer_refund"
     queryset = CustomerRefund.objects.select_related(
         "branch", "customer", "receipt", "treasury_account", "treasury_transaction__journal_entry"
@@ -254,6 +267,10 @@ class CustomerRefundViewSet(_ProcurementViewSet):
 
 
 class SupplierRefundViewSet(_ProcurementViewSet):
+    def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
+        return super().perform_destroy(instance)
+
     audit_resource_type = "supplier_refund"
     queryset = SupplierRefund.objects.select_related(
         "branch", "supplier", "purchase_return", "treasury_account", "treasury_transaction__journal_entry"
@@ -303,6 +320,10 @@ class SupplierRefundViewSet(_ProcurementViewSet):
 
 
 class PurchaseServiceAcceptanceViewSet(_ProcurementViewSet):
+    def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
+        return super().perform_destroy(instance)
+
     audit_resource_type = "service_acceptance"
     queryset = PurchaseServiceAcceptance.objects.select_related(
         "branch",

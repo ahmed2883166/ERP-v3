@@ -36,12 +36,15 @@ test("بند ١٦: أزرار تسجيل دفعة/شيك على فاتورة م�
     const pay = page.locator('a[href^="/retail/receipts/new?"]');
     const cheque = page.locator('a[href^="/cheques/new?"]');
     await expect(pay).toHaveCount(1);
-    await expect(cheque).toHaveCount(1);
+    // قاعدة أحمد (٢٨/١٢): زر أساسي واحد ظاهر في هيد المستند، والباقي في «…».
     await expect(pay).toBeVisible();
-    await expect(cheque).toBeVisible();
+    await expect(cheque).toHaveCount(0);
     await expect(pay).toHaveAttribute("href", "/retail/receipts/new?customer=7&invoice=3&amount=600");
+    await page.locator(".row-actions-more").first().click();
+    await expect(cheque).toBeVisible();
     await expect(cheque).toHaveAttribute("href", "/cheques/new?customer=7&invoice=3");
     console.log(`@${width} hrefs:`, await pay.getAttribute("href"), "|", await cheque.getAttribute("href"));
+    await page.keyboard.press("Escape");
     await page.screenshot({ path: `e2e/shots/item16-pay-buttons-${width}.png`, fullPage: true });
   }
 });

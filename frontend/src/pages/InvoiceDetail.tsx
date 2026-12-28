@@ -20,6 +20,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Button } from "../components/Button";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { RowActions } from "../components/RowActions";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { AttachmentsCard } from "../components/Attachments";
 import {
@@ -214,8 +215,27 @@ export default function SalesInvoiceDetailPage() {
     }
   };
 
+  // هيد المستند: إجراء أساسي واحد ظاهر، والباقي في «…» (قاعدة أحمد:
+  // «زر واحد ظاهر والباقي في ⋯» — شكوى بعثرة الإجراءات).
+  const payAction =
+    status === "POSTED" && remaining > 0.005 && canReceipt ? (
+      <Link
+        className="btn btn-primary btn-sm"
+        to={`/retail/receipts/new?customer=${doc?.customer ?? ""}&invoice=${doc?.id ?? id}&amount=${remaining}`}
+        title="تسجيل شيك أو دفعة على هذه الفاتورة — يُفتح إيصال العميل معبّى بالمتبقي"
+      >
+        تسجيل شيك/دفعة
+      </Link>
+    ) : null;
+  const postAction =
+    (status === "DRAFT" || status === "APPROVED") && canPost ? (
+      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
+        {busy ? "جارٍ التنفيذ…" : "ترحيل"}
+      </Button>
+    ) : null;
+  const primaryAction = payAction ?? postAction;
   const actions = (
-    <>
+    <RowActions primary={primaryAction}>
       {EDITABLE.has(status) && canEdit && (
         <Link className="btn btn-outline-secondary btn-sm" to={`/retail/invoices/${id}/edit`}>
           تعديل
@@ -231,22 +251,6 @@ export default function SalesInvoiceDetailPage() {
           title="نسخ كل البنود والبيانات إلى مسودة جديدة برقم جديد وتاريخ اليوم"
         >
           نسخ
-        </Button>
-      )}
-      {/* سداد من الفاتورة نفسها: يفتح إيصال العميل معبّى بالعميل والفاتورة
-          والمبلغ المتبقي. يظهر على المرحّلة اللي عليها متبقٍّ فقط. */}
-      {status === "POSTED" && remaining > 0.005 && canReceipt && (
-        <Link
-          className="btn btn-outline-secondary btn-sm"
-          to={`/retail/receipts/new?customer=${doc?.customer ?? ""}&invoice=${doc?.id ?? id}&amount=${remaining}`}
-          title="تسجيل شيك أو دفعة على هذه الفاتورة — يُفتح إيصال العميل معبّى بالمتبقي"
-        >
-          تسجيل شيك/دفعة
-        </Link>
-      )}
-      {(status === "DRAFT" || status === "APPROVED") && canPost && (
-        <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
-          {busy ? "جارٍ التنفيذ…" : "ترحيل"}
         </Button>
       )}
       {status === "PENDING_APPROVAL" && canApprove && (
@@ -277,17 +281,13 @@ export default function SalesInvoiceDetailPage() {
       {/* بند ١٦: سداد الفاتورة من مكانها — يفتح سند القبض أو الشيك معبّأ
           مسبقًا بالعميل والفاتورة والمتبقي. الشاشة نفسها وقواعدها، والزر
           يظهر على فاتورة مرحّلة لها متبقٍّ فقط، وبصلاحية الترحيل. */}
-      {status === "POSTED" && Number(doc?.remaining_amount ?? 0) > 0 && (
-        <>
-          {hasPerm("cheques:create") && (
-            <Link
-              className="btn btn-outline-secondary btn-sm"
-              to={`/cheques/new?customer=${doc?.customer ?? ""}&invoice=${id}`}
-            >
-              تسجيل شيك
-            </Link>
-          )}
-        </>
+      {status === "POSTED" && Number(doc?.remaining_amount ?? 0) > 0 && hasPerm("cheques:create") && (
+        <Link
+          className="btn btn-outline-secondary btn-sm"
+          to={`/cheques/new?customer=${doc?.customer ?? ""}&invoice=${id}`}
+        >
+          تسجيل شيك
+        </Link>
       )}
       {status === "DRAFT" && canDelete && (
         <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={removeDraft}>
@@ -295,7 +295,7 @@ export default function SalesInvoiceDetailPage() {
         </Button>
       )}
       <PrintDocumentButton docType="sales_invoice" id={Number(id)} />
-    </>
+    </RowActions>
   );
 
   /** لماذا لا يظهر «تعديل» — مكتوب لا صامت. */

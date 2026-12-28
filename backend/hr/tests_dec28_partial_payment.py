@@ -10,6 +10,7 @@
 import datetime
 from decimal import Decimal
 
+from core.clock import today as clock_today
 from rest_framework.test import APIClient
 
 from hr.models import PayrollCycle, PayrollCyclePayment
@@ -83,7 +84,9 @@ class PartialPayrollPaymentTests(HrTestBase):
         self.assertFalse(PayrollCyclePayment.objects.filter(cycle=self.cycle).exists())
 
     def test_future_payment_date_is_refused(self):
-        future = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
+        # الساعة مثبّتة في الاختبارات (TEST_TODAY) — التاريخ الحقيقي للجهاز
+        # أقدم منها، فكان «المستقبل» في التست ماضيًا في البرنامج.
+        future = (clock_today() + datetime.timedelta(days=3)).isoformat()
         with self.assertRaisesMessage(Exception, "في المستقبل"):
             self._pay(amount=Decimal("500"), payment_date=future)
 

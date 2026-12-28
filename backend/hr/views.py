@@ -4468,7 +4468,15 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
             branch=_branch_or_none(company, request.query_params.get("branch") or None),
             contract_type=(request.query_params.get("contract_type") or "").strip(),
         )
-        payload["company"] = company
+        # الشركة تُسلسَل كقاموس: تمرير كائن النموذج كان يكسر الـJSON
+        # (`Object of type Company is not JSON serializable`) على مسار الـAPI
+        # بينما القالب وورقة Excel يقرآن نفس المفاتيح.
+        payload["company"] = {
+            "name": company.name,
+            "tax_number": getattr(company, "tax_number", "") or "",
+            "phone": getattr(company, "phone", "") or "",
+            "address": getattr(company, "address", "") or "",
+        }
         payload["printed_at"] = timezone.localtime().strftime("%Y-%m-%d %H:%M")
         return payload
 

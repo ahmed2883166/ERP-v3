@@ -112,20 +112,15 @@ class SalaryIncreasePerEmployeeTests(TestCase):
         self.assertEqual(rows["E-TWO"]["new_salary"], "8500.00")
         self.assertEqual(rows["E-TWO"]["increase_type"], "fixed")
 
-    def test_january_raise_keeps_the_insurance_wage_and_suggests_the_change(self):
+    def test_january_raise_shows_the_new_salary_as_the_insurance_suggestion(self):
         self.company.insurance_wage_policy = "auto"
         self.company.insurance_review_month = 1
         self.company.save(update_fields=("insurance_wage_policy", "insurance_review_month"))
         decision = self._decision(effective_month=1, employee_values={str(self.first.pk): {"value": "10"}})
         decision.employees.set([self.first])
         approve_salary_increase(decision.pk, actor=self.admin)
-        apply_salary_increase(decision.pk, actor=self.admin)
 
-        self.first.refresh_from_db()
-        self.assertEqual(self.first.basic_salary, Decimal("11000"))
-        # أجر التأمين ما اترفعش — القاعدة: يفضل لحد ما يُعتمد المقترح.
-        self.assertEqual(self.first.insurance_wage, Decimal("10000"))
-
+        # المعاينة قبل التطبيق: الصف يظهر، والمقترح هو الراتب الجديد لا الأجر الحالي.
         preview = preview_salary_increase(
             self.company,
             scope="list",
@@ -138,9 +133,16 @@ class SalaryIncreasePerEmployeeTests(TestCase):
         self.assertTrue(preview["insurance_review"])
         row = preview["rows"][0]
         self.assertEqual(row["insurance_wage_current"], "10000.00")
-        self.assertEqual(row["insurance_wage_suggested"], "10000.00")
+        self.assertEqual(row["insurance_wage_suggested"], "11000.00")
 
-    def test_insurance_wage_syncs_outside_the_review_month_when_policy_is_auto(self):
+        # التطبيق في شهر المراجعة مع «auto» يرفع أجر التأمين (قاعدة ١٣/١٢:
+        # المراجعة في شهر المراجعة وحده، والـauto يعني تطبيقها بلا سؤال).
+        apply_salary_increase(decision.pk, actor=self.admin)
+        self.first.refresh_from_db()
+        self.assertEqual(self.first.basic_salary, Decimal("11000"))
+        self.assertEqual(self.first.insurance_wage, Decimal("11000"))
+
+    def test_no_insurance_wage_sync_outside_the_review_month_even_with_auto_policy(self):
         self.company.insurance_wage_policy = "auto"
         self.company.insurance_review_month = 1
         self.company.save(update_fields=("insurance_wage_policy", "insurance_review_month"))
@@ -149,8 +151,10 @@ class SalaryIncreasePerEmployeeTests(TestCase):
         approve_salary_increase(decision.pk, actor=self.admin)
         apply_salary_increase(decision.pk, actor=self.admin)
 
+        # زيادة مارس لا تمسّ أجر التأمين: مراجعته في يناير وحده.
         self.first.refresh_from_db()
-        self.assertEqual(self.first.insurance_wage, Decimal("11000"))
+        self.assertEqual(self.first.basic_salary, Decimal("11000"))
+        self.assertEqual(self.first.insurance_wage, Decimal("10000"))
 
     def test_report_reads_applied_lines_with_the_four_columns(self):
         decision = self._decision(employee_values={str(self.first.pk): {"value": "10"}})

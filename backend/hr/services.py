@@ -7141,8 +7141,8 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
     # شهر مراجعة أجر التأمين: الزيادة فيه لا ترفع أجر التأمين تلقائيًا حتى
     # لو سياسة الشركة «تحديث تلقائي» — تبقى مقترحًا يُعتمد من شاشة أجر
     # التأمين (قاعدة أحمد المعتمدة).
-    review_month = getattr(decision.company, "insurance_review_month", None)
-    insurance_review = bool(review_month) and int(effective.month) == int(review_month)
+    # الشهر المرجعي لأجر التأمين يُحرس داخل `sync_insurance_wage_with_basic`
+    # نفسها (شهر المراجعة + سياسة auto)، فلا تكرار هنا.
     # المتعارض لا يوقف القرار: يُستثنى ويُمضى الباقي (قرار أحمد ٢٤/١٢/٢٠٢٦).
     # كان التعارض يرمي خطأ فيُرفض القرار كله بموظف واحد، فيضطر المستخدم
     # لاستثنائه بيده قبل التطبيق — وهو أخطر من العيب نفسه مع ١٠٠ موظف.
@@ -7205,10 +7205,9 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         if effective <= clock_today():
             employee.basic_salary = new_salary
             employee.save(update_fields=("basic_salary", "updated_at"))
-            # أجر التأمين لا يُرفع في شهر المراجعة: يبقى على قيمته ويظهر
-            # التعديل المقترح في المعاينة لمن يعتمده.
-            if not insurance_review:
-                sync_insurance_wage_with_basic(employee, new_basic=new_salary, effective_date=effective)
+            # أجر التأمين يتحرك في **شهر المراجعة وحده** وبسياسة «auto»؛
+            # الدالة نفسها تحرس الشهر والسياسة، فالنداء غير مشروط.
+            sync_insurance_wage_with_basic(employee, new_basic=new_salary, effective_date=effective)
         SalaryIncreaseLine.objects.create(
             decision=decision,
             employee=employee,

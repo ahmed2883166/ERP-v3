@@ -1005,6 +1005,8 @@ class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
         "reverse": ("medical", "reverse"),
         # تسوية باقة منتهية تُرحّل قيدًا (اعتراف إيراد أو رد نقدي).
         "settle_expired": ("medical", "post"),
+        # التسوية الجماعية: نفس صلاحية الترحيل — تُرحّل قيدًا لكل باقة منتهية.
+        "settle_expired_packages": ("medical", "post"),
     }
 
     def get_queryset(self):

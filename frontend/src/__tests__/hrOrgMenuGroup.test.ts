@@ -24,12 +24,10 @@ const HR_PATHS: Array<[string, string]> = [
   ["/hr/eos-provision", "مخصص نهاية الخدمة"],
   ["/hr/loans", "السلف"],
   ["/hr/payroll", "دورات المرتبات"],
-  ["/hr/payroll-components", "تعريف البنود"],
-  ["/hr/payroll-components/assign", "تطبيق بند"],
   ["/hr/payslips", "قسائم الرواتب والتحويل البنكي"],
-  ["/hr/rules", "قواعد المرتبات والضرائب"],
-  ["/hr/insurance", "التأمينات الاجتماعية"],
-  ["/hr/tax-settings", "ضريبة المرتبات"],
+  // بند واحد لإعدادات المرتبات (٢٨/١٢): البنود وتطبيقها والتأمينات وشرائح
+  // الضريبة وقواعد الحساب بقت تابات داخله. المسارات القديمة تفضل شغالة.
+  ["/hr/payroll-settings", "إعدادات المرتبات"],
   ["/hr/settlements", "تسويات الالتزامات"],
   ["/hr/insurance-settlements", "تسويات التأمينات"],
   ["/hr/recruitment", "التوظيف"],
@@ -85,15 +83,12 @@ describe("قسم الموارد البشرية في القائمة الجانب�
     expect(childPaths("hr-org")).toEqual([...ORG_PATHS].sort());
   });
 
-  it("«القواعد»: تعريف البنود وتطبيق بند بندين مباشرين فيها", () => {
+  it("«القواعد»: السلف والإجازات والعلاوات والجزاءات (إعدادات المرتب بقت تاب واحد)", () => {
     const rules = childGroup("hr-rules");
-    // البنود المباشرة (بدون بنود المرتب التي انتقلت للتاب الفرعي)
-    // «تعريف البنود» و«تطبيق بند» بندين مباشرين: تاب «بنود المرتب» اتشال.
+    // «تعريف البنود» و«تطبيق بند» و«قواعد المرتبات» خرجوا من القائمة إلى
+    // تاب «إعدادات المرتبات» (قرار أحمد ٢٨/١٢).
     expect(rules.items.map((item) => item.path).sort()).toEqual(
       [
-        "/hr/rules",
-        "/hr/payroll-components",
-        "/hr/payroll-components/assign",
         "/hr/loans",
         "/hr/leave-policy",
         "/hr/salary-increases",
@@ -103,14 +98,9 @@ describe("قسم الموارد البشرية في القائمة الجانب�
     expect(rules.children ?? []).toEqual([]);
   });
 
-  it("«التأمينات والضرائب» فيها التسويات والتعريفات (التقريران في تاب التقارير)", () => {
+  it("«التأمينات والضرائب» فيها التسويات (التعريفات بقت تابات في إعدادات المرتبات)", () => {
     expect(childPaths("hr-insurance-tax")).toEqual(
-      [
-        "/hr/insurance",
-        "/hr/tax-settings",
-        "/hr/insurance-settlements",
-        "/hr/settlements",
-      ].sort(),
+      ["/hr/insurance-settlements", "/hr/settlements"].sort(),
     );
   });
 
@@ -152,7 +142,11 @@ describe("قسم الموارد البشرية في القائمة الجانب�
 
   it("لا يضيع بند ولا يظهر بند مرتين", () => {
     const shown = flattenNavItems([hrGroup()]).map((item) => item.path);
-    expect(shown.sort()).toEqual(MENUS.map((item) => item.path).sort());
+    // «إعدادات المرتبات» خارج قسم الموارد البشرية (قسم «الإعدادات»).
+    const expected = MENUS.map((item) => item.path)
+      .filter((path) => path !== "/hr/payroll-settings")
+      .sort();
+    expect(shown.sort()).toEqual(expected);
     expect(new Set(shown).size).toBe(shown.length);
   });
 
@@ -166,7 +160,8 @@ describe("قسم الموارد البشرية في القائمة الجانب�
   it("الصلاحية لم تتغير: كل بنود القسم ما زالت على صلاحية موديولها", () => {
     // شاشات المرتبات الثلاث تشترط hr:view_payroll لا hr:view — قاعدة قائمة
     // قبل هذا التقسيم وتبقى كما هي.
-    const payrollOnly = ["/hr/payroll", "/hr/payslips", "/hr/rules"];
+    // «إعدادات المرتبات» انضمت لشاشات المرتبات المشروطة بـhr:view_payroll (٢٨/١٢).
+    const payrollOnly = ["/hr/payroll", "/hr/payslips", "/hr/rules", "/hr/payroll-settings"];
     for (const item of MENUS) {
       const code = payrollOnly.includes(item.path) ? "hr:view_payroll" : `${item.module}:view`;
       expect(isMenuVisible(item, (permission) => permission === code)).toBe(true);
@@ -179,7 +174,7 @@ describe("فتح القائمة على الصفحة الحالية", () => {
   it("يفتح سلسلة الأقسام حتى الصفحة داخل تاب فرعي من العمق الثالث", () => {
     const groups = groupMenus(MENUS);
     expect(openKeysForPath(groups, "/hr/payslips")).toEqual(["hr", "hr-reports"]);
-    expect(openKeysForPath(groups, "/hr/payroll-components")).toEqual(["hr", "hr-rules"]);
+    expect(openKeysForPath(groups, "/hr/loans")).toEqual(["hr", "hr-rules"]);
     expect(openKeysForPath(groups, "/hr/employees")).toEqual(["hr", "hr-people"]);
     expect(openKeysForPath(groups, "/no/such/screen")).toEqual([]);
   });

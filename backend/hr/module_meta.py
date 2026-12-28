@@ -32,45 +32,25 @@ MODULE_META = {
         {"key": "loans", "label_ar": "السلف", "path": "/hr/loans", "icon": "loan"},
         {"key": "payroll", "label_ar": "دورات المرتبات", "path": "/hr/payroll", "icon": "payroll"},
         {
-            "key": "payroll-components",
-            "label_ar": "تعريف البنود",
-            "path": "/hr/payroll-components",
-            "icon": "rules",
-        },
-        {
-            "key": "payroll-components-assign",
-            "label_ar": "تطبيق بند",
-            "path": "/hr/payroll-components/assign",
-            "icon": "rules",
-        },
-        {
             "key": "payslips",
             "label_ar": "قسائم الرواتب والتحويل البنكي",
             "path": "/hr/payslips",
             "icon": "payroll",
         },
-        {"key": "rules", "label_ar": "قواعد المرتبات والضرائب", "path": "/hr/rules", "icon": "rules"},
+        # بند واحد لكل إعدادات المرتبات (قرار أحمد ٢٨/١٢): الشاشات الخمس كانت
+        # بنودًا متناثرة في القائمة، فبقيت تابات داخل شاشة واحدة. المسارات
+        # القديمة تفضل شغالة، والقائمة تعرض بندًا واحدًا.
+        {
+            "key": "payroll-settings",
+            "label_ar": "إعدادات المرتبات",
+            "description_ar": "البنود وتطبيقها، والتأمينات، وشرائح الضريبة، وقواعد الحساب والحوافز",
+            "path": "/hr/payroll-settings",
+            "icon": "rules",
+        },
         {
             "key": "disciplinary",
             "label_ar": "الجزاءات والخصومات",
             "path": "/hr/disciplinary",
-            "icon": "rules",
-        },
-        # «إعدادات» أول الاسم تفصل شاشة القواعد عن تقريرها في «التقارير»،
-        # والوصف يقول الوظيفة في سطر واحد (قرار أحمد ٢٧/١٢: الأسماء المتشابهة
-        # كانت تتلخبط — «التأمينات الاجتماعية» كانت مكررة حرفيًا مرتين).
-        {
-            "key": "insurance",
-            "label_ar": "إعدادات التأمينات",
-            "description_ar": "النسب والحد الأدنى والأقصى للأجر التأميني",
-            "path": "/hr/insurance",
-            "icon": "rules",
-        },
-        {
-            "key": "tax-settings",
-            "label_ar": "إعدادات ضريبة المرتبات",
-            "description_ar": "الإعفاء الشخصي وشرائح الضريبة",
-            "path": "/hr/tax-settings",
             "icon": "rules",
         },
         {

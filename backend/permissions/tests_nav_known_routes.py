@@ -46,6 +46,14 @@ SUBPAGES = {
     "/retail/stock-movements",  # ← «دفتر حركة المخزون» (/reports/stock-ledger)
     "/contracting/cost-report",  # ← «ربحية المشاريع» بفلتر المشروع
     "/hr/annual-ledger",  # ← «كشف حساب» بنوع الطرف: موظف
+    # شاشات إعدادات المرتبات الخمس بقت تابات داخل «إعدادات المرتبات»
+    # (قرار أحمد ٢٨/١٢): المسارات فضلت شغالة للإشارات المرجعية، وبند القائمة
+    # الوحيد هو /hr/payroll-settings.
+    "/hr/payroll-components",
+    "/hr/payroll-components/assign",
+    "/hr/rules",
+    "/hr/insurance",
+    "/hr/tax-settings",
 }
 
 

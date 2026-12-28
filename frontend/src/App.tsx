@@ -329,6 +329,9 @@ const TaxSettingsPage = lazy(() =>
 );
 const PayslipsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.PayslipsPage })));
 const RulesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.RulesPage })));
+const PayrollSettingsPage = lazy(() =>
+  import("./pages/hr").then((m) => ({ default: m.PayrollSettingsPage })),
+);
 const SettlementsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SettlementsPage })));
 const InsuranceSettlementsPage = lazy(() =>
   import("./pages/hr").then((m) => ({ default: m.InsuranceSettlementsPage })),
@@ -1463,6 +1466,8 @@ export default function App() {
                     path="/hr/payroll-components/assign"
                     element={<ComponentAssignPage />}
                   />
+                  {/* بند واحد لكل إعدادات المرتبات — تابات جواه (٢٨/١٢). */}
+                  <Route path="/hr/payroll-settings" element={<PayrollSettingsPage />} />
                   <Route path="/hr/insurance" element={<InsurancePage />} />
                   <Route path="/hr/tax-settings" element={<TaxSettingsPage />} />
                   <Route path="/hr/payslips" element={<PayslipsPage />} />

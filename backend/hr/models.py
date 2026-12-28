@@ -649,6 +649,11 @@ class PayrollComponent(CompanyScopedModel):
     # أجر نهاية الخدمة إلا بعلامة صريحة. «أي بند يدوي له قيمة مسندة =
     # مستمر» تخمين؛ العلامة تجعل الاستمرار قرارًا واعيًا على البند.
     is_recurring = models.BooleanField("بدل مستمر (يدخل أجر نهاية الخدمة)", default=False)
+    # العلاوة «غير المضمومة» معزولة عن وعاء نهاية الخدمة (قرار أحمد ٢٨/١٢/٢٠٢٦):
+    # بند يُنشأ من قرار زيادة بنمط «بند مستقل» لا يدخل الوعاء ولو كانت طريقته
+    # ثابتة أو نسبة — لأن قاعدة `component_in_eos_base` تدخل الثابت والنسبي
+    # افتراضيًا، فتزوّد المخصص بلا سند. الافتراضي «لا» فلا يتغيّر أي بند قائم.
+    excludes_from_eos_base = models.BooleanField("مستثنى من وعاء نهاية الخدمة", default=False)
     # طريقة الصرف: مع المرتب (يُسند ويظهر في الدورة) أو كشف منفصل يُصرف من
     # الخزينة/البنك ولا يدخل المرتب ولا تأميناته وضرائبه (قرار أحمد ٢٤/١٢).
     payout_mode = models.CharField(
@@ -658,6 +663,27 @@ class PayrollComponent(CompanyScopedModel):
         default="payroll",
     )
     is_active = models.BooleanField("نشط", default=True)
+
+    class AccountType(models.TextChoices):
+        """تصنيف البند الذي يحدد الحساب في الترحيل (قرار أحمد ٢٨/١٢/٢٠٢٦).
+
+        كل نوع بحساب مصروف وحساب مستحق باسمه في «ربط الحسابات»؛ والبنود
+        العادية تبقى على 6200/2200 كما هي. التصنيف حقل صريح لا استنتاج من
+        الاسم أو من وجود دورة مكافأة — الاسم يتغيّر والاستنتاج يغلط.
+        """
+
+        REGULAR = "regular", "عادي"
+        BONUS = "bonus", "مكافأة"
+        SALARY_INCREASE = "salary_increase", "علاوة"
+        HOLIDAY_ALLOWANCE = "holiday_allowance", "بدل عطلات"
+
+    account_type = models.CharField(
+        "تصنيف البند (للترحيل)",
+        max_length=20,
+        choices=AccountType.choices,
+        default=AccountType.REGULAR,
+        help_text="عادي يقفل على 6200/2200، والمكافأة/العلاوة/بدل العطلات على حسابهما المربوط.",
+    )
     expense_account = models.ForeignKey(
         "accounting.ChartOfAccount",
         null=True,

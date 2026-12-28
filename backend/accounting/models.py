@@ -851,6 +851,60 @@ class AccountingSettings(models.Model):
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
 
     # نوع الحساب المتوقع لكل ربط — يُفحص عند الحفظ وعند الربط من الواجهة.
+    # مكافآت · علاوات · بدل عطلات (قرار أحمد ٢٨/١٢/٢٠٢٦): كل نوع بحساب مصروف
+    # وحساب مستحق باسمه — قيد الاستحقاق مدين مصروف النوع / دائن مستحقه، وقيد
+    # الصرف يقفل مستحق النوع نفسه (من قيد الدورة لو البند دخلها، أو بسند صرف
+    # مستقل لو اعتمد بره الدورة). الغياب يوقف الترحيل برسالة تسمّي الحساب
+    # الناقص — لا رجوع صامت إلى 6200 المجمّع.
+    bonus_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف المكافآت",
+        related_name="settings_bonus_expense",
+    )
+    bonus_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مكافآت مستحقة",
+        related_name="settings_bonus_payable",
+    )
+    salary_increase_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف العلاوات",
+        related_name="settings_salary_increase_expense",
+    )
+    salary_increase_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب علاوات مستحقة",
+        related_name="settings_salary_increase_payable",
+    )
+    holiday_allowance_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف بدل العطلات",
+        related_name="settings_holiday_allowance_expense",
+    )
+    holiday_allowance_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب بدل عطلات مستحق",
+        related_name="settings_holiday_allowance_payable",
+    )
+
     EXPECTED_KINDS = {
         "unbilled_revenue_account": ChartOfAccount.Kind.REVENUE,
         "unbilled_receivable_account": ChartOfAccount.Kind.ASSET,
@@ -867,6 +921,12 @@ class AccountingSettings(models.Model):
         "lc_margin_account": ChartOfAccount.Kind.ASSET,
         "medical_claims_provision_account": ChartOfAccount.Kind.LIABILITY,
         "export_cost_account": ChartOfAccount.Kind.EXPENSE,
+        "bonus_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "bonus_payable_account": ChartOfAccount.Kind.LIABILITY,
+        "salary_increase_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "salary_increase_payable_account": ChartOfAccount.Kind.LIABILITY,
+        "holiday_allowance_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "holiday_allowance_payable_account": ChartOfAccount.Kind.LIABILITY,
     }
 
     class Meta:

@@ -56,6 +56,11 @@ export type PrintDocType =
   | "sales_tax"
   | "payroll_tax"
   | "employee_earnings"
+  | "bonus_signature_sheet"
+  | "salary_increase_signature_sheet"
+  | "bonus_report"
+  | "salary_increase_report"
+  | "payroll_cycle_report"
   | "salary_increases"
   | "social_insurance"
   | "ratios"
@@ -113,6 +118,11 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_tax: "تقرير ضريبة المبيعات والمشتريات",
   payroll_tax: "تقرير ضريبة كسب العمل",
   employee_earnings: "بيان استحقاقات الموظفين",
+  bonus_signature_sheet: "كشف توقيعات المكافآت",
+  salary_increase_signature_sheet: "كشف توقيعات العلاوات",
+  bonus_report: "تقرير المكافآت",
+  salary_increase_report: "تقرير العلاوات",
+  payroll_cycle_report: "تقرير دورة مرتبات مجمّع",
   social_insurance: "تقرير التأمينات الاجتماعية",
   salary_increases: "تقرير العلاوات",
   ratios: "النسب المالية التحليلية",

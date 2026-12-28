@@ -238,6 +238,13 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "leave_provision_account",
             "leave_provision_expense_account",
             "shortage_receivable_account",
+            # مكافآت · علاوات · بدل عطلات: مصروف ومستحق لكل نوع (٢٨/١٢/٢٠٢٦).
+            "bonus_expense_account",
+            "bonus_payable_account",
+            "salary_increase_expense_account",
+            "salary_increase_payable_account",
+            "holiday_allowance_expense_account",
+            "holiday_allowance_payable_account",
             "default_payment_terms_days",
             "max_line_discount_pct",
             "logistics_payout_approval_threshold",

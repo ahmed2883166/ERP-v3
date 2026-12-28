@@ -57,6 +57,8 @@ interface ComponentForm {
   affects_insurance_base: boolean;
   pay_during_unpaid_leave: boolean;
   is_recurring: boolean;
+  /** تصنيف البند للترحيل: عادي · مكافأة · علاوة · بدل عطلات (٢٨/١٢/٢٠٢٦). */
+  account_type: string;
   payout_mode: string;
   is_active: boolean;
   expense_account: string;
@@ -92,6 +94,7 @@ const EMPTY_FORM: ComponentForm = {
   pay_during_unpaid_leave: false,
   // HR-12ج: البند اليدوي لا يدخل أجر نهاية الخدمة إلا بعلامة صريحة.
   is_recurring: false,
+  account_type: "regular",
   payout_mode: "payroll",
   is_active: true,
   expense_account: "",
@@ -112,6 +115,7 @@ function toForm(component: PayrollComponent): ComponentForm {
     affects_insurance_base: component.affects_insurance_base === true,
     pay_during_unpaid_leave: component.pay_during_unpaid_leave === true,
     is_recurring: component.is_recurring === true,
+    account_type: component.account_type ?? "regular",
     payout_mode: component.payout_mode ?? "payroll",
     is_active: component.is_active !== false,
     expense_account: component.expense_account ? String(component.expense_account) : "",
@@ -364,6 +368,7 @@ function PayrollComponentForm({
         affects_insurance_base: form.affects_insurance_base,
         pay_during_unpaid_leave: form.pay_during_unpaid_leave,
         is_recurring: form.is_recurring,
+        account_type: form.account_type,
         payout_mode: form.payout_mode,
         is_active: form.is_active,
         expense_account:
@@ -637,6 +642,22 @@ function PayrollComponentForm({
             checked={form.is_recurring}
             onChange={(e) => setF("is_recurring", e.target.checked)}
           />
+        </label>
+        <label className="field">
+          <span>تصنيف البند (للترحيل)</span>
+          <select
+            value={form.account_type}
+            onChange={(e) => setF("account_type", e.target.value)}
+          >
+            <option value="regular">عادي — على حساب المرتبات 6200/2200</option>
+            <option value="bonus">مكافأة — على حساب المكافآت المربوط</option>
+            <option value="salary_increase">علاوة — على حساب العلاوات المربوط</option>
+            <option value="holiday_allowance">بدل عطلات — على حسابه المربوط</option>
+          </select>
+          <small className="muted">
+            المكافأة والعلاوة وبدل العطلات يقفلون على حساباتهم في «ربط الحسابات»؛
+            وغياب الربط يوقف الترحيل برسالة تسمّي الحقل الناقص.
+          </small>
         </label>
         {locked && (
           <p className="muted" style={{ gridColumn: "1 / -1" }}>

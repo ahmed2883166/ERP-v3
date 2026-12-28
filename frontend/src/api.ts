@@ -3681,8 +3681,28 @@ export const hrApi = {
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/approve/`),
     post: (id: number) =>
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/post/`),
-    pay: (id: number, treasury_account: number) =>
-      apiPost<PayrollCycle>(`/hr/payroll-cycles/${id}/pay/`, { treasury_account }),
+    // صرف جزئي: المبلغ والتاريخ اختياريان — الفاضي = صرف المتبقي بتاريخ الدورة.
+    pay: (id: number, treasury_account: number, amount?: number | null, payment_date?: string | null) =>
+      apiPost<PayrollCycle>(`/hr/payroll-cycles/${id}/pay/`, {
+        treasury_account,
+        amount: amount ?? null,
+        payment_date: payment_date || null,
+      }),
+    paymentStatus: (id: number) =>
+      apiGet<{
+        cycle: number;
+        status: string;
+        due: string;
+        paid: string;
+        remaining: string;
+        payments: {
+          id: number;
+          amount: string;
+          payment_date: string;
+          treasury_account: number;
+          reversed: boolean;
+        }[];
+      }>(`/hr/payroll-cycles/${id}/payment-status/`),
     reversePayment: (id: number) =>
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/reverse_payment/`),
     reversePosting: (id: number) =>
@@ -4957,6 +4977,9 @@ export const medicalApi = {
     sell: (body: unknown) => apiPost<PatientPackage>("/medical/patient-packages/", body),
     reverse: (id: number, reason: string) =>
       apiPost<PatientPackage>(`/medical/patient-packages/${id}/reverse/`, { reason }),
+    /** تسوية كل الباقات المنتهية بمتبقٍّ حسب سياسة الشركة (idempotent). */
+    settleExpired: (body: { as_of?: string } = {}) =>
+      apiPost<{ settled: number; ids: number[] }>("/medical/patient-packages/settle-expired-packages/", body),
   },
   patientAdvances: {
     list: (company: number, opts?: { patient?: number; status?: string }) =>

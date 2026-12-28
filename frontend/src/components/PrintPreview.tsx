@@ -56,6 +56,7 @@ export type PrintDocType =
   | "sales_tax"
   | "payroll_tax"
   | "employee_earnings"
+  | "salary_increases"
   | "social_insurance"
   | "ratios"
   | "analytical_expenses"
@@ -113,6 +114,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   payroll_tax: "تقرير ضريبة كسب العمل",
   employee_earnings: "بيان استحقاقات الموظفين",
   social_insurance: "تقرير التأمينات الاجتماعية",
+  salary_increases: "تقرير العلاوات",
   ratios: "النسب المالية التحليلية",
   analytical_expenses: "تحليل المصروفات",
   purchase_analytics: "تحليلات المشتريات",

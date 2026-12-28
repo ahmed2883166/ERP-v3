@@ -150,6 +150,7 @@ const InventoryBookValueReconciliationPage = lazy(() =>
 );
 const PartnersMovementsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnersMovementsPage })));
 const PayrollTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PayrollTaxPage })));
+const SalaryIncreasesReportPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SalaryIncreasesReportPage })));
 const EmployeeEarningsPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.EmployeeEarningsPage })),
 );
@@ -292,6 +293,9 @@ const SubcontractorsPage = lazy(() => import("./pages/contracting").then((m) => 
 const SubPaymentsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubPaymentsPage })));
 const RetentionReleasesPage = lazy(() =>
   import("./pages/contracting").then((m) => ({ default: m.RetentionReleasesPage })),
+);
+const PenaltySettlementsPage = lazy(() =>
+  import("./pages/contracting").then((m) => ({ default: m.PenaltySettlementsPage })),
 );
 const CertificatesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.CertificatesPage })));
 const AttendancePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.AttendancePage })));
@@ -1292,6 +1296,7 @@ export default function App() {
                   <Route path="/reports/working-capital" element={<WorkingCapitalPage />} />
                   <Route path="/reports/period-comparison" element={<PeriodComparisonPage />} />
                   <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
+                  <Route path="/reports/salary-increases" element={<SalaryIncreasesReportPage />} />
                   <Route path="/reports/employee-earnings" element={<EmployeeEarningsPage />} />
                   <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
                   <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
@@ -1571,6 +1576,8 @@ export default function App() {
                   <Route path="/contracting/sub-payments/new" element={<SubPaymentsPage />} />
                   <Route path="/contracting/retention-releases" element={<RetentionReleasesPage />} />
                   <Route path="/contracting/retention-releases/new" element={<RetentionReleasesPage />} />
+                  <Route path="/contracting/penalty-settlements" element={<PenaltySettlementsPage />} />
+                  <Route path="/contracting/penalty-settlements/new" element={<PenaltySettlementsPage />} />
                   <Route path="/contracting/sub-certificates" element={<CertificatesPage />} />
                   <Route path="/contracting/sub-certificates/new" element={<CertificatesPage />} />
                   <Route path="/contracting/billings/adjustments" element={<BillingAdjustmentsPage />} />

@@ -134,6 +134,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/recruitment",
   "/hr/disciplinary",
   "/hr/salary-increases",
+  "/reports/salary-increases",
   "/hr/end-of-service",
   "/hr/bonus-runs",
   "/hr/business-trips",
@@ -323,7 +324,7 @@ export const REPORT_TAB_PATHS: Record<string, string[]> = {
   // جسم قسم «الضرائب» مش تاب التقارير (٢٧/١٢).
   taxes: ["/reports/sales-tax"],
   expenses: ["/reports/custody-petty-cash-aging"],
-  hr: ["/hr/payslips", "/reports/payroll-tax", "/reports/social-insurance"],
+  hr: ["/hr/payslips", "/reports/payroll-tax", "/reports/social-insurance", "/reports/salary-increases"],
   contracting: [
     "/reports/project-profitability",
     "/reports/subcontractor-payables",

@@ -92,6 +92,9 @@ export default function PayrollPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [payAccount, setPayAccount] = useState("");
+  // صرف جزئي (قرار أحمد ٢٨/١٢): مبلغ وتاريخ لكل دفعة، والفاضي = المتبقي.
+  const [payAmount, setPayAmount] = useState("");
+  const [payDate, setPayDate] = useState(today());
 
   const runPreview = async (cycleId: number) => {
     setPreviewError(null);
@@ -129,6 +132,11 @@ export default function PayrollPage() {
   const detail = useLoad<PayrollCycle | null>(
     () => (selectedId ? hrApi.cycles.get(selectedId) : Promise.resolve(null)),
     [selectedId],
+  );
+  // المتبقي على الدورة المفتوحة: زر الصرف يقول كام فاضل، والدفعات السابقة تبان.
+  const payStatus = useLoad(
+    () => (selectedId ? hrApi.cycles.paymentStatus(selectedId) : Promise.resolve(null)),
+    [selectedId, cycles.data],
   );
 
   const refreshCycles = async () => {
@@ -463,7 +471,14 @@ export default function PayrollPage() {
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (!payAccount) return;
-                    void runAction(cycle.id, "pay", () => hrApi.cycles.pay(cycle.id, Number(payAccount)));
+                    void runAction(cycle.id, "pay", () =>
+                      hrApi.cycles.pay(
+                        cycle.id,
+                        Number(payAccount),
+                        payAmount === "" ? null : Number(payAmount),
+                        payDate || null,
+                      ),
+                    );
                   }}
                 >
                   <label className="field">
@@ -477,11 +492,42 @@ export default function PayrollPage() {
                       ))}
                     </select>
                   </label>
+                  <label className="field">
+                    <span>المبلغ (فارغ = المتبقي كله)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      inputMode="decimal"
+                      value={payAmount}
+                      onChange={(e) => setPayAmount(e.target.value)}
+                      placeholder={payStatus.data?.remaining ?? ""}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>تاريخ الصرف</span>
+                    <DateInput value={payDate} onChange={(v) => setPayDate(v)} />
+                  </label>
                   <div className="form-actions">
                     <Button variant="primary" type="submit" disabled={acting === `${cycle.id}:pay`}>
                       {acting === `${cycle.id}:pay` ? "جارٍ الصرف…" : "صرف"}
                     </Button>
                   </div>
+                  {payStatus.data && (
+                    <p className="small muted" style={{ gridColumn: "1 / -1", margin: 0 }}>
+                      صافي الدورة {fmtMoney(payStatus.data.due)} · اتصرف{" "}
+                      {fmtMoney(payStatus.data.paid)} · <strong>المتبقي {fmtMoney(payStatus.data.remaining)}</strong>
+                      {payStatus.data.payments.length > 0 && (
+                        <>
+                          {" — "}
+                          {payStatus.data.payments.length} دفعة:{" "}
+                          {payStatus.data.payments
+                            .map((p) => `${fmtMoney(p.amount)} (${fmtDateDMY(p.payment_date)})`)
+                            .join(" · ")}
+                        </>
+                      )}
+                    </p>
+                  )}
                 </form>
               )}
 

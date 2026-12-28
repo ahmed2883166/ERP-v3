@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { useCompanyModule } from "../../hooks/useCompanyModule";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDownload,
@@ -178,6 +179,9 @@ export default function EmployeesPage() {
   // مفصولة عن صلاحية عرض ملف الموظف (بند 18/12 LM-003).
   const canViewPayroll = hasPerm("hr:view_payroll");
   const companyId = companyIdOf(user);
+  // «طبيب» علامة طبية لا سمة موارد بشرية: تظهر في شاشة الموظف **فقط** لما
+  // يكون موديول الطبي مفعّلًا للشركة، وتبقى في مكانها داخل موديول الطبي.
+  const medicalActive = useCompanyModule(companyId, "medical");
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
@@ -615,33 +619,37 @@ export default function EmployeesPage() {
                 ))}
               </select>
             </label>
-            <label className="field">
-              <span>طبيب؟</span>
-              <input
-                type="checkbox"
-                checked={form.is_doctor}
-                onChange={(e) => setF("is_doctor", e.target.checked)}
-              />
-            </label>
-            {form.is_doctor && (
+            {medicalActive && (
               <>
                 <label className="field">
-                  <span>التخصص الطبي</span>
+                  <span>طبيب؟</span>
                   <input
-                    value={form.medical_specialty}
-                    onChange={(e) => setF("medical_specialty", e.target.value)}
+                    type="checkbox"
+                    checked={form.is_doctor}
+                    onChange={(e) => setF("is_doctor", e.target.checked)}
                   />
                 </label>
-                <label className="field">
-                  <span>قيمة الكشف الافتراضية</span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={form.consultation_fee}
-                    onChange={(e) => setF("consultation_fee", e.target.value)}
-                  />
-                </label>
+                {form.is_doctor && (
+                  <>
+                    <label className="field">
+                      <span>التخصص الطبي</span>
+                      <input
+                        value={form.medical_specialty}
+                        onChange={(e) => setF("medical_specialty", e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>قيمة الكشف الافتراضية</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={form.consultation_fee}
+                        onChange={(e) => setF("consultation_fee", e.target.value)}
+                      />
+                    </label>
+                  </>
+                )}
               </>
             )}
             <label className="field">
@@ -823,16 +831,18 @@ export default function EmployeesPage() {
                 {tab.label}
               </Button>
             ))}
-            <Button
-              plain
-              type="button"
-              className="chip-tab"
-              role="tab"
-              aria-selected={doctorsOnly}
-              onClick={() => setDoctorsOnly((prev) => !prev)}
-            >
-              الأطباء
-            </Button>
+            {medicalActive && (
+              <Button
+                plain
+                type="button"
+                className="chip-tab"
+                role="tab"
+                aria-selected={doctorsOnly}
+                onClick={() => setDoctorsOnly((prev) => !prev)}
+              >
+                الأطباء
+              </Button>
+            )}
           </div>
           <div className="toolbar-meta">
             <span className="result-count">عدد النتائج: {filteredEmployees.length}</span>

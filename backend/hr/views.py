@@ -180,6 +180,9 @@ from .services import (
     leave_balance,
     leave_policy_for,
     pay_payroll_cycle,
+    payroll_cycle_due,
+    payroll_cycle_paid_total,
+    payroll_cycle_remaining,
     post_payroll_cycle,
     preview_payroll_cycle,
     reverse_liability_settlement,
@@ -1160,6 +1163,11 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
         employee = self.request.query_params.get("employee")
         if employee:
             qs = qs.filter(employee_id=employee)
+        # إسنادات بند معيّن: الشاشة بتعلّم الموظف اللي عنده البند أصلًا
+        # وتقدر تفك ارتباطه بدل ما تكرّره (قرار أحمد ٢٨/١٢/٢٠٢٦).
+        component = self.request.query_params.get("component")
+        if component:
+            qs = qs.filter(component_id=component)
         return self.apply_branch_filter(qs)
 
     def perform_create(self, serializer):
@@ -1232,7 +1240,11 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
     def _component_application(self, request, *, commit):
         from .models import ComponentApplication
         from .serializers import ComponentApplicationSerializer
-        from .services import apply_component_application, preview_component_application
+        from .services import (
+            apply_component_application,
+            normalise_employee_values,
+            preview_component_application,
+        )
 
         company = self.get_company()
         data = request.data
@@ -1254,6 +1266,11 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
             raise DRFValidationError({"value": "أدخل رقمًا صحيحًا."}) from None
         if value is not None and value < 0:
             raise DRFValidationError({"value": "القيمة لا يمكن أن تكون سالبة."})
+        # قيمة لكل موظف لوحده (قرار أحمد ٢٨/١٢/٢٠٢٦): [{employee, value}].
+        try:
+            values_by_employee = normalise_employee_values(data.get("values"))
+        except DjangoValidationError as exc:
+            raise DRFValidationError(getattr(exc, "message_dict", None) or {"values": exc.messages}) from None
         listed = []
         if scope == ComponentApplication.Scope.LIST:
             listed = Employee.objects.filter(company=company, pk__in=data.get("employees") or [])
@@ -1264,6 +1281,7 @@ class EmployeeComponentViewSet(HrAuditMixin, _EmployeeRecordBranchMixin, Company
             year=year,
             month=month,
             value=value,
+            values_by_employee=values_by_employee,
             scope=scope,
             department=Department.objects.filter(company=company, pk=data.get("department")).first()
             if data.get("department")
@@ -3063,6 +3081,8 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         "approve": ("hr", "approve"),
         "post": ("hr", "post"),
         "pay": ("hr", "post"),
+        # حالة الصرف (مستحق/مدفوع/متبقي) أرقام مرتّبات — قراءة فقط.
+        "payment_status": HR_PAYROLL_READ,
         # الرجوع لمسودة يحتاج نفس صلاحية الاحتساب — لا صلاحية أعلى (قرار ٢٨/١٢).
         "revert_to_draft": ("hr", "post"),
         "reverse_payment": ("hr", "reverse"),
@@ -3210,13 +3230,49 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         treasury_account_id = request.data.get("treasury_account")
         if not treasury_account_id:
             raise DRFValidationError("treasury_account مطلوب.")
+        # صرف جزئي (قرار أحمد ٢٨/١٢/٢٠٢٦): المبلغ والتاريخ اختياريان —
+        # غيابهما = صرف المتبقي بتاريخ الدورة، والحاضر لا يزيد عن المتبقي.
         result = pay_payroll_cycle(
             cycle.pk,
             treasury_account_id,
             actor=request.user,
             branch_scope=_document_branch(request, self.get_company()),
+            amount=request.data.get("amount"),
+            payment_date=request.data.get("payment_date"),
         )
         return Response(result)
+
+    @_service_error
+    @action(detail=True, methods=["get"], url_path="payment-status")
+    def payment_status(self, request, pk=None):
+        """حالة الصرف: المستحق · المدفوع · المتبقي · الدفعات.
+
+        الشاشة تعرض «المتبقي» قبل أي دفعة وبعدها، وزر الصرف ما يظهرش لو
+        الدورة اتصرفت بالكامل.
+        """
+        cycle = self.get_object()
+        payments = [
+            {
+                "id": payment.pk,
+                "amount": str(payment.amount),
+                "payment_date": payment.payment_date.isoformat(),
+                "treasury_account": payment.treasury_account_id,
+                "treasury_transaction": payment.treasury_transaction_id,
+                "journal_entry": payment.journal_entry_id,
+                "reversed": payment.reversal_transaction_id is not None,
+            }
+            for payment in cycle.payments.select_related("treasury_account").all()
+        ]
+        return Response(
+            {
+                "cycle": cycle.pk,
+                "status": cycle.status,
+                "due": str(payroll_cycle_due(cycle)),
+                "paid": str(payroll_cycle_paid_total(cycle)),
+                "remaining": str(payroll_cycle_remaining(cycle)),
+                "payments": payments,
+            }
+        )
 
     @_service_error
     @action(detail=True, methods=["post"], url_path="revert-to-draft")
@@ -4231,6 +4287,10 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
         "preview": HR_PAYROLL_READ,
         # تصدير المعاينة Excel يحمل نفس أرقامها (رواتب) — نفس صلاحيتها.
         "preview_export": HR_PAYROLL_READ,
+        # تقرير العلاوات: رواتب وأسماء — نفس صلاحية قراءة المرتبات.
+        "report": HR_PAYROLL_READ,
+        "report_print": HR_PAYROLL_READ,
+        "report_export": HR_PAYROLL_READ,
         "contract_types": HR_READ,
         "history": HR_PAYROLL_READ,
     }
@@ -4309,6 +4369,8 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
                 contract_type=data.get("contract_type", ""),
                 increase_type=data["increase_type"],
                 value=data["value"],
+                # قيمة لكل موظف لوحده (قرار أحمد ٢٨/١٢/٢٠٢٦).
+                employee_values=data.get("employee_values") or {},
                 effective_year=data["effective_year"],
                 effective_month=data["effective_month"],
                 branch=_document_branch(request, self.get_company()),
@@ -4331,6 +4393,15 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
         for key in ("employees", "excluded_employees"):
             value = raw.get(key) or ""
             raw[key] = [int(chunk) for chunk in str(value).split(",") if chunk.strip().isdigit()]
+        # قيم الزيادة لكل موظف تيجي JSON في الاستعلام (تصدير Excel).
+        raw_values = raw.get("employee_values")
+        if isinstance(raw_values, str):
+            import json
+
+            try:
+                raw["employee_values"] = json.loads(raw_values) if raw_values.strip() else {}
+            except ValueError:
+                raise DRFValidationError({"employee_values": "قيم الزيادة غير صالحة."}) from None
         serializer = SalaryIncreasePreviewSerializer(data=raw, context=self.get_serializer_context())
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -4343,6 +4414,7 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
             contract_type=data.get("contract_type", ""),
             increase_type=data["increase_type"],
             value=data["value"],
+            employee_values=data.get("employee_values") or {},
             effective_year=data["effective_year"],
             effective_month=data["effective_month"],
             branch=_document_branch(request, company),
@@ -4383,6 +4455,53 @@ class SalaryIncreaseDecisionViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyS
                 )
             ).data
         )
+
+    def _salary_increase_report_payload(self, request):
+        from django.utils import timezone
+
+        from .services import salary_increase_report
+
+        company = self.get_company()
+        payload = salary_increase_report(
+            company,
+            year=request.query_params.get("year") or None,
+            branch=_branch_or_none(company, request.query_params.get("branch") or None),
+            contract_type=(request.query_params.get("contract_type") or "").strip(),
+        )
+        payload["company"] = company
+        payload["printed_at"] = timezone.localtime().strftime("%Y-%m-%d %H:%M")
+        return payload
+
+    @_service_error
+    @action(detail=False, methods=["get"])
+    def report(self, request):
+        """تقرير العلاوات: الاسم · الأساسي · العلاوة · الأساسي الجديد.
+
+        أرقامه من سطور قرارات الزيادة المطبَّقة (لقطة قبل/بعد)، فالسطر يبقى
+        صحيحًا بعد أي زيادة لاحقة على بطاقة الموظف.
+        """
+        return Response(self._salary_increase_report_payload(request))
+
+    @_service_error
+    @action(detail=False, methods=["get"], url_path="report-print")
+    def report_print(self, request):
+        """ورقة تقرير العلاوات للطباعة/PDF — نفس أرقام الشاشة."""
+        payload = self._salary_increase_report_payload(request)
+        html = render_to_string("hr/salary_increase_report.html", payload, request=request)
+        return HttpResponse(html, content_type="text/html; charset=utf-8")
+
+    @_service_error
+    @action(detail=False, methods=["get"], url_path="report-export")
+    def report_export(self, request):
+        from .payslips import salary_increase_report_workbook
+
+        buf = salary_increase_report_workbook(self._salary_increase_report_payload(request))
+        response = HttpResponse(
+            buf.getvalue(),
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = 'attachment; filename="salary-increases-report.xlsx"'
+        return response
 
 
 class EndOfServiceSettlementViewSet(

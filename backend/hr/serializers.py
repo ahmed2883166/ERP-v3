@@ -1910,6 +1910,8 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "title",
             "increase_type",
             "value",
+            # قيمة لكل موظف لوحده: {"<employee_id>": {"type": "percent|fixed", "value": "..."}}
+            "employee_values",
             "scope",
             "apply_mode",
             "component_name",
@@ -1953,6 +1955,18 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
                         raise serializers.ValidationError({field: "كل الموظفين يجب أن يتبعوا نفس الشركة."})
         if self.instance and self.instance.status != "draft":
             raise serializers.ValidationError("قرار الزيادة لا يُعدَّل بعد اعتماده.")
+        employee_values = attrs.get("employee_values")
+        if employee_values not in (None, ""):
+            from django.core.exceptions import ValidationError as DjangoValidationError
+
+            from .services import normalise_increase_values
+
+            try:
+                attrs["employee_values"] = normalise_increase_values(employee_values)
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError(
+                    getattr(exc, "message_dict", None) or {"employee_values": exc.messages}
+                ) from None
         if company:
             self._validate_contract_type(attrs, company)
         apply_mode = attrs.get("apply_mode", getattr(self.instance, "apply_mode", "merge_basic"))

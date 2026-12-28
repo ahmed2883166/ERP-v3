@@ -266,6 +266,8 @@ describe("وضع عرض المستندات", () => {
       "href",
       "/accounting/journals?search=JV-0100",
     );
+    // «عكس بقيد» جوه «…» في هيد المستند (زر أساسي واحد ظاهر).
+    await openHeaderMenu();
     expect(screen.getByRole("button", { name: "عكس بقيد" })).toBeInTheDocument();
   });
 

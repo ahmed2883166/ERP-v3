@@ -17,6 +17,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Button } from "../components/Button";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { RowActions } from "../components/RowActions";
 import { DocumentChatter } from "../components/DocumentChatter";
 import {
   DocFields,
@@ -106,13 +107,17 @@ export default function SalesReturnDetailPage() {
       badge={doc ? <DocumentStatusBadge status={doc.status} /> : undefined}
       backTo="/retail/returns"
       backLabel="← رجوع لمرتجعات البيع"
+      // هيد المستند: إجراء أساسي واحد ظاهر، والباقي في «…» (قاعدة الفواتير).
       actions={
-        <>
-          {status === "DRAFT" && canPost && (
-            <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
-              {busy ? "جارٍ التنفيذ…" : "ترحيل"}
-            </Button>
-          )}
+        <RowActions
+          primary={
+            status === "DRAFT" && canPost ? (
+              <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
+                {busy ? "جارٍ التنفيذ…" : "ترحيل"}
+              </Button>
+            ) : null
+          }
+        >
           {status === "DRAFT" && canDelete && (
             <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={removeDraft}>
               حذف المسودة
@@ -124,7 +129,7 @@ export default function SalesReturnDetailPage() {
             </Button>
           )}
           <PrintDocumentButton docType="sales_return" id={Number(id)} />
-        </>
+        </RowActions>
       }
       loading={record.loading}
       error={record.error}

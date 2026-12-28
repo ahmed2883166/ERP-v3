@@ -21,6 +21,7 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 
 const STATUS_LABELS: Record<string, string> = {
   ACTIVE: "نشط",
@@ -57,6 +58,8 @@ export default function PettyCashPage() {
   const [fundingTreasury, setFundingTreasury] = useState("");
 
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  // قيد العملية المفتوح: القيد يبان من الشاشة بسطوره (قاعدة ٢٧ ديسمبر).
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [expenseAccount, setExpenseAccount] = useState("");
   // مركز التكلفة (بند ٨٧): اختياري في الشاشة، والخادم يفرضه إذا كانت
   // الشركة تعمل بمراكز نشطة والحساب تحليلي.
@@ -631,7 +634,19 @@ export default function PettyCashPage() {
               {
                 key: "c4",
                 header: "الحالة",
-                render: (ex) => ex.status === "POSTED" ? "مرحّل" : "معكوس",
+                render: (ex) => (
+                  <>
+                    {ex.status === "POSTED" ? "مرحّل" : "معكوس"}
+                    {ex.journal ? (
+                      <div>
+                        <JournalInlineLink
+                          number={ex.journal_number}
+                          onClick={() => setJournalFor(Number(ex.journal))}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                ),
               },
               // عمود الإجراءات بيظهر بس لصاحب صلاحية العكس (٢٣/١٢).
               ...(canReverse
@@ -713,7 +728,24 @@ export default function PettyCashPage() {
             emptyMessage="لا جرد ولا تسليم بعد."
             columns={[
               { key: "date", header: "التاريخ", width: "6.5rem", render: (row) => fmtDateDMY(row.date) },
-              { key: "kind", header: "النوع", text: true, render: (row) => row.kind },
+              {
+                key: "kind",
+                header: "النوع",
+                text: true,
+                render: (row) => (
+                  <>
+                    {row.kind}
+                    {row.journal ? (
+                      <div>
+                        <JournalInlineLink
+                          number={row.journal_number}
+                          onClick={() => setJournalFor(Number(row.journal))}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                ),
+              },
               {
                 key: "counted",
                 header: "المعدود",
@@ -741,6 +773,8 @@ export default function PettyCashPage() {
                 rowKey: `c-${c.id}`,
                 date: c.count_date,
                 kind: "جرد",
+                journal: c.adjustment_journal,
+                journal_number: c.adjustment_journal_number,
                 counted: c.counted_amount,
                 expected: c.expected_amount,
                 difference: c.difference,
@@ -749,12 +783,21 @@ export default function PettyCashPage() {
                 rowKey: `h-${h.id}`,
                 date: h.handover_date,
                 kind: `تسليم: ${h.from_employee_name} ← ${h.to_employee_name}`,
+                journal: h.adjustment_journal,
+                journal_number: h.adjustment_journal_number,
                 counted: h.counted_amount,
                 expected: h.expected_amount,
                 difference: h.difference,
               })),
             ]}
           />
+          {journalFor && (
+            <JournalEntryCard
+              entryId={journalFor}
+              title="قيد حركة الصندوق"
+              onClose={() => setJournalFor(null)}
+            />
+          )}
         </Card>
       )}
         </>

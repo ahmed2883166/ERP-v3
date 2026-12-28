@@ -64,6 +64,8 @@ export default function EndOfServicePage() {
   const navigate = useNavigate();
   const canCreate = hasPerm("hr:create");
   const canPost = hasPerm("hr:post");
+  // إعادة الاحتساب عملية تعديل في الباك إند (`hr/views.py:4393`).
+  const canEdit = hasPerm("hr:edit");
   const canReverse = hasPerm("hr:reverse");
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -249,6 +251,25 @@ export default function EndOfServicePage() {
                     {s.status === "draft" && canPost && (
                       <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("ترحيل التسوية ينهي خدمة الموظف ويصفّي سلفه ويرحّل القيد. متابعة؟")) void run(() => apiPost(`/hr/eos-settlements/${s.id}/post/`, {})); }}>
                         ترحيل
+                      </Button>
+                    )}{" "}
+                    {s.status === "draft" && canEdit && (
+                      // رسالة رفض الترحيل تقول «أعد احتساب المسودة»، وكان
+                      // المسار الوحيد لتغيير أي مدخل هو تعديل بيانات العمل
+                      // نفسها. الـendpoint موجود (hr/views.py:4504) والشاشة
+                      // ما كانش فيها زرار له.
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        disabled={busy}
+                        title="يعيد بناء لقطات المسودة من الوضع الحالي بلا تغيير أي مدخل"
+                        onClick={() => {
+                          if (window.confirm("إعادة احتساب المسودة من بيانات العمل الحالية؟ اللقطات القديمة هتُستبدل."))
+                            void run(() => apiPost(`/hr/eos-settlements/${s.id}/recalculate/`, {}));
+                        }}
+                      >
+                        إعادة احتساب
                       </Button>
                     )}{" "}
                     {s.status === "posted" && canPost && payFor !== s.id && (

@@ -9,7 +9,7 @@ import datetime
 from decimal import Decimal
 
 from hr.models import EmployeeComponent, PayrollComponent, SalaryIncreaseDecision
-from hr.services import apply_salary_increase, approve_salary_increase, component_in_eos_base
+from hr.services import apply_salary_increase, component_in_eos_base
 from hr.tests import HrTestBase
 
 JAN_2027_START = datetime.date(2027, 1, 1)

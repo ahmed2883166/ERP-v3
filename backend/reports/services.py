@@ -73,6 +73,11 @@ REVENUE_CODES = {
     # فوائد تقسيط البيع (بند ٥٣): إيراد تمويل من نشاط بيع العربيات، داخل
     # مجمل الربح مثل إيرادات المقاولات (4300) — لا إيراد «آخر».
     "4230",
+    # تعجيل سداد أقساط العربيات: الخصم (4235) حساب مقابل للإيراد يُقيَّد
+    # مدينًا فيخفض الإيراد، والغرامة (4240) إيراد مستقل — وكلاهما بند
+    # إيراد في قائمة الدخل، لا خارج التصنيف.
+    "4235",
+    "4240",
     "4710",
     "4720",  # أرباح فروق عملة غير محققة
 }  # 4220 تعويضات تأمين الأصول
@@ -13570,4 +13575,99 @@ def employee_earnings(company, date_from, date_to, branch=None, employee=None) -
             "total": _money(totals["total"]),
             "employee_count": len(payload_rows),
         },
+    }
+
+
+def doctor_revenue(company, date_from, date_to, branch=None, doctor=None) -> dict:
+    """تقرير إيراد الأطباء: صف لكل طبيب بعلامة `is_doctor`.
+
+    عدد الزيارات من الزيارات غير الملغاة بتاريخ الزيارة، وإجمالي الكشف
+    والإيراد من فواتير الزيارات **المرحّلة** بتاريخ الفاتورة (والمعكوسة
+    مستبعدة، فلا إيراد ملغى). المبالغ بعملة الشركة الأساسية بسعر صرف كل
+    فاتورة، كي تُجمع أرقامًا ذات معنى. الحصة = نسبة الطبيب × إجمالي كشفه،
+    وتُعرض فقط لمن نسبته أكبر من صفر.
+    """
+    from hr.models import Employee
+    from medical.models import Visit, VisitInvoice
+
+    def _money(value):
+        return Decimal(value or 0).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    doctors = Employee.objects.filter(company=company, is_doctor=True)
+    if branch is not None:
+        doctors = doctors.filter(branch=branch)
+    if doctor is not None:
+        doctors = doctors.filter(pk=getattr(doctor, "pk", doctor))
+    # عدد الزيارات يُحسب من الزيارات اللي لها فاتورة **مرحّلة** في الفترة:
+    # زيارة ملغاة أو زيارة فاتورتها مسودة ما دخلتش إيراد، فما تتعدّش.
+    invoices = VisitInvoice.objects.filter(
+        company=company,
+        status=VisitInvoice.Status.POSTED,
+        invoice_date__gte=date_from,
+        invoice_date__lte=date_to,
+        visit__status__in=[Visit.Status.OPEN, Visit.Status.BILLED],
+    ).exclude(visit__status=Visit.Status.CANCELLED)
+    if branch is not None:
+        invoices = invoices.filter(branch=branch)
+    if doctor is not None:
+        invoices = invoices.filter(visit__doctor_id=getattr(doctor, "pk", doctor))
+    money_by_doctor = {}
+    for invoice in invoices.select_related("visit").only(
+        "id", "examination_fee", "total_amount", "exchange_rate", "visit__doctor_id"
+    ):
+        bucket = money_by_doctor.setdefault(
+            invoice.visit.doctor_id,
+            {"exam": Decimal("0"), "revenue": Decimal("0"), "invoices": 0, "visit_ids": set()},
+        )
+        bucket["exam"] += invoice.to_base(invoice.examination_fee)
+        bucket["revenue"] += invoice.base_total_amount
+        bucket["invoices"] += 1
+        bucket["visit_ids"].add(invoice.visit_id)
+    rows = []
+    for employee in doctors.select_related("department").order_by("full_name_ar"):
+        bucket = money_by_doctor.get(
+            employee.pk, {"exam": Decimal("0"), "revenue": Decimal("0"), "invoices": 0, "visit_ids": set()}
+        )
+        examination = _money(bucket["exam"])
+        revenue = _money(bucket["revenue"])
+        share_pct = Decimal(str(employee.doctor_share_pct or 0))
+        rows.append(
+            {
+                "doctor_id": employee.pk,
+                "doctor_code": employee.code,
+                "doctor_name": employee.full_name_ar,
+                "specialty": employee.medical_specialty,
+                "department_name": employee.department.name_ar if employee.department_id else "",
+                "visits": len(bucket["visit_ids"]),
+                "invoices": int(bucket["invoices"]),
+                "examination_total": str(examination),
+                "revenue": str(revenue),
+                "share_pct": str(share_pct),
+                "share_amount": str(_money(examination * share_pct / Decimal("100"))),
+            }
+        )
+    rows.sort(key=lambda row: (-Decimal(row["revenue"]), row["doctor_name"]))
+    totals = {
+        "visits": sum(row["visits"] for row in rows),
+        "invoices": sum(row["invoices"] for row in rows),
+        "examination_total": str(_money(sum(Decimal(row["examination_total"]) for row in rows))),
+        "revenue": str(_money(sum(Decimal(row["revenue"]) for row in rows))),
+        "share_amount": str(_money(sum(Decimal(row["share_amount"]) for row in rows))),
+        "doctor_count": len(rows),
+    }
+    return {
+        "company": company.pk,
+        "date_from": date_from.isoformat(),
+        "date_to": date_to.isoformat(),
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "rows": rows,
+        "totals": totals,
+        "basis_ar": (
+            "عدد الزيارات من الزيارات غير الملغاة بتاريخ الزيارة. إجمالي الكشف والإيراد من فواتير "
+            "الزيارات المرحّلة بتاريخ الفاتورة، بالعملة الأساسية بسعر صرف كل فاتورة. الحصة = نسبة "
+            "الطبيب × إجمالي كشفه، وتُعرض لمن نسبته أكبر من صفر. لا تُصرف من المرتبات تلقائيًا."
+        ),
+        "read_only": True,
+        "generated_at": timezone.localtime().isoformat(),
     }

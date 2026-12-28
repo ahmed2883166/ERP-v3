@@ -374,6 +374,10 @@ class PrescriptionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     lines = NestedPrescriptionLineSerializer(many=True, required=False)
     visit_number = serializers.CharField(source="visit.number", read_only=True)
 
+    # قيد صرف الروشتة (prescription_dispense) بمصدره — يُقرأ من annotation.
+    journal_entry = serializers.SerializerMethodField()
+    journal_number = serializers.SerializerMethodField()
+
     class Meta:
         model = Prescription
         fields = [
@@ -382,6 +386,8 @@ class PrescriptionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "visit",
             "visit_number",
             "status",
+            "journal_entry",
+            "journal_number",
             "notes",
             "lines",
             "created_at",
@@ -478,6 +484,12 @@ class PrescriptionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
                 if line_id not in seen:
                     line.delete()
         return locked
+
+    def get_journal_entry(self, obj):
+        return getattr(obj, "dispense_journal_id", None)
+
+    def get_journal_number(self, obj):
+        return getattr(obj, "dispense_journal_number", None)
 
 
 class LabOrderSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -917,9 +929,24 @@ class MedicalPackageSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
 
 
 class PatientPackageConsumptionSerializer(serializers.ModelSerializer):
+    # قيد استهلاك الباقة (إيراد مؤجل → إيراد) — بلا رقم القيد الشاشة كانت
+    # بتعرض السطر بلا مرجع محاسبي.
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+
     class Meta:
         model = PatientPackageConsumption
-        fields = ["id", "sequence", "visit", "invoice", "consumption_date", "amount", "reversed", "notes"]
+        fields = [
+            "id",
+            "sequence",
+            "visit",
+            "invoice",
+            "consumption_date",
+            "amount",
+            "reversed",
+            "journal_entry",
+            "journal_number",
+            "notes",
+        ]
         read_only_fields = fields
 
 
@@ -932,6 +959,11 @@ class PatientPackageSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
     remaining_value = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     consumed_value = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
     consumptions = PatientPackageConsumptionSerializer(many=True, read_only=True)
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+    # قيد انتهاء/تسوية الباقة بمصدره (patient_package_expiry) — يُقرأ من
+    # annotation فى الـqueryset، فمافيش استعلام لكل باقة.
+    expiry_journal_entry = serializers.SerializerMethodField()
+    expiry_journal_number = serializers.SerializerMethodField()
 
     class Meta:
         model = PatientPackage
@@ -955,6 +987,9 @@ class PatientPackageSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "treasury_account",
             "ledger_account",
             "journal_entry",
+            "journal_number",
+            "expiry_journal_entry",
+            "expiry_journal_number",
             "status",
             "notes",
             "consumptions",
@@ -973,6 +1008,12 @@ class PatientPackageSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "created_at",
         ]
 
+    def get_expiry_journal_entry(self, obj):
+        return getattr(obj, "expiry_journal_id", None)
+
+    def get_expiry_journal_number(self, obj):
+        return getattr(obj, "expiry_journal_number", None)
+
 
 class PatientPackageSellSerializer(serializers.Serializer):
     """حمولة بيع باقة — الأرقام تُشتق من تعريف الباقة لا من العميل."""
@@ -990,6 +1031,11 @@ class PatientPackageSellSerializer(serializers.Serializer):
 
 class PatientAdvanceAllocationSerializer(serializers.ModelSerializer):
     invoice_number = serializers.CharField(source="invoice.number", read_only=True)
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+    # فرق العملة المحقق يُرحّل في قيد مستقل (patient_advance_allocation_fx)
+    # مصدره نفس التخصيص — يُقرأ من annotation، فمافيش استعلام لكل سطر.
+    fx_journal_entry = serializers.SerializerMethodField()
+    fx_journal_number = serializers.SerializerMethodField()
 
     class Meta:
         model = PatientAdvanceAllocation
@@ -1002,10 +1048,19 @@ class PatientAdvanceAllocationSerializer(serializers.ModelSerializer):
             "allocation_date",
             "origin",
             "journal_entry",
+            "journal_number",
+            "fx_journal_entry",
+            "fx_journal_number",
             "reversed",
             "notes",
         ]
         read_only_fields = fields
+
+    def get_fx_journal_entry(self, obj):
+        return getattr(obj, "fx_journal_id", None)
+
+    def get_fx_journal_number(self, obj):
+        return getattr(obj, "fx_journal_number", None)
 
 
 class PatientAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

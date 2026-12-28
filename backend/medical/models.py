@@ -1111,6 +1111,12 @@ class PatientPackage(NumberedDocumentMixin, models.Model):
 
     @property
     def consumed_value(self) -> Decimal:
+        # القيمة المستهلكة تُقرأ من الكاش حين تكون الاستهلاكات
+        # prefetched، وإلا فكل صف في قائمة الباقات بيعمل استعلام لوحده
+        # (الشاشة على ٢٠٠ باقة كانت هتولّد ٢٠٠ استعلام).
+        cached = getattr(self, "_prefetched_objects_cache", {}).get("consumptions")
+        if cached is not None:
+            return sum((row.amount for row in cached if not row.reversed), Decimal("0"))
         return sum(
             (row.amount for row in self.consumptions.filter(reversed=False)),
             Decimal("0"),

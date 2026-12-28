@@ -20,6 +20,8 @@ import WarehouseTransfersPage from "../src/pages/warehouses/Transfers";
 import { VatReturnPage } from "../src/pages/tax";
 import { BillingsPage } from "../src/pages/contracting";
 import { InvoicesPage as MedicalInvoicesPage } from "../src/pages/medical";
+import PatientPackagesPage from "../src/pages/medical/PatientPackages";
+import PatientAdvancesPage from "../src/pages/medical/PatientAdvances";
 import { TradeShipmentsPage } from "../src/pages/foreigntrade";
 import PartnersPage from "../src/pages/Partners";
 import DeliveryNotesPage from "../src/pages/DeliveryNotes";
@@ -576,6 +578,203 @@ const MEDICAL_INVOICES = [
     journal_entry: null,
     status: "DRAFT",
     lines: [],
+  },
+];
+
+const JOURNAL_9101 = {
+  id: 9101,
+  number: "JV-9101",
+  entry_date: "2026-12-28",
+  status: "POSTED",
+  description: "بيع باقة 10 زيارات — هالة مصطفى",
+  source_type: "patient_package",
+  source_id: "31",
+  source_label: "بيع باقة",
+  source_document_type: "",
+  source_number: "PKG-2026-0031",
+  partner_name: "هالة مصطفى",
+  lines: [
+    { account_code: "1000", account_name: "الصندوق", debit: "1000.00", credit: "0", description: "تحصيل قيمة الباقة" },
+    { account_code: "2145", account_name: "إيرادات مقدمة — باقات مرضى", debit: "0", credit: "1000.00", description: "التزام خدمة لم تُقدَّم" },
+  ],
+  total_debit: "1000.00",
+  total_credit: "1000.00",
+};
+
+const JOURNAL_9102 = {
+  id: 9102,
+  number: "JV-9102",
+  entry_date: "2026-12-28",
+  status: "POSTED",
+  description: "اعتراف بمتبقي باقة منتهية PKG-2026-0032 — كريم سمير",
+  source_type: "patient_package_expiry",
+  source_id: "32",
+  source_label: "انتهاء باقة",
+  source_document_type: "",
+  source_number: "PKG-2026-0032",
+  partner_name: "كريم سمير",
+  lines: [
+    { account_code: "2145", account_name: "إيرادات مقدمة — باقات مرضى", debit: "400.00", credit: "0", description: "إطفاء الالتزام" },
+    { account_code: "4310", account_name: "إيرادات خدمات طبية", debit: "0", credit: "400.00", description: "اعتراف بالإيراد" },
+  ],
+  total_debit: "400.00",
+  total_credit: "400.00",
+};
+
+const JOURNAL_9103 = {
+  id: 9103,
+  number: "JV-9103",
+  entry_date: "2026-12-28",
+  status: "POSTED",
+  description: "تخصيص سلفة ADV-2026-0011 على فاتورة زيارة MI-2026-0071",
+  source_type: "patient_advance_allocation",
+  source_id: "18",
+  source_label: "تخصيص سلفة مريض",
+  source_document_type: "",
+  source_number: "ADV-2026-0011",
+  partner_name: "هالة مصطفى",
+  lines: [
+    { account_code: "2145", account_name: "إيرادات مقدمة — باقات مرضى", debit: "300.00", credit: "0", description: "إطفاء سلفة المريض" },
+    { account_code: "1100", account_name: "العملاء — ذمم مدينة", debit: "0", credit: "300.00", description: "سداد ذمة الفاتورة" },
+  ],
+  total_debit: "300.00",
+  total_credit: "300.00",
+};
+
+const JOURNAL_9104 = {
+  id: 9104,
+  number: "JV-9104",
+  entry_date: "2026-09-01",
+  status: "POSTED",
+  description: "بيع باقة 10 زيارات — كريم سمير",
+  source_type: "patient_package",
+  source_id: "32",
+  source_label: "بيع باقة",
+  source_document_type: "",
+  source_number: "PKG-2026-0032",
+  partner_name: "كريم سمير",
+  lines: [
+    { account_code: "1000", account_name: "الصندوق", debit: "1000.00", credit: "0", description: "تحصيل قيمة الباقة" },
+    { account_code: "2145", account_name: "إيرادات مقدمة — باقات مرضى", debit: "0", credit: "1000.00", description: "التزام خدمة لم تُقدَّم" },
+  ],
+  total_debit: "1000.00",
+  total_credit: "1000.00",
+};
+
+const JOURNAL_9105 = {
+  id: 9105,
+  number: "JV-9105",
+  entry_date: "2026-12-28",
+  status: "POSTED",
+  description: "فرق عملة محقق — تخصيص سلفة ADV-2026-0011 على فاتورة MI-2026-0071",
+  source_type: "patient_advance_allocation_fx",
+  source_id: "41",
+  source_label: "فرق عملة تخصيص سلفة",
+  source_document_type: "",
+  source_number: "ADV-2026-0011",
+  partner_name: "هالة مصطفى",
+  lines: [
+    { account_code: "1100", account_name: "العملاء — ذمم مدينة", debit: "25.00", credit: "0", description: "زيادة الذمة بفرق الصرف" },
+    { account_code: "4710", account_name: "أرباح فروق عملة", debit: "0", credit: "25.00", description: "فرق محقق" },
+  ],
+  total_debit: "25.00",
+  total_credit: "25.00",
+};
+
+const PATIENT_PACKAGES = [
+  {
+    id: 31,
+    company: 1,
+    branch: 1,
+    patient: 7,
+    patient_name: "هالة مصطفى",
+    package: 3,
+    package_name: "باقة 10 زيارات",
+    number: "PKG-2026-0031",
+    purchase_date: "2026-12-20",
+    price: "1000.00",
+    visits_included: 10,
+    visits_used: 2,
+    remaining_visits: 8,
+    remaining_value: "800.00",
+    consumed_value: "200.00",
+    expires_on: "2027-03-20",
+    treasury_account: 3,
+    status: "ACTIVE",
+    journal_entry: 9101,
+    journal_number: "JV-9101",
+    expiry_journal_entry: null,
+    expiry_journal_number: null,
+    notes: "",
+    consumptions: [],
+  },
+  {
+    id: 32,
+    company: 1,
+    branch: 1,
+    patient: 8,
+    patient_name: "كريم سمير",
+    package: 3,
+    package_name: "باقة 10 زيارات",
+    number: "PKG-2026-0032",
+    purchase_date: "2026-09-01",
+    price: "1000.00",
+    visits_included: 10,
+    visits_used: 6,
+    remaining_visits: 4,
+    remaining_value: "400.00",
+    consumed_value: "600.00",
+    expires_on: "2026-12-01",
+    treasury_account: 3,
+    status: "EXPIRED",
+    journal_entry: 9104,
+    journal_number: "JV-9104",
+    expiry_journal_entry: 9102,
+    expiry_journal_number: "JV-9102",
+    notes: "",
+    consumptions: [],
+  },
+];
+
+const MEDICAL_PACKAGES = [
+  { id: 3, company: 1, name: "باقة 10 زيارات", visits_included: 10, price: "1000.00", validity_days: 90, is_active: true },
+];
+
+const PATIENT_ADVANCES = [
+  {
+    id: 18,
+    company: 1,
+    branch: 1,
+    branch_name: "الفرع الرئيسي",
+    patient: 7,
+    patient_name: "هالة مصطفى",
+    treasury_account: 3,
+    treasury_account_name: "الصندوق",
+    number: "ADV-2026-0011",
+    advance_date: "2026-12-26",
+    amount: "500.00",
+    allocated_amount: "300.00",
+    refunded_amount: "0.00",
+    remaining_amount: "200.00",
+    status: "PARTIALLY_ALLOCATED",
+    notes: "",
+    allocations: [
+      {
+        id: 41,
+        advance: 18,
+        invoice: 501,
+        invoice_number: "MI-2026-0071",
+        amount: "300.00",
+        allocation_date: "2026-12-28",
+        origin: "AUTO",
+        journal_entry: 9103,
+        journal_number: "JV-9103",
+        fx_journal_entry: 9105,
+        fx_journal_number: "JV-9105",
+        reversed: false,
+        notes: "",
+      },
+    ],
   },
 ];
 
@@ -1396,6 +1595,14 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes("/partners/suppliers/")) return json([]);
   if (url.includes("/contracting/billings/")) return json(BILLINGS);
   if (url.includes("/contracting/invoice-adjustment-items/")) return json([]);
+  if (url.includes("/medical/patient-packages/")) return json(PATIENT_PACKAGES);
+  if (url.includes("/medical/patient-advances/")) return json(PATIENT_ADVANCES);
+  if (url.includes("/medical/packages/")) return json(MEDICAL_PACKAGES);
+  if (url.includes("/accounting/journals/9101/")) return json(JOURNAL_9101);
+  if (url.includes("/accounting/journals/9102/")) return json(JOURNAL_9102);
+  if (url.includes("/accounting/journals/9103/")) return json(JOURNAL_9103);
+  if (url.includes("/accounting/journals/9104/")) return json(JOURNAL_9104);
+  if (url.includes("/accounting/journals/9105/")) return json(JOURNAL_9105);
   if (url.includes("/medical/visit-invoices/")) return json(MEDICAL_INVOICES);
   if (url.includes("/foreigntrade/shipments/")) return json(TRADE_SHIPMENTS);
   if (url.includes("/treasury/")) return json([]);
@@ -1418,6 +1625,8 @@ const PATHS: Record<string, string> = {
   vat: "/tax/vat-return",
   billing: "/contracting/billings",
   medical: "/medical/invoices",
+  patientpackages: "/medical/patient-packages",
+  patientadvances: "/medical/patient-advances",
   shipment: "/foreigntrade/shipments",
   partners: "/partners",
   delivery: "/retail/delivery-notes",
@@ -1456,6 +1665,8 @@ createRoot(document.getElementById("root")!).render(
                   <Route path="/tax/vat-return" element={<VatReturnPage />} />
                   <Route path="/contracting/billings" element={<BillingsPage />} />
                   <Route path="/medical/invoices" element={<MedicalInvoicesPage />} />
+                  <Route path="/medical/patient-packages" element={<PatientPackagesPage />} />
+                  <Route path="/medical/patient-advances" element={<PatientAdvancesPage />} />
                   <Route path="/foreigntrade/shipments" element={<TradeShipmentsPage />} />
                   <Route path="/partners" element={<PartnersPage />} />
                   <Route path="/retail/delivery-notes" element={<DeliveryNotesPage />} />

@@ -3,11 +3,16 @@ import { fmtMoney, medicalApi, type MedicalPackage, type PatientPackage } from "
 import { usePermissions } from "../../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { fmtDateDMY } from "../../dates";
 import { PACKAGE_STATUS_AR, StatusPill, useMedicalLookups, today } from "./shared";
 
 /** باقات المرضى: البيع والرصيد المتبقي لكل مريض وعكس البيع. */
 export default function PatientPackagesPage() {
+  // القيد المفتوح: معرّفه وعنوانه — الباقة لها قيد بيع وقيد تسوية، والتمييز
+  // مطلوب وإلا فتح المستخدم قيدًا وهو يظن أنه الآخر.
+  const [journalFor, setJournalFor] = useState<{ id: number; title: string } | null>(null);
+
   const { hasPerm } = usePermissions();
   const canSell = hasPerm("medical:create");
   const canReverse = hasPerm("medical:reverse");
@@ -177,7 +182,31 @@ export default function PatientPackagesPage() {
               key: "status",
               header: "الحالة",
               width: "8rem",
-              render: (row) => <StatusPill status={row.status} labels={PACKAGE_STATUS_AR} />,
+              render: (row) => (
+                <>
+                  <StatusPill status={row.status} labels={PACKAGE_STATUS_AR} />
+                  {row.journal_entry ? (
+                    <div>
+                      <JournalInlineLink
+                        number={row.journal_number}
+                        onClick={() =>
+                          setJournalFor({ id: Number(row.journal_entry), title: "قيد بيع الباقة" })
+                        }
+                      />
+                    </div>
+                  ) : null}
+                  {row.expiry_journal_entry ? (
+                    <div>
+                      <JournalInlineLink
+                        number={row.expiry_journal_number}
+                        onClick={() =>
+                          setJournalFor({ id: Number(row.expiry_journal_entry), title: "قيد تسوية الباقة" })
+                        }
+                      />
+                    </div>
+                  ) : null}
+                </>
+              ),
             },
             {
               key: "actions",
@@ -192,7 +221,10 @@ export default function PatientPackagesPage() {
             },
           ]}
         />
-      </Card>
+        {journalFor && (
+        <JournalEntryCard entryId={journalFor.id} title={journalFor.title} onClose={() => setJournalFor(null)} />
+      )}
+    </Card>
     </div>
   );
 }

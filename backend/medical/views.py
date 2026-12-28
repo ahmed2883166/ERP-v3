@@ -7,7 +7,9 @@ import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Count, Q
+from accounting.models import JournalEntry
+from django.db.models import CharField, Count, OuterRef, Prefetch, Q, Subquery
+from django.db.models.functions import Cast
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
@@ -392,7 +394,20 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
 
 class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     branch_field = "visit__branch"
-    queryset = Prescription.objects.select_related("visit").prefetch_related("lines")
+    # قيد الصرف بمصدره (prescription_dispense) — Subquery واحد للقائمة.
+    _DISPENSE_ENTRY = JournalEntry.objects.filter(
+        source_type="prescription_dispense",
+        source_id=Cast(OuterRef("pk"), output_field=CharField()),
+    ).order_by("-id")
+
+    queryset = (
+        Prescription.objects.select_related("visit")
+        .prefetch_related("lines")
+        .annotate(
+            dispense_journal_id=Subquery(_DISPENSE_ENTRY.values("id")[:1]),
+            dispense_journal_number=Subquery(_DISPENSE_ENTRY.values("number")[:1]),
+        )
+    )
     serializer_class = PrescriptionSerializer
     filter_backends = [SearchFilter]
     search_fields = ["visit__patient__name", "visit__number"]
@@ -963,7 +978,20 @@ class MedicalPackageViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """الباقات المشتراة: البيع والرصيد المتبقي للمريض وعكس البيع."""
 
-    queryset = PatientPackage.objects.select_related("patient", "package", "branch").prefetch_related("consumptions")
+    # قيد انتهاء/تسوية الباقة بمصدره — Subquery واحد للقائمة كلها.
+    _EXPIRY_ENTRY = JournalEntry.objects.filter(
+        source_type="patient_package_expiry",
+        source_id=Cast(OuterRef("pk"), output_field=CharField()),
+    ).order_by("-id")
+
+    queryset = (
+        PatientPackage.objects.select_related("patient", "package", "branch", "journal_entry")
+        .prefetch_related("consumptions__journal_entry")
+        .annotate(
+            expiry_journal_id=Subquery(_EXPIRY_ENTRY.values("id")[:1]),
+            expiry_journal_number=Subquery(_EXPIRY_ENTRY.values("number")[:1]),
+        )
+    )
     serializer_class = PatientPackageSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "patient__name", "patient__phone", "package__name"]
@@ -1046,8 +1074,21 @@ class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
 class PatientAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """سلف المرضى — نفس نمط سلف العملاء في retail: إنشاء وتخصيص ورد وعكس."""
 
+    # قيد فرق العملة المحقق بمصدره (patient_advance_allocation_fx) — Subquery
+    # واحد للتخصيصات كلها، فمافيش استعلام لكل سطر.
+    _FX_ENTRY = JournalEntry.objects.filter(
+        source_type="patient_advance_allocation_fx",
+        source_id=Cast(OuterRef("pk"), output_field=CharField()),
+    ).order_by("-id")
+
     queryset = PatientAdvance.objects.select_related("patient", "branch", "treasury_account").prefetch_related(
-        "allocations"
+        Prefetch(
+            "allocations",
+            queryset=PatientAdvanceAllocation.objects.annotate(
+                fx_journal_id=Subquery(_FX_ENTRY.values("id")[:1]),
+                fx_journal_number=Subquery(_FX_ENTRY.values("number")[:1]),
+            ).select_related("journal_entry"),
+        )
     )
     serializer_class = PatientAdvanceSerializer
     filter_backends = [SearchFilter]

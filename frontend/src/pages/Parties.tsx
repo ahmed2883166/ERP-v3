@@ -177,7 +177,13 @@ function ClientTab({ companyId, search }: { companyId: number; search: string })
             { label: "الرصيد الافتتاحي", value: fmtMoney(selected.opening_balance ?? 0) },
           ]}
           links={[
-            { to: "/reports/statement?party=partner", label: "كشف الحساب" },
+            // الرابط كان بيفتح الكشف فاضي (بلا الطرف) فيعيد المستخدم
+            // الاختيار من الأول. الكشف يقرأ ?partner=&partner_type= ويبدأ
+            // على نفس الطرف فورًا (PartnerStatement.tsx:108-116).
+            {
+              to: `/reports/statement?party=partner&partner=${selected.id}&partner_type=customer`,
+              label: "كشف حساب العميل",
+            },
             { to: "/partners", label: "شاشة العملاء والموردين" },
           ]}
         />
@@ -251,7 +257,13 @@ function SupplierTab({ companyId, search }: { companyId: number; search: string 
             { label: "الرصيد الافتتاحي", value: fmtMoney(selected.opening_balance ?? 0) },
           ]}
           links={[
-            { to: "/reports/statement?party=partner", label: "كشف الحساب" },
+            // الرابط كان بيفتح الكشف فاضي (بلا الطرف) فيعيد المستخدم
+            // الاختيار من الأول. الكشف يقرأ ?partner=&partner_type= ويبدأ
+            // على نفس الطرف فورًا (PartnerStatement.tsx:108-116).
+            {
+              to: `/reports/statement?party=partner&partner=${selected.id}&partner_type=supplier`,
+              label: "كشف حساب المورّد",
+            },
             { to: "/partners", label: "شاشة العملاء والموردين" },
           ]}
         />
@@ -325,7 +337,11 @@ function SubcontractorTab({ companyId, search }: { companyId: number; search: st
             { label: "المحتجز والمستخلصات", value: "في عقود المقاولة تحت اسمه" },
           ]}
           links={[
-            { to: "/reports/statement?party=subcontractor", label: "كشف الحساب" },
+            // الكشف يقرأ ?subcontractor= ويفتح على نفس المقاول.
+            {
+              to: `/reports/statement?party=subcontractor&subcontractor=${selected.id}`,
+              label: "كشف حساب المقاول",
+            },
             { to: "/contracting/subcontractors", label: "شاشة مقاولي الباطن" },
           ]}
         />
@@ -400,7 +416,11 @@ function PatientTab({ companyId, search }: { companyId: number; search: string }
             { label: "جهة الاتصال للطوارئ", value: `${selected.emergency_contact_name ?? "—"} · ${selected.emergency_contact_phone ?? "—"}` },
           ]}
           links={[
-            { to: "/reports/statement?party=patient", label: "كشف الحساب" },
+            // الكشف يقرأ ?patient= ويفتح على نفس المريض.
+            {
+              to: `/reports/statement?party=patient&patient=${selected.id}`,
+              label: "كشف حساب المريض",
+            },
             { to: "/medical/patients", label: "شاشة المرضى" },
           ]}
         />

@@ -78,6 +78,8 @@ interface DraftLine {
   serial_numbers: string;
   /** السعر عدّله المستخدم بيده — لا يُعاد حلّه من الكتالوج عند تغيير العميل. */
   price_manual?: boolean;
+  /** سعر قائمة الأسعار المحلول لهذا السطر — أساس فرق السعر اليدوي (LM-001). */
+  list_price?: number;
 }
 
 const PAYMENT_METHODS = [
@@ -673,6 +675,8 @@ export default function InvoicesPage() {
   const pricingPatch = (pricing: ResolvedLinePricing | null, fallbackPrice: number) => ({
     price: pricing?.price ?? fallbackPrice,
     discount_amount: pricing?.discount_amount ?? 0,
+    // سعر القائمة يُحفظ مع السعر: فرق التعديل اليدوي يحتاج سببًا إلزاميًا.
+    list_price: pricing?.price ?? fallbackPrice,
   });
 
   const catalogPrice = (productId: string): number => {
@@ -798,6 +802,29 @@ export default function InvoicesPage() {
       setFormError("نسبة الخصم بين 0 و100.");
       return;
     }
+    // فرق السعر اليدوي عن قائمة الأسعار: سبب إلزامي يُسجَّل في التدقيق
+    // (نفس قاعدة نقطة البيع). السبب هنا للتجربة، والخادم هو من يتحقق منه.
+    const askManualReason = (gap: number): string | null => {
+      const typed = window.prompt(
+        `فرق السعر عن قائمة الأسعار ${fmtMoney(gap)} — اكتب سبب التخفيض (إلزامي، ٥ أحرف على الأقل):`,
+        "",
+      );
+      return typed && typed.trim() ? typed.trim() : null;
+    };
+    const manualGap = validLines.reduce((sum, l) => {
+      const list = l.list_price;
+      if (list == null || !Number.isFinite(list) || list <= l.price) return sum;
+      return sum + (list - l.price) * l.quantity;
+    }, 0);
+    let manualReason = "";
+    if (manualGap > 0) {
+      const typed = askManualReason(manualGap);
+      if (typed == null) {
+        setFormError("فرق السعر عن قائمة الأسعار يحتاج سببًا مكتوبًا يُسجَّل في سجل التدقيق.");
+        return;
+      }
+      manualReason = typed;
+    }
     setFormError(null);
     setSaving(true);
     try {
@@ -841,9 +868,27 @@ export default function InvoicesPage() {
       };
       // التعديل يمرّ بنفس الفحص والحقول: PUT على المسودة القائمة، والإنشاء
       // كما كان. الخادم نفسه يرفض تعديل غير المسودة.
-      const created = editing
-        ? await apiPut<Invoice>(`/retail/invoices/${editId}/`, payload)
-        : await apiPost<Invoice>("/retail/invoices/", { company: companyId, ...payload });
+      const sendInvoice = async (reason: string) => {
+        const body = { ...payload, ...(reason ? { manual_price_discount_reason: reason } : {}) };
+        return editing
+          ? await apiPut<Invoice>(`/retail/invoices/${editId}/`, body)
+          : await apiPost<Invoice>("/retail/invoices/", { company: companyId, ...body });
+      };
+      let created: Invoice;
+      try {
+        created = await sendInvoice(manualReason);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "";
+        // الخادم حسب فرقًا لم تعرفه الشاشة (تعديل مسودة قائمة مثلًا):
+        // نسأل مرة واحدة ونعيد الإرسال بالسبب.
+        if (!manualReason && message.includes("قائمة الأسعار")) {
+          const typed = askManualReason(0);
+          if (typed == null) throw err;
+          created = await sendInvoice(typed);
+        } else {
+          throw err;
+        }
+      }
       // F9 = حفظ وترحيل: المسودة محفوظة أولًا، ثم الترحيل. فشل الترحيل
       // (حد ائتمان/مخزون) لا يضيّع الفاتورة: تبقى مسودة والرسالة تشرح.
       if (postAfterSave.current) {
@@ -1653,6 +1698,9 @@ export default function InvoicesPage() {
                                 unit: nextUnit,
                                 price: unitPrice != null ? unitPrice : l.price,
                                 price_manual: false,
+                                // سعر الوحدة البديلة ليس سعر قائمة الأساس:
+                                // لا فرق يدوي يُحسب عليها (الخادم يتجاهلها كذلك).
+                                list_price: undefined,
                               });
                             }}
                           >

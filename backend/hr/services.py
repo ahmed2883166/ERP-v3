@@ -2714,9 +2714,12 @@ def post_payroll_cycle(cycle_id, actor=None):
     return {"cycle_id": cycle.pk, "status": cycle.status, "postings": posted, "warnings": warnings}
 
 
-@transaction.atomic
 def payroll_cycle_due(cycle):
-    """صافي الدورة الموجب: ما يجب صرفه من الخزينة (السالب مديونية لا يُصرف)."""
+    """صافي الدورة الموجب: ما يجب صرفه من الخزينة (السالب مديونية لا يُصرف).
+
+    قراءة بحتة (جمع net_pay) — بلا `transaction.atomic` وبلا حدث تدقيق: وسمها
+    ذرّية كان يجعل حارس التدقيق يعدّها دالة تعديل بلا أثر.
+    """
     return money(sum((max(row.net_pay, Decimal("0")) for row in cycle.results.all()), Decimal("0")))
 
 

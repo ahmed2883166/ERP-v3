@@ -6,6 +6,7 @@
 import { useMemo, useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Button } from "../../components/Button";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { EmptyState } from "../../components/EmptyState";
@@ -53,9 +54,10 @@ export function SalaryIncreasesReportPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [year, setYear] = useState(String(thisYear));
-  const [branch, setBranch] = useState("");
+  // الفرع يبدأ من الفرع النشط/فرع المستخدم — لا يبدأ فارغًا (حارس الفرع).
+  const [branch, setBranch, defaultBranch] = useDefaultBranch();
   const [contractType, setContractType] = useState("");
-  const [applied, setApplied] = useState({ year: String(thisYear), branch: "", contractType: "" });
+  const [applied, setApplied] = useState({ year: String(thisYear), branch: defaultBranch, contractType: "" });
   const [showPrint, setShowPrint] = useState(false);
 
   const branches = useLoad<Branch[]>(

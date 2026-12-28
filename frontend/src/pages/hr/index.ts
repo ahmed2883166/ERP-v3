@@ -7,6 +7,7 @@ export { default as LeavePage } from "./Leave";
 export { default as LoansPage } from "./Loans";
 export { default as PayrollPage } from "./Payroll";
 export { default as PayrollComponentsPage } from "./PayrollComponents";
+export { default as PayrollSettingsPage } from "./PayrollSettings";
 export { default as PayrollComponentFormPage } from "./PayrollComponentForm";
 export { default as PayslipsPage } from "./Payslips";
 export { default as RulesPage } from "./Rules";

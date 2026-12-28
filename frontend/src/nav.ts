@@ -126,6 +126,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/payroll-components/assign",
   "/hr/insurance",
   "/hr/tax-settings",
+  "/hr/payroll-settings",
   "/hr/payslips",
   "/hr/rules",
   "/hr/settlements",
@@ -392,6 +393,11 @@ export const FINANCIAL_STATEMENT_PATHS = [
   "/reports/equity-statement",
 ];
 
+/** مسارات شاشات إعداد (لا شاشات تشغيلية): مكانها قسم «الإعدادات» في القائمة،
+ *  لا مع شاشات الموارد البشرية. قرار أحمد ٢٨/١٢: «إعدادات المرتبات» بند واحد
+ *  جواه تابات البنود والتأمينات والشرائح والقواعد. */
+const SETTINGS_PATHS = ["/hr/payroll-settings"];
+
 export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
   // البندان دول قبل مجموعات الموديولات: كل تقرير يتطابق مع أول مجموعة
   // تقبله، فلو جاءوا بعد المبيعات/المخزون كانت تابات تقارير الموديولات
@@ -561,9 +567,10 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
     label: "الموارد البشرية",
     icon: "users",
     // تقريرا التأمينات وضريبة المرتبات يتبعان الموارد البشرية: بياناتهما
-    // من المرتبات نفسها، لا من ضريبة المبيعات.
+    // من المرتبات نفسها، لا من ضريبة المبيعات. أما «إعدادات المرتبات» فمكانها
+    // قسم «الإعدادات» (قرار أحمد ٢٨/١٢).
     test: (m) =>
-      m.module === "hr" ||
+      (m.module === "hr" && !SETTINGS_PATHS.includes(m.path)) ||
       ["/reports/social-insurance", "/reports/payroll-tax", "/reports/employee-earnings"].includes(m.path),
     children: [
       {
@@ -615,16 +622,13 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
         ],
       },
       {
-        // «القواعد»: كل ما يُبنى عليه حساب المرتب — قواعد المرتبات والضرائب،
-        // وتعريف البنود وتطبيق بند، والسلف، وسياسة الإجازات، والعلاوات،
-        // والجزاءات.
+        // «القواعد»: السلف وسياسة الإجازات والعلاوات والجزاءات. أما قواعد
+        // المرتبات وتعريف البنود وتطبيق بند فبقوا تابات في «إعدادات المرتبات»
+        // (بند واحد في قسم الإعدادات، قرار أحمد ٢٨/١٢).
         key: "hr-rules",
         label: "القواعد",
         test: (m) =>
           [
-            "/hr/rules",
-            "/hr/payroll-components",
-            "/hr/payroll-components/assign",
             "/hr/loans",
             "/hr/leave-policy",
             // «العلاوات» = شاشة زيادات الرواتب.
@@ -634,14 +638,12 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
       },
       {
         // التسويات والتقريران الماليان للمرتبات: هنا لا في «المرتبات» ولا في
-        // قسم الضرائب.
+        // قسم الضرائب. تعريفات التأمين والضريبة نفسها بقت تابات في «إعدادات
+        // المرتبات» (٢٨/١٢)، فما بقتش بنودًا هنا.
         key: "hr-insurance-tax",
         label: "التأمينات والضرائب",
         test: (m) =>
           [
-            // تعريفات التأمين والضريبة هنا لا في «القواعد»: كانا مكررين.
-            "/hr/insurance",
-            "/hr/tax-settings",
             "/hr/insurance-settlements",
             "/hr/settlements",
             "/reports/social-insurance",
@@ -662,7 +664,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
         // اليوم: التوظيف ومهمات العمل (بنود منفردة، لا تستاهل مجموعة).
         label: "أخرى",
         test: (m) =>
-          m.module === "hr" ||
+          (m.module === "hr" && !SETTINGS_PATHS.includes(m.path)) ||
           ["/reports/social-insurance", "/reports/payroll-tax", "/reports/employee-earnings"].includes(m.path),
       },
     ],
@@ -721,7 +723,9 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
           m.module === "modules" ||
           m.module === "permissions" ||
           m.module === "core" ||
-          m.module === "notifications",
+          m.module === "notifications" ||
+          // إعدادات المرتبات إعداد شركة، لا شاشة تشغيلية.
+          SETTINGS_PATHS.includes(m.path),
       },
     ],
   },
@@ -915,7 +919,9 @@ export function moduleForPath(path: string, menus: MenuItem[]): string | null {
 // شاشات بيانات المرتبات: الخادم يشترط لها hr:view_payroll لا hr:view
 // (hr/views.py: HR_PAYROLL_READ). القائمة والحارس المركزي يستخدمان نفس
 // القاعدة، فلا يظهر بند يرد 403 ولا يُحجب مسار عن صاحبه (بند ١٠١).
-const VIEW_PAYROLL_PATHS = ["/hr/payroll", "/hr/payslips", "/hr/rules"];
+// شاشات المرتبات تحتاج hr:view_payroll — و«إعدادات المرتبات» معاهم: بنود
+// وشرائح وتأمينات المرتب مش حاجة لأي حد شايف موديول الموارد البشرية (٢٨/١٢).
+const VIEW_PAYROLL_PATHS = ["/hr/payroll", "/hr/payslips", "/hr/rules", "/hr/payroll-settings"];
 
 export function pathNeedsViewPayroll(path: string): boolean {
   const clean = path.replace(/\/+$/, "") || "/";

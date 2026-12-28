@@ -27,7 +27,7 @@ import {
 import { InvoiceTabPanel, InvoiceTabs, type InvoiceTabKey } from "../components/InvoiceTabs";
 import { JournalEntryCard } from "../components/JournalEntryCard";
 import { PAYMENT_METHOD_AR, labelOf } from "../labels";
-import { DataTable, DocumentStatusBadge, ErrorBox, PaymentStatusBadge, useLoad } from "../components/ui";
+import { DataTable, DocumentStatusBadge, ErrorBox, PaymentStatusBadge, StatusBadge, useLoad } from "../components/ui";
 import { fmtDateDMY } from "../dates";
 
 /** المصدر كما يقرأه المحاسب: «شيك صادر رقم …» أو «دفعة مورّد رقم …». */
@@ -188,6 +188,21 @@ export default function PurchaseInvoiceDetailPage() {
           <span className="doc-hero-actions">
             <DocumentStatusBadge status={doc.status} />
             {doc.status !== "REVERSED" && <PaymentStatusBadge status={doc.payment_status} />}
+            {/* شيك صادر مربوط بالفاتورة ولم يُحصَّل: الحالة «مستحق» صح
+                محاسبيًا (الشيك الصادر يسدد عند التحصيل فقط)، والوسم يقول
+                إن عليها شيكًا وبكم — من نفس خريطة السداد في الخادم. */}
+            {Number(doc.pending_cheque_amount ?? 0) > 0 && (
+              <StatusBadge tone="amber">
+                شيك صادر بانتظار التحصيل —{" "}
+                {(doc.pending_cheques ?? [])
+                  .map(
+                    (cheque) =>
+                      `شيك ${cheque.number}${cheque.due_date ? ` (استحقاق ${fmtDateDMY(cheque.due_date)})` : ""}`,
+                  )
+                  .join(" · ")}{" "}
+                — {fmtMoney(Number(doc.pending_cheque_amount))}
+              </StatusBadge>
+            )}
           </span>
         ) : undefined
       }

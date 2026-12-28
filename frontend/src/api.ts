@@ -2163,6 +2163,9 @@ export interface PurchaseInvoice {
   wht_amount?: string | number;
   wht_amount_fc?: string | number;
   journal_number?: string | null;
+  /** شيك صادر مربوط بالفاتورة ولم يُحصَّل بعد — للعرض فقط. */
+  pending_cheque_amount?: string | number;
+  pending_cheques?: { number: string; due_date: string | null; amount: string | number }[];
   price_list?: number | null;
   notes?: string;
   lines: PurchaseInvoiceLine[];

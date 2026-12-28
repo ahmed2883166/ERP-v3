@@ -154,6 +154,9 @@ const SalaryIncreasesReportPage = lazy(() => import("./pages/reports").then((m) 
 const EmployeeEarningsPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.EmployeeEarningsPage })),
 );
+const DoctorRevenuePage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.DoctorRevenuePage })),
+);
 const RatiosPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.RatiosPage })));
 const SalesTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SalesTaxPage })));
 const SocialInsurancePage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SocialInsurancePage })));
@@ -1297,6 +1300,7 @@ export default function App() {
                   <Route path="/reports/period-comparison" element={<PeriodComparisonPage />} />
                   <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
                   <Route path="/reports/salary-increases" element={<SalaryIncreasesReportPage />} />
+                  <Route path="/reports/doctor-revenue" element={<DoctorRevenuePage />} />
                   <Route path="/reports/employee-earnings" element={<EmployeeEarningsPage />} />
                   <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
                   <Route path="/reports/sales-tax" element={<SalesTaxPage />} />

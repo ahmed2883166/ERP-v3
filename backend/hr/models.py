@@ -270,6 +270,10 @@ class Employee(CompanyScopedModel):
     is_doctor = models.BooleanField("طبيب", default=False)
     medical_specialty = models.CharField("التخصص الطبي", max_length=120, blank=True)
     consultation_fee = models.DecimalField("قيمة الكشف الافتراضية", max_digits=18, decimal_places=2, default=0)
+    # حصة الطبيب في إيراد الكشف (بند: تقرير إيراد الطبيب). نسبة على إجمالي
+    # الكشف المحتسب له في الفترة، وصفر = بلا حصة. لا تُصرف من المرتبات
+    # تلقائيًا: التقرير يبيّنها، وقرار صرفها يمر بدورة المرتبات.
+    doctor_share_pct = models.DecimalField("نسبة حصة الطبيب من الكشف %", max_digits=7, decimal_places=4, default=0)
     manager = models.ForeignKey(
         "self",
         null=True,

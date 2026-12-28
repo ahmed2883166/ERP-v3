@@ -5692,6 +5692,9 @@ export interface StockCountSession {
   id: number;
   branch?: number;
   branch_name?: string;
+  /** المخزن المختار للجلسة (بند ٢٣) — فارغ = جرد الفرع كله. */
+  warehouse?: number | null;
+  warehouse_name?: string;
   number?: string;
   count_date: string;
   status?: string;

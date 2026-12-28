@@ -110,6 +110,17 @@ export default function WarehouseTransfersPage() {
   const availableByWarehouse = new Map(
     (availability.data ?? []).map((row) => [row.warehouse_id, row.quantity]),
   );
+  // المتاح السالب (بيع زيادة على الرصيد الفعلي) يُفضح قبل كتابة أي كمية:
+  // رقم أحمر + وسم «بيع زيادة»، منفصل عن تحذير «المطلوبة أكبر من المتاح».
+  const availableValue = (warehouseId: number): number | null => {
+    const raw = availableByWarehouse.get(warehouseId);
+    if (raw === undefined) return null;
+    return Number(raw);
+  };
+  const negativeAvailable = (warehouseId: number): boolean => {
+    const value = availableValue(warehouseId);
+    return value !== null && value < 0;
+  };
   const availableQty = (warehouseId: number): string | null => {
     const qty = availableByWarehouse.get(warehouseId);
     if (qty === undefined || !availabilityProduct) return null;
@@ -275,7 +286,13 @@ export default function WarehouseTransfersPage() {
             </div>
             {fromWh && availableQty(fromWh.id) !== null && (
               <p className="muted">
-                المتاح في {fromWh.code} — {fromWh.name}: {availableQty(fromWh.id)} وحدة
+                المتاح في {fromWh.code} — {fromWh.name}:{" "}
+                <span style={negativeAvailable(fromWh.id) ? { color: "#b00020", fontWeight: 700 } : undefined}>
+                  {availableQty(fromWh.id)} وحدة
+                </span>
+                {negativeAvailable(fromWh.id) && (
+                  <span style={{ color: "#b00020", fontWeight: 700 }}> — بيع زيادة (المحجوز أكبر من الرصيد)</span>
+                )}
                 {shortOnSource
                   ? " — الكمية المطلوبة أكبر من المتاح، وسيرفض الخادم الترحيل."
                   : ""}
@@ -285,7 +302,12 @@ export default function WarehouseTransfersPage() {
               <p className="muted">
                 المتاح في {toWh.code} — {toWh.name}
                 {toWh.branch !== fromWh?.branch ? ` (${toWh.branch_name ?? ""})` : ""}:{" "}
-                {availableQty(toWh.id)} وحدة
+                <span style={negativeAvailable(toWh.id) ? { color: "#b00020", fontWeight: 700 } : undefined}>
+                  {availableQty(toWh.id)} وحدة
+                </span>
+                {negativeAvailable(toWh.id) && (
+                  <span style={{ color: "#b00020", fontWeight: 700 }}> — بيع زيادة (المحجوز أكبر من الرصيد)</span>
+                )}
               </p>
             )}
             {fromWh && toWh && fromWh.branch !== toWh.branch && (

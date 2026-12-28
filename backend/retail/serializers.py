@@ -3196,6 +3196,8 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
     # فتُهمل بصمت وتبقى الجلسة بلا بنود لا يمكن إكمالها).
     lines = StockCountLineSerializer(many=True, required=False)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    # بند ٢٣: جرد مخزن بعينه — اختياري، ووجوده يحصر الجلسة في مخزنه.
+    warehouse_name = serializers.CharField(source="warehouse.name", read_only=True, default="")
     # عند الإنشاء: قائمة منتجات (أو تشغيلات) للجرد؛ العدّ أعمى —
     # الكمية الدفترية لا تُرسل للعميل عند العدّ (تُحجب في العرض
     # أثناء COUNTING، انظر العرض في views).
@@ -3212,6 +3214,10 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
             "company",
             "branch",
             "branch_name",
+            # بند ٢٣: المخزن الاختياري للجلسة واسمه — الحقل كان معرَّفًا في
+            # الصنف وخارج fields، فيفشل تحميل الـserializer بالكامل.
+            "warehouse",
+            "warehouse_name",
             "number",
             "count_date",
             "status",
@@ -3253,7 +3259,14 @@ class StockCountSessionSerializer(DocumentNumberMixin, CompanyScopedRelatedField
     def validate(self, attrs):
         # الفرع يُملأ من فرع المستخدم عند الإنشاء (fill_branch في العرض
         # لم يعد لازمًا)، وفرع آخر مرفوض إنشاءً وتعديلًا.
-        return default_branch_for_create(self, attrs)
+        attrs = default_branch_for_create(self, attrs)
+        # بند ٢٣: مخزن الجلسة (إن حُدّد) لازم يكون في فرع الجلسة، وإلا جُرد
+        # مخزن فرع آخر بأرصدة فرع هذه الجلسة.
+        warehouse = attrs.get("warehouse", getattr(self.instance, "warehouse", None))
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        if warehouse is not None and branch is not None and warehouse.branch_id != branch.pk:
+            raise serializers.ValidationError({"warehouse": "المخزن ليس في فرع الجلسة."})
+        return attrs
 
     def _create_lines(self, session, lines_data, products_data):
         company = session.company

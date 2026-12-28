@@ -44,7 +44,9 @@ class EgyptTaxTests(TestCase):
         cls.tax_config = resolve_tax_config("EG", datetime.date(2026, 1, 31))
 
     def test_missing_historical_egypt_version_points_to_admin_workflow(self):
-        for year in range(2020, 2024):
+        # 2023 لم تعد «ناقصة»: إصدار 175/2023 يغطي 2023-10-31 → 2024-02-29
+        # (تغيير مقصود ٢٨ ديسمبر ٢٠٢٦ — بند ١٠: مرتبات ما قبل مارس ٢٠٢٤).
+        for year in range(2020, 2023):
             with self.subTest(year=year), self.assertRaisesMessage(ValidationError, f"{year}-12-31") as error:
                 resolve_tax_config("EG", datetime.date(year, 12, 31))
             self.assertIn("المشرف العام", str(error.exception))
@@ -99,9 +101,12 @@ class EgyptTaxTests(TestCase):
         self.assertEqual(self._tax(Decimal("620010") / Decimal("12")), Decimal("10729.38"))
 
     def test_no_version_before_law_date(self):
-        # لا إصدار سارٍ قبل 2024-03-01 → رفض صريح، لا احتساب صامت.
+        # لا إصدار سارٍ قبل أول قانون مؤرَّخ (175/2023 من 2023-10-31) → رفض
+        # صريح، لا احتساب صامت. تغيير مقصود ٢٨ ديسمبر ٢٠٢٦: كان الحد
+        # 2024-03-01 قبل بذر إصدار 175/2023، فصار أول تاريخ بلا إصدار
+        # 2023-10-30 (اليوم السابق لسريان القانون).
         with self.assertRaises(ValidationError):
-            resolve_tax_config("EG", datetime.date(2024, 2, 29))
+            resolve_tax_config("EG", datetime.date(2023, 10, 30))
 
     def test_unknown_country_refused_loudly(self):
         with self.assertRaises(ValidationError):

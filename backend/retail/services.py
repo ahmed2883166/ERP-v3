@@ -2812,6 +2812,116 @@ def assert_discount_authorized(invoice: SalesInvoice, *, created_by=None) -> Non
 
 
 @transaction.atomic
+def reserve_sales_order(order, *, actor=None):
+    """يحجز كميات بنود أمر بيع مؤكد (مرة واحدة لكل بند).
+
+    الحجز لا يمسّ الرصيد الدفتري: يزيد «المحجوز» الذي يُخصم من المتاح في
+    `product_availability` وفي فحص كفاية المخزون عند البيع، فلا يبيع
+    مستخدم آخر كمية موعودة لعميل.
+    """
+    from retail.models import SalesOrderReservation
+
+    if order.status != SalesOrder.Status.CONFIRMED:
+        return []
+    # المخزن الافتراضي للفرع هو ما يُحجز منه: بلا مخزن على الحجز لا تعرفه
+    # قراءة المتاح (المحجوز يُخصم لكل مخزن على حدة).
+    from warehouses.models import Warehouse
+
+    warehouse = (
+        Warehouse.objects.filter(company=order.company, branch=order.branch, is_default=True).first()
+        or Warehouse.objects.filter(company=order.company, branch=order.branch).first()
+    )
+    existing = set(
+        SalesOrderReservation.objects.filter(order=order, released=False).values_list("order_line_id", flat=True)
+    )
+    created = []
+    for line in order.lines.select_related("product"):
+        if line.pk in existing:
+            continue
+        pending = (line.quantity or Decimal("0")) - (line.invoiced_quantity or Decimal("0"))
+        if pending <= 0:
+            continue
+        created.append(
+            SalesOrderReservation.objects.create(
+                company=order.company,
+                branch=order.branch,
+                order=order,
+                order_line=line,
+                product=line.product,
+                warehouse=warehouse,
+                quantity=pending,
+            )
+        )
+    if created:
+        log_action(
+            user=actor,
+            company=order.company,
+            action="update",
+            resource_type="sales_order",
+            object_id=order.pk,
+            branch=order.branch,
+            label=display_number(order),
+            details={
+                "code": "ORDER_RESERVATION_CREATED",
+                "warehouse": warehouse.pk if warehouse is not None else None,
+                "reservations": [
+                    {
+                        "order_line": reservation.order_line_id,
+                        "product": reservation.product_id,
+                        "quantity": str(reservation.quantity),
+                    }
+                    for reservation in created
+                ],
+            },
+        )
+    return created
+
+
+@transaction.atomic
+def release_sales_order_reservations(order, *, only_line=None, actor=None):
+    """يحرّر حجوزات أمر بيع (كله أو بندًا بعينه) عند الإلغاء أو الفوترة."""
+    from django.utils import timezone
+
+    from retail.models import SalesOrderReservation
+
+    qs = SalesOrderReservation.objects.filter(order=order, released=False)
+    if only_line is not None:
+        qs = qs.filter(order_line=only_line)
+    released = qs.update(released=True, released_at=timezone.now())
+    if released:
+        log_action(
+            user=actor,
+            company=order.company,
+            action="update",
+            resource_type="sales_order",
+            object_id=order.pk,
+            branch=order.branch,
+            label=display_number(order),
+            details={
+                "code": "ORDER_RESERVATION_RELEASED",
+                "released": released,
+                "order_line": only_line.pk if only_line is not None else None,
+            },
+        )
+    return released
+
+
+def reserved_quantity(*, company, product, branch=None, warehouse=None) -> Decimal:
+    """الكمية المحجوزة النشطة لصنف (بمخزن/فرع محدَّدين أو على مستوى الشركة)."""
+    from django.db.models import Sum
+
+    from retail.models import SalesOrderReservation
+
+    qs = SalesOrderReservation.objects.filter(company=company, product=product, released=False)
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    if warehouse is not None:
+        qs = qs.filter(warehouse=warehouse)
+    total = qs.aggregate(total=Sum("quantity"))["total"]
+    return (total or Decimal("0")).quantize(Decimal("0.001"))
+
+
+@transaction.atomic
 def post_sales_invoice(
     invoice: SalesInvoice, *, created_by=None, pos=False, allow_over_limit=False, warehouse=None, location=None
 ) -> SalesInvoice:
@@ -3285,6 +3395,10 @@ def post_sales_invoice(
     recognize_waybill_costs_for_invoice(invoice, actor=created_by)
     reverse_waybill_unbilled_revenue_for_invoice(invoice, actor=created_by)
     if invoice.sales_order_id:
+        # حجز أمر البيع: يُحرَّر بعد نجاح الترحيل وحده (داخل معاملته)، فلا
+        # يخرج من المتاح كمية فاتورة لم تُرحّل بعد — ولو فشل الترحيل رجع
+        # الحجز كما كان. الإرسال/الاعتماد لا يمسّانه.
+        _sync_order_reservations(invoice.sales_order, actor=created_by)
         _refresh_order_status(invoice.sales_order)
         # فاتورة نقل: علّم بوالصها «مفوترة» بعد الترحيل فقط (لا وهي مسودة).
     from logistics.services import sync_waybill_invoice_status
@@ -3412,7 +3526,44 @@ def _release_order_invoiced(invoice, *, actor=None):
                         remaining -= take
         elif any(line.invoiced_quantity > 0 for line in order.lines.all()):
             _warn_unreleased_order_reservation(order, invoice, actor=actor)
+    _sync_order_reservations(order, actor=actor)
     _refresh_order_status(order)
+
+
+def _sync_order_reservations(order, *, actor=None):
+    """مزامنة الحجز النشط لكل سطر مع كمية الأمر غير المفوترة.
+
+    الحجز يُنشأ عند التأكيد على (الكمية − المفوتر). التحرير يحدث في
+    مسارين فقط: ترحيل فاتورة ناجح (تُحرَّر الكمية المفوترة) وإلغاء/حذف/
+    عكس فاتورة (تعود). الإرسال والاعتماد لا يمسّان الحجز: تحريره قبل نجاح
+    الترحيل يفتح نافذة بيع مزدوج لكمية لم تُبع بعد.
+    """
+    from retail.models import SalesOrderReservation
+
+    for line in order.lines.all():
+        pending = (line.quantity or Decimal("0")) - (line.invoiced_quantity or Decimal("0"))
+        active = SalesOrderReservation.objects.filter(order_line=line, released=False).first()
+        if pending <= 0:
+            if active is not None:
+                active.released = True
+                active.released_at = timezone.now()
+                active.save(update_fields=["released", "released_at"])
+            continue
+        if active is not None:
+            if active.quantity != pending:
+                active.quantity = pending
+                active.save(update_fields=["quantity"])
+            continue
+        # سطر كان محجوزًا ثم تحرر (فاتورة عُكست): يُعاد تفعيل حجزه بكميته
+        # الجديدة بدل إنشاء صف آخر — والتاريخ يبقى على السطر نفسه.
+        restored = SalesOrderReservation.objects.filter(order_line=line).order_by("-pk").first()
+        if restored is None:
+            # أمر أُنشئ قبل الميزة (بلا أي صف حجز): لا نُنشئ حجزًا من هنا.
+            continue
+        restored.released = False
+        restored.released_at = None
+        restored.quantity = pending
+        restored.save(update_fields=["released", "released_at", "quantity"])
 
 
 def _reserve_order_invoiced(invoice, preferred=None):
@@ -8709,7 +8860,15 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None, entry_date=None
 # ---------------------------------------------------------------------------
 
 
-def _open_count_session_for_branch(company, branch, exclude_pk=None):
+def _open_count_session_for_branch(company, branch, exclude_pk=None, warehouse=None):
+    """جلسة جرد مفتوحة تتعارض مع جلسة جديدة.
+
+    بلا مخزن: أي جلسة مفتوحة في الفرع (السلوك القائم).
+    بمخزن: جلسة نفس المخزن، أو جلسة على مستوى الفرع كله (تشمله) — أما جلسة
+    مخزن آخر في نفس الفرع فلا تتعارض.
+    """
+    from django.db.models import Q
+
     qs = StockCountSession.objects.filter(
         company=company,
         branch=branch,
@@ -8717,6 +8876,8 @@ def _open_count_session_for_branch(company, branch, exclude_pk=None):
     )
     if exclude_pk is not None:
         qs = qs.exclude(pk=exclude_pk)
+    if warehouse is not None:
+        qs = qs.filter(Q(warehouse__isnull=True) | Q(warehouse=warehouse))
     return qs.first()
 
 
@@ -8750,8 +8911,17 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
         exclude_pk=session.pk,
     )
     assign_number(session, "count_counter", "CNT")
-    if _open_count_session_for_branch(session.company, session.branch, exclude_pk=session.pk) is not None:
-        raise ValueError("توجد جلسة جرد مفتوحة أخرى لهذا الفرع.")
+    if (
+        _open_count_session_for_branch(
+            session.company, session.branch, exclude_pk=session.pk, warehouse=session.warehouse
+        )
+        is not None
+    ):
+        raise ValueError(
+            "توجد جلسة جرد مفتوحة أخرى لنفس المخزن."
+            if session.warehouse_id
+            else "توجد جلسة جرد مفتوحة أخرى لهذا الفرع."
+        )
     if not session.lines.exists():
         raise ValueError("جلسة الجرد بلا بنود.")
     # عزل التشغيلات: لا تكرار لتشغيلة أو منتج بلا تشغيلة، ولا خلط
@@ -8780,6 +8950,8 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
             )
         if line.batch_id and line.batch.branch_id != session.branch_id:
             raise ValueError(f"التشغيلة {line.batch.batch_number} ليست في فرع جلسة الجرد.")
+        if line.batch_id and session.warehouse_id and line.batch.warehouse_id != session.warehouse_id:
+            raise ValueError(f"التشغيلة {line.batch.batch_number} ليست في مخزن جلسة الجرد.")
         if line.product.tracking_mode == Product.TrackingMode.SERIAL:
             raise ValueError(
                 f"المنتج {line.product.name} متتبع بالسيريال — الجرد الكمي "
@@ -8788,12 +8960,14 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
         if line.batch_id:
             line.system_quantity = line.batch.quantity
         else:
-            # لقطة الفرع الإجمالية (مجموع مخازنه) — الجلسة على مستوى الفرع.
+            # لقطة الفرع الإجمالية (مجموع مخازنه)، أو مخزن الجلسة وحده إن
+            # حُدّد — الجرد على مستوى الفرع افتراضيًا وعلى مستوى المخزن باختياره.
             from django.db.models import Sum as _CountSum
 
-            total = Stock.objects.filter(
-                company=session.company, branch=session.branch, product=line.product
-            ).aggregate(total=_CountSum("quantity"))["total"]
+            stock_rows = Stock.objects.filter(company=session.company, branch=session.branch, product=line.product)
+            if session.warehouse_id:
+                stock_rows = stock_rows.filter(warehouse_id=session.warehouse_id)
+            total = stock_rows.aggregate(total=_CountSum("quantity"))["total"]
             line.system_quantity = total if total is not None else Decimal("0")
         line.save(update_fields=["system_quantity"])
     session.status = StockCountSession.Status.COUNTING
@@ -8978,6 +9152,9 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
     adjustment = StockAdjustment.objects.create(
         company=session.company,
         branch=session.branch,
+        # جلسة المخزن تُرحّل تسويتها على المخزن نفسه، فلا تُوزَّع على مخازن
+        # الفرع (وهو ما يفعله الترحيل بلا مخزن).
+        warehouse=session.warehouse,
         kind=StockAdjustment.Kind.COUNT,
         reason_kind=StockAdjustment.Reason.COUNT,
         number=number,
@@ -8995,7 +9172,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
             system_quantity=line.system_quantity,
             counted_quantity=line.counted_quantity or Decimal("0"),
         )
-    post_stock_adjustment(adjustment, created_by=created_by, count_session=session)
+    post_stock_adjustment(adjustment, created_by=created_by, count_session=session, warehouse=session.warehouse)
     # ضبط أرصدة التشغيلات على المعدود (بعد الترحيل).
     from .tracking import set_batch_quantity
 

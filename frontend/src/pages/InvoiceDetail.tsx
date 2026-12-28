@@ -69,6 +69,8 @@ export default function SalesInvoiceDetailPage() {
   const canEdit = hasPerm("retail:edit");
   // النسخ يحتاج صلاحية الإنشاء نفسها اللي تحتاجها القائمة.
   const canCreate = hasPerm("retail:create");
+  // تسجيل سداد من الفاتورة يفتح إيصال العميل، وصلاحيته صلاحية الإيصال نفسها.
+  const canReceipt = hasPerm("retail:create") || hasPerm("partners:create");
   const canPost = hasPerm("retail:post");
   const canReverse = hasPerm("retail:reverse");
   const canApprove = hasPerm("retail:approve");
@@ -230,6 +232,17 @@ export default function SalesInvoiceDetailPage() {
         >
           نسخ
         </Button>
+      )}
+      {/* سداد من الفاتورة نفسها: يفتح إيصال العميل معبّى بالعميل والفاتورة
+          والمبلغ المتبقي. يظهر على المرحّلة اللي عليها متبقٍّ فقط. */}
+      {status === "POSTED" && remaining > 0.005 && canReceipt && (
+        <Link
+          className="btn btn-outline-secondary btn-sm"
+          to={`/retail/receipts/new?customer=${doc?.customer ?? ""}&invoice=${doc?.id ?? id}&amount=${remaining}`}
+          title="تسجيل شيك أو دفعة على هذه الفاتورة — يُفتح إيصال العميل معبّى بالمتبقي"
+        >
+          تسجيل شيك/دفعة
+        </Link>
       )}
       {(status === "DRAFT" || status === "APPROVED") && canPost && (
         <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>

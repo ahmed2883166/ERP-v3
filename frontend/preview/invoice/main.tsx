@@ -19,6 +19,7 @@ import { AuthProvider } from "../../src/auth";
 import { PermissionsProvider } from "../../src/permissions";
 import InvoicesPage from "../../src/pages/Invoices";
 import SalesInvoiceDetailPage from "../../src/pages/InvoiceDetail";
+import CustomerReceiptsPage from "../../src/pages/CustomerReceipts";
 
 // ---------------------------------------------------------------- بيانات وهمية
 
@@ -256,6 +257,8 @@ function pick(url: string): unknown {
   }
   if (url.includes("/auth/me") || url.includes("/users/me")) return USER;
   if (url.includes("/retail/invoices/next-number/")) return { next_number: "INV-00003" };
+  // فواتير التخصيص في إيصال العميل: قائمة (مش صفحة) عشان الشاشة تعرضها.
+  if (url.includes("for_allocation=1")) return [POSTED_INVOICE];
   if (/\/retail\/invoices\/\d+\/history\//.test(url)) return [];
   // مسودة (id 3): شريط المستند بأزرار تعديل/نسخ/ترحيل/حذف المسودة.
   if (/\/retail\/invoices\/3\//.test(url)) return DRAFT_INVOICE;
@@ -324,6 +327,7 @@ createRoot(document.getElementById("root")!).render(
               <Routes>
                 <Route path="/retail/invoices/new" element={<InvoicesPage />} />
                 <Route path="/retail/invoices/:id" element={<SalesInvoiceDetailPage />} />
+                <Route path="/retail/receipts/new" element={<CustomerReceiptsPage />} />
                 <Route path="/retail/invoices" element={<InvoicesPage />} />
               </Routes>
             </main>

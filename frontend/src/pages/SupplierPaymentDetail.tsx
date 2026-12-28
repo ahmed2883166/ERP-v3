@@ -16,6 +16,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Button } from "../components/Button";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { RowActions } from "../components/RowActions";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { DocFields, DocSection, DocViewPage, JournalLink } from "../components/DocumentView";
 import {
@@ -102,13 +103,17 @@ export default function SupplierPaymentDetailPage() {
       badge={doc ? <DocumentStatusBadge status={doc.status ?? "POSTED"} /> : undefined}
       backTo="/purchasing/payments"
       backLabel="← رجوع لمدفوعات الموردين"
+      // هيد المستند: إجراء أساسي واحد ظاهر، والباقي في «…» (قاعدة الفواتير).
       actions={
-        <>
-          {status === "DRAFT" && canPost && (
-            <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
-              {busy ? "جارٍ التنفيذ…" : "ترحيل"}
-            </Button>
-          )}
+        <RowActions
+          primary={
+            status === "DRAFT" && canPost ? (
+              <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
+                {busy ? "جارٍ التنفيذ…" : "ترحيل"}
+              </Button>
+            ) : null
+          }
+        >
           {status === "DRAFT" && canDelete && (
             <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={removeDraft}>
               حذف المسودة
@@ -120,7 +125,7 @@ export default function SupplierPaymentDetailPage() {
             </Button>
           )}
           <PrintDocumentButton docType="supplier_payment" id={Number(id)} />
-        </>
+        </RowActions>
       }
       loading={record.loading}
       error={record.error}

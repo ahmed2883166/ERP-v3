@@ -109,7 +109,7 @@ export default function InsuranceWageReportPage() {
     }));
   }, [report?.rows, edits]);
 
-  const canEdit = hasPerm("hr", "edit");
+  const canEdit = hasPerm("hr:edit");
 
   function setRow(employeeId: number, value: string) {
     setEdits((prev) => ({ ...prev, [employeeId]: value }));

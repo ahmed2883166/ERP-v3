@@ -93,8 +93,8 @@ export default function HolidayAllowancesPage() {
     [companyId],
   );
 
-  const canEdit = hasPerm("hr", "edit");
-  const canApprove = hasPerm("hr", "approve");
+  const canEdit = hasPerm("hr:edit");
+  const canApprove = hasPerm("hr:approve");
 
   async function addHoliday(e: FormEvent) {
     e.preventDefault();

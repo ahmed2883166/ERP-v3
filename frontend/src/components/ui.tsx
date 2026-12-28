@@ -753,7 +753,8 @@ export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = [], cache
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, nonce]);
-  return { data, loading, error, setData, retry };
+  // `reload` اسم بديل لـ`retry`: صفحات ٢٨/١٢ بتنادي reload بعد أي إجراء.
+  return { data, loading, error, setData, retry, reload: retry };
 }
 
 // ---------- Generic list + create form (used by stub modules) ----------

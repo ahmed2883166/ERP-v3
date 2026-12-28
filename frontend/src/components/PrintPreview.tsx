@@ -37,6 +37,8 @@ export type PrintDocType =
   | "journal_entry"
   | "trial_balance"
   | "vat_return"
+  | "insurance_wage_report"
+  | "holiday_allowance_signature_sheet"
   | "income_statement"
   | "balance_sheet"
   | "equity_statement"
@@ -113,6 +115,8 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   journal_entry: "قيد يومية",
   trial_balance: "ميزان المراجعة",
   vat_return: "إقرار ضريبة القيمة المضافة",
+  insurance_wage_report: "تقرير الأجر التأميني الجديد",
+  holiday_allowance_signature_sheet: "كشف توقيع بدل العطلات",
   cash_flow: "قائمة التدفقات النقدية",
   cash_flow_indirect: "التدفقات النقدية — غير المباشرة",
   sales_tax: "تقرير ضريبة المبيعات والمشتريات",

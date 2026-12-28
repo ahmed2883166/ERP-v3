@@ -339,12 +339,6 @@ export default function SalaryIncreasesPage() {
     }
   };
 
-  // اختيار الموظفين بالأسماء — يظهر في نطاق «قائمة موظفين» فقط؛
-  // الاستبعاد لم يبق اختيارًا يدويًا: صار تلقائيًا بالتعارض في المعاينة.
-  const pickerOptions = (employees.data ?? []).filter(
-    (emp) => emp.status === "active" && inContractType(emp),
-  );
-
   // جدول «موظفين بالاختيار»: كل الموظفين المطابقين للفلاتر، والعلامة محددة
   // افتراضيًا — المستخدم بيشيل علامة اللي مش ليه بدل ما يضيف واحد واحد.
   const gradePositionIds = grade

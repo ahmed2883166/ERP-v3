@@ -333,7 +333,7 @@ export default function PayrollPage() {
                 header: "الحالة",
                 render: (c) => (
                   <StatusBadge tone={STATUS_TONE[c.status] ?? "grey"} dot>
-                    {c.status_display ?? labelOfStatus(STATUS_LABELS, c.status)}
+                    {c.status_display ?? labelOfStatus(STATUS_LABELS, String(c.status ?? "").toLowerCase())}
                   </StatusBadge>
                 ),
               },

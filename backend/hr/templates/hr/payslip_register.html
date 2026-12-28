@@ -45,7 +45,8 @@
   tbody td { white-space: nowrap; }
   td.num, th.num { text-align: left; font-variant-numeric: tabular-nums; direction: ltr; }
   td.name { white-space: normal; min-width: 34mm; }
-  td.name .code-line { display: block; color: #667085; font-size: 8.5px; font-variant-numeric: tabular-nums; }
+  /* الكود عمود ضيق على قده، وسط، وخط أصغر من الاسم (قرار ٢٨/١٢). */
+  th.code, td.code { width: 1%; text-align: center; font-size: 8.5px; color: #475467; font-variant-numeric: tabular-nums; }
   /* الأجر التأميني عمود مرجعي: يُقرأ ولا يُجمع (قرار ٢٨/١٢). */
   td.ref { color: #475467; }
   tfoot td { font-weight: 800; background: #f9fafb; }
@@ -55,9 +56,9 @@
   /* ملخص الإجماليات للموبايل: مخفي على الشاشة الكبيرة وفي الطباعة. */
   .mobile-totals { display: none; }
   /* الموبايل (≤٦٤٠px): الجدول بيتحوّل كروت — مفيش تمرير أفقي ولا كلام مقطوع.
-     نفس الأعمدة ونفس الترتيب في الطباعة A4؛ اللي بيختفي على الموبايل هو أعمدة
-     التفصيل (الأجر التأميني المرجعي، بنود الاستحقاق/الاستقطاع، التوقيع)،
-     والأساسي/الإجمالي/الاستقطاع/الصافي بيفضلوا في الكارت. */
+     نفس الأعمدة ونفس الترتيب في الطباعة A4؛ اللي بيختفي على الموبايل أعمدة
+     التفصيل (الكود، الأجر التأميني المرجعي، بنود الاستحقاق/الاستقطاع،
+     التوقيع)، والأساسي/الإجمالي/الاستقطاع/الصافي بيفضلوا في الكارت. */
   @media (max-width: 640px) {
     .sheet { padding: 12px 10px; }
     .head, .head > div { display: block; width: 100%; }
@@ -75,12 +76,16 @@
       border-bottom: 1px solid #eaecf0; padding-bottom: 5px; margin-bottom: 4px;
     }
     tbody td.col-name::before { content: none; }
-    tbody td.col-name .code-line { font-size: 10px; }
+    /* الكود سطر صغير فوق الاسم بدل عمود مستقل. */
+    tbody td.col-code {
+      display: block; font-size: 10px; color: #667085;
+      font-variant-numeric: tabular-nums; padding: 0 0 2px; direction: ltr; text-align: right;
+    }
+    tbody td.col-code::before { content: none; }
     tbody td::before {
       content: attr(data-label); color: #667085; font-weight: 600;
       display: inline-block; min-width: 42%;
     }
-    /* تفاصيل الورقة: مش بتظهر في الكارت، وترتيب الطباعة ما اتغيّرش. */
     tbody td.col-ref, tbody td.col-earn, tbody td.col-ded,
     tbody td.col-employer, tbody td.col-settle, tbody td.col-sign { display: none; }
     tfoot { display: none; }
@@ -94,7 +99,6 @@
     .mobile-totals .mt-row b { font-variant-numeric: tabular-nums; }
     .note { font-size: 10px; }
   }
-
   @media print {
     body { background: #fff; }
     .toolbar { display: none; }
@@ -143,6 +147,7 @@
   <table>
     <thead>
       <tr>
+        <th class="code">الكود</th>
         <th>اسم الموظف</th>
         <th class="num">الأجر الأساسي</th>
         <th class="num">الأجر التأميني</th>
@@ -159,7 +164,8 @@
     <tbody>
       {% for row in rows %}
       <tr>
-        <td class="name col-name">{{ row.name }}<span class="code-line">{{ row.code }}</span></td>
+        <td class="code col-code">{{ row.code }}</td>
+        <td class="name col-name">{{ row.name }}</td>
         <td class="num col-basic" data-label="الأجر الأساسي">{{ row.basic }}</td>
         <td class="num ref col-ref" data-label="الأجر التأميني">{{ row.insurance_wage|default:"—" }}</td>
         {% for cell in row.earnings_cells %}<td class="num col-earn">{{ cell|default:"—" }}</td>{% endfor %}
@@ -176,7 +182,7 @@
     <tfoot>
       <tr>
         {% for cell in totals_cells %}
-          {% if forloop.first %}
+          {% if forloop.counter <= 2 %}
           <td>{{ cell }}</td>
           {% elif forloop.last %}
           <td class="sign"></td>

@@ -258,6 +258,58 @@ def _money_of(value: str) -> Decimal:
     return Decimal(str(value or "0").replace(",", "")) if str(value or "").strip() else Decimal("0")
 
 
+def grouped_payroll_lines(slip: dict) -> dict:
+    """تجميع سطور القسيمة بنفس هيكل الكشف — **مصدر واحد** لأرقام الاثنين.
+
+    القسيمة الفردية والكشف المجمّع بيقروا من هنا، فمستحيل يختلفوا بالقرش
+    (قرار ٢٨/١٢). المجموعات:
+
+    - استحقاقات: الأساسي + بنود الاستحقاق + **حصة صاحب العمل**.
+    - استقطاعات: **حصة صاحب العمل · حصة العامل · الضرائب · السلف** · باقي
+      البنود — فحصة صاحب العمل تظهر في الطرفين ومايتحركش الصافي.
+    - الصافي من نتيجة الاحتساب (`net_pay`) لا من طرح المجاميع.
+
+    الأجر التأميني مرجعي: يُعاد للعرض ولا يدخل أي مجموع.
+    """
+    employer_share = _money_of(slip["totals"]["employer_share"]) if slip.get("has_employer_share") else Decimal("0")
+    basic = _money_of(slip["basic_line"]["amount"] if slip.get("basic_line") else slip["totals"]["basic"])
+    allowances = sum((_money_of(item["amount"]) for item in slip["earnings"]), Decimal("0"))
+    groups = {"employee_share": [], "taxes": [], "loans": [], "others": []}
+    for item in slip["deductions"]:
+        method = item.get("method_code") or ""
+        if method == "employee_insurance":
+            groups["employee_share"].append(item)
+        elif method in ("progressive_tax", "bonus_marginal_tax"):
+            groups["taxes"].append(item)
+        elif item["code"].startswith("LOAN-"):
+            groups["loans"].append(item)
+        else:
+            groups["others"].append(item)
+    deductions_total = sum((_money_of(item["amount"]) for item in slip["deductions"]), Decimal("0"))
+    if INCLUDE_EMPLOYER_SHARE_IN_GROSS:
+        gross = basic + allowances + employer_share
+        deductions_with_share = deductions_total + employer_share
+    else:
+        gross = basic + allowances
+        deductions_with_share = deductions_total
+    return {
+        "basic": fmt_money(basic),
+        "insurance_wage": slip.get("insurance_wage", ""),
+        "earnings": slip["earnings"],
+        "allowances_total": fmt_money(allowances),
+        "employer_share": fmt_money(employer_share),
+        "has_employer_share": employer_share > 0,
+        "earnings_total": fmt_money(gross),
+        "employee_share": groups["employee_share"],
+        "taxes": groups["taxes"],
+        "loans": groups["loans"],
+        "others": groups["others"],
+        "deductions_total": fmt_money(deductions_with_share),
+        "tax_settlement": slip["totals"]["tax_settlement"],
+        "net": slip["totals"]["net"],
+    }
+
+
 def _insurance_wage_of(result) -> Decimal | None:
     """الأجر التأميني الذي حُسبت عليه حصص هذه النتيجة — من لقطة سطورها.
 
@@ -387,47 +439,48 @@ def payslip_rows(
         earnings_total = sum((_money_of(item["amount"]) for item in earnings), Decimal("0"))
         deductions_total = sum((_money_of(item["amount"]) for item in deductions), Decimal("0"))
         insurance_wage = _insurance_wage_of(result)
-        rows.append(
-            {
-                "employee": employee_payload,
-                "basic_line": basic_line,
-                "earnings": earnings,
-                "tax_adjustments": tax_adjustments,
-                "deductions": deductions,
-                "employer_share": employer_share,
-                # الأجر التأميني (مرجعي): الحصتان تُحسبان عليه، ويظهر عمودًا
-                # مستقلًا في الكشف بلا أن يدخل في أي مجموع (قرار ٢٨/١٢).
-                "insurance_wage": fmt_money(insurance_wage) if insurance_wage is not None else "",
-                "insurance_wage_value": str(insurance_wage) if insurance_wage is not None else "",
-                "has_employer_share": employer_total > 0,
-                "totals": {
-                    "basic": fmt_money(result.basic_salary_snapshot),
-                    "earnings": fmt_money(earnings_total),
-                    "deductions": fmt_money(deductions_total),
-                    # الإجماليان المعروضان في القسيمة = الحقيقي + حصة صاحب
-                    # العمل في الطرفين، فلا يتحرك الصافي.
-                    "earnings_with_employer": fmt_money(earnings_total + employer_total),
-                    "deductions_with_employer": fmt_money(deductions_total + employer_total),
-                    "tax_settlement": fmt_money(
-                        sum(
-                            (
-                                line.amount if line.kind_snapshot == "deduction" else -line.amount
-                                for line in result.lines.filter(code_snapshot="TAX-SETTLE")
-                            ),
-                            Decimal("0"),
-                        )
-                    ),
-                    "net": fmt_money(result.net_pay),
-                    "employer_share": fmt_money(result.employer_share_total),
-                    "company_cost": fmt_money(result.company_cost),
-                },
-                "net_value": str(Decimal(result.net_pay).quantize(Decimal("0.01"))),
-                "loan_deducted": fmt_money(loan_deducted) if loan_deducted else "",
-                "loan_remaining": fmt_money(remaining),
-                "loan_remaining_value": str(Decimal(remaining).quantize(Decimal("0.01"))),
-                "has_loan": bool(loan_deducted or remaining),
-            }
-        )
+        slip_row = {
+            "employee": employee_payload,
+            "basic_line": basic_line,
+            "earnings": earnings,
+            "tax_adjustments": tax_adjustments,
+            "deductions": deductions,
+            "employer_share": employer_share,
+            # الأجر التأميني (مرجعي): الحصتان تُحسبان عليه، ويظهر عمودًا
+            # مستقلًا في الكشف بلا أن يدخل في أي مجموع (قرار ٢٨/١٢).
+            "insurance_wage": fmt_money(insurance_wage) if insurance_wage is not None else "",
+            "insurance_wage_value": str(insurance_wage) if insurance_wage is not None else "",
+            "has_employer_share": employer_total > 0,
+            "totals": {
+                "basic": fmt_money(result.basic_salary_snapshot),
+                "earnings": fmt_money(earnings_total),
+                "deductions": fmt_money(deductions_total),
+                # الإجماليان المعروضان في القسيمة = الحقيقي + حصة صاحب
+                # العمل في الطرفين، فلا يتحرك الصافي.
+                "earnings_with_employer": fmt_money(earnings_total + employer_total),
+                "deductions_with_employer": fmt_money(deductions_total + employer_total),
+                "tax_settlement": fmt_money(
+                    sum(
+                        (
+                            line.amount if line.kind_snapshot == "deduction" else -line.amount
+                            for line in result.lines.filter(code_snapshot="TAX-SETTLE")
+                        ),
+                        Decimal("0"),
+                    )
+                ),
+                "net": fmt_money(result.net_pay),
+                "employer_share": fmt_money(result.employer_share_total),
+                "company_cost": fmt_money(result.company_cost),
+            },
+            "net_value": str(Decimal(result.net_pay).quantize(Decimal("0.01"))),
+            "loan_deducted": fmt_money(loan_deducted) if loan_deducted else "",
+            "loan_remaining": fmt_money(remaining),
+            "loan_remaining_value": str(Decimal(remaining).quantize(Decimal("0.01"))),
+            "has_loan": bool(loan_deducted or remaining),
+        }
+        # نفس تجميع الكشف: القسيمة تطبع منه، والكشف يجمع منه.
+        slip_row["grouped"] = grouped_payroll_lines(slip_row)
+        rows.append(slip_row)
     return rows
 
 
@@ -669,16 +722,12 @@ def payslip_register_payload(
             for column in deduction_columns
         ]
         basic_amount = _money_of(slip["basic_line"]["amount"] if slip.get("basic_line") else slip["totals"]["basic"])
-        allowances_total = sum(earnings_by_key.values(), Decimal("0"))
-        employer_total = _money_of(share)
-        # إجمالي الاستحقاق: الأساسي + الاستحقاقات (+ حصة صاحب العمل بقرار ٢٨/١٢).
-        # الأجر التأميني مرجعي ولا يدخل هنا.
-        gross_total = basic_amount + allowances_total
-        if INCLUDE_EMPLOYER_SHARE_IN_GROSS:
-            gross_total += employer_total
-        # إجمالي الاستقطاع يشمل حصة العامل ولو إن عمودها اتعرض جنب حصة صاحب
-        # العمل — هي استقطاع من الموظف، ودي اللي بتخلّي الصف يقفل.
-        deductions_display_total = sum(deductions_by_group.values(), Decimal("0"))
+        # الأرقام من تجميع القسيمة نفسه (`grouped`) لا من حساب تاني هنا:
+        # مصدر واحد للاثنين، فمايقدروش يختلفوا بالقرش (قرار ٢٨/١٢).
+        grouped = slip["grouped"]
+        employer_total = _money_of(grouped["employer_share"])
+        gross_total = _money_of(grouped["earnings_total"])
+        deductions_display_total = _money_of(grouped["deductions_total"])
         row = {
             "code": slip["employee"]["code"],
             "name": slip["employee"]["name"],
@@ -686,12 +735,12 @@ def payslip_register_payload(
             # مرجعي: الأجر التأميني الذي حُسبت عليه الحصتان. لا يدخل أي مجموع.
             "insurance_wage": slip.get("insurance_wage", ""),
             "earnings_cells": earnings_cells,
-            "allowances_total": fmt_money(allowances_total),
+            "allowances_total": grouped["allowances_total"],
             "employer_share": share,
             "employee_share_cells": employee_share_cells,
-            "earnings_total": fmt_money(gross_total),
+            "earnings_total": grouped["earnings_total"],
             "deduction_cells": deduction_cells,
-            "deductions_total": fmt_money(deductions_display_total),
+            "deductions_total": grouped["deductions_total"],
             "tax_settlement": slip["totals"]["tax_settlement"],
             # خلية الطباعة: صفر تسوية مش خصم — «—» أصدق من 0.00 في كشف يوقّع.
             "tax_settlement_cell": slip["totals"]["tax_settlement"]
@@ -744,6 +793,8 @@ def _register_totals_cells(payload: dict) -> list[str]:
     """صف الإجماليات كخلايا مرتّبة بنفس ترتيب أعمدة الكشف (للقوالب)."""
     totals = payload["totals"]
     return [
+        # عمود الكود أولًا (قرار ٢٨/١٢): خلية فارغة، والاسم عليه «الإجمالي».
+        "",
         "الإجمالي",
         totals["basic"],
         # الأجر التأميني مرجعي: خلية فارغة بدل مجموع لا معنى له (قرار ٢٨/١٢).

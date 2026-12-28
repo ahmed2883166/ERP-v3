@@ -331,7 +331,7 @@ class PayslipDataTests(HrTestBase):
         self.assertTrue(register["has_tax_settlement"])
         self.assertEqual(
             len(register["totals_cells"]),
-            9 + len(register["earnings_columns"]) + len(register["deduction_columns"]),
+            10 + len(register["earnings_columns"]) + len(register["deduction_columns"]),
         )
         self.assertEqual(self._money(register["totals"]["tax_settlement"]), Decimal("700.00"))
 
@@ -441,7 +441,7 @@ class PayslipDataTests(HrTestBase):
         # عدد الخلايا = اسم + أساسي + أجر تأميني + بنود الاستحقاق + حصة صاحب
         # العمل + إجمالي الاستحقاق + بنود الاستقطاع + إجماليها + سطر خصم حصة
         # صاحب العمل + الصافي + التوقيع.
-        expected_cells = 8 + len(register["earnings_columns"]) + len(register["deduction_columns"])
+        expected_cells = 9 + len(register["earnings_columns"]) + len(register["deduction_columns"])
         self.assertEqual(len(register["totals_cells"]), expected_cells)
         # دورة عادية بلا تسوية ضريبية: العمود لا يظهر أصلًا.
         self.assertFalse(register["has_tax_settlement"])
@@ -645,8 +645,7 @@ class PayslipDataTests(HrTestBase):
         self.assertEqual(sorted(bonus_cells), [Decimal("500.00"), Decimal("1000.00")])
         self.assertEqual(self._money(row["allowances_total"]), Decimal("1500.00"))
         # وصيغة الصف تقفل بالقرش، وصافي الكشف = صافي القسيمة.
-        # حصة صاحب العمل صارت أول عمود استقطاع (قرار ٢٨/١٢)، فهي داخلة في
-        # إجمالي الاستقطاع: طرحها مرة تانية هنا كان بيخصمها مرتين.
+        # حصة صاحب العمل داخل إجمالي الاستقطاع: طرحها مرة ثانية كان بيخصمها مرتين.
         self.assertEqual(
             self._money(row["earnings_total"]) - self._money(row["deductions_total"]),
             self._money(row["net"]),
@@ -686,6 +685,41 @@ class PayslipDataTests(HrTestBase):
             self._money(register["totals"]["earnings_total"]),
             sum((self._money(item["earnings_total"]) for item in register["rows"]), Decimal("0")),
         )
+
+    def test_payslip_and_register_agree_to_the_piastre(self):
+        """القسيمة والكشف: نفس المجاميع والصافي لكل موظف — اختبار إلزامي (٢٨/١٢)."""
+        from hr.payslips import payslip_register_payload
+
+        insured = self._bank_employee(code="E002", name="موظف مؤمن")
+        plain = self._employee(code="E003", basic="8000", insured=False, insurance_wage="0")
+        cycle_id = self._cycle()
+        self._run_cycle_to(cycle_id, "calculated")
+
+        cycle = PayrollCycle.objects.get(pk=cycle_id)
+        register = payslip_register_payload(cycle)
+        by_code = {row["code"]: row for row in register["rows"]}
+        payslips = {
+            slip["employee"]["code"]: slip
+            for slip in self.client.get(f"/api/hr/payroll-cycles/{cycle_id}/payslips/").json()["payslips"]
+        }
+
+        for employee in (insured, plain):
+            row = by_code[employee.code]
+            grouped = payslips[employee.code]["grouped"]
+            self.assertEqual(self._money(grouped["basic"]), self._money(row["basic"]))
+            self.assertEqual(self._money(grouped["earnings_total"]), self._money(row["earnings_total"]))
+            self.assertEqual(self._money(grouped["deductions_total"]), self._money(row["deductions_total"]))
+            self.assertEqual(self._money(grouped["net"]), self._money(row["net"]))
+            self.assertEqual(
+                self._money(grouped["employer_share"]),
+                self._money(row["employer_share"]) if row["employer_share"] else Decimal("0"),
+            )
+            self.assertEqual(
+                self._money(grouped["earnings_total"])
+                - self._money(grouped["deductions_total"])
+                - self._money(grouped["tax_settlement"]),
+                self._money(grouped["net"]),
+            )
 
     def test_register_shows_employer_share_on_both_sides_and_in_deductions_total(self):
         """حصة صاحب العمل: عمود استحقاق داخل الإجمالي + أول عمود استقطاع (قرار ٢٨/١٢)."""
@@ -810,7 +844,8 @@ class PayslipDataTests(HrTestBase):
             self._money(row["earnings_total"]),
             self._money(row["basic"]) + self._money(row["allowances_total"]) + self._money(row["employer_share"]),
         )
-        self.assertEqual(register["totals_cells"][2], "")
+        # العمود الأول بقى «الكود» (قرار ٢٨/١٢)، فالأجر التأميني اتزحزح لـindex 3.
+        self.assertEqual(register["totals_cells"][3], "")
         # والصف بيقفل بالحرف: إجمالي الاستحقاق − إجمالي الاستقطاع = الصافي،
         # وإجمالي الاستقطاع شامل حصة صاحب العمل (اللي داخلة في الإجمالي).
         self.assertEqual(

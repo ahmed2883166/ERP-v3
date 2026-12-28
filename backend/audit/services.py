@@ -19,6 +19,7 @@ RESOURCE_LABELS = {
     "sales_quotation": "عرض سعر",
     "sales_order": "أمر بيع",
     "sales_return": "مرتجع مبيعات",
+    "product_exchange": "استبدال منتج",
     "purchase_invoice": "فاتورة مشتريات",
     "purchase_order": "أمر شراء",
     "purchase_return": "مرتجع مشتريات",

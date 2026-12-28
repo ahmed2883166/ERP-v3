@@ -73,6 +73,8 @@ from .models import (
     InvoiceLineSerial,
     PosSession,
     Product,
+    ProductExchange,
+    ProductExchangeLine,
     ProductBatch,
     ProductSerial,
     ReceiptAllocation,
@@ -11956,3 +11958,308 @@ def reverse_count_session(session, *, user=None, reason=""):
         details={"reason": reason.strip()[:255], "adjustment": adjustment.number},
     )
     return session
+
+
+# ---------------------------------------------------------------------------
+# استبدال منتج (بند هـ٣) — مرتجع + بديل، والفرق وحده يُحصَّل أو يُرد
+# ---------------------------------------------------------------------------
+
+# مفتاح ربط حساب فرق الاستبدال في إعدادات المحاسبة (لا كود محفور).
+EXCHANGE_DIFFERENCE_SETTING = "exchange_difference_account"
+
+
+def _exchange_side_lines(exchange: ProductExchange, side: str):
+    return [line for line in exchange.lines.select_related("product", "invoice_line__invoice") if line.side == side]
+
+
+def compute_exchange_totals(exchange: ProductExchange) -> ProductExchange:
+    """إجماليات الطرفين والفرق من البنود — معاينة قبل الترحيل.
+
+    الضريبة والخصم في طرف المرتجع يورَثان من الفاتورة الأصلية عند
+    الترحيل، فتُقرأ الإجماليات النهائية من المستندين الفعليين حينها؛
+    هذه الدالة للمعاينة وقبل الترحيل (وشاشة المستند).
+    """
+    returned = _exchange_side_lines(exchange, ProductExchangeLine.Side.RETURNED)
+    replacement = _exchange_side_lines(exchange, ProductExchangeLine.Side.REPLACEMENT)
+    r_subtotal, _r_discount, r_tax, r_total = compute_doc_totals(returned)
+    p_subtotal, _p_discount, p_tax, p_total = compute_doc_totals(replacement)
+    exchange.returned_subtotal = r_subtotal
+    exchange.returned_tax_total = r_tax
+    exchange.returned_total = r_total
+    exchange.replacement_subtotal = p_subtotal
+    exchange.replacement_tax_total = p_tax
+    exchange.replacement_total = p_total
+    exchange.difference = (p_total - r_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    return exchange
+
+
+def _exchange_approval_required(company, created_by) -> None:
+    """فاتورة البديل تمر ببوابة اعتماد فاتورة البيع — لا يُتجاوزها بصمت.
+
+    الشركة التي تطلب اعتمادًا قبل الترحيل: من يُرحّل الاستبدال يجب أن
+    يملك صلاحية اعتماد المبيعات، وإلا توقّف المستند برسالة صريحة بدل أن
+    تُعتمد فاتورة البديل نيابةً عنه.
+    """
+    if not company.sales_invoice_approval_required:
+        return
+    from permissions.services import user_has_permission
+
+    if created_by is None or not user_has_permission(created_by, company, "retail", "approve"):
+        raise ValueError(
+            "فاتورة البديل تحتاج اعتماد المدير قبل الترحيل في هذه الشركة — "
+            "رحّل الاستبدال من حساب يملك صلاحية اعتماد المبيعات (retail:approve)."
+        )
+
+
+@transaction.atomic
+def post_product_exchange(exchange: ProductExchange, *, created_by=None, branch=None) -> ProductExchange:
+    """ترحيل استبدال منتج: مرتجع بيع على الفاتورة الأصلية + فاتورة البديل + فرق.
+
+    لا يُكرَّر أي منطق مخزون أو ذمم هنا: المرتجع يُرحَّل بـ
+    ``post_sales_return`` (كميته تعود بطبقة تكلفتها الأصلية، والإيراد
+    والضريبة يُعكسان، والذمة تنقص)، وفاتورة البديل تُرحَّل بـ
+    ``post_sales_invoice`` (تخرج بطبقتها وتزيد الإيراد والذمة). الفرق
+    بين إجمالي المستندين وحده يُقيَّد على حساب مربوط من إعدادات الشركة،
+    أو على خزينة يحدّدها المستخدم فيتحرك النقد فعليًا.
+    """
+    assert_document_branch(exchange, branch, label="الاستبدال")
+    locked = ProductExchange.objects.select_for_update().get(pk=exchange.pk)
+    exchange.__dict__.update(locked.__dict__)
+    exchange._state.fields_cache.clear()
+    if exchange.status != ProductExchange.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل استبدال ليس مسودة.")
+    lines = list(exchange.lines.select_related("product", "invoice_line__invoice"))
+    returned = [line for line in lines if line.side == ProductExchangeLine.Side.RETURNED]
+    replacement = [line for line in lines if line.side == ProductExchangeLine.Side.REPLACEMENT]
+    if not returned:
+        raise ValueError("مستند الاستبدال بلا صنف مُرتجع — الاستبدال يبدأ بردّ صنف من الفاتورة الأصلية.")
+    if not replacement:
+        raise ValueError("مستند الاستبدال بلا صنف بديل — أضف الصنف الذي يستلمه العميل.")
+    invoice = exchange.sales_invoice
+    if invoice is None or invoice.company_id != exchange.company_id:
+        raise ValueError("الفاتورة الأصلية غير موجودة في هذه الشركة.")
+    if invoice.status != SalesInvoice.Status.POSTED:
+        raise ValueError("الفاتورة الأصلية غير مرحّلة — لا يُستبدل على فاتورة لم تدخل الدفاتر ولا خرجت من المخزون.")
+    if invoice.branch_id != exchange.branch_id:
+        raise ValueError("فرع الاستبدال لا يطابق فرع الفاتورة الأصلية — يُستبدل على فرع البيع نفسه.")
+    if invoice.customer_id != exchange.customer_id:
+        raise ValueError("عميل الاستبدال لا يطابق عميل الفاتورة الأصلية — يُستبدل على عميل البيع نفسه.")
+    company = exchange.company
+    if invoice.currency_id is not None and invoice.currency_id != company.currency_id:
+        raise ValueError("استبدال فاتورة بعملة أجنبية لسه مش مدعوم — سجّله مرتجعًا وفاتورة بعملة الفاتورة نفسها.")
+    for line in lines:
+        if line.quantity is None or Decimal(str(line.quantity)) <= 0:
+            raise ValueError(f"كمية بند «{line.product.name}» يجب أن تكون أكبر من صفر.")
+        if line.product.tracking_mode == Product.TrackingMode.SERIAL:
+            raise ValueError(
+                f"«{line.product.name}» متتبع بالسيريال — استبداله لسه مش مدعوم؛ سجّله مرتجعًا وفاتورة لتُحدَّد السيريالات."
+            )
+    # طرف المرتجع: بند الفاتورة الأصلية هو مصدر التكلفة الأصلية والضريبة
+    # وسقف الكمية. البند غير المربوط يُربط بمنتجه إن كان للمنتج بند واحد.
+    invoice_lines_by_product = {}
+    for invoice_line in invoice.lines.all():
+        invoice_lines_by_product.setdefault(invoice_line.product_id, []).append(invoice_line)
+    for line in returned:
+        if line.invoice_line_id:
+            if line.invoice_line.invoice_id != invoice.pk:
+                raise ValueError("بند الفاتورة الأصلية لا ينتمي لفاتورة هذا الاستبدال.")
+            if line.invoice_line.product_id != line.product_id:
+                raise ValueError("بند الفاتورة الأصلية لا يخص منتج البند — لا يُستبدل منتج بآخر مكانه.")
+            continue
+        candidates = invoice_lines_by_product.get(line.product_id, [])
+        if not candidates:
+            raise ValueError(f"المنتج «{line.product.name}» ليس في الفاتورة الأصلية — لا يمكن ردّه عليها.")
+        if len(candidates) > 1:
+            raise ValueError(f"المنتج «{line.product.name}» على أكثر من بند في الفاتورة — حدّد بند الفاتورة المرتجع.")
+        line.invoice_line = candidates[0]
+        line.save(update_fields=["invoice_line"])
+    _exchange_approval_required(company, created_by)
+    assert_not_before_last_numbered(
+        company,
+        ProductExchange,
+        "exchange_date",
+        exchange.exchange_date,
+        label="استبدال المنتجات",
+        exclude_pk=exchange.pk,
+    )
+    assign_number(exchange, "product_exchange_counter", "EX")
+    compute_exchange_totals(exchange)
+
+    # 1) المرتجع — مستند بيع حقيقي على الفاتورة الأصلية.
+    sales_return = SalesReturn.objects.create(
+        company=company,
+        branch=exchange.branch,
+        customer=exchange.customer,
+        sales_invoice=invoice,
+        return_date=exchange.exchange_date,
+        notes=f"استبدال منتج {exchange.number}",
+        created_by=created_by,
+    )
+    for line in returned:
+        SalesReturnLine.objects.create(
+            sales_return=sales_return,
+            product=line.product,
+            invoice_line=line.invoice_line,
+            unit=line.unit,
+            quantity=line.quantity,
+            unit_price=line.unit_price,
+            tax_rate=line.tax_rate,
+            unit_cost=line.invoice_line.unit_cost if line.invoice_line_id else Decimal("0"),
+        )
+    post_sales_return(sales_return, created_by=created_by, branch=branch)
+
+    # 2) فاتورة البديل — مستند بيع حقيقي، آجل حتى يُسوَّى الفرق وحده.
+    replacement_invoice = SalesInvoice.objects.create(
+        company=company,
+        branch=exchange.branch,
+        customer=exchange.customer,
+        invoice_date=exchange.exchange_date,
+        payment_method=SalesInvoice.PaymentMethod.CREDIT,
+        notes=f"بديل استبدال منتج {exchange.number}",
+        created_by=created_by,
+    )
+    for line in replacement:
+        SalesInvoiceLine.objects.create(
+            invoice=replacement_invoice,
+            product=line.product,
+            unit=line.unit,
+            quantity=line.quantity,
+            unit_price=line.unit_price,
+            tax_rate=line.tax_rate,
+        )
+    if company.sales_invoice_approval_required:
+        replacement_invoice.status = SalesInvoice.Status.APPROVED
+        replacement_invoice.approved_by = created_by
+        replacement_invoice.approved_at = timezone.now()
+        replacement_invoice.save(update_fields=["status", "approved_by", "approved_at"])
+    post_sales_invoice(replacement_invoice, created_by=created_by)
+
+    # 3) الإجماليات من المستندين الفعليين، والفرق وحده يُقيَّد.
+    exchange.sales_return = sales_return
+    exchange.replacement_invoice = replacement_invoice
+    exchange.returned_subtotal = (sales_return.subtotal - sales_return.discount_total).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
+    exchange.returned_tax_total = sales_return.tax_total
+    exchange.returned_total = sales_return.total
+    exchange.replacement_subtotal = (replacement_invoice.subtotal - replacement_invoice.discount_total).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
+    exchange.replacement_tax_total = replacement_invoice.tax_total
+    exchange.replacement_total = replacement_invoice.total
+    difference = (replacement_invoice.total - sales_return.total).quantize(CENT, rounding=ROUND_HALF_UP)
+    exchange.difference = difference
+    # الفرق وحده هو ما يُحصَّل: ذمة العميل بعده = الفاتورة الأصلية + الفرق،
+    # وكلاهما مسجَّل بمستند (مرتجع/فاتورة)، فكشف العميل و1100 يطابقان.
+    # تحصيل الفرق نقدًا مع المستند = سند قبض حقيقي على الخزينة المختارة
+    # مخصَّص على فاتورة البديل — لا قيد يدوي على 1100 يفصل الكشف عن الدفتر.
+    receipt = None
+    if difference < 0 and exchange.treasury_account_id is not None:
+        raise ValueError(
+            "الفرق لصالح العميل (البديل أرخص) — لا يُرد نقدًا داخل مستند الاستبدال؛ "
+            "الفرق يُسجَّل على حساب العميل ويُرد بمستند استرداد من الخزينة. "
+            "شيل حساب الخزينة من المستند."
+        )
+    if difference > 0 and exchange.treasury_account_id is not None:
+        from treasury.models import TreasuryAccount
+
+        treasury = TreasuryAccount.objects.select_for_update().get(pk=exchange.treasury_account_id)
+        _assert_treasury_for_document(treasury, exchange.branch, label="الاستبدال")
+        receipt = create_customer_receipt(
+            company=company,
+            branch=exchange.branch,
+            customer=exchange.customer,
+            treasury_account=treasury,
+            amount=difference,
+            receipt_date=exchange.exchange_date,
+            created_by=created_by,
+            allocations=[{"invoice": replacement_invoice.pk, "amount": difference}],
+            manual_allocations=True,
+            notes=f"تحصيل فرق استبدال منتج {exchange.number}",
+        )
+    exchange.receipt = receipt
+    exchange.status = ProductExchange.Status.POSTED
+    exchange.save(
+        update_fields=[
+            "number",
+            "status",
+            "sales_return",
+            "replacement_invoice",
+            "receipt",
+            "returned_subtotal",
+            "returned_tax_total",
+            "returned_total",
+            "replacement_subtotal",
+            "replacement_tax_total",
+            "replacement_total",
+            "difference",
+        ]
+    )
+    log_action(
+        user=created_by,
+        company=company,
+        action="post",
+        resource_type="product_exchange",
+        object_id=exchange.pk,
+        label=display_number(exchange),
+        details={
+            "returned_total": str(exchange.returned_total),
+            "replacement_total": str(exchange.replacement_total),
+            "difference": str(difference),
+            "sales_return": sales_return.number,
+            "replacement_invoice": replacement_invoice.number,
+        },
+    )
+    return exchange
+
+
+@transaction.atomic
+def reverse_product_exchange(
+    exchange: ProductExchange, *, created_by=None, branch=None, reason="", entry_date=None
+) -> ProductExchange:
+    """عكس استبدال: عكس سند القبض + فاتورة البديل + المرتجع.
+
+    العكس يعكس كل أثر المستند: البضاعة البديلة تعود للمخزون بطبقتها،
+    والبضاعة المرتجعة تخرج ثانية بطبقتها الأصلية، والذمة والإيراد
+    والضريبة تعود كما كانت، وسند تحصيل الفرق (إن وُجد) يُعكس فيرجع
+    النقد للخزينة.
+    """
+    assert_document_branch(exchange, branch, label="الاستبدال")
+    locked = ProductExchange.objects.select_for_update().get(pk=exchange.pk)
+    exchange.__dict__.update(locked.__dict__)
+    exchange._state.fields_cache.clear()
+    if exchange.status != ProductExchange.Status.POSTED:
+        raise ValueError("لا يمكن عكس استبدال غير مرحّل.")
+    note = reason or f"عكس استبدال منتج {exchange.display_number}"
+    # سند القبض أولًا: عكس الفاتورة ممنوع ما دام عليها إيصال. ثم فاتورة
+    # البديل (تعود بضاعتها للمخزون)، ثم المرتجع (تخرج البضاعة المرتجعة
+    # ثانية)، فيعود كل شيء لموضعه قبل المستند.
+    if exchange.receipt_id and exchange.receipt.status == CustomerReceipt.Status.POSTED:
+        reverse_customer_receipt(exchange.receipt, created_by=created_by, entry_date=entry_date)
+    if exchange.replacement_invoice_id and exchange.replacement_invoice.status == SalesInvoice.Status.POSTED:
+        reverse_sales_invoice(
+            exchange.replacement_invoice,
+            created_by=created_by,
+            reason=note,
+            entry_date=entry_date,
+        )
+    if exchange.sales_return_id and exchange.sales_return.status == SalesReturn.Status.POSTED:
+        reverse_sales_return(
+            exchange.sales_return,
+            created_by=created_by,
+            branch=branch,
+            reason=note,
+            entry_date=entry_date,
+        )
+    exchange.status = ProductExchange.Status.REVERSED
+    exchange.save(update_fields=["status"])
+    log_action(
+        user=created_by,
+        company=exchange.company,
+        action="reverse",
+        resource_type="product_exchange",
+        object_id=exchange.pk,
+        label=display_number(exchange),
+        details={"reason": note, "difference": str(exchange.difference)},
+    )
+    return exchange

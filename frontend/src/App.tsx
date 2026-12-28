@@ -68,6 +68,8 @@ const PurchaseReturnsPage = lazy(() => import("./pages/PurchaseReturns"));
 const QuotationsPage = lazy(() => import("./pages/Quotations"));
 const SalesOrdersPage = lazy(() => import("./pages/SalesOrders"));
 const SalesReturnsPage = lazy(() => import("./pages/SalesReturns"));
+const ProductExchangesPage = lazy(() => import("./pages/ProductExchanges"));
+const SupplierExchangesPage = lazy(() => import("./pages/SupplierExchanges"));
 const CustomerReceiptsPage = lazy(() => import("./pages/CustomerReceipts"));
 const CustomerAdvancesPage = lazy(() => import("./pages/CustomerAdvances"));
 const SupplierAdvancesPage = lazy(() => import("./pages/SupplierAdvances"));
@@ -1236,6 +1238,10 @@ export default function App() {
                   <Route path="/retail/returns" element={<SalesReturnsPage />} />
                   <Route path="/retail/returns/new" element={<SalesReturnsPage />} />
                   <Route path="/retail/returns/:id" element={<SalesReturnDetailPage />} />
+                  <Route path="/retail/exchanges" element={<ProductExchangesPage />} />
+                  <Route path="/retail/exchanges/new" element={<ProductExchangesPage />} />
+                  <Route path="/purchasing/exchanges" element={<SupplierExchangesPage />} />
+                  <Route path="/purchasing/exchanges/new" element={<SupplierExchangesPage />} />
                   <Route path="/retail/receipts" element={<CustomerReceiptsPage />} />
                   <Route path="/retail/receipts/new" element={<CustomerReceiptsPage />} />
                   <Route path="/retail/receipts/:id" element={<CustomerReceiptDetailPage />} />

@@ -10300,6 +10300,39 @@ def _cheque_numbers_by_document(company, shared_cache=None):
     return result
 
 
+def _exchange_references(company, partner, partner_type):
+    """رقم مستند التبديل لكل مستند وُلد منه — مرجع على سطر كشف الشريك.
+
+    التبديل يُرحّل مستندين (مرتجع + فاتورة البديل) ويظهران سطرين في
+    الكشف حتى يبقى الكشف مطابقًا لرصيد 1100/2000 بالقرش؛ ورقم التبديل
+    على السطرين يجعل القارئ يعرف أنهما مستند واحد بلا أي تجميع للعرض.
+    """
+    refs = {"invoice": {}, "return": {}}
+    if partner_type == "customer":
+        from retail.models import ProductExchange
+
+        rows = ProductExchange.objects.filter(company=company, customer=partner).values_list(
+            "replacement_invoice_id", "sales_return_id", "number"
+        )
+    else:
+        from purchasing.models import SupplierExchange
+
+        rows = SupplierExchange.objects.filter(company=company, supplier=partner).values_list(
+            "replacement_invoice_id", "purchase_return_id", "number"
+        )
+    for invoice_id, return_id, number in rows:
+        if invoice_id:
+            refs["invoice"][invoice_id] = number
+        if return_id:
+            refs["return"][return_id] = number
+    return refs
+
+
+def _with_exchange_ref(label, number):
+    """يضيف مرجع التبديل إلى نص السطر (نص فقط، بلا أثر على المبالغ)."""
+    return f"{label} · مرجع تبديل {number}" if number else label
+
+
 def partner_statement(company, partner_type, partner, date_from, date_to, branch=None, shared_cache=None) -> dict:
     """دفتر الأستاذ المساعد — كشف حساب عميل أو مورّد.
 
@@ -10462,6 +10495,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             # العكس (اتجاه −1) يقلب أثر المستند، وعكس العكس (‎+1) يعيده.
             out.append((flip_date, delta * sign, reverse_label if sign < 0 else label))
         return out
+
+    exchange_refs = _exchange_references(company, partner, partner_type)
 
     if partner_type == "customer":
         # المعكوسة داخلة بقيد عكسها: الفاتورة كانت فعّالة من تاريخها حتى
@@ -11128,7 +11163,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         (
                             move_date,
                             1,
-                            label,
+                            _with_exchange_ref(label, exchange_refs["invoice"].get(inv.pk)),
                             inv.number,
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
@@ -11151,7 +11186,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         (
                             move_date,
                             2,
-                            label,
+                            _with_exchange_ref(label, exchange_refs["return"].get(ret.pk)),
                             ret.number,
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
@@ -11613,7 +11648,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         (
                             move_date,
                             1,
-                            label,
+                            _with_exchange_ref(label, exchange_refs["invoice"].get(inv.pk)),
                             inv.number,
                             Decimal("0") if delta >= 0 else -delta,
                             delta if delta >= 0 else Decimal("0"),

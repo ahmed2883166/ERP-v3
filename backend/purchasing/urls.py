@@ -8,6 +8,7 @@ from .views import (
     PurchaseOrderViewSet,
     PurchaseReturnViewSet,
     SupplierAdvanceViewSet,
+    SupplierExchangeViewSet,
     SupplierPaymentViewSet,
     SupplierQuoteViewSet,
     SupplierRFQViewSet,
@@ -17,6 +18,7 @@ router = DefaultRouter()
 router.register("orders", PurchaseOrderViewSet)
 router.register("invoices", PurchaseInvoiceViewSet)
 router.register("returns", PurchaseReturnViewSet)
+router.register("exchanges", SupplierExchangeViewSet)
 router.register("payments", SupplierPaymentViewSet)
 router.register("supplier-advances", SupplierAdvanceViewSet)
 router.register("rfqs", SupplierRFQViewSet)

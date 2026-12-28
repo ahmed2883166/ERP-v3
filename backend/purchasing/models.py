@@ -1289,3 +1289,152 @@ class SupplierAdvanceConsumption(models.Model):
 
     def __str__(self):
         return f"{self.advance.number} ← {self.invoice.number}: {self.amount}"
+
+
+class SupplierExchange(NumberedDocumentMixin, models.Model):
+    """تبديل مورّد — مرتجع شراء + فاتورة البديل، والفرق وحده على حساب المورّد.
+
+    نفس شكل تبديل العميل (retail.ProductExchange): يُرحّل **مرتجع شراء
+    حقيقيًا** على فاتورة الشراء الأصلية (البضاعة تخرج للمورّد بطبقة
+    تكلفتها) و**فاتورة شراء حقيقية** للبديل (البضاعة تدخل بطبقتها)،
+    والفرق بين المستندين وحده يبقى على حساب المورّد — لا مصروف جديد
+    ولا تكلفة مكرّرة.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="supplier_exchanges",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
+        related_name="supplier_exchanges",
+    )
+    supplier = models.ForeignKey(
+        "partners.Supplier",
+        on_delete=models.PROTECT,
+        verbose_name="المورّد",
+        related_name="supplier_exchanges",
+    )
+    purchase_invoice = models.ForeignKey(
+        PurchaseInvoice,
+        on_delete=models.PROTECT,
+        verbose_name="فاتورة الشراء الأصلية",
+        related_name="exchanges",
+    )
+    number = models.CharField("رقم التبديل", max_length=32, blank=True, default="")
+    exchange_date = models.DateField("التاريخ")
+    status = models.CharField("الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT)
+    returned_subtotal = models.DecimalField("إجمالي المرتجع قبل الضريبة", **MONEY, default=Decimal("0"))
+    returned_tax_total = models.DecimalField("ضريبة المرتجع", **MONEY, default=Decimal("0"))
+    returned_total = models.DecimalField("إجمالي المرتجع", **MONEY, default=Decimal("0"))
+    replacement_subtotal = models.DecimalField("إجمالي البديل قبل الضريبة", **MONEY, default=Decimal("0"))
+    replacement_tax_total = models.DecimalField("ضريبة البديل", **MONEY, default=Decimal("0"))
+    replacement_total = models.DecimalField("إجمالي البديل", **MONEY, default=Decimal("0"))
+    # الفرق = البديل − المرتجع. موجب: مستحق للمورّد علينا. سالب: رصيد لنا.
+    difference = models.DecimalField("فرق السعر", **MONEY, default=Decimal("0"))
+    purchase_return = models.OneToOneField(
+        "purchasing.PurchaseReturn",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="مرتجع المستند",
+        related_name="supplier_exchange",
+    )
+    replacement_invoice = models.OneToOneField(
+        PurchaseInvoice,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="فاتورة البديل",
+        related_name="source_exchange",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "تبديل مورّد"
+        verbose_name_plural = "تبديلات الموردين"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_purchasing_supplierexchange_company_number",
+            ),
+        ]
+        ordering = ["-exchange_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.supplier.name}"
+
+
+class SupplierExchangeLine(UnitFactorMixin, models.Model):
+    """بند تبديل مورّد: صنف يرجع للمورّد أو صنف بديل يدخل المخزن."""
+
+    class Side(models.TextChoices):
+        RETURNED = "RETURNED", "صنف مُرتجع للمورّد"
+        REPLACEMENT = "REPLACEMENT", "صنف بديل وارد"
+
+    exchange = models.ForeignKey(
+        SupplierExchange,
+        on_delete=models.CASCADE,
+        verbose_name="التبديل",
+        related_name="lines",
+    )
+    side = models.CharField("الطرف", max_length=12, choices=Side.choices)
+    product = models.ForeignKey(
+        "retail.Product",
+        on_delete=models.PROTECT,
+        verbose_name="المنتج",
+        related_name="supplier_exchange_lines",
+    )
+    invoice_line = models.ForeignKey(
+        PurchaseInvoiceLine,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="بند فاتورة الشراء الأصلية",
+        related_name="exchange_lines",
+    )
+    quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    unit = models.ForeignKey(
+        "retail.UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    unit_factor = models.DecimalField("معامل الوحدة", max_digits=14, decimal_places=6, default=Decimal("1"))
+    unit_price = models.DecimalField("سعر الوحدة", **MONEY)
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
+
+    @property
+    def unit_cost(self):
+        """الشراء يسمّي سعر البند «تكلفة الوحدة» — نفس القيمة لحساب الإجماليات."""
+        return self.unit_price
+
+    class Meta:
+        verbose_name = "بند تبديل مورّد"
+        verbose_name_plural = "بنود تبديل الموردين"
+
+    def save(self, *args, **kwargs):
+        gross = self.quantity * self.unit_price
+        self.line_total = Decimal(gross).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        super().save(*args, **kwargs)

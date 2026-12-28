@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -128,6 +128,27 @@ export default function CustomerReceiptsPage() {
           .map((row) => `${row.number ?? row.id} (${fmtMoney(Number(row.remaining_amount ?? 0))})`)
           .join("، ")}. خصصها على الفاتورة بدل قبض نقدي جديد، وإلا بقيت رصيدًا دائنًا.`
       : null;
+  // التعبئة المسبقة مرة واحدة: بعد وصول فواتير العميل، تُختار الفاتورة
+  // المطلوبة ويُملأ مبلغها المتبقي في سطر التخصيص ومبلغ الإيصال.
+  const [prefillDone, setPrefillDone] = useState(false);
+  useEffect(() => {
+    if (!isNew || prefillDone || !prefill.invoiceId) return;
+    const list = openInvoices.data ?? [];
+    if (!list.length) return;
+    const target = list.find((inv) => inv.id === prefill.invoiceId);
+    if (!target) {
+      setPrefillDone(true);
+      return;
+    }
+    const remaining = Number(target.remaining_amount ?? 0);
+    // مبلغ صريح في الرابط (?amount=) يتقدّم على المتبقي — ما نكتبلوش فوقه.
+    if (remaining > 0 && !prefill.allocate) {
+      setAllocations((prev) => ({ ...prev, [target.id]: remaining }));
+      setAmount((prev) => prev || String(remaining));
+    }
+    setPrefillDone(true);
+  }, [isNew, prefillDone, prefill, openInvoices.data]);
+
   const allocatedTotal = Object.values(allocations).reduce((s, v) => s + (v || 0), 0);
   const hasAllocations = Object.keys(allocations).length > 0;
 

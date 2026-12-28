@@ -274,6 +274,21 @@ export default function SalesInvoiceDetailPage() {
           عكس بقيد
         </Button>
       )}
+      {/* بند ١٦: سداد الفاتورة من مكانها — يفتح سند القبض أو الشيك معبّأ
+          مسبقًا بالعميل والفاتورة والمتبقي. الشاشة نفسها وقواعدها، والزر
+          يظهر على فاتورة مرحّلة لها متبقٍّ فقط، وبصلاحية الترحيل. */}
+      {status === "POSTED" && Number(doc?.remaining_amount ?? 0) > 0 && (
+        <>
+          {hasPerm("cheques:create") && (
+            <Link
+              className="btn btn-outline-secondary btn-sm"
+              to={`/cheques/new?customer=${doc?.customer ?? ""}&invoice=${id}`}
+            >
+              تسجيل شيك
+            </Link>
+          )}
+        </>
+      )}
       {status === "DRAFT" && canDelete && (
         <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={removeDraft}>
           حذف المسودة

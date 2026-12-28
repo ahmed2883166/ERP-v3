@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Link, useMatch, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useMatch, useNavigate, useSearchParams } from "react-router-dom";
 import {
   apiDelete,
   apiGet,
@@ -136,6 +136,11 @@ export default function ChequesPage() {
   // شاشتان: سجل الشيكات ومسار تسجيل شيك.
   const isNew = Boolean(useMatch("/cheques/new"));
   const navigate = useNavigate();
+  // فتح شيك من فاتورة البيع (بند ١٦): ?customer=&invoice= يعبّي الطرف وخطة
+  // التوزيع على الفاتورة بالمتبقي — نفس الشاشة والقواعد.
+  const [searchParams] = useSearchParams();
+  const prefillCustomer = isNew ? Number(searchParams.get("customer") ?? 0) : 0;
+  const prefillInvoice = isNew ? Number(searchParams.get("invoice") ?? 0) : 0;
   const [busy, setBusy] = useState(false);
   // شيك مفتوح لقائمة مرفقاته (cheques.cheque كان مسموحًا في الخادم بلا شاشة).
   const [attachFor, setAttachFor] = useState<Cheque | null>(null);
@@ -147,7 +152,7 @@ export default function ChequesPage() {
   const [amount, setAmount] = useState("");
   const [issueDate, setIssueDate] = useState(today);
   const [dueDate, setDueDate] = useState(today);
-  const [partnerId, setPartnerId] = useState<number | "">("");
+  const [partnerId, setPartnerId] = useState<number | "">(prefillCustomer || "");
   const [accountId, setAccountId] = useState<number | "">("");
   // خطة التوزيع: فاتورة ← مبلغ. الباقي غير الموزَّع يمشي على الحساب
   // (دفعة مقدمة) عند التحصيل — مش خطأ؛ المرفوض مجموع أكبر من الشيك.
@@ -219,6 +224,25 @@ export default function ChequesPage() {
     },
     [partnerId, kind, companyId],
   );
+
+  // تعبئة مسبقة مرة واحدة عند القدوم من فاتورة: سطر خطة على الفاتورة
+  // بالمتبقي، ومبلغ الشيك = المتبقي (قابل للتعديل).
+  const [prefillDone, setPrefillDone] = useState(false);
+  useEffect(() => {
+    if (!isNew || prefillDone || !prefillInvoice) return;
+    const list = planInvoices.data ?? [];
+    if (!list.length) return;
+    const target = list.find((inv) => inv.id === prefillInvoice);
+    if (target) {
+      const remaining = Number((target as { remaining_amount?: string | number }).remaining_amount ?? 0);
+      if (remaining > 0) {
+        setPlan((prev) => ({ ...prev, [target.id]: remaining }));
+        setAmount((prev) => prev || String(remaining));
+        setAllocateToBalance(false);
+      }
+    }
+    setPrefillDone(true);
+  }, [isNew, prefillDone, prefillInvoice, planInvoices.data]);
 
   const planTotal = Object.values(plan).reduce((sum, value) => sum + Number(value || 0), 0);
   const planRows = Object.entries(plan)

@@ -352,10 +352,17 @@ export default function SalaryIncreasesPage() {
           <form className="form-grid" onSubmit={submit}>
             <label className="field"><span>العنوان *</span><input value={title} onChange={(e) => setTitle(e.target.value)} required /></label>
             <label className="field"><span>النوع</span>
-              <select value={increaseType} onChange={(e) => { setIncreaseType(e.target.value); setPreview(null); }}>
+              <select
+                value={increaseType}
+                onChange={(e) => { setIncreaseType(e.target.value); setPreview(null); }}
+                disabled={applyMode === "standalone"}
+              >
                 <option value="percent">نسبة مئوية من الأساسي</option>
                 <option value="fixed">مبلغ ثابت</option>
-              </select></label>
+              </select>
+              {applyMode === "standalone" && (
+                <small className="muted">النوع هنا محدد من «طريقة التطبيق» — البند المستقل نسبة أو مبلغ.</small>
+              )}</label>
             <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => { setValue(e.target.value); setPreview(null); }} required /></label>
             {typeOptions.length > 0 && (
               <label className="field"><span>نوع العقد *</span>
@@ -391,17 +398,30 @@ export default function SalaryIncreasesPage() {
                 </select></label>
             )}
             <label className="field"><span>طريقة التطبيق *</span>
-              <select value={applyMode} onChange={(e) => { setApplyMode(e.target.value); setPreview(null); }}>
+              <select
+                value={applyMode === "merge_basic" ? "merge_basic" : `standalone_${increaseType}`}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  if (next === "merge_basic") setApplyMode("merge_basic");
+                  else {
+                    setApplyMode("standalone");
+                    setIncreaseType(next === "standalone_percent" ? "percent" : "fixed");
+                  }
+                  setPreview(null);
+                }}
+              >
                 <option value="merge_basic">تضم على الأساسي</option>
-                <option value="standalone">بند مستقل</option>
+                <option value="standalone_percent">بند مستقل — نسبة من الأساس</option>
+                <option value="standalone_fixed">بند مستقل — مبلغ ثابت</option>
               </select></label>
             {applyMode === "standalone" && (
               <label className="field"><span>اسم البند المستقل *</span>
                 <input value={componentName} onChange={(e) => { setComponentName(e.target.value); setPreview(null); }} required placeholder="مثال: علاوة غلاء معيشة" />
                 <small className="muted">
-                  البند المستقل <strong>خاضع لضريبة المرتبات</strong> ويُضاف لوعاء الموظف
-                  شهريًا (م ٩ — قانون ٩١/٢٠٠٥: كل المستحقات أيًا كانت مسمياتها). الإعفاء
-                  يحتاج سندًا مكتوبًا ويُضبط من شاشة «تعريف البنود».
+                  البند المستقل <strong>خاضع لضريبة المرتبات</strong> (م ٩ — قانون ٩١/٢٠٠٥) و
+                  <strong>معزول عن الأساس وعن أجر التأمين ووعاء نهاية الخدمة</strong>: «غير مضمومة»
+                  ما تلمسش الأساس ولا التأمين ولا نهاية الخدمة. اختيار «نسبة من الأساس» يجعل البند
+                  يرتفع مع الأساسي تلقائيًا.
                 </small>
               </label>
             )}

@@ -5996,6 +5996,11 @@ def component_in_eos_base(component):
     """
     if component is None or component.kind != PayrollComponent.Kind.EARNING:
         return False
+    # العلاوة غير المضمومة معزولة عن وعاء نهاية الخدمة (قرار أحمد ٢٨/١٢/٢٠٢٦):
+    # العلامة تسبق قاعدة «الثابت والنسبي داخلان افتراضيًا»، وإلا دخل البند
+    # المستقل الوعاء بمجرد أن طريقته ثابتة أو نسبة.
+    if component.excludes_from_eos_base:
+        return False
     if component.is_recurring:
         return True
     return component.method in (PayrollComponent.Method.FIXED, PayrollComponent.Method.PERCENT_BASIC)
@@ -6678,17 +6683,27 @@ def _resolve_salary_increase_employees(
 
 
 def _standalone_allowance_component(decision):
-    """بند العلاوة المستقل: يُعاد استخدام بند بنفس الاسم إن وُجد."""
+    """بند العلاوة غير المضمومة: نسبة من الأساسي أو مبلغ ثابت، ومعزول عن نهاية الخدمة.
+
+    قرار أحمد ٢٨/١٢/٢٠٢٦: «غير المضمومة ما تلمسش الأساس ولا التأمين ولا نهاية
+    الخدمة». فالبند يُنشأ بعلامة `excludes_from_eos_base` فيخرج من الوعاء،
+    ولا يُعاد استخدام بند قائم داخل في الوعاء (وإلا صار البند القائم — مثل
+    بدل سكن مستمر — خارج الوعاء بلا قرار).
+    """
     from .models import PayrollComponent
 
     name = (decision.component_name or "").strip()
     if not name:
         raise ValidationError({"component_name": "اكتب اسم البند المستقل قبل التطبيق."})
+    percent = decision.increase_type == SalaryIncreaseDecision.IncreaseType.PERCENT
+    method = PayrollComponent.Method.PERCENT_BASIC if percent else PayrollComponent.Method.FIXED
     existing = (
         PayrollComponent.objects.filter(
             company=decision.company,
             name_ar=name,
             kind=PayrollComponent.Kind.EARNING,
+            method=method,
+            excludes_from_eos_base=True,
         )
         .order_by("pk")
         .first()
@@ -6700,8 +6715,14 @@ def _standalone_allowance_component(decision):
         code=f"INC-{decision.pk}",
         name_ar=name,
         kind=PayrollComponent.Kind.EARNING,
-        method=PayrollComponent.Method.FIXED,
+        method=method,
+        # نسبة من الأساسي: القيمة هي النسبة نفسها فيرتفع البند مع الأساسي؛
+        # مبلغ ثابت: القيمة الافتراضية صفر ويُسند المبلغ على الموظف.
         default_value=Decimal("0"),
+        base=PayrollComponent.Base.BASIC,
+        excludes_from_eos_base=True,
+        # القيد على حساب المرتبات المعتاد (6200) — قابل للتعديل من شاشة البنود.
+        expense_account=_payroll_accounts(decision.company)["expense"],
         # العلاوة دخل مرتبات خاضع (م ٩ — قانون ٩١/٢٠٠٥: كل المستحقات أيًا
         # كانت مسمياتها). الإعفاء للمادة (١٣) وحدها وبسند، ولا ينطبق على
         # علاوة تصرف نقدًا بلا مستندات.
@@ -7174,10 +7195,17 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             # بند مستقل: الزيادة تُسند كبند باسمه ولا تلمس الأساسي، فلا تتأثر
             # بها نسبة من الأساسي ولا نهاية الخدمة (قرار أحمد).
             component = _standalone_allowance_component(decision)
+            # نسبة من الأساسي: البند نفسه هو النسبة فيرتفع مع الأساسي تلقائيًا.
+            # مبلغ ثابت: فرق الزيادة كما هو.
+            standalone_value = (
+                money(decision.value)
+                if decision.increase_type == SalaryIncreaseDecision.IncreaseType.PERCENT
+                else money(new_salary - previous)
+            )
             EmployeeComponent.objects.create(
                 employee=employee,
                 component=component,
-                value=money(new_salary - previous),
+                value=standalone_value,
                 effective_from=effective,
                 is_active=True,
             )

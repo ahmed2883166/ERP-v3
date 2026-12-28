@@ -446,6 +446,7 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             "affects_insurance_base",
             "pay_during_unpaid_leave",
             "is_recurring",
+            "excludes_from_eos_base",
             "payout_mode",
             "is_active",
             "expense_account",

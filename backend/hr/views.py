@@ -3277,6 +3277,7 @@ class PayrollCycleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
         html = render_to_string("hr/payslip_print.html", payload, request=request)
         return HttpResponse(html, content_type="text/html; charset=utf-8")
 
+    @_service_error
     @action(detail=True, methods=["get"], url_path="payslips/register")
     def payslips_register(self, request, pk=None):
         """كشف المرتبات المجمّع للطباعة/PDF — نفس أرقام القسيمة، جدول واحد.

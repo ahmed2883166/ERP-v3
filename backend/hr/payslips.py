@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import csv
 import io
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db.models import Q, Sum
 from django.utils import timezone
@@ -258,6 +258,30 @@ def _money_of(value: str) -> Decimal:
     return Decimal(str(value or "0").replace(",", "")) if str(value or "").strip() else Decimal("0")
 
 
+def _insurance_wage_of(result) -> Decimal | None:
+    """الأجر التأميني الذي حُسبت عليه حصص هذه النتيجة — من لقطة سطورها.
+
+    يُقرأ من السطر لا من بطاقة الموظف: البطاقة تعكس أجر اليوم، وطباعة دورة
+    قديمة كانت ستُظهر أجرًا لم يكن ساريًا وقتها. اللقطة تحمل الأجر المعلن
+    (`declared_insurance_wage`) قبل تناسب الأيام، وهو الرقم المرجعي في الكشف.
+    غير المؤمَّن عليه بلا سطور تأمين ⇒ None (العمود يظهر «—»).
+    """
+    for line in result.lines.all():
+        snapshot = line.calculation_snapshot or {}
+        raw = snapshot.get("declared_insurance_wage")
+        if raw in (None, ""):
+            raw = snapshot.get("insurance_base")
+        if raw in (None, ""):
+            continue
+        try:
+            wage = Decimal(str(raw))
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+        if wage > 0:
+            return wage
+    return None
+
+
 def payslip_rows(
     cycle: PayrollCycle,
     *,
@@ -309,6 +333,9 @@ def payslip_rows(
                 "code": line.code_snapshot,
                 "name": line.name_snapshot,
                 "method": _method_label(line),
+                # مفتاح الطريقة الخام: الكشف يعنون عمود حصة العامل باسمها
+                # الصريح بدل «تأمينات» العامة (قرار ٢٨/١٢) بلا مساس بالاسم المخزّن.
+                "method_code": (line.calculation_snapshot or {}).get("method") or "",
                 "amount": fmt_money(line.amount),
             }
             if line.code_snapshot == "BASIC":
@@ -359,6 +386,7 @@ def payslip_rows(
         # الاستقطاعات − التسوية، يبقى الرقم اللي بيجمعه القارئ مطابقًا.
         earnings_total = sum((_money_of(item["amount"]) for item in earnings), Decimal("0"))
         deductions_total = sum((_money_of(item["amount"]) for item in deductions), Decimal("0"))
+        insurance_wage = _insurance_wage_of(result)
         rows.append(
             {
                 "employee": employee_payload,
@@ -367,6 +395,10 @@ def payslip_rows(
                 "tax_adjustments": tax_adjustments,
                 "deductions": deductions,
                 "employer_share": employer_share,
+                # الأجر التأميني (مرجعي): الحصتان تُحسبان عليه، ويظهر عمودًا
+                # مستقلًا في الكشف بلا أن يدخل في أي مجموع (قرار ٢٨/١٢).
+                "insurance_wage": fmt_money(insurance_wage) if insurance_wage is not None else "",
+                "insurance_wage_value": str(insurance_wage) if insurance_wage is not None else "",
                 "has_employer_share": employer_total > 0,
                 "totals": {
                     "basic": fmt_money(result.basic_salary_snapshot),
@@ -433,6 +465,51 @@ def payslips_payload(
     }
 
 
+# قرار أحمد ٢٨/١٢/٢٠٢٦: حصة صاحب العمل **داخلة** في «إجمالي الاستحقاق»
+# (كلامه: الأساسي + الاستحقاقات + حصة صاحب العمل). محاسبيًا هي تكلفة على
+# الشركة لا استحقاقًا للموظف، فالصافي لا يساوي الإجمالي ناقص الاستقطاعات
+# وحدها. لو رجع عن القرار: خليها False — سطر واحد، ويرجع الإجمالي بدونها.
+INCLUDE_EMPLOYER_SHARE_IN_GROSS = True
+
+
+# عناوين الكشف لبنود نظامية: الاسم المخزّن «تأمينات» عام، والكشف يفصل
+# حصة العامل عن حصة صاحب العمل بالاسم (قرار ٢٨/١٢). العنوان هنا لا في بيانات
+# البند: الاسم المخزّن يُستخدم في القسيمة وباقي الشاشات كما هو.
+_REGISTER_LABELS = {
+    "employee_insurance": "حصة العامل",
+    "progressive_tax": "الضرائب",
+    "bonus_marginal_tax": "ضريبة المكافأة",
+}
+
+# ترتيب أعمدة الاستقطاع (قرار ٢٨/١٢): حصة العامل أولًا، ثم الضرائب، ثم بنود
+# المستخدم بترتيب ظهورها. أي بند تاني ياخد الرقم ٢ ويثبت على ترتيب السطور.
+_DEDUCTION_ORDER = {"employee_insurance": 0, "progressive_tax": 1, "bonus_marginal_tax": 1}
+
+# أرقام الترتيب في عنوان العمود المكرر: «بدل انتقال (٢)» لا «(2)» — الكشف عربي.
+_ARABIC_DIGITS = str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩")
+
+
+def _ordinal_suffix(ordinal: int) -> str:
+    return str(ordinal).translate(_ARABIC_DIGITS)
+
+
+def _deduction_group(item: dict, item_key: str) -> tuple[str, str, int]:
+    """(مفتاح العمود · عنوانه · ترتيبه) لبند استقطاع في الكشف (قرار ٢٨/١٢).
+
+    حصة العامل عمودها وحدها، والضرائب كلها (الشهرية وضريبة المكافأة) عمود
+    واحد، وكل أقساط السلف عمود واحد «السلف»، وباقي بنود المستخدم كل بند
+    بعموده وبترتيب ظهوره.
+    """
+    method = item.get("method_code") or ""
+    if method == "employee_insurance":
+        return "GROUP-EMP-SHARE", "حصة العامل", 0
+    if method in ("progressive_tax", "bonus_marginal_tax"):
+        return "GROUP-TAX", "الضرائب", 1
+    if item["code"].startswith("LOAN-"):
+        return "GROUP-LOANS", "السلف", 2
+    return item_key, _REGISTER_LABELS.get(method, item["name"]), 3
+
+
 def payslip_register_payload(
     cycle: PayrollCycle,
     *,
@@ -443,9 +520,24 @@ def payslip_register_payload(
     """كشف مرتبات مجمّع: كل موظف سطرًا واحدًا بأعمدة بنود الدورة + المجاميع.
 
     الأرقام **نفس** أرقام القسيمة بالقرش: تُبنى من `payslips_payload` نفسها،
-    لا من حساب جديد. ترتيب الأعمدة هو ترتيب القسيمة (قرار أحمد ٢٧/١٢):
-    الأساسي ← بنود الاستحقاق ← إجماليها ← بنود الاستقطاع ← إجماليها ←
-    حصة صاحب العمل (عمود مستقل لا يدخل في الإجماليين) ← الصافي ← توقيع.
+    لا من حساب جديد. ترتيب الأعمدة قرار أحمد ٢٨/١٢:
+
+    اسم الموظف ← الأجر الأساسي ← **الأجر التأميني** (مرجعي: تُحسب عليه
+    الحصتان ولا يدخل أي مجموع) ← بنود الاستحقاق (كل بند بعموده) ← **حصة
+    صاحب العمل · حصة العامل** متجاورتين ← **إجمالي الاستحقاق** = الأساسي +
+    الاستحقاقات + حصة صاحب العمل ← الاستقطاعات: **الضرائب · السلف · باقي
+    البنود** ← **إجمالي الاستقطاع** = حصة العامل + الضرائب + السلف + باقي
+    البنود ← التسوية الضريبية (إن وُجدت) ← الصافي ← توقيع.
+
+    - الصافي = إجمالي الاستحقاق − إجمالي الاستقطاع − التسوية، فيقفل الصف
+      بالقرش بلا سطر خصم مستتر: حصة صاحب العمل داخلة في الإجمالي، وحصة
+      العامل داخلة في الاستقطاعات.
+    - بندان بنفس الكود **لا يُدمجان**: لكل سطر عموده ومبلغه (دورتان مكافآت
+      على نفس البند، أو بند مسند + دورة مكافآت). المفتاح (كود · اسم · تكرار)،
+      فالتكرار الحقيقي يتسلسل: «بدل انتقال» و«بدل انتقال (٢)».
+    - كل إجمالي = مجموع الأعمدة الظاهرة تحته بالحرف، وصف الإجماليات = مجموع
+      الصفوف لكل عمود.
+    - الصافي من نتيجة الاحتساب نفسها (`net_pay`)، ولا يُعاد حسابه من المجاميع.
     """
     payload = payslips_payload(
         cycle,
@@ -455,19 +547,93 @@ def payslip_register_payload(
     )
     slips = payload["payslips"]
 
-    def columns_of(key: str) -> list[dict]:
-        seen: set[str] = set()
+    def keyed_items(slip: dict, key: str) -> list[tuple[str, dict]]:
+        """سطور القسيمة بمفتاح فريد لكل سطر — التكرار لا يغطي على أخيه."""
+        seen: dict[tuple[str, str], int] = {}
+        keyed: list[tuple[str, dict]] = []
+        for item in slip[key]:
+            base = (item["code"], item["name"])
+            ordinal = seen.get(base, 0) + 1
+            seen[base] = ordinal
+            keyed.append((f"{item['code']}|{item['name']}|{ordinal}", item))
+        return keyed
+
+    def earnings_columns_of() -> list[dict]:
+        order: list[str] = []
         columns: list[dict] = []
         for slip in slips:
-            for item in slip[key]:
-                if item["code"] in seen:
+            for item_key, item in keyed_items(slip, "earnings"):
+                if item_key in order:
                     continue
-                seen.add(item["code"])
-                columns.append({"code": item["code"], "label": item["name"]})
+                order.append(item_key)
+                ordinal = int(item_key.rsplit("|", 1)[1])
+                name = _REGISTER_LABELS.get(item.get("method_code"), item["name"])
+                label = name if ordinal == 1 else f"{name} ({_ordinal_suffix(ordinal)})"
+                columns.append(
+                    {
+                        "key": item_key,
+                        "code": item["code"],
+                        "label": label,
+                        "method_code": item.get("method_code", ""),
+                    }
+                )
         return columns
 
-    earnings_columns = columns_of("earnings")
-    deduction_columns = columns_of("deductions")
+    def deduction_columns_of() -> tuple[list[dict], list[dict]]:
+        """(أعمدة حصة العامل, أعمدة باقي الاستقطاعات) بترتيب قرار ٢٨/١٢."""
+        employee_share: list[dict] = []
+        others: list[dict] = []
+        seen: dict[str, dict] = {}
+        for slip in slips:
+            for item_key, item in keyed_items(slip, "deductions"):
+                group_key, label, priority = _deduction_group(item, item_key)
+                if group_key in seen:
+                    continue
+                column = {
+                    "key": group_key,
+                    "code": item["code"],
+                    "label": label,
+                    "method_code": item.get("method_code", ""),
+                    "priority": priority,
+                }
+                seen[group_key] = column
+                (employee_share if priority == 0 else others).append(column)
+        # ثابت: الضرائب ← السلف ← باقي البنود بترتيب ظهورها.
+        others.sort(key=lambda column: column["priority"])
+        return employee_share, others
+
+    def sums_by_key(slip: dict, key: str) -> dict[str, Decimal]:
+        return {item_key: _money_of(item["amount"]) for item_key, item in keyed_items(slip, key)}
+
+    def sums_by_group(slip: dict) -> dict[str, Decimal]:
+        grouped: dict[str, Decimal] = {}
+        for item_key, item in keyed_items(slip, "deductions"):
+            group_key = _deduction_group(item, item_key)[0]
+            grouped[group_key] = grouped.get(group_key, Decimal("0")) + _money_of(item["amount"])
+        # حصة صاحب العمل بند استقطاع كذلك: نفس المبلغ اللي دخل الإجمالي.
+        # موظف بلا حصة (غير مؤمَّن) خليته فاضية تظهر «—» بدل 0.00.
+        if slip.get("has_employer_share"):
+            grouped["GROUP-EMPLOYER-SHARE"] = _money_of(slip["totals"]["employer_share"])
+        return grouped
+
+    earnings_columns = earnings_columns_of()
+    employee_share_columns, other_deduction_columns = deduction_columns_of()
+    # حصة صاحب العمل تظهر مرتين (قرار ٢٨/١٢): عمود استحقاق يدخل الإجمالي،
+    # وأول عمود استقطاع يخصمها — فالصف يقفل بلا سطر مستتر.
+    employer_columns = (
+        [
+            {
+                "key": "GROUP-EMPLOYER-SHARE",
+                "code": "EMPLOYER_SHARE",
+                "label": "حصة صاحب العمل",
+                "method_code": "employer_insurance",
+                "priority": 0,
+            }
+        ]
+        if any(slip.get("has_employer_share") for slip in slips)
+        else []
+    )
+    deduction_columns = employer_columns + employee_share_columns + other_deduction_columns
     # تسوية الضريبة السنوية: الصافي في `result.net_pay` يشملها، وأعمدة الكشف
     # لا تحملها، فبلا عمود لها تنكسر صيغة الصف في شهر التسوية (خصم/ردّ).
     # العمود يظهر فقط لما يكون فيه تسوية، زي القسيمة (قرار ٢٧/١٢).
@@ -477,8 +643,9 @@ def payslip_register_payload(
     rows = []
     totals = {
         "basic": Decimal("0"),
-        "earnings": {column["code"]: Decimal("0") for column in earnings_columns},
-        "deductions": {column["code"]: Decimal("0") for column in deduction_columns},
+        "earnings": {column["key"]: Decimal("0") for column in earnings_columns},
+        "employee_share": {column["key"]: Decimal("0") for column in employee_share_columns},
+        "deductions": {column["key"]: Decimal("0") for column in deduction_columns},
         "earnings_total": Decimal("0"),
         "deductions_total": Decimal("0"),
         "employer_share": Decimal("0"),
@@ -486,37 +653,62 @@ def payslip_register_payload(
         "net": Decimal("0"),
     }
     for slip in slips:
-        earnings_by_code = {item["code"]: item["amount"] for item in slip["earnings"]}
-        deductions_by_code = {item["code"]: item["amount"] for item in slip["deductions"]}
+        earnings_by_key = sums_by_key(slip, "earnings")
+        deductions_by_group = sums_by_group(slip)
         share = slip["totals"]["employer_share"] if slip.get("has_employer_share") else ""
-        earnings_cells = [earnings_by_code.get(column["code"], "") for column in earnings_columns]
-        deduction_cells = [deductions_by_code.get(column["code"], "") for column in deduction_columns]
-        # قرار أحمد ٢٧/١٢: حصة صاحب العمل **عمود مستقل** في الكشف، لا تدخل في
-        # إجمالي الاستحقاقات ولا في إجمالي الاستقطاعات (خلافًا للقسيمة الفردية).
-        # فكل إجمالي = مجموع الأعمدة الظاهرة قبله بالحرف، والأساسي عمود مستقل
-        # يدخل في الصافي عبر صيغة الصف: الأساسي + الاستحقاقات − الاستقطاعات.
-        earnings_display_total = sum((_money_of(cell) for cell in earnings_cells), Decimal("0"))
-        deductions_display_total = sum((_money_of(cell) for cell in deduction_cells), Decimal("0"))
+        earnings_cells = [
+            fmt_money(earnings_by_key[column["key"]]) if column["key"] in earnings_by_key else ""
+            for column in earnings_columns
+        ]
+        employee_share_cells = [
+            fmt_money(deductions_by_group[column["key"]]) if column["key"] in deductions_by_group else ""
+            for column in employee_share_columns
+        ]
+        deduction_cells = [
+            fmt_money(deductions_by_group[column["key"]]) if column["key"] in deductions_by_group else ""
+            for column in deduction_columns
+        ]
+        basic_amount = _money_of(slip["basic_line"]["amount"] if slip.get("basic_line") else slip["totals"]["basic"])
+        allowances_total = sum(earnings_by_key.values(), Decimal("0"))
+        employer_total = _money_of(share)
+        # إجمالي الاستحقاق: الأساسي + الاستحقاقات (+ حصة صاحب العمل بقرار ٢٨/١٢).
+        # الأجر التأميني مرجعي ولا يدخل هنا.
+        gross_total = basic_amount + allowances_total
+        if INCLUDE_EMPLOYER_SHARE_IN_GROSS:
+            gross_total += employer_total
+        # إجمالي الاستقطاع يشمل حصة العامل ولو إن عمودها اتعرض جنب حصة صاحب
+        # العمل — هي استقطاع من الموظف، ودي اللي بتخلّي الصف يقفل.
+        deductions_display_total = sum(deductions_by_group.values(), Decimal("0"))
         row = {
             "code": slip["employee"]["code"],
             "name": slip["employee"]["name"],
-            "basic": slip["basic_line"]["amount"] if slip.get("basic_line") else slip["totals"]["basic"],
+            "basic": fmt_money(basic_amount),
+            # مرجعي: الأجر التأميني الذي حُسبت عليه الحصتان. لا يدخل أي مجموع.
+            "insurance_wage": slip.get("insurance_wage", ""),
             "earnings_cells": earnings_cells,
-            "earnings_total": fmt_money(earnings_display_total),
+            "allowances_total": fmt_money(allowances_total),
+            "employer_share": share,
+            "employee_share_cells": employee_share_cells,
+            "earnings_total": fmt_money(gross_total),
             "deduction_cells": deduction_cells,
             "deductions_total": fmt_money(deductions_display_total),
-            "employer_share": share,
             "tax_settlement": slip["totals"]["tax_settlement"],
+            # خلية الطباعة: صفر تسوية مش خصم — «—» أصدق من 0.00 في كشف يوقّع.
+            "tax_settlement_cell": slip["totals"]["tax_settlement"]
+            if _money_of(slip["totals"]["tax_settlement"]) != 0
+            else "—",
             "net": slip["totals"]["net"],
         }
-        totals["basic"] += _money_of(row["basic"])
+        totals["basic"] += basic_amount
         for column in earnings_columns:
-            totals["earnings"][column["code"]] += _money_of(earnings_by_code.get(column["code"], ""))
+            totals["earnings"][column["key"]] += earnings_by_key.get(column["key"], Decimal("0"))
+        for column in employee_share_columns:
+            totals["employee_share"][column["key"]] += deductions_by_group.get(column["key"], Decimal("0"))
         for column in deduction_columns:
-            totals["deductions"][column["code"]] += _money_of(deductions_by_code.get(column["code"], ""))
-        totals["earnings_total"] += _money_of(row["earnings_total"])
-        totals["deductions_total"] += _money_of(row["deductions_total"])
-        totals["employer_share"] += _money_of(share)
+            totals["deductions"][column["key"]] += deductions_by_group.get(column["key"], Decimal("0"))
+        totals["earnings_total"] += gross_total
+        totals["deductions_total"] += deductions_display_total
+        totals["employer_share"] += employer_total
         totals["tax_settlement"] += tax_settlement_of[slip["employee"]["code"]]
         totals["net"] += _money_of(row["net"])
         rows.append(row)
@@ -524,13 +716,18 @@ def payslip_register_payload(
     register = {
         **{key: payload[key] for key in ("company", "cycle", "printed_at")},
         "earnings_columns": earnings_columns,
+        "employee_share_columns": employee_share_columns,
         "deduction_columns": deduction_columns,
         "has_tax_settlement": has_tax_settlement,
+        "employer_share_in_gross": INCLUDE_EMPLOYER_SHARE_IN_GROSS,
         "rows": rows,
         "totals": {
             "basic": fmt_money(totals["basic"]),
-            "earnings": {code: fmt_money(value) for code, value in totals["earnings"].items()},
-            "deductions": {code: fmt_money(value) for code, value in totals["deductions"].items()},
+            "earnings": {column["key"]: fmt_money(value) for column["key"], value in totals["earnings"].items()},
+            "employee_share": {
+                column["key"]: fmt_money(value) for column["key"], value in totals["employee_share"].items()
+            },
+            "deductions": {column["key"]: fmt_money(value) for column["key"], value in totals["deductions"].items()},
             "earnings_total": fmt_money(totals["earnings_total"]),
             "deductions_total": fmt_money(totals["deductions_total"]),
             "employer_share": fmt_money(totals["employer_share"]),
@@ -547,17 +744,18 @@ def _register_totals_cells(payload: dict) -> list[str]:
     """صف الإجماليات كخلايا مرتّبة بنفس ترتيب أعمدة الكشف (للقوالب)."""
     totals = payload["totals"]
     return [
-        "",
         "الإجمالي",
         totals["basic"],
-        *[totals["earnings"][column["code"]] for column in payload["earnings_columns"]],
-        totals["earnings_total"],
-        *[totals["deductions"][column["code"]] for column in payload["deduction_columns"]],
-        totals["deductions_total"],
-        # الترتيب هنا هو ترتيب رأس الجدول بالحرف: التسوية الضريبية **قبل**
-        # حصة صاحب العمل. عكسُه كان يضع كل رقم تحت عمود غيره في شهر التسوية.
-        *([totals["tax_settlement"]] if payload.get("has_tax_settlement") else []),
+        # الأجر التأميني مرجعي: خلية فارغة بدل مجموع لا معنى له (قرار ٢٨/١٢).
+        "",
+        *[totals["earnings"][column["key"]] for column in payload["earnings_columns"]],
         totals["employer_share"],
+        totals["earnings_total"],
+        *[totals["deductions"][column["key"]] for column in payload["deduction_columns"]],
+        totals["deductions_total"],
+        # التسوية الضريبية قبل الصافي مباشرة: الصافي = إجمالي الاستحقاق −
+        # إجمالي الاستقطاع − التسوية.
+        *([totals["tax_settlement"]] if payload.get("has_tax_settlement") else []),
         totals["net"],
         "",
     ]

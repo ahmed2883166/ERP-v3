@@ -45,10 +45,56 @@
   tbody td { white-space: nowrap; }
   td.num, th.num { text-align: left; font-variant-numeric: tabular-nums; direction: ltr; }
   td.name { white-space: normal; min-width: 34mm; }
+  td.name .code-line { display: block; color: #667085; font-size: 8.5px; font-variant-numeric: tabular-nums; }
+  /* الأجر التأميني عمود مرجعي: يُقرأ ولا يُجمع (قرار ٢٨/١٢). */
+  td.ref { color: #475467; }
   tfoot td { font-weight: 800; background: #f9fafb; }
   td.sign { min-width: 26mm; }
   .note { margin-top: 6px; font-size: 9.5px; color: #475467; }
   .empty { color: #98a2b3; font-size: 11px; padding: 10px 0; }
+  /* ملخص الإجماليات للموبايل: مخفي على الشاشة الكبيرة وفي الطباعة. */
+  .mobile-totals { display: none; }
+  /* الموبايل (≤٦٤٠px): الجدول بيتحوّل كروت — مفيش تمرير أفقي ولا كلام مقطوع.
+     نفس الأعمدة ونفس الترتيب في الطباعة A4؛ اللي بيختفي على الموبايل هو أعمدة
+     التفصيل (الأجر التأميني المرجعي، بنود الاستحقاق/الاستقطاع، التوقيع)،
+     والأساسي/الإجمالي/الاستقطاع/الصافي بيفضلوا في الكارت. */
+  @media (max-width: 640px) {
+    .sheet { padding: 12px 10px; }
+    .head, .head > div { display: block; width: 100%; }
+    .head > div:last-child { text-align: right; margin-top: 8px; }
+    table, thead, tbody, tfoot, tr, td { display: block; width: 100%; }
+    thead { display: none; }
+    tbody tr {
+      border: 1px solid #d0d5dd; border-radius: 8px; margin-bottom: 10px;
+      padding: 8px 10px; background: #fff;
+    }
+    tbody td { border: 0; padding: 3px 0; font-size: 11px; white-space: normal; }
+    tbody td.num { text-align: right; direction: rtl; }
+    tbody td.col-name {
+      font-size: 13px; font-weight: 800; color: #1f4e79;
+      border-bottom: 1px solid #eaecf0; padding-bottom: 5px; margin-bottom: 4px;
+    }
+    tbody td.col-name::before { content: none; }
+    tbody td.col-name .code-line { font-size: 10px; }
+    tbody td::before {
+      content: attr(data-label); color: #667085; font-weight: 600;
+      display: inline-block; min-width: 42%;
+    }
+    /* تفاصيل الورقة: مش بتظهر في الكارت، وترتيب الطباعة ما اتغيّرش. */
+    tbody td.col-ref, tbody td.col-earn, tbody td.col-ded,
+    tbody td.col-employer, tbody td.col-settle, tbody td.col-sign { display: none; }
+    tfoot { display: none; }
+    .mobile-totals {
+      display: block; border: 1px solid #d0d5dd; border-radius: 8px;
+      padding: 8px 10px; background: #f9fafb;
+    }
+    .mobile-totals .mt-title { font-size: 13px; font-weight: 800; color: #1f4e79; padding-bottom: 5px; }
+    .mobile-totals .mt-row { font-size: 11px; padding: 3px 0; }
+    .mobile-totals .mt-row span { color: #667085; font-weight: 600; display: inline-block; min-width: 42%; }
+    .mobile-totals .mt-row b { font-variant-numeric: tabular-nums; }
+    .note { font-size: 10px; }
+  }
+
   @media print {
     body { background: #fff; }
     .toolbar { display: none; }
@@ -97,15 +143,15 @@
   <table>
     <thead>
       <tr>
-        <th>الكود</th>
         <th>اسم الموظف</th>
-        <th class="num">الراتب الأساسي</th>
+        <th class="num">الأجر الأساسي</th>
+        <th class="num">الأجر التأميني</th>
         {% for column in earnings_columns %}<th class="num">{{ column.label }}</th>{% endfor %}
-        <th class="num">إجمالي الاستحقاقات</th>
-        {% for column in deduction_columns %}<th class="num">{{ column.label }}</th>{% endfor %}
-        <th class="num">إجمالي الاستقطاعات</th>
-        {% if has_tax_settlement %}<th class="num">تسوية ضريبية (خصم/ردّ)</th>{% endif %}
         <th class="num">حصة صاحب العمل</th>
+        <th class="num">إجمالي الاستحقاق</th>
+        {% for column in deduction_columns %}<th class="num">{{ column.label }}</th>{% endfor %}
+        <th class="num">إجمالي الاستقطاع</th>
+        {% if has_tax_settlement %}<th class="num">تسوية ضريبية (خصم/ردّ)</th>{% endif %}
         <th class="num">الصافي</th>
         <th>التوقيع</th>
       </tr>
@@ -113,24 +159,24 @@
     <tbody>
       {% for row in rows %}
       <tr>
-        <td>{{ row.code }}</td>
-        <td class="name">{{ row.name }}</td>
-        <td class="num">{{ row.basic }}</td>
-        {% for cell in row.earnings_cells %}<td class="num">{{ cell|default:"—" }}</td>{% endfor %}
-        <td class="num"><strong>{{ row.earnings_total }}</strong></td>
-        {% for cell in row.deduction_cells %}<td class="num">{{ cell|default:"—" }}</td>{% endfor %}
-        <td class="num"><strong>{{ row.deductions_total }}</strong></td>
-        {% if has_tax_settlement %}<td class="num">{{ row.tax_settlement|default:"—" }}</td>{% endif %}
-        <td class="num">{{ row.employer_share|default:"—" }}</td>
-        <td class="num"><strong>{{ row.net }}</strong></td>
-        <td class="sign"></td>
+        <td class="name col-name">{{ row.name }}<span class="code-line">{{ row.code }}</span></td>
+        <td class="num col-basic" data-label="الأجر الأساسي">{{ row.basic }}</td>
+        <td class="num ref col-ref" data-label="الأجر التأميني">{{ row.insurance_wage|default:"—" }}</td>
+        {% for cell in row.earnings_cells %}<td class="num col-earn">{{ cell|default:"—" }}</td>{% endfor %}
+        <td class="num col-employer">{{ row.employer_share|default:"—" }}</td>
+        <td class="num col-gross" data-label="إجمالي الاستحقاق"><strong>{{ row.earnings_total }}</strong></td>
+        {% for cell in row.deduction_cells %}<td class="num col-ded">{{ cell|default:"—" }}</td>{% endfor %}
+        <td class="num col-dedtotal" data-label="إجمالي الاستقطاع"><strong>{{ row.deductions_total }}</strong></td>
+        {% if has_tax_settlement %}<td class="num col-settle">{{ row.tax_settlement_cell }}</td>{% endif %}
+        <td class="num col-net" data-label="الصافي"><strong>{{ row.net }}</strong></td>
+        <td class="sign col-sign"></td>
       </tr>
       {% endfor %}
     </tbody>
     <tfoot>
       <tr>
         {% for cell in totals_cells %}
-          {% if forloop.counter <= 2 %}
+          {% if forloop.first %}
           <td>{{ cell }}</td>
           {% elif forloop.last %}
           <td class="sign"></td>
@@ -141,11 +187,18 @@
       </tr>
     </tfoot>
   </table>
+  <div class="mobile-totals">
+    <div class="mt-title">الإجمالي — {{ count }} موظف</div>
+    <div class="mt-row"><span>الأجر الأساسي</span><b>{{ totals.basic }}</b></div>
+    <div class="mt-row"><span>إجمالي الاستحقاق</span><b>{{ totals.earnings_total }}</b></div>
+    <div class="mt-row"><span>إجمالي الاستقطاع</span><b>{{ totals.deductions_total }}</b></div>
+    <div class="mt-row"><span>الصافي</span><b>{{ totals.net }}</b></div>
+  </div>
   <p class="note">
-    الراتب الأساسي عمود مستقل، وإجمالي الاستحقاقات = بنود الاستحقاق فقط، وإجمالي الاستقطاعات = بنود الاستقطاع فقط.<br>
-    حصة صاحب العمل عمود مستقل لا يدخل في الإجماليين.{% if has_tax_settlement %}<br>
+    الأجر الأساسي والأجر التأميني عمودان للتفصيل: الأجر التأميني مرجعي تُحسب عليه حصتا التأمينات ولا يدخل في أي مجموع.<br>
+    إجمالي الاستحقاق = الأجر الأساسي + الاستحقاقات + حصة صاحب العمل، وإجمالي الاستقطاع = حصة صاحب العمل + حصة العامل + الضرائب + السلف + باقي بنود الاستقطاع (حصة صاحب العمل تظهر في الطرفين فمايتحركش الصافي).{% if has_tax_settlement %}<br>
     التسوية الضريبية عمود مستقل بإشارته: موجب خصم، سالب ردّ.{% endif %}<br>
-    الصافي = الراتب الأساسي + إجمالي الاستحقاقات − إجمالي الاستقطاعات{% if has_tax_settlement %} − التسوية الضريبية{% endif %}.<br>
+    الصافي = إجمالي الاستحقاق − إجمالي الاستقطاع{% if has_tax_settlement %} − التسوية الضريبية{% endif %}.<br>
     الأرقام من نتيجة احتساب الدورة نفسها التي بُنيت عليها قسيمة الراتب، وصافي كل موظف مطابق لصافي قسيمته.
   </p>
   {% endif %}

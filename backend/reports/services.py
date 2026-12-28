@@ -498,14 +498,53 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
         "stock_difference": stock_diff,
         "other_expenses": other_expenses,
     }
+    # ---- تقسيم المصروفات التشغيلية (٢٨/١٢) ----
+    # «other_expenses» كان بندًا واحدًا يكدّس كل مصروف غير مباشر. القائمة
+    # المحاسبية تفصل: بيعية وتوزيعية · إدارية وعمومية · إهلاك · أخرى.
+    # الإهلاك يُقرأ من الحساب المربوط على الأصل/فئته (`depreciation_expense_account`)
+    # ويُسقط على 6400 الافتراضي لو مفيش ربط — بلا حساب جديد وبلا كود مخترع.
+    from assets.models import Asset, AssetCategory
+
+    _mapped_depreciation = {
+        code
+        for model in (Asset, AssetCategory)
+        for code in model.objects.filter(company=company).values_list("depreciation_expense_account__code", flat=True)
+        if code
+    }
+    # التقسيم على مستوى **الأكواد** لا المبالغ: كل سطر يقع في مجموعة واحدة
+    # فقط، فمجموع المجموعات = إجمالي المصروفات بالقرش (اختبار مثبِّت).
+    _expense_split_codes = {
+        "selling_expenses": {"6100", "6110"},
+        # 5990 فروقات تسوية ضريبية و5790 فروق جرد نقدية: ليست عمومية وإدارية،
+        # فتقع في «مصروفات أخرى» (الافتراضي) بدل تحميلها على بند لا يخصها.
+        "admin_expenses": {"6000", "6010", "6200", "6210", "6215"},
+        "depreciation_expense": {"6400"} | _mapped_depreciation,
+    }
+    _split_buckets = {key: [] for key in _expense_split_codes}
+    _split_buckets["misc_expenses"] = []
+    for line in _buckets["other_expenses"]:
+        for key, codes in _expense_split_codes.items():
+            if line["code"] in codes:
+                _split_buckets[key].append(line)
+                break
+        else:
+            _split_buckets["misc_expenses"].append(line)
+    _split_totals = {
+        key: sum((Decimal(line["balance"]) for line in lines), Decimal("0")) for key, lines in _split_buckets.items()
+    }
     _income_labels = {
-        "activity_revenue": "إيرادات النشاط",
+        "activity_revenue": "إيراد النشاط",
         "cogs": "تكلفة البضاعة المباعة",
         "project_costs": "تكاليف مباشرة (مشاريع وخدمات مشتراة)",
         "other_revenue": "إيرادات أخرى",
         "standard_cost_variance": "فروق التكلفة المعيارية",
         "stock_difference": "فروق المخزون",
-        "other_expenses": "مصروفات أخرى",
+    }
+    _expense_labels = {
+        "selling_expenses": "مصروفات بيعية وتوزيعية",
+        "admin_expenses": "مصروفات إدارية وعمومية",
+        "depreciation_expense": "الإهلاك",
+        "misc_expenses": "مصروفات أخرى",
     }
     sections = [
         {
@@ -515,6 +554,15 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
             "lines": sorted(_buckets[key], key=lambda line: line["code"]),
         }
         for key in _income_labels
+    ]
+    sections += [
+        {
+            "key": key,
+            "label": _expense_labels[key],
+            "total": _money(_split_totals[key]),
+            "lines": sorted(_split_buckets[key], key=lambda line: line["code"]),
+        }
+        for key in _expense_labels
     ]
     if stock_surplus:
         # بند مشتق من قيود تسوية المخزون (4200) لا من حساب واحد: بلا سطور
@@ -549,6 +597,44 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
         "stock_difference": _money(stock_diff),
         "stock_surplus": _money(stock_surplus),
         "other_expenses": _money(other_expenses),
+        # مجموع المجموعات الأربع = other_expenses بالقرش (اختبار مثبِّت).
+        "selling_expenses": _money(_split_totals["selling_expenses"]),
+        "admin_expenses": _money(_split_totals["admin_expenses"]),
+        "depreciation_expense": _money(_split_totals["depreciation_expense"]),
+        "misc_expenses": _money(_split_totals["misc_expenses"]),
+        "expense_groups": {key: _money(value) for key, value in _split_totals.items()},
+        "depreciation_mapped": bool(_mapped_depreciation),
+        # أساس كل بند مرتبط (اختيار «ب»): الربط على الفئة/الصنف أولًا،
+        # والافتراضي مُعلَن لا مخفي. لا استعلام جديد: نفس مجموعات الأكواد.
+        "mapping_notes": [
+            {
+                "key": "activity_revenue",
+                "mapped": bool(product_codes.get("revenue")),
+                "note_ar": (
+                    "إيراد النشاط: حسابات مربوطة على فئات/أصناف المنتجات."
+                    if product_codes.get("revenue")
+                    else "إيراد النشاط: لا ربط على فئات/أصناف — التصنيف بالحسابات الافتراضية وشجرة الحسابات."
+                ),
+            },
+            {
+                "key": "cogs",
+                "mapped": bool(product_codes.get("cogs")),
+                "note_ar": (
+                    "تكلفة البضاعة: حسابات مربوطة على فئات/أصناف المنتجات + الأكواد الافتراضية."
+                    if product_codes.get("cogs")
+                    else "تكلفة البضاعة: لا ربط على فئات/أصناف — الأكواد الافتراضية فقط."
+                ),
+            },
+            {
+                "key": "depreciation_expense",
+                "mapped": bool(_mapped_depreciation),
+                "note_ar": (
+                    "الإهلاك: حسابات مربوطة على الأصل/فئة الأصل."
+                    if _mapped_depreciation
+                    else "الإهلاك: لا ربط على الأصل/فئته — الحساب الافتراضي 6400."
+                ),
+            },
+        ],
         "net_income": _money(net_income),
         "sections": sections,
     }
@@ -6458,13 +6544,17 @@ def working_capital_report(company, as_of, branch=None, compare_as_of=None) -> d
 
 
 _PERIOD_COMPARISON_KEYS = (
-    ("activity_revenue", "إيرادات النشاط"),
+    ("activity_revenue", "إيراد النشاط"),
     ("cogs", "تكلفة البضاعة المباعة"),
     ("project_costs", "تكاليف مباشرة (مشاريع وخدمات مشتراة)"),
     ("other_revenue", "إيرادات أخرى"),
     ("standard_cost_variance", "فروق التكلفة المعيارية"),
     ("stock_difference", "فروق المخزون"),
-    ("other_expenses", "مصروفات أخرى"),
+    ("selling_expenses", "مصروفات بيعية وتوزيعية"),
+    ("admin_expenses", "مصروفات إدارية وعمومية"),
+    ("depreciation_expense", "الإهلاك"),
+    ("misc_expenses", "مصروفات أخرى"),
+    ("other_expenses", "إجمالي المصروفات التشغيلية"),
     ("gross_profit", "مجمل الربح"),
     ("net_income", "صافي الربح"),
 )
@@ -10423,6 +10513,24 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             for rcpt in receipts
             if rcpt.pk in cheque_by_receipt
         }
+        # قرار أحمد ٢٨/١٢: سطر الإيصال في الكشف يوضّح **الفواتير المخصصة**
+        # بأرقامها ومبالغها — الربط يبان مش خصمًا أعمى من الرصيد. الإيصال
+        # بلا تخصيص يُكتب «غير مخصص». التخصيصات مُجلَبة بـprefetch
+        # (allocations__invoice) فلا استعلام إضافي هنا.
+        receipt_ref_by_receipt = {}
+        for rcpt in receipts:
+            parts = [
+                f"{alloc.invoice.number} ({alloc.amount:,.2f})"
+                for alloc in rcpt.allocations.all()
+                if alloc.invoice_id and alloc.invoice and alloc.invoice.number
+            ]
+            allocated = sum((alloc.amount for alloc in rcpt.allocations.all()), Decimal("0"))
+            unallocated = (rcpt.amount or Decimal("0")) - allocated
+            detail = "، ".join(parts) if parts else "غير مخصص"
+            if parts and unallocated > 0:
+                detail = f"{detail} · غير مخصص ({unallocated:,.2f})"
+            receipt_ref_by_receipt[rcpt.pk] = f"{rcpt.number} · {detail}"
+
         from logistics.models import OwnerClaimSettlement
 
         # مقاصة مطالبة (خصم غير نقدي على فاتورة نقل): قيد مدين ٢١٢٠ / دائن
@@ -11072,7 +11180,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             move_date,
                             3,
                             label,
-                            cheque_ref_by_receipt.get(rcpt.pk) or rcpt.number,
+                            cheque_ref_by_receipt.get(rcpt.pk) or receipt_ref_by_receipt.get(rcpt.pk) or rcpt.number,
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,

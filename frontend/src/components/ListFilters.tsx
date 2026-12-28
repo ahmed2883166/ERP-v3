@@ -13,6 +13,8 @@ interface ListFiltersProps {
   statusOptions?: StatusOption[];
   status?: string;
   onStatusChange?: (value: string) => void;
+  /** حالات تظهر في الشيبس الأساسية قبل غيرها (مثل POSTED وREVERSED). */
+  primaryStatuses?: string[];
   showDates?: boolean;
   dateFrom?: string;
   dateTo?: string;
@@ -33,6 +35,7 @@ export function ListFilters(props: ListFiltersProps) {
     statusOptions,
     status = "",
     onStatusChange,
+    primaryStatuses,
     showDates,
     dateFrom = "",
     dateTo = "",
@@ -54,8 +57,15 @@ export function ListFilters(props: ListFiltersProps) {
   // إلى سطر ثانٍ بشيب وحيد.
   const MAX_CHIPS = 5;
   const allChips = [{ value: "", label: "الكل" }, ...(statusOptions ?? [])];
-  const primaryChips = allChips.slice(0, MAX_CHIPS);
-  const overflowChips = allChips.slice(MAX_CHIPS);
+  // حالات أساسية تسبق غيرها: «مرحّلة» و«معكوسة» كانتا تسقطان في «المزيد…»
+  // لمجرد طول القائمة، فيظن المستخدم أن الحالة غير موجودة أو أن المستند اختفى.
+  const pinned = primaryStatuses ?? [];
+  const orderedChips = [
+    ...allChips.filter((chip) => chip.value === "" || pinned.includes(chip.value)),
+    ...allChips.filter((chip) => chip.value !== "" && !pinned.includes(chip.value)),
+  ];
+  const primaryChips = orderedChips.slice(0, MAX_CHIPS);
+  const overflowChips = orderedChips.slice(MAX_CHIPS);
   const selectedOverflowChip = overflowChips.find((c) => c.value === status);
   return (
     <div style={{ marginBottom: "0.75rem" }}>

@@ -1017,6 +1017,16 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
+        # مرجع مستند العكس: قيد واحد عكسي (reversal_of) لكل فاتورة معكوسة.
+        # Subquery واحد للصفحة كلها — لا استعلام لكل صف — فيظهر رقم مستند
+        # العكس في صف القائمة بلا فتح الفاتورة.
+        from accounting.models import JournalEntry
+
+        reversal = JournalEntry.objects.filter(reversal_of=OuterRef("journal_entry")).order_by("-id")
+        qs = qs.annotate(
+            reversal_entry_number=Subquery(reversal.values("number")[:1]),
+            reversal_entry_date=Subquery(reversal.values("entry_date")[:1]),
+        )
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "invoice_date")
         customer = self.request.query_params.get("customer")
@@ -1999,7 +2009,8 @@ def _count_session_snapshot(session) -> dict:
     }
 
 
-class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+class StockTransferViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "stock_transfer"
     queryset = (
         StockTransfer.objects.select_related(
             "from_branch", "to_branch", "from_warehouse", "to_warehouse", "transit_warehouse"
@@ -2011,6 +2022,8 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
     permission_map = {
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
+        # سجل التحويل يُقرأ بصلاحية قراءة المستند نفسه، لا بصلاحية تدقيق عامة.
+        "history": RETAIL_READ,
         "create": ("retail", "create"),
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),
@@ -2210,7 +2223,8 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         return Response(self.get_serializer(transfer).data)
 
 
-class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class StockAdjustmentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "stock_adjustment"
     queryset = (
         StockAdjustment.objects.select_related("branch", "journal_entry").prefetch_related("lines__product").all()
     )
@@ -2218,6 +2232,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
     permission_map = {
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
+        "history": RETAIL_READ,
         "create": ("retail", "create"),
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),
@@ -2581,12 +2596,14 @@ class DeliveryNoteViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         return Response(self.get_serializer(note).data)
 
 
-class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+class StockCountSessionViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     """جلسات الجرد: نطاق الفرع النشط قراءة وإنشاءً وتعديلًا.
 
     مرشح ?branch= الاختياري لم يكن قيدًا أمنيًا، والفرع كان يُقبل كما
     يُرسل، فتفتح جلسة جرد على فرع آخر (واعتمادها يسوّي مخزونه).
     """
+
+    history_resource_type = "stock_count_session"
 
     queryset = (
         StockCountSession.objects.select_related("branch", "adjustment")
@@ -2597,6 +2614,7 @@ class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.M
     permission_map = {
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
+        "history": RETAIL_READ,
         "create": ("retail", "create"),
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),

@@ -356,15 +356,11 @@ class CompanySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "prevent_self_approval",
             "sales_invoice_approval_required",
             "manual_journal_approval_threshold",
-            # بند ٣٢: مفتاح ترحيل الشيكات المؤجلة يُرجَع في إعدادات
-            # الشركة حتى تعرضه الشاشة (الواجهة لدى وكيل آخر).
+            # مفتاح ترحيل الشيكات المؤجلة يظهر في شاشة الشركة ويُكتب منها.
             "post_dated_cheques_enabled",
             "default_cost_method",
             "require_cost_center_on_expense",
             "block_over_budget_expense",
-            # بند ٣٢: مفتاح الشيكات الصادرة المؤجلة كان في الموديل وحده، فلا
-            # سبيل لتفعيله من الشاشة. يُعرض ويُكتب كبقية إعدادات الشركة.
-            "post_dated_cheques_enabled",
             "insurance_wage_policy",
             "insurance_review_month",
             # بند ١٣: حساب الرسوم الجمركية العابرة — يُربط افتراضيًا عند

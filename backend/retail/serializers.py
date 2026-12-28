@@ -1009,6 +1009,10 @@ class SalesInvoiceSerializer(
     pending_cheques = serializers.SerializerMethodField()
     # حالة الفاتورة الإلكترونية (اختيارية) — فارغة إن لا سجل ربط.
     einvoice_status = serializers.SerializerMethodField()
+    # مرجع مستند العكس (رقمه وتاريخه) — يُقرأ من annotation في القائمة، فلا
+    # استعلام لكل صف. غائب خارج مسار القائمة/التفصيل ⇒ null بلا كسر.
+    reversal_entry_number = serializers.SerializerMethodField()
+    reversal_entry_date = serializers.SerializerMethodField()
 
     class Meta:
         model = SalesInvoice
@@ -1078,6 +1082,8 @@ class SalesInvoiceSerializer(
             "pending_cheque_amount",
             "pending_cheques",
             "einvoice_status",
+            "reversal_entry_number",
+            "reversal_entry_date",
             "price_list",
         ]
         read_only_fields = [
@@ -1142,6 +1148,13 @@ class SalesInvoiceSerializer(
 
     def get_returned_amount(self, obj):
         return str(self._payment(obj).get("returned_amount", Decimal("0")))
+
+    def get_reversal_entry_number(self, obj):
+        return getattr(obj, "reversal_entry_number", None) or None
+
+    def get_reversal_entry_date(self, obj):
+        value = getattr(obj, "reversal_entry_date", None)
+        return value.isoformat() if value else None
 
     def get_einvoice_status(self, obj):
         record = getattr(obj, "einvoice_record", None)

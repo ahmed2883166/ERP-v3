@@ -48,7 +48,7 @@ import {
   AdjustmentSelection,
   useAdjustmentSelection,
 } from "../components/InvoiceAdjustments";
-import { fmtDateDMY, fmtDateTimeDMY } from "../dates";
+import { ageDaysAr, daysSince, fmtDateDMY, fmtDateTimeDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { today } from "./commercial";
 import { PAYMENT_METHOD_AR, labelOf } from "../labels";
@@ -95,7 +95,7 @@ const STATUS_LABELS: Record<string, string> = {
   REVERSED: "معكوسة",
 };
 
-const STATUS_BADGE: Record<string, { background: string; color: string }> = {
+const STATUS_BADGE: Record<string, { background: string; color: string; border?: string }> = {
   DRAFT: { background: "var(--surface-muted)", color: "var(--muted)" },
   PENDING_APPROVAL: {
     background: "var(--warning-soft)",
@@ -104,7 +104,9 @@ const STATUS_BADGE: Record<string, { background: string; color: string }> = {
   APPROVED: { background: "var(--success-soft)", color: "var(--success)" },
   REJECTED: { background: "var(--danger-soft)", color: "var(--danger)" },
   POSTED: { background: "var(--accent-soft)", color: "var(--accent-strong)" },
-  REVERSED: { background: "var(--surface-muted)", color: "var(--muted)" },
+  // أحمر فاتح بحدود متقطّعة: متميّز عن «مسودة» (رمادي) وعن «مرفوضة» (أحمر
+  // مصمت) — الفاتورة المعكوسة كانت تُقرأ مسودة فتبان كأنها اختفت.
+  REVERSED: { background: "var(--danger-soft)", color: "var(--danger)", border: "1px dashed var(--danger)" },
 };
 
 /**
@@ -1915,6 +1917,7 @@ export default function InvoicesPage() {
               }
               status={status}
               onStatusChange={setStatus}
+              primaryStatuses={["POSTED", "REVERSED"]}
               showDates
               dateFrom={dateFrom}
               dateTo={dateTo}
@@ -1963,7 +1966,8 @@ export default function InvoicesPage() {
               <EmptyState title="لا توجد فواتير مطابقة." />
             ) : (
               <DataTable
-                tableClassName={`table--mobile-cards${showActions ? " sticky-actions table-dense" : ""}`}
+                tableClassName={`table--mobile-cards table-invoices-fixed${showActions ? " sticky-actions table-dense" : ""}`}
+                widthsFromCss
                 wrapClassName={expandedId ? "table-wrap--expanded" : undefined}
                 rowKey={(inv) => inv.id}
                 rows={invoices.data ?? []}
@@ -1973,30 +1977,78 @@ export default function InvoicesPage() {
                   {
                     key: "number",
                     header: "الرقم",
-                    width: "8.5rem",
+                    className: "col-number",
                     render: (inv) => <Link to={`/retail/invoices/${inv.id}`}>{inv.number ?? inv.id}</Link>,
                   },
-                  { key: "date", header: "التاريخ", width: "7rem", render: (inv) => fmtDateDMY(inv.invoice_date) },
-                  { key: "customer", header: "العميل", text: true, render: (inv) => inv.customer_name ?? "—" },
+                  {
+                    key: "date",
+                    header: "التاريخ",
+                    className: "col-date",
+                    // «من كام يوم» بقت سطرًا صغيرًا تحت التاريخ بدل عمود تاسع:
+                    // ٩ أعمدة كانت تطلب ١١٢٨px والكارت ١٠٢٥ → الأعمدة تفيض
+                    // خارج حدود الكارت على ١٢٨٠. المعيار: الأعمدة الزايدة تنزل
+                    // سطرًا ثانويًا لا تمريرًا أفقيًا.
+                    render: (inv) => (
+                      <span className="cell-stack">
+                        <span>{fmtDateDMY(inv.invoice_date)}</span>
+                        <span className="cell-stack__sub">{ageDaysAr(daysSince(inv.invoice_date))}</span>
+                      </span>
+                    ),
+                  },
+                  // العميل هو العمود المرن (emphasis="name") فيبقى الاسم مقروءًا،
+                  // والإجمالي emphasis="total" — الرقم أكبر من الاسم كما في قاعدة
+                  // الجداول، والصف يفضل سطرًا واحدًا.
+                  { key: "customer", className: "col-customer", header: "العميل", emphasis: "name", render: (inv) => inv.customer_name ?? "—" },
                   {
                     key: "total",
+                    className: "col-total",
                     header: "الإجمالي",
                     align: "end",
-                    width: "8.5rem",
                     emphasis: "total",
                     render: (inv) => fmtMoney(inv.total),
                   },
                   {
-                    key: "status",
+                    key: "paid",
+                    header: "المدفوع",
+                    align: "end",
+                    className: "col-paid",
+                    render: (inv) => <span className="text-muted">{fmtMoney(inv.paid_amount ?? 0)}</span>,
+                  },
+                  {
+                    key: "remaining",
+                    header: "المتبقي",
+                    align: "end",
+                    className: "col-remaining",
+                    render: (inv) => {
+                      const remaining = Number(inv.remaining_amount ?? 0);
+                      return remaining > 0 ? fmtMoney(remaining) : "—";
+                    },
+                  },
+                  {
+                    key: "status", className: "col-status",
                     header: "الحالة",
-                    width: "9rem",
+                    // سطر واحد دائمًا (قرار أحمد ٢٨/١٢): البادج ثم «· JV-00077».
+                    // كان الرقم ينزل سطرًا تحت البادج فيطول الصف؛ العرض من
+                    // المحتوى لا ثابت، وnowrap يمنع اللف من غير فايض أفقي.
                     render: (inv) => (
-                      <>
+                      <span className="status-inline">
                         <span className="badge" style={STATUS_BADGE[inv.status ?? ""] ?? undefined}>
                           {STATUS_LABELS[inv.status ?? ""] ?? inv.status ?? "—"}
                         </span>
                         {inv.status !== "REVERSED" && <PaymentStatusBadge status={inv.payment_status} />}
-                      </>
+                        {inv.reversal_entry_number && (
+                          <>
+                            <span className="status-inline__sep" aria-hidden="true">·</span>
+                            <Link
+                              className="status-inline__ref"
+                              to={`/accounting/journals?search=${encodeURIComponent(inv.reversal_entry_number)}`}
+                              title="القيد العكسي في شاشة القيود"
+                            >
+                              {inv.reversal_entry_number}
+                            </Link>
+                          </>
+                        )}
+                      </span>
                     ),
                   },
                   ...(showActions
@@ -2007,33 +2059,34 @@ export default function InvoicesPage() {
                           /* زر «ترحيل» + «⋯» فقط بعد ما انتقلت بقية الإجراءات
                              للقائمة؛ ١٢rem كانت من عهد الأزرار المفرودة، وكانت
                              تاخد عرض اسم العميل على الشاشات الضيقة. */
-                          width: "9rem",
+                          className: "col-actions",
                           render: (inv: NonNullable<typeof invoices.data>[number]) => (
                                             <RowActions
                                               compact
                                               primary={
                                                 <>
-                                                  {/* الأساسي ظاهر في الصف: عرض · تعديل · حذف
-                                                      (الحذف آخرها بلون تحذيري)، والباقي في «…». */}
+                                                  {/* قرار أحمد ٢٨/١٢: الصف زر أساسي واحد («التفاصيل»)
+                                                      + «…» فيها الباقي (تعديل · حذف المسودة · ترحيل…)
+                                                      — نفس نمط الشيكات، والصف سطر واحد. */}
                                                   <Button variant="outline-primary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
                                                   >
                                                     {expandedId === inv.id ? "إخفاء التفاصيل" : "التفاصيل"}
                                                   </Button>
-                                                  {inv.status === "DRAFT" && canEdit && (
-                                                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/retail/invoices/${inv.id}/edit`)}
-                                                    >
-                                                      تعديل
-                                                    </Button>
-                                                  )}
-                                                  {inv.status === "DRAFT" && canDelete && (
-                                                    <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
-                                                    >
-                                                      {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
-                                                    </Button>
-                                                  )}
                                                 </>
                                               }
                                             >
+                                            {inv.status === "DRAFT" && canEdit && (
+                                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/retail/invoices/${inv.id}/edit`)}
+                                              >
+                                                تعديل
+                                              </Button>
+                                            )}
+                                            {inv.status === "DRAFT" && canDelete && (
+                                              <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
+                                              >
+                                                {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
+                                              </Button>
+                                            )}
                                             {(inv.status === "APPROVED" ||
                                               (inv.status === "DRAFT" && !approvalRequired)) &&
                                               canPost && (

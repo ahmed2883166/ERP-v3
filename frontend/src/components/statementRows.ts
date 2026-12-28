@@ -55,6 +55,15 @@ export interface StmtIncomeStatement {
   stock_difference: string | number;
   stock_surplus?: string | number;
   other_expenses: string | number;
+  /** مجموعات المصروفات التشغيلية (٢٨/١٢): مجموعها = other_expenses بالقرش.
+   *  الخادم يرسلها في نفس الحمولة؛ الشاشة تطوي إجمالياتها افتراضيًا. */
+  selling_expenses?: string | number;
+  admin_expenses?: string | number;
+  depreciation_expense?: string | number;
+  misc_expenses?: string | number;
+  expense_groups?: Record<string, string | number>;
+  /** هل الإهلاك مقروء من حساب مربوط على الأصل/فئته؟ (false = الافتراضي 6400). */
+  depreciation_mapped?: boolean;
   net_income: string | number;
   sections?: { key: string; label: string; total: string | number; lines: { code: string; name: string; balance: string | number }[] }[];
 }
@@ -278,7 +287,7 @@ export function balanceSheetRows(
 }
 
 /**
- * سطور قائمة الدخل بالترتيب المطلوب: إيرادات النشاط، تكلفة المبيعات،
+ * سطور قائمة الدخل بالترتيب المطلوب: إيراد النشاط، تكلفة المبيعات،
  * التكاليف المباشرة، مجمل الربح، إيرادات أخرى، مصروفات، نتيجة التشغيل،
  * ثم البنود الأخرى، ثم صافي الربح. الإجماليات من التقرير نفسه.
  */
@@ -330,19 +339,25 @@ export function incomeStatementRows(
     );
   };
 
-  sectionBlock("activity_revenue", "إيرادات النشاط");
+  sectionBlock("activity_revenue", "إيراد النشاط");
   sectionBlock("cogs", "تكلفة البضاعة المباعة", true);
   sectionBlock("project_costs", "تكاليف مباشرة (مشاريع وخدمات)", true);
   rows.push(amountRow("مجمل الربح", data.gross_profit, withPrior, prior ? num(prior.gross_profit) : undefined, "total"));
 
-  // المصروفات التشغيلية (عمومية وإدارية ومرتبات وإهلاك…) قبل نتيجة
-  // التشغيل؛ وخدمة التقرير تجمع كل مصروف غير مباشر في بند واحد اسمه
-  // «مصروفات أخرى»، فتُسمى هنا باسمها المحاسبي في القائمة.
-  sectionBlock("other_expenses", "مصروفات تشغيلية", true);
+  // المصروفات التشغيلية مفصولة (٢٨/١٢): بيعية وتوزيعية · إدارية وعمومية ·
+  // الإهلاك · أخرى. كل مجموعة بند مستقل، ومجموعها = إجمالي المصروفات.
+  sectionBlock("selling_expenses", "مصروفات بيعية وتوزيعية", true);
+  sectionBlock("admin_expenses", "مصروفات إدارية وعمومية", true);
+  sectionBlock("depreciation_expense", "الإهلاك", true);
+  // الإهلاك بحساب افتراضي 6400 لو مفيش ربط على الأصل/فئته — يُعلَن ولا يُخفى.
+  if (data.depreciation_mapped === false) {
+    rows.push({ cells: ["الإهلاك: غير مربوط بأصل — الحساب الافتراضي 6400"], kind: "line", indent: 10 });
+  }
+  sectionBlock("misc_expenses", "مصروفات أخرى", true);
 
   const operating = num(data.gross_profit) - num(data.other_expenses);
   const priorOperating = prior ? num(prior.gross_profit) - num(prior.other_expenses) : undefined;
-  rows.push(amountRow("نتيجة التشغيل", operating, withPrior, priorOperating, "total"));
+  rows.push(amountRow("الربح التشغيلي", operating, withPrior, priorOperating, "total"));
 
   // بنود أخرى بعد نتيجة التشغيل: إيرادات أخرى وفروق التكلفة المعيارية
   // وفروق المخزون وفائض الجرد — ثم صافي الربح من التقرير نفسه.

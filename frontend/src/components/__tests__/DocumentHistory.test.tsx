@@ -27,21 +27,26 @@ describe("DocumentHistoryPanel — سجل المستند", () => {
         action_label: "تعديل",
         resource_type: "purchase_order",
         user_name: "أحمد",
+        user_initial: "أ",
         created_at: "2026-12-13T10:30:00+02:00",
-        details: {
-          changes: [{ field: "الإجمالي", old: "100.00", new: "120.00" }],
-        },
+        // التغييرات في مستوى الحدث لا داخل details: السجل بقى جدولًا
+        // «عملية واحدة = سطر واحد» والتفاصيل تُبنى من entry.changes.
+        changes: [{ field: "total", label: "الإجمالي", old: "100.00", new: "120.00" }],
+        details: {},
       },
     ] as never);
 
     render(<DocumentHistoryPanel endpoint="/purchasing/orders/7/history/" />);
 
-    const entry = await screen.findByText(/تعديل/);
-    expect(entry.textContent).toContain("أحمد");
-    expect(entry.textContent).toContain("13/12/2026 10:30");
-    expect(screen.getByText("الإجمالي:", { exact: false })).toBeInTheDocument();
-    expect(screen.getByText("100.00")).toBeInTheDocument();
-    expect(screen.getByText("120.00")).toBeInTheDocument();
+    // الصف نفسه (لا الخلية): التاريخ · العملية · المستخدم · التفاصيل.
+    const operation = await screen.findByText(/تعديل/);
+    const row = operation.closest("tr");
+    expect(row).not.toBeNull();
+    const rowText = (row?.textContent ?? "").replace(/\s+/g, " ");
+    expect(rowText).toContain("13/12/2026 10:30");
+    expect(rowText).toContain("تعديل");
+    expect(rowText).toContain("أحمد");
+    expect(rowText).toContain("الإجمالي: 100.00 ← 120.00");
     expect(mockedGet).toHaveBeenCalledWith("/purchasing/orders/7/history/");
   });
 

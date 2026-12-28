@@ -78,14 +78,19 @@ def _dict_rows(mapping, labels, kind=MONEY):
 # ---------------------------------------------------------------------------
 
 _INCOME_LABELS = (
-    ("activity_revenue", "إيرادات النشاط"),
+    ("activity_revenue", "إيراد النشاط"),
     ("cogs", "تكلفة البضاعة المباعة"),
     ("project_costs", "تكاليف المشروعات"),
     ("gross_profit", "مجمل الربح"),
     ("other_revenue", "إيرادات أخرى"),
     ("standard_cost_variance", "انحراف التكلفة المعيارية"),
     ("stock_difference", "فروق الجرد"),
-    ("other_expenses", "مصروفات أخرى"),
+    # المصروفات التشغيلية مفصولة (٢٨/١٢): كل مجموعة بند، ومجموعها = other_expenses.
+    ("selling_expenses", "مصروفات بيعية وتوزيعية"),
+    ("admin_expenses", "مصروفات إدارية وعمومية"),
+    ("depreciation_expense", "الإهلاك"),
+    ("misc_expenses", "مصروفات أخرى"),
+    ("other_expenses", "إجمالي المصروفات التشغيلية"),
     ("net_income", "صافي الربح"),
 )
 

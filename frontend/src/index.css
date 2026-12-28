@@ -162,6 +162,16 @@ html,
 body {
   margin: 0;
   padding: 0;
+  /* سكرول واحد بس: الصفحة نفسها ما بتتمررش. التمرير في `.main` (الشاشة
+     الداخلية) وفي `.sidebar .nav` (القوائم) — قرار أحمد ٢٨/١٢: «السكرول
+     الداخلي خليه للشاشة اللي جوّه». قبله كان body بيتمرر والجدول بيتمرر
+     جوّه نفسه فيظهر شريطان على الشمال في RTL. */
+  height: 100%;
+  overflow: hidden;
+}
+
+#root {
+  height: 100%;
 }
 
 body {
@@ -215,7 +225,10 @@ h3 {
 /* ---------- Layout ---------- */
 .shell {
   display: flex;
-  min-height: 100vh;
+  /* ارتفاع ثابت للشاشة: الأبناء هما اللي بيتمرروا، مش المستند. */
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
 }
 .sidebar {
   width: 248px;
@@ -353,8 +366,11 @@ h3 {
 .main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  /* حاوية تمرير الشاشة الداخلية — الوحيدة الرأسية بجانب قائمة السايدبار. */
+  overflow-y: auto;
 }
 .topbar {
   background: var(--surface);
@@ -367,6 +383,10 @@ h3 {
   position: sticky;
   top: 0;
   z-index: 10;
+  /* الشريط بيلف سطرين تحت ٩٠٠px (محدد الفرع بينزل سطر كامل). كطفل flex في
+     `.main` كان بينضغط لارتفاع سطر واحد (٦٠px) وسطر الفرع يطفو فوق المحتوى
+     عند ٣٩٠ — لا ينضغط: ارتفاعه بارتفاع محتواه. */
+  flex-shrink: 0;
 }
 .company-name {
   /* بند ١٠٥: الاسم يأخذ المساحة المتاحة في الترويسة بدل ما ينضغط ويُقص. */
@@ -1380,6 +1400,12 @@ textarea:focus {
   .shell {
     display: block;
   }
+  /* الموبايل: `.shell` بقى block فـflex:1 مش بيشتغل على `.main`؛ بلا
+     ارتفاع صريح كان المحتوى بيتقصّ عند 100vh بلا تمرير (٢٨/١٢). */
+  .main {
+    height: 100%;
+    overflow-y: auto;
+  }
   .sidebar {
     position: fixed;
     inset-block: 0;
@@ -2304,6 +2330,18 @@ textarea:focus {
 
 /* ---- الطباعة: يُطبع المستند فقط، بلا واجهة التطبيق ---- */
 @media print {
+  /* الطباعة تتجاوز حاوية التمرير: `html/body { overflow:hidden }` و
+     `.main { overflow-y:auto }` (٢٨/١٢) كانا سيقصّان الورقة عند أول شاشة. */
+  html,
+  body {
+    height: auto;
+    overflow: visible;
+  }
+  .shell,
+  .main {
+    height: auto;
+    overflow: visible;
+  }
   /* رؤوس الجداول تتكرر أعلى كل صفحة، والسطر لا يُقطع بين صفحتين —
      ورقة متعددة الصفحات كانت تفقد العنوان بعد الصفحة الأولى. */
   .print-area thead {
@@ -2838,6 +2876,11 @@ textarea:focus {
   .topbar {
     flex-wrap: wrap;
     row-gap: 0.5rem;
+    /* قرار أحمد ٢٨/١٢: على الموبايل الشريط بيلف ٣ سطور (~١٨٠px من ٨٤٤)،
+       فلزوقه كان بياكل خُمس الشاشة على طول. يمرّ مع المحتوى؛ ومعه
+       `--topbar-h` بيرجع صفر (topbar-offset.ts بيقيس الشريط اللاصق وحده)
+       فرأس الجدول يلزق في أعلى الشاشة زي الأول. */
+    position: static;
   }
   .branch-switcher {
     order: 3;

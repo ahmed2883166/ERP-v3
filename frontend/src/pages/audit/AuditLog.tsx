@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   apiDownload,
   apiGet,
@@ -47,54 +47,40 @@ function buildQuery(filters: {
   return parts.length ? `&${parts.join("&")}` : "";
 }
 
-/** سطر «قبل/بعد» للحقول التي تغيّرت في التعديل. */
-function ChangesList({ entry }: { entry: AuditLogEntry }) {
-  const changes = entry.changes ?? [];
-  const status = entry.status;
-  const rows = entry.details_rows ?? [];
-  if (changes.length === 0 && !status && rows.length === 0) {
-    return <p className="muted small">لا توجد تفاصيل محفوظة لهذا الحدث.</p>;
+/**
+ * تفاصيل الحدث في سطر واحد: «٢ حقول: الإجمالي 1000 ← 900 …».
+ * حقولان أو أقل يُكتبان كاملين؛ أكثر من كده يُذكر العدد وأول حقلين ويُفتح
+ * الباقي بالضغط على الخلية — بدل جدول «قبل/بعد» كامل تحت كل حدث.
+ */
+export function auditDetailsText(entry: AuditLogEntry): string {
+  const fields: string[] = [];
+  if (entry.status && (entry.status.from || entry.status.to)) {
+    fields.push(`الحالة: ${entry.status.from || "—"} ← ${entry.status.to || "—"}`);
   }
-  return (
-    <div className="audit-detail">
-      {changes.length > 0 && (
-        <table className="table audit-changes">
-          <thead>
-            <tr>
-              <th>الحقل</th>
-              <th>قبل</th>
-              <th>بعد</th>
-            </tr>
-          </thead>
-          <tbody>
-            {changes.map((change) => (
-              <tr key={change.field}>
-                <td>{change.label || change.field}</td>
-                <td className="num">{change.old || "—"}</td>
-                <td className="num">
-                  <strong>{change.new || "—"}</strong>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {status && (
-        <p className="small">
-          الحالة: <strong>{status.from}</strong> ← <strong>{status.to}</strong>
-        </p>
-      )}
-      {rows.length > 0 && (
-        <ul className="audit-facts small">
-          {rows.map((row) => (
-            <li key={row.label}>
-              <span className="muted">{row.label}:</span> {row.value}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
+  // رقم القيد يتصدّر بعد الحالة قبل أي تفصيل آخر: مع قاعدة «حقلان ثم …»
+  // كان «قيد العكس» يسقط من السطر (حدث العكس فيه ٣ تفاصيل)، والمحاسب
+  // يدوّر على الرقم تحديدًا — ٢٨/١٢.
+  const detailRows = entry.details_rows ?? [];
+  const journalRows = detailRows.filter((row) => /قيد/.test(row.label));
+  const otherRows = detailRows.filter((row) => !/قيد/.test(row.label));
+  for (const row of journalRows) {
+    fields.push(`${row.label}: ${row.value || "—"}`);
+  }
+  for (const change of entry.changes ?? []) {
+    fields.push(`${change.label || change.field}: ${change.old || "—"} ← ${change.new || "—"}`);
+  }
+  for (const row of otherRows) {
+    fields.push(`${row.label}: ${row.value || "—"}`);
+  }
+  if (fields.length === 0) return "";
+  if (fields.length <= 2) return fields.join(" · ");
+  return `${fields.length} حقول: ${fields.slice(0, 2).join(" · ")} …`;
+}
+
+/** المستند الذي وقع عليه الحدث: رقمه إن وُجد، وإلا نوع المستند. */
+export function auditDocumentText(entry: AuditLogEntry): string {
+  const label = (entry.label ?? "").trim();
+  return label || entry.resource_label || "—";
 }
 
 export default function AuditLogPage() {
@@ -272,52 +258,60 @@ export default function AuditLogPage() {
           <EmptyState title="لا توجد أحداث مطابقة." />
         ) : (
           <div className="table-wrap" ref={tableRef}>
-            <table className="table audit-table">
+            <table className="table table-dense table--mobile-cards audit-table history-table">
               <thead>
                 <tr>
-                  <th style={{ width: "9.5rem" }}>الوقت</th>
-                  <th>الحدث</th>
-                  <th style={{ width: "9rem" }}>الموديول</th>
-                  <th style={{ width: "3.5rem" }}>التفصيل</th>
+                  <th scope="col" style={{ width: "10rem" }}>
+                    التاريخ
+                  </th>
+                  <th scope="col" style={{ width: "7.5rem" }}>
+                    العملية
+                  </th>
+                  <th scope="col" style={{ width: "10rem" }}>
+                    المستخدم
+                  </th>
+                  <th scope="col" style={{ width: "8.5rem" }}>
+                    الموديول
+                  </th>
+                  <th scope="col" style={{ width: "9rem" }}>
+                    المستند
+                  </th>
+                  <th scope="col">التفاصيل</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((entry) => {
+                  const details = auditDetailsText(entry);
                   const open = expanded === entry.id;
-                  const hasDetail =
-                    (entry.changes?.length ?? 0) > 0 ||
-                    Boolean(entry.status) ||
-                    (entry.details_rows?.length ?? 0) > 0;
                   return (
-                    <Fragment key={entry.id}>
-                      <tr className={open ? "row-open" : undefined}>
-                        <td className="num">{fmtDateTime(entry.created_at)}</td>
-                        <td>
-                          {entry.sentence ?? `${entry.action_label ?? entry.action} ${entry.resource_label ?? ""}`}
-                        </td>
-                        <td>{entry.module_label ?? "—"}</td>
-                        <td>
-                          {hasDetail && (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline-secondary"
-                              aria-expanded={open}
-                              aria-label={open ? "إخفاء التفصيل" : "عرض التفصيل"}
-                              onClick={() => setExpanded(open ? null : entry.id)}
-                            >
-                              {open ? "▲" : "▼"}
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                      {open && (
-                        <tr className="audit-detail-row">
-                          <td colSpan={4}>
-                            <ChangesList entry={entry} />
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
+                    <tr key={entry.id}>
+                      <td data-mobile-label="التاريخ" className="num nowrap">
+                        {fmtDateTime(entry.created_at)}
+                      </td>
+                      <td data-mobile-label="العملية" className="nowrap">
+                        {entry.action_label ?? entry.action}
+                      </td>
+                      <td data-mobile-label="المستخدم" className="nowrap">
+                        {entry.user_name ?? "—"}
+                      </td>
+                      <td data-mobile-label="الموديول" className="nowrap">
+                        {entry.module_label ?? "—"}
+                      </td>
+                      <td data-mobile-label="المستند" className="nowrap">
+                        <span title={entry.resource_label ?? undefined}>{auditDocumentText(entry)}</span>
+                      </td>
+                      <td data-mobile-label="التفاصيل">
+                        <button
+                          type="button"
+                          className={`history-details${open ? " is-open" : ""}`}
+                          title={details || undefined}
+                          aria-expanded={open}
+                          onClick={() => setExpanded(open ? null : entry.id)}
+                        >
+                          {details || "—"}
+                        </button>
+                      </td>
+                    </tr>
                   );
                 })}
               </tbody>

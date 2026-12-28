@@ -42,6 +42,29 @@ export function fmtDateDMY(value: string | null | undefined): string {
   return `${match[3]}/${match[2]}/${match[1]}`;
 }
 
+/** عدد الأيام من تاريخ (YYYY-MM-DD) لحد اليوم — موجب = ماضٍ، سالب = مستقبل. */
+export function daysSince(value: string | null | undefined, today = new Date()): number | null {
+  if (!value) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(value));
+  if (!match) return null;
+  const from = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const to = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  return Math.round((to - from) / 86400000);
+}
+
+/**
+ * عمر المستند بالعربي كما يُقرأ: «اليوم» · «يوم» · «يومان» · «٤ أيام» · «١٢ يوم».
+ * عمود «من كام يوم» في القوائم — الرقم وحده بلا صيغة يبقى غامضًا.
+ */
+export function ageDaysAr(days: number | null): string {
+  if (days == null) return "—";
+  if (days <= 0) return "اليوم";
+  if (days === 1) return "يوم";
+  if (days === 2) return "يومان";
+  if (days <= 10) return `${days} أيام`;
+  return `${days} يوم`;
+}
+
 /**
  * تاريخ ووقت بصيغة DD/MM/YYYY HH:MM بأرقام لاتينية.
  * تُستخدم بدل toLocaleString("ar-EG") الذي يطبع أرقامًا هندية.

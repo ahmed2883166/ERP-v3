@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
+  clearApiCache,
   companyIdOf,
   fmtMoney,
   type CustomerAdvance,
@@ -50,17 +51,26 @@ export default function CustomerReceiptsPage() {
   // ويتبدّل بعد نجاح الحفظ فقط — فدبل-كليك أو retry شبكة لا ينشئ إيصالين
   // ولا سلفتين ولا حركتي خزينة.
   const [receiptKey, setReceiptKey] = useState(() => newReceiptKey());
-  const [customer, setCustomer] = useState("");
+  const prefill = (() => {
+    const q = new URLSearchParams(window.location.search);
+    const invoiceId = Number(q.get("invoice") ?? 0) || null;
+    const amountValue = q.get("amount") ?? "";
+    return { invoiceId, customer: q.get("customer") ?? "", amount: amountValue,
+      allocate: invoiceId && Number(amountValue) > 0 ? Number(amountValue) : null };
+  })();
+  const [customer, setCustomer] = useState(prefill.customer);
   const [branch, setBranch] = useDefaultBranch();
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [receiptDate, setReceiptDate] = useState(today());
-  const [amount, setAmount] = useState("");
+  const [amount, setAmount] = useState(prefill.amount);
   // نسبة ضريبة المخرجات على الزائد عن المستحق (الدفعة المقدمة).
   // فاضية = الخادم يستنبطها: نسبة فواتير الإيصال، ثم آخر فاتورة للعميل.
   const [taxRate, setTaxRate] = useState("");
   const [notes, setNotes] = useState("");
   // سداد مجموعة فواتير (الحزمة ب): تخصيص مخزَّن على فواتير محددة.
-  const [allocations, setAllocations] = useState<Record<number, number>>({});
+  const [allocations, setAllocations] = useState<Record<number, number>>(
+    prefill.invoiceId && prefill.allocate ? { [prefill.invoiceId]: prefill.allocate } : {},
+  );
   // المبلغ الأجنبي المسدد من كل فاتورة أجنبية: الخادم يقبل amount_fc
   // ويستخدمه لتحديد القيمة الدفترية للجزء المسدد. بلا إرساله كان السداد
   // يُقيَّم بسعر الصرف في تاريخ التحصيل، فيختلف عن سعر الفاتورة.
@@ -118,6 +128,27 @@ export default function CustomerReceiptsPage() {
           .map((row) => `${row.number ?? row.id} (${fmtMoney(Number(row.remaining_amount ?? 0))})`)
           .join("، ")}. خصصها على الفاتورة بدل قبض نقدي جديد، وإلا بقيت رصيدًا دائنًا.`
       : null;
+  // التعبئة المسبقة مرة واحدة: بعد وصول فواتير العميل، تُختار الفاتورة
+  // المطلوبة ويُملأ مبلغها المتبقي في سطر التخصيص ومبلغ الإيصال.
+  const [prefillDone, setPrefillDone] = useState(false);
+  useEffect(() => {
+    if (!isNew || prefillDone || !prefill.invoiceId) return;
+    const list = openInvoices.data ?? [];
+    if (!list.length) return;
+    const target = list.find((inv) => inv.id === prefill.invoiceId);
+    if (!target) {
+      setPrefillDone(true);
+      return;
+    }
+    const remaining = Number(target.remaining_amount ?? 0);
+    // مبلغ صريح في الرابط (?amount=) يتقدّم على المتبقي — ما نكتبلوش فوقه.
+    if (remaining > 0 && !prefill.allocate) {
+      setAllocations((prev) => ({ ...prev, [target.id]: remaining }));
+      setAmount((prev) => prev || String(remaining));
+    }
+    setPrefillDone(true);
+  }, [isNew, prefillDone, prefill, openInvoices.data]);
+
   const allocatedTotal = Object.values(allocations).reduce((s, v) => s + (v || 0), 0);
   const hasAllocations = Object.keys(allocations).length > 0;
 
@@ -247,7 +278,12 @@ export default function CustomerReceiptsPage() {
       );
       if (serverWarnings.length > 0) window.alert(serverWarnings.join("\n\n"));
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
-      navigate("/retail/receipts");
+      if (prefill.invoiceId) {
+        clearApiCache();
+        navigate(`/retail/invoices/${prefill.invoiceId}`);
+      } else {
+        navigate("/retail/receipts");
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الإيصال");
     } finally {

@@ -51,8 +51,13 @@ WRITE_KEYWORDS = ("INSERT INTO", "UPDATE ", "DELETE FROM")
 QUERY_CAPS = {
     "sales-by-invoice": 2,
     "dead-stock": 5,
-    "inventory-turnover": 55,
-    "working-capital": 36,
+    # ٥٦ = ٥٥ + استعلام ثابت واحد من تقسيم المصروفات (٢٨/١٢): أكواد
+    # حساب الإهلاك المربوط (الأصول/الفئات) — لا يتبع عدد الأصناف.
+    "inventory-turnover": 56,
+    # ٣٨ = ٣٦ + استعلامين ثابتين من تقسيم المصروفات (٢٨/١٢). أُكِّد أنهما
+    # ثابتان لا يتبعان الصفوف: نفس العدد قبل وبعد مضاعفة الفواتير والأصناف
+    # (المرحلة الثانية من هذا الاختبار تقارن بالـbaseline).
+    "working-capital": 38,
     "reorder-suggestions": 6,
     "z-report": 6,
 }

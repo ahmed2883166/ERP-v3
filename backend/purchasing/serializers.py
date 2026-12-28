@@ -404,6 +404,9 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
+    # مرجع مستند العكس — من annotation في القائمة (Subquery واحد للصفحة).
+    reversal_entry_number = serializers.SerializerMethodField()
+    reversal_entry_date = serializers.SerializerMethodField()
     # حالة السداد — محسوبة للعرض فقط (تخصيص مدفوعات المورّد FIFO)؛
     # انظر purchasing/services.py::purchase_invoice_payment_map.
     goods_receipt_number = serializers.CharField(source="goods_receipt.number", read_only=True)
@@ -462,6 +465,8 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "wht_amount_fc",
             "journal_entry",
             "journal_number",
+            "reversal_entry_number",
+            "reversal_entry_date",
             "asset",
             "notes",
             "lines",
@@ -498,6 +503,13 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
 
     def _payment(self, obj):
         return purchase_invoice_payment_for(self.context, obj)
+
+    def get_reversal_entry_number(self, obj):
+        return getattr(obj, "reversal_entry_number", None) or None
+
+    def get_reversal_entry_date(self, obj):
+        value = getattr(obj, "reversal_entry_date", None)
+        return value.isoformat() if value else None
 
     def get_payment_status(self, obj):
         return self._payment(obj)["payment_status"]

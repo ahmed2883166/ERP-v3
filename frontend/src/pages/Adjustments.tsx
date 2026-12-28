@@ -41,6 +41,8 @@ export default function AdjustmentsPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
   const canPost = hasPerm("retail:post");
+  // عكس التسوية يحتاج retail:approve على الخادم (retail/views.py permission_map)، لا retail:reverse.
+  const canReverse = hasPerm("retail:approve");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/adjustments/new"));
@@ -347,16 +349,21 @@ export default function AdjustmentsPage() {
                         )
                         .join("، "),
               },
-              ...(canPost
+              ...(canPost || canReverse
                 ? [
                     {
                       key: "actions",
                       header: "إجراءات",
                       render: (a: StockAdjustment) => (
                         <>
-                          {a.status === "DRAFT" && (
+                          {a.status === "DRAFT" && canPost && (
                             <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}>
                               ترحيل
+                            </Button>
+                          )}
+                          {a.status === "POSTED" && canReverse && (
+                            <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "reverse", a.number)}>
+                              عكس
                             </Button>
                           )}
                         </>

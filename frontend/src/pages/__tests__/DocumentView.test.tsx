@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
@@ -200,6 +200,51 @@ describe("وضع عرض المستندات", () => {
     fireEvent.click(screen.getByRole("tab", { name: "القيود المحاسبية" }));
     // الـmock هنا لا يرجّع قيدًا، فالكارت يقولها صريحًا بدل ما يعرض رقمًا وهميًا.
     expect(await screen.findByText(/لا يوجد قيد محاسبي بعد/)).toBeInTheDocument();
+  });
+
+  it("فاتورة مرحّلة عليها متبقٍّ: زر «تسجيل شيك/دفعة» يفتح إيصال العميل معبّى", async () => {
+    mockedGet.mockImplementation((path: string) => {
+      if (path.includes("/history")) return Promise.resolve([] as never);
+      if (path.startsWith("/attachments")) return Promise.resolve([] as never);
+      if (path.startsWith("/accounting/journals")) return Promise.resolve([] as never);
+      return Promise.resolve({
+        ...draftInvoice,
+        status: "POSTED",
+        journal_number: "JV-0007",
+        remaining_amount: 456,
+        customer: 3,
+      } as never);
+    });
+
+    route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
+
+    const pay = await screen.findByRole("link", { name: "تسجيل شيك/دفعة" });
+    expect(pay).toHaveAttribute(
+      "href",
+      "/retail/receipts/new?customer=3&invoice=7&amount=456",
+    );
+  });
+
+  it("زر السداد ما يظهرش على مسودة ولا على فاتورة مسددة بالكامل", async () => {
+    route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
+    expect(await screen.findByRole("link", { name: "تعديل" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "تسجيل شيك/دفعة" })).toBeNull();
+    cleanup();
+
+    mockedGet.mockImplementation((path: string) => {
+      if (path.includes("/history")) return Promise.resolve([] as never);
+      if (path.startsWith("/attachments")) return Promise.resolve([] as never);
+      if (path.startsWith("/accounting/journals")) return Promise.resolve([] as never);
+      return Promise.resolve({
+        ...draftInvoice,
+        status: "POSTED",
+        remaining_amount: 0,
+        payment_status: "PAID",
+      } as never);
+    });
+    route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
+    expect(await screen.findByRole("button", { name: "عكس بقيد" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "تسجيل شيك/دفعة" })).toBeNull();
   });
 
   it("مرتجع بيع: بنود وإجماليات ورابط القيد", async () => {

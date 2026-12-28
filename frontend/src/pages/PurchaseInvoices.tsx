@@ -31,7 +31,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { AttachmentsCard } from "../components/Attachments";
 import { PrintPreview, type PrintDocument } from "../components/PrintPreview";
 import { ReportExport } from "../components/ReportExport";
-import { fmtDateDMY } from "../dates";
+import { ageDaysAr, daysSince, fmtDateDMY } from "../dates";
 import { ShortcutsHelp } from "../components/ShortcutsHelp";
 import { focusField, useInvoiceKeyboard } from "../invoiceKeyboard";
 import {
@@ -1001,6 +1001,7 @@ export default function PurchaseInvoicesPage() {
             statusOptions={STATUS_OPTIONS}
             status={status}
             onStatusChange={setStatus}
+            primaryStatuses={["POSTED", "REVERSED"]}
             showDates
             dateFrom={dateFrom}
             dateTo={dateTo}
@@ -1029,7 +1030,8 @@ export default function PurchaseInvoicesPage() {
             <EmptyState title="لا توجد فواتير شراء بعد." />
           ) : (
               <DataTable<PurchaseInvoice>
-                tableClassName="table--mobile-cards"
+                tableClassName="table--mobile-cards table-invoices-fixed"
+                widthsFromCss
                 rows={invoices.data ?? []}
                 rowKey={(inv) => inv.id}
                 searchable={false}
@@ -1038,8 +1040,7 @@ export default function PurchaseInvoicesPage() {
                   {
                     key: "number",
                     header: "الرقم",
-                    width: "8.5rem",
-                    className: "nowrap",
+                    className: "col-number nowrap",
                     render: (inv) => (
                       <Link to={`/purchasing/invoices/${inv.id}`}>{inv.number ?? inv.id}</Link>
                     ),
@@ -1048,16 +1049,24 @@ export default function PurchaseInvoicesPage() {
                     key: "invoice_date",
                     header: "التاريخ",
                     date: true,
-                    render: (inv) => fmtDateDMY(inv.invoice_date),
+                    className: "col-date",
+                    // «من كام يوم» سطر صغير تحت التاريخ بدل عمود تاسع (نفس
+                    // قرار قائمة المبيعات ٢٨/١٢): الجدول يدخل الكارت على ١٢٨٠.
+                    render: (inv) => (
+                      <span className="cell-stack">
+                        <span>{fmtDateDMY(inv.invoice_date)}</span>
+                        <span className="cell-stack__sub">{ageDaysAr(daysSince(inv.invoice_date))}</span>
+                      </span>
+                    ),
                   },
                   {
-                    key: "supplier",
+                    key: "supplier", className: "col-customer",
                     header: "المورد",
                     emphasis: "name",
                     render: (inv) => inv.supplier_name ?? "—",
                   },
                   {
-                    key: "total",
+                    key: "total", className: "col-total",
                     header: "الإجمالي",
                     numeric: true,
                     render: (inv) => (
@@ -1079,52 +1088,78 @@ export default function PurchaseInvoicesPage() {
                     ),
                   },
                   {
-                    key: "status",
+                    key: "paid",
+                    header: "المدفوع",
+                    align: "end",
+                    className: "col-paid",
+                    render: (inv) => <span className="text-muted">{fmtMoney(inv.paid_amount ?? 0)}</span>,
+                  },
+                  {
+                    key: "remaining",
+                    header: "المتبقي",
+                    align: "end",
+                    className: "col-remaining",
+                    render: (inv) => {
+                      const remaining = Number(inv.remaining_amount ?? 0);
+                      return remaining > 0 ? fmtMoney(remaining) : "—";
+                    },
+                  },
+                  {
+                    key: "status", className: "col-status",
                     header: "الحالة",
-                    width: "10.5rem",
-                    text: true,
+                    // سطر واحد دائمًا: البادج ثم «· JV-00091» (نفس قرار قائمة
+                    // المبيعات ٢٨/١٢) — العرض من المحتوى لا ثابت.
                     render: (inv) => (
-                      <>
+                      <span className="status-inline">
                         <DocumentStatusBadge status={inv.status} />
-                        <PaymentStatusBadge status={inv.payment_status} />
-                        {inv.payment_status === "partial" && inv.remaining_amount != null && (
-                          <div className="muted" style={{ fontSize: "0.8rem" }}>
-                            المتبقي: {fmtMoney(inv.remaining_amount)}
-                          </div>
+                        {/* الفاتورة المعكوسة ما بتعرضش حالة السداد: البادج
+                            «—» بين «معكوسة» ورقم القيد كان يلوّث السطر. */}
+                        {inv.status !== "REVERSED" && <PaymentStatusBadge status={inv.payment_status} />}
+                        {inv.reversal_entry_number && (
+                          <>
+                            <span className="status-inline__sep" aria-hidden="true">·</span>
+                            <Link
+                              className="status-inline__ref"
+                              to={`/accounting/journals?search=${encodeURIComponent(inv.reversal_entry_number)}`}
+                              title="القيد العكسي في شاشة القيود"
+                            >
+                              {inv.reversal_entry_number}
+                            </Link>
+                          </>
                         )}
-                      </>
+                      </span>
                     ),
                   },
                   ...(showActions
                     ? [
                         {
-                          key: "actions",
+                          key: "actions", className: "col-actions",
                           header: "إجراءات",
                           render: (inv: PurchaseInvoice) => (
                             <RowActions
                               compact
                               primary={
                                 <>
-                                  {/* الأساسي ظاهر في الصف: عرض · تعديل · حذف (الحذف آخرها
-                                      بلون تحذيري)، والباقي في «…». */}
+                                  {/* قرار أحمد ٢٨/١٢: زر أساسي واحد («تفاصيل») + «…»
+                                      فيها الباقي (تعديل · حذف المسودة · ترحيل…) — الصف سطر واحد. */}
                                   {canView && (
                                     <Button variant="outline-primary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}`)}>
                                       تفاصيل
                                     </Button>
                                   )}
-                                  {canEdit && inv.status === "DRAFT" && (
-                                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}/edit`)}>
-                                      تعديل
-                                    </Button>
-                                  )}
-                                  {canDelete && inv.status === "DRAFT" && (
-                                    <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}>
-                                      {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
-                                    </Button>
-                                  )}
                                 </>
                               }
                             >
+                              {canEdit && inv.status === "DRAFT" && (
+                                <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/purchasing/invoices/${inv.id}/edit`)}>
+                                  تعديل
+                                </Button>
+                              )}
+                              {canDelete && inv.status === "DRAFT" && (
+                                <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}>
+                                  {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
+                                </Button>
+                              )}
                               {canReverse && inv.status === "POSTED" && (
                                 <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(inv.id)} onClick={() => void actions.act(inv.id, "reverse", inv.number)}>
                                   عكس

@@ -69,6 +69,8 @@ export default function SalesInvoiceDetailPage() {
   const canEdit = hasPerm("retail:edit");
   // النسخ يحتاج صلاحية الإنشاء نفسها اللي تحتاجها القائمة.
   const canCreate = hasPerm("retail:create");
+  // تسجيل سداد من الفاتورة يفتح إيصال العميل، وصلاحيته صلاحية الإيصال نفسها.
+  const canReceipt = hasPerm("retail:create") || hasPerm("partners:create");
   const canPost = hasPerm("retail:post");
   const canReverse = hasPerm("retail:reverse");
   const canApprove = hasPerm("retail:approve");
@@ -231,6 +233,17 @@ export default function SalesInvoiceDetailPage() {
           نسخ
         </Button>
       )}
+      {/* سداد من الفاتورة نفسها: يفتح إيصال العميل معبّى بالعميل والفاتورة
+          والمبلغ المتبقي. يظهر على المرحّلة اللي عليها متبقٍّ فقط. */}
+      {status === "POSTED" && remaining > 0.005 && canReceipt && (
+        <Link
+          className="btn btn-outline-secondary btn-sm"
+          to={`/retail/receipts/new?customer=${doc?.customer ?? ""}&invoice=${doc?.id ?? id}&amount=${remaining}`}
+          title="تسجيل شيك أو دفعة على هذه الفاتورة — يُفتح إيصال العميل معبّى بالمتبقي"
+        >
+          تسجيل شيك/دفعة
+        </Link>
+      )}
       {(status === "DRAFT" || status === "APPROVED") && canPost && (
         <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
           {busy ? "جارٍ التنفيذ…" : "ترحيل"}
@@ -260,6 +273,21 @@ export default function SalesInvoiceDetailPage() {
         <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={reverse}>
           عكس بقيد
         </Button>
+      )}
+      {/* بند ١٦: سداد الفاتورة من مكانها — يفتح سند القبض أو الشيك معبّأ
+          مسبقًا بالعميل والفاتورة والمتبقي. الشاشة نفسها وقواعدها، والزر
+          يظهر على فاتورة مرحّلة لها متبقٍّ فقط، وبصلاحية الترحيل. */}
+      {status === "POSTED" && Number(doc?.remaining_amount ?? 0) > 0 && (
+        <>
+          {hasPerm("cheques:create") && (
+            <Link
+              className="btn btn-outline-secondary btn-sm"
+              to={`/cheques/new?customer=${doc?.customer ?? ""}&invoice=${id}`}
+            >
+              تسجيل شيك
+            </Link>
+          )}
+        </>
       )}
       {status === "DRAFT" && canDelete && (
         <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={removeDraft}>

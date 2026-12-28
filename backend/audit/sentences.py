@@ -371,6 +371,10 @@ DETAIL_LABELS = {
     "currency": "العملة",
     "exchange_rate": "سعر الصرف",
     "journal_entry": "القيد المحاسبي",
+    # رقم قيد العكس وعدّاد المرتجعات المسودة: كانا يظهران بمفتاحهما
+    # الإنجليزي في سطر التفاصيل («journal_number: JE-00002») — ٢٨/١٢.
+    "journal_number": "قيد العكس",
+    "draft_returns_left": "مرتجعات مسودة معلّقة",
     "product_name": "المنتج",
     "product": "المنتج",
     "customer": "العميل",

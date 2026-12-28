@@ -1566,7 +1566,7 @@ def reverse_purchase_invoice(
                 if sold:
                     raise ValueError(f"السيريال {sold[0]} مباع — لا يمكن عكس فاتورة الشراء.")
                 ProductSerial.objects.filter(**scope).delete()
-    reverse_journal(invoice.journal_entry, created_by=user, entry_date=entry_date)
+    reversal_entry = reverse_journal(invoice.journal_entry, created_by=user, entry_date=entry_date)
     previous_status = invoice.status
     invoice.status = PurchaseInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
@@ -1579,6 +1579,7 @@ def reverse_purchase_invoice(
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
         details={
+            "journal_number": reversal_entry.number,
             "from_status": previous_status,
             "to_status": invoice.status,
             "total": str(invoice.total),

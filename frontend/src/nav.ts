@@ -345,6 +345,13 @@ export const REPORT_TAB_PATHS: Record<string, string[]> = {
   partners: ["/reports/statement", "/reports/partners-movements"],
 };
 
+/** تقارير تاب الموارد البشرية وحدها: دي تفضل في تاب موديولها وممنوع تتكرر
+ *  في مجموعة «التقارير» العليا — تاب HR بيفقدهم لو المجموعة العليا سحبتهم
+ *  (حارس hrOrgMenuGroup.test.ts). أما تقارير المخازن فمكانها «التقارير»
+ *  العليا بطلب أحمد (٢٨/١٢: «تقارير المخازن فين — مش لاقيها»)، فمش داخلة
+ *  في الاستثناء ده. */
+const MODULE_REPORT_PATHS = new Set(REPORT_TAB_PATHS.hr);
+
 /** تاب «التقارير» لمجموعة موديول — بيفضل أول تعريف فرعي، فبيلتقط تقاريره
  *  قبل أي تعريف تاني بالمسار (زي بنود المبيعات في قسم التشغيل). */
 function reportsTabFor(def: NavGroupDef): NavGroupDef | null {
@@ -371,7 +378,40 @@ function withReportsTabs(defs: NavGroupDef[]): NavGroupDef[] {
   });
 }
 
+/** القوائم المالية الأربعة: بند «القوائم المالية» في القائمة الجانبية
+ *  بياخد المسارات دي وحدها، وأي تقرير تاني يبقى في «التقارير».
+ *  قرار أحمد (٢٨ ديسمبر ٢٠٢٦): البندان منفصلان — مفيش قسم اسمه
+ *  «القوائم المالية والتقارير» ولا بند «تقارير» جوّه قسم تقارير. */
+export const FINANCIAL_STATEMENT_PATHS = [
+  "/reports/balance-sheet",
+  "/reports/income-statement",
+  "/reports/cash-flow",
+  "/reports/cash-flow-indirect",
+  "/reports/equity-statement",
+];
+
 export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
+  // البندان دول قبل مجموعات الموديولات: كل تقرير يتطابق مع أول مجموعة
+  // تقبله، فلو جاءوا بعد المبيعات/المخزون كانت تابات تقارير الموديولات
+  // سرقتهم وظهر التقرير في مكانين (قاعدة أحمد: مفيش تكرار).
+  {
+    key: "financials",
+    label: "القوائم المالية",
+    icon: "report",
+    test: (m) => FINANCIAL_STATEMENT_PATHS.includes(m.path),
+  },
+  {
+    key: "reports",
+    label: "التقارير",
+    icon: "report",
+    // تقارير الموديولات تجي بmodule الموديول لا "reports" (تقارير المخزون
+    // والمشتريات والأصول والمرتبات)، فكانت تغيب عن مجموعة «التقارير» رغم
+    // إنها تقارير — المطابقة بالمسار كذلك (طلب أحمد: تقارير المخازن في
+    // «التقارير»). وتقارير الموارد البشرية وحدها مستثناة: مكانها تاب HR. 
+    test: (m) =>
+      (m.module === "reports" || m.path.startsWith("/reports/")) &&
+      !MODULE_REPORT_PATHS.has(m.path),
+  },
   {
     key: "ops",
     label: "التشغيل اليومي",
@@ -641,7 +681,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
   },
   {
     key: "partners",
-    label: "الشركاء والتقارير",
+    label: "الشركاء",
     icon: "report",
     test: () => false,
     children: [
@@ -659,7 +699,6 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
             "/purchasing/supplier-advances",
           ].includes(m.path),
       },
-      { key: "reports", label: "القوائم المالية والتقارير", test: (m) => m.module === "reports" },
     ],
   },
   {

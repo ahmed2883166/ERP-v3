@@ -1343,6 +1343,9 @@ export interface Cheque {
   treasury_account_name?: string | null;
   journal_entry?: number | null;
   journal_entry_number?: string | null;
+  /** مرجع مستند العكس — تستخدمه شاشة الشيكات (Cheques.tsx:1422/1425/1589).
+   *  باتش «الفاتورة المعكوسة» (٢٨/١٢) شاله من هنا وهو مستخدم، فالبيلد وقع:
+   *  TS2339 Property 'reversal_entry_number' does not exist on type 'Cheque'. */
   reversal_entry_number?: string | null;
   notes?: string;
   /** تواريخ الإقفال/الارتداد الفعلية (يوم التحصيل أو الارتداد) — سجل تاريخي. */
@@ -1695,6 +1698,9 @@ export interface Invoice {
   payment_status?: string | null;
   /** حالة الفاتورة الإلكترونية الاختيارية — فارغة إن لا ربط. */
   einvoice_status?: string | null;
+  /** مرجع مستند العكس للفاتورة المعكوسة (رقمه وتاريخه) — من القائمة مباشرة. */
+  reversal_entry_number?: string | null;
+  reversal_entry_date?: string | null;
   paid_amount?: string | number;
   /** مخصوم بمقاصة مطالبة (سداد غير نقدي) — منفصل عن المدفوع نقدًا. */
   discount_amount?: string | number;
@@ -1778,6 +1784,8 @@ export interface DocumentChatterEntry {
   label?: string;
   status?: { from: string; to: string } | null;
   changes: DocumentChatterChange[];
+  /** تفاصيل الحدث الخام: سبب العكس، رقم قيد العكس، الإجمالي، … */
+  details?: Record<string, unknown> | null;
 }
 
 /** ملاحظة داخلية على مستند — ليست حدث تدقيق. */
@@ -2063,6 +2071,9 @@ export interface SalesInvoice {
   due_date?: string | null;
   /** قيد الترحيل — في صفحة التفاصيل فقط. */
   journal_number?: string | null;
+  /** مرجع مستند العكس للفاتورة المعكوسة (من القائمة مباشرة). */
+  reversal_entry_number?: string | null;
+  reversal_entry_date?: string | null;
   journal_entry?: number | null;
   reversal_journal_entry?: number | null;
   /** بماذا سُدِّدت الفاتورة (صفحة التفاصيل فقط). */
@@ -2166,6 +2177,9 @@ export interface PurchaseInvoice {
   /** شيك صادر مربوط بالفاتورة ولم يُحصَّل بعد — للعرض فقط. */
   pending_cheque_amount?: string | number;
   pending_cheques?: { number: string; due_date: string | null; amount: string | number }[];
+  /** مرجع مستند العكس للفاتورة المعكوسة (من القائمة مباشرة). */
+  reversal_entry_number?: string | null;
+  reversal_entry_date?: string | null;
   price_list?: number | null;
   notes?: string;
   lines: PurchaseInvoiceLine[];

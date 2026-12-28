@@ -41,13 +41,20 @@ beforeEach(() => {
   });
 });
 
+function renderAt(url: string) {
+  // الشاشة تقرأ ?party= من window.location (زي باقي الروابط العميقة)،
+  // فالعنوان يُضبط على الـhistory قبل الرسم — MemoryRouter وحده ما بيغيّرشه.
+  window.history.replaceState({}, "", url);
+  return render(
+    <MemoryRouter initialEntries={[url.split("?")[0]]}>
+      <PartiesPage />
+    </MemoryRouter>,
+  );
+}
+
 describe("بطاقة المقاول والمريض — رابط كشف الحساب", () => {
   it("كشف حساب المقاول يفتح على نفس المقاول", async () => {
-    render(
-      <MemoryRouter initialEntries={["/parties?party=subcontractor"]}>
-        <PartiesPage />
-      </MemoryRouter>,
-    );
+    renderAt("/parties?party=subcontractor");
     fireEvent.click(await screen.findByRole("button", { name: "البطاقة" }));
     const link = await screen.findByRole("link", { name: "كشف حساب المقاول" });
     expect(link.getAttribute("href")).toContain("subcontractor=55");
@@ -55,11 +62,7 @@ describe("بطاقة المقاول والمريض — رابط كشف الحس�
   });
 
   it("كشف حساب المريض يفتح على نفس المريض", async () => {
-    render(
-      <MemoryRouter initialEntries={["/parties?party=patient"]}>
-        <PartiesPage />
-      </MemoryRouter>,
-    );
+    renderAt("/parties?party=patient");
     fireEvent.click(await screen.findByRole("button", { name: "البطاقة" }));
     const link = await screen.findByRole("link", { name: "كشف حساب المريض" });
     expect(link.getAttribute("href")).toContain("patient=88");

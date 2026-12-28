@@ -2194,6 +2194,12 @@ class BonusRunSerializer(ValidatedModelSerializer):
             "calculation",
             "value",
             "days",
+            # حدود المكافأة الاختيارية (قرار أحمد ٢٨/١٢): الشاشة بتبعتها،
+            # وبلاها كانت تُهمَل بصمت فيبقى الاعتماد بلا قيد.
+            "min_value",
+            "min_type",
+            "max_value",
+            "max_type",
             "status",
             "payroll_cycle",
             "payroll_cycle_status",

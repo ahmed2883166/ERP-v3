@@ -1079,7 +1079,18 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             object_id=invoice.pk,
             branch=getattr(invoice, "branch", None),
             label=display_number(invoice),
-            details={"total": str(invoice.total)},
+            details={
+                "total": str(invoice.total),
+                # فرق السعر اليدوي عن قائمة الأسعار وسببه: كان يمرّ بلا أثر.
+                **(
+                    {
+                        "manual_price_discount": str(invoice.manual_price_discount),
+                        "manual_price_discount_reason": getattr(serializer, "_manual_price_reason", ""),
+                    }
+                    if (invoice.manual_price_discount or 0) > 0
+                    else {}
+                ),
+            },
         )
 
     def destroy(self, request, *args, **kwargs):
@@ -1114,6 +1125,10 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
         fresh = SalesInvoice.objects.prefetch_related("lines__product").get(pk=invoice.pk)
         changes = _invoice_diff(old, _invoice_snapshot(fresh))
         if changes:
+            details = {"changes": changes}
+            manual_reason = getattr(serializer, "_manual_price_reason", "")
+            if manual_reason:
+                details["manual_price_discount_reason"] = manual_reason
             log_action(
                 user=self.request.user,
                 company=invoice.company,
@@ -1122,7 +1137,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
                 object_id=invoice.pk,
                 branch=getattr(invoice, "branch", None),
                 label=display_number(invoice),
-                details={"changes": changes},
+                details=details,
             )
 
     @action(detail=True, methods=["post"])

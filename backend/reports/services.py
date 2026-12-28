@@ -13664,5 +13664,5 @@ def doctor_revenue(company, date_from, date_to, branch=None, doctor=None) -> dic
             "الطبيب × إجمالي كشفه، وتُعرض لمن نسبته أكبر من صفر. لا تُصرف من المرتبات تلقائيًا."
         ),
         "read_only": True,
-        "generated_at": datetime.datetime.now().isoformat(),
+        "generated_at": timezone.localtime().isoformat(),
     }

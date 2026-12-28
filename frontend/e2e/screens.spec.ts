@@ -328,10 +328,14 @@ test.describe("الشاشات: فتح بلا تمرير أفقي وبلا أرق
     // والباقي — ومنه «مرفقات» — داخل القائمة.
     const desktopActions = page.locator(".table--mobile-cards tbody td.row-actions").first();
     await expect(desktopActions).toBeVisible();
-    await expect(desktopActions.locator(".row-actions-primary button:visible")).toHaveCount(3);
+    // قرار أحمد (٢٨/١٢): «إلغاء» انتقلت جوّه «…» (cheques-row-cleanup) عشان
+    // الصف ما يبقاش مبعثر — الصف بقى زرارين أساسيين + «…».
+    await expect(desktopActions.locator(".row-actions-primary button:visible")).toHaveCount(2);
     await desktopActions.locator(".row-actions-more").click();
     const desktopMenu = page.locator(".row-actions-pop[role=menu]").last();
     await expect(desktopMenu).toBeVisible();
     await expect(desktopMenu.getByRole("button", { name: "مرفقات" })).toBeVisible();
+    // الحارس يفضل شغال: «إلغاء» موجودة ومتاحة جوّه القائمة، مش اتشالت.
+    await expect(desktopMenu.getByRole("button", { name: "إلغاء" })).toBeVisible();
   });
 });

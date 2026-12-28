@@ -3902,7 +3902,7 @@ def reverse_sales_invoice(
                 return_serials(
                     company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=numbers
                 )
-    reverse_journal(invoice.journal_entry, created_by=created_by, entry_date=entry_date)
+    reversal_entry = reverse_journal(invoice.journal_entry, created_by=created_by, entry_date=entry_date)
     # بيع عربية: عكس الفاتورة يُرجع الحجز فعّالًا والعربية محجوزة ويُلغي قيد
     # تطبيق العربون — وإلا بقيت العربية مباعة والحجز محوّلًا والـ2140/1100
     # تحمل أثر بيع ملغى.
@@ -3944,6 +3944,9 @@ def reverse_sales_invoice(
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
         details={
+            # رقم قيد العكس: يظهر في سطر واحد في سجل المستند («عكس · JV-00077»)
+            # بلا ما المستخدم يدوّر عليه في شاشة القيود.
+            "journal_number": reversal_entry.number,
             "from_status": previous_status,
             "to_status": invoice.status,
             "total": str(invoice.total),

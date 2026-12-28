@@ -10,6 +10,7 @@ import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { SummaryStrip } from "../../components/SummaryStrip";
 import { fmtDateArLong } from "../../datesAr";
 import { today } from "../commercial";
 
@@ -152,24 +153,14 @@ function SideBlock({ side }: { side: AgingSide }) {
 
   return (
     <Card title={`${side.title} — حساب ${side.account_code}`}>
-      <div className="kpi-row">
-        <div className="kpi">
-          <span>الإجمالي</span>
-          <strong>{fmtMoney(side.total)}</strong>
-        </div>
-        <div className="kpi">
-          <span>المقدمات / فائض السداد</span>
-          <strong>{fmtMoney(side.advances)}</strong>
-        </div>
-        <div className="kpi">
-          <span>الصافي</span>
-          <strong>{fmtMoney(side.net_total)}</strong>
-        </div>
-        <div className="kpi">
-          <span>المتأخر</span>
-          <strong>{fmtMoney(side.overdue)}</strong>
-        </div>
-      </div>
+      <SummaryStrip
+        items={[
+          { label: "الإجمالي", value: fmtMoney(side.total) },
+          { label: "المقدمات / فائض السداد", value: fmtMoney(side.advances) },
+          { label: "المتأخر", value: fmtMoney(side.overdue) },
+          { label: "الصافي", value: fmtMoney(side.net_total), strong: true },
+        ]}
+      />
       {side.rows.length === 0 ? (
         <EmptyState title="لا توجد أرصدة." />
       ) : (
@@ -229,22 +220,15 @@ export function UnifiedAgingPage() {
       <Card title="الإجمالي">
         <ReportToolbar path="/reports/unified-aging/" query={query} disabled={!report} onPrint={() => setShowPrint(true)} />
         {report && (
-          <div className="kpi-row">
-            <div className="kpi">
-              <span>إجمالي غير المُوزَّع (الجانبان)</span>
-              <strong>{fmtMoney(report.unallocated_total)}</strong>
-            </div>
-            <div className="kpi">
-              <span>مستحق مقاولي الباطن (2000)</span>
-              <strong>{fmtMoney(report.subcontractor_2000)}</strong>
-            </div>
-            {report.patient_advances_used != null && (
-              <div className="kpi">
-                <span>فائض سداد المرضى المستخدم</span>
-                <strong>{fmtMoney(report.patient_advances_used)}</strong>
-              </div>
-            )}
-          </div>
+          <SummaryStrip
+            items={[
+              { label: "إجمالي غير المُوزَّع (الجانبان)", value: fmtMoney(report.unallocated_total), strong: true },
+              { label: "مستحق مقاولي الباطن (2000)", value: fmtMoney(report.subcontractor_2000) },
+              ...(report.patient_advances_used != null
+                ? [{ label: "فائض سداد المرضى المستخدم", value: fmtMoney(report.patient_advances_used) }]
+                : []),
+            ]}
+          />
         )}
         {report?.branchless_opening_excluded && (
           <div className="notice-box">{report.branchless_opening_excluded}</div>

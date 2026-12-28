@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 vi.mock("../../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../../api")>();
@@ -72,34 +72,64 @@ beforeEach(() => {
 });
 
 describe("سجل التدقيق — العرض والتصفية", () => {
-  it("يعرض الحدث كجملة عربية واحدة بدل كود الحركة", async () => {
+  it("كل حدث سطر واحد: التاريخ · العملية · المستخدم · الموديول · المستند", async () => {
     routeGet([ENTRY]);
 
     render(<AuditLogPage />);
 
-    expect(await screen.findByText(/عدّل فاتورة مبيعات رقم SI-00012/)).toBeInTheDocument();
-    expect(screen.queryByText("update")).not.toBeInTheDocument();
+    for (const header of ["التاريخ", "العملية", "المستخدم", "الموديول", "المستند", "التفاصيل"]) {
+      expect(await screen.findByRole("columnheader", { name: header })).toBeInTheDocument();
+    }
+    // صف واحد للحدث (+ صف الرأس) — مفيش صف تفاصيل منفصل تحته.
+    const rows = screen.getAllByRole("row");
+    expect(rows).toHaveLength(2);
+    const row = within(rows[1]);
+    // العملية بالعربي لا بكود الحركة، وكل الأعمدة في نفس السطر.
+    expect(row.getByText("تعديل")).toBeInTheDocument();
+    expect(row.queryByText("update")).toBeNull();
+    expect(row.getByText("أحمد الشاعر")).toBeInTheDocument();
+    expect(row.getByText("تجارة وتجزئة")).toBeInTheDocument();
+    expect(row.getByText("SI-00012")).toBeInTheDocument();
   });
 
-  it("يفتح سطر «قبل/بعد» بالحقل بالعربي والقيمتين", async () => {
+  it("«قبل/بعد» سطر واحد مختصر يتفتح جوه الخلية", async () => {
     routeGet([ENTRY]);
     render(<AuditLogPage />);
 
-    await screen.findByText(/عدّل فاتورة مبيعات/);
-    fireEvent.click(screen.getByRole("button", { name: "عرض التفصيل" }));
+    const details = await screen.findByRole("button", { name: /السعر: 100 ← 120/ });
+    // قبل الضغط: سطر واحد مقصوص بنفس نص التفاصيل، ومفيش جدول «قبل/بعد».
+    expect(document.querySelectorAll(".audit-changes")).toHaveLength(0);
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(details);
+    expect(details).toHaveAttribute("aria-expanded", "true");
+    expect(details.className).toContain("is-open");
+  });
 
-    expect(screen.getByText("الحقل")).toBeInTheDocument();
-    expect(screen.getByText("السعر")).toBeInTheDocument();
-    // القيم داخل جدول «قبل/بعد» نفسه (لا في سطر الجملة ولا في قائمة حجم الصفحة).
-    const cells = [...document.querySelectorAll(".audit-changes td")].map((cell) => cell.textContent);
-    expect(cells).toEqual(["السعر", "100", "120"]);
+  it("أكثر من حقلين: العدد وأول حقلين ثم «…»", async () => {
+    routeGet([
+      {
+        ...ENTRY,
+        changes: [
+          { field: "a", label: "الإجمالي", old: "1000", new: "900" },
+          { field: "b", label: "الخصم", old: "0", new: "100" },
+          { field: "c", label: "الضريبة", old: "140", new: "126" },
+        ],
+      },
+    ]);
+    render(<AuditLogPage />);
+
+    expect(
+      await screen.findByText(/3 حقول: الإجمالي: 1000 ← 900 · الخصم: 0 ← 100 …/),
+    ).toBeInTheDocument();
   });
 
   it("يرسل الفلاتر للخادم (الموديول والحركة والفترة) عند البحث", async () => {
     routeGet([ENTRY]);
     render(<AuditLogPage />);
 
-    await screen.findByText(/عدّل فاتورة مبيعات/);
+    // السطر بقى أعمدة منفصلة (العملية · المستند) مش جملة واحدة، فمفيش
+    // «عدّل فاتورة مبيعات» كنص واحد — ننتظر رقم المستند الظاهر في عمود المستند.
+    await screen.findByText("SI-00012");
     fireEvent.change(screen.getByLabelText("الموديول"), { target: { value: "retail" } });
     fireEvent.change(screen.getByLabelText("نوع الحركة"), { target: { value: "update" } });
     fireEvent.click(screen.getByRole("button", { name: "بحث" }));
@@ -116,7 +146,9 @@ describe("سجل التدقيق — العرض والتصفية", () => {
     routeGet([ENTRY]);
     render(<AuditLogPage />);
 
-    await screen.findByText(/عدّل فاتورة مبيعات/);
+    // السطر بقى أعمدة منفصلة (العملية · المستند) مش جملة واحدة، فمفيش
+    // «عدّل فاتورة مبيعات» كنص واحد — ننتظر رقم المستند الظاهر في عمود المستند.
+    await screen.findByText("SI-00012");
     fireEvent.change(screen.getByLabelText("المستند (رقمه)"), { target: { value: "SI-00012" } });
     fireEvent.click(screen.getByRole("button", { name: "بحث" }));
 
@@ -130,7 +162,9 @@ describe("سجل التدقيق — العرض والتصفية", () => {
     routeGet([ENTRY]);
     render(<AuditLogPage />);
 
-    await screen.findByText(/عدّل فاتورة مبيعات/);
+    // السطر بقى أعمدة منفصلة (العملية · المستند) مش جملة واحدة، فمفيش
+    // «عدّل فاتورة مبيعات» كنص واحد — ننتظر رقم المستند الظاهر في عمود المستند.
+    await screen.findByText("SI-00012");
     fireEvent.change(screen.getByLabelText("الموديول"), { target: { value: "retail" } });
     fireEvent.click(screen.getByRole("button", { name: "بحث" }));
     fireEvent.click(screen.getByRole("button", { name: "تصدير Excel" }));
@@ -152,7 +186,9 @@ describe("سجل التدقيق — العرض والتصفية", () => {
     routeGet([ENTRY]);
     render(<AuditLogPage />);
 
-    await screen.findByText(/عدّل فاتورة مبيعات/);
+    // السطر بقى أعمدة منفصلة (العملية · المستند) مش جملة واحدة، فمفيش
+    // «عدّل فاتورة مبيعات» كنص واحد — ننتظر رقم المستند الظاهر في عمود المستند.
+    await screen.findByText("SI-00012");
     const from = screen.getByLabelText("من تاريخ");
     const to = screen.getByLabelText("إلى تاريخ");
     fireEvent.change(from, { target: { value: "2026-12-31" } });

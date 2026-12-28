@@ -2,15 +2,21 @@
 // بنفس منطق كشف الحساب (كل الحركات، الرصيد الافتتاحي، بلا فلتر حالة) —
 // الرصيد بعد كل حركة يخص طرفها، فالسطر يقرأ من كشف طرفه لا من مجموع الشاشة.
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { apiGet, companyIdOf, fmtMoney, type Partner } from "../../api";
+import { SummaryStrip } from "../../components/SummaryStrip";
 import { useAuth } from "../../auth";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, type DataTableColumn } from "../../components/ui";
 import { ReportEmpty } from "../../components/ReportEmpty";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
-import { fmtDateDMY } from "../../dates";
-import { docTypeAr } from "../../labels";
+import { fmtDateDMY, todayISO } from "../../dates";
+import { fmtDateArLong } from "../../datesAr";
+import { useCompanyHeader } from "../../components/PrintPreview";
+import { ReportPrintHost, useReportPrint } from "../../components/reportPrintHost";
+import { StatementSheet } from "../../components/StatementSheet";
+import { movementTypeAr } from "./PartnerStatement";
 import { today } from "../commercial";
 
 interface MovementRow {
@@ -90,6 +96,12 @@ export function PartnersMovementsPage() {
     return parts.join("&");
   })();
 
+  // طباعة مباشرة على ورقة A4 (٢٨/١٢): الشاشة كانت بتطبع بـwindow.print()
+  // بلا `.print-area`، وCSS الطباعة ما بيطبعش غير `.print-area` — فالورقة
+  // كانت تطلع فاضية. بقت زي بقية التقارير: ورقة StatementSheet مطبوعة
+  // وحدها بنفس أعمدة الشاشة (مدين/دائن/الرصيد بعد الحركة).
+  const print = useReportPrint();
+  const printHeader = useCompanyHeader(true);
   const rep = useLoad<PartnersMovementsData>(
     () => apiGet<PartnersMovementsData>(`/reports/partners-movements/?${query}`),
     [query],
@@ -105,11 +117,18 @@ export function PartnersMovementsPage() {
       key: "partner_name",
       header: "الطرف",
       text: true,
-      render: (row) => row.partner_name,
+      // اسم الطرف رابط يفتح كشف حسابه بنفس الفترة — ومن الكشف يروح للأستاذ.
+      render: (row) => (
+        <Link
+          to={`/reports/statement?party=partner&partner=${row.partner_id}&partner_type=${row.partner_type}&from=${applied.from}&to=${applied.to}`}
+        >
+          {row.partner_name}
+        </Link>
+      ),
       secondary: (row) =>
         [
           row.partner_type === "supplier" ? "مورّد" : "عميل",
-          docTypeAr(row.doc_type),
+          movementTypeAr(row.doc_type),
           row.number || "—",
         ].join(" · "),
     },
@@ -120,6 +139,7 @@ export function PartnersMovementsPage() {
       header: "الرصيد بعد الحركة",
       numeric: true,
       width: "7rem",
+      className: "balance",
       render: (row) => <strong>{fmtMoney(row.balance)}</strong>,
     },
   ];
@@ -198,7 +218,7 @@ export function PartnersMovementsPage() {
           path="/reports/partners-movements/"
           query={query}
           disabled={!report}
-          onPrint={() => window.print()}
+          onPrint={print.start}
         />
         {rep.loading ? (
           <Loading />
@@ -208,24 +228,22 @@ export function PartnersMovementsPage() {
           <p className="muted empty-hint">اضغط «عرض» لتحميل الحركات.</p>
         ) : (
           <>
-            <div className="kpi-row">
-              <div className="kpi">
-                <span>عدد الحركات</span>
-                <strong>{report.row_count}</strong>
-              </div>
-              <div className="kpi">
-                <span>عدد الأطراف</span>
-                <strong>{report.partners_count}</strong>
-              </div>
-              <div className="kpi">
-                <span>إجمالي مدين</span>
-                <strong>{fmtMoney(report.totals.debit)}</strong>
-              </div>
-              <div className="kpi">
-                <span>إجمالي دائن</span>
-                <strong>{fmtMoney(report.totals.credit)}</strong>
-              </div>
-            </div>
+            {/* نفس شريط الملخّص الرقيق بتاع كشف الحساب وأعمار الذمم (قرار
+                أحمد ٢٨/١٢): البطاقات الأربع الكبيرة كانت بتاخد الشاشة كلها
+                على ٣٩٠ والجدول هو البطل. */}
+            <SummaryStrip
+              items={[
+                { label: "عدد الحركات", value: String(report.row_count) },
+                { label: "عدد الأطراف", value: String(report.partners_count) },
+                { label: "إجمالي مدين", value: fmtMoney(report.totals.debit), strong: true },
+                { label: "إجمالي دائن", value: fmtMoney(report.totals.credit), strong: true },
+              ]}
+            />
+            {/* خمسة أعمدة: قاعدة الكروت التلقائية (ستة أعمدة أو أكتر) ما
+                كانتش بتشتغل، فالأعمدة الأخيرة (دائن/الرصيد بعد الحركة) كانت
+                تُقصّ خارج الحاوية على ٣٩٠ — يعني المستخدم مش شايف رصيده.
+                الطلب الصريح للكروت يخلي كل خلية سطر «عنوان: قيمة» بعنوانها،
+                زي كشف الحساب بالظبط. */}
             {report.rows.length === 0 ? (
               <ReportEmpty
                 from={applied.from}
@@ -234,6 +252,7 @@ export function PartnersMovementsPage() {
               />
             ) : (
               <DataTable
+                tableClassName="table-cards"
                 columns={columns}
                 rows={report.rows}
                 rowKey={(row, i) => `${row.partner_id}-${row.date}-${row.number}-${i}`}
@@ -242,6 +261,47 @@ export function PartnersMovementsPage() {
           </>
         )}
       </Card>
+
+      {print.printing && report && (
+        <ReportPrintHost paper="a4" onDone={print.stop}>
+          <StatementSheet
+            title="حركات العملاء والموردين"
+            header={{
+              companyName: printHeader?.name,
+              logo: printHeader?.logo,
+              address: printHeader?.address,
+              taxNumber: printHeader?.tax_number,
+              phone: printHeader?.phone,
+              email: printHeader?.email,
+            }}
+            period={`الفترة من ${applied.from ? fmtDateDMY(applied.from) : "أول حركة"} إلى ${fmtDateDMY(applied.to)}`}
+            printDate={fmtDateArLong(todayISO())}
+            meta={[
+              { label: "عدد الحركات", value: String(report.row_count) },
+              { label: "عدد الأطراف", value: String(report.partners_count) },
+              { label: "إجمالي مدين", value: fmtMoney(report.totals.debit) },
+              { label: "إجمالي دائن", value: fmtMoney(report.totals.credit) },
+            ]}
+            columns={[
+              { label: "التاريخ" },
+              { label: "الطرف" },
+              { label: "مدين", numeric: true },
+              { label: "دائن", numeric: true },
+              { label: "الرصيد بعد الحركة", numeric: true },
+            ]}
+            rows={report.rows.map((row) => ({
+              cells: [
+                fmtDateDMY(row.date),
+                `${row.partner_name} — ${movementTypeAr(row.doc_type)}${row.number ? ` (${row.number})` : ""}`,
+                fmtMoney(row.debit),
+                fmtMoney(row.credit),
+                <strong key="b">{fmtMoney(row.balance)}</strong>,
+              ],
+            }))}
+            footerNote="حركات العملاء والموردين — كل الأطراف في جدول واحد"
+          />
+        </ReportPrintHost>
+      )}
     </div>
   );
 }

@@ -32,6 +32,9 @@ MODULE_META = {
             "path": "/reports/reorder-suggestions",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "box",
         },
         {
@@ -40,6 +43,9 @@ MODULE_META = {
             "path": "/reports/inventory-book-value-reconciliation",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "warehouse",
         },
         {
@@ -93,6 +99,9 @@ MODULE_META = {
             "path": "/reports/stock",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "warehouse",
         },
         {
@@ -101,6 +110,9 @@ MODULE_META = {
             "path": "/reports/stock-ledger",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "warehouse",
         },
         {
@@ -113,12 +125,18 @@ MODULE_META = {
             "key": "period-depreciation",
             "label_ar": "إهلاك الفترة ومطابقة 1400/1410",
             "path": "/reports/period-depreciation",
+            # تقرير موديول نواة: يظهر بس لو الشركة عندها بياناته فعلًا
+            # (٢٨/١٢) — مايصحّش يظهر فاضي لشركة بلا موظفين/أصول/عهد.
+            "requires_data": "assets",
             "icon": "chart",
         },
         {
             "key": "custody-petty-cash-aging",
             "label_ar": "أعمار العهد والنثريات",
             "path": "/reports/custody-petty-cash-aging",
+            # تقرير موديول نواة: يظهر بس لو الشركة عندها بياناته فعلًا
+            # (٢٨/١٢) — مايصحّش يظهر فاضي لشركة بلا موظفين/أصول/عهد.
+            "requires_data": "custody",
             "icon": "clock",
         },
         {
@@ -141,6 +159,9 @@ MODULE_META = {
             "path": "/reports/dead-stock",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "warehouse",
         },
         {
@@ -149,6 +170,9 @@ MODULE_META = {
             "path": "/reports/inventory-turnover",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "gauge",
         },
         {
@@ -157,6 +181,9 @@ MODULE_META = {
             "path": "/reports/batch-reconciliation",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "warehouse",
         },
         # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية.
@@ -267,16 +294,24 @@ MODULE_META = {
             "key": "purchase-price-variance",
             "label_ar": "انحراف أسعار الشراء",
             "path": "/reports/purchase-price-variance",
-            "activity": "retail",
+            # تقرير مشتريات: يتصفّى بالموديول (purchasing/retail) لا بالنشاط —
+            # شركة المطعم بتشتري وموديول المشتريات مفعّل عندها بلا نشاط retail.
             "module": "retail",
+            # تقارير مشتريات: تفتح بصلاحية المشتريات كمان، فشركة مطعم/طبي/
+            # مقاولات بتشتري فعلًا (purchasing كوريث لـretail) تشوفها.
+            "modules_any": ["purchasing", "retail"],
             "icon": "percent",
         },
         {
             "key": "top-suppliers",
             "label_ar": "أكبر الموردين إنفاقًا",
             "path": "/reports/top-suppliers",
-            "activity": "retail",
+            # تقرير مشتريات: يتصفّى بالموديول (purchasing/retail) لا بالنشاط —
+            # شركة المطعم بتشتري وموديول المشتريات مفعّل عندها بلا نشاط retail.
             "module": "retail",
+            # تقارير مشتريات: تفتح بصلاحية المشتريات كمان، فشركة مطعم/طبي/
+            # مقاولات بتشتري فعلًا (purchasing كوريث لـretail) تشوفها.
+            "modules_any": ["purchasing", "retail"],
             "icon": "layers",
         },
         # الحزمة (ب): تحليلات المشتريات.
@@ -284,8 +319,12 @@ MODULE_META = {
             "key": "purchase-analytics",
             "label_ar": "تحليلات المشتريات",
             "path": "/reports/purchase-analytics",
-            "activity": "retail",
+            # تقرير مشتريات: يتصفّى بالموديول (purchasing/retail) لا بالنشاط —
+            # شركة المطعم بتشتري وموديول المشتريات مفعّل عندها بلا نشاط retail.
             "module": "retail",
+            # تقارير مشتريات: تفتح بصلاحية المشتريات كمان، فشركة مطعم/طبي/
+            # مقاولات بتشتري فعلًا (purchasing كوريث لـretail) تشوفها.
+            "modules_any": ["purchasing", "retail"],
             "icon": "chart",
         },
     ],

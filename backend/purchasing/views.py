@@ -192,7 +192,18 @@ class PurchaseInvoiceViewSet(
         return super().get_serializer_class()
 
     def get_queryset(self):
+        from django.db.models import OuterRef, Subquery
+
+        from accounting.models import JournalEntry
+
         qs = self.apply_branch_filter(super().get_queryset())
+        # مرجع مستند العكس — نفس معالجة فاتورة البيع: Subquery واحد للصفحة،
+        # ورقم العكس يظهر في صف الفاتورة المعكوسة بلا فتحها.
+        reversal = JournalEntry.objects.filter(reversal_of=OuterRef("journal_entry")).order_by("-id")
+        qs = qs.annotate(
+            reversal_entry_number=Subquery(reversal.values("number")[:1]),
+            reversal_entry_date=Subquery(reversal.values("entry_date")[:1]),
+        )
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "invoice_date")
         supplier = self.request.query_params.get("supplier")

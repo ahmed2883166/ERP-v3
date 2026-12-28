@@ -14,6 +14,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
@@ -541,6 +542,12 @@ export default function StockCountsPage() {
                       جلسة معكوسة: التسوية الناتجة وأرصدة التشغيلات رجعت لحالة ما قبل الاعتماد.
                     </p>
                   )}
+                  {/* تاب السجل: أحداث الجلسة من سجل التدقيق نفسه (بلا سجلات
+                      مكررة) بنفس جدول سطر-لكل-عملية المستخدم في كل المستندات. */}
+                  <DocumentHistoryPanel
+                    endpoint={`/retail/stock-counts/${s.id}/history/`}
+                    title={`سجل الجرد ${s.number ?? s.id}`}
+                  />
                 </>
               ) : null
             }

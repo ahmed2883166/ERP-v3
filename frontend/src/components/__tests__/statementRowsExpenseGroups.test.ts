@@ -1,0 +1,113 @@
+// ٢٨/١٢ — قائمة الدخل: المصروفات التشغيلية أربع مجموعات (بيعية · إدارية ·
+// الإهلاك · أخرى) بدل بند واحد. الاختبار يثبّت: الترتيب، الطي الافتراضي
+// للبنود الفرعية، ظهور سطور الحسابات عند التفصيل، وإعلان الإهلاك غير المربوط.
+import { describe, expect, it } from "vitest";
+
+import { incomeStatementRows, type StmtIncomeStatement } from "../statementRows";
+
+const data: StmtIncomeStatement = {
+  activity_revenue: "10000.00",
+  revenue: "10500.00",
+  cogs: "4000.00",
+  project_costs: "0.00",
+  gross_profit: "6000.00",
+  other_revenue: "500.00",
+  standard_cost_variance: "0.00",
+  stock_difference: "0.00",
+  other_expenses: "2500.00",
+  selling_expenses: "700.00",
+  admin_expenses: "1200.00",
+  depreciation_expense: "400.00",
+  misc_expenses: "200.00",
+  depreciation_mapped: false,
+  net_income: "3500.00",
+  sections: [
+    { key: "activity_revenue", label: "إيراد النشاط", total: "10000.00", lines: [{ code: "4000", name: "مبيعات", balance: "10000.00" }] },
+    { key: "cogs", label: "تكلفة البضاعة المباعة", total: "4000.00", lines: [{ code: "5000", name: "تكلفة المبيعات", balance: "4000.00" }] },
+    { key: "project_costs", label: "تكاليف مباشرة", total: "0.00", lines: [] },
+    { key: "other_revenue", label: "إيرادات أخرى", total: "500.00", lines: [] },
+    { key: "standard_cost_variance", label: "فروق التكلفة المعيارية", total: "0.00", lines: [] },
+    { key: "stock_difference", label: "فروق المخزون", total: "0.00", lines: [] },
+    {
+      key: "selling_expenses",
+      label: "مصروفات بيعية وتوزيعية",
+      total: "700.00",
+      lines: [
+        { code: "6100", name: "مصروفات النقل والشحن", balance: "600.00" },
+        { code: "6110", name: "مصروفات التصدير", balance: "100.00" },
+      ],
+    },
+    {
+      key: "admin_expenses",
+      label: "مصروفات إدارية وعمومية",
+      total: "1200.00",
+      lines: [{ code: "6200", name: "مصروفات المرتبات", balance: "1200.00" }],
+    },
+    {
+      key: "depreciation_expense",
+      label: "الإهلاك",
+      total: "400.00",
+      lines: [{ code: "6400", name: "مصروف إهلاك الأصول", balance: "400.00" }],
+    },
+    {
+      key: "misc_expenses",
+      label: "مصروفات أخرى",
+      total: "200.00",
+      lines: [{ code: "6401", name: "خسائر استبعاد", balance: "200.00" }],
+    },
+  ],
+};
+
+// الخلية قد تكون عنصر React لا نصًا، و`includes` على ReactNode بيفشل في tsc
+// (TS2339) — نحوّل لنص مرة واحدة هنا بدل كل موضع.
+const labels = (detail: boolean) =>
+  incomeStatementRows(data, null, { detail }).map((row) => String(row.cells[0] ?? ""));
+
+const indexOf = (list: string[], needle: string) => list.findIndex((label) => label.includes(needle));
+
+describe("incomeStatementRows — المصروفات التشغيلية أربع مجموعات", () => {
+  it("يعرض المجموعات الأربع بالترتيب المطلوب قبل الربح التشغيلي", () => {
+    const rows = labels(true);
+    const selling = indexOf(rows, "مصروفات بيعية وتوزيعية");
+    const admin = indexOf(rows, "مصروفات إدارية وعمومية");
+    const depreciation = indexOf(rows, "الإهلاك");
+    const misc = indexOf(rows, "مصروفات أخرى");
+    const operating = indexOf(rows, "الربح التشغيلي");
+    expect(selling).toBeGreaterThan(-1);
+    expect(selling).toBeLessThan(admin);
+    expect(admin).toBeLessThan(depreciation);
+    expect(depreciation).toBeLessThan(misc);
+    expect(misc).toBeLessThan(operating);
+  });
+
+  it("يطوي البنود الفرعية افتراضيًا (مجاميع فقط)", () => {
+    const rows = labels(false);
+    expect(rows.some((label) => label.includes("6100"))).toBe(false);
+    expect(rows.some((label) => label.includes("6200"))).toBe(false);
+    expect(rows.some((label) => label.includes("6400 —"))).toBe(false);
+    // المجموعات نفسها وإجمالياتها ظاهرة رغم الطي.
+    expect(rows.some((label) => label.includes("مصروفات بيعية وتوزيعية"))).toBe(true);
+    expect(rows.some((label) => label.includes("إجمالي مصروفات بيعية وتوزيعية"))).toBe(true);
+  });
+
+  it("يفتح سطور الحسابات تحت كل مجموعة عند التفصيل", () => {
+    const rows = labels(true);
+    const selling = indexOf(rows, "مصروفات بيعية وتوزيعية");
+    expect(rows[selling + 1]).toContain("6100");
+    expect(rows.some((label) => label.includes("6110"))).toBe(true);
+    expect(rows.some((label) => label.includes("6200"))).toBe(true);
+  });
+
+  it("يعلن الإهلاك غير المربوط بدل إخفائه", () => {
+    const rows = labels(false);
+    expect(rows.some((label) => label.includes("غير مربوط") && label.includes("6400"))).toBe(true);
+    const mapped = incomeStatementRows({ ...data, depreciation_mapped: true }, null, { detail: false });
+    expect(mapped.some((row) => String(row.cells[0] ?? "").includes("غير مربوط"))).toBe(false);
+  });
+
+  it("الربح التشغيلي = مجمل الربح − إجمالي المصروفات", () => {
+    const rows = incomeStatementRows(data, null, { detail: false });
+    const operating = rows.find((row) => String(row.cells[0] ?? "").includes("الربح التشغيلي"));
+    expect(operating?.cells[1]).toContain("3,500");
+  });
+});

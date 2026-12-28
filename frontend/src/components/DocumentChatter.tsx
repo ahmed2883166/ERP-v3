@@ -7,6 +7,7 @@ import {
 } from "../api";
 import { fmtDateTimeDMY } from "../dates";
 import { Button } from "./Button";
+import { DocumentHistoryTable } from "./DocumentHistoryTable";
 
 /**
  * سجل المستند بنمط chatter أودو: خط زمني تحت المستند نفسه.
@@ -131,49 +132,7 @@ export function DocumentChatter({
               : "لا توجد أحداث مسجلة بعد."}
           </p>
         ) : (
-          <ol className="chatter__list">
-            {entries.map((entry) => (
-              <li key={entry.id} className="chatter__item">
-                <span className="chatter__avatar" aria-hidden="true">
-                  {entry.user_initial || "؟"}
-                </span>
-                <div className="chatter__body">
-                  <div className="chatter__row">
-                    <strong className="chatter__user">{entry.user_name}</strong>
-                    <span
-                      className="chatter__time"
-                      title={fmtDateTimeDMY(entry.created_at)}
-                    >
-                      {relativeTime(entry.created_at)}
-                    </span>
-                  </div>
-                  <p className="chatter__text">
-                    {entry.verb_label || entry.action_label || entry.action}
-                  </p>
-                  {entry.status && (
-                    <div className="chatter__change">
-                      <span className="chatter__field">الحالة</span>
-                      <span className="chatter__values">
-                        <del>{entry.status.from}</del> ←{" "}
-                        <strong>{entry.status.to}</strong>
-                      </span>
-                    </div>
-                  )}
-                  {(entry.changes ?? []).map((change, index) => (
-                    <div className="chatter__change" key={`${entry.id}-${index}`}>
-                      <span className="chatter__field">
-                        {change.label || change.field}
-                      </span>
-                      <span className="chatter__values">
-                        <del>{change.old || "—"}</del> ←{" "}
-                        <strong>{change.new || "—"}</strong>
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </li>
-            ))}
-          </ol>
+          <DocumentHistoryTable entries={entries} />
         )
       ) : (
         <div>

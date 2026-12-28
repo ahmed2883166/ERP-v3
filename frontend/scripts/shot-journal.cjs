@@ -122,6 +122,7 @@ const server = http.createServer((req, res) => {
     { screen: "serviceorders", file: "journal-service-return.png", click: "JV-9052", before: openServiceOrderMaterials },
     { screen: "assettransfers", file: "journal-asset-transfer.png", click: "JV-9600" },
     { screen: "materialissues", file: "journal-material-issue.png", click: "JV-9710" },
+    { screen: "materiallosses", file: "journal-material-loss.png", click: "JV-9602" },
     { screen: "depreciation", file: "journal-depreciation.png", click: "JV-9601" },
   ];
 

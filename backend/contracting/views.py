@@ -1516,7 +1516,9 @@ class ContractAdvanceRefundViewSet(BranchScopedMixin, CompanyScopedMixin, viewse
 class ContractPenaltySettlementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """تسويات غرامة التأخير التي تجاوزت قيمة المستخلصات."""
 
-    queryset = ContractPenaltySettlement.objects.select_related("contract", "contract__project", "company").all()
+    queryset = ContractPenaltySettlement.objects.select_related(
+        "contract", "contract__project", "company", "journal_entry"
+    ).all()
     serializer_class = ContractPenaltySettlementSerializer
     # التسوية بلا فرع مباشر: فرعها فرع مشروع عقدها — مستخدم محدود بفرع
     # لا يقرأ تسويات فرع آخر.

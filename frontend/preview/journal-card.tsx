@@ -29,8 +29,8 @@ import StockCountsPage from "../src/pages/StockCounts";
 import CustomerAdvancesPage from "../src/pages/CustomerAdvances";
 import InvoicesPage from "../src/pages/Invoices";
 import { ServiceOrdersPage } from "../src/pages/services";
+import { MaterialIssuesPage, MaterialLossesPage } from "../src/pages/contracting";
 import { TransfersPage as AssetTransfersPage } from "../src/pages/assets";
-import { MaterialIssuesPage } from "../src/pages/contracting";
 import { DepreciationPage as AssetDepreciationPage } from "../src/pages/assets";
 import { SubPaymentsPage } from "../src/pages/contracting";
 import GoodsReceiptsPage from "../src/pages/procurement/GoodsReceipts";
@@ -1059,6 +1059,50 @@ const MATERIAL_ISSUES = [
   },
 ];
 
+const JOURNAL_9602 = {
+  id: 9602,
+  number: "JV-9602",
+  entry_date: "2026-12-24",
+  status: "POSTED",
+  description: "فاقد مواد — مشروع برج النيل — ML-2026-0011",
+  source_type: "material_loss",
+  source_id: "11",
+  source_label: "فاقد مواد",
+  source_document_type: "",
+  source_number: "ML-2026-0011",
+  partner_name: "",
+  lines: [
+    { account_code: "6300", account_name: "تكلفة مشروعات", debit: "900.00", credit: "0", description: "تحميل الفاقد على المشروع" },
+    { account_code: "1200", account_name: "المخزون", debit: "0", credit: "900.00", description: "خروج الفاقد من المخزن" },
+  ],
+  total_debit: "900.00",
+  total_credit: "900.00",
+};
+
+const MATERIAL_LOSSES = [
+  {
+    id: 11,
+    company: 1,
+    branch: 1,
+    project: 3,
+    project_name: "برج النيل",
+    product: 9,
+    product_name: "حديد تسليح",
+    warehouse: 2,
+    warehouse_name: "مخزن الموقع",
+    quantity: "6.000",
+    unit_cost: "150.00",
+    total_cost: "900.00",
+    loss_date: "2026-12-24",
+    reason: "تلف أثناء التخزين",
+    status: "POSTED",
+    number: "ML-2026-0011",
+    journal_entry: 9602,
+    journal_number: "JV-9602",
+    notes: "",
+  },
+];
+
 const ASSET_DEPRECIATIONS = [
   {
     id: 301,
@@ -1328,16 +1372,15 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.includes("/assets/movements")) return json(ASSET_MOVEMENTS);
   if (url.includes("/assets/depreciations")) return json(ASSET_DEPRECIATIONS);
   if (/\/services\/orders\/\d+/.test(url)) return json(SERVICE_ORDERS[0]);
-  if (url.includes("/services/orders")) return json(SERVICE_ORDERS);
   if (url.includes("/accounting/journals/9050/")) return json(JOURNAL_9050);
   if (url.includes("/accounting/journals/9052/")) return json(JOURNAL_9052);
 
   if (url.includes("/accounting/journals/9601/")) return json(JOURNAL_9601);
+  if (url.includes("/accounting/journals/9602/")) return json(JOURNAL_9602);
   if (url.includes("/contracting/material-issues")) return json(MATERIAL_ISSUES);
+  if (url.includes("/contracting/material-losses")) return json(MATERIAL_LOSSES);
   if (url.includes("/accounting/journals/9710/")) return json(JOURNAL_9710);
   if (url.includes("/accounting/journals/9600/")) return json(JOURNAL_9600);
-  if (url.includes("/accounting/journals/9050/")) return json(JOURNAL_9050);
-  if (url.includes("/accounting/journals/9052/")) return json(JOURNAL_9052);
   if (url.includes("/contracting/subcontractor-payments")) return json(SUB_PAYMENTS);
   if (url.includes("/accounting/journals/9040/")) return json(JOURNAL_9040);
   if (url.includes("/accounting/journals/9020/")) return json(JOURNAL_9020);
@@ -1387,8 +1430,9 @@ const PATHS: Record<string, string> = {
   subpayments: "/contracting/sub-payments",
   goodsreceipt: "/purchasing/goods-receipts",
   serviceorders: "/services/orders",
-  assettransfers: "/assets/transfers",
   materialissues: "/contracting/material-issues",
+  materiallosses: "/contracting/material-losses",
+  assettransfers: "/assets/transfers",
   depreciation: "/assets/depreciation",
 };
 const path = PATHS[screen] ?? "/cheques";
@@ -1423,8 +1467,9 @@ createRoot(document.getElementById("root")!).render(
                   <Route path="/retail/customer-advances" element={<CustomerAdvancesPage />} />
                   <Route path="/retail/invoices" element={<InvoicesPage />} />
                   <Route path="/services/orders" element={<ServiceOrdersPage />} />
-                  <Route path="/assets/transfers" element={<AssetTransfersPage />} />
                   <Route path="/contracting/material-issues" element={<MaterialIssuesPage />} />
+                  <Route path="/contracting/material-losses" element={<MaterialLossesPage />} />
+                  <Route path="/assets/transfers" element={<AssetTransfersPage />} />
                   <Route path="/assets/depreciation" element={<AssetDepreciationPage />} />
                   <Route path="/contracting/sub-payments" element={<SubPaymentsPage />} />
                 </Routes>

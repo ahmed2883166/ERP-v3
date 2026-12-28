@@ -21,6 +21,7 @@ import {
 } from "./shared";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { RowActions } from "../../components/RowActions";
 import { DocumentChatter } from "../../components/DocumentChatter";
 import { EmptyState } from "../../components/EmptyState";
@@ -28,6 +29,8 @@ import { ListFilters } from "../../components/ListFilters";
 import { fmtQty } from "../reports/format";
 
 export default function MaterialIssuesPage() {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
+
   const { hasPerm } = usePermissions();
   // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
   const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -280,7 +283,19 @@ export default function MaterialIssuesPage() {
                        {
                 key: "c8",
                 header: "الحالة",
-                render: (it) => <StatusPill status={it.status} labels={POSTED_STATUS_AR} />,
+                render: (it) => (
+                      <>
+                        <StatusPill status={it.status} labels={POSTED_STATUS_AR} />
+                        {it.journal_entry ? (
+                          <div>
+                            <JournalInlineLink
+                              number={it.journal_number}
+                              onClick={() => setJournalFor(Number(it.journal_entry))}
+                            />
+                          </div>
+                        ) : null}
+                      </>
+                    ),
               },
                        {
                 key: "actions",
@@ -360,6 +375,9 @@ export default function MaterialIssuesPage() {
         </Card>
       )}
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد صرف المواد" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

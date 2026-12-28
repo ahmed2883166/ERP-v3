@@ -389,6 +389,9 @@ export default function CompaniesPage() {
   );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // خطأ «طريقة التقييم» منفصل عن خطأ بقية الإعدادات: كل كارت يعرض خطأه مرة
+  // واحدة، بدل ما تظهر رسالة واحدة في كارتين معًا.
+  const [costError, setCostError] = useState<string | null>(null);
   const [showNewCompany, setShowNewCompany] = useState(false);
   const [created, setCreated] = useState<CompanySetupResult | null>(null);
   const current = (companies.data ?? []).find((c) => c.id === companyId);
@@ -465,7 +468,7 @@ export default function CompaniesPage() {
   const changeDefaultCostMethod = async (value: string) => {
     if (!current || !canEditCompany) return;
     setSaving(true);
-    setSaveError(null);
+    setCostError(null);
     try {
       await apiPatch(`/core/companies/${current.id}/`, { default_cost_method: value });
       companies.setData(
@@ -474,7 +477,7 @@ export default function CompaniesPage() {
         ),
       );
     } catch (e) {
-      setSaveError(e instanceof Error ? e.message : "تعذر حفظ طريقة التقييم.");
+      setCostError(e instanceof Error ? e.message : "تعذر حفظ طريقة التقييم.");
     } finally {
       setSaving(false);
     }
@@ -960,7 +963,7 @@ export default function CompaniesPage() {
                 بُني بالطريقة الحالية وقيمته هي رصيد ١٢٠٠ — اضبط طريقة الصنف صراحةً
                 أو صفّر مخزونه أولًا.
               </p>
-              {saveError ? <ErrorBox message={saveError} /> : null}
+              {costError ? <ErrorBox message={costError} /> : null}
             </Card>
             </>
           ) : null}

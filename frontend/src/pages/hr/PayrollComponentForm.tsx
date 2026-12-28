@@ -1,3 +1,6 @@
+// ══ النسخة النهائية الكاملة (٢٨/١٢/٢٠٢٦) ══
+// • تصنيف البند للترحيل (account_type): عادي/مكافأة/علاوة/بدل عطلات + حقول الحسابات.
+// • علم «بند متغيّر» (is_variable) لتقرير الأجر التأميني.
 // شاشة إضافة/تعديل بند مرتب — مسار مستقل لكل منهما:
 // /hr/payroll-components/new و /hr/payroll-components/:id/edit
 // بعد الحفظ ترجع للقائمة ومعها رسالة نجاح.
@@ -57,6 +60,8 @@ interface ComponentForm {
   affects_insurance_base: boolean;
   pay_during_unpaid_leave: boolean;
   is_recurring: boolean;
+  /** بند متغيّر — مرجع تقرير الأجر التأميني (٢٨/١٢/٢٠٢٦). */
+  is_variable: boolean;
   /** تصنيف البند للترحيل: عادي · مكافأة · علاوة · بدل عطلات (٢٨/١٢/٢٠٢٦). */
   account_type: string;
   payout_mode: string;
@@ -94,6 +99,8 @@ const EMPTY_FORM: ComponentForm = {
   pay_during_unpaid_leave: false,
   // HR-12ج: البند اليدوي لا يدخل أجر نهاية الخدمة إلا بعلامة صريحة.
   is_recurring: false,
+  // بند متغيّر (قرار أحمد ٢٨/١٢): مرجع تقرير الأجر التأميني.
+  is_variable: false,
   account_type: "regular",
   payout_mode: "payroll",
   is_active: true,
@@ -115,6 +122,7 @@ function toForm(component: PayrollComponent): ComponentForm {
     affects_insurance_base: component.affects_insurance_base === true,
     pay_during_unpaid_leave: component.pay_during_unpaid_leave === true,
     is_recurring: component.is_recurring === true,
+    is_variable: component.is_variable === true,
     account_type: component.account_type ?? "regular",
     payout_mode: component.payout_mode ?? "payroll",
     is_active: component.is_active !== false,
@@ -368,6 +376,7 @@ function PayrollComponentForm({
         affects_insurance_base: form.affects_insurance_base,
         pay_during_unpaid_leave: form.pay_during_unpaid_leave,
         is_recurring: form.is_recurring,
+        is_variable: form.is_variable,
         account_type: form.account_type,
         payout_mode: form.payout_mode,
         is_active: form.is_active,
@@ -642,6 +651,17 @@ function PayrollComponentForm({
             checked={form.is_recurring}
             onChange={(e) => setF("is_recurring", e.target.checked)}
           />
+        </label>
+        <label className="field">
+          <span>بند متغيّر</span>
+          <label style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
+            <input
+              type="checkbox"
+              checked={form.is_variable}
+              onChange={(e) => setF("is_variable", e.target.checked)}
+            />
+            متغيّر (مكافأة/بدل عطلات/يدوي) — الثابت يدخل «بدلات ثابتة» في تقرير الأجر التأميني
+          </label>
         </label>
         <label className="field">
           <span>تصنيف البند (للترحيل)</span>

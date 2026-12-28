@@ -1,6 +1,12 @@
-// كشوف التوقيعات (٢٨/١٢/٢٠٢٦): المكافآت والعلاوات — نفس شكل أوراق HR المعتمدة.
+// ══ النسخة النهائية الكاملة (٢٨/١٢/٢٠٢٦) — تشمل كل تعديلات اليوم ══
+// ١) كشف المكافآت: مبلغ ثابت / نسبة من الأساسي / عدد أيام × أجر اليوم.
+// ٢) كشف العلاوات: الأساس قبل · الزيادة · الأساس بعد · تاريخ السريان.
+// ٣) كشف بدل العطلات (تاب ثالث): اسم · أيام العطلات التي حضرها · أجر اليوم · المستحق · توقيع.
+// ٤) الثلاثة بطباعة ورقة التقارير + تصدير Excel من نفس الـtoolbar.
+// كشوف التوقيعات (٢٨/١٢/٢٠٢٦): المكافآت والعلاوات وبدل العطلات — نفس شكل أوراق HR المعتمدة.
 // مكافآت: اسم الموظف · الأساس (لو نسبة/أيام) · عدد الأيام (لو الطريقة أيام) · المستحق · توقيع.
 // علاوات: اسم الموظف · الأساس قبل · الزيادة · الأساس بعد · تاريخ السريان · توقيع.
+// بدل عطلات: اسم الموظف · عدد أيام العطلات التي حضرها · أجر اليوم · المستحق · توقيع.
 // بلا كود ولا قسم ولا مسمى وظيفي — وطباعة على ورقة التقارير + تصدير Excel.
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
@@ -53,7 +59,20 @@ interface IncreaseSheet {
   notes: string[];
 }
 
-type Tab = "bonus" | "increase";
+interface HolidayRunOption {
+  id: number;
+  title: string;
+  status: string;
+}
+
+interface HolidaySheet {
+  run: { id: number; title: string; period_start: string; period_end: string; component_name: string } | null;
+  rows: { employee_name: string; holiday_days: string; daily_rate: string; amount: string }[];
+  totals: { amount: string; holiday_days: number; employee_count: number };
+  notes: string[];
+}
+
+type Tab = "bonus" | "increase" | "holiday";
 
 export default function SignatureSheetsPage() {
   const { user } = useAuth();
@@ -61,6 +80,7 @@ export default function SignatureSheetsPage() {
   const [tab, setTab] = useState<Tab>("bonus");
   const [runId, setRunId] = useState<number | null>(null);
   const [decisionId, setDecisionId] = useState<number | null>(null);
+  const [holidayRunId, setHolidayRunId] = useState<number | null>(null);
   const [showPrint, setShowPrint] = useState(false);
 
   const runs = useLoad<BonusRun[]>(() => apiGet(`/hr/bonus-runs/?company=${companyId}`), [companyId]);
@@ -68,9 +88,14 @@ export default function SignatureSheetsPage() {
     () => apiGet(`/hr/salary-increase-decisions/?company=${companyId}`),
     [companyId],
   );
+  const holidayRuns = useLoad<HolidayRunOption[]>(
+    () => apiGet(`/hr/holiday-allowance-runs/?company=${companyId}`),
+    [companyId],
+  );
 
   const bonusQuery = `company=${companyId}${runId ? `&run=${runId}` : ""}`;
   const increaseQuery = `company=${companyId}${decisionId ? `&decision=${decisionId}` : ""}`;
+  const holidayQuery = `company=${companyId}${holidayRunId ? `&run=${holidayRunId}` : ""}`;
 
   const bonus = useLoad<BonusSheet | null>(
     () => (tab === "bonus" ? apiGet<BonusSheet>(`/reports/bonus-signature-sheet/?${bonusQuery}`) : Promise.resolve(null)),
@@ -84,10 +109,19 @@ export default function SignatureSheetsPage() {
     [tab, increaseQuery],
   );
 
+  const holiday = useLoad<HolidaySheet | null>(
+    () =>
+      tab === "holiday"
+        ? apiGet<HolidaySheet>(`/reports/holiday-allowance-signature-sheet/?${holidayQuery}`)
+        : Promise.resolve(null),
+    [tab, holidayQuery],
+  );
+
   const bonusData = bonus.data;
   const increaseData = increase.data;
-  const loading = tab === "bonus" ? bonus.loading : increase.loading;
-  const error = tab === "bonus" ? bonus.error : increase.error;
+  const holidayData = holiday.data;
+  const loading = tab === "bonus" ? bonus.loading : tab === "increase" ? increase.loading : holiday.loading;
+  const error = tab === "bonus" ? bonus.error : tab === "increase" ? increase.error : holiday.error;
 
   return (
     <div>
@@ -113,6 +147,14 @@ export default function SignatureSheetsPage() {
           >
             كشف العلاوات
           </Button>
+          <Button
+            variant={tab === "holiday" ? "primary" : "outline-secondary"}
+            size="sm"
+            type="button"
+            onClick={() => setTab("holiday")}
+          >
+            كشف بدل العطلات
+          </Button>
         </div>
 
         {tab === "bonus" ? (
@@ -132,7 +174,7 @@ export default function SignatureSheetsPage() {
               </select>
             </label>
           </div>
-        ) : (
+        ) : tab === "increase" ? (
           <div className="form-grid">
             <label className="field">
               <span>قرار الزيادة</span>
@@ -149,6 +191,23 @@ export default function SignatureSheetsPage() {
               </select>
             </label>
           </div>
+        ) : (
+          <div className="form-grid">
+            <label className="field">
+              <span>دورة بدل العطلات</span>
+              <select
+                value={holidayRunId ?? ""}
+                onChange={(e) => setHolidayRunId(e.target.value ? Number(e.target.value) : null)}
+              >
+                <option value="">— اختر الدورة —</option>
+                {(holidayRuns.data ?? []).map((run) => (
+                  <option key={run.id} value={run.id}>
+                    {run.title}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
         )}
       </Card>
 
@@ -160,11 +219,18 @@ export default function SignatureSheetsPage() {
             disabled={!bonusData?.run}
             onPrint={() => setShowPrint(true)}
           />
-        ) : (
+        ) : tab === "increase" ? (
           <ReportToolbar
             path="/reports/salary-increase-signature-sheet/"
             query={increaseQuery}
             disabled={!increaseData?.decision}
+            onPrint={() => setShowPrint(true)}
+          />
+        ) : (
+          <ReportToolbar
+            path="/reports/holiday-allowance-signature-sheet/"
+            query={holidayQuery}
+            disabled={!holidayData?.run}
             onPrint={() => setShowPrint(true)}
           />
         )}
@@ -205,6 +271,43 @@ export default function SignatureSheetsPage() {
                 `الإجمالي (${bonusData.totals.employee_count} موظف)`,
                 "",
                 fmtMoney(bonusData.totals.amount),
+                "",
+              ]}
+            />
+          )
+        ) : tab === "holiday" ? (
+          !holidayData?.run ? (
+            <EmptyState title="اختر دورة بدل عطلات لعرض الكشف." />
+          ) : holidayData.rows.length === 0 ? (
+            <EmptyState title="لا سطور في هذه الدورة." />
+          ) : (
+            <DataTable
+              columns={[
+                { key: "name", header: "اسم الموظف", text: true, render: (r) => r.employee_name },
+                {
+                  key: "days",
+                  header: "أيام العطلات التي حضرها",
+                  numeric: true,
+                  render: (r) => r.holiday_days || "—",
+                },
+                {
+                  key: "rate",
+                  header: "أجر اليوم",
+                  numeric: true,
+                  render: (r) => (r.daily_rate ? fmtMoney(r.daily_rate) : "—"),
+                },
+                { key: "amount", header: "المستحق", numeric: true, render: (r) => fmtMoney(r.amount) },
+                { key: "sign", header: "التوقيع", render: () => "" },
+              ]}
+              rows={holidayData.rows}
+              rowKey={(r) => r.employee_name}
+              searchable={false}
+              tableClassName="table--excel"
+              footer={[
+                `الإجمالي (${holidayData.totals.employee_count} موظف)`,
+                String(holidayData.totals.holiday_days),
+                "",
+                fmtMoney(holidayData.totals.amount),
                 "",
               ]}
             />
@@ -265,6 +368,34 @@ export default function SignatureSheetsPage() {
                   : bonusData.mode === "days"
                     ? ["الإجمالي", "", "", fmtMoney(bonusData.totals.amount), ""]
                     : ["الإجمالي", "", fmtMoney(bonusData.totals.amount), ""],
+            },
+          ]}
+          onClose={() => setShowPrint(false)}
+        />
+      )}
+      {showPrint && tab === "holiday" && holidayData?.run && (
+        <ReportPrint
+          docType="holiday_allowance_signature_sheet"
+          title={`كشف توقيعات بدل العطلات — ${holidayData.run.title}`}
+          period={fmtPeriodArLong(holidayData.run.period_start, holidayData.run.period_end)}
+          note={holidayData.notes.join(" ")}
+          sections={[
+            {
+              columns: ["اسم الموظف", "أيام العطلات التي حضرها", "أجر اليوم", "المستحق", "التوقيع"],
+              rows: holidayData.rows.map((r) => [
+                r.employee_name,
+                r.holiday_days || "—",
+                r.daily_rate ? fmtMoney(r.daily_rate) : "—",
+                fmtMoney(r.amount),
+                "",
+              ]),
+              totalRow: [
+                "الإجمالي",
+                String(holidayData.totals.holiday_days),
+                "",
+                fmtMoney(holidayData.totals.amount),
+                "",
+              ],
             },
           ]}
           onClose={() => setShowPrint(false)}

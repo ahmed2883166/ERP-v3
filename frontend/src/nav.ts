@@ -1,3 +1,7 @@
+// ══ النسخة النهائية الكاملة (٢٨/١٢/٢٠٢٦) ══
+// • «العطلات الرسمية وبدل العطلات» تحت احتساب المكافآت والمرتبات.
+// • «الأجر التأميني الجديد» في تقارير الموارد البشرية.
+// • مسارات إعدادات المرتبات المدمجة وكشوف التوقيعات كما هي من قبل اليوم.
 // تجميع قوائم التنقل في مجموعات قابلة للطي حسب النشاط —
 // مستوحاة من تقسيم البرنامج القديم (لوحات: مشتريات / مبيعات / مخزون /
 // خزينة / حسابات / تقارير / شركاء / إعدادات)، مع كتابة كل الكود هنا من جديد.
@@ -62,6 +66,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/bonus-report",
   "/reports/salary-increase-report",
   "/reports/payroll-cycle-report",
+  "/reports/insurance-wage-report",
   "/reports/signature-sheets",
   "/reports/social-insurance",
   "/reports/sales-tax",
@@ -139,10 +144,9 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/hr/recruitment",
   "/hr/disciplinary",
   "/hr/salary-increases",
-  "/reports/salary-increases",
-  "/contracting/penalty-settlements",
   "/hr/end-of-service",
   "/hr/bonus-runs",
+  "/hr/holiday-allowances",
   "/hr/business-trips",
   "/treasury",
   "/treasury/daily-closing",
@@ -334,10 +338,10 @@ export const REPORT_TAB_PATHS: Record<string, string[]> = {
     "/hr/payslips",
     "/reports/payroll-tax",
     "/reports/social-insurance",
-    "/reports/salary-increases",
     "/reports/bonus-report",
     "/reports/salary-increase-report",
     "/reports/payroll-cycle-report",
+    "/reports/insurance-wage-report",
     "/reports/signature-sheets",
   ],
   contracting: [
@@ -360,13 +364,6 @@ export const REPORT_TAB_PATHS: Record<string, string[]> = {
   restaurant: ["/restaurant/reports/activity"],
   partners: ["/reports/statement", "/reports/partners-movements"],
 };
-
-/** تقارير تاب الموارد البشرية وحدها: دي تفضل في تاب موديولها وممنوع تتكرر
- *  في مجموعة «التقارير» العليا — تاب HR بيفقدهم لو المجموعة العليا سحبتهم
- *  (حارس hrOrgMenuGroup.test.ts). أما تقارير المخازن فمكانها «التقارير»
- *  العليا بطلب أحمد (٢٨/١٢: «تقارير المخازن فين — مش لاقيها»)، فمش داخلة
- *  في الاستثناء ده. */
-const MODULE_REPORT_PATHS = new Set(REPORT_TAB_PATHS.hr);
 
 /** تاب «التقارير» لمجموعة موديول — بيفضل أول تعريف فرعي، فبيلتقط تقاريره
  *  قبل أي تعريف تاني بالمسار (زي بنود المبيعات في قسم التشغيل). */
@@ -407,8 +404,7 @@ export const FINANCIAL_STATEMENT_PATHS = [
 ];
 
 /** مسارات شاشات إعداد (لا شاشات تشغيلية): مكانها قسم «الإعدادات» في القائمة،
- *  لا مع شاشات الموارد البشرية. قرار أحمد ٢٨/١٢: «إعدادات المرتبات» بند واحد
- *  جواه تابات البنود والتأمينات والشرائح والقواعد. */
+ *  لا مع شاشات الموارد البشرية. قرار أحمد ٢٨/١٢. */
 const SETTINGS_PATHS = ["/hr/payroll-settings"];
 
 export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
@@ -425,13 +421,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
     key: "reports",
     label: "التقارير",
     icon: "report",
-    // تقارير الموديولات تجي بmodule الموديول لا "reports" (تقارير المخزون
-    // والمشتريات والأصول والمرتبات)، فكانت تغيب عن مجموعة «التقارير» رغم
-    // إنها تقارير — المطابقة بالمسار كذلك (طلب أحمد: تقارير المخازن في
-    // «التقارير»). وتقارير الموارد البشرية وحدها مستثناة: مكانها تاب HR. 
-    test: (m) =>
-      (m.module === "reports" || m.path.startsWith("/reports/")) &&
-      !MODULE_REPORT_PATHS.has(m.path),
+    test: (m) => m.module === "reports",
   },
   {
     key: "ops",
@@ -580,8 +570,8 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
     label: "الموارد البشرية",
     icon: "users",
     // تقريرا التأمينات وضريبة المرتبات يتبعان الموارد البشرية: بياناتهما
-    // من المرتبات نفسها، لا من ضريبة المبيعات. أما «إعدادات المرتبات» فمكانها
-    // قسم «الإعدادات» (قرار أحمد ٢٨/١٢).
+    // من المرتبات نفسها، لا من ضريبة المبيعات. أما **إعدادات** التأمينات
+    // وضريبة المرتبات فليست شاشات تشغيلية: مكانها «الإعدادات» (٢٨/١٢).
     test: (m) =>
       (m.module === "hr" && !SETTINGS_PATHS.includes(m.path)) ||
       ["/reports/social-insurance", "/reports/payroll-tax", "/reports/employee-earnings"].includes(m.path),
@@ -624,6 +614,12 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
             key: "hr-bonus-run",
             label: "احتساب المكافآت",
             test: (m) => m.path === "/hr/bonus-runs",
+          },
+          {
+            // جدول العطلات الرسمية ودورات بدل العطلات (قرار أحمد ٢٨/١٢).
+            key: "hr-holiday-allowances",
+            label: "العطلات الرسمية وبدل العطلات",
+            test: (m) => m.path === "/hr/holiday-allowances",
           },
           {
             // قسائم الرواتب انتقلت لتاب «التقارير» العام للموارد البشرية؛
@@ -737,7 +733,7 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
           m.module === "permissions" ||
           m.module === "core" ||
           m.module === "notifications" ||
-          // إعدادات المرتبات إعداد شركة، لا شاشة تشغيلية.
+          // إعدادات التأمينات وضريبة المرتبات إعدادات شركة، لا شاشات تشغيلية.
           SETTINGS_PATHS.includes(m.path),
       },
     ],

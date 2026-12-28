@@ -50,3 +50,4 @@ export { default as BonusReportPage } from "./BonusReport";
 export { default as SalaryIncreaseReportPage } from "./SalaryIncreaseReport";
 export { default as PayrollCycleReportPage } from "./PayrollCycleReport";
 export { default as SignatureSheetsPage } from "./SignatureSheets";
+export { default as InsuranceWageReportPage } from "./InsuranceWageReport";

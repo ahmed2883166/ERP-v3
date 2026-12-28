@@ -16,6 +16,8 @@ export default function PatientPackagesPage() {
   const { hasPerm } = usePermissions();
   const canSell = hasPerm("medical:create");
   const canReverse = hasPerm("medical:reverse");
+  // التسوية تُرحّل قيودًا: نفس صلاحية الترحيل الطبي.
+  const canSettleExpired = hasPerm("medical:post");
   const { companyId, patients, branches, treasury } = useMedicalLookups();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -24,6 +26,8 @@ export default function PatientPackagesPage() {
   const [branchId, setBranchId] = useState("");
   const [treasuryId, setTreasuryId] = useState("");
   const [purchaseDate, setPurchaseDate] = useState(today());
+  // نتيجة آخر تسوية جماعية — صفر يعني «مفيش باقة منتهية بمتبقٍّ» وده خبر مقصود.
+  const [settled, setSettled] = useState<number | null>(null);
 
   const packages = useLoad<MedicalPackage[]>(
     () => medicalApi.packages.list(companyId ?? 0, { activeOnly: true }),
@@ -56,6 +60,32 @@ export default function PatientPackagesPage() {
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر بيع الباقة");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // الباقة المنتهية بمتبقٍّ كانت تبقى التزامًا على 2145 للأبد: لا استهلاك
+  // بعد الانتهاء، ولا عكس لبيع فيه استهلاك، ولا مسار للتخلص من المتبقي.
+  // الزر يشغّل نفس خدمة أمر الإدارة (سياسة الشركة: اعتراف إيراد على 4315).
+  const settleExpired = async () => {
+    if (!canSettleExpired) return;
+    const ok = window.confirm(
+      "تسوية كل الباقات المنتهية التي بقي لها رصيد؟\n" +
+        "الأثر: يُعترف بالمتبقي إيرادًا على حساب «إيرادات باقات منتهية» (4315) " +
+        "ويُصفَّر الالتزام (2145)، وتصير الباقة «منتهية» فلا تُستهلك ولا تُسوّى مرة ثانية.\n" +
+        "لا يخرج نقد من الخزينة، والشركات على سياسة «بلا قيد» لا يُسوّى لها شيء.",
+    );
+    if (!ok) return;
+    setError(null);
+    setSettled(null);
+    setBusy(true);
+    try {
+      const result = await medicalApi.patientPackages.settleExpired();
+      setSettled(result.settled);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّرت تسوية الباقات المنتهية");
     } finally {
       setBusy(false);
     }
@@ -134,6 +164,23 @@ export default function PatientPackagesPage() {
       {sales.loading && <Loading />}
       {sales.error && <ErrorBox message={sales.error} />}
       <Card title="الباقات المشتراة">
+        {canSettleExpired && (
+          <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
+            <Button variant="outline-secondary" type="button" disabled={busy} onClick={() => void settleExpired()}>
+              {busy ? "جارٍ التسوية…" : "تسوية الباقات المنتهية"}
+            </Button>
+            <span className="muted small">
+              تُسوّى كل باقة انتهت صلاحيتها وبقي لها رصيد، حسب سياسة الشركة.
+            </span>
+          </div>
+        )}
+        {settled !== null && (
+          <p className="muted small">
+            {settled === 0
+              ? "لا توجد باقات منتهية بمتبقٍّ تستحق التسوية الآن."
+              : `سُوّيت ${settled} باقة منتهية — المتبقي أُثبت إيرادًا وصُفِّر الالتزام.`}
+          </p>
+        )}
         <DataTable
           rows={sales.data ?? []}
           rowKey={(row) => row.id}

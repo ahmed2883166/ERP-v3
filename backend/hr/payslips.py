@@ -1068,6 +1068,68 @@ def salary_increase_workbook(preview: dict, part: str = "rows") -> io.BytesIO:
     return buf
 
 
+SALARY_INCREASE_REPORT_HEADERS = ["اسم الموظف", "الأساسي", "العلاوة", "الأساسي الجديد"]
+
+
+def salary_increase_report_workbook(payload: dict) -> io.BytesIO:
+    """ملف Excel لتقرير العلاوات: نفس الأعمدة الأربعة وصف الإجمالي.
+
+    الأعمدة بالترتيب المعتمد عند أحمد (٢٨/١٢): الاسم · الأساسي · العلاوة ·
+    الأساسي الجديد، والكود سطر صغير تحت الاسم لا عمود مستقل.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    from core.excel import neutralise_formula_cells
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "العلاوات"
+    ws.sheet_view.rightToLeft = True
+    ws.append(SALARY_INCREASE_REPORT_HEADERS)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="1F4E79")
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    for row in payload["rows"]:
+        ws.append(
+            [
+                f"{row['name']} ({row['code']})",
+                float(Decimal(row["previous_salary"])),
+                float(Decimal(row["increase"])),
+                float(Decimal(row["new_salary"])),
+            ]
+        )
+        neutralise_formula_cells(ws[ws.max_row])
+        for column in (2, 3, 4):
+            ws.cell(row=ws.max_row, column=column).number_format = "#,##0.00"
+
+    totals = payload["totals"]
+    ws.append(
+        [
+            f"الإجمالي — {payload['count']} موظف",
+            float(Decimal(totals["previous"])),
+            float(Decimal(totals["increase"])),
+            float(Decimal(totals["new"])),
+        ]
+    )
+    for cell in ws[ws.max_row]:
+        cell.font = Font(bold=True)
+    for column in (2, 3, 4):
+        ws.cell(row=ws.max_row, column=column).number_format = "#,##0.00"
+
+    for index, width in enumerate((38, 16, 16, 18), start=1):
+        ws.column_dimensions[get_column_letter(index)].width = width
+    ws.freeze_panes = "A2"
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
 COMPONENT_HEADERS = [
     "الاسم",
     "الكود",

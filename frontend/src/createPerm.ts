@@ -37,6 +37,7 @@ const CREATE_PERMISSIONS_BY_PATH: Readonly<Record<string, readonly string[]>> = 
   "purchasing/payments/new": ["purchasing:post"],
   "purchasing/supplier-advances/new": ["purchasing:post"],
   "contracting/retention-releases/new": ["contracting:post"],
+  "contracting/penalty-settlements/new": ["contracting:post"],
   "contracting/expenses/new": ["contracting:post"],
   "contracting/sub-certificates/new": ["contracting:post"],
   "contracting/sub-payments/new": ["contracting:post"],

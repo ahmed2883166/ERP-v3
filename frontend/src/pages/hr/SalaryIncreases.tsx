@@ -41,6 +41,12 @@ interface PreviewRow {
   employee: number; code: string; name: string; contract_type: string;
   grade?: string; position?: string; branch?: string;
   previous_salary: string; increase: string; new_salary: string;
+  /** النوع والقيمة المستخدمة لهذا السطر — الشاشة تعرضهما وتعدّلهما. */
+  increase_type?: string;
+  value?: string;
+  /** أجر التأمين الحالي والمقترح (مقترح فقط في شهر المراجعة). */
+  insurance_wage_current?: string;
+  insurance_wage_suggested?: string;
 }
 interface PreviewBlocker { employee: number; code: string; name: string; message: string }
 interface Preview {
@@ -49,6 +55,9 @@ interface Preview {
   rows: PreviewRow[];
   totals: { previous: string; increase: string; new: string };
   blockers: PreviewBlocker[];
+  /** شهر مراجعة أجر التأمين ونتيجة مطابقته لشهر القرار. */
+  insurance_review_month?: number | null;
+  insurance_review?: boolean;
 }
 
 const STATUS: Record<string, string> = {
@@ -146,6 +155,8 @@ export default function SalaryIncreasesPage() {
   const [month, setMonth] = useState(String(now.getMonth() + 1));
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
+  // قيمة كل موظف لوحده (قرار أحمد ٢٨/١٢/٢٠٢٦): مفيش نسبة/مبلغ واحد للكل.
+  const [rowValues, setRowValues] = useState<Record<number, { type: string; value: string }>>({});
   // جدولان في المعاينة: اللي هياخدوا، والمستبعدون (تعارض سريان — تلقائي).
   const [previewTab, setPreviewTab] = useState<"rows" | "excluded">("rows");
   const [exporting, setExporting] = useState(false);
@@ -202,6 +213,12 @@ export default function SalaryIncreasesPage() {
     employees: scope === "list" ? selected : [],
     // الاستبعاد تلقائي بالتعارض لا اختيار يدوي (قرار أحمد ٢٤/١٢).
     excluded_employees: [],
+    // قيمة كل موظف لوحده: {"<id>": {type, value}} — الفاضي يرجع لقيمة القرار.
+    employee_values: Object.fromEntries(
+      Object.entries(rowValues)
+        .filter(([, entry]) => entry.value !== "")
+        .map(([employee, entry]) => [employee, { type: entry.type || increaseType, value: entry.value }]),
+    ),
     effective_year: Number(year),
     effective_month: Number(month),
   });
@@ -223,6 +240,11 @@ export default function SalaryIncreasesPage() {
         branch: branch ? Number(branch) : null,
         employees: scope === "list" ? selected : [],
         excluded_employees: [],
+        employee_values: Object.fromEntries(
+          Object.entries(rowValues)
+            .filter(([, entry]) => entry.value !== "")
+            .map(([employee, entry]) => [employee, { type: entry.type || increaseType, value: entry.value }]),
+        ),
         effective_year: Number(year),
         effective_month: Number(month),
       });
@@ -232,6 +254,28 @@ export default function SalaryIncreasesPage() {
       navigate("/hr/salary-increases");
     });
   };
+
+  // تغيير نوع العقد/الشهر/النطاق يبدأ بقيم جديدة — قيم قرار سابق ما تنتقلش.
+  useEffect(() => {
+    setRowValues({});
+  }, [contractType, year, month, scope, increaseType]);
+
+  // إجمالي حيّ من الخانات: بيتحدّث مع الكتابة قبل ما الخادم يعيد المعاينة.
+  const liveTotals = (preview?.rows ?? []).reduce(
+    (acc, row) => {
+      const typed = rowValues[row.employee];
+      const type = typed?.type || row.increase_type || increaseType;
+      const typedValue = typed && typed.value !== "" ? Number(typed.value) : Number(row.value ?? value ?? 0);
+      const raw = Number.isFinite(typedValue) ? typedValue : 0;
+      const previous = Number(row.previous_salary);
+      const next = type === "percent" ? previous * (1 + raw / 100) : previous + raw;
+      acc.previous += previous;
+      acc.next += next;
+      acc.increase += next - previous;
+      return acc;
+    },
+    { previous: 0, next: 0, increase: 0 },
+  );
 
   const runPreview = () => {
     setError(null); setPreviewBusy(true);
@@ -253,6 +297,7 @@ export default function SalaryIncreasesPage() {
   }, [
     isNew, contractType, value, increaseType, scope, department, grade, position,
     branch, year, month, applyMode, componentName, selected.join(","),
+    JSON.stringify(rowValues),
   ]);
 
   /** تصدير نفس جدول المعاينة Excel — المحاسب يراجع في Excel (قرار أحمد). */
@@ -434,6 +479,7 @@ export default function SalaryIncreasesPage() {
             </Button>
           </div>
           {previewTab === "rows" ? (
+            <>
             <DataTable
               dense
               columns={[
@@ -442,6 +488,54 @@ export default function SalaryIncreasesPage() {
                 { key: "c3", header: "الدرجة", render: (row) => row.grade || "—" },
                 { key: "c4", header: "المسمى", render: (row) => row.position || "—" },
                 { key: "c5", header: "الفرع", render: (row) => row.branch || "—" },
+                {
+                  key: "c5t",
+                  header: "نوع الزيادة",
+                  render: (row: PreviewRow) => (
+                    <select
+                      value={rowValues[row.employee]?.type ?? row.increase_type ?? increaseType}
+                      onChange={(e) =>
+                        setRowValues((current) => ({
+                          ...current,
+                          [row.employee]: {
+                            type: e.target.value,
+                            value: current[row.employee]?.value ?? row.value ?? "",
+                          },
+                        }))
+                      }
+                      aria-label={`نوع زيادة ${row.name}`}
+                    >
+                      <option value="percent">نسبة %</option>
+                      <option value="fixed">مبلغ</option>
+                    </select>
+                  ),
+                },
+                {
+                  key: "c5v",
+                  header: "القيمة",
+                  numeric: true,
+                  render: (row: PreviewRow) => (
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      inputMode="decimal"
+                      aria-label={`قيمة زيادة ${row.name}`}
+                      placeholder={row.value ?? (value === "" ? "" : value)}
+                      value={rowValues[row.employee]?.value ?? ""}
+                      onChange={(e) =>
+                        setRowValues((current) => ({
+                          ...current,
+                          [row.employee]: {
+                            type: current[row.employee]?.type ?? row.increase_type ?? increaseType,
+                            value: e.target.value,
+                          },
+                        }))
+                      }
+                      style={{ width: "6.5rem", textAlign: "center" }}
+                    />
+                  ),
+                },
                 { key: "c6", header: "الأساسي قبل", numeric: true, render: (row) => fmtMoney(row.previous_salary) },
                 { key: "c7", header: "الأساسي بعد", numeric: true, render: (row) => fmtMoney(row.new_salary) },
                 {
@@ -470,12 +564,21 @@ export default function SalaryIncreasesPage() {
                 "",
                 "",
                 "",
-                fmtMoney(preview.totals.previous),
-                fmtMoney(preview.totals.new),
-                fmtMoney(preview.totals.increase),
+                "",
+                "",
+                fmtMoney(liveTotals.previous.toFixed(2)),
+                fmtMoney(liveTotals.next.toFixed(2)),
+                fmtMoney(liveTotals.increase.toFixed(2)),
               ]}
               tableClassName="table--excel table--mobile-cards"
             />
+            {preview.insurance_review && (
+              <p className="small muted" style={{ marginTop: "0.5rem" }}>
+                شهر {preview.insurance_review_month} هو شهر مراجعة أجر التأمين: أجر التأمين ما بيتغيّرش مع العلاوة،
+                والتعديل المقترح ظاهر لكل موظف ويُعتمد من شاشة أجر التأمين.
+              </p>
+            )}
+            </>
           ) : (
             <DataTable
               dense

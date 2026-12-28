@@ -2794,7 +2794,7 @@ def settle_expired_patient_package(
     return sale
 
 
-def settle_expired_packages_by_policy(company, as_of=None):
+def settle_expired_packages_by_policy(company, as_of=None, actor=None):
     """يطبّق سياسة انتهاء الباقة على كل باقة منتهية فعّالة بمتبقٍّ.
 
     - `revenue` (الافتراضي): اعتراف بالمتبقي إيرادًا على 4315 وتصفير 2145.
@@ -2826,6 +2826,7 @@ def settle_expired_packages_by_policy(company, as_of=None):
                 sale.pk,
                 company=company,
                 mode="revenue",
+                actor=actor,
                 settlement_date=day,
             )
         )

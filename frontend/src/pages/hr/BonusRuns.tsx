@@ -357,7 +357,7 @@ export default function BonusRunsPage() {
         </Card>
       )}
       {!isNew && canCreate && (
-        <Card title="مكافأة فردية">
+        <Card title="مكافأة">
           <form className="form-grid" onSubmit={submitSingleBonus}>
             <label className="field">
               <span>الموظف *</span>

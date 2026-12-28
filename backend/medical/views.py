@@ -842,6 +842,8 @@ class VisitPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         "reverse": ("medical", "reverse"),
         # تسوية باقة منتهية تُرحّل قيدًا (اعتراف إيراد أو رد نقدي).
         "settle_expired": ("medical", "post"),
+        # التسوية الجماعية: نفس صلاحية الترحيل — تُرحّل قيودًا لكل باقة منتهية.
+        "settle_expired_packages": ("medical", "post"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
 
@@ -1003,6 +1005,8 @@ class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
         "reverse": ("medical", "reverse"),
         # تسوية باقة منتهية تُرحّل قيدًا (اعتراف إيراد أو رد نقدي).
         "settle_expired": ("medical", "post"),
+        # التسوية الجماعية: نفس صلاحية الترحيل — تُرحّل قيدًا لكل باقة منتهية.
+        "settle_expired_packages": ("medical", "post"),
     }
 
     def get_queryset(self):
@@ -1033,6 +1037,22 @@ class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
             ledger_account=data.get("ledger_account"),
         )
         return Response(PatientPackageSerializer(sale).data, status=status.HTTP_201_CREATED)
+
+    @_service_error
+    @action(detail=False, methods=["post"], url_path="settle-expired-packages")
+    def settle_expired_packages(self, request):
+        """تسوية كل الباقات المنتهية بمتبقٍّ في الشركة حسب سياستها.
+
+        نفس خدمة أمر الإدارة (`settle_expired_packages_by_policy`): تُعيد
+        عدد ما سُوّي فقط، وإعادة التشغيل آمنة (الباقة تصير EXPIRED فلا
+        تُلتقط ثانية). تسجيل من نفّذها يأتي من المستخدم الحالي.
+        """
+        from .services import settle_expired_packages_by_policy
+
+        settled = settle_expired_packages_by_policy(
+            self.get_company(), as_of=request.data.get("as_of") or None, actor=request.user
+        )
+        return Response({"settled": len(settled), "ids": [sale.pk for sale in settled]})
 
     @_service_error
     @action(detail=True, methods=["post"], url_path="settle-expired")

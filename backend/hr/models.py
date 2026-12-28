@@ -1899,6 +1899,47 @@ class PayrollPosting(models.Model):
         ]
 
 
+class PayrollCyclePayment(models.Model):
+    """دفعة صرف على دورة مرتبات — دفعات متعددة على نفس الدورة.
+
+    قرار أحمد ٢٨/١٢/٢٠٢٦: الصرف الجزئي فعلي، ولكل دفعة تاريخها. الدفعة
+    الواحدة حركة خزينة واحدة على التزام المرتبات (2200)، والعكس يبقى
+    أثرًا محفوظًا لا حذفًا. الدورة تبقى «مرحّلة» حتى تغطي الدفعات صافيها
+    فتصير «تم الصرف».
+    """
+
+    cycle = models.ForeignKey(PayrollCycle, on_delete=models.PROTECT, related_name="payments")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT, related_name="payroll_cycle_payments"
+    )
+    amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=4)
+    payment_date = models.DateField("تاريخ الصرف")
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT, related_name="payroll_cycle_payment"
+    )
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry", on_delete=models.PROTECT, related_name="payroll_cycle_payment"
+    )
+    reversal_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="payroll_cycle_payment_reversal",
+    )
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("payment_date", "id")
+        constraints = [models.CheckConstraint(condition=Q(amount__gt=0), name="ck_hr_payroll_cycle_payment_amount")]
+
+    def clean(self):
+        super().clean()
+        if self.amount <= 0:
+            raise ValidationError({"amount": "مبلغ الدفعة يجب أن يكون أكبر من صفر."})
+
+
 class PayrollLiabilitySettlement(CompanyScopedModel):
     """تسوية التزام مرتبات: سداد جزء من مستحقات المرتبات من الخزينة."""
 
@@ -2656,6 +2697,9 @@ class SalaryIncreaseDecision(CompanyScopedModel):
     title = models.CharField("عنوان القرار", max_length=200)
     increase_type = models.CharField("نوع الزيادة", max_length=10, choices=IncreaseType.choices)
     value = models.DecimalField("القيمة (نسبة % أو مبلغ)", max_digits=18, decimal_places=4)
+    # قيمة لكل موظف لوحده (قرار أحمد ٢٨/١٢/٢٠٢٦): {"<employee_id>": {"type": "...", "value": "..."}}.
+    # فاضي = كل الموظفين على نوع الزيادة وقيمتها أعلاه (قرارات قديمة تعمل كما هي).
+    employee_values = models.JSONField("قيم الزيادة لكل موظف", default=dict, blank=True)
     scope = models.CharField("النطاق", max_length=12, choices=Scope.choices, default=Scope.ALL)
     apply_mode = models.CharField(
         "طريقة التطبيق",

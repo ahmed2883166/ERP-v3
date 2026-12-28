@@ -37,6 +37,12 @@ MODULE_META = {
             "icon": "subpayment",
         },
         {
+            "key": "penalty-settlements",
+            "label_ar": "تسويات غرامات التأخير",
+            "path": "/contracting/penalty-settlements",
+            "icon": "billing",
+        },
+        {
             "key": "subcertificates",
             "label_ar": "شهادات مقاولي الباطن",
             "path": "/contracting/sub-certificates",

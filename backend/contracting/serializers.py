@@ -1482,6 +1482,11 @@ class ContractPenaltySettlementSerializer(
     DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
     contract_number = serializers.CharField(source="contract.display_number", read_only=True)
+    # رقم القيد: الشاشة بتعرضه وتفتحه بسطوره (قاعدة ٢٧ ديسمبر).
+    journal_number = serializers.SerializerMethodField()
+
+    def get_journal_number(self, obj):
+        return obj.journal_entry.number if obj.journal_entry_id else None
 
     class Meta:
         model = ContractPenaltySettlement
@@ -1494,9 +1499,10 @@ class ContractPenaltySettlementSerializer(
             "settlement_date",
             "amount",
             "journal_entry",
+            "journal_number",
             "status",
             "notes",
         ]
-        read_only_fields = ["company", "number", "journal_entry", "status"]
+        read_only_fields = ["company", "number", "journal_entry", "journal_number", "status"]
         # بلا مبلغ = تسوية الغرامة المتبقية كلها (الافتراضي في الخدمة).
         extra_kwargs = {"amount": {"required": False}}

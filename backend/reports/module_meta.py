@@ -235,6 +235,13 @@ MODULE_META = {
             "path": "/reports/social-insurance",
             "icon": "shield",
         },
+        {
+            "key": "salary-increases",
+            "label_ar": "تقرير العلاوات",
+            "description_ar": "الأساسي والعلاوة والأساسي الجديد لكل قرار زيادة مطبَّق",
+            "path": "/reports/salary-increases",
+            "icon": "trending-up",
+        },
         {"key": "sales-tax", "label_ar": "ضريبة المبيعات والمشتريات", "path": "/reports/sales-tax", "icon": "percent"},
         # دفتر الأستاذ العام + المساعد + المصروف التحليلي.
         {"key": "general-ledger", "label_ar": "دفتر الأستاذ العام", "path": "/reports/general-ledger", "icon": "book"},

@@ -22,6 +22,9 @@ MODULE_META = {
         {"key": "quotations", "label_ar": "عروض الأسعار", "path": "/retail/quotations", "icon": "quote"},
         {"key": "orders", "label_ar": "أوامر البيع", "path": "/retail/orders", "icon": "order"},
         {"key": "returns", "label_ar": "مرتجعات المبيعات", "path": "/retail/returns", "icon": "return"},
+        # مبادلات المنتجات (فرع product-exchange): شاشة مسجّلة ولها Route،
+        # فبلا بند قائمة كانت تختفي من القائمة الجانبية.
+        {"key": "exchanges", "label_ar": "مبادلات المنتجات", "path": "/retail/exchanges", "icon": "return"},
         {"key": "pos", "label_ar": "نقطة البيع", "path": "/retail/pos", "icon": "pos"},
         # «المخزون» اتشال (٢٧/١٢): كل أعمدته (الفرع/المخزن/كمية المخزن/
         # إجمالي الفرع/التكلفة/القيمة/حد الطلب/الحالة/الراكد) موجودة في

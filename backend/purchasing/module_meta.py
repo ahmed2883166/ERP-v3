@@ -12,6 +12,8 @@ MODULE_META = {
         {"key": "purchase-orders", "label_ar": "أوامر الشراء", "path": "/purchasing/orders", "icon": "order"},
         {"key": "purchase-invoices", "label_ar": "فواتير الشراء", "path": "/purchasing/invoices", "icon": "receipt"},
         {"key": "purchase-returns", "label_ar": "مرتجعات الموردين", "path": "/purchasing/returns", "icon": "return"},
+        # مبادلات الموردين (فرع product-exchange): بند قائمة لشاشة مسجّلة.
+        {"key": "supplier-exchanges", "label_ar": "مبادلات الموردين", "path": "/purchasing/exchanges", "icon": "return"},
         # الحزمة (ب): طلبات عروض أسعار الموردين ومقارنتها.
         {"key": "supplier-rfqs", "label_ar": "طلبات عروض الأسعار", "path": "/purchasing/rfqs", "icon": "quote"},
         {

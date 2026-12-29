@@ -132,14 +132,14 @@ def insurance_version(country_code, on_date=None):
     pack = get_pack(country_code, day)
     rows = list(_insurance_rows(pack))
     if not rows:
-        raise ValidationError(f"لا يوجد سجل مؤرخ لأرقام تأمينات البلد ({country_name(country_code)}).")
+        raise ValidationError(f"لا يوجد سجل مؤرخ لأرقام تأمينات البلد ({country_code}).")
     for row in rows:
         if row.valid_from <= day and (row.valid_to is None or day <= row.valid_to):
             return row, "confirmed"
     last = rows[-1]
     if last.valid_to is not None and day > last.valid_to:
         return last, "carried_forward"
-    raise ValidationError(f"تاريخ {day} يسبق أول إصدار مؤرخ لأرقام تأمينات البلد ({country_name(country_code)}).")
+    raise ValidationError(f"تاريخ {day} يسبق أول إصدار مؤرخ لأرقام تأمينات البلد ({country_code}).")
 
 
 def insurance_config(country_code, on_date=None):
@@ -252,32 +252,29 @@ def decimal_places(currency_code, default=2):
 
 # ------------------------------------------------------------------ واجهة الحزمة للمحرك
 #
-# نفس أسماء الدوال التي يستوردها محرك المرتبات والتقارير من `hr.tax_packs`،
-# لكن مصدر الأرقام صفوف الحزمة في قاعدة البيانات. الغرض أن يبقى استبدال
-# الاستيراد في المحرك سطرًا واحدًا بلا أي تغيير في المنطق.
-#
-# **جسر مؤقت**: بلد بلا حزمة بعد (السعودية حتى مرحلتها) يُقرأ من
-# `hr.tax_packs` كما هو اليوم، فلا يتغيّر سلوكه. يُشال الجسر حين تصبح لكل
-# بلد مدعوم حزمة.
-
-
-def _bridge():
-    """حزمة المرتبات القديمة — تُستخدم للبلد الذي لا حزمة له بعد فقط."""
-    from hr import tax_packs
-
-    return tax_packs
+# نفس أسماء الدوال التي يستوردها محرك المرتبات والتقارير، ومصدرها صفوف
+# الحزمة في قاعدة البيانات وحدها. **لا جسر إلى ثوابت في الكود**: بلد بلا
+# حزمة يُرفض بصوت عالٍ أو يُرجع «لا شيء» صريحًا، فلا يُحتسب راتب ولا يُطبع
+# مستند بأرقام من كود قد يكون تغيّر.
 
 
 def get_tax_pack(country_code):
-    """حزمة البلد بالشكل الذي يتوقعه المحرك (اسم البلد، ضريبة الدخل، التأمينات)."""
-    if active_pack(country_code) is None:
-        return _bridge().get_tax_pack((country_code or "").strip().upper())
+    """حزمة البلد بالشكل الذي يتوقعه المحرك (اسم البلد، ضريبة الدخل، التأمينات).
+
+    `has_income_tax` تُقرأ من وجود قاعدة `income_tax_table` في الحزمة: بلد
+    بلا ضريبة دخل على الرواتب (السعودية) لا قاعدة له، فلا شرط على كوده في
+    المحرك.
+    """
     code = (country_code or "").strip().upper()
+    pack = active_pack(code)
+    if pack is None:
+        # نفس نص الرفض القديم بالحرف (الصورة الذهبية لمصر تقارنه نصًّا).
+        raise ValidationError(f"لا توجد حزمة ضرائب وتأمينات للبلد ({code})؛ أضف حزمة البلد قبل احتساب أي مرتبات.")
     table_rule = payroll_rule(code, "income_tax_table") or {}
     has_income_tax = bool(table_rule.get("code"))
-    return {
+    pack_dict = {
         "code": code,
-        "name_ar": country_name(code),
+        "name_ar": pack.country.name_ar,
         "has_income_tax": has_income_tax,
         "tax_table_code": table_rule.get("code") if has_income_tax else None,
         "tax_table_name_ar": table_rule.get("name_ar", "") if has_income_tax else "",
@@ -285,6 +282,16 @@ def get_tax_pack(country_code):
         "insurance": insurance_config(code),
         "insurance_version": insurance_pack_version(code),
     }
+    # تأمينات الوافدين: تُعاد من الحزمة لمن يعرّف فئة غير وطنية، فلا يحتاج
+    # المحرك ولا بذرة قواعد الشركة رقمًا في الكود.
+    if _insurance_population(code, {"is_national": False})[0] is not None:
+        pack_dict["insurance_expat"] = pack_insurance_config(code, is_saudi_national=False)
+    return pack_dict
+
+
+def has_income_tax(country_code):
+    """هل على رواتب البلد ضريبة دخل؟ (من الحزمة، بلا شرط على كود البلد)."""
+    return bool((payroll_rule(country_code, "income_tax_table") or {}).get("code"))
 
 
 def _insurance_entry_dict(row):
@@ -306,63 +313,117 @@ def _insurance_entry_dict(row):
 
 def insurance_history_for(country_code):
     """سجل إصدارات أرقام التأمينات المؤرخة لبلد (من الحزمة)."""
-    if active_pack(country_code) is None:
-        return _bridge().insurance_history_for((country_code or "").strip().upper())
     pack = get_pack(country_code)
     return [_insurance_entry_dict(row) for row in PackInsuranceVersion.objects.filter(pack=pack).order_by("valid_from")]
 
 
 def insurance_entry_for_date(country_code, on_date=None):
     """الإصدار الساري وحالته (confirmed / carried_forward) — من الحزمة."""
-    if active_pack(country_code) is None:
-        return _bridge().insurance_entry_for_date((country_code or "").strip().upper(), on_date)
     row, state = insurance_version(country_code, on_date)
     return _insurance_entry_dict(row), state
 
 
-def pack_insurance_config(country_code, is_saudi_national=True, on_date=None, is_new_law=False):
-    """إعدادات التأمينات الافتراضية للبلد.
+def _component_rate(component, day, flags):
+    """نسبة مكوّن تأمين في تاريخ: رقم ثابت، أو جدول شرائح مؤرَّخ.
 
-    الحزمة تغطي الأرقام الأساسية؛ وحيث تكون الأرقام تابعة لجنسية الموظف
-    أو لشريحة معاش متصاعدة (السعودية) يُترك الحساب للجسر حتى تُنقل تلك
-    القواعد إلى الحزمة في مرحلتها.
+    شكل المكوّن المؤرَّخ: ``{"old_rate": "9", "law_flag": "new_law",
+    "steps": [{"valid_from": "2024-07-03", "rate": "9"}, ...]}`` — النظام
+    القديم يأخذ `old_rate` أبدًا، والنظام الجديد يأخذ الشريحة السارية في
+    التاريخ. الشكل نفسه يصلح لأي بلد يزيد نسبته تدريجيًا.
+    """
+    if not isinstance(component, dict):
+        return Decimal(str(component or 0))
+    if "rate" in component and not component.get("steps"):
+        # مكوّن بنسبة ثابتة مع وصفه: {"name_ar": "ساند", "rate": "0.75"}.
+        return Decimal(str(component.get("rate") or 0))
+    steps = component.get("steps") or []
+    law_flag = component.get("law_flag")
+    rate = Decimal(str(component.get("old_rate") or 0))
+    if law_flag and not flags.get(law_flag):
+        return rate
+    for step in steps:
+        if day >= date.fromisoformat(str(step["valid_from"])):
+            rate = Decimal(str(step["rate"]))
+    return rate
+
+
+def _insurance_population(country_code, flags):
+    """فئة المؤمَّن عليه وقاعدة تركيبها — من قاعدة الحزمة، أو (None, {}).
+
+    الحزمة تقول: أي فئة تنطبق على أي أعلام، وأي مكوّنات تُجمع للموظف ولصاحب
+    العمل، وأي حدود تُستبدل. الغياب = البلد لا يفصل فئات (مصر)، فتُقرأ
+    أرقام الحزمة كما هي.
+    """
+    rule = payroll_rule(country_code, "insurance_components") or {}
+    components = rule.get("components") or {}
+    for entry in rule.get("populations") or []:
+        when = entry.get("when") or {}
+        if all(bool(flags.get(key)) == bool(value) for key, value in when.items()):
+            return entry, components
+    return None, components
+
+
+def insurance_component_rate(country_code, component_key, on_date=None, **flags):
+    """نسبة مكوّن تأمين مسمّى في حزمة البلد (None إن لم يُعرَّف المكوّن)."""
+    _population, components = _insurance_population(country_code, {key: bool(value) for key, value in flags.items()})
+    component = components.get(component_key)
+    if component is None:
+        return None
+    return _component_rate(component, _as_date(on_date), flags)
+
+
+def pack_insurance_config(country_code, is_saudi_national=True, on_date=None, is_new_law=False):
+    """إعدادات التأمينات الافتراضية للبلد كما يحسب بها المحرك.
+
+    الحدود الأساسية من صف إصدار التأمينات الساري، والنسب من مكوّنات الحزمة
+    للفئة التي تنطبق على أعلام الموظف (جنسية/نظام). بلد بلا قاعدة تركيب
+    يُرجع صف الحزمة كما هو — وهو مسار مصر بلا أي تغيير.
     """
     code = (country_code or "").strip().upper()
-    if active_pack(code) is None:
-        return _bridge().pack_insurance_config(
-            code, is_saudi_national=is_saudi_national, on_date=on_date, is_new_law=is_new_law
-        )
-    return insurance_config(code, on_date=on_date)
+    day = _as_date(on_date)
+    flags = {"is_national": bool(is_saudi_national), "new_law": bool(is_new_law)}
+    config = dict(insurance_config(code, on_date=day))
+    population, components = _insurance_population(code, flags)
+    if population is None:
+        return config
+    for key in ("min_base", "max_base", "hazard_min_base", "hazard_max_base"):
+        if population.get(key) is not None:
+            config[key] = _num(population[key])
+    employee_rate = sum(
+        (_component_rate(components[name], day, flags) for name in population.get("employee_components") or []),
+        Decimal("0"),
+    )
+    employer_rate = sum(
+        (_component_rate(components[name], day, flags) for name in population.get("employer_components") or []),
+        Decimal("0"),
+    )
+    config["employee_rate"] = _num(employee_rate)
+    config["employer_rate"] = _num(employer_rate)
+    hazard = components.get("hazard")
+    if hazard is not None:
+        config["hazard_rate"] = _num(_component_rate(hazard, day, flags))
+    return config
 
 
 def insurance_uses_live_pack(country_code):
     """هل يقرأ المحرك الحزمة لحظة الاحتساب بدل إعدادات الشركة المخزنة؟
 
-    يحددها صف في الحزمة (`insurance_live_pack`)، والغياب = لا. بلد بلا حزمة
-    يبقى على سلوك `hr.tax_packs` كما هو.
+    يحددها صف في الحزمة (`insurance_live_pack`)، والغياب = لا: أرقام الشركة
+    المخزنة هي المرجع، والحزمة تُنبّه عند تغيّرها.
     """
-    code = (country_code or "").strip().upper()
-    if active_pack(code) is None:
-        return _bridge().insurance_uses_live_pack(code)
-    return bool(payroll_rule(code, "insurance_live_pack", default=False))
+    return bool(payroll_rule(country_code, "insurance_live_pack", default=False))
 
 
 def insurance_pack_version(country_code):
     """إصدار حزمة التأمينات (أحدث تاريخ سريان في الحزمة)."""
-    code = (country_code or "").strip().upper()
-    if active_pack(code) is None:
-        return _bridge().insurance_pack_version(code)
-    pack = get_pack(code)
+    pack = get_pack(country_code)
     row = PackInsuranceVersion.objects.filter(pack=pack).order_by("-valid_from").first()
     return row.valid_from.isoformat() if row is not None else None
 
 
 def insurance_valid_until(country_code):
     """آخر يوم تسري فيه أرقام تأمينات البلد (None إن لم تُحدَّد)."""
-    code = (country_code or "").strip().upper()
-    if active_pack(code) is None:
-        return _bridge().insurance_valid_until(code)
-    pack = get_pack(code)
+    pack = get_pack(country_code)
     row = PackInsuranceVersion.objects.filter(pack=pack).order_by("-valid_from").first()
     if row is None or row.valid_to is None:
         return None
@@ -371,10 +432,7 @@ def insurance_valid_until(country_code):
 
 def contract_types_for_country(country_code):
     """أنواع العقود المعرّفة لبلد (قائمة فارغة لبلد بلا تعريف)."""
-    code = (country_code or "").strip().upper()
-    if active_pack(code) is None:
-        return _bridge().contract_types_for_country(code)
-    return [dict(item) for item in (payroll_rule(code, "contract_types") or [])]
+    return [dict(item) for item in (payroll_rule(country_code, "contract_types") or [])]
 
 
 def contract_type_entry(country_code, entry_code):
@@ -396,16 +454,10 @@ def named_contract_type_codes(country_code):
 def chart_for_seed(country_code):
     """دليل الحسابات الافتراضي للبذر: [(كود، اسم، نوع)] بترتيب الإعلان.
 
-    بلد بلا حزمة يبقى على `DEFAULT_CHART` كما هو اليوم (جسر مؤقت).
+    الحزمة وحدها مصدر الشجرة: بلد بلا حزمة يُرفض بصوت عالٍ (لا شركة بلا
+    دليل حسابات). الترتيب هو ترتيب الإعلان (`sort_order`) لا ترتيب الأكواد.
     """
-    code = (country_code or "").strip().upper()
-    if active_pack(code) is None:
-        from accounting.services import DEFAULT_CHART
-
-        return list(DEFAULT_CHART)
-    pack = get_pack(code)
-    # الترتيب هو ترتيب الإعلان في الدليل (sort_order) لا ترتيب الأكواد:
-    # الشجرة تُبذر بنفس تسلسل `DEFAULT_CHART` بالحرف.
+    pack = get_pack(country_code)
     rows = PackChartAccount.objects.filter(pack=pack).order_by("sort_order", "code")
     return [(row.code, row.name_ar, row.kind) for row in rows]
 
@@ -414,51 +466,40 @@ def chart_for_seed(country_code):
 
 
 def tax_number_length(country_code):
-    """طول الرقم الضريبي الرسمي للبلد (من ملف الفاتورة الإلكترونية في الحزمة)."""
+    """طول الرقم الضريبي الرسمي للبلد (من ملف الفاتورة الإلكترونية أو قواعد الحزمة)."""
     code = (country_code or "").strip().upper()
     profile = einvoice_profile(code)
     if profile is not None and profile.tax_number_length:
         return profile.tax_number_length
-    from core.views import CompanyViewSet
-
-    return CompanyViewSet.TAX_NUMBER_LENGTHS.get(code)
+    value = payroll_rule(code, "tax_number_length")
+    return int(value) if value else None
 
 
 def iban_length(country_code):
     """طول الآيبان الرسمي للبلد (من قواعد الحزمة)."""
-    code = (country_code or "").strip().upper()
-    value = payroll_rule(code, "iban_length")
-    if value:
-        return int(value)
-    from hr.payslips import IBAN_LENGTHS
-
-    return IBAN_LENGTHS.get(code)
+    value = payroll_rule(country_code, "iban_length")
+    return int(value) if value else None
 
 
 def einvoice_authority(country_code):
     """(كود الجهة، تسمية رمز الفاتورة) أو None لبلد بلا فاتورة إلكترونية."""
-    code = (country_code or "").strip().upper()
-    profile = einvoice_profile(code)
+    profile = einvoice_profile(country_code)
     if profile is not None and profile.authority_code:
         return profile.authority_code, profile.qr_label_ar
-    from printing.documents import EINVOICE_AUTHORITY_LABELS
-
-    return EINVOICE_AUTHORITY_LABELS.get(code)
+    return None
 
 
 def insurance_report_label(country_code):
     """اسم جهة التأمينات كما يظهر في تقريرها (من الحزمة)."""
-    code = (country_code or "").strip().upper()
-    row = report(code, "insurance")
+    row = report(country_code, "insurance")
     if row is not None and row.label_ar:
         return row.label_ar
-    return "التأمينات الاجتماعية" if code == "EG" else "التأمينات الاجتماعية GOSI"
+    return "التأمينات الاجتماعية"
 
 
 def insurance_authority_name(country_code):
     """الاسم الافتراضي لجهة التأمينات التي تُسدَّد لها المستحقات."""
-    code = (country_code or "").strip().upper()
-    value = payroll_rule(code, "insurance_authority_name")
+    value = payroll_rule(country_code, "insurance_authority_name")
     if value:
         return str(value)
     from hr.insurance_settlement import DEFAULT_AUTHORITY_NAME
@@ -472,19 +513,14 @@ def insurance_authority_name(country_code):
 def is_selectable_country(country_code):
     """هل يُقبل إنشاء شركة على هذا البلد؟
 
-    البلد المتاح وله حزمة سارية، أو بلد له حزمة في الكود لم تُنقل بعد
-    (الجسر المؤقت — السعودية حتى مرحلتها). بلد بلا أي مصدر لقواعده لا
-    يُختار، فلا تُنشأ شركة بلا ضرائب ولا مرتبات.
+    البلد المتاح للاختيار وله حزمة سارية. لا استثناء في الكود: بلد جديد
+    يُفتح بإضافة حزمته صفًّا في القاعدة، لا بتعديل شرط هنا.
     """
     code = (country_code or "").strip().upper()
     row = country(code)
     if row is None or not row.is_active:
         return False
-    if active_pack(code) is not None:
-        return True
-    from hr.tax_packs import COUNTRY_PACKS
-
-    return code in COUNTRY_PACKS
+    return active_pack(code) is not None
 
 
 def selectable_country_options(on_date=None):

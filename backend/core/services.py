@@ -8,7 +8,6 @@ from django.db import transaction
 from django.utils import timezone
 
 
-from .country_features import is_known_country
 from .dates_ar import fmt_date_ar
 from .models import Branch, Company, Currency, FiscalYear, Period, Sequence
 
@@ -228,6 +227,17 @@ def _is_duplicate_company_name_error(exc) -> bool:
 
 
 @transaction.atomic
+def _known_country(code):
+    """هل الكود بلد معروف؟ من جدول البلدان (بيانات) لا من قائمة في الكود.
+
+    القائمة الثابتة كانت تجعل إضافة بلد ثالث تحتاج تعديل كود قبل أن تُقبل
+    الشركة؛ الجدول هو مصدر الحقيقة: بلد جديد = صف + حزمة، لا سطر كود.
+    """
+    from countries.services import country as country_row
+
+    return country_row(code) is not None
+
+
 def create_company_with_setup(
     *,
     name,
@@ -280,7 +290,7 @@ def create_company_with_setup(
             email=email,
             address=address,
             currency=currency,
-            country=country if is_known_country(country) else "EG",
+            country=country if _known_country(country) else "EG",
             activities=list(activities or []),
             prevent_self_approval=prevent_self_approval,
             fiscal_year_start_month=start_month,

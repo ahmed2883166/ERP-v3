@@ -21,7 +21,7 @@ from django.utils import timezone
 
 from core.country_features import is_feature_available
 from core.fields import EncryptedCharField
-from countries.services import contract_type_entry
+from countries.services import contract_type_entry, has_income_tax
 
 
 class CompanyScopedModel(models.Model):
@@ -803,7 +803,7 @@ class PayrollComponent(CompanyScopedModel):
                     "الاشتراك؛ أوقف «يؤثر في أجر التأمين» على بند المكافآت."
                 }
             )
-        if self.company_id and self.company.country == "SA" and self.method == self.Method.PROGRESSIVE_TAX:
+        if self.company_id and self.method == self.Method.PROGRESSIVE_TAX and not has_income_tax(self.company.country):
             raise ValidationError(
                 {
                     "method": "لا توجد ضريبة دخل على رواتب الموظفين في السعودية؛ استخدم إعدادات التأمينات GOSI فقط.",
@@ -1629,7 +1629,7 @@ class PayrollRuleSet(CompanyScopedModel):
         configuration = self.configuration if isinstance(self.configuration, dict) else {}
         if configuration.get("insurance_expat") and not is_feature_available(self.country, "saudi_payroll"):
             raise ValidationError({"configuration": "تأمينات الوافدين (GOSI) تخص الشركات السعودية فقط."})
-        if self.country == "SA" and configuration.get("tax"):
+        if not has_income_tax(self.country) and configuration.get("tax"):
             raise ValidationError(
                 {
                     "configuration": "لا تُطبق ضريبة دخل على رواتب الموظفين في السعودية؛ تُحفظ قواعد GOSI فقط.",

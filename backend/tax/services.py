@@ -75,8 +75,9 @@ def _to_cents(value: Decimal) -> Decimal:
 def _pack_tax_codes(country):
     """أكواد الضريبة القياسية من حزمة البلد.
 
-    المصدر الوحيد صفوف الحزمة. بلد بلا حزمة لا يُبذر له شيء — وبوابة
-    `eg_standard_tax_codes` أصلًا تقصر البذر على مصر، وحزمتها موجودة.
+    المصدر الوحيد صفوف الحزمة: بلد حزمته تعرّف أكوادًا يُبذر له أكواده
+    (مصر: القيمة المضافة 14%، السعودية: 15%)، وبلد بلا حزمة أو بلا أكواد
+    لا يُبذر له شيء.
     """
     from countries.services import active_pack, tax_codes
 
@@ -95,14 +96,13 @@ def _pack_wht_rates(country):
 
 
 def seed_tax_codes(company: Company):
-    """بذر الأكواد الضريبية المصرية القياسية للشركة (مرة واحدة).
+    """بذر الأكواد الضريبية القياسية للشركة من حزمة بلدها (مرة واحدة).
 
-    مصر فقط: شركة غير مصرية لا تُبذر لها أكواد مصرية — لا أكواد
-    افتراضية لدولتها في الكود الحالي، فتُرجع الموجود (فارغ غالبًا).
-    صفوف مصرية بُذرت سابقًا لشركة غير مصرية لا تُحذف هنا (قد ترتبط
-    بها فواتير) — يُراجَع تنظيفها يدويًا إن لزم.
+    كل شركة تُبذر بأكواد بلدها من حزمته: مصر 14%، السعودية 15%. شركة بلد
+    بلا حزمة أو حزمته بلا أكواد لا يُبذر لها شيء (تُرجع الموجود). لا شرط
+    على كود البلد هنا: إضافة بلد = إضافة أكواده في حزمته.
     """
-    if not is_feature_available(company.country, "eg_standard_tax_codes"):
+    if not _pack_tax_codes(company.country):
         return TaxCode.objects.filter(company=company, is_active=True)
     existing = set(TaxCode.objects.filter(company=company).values_list("code", flat=True))
     to_create = [

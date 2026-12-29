@@ -85,12 +85,14 @@ from .tax_data import (
 from countries.services import (
     contract_types_for_country,
     get_tax_pack,
+    has_income_tax,
     insurance_entry_for_date,
     insurance_pack_version,
     insurance_uses_live_pack,
     insurance_valid_until,
     named_contract_type_codes,
     pack_insurance_config,
+    payroll_rule,
 )
 
 CENT = Decimal("0.01")
@@ -482,7 +484,7 @@ def _rule_configuration_for(cycle, employee):
         raise ValidationError("دورة المرتبات بلا مجموعة قواعد؛ اختر مجموعة قواعد سارية قبل الاحتساب.")
     configuration = _cycle_rule_configuration(cycle).copy()
     configuration["insurance"] = _insurance_configuration_for(cycle, employee)
-    if cycle.company.country == "SA":
+    if not has_income_tax(cycle.company.country):
         configuration["tax"] = None
     else:
         configuration["tax"] = resolve_tax_config(cycle.company.country, cycle.period_end, company=cycle.company)
@@ -902,7 +904,7 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
     if cycle.rule_set_id:
         if not cycle.rule_set.is_active or cycle.rule_set.country != cycle.company.country:
             raise ValidationError("مجموعة القواعد غير نشطة أو لا تطابق بلد الشركة.")
-        if cycle.company.country == "SA" and (cycle.rule_set.configuration or {}).get("tax"):
+        if not has_income_tax(cycle.company.country) and (cycle.rule_set.configuration or {}).get("tax"):
             raise ValidationError("لا يجوز تطبيق ضريبة دخل على رواتب الموظفين في السعودية؛ راجع إعدادات GOSI.")
         if cycle.rule_set.effective_from > cycle.period_start or (
             cycle.rule_set.effective_to and cycle.rule_set.effective_to < cycle.period_end
@@ -1339,7 +1341,7 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
                 component.kind != component.Kind.EARNING or not component.pay_during_unpaid_leave
             ):
                 continue
-            if component.method == component.Method.PROGRESSIVE_TAX and cycle.company.country == "SA":
+            if component.method == component.Method.PROGRESSIVE_TAX and not has_income_tax(cycle.company.country):
                 raise ValidationError(
                     "لا توجد ضريبة دخل على رواتب الموظفين في السعودية؛ أوقف عنصر ضريبة الشرائح واستخدم قواعد GOSI فقط."
                 )
@@ -3778,6 +3780,22 @@ def seed_egypt_tax_table():
     return table, version, created
 
 
+def _default_ruleset_configuration(pack):
+    """إعدادات مجموعة القواعد الافتراضية من حزمة البلد.
+
+    التأمينات وإصدارها دائمًا، وتأمينات الوافدين **فقط** إن عرّفتها الحزمة
+    (السعودية). لا شرط على كود البلد: بلد ثالث بحزمة بلا فئة وافدين لا
+    يحصل على مفتاح فارغ، وبلد يعرّفها يحصل عليها تلقائيًا.
+    """
+    configuration = {
+        "insurance": dict(pack["insurance"]),
+        "insurance_version": pack.get("insurance_version"),
+    }
+    if pack.get("insurance_expat"):
+        configuration["insurance_expat"] = dict(pack["insurance_expat"])
+    return configuration
+
+
 def seed_default_ruleset(company):
     """مجموعة قواعد افتراضية للشركة من حزمة بلدها (تأمينات فقط؛
     الضريبة تأتي من جدولها المؤرخ، لا من هنا)."""
@@ -3804,16 +3822,7 @@ def seed_default_ruleset(company):
         name=f"قواعد افتراضية — {pack['name_ar']}",
         effective_from=effective_from,
         effective_to=None,
-        configuration={
-            "insurance": dict(pack["insurance"]),
-            "insurance_version": pack.get("insurance_version"),
-        }
-        if company.country == "EG"
-        else {
-            "insurance": dict(pack["insurance"]),
-            "insurance_expat": dict(pack["insurance_expat"]),
-            "insurance_version": pack.get("insurance_version"),
-        },
+        configuration=_default_ruleset_configuration(pack),
         retirement_age=60,
         is_active=True,
     )
@@ -3968,7 +3977,7 @@ def seed_default_components(company):
     accounts = _payroll_accounts(company)
     created = []
     specs = []
-    if company.country != "SA":
+    if has_income_tax(company.country):
         specs.append(
             (
                 "TAX",
@@ -5596,16 +5605,17 @@ def leave_policy_for(company, on_date=None):
         "carryover_start_year": clock_today().year,
         "effective_from": _leave_policy_start_date(company),
     }
-    if getattr(company, "country", "") == "SA":
-        # HR-12: نظام العمل السعودي م109 — ٢١ يومًا، وتصبح ٣٠ بعد خمس
-        # سنوات خدمة بلا شرط سن. افتراضيات النموذج مصرية (١٠ سنوات أو
-        # سن ٥٠)، فشركة سعودية جديدة كانت تُنشأ بعتبة ١٠ سنوات فلا تصل
-        # إلى ٣٠ يومًا في موعدها القانوني.
+    # عتبة الاستحقاق الأعلى من حزمة البلد (قاعدة `leave_annual`): نظام
+    # العمل السعودي م109 يرفعها بعد خمس سنوات بلا شرط سن، ومصر بعد عشر
+    # سنوات أو سن الخمسين. افتراضيات النموذج تبقى لمن لا قاعدة له.
+    leave_rule = payroll_rule(company.country, "leave_annual") or {}
+    if leave_rule:
         defaults.update(
             {
-                "long_service_years": 5,
-                "long_service_age": 0,
-                "long_service_annual_days": Decimal("30"),
+                "annual_days": Decimal(str(leave_rule.get("base_days", 21))),
+                "long_service_years": int(leave_rule.get("threshold_years", 10)),
+                "long_service_age": int(leave_rule.get("threshold_age", 0)),
+                "long_service_annual_days": Decimal(str(leave_rule.get("higher_days", 30))),
             }
         )
     policies = LeavePolicy.objects.filter(company=company)

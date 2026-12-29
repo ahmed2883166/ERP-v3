@@ -59,16 +59,24 @@ class EgyptVerificationNumbersTests(TestCase):
         self.assertFalse(is_selectable_country("ZZ"))
 
 
-class CountryWithoutPackKeepsOldValuesTests(TestCase):
-    """السعودية (بلا حزمة بعد) ترجع نفس قيم الكود القديمة بالحرف."""
+class SaudiPackKeepsOldValuesTests(TestCase):
+    """السعودية بعد حزمتها (P2): نفس أرقام الكود القديمة بالحرف، من الحزمة.
 
-    def test_chart_and_verification_fall_back(self):
-        self.assertEqual(chart_for_seed("SA"), list(DEFAULT_CHART))
+    الشجرة استثناء مقصود: نفس الأكواد والترتيب والنوع وتصنيف القوائم،
+    والأسماء سعودية حيث يختلف المصطلح — وهذا ما يفحصه `tests_saudi_pack`.
+    """
+
+    def test_verification_numbers_come_from_the_pack(self):
         self.assertEqual(tax_number_length("SA"), CompanyViewSet.TAX_NUMBER_LENGTHS["SA"])
         self.assertEqual(iban_length("SA"), IBAN_LENGTHS["SA"])
         self.assertEqual(einvoice_authority("SA"), EINVOICE_AUTHORITY_LABELS["SA"])
         self.assertEqual(insurance_report_label("SA"), "التأمينات الاجتماعية GOSI")
-        self.assertEqual(insurance_authority_name("SA"), DEFAULT_AUTHORITY_NAME)
+        # اسم جهة التأمينات صار من الحزمة: المؤسسة العامة للتأمينات الاجتماعية.
+        self.assertEqual(insurance_authority_name("SA"), "المؤسسة العامة للتأمينات الاجتماعية")
+
+    def test_chart_has_the_same_codes_as_the_template(self):
+        rows = chart_for_seed("SA")
+        self.assertEqual([code for code, _name, _kind in rows], [code for code, _name, _kind in DEFAULT_CHART])
 
     def test_unknown_country_has_no_verification_values(self):
         self.assertIsNone(tax_number_length("ZZ"))

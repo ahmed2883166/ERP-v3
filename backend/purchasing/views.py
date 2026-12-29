@@ -4,6 +4,7 @@ from datetime import date
 
 from django.db import IntegrityError, transaction
 from django.db.models import Q
+from core.document_guards import assert_not_treasury_linked
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -141,6 +142,7 @@ class PurchaseOrderViewSet(
     def perform_destroy(self, instance):
         if instance.status != PurchaseOrder.Status.DRAFT:
             raise ValidationError({"detail": "لا يمكن حذف أمر شراء بعد اعتماده."})
+        assert_not_treasury_linked(instance, label="أمر الشراء")
         return super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])
@@ -261,6 +263,7 @@ class PurchaseInvoiceViewSet(
     def perform_destroy(self, instance):
         if instance.status != PurchaseInvoice.Status.DRAFT:
             raise ValidationError({"detail": "لا يمكن حذف فاتورة شراء مرحّلة."})
+        assert_not_treasury_linked(instance, label="فاتورة الشراء")
         return super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])
@@ -343,6 +346,7 @@ class PurchaseReturnViewSet(
     def perform_destroy(self, instance):
         if instance.status != PurchaseReturn.Status.DRAFT:
             raise ValidationError({"detail": "لا يمكن حذف مرتجع مرحّل."})
+        assert_not_treasury_linked(instance, label="مرتجع الشراء")
         return super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])
@@ -445,6 +449,7 @@ class SupplierPaymentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanySco
         # المسودة تُحذف؛ ما بعد الترحيل يُعكس ولا يُحذف (المستند أثر محاسبي).
         if instance.status != SupplierPayment.Status.DRAFT:
             raise ValidationError({"detail": "لا يمكن حذف دفعة مورّد مرحّلة — اعكسها بإجراء العكس."})
+        assert_not_treasury_linked(instance, label="دفعة المورّد")
         super().perform_destroy(instance)
 
     @action(detail=True, methods=["post"])

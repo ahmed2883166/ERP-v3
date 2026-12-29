@@ -26,6 +26,9 @@ export function BarcodeLineInput({
   onError: (message: string) => void;
 }) {
   const [value, setValue] = useState("");
+  // false = الخانة بتعرض آخر صنف اتختار (كود + اسم)، true = بيكتب/بيمسح الآن.
+  const [typing, setTyping] = useState(false);
+  const [shown, setShown] = useState("");
   const [busy, setBusy] = useState(false);
   // نتائج البحث لما يكون فيه أكتر من صنف مطابق.
   const [results, setResults] = useState<Product[] | null>(null);
@@ -59,7 +62,10 @@ export function BarcodeLineInput({
 
   const pick = (product: Product) => {
     onPick(product);
+    // نعرض اللي اتختار بدل ما الخانة تفضل فاضية — المستخدم يشوف اختار إيه.
+    setShown(product.sku ? `${product.sku} — ${product.name}` : product.name);
     setValue("");
+    setTyping(false);
     setResults(null);
   };
 
@@ -135,9 +141,35 @@ export function BarcodeLineInput({
       event.preventDefault();
       event.stopPropagation();
       setValue("");
+      setTyping(false);
       return;
     }
   };
+
+  const clearButton = shown && !typing && (
+    <button
+      type="button"
+      aria-label="مسح الصنف المختار"
+      title="مسح"
+      onClick={() => {
+        setShown("");
+        setValue("");
+        setTyping(false);
+        inputRef.current?.focus();
+      }}
+      style={{
+        border: "none",
+        background: "transparent",
+        color: "var(--muted)",
+        cursor: "pointer",
+        fontSize: "0.9rem",
+        lineHeight: 1,
+        padding: "0 0.15rem",
+      }}
+    >
+      ✕
+    </button>
+  );
 
   return (
     <>
@@ -153,10 +185,20 @@ export function BarcodeLineInput({
         aria-label="باركود أو كود الصنف"
         aria-expanded={Boolean(results)}
         placeholder={busy ? "…" : "باركود / كود"}
-        value={value}
+        value={typing ? value : shown}
         disabled={disabled}
+        onFocus={(event) => {
+          // تحديد النص: أول حرف في المسح الجديد يستبدل العرض ويبدأ بحثًا جديدًا.
+          event.currentTarget.select();
+        }}
         onChange={(event) => {
-          setValue(event.target.value);
+          const next = event.target.value;
+          const typed =
+            !typing && shown && next.startsWith(shown)
+              ? next.slice(shown.length)
+              : next;
+          setTyping(true);
+          setValue(typed);
           if (results) setResults(null);
         }}
         onKeyDown={onKeyDown}
@@ -164,6 +206,7 @@ export function BarcodeLineInput({
           window.setTimeout(() => setResults(null), 150);
         }}
       />
+      {clearButton}
       {results && (
         <div
           ref={listRef}

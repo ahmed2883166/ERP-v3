@@ -81,6 +81,9 @@ export function SearchSelect({
 }) {
   const listId = useId();
   const [query, setQuery] = useState("");
+  // false = الخانة بتعرض المختار (كود + اسم)، true = المستخدم بيكتب بحثًا جديدًا.
+  // القيمة المحفوظة لا تتمسح بالكتابة — تتغيّر بالاختيار أو بزر × فقط.
+  const [typing, setTyping] = useState(false);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   // موضع القائمة لوضع fixed — يُحسب من الخانة نفسها، ويتحدّث مع التمرير.
@@ -92,6 +95,12 @@ export function SearchSelect({
 
   const fieldLabel = ariaLabel ?? label ?? "";
   const selected = options.find((option) => option.value === value) ?? null;
+  // نص العرض الثابت: الكود ثم الاسم — «1200 — المخزون».
+  const display = selected
+    ? selected.code
+      ? `${selected.code} — ${selected.label}`
+      : selected.label
+    : "";
 
   const filtered = useMemo(() => {
     const needle = normalize(query);
@@ -145,6 +154,7 @@ export function SearchSelect({
   const choose = (next: string) => {
     onChange(next);
     setQuery("");
+    setTyping(false);
     setOpen(false);
     justChose.current = true;
     inputRef.current?.focus();
@@ -186,14 +196,18 @@ export function SearchSelect({
       return;
     }
     if (event.key === "Escape") {
+      // إلغاء البحث: نرجع لعرض القيمة المختارة بدل ما نمسحها.
       event.preventDefault();
       event.stopPropagation();
       setOpen(false);
       setQuery("");
+      setTyping(false);
       return;
     }
     if (event.key === "Tab") {
       setOpen(false);
+      setQuery("");
+      setTyping(false);
       return;
     }
   };
@@ -202,7 +216,7 @@ export function SearchSelect({
     <input
       ref={inputRef}
       id={id}
-      value={query}
+      value={typing ? query : display}
       data-kbd={dataKbd}
       data-testid={dataTestId}
       data-line={dataLine}
@@ -222,19 +236,33 @@ export function SearchSelect({
       // مطلوب فقط ما دام ما فيه اختيار — الخانة تفضل فاضية بعد الاختيار.
       required={required && !selected}
       style={bare ? { width: "100%", minWidth: 0 } : { flex: 1, minWidth: 0 }}
-      onFocus={() => {
+      onFocus={(event) => {
+        // تحديد النص كله: أول حرف يكتبه المستخدم يستبدل العرض ويبدأ بحثًا
+        // جديدًا، والقيمة المحفوظة تفضل كما هي لحد ما يختار أو يدوس ×.
+        event.currentTarget.select();
         if (justChose.current) return;
         setOpen(true);
       }}
       onChange={(event) => {
-        setQuery(event.target.value);
+        const next = event.target.value;
+        // لو الخانة كانت بتعرض المختار، نشيل نص العرض من أول القيمة.
+        const typed =
+          !typing && display && next.startsWith(display)
+            ? next.slice(display.length)
+            : next;
+        setTyping(true);
+        setQuery(typed);
         setOpen(true);
         setActive(0);
       }}
       onKeyDown={onKeyDown}
       onBlur={() => {
         // تأخير بسيط حتى يلحق النقر على الخيار قبل الإغلاق.
-        window.setTimeout(() => setOpen(false), 120);
+        window.setTimeout(() => {
+          setOpen(false);
+          setTyping(false);
+          setQuery("");
+        }, 120);
       }}
     />
   );
@@ -248,6 +276,7 @@ export function SearchSelect({
       onClick={() => {
         onChange("");
         setQuery("");
+        setTyping(false);
         setOpen(true);
         inputRef.current?.focus();
       }}
@@ -342,7 +371,10 @@ export function SearchSelect({
   if (bare) {
     return (
       <div style={{ width: "100%", minWidth: 0 }}>
-        {inputNode}
+        <div style={{ display: "flex", alignItems: "center", gap: "0.3rem" }}>
+          {inputNode}
+          {clearNode}
+        </div>
         {listNode}
       </div>
     );
@@ -358,13 +390,6 @@ export function SearchSelect({
         {inputNode}
         {clearNode}
       </div>
-
-      {selected && (
-        <small className="muted">
-          المختار: {selected.code ? `${selected.code} — ` : ""}
-          {selected.label}
-        </small>
-      )}
 
       {listNode}
       {note && <small className="muted">{note}</small>}

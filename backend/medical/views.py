@@ -5,6 +5,7 @@
 
 import functools
 
+from core.document_guards import assert_not_treasury_linked
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from accounting.models import JournalEntry
@@ -599,6 +600,7 @@ class MedicalInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelView
         serializer.save(company=self.get_company())
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.applied_adjustments.exists():
             raise DRFValidationError("البند مستخدم على فواتير — لا يُحذف، أوقفه بدلًا من حذفه.")
         instance.delete()
@@ -645,6 +647,7 @@ class MedicalInvoiceAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, vie
         self._recompute(instance.invoice)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.invoice.status != VisitInvoice.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف بند فاتورة غير مسودة.")
         invoice = instance.invoice
@@ -695,6 +698,7 @@ class VisitInvoiceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         return Response(self.get_serializer(invoice).data)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.status != VisitInvoice.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف فاتورة غير مسودة — اعكسها بقيد عكسي.")
         instance.delete()
@@ -972,6 +976,7 @@ class MedicalPackageViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         serializer.save(company=self.get_company(), created_by=self.request.user)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.sales.exists():
             raise DRFValidationError("الباقة مبيعة لمرضى — أوقفها بدل حذفها.")
         instance.delete()

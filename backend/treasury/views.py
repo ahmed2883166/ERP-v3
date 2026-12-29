@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from core.document_guards import assert_not_treasury_linked
 from rest_framework import status, viewsets
 from rest_framework.exceptions import ValidationError
 from rest_framework.filters import SearchFilter
@@ -292,6 +293,7 @@ class TreasuryAccountViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         return Response(treasury_reconciliation(company, branch=branch))
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         # حذف حساب له قيد افتتاحي/حركات يترك القيد يتيمًا يشير
         # لحساب محذوف — يُرفض 400 ويُوجَّه للتعطيل بدل الحذف.
         from django.db.models import ProtectedError
@@ -615,6 +617,7 @@ class TreasuryTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mo
         المخرج كانت مسودة مؤرخة في سنة تُقفل بعدها تُحبس للأبد: ترحيلها
         يرفضه حارس الفترة المقفلة، وحذفها غير متاح (405)، ولا مسار ثالث.
         """
+        assert_not_treasury_linked(instance)
         if instance.status != TreasuryTransfer.Status.DRAFT:
             raise ValidationError({"detail": "لا يُحذف تحويل مرحّل أو معكوس — اعكسه من مساره."})
         log_model_change(
@@ -759,6 +762,7 @@ class TreasuryFxTransactionViewSet(CompanyScopedMixin, BranchScopedMixin, viewse
         يرفضه حارس الفترة المقفلة، وحذفها غير متاح (405)، ولا مسار ثالث.
         المرحّلة والمعكوسة لها مسار العكس فلا تُحذف.
         """
+        assert_not_treasury_linked(instance)
         if instance.status != TreasuryFxTransaction.Status.DRAFT:
             raise ValidationError({"detail": "لا تُحذف حركة مرحّلة أو معكوسة — اعكسها من مسارها."})
         log_model_change(

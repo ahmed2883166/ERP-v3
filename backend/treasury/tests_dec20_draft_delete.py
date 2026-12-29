@@ -66,7 +66,10 @@ class DraftDeleteTests(TestCase):
         transfer_id = self._transfer(draft=False)
         resp = self.client.delete(f"/api/treasury/transfers/{transfer_id}/")
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("لا يُحذف تحويل مرحّل", str(resp.data))
+        # الحارس المركزي (٢٨/١٢) يسبق فحص الحالة: نصّه يشرح أن القيد حرّك
+        # خزينة/بنك. الرفض نفسه هو المحمي، ونصّه تغيّر مع الحارس.
+        self.assertIn("لا يمكن حذف تحويل", str(resp.data))
+        self.assertIn("خزينة", str(resp.data))
         self.assertTrue(TreasuryTransfer.objects.filter(pk=transfer_id).exists())
 
     def test_draft_fx_transaction_can_be_deleted(self):

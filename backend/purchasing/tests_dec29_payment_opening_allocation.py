@@ -20,7 +20,7 @@ from rest_framework.test import APIClient
 
 from accounting.services import get_account
 from partners.services import create_supplier_with_opening
-from purchasing.models import PaymentAllocation, PurchaseInvoice
+from purchasing.models import PaymentAllocation, PurchaseInvoice, SupplierAdvance
 from purchasing.services import create_supplier_payment, supplier_outstanding
 from retail.models import Product
 from retail.tests import make_company
@@ -101,6 +101,11 @@ class SupplierPaymentOpeningAllocationTests(TestCase):
         control = get_account(self.company, "2000")
         net = sum((line.debit - line.credit for line in control.journal_lines.all()), Decimal("0"))
         self.assertEqual(net, Decimal("0.00"), "رصيد المورد في الدفتر يجب أن يكون صفرًا")
+        # الجزء الذي استهلك الافتتاحي ليس دفعة مقدمة: لا أصل وهمي في 1190.
+        self.assertEqual(SupplierAdvance.objects.filter(supplier=self.supplier).count(), 0)
+        advance_account = get_account(self.company, "1190")
+        advance_net = sum((line.debit - line.credit for line in advance_account.journal_lines.all()), Decimal("0"))
+        self.assertEqual(advance_net, Decimal("0.00"))
 
     def test_manual_allocation_follows_the_same_rule(self):
         """نفس الأرقام بالتخصيص اليدوي: ٢٠٠ على الفاتورة، والباقي يغطي الافتتاحي."""
@@ -119,6 +124,36 @@ class SupplierPaymentOpeningAllocationTests(TestCase):
         )
         self.assertEqual(PaymentAllocation.objects.filter(payment=payment).count(), 1)
         self.assertEqual(Decimal(supplier_outstanding(self.company, self.supplier)), Decimal("0.00"))
+
+    def test_remainder_beyond_the_opening_balance_becomes_a_prepayment(self):
+        """دفعة ٨٠٠ على افتتاحي ٥٠٠ وفاتورة ٢٠٠: ٥٠٠ سداد افتتاحي و١٠٠ دفعة مقدمة."""
+        self._posted_invoice()
+        payment = create_supplier_payment(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            treasury_account=self.bank,
+            payment_date=datetime.date.today(),
+            amount=Decimal("800"),
+            user=self.user,
+            confirm_negative_treasury=True,
+        )
+        advances = SupplierAdvance.objects.filter(supplier=self.supplier)
+        self.assertEqual(advances.count(), 1, "الزائد عن الافتتاحي والفواتير يجب أن يُسجَّل سلفة مستندية")
+        self.assertEqual(Decimal(advances.first().amount), Decimal("100.00"))
+        self.assertEqual(advances.first().source_payment_id, payment.pk)
+        control = get_account(self.company, "2000")
+        self.assertEqual(
+            sum((line.debit - line.credit for line in control.journal_lines.all()), Decimal("0")),
+            Decimal("0.00"),
+            "ذمة المورد في الدفتر: الافتتاحي سُدِّد والباقي أُعيد تصنيفه إلى 1190",
+        )
+        advance_account = get_account(self.company, "1190")
+        self.assertEqual(
+            sum((line.debit - line.credit for line in advance_account.journal_lines.all()), Decimal("0")),
+            Decimal("100.00"),
+            "الدفعة المقدمة أصل في 1190",
+        )
 
     def test_payment_above_the_available_amount_is_refused(self):
         """الحارس يبقى قائمًا: ٩٠٠ على مستحق ٧٠٠ مرفوضة."""

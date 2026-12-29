@@ -110,6 +110,18 @@
       "statement_class": "REVENUE"
     },
     {
+      "code": "4235",
+      "name_ar": "خصم تعجيل سداد التقسيط",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "4240",
+      "name_ar": "إيرادات غرامات تعجيل السداد",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
       "code": "5000",
       "name_ar": "تكلفة البضاعة المباعة",
       "kind": "expense",

@@ -1,5 +1,7 @@
+from django.urls import path
 from rest_framework.routers import DefaultRouter
 from .views import (
+    EarlySettlementPolicyView,
     VehicleExpenseViewSet,
     VehicleInstallmentPlanViewSet,
     VehicleInstallmentViewSet,
@@ -15,4 +17,7 @@ router.register("reservations", VehicleReservationViewSet)
 router.register("plans", VehicleInstallmentPlanViewSet)
 router.register("installments", VehicleInstallmentViewSet)
 router.register("trade-ins", VehicleTradeInViewSet)
-urlpatterns = router.urls
+urlpatterns = [
+    path("early-settlement-policy/", EarlySettlementPolicyView.as_view(), name="cartrade-early-settlement-policy"),
+    *router.urls,
+]

@@ -15,6 +15,7 @@ from django.db.models import (
     Sum,
     When,
 )
+from core.document_guards import assert_not_treasury_linked
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from django.db.models.lookups import IsNull
 from rest_framework import status, viewsets
@@ -1084,7 +1085,18 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             object_id=invoice.pk,
             branch=getattr(invoice, "branch", None),
             label=display_number(invoice),
-            details={"total": str(invoice.total)},
+            details={
+                "total": str(invoice.total),
+                # فرق السعر اليدوي عن قائمة الأسعار وسببه: كان يمرّ بلا أثر.
+                **(
+                    {
+                        "manual_price_discount": str(invoice.manual_price_discount),
+                        "manual_price_discount_reason": getattr(serializer, "_manual_price_reason", ""),
+                    }
+                    if (invoice.manual_price_discount or 0) > 0
+                    else {}
+                ),
+            },
         )
 
     def destroy(self, request, *args, **kwargs):
@@ -1106,6 +1118,7 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
 
     def perform_destroy(self, instance):
         # حذف المسودة يحرّر حجز كميات أمر البيع؛ غير المسودة تُرفض.
+        assert_not_treasury_linked(instance, label="فاتورة البيع")
         try:
             delete_sales_invoice_draft(instance, created_by=self.request.user)
         except ValueError as exc:
@@ -1462,6 +1475,15 @@ class AuditedDocumentMixin:
 
 class SalesQuotationViewSet(AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     audit_resource = "sales_quotation"
+
+    def perform_destroy(self, instance):
+        """عرض السعر: المسودة فقط تُحذف (كان الـViewSet بلا حماية حالة)."""
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        if instance.status != SalesQuotation.Status.DRAFT:
+            raise DRFValidationError({"detail": "لا يمكن حذف عرض سعر غير مسودة — ارفضه أو ألغِه بدل الحذف."})
+        return super().perform_destroy(instance)
+
     audit_fields = (
         "customer",
         "branch",
@@ -1568,6 +1590,20 @@ class SalesOrderViewSet(
 ):
     audit_resource = "sales_order"
     history_resource_type = "sales_order"
+
+    def perform_destroy(self, instance):
+        """أمر البيع: المسودة فقط تُحذف — المؤكد/المفوتر/الملغي يُلغى أو يُعكس.
+
+        الأمر المؤكد يحجز كميات على المخزون ويربطه بأوامر بيع؛ حذفه يترك
+        الحجز معلّقًا بلا مستند.
+        """
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        if instance.status != SalesOrder.Status.DRAFT:
+            raise DRFValidationError({"detail": "لا يمكن حذف أمر بيع غير مسودة — ألغِه أو اعكسه بدل الحذف."})
+        assert_not_treasury_linked(instance, label="أمر البيع")
+        return super().perform_destroy(instance)
+
     audit_fields = (
         "customer",
         "branch",
@@ -1699,6 +1735,23 @@ class SalesReturnViewSet(
     serializer_class = SalesReturnSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "customer__name", "sales_invoice__number"]
+
+    def perform_destroy(self, instance):
+        """مرتجع البيع: المسودة فقط تُحذف — والمرحّل لا يُحذف أبدًا.
+
+        كان الـViewSet بلا أي حماية: حذف مرتجع **مرحّل** يمرّ، و
+        `SalesReturn.journal_entry` بـ`SET_NULL` (retail/models.py:1535)
+        فيبقى القيد بلا مستند وتُحذف بنود المرتجع وحركات المخزون — والمرتجع
+        نفسه قد يكون ردّ نقدية فعلية من الخزينة (فيه `treasury_account`).
+        التصحيح: عكس المرتجع، لا محوه.
+        """
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        if instance.status != SalesReturn.Status.DRAFT:
+            raise DRFValidationError({"detail": "لا يمكن حذف مرتجع بيع غير مسودة — اعكسه بقيد عكسي بدل الحذف."})
+        assert_not_treasury_linked(instance, label="مرتجع البيع")
+        return super().perform_destroy(instance)
+
     permission_map = {
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,

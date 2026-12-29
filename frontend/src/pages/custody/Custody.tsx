@@ -58,6 +58,9 @@ export default function CustodyPage() {
   const companyId = companyIdOf(user);
 
   const [filterStatus, setFilterStatus] = useState("");
+  // «إخفاء المعكوس» افتراضيًا (طلب أحمد ٢٨/١٢).
+  const [hideReversed, setHideReversed] = useState(true);
+  const isReversedRow = (value?: string | null) => String(value ?? "").toUpperCase() === "REVERSED";
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [dateFrom, setDateFrom] = useState("");
@@ -357,6 +360,8 @@ export default function CustodyPage() {
           searchPlaceholder="ابحث باسم الموظف أو الغرض…"
           statusOptions={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))}
           status={filterStatus}
+          hideReversed={hideReversed}
+          onHideReversedChange={setHideReversed}
           onStatusChange={setFilterStatus}
           showDates
           dateFrom={dateFrom}
@@ -403,7 +408,9 @@ export default function CustodyPage() {
             </tr>
           </thead>
           <tbody>
-            {(custodies.data ?? []).map((c) => {
+            {(custodies.data ?? [])
+              .filter((c) => !(hideReversed && isReversedRow(c.status)))
+              .map((c) => {
               // الإجراء الأساسي ظاهر والباقي في «…»: العمود المثبّت ١٠rem،
               // وزرّان جنبًا إلى جنب كانا يلتفّان ويطوّلان الصف.
               const canSettle =

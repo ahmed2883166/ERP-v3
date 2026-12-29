@@ -91,7 +91,10 @@ class InvoiceLinePricePermissionTests(TestCase):
 
     def test_price_change_allowed_with_approve_permission(self):
         self.client.force_authenticate(user=self.sales_approver)
-        resp = self.client.post("/api/retail/invoices/", self._body("80"), format="json")
+        # سعر أقل من القائمة = فرق يدوي: يحتاج سببًا مكتوبًا (قاعدة الفاتورة الجديدة).
+        body = self._body("80")
+        body["manual_price_discount_reason"] = "خصم تفاوضي معتمد من مدير المبيعات"
+        resp = self.client.post("/api/retail/invoices/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)
         self.assertEqual(Decimal(str(resp.data["lines"][0]["unit_price"])), Decimal("80"))
 

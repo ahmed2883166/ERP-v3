@@ -420,6 +420,133 @@ class VehicleInstallmentPayment(models.Model):
         return f"سداد قسط {self.installment_id} — {self.amount}"
 
 
+class EarlySettlementPolicy(models.Model):
+    """سياسة تعجيل سداد أقساط العربيات — قرار على مستوى الشركة.
+
+    العميل قد يسدد ما تبقى قبل موعده. الشركة تختار سياستها مرة واحدة:
+    بلا أثر، أو غرامة على أصل المتبقي (تعويض عن كسر الجدول)، أو خصم من
+    فائدة المتبقي (إسقاط الفائدة غير المكتسبة عن المدة الباقية) — وهو
+    العرف في تقسيط السيارات. السياسة تُقرأ عند كل تسوية، وتُحفظ نسختها
+    (الوضع والنسبة) على مستند التسوية نفسه فلا يتغيّر رقم قديم بتغيير
+    السياسة لاحقًا.
+    """
+
+    class Mode(models.TextChoices):
+        NONE = "NONE", "بلا غرامة أو خصم"
+        PENALTY = "PENALTY", "غرامة تعجيل السداد"
+        DISCOUNT = "DISCOUNT", "خصم تعجيل السداد"
+
+    company = models.OneToOneField(
+        "core.Company",
+        on_delete=models.CASCADE,
+        related_name="cartrade_early_settlement_policy",
+        verbose_name="الشركة",
+    )
+    mode = models.CharField("السياسة", max_length=16, choices=Mode.choices, default=Mode.NONE)
+    # النسبة على الأساس الذي تفرضه السياسة: الغرامة على أصل المتبقي،
+    # والخصم على فائدة المتبقي — لا على إجمالي المتبقي في الحالتين.
+    rate = models.DecimalField("النسبة %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    # حسابات الأثر: تُربط هنا، وغياب الربط يستعمل الحساب الافتراضي في
+    # الدليل (4235 خصم تعجيل سداد / 4240 إيرادات غرامات تعجيل السداد)
+    # ويُحفظ الربط، فيبقى قابلًا للتغيير من شاشة الأقساط.
+    discount_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+        verbose_name="حساب خصم تعجيل السداد",
+    )
+    penalty_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+        verbose_name="حساب إيراد غرامة تعجيل السداد",
+    )
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "سياسة تعجيل سداد أقساط العربيات"
+        verbose_name_plural = "سياسة تعجيل سداد أقساط العربيات"
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(rate__gte=0) & models.Q(rate__lte=100), name="cartrade_es_rate_range"
+            ),
+        ]
+
+    def __str__(self):
+        return f"تعجيل السداد: {self.get_mode_display()} {self.rate}%"
+
+
+class VehicleEarlySettlement(NumberedDocumentMixin, models.Model):
+    """مستند تعجيل سداد جدول أقساط: تصفية المتبقي مرة واحدة.
+
+    الجدول يبقى كما هو (الفاتورة والأقساط)، والمستند يحفظ صورة الأرقام
+    وقت التسوية: المتبقي من الأصل والفائدة، والخصم أو الغرامة، والمبلغ
+    المقبوض. الأثر المحاسبي: إيصال على أصل المتبقي، وحركة خزينة على
+    الفائدة المكتسبة بعد الخصم، وقيد منفصل بحساب واضح للخصم (مدين
+    4235 / دائن 1100) أو للغرامة (مدين 1100 / دائن 4240 ثم تحصيلها).
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+
+    company = models.ForeignKey("core.Company", on_delete=models.PROTECT, related_name="cartrade_early_settlements")
+    branch = models.ForeignKey("core.Branch", on_delete=models.PROTECT, related_name="cartrade_early_settlements")
+    plan = models.OneToOneField(VehicleInstallmentPlan, on_delete=models.PROTECT, related_name="early_settlement")
+    number = models.CharField(max_length=32, blank=True)
+    settlement_date = models.DateField("تاريخ التسوية")
+    mode = models.CharField(max_length=16, choices=EarlySettlementPolicy.Mode.choices)
+    rate = models.DecimalField("النسبة المطبقة %", max_digits=7, decimal_places=4, default=Decimal("0"))
+    remaining_principal = models.DecimalField("المتبقي من الأصل", **MONEY)
+    remaining_interest = models.DecimalField("المتبقي من الفائدة", default=Decimal("0"), **MONEY)
+    discount_amount = models.DecimalField("خصم تعجيل السداد", default=Decimal("0"), **MONEY)
+    penalty_amount = models.DecimalField("غرامة تعجيل السداد", default=Decimal("0"), **MONEY)
+    charged_interest = models.DecimalField("الفائدة المحتسبة", default=Decimal("0"), **MONEY)
+    total_paid = models.DecimalField("إجمالي المقبوض", **MONEY)
+    treasury_account = models.ForeignKey("treasury.TreasuryAccount", on_delete=models.PROTECT, related_name="+")
+    receipt = models.ForeignKey(
+        "retail.CustomerReceipt", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    interest_txn = models.ForeignKey(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    penalty_txn = models.ForeignKey(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    adjustment_entry = models.ForeignKey(
+        "accounting.JournalEntry", on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.POSTED)
+    notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-settlement_date", "-id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(discount_amount__gte=0) & models.Q(penalty_amount__gte=0),
+                name="cartrade_es_adjustment_gte0",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(remaining_principal__gte=0) & models.Q(remaining_interest__gte=0),
+                name="cartrade_es_remaining_gte0",
+            ),
+            models.UniqueConstraint(fields=["company", "number"], name="cartrade_es_company_number_uniq"),
+        ]
+
+    def __str__(self):
+        return f"تعجيل سداد {self.display_number} — جدول {self.plan.display_number}"
+
+
 class VehicleTradeIn(models.Model):
     """مبادلة: استلام عربية العميل القديمة جزءًا من تمن الجديدة (بند ٥٤).
 

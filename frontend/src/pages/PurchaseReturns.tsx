@@ -68,6 +68,10 @@ export default function PurchaseReturnsPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
+  // «إخفاء المعكوس» افتراضيًا (طلب أحمد ٢٨/١٢): القوايم تبقى نضيفة،
+  // والمستخدم يظهر المعكوس لما يحتاجه بدل ما يلاقيه مخلوطًا بالشغّال.
+  const [hideReversed, setHideReversed] = useState(true);
+  const isReversedRow = (value?: string | null) => String(value ?? "").toUpperCase() === "REVERSED";
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
 
@@ -298,6 +302,8 @@ export default function PurchaseReturnsPage() {
               statusOptions={STATUS_OPTIONS}
               status={status}
               onStatusChange={setStatus}
+              hideReversed={hideReversed}
+              onHideReversedChange={setHideReversed}
               showDates
               dateFrom={dateFrom}
               dateTo={dateTo}
@@ -320,7 +326,7 @@ export default function PurchaseReturnsPage() {
             ) : (
               <DataTable<PurchaseReturn>
                 tableClassName="table--mobile-cards"
-                rows={returns.data ?? []}
+                rows={(returns.data ?? []).filter((row) => !(hideReversed && isReversedRow(row.status)))}
                 rowKey={(r) => r.id}
                 searchable={false}
                 columns={[

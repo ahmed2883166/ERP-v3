@@ -3,6 +3,7 @@
 import functools
 
 from accounting.models import JournalEntry
+from core.document_guards import assert_not_treasury_linked
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from django.db.models import CharField, OuterRef, Q, Subquery
@@ -503,6 +504,7 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
         )
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.is_acquired:
             raise DjangoValidationError("لا يمكن حذف أصل سُجّل اقتناؤه — استبعده بدلًا من ذلك.")
         if instance.depreciations.exists() or instance.disposals.exists():
@@ -812,6 +814,7 @@ class AssetComponentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         sync_asset_cost(asset)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.depreciations.exists():
             raise DjangoValidationError("لا يمكن حذف مكوّن له إهلاك مرحّل — استبعده بدلًا من ذلك.")
         asset = instance.asset
@@ -1004,6 +1007,10 @@ class AssetProductionViewSet(CompanyScopedMixin, viewsets.ReadOnlyModelViewSet):
 
 
 class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
+        return super().perform_destroy(instance)
+
     queryset = AssetCount.objects.prefetch_related("lines__asset")
     serializer_class = AssetCountSerializer
     permission_map = {
@@ -1253,6 +1260,7 @@ class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         return Response(AssetMovementSerializer(movement).data, status=status.HTTP_201_CREATED)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.status != AssetMovement.Status.OPEN:
             raise DjangoValidationError("لا يمكن حذف نقل مكتمل أو ملغى — سجّل النقل أثرٌ دائم.")
         return super().perform_destroy(instance)
@@ -1349,6 +1357,7 @@ class AssetPhysicalInventoryViewSet(BranchScopedMixin, CompanyScopedMixin, views
         return Response(AssetPhysicalInventorySerializer(inventory).data, status=status.HTTP_201_CREATED)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.status != AssetPhysicalInventory.Status.DRAFT:
             raise DjangoValidationError("لا يمكن حذف جرد مكتمل — أثر الجرد دائم.")
         return super().perform_destroy(instance)

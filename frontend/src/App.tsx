@@ -1,3 +1,6 @@
+// ══ النسخة النهائية الكاملة (٢٨/١٢/٢٠٢٦) ══
+// • Routes: /hr/holiday-allowances · /reports/insurance-wage-report
+//   + باقي مسارات اليوم (كشوف التوقيعات · تقارير المرتبات الثلاثة) كما هي.
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Link,
@@ -152,9 +155,29 @@ const InventoryBookValueReconciliationPage = lazy(() =>
 );
 const PartnersMovementsPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PartnersMovementsPage })));
 const PayrollTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.PayrollTaxPage })));
-const SalaryIncreasesReportPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SalaryIncreasesReportPage })));
 const EmployeeEarningsPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.EmployeeEarningsPage })),
+);
+const BonusReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.BonusReportPage })),
+);
+const SalaryIncreaseReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.SalaryIncreaseReportPage })),
+);
+const PayrollCycleReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.PayrollCycleReportPage })),
+);
+const InsuranceWageReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.InsuranceWageReportPage })),
+);
+const SignatureSheetsPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.SignatureSheetsPage })),
+);
+const SalaryIncreasesReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.SalaryIncreasesReportPage })),
+);
+const DoctorRevenuePage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.DoctorRevenuePage })),
 );
 const RatiosPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.RatiosPage })));
 const SalesTaxPage = lazy(() => import("./pages/reports").then((m) => ({ default: m.SalesTaxPage })));
@@ -281,6 +304,9 @@ const RolesPage = lazy(() => import("./pages/Roles"));
 const UsersPage = lazy(() => import("./pages/Users"));
 const EmailLogPage = lazy(() => import("./pages/notifications/EmailLog"));
 const BillingsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.BillingsPage })));
+const PenaltySettlementsPage = lazy(() =>
+  import("./pages/contracting").then((m) => ({ default: m.PenaltySettlementsPage })),
+);
 const BillingAdjustmentsPage = lazy(() => import("./pages/contracting/BillingAdjustments"));
 const BoqPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.BoqPage })));
 const ContractingContractsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.ContractsPage })));
@@ -295,9 +321,6 @@ const SubcontractorsPage = lazy(() => import("./pages/contracting").then((m) => 
 const SubPaymentsPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.SubPaymentsPage })));
 const RetentionReleasesPage = lazy(() =>
   import("./pages/contracting").then((m) => ({ default: m.RetentionReleasesPage })),
-);
-const PenaltySettlementsPage = lazy(() =>
-  import("./pages/contracting").then((m) => ({ default: m.PenaltySettlementsPage })),
 );
 const CertificatesPage = lazy(() => import("./pages/contracting").then((m) => ({ default: m.CertificatesPage })));
 const AttendancePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.AttendancePage })));
@@ -342,6 +365,9 @@ const RecruitmentPage = lazy(() => import("./pages/hr").then((m) => ({ default: 
 const SalaryIncreasesPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.SalaryIncreasesPage })));
 const EndOfServicePage = lazy(() => import("./pages/hr").then((m) => ({ default: m.EndOfServicePage })));
 const BonusRunsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.BonusRunsPage })));
+const HolidayAllowancesPage = lazy(() =>
+  import("./pages/hr").then((m) => ({ default: m.HolidayAllowancesPage })),
+);
 const DisciplinaryPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.DisciplinaryPage })));
 const BusinessTripsPage = lazy(() => import("./pages/hr").then((m) => ({ default: m.BusinessTripsPage })));
 const AssetsDepreciationPage = lazy(() => import("./pages/assets").then((m) => ({ default: m.DepreciationPage })));
@@ -1306,7 +1332,13 @@ export default function App() {
                   <Route path="/reports/period-comparison" element={<PeriodComparisonPage />} />
                   <Route path="/reports/payroll-tax" element={<PayrollTaxPage />} />
                   <Route path="/reports/salary-increases" element={<SalaryIncreasesReportPage />} />
+                  <Route path="/reports/doctor-revenue" element={<DoctorRevenuePage />} />
                   <Route path="/reports/employee-earnings" element={<EmployeeEarningsPage />} />
+                  <Route path="/reports/bonus-report" element={<BonusReportPage />} />
+                  <Route path="/reports/salary-increase-report" element={<SalaryIncreaseReportPage />} />
+                  <Route path="/reports/payroll-cycle-report" element={<PayrollCycleReportPage />} />
+                  <Route path="/reports/insurance-wage-report" element={<InsuranceWageReportPage />} />
+                  <Route path="/reports/signature-sheets" element={<SignatureSheetsPage />} />
                   <Route path="/reports/social-insurance" element={<SocialInsurancePage />} />
                   <Route path="/reports/sales-tax" element={<SalesTaxPage />} />
                   <Route path="/reports/general-ledger" element={<GeneralLedgerPage />} />
@@ -1493,6 +1525,7 @@ export default function App() {
                   <Route path="/hr/end-of-service/new" element={<EndOfServicePage />} />
                   <Route path="/hr/bonus-runs" element={<BonusRunsPage />} />
                   <Route path="/hr/bonus-runs/new" element={<BonusRunsPage />} />
+                  <Route path="/hr/holiday-allowances" element={<HolidayAllowancesPage />} />
                   <Route path="/hr/disciplinary" element={<DisciplinaryPage />} />
                   <Route path="/hr/disciplinary/new" element={<DisciplinaryPage />} />
                   <Route path="/hr/business-trips" element={<BusinessTripsPage />} />
@@ -1573,6 +1606,8 @@ export default function App() {
                   <Route path="/medical/patient-packages" element={<PatientPackagesPage />} />
                   <Route path="/medical/patient-advances" element={<PatientAdvancesPage />} />
                   <Route path="/medical/claims-provisions" element={<ClaimsProvisionsPage />} />
+                  <Route path="/contracting/penalty-settlements" element={<PenaltySettlementsPage />} />
+                  <Route path="/contracting/penalty-settlements/new" element={<PenaltySettlementsPage />} />
                   <Route path="/contracting/projects" element={<ContractingProjectsPage />} />
                   <Route path="/contracting/projects/new" element={<ContractingProjectsPage />} />
                   <Route path="/contracting/contracts" element={<ContractingContractsPage />} />
@@ -1587,8 +1622,6 @@ export default function App() {
                   <Route path="/contracting/sub-payments/new" element={<SubPaymentsPage />} />
                   <Route path="/contracting/retention-releases" element={<RetentionReleasesPage />} />
                   <Route path="/contracting/retention-releases/new" element={<RetentionReleasesPage />} />
-                  <Route path="/contracting/penalty-settlements" element={<PenaltySettlementsPage />} />
-                  <Route path="/contracting/penalty-settlements/new" element={<PenaltySettlementsPage />} />
                   <Route path="/contracting/sub-certificates" element={<CertificatesPage />} />
                   <Route path="/contracting/sub-certificates/new" element={<CertificatesPage />} />
                   <Route path="/contracting/billings/adjustments" element={<BillingAdjustmentsPage />} />

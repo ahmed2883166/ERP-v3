@@ -167,7 +167,8 @@ class AllowanceSkipConflictsTests(TestCase):
         )
         apply_salary_increase(decision.pk, actor=self.hr)
 
-        component = PayrollComponent.objects.get(company=self.company, name_ar="علاوة غلاء معيشة")
+        # اسم سطر الاستحقاق = عنوان القرار (قرار أحمد ٢٨/١٢).
+        component = PayrollComponent.objects.get(company=self.company, name_ar="علاوة ديسمبر")
         self.assertTrue(EmployeeComponent.objects.filter(employee=self.first, component=component).exists())
         self.assertTrue(EmployeeComponent.objects.filter(employee=self.second, component=component).exists())
         self.assertFalse(EmployeeComponent.objects.filter(employee=self.conflicting, component=component).exists())

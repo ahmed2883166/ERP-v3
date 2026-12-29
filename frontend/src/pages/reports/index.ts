@@ -6,6 +6,7 @@ export { CashFlowIndirectPage } from "./CashFlowIndirect";
 export { PayrollTaxPage } from "./PayrollTax";
 export { SalaryIncreasesReportPage } from "./SalaryIncreasesReport";
 export { EmployeeEarningsPage } from "./EmployeeEarnings";
+export { DoctorRevenuePage } from "./DoctorRevenue";
 export { SocialInsurancePage } from "./SocialInsurance";
 export { SalesTaxPage } from "./SalesTax";
 // دفتر الأستاذ العام + المساعد + المصروف التحليلي.
@@ -46,3 +47,8 @@ export { SalesByInvoicePage } from "./SalesByInvoice";
 // رأس المال العامل ومقارنة فترة بفترة.
 export { WorkingCapitalPage } from "./WorkingCapital";
 export { PeriodComparisonPage } from "./PeriodComparison";
+export { default as BonusReportPage } from "./BonusReport";
+export { default as SalaryIncreaseReportPage } from "./SalaryIncreaseReport";
+export { default as PayrollCycleReportPage } from "./PayrollCycleReport";
+export { default as SignatureSheetsPage } from "./SignatureSheets";
+export { default as InsuranceWageReportPage } from "./InsuranceWageReport";

@@ -35,6 +35,15 @@ SUBPAGES = {
     "/reports/trial-balance-comparison",
     # يبقى هنا حتى يدخل بند «سداد تأمينات الموظفين» في module_meta (PR #798).
     "/hr/insurance-settlements",
+    # شاشات تصل من تاب «التقارير» جوه الموديول نفسه (٢٩/١٢): بدل المكافآت
+    # والعطلات وكشوف التوقيعات وتقارير المرتبات — بند مستقل لكل واحدة كان
+    # بيكررها في مجموعة «التقارير» العليا.
+    "/hr/holiday-allowances",
+    "/reports/bonus-report",
+    "/reports/insurance-wage-report",
+    "/reports/payroll-cycle-report",
+    "/reports/salary-increase-report",
+    "/reports/signature-sheets",
     # يدخلان كبنود مع فرع feat/foreigntrade-menu-items؛ يُحذفان من هنا بعده.
     "/foreigntrade/lc-margins",
     "/foreigntrade/cost-payments",

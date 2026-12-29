@@ -2,6 +2,7 @@
 
 import datetime
 
+from django.core.exceptions import ValidationError
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -1020,6 +1021,31 @@ class EmployeeEarningsView(_ReportView):
         return self._respond(request, "employee-earnings", payload)
 
 
+class DoctorRevenueView(_ReportView):
+    """تقرير إيراد الأطباء — عدد الزيارات والكشف والإيراد وحصة كل طبيب.
+
+    بيانات الموديول الطبي وحده: التقرير يخص نشاطًا، فتعطيل «طبي» يرفضه.
+    """
+
+    required_activity = "medical"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        raw_doctor = (request.query_params.get("doctor") or "").strip()
+        doctor = None
+        if raw_doctor:
+            if not raw_doctor.isdigit():
+                return Response({"detail": "الطبيب غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+            doctor = raw_doctor
+        payload = services.doctor_revenue(company, date_from, date_to, branch=self._branch(request), doctor=doctor)
+        return self._respond(request, "doctor-revenue", payload)
+
+
 class SocialInsuranceView(_ReportView):
     """تقرير التأمينات الاجتماعية / GOSI حسب البلد — من دورات معتمدة فقط.
 
@@ -1317,3 +1343,220 @@ class TopSuppliersView(_ReportView):
             company, date_from, date_to, limit=max(1, min(limit, 50)), branch=self._branch(request)
         )
         return self._respond(request, "top-suppliers", payload)
+
+
+class BonusReportView(_ReportView):
+    """تقرير المكافآت — سطر لكل مكافأة موظف داخل دورة مكافآت.
+
+    فلترة: الفترة (فترة الصرف المستهدفة) · الموظف · القسم · الفرع ·
+    نوع المكافأة (ثابت/نسبة) · الحالة. صلاحية الرواتب `reports:view_payroll`:
+    أجر أفراد لا يكفيه `reports:view` العام.
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.bonus_report(
+            company,
+            date_from,
+            date_to,
+            branch=self._branch(request),
+            employee=request.query_params.get("employee") or None,
+            department=request.query_params.get("department") or None,
+            calculation=request.query_params.get("calculation") or None,
+            status=request.query_params.get("status") or None,
+        )
+        return self._respond(request, "bonus-report", payload)
+
+
+class SalaryIncreaseReportView(_ReportView):
+    """تقرير العلاوات — سطر لكل موظف شمله قرار زيادة مُطبَّق.
+
+    فلترة: الفترة (شهر السريان) · الموظف · القسم · الفرع · نوع العقد.
+    نفس صلاحية الرواتب `reports:view_payroll`.
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.salary_increase_report(
+            company,
+            date_from,
+            date_to,
+            branch=self._branch(request),
+            employee=request.query_params.get("employee") or None,
+            department=request.query_params.get("department") or None,
+            contract_type=request.query_params.get("contract_type") or None,
+        )
+        return self._respond(request, "salary-increase-report", payload)
+
+
+class InsuranceWageReportView(_ReportView):
+    """الأجر التأميني الجديد: الأساسي + بنود الأجر المتغير ÷ ١٢ (قرار أحمد ٢٨/١٢).
+
+    فلتر على «خاضع للتأمينات» في الموظف نفسه، والفترة يختارها المستخدم.
+    نفس صلاحية تقارير الرواتب `reports:view_payroll`.
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.insurance_wage_report(
+            company,
+            date_from=date_from,
+            date_to=date_to,
+            branch=self._branch(request),
+            overrides=self._wage_overrides(request),
+        )
+        return self._respond(request, "insurance-wage-report", payload)
+
+    @staticmethod
+    def _wage_overrides(request):
+        """تعديلات اليد من ?wages=12:1234.5,15:900 — الشاشة تمرّرها في
+        التصدير نفسه، فيطلع الإكسل بنفس أرقام الشاشة المطبوعة."""
+        raw = request.query_params.get("wages") or ""
+        overrides = {}
+        for chunk in raw.split(","):
+            if ":" not in chunk:
+                continue
+            employee_id, value = chunk.split(":", 1)
+            try:
+                overrides[int(employee_id)] = value
+            except ValueError:
+                continue
+        return overrides
+
+
+class ApplyInsuranceWageView(_ReportView):
+    """«تطبيق على الكل»: يحدّث أجر التأمين للموظفين بتاريخ المراجعة.
+
+    التطبيق يمرّ على أحداث التأمين (`WAGE_CHANGE`) لا على الحقل مباشرة،
+    فيبقى السجل التاريخي كاملًا، ويُقيَّد في سجل التدقيق.
+    """
+
+    permission_map = {"post": ("hr", "edit")}
+
+    def post(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        rows = request.data.get("rows") or []
+        event_date = request.data.get("event_date") or None
+        if not rows:
+            return Response({"detail": "لا صفوف لتطبيقها."}, status=400)
+        from hr.services import apply_insurance_wage_changes
+
+        try:
+            result = apply_insurance_wage_changes(
+                company,
+                [(int(row["employee"]), row["wage"]) for row in rows],
+                event_date=datetime.date.fromisoformat(event_date) if event_date else None,
+                actor=request.user,
+            )
+        except ValidationError as exc:
+            return Response({"detail": getattr(exc, "message_dict", None) or exc.messages}, status=400)
+        return Response(result)
+
+
+class PayrollCycleReportView(_ReportView):
+    """تقرير دورة مرتبات مجمّع — رأس بالدورة وإجمالياتها وتفصيل بالبنود.
+
+    `?cycle=<id>` يحدد الدورة؛ بلا معرّف تُقرأ أحدث دورة تتقاطع مع الفترة.
+    الإجماليات من الحقول المخزّنة في الدورة نفسها التي تُرحَّل بها، فلا
+    يخرج رقم لا يطابقها. نفس صلاحية الرواتب `reports:view_payroll`.
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.payroll_cycle_report(
+            company,
+            cycle_id=request.query_params.get("cycle") or None,
+            date_from=date_from,
+            date_to=date_to,
+            branch=self._branch(request),
+        )
+        return self._respond(request, "payroll-cycle-report", payload)
+
+
+class BonusSignatureSheetView(_ReportView):
+    """كشف توقيعات دورة مكافآت: اسم الموظف · الأساس · المستحق · توقيع.
+
+    `?run=<id>` يحدد الدورة. الأعمدة تتغيّر مع طريقة حساب الدورة: مبلغ ثابت
+    (اسم · مستحق · توقيع) · نسبة (اسم · أساسي · مستحق · توقيع) · عدد أيام
+    (اسم · أساسي · عدد الأيام · مستحق · توقيع).
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        payload = services.bonus_signature_sheet(
+            company,
+            run_id=request.query_params.get("run") or None,
+            branch=self._branch(request),
+        )
+        return self._respond(request, "bonus-signature-sheet", payload)
+
+
+class HolidayAllowanceSignatureSheetView(_ReportView):
+    """كشف توقيعات دورة بدل عطلات: اسم الموظف · أيام العطلات · أجر اليوم · المستحق.
+
+    `?run=<id>` يحدد الدورة؛ بلا `run` يرجع كشفًا فاضيًا بملاحظة توجيهية.
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        payload = services.holiday_allowance_signature_sheet(
+            company,
+            run_id=request.query_params.get("run") or None,
+            branch=self._branch(request),
+        )
+        return self._respond(request, "holiday-allowance-signature-sheet", payload)
+
+
+class SalaryIncreaseSignatureSheetView(_ReportView):
+    """كشف توقيعات قرار زيادة: الأساس قبل · الزيادة · الأساس بعد · تاريخ السريان."""
+
+    permission_map = {"get": ("reports", "view_payroll")}
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        payload = services.salary_increase_signature_sheet(
+            company,
+            decision_id=request.query_params.get("decision") or None,
+            branch=self._branch(request),
+        )
+        return self._respond(request, "salary-increase-signature-sheet", payload)

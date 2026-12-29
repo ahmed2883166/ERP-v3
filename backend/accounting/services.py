@@ -374,6 +374,11 @@ DEFAULT_CHART = [
     # فائدة تقسيط البيع (بند ٥٣): إيراد تمويل مستقل عن إيراد البيع — يُثبت
     # عند تحصيل كل قسط، لا مع الفاتورة.
     ("4230", "إيرادات فوائد التقسيط", ChartOfAccount.Kind.REVENUE),
+    # تعجيل سداد أقساط العربيات: الخصم يُقيَّد مدينًا على حساب مقابل
+    # للإيراد (لا يُخصم من إيراد البيع ولا يُترك في 4230)، والغرامة
+    # إيراد مستقل حتى يُرى أثر السياسة وحده في قائمة الدخل.
+    ("4235", "خصم تعجيل سداد التقسيط", ChartOfAccount.Kind.REVENUE),
+    ("4240", "إيرادات غرامات تعجيل السداد", ChartOfAccount.Kind.REVENUE),
     ("5000", "تكلفة البضاعة المباعة", ChartOfAccount.Kind.EXPENSE),
     ("5100", "فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     ("5200", "فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
@@ -715,6 +720,8 @@ _KNOWN_ACCOUNTS = {
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
     "4315": ("إيرادات باقات منتهية", ChartOfAccount.Kind.REVENUE),
     "4230": ("إيرادات فوائد التقسيط", ChartOfAccount.Kind.REVENUE),
+    "4235": ("خصم تعجيل سداد التقسيط", ChartOfAccount.Kind.REVENUE),
+    "4240": ("إيرادات غرامات تعجيل السداد", ChartOfAccount.Kind.REVENUE),
     "3200": ("أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
     "3210": ("احتياطي إعادة تقييم", ChartOfAccount.Kind.EQUITY),
     "1140": ("ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),

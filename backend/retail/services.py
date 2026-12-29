@@ -4024,14 +4024,16 @@ def reverse_sales_invoice(
         source_type="sales_invoice",
         source_id=invoice.number,
         created_by=created_by,
-        entry_date=invoice.invoice_date,
+        entry_date=entry_date or clock_today(),
         reason=reason or "",
     )
     from .tracking import return_serials
 
     # تاريخ حركة الاستعادة: يوم العكس نفسه (تاريخ قيد العكس) — لا تاريخ
     # الترحيل، وإلا ظهر أثر العكس في فترة غلط في دفتر الحركة والتقارير.
-    reversal_date = clock_today()
+    # `entry_date` الصريح (عكس بتاريخ سابق أو لاحق) يسبق «اليوم»، وإلا صار
+    # القيد في فبراير وحركة المخزون وفروق التكلفة في تاريخ آخر.
+    reversal_date = entry_date or clock_today()
     # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).
     assert_stock_not_restored(
         company=invoice.company,
@@ -4132,7 +4134,7 @@ def reverse_sales_invoice(
                 return_serials(
                     company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=numbers
                 )
-    reversal_entry = reverse_journal(invoice.journal_entry, created_by=created_by, entry_date=entry_date)
+    reversal_entry = reverse_journal(invoice.journal_entry, created_by=created_by, entry_date=reversal_date)
     # بيع عربية: عكس الفاتورة يُرجع الحجز فعّالًا والعربية محجوزة ويُلغي قيد
     # تطبيق العربون — وإلا بقيت العربية مباعة والحجز محوّلًا والـ2140/1100
     # تحمل أثر بيع ملغى.
@@ -5940,12 +5942,16 @@ def reverse_sales_return(
         raise ValueError("المرتجع بلا قيد لعكسه.")
     from retail.costing import reverse_cost_variance_journals
 
+    # تاريخ العكس: الصريح، وإلا اليوم. تاريخ المرتجع الأصلي كان يُستخدم في
+    # حركة المخزون وفروق التكلفة بينما القيد بتاريخ العكس — فيظهر أثر
+    # العكس في فترتين مختلفتين وتتغير تقارير الفترة القديمة بعد العكس.
+    reversal_date = entry_date or clock_today()
     reverse_cost_variance_journals(
         company=sales_return.company,
         source_type="sales_return",
         source_id=sales_return.number,
         created_by=created_by,
-        entry_date=sales_return.return_date,
+        entry_date=reversal_date,
     )
     for line in sales_return.lines.select_related("product").all():
         if line.product.is_service:
@@ -5968,7 +5974,7 @@ def reverse_sales_return(
                 source_type="sales_return_reverse",
                 source_id=sales_return.number,
                 created_by=created_by,
-                entry_date=sales_return.return_date,
+                entry_date=reversal_date,
             )
         else:
             # بلا تفصيل طبقات: الخصم بقيمة المرتجع المحاسبية الأصلية
@@ -5989,7 +5995,7 @@ def reverse_sales_return(
                 source_id=sales_return.number,
                 created_by=created_by,
                 warehouse=return_warehouse,
-                entry_date=sales_return.return_date,
+                entry_date=reversal_date,
             )
         # عكس التتبع: خصم التشغيلة مجددًا، والسيريالات إلى مباعة.
         from .tracking import consume_batch, sell_serials, validate_serials_for_sale
@@ -6032,7 +6038,7 @@ def reverse_sales_return(
             else sales_return_net_amount(sales_return)
         )
         locked.save(update_fields=["current_balance"])
-    reverse_journal(sales_return.journal_entry, created_by=created_by, entry_date=entry_date)
+    reverse_journal(sales_return.journal_entry, created_by=created_by, entry_date=reversal_date)
     sales_return.status = SalesReturn.Status.REVERSED
     sales_return.save(update_fields=["status"])
     from cartrade.services import restore_vehicles_on_return_reversal

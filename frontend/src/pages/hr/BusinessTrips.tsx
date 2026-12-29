@@ -10,6 +10,7 @@ import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { labelOfStatus } from "../../labels";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 
 // مهمات العمل: بدل يومي بعملة وسعر صرف، سلفة، تسوية ورد/صرف الفرق (فجوة HR 9).
 
@@ -18,6 +19,7 @@ interface Trip {
   days: number; daily_allowance: string; currency_code: string; exchange_rate: string;
   allowance_total: string; allowance_total_base: string; advance_amount: string; status: string;
   actual_amount: string | null; actual_amount_base: string | null; difference_amount: string | null;
+  settlement_journal_entry?: number | null; settlement_journal_number?: string | null;
 }
 
 const STATUS: Record<string, string> = {
@@ -30,6 +32,8 @@ export default function BusinessTripsPage() {
   const { hasPerm } = usePermissions();
   // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  // قيد تسوية المهمة المفتوح (قاعدة ٢٧ ديسمبر: القيد يبان بسطوره من الشاشة).
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/hr/business-trips/new"));
@@ -156,7 +160,19 @@ export default function BusinessTripsPage() {
                        {
                 key: "c8",
                 header: "الحالة",
-                render: (t) => labelOfStatus(STATUS, t.status),
+                render: (t) => (
+                  <>
+                    {labelOfStatus(STATUS, t.status)}
+                    {t.settlement_journal_entry ? (
+                      <div>
+                        <JournalInlineLink
+                          number={t.settlement_journal_number}
+                          onClick={() => setJournalFor(Number(t.settlement_journal_entry))}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                ),
               },
                        {
                 key: "actions",
@@ -260,6 +276,9 @@ export default function BusinessTripsPage() {
 />
         )}
         <p className="muted small">التسوية بلا مبلغ فعلي تعتمد إجمالي البدل المستحق. الفرق الموجب مستحق للموظف على حساب المستحقات، والسالب يبقى بعهدته حتى يرده.</p>
+        {journalFor && (
+          <JournalEntryCard entryId={journalFor} title="قيد تسوية مهمة العمل" onClose={() => setJournalFor(null)} />
+        )}
       </Card>
         </>
       )}

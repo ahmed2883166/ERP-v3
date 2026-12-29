@@ -19,9 +19,11 @@ import { AuthProvider } from './auth.tsx'
 import { PermissionsProvider } from './permissions.tsx'
 import { installTableTooltips } from './table-tooltips.ts'
 import { installTableCards } from './table-cards.ts'
+import { installTopbarOffset } from './topbar-offset.ts'
 
 installTableTooltips()
 installTableCards()
+installTopbarOffset()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

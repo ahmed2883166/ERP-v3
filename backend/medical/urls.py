@@ -11,6 +11,7 @@ from .views import (
     MedicalInvoiceAdjustmentItemViewSet,
     MedicalInvoiceAdjustmentViewSet,
     MedicalPackageViewSet,
+    MedicalSettingsView,
     PatientAdvanceViewSet,
     PatientPackageViewSet,
     PatientViewSet,
@@ -43,4 +44,7 @@ router.register("patient-advances", PatientAdvanceViewSet, basename="medical-pat
 router.register("claims-provisions", ClaimsProvisionViewSet, basename="medical-claims-provision")
 router.register("doctors", DoctorViewSet, basename="medical-doctor")
 
-urlpatterns = [path("", include(router.urls))]
+urlpatterns = [
+    path("settings/", MedicalSettingsView.as_view()),
+    path("", include(router.urls)),
+]

@@ -374,6 +374,11 @@ DEFAULT_CHART = [
     # فائدة تقسيط البيع (بند ٥٣): إيراد تمويل مستقل عن إيراد البيع — يُثبت
     # عند تحصيل كل قسط، لا مع الفاتورة.
     ("4230", "إيرادات فوائد التقسيط", ChartOfAccount.Kind.REVENUE),
+    # تعجيل سداد أقساط العربيات: الخصم يُقيَّد مدينًا على حساب مقابل
+    # للإيراد (لا يُخصم من إيراد البيع ولا يُترك في 4230)، والغرامة
+    # إيراد مستقل حتى يُرى أثر السياسة وحده في قائمة الدخل.
+    ("4235", "خصم تعجيل سداد التقسيط", ChartOfAccount.Kind.REVENUE),
+    ("4240", "إيرادات غرامات تعجيل السداد", ChartOfAccount.Kind.REVENUE),
     ("5000", "تكلفة البضاعة المباعة", ChartOfAccount.Kind.EXPENSE),
     ("5100", "فروقات التكلفة المعيارية", ChartOfAccount.Kind.EXPENSE),
     ("5200", "فروقات جرد المخزون", ChartOfAccount.Kind.EXPENSE),
@@ -427,7 +432,14 @@ DEFAULT_CHART = [
     # أوراق قبض: شيكات في الدرج لم تدخل البنك بعد (بند ٣٦). حساب مستقل عن
     # ذمم شركات التأمين حتى لا يختلط رصيد الشيكات برصيد المطالبات.
     ("1125", "أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
+    # شيكات برسم التحصيل (بند أحمد — العرف المحاسبي): الشيك الوارد بعد
+    # إيداعه في البنك وقبل تحصيله. حساب مستقل عن أوراق القبض (1125) وعن
+    # ذمم العملاء (1100): الورقة خرجت من الدرج ولم تدخل النقد.
+    ("1130", "شيكات برسم التحصيل", ChartOfAccount.Kind.ASSET),
     ("4310", "إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
+    # بند الباقة المنتهية: الاعتراف بمتبقي باقة انتهت صلاحيتها إيرادًا يُعرض
+    # في حساب مستقل حتى يُقرأ منفصلًا في قائمة الدخل ولا يختلط بإيراد الخدمة.
+    ("4315", "إيرادات باقات منتهية", ChartOfAccount.Kind.REVENUE),
     # بند ٥١: مخصص مطالبات التأمين المشكوك في تحصيلها. التزام تقديري
     # يقابل 1120 في الميزانية، فالمطالبة المرفوضة نهائيًا تُخصم منه بقيد
     # صريح بدل شطب صامت يخفي الخسارة. ومصروف تكوينه في 6490 — آخر شريط
@@ -704,8 +716,12 @@ _KNOWN_ACCOUNTS = {
     "4220": ("تعويضات تأمين الأصول", ChartOfAccount.Kind.REVENUE),
     "1120": ("مدينون متنوعون (مطالبات)", ChartOfAccount.Kind.ASSET),
     "1125": ("أوراق قبض — شيكات تحت التحصيل", ChartOfAccount.Kind.ASSET),
+    "1130": ("شيكات برسم التحصيل", ChartOfAccount.Kind.ASSET),
     "4310": ("إيرادات الخدمات الطبية", ChartOfAccount.Kind.REVENUE),
+    "4315": ("إيرادات باقات منتهية", ChartOfAccount.Kind.REVENUE),
     "4230": ("إيرادات فوائد التقسيط", ChartOfAccount.Kind.REVENUE),
+    "4235": ("خصم تعجيل سداد التقسيط", ChartOfAccount.Kind.REVENUE),
+    "4240": ("إيرادات غرامات تعجيل السداد", ChartOfAccount.Kind.REVENUE),
     "3200": ("أرباح مرحلة", ChartOfAccount.Kind.EQUITY),
     "3210": ("احتياطي إعادة تقييم", ChartOfAccount.Kind.EQUITY),
     "1140": ("ضريبة خصم منبع مدينة", ChartOfAccount.Kind.ASSET),
@@ -764,6 +780,8 @@ ACCOUNT_SETTING_LABELS = {
     "unbilled_revenue_account": "الإيراد غير المفوتر",
     "unbilled_receivable_account": "الذمم غير المفوترة",
     "transport_cost_account": "تكلفة النقل",
+    "expired_package_revenue_account": "إيرادات الباقات المنتهية",
+    "cheques_under_collection_account": "شيكات برسم التحصيل",
     "owner_payable_account": "مستحق صاحب العربية",
     "owner_wht_account": "خصم منبع أصحاب العربيات",
     "owner_insurance_account": "تأمين أصحاب العربيات المحتجَز",
@@ -1621,6 +1639,7 @@ def post_journal(
     branch=None,
     reversal_of=None,
     allow_inactive=False,
+    allow_parent_account=False,
     as_draft=False,
 ) -> JournalEntry:
     """ترحيل قيد متوازن. lines: قائمة dicts فيها account (كائن أو كود) وdebit وcredit
@@ -1725,6 +1744,11 @@ def post_journal(
     codes = sorted({raw["account"] for raw in lines if isinstance(raw.get("account"), str)})
     if codes:
         accounts_by_code = {acc.code: acc for acc in ChartOfAccount.objects.filter(company=company, code__in=codes)}
+    # الحسابات الأب (لها أبناء) في استعلام واحد: الفحص لكل سطر كان سيضيف
+    # استعلامًا لكل سطر، وقيود المستندات تمرّ من هنا بكثافة.
+    parent_account_ids = set(
+        ChartOfAccount.objects.filter(company=company, parent__isnull=False).values_list("parent_id", flat=True)
+    )
     cost_centers_by_pk = {}
     cost_center_ids = sorted(
         {
@@ -1804,6 +1828,20 @@ def post_journal(
         # فحساب أُوقف بعد ترحيل قيوده كان يمنع عكسها ويحجب إقفال سنتها.
         if isinstance(account, ChartOfAccount) and not account.is_active and not allow_inactive:
             raise ValueError(f"الحساب {account.code} معطّل — لا يُرحَّل عليه.")
+        # حساب له أبناء «حساب تجميع»: الترحيل عليه يخلط حركة الحساب بمجموع
+        # شجرته في الميزان والتقارير، ويترك التفصيل الذي أُنشئت الأبناء له
+        # فارغًا. المنع في نواة الترحيل يغطي كل المصادر (يدوي ومستندات)،
+        # ولا يمسّ قيدًا قديمًا مرحّلًا: العكس يمرّر reversal_of فيُستثنى،
+        # وإعادة إنتاج قيد قديم تبقى ممكنة.
+        if (
+            isinstance(account, ChartOfAccount)
+            and not allow_parent_account
+            and reversal_of is None
+            and account.pk in parent_account_ids
+        ):
+            raise ValueError(
+                f"الحساب {account.code} — {account.name_ar} حساب أب له حسابات فرعية؛ رحّل على الحساب الفرعي المناسب."
+            )
         has_base = raw.get("debit") is not None or raw.get("credit") is not None
         has_fc = raw.get("debit_fc") is not None or raw.get("credit_fc") is not None
         debit = Decimal(str(raw.get("debit") or "0"))

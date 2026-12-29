@@ -196,7 +196,7 @@ _REJECT_PAGE = """<!doctype html>
   <p class="hint">بياناتك كلها موجودة ومقروءة، والنسخ الاحتياطي والاسترجاع يعملان الآن.
      لتشغيل الحفظ من جديد: ضع ملف الترخيص السليم في مجلد license بجوار ملف التشغيل،
      أو أدخل مفتاح الترخيص من شاشة الإعداد، ثم أعد تشغيل البرنامج.</p>
-  <p class="code">رمز الحالة: {reason}</p>
+  <p class="code">رمز الحالة: {reason_label}</p>
 </main>
 </body>
 </html>
@@ -368,6 +368,19 @@ _REASON_MESSAGES = {
     "error": "تعذّر التحقق من الترخيص بسبب عطل فني",
 }
 
+# تسمية عربية قصيرة لرمز الحالة تُعرض للعميل في صفحة الرفض: رمز خام مثل
+# `missing` أو `clock` لا يقول للعميل شيئًا، وكان يظهر كما هو.
+_REASON_LABELS = {
+    "expired": "انتهى الترخيص",
+    "missing": "لا يوجد ترخيص على هذا الجهاز",
+    "invalid": "الترخيص غير صالح",
+    "signature": "توقيع الترخيص غير صحيح",
+    "machine": "الترخيص مرتبط بجهاز آخر",
+    "clock": "ساعة الجهاز غير مضبوطة",
+    "unreadable": "تعذّرت قراءة ملف الترخيص",
+    "error": "عطل فني في فحص الترخيص",
+}
+
 FAULT_MESSAGE = (
     "تعذّر التحقق من الترخيص بسبب عطل فني في الخادم — هذا عطل، وليس رفضًا لصلاحية "
     "الترخيص. البرنامج يعمل بوضع القراءة فقط حتى يُصلَح العطل، والنسخ الاحتياطي "
@@ -478,7 +491,10 @@ def read_only_response(request: HttpRequest, status: dict) -> HttpResponse:
             json_dumps_params={"ensure_ascii": False},
         )
     else:
-        page = _REJECT_PAGE.format(message=escape(message), reason=escape(status["reason"]))
+        page = _REJECT_PAGE.format(
+            message=escape(message),
+            reason_label=escape(_REASON_LABELS.get(status["reason"], "الترخيص غير سليم")),
+        )
         response = HttpResponse(page, status=403, content_type="text/html; charset=utf-8")
     response["Cache-Control"] = "no-store"
     response["X-License-Mode"] = "read-only"

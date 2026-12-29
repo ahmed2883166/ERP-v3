@@ -193,6 +193,17 @@ class Cheque(models.Model):
         verbose_name="قيد التحصيل/الصرف",
         related_name="cleared_cheques",
     )
+    # قيد «شيكات برسم التحصيل» عند الإيداع في البنك: مدين 1130 / دائن
+    # ذمة الطرف (أو أوراق قبض للشيك المؤجل). قيد واحد بلا أي سطر على
+    # البنك — يُعكس عند سحب الإيداع أو الارتداد قبل التحصيل.
+    under_collection_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد شيكات برسم التحصيل",
+        related_name="under_collection_cheques",
+    )
     reversal_entry = models.ForeignKey(
         "accounting.JournalEntry",
         on_delete=models.PROTECT,
@@ -416,13 +427,35 @@ class ChequeAllocation(models.Model):
     بموديولات النشاط — نفس سبب related_invoice_id.
     """
 
+    class DocumentType(models.TextChoices):
+        INVOICE = "INVOICE", "فاتورة"
+        ACCRUAL = "ACCRUAL", "استحقاق مصروف"
+
     cheque = models.ForeignKey(
         Cheque,
         on_delete=models.CASCADE,
         verbose_name="الشيك",
         related_name="allocations",
     )
-    invoice_id = models.PositiveIntegerField("معرّف الفاتورة")
+    # نوع المستند الموزَّع عليه: فاتورة شراء/بيع أو استحقاق مصروف. الافتراضي
+    # فاتورة حتى تبقى كل السطور القديمة كما هي بلا هجرة بيانات.
+    document_type = models.CharField(
+        "نوع المستند",
+        max_length=16,
+        choices=DocumentType.choices,
+        default=DocumentType.INVOICE,
+    )
+    invoice_id = models.PositiveIntegerField("معرّف الفاتورة", null=True, blank=True)
+    # استحقاق المصروف: موديول النواة نفسه، فالقيد الخارجي هنا آمن (بخلاف
+    # الفواتير التي تخص موديولات نشاط).
+    accrual = models.ForeignKey(
+        "accruals.Accrual",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الاستحقاق",
+        related_name="cheque_allocations",
+    )
     amount = models.DecimalField("المبلغ الموزَّع", max_digits=15, decimal_places=2)
     # المبلغ الأجنبي المسدد على فاتورة أجنبية: بلا حفظه في الخطة يضيع
     # أساس حساب فرق العملة المحقق عند التحصيل.
@@ -446,8 +479,14 @@ class ChequeAllocation(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["cheque", "invoice_id"],
+                condition=models.Q(invoice_id__isnull=False),
                 name="uq_cheque_allocation_invoice",
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["cheque", "accrual"],
+                condition=models.Q(accrual__isnull=False),
+                name="uq_cheque_allocation_accrual",
+            ),
         ]
 
     def __str__(self):

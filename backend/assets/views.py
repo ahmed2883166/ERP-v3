@@ -2,9 +2,11 @@
 
 import functools
 
+from accounting.models import JournalEntry
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import CharField, OuterRef, Q, Subquery
+from django.db.models.functions import Cast
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
@@ -558,6 +560,7 @@ class AssetViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
             invoice_number=data.get("invoice_number") or None,
             invoice_date=data.get("invoice_date"),
             amount=data["amount"],
+            tax_rate=data.get("tax_rate"),
             user=request.user,
         )
         return Response(
@@ -1009,6 +1012,10 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         "create": ("assets", "create"),
         "update": ("assets", "edit"),
         "partial_update": ("assets", "edit"),
+        # الحذف كان مسارًا مفعّلًا بلا مدخل هنا، فيرد 403 «ليس لديك صلاحية»
+        # لمدير الشركة وخريطته لا تُمنح أصلًا. الجرد المسودة يُحذف بصلاحية
+        # حذف الأصول، والمكتمل تقرير مسجَّل لا يُحذف (انظر destroy).
+        "destroy": ("assets", "delete"),
         "complete": ("assets", "post"),
         "summary": READ,
         "mark_line": ("assets", "post"),
@@ -1026,6 +1033,16 @@ class AssetCountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         context = super().get_serializer_context()
         context["branch"] = branch_read_scope(self.request)
         return context
+
+    def destroy(self, request, *args, **kwargs):
+        """الجرد المكتمل تقرير مسجَّل في التدقيق — حذفه يُفقد الأثر."""
+        count = self.get_object()
+        if count.status != AssetCount.Status.DRAFT:
+            return Response(
+                {"detail": "الجرد المكتمل تقرير مسجَّل — لا يُحذف. أنشئ جردًا جديدًا بدلًا منه."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
 
     @_service_error
     def create(self, request, *args, **kwargs):
@@ -1163,7 +1180,19 @@ class RegisterReconciliationView(APIView):
 
 
 class AssetMovementViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
-    queryset = AssetMovement.objects.select_related("asset", "from_branch", "to_branch", "from_employee", "to_employee")
+    # قيد النقل بمصدره (asset_branch_transfer + معرّف الحركة) — Subquery واحد
+    # على القائمة بدل استعلام لكل صف.
+    _TRANSFER_ENTRY = JournalEntry.objects.filter(
+        source_type="asset_branch_transfer",
+        source_id=Cast(OuterRef("pk"), output_field=CharField()),
+    ).order_by("-id")
+
+    queryset = AssetMovement.objects.select_related(
+        "asset", "from_branch", "to_branch", "from_employee", "to_employee"
+    ).annotate(
+        transfer_journal_id=Subquery(_TRANSFER_ENTRY.values("id")[:1]),
+        transfer_journal_number=Subquery(_TRANSFER_ENTRY.values("number")[:1]),
+    )
     serializer_class = AssetMovementSerializer
     permission_map = {
         "list": READ,

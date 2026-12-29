@@ -1355,7 +1355,7 @@ def copy_purchase_invoice(invoice: PurchaseInvoice, *, user=None, invoice_date=N
 
 @transaction.atomic
 def reverse_purchase_invoice(
-    invoice: PurchaseInvoice, user=None, *, _asset_replacement_reversal=False
+    invoice: PurchaseInvoice, user=None, *, entry_date=None, _asset_replacement_reversal=False
 ) -> PurchaseInvoice:
     """عكس فاتورة شراء: سحب الكميات المستلمة وعكس قيدها.
 
@@ -1399,7 +1399,12 @@ def reverse_purchase_invoice(
         is_replacement = invoice.asset_replacements.exists()
         sync_asset_cost_from_invoice_reversal(invoice.asset, invoice.pk, is_replacement=is_replacement)
         unmark_asset_acquired_by_invoice(invoice.asset, invoice.journal_entry)
-        reverse_journal(invoice.journal_entry, created_by=user, _asset_replacement_reversal=_asset_replacement_reversal)
+        reverse_journal(
+            invoice.journal_entry,
+            created_by=user,
+            entry_date=entry_date,
+            _asset_replacement_reversal=_asset_replacement_reversal,
+        )
         invoice.status = PurchaseInvoice.Status.REVERSED
         invoice.save(update_fields=["status"])
         return invoice
@@ -1460,7 +1465,7 @@ def reverse_purchase_invoice(
                 )
             grl.invoiced_quantity -= line.base_quantity()
             grl.save(update_fields=["invoiced_quantity"])
-        reverse_journal(invoice.journal_entry, created_by=user)
+        reverse_journal(invoice.journal_entry, created_by=user, entry_date=entry_date)
         invoice.status = PurchaseInvoice.Status.REVERSED
         invoice.save(update_fields=["status"])
         log_action(
@@ -1561,7 +1566,7 @@ def reverse_purchase_invoice(
                 if sold:
                     raise ValueError(f"السيريال {sold[0]} مباع — لا يمكن عكس فاتورة الشراء.")
                 ProductSerial.objects.filter(**scope).delete()
-    reverse_journal(invoice.journal_entry, created_by=user)
+    reversal_entry = reverse_journal(invoice.journal_entry, created_by=user, entry_date=entry_date)
     previous_status = invoice.status
     invoice.status = PurchaseInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
@@ -1574,6 +1579,7 @@ def reverse_purchase_invoice(
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
         details={
+            "journal_number": reversal_entry.number,
             "from_status": previous_status,
             "to_status": invoice.status,
             "total": str(invoice.total),
@@ -3781,6 +3787,34 @@ def _purchase_payment_map_prefetch(company, supplier_ids, as_of_date=None, branc
     }
 
 
+def _supplier_refunds_by_invoice(company, as_of_date=None, branch=None):
+    """استرداد نقدي مرحّل لكل فاتورة شراء — عبر مرتجعها المربوط.
+
+    فاتورة سُددت ثم رُدّت كليًا ثم استُردّ نقدها: المرتجع يفتح رصيدًا مدينًا
+    على 2000، والاسترداد يقفله بقيد دائن. خريطة السداد تحسب الفائض
+    = التخصيص الصريح − (الإجمالي − المرتجعات)، فبلا خصم الاسترداد يظهر
+    «فائض سداد» وهمي وصافٍ سالب في الأعمار رغم أن المستحق والدفتر صفر
+    (بند متوسط — موديول المشتريات). نفس قاعدة supplier_outstanding.
+    """
+    from collections import defaultdict
+
+    from procurement.models import SupplierRefund
+
+    qs = SupplierRefund.objects.filter(
+        company=company,
+        status=SupplierRefund.Status.POSTED,
+        purchase_return__purchase_invoice__isnull=False,
+    ).filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
+    if as_of_date is not None:
+        qs = qs.filter(refund_date__lte=as_of_date)
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    totals = defaultdict(Decimal)
+    for invoice_id, amount in qs.values_list("purchase_return__purchase_invoice_id", "amount"):
+        totals[invoice_id] += amount or Decimal("0")
+    return dict(totals)
+
+
 def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None, prefetched=None):
     """خريطة {معرّف الفاتورة: {payment_status, paid_amount, remaining_amount, excess_amount}}.
 
@@ -3797,6 +3831,7 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
     by_supplier = {}
     for inv in invoices:
         by_supplier.setdefault(inv.supplier_id, []).append(inv)
+    refunds_by_invoice = _supplier_refunds_by_invoice(company, as_of_date=as_of_date, branch=branch)
     for supplier_id, requested in by_supplier.items():
         parts = _purchase_payment_map_parts(
             company, supplier_id, as_of_date=as_of_date, branch=branch, prefetched=prefetched
@@ -3821,9 +3856,12 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
                 - returns.get(inv.pk, Decimal("0"))
                 + returns_wht.get(inv.pk, Decimal("0"))
             ).quantize(CENT, rounding=ROUND_HALF_UP)
-            excess = max(explicit.get(inv.pk, Decimal("0")) - owed_orig, Decimal("0")).quantize(
-                CENT, rounding=ROUND_HALF_UP
-            )
+            # استرداد نقدي مرحّل على مرتجع هذه الفاتورة يعكس الرصيد المدين
+            # الذي فتحه المرتجع، فلا يكون تخصيصًا زائدًا (بند متوسط).
+            excess = max(
+                explicit.get(inv.pk, Decimal("0")) - refunds_by_invoice.get(inv.pk, Decimal("0")) - owed_orig,
+                Decimal("0"),
+            ).quantize(CENT, rounding=ROUND_HALF_UP)
             paid_capped = min(max(owed_carrying - remaining_carrying, Decimal("0")), max(owed_carrying, Decimal("0")))
             allocated[inv.pk] = (owed_carrying, paid_capped, excess)
         # ملاحظة: _invoice_carrying_remaining يعيد أيضًا مفتاح
@@ -3859,8 +3897,57 @@ def purchase_invoice_payment_map(company, invoices, as_of_date=None, branch=None
                     "paid_amount": paid.quantize(CENT, rounding=ROUND_HALF_UP),
                     "remaining_amount": max(remaining, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
                     "excess_amount": excess.quantize(CENT, rounding=ROUND_HALF_UP),
+                    # شيك صادر مربوط بالفاتورة ولم يُحصَّل: الحالة تبقى «مستحق»
+                    # (الشيك الصادر لا يسدد الذمة إلا عند التحصيل)، والوسم
+                    # يقول إن عليها شيكًا. يُملأ أسفل الحلقة من نفس مصدر
+                    # بيانات الشيكات — لا حساب موازٍ هنا.
+                    "pending_cheque_amount": Decimal("0"),
+                    "pending_cheques": [],
                 }
+    _attach_pending_issued_cheques(company, invoices, result)
     return result
+
+
+# حالات الشيك الصادر التي لم تُقفل الالتزام بعد: الورقة خرجت ولم يُحصَّل
+# مقابلها. المصفّى/المرتد/الملغى/الموقوف لا تدخل: الأول انتهى، والباقي لن
+# يُحصَّل فلا يصح وسمه «بانتظار التحصيل».
+PENDING_ISSUED_CHEQUE_STATUSES = ("PENDING", "UNDER_COLLECTION", "DUE", "PARTIAL")
+
+
+def _attach_pending_issued_cheques(company, invoices, result):
+    """يضع على كل فاتورة شيكاتها الصادرة غير المحصّلة والمبلغ المعلّق.
+
+    المصدر هو `Cheque` نفسه الذي تقرأه شاشة الشيكات: المعلّق = قيمة الورقة
+    ناقص ما حُصّل منها. لا يمس `payment_status` ولا `paid_amount`.
+    """
+    from cheques.models import Cheque
+
+    ids = [inv.pk for inv in invoices if inv.pk]
+    if not ids:
+        return
+    cheques = Cheque.objects.filter(
+        company=company,
+        kind=Cheque.Kind.ISSUED,
+        related_invoice_id__in=ids,
+        status__in=PENDING_ISSUED_CHEQUE_STATUSES,
+    ).order_by("due_date", "pk")
+    for cheque in cheques:
+        pending = (cheque.amount or Decimal("0")) - (cheque.collected_amount or Decimal("0"))
+        if pending <= 0:
+            continue
+        row = result.get(cheque.related_invoice_id)
+        if row is None:
+            continue
+        row["pending_cheques"].append(
+            {
+                "id": cheque.pk,
+                "number": cheque.cheque_number,
+                "amount": pending.quantize(CENT, rounding=ROUND_HALF_UP),
+                "due_date": cheque.due_date.isoformat() if cheque.due_date else None,
+                "status": cheque.status,
+            }
+        )
+        row["pending_cheque_amount"] = (row["pending_cheque_amount"] + pending).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def purchase_invoice_payment_for(context, invoice):

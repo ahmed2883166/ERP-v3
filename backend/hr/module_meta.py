@@ -32,24 +32,21 @@ MODULE_META = {
         {"key": "loans", "label_ar": "السلف", "path": "/hr/loans", "icon": "loan"},
         {"key": "payroll", "label_ar": "دورات المرتبات", "path": "/hr/payroll", "icon": "payroll"},
         {
-            "key": "payroll-components",
-            "label_ar": "تعريف البنود",
-            "path": "/hr/payroll-components",
-            "icon": "rules",
-        },
-        {
-            "key": "payroll-components-assign",
-            "label_ar": "تطبيق بند",
-            "path": "/hr/payroll-components/assign",
-            "icon": "rules",
-        },
-        {
             "key": "payslips",
             "label_ar": "قسائم الرواتب والتحويل البنكي",
             "path": "/hr/payslips",
             "icon": "payroll",
         },
-        {"key": "rules", "label_ar": "قواعد المرتبات والضرائب", "path": "/hr/rules", "icon": "rules"},
+        # بند واحد لكل إعدادات المرتبات (قرار أحمد ٢٨/١٢): الشاشات الخمس كانت
+        # بنودًا متناثرة في القائمة، فبقيت تابات داخل شاشة واحدة. المسارات
+        # القديمة تفضل شغالة، والقائمة تعرض بندًا واحدًا.
+        {
+            "key": "payroll-settings",
+            "label_ar": "إعدادات المرتبات",
+            "description_ar": "البنود وتطبيقها، والتأمينات، وشرائح الضريبة، وقواعد الحساب والحوافز",
+            "path": "/hr/payroll-settings",
+            "icon": "rules",
+        },
         {
             "key": "disciplinary",
             "label_ar": "الجزاءات والخصومات",
@@ -57,21 +54,16 @@ MODULE_META = {
             "icon": "rules",
         },
         {
-            "key": "insurance",
-            "label_ar": "التأمينات الاجتماعية",
-            "path": "/hr/insurance",
-            "icon": "rules",
+            "key": "settlements",
+            "label_ar": "تسويات الالتزامات",
+            "description_ar": "خصم أو إضافة التزامات سابقة على الموظف",
+            "path": "/hr/settlements",
+            "icon": "settle",
         },
-        {
-            "key": "tax-settings",
-            "label_ar": "ضريبة المرتبات",
-            "path": "/hr/tax-settings",
-            "icon": "rules",
-        },
-        {"key": "settlements", "label_ar": "تسويات الالتزامات", "path": "/hr/settlements", "icon": "settle"},
         {
             "key": "insurance-settlements",
-            "label_ar": "سداد تأمينات الموظفين",
+            "label_ar": "سداد التأمينات للمصلحة",
+            "description_ar": "دفع المستحق عن فترة",
             "path": "/hr/insurance-settlements",
             "icon": "settle",
         },
@@ -80,6 +72,7 @@ MODULE_META = {
         {"key": "end-of-service", "label_ar": "تسويات نهاية الخدمة", "path": "/hr/end-of-service", "icon": "settle"},
         {"key": "bonus-runs", "label_ar": "احتساب المكافآت", "path": "/hr/bonus-runs", "icon": "payroll"},
         {"key": "business-trips", "label_ar": "مهمات العمل", "path": "/hr/business-trips", "icon": "truck"},
-        {"key": "annual-ledger", "label_ar": "الكشف السنوي للموظف", "path": "/hr/annual-ledger", "icon": "history"},
+        # «الكشف السنوي للموظف» بقى نوع طرف في «كشف حساب» الموحّد
+        # (/reports/statement?party=employee) — نفس الشاشة ونفس الـAPI.
     ],
 }

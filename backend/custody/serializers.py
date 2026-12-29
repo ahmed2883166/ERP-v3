@@ -169,7 +169,7 @@ class CustodySettleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
     lines = CustodySettlementLineInputSerializer(many=True, required=False, default=list)
     # نص لأن الشاشة ترسل "" حين لا مرتجع؛ يُحوَّل إلى رقم في validate.
     returned_amount = serializers.CharField(required=False, allow_blank=True, default="")
-    # العجز المحمّل على الموظف (1150) — يحتاج سببًا مكتوبًا.
+    # العجز المحمّل على الموظف على حساب عجز العهدة (1155) — يحتاج سببًا مكتوبًا.
     shortage_amount = serializers.CharField(required=False, allow_blank=True, default="")
     shortage_reason = serializers.CharField(required=False, allow_blank=True, default="", max_length=255)
     treasury_account = serializers.PrimaryKeyRelatedField(
@@ -209,7 +209,7 @@ class CustodySettleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
             raise serializers.ValidationError({"treasury_account": "المرتجع النقدي يحتاج حساب خزينة."})
         if shortage and not reason:
             raise serializers.ValidationError(
-                {"shortage_reason": "سبب العجز مطلوب — العجز يُحمَّل على الموظف ذمةً مدينة (1150)."}
+                {"shortage_reason": "سبب العجز مطلوب — العجز يُحمَّل على الموظف ذمةً مدينة على حساب عجز العهدة (1155)."}
             )
         if reason and not shortage:
             raise serializers.ValidationError({"shortage_amount": "سبب العجز مذكور بلا مبلغ عجز."})

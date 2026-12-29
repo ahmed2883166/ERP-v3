@@ -241,7 +241,7 @@ async function handle<T>(res: Response): Promise<T> {
     data = null;
   }
   if (!res.ok) {
-    const d = data as { detail?: string; code?: string } | null;
+    const d = data as { detail?: string; code?: string; read_only?: boolean } | null;
     let msg = `خطأ ${res.status}`;
     if (d && typeof d.detail === "string") msg = localizeDetail(d.detail);
     if (res.status === 409 && d && typeof d.code === "string") {
@@ -250,8 +250,13 @@ async function handle<T>(res: Response): Promise<T> {
     else if (d && typeof d === "object") {
       const parts: string[] = [];
       for (const [k, v] of Object.entries(d)) {
-        // الكود المنظم للبرنامج لا للمستخدم: كان يظهر «code: xxx» خامًا.
-        if (k === "code") continue;
+        // حقول الآلة لا تُعرض: «code: xxx» كان يظهر خامًا، وردّ حجب الترخيص
+        // يضيف reason/read_only فتظهر «reason: تعذّر تنفيذ العملية» مرتين تحت
+        // الرسالة العربية الصحيحة. الشرطان مقصودان: code نصّ كود آلي يُتخطى،
+        // ومصفوفة تعني خطأ تحقق («هذا الحقل مطلوب.») فتُعرض؛ وreason حقله
+        // إلزامي في سيريالايزرات فعلية فلا يُتخطى إلا في ردّ الترخيص.
+        if (k === "code" && typeof v === "string") continue;
+        if (d.read_only === true && (k === "reason" || k === "read_only")) continue;
         const text = Array.isArray(v)
           ? v.map((item) => localizeDetail(flattenErrorValue(item))).join("، ")
           : localizeDetail(flattenErrorValue(v));
@@ -902,6 +907,8 @@ export interface Company {
   post_dated_cheques_enabled?: boolean;
   /** شعار الشركة (رابط الملف) — يُطبع في ترويسة كل مستند وتقرير. */
   logo?: string;
+  /** طريقة تقييم المخزون الافتراضية للأصناف بلا طريقة خاصة (FIFO/AVG/STD). */
+  default_cost_method?: string;
 }
 
 export interface Activity {
@@ -944,6 +951,8 @@ export interface ModuleInfo {
 export interface MenuItem {
   key: string;
   label_ar: string;
+  /** وصف سطر واحد تحت الاسم — اختياري، لتفريق الشاشات المتشابهة الأسماء. */
+  description_ar?: string;
   path: string;
   module?: string;
   /** موديولات بديلة تُقبل لفتح الشاشة (بديل لا استبدال) — مستندات مشتركة. */
@@ -1237,7 +1246,15 @@ export interface ReconciliationSummary {
   statement_lines: ReconciliationStatementLine[];
   unmatched_statement_lines: ReconciliationStatementLine[];
   blockers: ReconciliationBlocker[];
-  exceptions?: { kind: string; document: string; date: string; amount: string; detail: string }[];
+  exceptions?: {
+    kind: string;
+    document: string;
+    date: string;
+    amount: string;
+    detail: string;
+    /** معرّف الشيك إن كان الاستثناء شيكًا — يفتح الشيك من رقمه. */
+    cheque?: number | null;
+  }[];
   can_complete: boolean;
 }
 
@@ -1313,6 +1330,14 @@ export interface Cheque {
   post_dated_posting_enabled?: boolean;
   /** تحذير محاسبي صريح: شيك مؤجل بلا قيد أوراق قبض/مستحقة لأن العلم موقوف. */
   accounting_warning_ar?: string;
+  /** قيود اليومية التي أنشأها الشيك نفسه (إصدار/تحصيل/إيداع للتحصيل). */
+  journal_entries?: {
+    id: number;
+    number: string;
+    entry_date: string;
+    source_type?: string | null;
+    status?: string;
+  }[];
   status: string;
   status_display?: string;
   is_overdue?: boolean;
@@ -1320,6 +1345,9 @@ export interface Cheque {
   treasury_account_name?: string | null;
   journal_entry?: number | null;
   journal_entry_number?: string | null;
+  /** مرجع مستند العكس — تستخدمه شاشة الشيكات (Cheques.tsx:1422/1425/1589).
+   *  باتش «الفاتورة المعكوسة» (٢٨/١٢) شاله من هنا وهو مستخدم، فالبيلد وقع:
+   *  TS2339 Property 'reversal_entry_number' does not exist on type 'Cheque'. */
   reversal_entry_number?: string | null;
   notes?: string;
   /** تواريخ الإقفال/الارتداد الفعلية (يوم التحصيل أو الارتداد) — سجل تاريخي. */
@@ -1406,6 +1434,14 @@ export interface TreasuryTx {
   transaction_date: string;
   description?: string;
   counterpart_account?: number | null;
+  /** القيد المرحّل للحركة — يفتح كارت القيد بسطوره من جدول الحركات. */
+  journal_entry?: number | null;
+  /** رقم قيد العكس — يُقرأ من annotation في القائمة، null لحركة سليمة. */
+  reversal_journal_number?: string | null;
+  /** الحركة معكوسة بقيد عكسي (أو قيدها ما بقاش مرحّلًا). */
+  is_reversed?: boolean;
+  /** حركة يدوية مرحّلة غير معكوسة — زرار «عكس» يظهر لها وحدها. */
+  can_reverse?: boolean;
 }
 
 export interface PaymentTerm {
@@ -1505,6 +1541,8 @@ export interface ApAgingSupplierRow extends ArAgingBuckets {
   advances?: number;
   net_total?: number;
   overdue?: number;
+  /** صف ظهر لأن المستخدم طلب الأرصدة الصفرية — رصيده صفر فعلًا لا ناقص بيانات. */
+  zero_balance?: boolean;
 }
 
 /** افتتاحي بلا فرع خارج تقرير الفرع — إفصاح لا يدخل الإجماليات. */
@@ -1668,6 +1706,9 @@ export interface Invoice {
   payment_status?: string | null;
   /** حالة الفاتورة الإلكترونية الاختيارية — فارغة إن لا ربط. */
   einvoice_status?: string | null;
+  /** مرجع مستند العكس للفاتورة المعكوسة (رقمه وتاريخه) — من القائمة مباشرة. */
+  reversal_entry_number?: string | null;
+  reversal_entry_date?: string | null;
   paid_amount?: string | number;
   /** مخصوم بمقاصة مطالبة (سداد غير نقدي) — منفصل عن المدفوع نقدًا. */
   discount_amount?: string | number;
@@ -1690,7 +1731,10 @@ export interface Invoice {
 }
 
 export interface AuditLogChange {
+  /** مفتاح الحقل في الموديل — للتمييز في القائمة. */
   field: string;
+  /** اسم الحقل بالعربي كما يظهر للقارئ. */
+  label?: string;
   old: string;
   new: string;
 }
@@ -1699,14 +1743,34 @@ export interface AuditLogEntry {
   id: number;
   user?: number | null;
   user_name?: string;
+  branch?: number | null;
+  branch_name?: string | null;
   action: string;
   action_label?: string;
   resource_type: string;
   resource_label?: string;
+  /** موديول الحدث (retail، purchasing…) واسمه العربي — للتصفية والعرض. */
+  module?: string;
+  module_label?: string;
   object_id?: number | null;
   label?: string;
+  /** جملة عربية واحدة تقول الحدث كاملًا (يبنيها الخادم). */
+  sentence?: string;
+  /** الحقول التي تغيّرت بعناوين عربية وقيم مفهومة — قديم ← جديد. */
+  changes?: AuditLogChange[];
+  /** انتقال الحالة إن وُجد، بأسماء عربية. */
+  status?: { from: string; to: string } | null;
+  /** بقية التفاصيل بعناوين عربية — لا مفاتيح إنجليزية. */
+  details_rows?: { label: string; value: string }[];
   details?: { changes?: AuditLogChange[]; [key: string]: unknown };
   created_at: string;
+}
+
+/** خيارات تصفية سجل التدقيق كما لها أحداث فعلًا في الشركة. */
+export interface AuditLogFilters {
+  modules: { value: string; label: string; resource_types: string[] }[];
+  resources: { value: string; label: string; module: string }[];
+  actions: { value: string; label: string; used: boolean }[];
 }
 
 /** حدث في سجل المستند (chatter): كل ما يعرضه السطر يصل جاهزًا من الـAPI. */
@@ -1728,6 +1792,8 @@ export interface DocumentChatterEntry {
   label?: string;
   status?: { from: string; to: string } | null;
   changes: DocumentChatterChange[];
+  /** تفاصيل الحدث الخام: سبب العكس، رقم قيد العكس، الإجمالي، … */
+  details?: Record<string, unknown> | null;
 }
 
 /** ملاحظة داخلية على مستند — ليست حدث تدقيق. */
@@ -1806,6 +1872,15 @@ export interface BackupSchedulerStatus {
   last_restore_trial_at?: string | null;
   last_restore_trial_ok?: boolean | null;
   last_restore_trial_file?: string;
+  /** تجربة الاستعادة مستحقة: ما اتعملتش، أو فشلت، أو قدمت عن ٣٠ يوم. */
+  restore_trial_due?: boolean;
+  restore_trial_age_days?: number | null;
+  restore_trial_message?: string;
+  /** مجلد النسخ الفعلي (قد يختلف عن المضبوط لو كان جوه مجلد البرنامج). */
+  backup_dir?: string;
+  backup_dir_configured?: string;
+  backup_dir_moved?: boolean;
+  backup_dir_message?: string;
   overdue: boolean;
   failed_schedules: number;
   last_run_at: string | null;
@@ -1977,6 +2052,9 @@ export interface SalesInvoice {
   wht_amount_fc?: string | number;
   customer?: number | null;
   customer_name?: string;
+  /** شيك مستلَم لم يُصفَّ بعد: الحالة «مدفوعة» والنقد لم يدخل — يُعرض وسمًا. */
+  pending_cheque_amount?: string | number;
+  pending_cheques?: { number: string; due_date: string; amount: string }[];
   /** فرع الفاتورة — شاشة المرتجع تختاره تلقائيًا. */
   branch?: number | null;
   branch_name?: string;
@@ -2001,6 +2079,9 @@ export interface SalesInvoice {
   due_date?: string | null;
   /** قيد الترحيل — في صفحة التفاصيل فقط. */
   journal_number?: string | null;
+  /** مرجع مستند العكس للفاتورة المعكوسة (من القائمة مباشرة). */
+  reversal_entry_number?: string | null;
+  reversal_entry_date?: string | null;
   journal_entry?: number | null;
   reversal_journal_entry?: number | null;
   /** بماذا سُدِّدت الفاتورة (صفحة التفاصيل فقط). */
@@ -2101,6 +2182,12 @@ export interface PurchaseInvoice {
   wht_amount?: string | number;
   wht_amount_fc?: string | number;
   journal_number?: string | null;
+  /** شيك صادر مربوط بالفاتورة ولم يُحصَّل بعد — للعرض فقط. */
+  pending_cheque_amount?: string | number;
+  pending_cheques?: { number: string; due_date: string | null; amount: string | number }[];
+  /** مرجع مستند العكس للفاتورة المعكوسة (من القائمة مباشرة). */
+  reversal_entry_number?: string | null;
+  reversal_entry_date?: string | null;
   price_list?: number | null;
   notes?: string;
   lines: PurchaseInvoiceLine[];
@@ -2138,6 +2225,8 @@ export interface PurchaseReturn {
   total?: number;
   journal_number?: string | null;
   lines: PurchaseReturnLine[];
+  /** قيد المرتجع — يفتح كارت القيد بسطوره. */
+  journal_entry?: number | null;
 }
 
 export interface SupplierPayment {
@@ -2282,6 +2371,10 @@ export interface CustomerReceipt {
   allocations?: Allocation[];
   /** تنبيه القبض الزائد عن المستحق (سُجّل الزائد دفعة مقدمة) — عند الإنشاء فقط. */
   warning_ar?: string;
+  /** مقدمات العميل المتاحة غير المخصصة وقت الإنشاء (بند ١). */
+  available_advances?: { id: number; number?: string; amount: string; date: string }[];
+  /** تحذيرات الخادم — تُعرض بعد الحفظ وقبل أي قبض تالٍ. */
+  warnings?: string[];
 }
 
 export interface CustomerAdvanceRecognition {
@@ -2316,6 +2409,9 @@ export interface CustomerAdvanceAllocation {
   /** منشئ التخصيص واسمه المعروض (null للتخصيصات القديمة بلا فاعل). */
   created_by?: number | null;
   created_by_name?: string | null;
+  /** قيد التخصيص (مدين 2140 / دائن 1100) — مستقل عن قيد الفاتورة. */
+  journal_entry?: number | null;
+  journal_number?: string | null;
   reversed: boolean;
   notes?: string | null;
   created_at?: string;
@@ -2353,6 +2449,11 @@ export interface CustomerAdvance {
   /** الضريبة المستحقة على الدفعة يوم القبض (محسوبة في الخادم). */
   tax_amount?: string | number;
   recognized_amount: number;
+  /**
+   * المتبقي الصافي غير المستهلك — رقم العرض. `remaining_amount` إجمالي
+   * (أساس مسارات الضريبة) فيبقى فيه جزء الضريبة بعد إطفاء الجدول كاملًا.
+   */
+  net_unconsumed_amount?: string | number;
   /** المخصص على فواتير والمردود للعميل — يُستقطعان من المتبقي. */
   allocated_amount?: string | number;
   refunded_amount?: string | number;
@@ -2449,6 +2550,8 @@ export interface StockAdjustment {
   branch_name?: string;
   kind?: string;
   lines: StockAdjustmentLine[];
+  /** قيد تسوية المخزون عند الترحيل. */
+  journal_entry?: number | null;
 }
 
 export interface PosSession {
@@ -2526,6 +2629,28 @@ export interface BalanceSheetSection {
   lines: BalanceSheetLine[];
 }
 
+/** لقطة بتاريخ: الميزانية والميزان والأعمار والمخزون والنقدية معًا. */
+export interface AsOfSnapshot {
+  as_of: string;
+  branch: number | null;
+  balance_sheet: {
+    assets: string;
+    liabilities: string;
+    equity: string;
+    net_income: string;
+    total_equity: string;
+    difference: string;
+    balanced: boolean;
+  };
+  trial_balance: { account_count: number; debit_total: string; credit_total: string; balanced: boolean };
+  receivables: { total: string; advances: string; net_total: string; overdue: string; buckets: Record<string, string> };
+  payables: { total: string; advances: string; net_total: string; overdue: string; buckets: Record<string, string> };
+  inventory: { row_count: number; value: string };
+  cash: string;
+  read_only: boolean;
+  generated_at: string;
+}
+
 export interface BalanceSheet {
   assets: number;
   liabilities: number;
@@ -2536,6 +2661,10 @@ export interface BalanceSheet {
   difference: number;
   /** بنود الميزانية بمجموعاتها — ورقة الطباعة تعرضها سطرًا لكل حساب. */
   sections?: BalanceSheetSection[];
+  /** إفصاح جاري الفروع (1900): رصيد النطاق، الملغى في التجميع، ونصه. */
+  inter_branch_clearing?: number | string;
+  inter_branch_elimination?: number | string;
+  inter_branch_note_ar?: string | null;
 }
 
 export interface ArAgingBuckets {
@@ -2550,6 +2679,8 @@ export interface ArAgingCustomerRow extends ArAgingBuckets {
   customer_name: string;
   total: number;
   advances?: number;
+  // مقدمات 2140 القائمة (غير المستهلكة) — عمود مستقل لا يخصم من الذمة.
+  advance_2140?: number;
   net_total?: number;
   overdue?: number;
 }
@@ -2558,6 +2689,7 @@ export interface ArAging {
   buckets: ArAgingBuckets;
   total: number;
   advances?: number;
+  advance_2140_total?: number;
   ledger_advance_balance_2140?: number;
   net_total?: number;
   overdue?: number;
@@ -2790,6 +2922,8 @@ export interface PayrollComponent {
   tax_exemption_reference?: string;
   affects_insurance_base?: boolean;
   used_in_bonus_runs?: boolean;
+  is_variable?: boolean;
+  account_type?: string;
   pay_during_unpaid_leave?: boolean;
   is_recurring?: boolean;
   payout_mode?: "payroll" | "separate";
@@ -3555,12 +3689,35 @@ export const hrApi = {
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/approve/`),
     post: (id: number) =>
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/post/`),
-    pay: (id: number, treasury_account: number) =>
-      apiPost<PayrollCycle>(`/hr/payroll-cycles/${id}/pay/`, { treasury_account }),
+    // صرف جزئي: المبلغ والتاريخ اختياريان — الفاضي = صرف المتبقي بتاريخ الدورة.
+    pay: (id: number, treasury_account: number, amount?: number | null, payment_date?: string | null) =>
+      apiPost<PayrollCycle>(`/hr/payroll-cycles/${id}/pay/`, {
+        treasury_account,
+        amount: amount ?? null,
+        payment_date: payment_date || null,
+      }),
+    paymentStatus: (id: number) =>
+      apiGet<{
+        cycle: number;
+        status: string;
+        due: string;
+        paid: string;
+        remaining: string;
+        payments: {
+          id: number;
+          amount: string;
+          payment_date: string;
+          treasury_account: number;
+          reversed: boolean;
+        }[];
+      }>(`/hr/payroll-cycles/${id}/payment-status/`),
     reversePayment: (id: number) =>
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/reverse_payment/`),
     reversePosting: (id: number) =>
       apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/reverse_posting/`),
+    // إرجاع لمسودة: مسموح بلا صرف (حتى لو مرحّلة)، ومرفوض بعد الصرف.
+    revertToDraft: (id: number) =>
+      apiPostNoBody<PayrollCycle>(`/hr/payroll-cycles/${id}/revert-to-draft/`),
     payslips: (id: number, employee?: number) =>
       apiGet<PayslipsPayload>(
         `/hr/payroll-cycles/${id}/payslips/${employee ? `?employee=${employee}` : ""}`,
@@ -3757,6 +3914,9 @@ export interface SubcontractorRetentionRelease {
   retention_held?: string | number;
   notes?: string;
   created_at?: string;
+  /** قيد إفراج المحتجز. */
+  journal_entry?: number | null;
+  journal_number?: string | null;
 }
 
 export interface SubcontractorPayment {
@@ -3774,6 +3934,9 @@ export interface SubcontractorPayment {
   certified_amount?: number;
   notes?: string;
   status?: string;
+  /** قيد الدفعة (بمصدره فى اليومية) — يُفتح من كارت القيد. */
+  journal_entry?: number | null;
+  journal_number?: string | null;
 }
 
 export interface BillingLine {
@@ -3810,6 +3973,8 @@ export interface ProgressBilling {
   tax_total?: number;
   applied_adjustments?: ContractingAdjustment[];
   status?: string;
+  /** قيد استحقاق المستخلص عند الاعتماد. */
+  journal_entry?: number | null;
   lines?: BillingLine[];
   collected?: number | string;
   outstanding?: number | string;
@@ -3871,6 +4036,8 @@ export interface MaterialIssue {
   number?: string;
   notes?: string;
   status?: string;
+  journal_entry?: number | null;
+  journal_number?: string | null;
 }
 
 export interface MaterialLoss {
@@ -3891,6 +4058,7 @@ export interface MaterialLoss {
   notes?: string;
   status?: string;
   journal_entry?: number | null;
+  journal_number?: string | null;
 }
 
 export interface ProjectResourceCost {
@@ -3930,6 +4098,7 @@ export interface MaterialIssueReturn {
   total_cost?: number;
   return_date: string;
   journal_entry?: number | null;
+  journal_number?: string | null;
   number?: string;
   notes?: string;
   status?: string;
@@ -4425,6 +4594,8 @@ export const assetsApi = {
       body: {
         supplier: number;
         amount: number;
+        // نسبة الضريبة المئوية: المبلغ أعلاه إجمالي الفاتورة شاملها.
+        tax_rate?: number | null;
         invoice_date?: string;
         invoice_number?: string;
       },
@@ -4608,6 +4779,9 @@ export interface Prescription {
   status: string;
   notes?: string;
   lines?: PrescriptionLine[];
+  /** قيد صرف الروشتة (prescription_dispense). */
+  journal_entry?: number | null;
+  journal_number?: string | null;
 }
 
 export interface LabOrder {
@@ -4684,6 +4858,8 @@ export interface InsuranceClaim {
   submitted_date?: string | null;
   decision_date?: string | null;
   decision_notes?: string;
+  /** قيد المطالبة (إثبات الاستحقاق أو رفضه). */
+  journal_entry?: number | null;
 }
 
 export const medicalApi = {
@@ -4809,6 +4985,9 @@ export const medicalApi = {
     sell: (body: unknown) => apiPost<PatientPackage>("/medical/patient-packages/", body),
     reverse: (id: number, reason: string) =>
       apiPost<PatientPackage>(`/medical/patient-packages/${id}/reverse/`, { reason }),
+    /** تسوية كل الباقات المنتهية بمتبقٍّ حسب سياسة الشركة (idempotent). */
+    settleExpired: (body: { as_of?: string } = {}) =>
+      apiPost<{ settled: number; ids: number[] }>("/medical/patient-packages/settle-expired-packages/", body),
   },
   patientAdvances: {
     list: (company: number, opts?: { patient?: number; status?: string }) =>
@@ -4880,6 +5059,11 @@ export interface PatientPackage {
   status: string;
   notes?: string;
   consumptions: PatientPackageConsumption[];
+  journal_entry?: number | null;
+  journal_number?: string | null;
+  /** قيد انتهاء/تسوية الباقة (patient_package_expiry). */
+  expiry_journal_entry?: number | null;
+  expiry_journal_number?: string | null;
 }
 
 export interface PatientAdvanceAllocation {
@@ -4892,6 +5076,11 @@ export interface PatientAdvanceAllocation {
   origin: string;
   reversed: boolean;
   notes?: string;
+  journal_entry?: number | null;
+  journal_number?: string | null;
+  /** قيد فرق العملة المحقق (patient_advance_allocation_fx). */
+  fx_journal_entry?: number | null;
+  fx_journal_number?: string | null;
 }
 
 export interface PatientAdvance {
@@ -5012,6 +5201,8 @@ export interface Accrual {
   due_date: string;
   record_date: string;
   status: string;
+  /** قيد إثبات الاستحقاق — يفتح كارت القيد بسطوره. */
+  record_journal?: number | null;
   paid_amount: number;
   remaining_balance: number;
   payments: AccrualPayment[];
@@ -5024,6 +5215,8 @@ export interface Amortization {
   month: number;
   amount: number;
   period_date: string;
+  /** قيد إطفاء الشهر — يفتح كارت القيد بسطوره. */
+  journal_entry?: number | null;
   status: string;
 }
 
@@ -5096,6 +5289,9 @@ export const custodyApi = {
       apiGet<CustodySettlement[]>(`/custody/settlements/${qs({ company })}`),
     reverse: (id: number) =>
       apiPostNoBody<CustodySettlement>(`/custody/settlements/${id}/reverse/`),
+    /** سداد مستحق الموظف من زيادة مصروفات العهدة (M-041). */
+    payPayable: (id: number, body: unknown) =>
+      apiPost<CustodySettlement>(`/custody/settlements/${id}/pay-payable/`, body),
   },
 };
 
@@ -5556,6 +5752,8 @@ export interface DeliveryNote {
   notes?: string;
   lines: DeliveryNoteLine[];
   created_at?: string;
+  /** قيد إذن التسليم (إثبات البيع/تكلفة البضاعة). */
+  journal_entry?: number | null;
 }
 
 export interface StockCountLine {
@@ -5574,12 +5772,17 @@ export interface StockCountSession {
   id: number;
   branch?: number;
   branch_name?: string;
+  /** المخزن المختار للجلسة (بند ٢٣) — فارغ = جرد الفرع كله. */
+  warehouse?: number | null;
+  warehouse_name?: string;
   number?: string;
   count_date: string;
   status?: string;
   adjustment?: number | null;
   adjustment_number?: string | null;
   adjustment_status?: string | null;
+  /** قيد تسوية الجرد الناتجة عن الجلسة (من التعديل المرتبط). */
+  adjustment_journal_entry?: number | null;
   notes?: string;
   lines?: StockCountLine[];
   created_at?: string;

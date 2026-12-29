@@ -32,6 +32,7 @@ import { useAuth } from "../../auth";
 import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { ListFilters } from "../../components/ListFilters";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import {
   Card,
   CreateLink,
@@ -72,6 +73,9 @@ interface TradeShipment {
   status: string;
   status_display: string;
   notes: string;
+  /** قيد استلام الشحنة وقيد تسليم التصدير — يفتحان كارت القيد. */
+  journal_entry?: number | null;
+  delivery_journal_entry?: number | null;
   goods_value: string;
   costs_total: string;
   customs_duty: string;
@@ -260,6 +264,8 @@ export function TradeShipmentsPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [search, setSearch] = useState("");
+  // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [status, setStatus] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -301,7 +307,28 @@ export function TradeShipmentsPage() {
       numeric: true,
       render: (row) => fmtMoney(row.landed_total),
     },
-    { key: "status", header: "الحالة", render: (row) => shipmentBadge(row.status) },
+    {
+      key: "status",
+      header: "الحالة",
+      render: (row) => (
+        <>
+          {shipmentBadge(row.status)}
+          {row.journal_entry ? (
+            <div>
+              <JournalInlineLink onClick={() => setJournalFor(row.journal_entry ?? null)} />
+            </div>
+          ) : null}
+          {row.delivery_journal_entry ? (
+            <div>
+              <JournalInlineLink
+                number="التسليم"
+                onClick={() => setJournalFor(row.delivery_journal_entry ?? null)}
+              />
+            </div>
+          ) : null}
+        </>
+      ),
+    },
     {
       key: "actions",
       header: "إجراءات",
@@ -352,6 +379,9 @@ export function TradeShipmentsPage() {
           />
         )}
       </Card>
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد الشحنة" onClose={() => setJournalFor(null)} />
+      )}
     </div>
   );
 }

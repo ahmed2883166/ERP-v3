@@ -34,6 +34,9 @@ from .services import assert_rfq_in_branch, purchase_invoice_payment_for
 from retail.uom import resolve_line_unit
 from core.clock import today as clock_today
 
+# القرش: نفس وحدة تقريب القيد (retail.costing.CENT) — قيمة الإذن لازم تطابقه.
+CENT = Decimal("0.01")
+
 
 def _purchase_price_from_list(company, supplier, price_list, product, on_date, quantity=None):
     """سعر بند أمر شراء من قائمة أسعار الشراء (صريحة → قائمة
@@ -268,7 +271,10 @@ class PurchaseInvoiceLineSerializer(CompanyScopedRelatedFieldsMixin, serializers
     # وحدة الإدخال ومعاملها (يُحسب في الخادم ويُحفظ لقطةً على السطر).
     unit_name = serializers.CharField(source="unit.name", read_only=True)
     quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.0001"))
-    unit_cost = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"))
+    # التكلفة اختيارية كأمر الشراء تمامًا: تُحلّ من قائمة أسعار الشراء
+    # (الصريحة → قائمة المورّد → الافتراضية) ثم سعر شراء المنتج. إلزامها
+    # هنا كان يرفض 400 «unit_cost مطلوب» لبند سعّره أمر الشراء نفسه.
+    unit_cost = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"), required=False)
 
     class Meta:
         model = PurchaseInvoiceLine
@@ -398,11 +404,17 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
     supplier_name = serializers.CharField(source="supplier.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
+    # مرجع مستند العكس — من annotation في القائمة (Subquery واحد للصفحة).
+    reversal_entry_number = serializers.SerializerMethodField()
+    reversal_entry_date = serializers.SerializerMethodField()
     # حالة السداد — محسوبة للعرض فقط (تخصيص مدفوعات المورّد FIFO)؛
     # انظر purchasing/services.py::purchase_invoice_payment_map.
     goods_receipt_number = serializers.CharField(source="goods_receipt.number", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
     payment_status = serializers.SerializerMethodField()
+    # شيك صادر مربوط بالفاتورة ولم يُحصَّل — للعرض فقط، من نفس خريطة السداد.
+    pending_cheque_amount = serializers.SerializerMethodField()
+    pending_cheques = serializers.SerializerMethodField()
     paid_amount = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
     excess_amount = serializers.SerializerMethodField()
@@ -453,12 +465,16 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "wht_amount_fc",
             "journal_entry",
             "journal_number",
+            "reversal_entry_number",
+            "reversal_entry_date",
             "asset",
             "notes",
             "lines",
             "created_at",
             "price_list",
             "payment_status",
+            "pending_cheque_amount",
+            "pending_cheques",
             "paid_amount",
             "remaining_amount",
             "excess_amount",
@@ -478,6 +494,8 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "asset",
             "created_at",
             "payment_status",
+            "pending_cheque_amount",
+            "pending_cheques",
             "paid_amount",
             "remaining_amount",
             "excess_amount",
@@ -486,8 +504,21 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
     def _payment(self, obj):
         return purchase_invoice_payment_for(self.context, obj)
 
+    def get_reversal_entry_number(self, obj):
+        return getattr(obj, "reversal_entry_number", None) or None
+
+    def get_reversal_entry_date(self, obj):
+        value = getattr(obj, "reversal_entry_date", None)
+        return value.isoformat() if value else None
+
     def get_payment_status(self, obj):
         return self._payment(obj)["payment_status"]
+
+    def get_pending_cheque_amount(self, obj):
+        return str(self._payment(obj).get("pending_cheque_amount", "0"))
+
+    def get_pending_cheques(self, obj):
+        return self._payment(obj).get("pending_cheques", [])
 
     def get_paid_amount(self, obj):
         return str(self._payment(obj)["paid_amount"])
@@ -652,6 +683,19 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
         else:
             validated_data["exchange_rate"] = Decimal("1")
         invoice = PurchaseInvoice.objects.create(**validated_data)
+        # بند بلا تكلفة: السعر من قائمة أسعار الشراء كأمر الشراء — بنفس
+        # الترتيب (قائمة الفاتورة → قائمة المورّد → الافتراضية → سعر
+        # المنتج) وبنفس شريحة الكمية.
+        for d in lines_data:
+            if d.get("unit_cost") is None:
+                d["unit_cost"] = _purchase_price_from_list(
+                    invoice.company,
+                    invoice.supplier,
+                    invoice.price_list,
+                    d["product"],
+                    invoice.invoice_date,
+                    quantity=d.get("quantity"),
+                )
         lines = [PurchaseInvoiceLine(invoice=invoice, **d) for d in lines_data]
         for line in lines:
             line.save()
@@ -708,6 +752,16 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             setattr(instance, attr, value)
         if lines_data is not None:
             instance.lines.all().delete()
+            for d in lines_data:
+                if d.get("unit_cost") is None:
+                    d["unit_cost"] = _purchase_price_from_list(
+                        instance.company,
+                        instance.supplier,
+                        instance.price_list,
+                        d["product"],
+                        instance.invoice_date,
+                        quantity=d.get("quantity"),
+                    )
             lines = [PurchaseInvoiceLine(invoice=instance, **d) for d in lines_data]
             for line in lines:
                 line.save()
@@ -1249,6 +1303,10 @@ class GoodsReceiptNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFields
     purchase_order_number = serializers.CharField(source="purchase_order.number", read_only=True)
     warehouse_name = serializers.SerializerMethodField()
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True)
+    # قيمة الإذن تُحسب على الخادم مرة واحدة: مجموع (الكمية المستلمة × تكلفة
+    # الوحدة) مقرّبًا على القرش. كان المتصفح هو اللى يجمعها، فأى فرق بين
+    # تقريب السطر وتقريب الخادم يخلّى العمود يخالف القيد.
+    value = serializers.SerializerMethodField()
 
     class Meta:
         model = GoodsReceiptNote
@@ -1270,15 +1328,29 @@ class GoodsReceiptNoteSerializer(DocumentNumberMixin, CompanyScopedRelatedFields
             "status",
             "journal_entry",
             "journal_number",
+            "value",
             "notes",
             "lines",
             "created_at",
         ]
-        read_only_fields = ["company", "number", "status", "journal_entry", "created_at"]
+        read_only_fields = ["company", "number", "status", "journal_entry", "value", "created_at"]
         extra_kwargs = {"branch": {"required": False}}
 
     def get_warehouse_name(self, obj):
         return obj.warehouse.name if obj.warehouse_id else ""
+
+    def get_value(self, obj):
+        """قيمة الإذن = مجموع قيم السطور، وكل سطر مقرَّب على القرش وحده.
+
+        نفس حساب القيد: `receive_stock` يقرّب (الكمية الأساسية × التكلفة
+        الأساسية) لكل سطر ثم يجمع، فبندان ٠٫٢٠١ × ٥٫٠٠ يعطيان ١٫٠١ + ١٫٠١
+        = ٢٫٠٢. الجمع قبل التقريب كان يعطي ٢٫٠١ ويخالف القيد بقرش.
+        """
+        total = Decimal("0")
+        for line in obj.lines.all():
+            line_value = line.base_quantity() * line.base_unit_cost()
+            total += line_value.quantize(CENT, rounding=ROUND_HALF_UP)
+        return str(total)
 
     def validate(self, attrs):
         order = attrs.get("purchase_order", getattr(self.instance, "purchase_order", None))

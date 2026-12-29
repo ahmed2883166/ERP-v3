@@ -18,12 +18,19 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--path", default="", help="مسار ملف المفتاح (افتراضي: backups/backup_encryption.key).")
         parser.add_argument("--env-file", default="", help="مسار .env لتسجيل مسار المفتاح فيه.")
+        parser.add_argument(
+            "--force-new",
+            action="store_true",
+            help="اقبل توليد مفتاح جديد رغم أن الملف المضبوط مفقود (النسخ القديمة لن تُستعاد).",
+        )
 
     def handle(self, *args, **options):
         path = options["path"] or None
         env_file = options["env_file"] or None
         try:
-            _text, created = crypto.ensure_backup_key(path=path, env_path=env_file)
+            _text, created = crypto.ensure_backup_key(
+                path=path, env_path=env_file, force_new=bool(options["force_new"])
+            )
         except crypto.BackupCryptoError as exc:
             self.stderr.write(f"تعذّر تجهيز المفتاح: {exc}")
             raise SystemExit(1) from exc

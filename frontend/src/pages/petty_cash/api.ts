@@ -16,6 +16,7 @@ export interface PettyCashExpense {
   amount: string;
   receipt_ref: string;
   journal?: number | null;
+  journal_number?: string | null;
   status: string;
   created_at: string;
 }
@@ -44,6 +45,7 @@ export interface PettyCashCount {
   difference: string;
   notes: string;
   adjustment_journal?: number | null;
+  adjustment_journal_number?: string | null;
   created_at: string;
 }
 
@@ -60,6 +62,8 @@ export interface PettyCashHandover {
   expected_amount: string;
   difference: string;
   notes: string;
+  adjustment_journal?: number | null;
+  adjustment_journal_number?: string | null;
   created_at: string;
 }
 

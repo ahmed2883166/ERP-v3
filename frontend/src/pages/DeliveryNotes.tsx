@@ -22,6 +22,7 @@ import { fmtDateDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 
 interface NoteLineDraft {
   order_line: string;
@@ -46,6 +47,8 @@ export default function DeliveryNotesPage() {
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
+  // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [orderId, setOrderId] = useState("");
   const [branch, setBranch] = useDefaultBranch();
@@ -344,7 +347,20 @@ export default function DeliveryNotesPage() {
                     (n.lines ?? []).map((l) => ({ product_name: l.product_name, quantity: l.quantity })),
                   ),
               },
-              { key: "status", header: "الحالة", render: (n) => statusAr(n.status) },
+              {
+                key: "status",
+                header: "الحالة",
+                render: (n) => (
+                  <>
+                    {statusAr(n.status)}
+                    {n.journal_entry ? (
+                      <div>
+                        <JournalInlineLink onClick={() => setJournalFor(Number(n.journal_entry))} />
+                      </div>
+                    ) : null}
+                  </>
+                ),
+              },
               {
                 key: "actions",
                 header: "إجراءات",
@@ -382,6 +398,9 @@ export default function DeliveryNotesPage() {
         ملاحظة: استلام البضاعة على جانب الشراء يتم بفاتورة الشراء نفسها (هي سند الاستلام) — لا سند استلام منفصل.
       </p>
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد إذن التسليم" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

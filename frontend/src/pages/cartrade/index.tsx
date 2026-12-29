@@ -25,6 +25,7 @@ import {
   DataTable,
 } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { isoToDMYInput } from "../../dates";
 import { useBusyGuard } from "../../hooks/useBusyGuard";
 import { labelOfStatus } from "../../labels";
@@ -320,6 +321,8 @@ export function CartradeVehiclesPage() {
     [companyId],
   );
   const [error, setError] = useState<string | null>(null);
+  // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
   const [reserving, setReserving] = useState(false);
@@ -613,9 +616,16 @@ export function CartradeVehiclesPage() {
                 key: "c3",
                 header: "الحالة",
                 render: (v) => (
-                  <StatusBadge tone={VEHICLE_TONE[v.status] ?? "grey"}>
-                    {labelOfStatus(VEHICLE_STATUS, v.status)}
-                  </StatusBadge>
+                  <>
+                    <StatusBadge tone={VEHICLE_TONE[v.status] ?? "grey"}>
+                      {labelOfStatus(VEHICLE_STATUS, v.status)}
+                    </StatusBadge>
+                    {v.journal_entry ? (
+                      <div>
+                        <JournalInlineLink onClick={() => setJournalFor(Number(v.journal_entry))} />
+                      </div>
+                    ) : null}
+                  </>
                 ),
               },
               { key: "c4", header: "التكلفة", numeric: true, render: (v) => fmtMoney(v.total_cost) },
@@ -839,6 +849,9 @@ export function CartradeVehiclesPage() {
           </div>
         </>
       ) : null}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد حركة العربية" onClose={() => setJournalFor(null)} />
+      )}
     </>
   );
 }

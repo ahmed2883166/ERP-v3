@@ -16,9 +16,10 @@
 import datetime
 from decimal import Decimal
 
+from django.db.models import Sum
 from django.test import TestCase
 
-from accounting.models import JournalEntry
+from accounting.models import JournalEntry, JournalLine
 from accounting.services import get_account
 from assets.models import Asset, AssetCategory, AssetDepreciation
 from assets.services import (
@@ -108,16 +109,61 @@ class ReversalWithClosedLaterInstallmentsTests(TestCase):
         self.assertEqual(asset.base_cost, Decimal("120000.00"))
         self.assertEqual(gl_balance(self.company, asset.asset_account.code), Decimal("120000.00"))
 
-    def test_correction_of_a_closed_installment_lands_in_the_first_open_day(self):
+    def _gl_accumulated(self, cutoff):
+        totals = JournalLine.objects.filter(
+            account=self.asset.accumulated_depreciation_account,
+            entry__company=self.company,
+            entry__entry_date__lte=cutoff,
+        ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        return (totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0"))
+
+    def _schedule_total(self, cutoff):
+        return AssetDepreciation.objects.filter(asset=self.asset, period_date__lte=cutoff).aggregate(
+            total=Sum("amount")
+        )["total"] or Decimal("0")
+
+    def test_a_closed_installment_is_never_touched_and_the_difference_moves_forward(self):
+        """الفترة المقفلة ما تتلمسش، وفرق التصحيح يتحمّله المستقبل.
+
+        السياسة: قسط الشهر المقفول يبقى بتاريخه ومبلغه كما رُحّل — لا يُعاد
+        كتابته ولا يُرحَّل له قيد تصحيح في أول يوم مفتوح. الفرق يُحمَّل على
+        الأقساط المفتوحة اللاحقة بإعادة تسعيرها من القيمة الدفترية الفعلية
+        المُرحّلة (تعديل تقدير مستقبلي)، لا بقيد تصحيح رجعي.
+
+        كان قبل الإصلاح: صف أبريل يُعاد كتابته (2,586.21 ← 2,000.00) ويُرحَّل
+        قيد تصحيح في 2026-05-01 لترقيع الفرق، فيبقى مجموع الجدول 8,000 مقابل
+        رصيد الأستاذ 8,586.21 في 2026-04-30 — جدول إهلاك لا يطابق الأستاذ في
+        نهاية شهر مقفول، والفرق يُطارد الأستاذ إلى الأبد.
+        """
         self._close(4)
+        entries_before = set(JournalEntry.objects.filter(company=self.company).values_list("pk", flat=True))
         reverse_asset_adjustment(self.adjustment, user=self.user, reason="إعادة تقييم خاطئة", event_date=REVERSAL_DATE)
-        # قسط أبريل يبقى بتاريخه، وقيد تصحيحه وحده ينتقل لأول يوم مفتوح.
-        self.assertTrue(
-            AssetDepreciation.objects.filter(asset=self.asset, period_date=datetime.date(2026, 4, 30)).exists()
-        )
+
+        # (١) قسط الشهر المقفول: نفس التاريخ ونفس المبلغ، لا يُعاد كتابته.
+        april = AssetDepreciation.objects.filter(asset=self.asset, period_date=datetime.date(2026, 4, 30)).first()
+        self.assertIsNotNone(april)
+        self.assertEqual(april.amount, Decimal("2586.21"))
+
+        # (٢) لا قيد تصحيح في أول يوم مفتوح — ولا أي قيد لقسط مقفول.
         dates = sorted(entry.entry_date for entry in self._corrections())
-        self.assertIn(datetime.date(2026, 5, 1), dates)
-        self.assertNotIn(datetime.date(2026, 4, 30), dates)
+        self.assertNotIn(datetime.date(2026, 5, 1), dates)
+        self.assertFalse(self._corrections().filter(entry_date=datetime.date(2026, 5, 1)).exists())
+
+        # (٤) ولا قيد جديد بتاريخ داخل الفترة المقفلة نفسها بسبب العكس.
+        new_entries = JournalEntry.objects.filter(company=self.company).exclude(pk__in=entries_before)
+        self.assertFalse(
+            new_entries.filter(
+                entry_date__gte=datetime.date(2026, 4, 1), entry_date__lte=datetime.date(2026, 4, 30)
+            ).exists()
+        )
+
+        # (٥) الفرق اتحمّل على الأقساط المفتوحة اللاحقة: 2,000 − 10.47.
+        may = AssetDepreciation.objects.get(asset=self.asset, period_date=datetime.date(2026, 5, 31))
+        self.assertEqual(may.amount, Decimal("1989.53"))
+
+        # (٣) الثابت: مجموع الجدول = رصيد الأستاذ في كل تاريخ، والمقفول منها بالذات.
+        for cutoff in (datetime.date(2026, 4, 30), datetime.date(2026, 5, 31)):
+            self.assertEqual(self._schedule_total(cutoff), self._gl_accumulated(cutoff), cutoff)
 
     def test_corrections_keep_their_installment_date_when_the_month_is_open(self):
         reverse_asset_adjustment(self.adjustment, user=self.user, reason="إعادة تقييم خاطئة", event_date=REVERSAL_DATE)

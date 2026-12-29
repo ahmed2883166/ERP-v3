@@ -137,9 +137,21 @@ export default function JournalsPage() {
   const [search, setSearch] = useState(() => searchParam());
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
+  // «إخفاء المعكوس» افتراضيًا (طلب أحمد ٢٨/١٢): القوايم تبقى نضيفة،
+  // والمستخدم يظهر المعكوس لما يحتاجه بدل ما يلاقيه مخلوطًا بالشغّال.
+  const [hideReversed, setHideReversed] = useState(true);
+  const isReversedRow = (value?: string | null) => String(value ?? "").toUpperCase() === "REVERSED";
   // فلتر المصدر المتعدد: كل نوع مصدر بتسميته وعدده من الخادم، واختيار
   // أكثر من نوع في الطلب نفسه (‏?source_type=a,b).
-  const [sourceTypes, setSourceTypes] = useState<string[]>([]);
+  // فلتر جاهز من رابط: ?source_type=payroll&source_id=12 — يفتح قيود دورة
+  // مرتبات بعينها من زر «قيود اليومية» في شاشة المرتبات (بعد الترحيل).
+  const initialParams = new URLSearchParams(window.location.search);
+  const [sourceTypes, setSourceTypes] = useState<string[]>(() => {
+    const raw = initialParams.get("source_type") ?? "";
+    return raw ? raw.split(",").filter(Boolean) : [];
+  });
+  // مستند واحد بعينه (source_id): قيود الدورة المفتوحة من الرابط فقط.
+  const [sourceId, setSourceId] = useState<string>(() => initialParams.get("source_id") ?? "");
   const [sourceOpen, setSourceOpen] = useState(false);
   const sourceTypesKey = sourceTypes.join(",");
   const [dateFrom, setDateFrom] = useState("");
@@ -150,13 +162,14 @@ export default function JournalsPage() {
     if (debouncedSearch) q.set("search", debouncedSearch);
     if (status) q.set("status", status);
     if (sourceTypes.length) q.set("source_type", sourceTypes.map(sourceFilterValue).join(","));
+    if (sourceId) q.set("source_id", sourceId);
     if (dateFrom) q.set("date_from", dateFrom);
     if (dateTo) q.set("date_to", dateTo);
     return `/accounting/journals/?${q.toString()}`;
   };
   const journals = useLoad<Journal[]>(
     () => apiGet<Journal[]>(listUrl()),
-    [companyId, debouncedSearch, status, sourceTypesKey, dateFrom, dateTo],
+    [companyId, debouncedSearch, status, sourceTypesKey, sourceId, dateFrom, dateTo],
   );
   // بحث محلي داخل الجدول: يفلتر الصفوف المحمّلة وحدها، فلا يمس طلب
   // الخادم ولا الإجماليات التي يجلبها.
@@ -198,7 +211,9 @@ export default function JournalsPage() {
   );
 
   // الصفوف المعروضة بعد البحث المحلي — نفس ترتيب القادم من الخادم.
-  const visibleRows = filterRows(journals.data ?? [], rowSearch, journalRowText);
+  const visibleRows = filterRows(journals.data ?? [], rowSearch, journalRowText).filter(
+    (row) => !(hideReversed && isReversedRow(row.status)),
+  );
 
   const totalDebit = lines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
   const totalCredit = lines.reduce((s, l) => s + (Number(l.credit) || 0), 0);
@@ -260,6 +275,8 @@ export default function JournalsPage() {
     }
   };
 
+  // حذف المسودة مسموح (ما دخلتش الدفاتر)، والقيد المرحّل ممنوع حذفه —
+  // تصحيحه بقيد عكسي (قاعدة أحمد ٢٧ ديسمبر ٢٠٢٦).
   const deleteDraft = async (j: Journal) => {
     const label = j.number ?? `#${j.id}`;
     if (!window.confirm(`حذف مسودة القيد ${label} نهائيًا؟ لا يمكن التراجع.`)) return;
@@ -519,6 +536,11 @@ export default function JournalsPage() {
                       مسح الاختيار
                     </Button>
                   )}
+                  {sourceId && (
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSourceId("")}>
+                      مستند محدد (رقم {sourceId}) — إظهار كل القيود
+                    </Button>
+                  )}
                 </div>
                 {sourceOpen && (
                   <div
@@ -580,6 +602,8 @@ export default function JournalsPage() {
               statusOptions={STATUS_OPTIONS}
               status={status}
               onStatusChange={setStatus}
+              hideReversed={hideReversed}
+              onHideReversedChange={setHideReversed}
               showDates
               dateFrom={dateFrom}
               dateTo={dateTo}

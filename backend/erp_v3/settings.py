@@ -343,6 +343,12 @@ else:
 
     FIELD_ENCRYPTION_KEY, FIELD_ENCRYPTION_KEY_SOURCE = resolve_field_encryption_key(_FIELD_KEY_ENV)
 
+# مفاتيح سابقة للفك فقط أثناء تدوير المفتاح (بفاصلة بينها). core/fields.py
+# كان بيقراها بـgetattr(settings, ...) وsettings ما كانتش تعرّفها أصلًا —
+# فضبطها في .env ما كانش بيعمل حاجة، والسطر الجاهز اللي بيطلعه تعارض
+# المفتاحين كان بلا فايدة.
+FIELD_ENCRYPTION_KEY_PREVIOUS = os.environ.get("FIELD_ENCRYPTION_KEY_PREVIOUS", "")
+
 assert_field_encryption_key(FIELD_ENCRYPTION_KEY, debug=DEBUG, testing=_TESTING)
 
 # تشفير النسخ الاحتياطية (backup/crypto.py): مفتاح مستقل عن مفتاح قاعدة

@@ -12,12 +12,15 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
 import { fmtDateDMY } from "../../dates";
 import { today, useContractingLookups, useRowFilter } from "./shared";
 import { DateInput } from "../../components/DateInput";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
 
 /** صرف محجوز ضمان مقاول الباطن — كان بلا شاشة فيبقى المحجوز عالقًا في 2300. */
 export default function RetentionReleasesPage() {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
+
   const { hasPerm } = usePermissions();
   const canPost = hasPerm("contracting:post");
   const { companyId, subContracts, treasury } = useContractingLookups();
@@ -192,7 +195,19 @@ export default function RetentionReleasesPage() {
                   header: "الرقم",
                   // «ملاحظات» خرجت من الأعمدة الظاهرة (كانت تخرج الجدول ٤٨px
                   // عن الحاوية على 1024) وبقت سطرًا ثانويًا تحت الرقم.
-                  render: (row) => row.number || "—",
+                  render: (row) => (
+                    <>
+                      {row.number || "—"}
+                      {row.journal_entry ? (
+                        <div>
+                          <JournalInlineLink
+                            number={row.journal_number}
+                            onClick={() => setJournalFor(Number(row.journal_entry))}
+                          />
+                        </div>
+                      ) : null}
+                    </>
+                  ),
                   secondary: (row) => (row.notes ? String(row.notes) : undefined),
                 },
                 { key: "c2", header: "العقد", render: (row) => row.contract_number ?? row.contract },
@@ -216,7 +231,10 @@ export default function RetentionReleasesPage() {
   tableClassName="table--mobile-cards"
 />
           )}
-        </Card>
+          {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد إفراج محتجز" onClose={() => setJournalFor(null)} />
+      )}
+    </Card>
       )}
     </div>
   );

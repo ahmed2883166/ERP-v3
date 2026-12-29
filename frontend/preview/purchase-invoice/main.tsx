@@ -14,9 +14,11 @@ import "../../src/tables.css";
 import "../../src/shape.css";
 import "../../src/statements.css";
 import { installTableCards } from "../../src/table-cards.ts";
+import { applyTheme } from "../../src/theme";
 import { AuthProvider } from "../../src/auth";
 import { PermissionsProvider } from "../../src/permissions";
 import PurchaseInvoicesPage from "../../src/pages/PurchaseInvoices";
+import PurchaseInvoiceDetailPage from "../../src/pages/PurchaseInvoiceDetail";
 
 // ---------------------------------------------------------------- بيانات وهمية
 
@@ -198,6 +200,11 @@ const INVOICE = {
   po_reference: "",
   status: "DRAFT",
   payment_status: "UNPAID",
+  // شيك صادر مربوط بالفاتورة ولم يُحصَّل — وسم «شيك صادر بانتظار التحصيل».
+  pending_cheque_amount: "519.84",
+  pending_cheques: [
+    { id: 31, number: "CH-9001", amount: "519.84", due_date: "2027-01-10", status: "PENDING" },
+  ],
   subtotal: "456.00",
   discount_total: "0.00",
   tax_total: "0.00",
@@ -224,6 +231,101 @@ const INVOICE = {
   ],
 };
 
+/** فاتورة شراء مرحّلة: وضع العرض وتاب «القيود المحاسبية» يحتاجان مستندًا مرحّلًا. */
+const PURCHASE_INVOICE = {
+  id: 7,
+  number: "PI-00021",
+  invoice_date: "2026-12-24",
+  due_date: "2027-01-23",
+  supplier: 1,
+  supplier_name: "شركة الأسمنت المصرية",
+  branch: 1,
+  branch_name: "الفرع الرئيسي (طنطا)",
+  warehouse: 1,
+  warehouse_name: "المخزن الرئيسي",
+  payment_method: "CREDIT",
+  treasury_account: null,
+  currency: null,
+  exchange_rate: "1.000000",
+  price_list: null,
+  notes: "توريد شهر ديسمبر",
+  status: "POSTED",
+  payment_status: "UNPAID",
+  subtotal: "456.00",
+  tax_total: "63.84",
+  wht_amount: "0.00",
+  total: "519.84",
+  paid_amount: "0.00",
+  remaining_amount: "519.84",
+  journal_number: "JV-00077",
+  // شيك صادر مربوط بالفاتورة ولم يُحصَّل — وسم «شيك صادر بانتظار التحصيل».
+  payment_status: "unpaid",
+  pending_cheque_amount: "519.84",
+  pending_cheques: [
+    { id: 31, number: "CH-9001", amount: "519.84", due_date: "2027-01-10", status: "PENDING" },
+  ],
+  allocations: [],
+  lines: [
+    {
+      id: 1,
+      product: 1,
+      product_name: "صنف تجريبي طويل الاسم لقياس التفاف النص",
+      unit: 1,
+      unit_name: "كرتونة",
+      quantity: "4.000",
+      unit_cost: "114.00",
+      tax_rate: "14.00",
+      line_total: "519.84",
+    },
+  ],
+};
+
+/** القيد الذي أنشأته فاتورة الشراء (نفس شكل /accounting/journals/). */
+const JOURNAL = {
+  id: 502,
+  number: "JV-00077",
+  entry_date: "2026-12-24",
+  status: "POSTED",
+  description: "فاتورة شراء PI-00021 — شركة الأسمنت المصرية",
+  source_type: "purchase_invoice",
+  source_id: "7",
+  source_label: "فاتورة شراء",
+  source_number: "PI-00021",
+  partner_name: "شركة الأسمنت المصرية",
+  total_debit: "519.84",
+  total_credit: "519.84",
+  lines: [
+    {
+      id: 1,
+      account: 1,
+      account_code: "1301",
+      account_name: "المخزون",
+      debit: "456.00",
+      credit: "0.00",
+      description: "فاتورة شراء PI-00021",
+    },
+    {
+      id: 2,
+      account: 2,
+      account_code: "1401",
+      account_name: "ضريبة القيمة المضافة — مشتريات",
+      debit: "63.84",
+      credit: "0.00",
+      description: "ضريبة فاتورة شراء PI-00021",
+    },
+    {
+      id: 3,
+      account: 3,
+      account_code: "2101",
+      account_name: "موردون",
+      debit: "0.00",
+      credit: "519.84",
+      description: "فاتورة شراء PI-00021 — شركة الأسمنت المصرية",
+      partner_name: "شركة الأسمنت المصرية",
+    },
+  ],
+};
+
 function json(body: unknown) {
   return new Response(JSON.stringify(body), {
     status: 200,
@@ -243,6 +345,12 @@ function pick(url: string): unknown {
   if (url.includes("/partners/suppliers/")) return SUPPLIERS;
   if (url.includes("/purchasing/orders/")) return [];
   if (url.includes("/purchasing/goods-receipts/")) return [];
+  if (/\/purchasing\/invoices\/\d+\/history\//.test(url)) return [];
+  // مسودة (id 8): شريط المستند بأزرار تعديل/نسخ/ترحيل/حذف المسودة.
+  if (/\/purchasing\/invoices\/8\//.test(url)) return { ...PURCHASE_INVOICE, id: 8, number: null, status: "DRAFT", journal_number: null };
+  if (/\/accounting\/journals\/\d+\//.test(url)) return JOURNAL;
+  if (url.includes("/accounting/journals/")) return [JOURNAL];
+  if (/\/purchasing\/invoices\/\d+\//.test(url)) return PURCHASE_INVOICE;
   if (url.includes("/purchasing/invoices/")) return [];
   if (url.includes("/partners/payment-terms/")) return PAYMENT_TERMS;
   if (url.includes("/retail/products/")) return PRODUCTS;
@@ -272,6 +380,9 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   return realFetch(input, init);
 };
 
+// لون البرنامج الأخضر (ثيم «زمردي») — نفس لون شاشته، والخط المتحرك
+// في التابات بياخد var(--accent) من الثيم.
+applyTheme("emerald");
 localStorage.setItem("erp_token", "preview-token");
 localStorage.setItem("erp_user", JSON.stringify(USER));
 localStorage.setItem("erp_branch", "1");
@@ -301,6 +412,7 @@ createRoot(document.getElementById("root")!).render(
             <main className="content">
               <Routes>
                 <Route path="/purchasing/invoices/new" element={<PurchaseInvoicesPage />} />
+                <Route path="/purchasing/invoices/:id" element={<PurchaseInvoiceDetailPage />} />
                 <Route path="/purchasing/invoices" element={<PurchaseInvoicesPage />} />
               </Routes>
             </main>

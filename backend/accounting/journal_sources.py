@@ -79,6 +79,7 @@ SOURCE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "eos_settlement",
             "employee_bonus",
             "bonus_run",
+            "component_application",
             "business_trip",
         ),
     ),
@@ -270,6 +271,7 @@ SOURCE_LABELS: dict[str, str] = {
     "eos_settlement": "تسوية نهاية خدمة",
     "employee_bonus": "مكافأة موظف",
     "bonus_run": "دورة مكافآت",
+    "component_application": "كشف بند منفصل (استحقاق/سداد)",
     "business_trip": "مأمورية عمل",
     # الخزينة
     "treasury_transaction": "حركة خزينة",

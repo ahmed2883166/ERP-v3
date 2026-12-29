@@ -4,6 +4,7 @@ import { Card, ErrorBox, Loading, Notice, PageHeader, StatusBadge, useLoad } fro
 import { EmptyState } from "../../components/EmptyState";
 import { useAuth } from "../../auth";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
 import { fmtDateTimeDMY } from "../../dates";
 
 /** صف نسخة شركة كما يعيده /api/backup/company-backups/. */
@@ -196,7 +197,7 @@ export default function CompanyBackups() {
                 <th className="num">المرفقات</th>
                 <th>أنشأها</th>
                 <th>الحالة</th>
-                <th>إجراءات</th>
+                <th className="row-actions">إجراءات</th>
               </tr>
             </thead>
             <tbody>
@@ -219,25 +220,35 @@ export default function CompanyBackups() {
                       </span>
                     )}
                   </td>
-                  <td>
-                    <Button variant="secondary" onClick={() => download(row)} disabled={busy || row.status !== "OK"}>
-                      تنزيل
-                    </Button>{" "}
-                    <Button
-                      variant="secondary"
-                      onClick={() => {
-                        setRestoring(row);
-                        setConfirmText("");
-                        setError(null);
-                        setNotice(null);
-                      }}
-                      disabled={busy || row.status !== "OK"}
-                    >
-                      استرجاع
-                    </Button>{" "}
-                    <Button variant="secondary" onClick={() => deleteRow(row)} disabled={busy}>
-                      حذف
-                    </Button>
+                  <td className="row-actions">
+                    {/* الإجراءات الثلاثة في الصف بأزرار جداول صغيرة: تنزيل · استرجاع ·
+                        حذف (آخرها بلون تحذيري) — الحجم الصغير يمنع قص العمود عند 1400px. */}
+                    <RowActions
+                      primary={
+                        <>
+                          <Button variant="outline-primary" size="sm" type="button" onClick={() => download(row)} disabled={busy || row.status !== "OK"}>
+                            تنزيل
+                          </Button>
+                          <Button
+                            variant="outline-secondary"
+                            size="sm"
+                            type="button"
+                            onClick={() => {
+                              setRestoring(row);
+                              setConfirmText("");
+                              setError(null);
+                              setNotice(null);
+                            }}
+                            disabled={busy || row.status !== "OK"}
+                          >
+                            استرجاع
+                          </Button>
+                          <Button variant="outline-danger" size="sm" type="button" onClick={() => deleteRow(row)} disabled={busy}>
+                            حذف
+                          </Button>
+                        </>
+                      }
+                    />
                   </td>
                 </tr>
               ))}

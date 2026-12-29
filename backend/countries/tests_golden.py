@@ -42,5 +42,8 @@ class EgyptGoldenBaselineTests(TestCase):
 
     def test_golden_covers_the_whole_chart(self):
         expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
-        self.assertEqual(len(expected["chart"]), 73)
-        self.assertEqual(len({row["code"] for row in expected["chart"]}), 73)
+        # 77: 4315 «إيرادات باقات منتهية» و1130 «شيكات برسم التحصيل»،
+        # و4235/4240 لتعجيل سداد الأقساط (countries/0007). الصورة تُقارن
+        # بالقالب في الكود، فتزيد بعدد حساباته.
+        self.assertEqual(len(expected["chart"]), 77)
+        self.assertEqual(len({row["code"] for row in expected["chart"]}), 77)

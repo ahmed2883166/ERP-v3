@@ -6,13 +6,20 @@
 القديم بلا فقدان قيمته، وبقاء المسار الصريح شغّالًا.
 """
 
+import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
-from core.encryption_key import _backup_dir_key_path, key_file_path, resolve_field_encryption_key
+from core.encryption_key import (
+    KEY_FILENAME,
+    _adopt_legacy_key_file,
+    _backup_dir_key_path,
+    key_file_path,
+    resolve_field_encryption_key,
+)
 
 LEGACY_KEY = "L" * 44
 NEW_KEY = "N" * 44
@@ -132,3 +139,89 @@ class FieldKeyLocationTests(SimpleTestCase):
                 self.assertLogs("core.encryption_key", level="WARNING"),
             ):
                 resolve_field_encryption_key("")
+
+
+class _Console(io.StringIO):
+    """كونسول حقيقي (tty) — الخرج بيظهر للمشغّل ومش بيتحفظ."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+class _Redirected(io.StringIO):
+    """خرج محوَّل لملف (خدمة/حزمة) — المفتاح ما ينفعش يتحفظ فيه."""
+
+    def isatty(self) -> bool:
+        return False
+
+
+class LegacyKeyConflictMessageTests(SimpleTestCase):
+    """تعارض مفتاحين: المشغّل ياخد السطر الجاهز، والمفتاح ما يتسربش لأي ملف.
+
+    كان التحذير بيقول المسارين بس، والمشغّل واقف مكانه: مش عارف يكتب إيه
+    في FIELD_ENCRYPTION_KEY_PREVIOUS. والسطر الجاهز ما ينفعش يروح لملف لوج
+    ولا تدقيق ولا API — فيه المفتاح نفسه.
+    """
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.base = self.root / "app"
+        self.base.mkdir()
+        self.backups = self.root / "backups"
+        self.backups.mkdir()
+        self.legacy = self.backups / KEY_FILENAME
+        self.legacy.write_text(LEGACY_KEY + "\n", encoding="utf-8")
+        self.key_path = self.base / "keys" / KEY_FILENAME
+        self.key_path.parent.mkdir()
+        self.key_path.write_text(NEW_KEY + "\n", encoding="utf-8")
+
+    def _adopt(self, *, console, previous=""):
+        stream = _Console() if console else _Redirected()
+        with (
+            override_settings(
+                BASE_DIR=self.base,
+                BACKUP_DIR=str(self.backups),
+                FIELD_ENCRYPTION_KEY_FILE="",
+                FIELD_ENCRYPTION_KEY_PREVIOUS=previous,
+            ),
+            patch("sys.stderr", new=stream),
+            self.assertLogs("core.encryption_key", level="WARNING") as logs,
+        ):
+            result = _adopt_legacy_key_file(self.key_path)
+        return result, stream.getvalue(), "\n".join(logs.output)
+
+    def test_conflict_prints_the_ready_line_on_a_console(self):
+        result, stderr, logs = self._adopt(console=True)
+        self.assertEqual(result, self.key_path)
+        self.assertIn(f"FIELD_ENCRYPTION_KEY_PREVIOUS={LEGACY_KEY}", stderr)
+        # المفتاح نفسه ما يتسربش للوج.
+        self.assertNotIn(LEGACY_KEY, logs)
+
+    def test_redirected_output_never_carries_the_key(self):
+        _result, stderr, logs = self._adopt(console=False)
+        self.assertEqual(stderr, "")
+        self.assertNotIn(LEGACY_KEY, logs)
+        # اللوج يقول إزاي المشغّل يشوف السطر بدل ما يسيب ساكت.
+        self.assertIn("كونسول", logs)
+
+    def test_correct_previous_key_turns_the_warning_into_confirmation(self):
+        _result, stderr, logs = self._adopt(console=True, previous=LEGACY_KEY)
+        self.assertEqual(stderr, "")
+        self.assertIn("الإعداد صح", logs)
+        self.assertIn("انقله أو احذفه", logs)
+        self.assertNotIn(LEGACY_KEY, logs)
+        self.assertNotIn("لم يُحذف أي منهما", logs)
+
+    def test_wrong_previous_key_is_reported_clearly(self):
+        _result, stderr, logs = self._adopt(console=True, previous="X" * 44)
+        self.assertIn("لا يطابق مفتاح الملف القديم", logs)
+        self.assertNotIn("الإعداد صح", logs)
+        # السطر الصحيح بيطلع برضه — ده اللي بيصلّح الخطأ.
+        self.assertIn(f"FIELD_ENCRYPTION_KEY_PREVIOUS={LEGACY_KEY}", stderr)
+
+    def test_previous_key_from_a_comma_separated_list_counts_as_set(self):
+        _result, stderr, logs = self._adopt(console=True, previous=f"{'Y' * 44}, {LEGACY_KEY}")
+        self.assertEqual(stderr, "")
+        self.assertIn("الإعداد صح", logs)

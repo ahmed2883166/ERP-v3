@@ -983,6 +983,41 @@ class MedicalPackage(models.Model):
         return f"{self.name} — {self.visits_included} زيارة / {self.price}"
 
 
+class MedicalSettings(models.Model):
+    """سياسة الموديول الطبي على مستوى الشركة.
+
+    سياسة انتهاء الباقة تحدد ما يحدث لمتبقي باقة انتهت صلاحيتها وهي فعّالة:
+    `revenue` (الافتراضي) تعترف بالمتبقي إيرادًا على حساب «إيرادات باقات
+    منتهية» وتصفّر الالتزام 2145، و`none` تتركه التزامًا حتى يقرر المستخدم.
+    الرد النقدي ليس سياسة تلقائية أبدًا: أي مال خارج قرار يدوي صريح.
+    """
+
+    class PackageExpiryPolicy(models.TextChoices):
+        REVENUE = "revenue", "اعتراف إيراد عند الانتهاء (الافتراضي)"
+        NONE = "none", "لا شيء — يبقى التزامًا حتى قرار يدوي"
+
+    company = models.OneToOneField(
+        "core.Company",
+        on_delete=models.CASCADE,
+        related_name="medical_settings",
+        verbose_name="الشركة",
+    )
+    package_expiry_policy = models.CharField(
+        "سياسة انتهاء الباقة",
+        max_length=16,
+        choices=PackageExpiryPolicy.choices,
+        default=PackageExpiryPolicy.REVENUE,
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "إعدادات الموديول الطبي"
+        verbose_name_plural = "إعدادات الموديول الطبي"
+
+    def __str__(self):
+        return f"إعدادات طبية — {self.company_id}"
+
+
 class PatientPackage(NumberedDocumentMixin, models.Model):
     """باقة مشتراة لمريض: إيراد مقدم (2145) يُستهلك زيارة بزيارة.
 
@@ -1076,6 +1111,12 @@ class PatientPackage(NumberedDocumentMixin, models.Model):
 
     @property
     def consumed_value(self) -> Decimal:
+        # القيمة المستهلكة تُقرأ من الكاش حين تكون الاستهلاكات
+        # prefetched، وإلا فكل صف في قائمة الباقات بيعمل استعلام لوحده
+        # (الشاشة على ٢٠٠ باقة كانت هتولّد ٢٠٠ استعلام).
+        cached = getattr(self, "_prefetched_objects_cache", {}).get("consumptions")
+        if cached is not None:
+            return sum((row.amount for row in cached if not row.reversed), Decimal("0"))
         return sum(
             (row.amount for row in self.consumptions.filter(reversed=False)),
             Decimal("0"),

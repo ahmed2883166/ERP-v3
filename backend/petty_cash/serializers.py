@@ -17,6 +17,11 @@ from .models import (
 class PettyCashExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     expense_account_code = serializers.CharField(source="expense_account.code", read_only=True)
     expense_account_name = serializers.CharField(source="expense_account.name_ar", read_only=True)
+    # رقم القيد معرّفه: الشاشة تعرضه وتفتح القيد بسطوره (قاعدة ٢٧ ديسمبر).
+    journal_number = serializers.SerializerMethodField()
+
+    def get_journal_number(self, obj):
+        return obj.journal.number if obj.journal_id else None
 
     class Meta:
         model = PettyCashExpense
@@ -33,10 +38,11 @@ class PettyCashExpenseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mo
             "amount",
             "receipt_ref",
             "journal",
+            "journal_number",
             "status",
             "created_at",
         ]
-        read_only_fields = ["company", "journal", "status", "created_at"]
+        read_only_fields = ["company", "journal", "journal_number", "status", "created_at"]
 
 
 class PettyCashSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -61,6 +67,11 @@ class PettyCashSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers
 
 
 class PettyCashCountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    adjustment_journal_number = serializers.SerializerMethodField()
+
+    def get_adjustment_journal_number(self, obj):
+        return obj.adjustment_journal.number if obj.adjustment_journal_id else None
+
     class Meta:
         model = PettyCashCount
         fields = [
@@ -73,14 +84,26 @@ class PettyCashCountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mode
             "difference",
             "notes",
             "adjustment_journal",
+            "adjustment_journal_number",
             "created_at",
         ]
-        read_only_fields = ["company", "expected_amount", "difference", "adjustment_journal", "created_at"]
+        read_only_fields = [
+            "company",
+            "expected_amount",
+            "difference",
+            "adjustment_journal",
+            "adjustment_journal_number",
+            "created_at",
+        ]
 
 
 class PettyCashCustodianHandoverSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     from_employee_name = serializers.CharField(source="from_employee.full_name_ar", read_only=True)
     to_employee_name = serializers.CharField(source="to_employee.full_name_ar", read_only=True)
+    adjustment_journal_number = serializers.SerializerMethodField()
+
+    def get_adjustment_journal_number(self, obj):
+        return obj.adjustment_journal.number if obj.adjustment_journal_id else None
 
     class Meta:
         model = PettyCashCustodianHandover
@@ -97,10 +120,19 @@ class PettyCashCustodianHandoverSerializer(CompanyScopedRelatedFieldsMixin, seri
             "expected_amount",
             "difference",
             "adjustment_journal",
+            "adjustment_journal_number",
             "notes",
             "created_at",
         ]
-        read_only_fields = ["company", "from_employee", "expected_amount", "difference", "created_at"]
+        read_only_fields = [
+            "company",
+            "from_employee",
+            "expected_amount",
+            "difference",
+            "adjustment_journal",
+            "adjustment_journal_number",
+            "created_at",
+        ]
 
 
 class PettyCashFundCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

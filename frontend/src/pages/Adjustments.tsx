@@ -22,6 +22,7 @@ import {
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { DocStatusBadge } from "./procurement/status";
 
 interface AdjLineDraft {
@@ -40,13 +41,19 @@ export default function AdjustmentsPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
   const canPost = hasPerm("retail:post");
+  // عكس التسوية يحتاج retail:approve على الخادم (retail/views.py permission_map)، لا retail:reverse.
+  const canReverse = hasPerm("retail:approve");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/adjustments/new"));
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
+  // فلتر الحالة (طلب أحمد ٢٨/١٢): التسويات كانت بلا أي فلتر حالة.
+  const [statusFilter, setStatusFilter] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+  // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useDefaultBranch();
   const [adjustmentDate, setAdjustmentDate] = useState(today());
@@ -157,6 +164,9 @@ export default function AdjustmentsPage() {
     }
   };
 
+  const statusOptions = Array.from(
+    new Set((adjustments.data ?? []).map((row) => String(row.status ?? "").toUpperCase()).filter(Boolean)),
+  ).map((value) => ({ value, label: statusAr(value) }));
   return (
     <div>
       <PageHeader
@@ -297,6 +307,17 @@ export default function AdjustmentsPage() {
           <CreateLink className="btn btn-primary" to="/retail/adjustments/new">+ جديد</CreateLink>
         </div>
         <ErrorBox message={actions.error} />
+          <label className="field" style={{ maxWidth: "14rem", marginBottom: "0.6rem" }}>
+            <span>الحالة</span>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">كل الحالات</option>
+              {statusOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
         {adjustments.loading ? (
           <Loading />
         ) : adjustments.error ? (
@@ -305,7 +326,9 @@ export default function AdjustmentsPage() {
           <EmptyState title="لا توجد تسويات بعد." />
         ) : (
           <DataTable<StockAdjustment>
-            rows={adjustments.data ?? []}
+            rows={(adjustments.data ?? []).filter((row) =>
+              statusFilter ? String(row.status ?? "").toUpperCase() === statusFilter.toUpperCase() : true,
+            )}
             rowKey={(a) => a.id}
             columns={[
               { key: "number", header: "الرقم", render: (a) => a.number ?? a.id },
@@ -319,7 +342,16 @@ export default function AdjustmentsPage() {
               {
                 key: "status",
                 header: "الحالة",
-                render: (a) => <DocStatusBadge status={a.status} label={statusAr(a.status)} />,
+                render: (a) => (
+                  <>
+                    <DocStatusBadge status={a.status} label={statusAr(a.status)} />
+                    {a.journal_entry ? (
+                      <div>
+                        <JournalInlineLink onClick={() => setJournalFor(Number(a.journal_entry))} />
+                      </div>
+                    ) : null}
+                  </>
+                ),
               },
               {
                 key: "lines",
@@ -335,16 +367,21 @@ export default function AdjustmentsPage() {
                         )
                         .join("، "),
               },
-              ...(canPost
+              ...(canPost || canReverse
                 ? [
                     {
                       key: "actions",
                       header: "إجراءات",
                       render: (a: StockAdjustment) => (
                         <>
-                          {a.status === "DRAFT" && (
+                          {a.status === "DRAFT" && canPost && (
                             <Button variant="outline-secondary" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "post", a.number)}>
                               ترحيل
+                            </Button>
+                          )}
+                          {a.status === "POSTED" && canReverse && (
+                            <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(a.id)} onClick={() => void actions.act(a.id, "reverse", a.number)}>
+                              عكس
                             </Button>
                           )}
                         </>
@@ -357,6 +394,9 @@ export default function AdjustmentsPage() {
         )}
       </Card>
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد تسوية المخزون" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

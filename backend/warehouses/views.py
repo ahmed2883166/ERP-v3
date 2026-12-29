@@ -18,6 +18,7 @@ from core.permissions import (
 )
 from retail.models import Product
 
+from audit.history import DocumentHistoryMixin
 from audit.services import log_action, log_model_change
 
 from .models import StorageLocation, Warehouse, WarehouseTransfer
@@ -364,7 +365,8 @@ def _warehouse_transfer_changes(old, new) -> list:
     return changes
 
 
-class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class WarehouseTransferViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "warehouse_transfer"
     queryset = (
         WarehouseTransfer.objects.select_related("branch", "from_warehouse", "to_warehouse")
         .prefetch_related("lines__product", "reversals")
@@ -384,6 +386,8 @@ class WarehouseTransferViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.M
         "cancel": EDIT,
         # العكس ينشئ تحويلًا مرحّلًا — نفس صلاحية الترحيل لا التعديل.
         "reverse": ("warehouses", "post"),
+        # سجل التحويل يُقرأ بصلاحية قراءة المستند نفسه.
+        "history": READ,
     }
 
     def get_queryset(self):

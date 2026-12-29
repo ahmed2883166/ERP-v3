@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
@@ -164,6 +164,11 @@ beforeEach(() => {
 });
 
 describe("وضع عرض المستندات", () => {
+  /** هيد المستند: زر أساسي واحد ظاهر والباقي في «…» — نفتحها قبل قراءة إجراءاتها. */
+  const openHeaderMenu = async () => {
+    fireEvent.click(await screen.findByTitle("إجراءات أخرى"));
+  };
+
   it("فاتورة بيع مسودة: بيانات وبنود وإجماليات ورابط تعديل وقيد", async () => {
     route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
 
@@ -175,6 +180,7 @@ describe("وضع عرض المستندات", () => {
     // الإجمالي والمتبقي ظاهران.
     expect(screen.getAllByText("1,140.00").length).toBeGreaterThan(0);
     // المسودة قابلة للتعديل، والمرحّلة لا تُعرض لها أزرار العكس.
+    await openHeaderMenu();
     const edit = screen.getByRole("link", { name: "تعديل" });
     expect(edit).toHaveAttribute("href", "/retail/invoices/7/edit");
     expect(screen.queryByRole("button", { name: "عكس بقيد" })).toBeNull();
@@ -184,18 +190,71 @@ describe("وضع عرض المستندات", () => {
     mockedGet.mockImplementation((path: string) => {
       if (path.includes("/history")) return Promise.resolve([] as never);
       if (path.startsWith("/attachments")) return Promise.resolve([] as never);
+      // كارت القيد المشترك يقرأ قيود المصدر من شاشة اليومية.
+      if (path.startsWith("/accounting/journals")) return Promise.resolve([] as never);
       return Promise.resolve({ ...draftInvoice, status: "POSTED", journal_number: "JV-0007" } as never);
     });
 
     route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
 
+    await screen.findByText(/الفاتورة مرحّلة: لا تُعدَّل بعد الترحيل/);
+    await openHeaderMenu();
     expect(await screen.findByRole("button", { name: "عكس بقيد" })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "تعديل" })).toBeNull();
     expect(
       screen.getByText(/الفاتورة مرحّلة: لا تُعدَّل بعد الترحيل/),
     ).toBeInTheDocument();
-    const journal = screen.getByRole("link", { name: "JV-0007" });
-    expect(journal).toHaveAttribute("href", "/accounting/journals?search=JV-0007");
+    // القيد في تاب «القيود المحاسبية»: كارت القيد المشترك يقرأه بمصدره.
+    fireEvent.click(screen.getByRole("tab", { name: "القيود المحاسبية" }));
+    // الـmock هنا لا يرجّع قيدًا، فالكارت يقولها صريحًا بدل ما يعرض رقمًا وهميًا.
+    expect(await screen.findByText(/لا يوجد قيد محاسبي بعد/)).toBeInTheDocument();
+  });
+
+  it("فاتورة مرحّلة عليها متبقٍّ: زر «تسجيل شيك/دفعة» يفتح إيصال العميل معبّى", async () => {
+    mockedGet.mockImplementation((path: string) => {
+      if (path.includes("/history")) return Promise.resolve([] as never);
+      if (path.startsWith("/attachments")) return Promise.resolve([] as never);
+      if (path.startsWith("/accounting/journals")) return Promise.resolve([] as never);
+      return Promise.resolve({
+        ...draftInvoice,
+        status: "POSTED",
+        journal_number: "JV-0007",
+        remaining_amount: 456,
+        customer: 3,
+      } as never);
+    });
+
+    route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
+
+    const pay = await screen.findByRole("link", { name: "تسجيل شيك/دفعة" });
+    expect(pay).toHaveAttribute(
+      "href",
+      "/retail/receipts/new?customer=3&invoice=7&amount=456",
+    );
+  });
+
+  it("زر السداد ما يظهرش على مسودة ولا على فاتورة مسددة بالكامل", async () => {
+    route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
+    await openHeaderMenu();
+    expect(await screen.findByRole("link", { name: "تعديل" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "تسجيل شيك/دفعة" })).toBeNull();
+    cleanup();
+
+    mockedGet.mockImplementation((path: string) => {
+      if (path.includes("/history")) return Promise.resolve([] as never);
+      if (path.startsWith("/attachments")) return Promise.resolve([] as never);
+      if (path.startsWith("/accounting/journals")) return Promise.resolve([] as never);
+      return Promise.resolve({
+        ...draftInvoice,
+        status: "POSTED",
+        remaining_amount: 0,
+        payment_status: "PAID",
+      } as never);
+    });
+    route("/retail/invoices/:id", <SalesInvoiceDetail />, ["/retail/invoices/7"]);
+    await openHeaderMenu();
+    expect(await screen.findByRole("button", { name: "عكس بقيد" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "تسجيل شيك/دفعة" })).toBeNull();
   });
 
   it("مرتجع بيع: بنود وإجماليات ورابط القيد", async () => {
@@ -207,6 +266,8 @@ describe("وضع عرض المستندات", () => {
       "href",
       "/accounting/journals?search=JV-0100",
     );
+    // «عكس بقيد» جوه «…» في هيد المستند (زر أساسي واحد ظاهر).
+    await openHeaderMenu();
     expect(screen.getByRole("button", { name: "عكس بقيد" })).toBeInTheDocument();
   });
 

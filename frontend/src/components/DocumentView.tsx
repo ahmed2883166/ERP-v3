@@ -68,7 +68,7 @@ export function DocViewPage({
     <div>
       <PageHeader title={title} subtitle={subtitle} />
       <div className="doc-hero" aria-label="ترويسة المستند">
-        <div className="doc-hero-actions">{badge}</div>
+        <div className="doc-hero-actions doc-hero-status">{badge}</div>
         <div className="doc-hero-actions">
           <Link className="btn btn-outline-secondary btn-sm" to={backTo}>
             {backLabel}

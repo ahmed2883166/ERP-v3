@@ -55,7 +55,7 @@ interface PatientStatementData {
   read_only: boolean;
 }
 
-export function PatientStatementPage() {
+export function PatientStatementPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   const [patientId, setPatientId] = useState<number | "">("");
@@ -86,10 +86,13 @@ export function PatientStatementPage() {
 
   return (
     <div>
+      {!embedded && (
+
       <PageHeader
         title="كشف حساب مريض"
         subtitle="الزيارات المفوترة والتحصيلات والرصيد الجاري — على حصة المريض وحدها"
       />
+      )}
       <Card title="الفلاتر">
         <div className="form-grid">
           <label className="field">

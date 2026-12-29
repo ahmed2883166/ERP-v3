@@ -298,3 +298,52 @@ describe("شاشة إضافة شركة جديدة", () => {
     await waitFor(() => expect(screen.getByText("توجد شركة بهذا الاسم بالفعل")).toBeTruthy());
   });
 });
+
+describe("شركة: طريقة تقييم المخزون الافتراضية", () => {
+  // الحقل كان في الموديل والـserializer وبلا شاشة، فما كانش في سبيل
+  // لتغيير الافتراضي غير صنف صنف.
+  it("يعرض الطريقة الحالية ويرسل التغيير إلى الخادم", async () => {
+    authState.user = { ...authState.user, is_superuser: false };
+    permState.canManage = true;
+    render(
+      <MemoryRouter>
+        <CompaniesPage />
+      </MemoryRouter>,
+    );
+    const select = (await screen.findByLabelText(/طريقة تقييم المخزون الافتراضية/)) as HTMLSelectElement;
+    // الشركة في الاختبار بلا طريقة مخزّنة ⇒ الافتراضي FIFO.
+    expect(select.value).toBe("FIFO");
+    expect(screen.getByRole("option", { name: /المتوسط المرجح المتحرك/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /التكلفة المعيارية/ })).toBeInTheDocument();
+
+    fireEvent.change(select, { target: { value: "STD" } });
+
+    await waitFor(() =>
+      expect(vi.mocked(apiPatch)).toHaveBeenCalledWith("/core/companies/1/", {
+        default_cost_method: "STD",
+      }),
+    );
+  });
+
+  it("يعرض رسالة رفض الخادم كما هي (أصناف وارثة لها مخزون)", async () => {
+    authState.user = { ...authState.user, is_superuser: false };
+    permState.canManage = true;
+    vi.mocked(apiPatch).mockRejectedValueOnce(
+      new Error(
+        "لا يمكن تغيير طريقة التقييم الافتراضية وأمامها أصناف بلا طريقة خاصة لها مخزون قائم — اضبط طريقة الصنف صراحةً أو صفّر مخزونه أولًا.",
+      ),
+    );
+    render(
+      <MemoryRouter>
+        <CompaniesPage />
+      </MemoryRouter>,
+    );
+    fireEvent.change(await screen.findByLabelText(/طريقة تقييم المخزون الافتراضية/), {
+      target: { value: "AVG" },
+    });
+
+    await waitFor(() =>
+      expect(screen.getByText(/لا يمكن تغيير طريقة التقييم الافتراضية/)).toBeInTheDocument(),
+    );
+  });
+});

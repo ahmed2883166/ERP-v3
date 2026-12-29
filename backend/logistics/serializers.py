@@ -1431,6 +1431,11 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
     shipper_settlement = serializers.SerializerMethodField()
     shipper_settlements = serializers.SerializerMethodField()
     shipper_remaining = serializers.SerializerMethodField()
+    # رقم القيد معرّفه: الشاشة كانت بتعرض الحالة بس، والقيد مالوش طريق (٢٨ ديسمبر).
+    journal_number = serializers.SerializerMethodField()
+
+    def get_journal_number(self, obj):
+        return obj.journal_entry.number if obj.journal_entry_id else None
 
     def get_shipper(self, obj):
         """الشركة المشحون لها (معرّفها) — لاختيار فاتورة الخصم في شاشة المطالبات."""
@@ -1453,6 +1458,13 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
                 "write_off": str(settlement.write_off),
                 "settlement_date": settlement.settlement_date,
                 "sales_invoice": settlement.sales_invoice_id,
+                # قيد السداد وقيد شطب الفرق — كلاهما يُفتح من سطر السداد نفسه.
+                "journal_entry": settlement.journal_entry_id,
+                "journal_number": settlement.journal_entry.number if settlement.journal_entry_id else None,
+                "write_off_journal_entry": settlement.write_off_journal_entry_id,
+                "write_off_journal_number": (
+                    settlement.write_off_journal_entry.number if settlement.write_off_journal_entry_id else None
+                ),
             }
             for settlement in self._posted_settlements(obj)
         ]
@@ -1497,6 +1509,7 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "status_display",
             "claim_date",
             "journal_entry",
+            "journal_number",
             "approved_by",
             "approved_at",
             "created_by",
@@ -1508,6 +1521,7 @@ class OwnerClaimSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSer
             "amount_applied",
             "status",
             "journal_entry",
+            "journal_number",
             "approved_by",
             "approved_at",
             "created_by",
@@ -1741,6 +1755,10 @@ class OwnerSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     waybills = serializers.SerializerMethodField()
     deductions = serializers.SerializerMethodField()
+    journal_number = serializers.SerializerMethodField()
+
+    def get_journal_number(self, obj):
+        return obj.journal_entry.number if obj.journal_entry_id else None
 
     class Meta:
         model = OwnerSettlement
@@ -1770,6 +1788,7 @@ class OwnerSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "status",
             "status_display",
             "journal_entry",
+            "journal_number",
             "treasury_transaction",
             "notes",
             "waybills",

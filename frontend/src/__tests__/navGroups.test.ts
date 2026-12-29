@@ -22,6 +22,8 @@ const MENUS: MenuItem[] = [
   menu("accounting", "/accounting/journals", "القيود اليومية"),
   menu("treasury", "/treasury/accounts", "الخزينة"),
   menu("hr", "/hr/employees", "الموظفون"),
+  // إعدادات المرتبات بند واحد (٢٨/١٢): مكانه قسم «الإعدادات».
+  menu("hr", "/hr/payroll-settings", "إعدادات المرتبات"),
   menu("assets", "/assets/register", "سجل الأصول"),
   menu("contracting", "/contracting/projects", "المشاريع"),
   menu("logistics", "/logistics/trips", "الرحلات"),
@@ -39,15 +41,15 @@ const MENUS: MenuItem[] = [
   menu("permissions", "/permissions/roles", "الأدوار والصلاحيات"),
 ];
 
-/** كل بند معروض داخل المجموعات (بما فيها المجموعات الفرعية). */
+/** كل بند معروض داخل المجموعات بأي عمق (تابات التقارير بقت في العمق الثاني
+ *  والثالث، فالمرور لازم يكون تعاوديًا). */
 function allPaths(groups: ReturnType<typeof groupMenus>): string[] {
   const paths: string[] = [];
-  for (const group of groups) {
+  const walk = (group: ReturnType<typeof groupMenus>[number]) => {
     for (const item of group.items) paths.push(item.path);
-    for (const child of group.children ?? []) {
-      for (const item of child.items) paths.push(item.path);
-    }
-  }
+    for (const child of group.children ?? []) walk(child);
+  };
+  for (const group of groups) walk(group);
   return paths;
 }
 
@@ -59,15 +61,44 @@ describe("تجميع القائمة الجانبية", () => {
     expect(isMenuVisible(rolesMenu!, (permission) => permission === "permissions:manage")).toBe(true);
   });
 
-  it("ميزان المراجعة تحت القوائم المالية وبصلاحية التقارير فقط", () => {
+  it("ميزان المراجعة تحت «التقارير» وبصلاحية التقارير فقط", () => {
     const item = MENUS.find((entry) => entry.path === "/accounting/trial-balance");
     expect(item).toBeTruthy();
     const groups = groupMenus(MENUS);
-    const group = groups.find((entry) => entry.key === "partners");
-    const reports = group?.children?.find((entry) => entry.key === "reports");
+    // ميزان المراجعة مش من القوائم الأربعة، فمكانه «التقارير» (٢٨/١٢).
+    const reports = groups.find((entry) => entry.key === "reports");
     expect(reports?.items).toContain(item);
     expect(isMenuVisible(item!, (permission) => permission === "reports:view")).toBe(true);
     expect(isMenuVisible(item!, (permission) => permission === "accounting:view")).toBe(false);
+  });
+
+  it("«القوائم المالية» أربعة بنود بس، وكل تقرير تاني في «التقارير»", () => {
+    const groups = groupMenus(MENUS);
+    const financials = groups.find((entry) => entry.key === "financials");
+    expect(financials?.label).toBe("القوائم المالية");
+    expect(financials?.items.map((i) => i.path)).toEqual(["/reports/income-statement"]);
+    const reports = groups.find((entry) => entry.key === "reports");
+    expect(reports?.label).toBe("التقارير");
+    expect(reports?.items.map((i) => i.path)).toEqual(["/accounting/trial-balance"]);
+    // التسمية المكرّرة اتشالت من السايدبار.
+    const labels = groups.map((g) => g.label);
+    expect(labels).not.toContain("القوائم المالية والتقارير");
+    expect(labels).not.toContain("الشركاء والتقارير");
+  });
+
+  it("إعدادات المرتبات تحت «الإعدادات» لا «الموارد البشرية»", () => {
+    const groups = groupMenus(MENUS);
+    const admin = groups.find((group) => group.key === "admin");
+    const settings = admin?.children?.find((group) => group.key === "settings");
+    expect((settings?.items ?? []).map((item) => item.path)).toContain("/hr/payroll-settings");
+    const hr = groups.find((group) => group.key === "hr");
+    const hrPaths = hr ? [hr, ...(hr.children ?? [])].flatMap((g) => g.items.map((i) => i.path)) : [];
+    expect(hrPaths).not.toContain("/hr/payroll-settings");
+  });
+
+  it("مافيش بند في مكانين", () => {
+    const shown = allPaths(groupMenus(MENUS));
+    expect(new Set(shown).size).toBe(shown.length);
   });
 
   it("لا يترك أي بند نشط في قسم «أخرى»", () => {
@@ -86,8 +117,30 @@ describe("تجميع القائمة الجانبية", () => {
       "/foreigntrade/shipments",
       "/foreigntrade/lcs",
       "/foreigntrade/customs",
-      "/foreigntrade/profitability",
     ]);
+    // ربحية الشحنات تقرير: بقت في تاب «التقارير» جوه القسم نفسه.
+    const reportsTab = child?.children?.find((c) => c.key === "foreigntrade-reports");
+    expect(reportsTab?.label).toBe("التقارير");
+    expect(reportsTab?.items.map((i) => i.path)).toEqual(["/foreigntrade/profitability"]);
+  });
+
+  it("تقارير المخزون بقت في «التقارير» لا في تاب المخازن", () => {
+    // قرار أحمد (٢٨/١٢): كل التقارير في بند «التقارير» الواحد، فمافيش تاب
+    // تقارير جوه المخازن يحمل نفس البندين (ممنوع بند في مكانين).
+    const menus: MenuItem[] = [
+      menu("retail", "/retail/invoices", "فواتير المبيعات"),
+      menu("retail", "/reports/reorder-suggestions", "مقترحات إعادة الطلب"),
+      menu("retail", "/reports/inventory-book-value-reconciliation", "مطابقة قيمة المخزون بالدفتر"),
+    ];
+    const groups = groupMenus(menus);
+    const reports = groups.find((g) => g.key === "reports");
+    expect(reports?.items.map((i) => i.path).sort()).toEqual([
+      "/reports/inventory-book-value-reconciliation",
+      "/reports/reorder-suggestions",
+    ]);
+    const inventory = groups.find((g) => g.key === "ops")?.children?.find((c) => c.key === "inventory");
+    expect(inventory?.items ?? []).toEqual([]);
+    expect(inventory?.children ?? []).toEqual([]);
   });
 
   it("لا يضيع أي بند من القوائم المعروضة", () => {

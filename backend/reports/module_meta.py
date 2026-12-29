@@ -16,8 +16,51 @@ MODULE_META = {
         {"key": "income-statement", "label_ar": "قائمة الدخل", "path": "/reports/income-statement", "icon": "chart"},
         {"key": "balance-sheet", "label_ar": "الميزانية العمومية", "path": "/reports/balance-sheet", "icon": "chart"},
         {"key": "trial-balance", "label_ar": "ميزان المراجعة", "path": "/accounting/trial-balance", "icon": "scale"},
-        {"key": "ar-aging", "label_ar": "أعمار الذمم المدينة", "path": "/reports/ar-aging", "icon": "clock"},
-        {"key": "ap-aging", "label_ar": "أعمار الذمم الدائنة", "path": "/reports/ap-aging", "icon": "clock"},
+        # كشف حساب واحد بنوع الطرف (٢٧/١٢): بدل ٤ شاشات (عميل/مورد ·
+        # مقاول باطن · مريض · موظف). نفس الـAPI لكل نوع، والتابات بتظهر
+        # حسب صلاحية موديول النوع.
+        # تقارير كانت بلا شاشة (٢٧/١٢): الـAPI موجود ومختبَر، والشاشة ناقصة.
+        {
+            "key": "control-account-gaps",
+            "label_ar": "فجوات الحسابات الرقابية",
+            "path": "/reports/control-account-gaps",
+            "icon": "scale",
+        },
+        {
+            "key": "reorder-suggestions",
+            "label_ar": "مقترحات إعادة الطلب",
+            "path": "/reports/reorder-suggestions",
+            "activity": "retail",
+            "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
+            "icon": "box",
+        },
+        {
+            "key": "inventory-book-value-reconciliation",
+            "label_ar": "مطابقة قيمة المخزون بالدفتر",
+            "path": "/reports/inventory-book-value-reconciliation",
+            "activity": "retail",
+            "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
+            "icon": "warehouse",
+        },
+        {
+            "key": "statement",
+            "label_ar": "كشف حساب",
+            "path": "/reports/statement",
+            "icon": "book",
+            # modules_any: البند كان ٤ شاشات، منها «الكشف السنوي للموظف» تحت
+            # الموارد البشرية. من غير ده مستخدم HR لوحده كان هيفقد البند بعد
+            # الدمج — فيفضل ظاهرًا لأي موديول من الأربعة.
+            "modules_any": ["hr", "partners", "contracting", "medical"],
+        },
+        # «أعمار الذمم المدينة» و«أعمار الذمم الدائنة» ما بقوش شاشتين (٢٧/١٢):
+        # نفس الأرقام بقت في «أعمار موحدة» — بينادي دالتي ar_aging/ap_aging
+        # نفسيهما ويعرض الجانبين مع سطر تسوية 1100/2000، فمافيش تكرار.
         {
             "key": "medical-receivables-aging",
             "label_ar": "أعمار ذمم المرضى والتأمين",
@@ -56,6 +99,9 @@ MODULE_META = {
             "path": "/reports/stock",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "warehouse",
         },
         {
@@ -64,7 +110,48 @@ MODULE_META = {
             "path": "/reports/stock-ledger",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "warehouse",
+        },
+        {
+            "key": "unified-aging",
+            "label_ar": "أعمار موحدة (عملاء وموردون)",
+            "path": "/reports/unified-aging",
+            "icon": "clock",
+        },
+        {
+            "key": "period-depreciation",
+            "label_ar": "إهلاك الفترة ومطابقة 1400/1410",
+            "path": "/reports/period-depreciation",
+            # تقرير موديول نواة: يظهر بس لو الشركة عندها بياناته فعلًا
+            # (٢٨/١٢) — مايصحّش يظهر فاضي لشركة بلا موظفين/أصول/عهد.
+            "requires_data": "assets",
+            "icon": "chart",
+        },
+        {
+            "key": "custody-petty-cash-aging",
+            "label_ar": "أعمار العهد والنثريات",
+            "path": "/reports/custody-petty-cash-aging",
+            # تقرير موديول نواة: يظهر بس لو الشركة عندها بياناته فعلًا
+            # (٢٨/١٢) — مايصحّش يظهر فاضي لشركة بلا موظفين/أصول/عهد.
+            "requires_data": "custody",
+            "icon": "clock",
+        },
+        {
+            "key": "activity-profitability",
+            "label_ar": "ربحية النشاط الموحدة",
+            "path": "/reports/activity-profitability",
+            "icon": "chart",
+        },
+        {
+            "key": "sales-by-invoice",
+            "label_ar": "ربحية الفواتير",
+            "path": "/reports/sales-by-invoice",
+            "activity": "retail",
+            "module": "retail",
+            "icon": "chart",
         },
         {
             "key": "dead-stock",
@@ -72,6 +159,9 @@ MODULE_META = {
             "path": "/reports/dead-stock",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "warehouse",
         },
         {
@@ -80,6 +170,9 @@ MODULE_META = {
             "path": "/reports/inventory-turnover",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "gauge",
         },
         {
@@ -88,6 +181,9 @@ MODULE_META = {
             "path": "/reports/batch-reconciliation",
             "activity": "retail",
             "module": "retail",
+            # تقارير المخزون تُفتح بصلاحية المخازن كمان، لا retail وحدها:
+            # مستخدم عنده warehouses:view (بلا retail:view) يراها.
+            "modules_any": ["warehouses", "retail"],
             "icon": "warehouse",
         },
         # المرحلة 7 — القوائم المالية بسنة المقارنة + النسب المالية.
@@ -118,35 +214,50 @@ MODULE_META = {
             "icon": "chart",
         },
         # التقارير الضريبية حسب البلد.
-        {"key": "payroll-tax", "label_ar": "ضريبة كسب العمل", "path": "/reports/payroll-tax", "icon": "receipt"},
+        {
+            "key": "payroll-tax",
+            "label_ar": "تقرير ضريبة كسب العمل",
+            "description_ar": "حركة الضريبة المستحقة والمسددة",
+            "path": "/reports/payroll-tax",
+            "icon": "receipt",
+        },
+        {
+            "key": "doctor-revenue",
+            "label_ar": "إيراد الأطباء",
+            "description_ar": "عدد الزيارات وقيمة الكشف والإيراد وحصة كل طبيب",
+            "path": "/reports/doctor-revenue",
+            "module": "medical",
+            "icon": "users",
+        },
+        {
+            "key": "employee-earnings",
+            "label_ar": "بيان استحقاقات الموظفين",
+            "description_ar": "الأساسي والبدلات وإجمالي استحقاق كل موظف عن فترة",
+            "path": "/reports/employee-earnings",
+            "icon": "users",
+        },
         {
             "key": "social-insurance",
-            "label_ar": "التأمينات الاجتماعية",
+            "label_ar": "تقرير التأمينات",
+            "description_ar": "حركة استقطاعات التأمينات وسدادها",
             "path": "/reports/social-insurance",
             "icon": "shield",
+        },
+        {
+            "key": "salary-increases",
+            "label_ar": "تقرير العلاوات",
+            "description_ar": "الأساسي والعلاوة والأساسي الجديد لكل قرار زيادة مطبَّق",
+            "path": "/reports/salary-increases",
+            "icon": "trending-up",
         },
         {"key": "sales-tax", "label_ar": "ضريبة المبيعات والمشتريات", "path": "/reports/sales-tax", "icon": "percent"},
         # دفتر الأستاذ العام + المساعد + المصروف التحليلي.
         {"key": "general-ledger", "label_ar": "دفتر الأستاذ العام", "path": "/reports/general-ledger", "icon": "book"},
         {
-            "key": "partner-statement",
-            "label_ar": "كشف حساب عميل/مورد",
-            "path": "/reports/partner-statement",
-            "icon": "user",
-        },
-        {
             "key": "partners-movements",
             "label_ar": "حركات العملاء والموردين",
             "path": "/reports/partners-movements",
             "icon": "book",
-        },
-        {
-            "key": "patient-statement",
-            "label_ar": "كشف حساب مريض",
-            "path": "/reports/patient-statement",
-            "activity": "medical",
-            "module": "medical",
-            "icon": "user",
         },
         {
             "key": "analytical-expenses",
@@ -179,14 +290,6 @@ MODULE_META = {
             "icon": "chart",
         },
         {
-            "key": "subcontractor-statement",
-            "label_ar": "كشف حساب مقاول باطن",
-            "path": "/reports/subcontractor-statement",
-            "activity": "contracting",
-            "module": "contracting",
-            "icon": "book",
-        },
-        {
             "key": "service-contract-profitability",
             "label_ar": "ربحية العقود الخدمية",
             "path": "/reports/service-contract-profitability",
@@ -206,16 +309,24 @@ MODULE_META = {
             "key": "purchase-price-variance",
             "label_ar": "انحراف أسعار الشراء",
             "path": "/reports/purchase-price-variance",
-            "activity": "retail",
+            # تقرير مشتريات: يتصفّى بالموديول (purchasing/retail) لا بالنشاط —
+            # شركة المطعم بتشتري وموديول المشتريات مفعّل عندها بلا نشاط retail.
             "module": "retail",
+            # تقارير مشتريات: تفتح بصلاحية المشتريات كمان، فشركة مطعم/طبي/
+            # مقاولات بتشتري فعلًا (purchasing كوريث لـretail) تشوفها.
+            "modules_any": ["purchasing", "retail"],
             "icon": "percent",
         },
         {
             "key": "top-suppliers",
             "label_ar": "أكبر الموردين إنفاقًا",
             "path": "/reports/top-suppliers",
-            "activity": "retail",
+            # تقرير مشتريات: يتصفّى بالموديول (purchasing/retail) لا بالنشاط —
+            # شركة المطعم بتشتري وموديول المشتريات مفعّل عندها بلا نشاط retail.
             "module": "retail",
+            # تقارير مشتريات: تفتح بصلاحية المشتريات كمان، فشركة مطعم/طبي/
+            # مقاولات بتشتري فعلًا (purchasing كوريث لـretail) تشوفها.
+            "modules_any": ["purchasing", "retail"],
             "icon": "layers",
         },
         # الحزمة (ب): تحليلات المشتريات.
@@ -223,8 +334,12 @@ MODULE_META = {
             "key": "purchase-analytics",
             "label_ar": "تحليلات المشتريات",
             "path": "/reports/purchase-analytics",
-            "activity": "retail",
+            # تقرير مشتريات: يتصفّى بالموديول (purchasing/retail) لا بالنشاط —
+            # شركة المطعم بتشتري وموديول المشتريات مفعّل عندها بلا نشاط retail.
             "module": "retail",
+            # تقارير مشتريات: تفتح بصلاحية المشتريات كمان، فشركة مطعم/طبي/
+            # مقاولات بتشتري فعلًا (purchasing كوريث لـretail) تشوفها.
+            "modules_any": ["purchasing", "retail"],
             "icon": "chart",
         },
     ],

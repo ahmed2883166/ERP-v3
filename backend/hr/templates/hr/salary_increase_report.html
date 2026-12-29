@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تقرير العلاوات{% if year %} — {{ year }}{% endif %}</title>
+<style>
+  @page { size: A4 portrait; margin: 10mm; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Cairo", "Noto Naskh Arabic", "Amiri", "Segoe UI", Tahoma, Arial, sans-serif;
+    color: #101828; background: #eef1f5; font-size: 12px; line-height: 1.45;
+  }
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: 100%; max-width: 190mm; margin: 10px auto; padding: 10px 14px; background: #fff;
+    border: 1px solid #d0d5dd; border-radius: 8px;
+  }
+  .toolbar h1 { font-size: 15px; margin: 0; font-weight: 700; }
+  .toolbar p { margin: 0; color: #667085; font-size: 11.5px; }
+  .toolbar button {
+    font: inherit; font-weight: 700; cursor: pointer; border: 0; border-radius: 6px;
+    background: #1f4e79; color: #fff; padding: 8px 18px;
+  }
+  .sheet {
+    width: 100%; max-width: 190mm; margin: 0 auto 16px; background: #fff; padding: 8mm;
+    border: 1px solid #d0d5dd;
+  }
+  .head { display: table; width: 100%; table-layout: fixed; border-collapse: separate;
+    border-spacing: 12px 0; margin-bottom: 4px; }
+  .head > div { display: table-cell; vertical-align: top; }
+  .head > div:first-child { width: 58%; }
+  .head > div:last-child { width: 42%; text-align: left; }
+  .company-name { font-size: 16px; font-weight: 800; color: #1f4e79; }
+  .company-meta { color: #475467; font-size: 10.5px; margin-top: 2px; }
+  .doc-title .title { font-size: 15px; font-weight: 800; }
+  .doc-title .period { font-size: 11px; color: #344054; }
+  .meta-line { font-size: 10.5px; color: #344054; margin: 10px 0 6px; }
+  .meta-line b { color: #101828; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { border: 1px solid #d0d5dd; padding: 4px 6px; font-size: 10.5px; }
+  thead th { background: #f2f4f7; font-weight: 700; color: #344054; text-align: center; }
+  td.num, th.num { text-align: left; font-variant-numeric: tabular-nums; direction: ltr; }
+  td.name { white-space: normal; min-width: 42mm; }
+  td.code { display: block; font-size: 9px; color: #667085; font-variant-numeric: tabular-nums; margin-top: 1px; }
+  tfoot td { font-weight: 800; background: #f9fafb; }
+  .empty { color: #98a2b3; font-size: 11px; padding: 10px 0; }
+  .note { margin-top: 8px; font-size: 9.5px; color: #475467; }
+  @media print {
+    body { background: #fff; }
+    .toolbar { display: none; }
+    .sheet { width: auto; margin: 0; border: 0; padding: 0; }
+    thead { display: table-header-group; }
+    tfoot { display: table-footer-group; }
+    tr { page-break-inside: avoid; }
+    thead th, tfoot td { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div>
+    <h1>تقرير العلاوات{% if year %} — {{ year }}{% endif %} ({{ count }} موظف)</h1>
+    <p>للحفظ PDF: من نافذة الطباعة اختر «حفظ كملف PDF». رأس الجدول يتكرر في كل صفحة.</p>
+  </div>
+  <button type="button" onclick="window.print()">طباعة / حفظ PDF</button>
+</div>
+
+<section class="sheet">
+  <div class="head">
+    <div>
+      <div class="company-name">{{ company.name }}</div>
+      <div class="company-meta">
+        {% if company.tax_number %}الرقم الضريبي: {{ company.tax_number }}{% endif %}
+        {% if company.phone %} · هاتف: {{ company.phone }}{% endif %}
+        {% if company.address %}<br>{{ company.address }}{% endif %}
+      </div>
+    </div>
+    <div class="doc-title">
+      <div class="title">تقرير العلاوات</div>
+      <div class="period">
+        {% if year %}سنة السريان: {{ year }}{% else %}كل السنوات{% endif %}
+      </div>
+      {% if contract_type %}<div class="period">نوع التعاقد: {{ contract_type }}</div>{% endif %}
+      {% if branch_label %}<div class="period">الفرع: {{ branch_label }}</div>{% endif %}
+    </div>
+  </div>
+
+  <div class="meta-line">
+    عدد الموظفين: <b>{{ count }}</b> · إجمالي العلاوات: <b>{{ totals.increase|floatformat:"2g" }}</b> · طُبع في {{ printed_at }}
+  </div>
+
+  {% if count == 0 %}
+  <p class="empty">لا علاوات مطبَّقة في هذا النطاق.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th>اسم الموظف</th>
+        <th class="num">الأساسي</th>
+        <th class="num">العلاوة</th>
+        <th class="num">الأساسي الجديد</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td class="name">{{ row.name }}<span class="code">{{ row.code }}</span></td>
+        <td class="num">{{ row.previous_salary|floatformat:"2g" }}</td>
+        <td class="num">{{ row.increase|floatformat:"2g" }}</td>
+        <td class="num">{{ row.new_salary|floatformat:"2g" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+    <tfoot>
+      <tr>
+        <td>الإجمالي — {{ count }} موظف</td>
+        <td class="num">{{ totals.previous|floatformat:"2g" }}</td>
+        <td class="num">{{ totals.increase|floatformat:"2g" }}</td>
+        <td class="num">{{ totals.new|floatformat:"2g" }}</td>
+      </tr>
+    </tfoot>
+  </table>
+  <p class="note">الأرقام من سطور قرارات الزيادة وقت تطبيقها — لا تتغيّر بعد زيادات لاحقة على بطاقة الموظف.</p>
+  {% endif %}
+</section>
+
+</body>
+</html>

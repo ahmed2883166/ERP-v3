@@ -8763,14 +8763,34 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
             reversal_into_drawer += amount
         elif kind == _TreasuryTransaction.Kind.RECEIPT:
             reversal_out_of_drawer += amount
+    # تحويلات الخزينة خلال الوردية: إيداع من الدرج للبنك يخرج نقدًا من
+    # الدرج، وتحويل من البنك للدرج يدخله. تحويلات الخزينة تُرحَّل بقيدها
+    # ولا تُنشئ حركة خزينة، فلم تكن تدخل `drawer_moves` — فيبقى المتوقع
+    # ٥٠٠ بعد إيداع ٤٠٠ والدرج فيه ١٠٠، ويُحاسَب الكاشير على عجز وهمي.
+    from treasury.models import TreasuryTransfer as _TreasuryTransfer
+
+    live_transfers = _TreasuryTransfer.objects.filter(
+        company=session.company,
+        status=_TreasuryTransfer.Status.POSTED,
+        created_at__gte=session.opened_at,
+        created_at__lte=now,
+    )
+    transfers_out = live_transfers.filter(from_account=session.treasury_account).aggregate(total=_Sum("amount"))[
+        "total"
+    ] or Decimal("0")
+    transfers_in = live_transfers.filter(to_account=session.treasury_account).aggregate(total=_Sum("amount"))[
+        "total"
+    ] or Decimal("0")
     expected = (
         session.opening_balance
         + cash_sales
         + other_cash_receipts
         + reversal_into_drawer
+        + transfers_in
         - cash_returns
         - drawer_payments
         - reversal_out_of_drawer
+        - transfers_out
     )
     session.expected_cash = expected.quantize(CENT, rounding=ROUND_HALF_UP)
     session.counted_cash = counted_cash.quantize(CENT, rounding=ROUND_HALF_UP)

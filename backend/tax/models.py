@@ -662,3 +662,70 @@ class VatFilingPenaltyPolicy(models.Model):
 
     def __str__(self):
         return f"غرامة تأخير الإقرار — {self.company_id}"
+
+
+class VatReturnAmendment(models.Model):
+    """إقرار قيمة مضافة معدّل (تصحيحي) لفترة سبق تقديمها — هـ١٣.
+
+    لا يعدّل الإقرار الأصلي ولا يمسّه: يسجّل الرقم الصحيح للفترة ويقيّد
+    **الفرق وحده** بينه وبين آخر رقم أُعلن (الأصلي أو آخر تعديل له).
+    لذلك تصحيحان متتاليان بنفس الرقم لا يضاعفان الأثر: الثاني فرقه صفر
+    فلا يُقيَّد. الفرق الموجب (ضريبة إضافية) دائن ٢١٠٠ / مدين حساب فرق
+    الإقرار، والفرق السالب عكس ذلك.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مقيَّد"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="vat_return_amendments",
+    )
+    original = models.ForeignKey(
+        VatReturn,
+        on_delete=models.PROTECT,
+        verbose_name="الإقرار الأصلي",
+        related_name="amendments",
+    )
+    period_key = models.CharField("مفتاح الفترة", max_length=16)
+    reason = models.CharField("سبب التعديل", max_length=300)
+    declared_net_payable = models.DecimalField(
+        "الصافي المُعلن قبل التعديل", max_digits=15, decimal_places=2, default=Decimal("0")
+    )
+    corrected_net_payable = models.DecimalField("الصافي الصحيح", max_digits=15, decimal_places=2, default=Decimal("0"))
+    difference = models.DecimalField("الفرق المقيَّد", max_digits=15, decimal_places=2, default=Decimal("0"))
+    difference_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        verbose_name="حساب فرق الإقرار",
+        related_name="+",
+    )
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد الفرق",
+        related_name="+",
+    )
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="+",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "إقرار قيمة مضافة معدّل"
+        verbose_name_plural = "إقرارات القيمة المضافة المعدّلة"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"تعديل {self.period_key} — فرق {self.difference}"

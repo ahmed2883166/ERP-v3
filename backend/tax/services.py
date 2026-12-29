@@ -26,6 +26,7 @@ from .models import (
     TaxCode,
     VatFilingPenaltyPolicy,
     VatReturn,
+    VatReturnAmendment,
     VatReturnPayment,
     WithholdingTaxRate,
 )
@@ -1349,6 +1350,99 @@ def _post_manual_adjustment(vat_return: VatReturn, user=None):
         details={"event": "manual_adjustment", "amount": str(adjustment), "entry": entry.number},
     )
     return entry
+
+
+def declared_vat_net_payable(vat_return) -> Decimal:
+    """آخر رقم أُعلن للفترة: الإقرار الأصلي أو آخر تعديل مقيَّد عليه."""
+    last = (
+        VatReturnAmendment.objects.filter(original=vat_return, status=VatReturnAmendment.Status.POSTED)
+        .order_by("-id")
+        .first()
+    )
+    if last is not None:
+        return last.corrected_net_payable
+    return vat_return.net_payable or Decimal("0")
+
+
+@transaction.atomic
+def amend_vat_return(
+    vat_return: VatReturn,
+    *,
+    corrected_net_payable,
+    reason: str,
+    difference_account,
+    user=None,
+    entry_date=None,
+) -> VatReturnAmendment:
+    """إقرار معدّل: يسجّل الرقم الصحيح ويقيّد الفرق عن آخر رقم مُعلن وحده.
+
+    الإقرار الأصلي لا يُعدَّل ولا يُمسّ. تعديلان بنفس الرقم: الثاني فرقه
+    صفر فلا يُقيَّد (سيناريو التكرار). الفرق الموجب دائن ٢١٠٠ / مدين حساب
+    الفرق، والسالب عكسه — الحساب مربوط صريحًا على المستند لا يُنشأ صامتًا.
+    """
+    original = _lock_vat_return(vat_return)
+    if original.status == VatReturn.Status.DRAFT:
+        raise ValueError("الإقرار لم يُقدَّم بعد — عدّل مسودته بدل إصدار إقرار معدّل.")
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValueError("سبب التعديل مطلوب — الإقرار المعدّل بلا سبب لا يُقبل.")
+    corrected = Decimal(str(corrected_net_payable or "0")).quantize(CENT, rounding=ROUND_HALF_UP)
+    declared = declared_vat_net_payable(original)
+    difference = (corrected - declared).quantize(CENT, rounding=ROUND_HALF_UP)
+    if difference == 0:
+        raise ValueError("لا فرق بين الرقم الصحيح وآخر رقم مُعلن — لا حاجة لإقرار معدّل.")
+    if difference_account is None:
+        raise ValueError("اختر حساب فرق الإقرار — الفرق لا يُرحّل بلا حساب مربوط.")
+    if difference_account.company_id != original.company_id:
+        raise ValueError("حساب فرق الإقرار تابع لشركة أخرى — اختر حسابًا من دليل الشركة.")
+    if not difference_account.is_active:
+        raise ValueError("حساب فرق الإقرار غير نشط — اختر حسابًا نشطًا.")
+    entry = post_journal(
+        company=original.company,
+        entry_date=entry_date or clock_today(),
+        description=f"إقرار قيمة مضافة معدّل {original.period_key} — فرق {difference}",
+        lines=(
+            [
+                {"account": difference_account, "debit": difference, "credit": Decimal("0")},
+                {"account": get_account(original.company, "2100"), "debit": Decimal("0"), "credit": difference},
+            ]
+            if difference > 0
+            else [
+                {"account": get_account(original.company, "2100"), "debit": -difference, "credit": Decimal("0")},
+                {"account": difference_account, "debit": Decimal("0"), "credit": -difference},
+            ]
+        ),
+        source_type="vat_return_amendment",
+        source_id=str(original.pk),
+        created_by=user,
+    )
+    amendment = VatReturnAmendment.objects.create(
+        company=original.company,
+        original=original,
+        period_key=original.period_key,
+        reason=reason,
+        declared_net_payable=declared,
+        corrected_net_payable=corrected,
+        difference=difference,
+        difference_account=difference_account,
+        journal_entry=entry,
+        created_by=user,
+    )
+    log_action(
+        user=user,
+        company=original.company,
+        action="post",
+        resource_type="vat_return_amendment",
+        object_id=amendment.pk,
+        label=f"إقرار معدّل {original.period_key}",
+        details={
+            "declared": str(declared),
+            "corrected": str(corrected),
+            "difference": str(difference),
+            "reason": reason,
+        },
+    )
+    return amendment
 
 
 def _assess_late_filing_penalty(vat_return, due_date, *, user=None):

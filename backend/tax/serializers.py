@@ -5,6 +5,7 @@ from core.serializers import CompanyScopedRelatedFieldsMixin
 from .models import (
     TaxCode,
     VatFilingPenaltyPolicy,
+    VatReturnAmendment,
     VatReturn,
     VatReturnPayment,
     VatReturnRefund,
@@ -301,3 +302,37 @@ class VatFilingPenaltyPolicySerializer(CompanyScopedRelatedFieldsMixin, serializ
             "payable_account_name",
         ]
         read_only_fields = ["company"]
+
+
+class VatReturnAmendmentSerializer(serializers.ModelSerializer):
+    """إقرار معدّل: قراءة كاملة، وكتابة الرقم الصحيح والسبب وحساب الفرق."""
+
+    difference_account_name = serializers.CharField(source="difference_account.name_ar", read_only=True)
+
+    class Meta:
+        model = VatReturnAmendment
+        fields = [
+            "id",
+            "original",
+            "period_key",
+            "reason",
+            "declared_net_payable",
+            "corrected_net_payable",
+            "difference",
+            "difference_account",
+            "difference_account_name",
+            "journal_entry",
+            "status",
+            "created_by",
+            "created_at",
+        ]
+        read_only_fields = [
+            "original",
+            "period_key",
+            "declared_net_payable",
+            "difference",
+            "journal_entry",
+            "status",
+            "created_by",
+            "created_at",
+        ]

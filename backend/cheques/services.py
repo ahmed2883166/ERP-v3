@@ -2076,7 +2076,17 @@ def reverse_cheque_clearance(
                 .first()
             )
     cheque.reversal_entry = reversal
-    cheque.save(update_fields=["reversal_entry", "collected_amount", "journal_entry"])
+    # الحقلان في update_fields: بدونهما يُكتب المعرّف السابق في الذاكرة فقط
+    # ويبقى في القاعدة على المستند المعكوس، فيتعطل العكس التالي.
+    cheque.save(
+        update_fields=[
+            "reversal_entry",
+            "collected_amount",
+            "journal_entry",
+            "clearance_receipt_id",
+            "clearance_payment_id",
+        ]
+    )
     log_action(
         user=user,
         company=cheque.company,

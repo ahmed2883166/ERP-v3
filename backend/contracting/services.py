@@ -2500,9 +2500,7 @@ def _reversal_date(value, *, not_before=None, label="تاريخ العكس"):
     label_field="number",
     details=material_issue_reversed,
 )
-def reverse_material_issue(
-    issue_id, *, company, actor=None, branch_scope=None, entry_date=None
-) -> MaterialIssue:
+def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None, entry_date=None) -> MaterialIssue:
     """عكس صرفية مواد: إعادة شرائح الطبقات المستهلَكة بعينها
     (لا متوسط مخلوط يغيّر FIFO اللاحق) + عكس القيد. صرفية قديمة
     بلا تفصيل محفوظ تعود بالمتوسط كما كان."""

@@ -3735,9 +3735,7 @@ def reverse_liability_settlement(settlement_id, actor=None, branch=None):
     # الفرع خروج نقد ولا يظهر ردّه.
     original_line = txn.journal_entry.lines.select_related("branch").first()
     reversal_branch = (
-        original_line.branch
-        if original_line is not None and original_line.branch_id
-        else txn.treasury_account.branch
+        original_line.branch if original_line is not None and original_line.branch_id else txn.treasury_account.branch
     )
     counter = post_treasury_transaction(
         company=settlement.company,
@@ -9940,9 +9938,7 @@ def _trip_reversal_date(requested, original_date):
         except ValueError as exc:
             raise ValidationError("تاريخ العكس غير صحيح — استخدم YYYY-MM-DD.") from exc
     if resolved < original_date:
-        raise ValidationError(
-            f"تاريخ عكس السلفة ({resolved}) لا يسبق تاريخ صرفها ({original_date})."
-        )
+        raise ValidationError(f"تاريخ عكس السلفة ({resolved}) لا يسبق تاريخ صرفها ({original_date}).")
     return resolved
 
 

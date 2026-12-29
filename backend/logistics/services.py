@@ -571,13 +571,10 @@ def _reversal_entry_date(entry, requested=None, *, label="العكس"):
         parsed = _as_date(requested, f"تاريخ {label}")
         if parsed < entry.entry_date:
             raise ValueError(
-                f"تاريخ {label} ({fmt_date_ar(parsed)}) يسبق تاريخ القيد الأصلي "
-                f"({fmt_date_ar(entry.entry_date)})."
+                f"تاريخ {label} ({fmt_date_ar(parsed)}) يسبق تاريخ القيد الأصلي ({fmt_date_ar(entry.entry_date)})."
             )
         if not period_open_for(entry.company, parsed):
-            raise ValueError(
-                f"تاريخ {label} ({fmt_date_ar(parsed)}) داخل فترة مقفلة — اختر تاريخًا داخل فترة مفتوحة."
-            )
+            raise ValueError(f"تاريخ {label} ({fmt_date_ar(parsed)}) داخل فترة مقفلة — اختر تاريخًا داخل فترة مفتوحة.")
         return parsed
     return first_open_entry_date(entry.company, max(clock_today(), entry.entry_date))
 

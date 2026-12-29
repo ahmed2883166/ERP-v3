@@ -866,6 +866,30 @@ def supplier_control_account(company: Company) -> ChartOfAccount:
     return _control_account(company, "supplier_control_account", SUPPLIER_CONTROL_CODE)
 
 
+def control_account_codes(company: Company) -> tuple[str, str]:
+    """(كود حساب العملاء، كود حساب الموردين) باستعلام واحد.
+
+    للتقارير كثيرة الاستدعاء: استعلام واحد للربطين بدل استعلام لكل كود.
+    الربط غير الصالح (حساب شركة أخرى) لا يُسقط تقريرًا — يرجع الكود
+    القياسي، لأن التقارير قراءة فقط والترحيل هو من يجب أن يرفض.
+    """
+    from .models import AccountingSettings
+
+    row = (
+        AccountingSettings.objects.filter(company=company)
+        .select_related("customer_control_account", "supplier_control_account")
+        .first()
+    )
+    customer = CUSTOMER_CONTROL_CODE
+    supplier = SUPPLIER_CONTROL_CODE
+    if row is not None:
+        if row.customer_control_account_id and row.customer_control_account.company_id == company.pk:
+            customer = row.customer_control_account.code
+        if row.supplier_control_account_id and row.supplier_control_account.company_id == company.pk:
+            supplier = row.supplier_control_account.code
+    return customer, supplier
+
+
 def control_account_code(company: Company, partner_type: str) -> str:
     """كود حساب المراقبة لنوع طرف: customer أو supplier."""
     account = customer_control_account(company) if partner_type == "customer" else supplier_control_account(company)

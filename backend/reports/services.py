@@ -17,9 +17,7 @@ from accounting.models import AccountingSettings, ChartOfAccount, JournalEntry, 
 from accounting.services import (
     EFFECTIVE_STATUSES,
     branch_line_q,
-    control_account_code,
-    customer_control_account,
-    supplier_control_account,
+    control_account_codes,
     effective_journal_lines,
     effective_linked_journal_q,
     journal_reversal_flips,
@@ -60,16 +58,30 @@ from core.clock import today as clock_today
 # حسابا المراقبة (بند ٤): 1100/2000 صارا ربطًا لكل شركة. أي كود آخر في
 # التقارير (1120، 2020، 2300…) يبقى كما هو؛ وهذه الدالة تعيد كود الربط
 # إن وُجد وإلا الكود القياسي، فلا يتغير رقم في أي شركة قائمة.
+def _control_codes_pair(company):
+    """(كود العملاء، كود الموردين) مرة واحدة لكل تقرير — استعلام واحد."""
+    cached = getattr(company, "_control_codes_cache", None)
+    if cached is None:
+        cached = control_account_codes(company)
+        company._control_codes_cache = cached
+    return cached
+
+
 def _control_code(company, code):
-    if code == "1100":
-        return customer_control_account(company).code
-    if code == "2000":
-        return supplier_control_account(company).code
-    return code
+    """كود حساب المراقبة كما هو مربوط لهذه الشركة، وإلا الكود القياسي.
+
+    التقارير قراءة فقط: شركة بلا دليل حسابات (شركات اختبارية، أو دليل لم
+    يُبذر بعد) أو ربط غير صالح لا يُسقط التقرير — يرجع الكود القياسي كما
+    كان قبل الربط، فتخرج النتيجة نفسها (صفر حركة على حساب غير موجود).
+    """
+    if code not in ("1100", "2000"):
+        return code
+    customer, supplier = _control_codes_pair(company)
+    return customer if code == "1100" else supplier
 
 
 def _control_codes(company):
-    return {customer_control_account(company).code, supplier_control_account(company).code}
+    return {_control_code(company, "1100"), _control_code(company, "2000")}
 
 
 CENT = Decimal("0.01")
@@ -1548,7 +1560,7 @@ def _opening_data_prefetch(company, partner_type, partner_ids, as_of_date, openi
 
     from django.db.models import F, Min, Sum
 
-    code = control_account_code(company, partner_type)
+    code = _control_code(company, "1100" if partner_type == "customer" else "2000")
     ids = [str(pk) for pk in partner_ids]
     effective = {}
     for row in (
@@ -1600,7 +1612,7 @@ def _opening_balance_as_of(company, partner_type, partner, as_of_date):
     """الرصيد الافتتاحي كما كان في تاريخ التقرير: القيمة الحالية
     ناقص فروق قيود التعديل المؤرخة بعد التقرير (مرآة كشف الشريك) —
     تعديل ديسمبر لا يغيّر أعمار نوفمبر."""
-    code = control_account_code(company, partner_type)
+    code = _control_code(company, "1100" if partner_type == "customer" else "2000")
     entries = (
         JournalEntry.objects.filter(
             company=company,
@@ -2588,12 +2600,15 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
     # حساب مراقبة مربوط بكود غير 1100/2000 وبلا control_role: دوره هو دور
     # الحساب القياسي، وإلا صار «بلا دفتر فرعي» بعد أن صار الربط ممكنًا.
     mapped_roles = {}
-    for control_role, control in (
-        ("1100", customer_control_account(company)),
-        ("2000", supplier_control_account(company)),
+    for control_role, mapped_code in (
+        ("1100", _control_code(company, "1100")),
+        ("2000", _control_code(company, "2000")),
     ):
-        if control.code != control_role and not (getattr(control, "control_role", "") or "").strip():
-            mapped_roles[control.code] = control_role
+        if mapped_code == control_role:
+            continue
+        control = ChartOfAccount.objects.filter(company=company, code=mapped_code).first()
+        if control is not None and not (getattr(control, "control_role", "") or "").strip():
+            mapped_roles[mapped_code] = control_role
     rows = []
     for row in trial_balance(company, date_to=as_of_date, branch=branch)["rows"]:
         account = ChartOfAccount.objects.filter(company=company, code=row["code"]).first()
@@ -2666,7 +2681,7 @@ def _subcontractor_2000_balance(company, as_of_date, branch=None) -> Decimal:
         entry__company=company,
         entry__status__in=EFFECTIVE_STATUSES,
         entry__entry_date__lte=as_of_date,
-        account=supplier_control_account(company),
+        account__code=_control_code(company, "2000"),
     ).filter(
         Q(entry__source_type="subcontractor_certificate", entry__source_id__in=cert_ids)
         | Q(entry__source_type__startswith="subcontractor_payment", entry__source_id__in=pay_ids)
@@ -2713,8 +2728,8 @@ def unified_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
     if medical is not None:
         patient_net = _dec(medical["patient_total"]) - _dec(medical.get("patient_advances", "0"))
 
-    ar_code = customer_control_account(company).code
-    ap_code = supplier_control_account(company).code
+    ar_code = _control_code(company, "1100")
+    ap_code = _control_code(company, "2000")
     ledger = {}
     for row in trial_balance(company, date_to=as_of_date, branch=branch)["rows"]:
         if row["code"] in (ar_code, ap_code):
@@ -3766,7 +3781,7 @@ def ap_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
         amount = ret.total or Decimal("0")
         if ret.journal_entry_id:
             ap_debit = JournalLine.objects.filter(
-                entry_id=ret.journal_entry_id, account=supplier_control_account(company)
+                entry_id=ret.journal_entry_id, account__code=_control_code(company, "2000")
             ).aggregate(total=Sum("debit"))["total"]
             if ap_debit is not None:
                 amount = ap_debit
@@ -7609,10 +7624,7 @@ def subcontractor_payables_report(company, branch=None):
     from contracting.models import SubcontractorCertificate, SubcontractorContract, SubcontractorPayment
     from contracting.services import subcontractor_outstanding, subcontractor_retention_held
 
-    try:
-        payable_account = supplier_control_account(company)
-    except ValueError:
-        payable_account = None
+    payable_account = ChartOfAccount.objects.filter(company=company, code=_control_code(company, "2000")).first()
 
     def _ledger_payable(contract):
         """رصيد 2000 المنسوب للعقد من القيود الفعّالة — لا من قيمة العقد."""
@@ -8127,8 +8139,8 @@ def _ratio_components(company, date_from, date_to, branch=None):
     isd = income_statement(company, date_from, date_to, branch=branch)
     closing_bal = _balance_map(company, date_to=date_to, branch=branch)
     # ذمم تجارية: شجرة 1100/2000 القياسية + حساب المراقبة المربوط إن اختلف كوده.
-    receivable_roots = set(TRADE_RECEIVABLE_ROOTS) | {customer_control_account(company).code}
-    payable_roots = set(TRADE_PAYABLE_ROOTS) | {supplier_control_account(company).code}
+    receivable_roots = set(TRADE_RECEIVABLE_ROOTS) | {_control_code(company, "1100")}
+    payable_roots = set(TRADE_PAYABLE_ROOTS) | {_control_code(company, "2000")}
     opening_bal = _opening_balance_map(company, date_from, branch=branch)
     # الأصول المتداولة: كل حساب أصل (kind) ليس تحت 1400/1410 — أي
     # حساب مخصص تحت 1100 (مثل 1101) يدخل، وحساب مخصص تحت 1400
@@ -10412,7 +10424,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         """قيود تعديل الرصيد الافتتاحي للشريك مع فرقها الموقّع على
         حساب الذمم (موجب = زيادة المستحق). القيود الفعّالة فقط
         (مرحّلة + معكوسة يلغيها قيد عكسها بنفس source_type)."""
-        code = control_account_code(company, partner_type)
+        code = _control_code(company, "1100" if partner_type == "customer" else "2000")
         entries = (
             JournalEntry.objects.filter(
                 company=company,
@@ -13191,10 +13203,7 @@ def subcontractor_statement(company, subcontractor, date_from, date_to, branch=N
     closing = opening + total_certified - total_paid
 
     # رصيد 2000 على قيوده حتى تاريخ الكشف — قراءة مستقلة عن المستندات.
-    try:
-        payable_account = supplier_control_account(company)
-    except ValueError:
-        payable_account = None
+    payable_account = ChartOfAccount.objects.filter(company=company, code=_control_code(company, "2000")).first()
     ledger_balance = Decimal("0")
     if payable_account is not None and contract_ids:
         certificate_ids = [

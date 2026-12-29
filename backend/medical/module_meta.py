@@ -22,6 +22,14 @@ MODULE_META = {
         {"key": "packages", "label_ar": "الباقات العلاجية", "path": "/medical/packages", "icon": "package"},
         {"key": "patient-packages", "label_ar": "باقات المرضى", "path": "/medical/patient-packages", "icon": "package"},
         {"key": "patient-advances", "label_ar": "سلف المرضى", "path": "/medical/patient-advances", "icon": "wallet"},
+        # ذمم التأمين الافتتاحية (البند ١٢): رصيد افتتاحي على شركة التأمين
+        # يُخصم مع كل مطالبة تتغطى، ويظهر في أعمار الذمم — لا إيراد ولا تسوية.
+        {
+            "key": "insurance-opening-receivables",
+            "label_ar": "ذمم التأمين الافتتاحية",
+            "path": "/medical/insurance-opening-receivables",
+            "icon": "invoice",
+        },
         {
             "key": "claims-provisions",
             "label_ar": "مخصص المطالبات",

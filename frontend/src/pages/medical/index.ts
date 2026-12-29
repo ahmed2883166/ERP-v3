@@ -7,5 +7,6 @@ export { default as ClaimsPage } from "./Claims";
 export { default as PackagesPage } from "./Packages";
 export { default as PatientPackagesPage } from "./PatientPackages";
 export { default as PatientAdvancesPage } from "./PatientAdvances";
+export { default as InsuranceOpeningReceivablesPage } from "./InsuranceOpeningReceivables";
 export { default as ClaimsProvisionsPage } from "./ClaimsProvisions";
 export * from "./shared";

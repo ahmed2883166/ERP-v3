@@ -47,7 +47,7 @@ jobs:
     outputs:
       backend: ${{ steps.diff.outputs.backend }}
       frontend: ${{ steps.diff.outputs.frontend }}
-      # شظايا الباك إند المطلوبة لهذا الرن: عدد الشظايا، أو `apps:a,b,c`
+      # شظايا الباك إند المطلوبة لهذا الرن: عدد الشظايا، أو `applist:a,b,c`
       # لتشغيل شظايا التطبيقات اللي اتغيّرت بس.
       shards: ${{ steps.diff.outputs.shards }}
     steps:
@@ -107,7 +107,7 @@ jobs:
           if [ "$shared" = true ] || [ -z "$apps" ]; then
             shards=16
           else
-            shards="apps:$apps"
+            shards="applist:$apps"
           fi
           echo "backend=$backend" >> "$GITHUB_OUTPUT"
           echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
@@ -261,9 +261,9 @@ jobs:
           # 12 مرادف للـ13: نفس المصفوفة الكاملة بعد ما backup بقى لوحده.
           matrix = {"3": three, "5": five, "12": full, "13": full, "16": full}.get(want)
           partial = False
-          if matrix is None and want.startswith("apps:"):
+          if matrix is None and want.startswith("applist:"):
               # رن فرع: شظايا التطبيقات اللي اتغيّرت بس (الفحص الكامل على main).
-              names = {name for name in want[5:].split(",") if name}
+              names = {name for name in want[8:].split(",") if name}
               known = {app for entry in full for app in entry["apps"].split()}
               if names - known:
                   # تطبيق مش في الشظايا: منعًا لتخطي تستاته، كل الشظايا.

@@ -45,15 +45,18 @@ class Command(BaseCommand):
             ).exists():
                 skipped += 1
                 continue
-            # الفرع الدائن على 1200 = المصدر (خرجت منه البضاعة)،
-            # والمدين = الوجهة. نجمع لكل فرع صافي 1200.
+            # الفرع الدائن على حساب المخزون = المصدر (خرجت منه البضاعة)،
+            # والمدين = الوجهة. نجمع لكل فرع صافي حسابات المخزون كلها —
+            # 1200 وحده كان يُسقط تحويلات الأصناف على حساب مخزون مخصص.
+            from retail.accounts import inventory_account_codes
+
             per_branch = defaultdict(lambda: Decimal("0"))
-            for line in entry.lines.filter(account__code="1200"):
+            for line in entry.lines.filter(account__code__in=inventory_account_codes(entry.company)):
                 per_branch[line.branch_id] += Decimal(line.debit or 0) - Decimal(line.credit or 0)
             sources = [(b, -amount) for b, amount in per_branch.items() if amount < 0]
             destinations = [(b, amount) for b, amount in per_branch.items() if amount > 0]
             if not sources or not destinations:
-                self.stdout.write(f"تخطي القيد {entry.number}: لا طرفي 1200 متعاكسان.")
+                self.stdout.write(f"تخطي القيد {entry.number}: لا طرفي مخزون متعاكسان.")
                 skipped += 1
                 continue
             company = entry.company

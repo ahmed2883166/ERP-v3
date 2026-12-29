@@ -838,6 +838,16 @@ def linked_account(company: Company, field: str) -> ChartOfAccount:
     return account
 
 
+def linked_account_or(company: Company, field: str, fallback_code: str) -> ChartOfAccount:
+    """الحساب المربوط للدور، وإن لم يُربط فالحساب القياسي بالكود.
+
+    الربط يسبق الكود دائمًا (قاعدة ق-٨: سلوك واحد لا سلوكان بحسب ما إذا
+    ضبطت الشركة الربط). لا إنشاء تلقائي: الحساب القياسي يُقرأ من دليل
+    الشركة كما كان، وغيابه يرفع رسالة `get_account` نفسها.
+    """
+    return _control_account(company, field, fallback_code)
+
+
 def _control_account(company: Company, field: str, fallback_code: str) -> ChartOfAccount:
     """حساب المراقبة من ربط الشركة، وإلا الكود القياسي — بلا إنشاء ولا تعديل.
 

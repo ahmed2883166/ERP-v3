@@ -5,6 +5,7 @@
 عبر post_journal نفسه.
 """
 
+import datetime
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
 from django.db import transaction
@@ -2467,6 +2468,28 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
     return issue
 
 
+def _reversal_date(value, *, not_before=None, label="تاريخ العكس"):
+    """تاريخ تنفيذ العكس: اليوم افتراضيًا، لا تاريخ المستند الأصلي (L-003).
+
+    العكس يقع في فترته ولا يسبق المستند. تأريخه بتاريخ المستند كان يجعل
+    الفترة الأصلية صافية صفرًا كأن الحركة لم تقع، ويحبسه بعد إقفالها لأن
+    ``reverse_journal`` يرفض الترحيل في فترة مقفلة.
+    """
+    if value in (None, ""):
+        resolved = clock_today()
+        return resolved if not_before is None or resolved >= not_before else not_before
+    if isinstance(value, datetime.date):
+        resolved = value
+    else:
+        try:
+            resolved = datetime.date.fromisoformat(str(value).strip()[:10])
+        except ValueError as exc:
+            raise ValueError(f"{label} غير صحيح.") from exc
+    if not_before is not None and resolved < not_before:
+        raise ValueError(f"{label} ({resolved}) يسبق تاريخ المستند ({not_before}).")
+    return resolved
+
+
 @transaction.atomic
 @audited(
     action="reverse",
@@ -2477,7 +2500,9 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
     label_field="number",
     details=material_issue_reversed,
 )
-def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> MaterialIssue:
+def reverse_material_issue(
+    issue_id, *, company, actor=None, branch_scope=None, entry_date=None
+) -> MaterialIssue:
     """عكس صرفية مواد: إعادة شرائح الطبقات المستهلَكة بعينها
     (لا متوسط مخلوط يغيّر FIFO اللاحق) + عكس القيد. صرفية قديمة
     بلا تفصيل محفوظ تعود بالمتوسط كما كان."""
@@ -2503,15 +2528,20 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
         )
     if issue.journal_entry is None:
         raise ValueError("الصرفية بلا قيد مرحّل.")
-    # قيود فرق التكلفة (5100) التي أنشأتها الصرفية تُعكس معها.
+    # تاريخ عكس واحد للمستند كله: قيد العكس وقيود فرق التكلفة بنفس اليوم.
+    # تأريخ فروق التكلفة بتاريخ الصرفية كان يفصل أثر العكس بين شهرين.
+    reversal_date = _reversal_date(entry_date, not_before=issue.issue_date, label="تاريخ عكس الصرفية")
+    # قيود فرق التكلفة (5100) التي أنشأتها الصرفية تُعكس معها. المفتاح هو
+    # مفتاح الترحيل نفسه: post_material_issue يكتبها بـsource_id=issue.pk
+    # (لا رقم المستند)، فالبحث برقم المستند كان لا يطابق أي قيد أبدًا.
     from retail.costing import reverse_cost_variance_journals
 
     reverse_cost_variance_journals(
         company=issue.company,
         source_type="material_issue",
-        source_id=issue.number,
+        source_id=issue.pk,
         created_by=actor,
-        entry_date=issue.issue_date,
+        entry_date=reversal_date,
     )
     # مفتاح العكس مختلف عن مفتاح الصرف الأصلي (material_issue): الترحيل
     # في post_material_issue يكتب حركة الصرف بنفس المصدر والنوع، فحارس
@@ -2560,7 +2590,7 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None) 
             sign=1,
             label="عكس الصرفية",
         )
-    reverse_journal(issue.journal_entry, created_by=actor)
+    reverse_journal(issue.journal_entry, created_by=actor, entry_date=reversal_date)
     issue.status = MaterialIssue.Status.REVERSED
     issue.save(update_fields=("status",))
     return issue

@@ -15,6 +15,7 @@ from accounting.services import (
     get_account,
     get_or_create_account,
     journal_reversal_flips,
+    linked_account_or,
     post_journal,
     resolve_tree_account,
     reverse_journal,
@@ -616,7 +617,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             # ضريبة المدخلات على 2100 — بها تُخصم في الإقرار.
             journal_lines.append(
                 {
-                    "account": get_account(invoice.company, "2100"),
+                    "account": linked_account_or(invoice.company, "input_vat_account", "2100"),
                     "debit": tax_total,
                     "credit": Decimal("0"),
                 }
@@ -1118,7 +1119,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if totals["tax_total"] > 0:
         entry_lines.append(
             {
-                "account": get_account(invoice.company, "2100"),
+                "account": linked_account_or(invoice.company, "input_vat_account", "2100"),
                 "debit": rec_base,
                 "credit": Decimal("0"),
                 "debit_fc": tax_split_fc["recoverable"],
@@ -1167,7 +1168,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if invoice.wht_amount > 0:
         entry_lines.append(
             {
-                "account": get_account(invoice.company, "2130"),
+                "account": linked_account_or(invoice.company, "withholding_tax_account", "2130"),
                 "debit": Decimal("0"),
                 "credit": invoice.wht_amount,
                 "debit_fc": Decimal("0"),
@@ -2524,7 +2525,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     if wht_return_base > 0:
         entry_lines.append(
             {
-                "account": get_account(pr.company, "2130"),
+                "account": linked_account_or(pr.company, "withholding_tax_account", "2130"),
                 "debit": wht_return_base,
                 "credit": Decimal("0"),
             }
@@ -2551,7 +2552,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     if return_rec_base > 0:
         entry_lines.append(
             {
-                "account": get_account(pr.company, "2100"),
+                "account": linked_account_or(pr.company, "input_vat_account", "2100"),
                 "debit": Decimal("0"),
                 "credit": return_rec_base,
             }

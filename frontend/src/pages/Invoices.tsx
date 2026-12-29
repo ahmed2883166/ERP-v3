@@ -246,6 +246,9 @@ export default function InvoicesPage() {
   const [terms, setTerms] = useState("");
   const [poReference, setPoReference] = useState("");
   const [salesman, setSalesman] = useState("");
+  // نسبة عمولة المندوب: فارغة = تُؤخذ النسبة المضبوطة للمندوب من إعداداته،
+  // وصفر = بلا عمولة على هذه الفاتورة.
+  const [commissionRate, setCommissionRate] = useState("");
   // تاريخ الاستحقاق عدّله المستخدم بيده — لا يُعاد حسابه من شرط العميل.
   const [dueEdited, setDueEdited] = useState(false);
   // شاشة الإنشاء تبدأ بالفرع النشط من الترويسة (كانت «— اختر الفرع —»
@@ -300,6 +303,7 @@ export default function InvoicesPage() {
         setNotes(doc.notes ?? "");
         setTerms(doc.terms ?? "");
         setPoReference(doc.po_reference ?? "");
+        setCommissionRate(Number(doc.commission_rate ?? 0) ? String(Number(doc.commission_rate)) : "");
         // المستند المحفوظ يحمل مبلغ الخصم وحده (لا نوعه): يُعرض كمبلغ.
         const savedDiscount = Number(doc.discount_total ?? 0);
         setDiscountMode("AMOUNT");
@@ -857,6 +861,7 @@ export default function InvoicesPage() {
         terms: terms.trim(),
         po_reference: poReference.trim(),
         salesman: salesman ? Number(salesman) : null,
+        commission_rate: salesman && commissionRate ? Number(commissionRate) : 0,
         adjustments: adjustmentSelection.payload,
         lines: validLines.map((l) => ({
           product: Number(l.product),
@@ -1429,6 +1434,19 @@ export default function InvoicesPage() {
                     </option>
                   ))}
                 </select>
+              </label>
+              <label className="field invoice-field-commission">
+                <span>نسبة عمولة المندوب %</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  value={commissionRate}
+                  onChange={(e) => setCommissionRate(e.target.value)}
+                  placeholder="نسبة المندوب المضبوطة"
+                  disabled={!salesman}
+                />
               </label>
               <label className="field invoice-field-treasury">
                 <span>

@@ -842,6 +842,9 @@ export default function InvoicesPage() {
         // خصم مكتوب في الشاشة يُرسل صريحًا؛ وإن لم يُلمس يحسب الخادم خصم
         // قائمة الأسعار أو خصم العميل الافتراضي كما كان.
         ...(discountEdited ? { discount_total: totalsPreview.discount } : {}),
+        // سبب فرق السعر اليدوي — يظهر هنا صريحًا لأن حارس شاشات الإنشاء
+        // يقرأ حقول المسلسل من جسم الطلب، ويُرسل فقط حين كتب المستخدم سببًا.
+        manual_price_discount_reason: manualReason || undefined,
         payment_method: paymentMethod,
         treasury_account: treasuryAccount ? Number(treasuryAccount) : null,
         currency: currency ? Number(currency) : null,

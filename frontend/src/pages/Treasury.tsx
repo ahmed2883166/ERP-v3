@@ -415,6 +415,28 @@ export default function TreasuryPage() {
     }
   };
 
+  // عكس حركة خزينة يدوية (بند ٩): الـendpoint موجود في الخادم من زمان
+  // (treasury/views.py:462) لكن الشاشة ما كانش فيها زرار له — التحويلات
+  // وحركات العملة فقط. القيد العكسي يعيد رصيد الحساب كما كان.
+  const reverseTransaction = async (t: TreasuryTx) => {
+    const kindAr = t.kind === "RECEIPT" ? "قبض" : t.kind === "PAYMENT" ? "صرف" : t.kind;
+    if (
+      !window.confirm(
+        `عكس ${kindAr} بمبلغ ${fmtMoney(t.amount)}؟ سيُرحَّل قيد عكسي ويعود رصيد الخزينة كما كان.`,
+      )
+    )
+      return;
+    setTxError(null);
+    try {
+      await apiPost<TreasuryTx>(`/treasury/transactions/${t.id}/reverse/`, {});
+      await refreshTx();
+      await refreshAccounts();
+      await refreshRecon();
+    } catch (err) {
+      setTxError(err instanceof Error ? err.message : "تعذّر عكس الحركة");
+    }
+  };
+
   const submitAccount = async (e: FormEvent) => {
     e.preventDefault();
     if (!companyId) return;
@@ -1272,6 +1294,51 @@ export default function TreasuryPage() {
                       title="عرض القيد بسطوره"
                     >
                       عرض القيد
+                    </Button>
+                  ) : (
+                    <span className="muted">—</span>
+                  ),
+              },
+              {
+                // حالة العكس: الحركة المعكوسة تُقرأ من قيدها العكسي برقمه،
+                // والقابلة للعكس (يدوية مرحّلة غير معكوسة) يظهر لها الزرار
+                // وحدها — حركة المستند تُعكس من مستندها لا من هنا.
+                key: "crev",
+                header: "العكس",
+                width: "8.5rem",
+                render: (t) =>
+                  t.is_reversed ? (
+                    <div>
+                      <span
+                        className="badge"
+                        style={{
+                          background: "var(--danger-soft)",
+                          color: "var(--danger)",
+                          border: "1px dashed var(--danger)",
+                        }}
+                      >
+                        معكوس
+                      </span>
+                      {t.reversal_journal_number && (
+                        <Link
+                          className="btn btn-link btn-sm p-0"
+                          style={{ fontSize: "0.72rem", textDecoration: "none" }}
+                          to={`/accounting/journals?search=${encodeURIComponent(t.reversal_journal_number)}`}
+                          title="القيد العكسي في شاشة القيود"
+                        >
+                          عكسي {t.reversal_journal_number}
+                        </Link>
+                      )}
+                    </div>
+                  ) : t.can_reverse && canReverse ? (
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => void reverseTransaction(t)}
+                      title="ترحيل قيد عكسي يعيد رصيد الخزينة كما كان"
+                    >
+                      عكس
                     </Button>
                   ) : (
                     <span className="muted">—</span>

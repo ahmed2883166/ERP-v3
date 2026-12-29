@@ -28,12 +28,13 @@ class EgyptChartFromPackTests(TestCase):
         """نفس القائمة بنفس الترتيب: الكود والاسم والنوع، صفًّا بصف."""
         self.assertEqual(chart_for_seed("EG"), list(DEFAULT_CHART))
 
-    def test_chart_has_73_unique_codes(self):
+    def test_chart_has_77_unique_codes(self):
         rows = chart_for_seed("EG")
-        # 75 بعد 4315 «إيرادات باقات منتهية» (countries/0004) و1130 «شيكات
-        # برسم التحصيل» (countries/0005) في حزمة مصر.
-        self.assertEqual(len(rows), 75)
-        self.assertEqual(len({code for code, _name, _kind in rows}), 75)
+        # 77 بعد 4315 «إيرادات باقات منتهية» (countries/0004) و1130 «شيكات
+        # برسم التحصيل» (countries/0005)، و4235/4240 لتعجيل سداد الأقساط
+        # (countries/0007) في حزمة مصر.
+        self.assertEqual(len(rows), 77)
+        self.assertEqual(len({code for code, _name, _kind in rows}), 77)
 
 
 class EgyptVerificationNumbersTests(TestCase):

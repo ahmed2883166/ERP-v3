@@ -35,6 +35,15 @@ SUBPAGES = {
     "/reports/trial-balance-comparison",
     # يبقى هنا حتى يدخل بند «سداد تأمينات الموظفين» في module_meta (PR #798).
     "/hr/insurance-settlements",
+    # شاشات تصل من تاب «التقارير» جوه الموديول نفسه (٢٩/١٢): بدل المكافآت
+    # والعطلات وكشوف التوقيعات وتقارير المرتبات — بند مستقل لكل واحدة كان
+    # بيكررها في مجموعة «التقارير» العليا.
+    "/hr/holiday-allowances",
+    "/reports/bonus-report",
+    "/reports/insurance-wage-report",
+    "/reports/payroll-cycle-report",
+    "/reports/salary-increase-report",
+    "/reports/signature-sheets",
     # يدخلان كبنود مع فرع feat/foreigntrade-menu-items؛ يُحذفان من هنا بعده.
     "/foreigntrade/lc-margins",
     "/foreigntrade/cost-payments",
@@ -46,6 +55,14 @@ SUBPAGES = {
     "/retail/stock-movements",  # ← «دفتر حركة المخزون» (/reports/stock-ledger)
     "/contracting/cost-report",  # ← «ربحية المشاريع» بفلتر المشروع
     "/hr/annual-ledger",  # ← «كشف حساب» بنوع الطرف: موظف
+    # شاشات إعدادات المرتبات الخمس بقت تابات داخل «إعدادات المرتبات»
+    # (قرار أحمد ٢٨/١٢): المسارات فضلت شغالة للإشارات المرجعية، وبند القائمة
+    # الوحيد هو /hr/payroll-settings.
+    "/hr/payroll-components",
+    "/hr/payroll-components/assign",
+    "/hr/rules",
+    "/hr/insurance",
+    "/hr/tax-settings",
 }
 
 

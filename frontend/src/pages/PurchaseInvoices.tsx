@@ -302,6 +302,10 @@ export default function PurchaseInvoicesPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
+  // «إخفاء المعكوس» افتراضيًا (طلب أحمد ٢٨/١٢): القوايم تبقى نضيفة،
+  // والمستخدم يظهر المعكوس لما يحتاجه بدل ما يلاقيه مخلوطًا بالشغّال.
+  const [hideReversed, setHideReversed] = useState(true);
+  const isReversedRow = (value?: string | null) => String(value ?? "").toUpperCase() === "REVERSED";
   // بطاقة «فواتير متأخرة» في لوحة التحكم تفتح القائمة على المتأخر وحده.
   const [dueFilter, setDueFilter] = useState(
     () => new URLSearchParams(window.location.search).get("due") || "",
@@ -1002,6 +1006,8 @@ export default function PurchaseInvoicesPage() {
             status={status}
             onStatusChange={setStatus}
             primaryStatuses={["POSTED", "REVERSED"]}
+            hideReversed={hideReversed}
+            onHideReversedChange={setHideReversed}
             showDates
             dateFrom={dateFrom}
             dateTo={dateTo}
@@ -1032,7 +1038,7 @@ export default function PurchaseInvoicesPage() {
               <DataTable<PurchaseInvoice>
                 tableClassName="table--mobile-cards table-invoices-fixed"
                 widthsFromCss
-                rows={invoices.data ?? []}
+                rows={(invoices.data ?? []).filter((row) => !(hideReversed && isReversedRow(row.status)))}
                 rowKey={(inv) => inv.id}
                 searchable={false}
                 rowProps={(inv) => rowLinkProps(`/purchasing/invoices/${inv.id}`, navigate)}

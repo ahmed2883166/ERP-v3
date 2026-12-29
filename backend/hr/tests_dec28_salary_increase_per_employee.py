@@ -204,5 +204,7 @@ class SalaryIncreasePerEmployeeTests(TestCase):
                 "previous_salary",
                 "increase",
                 "new_salary",
+                # علامة الحد الذي ظبط الصف (أدنى/أقصى) — أضافها قرار الحدود ٢٨/١٢.
+                "limit",
             },
         )

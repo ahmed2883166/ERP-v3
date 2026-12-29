@@ -22,6 +22,8 @@ const MENUS: MenuItem[] = [
   menu("accounting", "/accounting/journals", "القيود اليومية"),
   menu("treasury", "/treasury/accounts", "الخزينة"),
   menu("hr", "/hr/employees", "الموظفون"),
+  // إعدادات المرتبات بند واحد (٢٨/١٢): مكانه قسم «الإعدادات».
+  menu("hr", "/hr/payroll-settings", "إعدادات المرتبات"),
   menu("assets", "/assets/register", "سجل الأصول"),
   menu("contracting", "/contracting/projects", "المشاريع"),
   menu("logistics", "/logistics/trips", "الرحلات"),
@@ -82,6 +84,16 @@ describe("تجميع القائمة الجانبية", () => {
     const labels = groups.map((g) => g.label);
     expect(labels).not.toContain("القوائم المالية والتقارير");
     expect(labels).not.toContain("الشركاء والتقارير");
+  });
+
+  it("إعدادات المرتبات تحت «الإعدادات» لا «الموارد البشرية»", () => {
+    const groups = groupMenus(MENUS);
+    const admin = groups.find((group) => group.key === "admin");
+    const settings = admin?.children?.find((group) => group.key === "settings");
+    expect((settings?.items ?? []).map((item) => item.path)).toContain("/hr/payroll-settings");
+    const hr = groups.find((group) => group.key === "hr");
+    const hrPaths = hr ? [hr, ...(hr.children ?? [])].flatMap((g) => g.items.map((i) => i.path)) : [];
+    expect(hrPaths).not.toContain("/hr/payroll-settings");
   });
 
   it("مافيش بند في مكانين", () => {

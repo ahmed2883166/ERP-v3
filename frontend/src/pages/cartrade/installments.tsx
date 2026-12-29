@@ -2,7 +2,7 @@
 // وتقارير الأعمار والمستحق والمتأخر. كل الأرقام من الخادم — الشاشة لا تحسب
 // جدولًا بنفسها، فما يُعرض هو ما في الدفاتر.
 import { useState } from "react";
-import { apiGet, apiPost, companyIdOf, fmtMoney } from "../../api";
+import { apiGet, apiPatch, apiPost, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Button } from "../../components/Button";
@@ -33,6 +33,12 @@ const INTEREST_METHODS: Record<string, string> = {
   NONE: "بدون فائدة",
   FLAT: "فائدة ثابتة على أصل التمويل",
   DECLINING: "فائدة على الرصيد المتناقص",
+};
+
+const SETTLEMENT_MODES: Record<string, string> = {
+  NONE: "بلا غرامة أو خصم",
+  PENALTY: "غرامة تعجيل السداد (نسبة من أصل المتبقي)",
+  DISCOUNT: "خصم تعجيل السداد (نسبة من فائدة المتبقي)",
 };
 
 const BUCKETS: [string, string][] = [
@@ -110,6 +116,7 @@ export function CartradeInstallmentsPage() {
   const companyId = companyIdOf(user);
   const canCreate = hasPerm("cartrade:create");
   const canPost = hasPerm("cartrade:post");
+  const canEdit = hasPerm("cartrade:edit");
   const { busy, guard } = useBusyGuard();
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -124,6 +131,11 @@ export function CartradeInstallmentsPage() {
     [companyId],
   );
   const accounts = useLoad<Row[]>(() => apiGet(`/treasury/accounts/?company=${companyId ?? 0}`), [companyId]);
+  const chart = useLoad<Row[]>(() => apiGet(`/accounting/accounts/?company=${companyId ?? 0}`), [companyId]);
+  const policy = useLoad<Row>(
+    () => apiGet(`/cartrade/early-settlement-policy/?company=${companyId ?? 0}`),
+    [companyId],
+  );
 
   const [status, setStatus] = useState("");
   const [search, setSearch] = useState("");
@@ -140,6 +152,10 @@ export function CartradeInstallmentsPage() {
     frequency_months: "1",
     notes: "",
   });
+  const [policyForm, setPolicyForm] = useState<Record<string, string>>({});
+  const [settling, setSettling] = useState<Row | null>(null);
+  const [quote, setQuote] = useState<Row | null>(null);
+  const [settleForm, setSettleForm] = useState({ treasury_account: "", settlement_date: today() });
   const [paying, setPaying] = useState<Row | null>(null);
   const [payForm, setPayForm] = useState({ treasury_account: "", payment_date: today(), amount: "" });
 
@@ -182,6 +198,66 @@ export function CartradeInstallmentsPage() {
         });
         setNotice("تم بناء جدول الأقساط على الفاتورة.");
         setPlanForm({ ...planForm, invoice: "", down_payment: "", finance_charge: "", notes: "" });
+        plans.retry();
+        installments.retry();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+
+  const policyValue = (key: string) => policyForm[key] ?? String(policy.data?.[key] ?? "");
+
+  const savePolicy = () =>
+    guard(async () => {
+      setError(null);
+      try {
+        await apiPatch("/cartrade/early-settlement-policy/", {
+          mode: policyValue("mode") || "NONE",
+          rate: Number(policyValue("rate") || 0),
+          discount_account: policyValue("discount_account") ? Number(policyValue("discount_account")) : null,
+          penalty_account: policyValue("penalty_account") ? Number(policyValue("penalty_account")) : null,
+        });
+        setNotice("تم حفظ سياسة تعجيل السداد.");
+        setPolicyForm({});
+        policy.retry();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+
+  const openSettlement = (plan: Row) =>
+    guard(async () => {
+      setError(null);
+      setSettling(plan);
+      setQuote(null);
+      setSettleForm({ treasury_account: "", settlement_date: today() });
+      try {
+        setQuote(
+          await apiGet<Row>(
+            `/cartrade/plans/${plan.id}/early-settlement-preview/?company=${companyId ?? 0}`,
+          ),
+        );
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    });
+
+  const confirmSettlement = () =>
+    guard(async () => {
+      if (!settling) return;
+      setError(null);
+      try {
+        const doc = await apiPost<Row>(`/cartrade/plans/${settling.id}/early-settlement/`, {
+          treasury_account: Number(settleForm.treasury_account),
+          settlement_date: settleForm.settlement_date,
+        });
+        setNotice(
+          `تم تعجيل السداد — إجمالي مقبوض ${fmtMoney(doc.total_paid)}` +
+            (doc.receipt_number ? ` · إيصال ${doc.receipt_number}` : "") +
+            (doc.adjustment_entry_number ? ` · قيد ${doc.adjustment_entry_number}` : ""),
+        );
+        setSettling(null);
+        setQuote(null);
         plans.retry();
         installments.retry();
       } catch (e) {
@@ -239,6 +315,70 @@ export function CartradeInstallmentsPage() {
       />
       <ErrorBox message={error} />
       {notice ? <div className="success-box">{notice}</div> : null}
+
+      <Card title="سياسة تعجيل السداد">
+        <p className="muted small">
+          تُحسب على الأقساط المتبقية: الغرامة نسبة من أصل المتبقي، والخصم نسبة من فائدة المتبقي (ولا
+          يتجاوزها). تُرحَّل في قيد منفصل بحسابها الواضح، وتظهر على عقد التقسيط وكشف العميل.
+        </p>
+        <div className="form-grid form-grid-3">
+          <label className="field">
+            <span>السياسة</span>
+            <select
+              value={policyValue("mode") || "NONE"}
+              disabled={!canEdit}
+              onChange={(e) => setPolicyForm({ ...policyForm, mode: e.target.value })}
+            >
+              {Object.entries(SETTLEMENT_MODES).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Field
+            label="النسبة %"
+            type="number"
+            value={policyValue("rate")}
+            onChange={(v) => setPolicyForm({ ...policyForm, rate: v })}
+          />
+          <label className="field">
+            <span>حساب الخصم</span>
+            <select
+              value={policyValue("discount_account")}
+              disabled={!canEdit}
+              onChange={(e) => setPolicyForm({ ...policyForm, discount_account: e.target.value })}
+            >
+              <option value="">— الافتراضي (4235) —</option>
+              {(chart.data ?? []).map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.code} — {account.name_ar}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>حساب الغرامة</span>
+            <select
+              value={policyValue("penalty_account")}
+              disabled={!canEdit}
+              onChange={(e) => setPolicyForm({ ...policyForm, penalty_account: e.target.value })}
+            >
+              <option value="">— الافتراضي (4240) —</option>
+              {(chart.data ?? []).map((account) => (
+                <option key={account.id} value={account.id}>
+                  {account.code} — {account.name_ar}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="form-actions">
+          <Button variant="primary" disabled={!canEdit || busy} onClick={() => void savePolicy()}>
+            حفظ السياسة
+          </Button>
+        </div>
+      </Card>
 
       {canCreate ? (
         <Card title="جدول أقساط جديد">
@@ -448,7 +588,9 @@ export function CartradeInstallmentsPage() {
                 header: "العميل",
                 emphasis: "name",
                 render: (p) => p.customer_name ?? "—",
-                secondary: (p) => `جدول ${p.number || `#${p.id}`} · فاتورة ${p.invoice_number ?? "—"}`,
+                secondary: (p) =>
+                  `جدول ${p.number || `#${p.id}`} · فاتورة ${p.invoice_number ?? "—"}` +
+                  (p.early_settlement_number ? ` · تعجيل سداد ${p.early_settlement_number}` : ""),
               },
               { key: "c4", header: "أصل التمويل", numeric: true, render: (p) => fmtMoney(p.principal_amount) },
               { key: "c5", header: "الفائدة", numeric: true, render: (p) => fmtMoney(p.finance_charge) },
@@ -466,6 +608,25 @@ export function CartradeInstallmentsPage() {
                 render: (p) => isoToDMYInput(p.next_due_date) || "—",
               },
               { key: "c9", header: "الحالة", render: (p) => PLAN_STATUS[p.status] ?? p.status },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (p) =>
+                  canPost && p.status === "ACTIVE" ? (
+                    <RowActions
+                      primary={
+                        <Button
+                          size="sm"
+                          variant="outline-secondary"
+                          disabled={busy}
+                          onClick={() => void openSettlement(p)}
+                        >
+                          تعجيل سداد
+                        </Button>
+                      }
+                    />
+                  ) : null,
+              },
             ]}
             rows={plans.data ?? []}
             rowKey={(p) => p.id}
@@ -473,6 +634,79 @@ export function CartradeInstallmentsPage() {
           />
         )}
       </Card>
+
+      {settling ? (
+        <Card title={`تعجيل سداد جدول ${settling.number || `#${settling.id}`} — ${settling.customer_name ?? ""}`}>
+          {!quote ? (
+            <Loading />
+          ) : (
+            <>
+              <div className="report-detail-row">
+                <span>
+                  <span className="muted">المتبقي من الأصل: </span>
+                  {fmtMoney(quote.remaining_principal)}
+                </span>
+                <span>
+                  <span className="muted">فائدة المتبقي: </span>
+                  {fmtMoney(quote.remaining_interest)}
+                </span>
+                <span>
+                  <span className="muted">السياسة: </span>
+                  {String(quote.settlement_mode_label ?? "")}
+                </span>
+                <span>
+                  <span className="muted">النسبة: </span>
+                  <span dir="ltr">{Number(quote.rate ?? 0).toFixed(2)}%</span>
+                </span>
+              </div>
+              <div className="report-detail-row">
+                <span>
+                  <span className="muted">خصم تعجيل السداد: </span>
+                  {fmtMoney(quote.discount_amount)}
+                </span>
+                <span>
+                  <span className="muted">غرامة تعجيل السداد: </span>
+                  {fmtMoney(quote.penalty_amount)}
+                </span>
+                <span>
+                  <span className="muted">الفائدة المحتسبة: </span>
+                  {fmtMoney(quote.charged_interest)}
+                </span>
+                <strong>المطلوب سداده: {fmtMoney(quote.total_due)}</strong>
+              </div>
+              <p className="muted small">{String(quote.basis_ar ?? "")}</p>
+              <div className="form-grid form-grid-3">
+                <Picker
+                  label="حساب الخزينة"
+                  value={settleForm.treasury_account}
+                  onChange={(v) => setSettleForm({ ...settleForm, treasury_account: v })}
+                  options={(accounts.data ?? []).map((account) => ({
+                    id: Number(account.id),
+                    label: account.name_ar ?? account.name,
+                  }))}
+                />
+                <DateField
+                  label="تاريخ التسوية"
+                  value={settleForm.settlement_date}
+                  onChange={(v) => setSettleForm({ ...settleForm, settlement_date: v })}
+                />
+              </div>
+              <div className="form-actions">
+                <Button
+                  variant="primary"
+                  disabled={busy || !settleForm.treasury_account}
+                  onClick={() => void confirmSettlement()}
+                >
+                  ترحيل تعجيل السداد
+                </Button>
+                <Button variant="outline-secondary" onClick={() => { setSettling(null); setQuote(null); }}>
+                  إلغاء
+                </Button>
+              </div>
+            </>
+          )}
+        </Card>
+      ) : null}
 
       <Card title="تقارير الأقساط">
         <div className="form-grid form-grid-3">

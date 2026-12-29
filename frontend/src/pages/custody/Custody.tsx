@@ -10,6 +10,7 @@ import {
   type Account,
   type CostCenter,
   type Custody,
+  type CustodySettlement,
   type Employee,
   type TreasuryAccount,
 } from "../../api";
@@ -57,6 +58,9 @@ export default function CustodyPage() {
   const companyId = companyIdOf(user);
 
   const [filterStatus, setFilterStatus] = useState("");
+  // «إخفاء المعكوس» افتراضيًا (طلب أحمد ٢٨/١٢).
+  const [hideReversed, setHideReversed] = useState(true);
+  const isReversedRow = (value?: string | null) => String(value ?? "").toUpperCase() === "REVERSED";
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [dateFrom, setDateFrom] = useState("");
@@ -230,6 +234,40 @@ export default function CustodyPage() {
     }
   };
 
+  // سداد مستحق الموظف من زيادة مصروفات العهدة (M-041): الـendpoint موجود في
+  // الخادم من زمان (`custody/views.py:228`) والرصيد 2200 كان يفضل مفتوحًا
+  // لأن الشاشة ما كانش فيها زرار له. المبلغ الافتراضي هو المستحق كاملًا،
+  // والحساب هو حساب الخزينة المختار في نموذج الصرف (أو حساب العهدة نفسه).
+  const payPayable = async (s: CustodySettlement, fallbackAccount?: number | null) => {
+    const account = treasuryAccount || String(fallbackAccount ?? "");
+    if (!account) {
+      setFormError("اختر حساب الخزينة الذي سيُسدَّد منه المستحق.");
+      return;
+    }
+    const amount = Number(s.payable_amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setFormError("لا مستحق للموظف على هذه التسوية.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `سداد ${fmtMoney(amount)} للموظف ${s.employee_name ?? ""} من حساب الخزينة؟ سيُرحَّل قيد يقفل مستحق 2200.`,
+      )
+    )
+      return;
+    setFormError(null);
+    try {
+      await custodyApi.settlements.payPayable(s.id, {
+        treasury_account: Number(account),
+        amount,
+      });
+      setSuccess(`تم سداد ${fmtMoney(amount)} للموظف — أُقفل مستحق 2200.`);
+      await refresh();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "تعذّر سداد المستحق");
+    }
+  };
+
   const settleTarget = custodies.data?.find((c) => c.id === settleId);
 
   if (custodies.loading || employees.loading) return <Loading />;
@@ -322,6 +360,8 @@ export default function CustodyPage() {
           searchPlaceholder="ابحث باسم الموظف أو الغرض…"
           statusOptions={Object.entries(STATUS_LABELS).map(([value, label]) => ({ value, label }))}
           status={filterStatus}
+          hideReversed={hideReversed}
+          onHideReversedChange={setHideReversed}
           onStatusChange={setFilterStatus}
           showDates
           dateFrom={dateFrom}
@@ -368,7 +408,9 @@ export default function CustodyPage() {
             </tr>
           </thead>
           <tbody>
-            {(custodies.data ?? []).map((c) => {
+            {(custodies.data ?? [])
+              .filter((c) => !(hideReversed && isReversedRow(c.status)))
+              .map((c) => {
               // الإجراء الأساسي ظاهر والباقي في «…»: العمود المثبّت ١٠rem،
               // وزرّان جنبًا إلى جنب كانا يلتفّان ويطوّلان الصف.
               const canSettle =
@@ -552,6 +594,17 @@ export default function CustodyPage() {
                     <td className="num">{fmtMoney(s.shortage_amount ?? 0)}</td>
                     <td>{s.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>
+                      {Number(s.payable_amount) > 0 && s.status !== "REVERSED" && canPost && (
+                        <Button
+                          size="sm"
+                          variant="outline-secondary"
+                          type="button"
+                          onClick={() => void payPayable(s, settleTarget?.treasury_account)}
+                          title="سداد مستحق الموظف من زيادة مصروفات العهدة"
+                        >
+                          سداد المستحق
+                        </Button>
+                      )}{" "}
                       {canReverse && s.status !== "REVERSED" && (
                         <Button size="sm" variant="outline-danger" type="button" onClick={() => reverseSettlement(s.id)}>
                           عكس

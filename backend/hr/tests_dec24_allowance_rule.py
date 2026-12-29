@@ -70,7 +70,8 @@ class AllowanceRuleTests(HrTestBase):
         self.assertEqual(self.graded.basic_salary, Decimal("10000.00"))
         self.assertEqual(self.graded.insurance_wage, Decimal("7000.00"))
         self.assertFalse(EmployeeSalaryHistory.objects.filter(employee=self.graded, effective_date=EFFECTIVE).exists())
-        component = PayrollComponent.objects.get(company=self.company, name_ar="علاوة غلاء معيشة")
+        # اسم سطر الاستحقاق = عنوان القرار (قرار أحمد ٢٨/١٢).
+        component = PayrollComponent.objects.get(company=self.company, name_ar="علاوة ديسمبر")
         self.assertEqual(component.kind, PayrollComponent.Kind.EARNING)
         assignment = EmployeeComponent.objects.get(employee=self.graded, component=component)
         self.assertEqual(assignment.value, Decimal("500.00"))

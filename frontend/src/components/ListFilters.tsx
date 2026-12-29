@@ -15,6 +15,9 @@ interface ListFiltersProps {
   onStatusChange?: (value: string) => void;
   /** حالات تظهر في الشيبس الأساسية قبل غيرها (مثل POSTED وREVERSED). */
   primaryStatuses?: string[];
+  /** «إخفاء المعكوس»: يخفي المستندات المعكوسة من القائمة. الافتراضي مخفي. */
+  hideReversed?: boolean;
+  onHideReversedChange?: (value: boolean) => void;
   showDates?: boolean;
   dateFrom?: string;
   dateTo?: string;
@@ -36,6 +39,8 @@ export function ListFilters(props: ListFiltersProps) {
     status = "",
     onStatusChange,
     primaryStatuses,
+    hideReversed = true,
+    onHideReversedChange,
     showDates,
     dateFrom = "",
     dateTo = "",
@@ -115,6 +120,16 @@ export function ListFilters(props: ListFiltersProps) {
           <span className="error-box small" role="alert">
             {dateError}
           </span>
+        )}
+        {onHideReversedChange && (
+          <label style={{ display: "flex", gap: "0.3rem", alignItems: "center", color: "var(--muted)" }}>
+            <input
+              type="checkbox"
+              checked={hideReversed}
+              onChange={(e) => onHideReversedChange(e.target.checked)}
+            />
+            إخفاء المعكوس
+          </label>
         )}
         {extra}
         {count !== undefined && count !== null && (

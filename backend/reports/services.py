@@ -24,7 +24,7 @@ from accounting.services import (
 )
 from core.models import Branch
 from hr.models import PayrollCycle, TaxTableVersion
-from hr.services import insurance_config_for
+from hr.services import insurance_config_for, money
 from countries.services import get_tax_pack, pack_insurance_config
 from partners.models import Customer, Supplier
 from purchasing.models import (
@@ -73,6 +73,11 @@ REVENUE_CODES = {
     # فوائد تقسيط البيع (بند ٥٣): إيراد تمويل من نشاط بيع العربيات، داخل
     # مجمل الربح مثل إيرادات المقاولات (4300) — لا إيراد «آخر».
     "4230",
+    # تعجيل سداد أقساط العربيات: الخصم (4235) حساب مقابل للإيراد يُقيَّد
+    # مدينًا فيخفض الإيراد، والغرامة (4240) إيراد مستقل — وكلاهما بند
+    # إيراد في قائمة الدخل، لا خارج التصنيف.
+    "4235",
+    "4240",
     "4710",
     "4720",  # أرباح فروق عملة غير محققة
 }  # 4220 تعويضات تأمين الأصول
@@ -13570,4 +13575,859 @@ def employee_earnings(company, date_from, date_to, branch=None, employee=None) -
             "total": _money(totals["total"]),
             "employee_count": len(payload_rows),
         },
+    }
+
+
+def doctor_revenue(company, date_from, date_to, branch=None, doctor=None) -> dict:
+    """تقرير إيراد الأطباء: صف لكل طبيب بعلامة `is_doctor`.
+
+    عدد الزيارات من الزيارات غير الملغاة بتاريخ الزيارة، وإجمالي الكشف
+    والإيراد من فواتير الزيارات **المرحّلة** بتاريخ الفاتورة (والمعكوسة
+    مستبعدة، فلا إيراد ملغى). المبالغ بعملة الشركة الأساسية بسعر صرف كل
+    فاتورة، كي تُجمع أرقامًا ذات معنى. الحصة = نسبة الطبيب × إجمالي كشفه،
+    وتُعرض فقط لمن نسبته أكبر من صفر.
+    """
+    from hr.models import Employee
+    from medical.models import Visit, VisitInvoice
+
+    def _money(value):
+        return Decimal(value or 0).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    doctors = Employee.objects.filter(company=company, is_doctor=True)
+    if branch is not None:
+        doctors = doctors.filter(branch=branch)
+    if doctor is not None:
+        doctors = doctors.filter(pk=getattr(doctor, "pk", doctor))
+    # عدد الزيارات يُحسب من الزيارات اللي لها فاتورة **مرحّلة** في الفترة:
+    # زيارة ملغاة أو زيارة فاتورتها مسودة ما دخلتش إيراد، فما تتعدّش.
+    invoices = VisitInvoice.objects.filter(
+        company=company,
+        status=VisitInvoice.Status.POSTED,
+        invoice_date__gte=date_from,
+        invoice_date__lte=date_to,
+        visit__status__in=[Visit.Status.OPEN, Visit.Status.BILLED],
+    ).exclude(visit__status=Visit.Status.CANCELLED)
+    if branch is not None:
+        invoices = invoices.filter(branch=branch)
+    if doctor is not None:
+        invoices = invoices.filter(visit__doctor_id=getattr(doctor, "pk", doctor))
+    money_by_doctor = {}
+    for invoice in invoices.select_related("visit").only(
+        "id", "examination_fee", "total_amount", "exchange_rate", "visit__doctor_id"
+    ):
+        bucket = money_by_doctor.setdefault(
+            invoice.visit.doctor_id,
+            {"exam": Decimal("0"), "revenue": Decimal("0"), "invoices": 0, "visit_ids": set()},
+        )
+        bucket["exam"] += invoice.to_base(invoice.examination_fee)
+        bucket["revenue"] += invoice.base_total_amount
+        bucket["invoices"] += 1
+        bucket["visit_ids"].add(invoice.visit_id)
+    rows = []
+    for employee in doctors.select_related("department").order_by("full_name_ar"):
+        bucket = money_by_doctor.get(
+            employee.pk, {"exam": Decimal("0"), "revenue": Decimal("0"), "invoices": 0, "visit_ids": set()}
+        )
+        examination = _money(bucket["exam"])
+        revenue = _money(bucket["revenue"])
+        share_pct = Decimal(str(employee.doctor_share_pct or 0))
+        rows.append(
+            {
+                "doctor_id": employee.pk,
+                "doctor_code": employee.code,
+                "doctor_name": employee.full_name_ar,
+                "specialty": employee.medical_specialty,
+                "department_name": employee.department.name_ar if employee.department_id else "",
+                "visits": len(bucket["visit_ids"]),
+                "invoices": int(bucket["invoices"]),
+                "examination_total": str(examination),
+                "revenue": str(revenue),
+                "share_pct": str(share_pct),
+                "share_amount": str(_money(examination * share_pct / Decimal("100"))),
+            }
+        )
+    rows.sort(key=lambda row: (-Decimal(row["revenue"]), row["doctor_name"]))
+    totals = {
+        "visits": sum(row["visits"] for row in rows),
+        "invoices": sum(row["invoices"] for row in rows),
+        "examination_total": str(_money(sum(Decimal(row["examination_total"]) for row in rows))),
+        "revenue": str(_money(sum(Decimal(row["revenue"]) for row in rows))),
+        "share_amount": str(_money(sum(Decimal(row["share_amount"]) for row in rows))),
+        "doctor_count": len(rows),
+    }
+    return {
+        "company": company.pk,
+        "date_from": date_from.isoformat(),
+        "date_to": date_to.isoformat(),
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "rows": rows,
+        "totals": totals,
+        "basis_ar": (
+            "عدد الزيارات من الزيارات غير الملغاة بتاريخ الزيارة. إجمالي الكشف والإيراد من فواتير "
+            "الزيارات المرحّلة بتاريخ الفاتورة، بالعملة الأساسية بسعر صرف كل فاتورة. الحصة = نسبة "
+            "الطبيب × إجمالي كشفه، وتُعرض لمن نسبته أكبر من صفر. لا تُصرف من المرتبات تلقائيًا."
+        ),
+        "read_only": True,
+        "generated_at": timezone.localtime().isoformat(),
+    }
+
+
+# ---------------------------------------------------------------------------
+
+
+def bonus_report(
+    company,
+    date_from,
+    date_to,
+    branch=None,
+    employee=None,
+    department=None,
+    calculation=None,
+    status=None,
+    run=None,
+) -> dict:
+    """تقرير المكافآت: سطر لكل مكافأة موظف داخل دورة مكافآت.
+
+    الفترة تُقرأ على **فترة الصرف المستهدفة** للدورة (`target_period_*`)
+    لأنها الشهر الذي تُصرف فيه المكافأة فعلًا؛ والدورة بلا فترة مستهدفة
+    تُنسب إلى تاريخ إنشائها حتى لا تختفي مكافآتها من كل الفترات.
+
+    الفرع والقسم على فرع الموظف وقسمه الحاليين (سطر المكافأة لا يحمل
+    لقطة فرع). الأرقام كما هي مخزّنة في السطر — لا إعادة حساب.
+    """
+    from hr.models import BonusLine, BonusRun
+
+    calculation_labels = dict(BonusRun.Calculation.choices)
+    status_labels = dict(BonusRun.Status.choices)
+
+    lines = (
+        BonusLine.objects.filter(run__company=company)
+        .select_related("run", "run__component", "employee", "employee__department", "employee__branch")
+        .order_by("employee__code", "run__created_at", "pk")
+    )
+    in_target_period = Q(
+        run__target_period_start__isnull=False,
+        run__target_period_end__isnull=False,
+        run__target_period_start__lte=date_to,
+        run__target_period_end__gte=date_from,
+    )
+    without_target_period = Q(
+        run__target_period_start__isnull=True,
+        run__target_period_end__isnull=True,
+        run__created_at__date__gte=date_from,
+        run__created_at__date__lte=date_to,
+    )
+    lines = lines.filter(in_target_period | without_target_period)
+    if employee is not None:
+        lines = lines.filter(employee=employee)
+    if department is not None:
+        lines = lines.filter(employee__department=department)
+    if branch is not None:
+        lines = lines.filter(employee__branch=branch)
+    if calculation:
+        lines = lines.filter(run__calculation=calculation)
+    if status:
+        lines = lines.filter(run__status=status)
+    if run is not None:
+        # كشف التوقيعات لدورة واحدة: الفلتر يتخطى الفترة كلها.
+        lines = (
+            BonusLine.objects.filter(run__company=company, run=run)
+            .select_related("run", "run__component", "employee", "employee__department", "employee__branch")
+            .order_by("employee__code", "pk")
+        )
+
+    rows = []
+    totals = {"amount": Decimal("0"), "lines": 0}
+    employees_seen = set()
+    runs_seen = set()
+    for line in lines:
+        run = line.run
+        employee_obj = line.employee
+        target_start = run.target_period_start
+        target_end = run.target_period_end
+        rows.append(
+            {
+                "employee_id": employee_obj.pk,
+                "employee_code": employee_obj.code,
+                "employee_name": employee_obj.full_name_ar,
+                "department_name": getattr(employee_obj.department, "name_ar", "") or "",
+                "branch_name": getattr(employee_obj.branch, "name", "") or "",
+                "calculation": run.calculation,
+                "calculation_label": calculation_labels.get(run.calculation, run.calculation),
+                "component_name": getattr(run.component, "name_ar", "") or "",
+                "basic": _money(line.basic_salary_snapshot) if line.basic_salary_snapshot is not None else "",
+                # طريقة «عدد أيام»: الأيام وأجر اليوم اللي ضُربت فيهما.
+                "days": line.days or "",
+                "daily_rate": _money(line.daily_rate) if line.daily_rate is not None else "",
+                "amount": _money(line.amount),
+                "run_id": run.pk,
+                "run_title": run.title,
+                "run_status": run.status,
+                "run_status_label": status_labels.get(run.status, run.status),
+                "target_period_start": str(target_start) if target_start else "",
+                "target_period_end": str(target_end) if target_end else "",
+                "included_cycle_id": line.included_cycle_id,
+                "included_cycle_name": (
+                    f"{line.included_cycle.period_start} ← {line.included_cycle.period_end}"
+                    if line.included_cycle_id
+                    else ""
+                ),
+            }
+        )
+        totals["amount"] += line.amount or Decimal("0")
+        totals["lines"] += 1
+        employees_seen.add(line.employee_id)
+        runs_seen.add(run.pk)
+
+    return {
+        "company": company.pk,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "filters": {
+            "employee": str(employee) if employee is not None else "",
+            "department": str(department) if department is not None else "",
+            "calculation": calculation or "",
+            "status": status or "",
+        },
+        "rows": rows,
+        "totals": {
+            "amount": _money(totals["amount"]),
+            "lines": totals["lines"],
+            "employee_count": len(employees_seen),
+            "run_count": len(runs_seen),
+        },
+        "basis_note": ("الفترة على فترة الصرف المستهدفة للدورة، والدورة بلا فترة مستهدفة تُنسب إلى تاريخ إنشائها."),
+    }
+
+
+def salary_increase_report(
+    company,
+    date_from,
+    date_to,
+    branch=None,
+    employee=None,
+    department=None,
+    contract_type=None,
+) -> dict:
+    """تقرير العلاوات: سطر لكل موظف شمله قرار زيادة مُطبَّق.
+
+    «تاريخ السريان» أول يوم من شهر سريان القرار (`effective_year`/
+    `effective_month`) — نفس الشهر الذي كُتب به سجل الراتب المؤرخ، فما
+    يظهرش في مرتبات الشهور السابقة.
+
+    نوع العقد يُقرأ من لقطة السطر (وقت التطبيق) لأن قرارًا قديمًا يبقى
+    موثقًا بالنوع الذي حُسب عليه؛ السطر بلا لقطة (بيانات قديمة) يُقرأ
+    بنوع عقد الموظف الحالي.
+    """
+    from hr.models import Employee, SalaryIncreaseDecision, SalaryIncreaseLine
+
+    status_applied = SalaryIncreaseDecision.Status.APPLIED
+    increase_labels = dict(SalaryIncreaseDecision.IncreaseType.choices)
+    contract_labels = dict(Employee._meta.get_field("contract_type").choices or [])
+    lines = (
+        SalaryIncreaseLine.objects.filter(decision__company=company, decision__status=status_applied)
+        .select_related("decision", "employee", "employee__department", "employee__branch")
+        .order_by("decision__effective_year", "decision__effective_month", "employee__code", "pk")
+    )
+    lines = lines.filter(
+        decision__effective_year__gte=date_from.year,
+        decision__effective_year__lte=date_to.year,
+    )
+    if employee is not None:
+        lines = lines.filter(employee=employee)
+    if department is not None:
+        lines = lines.filter(employee__department=department)
+    if branch is not None:
+        lines = lines.filter(employee__branch=branch)
+    if contract_type:
+        lines = lines.filter(
+            Q(contract_type=contract_type) | Q(contract_type="", employee__contract_type=contract_type)
+        )
+
+    rows = []
+    totals = {"previous": Decimal("0"), "increase": Decimal("0"), "new": Decimal("0"), "lines": 0}
+    employees_seen = set()
+    decisions_seen = set()
+    for line in lines:
+        decision = line.decision
+        effective_date = datetime.date(decision.effective_year, decision.effective_month, 1)
+        if effective_date < date_from or effective_date > date_to:
+            continue
+        increase = (line.new_salary or Decimal("0")) - (line.previous_salary or Decimal("0"))
+        contract_code = line.contract_type or getattr(line.employee, "contract_type", "") or ""
+        rows.append(
+            {
+                "employee_id": line.employee_id,
+                "employee_code": line.employee.code,
+                "employee_name": line.employee.full_name_ar,
+                "department_name": getattr(line.employee.department, "name_ar", "") or "",
+                "branch_name": getattr(line.employee.branch, "name", "") or "",
+                "contract_type": contract_code,
+                "contract_type_label": contract_labels.get(contract_code, contract_code),
+                "previous_salary": _money(line.previous_salary),
+                "increase": _money(increase),
+                "new_salary": _money(line.new_salary),
+                "effective_date": str(effective_date),
+                "decision_id": decision.pk,
+                "decision_title": decision.title,
+                "increase_type": decision.increase_type,
+                "increase_type_label": increase_labels.get(decision.increase_type, decision.increase_type),
+                "decision_value": _money(decision.value),
+            }
+        )
+        totals["previous"] += line.previous_salary or Decimal("0")
+        totals["increase"] += increase
+        totals["new"] += line.new_salary or Decimal("0")
+        totals["lines"] += 1
+        employees_seen.add(line.employee_id)
+        decisions_seen.add(decision.pk)
+
+    return {
+        "company": company.pk,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "filters": {
+            "employee": str(employee) if employee is not None else "",
+            "department": str(department) if department is not None else "",
+            "contract_type": contract_type or "",
+        },
+        "rows": rows,
+        "totals": {
+            "previous": _money(totals["previous"]),
+            "increase": _money(totals["increase"]),
+            "new": _money(totals["new"]),
+            "lines": totals["lines"],
+            "employee_count": len(employees_seen),
+            "decision_count": len(decisions_seen),
+        },
+        "basis_note": ("تاريخ السريان أول يوم من شهر سريان القرار — لا يظهر أثر الزيادة في مرتبات الشهور السابقة."),
+    }
+
+
+def insurance_wage_report(company, date_from, date_to, branch=None, overrides=None) -> dict:
+    """تقرير الأجر التأميني الجديد (قرار أحمد ٢٨/١٢/٢٠٢٦).
+
+    لكل موظف **خاضع للتأمينات** (`is_insured`): الأساسي + كل بنود الأجر
+    المتغير التي دخلت **دورات مرتبات مرحّلة** داخل الفترة (مكافآت · بدل
+    عطلات · علاوات غير مضمومة · بنود متغيرة أخرى)، ثم الإجمالي ÷ **١٢ دايمًا**
+    (قرار أحمد: ثابت، مش الشهور الفعلية).
+
+    غير الخاضع للتأمينات لا يظهر إطلاقًا — الفلتر على علم الموظف لا على
+    وجود سطور تأمين.
+
+    الأعمدة (قرار أحمد ٢٨/١٢): الأساسي · **بدلات ثابتة** · المكافآت · بدل
+    العطلات · بنود متغيرة أخرى · الإجمالي · ÷ ١٢. الثابت/المتغيّر من علم
+    `PayrollComponent.is_variable`، وبند قديم بلا علم يُصنَّف بالتصنيف وطريقة
+    الحساب كبديل.
+
+    `overrides`: {employee_id: wage} لتعديل اليد — التصدير والطباعة والشاشة
+    تقرأ نفس القيم المعدّلة، فلا رقمان لنفس الحاجة.
+    """
+    from hr.models import PayrollCycle, PayrollResult, PayrollResultLine
+
+    cycles = PayrollCycle.objects.filter(
+        company=company,
+        status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+        period_start__lte=date_to,
+        period_end__gte=date_from,
+    )
+    cycle_ids = list(cycles.values_list("pk", flat=True))
+
+    results = (
+        PayrollResult.objects.filter(cycle_id__in=cycle_ids, employee__is_insured=True)
+        .select_related("employee", "employee__branch")
+        .order_by("employee__code")
+    )
+    if branch is not None:
+        results = results.filter(employee__branch=branch)
+
+    # تجميع لكل موظف على حدة: الأساسي والبنود المتغيرة.
+    buckets: dict[int, dict] = {}
+    result_ids = []
+    for result in results:
+        result_ids.append(result.pk)
+        row = buckets.setdefault(
+            result.employee_id,
+            {
+                "employee": result.employee,
+                "basic": Decimal("0"),
+                "fixed": Decimal("0"),
+                "bonus": Decimal("0"),
+                "holiday": Decimal("0"),
+                "other": Decimal("0"),
+                "months": set(),
+            },
+        )
+        row["months"].add(result.cycle_id)
+
+    lines = (
+        PayrollResultLine.objects.filter(result_id__in=result_ids, display_only=False)
+        .select_related("component")
+        .only(
+            "result_id",
+            "component__account_type",
+            "component__method",
+            "component__is_variable",
+            "code_snapshot",
+            "kind_snapshot",
+            "amount",
+            "display_only",
+            "result__employee_id",
+        )
+    )
+    result_employee = dict(PayrollResult.objects.filter(pk__in=result_ids).values_list("pk", "employee_id"))
+    for line in lines:
+        if line.kind_snapshot != "earning":
+            continue
+        employee_id = result_employee.get(line.result_id)
+        if employee_id is None:
+            continue
+        row = buckets.get(employee_id)
+        if row is None:
+            continue
+        code = (line.code_snapshot or "").upper()
+        # الأساسي يُقرأ من سطره لا يُجمع مرتين، والسطور النظامية ليست أجرًا متغيرًا.
+        if code == "BASIC":
+            row["basic"] += line.amount or Decimal("0")
+            continue
+        if code.startswith(("INS-", "TAX", "EMPLOYER_", "LOAN-")):
+            continue
+        account_type = getattr(line.component, "account_type", "") if line.component_id else ""
+        method = getattr(line.component, "method", "") if line.component_id else ""
+        is_variable = bool(getattr(line.component, "is_variable", False)) if line.component_id else False
+        variable_by_fallback = account_type in ("bonus", "holiday_allowance", "salary_increase") or method in (
+            "manual",
+            "formula",
+            "per_day",
+            "per_hour",
+        )
+        if account_type == "bonus":
+            row["bonus"] += line.amount or Decimal("0")
+        elif account_type == "holiday_allowance":
+            row["holiday"] += line.amount or Decimal("0")
+        elif is_variable or variable_by_fallback:
+            row["other"] += line.amount or Decimal("0")
+        else:
+            # ثابت: بدل سكن/مواصلات ثابت… يدخل الأجر التأميني (قرار أحمد ٢٨/١٢).
+            row["fixed"] += line.amount or Decimal("0")
+
+    rows = []
+    totals = {
+        "basic": Decimal("0"),
+        "fixed": Decimal("0"),
+        "bonus": Decimal("0"),
+        "holiday": Decimal("0"),
+        "other": Decimal("0"),
+        "total": Decimal("0"),
+        "insurance_wage": Decimal("0"),
+    }
+    wage_overrides = {int(k): v for k, v in (overrides or {}).items()}
+    for employee_id, row in sorted(buckets.items(), key=lambda item: item[1]["employee"].code):
+        basic = row["basic"] or (row["employee"].basic_salary or Decimal("0"))
+        total = basic + row["fixed"] + row["bonus"] + row["holiday"] + row["other"]
+        # ÷ ١٢ دايمًا — قرار أحمد، ثابت لا إعداد.
+        computed = money(total / Decimal("12"))
+        # تعديل اليد يتقدّم على المحسوب (وقيمة سالبة مرفوضة).
+        wage = computed
+        if employee_id in wage_overrides:
+            wage = money(Decimal(str(wage_overrides[employee_id])))
+        rows.append(
+            {
+                "employee": row["employee"].pk,
+                "employee_code": row["employee"].code,
+                "employee_name": row["employee"].full_name_ar,
+                "basic": _money(basic),
+                "fixed": _money(row["fixed"]),
+                "bonus": _money(row["bonus"]),
+                "holiday": _money(row["holiday"]),
+                "other": _money(row["other"]),
+                "total": _money(total),
+                "months": len(row["months"]),
+                "divisor": 12,
+                "computed_insurance_wage": _money(computed),
+                "insurance_wage": _money(wage),
+                "edited": employee_id in wage_overrides,
+            }
+        )
+        totals["basic"] += basic
+        totals["fixed"] += row["fixed"]
+        totals["bonus"] += row["bonus"]
+        totals["holiday"] += row["holiday"]
+        totals["other"] += row["other"]
+        totals["total"] += total
+        totals["insurance_wage"] += wage
+
+    return {
+        "company": company.pk,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "cycles": list(cycles.order_by("period_start").values("id", "period_start", "period_end", "status")),
+        "divisor": 12,
+        "rows": rows,
+        "totals": {
+            "basic": _money(totals["basic"]),
+            "fixed": _money(totals["fixed"]),
+            "bonus": _money(totals["bonus"]),
+            "holiday": _money(totals["holiday"]),
+            "other": _money(totals["other"]),
+            "total": _money(totals["total"]),
+            "insurance_wage": _money(totals["insurance_wage"]),
+            "employee_count": len(rows),
+        },
+        "notes": [
+            "يشمل الموظفين الخاضعين للتأمينات فقط.",
+            "الدورات المرحّلة/المصروفة داخل الفترة فقط.",
+            "الإجمالي = الأساسي + البدلات الثابتة + المكافآت + بدل العطلات + البنود المتغيرة، ÷ ١٢ دائمًا.",
+        ],
+    }
+
+
+def payroll_cycle_report(company, cycle_id=None, date_from=None, date_to=None, branch=None) -> dict:
+    """تقرير دورة مرتبات مجمّع: رأس بالدورة وإجمالياتها وتفصيل بالبنود.
+
+    الإجماليات من الحقول المخزّنة في `PayrollResult` نفسها التي تُرحَّل
+    بها الدورة (استحقاقات/استقطاعات/صافي)، والتأمينات والضريبة من سطور
+    النتيجة المصنَّفة بنفس دالة تقرير الضريبة (`_statutory_lines`) — فلا
+    يخرج رقم في التقرير لا يطابق الدورة.
+
+    بلا `cycle_id` تُقرأ أحدث دورة تتقاطع مع الفترة.
+    """
+    from hr.models import PayrollCycle
+
+    cycles = PayrollCycle.objects.filter(company=company).select_related("rule_set")
+    cycle = None
+    if cycle_id:
+        cycle = cycles.filter(pk=cycle_id).first()
+    elif date_from is not None and date_to is not None:
+        cycle = (
+            cycles.filter(period_start__lte=date_to, period_end__gte=date_from).order_by("-period_start", "-pk").first()
+        )
+    else:
+        cycle = cycles.order_by("-period_start", "-pk").first()
+
+    empty_totals = {
+        "earnings": _money(Decimal("0")),
+        "deductions": _money(Decimal("0")),
+        "insurance_employee": _money(Decimal("0")),
+        "tax": _money(Decimal("0")),
+        "employer_share": _money(Decimal("0")),
+        "net_pay": _money(Decimal("0")),
+        "employee_count": 0,
+    }
+    if cycle is None:
+        return {
+            "company": company.pk,
+            "cycle": None,
+            "rows": [],
+            "items": [],
+            "totals": empty_totals,
+            "basis": "no_cycle",
+            "notes": ["لا توجد دورة مرتبات مطابقة — اختر دورة أو وسّع الفترة."],
+        }
+
+    results = cycle.results.select_related("employee", "employee__department", "branch").prefetch_related("lines")
+    results = _payroll_results_in_branch(results, branch)
+
+    kind_labels = {"earning": "استحقاق", "deduction": "استقطاع موظف", "employer_share": "حصة صاحب العمل"}
+    totals = {
+        "earnings": Decimal("0"),
+        "deductions": Decimal("0"),
+        "insurance_employee": Decimal("0"),
+        "tax": Decimal("0"),
+        "employer_share": Decimal("0"),
+        "net_pay": Decimal("0"),
+    }
+    rows = []
+    items = {}
+    for result in results:
+        statutory = _statutory_lines(result)
+        insurance = sum((line.amount for line in statutory["employee_insurance"]), Decimal("0")) + sum(
+            (line.amount for line in statutory["insurance_receivable"]), Decimal("0")
+        )
+        tax = sum((line.amount for line in statutory["tax"]), Decimal("0")) + sum(
+            (line.amount for line in statutory["bonus_tax"]), Decimal("0")
+        )
+        rows.append(
+            {
+                "employee_id": result.employee_id,
+                "employee_code": result.employee.code,
+                "employee_name": result.employee.full_name_ar,
+                "department_name": getattr(result.employee.department, "name_ar", "") or "",
+                "branch_name": getattr(result.branch, "name", "") or getattr(result.employee.branch, "name", "") or "",
+                "earnings": _money(result.earnings_total),
+                "deductions": _money(result.employee_deductions_total),
+                "insurance_employee": _money(insurance),
+                "tax": _money(tax),
+                "employer_share": _money(result.employer_share_total),
+                "net_pay": _money(result.net_pay),
+            }
+        )
+        totals["earnings"] += result.earnings_total or Decimal("0")
+        totals["deductions"] += result.employee_deductions_total or Decimal("0")
+        totals["insurance_employee"] += insurance
+        totals["tax"] += tax
+        totals["employer_share"] += result.employer_share_total or Decimal("0")
+        totals["net_pay"] += result.net_pay or Decimal("0")
+        for line in result.lines.all():
+            if line.display_only:
+                continue
+            key = (line.kind_snapshot, line.name_snapshot)
+            bucket = items.setdefault(
+                key, {"kind": line.kind_snapshot, "name": line.name_snapshot, "amount": Decimal("0")}
+            )
+            bucket["amount"] += line.amount or Decimal("0")
+
+    item_rows = [
+        {
+            "kind": bucket["kind"],
+            "kind_label": kind_labels.get(bucket["kind"], bucket["kind"]),
+            "name": bucket["name"],
+            "amount": _money(bucket["amount"]),
+        }
+        for _key, bucket in sorted(items.items(), key=lambda pair: (pair[0][0], pair[0][1]))
+    ]
+
+    return {
+        "company": company.pk,
+        "cycle": {
+            "id": cycle.pk,
+            "period_start": str(cycle.period_start),
+            "period_end": str(cycle.period_end),
+            "payment_date": str(cycle.payment_date) if cycle.payment_date else "",
+            "status": cycle.status,
+            "status_label": cycle.get_status_display(),
+            "rule_set_name": getattr(cycle.rule_set, "name", "") or "",
+        },
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "rows": rows,
+        "items": item_rows,
+        "totals": {
+            "earnings": _money(totals["earnings"]),
+            "deductions": _money(totals["deductions"]),
+            "insurance_employee": _money(totals["insurance_employee"]),
+            "tax": _money(totals["tax"]),
+            "employer_share": _money(totals["employer_share"]),
+            "net_pay": _money(totals["net_pay"]),
+            "employee_count": len(rows),
+        },
+        "basis": "cycle",
+        "notes": [
+            "التأمينات والضريبة داخل «الاستقطاعات» (منها)، وحصة صاحب العمل خارجها: تُحمَّل على الشركة ولا تُخصم من الموظف.",
+            "الصافي = إجمالي الاستحقاقات − استقطاعات الموظف.",
+        ],
+    }
+
+
+def holiday_allowance_signature_sheet(company, run_id, branch=None) -> dict:
+    """كشف توقيعات دورة بدل عطلات: اسم الموظف · أيام العطلات · أجر اليوم · المستحق.
+
+    الشاشة (`/reports/signature-sheets`، تاب «بدل العطلات») كانت بتنادي المسار
+    ده من غير view في الباك إند، فطلعت للمستخدم ببانر 404 وجدول فاضي. الأعمدة
+    زي كشف المكافآت: بلا كود ولا قسم ولا مسمى وظيفي (أعمدة أحمد).
+    """
+    from hr.models import HolidayAllowanceLine, HolidayAllowanceRun
+
+    empty = {
+        "company": company.pk,
+        "run": None,
+        "rows": [],
+        "totals": {"amount": _money(Decimal("0")), "holiday_days": 0, "employee_count": 0},
+        "notes": ["اختر دورة بدل عطلات لعرض كشف التوقيعات."],
+    }
+    run = (
+        HolidayAllowanceRun.objects.filter(company=company, pk=run_id).select_related("component").first()
+        if run_id
+        else None
+    )
+    if run is None:
+        return empty
+
+    lines = (
+        HolidayAllowanceLine.objects.filter(run=run)
+        .select_related("employee", "employee__branch")
+        .order_by("employee__code", "pk")
+    )
+    if branch is not None:
+        lines = lines.filter(employee__branch=branch)
+
+    rows = []
+    total = Decimal("0")
+    total_days = 0
+    for line in lines:
+        rows.append(
+            {
+                "employee_name": line.employee.full_name_ar,
+                "holiday_days": str(line.holiday_days or 0),
+                "daily_rate": _money(line.daily_rate) if line.daily_rate is not None else "",
+                "amount": _money(line.amount),
+            }
+        )
+        total += line.amount or Decimal("0")
+        total_days += line.holiday_days or 0
+
+    return {
+        "company": company.pk,
+        "run": {
+            "id": run.pk,
+            "title": run.title,
+            "period_start": run.period_start.isoformat() if run.period_start else "",
+            "period_end": run.period_end.isoformat() if run.period_end else "",
+            "component_name": getattr(run.component, "name_ar", "") or "",
+            "status": run.status,
+        },
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "rows": rows,
+        "totals": {"amount": _money(total), "holiday_days": total_days, "employee_count": len(rows)},
+        "notes": ["يُوقّع الموظف على استلامه لمبلغ بدل العطلات المذكور أمام اسمه."],
+    }
+
+
+def bonus_signature_sheet(company, run_id, branch=None) -> dict:
+    """كشف توقيعات دورة مكافآت واحدة — أعمدة أحمد بالحرف.
+
+    مبلغ ثابت: اسم الموظف · المستحق · توقيع.
+    نسبة من الأساسي: اسم الموظف · الأساسي · المستحق · توقيع.
+    عدد أيام: اسم الموظف · الأساسي · عدد الأيام · المستحق · توقيع.
+    لا كود ولا قسم ولا مسمى وظيفي.
+    """
+    from hr.models import BonusLine, BonusRun
+
+    empty = {
+        "company": company.pk,
+        "run": None,
+        "mode": "fixed",
+        "rows": [],
+        "totals": {"amount": _money(Decimal("0")), "employee_count": 0},
+        "notes": ["اختر دورة مكافآت لعرض كشف التوقيعات."],
+    }
+    run = BonusRun.objects.filter(company=company, pk=run_id).select_related("component").first()
+    if run is None:
+        return empty
+
+    mode = {
+        BonusRun.Calculation.FIXED: "fixed",
+        BonusRun.Calculation.PERCENT_BASIC: "percent",
+        BonusRun.Calculation.DAYS: "days",
+    }.get(run.calculation, "fixed")
+
+    lines = (
+        BonusLine.objects.filter(run=run)
+        .select_related("employee", "employee__branch")
+        .order_by("employee__code", "pk")
+    )
+    if branch is not None:
+        lines = lines.filter(employee__branch=branch)
+
+    rows = []
+    total = Decimal("0")
+    for line in lines:
+        rows.append(
+            {
+                "employee_name": line.employee.full_name_ar,
+                "basic": _money(line.basic_salary_snapshot) if line.basic_salary_snapshot is not None else "",
+                # عدد الأيام لطريقة «عدد أيام»؛ غيابه = عمود مخفي في الكشف.
+                "days": str(line.days) if line.days else "",
+                "daily_rate": _money(line.daily_rate) if line.daily_rate is not None else "",
+                "amount": _money(line.amount),
+            }
+        )
+        total += line.amount or Decimal("0")
+
+    return {
+        "company": company.pk,
+        "run": {
+            "id": run.pk,
+            "title": run.title,
+            "calculation": run.calculation,
+            "component_name": getattr(run.component, "name_ar", "") or "",
+        },
+        "mode": mode,
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "rows": rows,
+        "totals": {"amount": _money(total), "employee_count": len(rows)},
+        "notes": ["يُوقّع الموظف على استلامه للمبلغ المذكور أمام اسمه."],
+    }
+
+
+def salary_increase_signature_sheet(company, decision_id, branch=None) -> dict:
+    """كشف توقيعات قرار زيادة: الأساس قبل · الزيادة · الأساس بعد · تاريخ السريان.
+
+    الأعمدة بقرار أحمد ٢٨/١٢: اسم الموظف · الأساس قبل · الزيادة · الأساس بعد ·
+    تاريخ السريان · توقيع — بلا كود ولا قسم ولا مسمى وظيفي.
+    """
+    from hr.models import SalaryIncreaseDecision, SalaryIncreaseLine
+
+    empty = {
+        "company": company.pk,
+        "decision": None,
+        "rows": [],
+        "totals": {
+            "previous": _money(Decimal("0")),
+            "increase": _money(Decimal("0")),
+            "new": _money(Decimal("0")),
+            "employee_count": 0,
+        },
+        "notes": ["اختر قرار زيادة لعرض كشف التوقيعات."],
+    }
+    decision = SalaryIncreaseDecision.objects.filter(company=company, pk=decision_id).first()
+    if decision is None:
+        return empty
+
+    lines = (
+        SalaryIncreaseLine.objects.filter(decision=decision)
+        .select_related("employee", "employee__branch")
+        .order_by("employee__code", "pk")
+    )
+    if branch is not None:
+        lines = lines.filter(employee__branch=branch)
+
+    effective_date = str(datetime.date(decision.effective_year, decision.effective_month, 1))
+    rows = []
+    totals = {"previous": Decimal("0"), "increase": Decimal("0"), "new": Decimal("0")}
+    for line in lines:
+        increase = (line.new_salary or Decimal("0")) - (line.previous_salary or Decimal("0"))
+        rows.append(
+            {
+                "employee_name": line.employee.full_name_ar,
+                "previous_salary": _money(line.previous_salary),
+                "increase": _money(increase),
+                "new_salary": _money(line.new_salary),
+                "effective_date": effective_date,
+            }
+        )
+        totals["previous"] += line.previous_salary or Decimal("0")
+        totals["increase"] += increase
+        totals["new"] += line.new_salary or Decimal("0")
+
+    return {
+        "company": company.pk,
+        "decision": {
+            "id": decision.pk,
+            "title": decision.title,
+            "apply_mode": decision.apply_mode,
+            "increase_type": decision.increase_type,
+            "value": _money(decision.value),
+            "effective_date": effective_date,
+            "status": decision.status,
+        },
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "rows": rows,
+        "totals": {
+            "previous": _money(totals["previous"]),
+            "increase": _money(totals["increase"]),
+            "new": _money(totals["new"]),
+            "employee_count": len(rows),
+        },
+        "notes": ["يُوقّع الموظف على استلامه للزيادة المذكورة أمام اسمه."],
     }

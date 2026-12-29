@@ -6,36 +6,38 @@ from .views import (
     BonusLineViewSet,
     BonusRunViewSet,
     BusinessTripViewSet,
-    EmployeeBenefitViewSet,
-    EmployeeFamilyMemberViewSet,
-    EmployeeInsuranceEventViewSet,
-    EndOfServiceSettlementViewSet,
-    RecruitmentCandidateViewSet,
-    RecruitmentInterviewViewSet,
-    RecruitmentOfferViewSet,
-    RecruitmentRequestViewSet,
-    SalaryIncreaseDecisionViewSet,
+    DeductionRuleViewSet,
     DepartmentViewSet,
+    EmployeeBenefitViewSet,
     EmployeeBonusViewSet,
     EmployeeComponentViewSet,
     EmployeeContractViewSet,
-    DeductionRuleViewSet,
     EmployeeDisciplinaryViewSet,
+    EmployeeFamilyMemberViewSet,
+    EmployeeInsuranceEventViewSet,
     EmployeeLoanViewSet,
     EmployeeSalaryHistoryViewSet,
     EmployeeViewSet,
-    JobGradeViewSet,
-    JobPositionViewSet,
+    EndOfServiceSettlementViewSet,
+    HolidayAllowanceRunViewSet,
     InsuranceAuthorityViewSet,
     InsuranceSettingsView,
     InsuranceSettlementViewSet,
+    JobGradeViewSet,
+    JobPositionViewSet,
     LeavePolicyView,
-    TaxSettingsView,
     LeaveRequestViewSet,
     PayrollComponentViewSet,
     PayrollCycleViewSet,
     PayrollLiabilitySettlementViewSet,
     PayrollRuleSetViewSet,
+    PublicHolidayViewSet,
+    RecruitmentCandidateViewSet,
+    RecruitmentInterviewViewSet,
+    RecruitmentOfferViewSet,
+    RecruitmentRequestViewSet,
+    SalaryIncreaseDecisionViewSet,
+    TaxSettingsView,
     TaxTableVersionViewSet,
     TaxTableViewSet,
 )
@@ -69,6 +71,9 @@ router.register("recruitment-offers", RecruitmentOfferViewSet)
 router.register("salary-increase-decisions", SalaryIncreaseDecisionViewSet)
 router.register("eos-settlements", EndOfServiceSettlementViewSet)
 router.register("bonus-runs", BonusRunViewSet)
+router.register("public-holidays", PublicHolidayViewSet)
+router.register("holiday-allowance-runs", HolidayAllowanceRunViewSet)
+
 router.register("bonus-lines", BonusLineViewSet)
 router.register("business-trips", BusinessTripViewSet)
 router.register("employee-family-members", EmployeeFamilyMemberViewSet)

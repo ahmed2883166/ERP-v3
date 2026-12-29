@@ -36,37 +36,39 @@ from permissions.services import user_has_permission_in_request
 from .audit_trail import HrAuditMixin, hr_audit_fields
 from .models import (
     AttendanceRecord,
-    DeductionRule,
     BonusLine,
     BonusRun,
     BusinessTrip,
+    DeductionRule,
     Department,
+    Employee,
     EmployeeBenefit,
+    EmployeeBonus,
+    EmployeeComponent,
+    EmployeeContract,
+    EmployeeDisciplinary,
     EmployeeFamilyMember,
     EmployeeInsuranceEvent,
+    EmployeeLoan,
+    EmployeeSalaryHistory,
     EndOfServiceSettlement,
+    HolidayAllowanceRun,
+    InsuranceAuthority,
+    InsuranceSettlement,
+    JobGrade,
+    JobPosition,
+    LeaveRequest,
+    PayrollComponent,
+    PayrollCycle,
+    PayrollLiabilitySettlement,
+    PayrollRuleSet,
+    PublicHoliday,
     RecruitmentCandidate,
     RecruitmentInterview,
     RecruitmentOffer,
     RecruitmentRequest,
     SalaryIncreaseDecision,
     SalaryIncreaseLine,
-    Employee,
-    EmployeeBonus,
-    EmployeeComponent,
-    EmployeeContract,
-    EmployeeDisciplinary,
-    EmployeeLoan,
-    EmployeeSalaryHistory,
-    JobGrade,
-    JobPosition,
-    LeaveRequest,
-    PayrollComponent,
-    PayrollCycle,
-    InsuranceAuthority,
-    InsuranceSettlement,
-    PayrollLiabilitySettlement,
-    PayrollRuleSet,
     TaxTable,
     TaxTableVersion,
 )
@@ -85,36 +87,38 @@ from .serializers import (
     BonusLineSerializer,
     BonusRunSerializer,
     BusinessTripSerializer,
+    DeductionRuleSerializer,
     DepartmentSerializer,
     EmployeeBenefitSerializer,
+    EmployeeBonusSerializer,
+    EmployeeComponentSerializer,
+    EmployeeContractSerializer,
+    EmployeeDisciplinarySerializer,
     EmployeeFamilyMemberSerializer,
     EmployeeInsuranceEventSerializer,
+    EmployeeLoanSerializer,
+    EmployeeSalaryHistorySerializer,
+    EmployeeSerializer,
     EndOfServiceSettlementSerializer,
+    HolidayAllowanceRunSerializer,
+    InsuranceAuthoritySerializer,
+    InsuranceSettlementSerializer,
+    JobGradeSerializer,
+    JobPositionSerializer,
+    LeavePolicySerializer,
+    LeaveRequestSerializer,
+    LoanRepaymentSerializer,
+    PayrollComponentSerializer,
+    PayrollCycleSerializer,
+    PayrollLiabilitySettlementSerializer,
+    PayrollRuleSetSerializer,
+    PublicHolidaySerializer,
     RecruitmentCandidateSerializer,
     RecruitmentInterviewSerializer,
     RecruitmentOfferSerializer,
     RecruitmentRequestSerializer,
     SalaryIncreaseDecisionSerializer,
     SalaryIncreasePreviewSerializer,
-    EmployeeBonusSerializer,
-    EmployeeComponentSerializer,
-    EmployeeContractSerializer,
-    DeductionRuleSerializer,
-    EmployeeDisciplinarySerializer,
-    EmployeeLoanSerializer,
-    LoanRepaymentSerializer,
-    EmployeeSalaryHistorySerializer,
-    EmployeeSerializer,
-    JobGradeSerializer,
-    JobPositionSerializer,
-    LeavePolicySerializer,
-    LeaveRequestSerializer,
-    PayrollComponentSerializer,
-    PayrollCycleSerializer,
-    InsuranceAuthoritySerializer,
-    InsuranceSettlementSerializer,
-    PayrollLiabilitySettlementSerializer,
-    PayrollRuleSetSerializer,
     TaxTableSerializer,
     TaxTableVersionSerializer,
 )
@@ -128,70 +132,72 @@ from .insurance_settlement import (
     preview_insurance_settlement,
 )
 from .services import (
-    rehire_employee,
-    sync_insurance_assignments_on_flag_change,
+    apply_salary_increase,
     approve_bonus_run,
     approve_cycle,
+    approve_holiday_allowance_run,
     approve_salary_increase,
-    apply_salary_increase,
-    preview_salary_increase,
-    create_eos_settlement,
-    create_recruitment_offer,
-    payroll_debt_aging,
-    due_leave_provision,
-    eos_provision_target,
-    insurance_wage_gap,
-    post_eos_provision,
-    posted_eos_provision,
-    post_leave_provision,
-    preview_eos_settlement,
-    decide_recruitment_offer,
-    employee_annual_ledger,
-    evaluate_interview,
-    pay_eos_settlement,
-    pay_trip_advance,
-    post_eos_settlement,
-    record_insurance_event,
-    reject_candidate,
-    release_bonus_run,
-    reverse_business_trip,
-    reverse_eos_settlement,
-    schedule_interview,
-    settle_business_trip,
-    settle_trip_difference,
-    transition_recruitment_request,
     assign_default_components,
     auto_assign_components,
-    company_needs_component_sync,
-    component_is_statutory,
-    sync_company_employee_components,
     available_liability_balance,
     calculate_payroll_cycle,
-    change_employee_salary,
     cancel_loan_disbursement,
+    change_employee_salary,
     change_installment_amount,
+    company_needs_component_sync,
+    component_is_statutory,
+    create_eos_settlement,
+    create_recruitment_offer,
+    decide_recruitment_offer,
     disburse_loan,
-    freeze_loan,
-    record_loan_repayment,
-    reverse_loan_repayment,
-    set_installment_override,
-    unfreeze_loan,
+    due_leave_provision,
+    employee_annual_ledger,
     end_of_service_amount,
+    eos_provision_target,
+    evaluate_interview,
+    freeze_loan,
+    insurance_wage_gap,
     leave_balance,
     leave_policy_for,
+    pay_eos_settlement,
     pay_payroll_cycle,
+    pay_trip_advance,
     payroll_cycle_due,
     payroll_cycle_paid_total,
     payroll_cycle_remaining,
+    payroll_debt_aging,
+    payroll_entity_dues,
+    post_eos_provision,
+    post_eos_settlement,
+    post_leave_provision,
     post_payroll_cycle,
+    posted_eos_provision,
+    preview_eos_settlement,
     preview_payroll_cycle,
+    preview_salary_increase,
+    record_insurance_event,
+    record_loan_repayment,
+    rehire_employee,
+    reject_candidate,
+    release_bonus_run,
+    release_holiday_allowance_run,
+    reverse_business_trip,
+    reverse_eos_settlement,
     reverse_liability_settlement,
+    reverse_loan_repayment,
     reverse_payroll_payment,
     reverse_payroll_posting,
+    schedule_interview,
     send_cycle_to_review,
-    payroll_entity_dues,
+    set_installment_override,
+    settle_business_trip,
     settle_entity_liability,
     settle_payroll_liability,
+    settle_trip_difference,
+    sync_company_employee_components,
+    sync_insurance_assignments_on_flag_change,
+    transition_recruitment_request,
+    unfreeze_loan,
 )
 from core.clock import today as clock_today
 
@@ -5001,3 +5007,83 @@ class EmployeeBenefitViewSet(_EmployeeChildViewSet):
     audit_branch_path = "employee__branch"
     queryset = EmployeeBenefit.objects.select_related("employee").all()
     serializer_class = EmployeeBenefitSerializer
+
+
+class PublicHolidayViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """جدول العطلات الرسمية: تاريخ · اسم · مدفوعة/لا."""
+
+    history_resource_type = "public_holiday"
+    audit_resource_type = "public_holiday"
+    audit_fields = hr_audit_fields(PublicHoliday)
+    audit_label_field = "name_ar"
+    queryset = PublicHoliday.objects.all()
+    serializer_class = PublicHolidaySerializer
+    permission_map = {**_HR_CRUD_PERMISSIONS, "history": HR_READ}
+
+    def perform_create(self, serializer):
+        obj = serializer.save(company=self.get_company())
+        self.log_audit("create", obj)
+
+    def perform_update(self, serializer):
+        before = audit_values(serializer.instance, self.audit_fields)
+        obj = serializer.save()
+        self.log_audit("update", obj, before=before)
+
+
+class HolidayAllowanceRunViewSet(DocumentHistoryMixin, HrAuditMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """دورات بدل العطلات: مسودة ← معتمدة ← مُدرجة في المرتبات."""
+
+    history_resource_type = "holiday_allowance_run"
+    audit_resource_type = "holiday_allowance_run"
+    audit_fields = hr_audit_fields(HolidayAllowanceRun)
+    audit_label_field = "title"
+    queryset = HolidayAllowanceRun.objects.select_related("component").prefetch_related("lines__employee").all()
+    serializer_class = HolidayAllowanceRunSerializer
+    permission_map = {
+        **_HR_CRUD_PERMISSIONS,
+        "approve": ("hr", "approve"),
+        "release": ("hr", "edit"),
+        "history": HR_READ,
+    }
+
+    def perform_create(self, serializer):
+        run = serializer.save(company=self.get_company(), created_by=self.request.user)
+        self.log_audit("create", run)
+
+    def perform_update(self, serializer):
+        before = audit_values(serializer.instance, self.audit_fields)
+        run = serializer.save()
+        self.log_audit("update", run, before=before)
+
+    def perform_destroy(self, instance):
+        """حذف المسودة وحدها — المعتمدة/المُدرجة أثرها قائم."""
+        if instance.status != HolidayAllowanceRun.Status.DRAFT:
+            raise DRFValidationError(
+                "لا تُحذف دورة بدل عطلات بعد اعتمادها أو إدراجها في المرتبات — اعكس أثرها بدل حذفها."
+            )
+        if instance.lines.exists():
+            raise DRFValidationError("دورة بدل العطلات عليها سطور محتسبة — احذف السطور أولًا ثم الدورة.")
+        try:
+            super().perform_destroy(instance)
+        except ProtectedError:
+            raise DRFValidationError(
+                "لا تُحذف الدورة لارتباطها بدورة مرتبات أو مستند آخر؛ افصل الارتباط أولًا."
+            ) from None
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def approve(self, request, pk=None):
+        return Response(
+            self.get_serializer(
+                approve_holiday_allowance_run(
+                    self.get_object().pk, actor=request.user, branch=_document_branch(request, self.get_company())
+                )
+            ).data
+        )
+
+    @_service_error
+    @action(detail=True, methods=["post"])
+    def release(self, request, pk=None):
+        return Response(
+            self.get_serializer(release_holiday_allowance_run(self.get_object().pk, actor=request.user)).data
+        )

@@ -1436,6 +1436,12 @@ export interface TreasuryTx {
   counterpart_account?: number | null;
   /** القيد المرحّل للحركة — يفتح كارت القيد بسطوره من جدول الحركات. */
   journal_entry?: number | null;
+  /** رقم قيد العكس — يُقرأ من annotation في القائمة، null لحركة سليمة. */
+  reversal_journal_number?: string | null;
+  /** الحركة معكوسة بقيد عكسي (أو قيدها ما بقاش مرحّلًا). */
+  is_reversed?: boolean;
+  /** حركة يدوية مرحّلة غير معكوسة — زرار «عكس» يظهر لها وحدها. */
+  can_reverse?: boolean;
 }
 
 export interface PaymentTerm {
@@ -2916,6 +2922,8 @@ export interface PayrollComponent {
   tax_exemption_reference?: string;
   affects_insurance_base?: boolean;
   used_in_bonus_runs?: boolean;
+  is_variable?: boolean;
+  account_type?: string;
   pay_during_unpaid_leave?: boolean;
   is_recurring?: boolean;
   payout_mode?: "payroll" | "separate";
@@ -5281,6 +5289,9 @@ export const custodyApi = {
       apiGet<CustodySettlement[]>(`/custody/settlements/${qs({ company })}`),
     reverse: (id: number) =>
       apiPostNoBody<CustodySettlement>(`/custody/settlements/${id}/reverse/`),
+    /** سداد مستحق الموظف من زيادة مصروفات العهدة (M-041). */
+    payPayable: (id: number, body: unknown) =>
+      apiPost<CustodySettlement>(`/custody/settlements/${id}/pay-payable/`, body),
   },
 };
 

@@ -178,6 +178,10 @@ export default function InvoicesPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
+  // «إخفاء المعكوس» افتراضيًا (طلب أحمد ٢٨/١٢): القوايم تبقى نضيفة،
+  // والمستخدم يظهر المعكوس لما يحتاجه بدل ما يلاقيه مخلوطًا بالشغّال.
+  const [hideReversed, setHideReversed] = useState(true);
+  const isReversedRow = (value?: string | null) => String(value ?? "").toUpperCase() === "REVERSED";
   // بطاقة «فواتير متأخرة» في لوحة التحكم تفتح القائمة على المتأخر وحده.
   const [dueFilter, setDueFilter] = useState(
     () => new URLSearchParams(window.location.search).get("due") || "",
@@ -1966,6 +1970,8 @@ export default function InvoicesPage() {
               status={status}
               onStatusChange={setStatus}
               primaryStatuses={["POSTED", "REVERSED"]}
+              hideReversed={hideReversed}
+              onHideReversedChange={setHideReversed}
               showDates
               dateFrom={dateFrom}
               dateTo={dateTo}
@@ -2018,7 +2024,7 @@ export default function InvoicesPage() {
                 widthsFromCss
                 wrapClassName={expandedId ? "table-wrap--expanded" : undefined}
                 rowKey={(inv) => inv.id}
-                rows={invoices.data ?? []}
+                rows={(invoices.data ?? []).filter((row) => !(hideReversed && isReversedRow(row.status)))}
                 rowProps={(inv) => rowLinkProps(`/retail/invoices/${inv.id}`, navigate)}
                 emptyMessage="لا توجد فواتير بعد."
                 columns={[

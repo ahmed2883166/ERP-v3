@@ -14041,16 +14041,16 @@ def insurance_wage_report(company, date_from, date_to, branch=None, overrides=No
                 "employee": row["employee"].pk,
                 "employee_code": row["employee"].code,
                 "employee_name": row["employee"].full_name_ar,
-                "basic": money(basic),
-                "fixed": money(row["fixed"]),
-                "bonus": money(row["bonus"]),
-                "holiday": money(row["holiday"]),
-                "other": money(row["other"]),
-                "total": money(total),
+                "basic": _money(basic),
+                "fixed": _money(row["fixed"]),
+                "bonus": _money(row["bonus"]),
+                "holiday": _money(row["holiday"]),
+                "other": _money(row["other"]),
+                "total": _money(total),
                 "months": len(row["months"]),
                 "divisor": 12,
-                "computed_insurance_wage": money(computed),
-                "insurance_wage": money(wage),
+                "computed_insurance_wage": _money(computed),
+                "insurance_wage": _money(wage),
                 "edited": employee_id in wage_overrides,
             }
         )
@@ -14072,13 +14072,13 @@ def insurance_wage_report(company, date_from, date_to, branch=None, overrides=No
         "divisor": 12,
         "rows": rows,
         "totals": {
-            "basic": money(totals["basic"]),
-            "fixed": money(totals["fixed"]),
-            "bonus": money(totals["bonus"]),
-            "holiday": money(totals["holiday"]),
-            "other": money(totals["other"]),
-            "total": money(totals["total"]),
-            "insurance_wage": money(totals["insurance_wage"]),
+            "basic": _money(totals["basic"]),
+            "fixed": _money(totals["fixed"]),
+            "bonus": _money(totals["bonus"]),
+            "holiday": _money(totals["holiday"]),
+            "other": _money(totals["other"]),
+            "total": _money(totals["total"]),
+            "insurance_wage": _money(totals["insurance_wage"]),
             "employee_count": len(rows),
         },
         "notes": [
@@ -14223,6 +14223,71 @@ def payroll_cycle_report(company, cycle_id=None, date_from=None, date_to=None, b
             "التأمينات والضريبة داخل «الاستقطاعات» (منها)، وحصة صاحب العمل خارجها: تُحمَّل على الشركة ولا تُخصم من الموظف.",
             "الصافي = إجمالي الاستحقاقات − استقطاعات الموظف.",
         ],
+    }
+
+
+def holiday_allowance_signature_sheet(company, run_id, branch=None) -> dict:
+    """كشف توقيعات دورة بدل عطلات: اسم الموظف · أيام العطلات · أجر اليوم · المستحق.
+
+    الشاشة (`/reports/signature-sheets`، تاب «بدل العطلات») كانت بتنادي المسار
+    ده من غير view في الباك إند، فطلعت للمستخدم ببانر 404 وجدول فاضي. الأعمدة
+    زي كشف المكافآت: بلا كود ولا قسم ولا مسمى وظيفي (أعمدة أحمد).
+    """
+    from hr.models import HolidayAllowanceLine, HolidayAllowanceRun
+
+    empty = {
+        "company": company.pk,
+        "run": None,
+        "rows": [],
+        "totals": {"amount": _money(Decimal("0")), "holiday_days": 0, "employee_count": 0},
+        "notes": ["اختر دورة بدل عطلات لعرض كشف التوقيعات."],
+    }
+    run = (
+        HolidayAllowanceRun.objects.filter(company=company, pk=run_id).select_related("component").first()
+        if run_id
+        else None
+    )
+    if run is None:
+        return empty
+
+    lines = (
+        HolidayAllowanceLine.objects.filter(run=run)
+        .select_related("employee", "employee__branch")
+        .order_by("employee__code", "pk")
+    )
+    if branch is not None:
+        lines = lines.filter(employee__branch=branch)
+
+    rows = []
+    total = Decimal("0")
+    total_days = 0
+    for line in lines:
+        rows.append(
+            {
+                "employee_name": line.employee.full_name_ar,
+                "holiday_days": str(line.holiday_days or 0),
+                "daily_rate": _money(line.daily_rate) if line.daily_rate is not None else "",
+                "amount": _money(line.amount),
+            }
+        )
+        total += line.amount or Decimal("0")
+        total_days += line.holiday_days or 0
+
+    return {
+        "company": company.pk,
+        "run": {
+            "id": run.pk,
+            "title": run.title,
+            "period_start": run.period_start.isoformat() if run.period_start else "",
+            "period_end": run.period_end.isoformat() if run.period_end else "",
+            "component_name": getattr(run.component, "name_ar", "") or "",
+            "status": run.status,
+        },
+        "branch_id": branch.pk if branch is not None else None,
+        "branch_name": branch.name if branch is not None else "",
+        "rows": rows,
+        "totals": {"amount": _money(total), "holiday_days": total_days, "employee_count": len(rows)},
+        "notes": ["يُوقّع الموظف على استلامه لمبلغ بدل العطلات المذكور أمام اسمه."],
     }
 
 

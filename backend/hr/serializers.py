@@ -450,6 +450,7 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             "pay_during_unpaid_leave",
             "is_recurring",
             "account_type",
+            "is_variable",
             "excludes_from_eos_base",
             "payout_mode",
             "is_active",

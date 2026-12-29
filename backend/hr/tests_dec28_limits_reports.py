@@ -401,19 +401,19 @@ class InsuranceWageReportTests(TestCase):
         row = report["rows"][0]
         self.assertEqual(row["divisor"], 12)
         # 10000 أساسي + 1000 ثابت + 1000 مكافأة + 500 متغير = 12500 ÷ 12
-        self.assertEqual(row["total"], Decimal("12500.00"))
-        self.assertEqual(row["insurance_wage"], money(Decimal("12500") / Decimal("12")))
+        self.assertEqual(row["total"], "12500.00")
+        self.assertEqual(Decimal(row["insurance_wage"]), money(Decimal("12500") / Decimal("12")))
 
     def test_fixed_allowances_are_included_in_total(self):
         row = self._report()["rows"][0]
-        self.assertEqual(row["fixed"], Decimal("1000.00"))
-        self.assertEqual(row["other"], Decimal("500.00"))
-        self.assertEqual(row["bonus"], Decimal("1000.00"))
+        self.assertEqual(row["fixed"], "1000.00")
+        self.assertEqual(Decimal(row["other"]), Decimal("500.00"))
+        self.assertEqual(Decimal(row["bonus"]), Decimal("1000.00"))
 
     def test_manual_override_wins_over_computed_value(self):
         row = self._report(overrides={self.insured.pk: "2000"})["rows"][0]
-        self.assertEqual(row["insurance_wage"], Decimal("2000.00"))
-        self.assertEqual(row["computed_insurance_wage"], money(Decimal("12500") / Decimal("12")))
+        self.assertEqual(row["insurance_wage"], "2000.00")
+        self.assertEqual(Decimal(row["computed_insurance_wage"]), money(Decimal("12500") / Decimal("12")))
         self.assertTrue(row["edited"])
 
     def test_apply_all_records_insurance_events_not_direct_writes(self):

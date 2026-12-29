@@ -10186,6 +10186,11 @@ def apply_insurance_wage_changes(company, changes, event_date, actor=None):
         action="update",
         resource_type="insurance_wage_review",
         label=f"تطبيق الأجر التأميني على {len(applied)} موظف بتاريخ {event_date}",
+        # التاريخ مش معرّف مستند: `object_id` عدد صحيح، فتفاصيل الحدث تحمل التاريخ.
+        details={
+            "event_date": event_date.isoformat() if hasattr(event_date, "isoformat") else str(event_date),
+            "applied_count": len(applied),
+        },
     )
     return {"event_date": str(event_date), "applied_count": len(applied), "applied": applied}
 

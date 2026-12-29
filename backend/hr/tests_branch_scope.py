@@ -673,6 +673,34 @@ class PayrollLiabilitySettlementBranchScopeTests(TestCase):
         ids = {row["id"] for row in resp.data["results"]}
         self.assertEqual(ids, {self.own_settlement.pk, self.other_settlement.pk})
 
+    def test_reversal_entry_keeps_the_settlement_branch(self):
+        """عكس بلا فرع نشط في الطلب لا يترك قيد العكس بلا فرع.
+
+        الترحيل الأصلي يحمل فرع المستخدم، وقيد العكس كان يحمل فلتر النطاق
+        (None للمدير) فيُرحَّل بلا فرع — فيُحمَّل الفرع بالصرف ولا يُردّ عليه.
+        """
+        self._liability_credit(self.branch, Decimal("1000"))
+        resp = self.client.post(
+            "/api/hr/payroll-liability-settlements/",
+            {
+                "treasury_account": self.own_cash.pk,
+                "amount": "100",
+                "settlement_date": "2027-01-20",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        settlement = PayrollLiabilitySettlement.objects.get(pk=resp.data["id"])
+
+        resp = self.admin_client.post(
+            f"/api/hr/payroll-liability-settlements/{settlement.pk}/reverse/", {}, format="json"
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+        settlement.refresh_from_db()
+        reversal = settlement.reversal_transaction.journal_entry
+        self.assertEqual(set(reversal.lines.values_list("branch_id", flat=True)), {self.branch.pk})
+
 
 class BonusRunBranchScopeTests(TestCase):
     """تشغيل المكافآت: دورة فرع واحد لا تعتمد دورة تشمل فروعًا أخرى.

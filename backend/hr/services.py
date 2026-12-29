@@ -3729,6 +3729,16 @@ def reverse_liability_settlement(settlement_id, actor=None, branch=None):
     # 2200 كان يردّ القبض على صافي الموظفين ويترك 2110/2210 مدينين،
     # فلا يرجع التزام الجهة أبدًا.
     counterpart = settlement.liability_account or accounts["payable"]
+    # فرع قيد العكس = فرع القيد الأصلي (الفرع الذي حُمّل عليه الالتزام)، لا
+    # فلتر نطاق المستدعي: ``branch`` هنا None لمستخدم غير محدود بفرع، فكان
+    # قيد العكس يُرحَّل بلا فرع بينما الصرف محمَّل على الفرع — فيظهر على
+    # الفرع خروج نقد ولا يظهر ردّه.
+    original_line = txn.journal_entry.lines.select_related("branch").first()
+    reversal_branch = (
+        original_line.branch
+        if original_line is not None and original_line.branch_id
+        else txn.treasury_account.branch
+    )
     counter = post_treasury_transaction(
         company=settlement.company,
         treasury_account=txn.treasury_account,
@@ -3738,7 +3748,7 @@ def reverse_liability_settlement(settlement_id, actor=None, branch=None):
         description=f"عكس تسوية التزام مرتبات {settlement.pk}",
         counterpart_account=counterpart,
         created_by=actor,
-        branch=branch,
+        branch=reversal_branch,
     )
     settlement.reversal_transaction = counter
     settlement.status = PayrollLiabilitySettlement.Status.REVERSED

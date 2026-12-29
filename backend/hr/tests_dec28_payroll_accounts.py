@@ -5,6 +5,7 @@
 """
 
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
 
@@ -26,18 +27,28 @@ class PayrollTypeAccountMappingTests(HrTestBase):
         self.bonus_expense = _account(self.company, "6910", "مصروف مكافآت", ChartOfAccount.Kind.EXPENSE)
         self.bonus_payable = _account(self.company, "2211", "مكافآت مستحقة", ChartOfAccount.Kind.LIABILITY)
 
-    def test_missing_mapping_stops_with_the_field_name(self):
-        with self.assertRaises(ValidationError) as raised:
-            payroll_type_accounts(self.company, "bonus")
-        message = str(raised.exception)
-        self.assertIn("bonus_expense_account", message)
-        self.assertIn("bonus_payable_account", message)
+    def test_missing_mapping_falls_back_to_the_standard_accounts(self):
+        # قرار أحمد ٢٩/١٢: النوع غير المربوط لا يوقف الترحيل — يرجع للحسابين
+        # القياسيين 6200/2200 ويعلّم `used_standard` ليطلّع تحذيرًا وسطر تدقيق.
+        expense, payable, used_standard = payroll_type_accounts(self.company, "bonus")
+        self.assertTrue(used_standard)
+        self.assertEqual(expense.code, "6200")
+        self.assertEqual(payable.code, "2200")
+
+    def test_missing_mapping_refuses_only_when_standard_accounts_are_gone(self):
+        # الحسابان القياسيان محميان من الحذف (مراجع PROTECT)، فبنحاكي غيابهما
+        # بدل حذفهما: القاعدة ترفض فقط لما حتى القياسي مش موجود.
+        with patch("hr.services.get_or_create_account", return_value=None):
+            with self.assertRaises(ValidationError) as raised:
+                payroll_type_accounts(self.company, "bonus")
+        self.assertIn("6200/2200", str(raised.exception))
 
     def test_mapped_accounts_are_returned(self):
         self.settings.bonus_expense_account = self.bonus_expense
         self.settings.bonus_payable_account = self.bonus_payable
         self.settings.save(update_fields=("bonus_expense_account", "bonus_payable_account"))
-        expense, payable = payroll_type_accounts(self.company, "bonus")
+        expense, payable, used_standard = payroll_type_accounts(self.company, "bonus")
+        self.assertFalse(used_standard)
         self.assertEqual(expense.pk, self.bonus_expense.pk)
         self.assertEqual(payable.pk, self.bonus_payable.pk)
 

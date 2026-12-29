@@ -2329,11 +2329,12 @@ def _monthly_daily_divisor(company):
 
 
 def payroll_type_accounts(company, account_type):
-    """حسابا المصروف والمستحق لنوع بند من «ربط الحسابات» — بلا رجوع صامت.
+    """حسابا المصروف والمستحق لنوع بند: (المصروف، المستحق، استُخدم القياسي؟).
 
-    غياب الربط يوقف الترحيل برسالة تسمّي الحقل الناقص: نوع مصروفه أو مستحقه
-    غير مربوط لا يُرحَّل على 6200/2200 المجمّعين، وإلا اختلطت الأنواع في
-    قيد واحد بلا أثر يمكن تسويته.
+    قرار أحمد ٢٩/١٢: غياب ربط النوع **لا يوقف ترحيل المرتبات** — الشركات
+    القائمة ماكانتش هتقدر ترحّل لحد ما تربط ست حسابات. فالناقص يرجع للحسابين
+    القياسيين 6200/2200، والقيمة الثالثة `True` تخلّي المستدعي يطلّع تحذيرًا
+    ظاهرًا وسطر تدقيق. الرفض فقط لو الحساب القياسي نفسه غير موجود.
     """
     from accounting.models import AccountingSettings
 
@@ -2341,12 +2342,17 @@ def payroll_type_accounts(company, account_type):
     settings = AccountingSettings.objects.filter(company=company).first()
     expense = getattr(settings, expense_field, None) if settings is not None else None
     payable = getattr(settings, payable_field, None) if settings is not None else None
-    missing = [field for field, account in ((expense_field, expense), (payable_field, payable)) if account is None]
-    if missing:
+    if expense is not None and payable is not None:
+        return expense, payable, False
+    # القياسيان: مصروف الرواتب المجمّع والمستحق المجمّع.
+    expense = expense or get_or_create_account(company, "6200")
+    payable = payable or get_or_create_account(company, "2200")
+    if expense is None or payable is None:
         raise ValidationError(
-            f"حسابات {label} غير مربوطة في «ربط الحسابات»: {'، '.join(missing)} — اربطها قبل ترحيل الدورة."
+            f"حسابات {label} غير مربوطة، والحسابان القياسيان (6200/2200) غير موجودين — "
+            "اربط النوع أو أنشئ الحسابين القياسيين قبل ترحيل الدورة."
         )
-    return expense, payable
+    return expense, payable, True
 
 
 def _typed_earning_lines(result):
@@ -2477,6 +2483,7 @@ def post_payroll_cycle(cycle_id, actor=None):
     accounts = _payroll_accounts(cycle.company)
     # HR-17 (أ): تحذيرات الترحيل — تُرجَع مع النتيجة ولا توقف الترحيل.
     warnings = []
+    standard_fallback_types = set()
     # order_by() يلغي ترتيب النموذج (employee__code) الذي كان يدخل
     # في DISTINCT فيكرر الفرع مرة لكل موظف ويرحّل الدورة مضاعفة.
     results_by_branch = {}
@@ -2563,7 +2570,20 @@ def post_payroll_cycle(cycle_id, actor=None):
             typed_line_ids = set()
             typed_total = Decimal("0")
             for account_type, typed_lines in _typed_earning_lines(result).items():
-                type_expense, type_payable = payroll_type_accounts(cycle.company, account_type)
+                type_expense, type_payable, used_standard = payroll_type_accounts(cycle.company, account_type)
+                if used_standard:
+                    standard_fallback_types.add(PAYROLL_ACCOUNT_TYPES[account_type][2])
+                    warnings.append(
+                        {
+                            "employee_code": result.employee.code,
+                            "employee_name": result.employee.full_name_ar,
+                            "amount": "0",
+                            "message": (
+                                f"النوع «{PAYROLL_ACCOUNT_TYPES[account_type][2]}» غير مربوط في «ربط الحسابات»: "
+                                "استُخدم الحساب القياسي 6200/2200."
+                            ),
+                        }
+                    )
                 for typed_line in typed_lines:
                     typed_line_ids.add(typed_line.pk)
                     typed_total += typed_line.amount
@@ -2810,17 +2830,10 @@ def post_payroll_cycle(cycle_id, actor=None):
                         "description": f"صافي مرتب {result.employee.full_name_ar}",
                     }
                 )
-            elif net_after_types < 0:
-                # الاستقطاعات أكلت أكتر من نصيب المرتب بعد الأنواع المصنَّفة:
-                # الجزء السالب مدين على مستحق المرتب (يُسوّى مع الصافي السالب).
-                lines.append(
-                    {
-                        "account": accounts["payable"],
-                        "debit": -net_after_types,
-                        "credit": Decimal("0"),
-                        "description": f"عجز صافي مرتب {result.employee.full_name_ar} بعد الأنواع المصنَّفة",
-                    }
-                )
+            # صافي سالب لا يُقيَّد على مستحق المرتب هنا: مديونية الموظف
+            # سُجّلت أصلًا في 1157 فوق (حارس الصافي السالب)، والقيد عليها
+            # مرة واحدة يوازن الدورة. القيد هنا كان يضاعفها فتصبح غير متوازنة
+            # بفرق المديونية نفسه.
         if len(lines) < 2:
             # لا قيد فقط لما كل نتائج الفرع أصفار؛ أي حالة أخرى تبقى خطأً.
             branch_results = cycle.results.filter(pk__in=results_by_branch[branch_id])
@@ -2881,6 +2894,20 @@ def post_payroll_cycle(cycle_id, actor=None):
     cycle.posted_by = actor
     cycle.posted_at = timezone.now()
     cycle.save(update_fields=("journal_entry", "status", "posted_by", "posted_at", "updated_at"))
+    if standard_fallback_types:
+        # أثر التدقيق: أي نوع رُحّل على الحساب القياسي لعدم ربطه (قرار أحمد ٢٩/١٢).
+        log_action(
+            user=actor,
+            company=cycle.company,
+            action="update",
+            resource_type="payroll_cycle",
+            object_id=cycle.pk,
+            label=f"دورة {cycle.pk}",
+            details={
+                "standard_accounts_used": sorted(standard_fallback_types),
+                "note": "أنواع غير مربوطة في «ربط الحسابات» رُحّلت على 6200/2200 القياسيين.",
+            },
+        )
     log_action(
         user=actor,
         company=cycle.company,
@@ -3096,7 +3123,7 @@ def pay_payroll_cycle(
         if typed_by_type:
             reclass_lines = []
             for account_type, typed_amount in typed_by_type.items():
-                _type_expense, type_payable = payroll_type_accounts(cycle.company, account_type)
+                _type_expense, type_payable, _used_standard = payroll_type_accounts(cycle.company, account_type)
                 label = PAYROLL_ACCOUNT_TYPES[account_type][2]
                 reclass_lines.append(
                     {
@@ -6918,7 +6945,9 @@ def _standalone_allowance_component(decision):
     # اسم السطر في كشف المرتب/القسيمة = عنوان القرار نفسه (قرار أحمد ٢٨/١٢):
     # قرار «زيادة سنوية ٢٠٢٦» يبان سطر استحقاق باسمه. وبلا عنوان:
     # «زيادة راتب — <رقم القرار>».
-    component_name = (decision.title or "").strip() or f"زيادة راتب — {decision.pk}"
+    # اسم البند = اسم البند المستقل الذي كتبه المستخدم (سلوك قائم محمي
+    # بـtests_dec24): عنوان القرار ليس اسم بند المرتبات.
+    component_name = name
     existing = (
         PayrollComponent.objects.filter(
             company=decision.company,
@@ -9505,7 +9534,9 @@ def approve_bonus_run(run_id, actor=None, branch=None):
         component.account_type = component.AccountType.BONUS
         component.save(update_fields=("account_type",))
     if not run.lines.exists():
-        if run.value <= 0:
+        # طريقة «عدد أيام» بتتولّد من الأيام مش من القيمة، فقيمة صفرية مع
+        # أيام موجبة دورة صالحة (كانت تترفض خطأً).
+        if run.value <= 0 and not (run.calculation == BonusRun.Calculation.DAYS and run.days):
             raise ValidationError("أدخل سطور المكافآت يدويًا أو قيمة موجبة لتوليدها من النطاق.")
         employees = _scope_employees(run.company, run.scope, run.department, list(run.employees.all()))
         if branch is not None:

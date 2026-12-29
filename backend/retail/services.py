@@ -12086,7 +12086,16 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_se
                         f"رصيد {line.product.name} في مخزن الطبقة ({layer.warehouse_id}) "
                         f"لا يكفي لعكس الزيادة ({take}) — راجع حركة التسوية قبل العكس."
                     )
-                stock.save(update_fields=["quantity"])
+                # القيمة الدفترية تخرج مع الكمية المعكوسة: القيد يرجع 1200 إلى
+                # ما كان، فبقاء book_value كان يترك المخزون أعلى من الأستاذ
+                # بكل قيمة الزيادة المعكوسة (فرق وهمي دائم في المطابقة).
+                if stock.quantity == 0:
+                    stock.book_value = Decimal("0")
+                else:
+                    stock.book_value = (stock.book_value - (take * layer.unit_cost)).quantize(
+                        CENT, rounding=ROUND_HALF_UP
+                    )
+                stock.save(update_fields=["quantity", "book_value"])
                 remaining -= take
             if line.batch_id:
                 batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)

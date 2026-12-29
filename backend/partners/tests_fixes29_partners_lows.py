@@ -48,11 +48,19 @@ class OpeningBalanceParsingTests(PartnersLowsBase):
 
     def test_adjust_reads_accounts_from_the_chart(self):
         customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=Decimal("1000"))
-        with mock.patch("partners.services.get_account", wraps=partner_services.get_account) as spy:
+        # بند ٤: حساب الذمم صار يمر بـcustomer_control_account (الربط ثم 1100)،
+        # وحساب رأس المال 3100 من الدليل — لا كود محفور في أي المسارين.
+        with (
+            mock.patch("partners.services.get_account", wraps=partner_services.get_account) as chart_spy,
+            mock.patch(
+                "partners.services.customer_control_account", wraps=partner_services.customer_control_account
+            ) as control_spy,
+        ):
             adjust_customer_opening_balance(
                 customer=customer, new_opening_balance="2000", reason="تصحيح", actor=self.admin
             )
-        self.assertGreaterEqual(spy.call_count, 2)
+        self.assertGreaterEqual(control_spy.call_count, 1)
+        self.assertGreaterEqual(chart_spy.call_count, 1)
 
 
 class PaymentTermDaysCapTests(PartnersLowsBase):

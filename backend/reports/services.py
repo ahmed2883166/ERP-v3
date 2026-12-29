@@ -10253,7 +10253,14 @@ def partners_movements(
             _CashSalesInvoice.objects.filter(
                 company=company,
                 customer_id__in=customer_ids,
-                payment_method__in=(_CashSalesInvoice.PaymentMethod.CASH, _CashSalesInvoice.PaymentMethod.BANK),
+                # المختلط كذلك: فاتورة مسدَّدة بالكامل عند البيع (لا تمسّ 1100)
+                # كانت تسقط من الكشف بفلتر الطريقة وحده، فيظهر عميل كل مبيعاته
+                # مختلطة بلا حركة وتقل إجماليات الكشف عن مبيعاته.
+                payment_method__in=(
+                    _CashSalesInvoice.PaymentMethod.CASH,
+                    _CashSalesInvoice.PaymentMethod.BANK,
+                    _CashSalesInvoice.PaymentMethod.MIXED,
+                ),
                 status=_CashSalesInvoice.Status.POSTED,
                 invoice_date__gte=cash_from,
                 invoice_date__lte=date_to,

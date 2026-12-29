@@ -6542,8 +6542,10 @@ def working_capital_report(company, as_of, branch=None, compare_as_of=None) -> d
     مقارنة تخفي الاتجاه.
     """
     prior_as_of = compare_as_of if compare_as_of is not None else _replace_year(as_of, as_of.year - 1)
-    current = _ratio_components(company, as_of, as_of, branch=branch)
-    prior = _ratio_components(company, prior_as_of, prior_as_of, branch=branch)
+    # الربط يُقرأ مرة واحدة للنداءين — لا استعلام لكل فترة.
+    codes = control_account_codes(company)
+    current = _ratio_components(company, as_of, as_of, branch=branch, codes=codes)
+    prior = _ratio_components(company, prior_as_of, prior_as_of, branch=branch, codes=codes)
     ca_total = current["closing"]["current_assets"]
     cl_total = current["closing"]["current_liabilities"]
     prior_ca_total = prior["closing"]["current_assets"]
@@ -8132,7 +8134,7 @@ def _interest_coverage_note(components) -> str:
     return "لا تُحسب: الأساس أو المقام صفر أو سالب."
 
 
-def _ratio_components(company, date_from, date_to, branch=None):
+def _ratio_components(company, date_from, date_to, branch=None, codes=None):
     """مكوّنات النسب لفترة: قائمة دخل الفترة + أرصدة بدايتها ونهايتها ومتوسطها.
 
     branch: النسب كلها على نطاق الفرع نفسه (دخل + ميزانية + أرصدة)،
@@ -8149,7 +8151,7 @@ def _ratio_components(company, date_from, date_to, branch=None):
     # القراءة هنا مباشرة لا من ذاكرة الكائن: حارس الأداء يقيس التقرير نفسه
     # مرتين على نفس كائن الشركة، فالقراءة المخزَّنة تجعل القياس الثاني أرخص
     # باستعلام فيرى الحارس «فرقًا» ليس نموًّا. استعلام واحد لكل تقرير، ثابت.
-    customer_code, supplier_code = control_account_codes(company)
+    customer_code, supplier_code = codes or control_account_codes(company)
     receivable_roots = set(TRADE_RECEIVABLE_ROOTS) | {customer_code}
     payable_roots = set(TRADE_PAYABLE_ROOTS) | {supplier_code}
     opening_bal = _opening_balance_map(company, date_from, branch=branch)
@@ -8495,8 +8497,9 @@ def financial_ratios(company, date_from, date_to, compare_year=None, branch=None
     """
     prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year)
     days = Decimal((date_to - date_from).days + 1)
-    cur = _ratio_components(company, date_from, date_to, branch=branch)
-    pri = _ratio_components(company, prior_from, prior_to, branch=branch)
+    codes = control_account_codes(company)
+    cur = _ratio_components(company, date_from, date_to, branch=branch, codes=codes)
+    pri = _ratio_components(company, prior_from, prior_to, branch=branch, codes=codes)
 
     def _days_ratio(balance, base, period_days):
         # رصيد سالب (ذمم/مخزون/موردون) لا يُترجم إلى «أيام» سالبة تُعرض

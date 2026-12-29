@@ -4071,9 +4071,12 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
             take = min(remaining, left)
             auto.append({"invoice": invoice.pk, "amount": take})
             left -= take
-        # لا نُخصّص جزئيًا: دفعة أكبر من المستحق تبقى غير مخصَّصة (سلفة)
-        # كما كانت، ودفعة تساوي فاتورة أو فواتير بعينها تُخصَّص بالكامل.
-        allocations = auto if auto and left == 0 else []
+        # الجزء الذي استهلكه الرصيد الافتتاحي ليس تخصيص فاتورة، لكنه سداد
+        # حقيقي: المتاح للتخصيص = الافتتاحي + الفواتير المفتوحة. كان الفلتر
+        # يشترط أن يغطي التخصيص مبلغ الدفعة كله، فدفعة ٧٠٠ على افتتاحي ٥٠٠
+        # وفاتورة ٢٠٠ تُرفض لأن تخصيصها ٢٠٠ فقط. الآن نقارن بالمتاح الكلي،
+        # والباقي غير المخصَّص يبقى سلفة/رصيدًا دائنًا كما في المسار اليدوي.
+        allocations = auto
         if not allocations:
             return []
     total = Decimal("0")
@@ -4115,8 +4118,10 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
         if total > Decimal(str(amount)):
             raise ValueError(f"مجموع التخصيصات ({total}) أكبر من مبلغ الدفعة ({amount}).")
         return checked
-    if total != Decimal(str(amount)):
-        raise ValueError(f"مجموع التخصيصات ({total}) يجب أن يساوي مبلغ الدفعة ({amount}).")
+    # نفس قاعدة المسار اليدوي: التخصيص لا يتجاوز الدفعة، والباقي (سلفة أو
+    # استهلاك رصيد افتتاحي) لا يُخصَّص على فاتورة.
+    if total > Decimal(str(amount)):
+        raise ValueError(f"مجموع التخصيصات ({total}) أكبر من مبلغ الدفعة ({amount}).")
     return checked
 
 
@@ -4154,7 +4159,17 @@ def _validate_supplier_payment(
         guard_amount = settled_total if checked_allocations else amount
         if guard_amount > outstanding:
             raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق للمورّد ({outstanding}).")
-    return supplier, checked_allocations, settled_total
+    # الجزء غير المخصَّص الذي يستهلك الرصيد الافتتاحي: يسدّد دينًا قديمًا،
+    # فليس سلفة ولا أصلًا. يُحسب هنا قبل ترحيل الدفعة لأن حساب الافتتاحي
+    # المتبقي بعد الترحيل يكون قد استهلكه هذه الدفعة نفسها.
+    allocated_total = sum((alloc for _inv, alloc, _fx in checked_allocations), Decimal("0"))
+    unallocated = amount - allocated_total
+    opening_applied = Decimal("0")
+    if unallocated > 0:
+        opening_left = _supplier_opening_left(company, supplier, payment_date)
+        if opening_left > 0:
+            opening_applied = min(opening_left, unallocated)
+    return supplier, checked_allocations, settled_total, opening_applied
 
 
 def record_supplier_advance_from_payment(payment, amount, *, user=None):
@@ -4325,7 +4340,7 @@ def create_supplier_payment(
     عملة محقق (خسارة مدين 5710 / ربح دائن 4710) في القيد نفسه.
     """
     amount = Decimal(str(amount))
-    supplier, checked_allocations, settled_total = _validate_supplier_payment(
+    supplier, checked_allocations, settled_total, _opening_applied = _validate_supplier_payment(
         company,
         branch,
         supplier,
@@ -4422,7 +4437,7 @@ def post_supplier_payment(
     # مسودة وُزِّعت توزيعًا يدويًا جزئيًا: الباقي يبقى على حساب المورّد عند
     # الترحيل أيضًا، فلا تُرفض مسودة سليمة لأن مجموعها أقل من المبلغ.
     manual_allocations = payment.manual_allocations
-    supplier, checked_allocations, settled_total = _validate_supplier_payment(
+    supplier, checked_allocations, settled_total, opening_applied = _validate_supplier_payment(
         payment.company,
         payment.branch,
         payment.supplier,
@@ -4505,12 +4520,15 @@ def post_supplier_payment(
     payment.settled_carrying = settled_carrying
     payment.status = SupplierPayment.Status.POSTED
     payment.save(update_fields=["number", "treasury_transaction", "settled_base", "settled_carrying", "status"])
-    # الجزء غير الموزَّع (توزيع يدوي) يصير سلفة مستندية تُستهلك في فاتورة
-    # قادمة — لا رصيد دائن قاعد بلا مستند.
+    # الجزء غير الموزَّع يصير سلفة مستندية تُستهلك في فاتورة قادمة — لا
+    # رصيد دائن قاعد بلا مستند. ويُستثنى منه ما استهلك الرصيد الافتتاحي:
+    # ذلك سداد دين قديم، لا دفعة مقدمة؛ إدخاله في 1190 كان ينشئ أصلًا وهميًا
+    # مقابل افتتاحي انخفض فعلًا. يعمل في المسارين: التلقائي واليدوي.
     allocated_total = sum((alloc for _inv, alloc, _fx in checked_allocations), Decimal("0"))
     unallocated = Decimal(str(payment.amount)) - allocated_total
-    if payment.manual_allocations and unallocated > 0:
-        record_supplier_advance_from_payment(payment, unallocated, user=user)
+    advance_amount = unallocated - opening_applied
+    if advance_amount > 0:
+        record_supplier_advance_from_payment(payment, advance_amount, user=user)
     log_action(
         user=user,
         company=payment.company,

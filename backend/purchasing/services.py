@@ -1131,8 +1131,32 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         # فرق تكلفة 5100 — لا مخزون وهمي.
         applied = min(nonrec_applied_to_stock, nonrec_base).quantize(CENT, rounding=ROUND_HALF_UP)
         if applied > 0:
-            # تُرسمل على حساب مخزون كل بند بنسبة قيمته من إجمالي المخزون.
-            entry_lines.extend(_inventory_entries_lines(invoice.company, inventory_entries, applied, side="debit"))
+            # تُرسمل على حساب مخزون كل بند بنسبة ما طُبّق عليه فعلًا.
+            # بفاتورة مرتبطة بإذن استلام لا قيمة مخزون على بنودها (الكمية
+            # استُلمت بالإذن)، فقائمة `inventory_entries` فارغة و`net_costs`
+            # لا وجود لها في هذا الفرع أصلًا (تُحسب للفاتورة المباشرة فقط) —
+            # والأوزان الصحيحة هنا هي نصيب كل بند من الضريبة المطبَّقة على
+            # مخزونه. السقوط إلى 1200 المحفور كان يضع الضريبة على حساب غير
+            # حساب مخزون الصنف إن كان مخصصًا.
+            stock_entries = [
+                (line.product, line.nonrec_tax_applied_to_stock)
+                for line in lines
+                if line.product_id
+                and not line.product.is_service
+                and (line.nonrec_tax_applied_to_stock or Decimal("0")) > 0
+            ]
+            if not stock_entries:
+                # لا بند طُبّق عليه شيء (STD أو بيع قبل الفاتورة): قيمة البند
+                # الصافية هي الوزن، فيبقى الحساب تابعًا للصنف لا للكود العام.
+                stock_entries = [
+                    (
+                        line.product,
+                        (line.base_quantity() * line.base_unit_cost()).quantize(CENT, rounding=ROUND_HALF_UP),
+                    )
+                    for line in lines
+                    if line.product_id and not line.product.is_service
+                ]
+            entry_lines.extend(_inventory_entries_lines(invoice.company, stock_entries, applied, side="debit"))
         unapplied = (nonrec_base - applied).quantize(CENT, rounding=ROUND_HALF_UP)
         if unapplied > 0:
             entry_lines.append(

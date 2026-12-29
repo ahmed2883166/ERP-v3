@@ -228,6 +228,18 @@ class VatReturn(models.Model):
     # الفئة/قابلية الاسترداد) — قراءة الإقرار المقدَّم منها لا من
     # بطاقة الكود الحالية، فلا يتغير بأثر رجعي عند تعديل الكود.
     code_breakdown_snapshot = models.JSONField("لقطة تفصيلة الأكواد عند التقديم", default=dict, blank=True)
+    # غرامة التأخير (هـ١٢): تُقيَّم لحظة التقديم مقابل تاريخ الاستحقاق في
+    # التقويم الضريبي. الصفر = لا تأخير أو لا سياسة مضبوطة للشركة.
+    late_days = models.PositiveIntegerField("أيام التأخير في التقديم", default=0)
+    late_penalty = models.DecimalField("غرامة تأخير التقديم", max_digits=15, decimal_places=2, default=Decimal("0"))
+    penalty_entry = models.OneToOneField(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قيد غرامة التأخير",
+        related_name="vat_return_penalty",
+    )
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:
@@ -604,3 +616,49 @@ class WhtSettlementPayment(models.Model):
     @property
     def is_cancelled(self) -> bool:
         return self.cancelled_at is not None
+
+
+class VatFilingPenaltyPolicy(models.Model):
+    """سياسة غرامة تأخير تقديم إقرار القيمة المضافة — لكل شركة.
+
+    النسب والمبالغ تُضبط من الشاشة لا تُثبَّت في الكود: قانون الضرائب
+    يتغير، والبرنامج يحسب بالقيم المضبوطة وقت التقديم. القيمة الافتراضية
+    صفر (بلا غرامة) حتى يضبط المحاسب أرقام القانون السارية.
+
+    الحسابان ربط صريح: غيابهما لا يمنع تقديم إقرار في موعده، ويمنع فقط
+    تقييد غرامة مستحقة برسالة تسمّي الناقص — بلا إنشاء صامت في الشجرة.
+    """
+
+    company = models.OneToOneField(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="vat_filing_penalty_policy",
+    )
+    fixed_amount = models.DecimalField("غرامة ثابتة", max_digits=15, decimal_places=2, default=Decimal("0"))
+    percent_per_month = models.DecimalField(
+        "نسبة من الضريبة لكل شهر تأخير %", max_digits=6, decimal_places=3, default=Decimal("0")
+    )
+    expense_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف غرامات التأخير",
+        related_name="+",
+    )
+    payable_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب غرامات مستحقة للمصلحة",
+        related_name="+",
+    )
+
+    class Meta:
+        verbose_name = "سياسة غرامة تأخير الإقرار"
+        verbose_name_plural = "سياسات غرامة تأخير الإقرار"
+
+    def __str__(self):
+        return f"غرامة تأخير الإقرار — {self.company_id}"

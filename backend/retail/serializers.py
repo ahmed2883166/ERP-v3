@@ -4216,9 +4216,15 @@ class CustomerAdvanceRefundRequestSerializer(CompanyScopedRelatedFieldsMixin, se
 
 
 class OpeningStockReverseSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """عكس افتتاح مخزون: سبب موثّق اختياري بطول محدود."""
+    """عكس افتتاح مخزون: سبب موثّق اختياري بطول محدود، وتاريخ عكس اختياري.
+
+    بلا تاريخ صريح يقع العكس بتاريخ يومه — وهو التاريخ الصحيح دائمًا (لا تاريخ
+    الافتتاح القديم الذي قد يكون في فترة مقفلة). التاريخ الصريح يُمرَّر حين
+    يحتاج المستخدم عكسًا داخل فترة مفتوحة بعينها.
+    """
 
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+    entry_date = serializers.DateField(required=False, allow_null=True)
 
 
 class PosItemSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

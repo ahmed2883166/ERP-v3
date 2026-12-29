@@ -221,6 +221,9 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
     has_equity = False
     prepared = []
     treasury_links = treasury_linked_accounts(company)
+    # الأكواد الممنوعة في القيد العام تُحسب مرة واحدة قبل الطابور: قراءة
+    # ربط المراقبة داخل الحلقة كانت تعيد استعلاماتها لكل سطر.
+    blocked_codes = EXCLUDED_OPENING_CODES | control_codes(company)
     for index, raw in enumerate(lines, start=1):
         account = raw.get("account")
         if isinstance(account, str):
@@ -244,7 +247,7 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
                 "(صندوق نثريات / عهد) — رصيده الافتتاحي يُدخل من مستند الصندوق أو العهدة "
                 "نفسه، لا من القيد الافتتاحي العام، وإلا رُحّل الفرق في حساب الرقابة بلا مستند."
             )
-        if account.code in (EXCLUDED_OPENING_CODES | control_codes(company)):
+        if account.code in blocked_codes:
             raise ValueError(
                 f"الحساب {account.code} ({account.name_ar}) مغطى بتدفق "
                 "افتتاحي آخر (عميل/مورّد/خزينة/ذمم تأمين) — لا يُدخل في القيد "

@@ -2027,6 +2027,8 @@ def _salary_increase_signature_sheet(payload):
     for note in payload.get("notes") or []:
         document.notes.append(note)
     return document
+
+
 def _doctor_revenue(payload):
     """تقرير إيراد الأطباء: صف لكل طبيب + ملخص الإجماليات."""
     totals = payload.get("totals") or {}

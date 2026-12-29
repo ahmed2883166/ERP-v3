@@ -10,7 +10,7 @@
 import datetime
 from decimal import Decimal
 
-from accounting.models import JournalLine
+from accounting.models import JournalEntry, JournalLine
 
 from .models import PatientPackage
 from .services import (
@@ -99,6 +99,26 @@ class ExpiredPackageSettlementTests(MedicalBase):
                 sale.pk, company=self.company, mode="revenue", actor=self.user, settlement_date=self.today
             )
         self.assertEqual(gl(self.company, "2145"), Decimal("0.00"), "لا قيد تسوية على باقة معكوسة")
+
+    def test_package_reversal_is_tagged_as_treasury_reversal(self):
+        """عكس الباقة يمرّ من مستند الخزينة: القيد العكسي موسوم treasury_reversal.
+
+        كان يُعكس القيد بـreverse_journal مباشرة، فيبقى قيد عكس بلا وسم
+        الخزينة الذي تحمله كل عكوسها — لا يُقرأ في شاشة الخزينة وتقاريرها.
+        """
+        sale = self._expired_sale()
+
+        reverse_patient_package(sale.pk, company=self.company, actor=self.user, reason="اختبار")
+
+        sale.refresh_from_db()
+        self.assertTrue(
+            JournalEntry.objects.filter(
+                company=self.company,
+                source_type="treasury_reversal",
+                source_id=str(sale.treasury_transaction_id),
+                status=JournalEntry.Status.POSTED,
+            ).exists()
+        )
 
     def test_already_settled_package_is_refused(self):
         sale = self._expired_sale()

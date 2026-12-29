@@ -2,6 +2,7 @@
 // حركات المستندات (فواتير آجلة، مرتجعات، إيصالات/مدفوعات) برصيد متحرك.
 // فواتير النقد/البنك لا تمسّ الذمم فلا تظهر هنا.
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import {
   apiGet,
   companyIdOf,
@@ -26,6 +27,16 @@ import { SummaryStrip } from "../../components/SummaryStrip";
 /** نوع الحركة كما يرسله الخادم: نص عربي صريح («فاتورة مبيعات»، «شيك وارد رقم 12»،
  *  «إيصال تحصيل»). كان يمرّ على docTypeAr الذي يقرأ أكوادًا إنجليزية (SALES_INVOICE)،
  *  فيرجع «مستند آخر» لكل سطر — فما كانش يبان دا فاتورة ولا شيك. */
+/** شاشة تفاصيل كل مستند له شاشة فعلية (قرار ٢٩/١٢): السطر يفتح مستنده
+ *  مباشرة، وما ليس له شاشة تفاصيل يبقى على كارت القيد. */
+export const DOCUMENT_ROUTES: Record<string, (id: number) => string> = {
+  sales_invoice: (id) => `/retail/invoices/${id}`,
+  sales_return: (id) => `/retail/returns/${id}`,
+  receipt: (id) => `/retail/receipts/${id}`,
+  purchase_invoice: (id) => `/purchasing/invoices/${id}`,
+  payment: (id) => `/purchasing/payments/${id}`,
+};
+
 export function movementTypeAr(docType?: string | null): string {
   const text = String(docType ?? "").trim();
   if (!text) return "—";
@@ -74,6 +85,9 @@ interface StatementLine {
   balance: string;
   /** القيد الذي جاء منه السطر: منه يُفتح المستند الأصلي (قرار ٢٩/١٢). */
   journal_entry_id?: number | null;
+  /** نوع المستند ومعرّفه: يفتحان شاشته مباشرة حين تكون له شاشة. */
+  document_type?: string | null;
+  document_id?: number | null;
 }
 
 interface PartnerStatementData {
@@ -319,19 +333,34 @@ export function PartnerStatementPage({ embedded = false }: { embedded?: boolean 
                       // القيد يُفتح المستند الأصلي (قرار أحمد ٢٩/١٢).
                       key: "entry",
                       header: "المستند",
-                      render: (line) =>
-                        line.journal_entry_id ? (
-                          <Button
-                            variant="outline-secondary"
-                            size="sm"
-                            type="button"
-                            onClick={() => setOpenEntry(line.journal_entry_id ?? null)}
-                          >
-                            فتح
-                          </Button>
-                        ) : (
-                          <span className="muted">—</span>
-                        ),
+                      render: (line) => {
+                        // رابط مباشر لشاشة المستند حين تكون له شاشة تفاصيل،
+                        // وإلا كارت القيد (المستندات بلا شاشة تفاصيل).
+                        const route =
+                          line.document_type && line.document_id
+                            ? DOCUMENT_ROUTES[line.document_type]
+                            : undefined;
+                        if (route && line.document_id) {
+                          return (
+                            <Link className="btn btn-sm btn-outline-secondary" to={route(line.document_id)}>
+                              المستند
+                            </Link>
+                          );
+                        }
+                        if (line.journal_entry_id) {
+                          return (
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              onClick={() => setOpenEntry(line.journal_entry_id ?? null)}
+                            >
+                              القيد
+                            </Button>
+                          );
+                        }
+                        return <span className="muted">—</span>;
+                      },
                     },
                   ]}
                   rows={report.lines}

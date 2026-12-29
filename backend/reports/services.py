@@ -10686,6 +10686,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -delta if delta < 0 else Decimal("0"),
                             delta,
                             row["entry_id"],
+                            None,
+                            None,
                         )
                     )
         for sett in claim_settlements:
@@ -10846,6 +10848,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -delta if delta < 0 else Decimal("0"),
                             delta,
                             entry_id,
+                            None,
+                            None,
                         )
                     )
 
@@ -11101,6 +11105,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -delta if delta < 0 else Decimal("0"),
                             delta,
                             None,
+                            None,
+                            None,
                         )
                     )
         for rec in recognition_rows:
@@ -11223,6 +11229,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -delta if delta < 0 else Decimal("0"),
                             delta,
                             getattr(inv, "journal_entry_id", None),
+                            "sales_invoice",
+                            getattr(inv, "pk", None),
                         )
                     )
         for ret in returns:
@@ -11247,6 +11255,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -delta if delta < 0 else Decimal("0"),
                             delta,
                             getattr(ret, "journal_entry_id", None),
+                            "sales_return",
+                            getattr(ret, "pk", None),
                         )
                     )
         for rcpt in receipts:
@@ -11276,6 +11286,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -delta if delta < 0 else Decimal("0"),
                             delta,
                             getattr(getattr(rcpt, "treasury_transaction", None), "journal_entry_id", None),
+                            "receipt",
+                            getattr(rcpt, "pk", None),
                         )
                     )
         for sett in claim_settlements:
@@ -11301,6 +11313,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -delta if delta < 0 else Decimal("0"),
                             delta,
                             getattr(sett, "journal_entry_id", None),
+                            "claim_settlement",
+                            getattr(sett, "pk", None),
                         )
                     )
         for row, number, label, reverse_label in (
@@ -11326,6 +11340,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         -delta if delta < 0 else Decimal("0"),
                         delta,
                         row["entry_id"],
+                        None,
+                        None,
                     )
                 )
         # تخصيص دفعة مقدمة على فاتورة يسدّد ذمة 1100 (دائن) في تاريخه،
@@ -11346,6 +11362,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         alloc.amount,
                         -alloc.amount,
                         getattr(alloc, "journal_entry_id", None),
+                        None,
+                        None,
                     )
                 )
             for flip_date, flip_depth in flips.get(journal_id, []):
@@ -11362,6 +11380,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             Decimal("0"),
                             alloc.amount,
                             journal_id,
+                            None,
+                            None,
                         )
                     )
                 else:
@@ -11375,6 +11395,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             alloc.amount,
                             -alloc.amount,
                             journal_id,
+                            None,
+                            None,
                         )
                     )
         # حركات المستخلصات داخل الفترة من نفس قائمة الافتتاحي التاريخية.
@@ -11389,6 +11411,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         delta if delta > 0 else Decimal("0"),
                         -delta if delta < 0 else Decimal("0"),
                         delta,
+                        None,
+                        None,
                         None,
                     )
                 )
@@ -11406,6 +11430,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     diff if diff > 0 else Decimal("0"),
                     -diff if diff < 0 else Decimal("0"),
                     diff,
+                    None,
+                    None,
                     None,
                 )
             )
@@ -11599,6 +11625,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -delta if delta < 0 else Decimal("0"),
                             delta,
                             None,
+                            None,
+                            None,
                         )
                     )
         for c in consumptions:
@@ -11624,6 +11652,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     Decimal("0"),
                     -c.amount,
                     getattr(c, "journal_entry_id", None),
+                    None,
+                    None,
                 )
             )
         opening += sum(
@@ -11660,6 +11690,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     doc.total_amount,
                     doc.total_amount,
                     getattr(doc, "journal_entry_id", None),
+                    None,
+                    None,
                 )
             )
         # استرداد نقدي من مورّد مرحّل: قيده دائن 2000 (قبض مقابل الموردين)،
@@ -11729,6 +11761,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta > 0 else Decimal("0"),
                             delta,
                             getattr(row, "journal_entry_id", None),
+                            None,
+                            None,
                         )
                     )
         for inv in invoices:
@@ -11747,6 +11781,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta >= 0 else Decimal("0"),
                             delta,
                             getattr(inv, "journal_entry_id", None),
+                            "purchase_invoice",
+                            getattr(inv, "pk", None),
                         )
                     )
         for ret in returns:
@@ -11769,6 +11805,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta > 0 else Decimal("0"),
                             delta,
                             getattr(ret, "journal_entry_id", None),
+                            "purchase_return",
+                            getattr(ret, "pk", None),
                         )
                     )
         for pay in payments:
@@ -11794,6 +11832,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta > 0 else Decimal("0"),
                             delta,
                             getattr(getattr(pay, "treasury_transaction", None), "journal_entry_id", None),
+                            "payment",
+                            getattr(pay, "pk", None),
                         )
                     )
         # صاحب العربية: استحقاقه يُقيَّد عند التسليم (دائن 2000)، والتسوية
@@ -11874,6 +11914,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             move_delta if move_delta > 0 else Decimal("0"),
                             move_delta,
                             entry.pk,
+                            None,
+                            None,
                         )
                     )
             return before
@@ -11912,6 +11954,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     diff if diff > 0 else Decimal("0"),
                     diff,
                     None,
+                    None,
+                    None,
                 )
             )
 
@@ -11921,16 +11965,25 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 debit, credit = (delta, Decimal("0")) if delta > 0 else (Decimal("0"), -delta)
             else:
                 debit, credit = (Decimal("0"), delta) if delta > 0 else (-delta, Decimal("0"))
-            events.append((adj_date, 0, "تعديل رصيد افتتاحي", number, debit, credit, delta, None))
+            events.append((adj_date, 0, "تعديل رصيد افتتاحي", number, debit, credit, delta, None, None, None))
 
     opening = opening.quantize(CENT, rounding=ROUND_HALF_UP)
     running = opening
     total_debit = Decimal("0")
     total_credit = Decimal("0")
     lines = []
-    for date, _order, doc_type, number, debit, credit, delta, entry_id in sorted(
-        events, key=lambda e: (e[0], e[1], e[3])
-    ):
+    for (
+        date,
+        _order,
+        doc_type,
+        number,
+        debit,
+        credit,
+        delta,
+        entry_id,
+        document_type,
+        document_id,
+    ) in sorted(events, key=lambda e: (e[0], e[1], e[3])):
         total_debit += debit
         total_credit += credit
         running += delta
@@ -11942,8 +11995,11 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 "debit": _money(debit),
                 "credit": _money(credit),
                 "balance": _money(running),
-                # القيد الذي جاء منه السطر: منه يُفتح المستند الأصلي.
+                # القيد الذي جاء منه السطر، ونوع المستند ومعرّفه حين تكون
+                # له شاشة تفاصيل — منهما يُفتح المستند مباشرة (٢٩/١٢).
                 "journal_entry_id": entry_id,
+                "document_type": document_type,
+                "document_id": document_id,
             }
         )
     # الرصيد الافتتاحي سطر أول في الكشف لا رقمًا في صندوق منفصل: المستخدم

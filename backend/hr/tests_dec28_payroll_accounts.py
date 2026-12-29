@@ -102,6 +102,5 @@ class PayrollTypeAccountMappingTests(HrTestBase):
             .component
         )
         self.assertEqual(component.account_type, PayrollComponent.AccountType.SALARY_INCREASE)
-        # اسم البند = اسم البند المستقل الذي كتبه المستخدم، لا عنوان القرار
-        # (السلوك القائم المحمي بـtests_dec24 — رجعنا له بعد ما اتغيّر).
-        self.assertEqual(component.name_ar, "علاوة غلاء")
+        # اسم سطر الاستحقاق في كشف المرتب = عنوان القرار (قرار أحمد ٢٨/١٢).
+        self.assertEqual(component.name_ar, "زيادة سنوية ٢٠٢٦")

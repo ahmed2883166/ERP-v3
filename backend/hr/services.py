@@ -6954,9 +6954,9 @@ def _standalone_allowance_component(decision):
     # اسم السطر في كشف المرتب/القسيمة = عنوان القرار نفسه (قرار أحمد ٢٨/١٢):
     # قرار «زيادة سنوية ٢٠٢٦» يبان سطر استحقاق باسمه. وبلا عنوان:
     # «زيادة راتب — <رقم القرار>».
-    # اسم البند = اسم البند المستقل الذي كتبه المستخدم (سلوك قائم محمي
-    # بـtests_dec24): عنوان القرار ليس اسم بند المرتبات.
-    component_name = name
+    # اسم سطر الاستحقاق في كشف المرتب = عنوان القرار نفسه (قرار أحمد ٢٨/١٢)،
+    # وبلا عنوان: «زيادة راتب — <رقم القرار>».
+    component_name = (decision.title or "").strip() or f"زيادة راتب — {decision.pk}"
     existing = (
         PayrollComponent.objects.filter(
             company=decision.company,

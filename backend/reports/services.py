@@ -421,6 +421,41 @@ def _account_net(rows, codes):
     return total.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def activity_revenue_codes(company, present_codes=None, product_revenue=None):
+    """أكواد إيراد النشاط: ما يُقارن به إيراد المبيعات في كل التقارير.
+
+    القائمة = المجموعة الثابتة + حسابات إيراد الأصناف/الفئات + ما ينتمي
+    لشجرة النشاط من الحسابات الظاهرة. فائض الجرد (4200) وأرباح بيع الأصول
+    وأي إيراد غير تشغيلي خارجها: كان مؤشر اللوحة يجمع كل حساب مصنّف
+    «إيراد» في الشجرة، فيظهر إيراد الشهر أعلى من قائمة الدخل بمقدار فائض
+    الجرد. مصدر واحد للتصنيف فلا يتفاوت التقريران بعد اليوم.
+    """
+    product_revenue = set(product_revenue or ())
+    if not product_revenue:
+        product_revenue = _product_account_codes(company)["revenue"]
+    codes = set(ACTIVITY_REVENUE_CODES) | set(product_revenue)
+    present = set(present_codes or ())
+    if not present:
+        return codes
+    codes |= {code for code in present if code.startswith(ACTIVITY_REVENUE_PREFIXES)}
+    others = present - codes - OTHER_REVENUE_CODES
+    if others:
+        # حساب إيراد مخصص: صفته من شجرته — تحت جذر نشاط = نشاط.
+        parent_of = dict(ChartOfAccount.objects.filter(company=company).values_list("code", "parent__code"))
+
+        def _is_activity(code):
+            node, seen = code, set()
+            while node and node not in seen:
+                if node in codes:
+                    return True
+                seen.add(node)
+                node = parent_of.get(node)
+            return False
+
+        codes |= {code for code in others if _is_activity(code)}
+    return codes
+
+
 def income_statement(company, date_from, date_to, branch=None) -> dict:
     """قائمة الدخل لفترة: إيرادات − تكلفة بضاعة − مصروفات = صافي الربح.
 
@@ -463,24 +498,11 @@ def income_statement(company, date_from, date_to, branch=None) -> dict:
     # (بضاعة + مشاريع + خدمات مشتراة مباشرة). الإيرادات الأخرى أسفل
     # المجمل، فلا يرفع ربح عملة أو تعويض هامش البيع، ولا تبقى تكلفة
     # المشروع/الخدمة أسفل مجملٍ يحمل إيرادها. صافي الربح كما هو.
-    activity_codes = ACTIVITY_REVENUE_CODES | product_codes.get("revenue", set())
     revenue_codes_present = {row["code"] for row in rows if row["kind"] == "revenue"}
     # بادئات دفعة ٢: حساب فرعي بكوده تحت جذر نشاط نشاطٌ ولو بلا أب مربوط.
-    activity_codes |= {code for code in revenue_codes_present if code.startswith(ACTIVITY_REVENUE_PREFIXES)}
-    if revenue_codes_present - activity_codes - OTHER_REVENUE_CODES:
-        # حساب إيراد مخصص: صفته من شجرته — تحت جذر نشاط = نشاط.
-        parent_of = dict(ChartOfAccount.objects.filter(company=company).values_list("code", "parent__code"))
-
-        def _is_activity(code):
-            node, seen = code, set()
-            while node and node not in seen:
-                if node in activity_codes:
-                    return True
-                seen.add(node)
-                node = parent_of.get(node)
-            return False
-
-        activity_codes = activity_codes | {code for code in revenue_codes_present if _is_activity(code)}
+    activity_codes = activity_revenue_codes(
+        company, present_codes=revenue_codes_present, product_revenue=product_codes.get("revenue", set())
+    )
     # فائض الجرد داخل 4200 (إيراد آخر) وقد فُصل أصلًا من `revenue`،
     # فإيراد النشاط لا يمسّه، والإيراد الآخر = الباقي بلا الفائض.
     activity_revenue = _account_net(rows, activity_codes)
@@ -7058,6 +7080,7 @@ def dashboard_summary(company, branch=None, as_of=None) -> dict:
             }
         )
 
+    _month_values = _current_month(monthly, today)
     # إجمالي الخزينة = الحسابات النشطة فقط؛ حساب معطَّل برصيد قديم
     # لا يضخّم مؤشر اللوحة.
     from treasury.services import treasury_balance_as_of
@@ -7154,9 +7177,14 @@ def dashboard_summary(company, branch=None, as_of=None) -> dict:
             "credit": _money(tb["totals"]["credit"]),
         },
         "today_revenue": _money(today_stmt["revenue"]),
-        "month_revenue": _money(_current_month(monthly, today)["revenue"]),
-        "month_expenses": _money(_current_month(monthly, today)["expenses"]),
-        "month_net": _money(_current_month(monthly, today)["revenue"] - _current_month(monthly, today)["expenses"]),
+        # إيراد الشهر = إيراد النشاط وحده (مبيعات)، بنفس تصنيف قائمة الدخل.
+        # كان يجمع كل حساب مصنّف «إيراد» في الشجرة — فائض جرد 5,000 كان
+        # يجعل المؤشر 105,000 والقائمة 100,000. الإيراد الآخر يظهر منفصلًا
+        # ويدخل صافي الشهر فقط، كما في القائمة.
+        "month_revenue": _money(_month_values["revenue"]),
+        "month_other_revenue": _money(_month_values["other_revenue"]),
+        "month_expenses": _money(_month_values["expenses"]),
+        "month_net": _money(_month_values["revenue"] + _month_values["other_revenue"] - _month_values["expenses"]),
         # ذمم اللوحة صافية بعد مقدمات/فائض العملاء كصافي الأعمار
         # والدفتر؛ الإجمالي قبل المقدمات كان يضخّم المؤشر بمقدارها.
         # الإجمالي قبل المقدمات محفوظ في ar_gross_total وحده.
@@ -7330,7 +7358,35 @@ def _six_month_window_start(today):
 
 
 def _current_month(monthly, today):
-    return monthly.get(today.strftime("%Y-%m"), {"revenue": ZERO, "expenses": ZERO})
+    return monthly.get(today.strftime("%Y-%m"), {"revenue": ZERO, "other_revenue": ZERO, "expenses": ZERO})
+
+
+def _monthly_totals_from_rows(company, rows, key_of):
+    """تجميع صفوف (شهر، حساب) إلى إيراد نشاط وإيراد آخر ومصروفات.
+
+    الإيراد يفصل بالتصنيف المشترك `activity_revenue_codes` لا بنوع الحساب
+    وحده: حساب «إيراد» غير تشغيلي (فائض جرد 4200، أرباح بيع أصول) ليس
+    إيراد مبيعات، وضمّه كان يجعل مؤشر اللوحة أعلى من قائمة الدخل.
+    """
+    rows = list(rows)
+    present = {row["account__code"] for row in rows if row["account__kind"] == "revenue"}
+    activity = activity_revenue_codes(company, present_codes=present)
+    totals: dict[str, dict[str, Decimal]] = defaultdict(
+        lambda: {"revenue": ZERO, "other_revenue": ZERO, "expenses": ZERO}
+    )
+    for row in rows:
+        key = key_of(row)
+        debit = row["debit"] or ZERO
+        credit = row["credit"] or ZERO
+        if row["account__kind"] == "revenue":
+            amount = credit - debit
+            if row["account__code"] in activity:
+                totals[key]["revenue"] += amount
+            else:
+                totals[key]["other_revenue"] += amount
+        elif row["account__kind"] == "expense":
+            totals[key]["expenses"] += debit - credit
+    return totals
 
 
 def _monthly_totals_from_stored(company, start_date, end_date):
@@ -7377,7 +7433,7 @@ def _monthly_totals_from_stored(company, start_date, end_date):
         rows = list(
             AccountPeriodBalance.objects.filter(company=company)
             .filter(month_filter)
-            .values("year", "month", "account__kind")
+            .values("year", "month", "account__code", "account__kind")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         )
         present = {(row["year"], row["month"]) for row in rows}
@@ -7400,32 +7456,21 @@ def _monthly_totals_from_stored(company, start_date, end_date):
             }
             if active_months & set(missing):
                 return None
-    totals: dict[str, dict[str, Decimal]] = defaultdict(lambda: {"revenue": ZERO, "expenses": ZERO})
-    for row in rows:
-        key = f"{row['year']}-{row['month']:02d}"
-        debit = row["debit"] or ZERO
-        credit = row["credit"] or ZERO
-        if row["account__kind"] == "revenue":
-            totals[key]["revenue"] += credit - debit
-        elif row["account__kind"] == "expense":
-            totals[key]["expenses"] += debit - credit
+    totals = _monthly_totals_from_rows(company, rows, lambda row: f"{row['year']}-{row['month']:02d}")
     for first, last in partial:
         lo = max(first, start_date)
         hi = min(last, end_date)
-        live = (
+        live = list(
             effective_journal_lines(company)
             .filter(entry__entry_date__gte=lo, entry__entry_date__lte=hi)
-            .values("account__kind")
+            .values("account__code", "account__kind")
             .annotate(debit=Sum("debit"), credit=Sum("credit"))
         )
-        for row in live:
-            key = f"{lo.year}-{lo.month:02d}"
-            debit = row["debit"] or ZERO
-            credit = row["credit"] or ZERO
-            if row["account__kind"] == "revenue":
-                totals[key]["revenue"] += credit - debit
-            elif row["account__kind"] == "expense":
-                totals[key]["expenses"] += debit - credit
+        month_key = f"{lo.year}-{lo.month:02d}"
+        part = _monthly_totals_from_rows(company, live, lambda _row, key=month_key: key)
+        for key, values in part.items():
+            for name, value in values.items():
+                totals[key][name] += value
     if not totals:
         return None
     return {
@@ -7458,21 +7503,13 @@ def monthly_income_totals(company, start_date, end_date, branch=None):
     if branch is not None:
         base = base.filter(branch_line_q(branch))
     base = base.exclude(entry__source_type="closing")
-    rows = (
+    rows = list(
         base.filter(entry__entry_date__gte=start_date, entry__entry_date__lte=end_date)
         .annotate(month=TruncMonth("entry__entry_date"))
-        .values("month", "account__kind")
+        .values("month", "account__code", "account__kind")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
     )
-    totals: dict[str, dict[str, Decimal]] = defaultdict(lambda: {"revenue": ZERO, "expenses": ZERO})
-    for row in rows:
-        key = row["month"].strftime("%Y-%m")
-        debit = row["debit"] or ZERO
-        credit = row["credit"] or ZERO
-        if row["account__kind"] == "revenue":
-            totals[key]["revenue"] += credit - debit
-        elif row["account__kind"] == "expense":
-            totals[key]["expenses"] += debit - credit
+    totals = _monthly_totals_from_rows(company, rows, lambda row: row["month"].strftime("%Y-%m"))
     return {
         key: {name: value.quantize(CENT, rounding=ROUND_HALF_UP) for name, value in values.items()}
         for key, values in totals.items()

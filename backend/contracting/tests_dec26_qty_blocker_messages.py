@@ -1,11 +1,13 @@
 """رسالة رفض تجاوز الكمية تسمّي المستند الحاجز (منخفض — تقرير 26/12).
 
-الحجز مقصود: مستخلص «مقدَّم» غير معتمَد يحجز كميته فلا يُعتمد مستخلصان معًا
-فوق كمية المقايسة، وشهادة معتمَدة تحجز كميتها من بند عقد الباطن. العيب أن
+الحجز مقصود: المستخلص المعتمَد/المدفوع يحجز كميته فلا يُعتمد مستخلصان معًا
+فوق كمية المقايسة، وشهادة معتمَدة تحجز كميتها من بند عقد الباطن. (المستخلص
+«المقدَّم» غير المعتمَد لا يحجز — قرار ٢٩/١٢: لا توجد حالة REJECTED، فعدّه
+كان يحجز الكمية إلى الأبد ويمنع اعتماد مستخلص سليم.) العيب أن
 رسالة الرفض كانت تقول «تتجاوز» بلا اسم المستند الذي حجز الباقي، فيبحث
 المستخدم عن السبب بلا دليل — وقد يظن أن الكمية المعتمدة كلها من مستند واحد.
 
-هذان التستين يفشلان قبل الإصلاح: الرسالة لا تحتوي رقم المستند الحاجز.
+هذه التستات تفشل قبل الإصلاح: الرسالة لا تحتوي رقم المستند الحاجز.
 """
 
 import datetime
@@ -65,7 +67,7 @@ class BillingQuantityBlockerMessageTests(TestCase):
             unit_price=D("1000"),
         )
 
-    def _billing(self, number, qty):
+    def _billing(self, number, qty, boq=None):
         billing = ProgressBilling.objects.create(
             company=self.company,
             project=self.project,
@@ -74,17 +76,41 @@ class BillingQuantityBlockerMessageTests(TestCase):
             billing_date=datetime.date(YEAR, 5, 10),
             retention_rate=D("0"),
         )
-        BillingLine.objects.create(billing=billing, boq_item=self.boq, executed_quantity=D(qty), unit_price=D("1000"))
+        BillingLine.objects.create(
+            billing=billing, boq_item=boq or self.boq, executed_quantity=D(qty), unit_price=D("1000")
+        )
         return billing
 
-    def test_rejection_names_the_submitted_billing_holding_the_quantity(self):
+    def test_rejection_names_the_approved_billing_holding_the_quantity(self):
+        # الحاجز هو المستخلص المعتمَد (قاعدة main: «المقدَّم» ليس تنفيذًا).
         held = self._billing("PB-HELD", "90")
         submit_billing(held.pk, company=self.company, actor=self.user)
+        approve_billing(held.pk, actor=self.approver, company=self.company)
         fresh = self._billing("PB-NEW", "20")
         with self.assertRaisesMessage(ValueError, "PB-HELD"):
             approve_billing(fresh.pk, actor=self.approver, company=self.company)
-        # وتبقى الرسالة نفسها مفهومة بلا أسماء حين لا يوجد حاجز آخر.
-        alone = self._billing("PB-ALONE", "200")
+
+    def test_submitted_billing_does_not_hold_the_quantity(self):
+        # «المقدَّم» لا يحجز: مستخلص مقدَّم بـ90 لا يمنع اعتماد 20 على بند 100.
+        pending = self._billing("PB-PENDING", "90")
+        submit_billing(pending.pk, company=self.company, actor=self.user)
+        fresh = self._billing("PB-NEW", "20")
+        approve_billing(fresh.pk, actor=self.approver, company=self.company)
+        fresh.refresh_from_db()
+        self.assertEqual(fresh.status, ProgressBilling.Status.APPROVED)
+
+    def test_rejection_message_stays_clear_without_other_holders(self):
+        # بند مستقل بلا أي مستند حاجز: الرسالة تفهم بلا أسماء.
+        other_boq = BOQItem.objects.create(
+            company=self.company,
+            project=self.project,
+            code="B2",
+            description="حديد",
+            unit="طن",
+            quantity=D("100"),
+            unit_price=D("1000"),
+        )
+        alone = self._billing("PB-ALONE", "200", boq=other_boq)
         with self.assertRaisesMessage(ValueError, "تتجاوز كمية المقايسة"):
             approve_billing(alone.pk, actor=self.approver, company=self.company)
 

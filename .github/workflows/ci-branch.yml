@@ -47,6 +47,9 @@ jobs:
     outputs:
       backend: ${{ steps.diff.outputs.backend }}
       frontend: ${{ steps.diff.outputs.frontend }}
+      # شظايا الباك إند المطلوبة لهذا الرن: عدد الشظايا، أو `applist:a,b,c`
+      # لتشغيل شظايا التطبيقات اللي اتغيّرت بس.
+      shards: ${{ steps.diff.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,6 +62,7 @@ jobs:
             # dispatch/دفعة بلا قاعدة: نعتبر كل حاجة متغيّرة — الأمان أولًا.
             echo "backend=true" >> "$GITHUB_OUTPUT"
             echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "shards=16" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git fetch --no-tags --depth=1 origin "$base" || true
@@ -67,6 +71,10 @@ jobs:
           echo "$changed"
           backend=false
           frontend=false
+          # التطبيقات المتغيّرة تحت backend/ — أساس اختيار الشظايا.
+          apps=""
+          # مسار مشترك (تأثيره على كل التطبيقات) = كل الشظايا.
+          shared=false
           while IFS= read -r path; do
             [ -z "$path" ] && continue
             case "$path" in
@@ -75,9 +83,35 @@ jobs:
             case "$path" in
               frontend/*|.github/workflows/*) frontend=true ;;
             esac
+            case "$path" in
+              requirements*.txt|pyproject.toml|.github/workflows/*) shared=true ;;
+            esac
+            case "$path" in
+              backend/*)
+                app="${path#backend/}"
+                app="${app%%/*}"
+                case "$app" in
+                  # ملف على جذر backend/ أو تطبيق أساسي بيستخدمه كل حاجة = كل الشظايا.
+                  *.py|*.txt|*.toml|*.cfg|*.json|*.md) shared=true ;;
+                  core|permissions|erp|settings) shared=true ;;
+                  *) apps="$apps,$app" ;;
+                esac
+                ;;
+            esac
           done <<< "$changed"
+          apps="${apps#,}"
+          # تطبيق واحد ممكن يتكرر (ملفات كتير في نفس التطبيق) — نلمّه مرة.
+          if [ -n "$apps" ]; then
+            apps="$(echo "$apps" | tr ',' '\n' | sed '/^$/d' | sort -u | paste -sd, -)"
+          fi
+          if [ "$shared" = true ] || [ -z "$apps" ]; then
+            shards=16
+          else
+            shards="applist:$apps"
+          fi
           echo "backend=$backend" >> "$GITHUB_OUTPUT"
           echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
+          echo "shards=$shards" >> "$GITHUB_OUTPUT"
 
   # ————— فحص ساكن: لا يحتاج قاعدة بيانات —————
   lint:
@@ -160,7 +194,7 @@ jobs:
     steps:
       - id: build
         run: |
-          python3 - "${{ github.event.inputs.shards || '16' }}" >> "$GITHUB_OUTPUT" <<'PY'
+          python3 - "${{ needs.changes.outputs.shards || '16' }}" >> "$GITHUB_OUTPUT" <<'PY'
           import json, sys
 
           # ١٦ شظية مقاسة بالزمن الحقيقي لكل رن: الشظايا اللي عدّت ١٨ دقيقة
@@ -225,7 +259,22 @@ jobs:
           total_apps = 41
           want = (sys.argv[1] or "16").strip()
           # 12 مرادف للـ13: نفس المصفوفة الكاملة بعد ما backup بقى لوحده.
-          matrix = {"3": three, "5": five, "12": full, "13": full, "16": full}.get(want, full)
+          matrix = {"3": three, "5": five, "12": full, "13": full, "16": full}.get(want)
+          partial = False
+          if matrix is None and want.startswith("applist:"):
+              # رن فرع: شظايا التطبيقات اللي اتغيّرت بس (الفحص الكامل على main).
+              names = {name for name in want[8:].split(",") if name}
+              known = {app for entry in full for app in entry["apps"].split()}
+              if names - known:
+                  # تطبيق مش في الشظايا: منعًا لتخطي تستاته، كل الشظايا.
+                  matrix = full
+              else:
+                  matrix = [entry for entry in full if names & set(entry["apps"].split())]
+                  partial = bool(matrix)
+                  if not partial:
+                      matrix = full
+          if matrix is None:
+              matrix = full
           for entry in matrix:
               entry["parallel"] = min(workers.get(app, 2) for app in entry["apps"].split())
           # الترقيم والعدد من المصفوفة نفسها، مش من رقم مكتوب
@@ -235,7 +284,9 @@ jobs:
           covered = " ".join(m["apps"] for m in matrix).split()
           if len(covered) != len(set(covered)):
               raise SystemExit("ازدواج تطبيق بين الشظايا")
-          if len(set(covered)) != total_apps:
+          # فحص الاكتمال (٤١ تطبيق) للرن الكامل بس؛ رن الفرع المتصفّح مقصود
+          # إنه يغطي التطبيقات المتغيّرة وحدها.
+          if not partial and len(set(covered)) != total_apps:
               raise SystemExit("نقص تطبيق: " + str(total_apps - len(set(covered))) + " تطبيق مش مغطى")
           print("matrix=" + json.dumps({"include": matrix}))
           PY

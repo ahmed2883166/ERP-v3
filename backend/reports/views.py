@@ -2,6 +2,7 @@
 
 import datetime
 
+from django.core.exceptions import ValidationError
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -1402,6 +1403,79 @@ class SalaryIncreaseReportView(_ReportView):
         return self._respond(request, "salary-increase-report", payload)
 
 
+class InsuranceWageReportView(_ReportView):
+    """الأجر التأميني الجديد: الأساسي + بنود الأجر المتغير ÷ ١٢ (قرار أحمد ٢٨/١٢).
+
+    فلتر على «خاضع للتأمينات» في الموظف نفسه، والفترة يختارها المستخدم.
+    نفس صلاحية تقارير الرواتب `reports:view_payroll`.
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        payload = services.insurance_wage_report(
+            company,
+            date_from=date_from,
+            date_to=date_to,
+            branch=self._branch(request),
+            overrides=self._wage_overrides(request),
+        )
+        return self._respond(request, "insurance-wage-report", payload)
+
+    @staticmethod
+    def _wage_overrides(request):
+        """تعديلات اليد من ?wages=12:1234.5,15:900 — الشاشة تمرّرها في
+        التصدير نفسه، فيطلع الإكسل بنفس أرقام الشاشة المطبوعة."""
+        raw = request.query_params.get("wages") or ""
+        overrides = {}
+        for chunk in raw.split(","):
+            if ":" not in chunk:
+                continue
+            employee_id, value = chunk.split(":", 1)
+            try:
+                overrides[int(employee_id)] = value
+            except ValueError:
+                continue
+        return overrides
+
+
+class ApplyInsuranceWageView(_ReportView):
+    """«تطبيق على الكل»: يحدّث أجر التأمين للموظفين بتاريخ المراجعة.
+
+    التطبيق يمرّ على أحداث التأمين (`WAGE_CHANGE`) لا على الحقل مباشرة،
+    فيبقى السجل التاريخي كاملًا، ويُقيَّد في سجل التدقيق.
+    """
+
+    permission_map = {"post": ("hr", "edit")}
+
+    def post(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        rows = request.data.get("rows") or []
+        event_date = request.data.get("event_date") or None
+        if not rows:
+            return Response({"detail": "لا صفوف لتطبيقها."}, status=400)
+        from hr.services import apply_insurance_wage_changes
+
+        try:
+            result = apply_insurance_wage_changes(
+                company,
+                [(int(row["employee"]), row["wage"]) for row in rows],
+                event_date=datetime.date.fromisoformat(event_date) if event_date else None,
+                actor=request.user,
+            )
+        except ValidationError as exc:
+            return Response({"detail": getattr(exc, "message_dict", None) or exc.messages}, status=400)
+        return Response(result)
+
+
 class PayrollCycleReportView(_ReportView):
     """تقرير دورة مرتبات مجمّع — رأس بالدورة وإجمالياتها وتفصيل بالبنود.
 
@@ -1449,6 +1523,26 @@ class BonusSignatureSheetView(_ReportView):
             branch=self._branch(request),
         )
         return self._respond(request, "bonus-signature-sheet", payload)
+
+
+class HolidayAllowanceSignatureSheetView(_ReportView):
+    """كشف توقيعات دورة بدل عطلات: اسم الموظف · أيام العطلات · أجر اليوم · المستحق.
+
+    `?run=<id>` يحدد الدورة؛ بلا `run` يرجع كشفًا فاضيًا بملاحظة توجيهية.
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        payload = services.holiday_allowance_signature_sheet(
+            company,
+            run_id=request.query_params.get("run") or None,
+            branch=self._branch(request),
+        )
+        return self._respond(request, "holiday-allowance-signature-sheet", payload)
 
 
 class SalaryIncreaseSignatureSheetView(_ReportView):

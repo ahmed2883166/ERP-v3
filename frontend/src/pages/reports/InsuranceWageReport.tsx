@@ -198,16 +198,26 @@ export default function InsuranceWageReportPage() {
         ) : (
           <DataTable
             columns={[
-              { key: "code", header: "الكود", render: (r: (typeof rows)[number]) => r.employee_code },
-              { key: "name", header: "اسم الموظف", text: true, render: (r: (typeof rows)[number]) => r.employee_name },
+              // الكود تحت الاسم بدل عمود مستقل: الجدول كان بيخرج بره الشاشة
+              // عند ١٢٨٠ (عمود «الأجر التأميني الجديد» كان مقصوصًا).
+              {
+                key: "name",
+                header: "اسم الموظف",
+                text: true,
+                render: (r: (typeof rows)[number]) => (
+                  <span>
+                    {r.employee_name}
+                    <span className="muted"> · {r.employee_code}</span>
+                  </span>
+                ),
+              },
               { key: "basic", header: "الأساسي", numeric: true, render: (r: (typeof rows)[number]) => fmtMoney(r.basic) },
               { key: "fixed", header: "بدلات ثابتة", numeric: true, render: (r: (typeof rows)[number]) => fmtMoney(r.fixed) },
               { key: "bonus", header: "المكافآت", numeric: true, render: (r: (typeof rows)[number]) => fmtMoney(r.bonus) },
               { key: "holiday", header: "بدل العطلات", numeric: true, render: (r: (typeof rows)[number]) => fmtMoney(r.holiday) },
               { key: "other", header: "بنود متغيرة أخرى", numeric: true, render: (r: (typeof rows)[number]) => fmtMoney(r.other) },
               { key: "total", header: "الإجمالي", numeric: true, render: (r: (typeof rows)[number]) => fmtMoney(r.total) },
-              { key: "months", header: "عدد الشهور", numeric: true, render: (r: (typeof rows)[number]) => r.months },
-              { key: "divisor", header: "÷", numeric: true, render: (r: (typeof rows)[number]) => r.divisor },
+              { key: "divisor", header: "÷ ١٢", numeric: true, render: (r: (typeof rows)[number]) => r.divisor },
               {
                 key: "newWage",
                 header: "الأجر التأميني الجديد",
@@ -233,14 +243,12 @@ export default function InsuranceWageReportPage() {
             tableClassName="table--excel"
             footer={[
               `الإجمالي (${report.totals.employee_count} موظف)`,
-              "",
               fmtMoney(report.totals.basic),
               fmtMoney(report.totals.fixed),
               fmtMoney(report.totals.bonus),
               fmtMoney(report.totals.holiday),
               fmtMoney(report.totals.other),
               fmtMoney(report.totals.total),
-              "",
               "١٢",
               fmtMoney(report.totals.insurance_wage),
             ]}
@@ -264,7 +272,6 @@ export default function InsuranceWageReportPage() {
                 "بدل العطلات",
                 "بنود متغيرة أخرى",
                 "الإجمالي",
-                "عدد الشهور",
                 "الأجر التأميني الجديد",
               ],
               rows: rows.map((r) => [
@@ -275,7 +282,6 @@ export default function InsuranceWageReportPage() {
                 fmtMoney(r.holiday),
                 fmtMoney(r.other),
                 fmtMoney(r.total),
-                String(r.months),
                 fmtMoney(r.newWage || "0"),
               ]),
               totalRow: [
@@ -286,7 +292,6 @@ export default function InsuranceWageReportPage() {
                 fmtMoney(report.totals.holiday),
                 fmtMoney(report.totals.other),
                 fmtMoney(report.totals.total),
-                "",
                 fmtMoney(report.totals.insurance_wage),
               ],
             },

@@ -1638,6 +1638,187 @@ class SalesReturnLine(UnitFactorMixin, models.Model):
         super().save(*args, **kwargs)
 
 
+class ProductExchange(NumberedDocumentMixin, models.Model):
+    """مستند استبدال منتج — مرتجع بيع + فاتورة بديل، والفرق وحده يُحصَّل أو يُرد.
+
+    المستند لا يكرّر منطق المخزون ولا الذمم: يُرحّل **مرتجع بيع حقيقيًا**
+    على الفاتورة الأصلية (فتعود الكمية بطبقة تكلفتها الأصلية ويُعكس
+    الإيراد والضريبة)، و**فاتورة بيع حقيقية** للبديل (فتخرج بطبقتها
+    وتزيد الإيراد)، ثم يُقيَّد **الفرق وحده** بين إجمالي المستندين.
+    لذلك: المرتجع والبديل يظهران في تقاريرهما الطبيعية، والقيدان
+    متوازنان كلٌّ في مستنده، ولا يُرحَّل أثر مرتين.
+
+    الفرق بين المستندين يبقى على حساب العميل — وهو وحده ما يُحصَّل منه
+    أو يُرد له: ذمته بعد الاستبدال = الفاتورة الأصلية + الفرق. وحين
+    يدفع الفرق نقدًا مع المستند يُحدَّد حساب خزينة على المستند فيُنشأ
+    سند قبض حقيقي مخصَّص على فاتورة البديل (كشف العميل و1100 يطابقان).
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "مسودة"
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="product_exchanges",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
+        related_name="product_exchanges",
+    )
+    customer = models.ForeignKey(
+        "partners.Customer",
+        on_delete=models.PROTECT,
+        verbose_name="العميل",
+        related_name="product_exchanges",
+    )
+    # الفاتورة الأصلية إلزامية: الاستبدال بلا سند بيع يصير باب إخراج مخزون
+    # وإدخال إيراد بلا مقابل — نفس قاعدة المرتجع بلا فاتورة.
+    sales_invoice = models.ForeignKey(
+        SalesInvoice,
+        on_delete=models.PROTECT,
+        verbose_name="الفاتورة الأصلية",
+        related_name="exchanges",
+    )
+    # خزينة تحصيل الفرق: حين يدفع العميل الفرق نقدًا مع المستند يُنشأ
+    # سند قبض حقيقي على هذه الخزينة مخصَّصًا على فاتورة البديل. فارغ =
+    # الفرق يبقى على حساب العميل (المبلغ الوحيد الذي يُحصَّل أو يُرد).
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="خزينة تحصيل الفرق",
+        related_name="product_exchanges",
+    )
+    number = models.CharField("رقم الاستبدال", max_length=32, blank=True, default="")
+    exchange_date = models.DateField("التاريخ")
+    status = models.CharField("الحالة", max_length=10, choices=Status.choices, default=Status.DRAFT)
+    # إجماليات الطرفين والفرق — تُحسب عند الحفظ وتُثبَّت عند الترحيل من
+    # إجماليات المستندين الفعليين (لا من مدخلات الشاشة)، فالفرق المعروض
+    # هو نفسه المرحّل.
+    returned_subtotal = models.DecimalField("إجمالي المرتجع قبل الضريبة", **MONEY, default=Decimal("0"))
+    returned_tax_total = models.DecimalField("ضريبة المرتجع", **MONEY, default=Decimal("0"))
+    returned_total = models.DecimalField("إجمالي المرتجع", **MONEY, default=Decimal("0"))
+    replacement_subtotal = models.DecimalField("إجمالي البديل قبل الضريبة", **MONEY, default=Decimal("0"))
+    replacement_tax_total = models.DecimalField("ضريبة البديل", **MONEY, default=Decimal("0"))
+    replacement_total = models.DecimalField("إجمالي البديل", **MONEY, default=Decimal("0"))
+    # الفرق = البديل − المرتجع. موجب: يُحصَّل من العميل. سالب: يُرد له.
+    difference = models.DecimalField("فرق السعر", **MONEY, default=Decimal("0"))
+    sales_return = models.OneToOneField(
+        "retail.SalesReturn",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="مرتجع المستند",
+        related_name="product_exchange",
+    )
+    replacement_invoice = models.OneToOneField(
+        SalesInvoice,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="فاتورة البديل",
+        related_name="source_exchange",
+    )
+    # سند قبض الفرق (إن حُصّل نقدًا مع المستند) — عكسه جزء من عكس الاستبدال.
+    receipt = models.OneToOneField(
+        "retail.CustomerReceipt",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="سند تحصيل الفرق",
+        related_name="product_exchange",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "استبدال منتج"
+        verbose_name_plural = "استبدالات المنتجات"
+        constraints = [
+            # المسودة بلا رقم: الفهرس الجزئي يحمي التسلسل ويسمح بعدة مسودات.
+            models.UniqueConstraint(
+                fields=["company", "number"],
+                condition=~models.Q(number=""),
+                name="uq_retail_productexchange_company_number",
+            ),
+        ]
+        ordering = ["-exchange_date", "-id"]
+
+    def __str__(self):
+        return f"{self.number} — {self.difference}"
+
+
+class ProductExchangeLine(UnitFactorMixin, models.Model):
+    """بند استبدال: صنف مُرتجع أو صنف بديل بكميته وسعره.
+
+    ``invoice_line`` إلزامي فعليًا في طرف المرتجع (الخدمة تحلّه من
+    الفاتورة إن لم يُرسَل) — منه تُقرأ التكلفة الأصلية والضريبة وسقف
+    الكمية. طرف البديل بلا ربط: سعره وضريبته من الصنف أو من الشاشة.
+    """
+
+    class Side(models.TextChoices):
+        RETURNED = "RETURNED", "صنف مُرتجع"
+        REPLACEMENT = "REPLACEMENT", "صنف بديل"
+
+    exchange = models.ForeignKey(
+        ProductExchange,
+        on_delete=models.CASCADE,
+        verbose_name="الاستبدال",
+        related_name="lines",
+    )
+    side = models.CharField("الطرف", max_length=12, choices=Side.choices)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        verbose_name="المنتج",
+        related_name="exchange_lines",
+    )
+    invoice_line = models.ForeignKey(
+        SalesInvoiceLine,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="بند الفاتورة الأصلية",
+        related_name="exchange_lines",
+    )
+    quantity = models.DecimalField("الكمية", max_digits=14, decimal_places=3)
+    unit = models.ForeignKey(
+        "UnitOfMeasure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الوحدة",
+        related_name="+",
+    )
+    unit_factor = models.DecimalField("معامل الوحدة", max_digits=14, decimal_places=6, default=Decimal("1"))
+    unit_price = models.DecimalField("سعر الوحدة", **MONEY)
+    tax_rate = models.DecimalField("نسبة الضريبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    line_total = models.DecimalField("إجمالي البند", **MONEY, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "بند استبدال"
+        verbose_name_plural = "بنود الاستبدال"
+
+    def save(self, *args, **kwargs):
+        gross = self.quantity * self.unit_price
+        self.line_total = Decimal(gross).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        super().save(*args, **kwargs)
+
+
 class CustomerReceipt(NumberedDocumentMixin, models.Model):
     """إيصال تحصيل من عميل — يخفّض الذمم المدينة (حساب 1100) عبر الخزينة."""
 

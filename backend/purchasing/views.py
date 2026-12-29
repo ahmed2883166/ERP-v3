@@ -42,6 +42,8 @@ from .models import (
     PurchaseOrder,
     PurchaseReturn,
     SupplierAdvance,
+    SupplierExchange,
+    SupplierExchangeLine,
     SupplierPayment,
     SupplierQuote,
     SupplierRFQ,
@@ -52,6 +54,7 @@ from .serializers import (
     PurchaseInvoiceSerializer,
     PurchaseOrderSerializer,
     PurchaseReturnSerializer,
+    SupplierExchangeSerializer,
     SupplierAdvanceSerializer,
     SupplierPaymentSerializer,
     SupplierQuoteSerializer,
@@ -70,9 +73,11 @@ from .services import (
     post_goods_receipt,
     post_purchase_invoice,
     post_purchase_return,
+    post_supplier_exchange,
     reverse_goods_receipt,
     reverse_purchase_invoice,
     reverse_purchase_return,
+    reverse_supplier_exchange,
     reverse_supplier_payment,
     rfq_comparison,
     supplier_outstanding,
@@ -862,3 +867,99 @@ class SupplierAdvanceViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Mod
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
+
+
+class SupplierExchangeViewSet(
+    PurchaseAuditMixin, DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    """تبديل مورّد: مرتجع شراء + فاتورة بديل، والفرق وحده على حساب المورّد."""
+
+    history_resource_type = "supplier_exchange"
+    audit_resource_type = "supplier_exchange"
+    audit_fields = ("supplier", "branch", "purchase_invoice", "exchange_date", "status", "difference", "notes")
+    queryset = (
+        SupplierExchange.objects.select_related(
+            "supplier", "branch", "purchase_invoice", "purchase_return", "replacement_invoice"
+        )
+        .prefetch_related("lines__product")
+        .all()
+    )
+    serializer_class = SupplierExchangeSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "supplier__name", "purchase_invoice__number"]
+    permission_map = {
+        "list": ("purchasing", "view"),
+        "retrieve": ("purchasing", "view"),
+        "history": ("purchasing", "view"),
+        "report": ("purchasing", "view"),
+        "create": ("purchasing", "create"),
+        "update": ("purchasing", "edit"),
+        "partial_update": ("purchasing", "edit"),
+        "destroy": ("purchasing", "delete"),
+        "post": ("purchasing", "post"),
+        "reverse": ("purchasing", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "exchange_date")
+        return self.apply_branch_filter(qs)
+
+    def perform_destroy(self, instance):
+        """المسودة وحدها تُحذف: المرحّل أثر في الدفاتر، تصحيحه بالعكس."""
+        if instance.status != SupplierExchange.Status.DRAFT:
+            raise ValidationError({"detail": "لا يمكن حذف تبديل مرحّل — اعكسه بدلًا من حذفه."})
+        return super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        try:
+            post_supplier_exchange(self.get_object(), created_by=request.user)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        try:
+            reverse_supplier_exchange(
+                self.get_object(),
+                created_by=request.user,
+                reason=request.data.get("reason") or "",
+                entry_date=request.data.get("entry_date") or None,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(self.get_object()).data)
+
+    @action(detail=False, methods=["get"])
+    def report(self, request):
+        """تقرير تبديلات الموردين: تاريخ · مورّد · الصنفان · الفرق."""
+        rows = []
+        for exchange in self.get_queryset().prefetch_related("lines__product"):
+            returned = [line for line in exchange.lines.all() if line.side == SupplierExchangeLine.Side.RETURNED]
+            replacement = [line for line in exchange.lines.all() if line.side == SupplierExchangeLine.Side.REPLACEMENT]
+
+            def _items(lines):
+                return "، ".join(f"{line.product.name} × {line.quantity}" for line in lines)
+
+            rows.append(
+                {
+                    "id": exchange.pk,
+                    "number": display_number(exchange),
+                    "exchange_date": exchange.exchange_date,
+                    "supplier": exchange.supplier_id,
+                    "supplier_name": exchange.supplier.name if exchange.supplier_id else "",
+                    "status": exchange.status,
+                    "returned_items": _items(returned),
+                    "replacement_items": _items(replacement),
+                    "returned_total": exchange.returned_total,
+                    "replacement_total": exchange.replacement_total,
+                    "difference": exchange.difference,
+                    "purchase_invoice_number": (
+                        exchange.purchase_invoice.number if exchange.purchase_invoice_id else ""
+                    ),
+                }
+            )
+        return Response(rows)

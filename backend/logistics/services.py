@@ -3156,6 +3156,7 @@ def reverse_custody_advance_refund(refund_id, *, company, actor=None):
     return refund
 
 
+@transaction.atomic
 def reverse_owner_settlement(settlement_id, *, company, actor=None):
     settlement = (
         OwnerSettlement.objects.select_for_update(of=("self",))

@@ -8,6 +8,8 @@
 import datetime
 from decimal import Decimal
 
+from unittest import mock
+
 from django.db import IntegrityError, transaction
 
 from logistics.models import (
@@ -16,6 +18,7 @@ from logistics.models import (
     RoutePrice,
     SettlementDeduction,
 )
+from logistics.services import reverse_owner_settlement
 from logistics.tests import LogisticsBase
 
 
@@ -77,6 +80,25 @@ class SettlementSoftReverseTests(LogisticsBase):
         self.assertEqual(OwnerSettlementLine.objects.filter(settlement_id=settlement_id).count(), 1)
         for deduction in SettlementDeduction.objects.filter(settlement_id=settlement_id):
             self.assertIsNotNone(deduction.reversed_at)
+
+    def test_failure_after_the_journals_rolls_back_the_whole_reversal(self):
+        """العكس معاملة واحدة: فشل خطوة بعد عكس القيود يتراجع عن كل شيء.
+
+        الدالة كانت بلا @transaction.atomic وحدها بين كل عكوس الوساطة:
+        ATOMIC_REQUESTS يحمي مسار الويب، لكن أي نداء خدمي (أمر إداري أو
+        وكيل) كان يترك القيود معكوسة والمستند POSTED عند فشل لاحق.
+        """
+        waybill_id = self._settled_waybill()
+        settlement_id = self._post_settlement(waybill_id)
+
+        with mock.patch("logistics.services._log", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                reverse_owner_settlement(settlement_id, company=self.company, actor=self.admin)
+
+        settlement = OwnerSettlement.objects.get(pk=settlement_id)
+        self.assertEqual(settlement.status, OwnerSettlement.Status.POSTED)
+        self.assertEqual(settlement.journal_entry.reversals.count(), 0)
+        self.assertEqual(settlement.treasury_transaction.journal_entry.reversals.count(), 0)
 
     def test_waybill_can_be_settled_again_after_reversal_and_both_keep_their_lines(self):
         """البوليصة تتسوّى تاني بعد العكس، والتسويتين بيحتفظوا بسطورهم."""

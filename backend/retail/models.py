@@ -1174,6 +1174,36 @@ class SalesPayment(models.Model):
         # بلا فهرس مركب كان الإغلاق يمسح كل دفعات الخزينة عبر التاريخ.
         indexes = [models.Index(fields=["treasury_account", "method", "created_at"])]
 
+    def save(self, *args, **kwargs):
+        self._validate_method_matches_account()
+        super().save(*args, **kwargs)
+
+    def _validate_method_matches_account(self):
+        """طريقة الدفع تطابق نوع حساب الخزينة: نقدي↔نقدية، بنكي↔بنك.
+
+        بلا هذا التحقق تُقبل دفعة «بنك» على حساب نقدي: تزيد رصيد الدرج ولا
+        تُحتسب في نقدية الوردية (المصنَّفة بطريقة الدفع) — فرق دائم عند
+        الإغلاق لا يفسّره شيء.
+        """
+        from treasury.models import TreasuryAccount
+
+        account = self.treasury_account
+        if account is None:
+            return
+        kind = getattr(account, "kind", None)
+        if kind is None:
+            kind = TreasuryAccount.objects.filter(pk=account.pk).values_list("kind", flat=True).first()
+        expected = {
+            self.Method.CASH: TreasuryAccount.Kind.CASH,
+            self.Method.BANK: TreasuryAccount.Kind.BANK,
+        }.get(self.method)
+        if expected is None or kind is None or kind == expected:
+            return
+        raise ValueError(
+            f"طريقة الدفع «{self.get_method_display()}» لا تطابق نوع حساب الخزينة "
+            f"«{account.name}» ({account.get_kind_display()}) — اختر حسابًا من نفس النوع."
+        )
+
     def __str__(self):
         return f"{self.invoice.number} — {self.amount} ({self.get_method_display()})"
 

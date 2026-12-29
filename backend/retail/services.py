@@ -7384,13 +7384,19 @@ def _transfer_journal_lines(transfer, inventory_lines, clearing, total, rounding
 
 @transaction.atomic
 def post_stock_transfer(
-    transfer: StockTransfer, *, created_by=None, from_warehouse=None, to_warehouse=None
+    transfer: StockTransfer, *, created_by=None, from_warehouse=None, to_warehouse=None, reverse_traces=None
 ) -> StockTransfer:
     """ترحيل تحويل مخزون: نقل الكمية والتكلفة بين الفرعين مع قيد 1200.
 
     from_warehouse/to_warehouse (اختياريان): مخزنا المصدر والوجهة —
     المفقود يُحلّ إلى الافتراضي لكل فرع. نفس الفرع مسموح فقط
     بمخزنين مختلفين (انظر محرك التكلفة).
+
+    reverse_traces: {line_pk: [{"destination_layer_id", "quantity",
+    "unit_cost"}]} — عند عكس تحويل: الطبقات التي أنشأها التحويل الأصلي
+    في الوجهة بعينها تُستهلك، لا أقدم طبقة في المخزن. بلا هذا الدليل
+    كان العكس يسحب طبقة أقدم (٨٠) ويترك طبقة التحويل (١٠٠)، فتخرج
+    الكمية صح والتكلفة غلط.
     """
     # قفل صف التحويل قبل فحص الحالة: ترحيلان متزامنان يتسلسلان،
     # والثاني يرى الحالة بعد الأول فيُرفض.
@@ -7459,6 +7465,7 @@ def post_stock_transfer(
                     batch_number=line.batch.batch_number,
                     expiry_date=line.batch.expiry_date,
                 )
+        trace = (reverse_traces or {}).get(line.pk) or []
         transfer_detail = transfer_stock(
             company=transfer.company,
             from_branch=transfer.from_branch,
@@ -7477,6 +7484,8 @@ def post_stock_transfer(
             batch=transfer_batch,
             to_batch=dest_batch,
             detail=True,
+            trace_fifo=bool(trace),
+            fifo_reverse_trace=trace or None,
         )
         total = transfer_detail["total"]
         rounding_total += transfer_detail["rounding_difference"]
@@ -10184,6 +10193,13 @@ def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="
         StockTransfer.Status.RECEIVED,
         StockTransfer.Status.RECEIVED_WITH_DISCREPANCY,
     )
+    # استلام لاحق: العكس يلمّ كل الكمية، فلا يصح مع استلام آخر لم يُعكس —
+    # وإلا رجعت كميات مكررة أو بقيت معلقة بلا مستند يلمّها.
+    from retail.models import StockTransferReceipt
+
+    receipts = list(StockTransferReceipt.objects.filter(transfer=locked).order_by("pk"))
+    if len(receipts) > 1:
+        raise ValueError("على هذا التحويل أكثر من استلام — اعكس الاستلامات اللاحقة أولًا ثم اعكس التحويل.")
     reversal = StockTransfer.objects.create(
         company=locked.company,
         from_branch=locked.to_branch,
@@ -10197,10 +10213,38 @@ def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="
         notes=reason.strip(),
         created_by=created_by,
     )
+    # طبقات الوجهة التي أنشأها التحويل الأصلي: العكس يستهلكها بمعرّفها.
+    from retail.models import StockCostLayer
+
+    reverse_traces = {}
     for line in source_lines:
         quantity = line.received_quantity if received_path else line.quantity
         if quantity is None or quantity <= 0:
             continue
+        layer_qs = StockCostLayer.objects.filter(
+            company=locked.company,
+            branch=locked.to_branch,
+            product=line.product,
+            source_type="stock_transfer",
+            source_id=locked.number,
+            quantity__gt=0,
+        ).order_by("received_date", "id")
+        if locked.to_warehouse_id is not None:
+            layer_qs = layer_qs.filter(warehouse_id=locked.to_warehouse_id)
+        remaining = Decimal(str(quantity))
+        trace = []
+        for layer in layer_qs:
+            if remaining <= 0:
+                break
+            take = min(layer.quantity, remaining)
+            trace.append({"destination_layer_id": layer.pk, "quantity": str(take), "unit_cost": str(layer.unit_cost)})
+            remaining -= take
+        if remaining > 0:
+            raise ValueError(
+                f"طبقات التحويل الأصلية لـ{line.product.name} في الوجهة غير كافية للعكس "
+                f"(المتبقي {remaining}) — صُرف جزء منها بعد التحويل؛ اعكس الحركات اللاحقة أولًا."
+            )
+        reverse_traces[line.pk] = trace
         serials = []
         if line.product.tracking_mode == Product.TrackingMode.SERIAL:
             # السيريالات التي وصلت الوجهة هي التي تعود — لا سيريال آخر.
@@ -10214,7 +10258,76 @@ def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="
         )
     if not reversal.lines.exists():
         raise ValueError("لا كمية مستلمة تُعكس في هذا التحويل.")
-    post_stock_transfer(reversal, created_by=created_by)
+    post_stock_transfer(reversal, created_by=created_by, reverse_traces=reverse_traces)
+    # العجز: الكمية التي شُحنت ولم تُستلم بقيت في المخزن العابر. العكس يعني
+    # أن التحويل لم يحدث، فترجع للمصدر هي كذلك — لا تبقى معلقة في العابر
+    # بلا مستند يلمّها.
+    if received_path and locked.transit_warehouse_id is not None:
+        from retail.costing import consume_stock_layers, restore_stock_layers
+
+        for line in source_lines:
+            shipped = Decimal(str(line.quantity or 0))
+            received = Decimal(str(line.received_quantity or 0))
+            shortfall = shipped - received
+            if shortfall <= 0:
+                continue
+            transit_layers = list(
+                StockCostLayer.objects.select_for_update()
+                .filter(
+                    company=locked.company,
+                    branch=locked.from_branch,
+                    product=line.product,
+                    warehouse_id=locked.transit_warehouse_id,
+                    source_type="stock_transfer",
+                    source_id=locked.number,
+                    quantity__gt=0,
+                )
+                .order_by("received_date", "id")
+            )
+            remaining = shortfall
+            breakdown = []
+            for layer in transit_layers:
+                if remaining <= 0:
+                    break
+                take = min(layer.quantity, remaining)
+                breakdown.append(
+                    {
+                        "layer_id": layer.pk,
+                        "quantity": str(take),
+                        "unit_cost": str(layer.unit_cost),
+                        "warehouse_id": layer.warehouse_id,
+                    }
+                )
+                remaining -= take
+            if remaining > 0:
+                raise ValueError(
+                    f"كمية العجز العالقة في المخزن العابر لـ{line.product.name} أقل من المتوقع "
+                    f"({shortfall - remaining} من {shortfall}) — راجع حركات المخزن العابر قبل العكس."
+                )
+            consume_stock_layers(
+                company=locked.company,
+                branch=locked.from_branch,
+                product=line.product,
+                breakdown=breakdown,
+                kind=StockMovement.Kind.TRANSFER_IN,
+                source_type="stock_transfer_reversal",
+                source_id=reversal.number,
+                created_by=created_by,
+                warehouse=locked.transit_warehouse,
+                movement_date=reversal.transfer_date,
+            )
+            restore_stock_layers(
+                company=locked.company,
+                branch=locked.from_branch,
+                product=line.product,
+                breakdown=breakdown,
+                kind=StockMovement.Kind.TRANSFER_IN,
+                source_type="stock_transfer_reversal",
+                source_id=reversal.number,
+                created_by=created_by,
+                warehouse=locked.from_warehouse,
+                movement_date=reversal.transfer_date,
+            )
     locked.status = StockTransfer.Status.REVERSED
     locked.save(update_fields=["status"])
     log_action(
@@ -12086,7 +12199,16 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_se
                         f"رصيد {line.product.name} في مخزن الطبقة ({layer.warehouse_id}) "
                         f"لا يكفي لعكس الزيادة ({take}) — راجع حركة التسوية قبل العكس."
                     )
-                stock.save(update_fields=["quantity"])
+                # القيمة الدفترية تخرج مع الكمية المعكوسة: القيد يرجع 1200 إلى
+                # ما كان، فبقاء book_value كان يترك المخزون أعلى من الأستاذ
+                # بكل قيمة الزيادة المعكوسة (فرق وهمي دائم في المطابقة).
+                if stock.quantity == 0:
+                    stock.book_value = Decimal("0")
+                else:
+                    stock.book_value = (stock.book_value - (take * layer.unit_cost)).quantize(
+                        CENT, rounding=ROUND_HALF_UP
+                    )
+                stock.save(update_fields=["quantity", "book_value"])
                 remaining -= take
             if line.batch_id:
                 batch = ProductBatch.objects.select_for_update().get(pk=line.batch_id)

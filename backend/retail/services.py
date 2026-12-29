@@ -7939,10 +7939,15 @@ def create_opening_stock(
 
 
 @transaction.atomic
-def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
+def reverse_opening_stock(entry, *, reason, created_by=None, branch=None, entry_date=None):
     """عكس موثق بدل الحذف: حركة عكس + خصم الطبقة/المتوسط + عكس القيد.
 
     branch: الفرع النشط للطلب (None = كل الفروع) — رصيد فرع آخر مرفوض.
+    entry_date: تاريخ حركة العكس وقيده — الصريح، وإلا يوم العكس الفعلي.
+    تاريخ الافتتاح الأصلي كان يُستخدم في حركة المخزون وعكس فروق التكلفة
+    بينما القيد يُعكس بتاريخ يوم العكس: أثر العكس يقع في فترتين، ويفشل
+    العكس كله إذا كانت فترة الافتتاح مقفلة (`post_journal` يرفض الترحيل
+    فيها) فيبقى الرصيد الافتتاحي بلا مسار تصحيح.
     """
     assert_document_branch(entry, branch, label="الرصيد الافتتاحي")
     if not (reason or "").strip():
@@ -7950,6 +7955,14 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
     locked = OpeningStock.objects.select_for_update().get(pk=entry.pk)
     if locked.status != OpeningStock.Status.POSTED:
         raise ValueError("الرصيد الافتتاحي معكوس أصلًا.")
+    # تاريخ العكس لا يسبق تاريخ الافتتاح (نفس قاعدة `reverse_journal`)، وإلا
+    # رفض العكس قيدًا مؤرخًا في المستقبل بلا سبب مفهوم للمستخدم.
+    reversal_date = entry_date or max(clock_today(), locked.opening_date)
+    if isinstance(reversal_date, str):
+        try:
+            reversal_date = datetime.date.fromisoformat(reversal_date)
+        except ValueError as exc:
+            raise ValueError("تاريخ عكس الرصيد الافتتاحي غير صحيح.") from exc
     from retail.costing import reverse_cost_variance_journals
 
     reverse_cost_variance_journals(
@@ -7957,7 +7970,7 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
         source_type="opening_stock",
         source_id=locked.pk,
         created_by=created_by,
-        entry_date=locked.opening_date,
+        entry_date=reversal_date,
         reason=reason,
     )
     # تشغيلة الرصيد الافتتاحي: الصرف بتكلفة وحدتها ومن طبقاتها وحدها،
@@ -7983,7 +7996,7 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
         warehouse=locked.warehouse,
         allow_inactive_warehouse=True,
         batch=opening_batch,
-        entry_date=locked.opening_date,
+        entry_date=reversal_date,
     )
     # عكس أثر التتبع لا الكمية والطبقات فقط: تشغيلة الرصيد الافتتاحي
     # تُنقص بنفس الكمية، وسيريالاته المتاحة تُحذف (وحدات لم تدخل فعلًا).
@@ -8035,7 +8048,9 @@ def reverse_opening_stock(entry, *, reason, created_by=None, branch=None):
             )
         ProductSerial.objects.filter(pk__in=[serial.pk for serial in serials]).delete()
     if locked.journal_entry_id:
-        locked.reversal_journal_entry = reverse_journal(locked.journal_entry, created_by=created_by)
+        locked.reversal_journal_entry = reverse_journal(
+            locked.journal_entry, created_by=created_by, entry_date=reversal_date
+        )
     locked.status = OpeningStock.Status.REVERSED
     locked.reversal_reason = reason.strip()
     locked.reversed_by = created_by

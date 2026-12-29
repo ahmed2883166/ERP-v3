@@ -625,11 +625,13 @@ class OpeningStockViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelV
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
         try:
+            data = _validated(OpeningStockReverseSerializer, request)
             entry = reverse_opening_stock(
                 self.get_object(),
-                reason=_validated(OpeningStockReverseSerializer, request).get("reason", ""),
+                reason=data.get("reason", ""),
                 created_by=request.user,
                 branch=self.get_active_branch(),
+                entry_date=data.get("entry_date"),
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)

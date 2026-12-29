@@ -21,6 +21,7 @@ import { DateInput } from "../../components/DateInput";
 import { fmtPeriodArLong } from "../../datesAr";
 import { searchParam } from "../../deepLink";
 import { Button } from "../../components/Button";
+import { JournalEntryCard } from "../../components/JournalEntryCard";
 import { SummaryStrip } from "../../components/SummaryStrip";
 /** نوع الحركة كما يرسله الخادم: نص عربي صريح («فاتورة مبيعات»، «شيك وارد رقم 12»،
  *  «إيصال تحصيل»). كان يمرّ على docTypeAr الذي يقرأ أكوادًا إنجليزية (SALES_INVOICE)،
@@ -71,6 +72,8 @@ interface StatementLine {
   debit: string;
   credit: string;
   balance: string;
+  /** القيد الذي جاء منه السطر: منه يُفتح المستند الأصلي (قرار ٢٩/١٢). */
+  journal_entry_id?: number | null;
 }
 
 interface PartnerStatementData {
@@ -85,7 +88,14 @@ interface PartnerStatementData {
   totals: { debit: string; credit: string };
   closing_balance: string;
   advance_opening_balance?: string;
-  advance_lines?: { date: string; doc_type: string; number: string; amount: string; balance: string }[];
+  advance_lines?: {
+    date: string;
+    doc_type: string;
+    number: string;
+    amount: string;
+    balance: string;
+    journal_entry_id?: number | null;
+  }[];
   advance_closing_balance?: string;
   /** ملخص يمنع الالتباس: المستحق في الذمم + الدفعات المقدمة + الصافي. */
   summary?: {
@@ -114,6 +124,8 @@ export function PartnerStatementPage({ embedded = false }: { embedded?: boolean 
   const [dateFrom, setDateFrom] = useState(linkedFrom);
   const [dateTo, setDateTo] = useState(linkedTo || today());
   const [showPrint, setShowPrint] = useState(false);
+  // القيد المفتوح من سطر الكشف: منه يُفتح المستند الأصلي (قرار ٢٩/١٢).
+  const [openEntry, setOpenEntry] = useState<number | null>(null);
   const [partnerType, setPartnerType] = useState<"customer" | "supplier">(linkedType);
   const [partnerId, setPartnerId] = useState(linkedPartner);
   const [applied, setApplied] = useState<{
@@ -302,6 +314,25 @@ export function PartnerStatementPage({ embedded = false }: { embedded?: boolean 
                       numeric: true,
                       render: (line) => <strong>{fmtMoney(line.balance)}</strong>,
                     },
+                    {
+                      // كل سطر يفتح مستنده: القيد الذي وُلد منه السطر، ومن كارت
+                      // القيد يُفتح المستند الأصلي (قرار أحمد ٢٩/١٢).
+                      key: "entry",
+                      header: "المستند",
+                      render: (line) =>
+                        line.journal_entry_id ? (
+                          <Button
+                            variant="outline-secondary"
+                            size="sm"
+                            type="button"
+                            onClick={() => setOpenEntry(line.journal_entry_id ?? null)}
+                          >
+                            فتح
+                          </Button>
+                        ) : (
+                          <span className="muted">—</span>
+                        ),
+                    },
                   ]}
                   rows={report.lines}
                   rowKey={(line, i) => `${line.date}-${line.number}-${i}`}
@@ -338,6 +369,11 @@ export function PartnerStatementPage({ embedded = false }: { embedded?: boolean 
         >
           <StatementTable lines={report.lines} />
         </PrintPreview>
+      )}
+      {openEntry !== null && (
+        <Card title="القيد المحاسبي للسطر">
+          <JournalEntryCard entryId={openEntry} onClose={() => setOpenEntry(null)} />
+        </Card>
       )}
     </div>
   );

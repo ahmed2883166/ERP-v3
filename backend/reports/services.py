@@ -10685,6 +10685,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,
+                            row["entry_id"],
                         )
                     )
         for sett in claim_settlements:
@@ -10844,6 +10845,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,
+                            entry_id,
                         )
                     )
 
@@ -11047,12 +11049,16 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             journal_id = adv.treasury_transaction.journal_entry_id if adv.treasury_transaction_id else None
             if not journal_id and adv.status == CustomerAdvance.Status.REVERSED:
                 continue
-            all_advance_events.append((adv.advance_date, 1, "دفعة مقدمة من العميل", adv.number, adv.amount))
+            all_advance_events.append((adv.advance_date, 1, "دفعة مقدمة من العميل", adv.number, adv.amount, journal_id))
             for flip_date, flip_depth in flips.get(journal_id, []):
                 if flip_depth % 2 == 1:
-                    all_advance_events.append((flip_date, 3, "عكس دفعة مقدمة من العميل", adv.number, -adv.amount))
+                    all_advance_events.append(
+                        (flip_date, 3, "عكس دفعة مقدمة من العميل", adv.number, -adv.amount, journal_id)
+                    )
                 else:
-                    all_advance_events.append((flip_date, 3, "إعادة دفعة مقدمة من العميل", adv.number, adv.amount))
+                    all_advance_events.append(
+                        (flip_date, 3, "إعادة دفعة مقدمة من العميل", adv.number, adv.amount, journal_id)
+                    )
         # دفعة مقدمة وُلدت من إيصال جزئي التخصيص: قيد إعادة التصنيف
         # (مدين 1100 / دائن 2140) حركة على حساب الذمم، فبلا سطرها لا
         # يطابق الكشف رصيد 1100 ويظهر «الباقي صفر» وفاتورة ما زالت مفتوحة.
@@ -11094,56 +11100,99 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,
+                            None,
                         )
                     )
         for rec in recognition_rows:
             if not rec.journal_entry_id and rec.reversed:
                 continue
             all_advance_events.append(
-                (rec.recognition_date, 2, "اعتراف بإيراد دفعة مقدمة", rec.advance.number, -rec.amount)
+                (
+                    rec.recognition_date,
+                    2,
+                    "اعتراف بإيراد دفعة مقدمة",
+                    rec.advance.number,
+                    -rec.amount,
+                    getattr(rec, "journal_entry_id", None),
+                )
             )
             for flip_date, flip_depth in flips.get(rec.journal_entry_id, []):
                 if flip_depth % 2 == 1:
                     all_advance_events.append(
-                        (flip_date, 4, "عكس اعتراف بإيراد دفعة مقدمة", rec.advance.number, rec.amount)
+                        (
+                            flip_date,
+                            4,
+                            "عكس اعتراف بإيراد دفعة مقدمة",
+                            rec.advance.number,
+                            rec.amount,
+                            getattr(rec, "journal_entry_id", None),
+                        )
                     )
                 else:
                     all_advance_events.append(
-                        (flip_date, 4, "إعادة اعتراف بإيراد دفعة مقدمة", rec.advance.number, -rec.amount)
+                        (
+                            flip_date,
+                            4,
+                            "إعادة اعتراف بإيراد دفعة مقدمة",
+                            rec.advance.number,
+                            -rec.amount,
+                            getattr(rec, "journal_entry_id", None),
+                        )
                     )
         for alloc in allocation_rows:
             if not alloc.journal_entry_id and alloc.reversed:
                 continue
             all_advance_events.append(
-                (alloc.allocation_date, 5, "تخصيص دفعة مقدمة على فاتورة", alloc.invoice.number, -alloc.amount)
+                (
+                    alloc.allocation_date,
+                    5,
+                    "تخصيص دفعة مقدمة على فاتورة",
+                    alloc.invoice.number,
+                    -alloc.amount,
+                    getattr(alloc, "journal_entry_id", None),
+                )
             )
             for flip_date, flip_depth in flips.get(alloc.journal_entry_id, []):
                 if flip_depth % 2 == 1:
                     all_advance_events.append(
-                        (flip_date, 6, "عكس تخصيص دفعة مقدمة", alloc.invoice.number, alloc.amount)
+                        (
+                            flip_date,
+                            6,
+                            "عكس تخصيص دفعة مقدمة",
+                            alloc.invoice.number,
+                            alloc.amount,
+                            getattr(alloc, "journal_entry_id", None),
+                        )
                     )
                 else:
                     all_advance_events.append(
-                        (flip_date, 6, "إعادة تخصيص دفعة مقدمة", alloc.invoice.number, -alloc.amount)
+                        (
+                            flip_date,
+                            6,
+                            "إعادة تخصيص دفعة مقدمة",
+                            alloc.invoice.number,
+                            -alloc.amount,
+                            getattr(alloc, "journal_entry_id", None),
+                        )
                     )
         for refund in refund_rows:
             journal_id = refund.treasury_transaction.journal_entry_id if refund.treasury_transaction_id else None
             if not journal_id and refund.reversed:
                 continue
             all_advance_events.append(
-                (refund.refund_date, 5, "رد من دفعة مقدمة", refund.advance.number, -refund.amount)
+                (refund.refund_date, 5, "رد من دفعة مقدمة", refund.advance.number, -refund.amount, journal_id)
             )
             for flip_date, flip_depth in flips.get(journal_id, []):
                 if flip_depth % 2 == 1:
                     all_advance_events.append(
-                        (flip_date, 6, "عكس رد من دفعة مقدمة", refund.advance.number, refund.amount)
+                        (flip_date, 6, "عكس رد من دفعة مقدمة", refund.advance.number, refund.amount, journal_id)
                     )
                 else:
                     all_advance_events.append(
-                        (flip_date, 6, "إعادة رد من دفعة مقدمة", refund.advance.number, -refund.amount)
+                        (flip_date, 6, "إعادة رد من دفعة مقدمة", refund.advance.number, -refund.amount, journal_id)
                     )
         advance_opening = sum(
-            (delta for ev_date, _o, _t, _n, delta in all_advance_events if ev_date < date_from), Decimal("0")
+            (delta for ev_date, _o, _t, _n, delta, _e in all_advance_events if ev_date < date_from), Decimal("0")
         )
         advance_events.extend(ev for ev in all_advance_events if date_from <= ev[0] <= date_to)
         # تخصيص مقدمة قبل الفترة سدّد ذمة 1100 في شهره، فلا بد أن يدخل
@@ -11173,6 +11222,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,
+                            getattr(inv, "journal_entry_id", None),
                         )
                     )
         for ret in returns:
@@ -11196,6 +11246,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,
+                            getattr(ret, "journal_entry_id", None),
                         )
                     )
         for rcpt in receipts:
@@ -11224,6 +11275,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,
+                            getattr(getattr(rcpt, "treasury_transaction", None), "journal_entry_id", None),
                         )
                     )
         for sett in claim_settlements:
@@ -11248,6 +11300,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,
+                            getattr(sett, "journal_entry_id", None),
                         )
                     )
         for row, number, label, reverse_label in (
@@ -11272,6 +11325,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         delta if delta > 0 else Decimal("0"),
                         -delta if delta < 0 else Decimal("0"),
                         delta,
+                        row["entry_id"],
                     )
                 )
         # تخصيص دفعة مقدمة على فاتورة يسدّد ذمة 1100 (دائن) في تاريخه،
@@ -11291,6 +11345,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         Decimal("0"),
                         alloc.amount,
                         -alloc.amount,
+                        getattr(alloc, "journal_entry_id", None),
                     )
                 )
             for flip_date, flip_depth in flips.get(journal_id, []):
@@ -11306,6 +11361,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             alloc.amount,
                             Decimal("0"),
                             alloc.amount,
+                            journal_id,
                         )
                     )
                 else:
@@ -11318,6 +11374,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             Decimal("0"),
                             alloc.amount,
                             -alloc.amount,
+                            journal_id,
                         )
                     )
         # حركات المستخلصات داخل الفترة من نفس قائمة الافتتاحي التاريخية.
@@ -11332,6 +11389,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         delta if delta > 0 else Decimal("0"),
                         -delta if delta < 0 else Decimal("0"),
                         delta,
+                        None,
                     )
                 )
         for move_date, order, label, number, diff in _fx_revaluation_moves(
@@ -11348,6 +11406,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     diff if diff > 0 else Decimal("0"),
                     -diff if diff < 0 else Decimal("0"),
                     diff,
+                    None,
                 )
             )
     else:
@@ -11512,7 +11571,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 if move_date < date_from:
                     advance_opening += delta
                 elif move_date <= date_to:
-                    advance_events.append((move_date, 1, label, adv.number, delta))
+                    advance_events.append((move_date, 1, label, adv.number, delta, None))
         # سلفة وُلدت من دفعة مورّد: قيد إعادة التصنيف (مدين 1190 / دائن
         # 2000) حركة على حساب الذمم، فبلا سطرها لا يطابق الكشف رصيد 2000.
         for adv in advances:
@@ -11539,14 +11598,33 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             delta if delta > 0 else Decimal("0"),
                             -delta if delta < 0 else Decimal("0"),
                             delta,
+                            None,
                         )
                     )
         for c in consumptions:
             if not (date_from <= c.consumption_date <= date_to):
                 continue
-            advance_events.append((c.consumption_date, 2, "استهلاك دفعة مقدمة", c.invoice.number, -c.amount))
+            advance_events.append(
+                (
+                    c.consumption_date,
+                    2,
+                    "استهلاك دفعة مقدمة",
+                    c.invoice.number,
+                    -c.amount,
+                    getattr(c, "journal_entry_id", None),
+                )
+            )
             events.append(
-                (c.consumption_date, 3, "استهلاك دفعة مقدمة", c.invoice.number, c.amount, Decimal("0"), -c.amount)
+                (
+                    c.consumption_date,
+                    3,
+                    "استهلاك دفعة مقدمة",
+                    c.invoice.number,
+                    c.amount,
+                    Decimal("0"),
+                    -c.amount,
+                    getattr(c, "journal_entry_id", None),
+                )
             )
         opening += sum(
             (
@@ -11573,7 +11651,16 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         opening += sum((doc.total_amount for doc in landed_docs.filter(document_date__lt=date_from)), Decimal("0"))
         for doc in landed_docs.filter(document_date__gte=date_from, document_date__lte=date_to):
             events.append(
-                (doc.document_date, 1, "تكاليف إضافية", doc.number, Decimal("0"), doc.total_amount, doc.total_amount)
+                (
+                    doc.document_date,
+                    1,
+                    "تكاليف إضافية",
+                    doc.number,
+                    Decimal("0"),
+                    doc.total_amount,
+                    doc.total_amount,
+                    getattr(doc, "journal_entry_id", None),
+                )
             )
         # استرداد نقدي من مورّد مرحّل: قيده دائن 2000 (قبض مقابل الموردين)،
         # فهو يزيد المستحق كما في supplier_outstanding. إغفاله كان يجعل
@@ -11641,6 +11728,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -delta if delta < 0 else Decimal("0"),
                             delta if delta > 0 else Decimal("0"),
                             delta,
+                            getattr(row, "journal_entry_id", None),
                         )
                     )
         for inv in invoices:
@@ -11658,6 +11746,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             Decimal("0") if delta >= 0 else -delta,
                             delta if delta >= 0 else Decimal("0"),
                             delta,
+                            getattr(inv, "journal_entry_id", None),
                         )
                     )
         for ret in returns:
@@ -11679,6 +11768,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -delta if delta < 0 else Decimal("0"),
                             delta if delta > 0 else Decimal("0"),
                             delta,
+                            getattr(ret, "journal_entry_id", None),
                         )
                     )
         for pay in payments:
@@ -11703,6 +11793,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -delta if delta < 0 else Decimal("0"),
                             delta if delta > 0 else Decimal("0"),
                             delta,
+                            getattr(getattr(pay, "treasury_transaction", None), "journal_entry_id", None),
                         )
                     )
         # صاحب العربية: استحقاقه يُقيَّد عند التسليم (دائن 2000)، والتسوية
@@ -11782,6 +11873,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             -move_delta if move_delta < 0 else Decimal("0"),
                             move_delta if move_delta > 0 else Decimal("0"),
                             move_delta,
+                            entry.pk,
                         )
                     )
             return before
@@ -11819,6 +11911,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                     -diff if diff < 0 else Decimal("0"),
                     diff if diff > 0 else Decimal("0"),
                     diff,
+                    None,
                 )
             )
 
@@ -11828,14 +11921,16 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 debit, credit = (delta, Decimal("0")) if delta > 0 else (Decimal("0"), -delta)
             else:
                 debit, credit = (Decimal("0"), delta) if delta > 0 else (-delta, Decimal("0"))
-            events.append((adj_date, 0, "تعديل رصيد افتتاحي", number, debit, credit, delta))
+            events.append((adj_date, 0, "تعديل رصيد افتتاحي", number, debit, credit, delta, None))
 
     opening = opening.quantize(CENT, rounding=ROUND_HALF_UP)
     running = opening
     total_debit = Decimal("0")
     total_credit = Decimal("0")
     lines = []
-    for date, _order, doc_type, number, debit, credit, delta in sorted(events, key=lambda e: (e[0], e[1], e[3])):
+    for date, _order, doc_type, number, debit, credit, delta, entry_id in sorted(
+        events, key=lambda e: (e[0], e[1], e[3])
+    ):
         total_debit += debit
         total_credit += credit
         running += delta
@@ -11847,6 +11942,8 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 "debit": _money(debit),
                 "credit": _money(credit),
                 "balance": _money(running),
+                # القيد الذي جاء منه السطر: منه يُفتح المستند الأصلي.
+                "journal_entry_id": entry_id,
             }
         )
     # الرصيد الافتتاحي سطر أول في الكشف لا رقمًا في صندوق منفصل: المستخدم
@@ -11872,6 +11969,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 "date": str(opening_date),
                 "doc_type": opening_label,
                 "number": "",
+                "journal_entry_id": None,
                 "debit": _money(opening_debit),
                 "credit": _money(opening_credit),
                 "balance": _money(opening),
@@ -11882,7 +11980,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
 
     advance_running = advance_opening.quantize(CENT)
     advance_lines = []
-    for adv_date, _order, doc_type, number, delta in sorted(advance_events, key=lambda e: (e[0], e[1], e[3])):
+    for adv_date, _order, doc_type, number, delta, entry_id in sorted(advance_events, key=lambda e: (e[0], e[1], e[3])):
         advance_running += delta
         advance_lines.append(
             {
@@ -11891,6 +11989,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                 "number": number,
                 "amount": _money(delta),
                 "balance": _money(advance_running),
+                "journal_entry_id": entry_id,
             }
         )
     return {

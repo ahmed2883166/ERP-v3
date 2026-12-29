@@ -135,7 +135,16 @@ class EntitiesTests(ImportExportTestBase):
         # كيانا تصدير الفواتير أُضيفا بعد كتابة التست (استيراد/تصدير
         # الفواتير) — القائمة تُثبت التوسّع المقصود لا القديم.
         self.assertEqual(
-            keys, ["products", "customers", "suppliers", "employees", "sales_invoices", "purchase_invoices"]
+            keys,
+            [
+                "products",
+                "customers",
+                "suppliers",
+                "journal_entries",
+                "employees",
+                "sales_invoices",
+                "purchase_invoices",
+            ],
         )
         products = res.data["entities"][0]
         required = [f["key"] for f in products["fields"] if f["required"]]
@@ -744,6 +753,7 @@ class ExportEntityPermissionTests(ImportExportTestBase):
             "products": ("retail", "view"),
             "customers": ("partners", "view"),
             "suppliers": ("partners", "view"),
+            "journal_entries": ("accounting", "view"),
             "employees": ("hr", "view"),
             # كيانا الفواتير يصرّحان بصلاحية وحدة نشاطهما (لا صلاحية عامة).
             "sales_invoices": ("retail", "view"),

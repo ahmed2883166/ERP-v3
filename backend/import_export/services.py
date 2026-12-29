@@ -94,6 +94,22 @@ ENTITY_DEFS = {
             {"key": "opening_balance", "label_ar": "الرصيد الافتتاحي (دائن)", "required": False, "kind": "decimal"},
         ],
     },
+    # قيود يومية: كل صف سطر قيد، وصفوف المرجع الواحد قيد واحد. تُستورد
+    # **مسودة** دائمًا (لا ترحيل ولا قيد) فيراجعها المحاسب ويرحّلها بنفسه —
+    # نفس قاعدة بقية المستوردات: الملف لا يحرّك دفترًا.
+    "journal_entries": {
+        "label_ar": "قيود اليومية",
+        "permission": ("accounting", "view"),
+        "import_permissions": (("accounting", "create"),),
+        "fields": [
+            {"key": "entry_ref", "label_ar": "مرجع القيد", "required": True, "kind": "str"},
+            {"key": "entry_date", "label_ar": "تاريخ القيد", "required": True, "kind": "date"},
+            {"key": "description", "label_ar": "البيان", "required": False, "kind": "str"},
+            {"key": "account_code", "label_ar": "كود الحساب", "required": True, "kind": "str"},
+            {"key": "debit", "label_ar": "مدين", "required": False, "kind": "decimal"},
+            {"key": "credit", "label_ar": "دائن", "required": False, "kind": "decimal"},
+        ],
+    },
     "employees": {
         "label_ar": "الموظفون",
         "permission": ("hr", "view"),
@@ -712,6 +728,58 @@ def _create_row(entity_key, company, values, branch=None):
     raise ValidationError(f"الكيان «{entity_key}» غير معروف.")
 
 
+def _create_journal_group(company, branch, group_rows, actor=None):
+    """ينشئ قيد يومية **مسودة** من أسطر مرجع واحد — بلا ترحيل.
+
+    القيد المرفوض (غير متوازن، حساب غير موجود، سطر بلا مبلغ، مرجع مستورد
+    سابقًا) يتراجع وحده ويُدرَج في تقرير الأخطاء على صفوفه، وبقية الملف
+    يكمل. المراجع المستوردة سابقًا تُعرف بمرجعها على القيد نفسه
+    (source_type/source_id) فلا يتكرر الاستيراد عند رفع الملف مرتين.
+    """
+    from accounting.models import ChartOfAccount, JournalEntry
+    from accounting.services import post_journal
+
+    first = group_rows[0]["values"]
+    ref = (first.get("entry_ref") or "").strip()
+    if JournalEntry.objects.filter(
+        company=company, source_type="journal_import", source_id=f"{company.pk}:{ref}"
+    ).exists():
+        raise ValidationError(f"القيد {ref} مستورد بالفعل — لا يُستورد مرتين.")
+    lines = []
+    total_debit = Decimal("0")
+    total_credit = Decimal("0")
+    for row in group_rows:
+        values = row["values"]
+        code = (values.get("account_code") or "").strip()
+        account = ChartOfAccount.objects.filter(company=company, code=code).first()
+        if account is None:
+            raise ValidationError(f"الحساب {code} غير موجود في دليل حسابات الشركة (صف {row['row_no']}).")
+        debit = Decimal(str(values.get("debit") or "0"))
+        credit = Decimal(str(values.get("credit") or "0"))
+        if debit < 0 or credit < 0:
+            raise ValidationError(f"صف {row['row_no']}: المبالغ لا تكون سالبة — استخدم الطرف الآخر.")
+        if debit == 0 and credit == 0:
+            raise ValidationError(f"صف {row['row_no']}: سطر بلا مدين ولا دائن.")
+        total_debit += debit
+        total_credit += credit
+        lines.append({"account": account, "debit": debit, "credit": credit})
+    if total_debit != total_credit:
+        raise ValidationError(f"القيد {ref} غير متوازن: مدين {total_debit} ≠ دائن {total_credit}.")
+    if total_debit == 0:
+        raise ValidationError(f"القيد {ref} بلا مبالغ.")
+    return post_journal(
+        company=company,
+        entry_date=first.get("entry_date"),
+        description=(first.get("description") or f"قيد مستورد {ref}")[:200],
+        lines=lines,
+        source_type="journal_import",
+        source_id=f"{company.pk}:{ref}",
+        created_by=actor,
+        branch=branch,
+        as_draft=True,
+    )
+
+
 def _create_invoice_group(entity_key, company, branch, group_rows, actor=None):
     """ينشئ فاتورة مسودة واحدة من بنود مرجع واحد — بلا ترحيل ولا قيد."""
     first = group_rows[0]["values"]
@@ -823,6 +891,13 @@ def run_import(entity_key, company, mapping, rows, branch=None, actor=None, file
         for row in clean_rows:
             groups.setdefault((row["values"].get("invoice_ref") or "").strip(), []).append(row)
         units = list(groups.values())
+    elif entity_key == "journal_entries":
+        # كل مرجع قيد واحد: أسطره تُجمَع قيدًا واحدًا فيتعامل معه الفحص
+        # والتوازن كوحدة، وفشله لا يسقط بقية الملف.
+        groups = {}
+        for row in clean_rows:
+            groups.setdefault((row["values"].get("entry_ref") or "").strip(), []).append(row)
+        units = list(groups.values())
     else:
         units = [[row] for row in clean_rows]
     with transaction.atomic():
@@ -833,6 +908,8 @@ def run_import(entity_key, company, mapping, rows, branch=None, actor=None, file
                 with transaction.atomic():
                     if entity_key in INVOICE_ENTITIES:
                         obj = _create_invoice_group(entity_key, company, branch, unit, actor=actor)
+                    elif entity_key == "journal_entries":
+                        obj = _create_journal_group(company, branch, unit, actor=actor)
                     else:
                         obj = _create_row(entity_key, company, unit[0]["values"], branch=branch)
             except ValidationError as exc:
@@ -897,6 +974,12 @@ def preview_import(entity_key, company, mapping, rows, branch=None):
         "valid_invoices": (
             len({(r["values"].get("invoice_ref") or "").strip() for r in clean_rows})
             if entity_key in INVOICE_ENTITIES
+            else None
+        ),
+        # للقيود: كم قيدًا سيُنشأ من الصفوف الصالحة (تجميع بالمرجع).
+        "valid_entries": (
+            len({(r["values"].get("entry_ref") or "").strip() for r in clean_rows})
+            if entity_key == "journal_entries"
             else None
         ),
         "invalid_rows": len(rows) - len(clean_rows),

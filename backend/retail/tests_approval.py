@@ -135,7 +135,11 @@ class InvoiceApprovalTests(TestCase):
         self.client.force_authenticate(user=self.user)
         resp = self.client.patch(
             f"/api/retail/invoices/{inv_id}/",
-            {"lines": [{"product": self.product.pk, "quantity": "2", "price": "90"}]},
+            {
+                "lines": [{"product": self.product.pk, "quantity": "2", "price": "90"}],
+                # تخفيض عن قائمة الأسعار يحتاج سببًا مكتوبًا.
+                "manual_price_discount_reason": "تعديل السعر بناءً على طلب العميل بعد الرفض",
+            },
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.content)

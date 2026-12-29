@@ -67,8 +67,15 @@ class CountryChangeGuardTests(TestCase):
     def test_reference_data_follows_the_new_country(self):
         chart_before = set(ChartOfAccount.objects.filter(company=self.company).values_list("code", flat=True))
         self._patch_country("SA")
-        # أكواد الضريبة ونسب الخصم المصرية تُشال (السعودية بلا أكواد مبذورة بعد).
-        self.assertEqual(TaxCode.objects.filter(company=self.company).count(), 0)
+        # أكواد مصر تُشال ويحلّ محلها أكواد حزمة السعودية (P2): 15% وسعر صفر
+        # ومعفاة. قبل P2 كانت السعودية بلا أكواد فكان المتوقع صفرًا.
+        codes = {row.code: row.rate for row in TaxCode.objects.filter(company=self.company)}
+        self.assertEqual(
+            codes,
+            {"VAT-15": Decimal("15"), "VAT-0-EXPORT": Decimal("0"), "VAT-0-EXEMPT": Decimal("0")},
+        )
+        self.assertNotIn("VAT-14", codes)
+        self.assertNotIn("VAT-5-SCHEDULE", codes)
         self.assertEqual(WithholdingTaxRate.objects.filter(company=self.company).count(), 0)
         # الدليل يبقى بنفس الأكواد: الربط المحاسبي يشير إليه.
         chart_after = set(ChartOfAccount.objects.filter(company=self.company).values_list("code", flat=True))

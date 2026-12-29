@@ -29,31 +29,44 @@ def make_saudi_company():
 
 
 class NonEgyptianSeedTests(TestCase):
-    def test_saudi_company_gets_no_egyptian_codes_or_rates(self):
+    def test_saudi_company_gets_its_own_pack_codes_not_egyptian(self):
+        """حزمة السعودية (P2): الشركة السعودية تُبذر بأكواد حزمتها لا بأكواد مصر.
+
+        قبل P2 كانت السعودية بلا حزمة فكان البذر يعطيها صفرًا. الآن لها
+        حزمتها: ثلاثة أكواد قيمة مضافة سعودية (15% وسعر صفر ومعفاة)، وأكواد
+        مصر (14% وجدول 5%) لا تظهر عندها. النسب المصرية ممنوعة هنا صراحةً.
+        """
         company, _branch, _user = make_saudi_company()
-        codes = seed_tax_codes(company)
-        rates = seed_wht_rates(company)
-        self.assertEqual(codes.count(), 0)
-        self.assertEqual(rates.count(), 0)
-        self.assertEqual(TaxCode.objects.filter(company=company).count(), 0)
-        self.assertEqual(WithholdingTaxRate.objects.filter(company=company).count(), 0)
-        # إعادة البذر لا تضيف شيئًا.
         seed_tax_codes(company)
         seed_wht_rates(company)
-        self.assertEqual(TaxCode.objects.filter(company=company).count(), 0)
+        codes = {row.code: row.rate for row in TaxCode.objects.filter(company=company)}
+        self.assertEqual(
+            codes,
+            {"VAT-15": Decimal("15"), "VAT-0-EXPORT": Decimal("0"), "VAT-0-EXEMPT": Decimal("0")},
+        )
+        self.assertNotIn("VAT-14", codes)
+        self.assertNotIn("VAT-5-SCHEDULE", codes)
+        self.assertEqual(WithholdingTaxRate.objects.filter(company=company).count(), 0)
+        # إعادة البذر لا تضيف شيئًا (نفس الثلاثة).
+        seed_tax_codes(company)
+        seed_wht_rates(company)
+        self.assertEqual(TaxCode.objects.filter(company=company).count(), 3)
         self.assertEqual(WithholdingTaxRate.objects.filter(company=company).count(), 0)
 
-    def test_saudi_list_endpoints_seed_nothing_egyptian(self):
+    def test_saudi_list_endpoints_return_only_its_pack_codes(self):
         company, _branch, user = make_saudi_company()
         client = APIClient()
         client.force_authenticate(user=user)
         resp = client.get("/api/tax/tax-codes/")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.data, [])
+        returned = {row["code"] for row in resp.data}
+        self.assertEqual(returned, {"VAT-15", "VAT-0-EXPORT", "VAT-0-EXEMPT"})
+        self.assertNotIn("VAT-14", returned)
+        self.assertNotIn("VAT-5-SCHEDULE", returned)
         resp = client.get("/api/tax/wht-rates/")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(resp.data, [])
-        self.assertEqual(TaxCode.objects.filter(company=company).count(), 0)
+        self.assertEqual(TaxCode.objects.filter(company=company).count(), 3)
         self.assertEqual(WithholdingTaxRate.objects.filter(company=company).count(), 0)
 
     def test_egyptian_company_still_gets_eg_defaults(self):

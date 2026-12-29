@@ -75,23 +75,54 @@ class EngineReadsPackTests(TestCase):
         )
         self.assertEqual(named_contract_type_codes("EG"), legacy_packs.named_contract_type_codes("EG"))
 
-    def test_country_without_pack_keeps_old_behaviour(self):
-        """السعودية بلا حزمة بعد: كل قراءة تبقى كما كانت (نفس الأرقام والنسب)."""
-        old = legacy_packs.get_tax_pack("SA")
-        new = get_tax_pack("SA")
-        self.assertEqual(new["has_income_tax"], old["has_income_tax"])
-        self.assertEqual(new["tax_table_code"], old["tax_table_code"])
+    def test_saudi_reads_its_pack_with_the_same_numbers(self):
+        """السعودية بعد حزمتها (P2): كل قراءة تعطي أرقام الجسر القديمة بالحرف.
+
+        الأرقام المتوقعة مكتوبة هنا صريحة (من صورة ما قبل المرحلة): لو تغيّر
+        قرش واحد أو نسبة، يفشل التست — وهذا هو إثبات «صفر تغيير سلوك».
+        """
+        pack = get_tax_pack("SA")
+        self.assertFalse(pack["has_income_tax"])
+        self.assertIsNone(pack["tax_table_code"])
         self.assertEqual(
-            {key: _num(value) for key, value in new["insurance"].items()},
-            {key: _num(value) for key, value in old["insurance"].items()},
+            {key: _num(value) for key, value in pack["insurance"].items()},
+            {
+                "min_base": "1500",
+                "max_base": "45000",
+                "employee_rate": "9.75",
+                "employer_rate": "11.75",
+                "hazard_rate": "2",
+                "hazard_min_base": "1500",
+                "hazard_max_base": "45000",
+            },
         )
         self.assertTrue(insurance_uses_live_pack("SA"))
-        for day in DATES:
-            with self.subTest(day=str(day)):
-                self.assertEqual(
-                    {key: _num(value) for key, value in pack_insurance_config("SA", on_date=day).items()},
-                    {key: _num(value) for key, value in legacy_packs.pack_insurance_config("SA", on_date=day).items()},
-                )
+        # النظام القديم ثابت 9.75/11.75، والنظام الجديد يتبع شريحة المعاش
+        # السارية في تاريخ الدورة (9.5% حتى 30 يونيو 2026 ثم 10%).
+        expected = {
+            date(2026, 1, 1): {(True, False): ("9.75", "11.75"), (True, True): ("10.25", "12.25")},
+            date(2026, 7, 1): {(True, False): ("9.75", "11.75"), (True, True): ("10.75", "12.75")},
+            date(2027, 1, 1): {(True, False): ("9.75", "11.75"), (True, True): ("10.75", "12.75")},
+        }
+        for day, cases in expected.items():
+            for (national, new_law), (employee, employer) in {
+                **cases,
+                (False, False): ("0", "2"),
+                (False, True): ("0", "2"),
+            }.items():
+                with self.subTest(day=str(day), national=national, new_law=new_law):
+                    config = pack_insurance_config("SA", is_saudi_national=national, on_date=day, is_new_law=new_law)
+                    self.assertEqual(_num(config["employee_rate"]), employee)
+                    self.assertEqual(_num(config["employer_rate"]), employer)
+        # بعد 1 يوليو 2026: معاش 10% + ساند 0.75 = 10.75، ومع أخطار 2% = 12.75.
+        july_2026 = pack_insurance_config("SA", on_date=date(2026, 7, 15), is_new_law=True)
+        self.assertEqual(_num(july_2026["employee_rate"]), "10.75")
+        self.assertEqual(_num(july_2026["employer_rate"]), "12.75")
+        # المقيم: أخطار 2% على أساس بحد أدنى 400.
+        expat = pack_insurance_config("SA", is_saudi_national=False, on_date=date(2026, 7, 15))
+        self.assertEqual(_num(expat["min_base"]), "400")
+        self.assertEqual(_num(expat["hazard_min_base"]), "400")
+        self.assertEqual(_num(expat["employee_rate"]), "0")
 
     def test_seed_values_come_from_pack(self):
         """البذر يخرج نفس الأكواد والنسب المحفوظة في الصورة الذهبية."""
@@ -105,8 +136,12 @@ class EngineReadsPackTests(TestCase):
         expected_wht = sorted((row["name"], row["rate"]) for row in golden["wht_rates"])
         actual_wht = sorted((n, _num(r)) for n, r in _pack_wht_rates("EG"))
         self.assertEqual(actual_wht, expected_wht)
-        # بلد بلا حزمة لا يُبذر له شيء (وبوابة البلد تقصر البذر على مصر أصلًا).
-        self.assertEqual(list(_pack_tax_codes("SA")), [])
+        # السعودية بعد حزمتها (P2): أكواد قيمتها المضافة من حزمتها، ولا نسب
+        # خصم منبع فيها (البند مقفول على مصر حتى تُتحقق نسب هيئة الزكاة).
+        self.assertEqual(
+            sorted((code, _num(rate)) for code, _name, rate, _cat, _rec in _pack_tax_codes("SA")),
+            [("VAT-0-EXEMPT", "0"), ("VAT-0-EXPORT", "0"), ("VAT-15", "15")],
+        )
         self.assertEqual(list(_pack_wht_rates("SA")), [])
 
     def test_unknown_country_still_raises(self):

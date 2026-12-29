@@ -231,7 +231,11 @@ class SalaryIncreaseContractTypeTests(TestCase):
 
 
 class SaudiCompanyContractTypeTests(TestCase):
-    """أنواع العقود مصرية: شركة سعودية بلا تعريف لا ترى الفلتر ولا تقبله."""
+    """أنواع العقود من حزمة البلد: السعودية لها أنواعها الأربعة (P2).
+
+    قبل P2 كانت الشركة السعودية بلا أنواع فلا ترى الفلتر ولا تقبله؛ الآن
+    أنواعها في حزمتها: غير محدد المدة، محدد المدة، دوام جزئي، وأخرى.
+    """
 
     @classmethod
     def setUpTestData(cls):
@@ -241,13 +245,21 @@ class SaudiCompanyContractTypeTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.admin)
 
-    def test_saudi_company_has_no_contract_types(self):
+    def test_saudi_company_lists_its_four_contract_types(self):
         resp = self.client.get("/api/hr/salary-increase-decisions/contract-types/")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(resp.data["contract_types"], [])
         self.assertEqual(resp.data["country"], "SA")
+        self.assertEqual(
+            [(item["code"], item["name_ar"]) for item in resp.data["contract_types"]],
+            [
+                ("permanent", "غير محدد المدة"),
+                ("fixed", "محدد المدة"),
+                ("part_time", "دوام جزئي"),
+                ("other", "أخرى"),
+            ],
+        )
 
-    def test_saudi_company_cannot_scope_a_decision_by_contract_type(self):
+    def test_saudi_company_can_scope_a_decision_by_contract_type(self):
         resp = self.client.post(
             "/api/hr/salary-increase-decisions/",
             {
@@ -256,6 +268,23 @@ class SaudiCompanyContractTypeTests(TestCase):
                 "value": "10",
                 "scope": "all",
                 "contract_type": "permanent",
+                "effective_year": 2027,
+                "effective_month": 1,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def test_saudi_company_rejects_an_egyptian_only_type(self):
+        """«موقت» نوع مصري ليس في الحزمة السعودية، فلا يُقبل لشركة سعودية."""
+        resp = self.client.post(
+            "/api/hr/salary-increase-decisions/",
+            {
+                "title": "زيادة سنوية",
+                "increase_type": "percent",
+                "value": "10",
+                "scope": "all",
+                "contract_type": "temporary",
                 "effective_year": 2027,
                 "effective_month": 1,
             },

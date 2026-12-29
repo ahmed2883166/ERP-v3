@@ -10148,7 +10148,7 @@ def receive_stock_transfer(
 
 
 @transaction.atomic
-def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="") -> StockTransfer:
+def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="", entry_date=None) -> StockTransfer:
     """عكس تحويل مخزون مرحّل/مستلم بمستند عكسي مرتبط (بند ٩).
 
     العكس تحويل مستقل برقمه وحركته وقيده، اتجاهه معاكس (الوجهة ← المصدر)
@@ -10160,6 +10160,9 @@ def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="
       الوجهة أصلًا فما فيش ما يُعاد منها.
     - مسودة: تُحذف لا تُعكس. مشحون ولم يُستلم: البضاعة في الطريق، فالعكس
       بلا معنى — يُستلم أولًا ثم يُعكس.
+
+    entry_date: تاريخ العكس (المستند وحركاته وقيده). اختياري: بلا تمريره
+    يبقى السلوك القديم (يوم العكس).
     """
     locked = StockTransfer.objects.select_for_update().get(pk=transfer.pk)
     transfer.__dict__.update(locked.__dict__)
@@ -10190,7 +10193,7 @@ def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="
         to_branch=locked.from_branch,
         from_warehouse=locked.to_warehouse,
         to_warehouse=locked.from_warehouse,
-        transfer_date=clock_today(),
+        transfer_date=entry_date or clock_today(),
         status=StockTransfer.Status.DRAFT,
         reversal_of=locked,
         reversal_reason=reason.strip()[:255],

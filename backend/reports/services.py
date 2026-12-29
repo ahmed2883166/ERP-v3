@@ -14292,12 +14292,12 @@ def holiday_allowance_signature_sheet(company, run_id, branch=None) -> dict:
 
 
 def bonus_signature_sheet(company, run_id, branch=None) -> dict:
-    """كشف توقيعات دورة مكافآت واحدة — أعمدة أحمد بالحرف.
+    """كشف توقيعات المكافآت — أعمدة أحمد (قرار ٢٩/١٢/٢٠٢٦).
 
-    مبلغ ثابت: اسم الموظف · المستحق · توقيع.
-    نسبة من الأساسي: اسم الموظف · الأساسي · المستحق · توقيع.
-    عدد أيام: اسم الموظف · الأساسي · عدد الأيام · المستحق · توقيع.
-    لا كود ولا قسم ولا مسمى وظيفي.
+    أربعة أعمدة ثابتة: **اسم الموظف · الدورة · المبلغ · التوقيع**.
+    صف واحد لكل موظف (سطور الموظف في نفس الدورة تُجمع في صف واحد)،
+    والإجمالي تحت. لا كود ولا قسم ولا مسمى وظيفي.
+    الشكل التاني (التقرير التفصيلي) في `bonus_report` كما هو.
     """
     from hr.models import BonusLine, BonusRun
 
@@ -14329,18 +14329,36 @@ def bonus_signature_sheet(company, run_id, branch=None) -> dict:
 
     rows = []
     total = Decimal("0")
+    # صف واحد لكل موظف: سطور متعددة لنفس الموظف في نفس الدورة تُجمع،
+    # فالكشف ورقة توقيع واحدة لكل موظف لا صفوف مكرّرة.
+    merged: dict[int, dict] = {}
     for line in lines:
-        rows.append(
+        entry = merged.setdefault(
+            line.employee_id,
             {
                 "employee_name": line.employee.full_name_ar,
-                "basic": _money(line.basic_salary_snapshot) if line.basic_salary_snapshot is not None else "",
-                # عدد الأيام لطريقة «عدد أيام»؛ غيابه = عمود مخفي في الكشف.
-                "days": str(line.days) if line.days else "",
-                "daily_rate": _money(line.daily_rate) if line.daily_rate is not None else "",
-                "amount": _money(line.amount),
+                "run_title": run.title,
+                "amount": Decimal("0"),
+                "days": 0,
+                "basic": line.basic_salary_snapshot,
+                "daily_rate": line.daily_rate,
+            },
+        )
+        entry["amount"] += line.amount or Decimal("0")
+        entry["days"] += line.days or 0
+    for entry in merged.values():
+        rows.append(
+            {
+                "employee_name": entry["employee_name"],
+                # عمود «الدورة»: عنوان دورة المكافآت التي صُرف عنها المبلغ.
+                "run_title": entry["run_title"],
+                "amount": _money(entry["amount"]),
+                "basic": _money(entry["basic"]) if entry["basic"] is not None else "",
+                "days": str(entry["days"]) if entry["days"] else "",
+                "daily_rate": _money(entry["daily_rate"]) if entry["daily_rate"] is not None else "",
             }
         )
-        total += line.amount or Decimal("0")
+        total += entry["amount"]
 
     return {
         "company": company.pk,

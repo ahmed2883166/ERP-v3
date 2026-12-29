@@ -1,3 +1,7 @@
+// ══ كشف توقيعات المكافآت بأربعة أعمدة (٢٩/١٢/٢٠٢٦) — مبنية على main c6ab9684 ══
+// اسم الموظف · الدورة · المبلغ · التوقيع — صف واحد لكل موظف وإجمالي تحت،
+// في الجدول والطباعة والإكسل. التقرير التفصيلي (١٥ عمود) في /reports/bonus-report
+// زي ما هو. وباقي الكشوف (العلاوات · بدل العطلات) كما هي.
 // ══ النسخة النهائية الكاملة (٢٨/١٢/٢٠٢٦) — تشمل كل تعديلات اليوم ══
 // ١) كشف المكافآت: مبلغ ثابت / نسبة من الأساسي / عدد أيام × أجر اليوم.
 // ٢) كشف العلاوات: الأساس قبل · الزيادة · الأساس بعد · تاريخ السريان.
@@ -36,7 +40,8 @@ interface Decision {
 interface BonusSheet {
   run: { id: number; title: string; calculation: string; component_name: string } | null;
   mode: "fixed" | "percent" | "days";
-  rows: { employee_name: string; basic: string; days: string; amount: string }[];
+  // كشف التوقيعات بأربعة أعمدة (قرار أحمد ٢٩/١٢): اسم الموظف · الدورة · المبلغ · التوقيع.
+  rows: { employee_name: string; run_title: string; amount: string; basic?: string; days?: string }[];
   totals: { amount: string; employee_count: number };
   notes: string[];
 }
@@ -247,20 +252,8 @@ export default function SignatureSheetsPage() {
             <DataTable
               columns={[
                 { key: "name", header: "اسم الموظف", text: true, render: (r) => r.employee_name },
-                ...(bonusData.mode === "fixed"
-                  ? []
-                  : [
-                      {
-                        key: "basic",
-                        header: "الأساسي",
-                        numeric: true,
-                        render: (r: { basic: string }) => (r.basic ? fmtMoney(r.basic) : "—"),
-                      },
-                    ]),
-                ...(bonusData.mode === "days"
-                  ? [{ key: "days", header: "عدد الأيام", numeric: true, render: (r: { days: string }) => r.days || "—" }]
-                  : []),
-                { key: "amount", header: "المستحق", numeric: true, render: (r) => fmtMoney(r.amount) },
+                { key: "run", header: "الدورة", render: (r) => r.run_title ?? bonusData.run?.title ?? "" },
+                { key: "amount", header: "المبلغ", numeric: true, render: (r) => fmtMoney(r.amount) },
                 { key: "sign", header: "التوقيع", render: () => "" },
               ]}
               rows={bonusData.rows}
@@ -349,25 +342,15 @@ export default function SignatureSheetsPage() {
           note={bonusData.notes.join(" ")}
           sections={[
             {
-              columns:
-                bonusData.mode === "fixed"
-                  ? ["اسم الموظف", "المستحق", "التوقيع"]
-                  : bonusData.mode === "days"
-                    ? ["اسم الموظف", "الأساسي", "عدد الأيام", "المستحق", "التوقيع"]
-                    : ["اسم الموظف", "الأساسي", "المستحق", "التوقيع"],
-              rows: bonusData.rows.map((r) =>
-                bonusData.mode === "fixed"
-                  ? [r.employee_name, fmtMoney(r.amount), ""]
-                  : bonusData.mode === "days"
-                    ? [r.employee_name, r.basic ? fmtMoney(r.basic) : "—", r.days || "—", fmtMoney(r.amount), ""]
-                    : [r.employee_name, r.basic ? fmtMoney(r.basic) : "—", fmtMoney(r.amount), ""],
-              ),
-              totalRow:
-                bonusData.mode === "fixed"
-                  ? ["الإجمالي", fmtMoney(bonusData.totals.amount), ""]
-                  : bonusData.mode === "days"
-                    ? ["الإجمالي", "", "", fmtMoney(bonusData.totals.amount), ""]
-                    : ["الإجمالي", "", fmtMoney(bonusData.totals.amount), ""],
+              // أربعة أعمدة ثابتة (قرار أحمد ٢٩/١٢): اسم الموظف · الدورة · المبلغ · التوقيع.
+              columns: ["اسم الموظف", "الدورة", "المبلغ", "التوقيع"],
+              rows: bonusData.rows.map((r) => [
+                r.employee_name,
+                r.run_title ?? bonusData.run?.title ?? "",
+                fmtMoney(r.amount),
+                "",
+              ]),
+              totalRow: ["الإجمالي", "", fmtMoney(bonusData.totals.amount), ""],
             },
           ]}
           onClose={() => setShowPrint(false)}

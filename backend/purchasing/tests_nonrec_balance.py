@@ -108,6 +108,9 @@ class NonRecoverableTaxWithoutStockLinesTests(TestCase):
         credit = sum((line.credit for line in entry.lines.all()), Decimal("0"))
         self.assertEqual(debit, credit, "القيد غير متوازن — سطر ضريبة غير قابلة للاسترداد سقط")
         # الضريبة غير القابلة للاسترداد (100) تُرسمل على حساب المخزون.
+        # 1200 هنا لأن الصنف على الشجرة الافتراضية (بلا حساب مخزون مخصص) —
+        # الحالة العامة: التوزيع يتبع حساب مخزون كل صنف، ويشهد به التست
+        # التالي بحساب مخصص (1250).
         inventory_debit = sum((line.debit for line in entry.lines.all() if line.account.code == "1200"), Decimal("0"))
         self.assertEqual(inventory_debit, Decimal("100.00"))
 

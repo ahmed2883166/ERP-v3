@@ -2830,10 +2830,19 @@ def post_payroll_cycle(cycle_id, actor=None):
                         "description": f"صافي مرتب {result.employee.full_name_ar}",
                     }
                 )
-            # صافي سالب لا يُقيَّد على مستحق المرتب هنا: مديونية الموظف
-            # سُجّلت أصلًا في 1157 فوق (حارس الصافي السالب)، والقيد عليها
-            # مرة واحدة يوازن الدورة. القيد هنا كان يضاعفها فتصبح غير متوازنة
-            # بفرق المديونية نفسه.
+            elif net_after_types < 0 and (result.net_pay or Decimal("0")) >= 0:
+                # الصافي موجب لكن الأنواع المصنَّفة استهلكته: الجزء الزائد
+                # مدين على مستحق المرتب (الالتزام انتقل لمستحق النوع)، فيتوازن
+                # القيد. أما الصافي السالب فمديونيته سُجّلت في 1157 فوق —
+                # ولا يُقيَّد على 2200 مرة ثانية وإلا اختل التوازن بالفرق نفسه.
+                lines.append(
+                    {
+                        "account": accounts["payable"],
+                        "debit": -net_after_types,
+                        "credit": Decimal("0"),
+                        "description": f"نقل مستحق نوع من صافي مرتب {result.employee.full_name_ar}",
+                    }
+                )
         if len(lines) < 2:
             # لا قيد فقط لما كل نتائج الفرع أصفار؛ أي حالة أخرى تبقى خطأً.
             branch_results = cycle.results.filter(pk__in=results_by_branch[branch_id])

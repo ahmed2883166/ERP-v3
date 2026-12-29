@@ -30,6 +30,10 @@ class ServiceContract(models.Model):
     class BillingMode(models.TextChoices):
         ONE_OFF = "ONE_OFF", "مرة واحدة"
         MONTHLY = "MONTHLY", "اشتراك شهري"
+        # اشتراك سنوي: فترة فوترة سنة كاملة (من تاريخ البدء أو من أول
+        # يناير)، وقيمة العقد السنوية تُفوتر مرة كل سنة لا كل شهر. أيام
+        # العقد الأقل من سنة تُفوتر بالتناسب.
+        ANNUAL = "ANNUAL", "اشتراك سنوي"
 
     company = models.ForeignKey(
         "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="service_contracts"
@@ -60,7 +64,8 @@ class ServiceContract(models.Model):
         "طريقة الفوترة", max_length=12, choices=BillingMode.choices, default=BillingMode.ONE_OFF
     )
     # price هو السعر الحالي: إجمالي العقد لمرة واحدة، أو قيمة الشهر
-    # للاشتراك. total_amount حقل قديم يُزامَن معه لتوافق البيانات.
+    # للاشتراك الشهري، أو القيمة السنوية للاشتراك السنوي. total_amount
+    # حقل قديم يُزامَن معه لتوافق البيانات.
     price = models.DecimalField("السعر", **MONEY, default=Decimal("0"))
     total_amount = models.DecimalField("إجمالي العقد", **MONEY, default=Decimal("0"))
     hourly_rate = models.DecimalField("سعر الساعة", **MONEY, default=Decimal("0"))

@@ -98,6 +98,11 @@ def _branch_treasury(order) -> TreasuryAccount:
     الفرع للبطاقة/المنصة (مطاعم ٥) — لا بديل من فرع آخر."""
     if order.branch_id is None:
         raise RestaurantPostingError("الطلب بلا فرع — لا يُقبض له. انسب الطلب لفرعه أولًا حتى يُقبض في خزينة فرعه.")
+    kind = (
+        TreasuryAccount.Kind.CASH
+        if order.payment_method == RestaurantOrder.PaymentMethod.CASH
+        else TreasuryAccount.Kind.BANK
+    )
     if order.payment_treasury_id:
         treasury = order.payment_treasury
         if (
@@ -107,12 +112,15 @@ def _branch_treasury(order) -> TreasuryAccount:
             or (treasury.currency_id and treasury.currency_id != order.company.currency_id)
         ):
             raise RestaurantPostingError("خزينة القبض المختارة لا تصلح لهذا الطلب (شركة/فرع/عملة/نشاط).")
+        # النوع كان غير مفحوص: طلب بطاقة/منصة على صندوق نقدي يُقبض في الدرج
+        # فتصير النقدية في الصندوق بدل البنك، ويظهر فرق في الإقفال اليومي.
+        if treasury.kind != kind:
+            raise RestaurantPostingError(
+                f"طريقة الدفع «{order.get_payment_method_display()}» تُقبض في "
+                f"{'صندوق نقدية' if kind == TreasuryAccount.Kind.CASH else 'حساب بنكي'} — "
+                f"الخزينة المختارة «{treasury.name}» نوعها {treasury.get_kind_display()}."
+            )
         return treasury
-    kind = (
-        TreasuryAccount.Kind.CASH
-        if order.payment_method == RestaurantOrder.PaymentMethod.CASH
-        else TreasuryAccount.Kind.BANK
-    )
     treasuries = TreasuryAccount.objects.filter(
         company=order.company,
         kind=kind,

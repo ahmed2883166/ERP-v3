@@ -1,3 +1,12 @@
+// ══ النسخة النهائية الكاملة (٢٨/١٢/٢٠٢٦) — تشمل كل تعديلات اليوم ══
+// ١) نمط التطبيق: «تضم على الأساسي» / «بند مستقل» بأسماء وتلميحات واضحة،
+//    وبند مستقل بياخد اسم البند ويُعلَّم مستثنى من وعاء نهاية الخدمة.
+// ٢) تابات القرار: مسودة · معتمد · مُطبَّق · معكوس، مع نقل تلقائي بعد الاعتماد/التطبيق.
+// ٣) حدود الزيادة (أدنى/أقصى — مبلغ أو نسبة من أساسي كل موظف) في الفورم،
+//    والتحقق لما يتملّوا بس، وشارة «وصل للحد» في جدول المعاينة.
+// ٤) عكس القرار: المسودة تُحذف، والمُطبَّق يُعكس بقيد/سجل راتب عكسي (REVERSED)،
+//    وفلتر يستخبى المعكوس.
+// ٥) منع تكرار الفرع في القائمة (تحقق + رسالة).
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiDownload, apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee } from "../../api";
@@ -19,7 +28,6 @@ import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
 import { ListFilters } from "../../components/ListFilters";
 import { RowActions } from "../../components/RowActions";
-import { EmployeeChecklist } from "../../components/EmployeeChecklist";
 import { labelOfStatus } from "../../labels";
 
 // قرارات زيادة الراتب الجماعية (فجوة HR 6) — النطاق مربوط بنوع العقد.
@@ -41,12 +49,8 @@ interface PreviewRow {
   employee: number; code: string; name: string; contract_type: string;
   grade?: string; position?: string; branch?: string;
   previous_salary: string; increase: string; new_salary: string;
-  /** النوع والقيمة المستخدمة لهذا السطر — الشاشة تعرضهما وتعدّلهما. */
-  increase_type?: string;
-  value?: string;
-  /** أجر التأمين الحالي والمقترح (مقترح فقط في شهر المراجعة). */
-  insurance_wage_current?: string;
-  insurance_wage_suggested?: string;
+  /** "min"/"max" لما الحد الأدنى/الأقصى ظبّط الزيادة. */
+  limit?: string;
 }
 interface PreviewBlocker { employee: number; code: string; name: string; message: string }
 interface Preview {
@@ -55,14 +59,17 @@ interface Preview {
   rows: PreviewRow[];
   totals: { previous: string; increase: string; new: string };
   blockers: PreviewBlocker[];
-  /** شهر مراجعة أجر التأمين ونتيجة مطابقته لشهر القرار. */
-  insurance_review_month?: number | null;
-  insurance_review?: boolean;
 }
 
 const STATUS: Record<string, string> = {
-  draft: "مسودة", approved: "معتمد", applied: "مُطبَّق", cancelled: "ملغي",
+  draft: "مسودة", approved: "معتمد", applied: "مُطبَّق", reversed: "معكوس", cancelled: "ملغي",
 };
+// أسماء الشهور بالعربي — قائمة الشهر بدل خانة كتابة حرة.
+const MONTHS = [
+  "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+  "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
+];
+
 const SCOPE: Record<string, string> = {
   all: "كل الموظفين",
   department: "قسم",
@@ -86,12 +93,14 @@ const STATUS_OPTIONS = [
   { value: "draft", label: "مسودة" },
   { value: "approved", label: "معتمد" },
   { value: "applied", label: "مُطبَّق" },
+  { value: "reversed", label: "معكوس" },
   { value: "cancelled", label: "ملغي" },
 ];
 
 /** لون شارة حالة القرار: رمادي للمسودة، أخضر للاعتماد، أزرق للتطبيق، أحمر للإلغاء. */
 const STATUS_TONE: Record<string, BadgeTone> = {
   draft: "grey",
+  reversed: "grey",
   approved: "green",
   applied: "blue",
   cancelled: "red",
@@ -125,12 +134,8 @@ export default function SalaryIncreasesPage() {
     () => apiGet(`/hr/job-grades/?company=${companyId}`),
     [companyId],
   );
-  const positions = useLoad<{ id: number; name_ar: string }[]>(
+  const positions = useLoad<{ id: number; name_ar: string; grade?: number | null }[]>(
     () => apiGet(`/hr/job-positions/?company=${companyId}`),
-    [companyId],
-  );
-  const branches = useLoad<{ id: number; name: string }[]>(
-    () => apiGet(`/core/branches/?company=${companyId}`),
     [companyId],
   );
   // أنواع العقود تأتي من الخادم حسب بلد الشركة: بلد بلا تعريف لا فلتر له.
@@ -145,18 +150,45 @@ export default function SalaryIncreasesPage() {
   const [scope, setScope] = useState("all");
   const [applyMode, setApplyMode] = useState("merge_basic");
   const [componentName, setComponentName] = useState("");
+  // حدود الزيادة (اختيارية): فاضية = بلا قيد — قرار أحمد ٢٨/١٢.
+  const [minValue, setMinValue] = useState("");
+  const [minType, setMinType] = useState("fixed");
+  const [maxValue, setMaxValue] = useState("");
+  const [maxType, setMaxType] = useState("fixed");
   const [grade, setGrade] = useState("");
   const [position, setPosition] = useState("");
-  const [branch, setBranch, defaultBranch] = useDefaultBranch();
+  // الفرع من هيدر الشاشة (اختيار واحد لا يتكرر في الفورم) — القرار ياخده.
+  const [branch] = useDefaultBranch();
+  const branches = useLoad<{ id: number; name: string }[]>(
+    () => apiGet(`/core/branches/?company=${companyId}`),
+    [companyId],
+  );
+  // فلاتر جدول الاختيار: بتضيّق الموظفين المعروضين، مش نطاق القرار.
+  const [branchFilter, setBranchFilter] = useState("");
+  const [employeeSearch, setEmployeeSearch] = useState("");
+  // تابا جدول الاختيار: المستحقون وغير المستحقين (قرار أحمد ٢٨/١٢).
+  const [employeeTab, setEmployeeTab] = useState<"eligible" | "excluded">("eligible");
   const [contractType, setContractType] = useState("");
   const [department, setDepartment] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
+  const fiscalYears = useLoad<{ id: number; start_date: string; end_date: string; name: string }[]>(
+    () => apiGet(`/core/fiscal-years/?company=${companyId}`),
+    [companyId],
+  );
+  const firstFiscalYear = (fiscalYears.data ?? [])
+    .map((fy) => Number((fy.start_date ?? "").slice(0, 4)))
+    .filter((y) => Number.isFinite(y) && y > 1900)
+    .sort((a, b) => a - b)[0];
+  // بلا سنوات مالية مسجَّلة: خمس سنوات للخلف بدل قائمة سنة واحدة.
+  const yearFloor = firstFiscalYear ?? now.getFullYear() - 5;
+  const yearOptions = Array.from(
+    { length: Math.max(1, now.getFullYear() + 2 - yearFloor + 1) },
+    (_unused, index) => yearFloor + index,
+  );
   const [year, setYear] = useState(String(now.getFullYear()));
   const [month, setMonth] = useState(String(now.getMonth() + 1));
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
-  // قيمة كل موظف لوحده (قرار أحمد ٢٨/١٢/٢٠٢٦): مفيش نسبة/مبلغ واحد للكل.
-  const [rowValues, setRowValues] = useState<Record<number, { type: string; value: string }>>({});
   // جدولان في المعاينة: اللي هياخدوا، والمستبعدون (تعارض سريان — تلقائي).
   const [previewTab, setPreviewTab] = useState<"rows" | "excluded">("rows");
   const [exporting, setExporting] = useState(false);
@@ -199,83 +231,66 @@ export default function SalaryIncreasesPage() {
     setSelected((list) => list.filter(keep));
   };
 
+  const backendScope = scope;
+  const scopeEmployees = scope === "list" ? selected : [];
+
   const formBody = () => ({
     increase_type: increaseType,
     value: Number(value),
-    scope,
+    scope: backendScope,
     apply_mode: applyMode,
     component_name: applyMode === "standalone" ? componentName : "",
+    min_value: minValue ? Number(minValue) : null,
+    min_type: minType,
+    max_value: maxValue ? Number(maxValue) : null,
+    max_type: maxType,
     contract_type: contractType,
-    department: scope === "department" ? Number(department) : null,
+    department: null,
     grade: grade ? Number(grade) : null,
     position: position ? Number(position) : null,
     branch: branch ? Number(branch) : null,
-    employees: scope === "list" ? selected : [],
+    employees: scopeEmployees,
     // الاستبعاد تلقائي بالتعارض لا اختيار يدوي (قرار أحمد ٢٤/١٢).
     excluded_employees: [],
-    // قيمة كل موظف لوحده: {"<id>": {type, value}} — الفاضي يرجع لقيمة القرار.
-    employee_values: Object.fromEntries(
-      Object.entries(rowValues)
-        .filter(([, entry]) => entry.value !== "")
-        .map(([employee, entry]) => [employee, { type: entry.type || increaseType, value: entry.value }]),
-    ),
     effective_year: Number(year),
     effective_month: Number(month),
   });
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    // الحدود اختيارية: التحقق لما يتملّوا بس — نفس قاعدة الخادم.
+    if (minValue && maxValue && minType === maxType && Number(minValue) > Number(maxValue)) {
+      setError("الحد الأقصى أقل من الحد الأدنى — راجع القيمتين.");
+      return;
+    }
     void run(async () => {
       await apiPost("/hr/salary-increase-decisions/", {
         title,
         increase_type: increaseType,
         value: Number(value),
-        scope,
+        scope: backendScope,
         apply_mode: applyMode,
         component_name: applyMode === "standalone" ? componentName : "",
+        min_value: minValue ? Number(minValue) : null,
+        min_type: minType,
+        max_value: maxValue ? Number(maxValue) : null,
+        max_type: maxType,
         contract_type: contractType,
-        department: scope === "department" ? Number(department) : null,
+        department: null,
         grade: grade ? Number(grade) : null,
         position: position ? Number(position) : null,
         branch: branch ? Number(branch) : null,
-        employees: scope === "list" ? selected : [],
+        employees: scopeEmployees,
         excluded_employees: [],
-        employee_values: Object.fromEntries(
-          Object.entries(rowValues)
-            .filter(([, entry]) => entry.value !== "")
-            .map(([employee, entry]) => [employee, { type: entry.type || increaseType, value: entry.value }]),
-        ),
         effective_year: Number(year),
         effective_month: Number(month),
       });
       setTitle(""); setValue(""); setSelected([]); setPreview(null);
-      setComponentName(""); setGrade(""); setPosition(""); setBranch(defaultBranch);
+      setComponentName(""); setGrade(""); setPosition("");
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/hr/salary-increases");
     });
   };
-
-  // تغيير نوع العقد/الشهر/النطاق يبدأ بقيم جديدة — قيم قرار سابق ما تنتقلش.
-  useEffect(() => {
-    setRowValues({});
-  }, [contractType, year, month, scope, increaseType]);
-
-  // إجمالي حيّ من الخانات: بيتحدّث مع الكتابة قبل ما الخادم يعيد المعاينة.
-  const liveTotals = (preview?.rows ?? []).reduce(
-    (acc, row) => {
-      const typed = rowValues[row.employee];
-      const type = typed?.type || row.increase_type || increaseType;
-      const typedValue = typed && typed.value !== "" ? Number(typed.value) : Number(row.value ?? value ?? 0);
-      const raw = Number.isFinite(typedValue) ? typedValue : 0;
-      const previous = Number(row.previous_salary);
-      const next = type === "percent" ? previous * (1 + raw / 100) : previous + raw;
-      acc.previous += previous;
-      acc.next += next;
-      acc.increase += next - previous;
-      return acc;
-    },
-    { previous: 0, next: 0, increase: 0 },
-  );
 
   const runPreview = () => {
     setError(null); setPreviewBusy(true);
@@ -290,14 +305,13 @@ export default function SalaryIncreasesPage() {
   useEffect(() => {
     if (!isNew) return;
     if (!contractType || !(Number(value) > 0)) { setPreview(null); return; }
-    if (scope === "department" && !department) return;
+    if (scope === "list" && selected.length === 0) { setPreview(null); return; }
     const timer = setTimeout(() => { runPreview(); }, 450);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    isNew, contractType, value, increaseType, scope, department, grade, position,
+    isNew, contractType, value, increaseType, scope, department, branchFilter, grade, position,
     branch, year, month, applyMode, componentName, selected.join(","),
-    JSON.stringify(rowValues),
   ]);
 
   /** تصدير نفس جدول المعاينة Excel — المحاسب يراجع في Excel (قرار أحمد). */
@@ -325,11 +339,74 @@ export default function SalaryIncreasesPage() {
     }
   };
 
-  // اختيار الموظفين بالأسماء — يظهر في نطاق «قائمة موظفين» فقط؛
-  // الاستبعاد لم يبق اختيارًا يدويًا: صار تلقائيًا بالتعارض في المعاينة.
-  const pickerOptions = (employees.data ?? []).filter(
-    (emp) => emp.status === "active" && inContractType(emp),
+  // جدول «موظفين بالاختيار»: كل الموظفين المطابقين للفلاتر، والعلامة محددة
+  // افتراضيًا — المستخدم بيشيل علامة اللي مش ليه بدل ما يضيف واحد واحد.
+  const gradePositionIds = grade
+    ? new Set(
+        (positions.data ?? [])
+          .filter((p) => String(p.grade ?? "") === grade)
+          .map((p) => p.id),
+      )
+    : null;
+  const employeeNeedle = employeeSearch.trim();
+  // الفرع والإدارة وبحث الاسم فلاتر على القائمتين معًا؛ نوع العقد والدرجة
+  // والمسمى معايير استحقاق — واللي يخرج بواحد منها يظهر في تاب «غير
+  // المستحقين» بسببه بدل ما يختفي من الشاشة.
+  const poolRows = (employees.data ?? []).filter((emp) => {
+    if (emp.status !== "active") return false;
+    if (branchFilter && String(emp.branch) !== branchFilter) return false;
+    if (department && String(emp.department ?? "") !== department) return false;
+    if (!employeeNeedle) return true;
+    return emp.code.includes(employeeNeedle) || emp.full_name_ar.includes(employeeNeedle);
+  });
+  const gradeMatches = (emp: Employee) =>
+    !gradePositionIds || Boolean(emp.position && gradePositionIds.has(emp.position));
+  const positionMatches = (emp: Employee) => !position || String(emp.position ?? "") === position;
+  const eligibleRows = poolRows.filter(
+    (emp) => inContractType(emp) && gradeMatches(emp) && positionMatches(emp),
   );
+  const exclusionReason = (emp: Employee) => {
+    if (!inContractType(emp)) {
+      return `نوع العقد: ${contractTypeLabel(emp.contract_type)} — القرار ${contractTypeLabel(contractType)}`;
+    }
+    if (!gradeMatches(emp)) return "الدرجة: غير مطابقة";
+    return "المسمى الوظيفي: غير مطابق";
+  };
+  const ruleExcluded = poolRows
+    .filter((emp) => !eligibleRows.includes(emp))
+    .map((emp) => ({ employee: emp, reason: exclusionReason(emp) }));
+  // شيل علامة موظف مستحق = استبعاد يدوي: الصف يفضل في مكانه بعلامة شالة،
+  // ويظهر في تاب «غير المستحقين» بسبب «مستبعد يدويًا» — قبل أي سبب فلتر.
+  const manualExcluded = eligibleRows
+    .filter((emp) => !selected.includes(emp.id))
+    .map((emp) => ({ employee: emp, reason: "مستبعد يدويًا" }));
+  const excludedRows = [...manualExcluded, ...ruleExcluded];
+  // نقل أوتوماتيك: أي مستحق تتشال علامته ينتقل فورًا لتاب «غير المستحقين»،
+  // ويرجع لتاب «المستحقون» أول ما تترجع العلامة (قرار أحمد ٢٨/١٢).
+  const tableRows =
+    employeeTab === "eligible"
+      ? eligibleRows.filter((emp) => selected.includes(emp.id))
+      : excludedRows.map((row) => row.employee);
+
+  /** قيمة الزيادة لموظف: نسبة من أساسه أو مبلغ ثابت — نفس حساب الخادم. */
+  const increaseOf = (basic: number) => {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+    return increaseType === "percent" ? (Number(basic) * numeric) / 100 : numeric;
+  };
+  const selectedEmployees = poolRows.filter((emp) => selected.includes(emp.id));
+  const tableTotalAfterIncrease = selectedEmployees
+    .reduce((total, emp) => total + Number(emp.basic_salary) + increaseOf(emp.basic_salary), 0);
+  const tableTotalIncrease = selectedEmployees
+    .reduce((total, emp) => total + increaseOf(emp.basic_salary), 0);
+
+  // تغيير أي فلتر يعيد التحديد إلى «كل المطابقين» (الافتراضي المطلوب).
+  const filterSignature = [contractType, branchFilter, department, grade, position].join("|");
+  useEffect(() => {
+    if (!isNew || scope !== "list") return;
+    setSelected(eligibleRows.map((emp) => emp.id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterSignature, scope, isNew, employees.data]);
 
   // بحث بالعنوان وفلتر الحالة على العميل — القائمة تُجلب للشركة كاملة.
   const rows = (decisions.data ?? []).filter((d) => {
@@ -343,7 +420,7 @@ export default function SalaryIncreasesPage() {
       <PageHeader
         title={isNew ? "قرار زيادة جديد" : "قرارات زيادة الراتب الجماعية"}
         subtitle={isNew
-          ? "نوع العقد يحدد من يدخل القرار، والحساب يجري على الراتب الأساسي لموظفي هذا النوع — ترجع للقائمة بعد الحفظ"
+          ? "نوع العقد يحدد من يدخل القرار. الحساب يجري على الراتب الأساسي الساري لكل موظف، وترجع للقائمة بعد الحفظ."
           : "نسبة أو مبلغ ثابت بنطاق ونوع عقد وشهر سريان — تُطبَّق مرة واحدة وتسري من شهرها فقط، ومن له تغيير راتب بنفس الشهر أو بعده يُستثنى تلقائيًا"}
       />
       <ErrorBox message={error} />
@@ -352,11 +429,39 @@ export default function SalaryIncreasesPage() {
           <form className="form-grid" onSubmit={submit}>
             <label className="field"><span>العنوان *</span><input value={title} onChange={(e) => setTitle(e.target.value)} required /></label>
             <label className="field"><span>النوع</span>
-              <select value={increaseType} onChange={(e) => { setIncreaseType(e.target.value); setPreview(null); }}>
+              <select
+                value={increaseType}
+                onChange={(e) => { setIncreaseType(e.target.value); setPreview(null); }}
+              >
                 <option value="percent">نسبة مئوية من الأساسي</option>
                 <option value="fixed">مبلغ ثابت</option>
-              </select></label>
+              </select>
+              {applyMode === "standalone" && (
+                <small className="muted">
+                  غير مضمومة: النوع هنا نسبة من الأساس أو مبلغ ثابت، والبند ما يلمسش الأساس.
+                </small>
+              )}</label>
             <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => { setValue(e.target.value); setPreview(null); }} required /></label>
+            <label className="field"><span>الحد الأدنى (اختياري)</span>
+              <div style={{ display: "flex", gap: "0.4rem" }}>
+                <input type="number" step="0.01" min="0" value={minValue}
+                  onChange={(e) => { setMinValue(e.target.value); setPreview(null); }} />
+                <select value={minType} onChange={(e) => { setMinType(e.target.value); setPreview(null); }}>
+                  <option value="fixed">مبلغ</option>
+                  <option value="percent">نسبة من الأساسي</option>
+                </select>
+              </div>
+            </label>
+            <label className="field"><span>الحد الأقصى (اختياري)</span>
+              <div style={{ display: "flex", gap: "0.4rem" }}>
+                <input type="number" step="0.01" min="0" value={maxValue}
+                  onChange={(e) => { setMaxValue(e.target.value); setPreview(null); }} />
+                <select value={maxType} onChange={(e) => { setMaxType(e.target.value); setPreview(null); }}>
+                  <option value="fixed">مبلغ</option>
+                  <option value="percent">نسبة من الأساسي</option>
+                </select>
+              </div>
+            </label>
             {typeOptions.length > 0 && (
               <label className="field"><span>نوع العقد *</span>
                 <select value={contractType} onChange={(e) => pickContractType(e.target.value)} required>
@@ -375,33 +480,39 @@ export default function SalaryIncreasesPage() {
                 disabled={manualType}
               >
                 <option value="all">كل موظفي هذا النوع</option>
-                <option value="department">إدارة محددة</option>
-                <option value="list">قائمة موظفين</option>
+                <option value="list">موظفين بالاختيار</option>
               </select></label>
             {manualType && (
               <div className="field" style={{ gridColumn: "1 / -1" }}>
                 <span className="small muted">نوع العقد «أخرى» لا يُفلتر تلقائيًا: علّم الموظفين بنفسك من القائمة بالأسفل.</span>
               </div>
             )}
-            {scope === "department" && (
-              <label className="field"><span>الإدارة *</span>
-                <select value={department} onChange={(e) => { setDepartment(e.target.value); setPreview(null); }} required>
-                  <option value="">— اختر الإدارة —</option>
-                  {(departments.data ?? []).map((d) => <option key={d.id} value={String(d.id)}>{d.name_ar}</option>)}
-                </select></label>
-            )}
+            <label className="field"><span>الإدارة (فلتر)</span>
+              <select value={department} onChange={(e) => setDepartment(e.target.value)}>
+                <option value="">كل الإدارات</option>
+                {(departments.data ?? []).map((d) => <option key={d.id} value={String(d.id)}>{d.name_ar}</option>)}
+              </select></label>
             <label className="field"><span>طريقة التطبيق *</span>
-              <select value={applyMode} onChange={(e) => { setApplyMode(e.target.value); setPreview(null); }}>
+              <select
+                value={applyMode}
+                onChange={(e) => {
+                  // تغيير طريقة التطبيق ما يمسحش اختيار الموظفين — الجدول
+                  // يعيد حساب أعمدته على الأساس الجديد.
+                  setApplyMode(e.target.value);
+                  setPreview(null);
+                }}
+              >
                 <option value="merge_basic">تضم على الأساسي</option>
-                <option value="standalone">بند مستقل</option>
+                <option value="standalone">غير مضمومة (بند مستقل)</option>
               </select></label>
             {applyMode === "standalone" && (
               <label className="field"><span>اسم البند المستقل *</span>
                 <input value={componentName} onChange={(e) => { setComponentName(e.target.value); setPreview(null); }} required placeholder="مثال: علاوة غلاء معيشة" />
                 <small className="muted">
-                  البند المستقل <strong>خاضع لضريبة المرتبات</strong> ويُضاف لوعاء الموظف
-                  شهريًا (م ٩ — قانون ٩١/٢٠٠٥: كل المستحقات أيًا كانت مسمياتها). الإعفاء
-                  يحتاج سندًا مكتوبًا ويُضبط من شاشة «تعريف البنود».
+                  البند المستقل <strong>خاضع لضريبة المرتبات</strong> (م ٩ — قانون ٩١/٢٠٠٥) و
+                  <strong>معزول عن الأساس وعن أجر التأمين ووعاء نهاية الخدمة</strong>: «غير مضمومة»
+                  ما تلمسش الأساس ولا التأمين ولا نهاية الخدمة. اختيار «نسبة من الأساس» يجعل البند
+                  يرتفع مع الأساسي تلقائيًا.
                 </small>
               </label>
             )}
@@ -415,22 +526,155 @@ export default function SalaryIncreasesPage() {
                 <option value="">كل المسميات</option>
                 {(positions.data ?? []).map((p) => <option key={p.id} value={String(p.id)}>{p.name_ar}</option>)}
               </select></label>
-            <label className="field"><span>الفرع</span>
-              <select value={branch} onChange={(e) => { setBranch(e.target.value); setPreview(null); }}>
+            <label className="field"><span>الفرع (فلتر)</span>
+              <select value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)}>
                 <option value="">كل الفروع</option>
                 {(branches.data ?? []).map((b) => <option key={b.id} value={String(b.id)}>{b.name}</option>)}
               </select></label>
-            <label className="field"><span>شهر السريان *</span><input type="number" min="1" max="12" value={month} onChange={(e) => { setMonth(e.target.value); setPreview(null); }} required /></label>
-            <label className="field"><span>سنة السريان *</span><input type="number" value={year} onChange={(e) => { setYear(e.target.value); setPreview(null); }} required /></label>
-            {(scope === "list" || manualType) && (
-              <EmployeeChecklist
-                title="الموظفون المشمولون"
-                noun="مشمول"
-                options={pickerOptions}
-                selected={selected}
-                onChange={setSelected}
-                contractLabel={contractTypeLabel}
-              />
+            <div style={{ gridColumn: "1 / -1" }}>
+              <div className="form-grid">
+                <label className="field"><span>شهر السريان *</span>
+                  <select value={month} onChange={(e) => { setMonth(e.target.value); setPreview(null); }} required>
+                    {MONTHS.map((name, index) => (
+                      <option key={name} value={String(index + 1)}>{index + 1} — {name}</option>
+                    ))}
+                  </select></label>
+                <label className="field"><span>سنة السريان *</span>
+                  <select value={year} onChange={(e) => { setYear(e.target.value); setPreview(null); }} required>
+                    {yearOptions.map((y) => <option key={y} value={String(y)}>{y}</option>)}
+                  </select></label>
+              </div>
+            </div>
+            {scope === "list" && (
+              <div style={{ gridColumn: "1 / -1" }}>
+                <div
+                  style={{
+                    display: "flex", gap: "0.5rem", alignItems: "center",
+                    flexWrap: "wrap", marginBottom: "0.5rem",
+                  }}
+                >
+                  <Button
+                    variant={employeeTab === "eligible" ? "primary" : "outline-secondary"}
+                    size="sm"
+                    type="button"
+                    onClick={() => setEmployeeTab("eligible")}
+                  >
+                    المستحقون ({eligibleRows.length})
+                  </Button>
+                  <Button
+                    variant={employeeTab === "excluded" ? "primary" : "outline-secondary"}
+                    size="sm"
+                    type="button"
+                    onClick={() => setEmployeeTab("excluded")}
+                  >
+                    غير المستحقين ({excludedRows.length})
+                  </Button>
+                  <input
+                    value={employeeSearch}
+                    onChange={(e) => setEmployeeSearch(e.target.value)}
+                    placeholder="ابحث بالكود أو الاسم…"
+                    aria-label="بحث الموظفين"
+                  />
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => setSelected(tableRows.map((emp) => emp.id))}
+                  >
+                    تحديد الكل
+                  </Button>
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => setSelected([])}
+                  >
+                    إلغاء الكل
+                  </Button>
+                </div>
+                <DataTable
+                  dense
+                  columns={[
+                    {
+                      key: "pick",
+                      header: "☑",
+                      className: "nowrap",
+                      render: (emp: Employee) => (
+                        <input
+                          type="checkbox"
+                          checked={selected.includes(emp.id)}
+                          aria-label={`اختيار ${emp.full_name_ar}`}
+                          onChange={(e) =>
+                            setSelected((current) =>
+                              e.target.checked
+                                ? [...current, emp.id]
+                                : current.filter((id) => id !== emp.id),
+                            )
+                          }
+                        />
+                      ),
+                    },
+                    { key: "code", header: "الكود", className: "nowrap", render: (emp: Employee) => emp.code },
+                    ...(employeeTab === "excluded"
+                      ? [
+                          {
+                            key: "reason",
+                            header: "سبب الاستبعاد",
+                            render: (emp: Employee) =>
+                              excludedRows.find((row) => row.employee.id === emp.id)?.reason ?? "",
+                          },
+                        ]
+                      : []),
+                    { key: "name", header: "اسم الموظف", text: true, render: (emp: Employee) => emp.full_name_ar },
+                    {
+                      key: "basic",
+                      header: "الأساسي الحالي",
+                      numeric: true,
+                      render: (emp: Employee) => fmtMoney(emp.basic_salary),
+                    },
+                    {
+                      key: "increase",
+                      header: "قيمة الزيادة",
+                      numeric: true,
+                      render: (emp: Employee) => (Number(value) > 0 ? fmtMoney(increaseOf(emp.basic_salary)) : "—"),
+                    },
+                    applyMode === "standalone"
+                      ? {
+                          key: "standalone_line",
+                          header: "الزيادة كبند",
+                          render: (emp: Employee) =>
+                            Number(value) > 0
+                              ? `${fmtMoney(increaseOf(emp.basic_salary))} — بند مستقل`
+                              : "—",
+                        }
+                      : {
+                          key: "after",
+                          header: "الأساسي بعد",
+                          numeric: true,
+                          render: (emp: Employee) =>
+                            Number(value) > 0
+                              ? fmtMoney(Number(emp.basic_salary) + increaseOf(emp.basic_salary))
+                              : "—",
+                        },
+                  ]}
+                  rows={tableRows}
+                  rowKey={(emp: Employee) => emp.id}
+                  searchable={false}
+                  wrapClassName="table-wrap--scroll"
+                  emptyMessage="لا موظفين مطابقين للفلاتر."
+                  tableClassName="table--excel table--mobile-cards"
+                  footer={[
+                    `متحدد ${selected.length} من ${poolRows.length}`,
+                    "",
+                    "",
+                    "",
+                    applyMode === "standalone"
+                      ? `الأساسي زي ما هو · إجمالي بند الزيادة الشهرية: ${fmtMoney(tableTotalIncrease)}`
+                      : `الأساسي الجديد بعد الزيادة: ${fmtMoney(tableTotalAfterIncrease)} · إجمالي الزيادة الشهرية: ${fmtMoney(tableTotalIncrease)}`,
+                    "",
+                  ]}
+                />
+              </div>
             )}
             <div className="form-actions">
               <button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button>
@@ -444,6 +688,11 @@ export default function SalaryIncreasesPage() {
       )}
       {isNew && preview && (
         <Card title={`معاينة الأثر — ${contractTypeLabel(preview.contract_type)}`}>
+          <div className="small" style={{ marginBottom: "0.5rem" }}>
+            عدد الموظفين المتأثرين: <strong>{preview.appliable ?? preview.count}</strong> · إجمالي الزيادة
+            الشهرية: <strong>{fmtMoney(preview.totals.increase)}</strong>
+            {" · "}إجمالي الأساسي بعد الزيادة: <strong>{fmtMoney(preview.totals.new)}</strong>
+          </div>
           <div
             style={{
               display: "flex", gap: "0.5rem", alignItems: "center",
@@ -479,7 +728,6 @@ export default function SalaryIncreasesPage() {
             </Button>
           </div>
           {previewTab === "rows" ? (
-            <>
             <DataTable
               dense
               columns={[
@@ -488,54 +736,6 @@ export default function SalaryIncreasesPage() {
                 { key: "c3", header: "الدرجة", render: (row) => row.grade || "—" },
                 { key: "c4", header: "المسمى", render: (row) => row.position || "—" },
                 { key: "c5", header: "الفرع", render: (row) => row.branch || "—" },
-                {
-                  key: "c5t",
-                  header: "نوع الزيادة",
-                  render: (row: PreviewRow) => (
-                    <select
-                      value={rowValues[row.employee]?.type ?? row.increase_type ?? increaseType}
-                      onChange={(e) =>
-                        setRowValues((current) => ({
-                          ...current,
-                          [row.employee]: {
-                            type: e.target.value,
-                            value: current[row.employee]?.value ?? row.value ?? "",
-                          },
-                        }))
-                      }
-                      aria-label={`نوع زيادة ${row.name}`}
-                    >
-                      <option value="percent">نسبة %</option>
-                      <option value="fixed">مبلغ</option>
-                    </select>
-                  ),
-                },
-                {
-                  key: "c5v",
-                  header: "القيمة",
-                  numeric: true,
-                  render: (row: PreviewRow) => (
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      inputMode="decimal"
-                      aria-label={`قيمة زيادة ${row.name}`}
-                      placeholder={row.value ?? (value === "" ? "" : value)}
-                      value={rowValues[row.employee]?.value ?? ""}
-                      onChange={(e) =>
-                        setRowValues((current) => ({
-                          ...current,
-                          [row.employee]: {
-                            type: current[row.employee]?.type ?? row.increase_type ?? increaseType,
-                            value: e.target.value,
-                          },
-                        }))
-                      }
-                      style={{ width: "6.5rem", textAlign: "center" }}
-                    />
-                  ),
-                },
                 { key: "c6", header: "الأساسي قبل", numeric: true, render: (row) => fmtMoney(row.previous_salary) },
                 { key: "c7", header: "الأساسي بعد", numeric: true, render: (row) => fmtMoney(row.new_salary) },
                 {
@@ -550,6 +750,16 @@ export default function SalaryIncreasesPage() {
                       }}
                     >
                       {fmtMoney(row.increase)}
+                      {row.limit === "min" && (
+                        <span className="badge" style={{ marginInlineStart: "0.35rem", fontSize: "0.7rem" }}>
+                          وصل للحد الأدنى
+                        </span>
+                      )}
+                      {row.limit === "max" && (
+                        <span className="badge" style={{ marginInlineStart: "0.35rem", fontSize: "0.7rem" }}>
+                          وصل للحد الأقصى
+                        </span>
+                      )}
                     </span>
                   ),
                 },
@@ -564,21 +774,12 @@ export default function SalaryIncreasesPage() {
                 "",
                 "",
                 "",
-                "",
-                "",
-                fmtMoney(liveTotals.previous.toFixed(2)),
-                fmtMoney(liveTotals.next.toFixed(2)),
-                fmtMoney(liveTotals.increase.toFixed(2)),
+                fmtMoney(preview.totals.previous),
+                fmtMoney(preview.totals.new),
+                fmtMoney(preview.totals.increase),
               ]}
               tableClassName="table--excel table--mobile-cards"
             />
-            {preview.insurance_review && (
-              <p className="small muted" style={{ marginTop: "0.5rem" }}>
-                شهر {preview.insurance_review_month} هو شهر مراجعة أجر التأمين: أجر التأمين ما بيتغيّرش مع العلاوة،
-                والتعديل المقترح ظاهر لكل موظف ويُعتمد من شاشة أجر التأمين.
-              </p>
-            )}
-            </>
           ) : (
             <DataTable
               dense
@@ -708,6 +909,20 @@ export default function SalaryIncreasesPage() {
                         onClick={() => setOpenLines(openLines === d.id ? null : d.id)}
                       >
                         الأسطر ({(d.lines ?? []).length})
+                      </Button>
+                    )}
+                    {String(d.status).toLowerCase() === "applied" && canPost && (
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          if (!window.confirm(`عكس قرار «${d.title}»؟ الأساسي يرجع لقيمته قبل القرار، والبند المستقل يتوقف.`)) return;
+                          void run(() => apiPost(`/hr/salary-increase-decisions/${d.id}/reverse/`, {}));
+                        }}
+                      >
+                        عكس
                       </Button>
                     )}
                     <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === d.id ? null : d)}>سجل</Button>

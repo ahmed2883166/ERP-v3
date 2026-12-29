@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("hr", "0063_payroll_cycle_payment"),
+        ("hr", "0070_bonus_limits_and_reversed_status"),
     ]
 
     operations = [

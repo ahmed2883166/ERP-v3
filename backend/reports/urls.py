@@ -28,6 +28,11 @@ from .views import (
     PatientStatementView,
     PayrollTaxView,
     EmployeeEarningsView,
+    BonusReportView,
+    SalaryIncreaseReportView,
+    PayrollCycleReportView,
+    BonusSignatureSheetView,
+    SalaryIncreaseSignatureSheetView,
     PeriodDepreciationView,
     PurchaseByProductView,
     PurchaseBySupplierView,
@@ -139,6 +144,16 @@ urlpatterns = [
     path("payroll-tax/", PayrollTaxView.as_view(), name="payroll-tax"),
     path("doctor-revenue/", DoctorRevenueView.as_view(), name="doctor-revenue"),
     path("employee-earnings/", EmployeeEarningsView.as_view(), name="employee-earnings"),
+    # تقارير المرتبات الجديدة (٢٨/١٢): المكافآت · العلاوات · الدورة المجمّعة.
+    path("bonus-report/", BonusReportView.as_view(), name="bonus-report"),
+    path("salary-increase-report/", SalaryIncreaseReportView.as_view(), name="salary-increase-report"),
+    path("payroll-cycle-report/", PayrollCycleReportView.as_view(), name="payroll-cycle-report"),
+    path("bonus-signature-sheet/", BonusSignatureSheetView.as_view(), name="bonus-signature-sheet"),
+    path(
+        "salary-increase-signature-sheet/",
+        SalaryIncreaseSignatureSheetView.as_view(),
+        name="salary-increase-signature-sheet",
+    ),
     path("social-insurance/", SocialInsuranceView.as_view(), name="social-insurance"),
     path("sales-tax/", SalesTaxView.as_view(), name="sales-tax"),
     # دفتر الأستاذ العام + المساعد + المصروف التحليلي — من النواة.

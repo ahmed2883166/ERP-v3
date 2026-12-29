@@ -47,3 +47,8 @@ export { SalesByInvoicePage } from "./SalesByInvoice";
 // رأس المال العامل ومقارنة فترة بفترة.
 export { WorkingCapitalPage } from "./WorkingCapital";
 export { PeriodComparisonPage } from "./PeriodComparison";
+export { default as BonusReportPage } from "./BonusReport";
+export { default as SalaryIncreaseReportPage } from "./SalaryIncreaseReport";
+export { default as PayrollCycleReportPage } from "./PayrollCycleReport";
+export { default as SignatureSheetsPage } from "./SignatureSheets";
+export { default as InsuranceWageReportPage } from "./InsuranceWageReport";

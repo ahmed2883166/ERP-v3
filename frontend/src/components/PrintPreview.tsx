@@ -37,6 +37,8 @@ export type PrintDocType =
   | "journal_entry"
   | "trial_balance"
   | "vat_return"
+  | "insurance_wage_report"
+  | "holiday_allowance_signature_sheet"
   | "income_statement"
   | "balance_sheet"
   | "equity_statement"
@@ -56,6 +58,11 @@ export type PrintDocType =
   | "sales_tax"
   | "payroll_tax"
   | "employee_earnings"
+  | "bonus_report"
+  | "salary_increase_report"
+  | "payroll_cycle_report"
+  | "bonus_signature_sheet"
+  | "salary_increase_signature_sheet"
   | "doctor_revenue"
   | "salary_increases"
   | "social_insurance"
@@ -109,11 +116,18 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   journal_entry: "قيد يومية",
   trial_balance: "ميزان المراجعة",
   vat_return: "إقرار ضريبة القيمة المضافة",
+  insurance_wage_report: "تقرير الأجر التأميني الجديد",
+  holiday_allowance_signature_sheet: "كشف توقيع بدل العطلات",
   cash_flow: "قائمة التدفقات النقدية",
   cash_flow_indirect: "التدفقات النقدية — غير المباشرة",
   sales_tax: "تقرير ضريبة المبيعات والمشتريات",
   payroll_tax: "تقرير ضريبة كسب العمل",
   employee_earnings: "بيان استحقاقات الموظفين",
+  bonus_report: "تقرير المكافآت",
+  salary_increase_report: "تقرير العلاوات",
+  payroll_cycle_report: "تقرير دورة مرتبات مجمّع",
+  bonus_signature_sheet: "كشف توقيعات المكافآت",
+  salary_increase_signature_sheet: "كشف توقيعات العلاوات",
   doctor_revenue: "تقرير إيراد الأطباء",
   social_insurance: "تقرير التأمينات الاجتماعية",
   salary_increases: "تقرير العلاوات",

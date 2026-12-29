@@ -2922,6 +2922,8 @@ export interface PayrollComponent {
   tax_exemption_reference?: string;
   affects_insurance_base?: boolean;
   used_in_bonus_runs?: boolean;
+  is_variable?: boolean;
+  account_type?: string;
   pay_during_unpaid_leave?: boolean;
   is_recurring?: boolean;
   payout_mode?: "payroll" | "separate";

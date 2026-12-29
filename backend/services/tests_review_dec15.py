@@ -61,6 +61,10 @@ class ContractEditAfterBillingTests(ServicesBase):
     def test_end_date_cannot_move_before_generated_period(self):
         # نهاية قبل نهاية الدورة المولّدة لكن بعد بداية العقد: يمرّ فحص
         # الترتيب القديم ويترك الفترة المولّدة بلا غطاء.
+        # التاريخ صريح لا «اليوم − ١»: كان بيساوي نهاية العقد نفسها يوم ٢٩،
+        # فيبقى التعديل بلا تغيير ويعدّي ٢٠٠ بدل ٤٠٠ (تست بيتغيّر حسب يوم
+        # الشهر). النهاية الحالية للعقد = اليوم.replace(day=28)، والدورة
+        # المولّدة على اليوم — فالتاريخ اللي قبلها بيوم واحد هو ٢٧ دايمًا.
         resp = self.client.patch(
             f"/api/services/contracts/{self.contract['id']}/",
             {"end_date": str(self.today.replace(day=27))},

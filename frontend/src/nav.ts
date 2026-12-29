@@ -59,6 +59,11 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/reports/period-comparison",
   "/reports/payroll-tax",
   "/reports/employee-earnings",
+  "/reports/bonus-report",
+  "/reports/salary-increase-report",
+  "/reports/payroll-cycle-report",
+  "/reports/insurance-wage-report",
+  "/reports/signature-sheets",
   "/reports/social-insurance",
   "/reports/sales-tax",
   "/reports/general-ledger",
@@ -140,6 +145,7 @@ export const KNOWN_ROUTES: ReadonlySet<string> = new Set([
   "/contracting/penalty-settlements",
   "/hr/end-of-service",
   "/hr/bonus-runs",
+  "/hr/holiday-allowances",
   "/hr/business-trips",
   "/treasury",
   "/treasury/daily-closing",
@@ -327,7 +333,17 @@ export const REPORT_TAB_PATHS: Record<string, string[]> = {
   // جسم قسم «الضرائب» مش تاب التقارير (٢٧/١٢).
   taxes: ["/reports/sales-tax"],
   expenses: ["/reports/custody-petty-cash-aging"],
-  hr: ["/hr/payslips", "/reports/payroll-tax", "/reports/social-insurance", "/reports/salary-increases"],
+  hr: [
+    "/hr/payslips",
+    "/reports/payroll-tax",
+    "/reports/social-insurance",
+    "/reports/salary-increases",
+    "/reports/bonus-report",
+    "/reports/salary-increase-report",
+    "/reports/payroll-cycle-report",
+    "/reports/insurance-wage-report",
+    "/reports/signature-sheets",
+  ],
   contracting: [
     "/reports/project-profitability",
     "/reports/subcontractor-payables",
@@ -612,6 +628,12 @@ export const NAV_GROUP_DEFS: NavGroupDef[] = withReportsTabs([
             key: "hr-bonus-run",
             label: "احتساب المكافآت",
             test: (m) => m.path === "/hr/bonus-runs",
+          },
+          {
+            // جدول العطلات الرسمية ودورات بدل العطلات (قرار أحمد ٢٨/١٢).
+            key: "hr-holiday-allowances",
+            label: "العطلات الرسمية وبدل العطلات",
+            test: (m) => m.path === "/hr/holiday-allowances",
           },
           {
             // قسائم الرواتب انتقلت لتاب «التقارير» العام للموارد البشرية؛

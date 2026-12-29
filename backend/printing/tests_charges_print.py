@@ -172,6 +172,8 @@ class SalesInvoiceChargesPrintTests(TestCase):
             currency=usd.pk,
             exchange_rate="50",
             lines=[{"product": self.service.pk, "quantity": "1", "price": "100", "tax_rate": "0"}],
+            # سعر ١٠٠ مقابل قائمة ١٠٠٠٠ = فرق يدوي يحتاج سببًا مكتوبًا.
+            manual_price_discount_reason="سعر خاص بعقد صيانة بعملة أجنبية",
         )
         doc = self._print(invoice["id"])
 

@@ -18,6 +18,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { fmtDateDMY } from "../../dates";
 import { fmtPeriodArLong } from "../../datesAr";
+import { searchParam } from "../../deepLink";
 import { monthStart, today } from "../commercial";
 
 interface StatementRow {
@@ -79,7 +80,9 @@ interface SubcontractorStatementData {
 export function SubcontractorStatementPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
-  const [subcontractorId, setSubcontractorId] = useState<number | "">("");
+  // الرابط بيوصل من بطاقة مقاول الباطن في «الأطراف»: ?subcontractor=<id>.
+  const linkedSub = Number(searchParam("subcontractor") ?? "") || "";
+  const [subcontractorId, setSubcontractorId] = useState<number | "">(linkedSub);
   const [contractId, setContractId] = useState<number | "">("");
   const [dateFrom, setDateFrom] = useState(monthStart());
   const [dateTo, setDateTo] = useState(today());
@@ -89,7 +92,7 @@ export function SubcontractorStatementPage({ embedded = false }: { embedded?: bo
     contract: number | "";
     from: string;
     to: string;
-  }>({ subcontractor: "", contract: "", from: monthStart(), to: today() });
+  }>({ subcontractor: linkedSub, contract: "", from: monthStart(), to: today() });
 
   const subcontractors = useLoad<Subcontractor[]>(
     () => contractingApi.subcontractors.list(companyId ?? 0),

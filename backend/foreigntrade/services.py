@@ -1108,6 +1108,12 @@ def create_invoice_from_shipment(
         "created_by": actor,
         "lines": [row for _product_id, _key, row in invoice_lines],
     }
+    # سعر بيع الشحنة ليس تخفيضًا يدويًا من شاشة الفواتير، لكن قاعدة الفاتورة
+    # تطلب سببًا مكتوبًا لأي فرق عن قائمة الأسعار. السبب هنا هو البيع من
+    # الشحنة نفسه، مع أسباب السعر الصفري (عينة/هدية) الموثّقة في سطورها.
+    reason_parts = [f"بيع من شحنة {shipment.display_number} بسعر الشحنة"]
+    reason_parts += [f"{item['product']}: {item['reason']}" for item in zero_price_reasons]
+    payload["manual_price_discount_reason"] = "; ".join(reason_parts)
     # عملة أجنبية بلا سعر صرف صريح = تقييم ١:١ بصمت — يُرفض بدل الافتراض.
     currency_obj = None
     if currency is not None:

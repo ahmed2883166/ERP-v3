@@ -2993,7 +2993,6 @@ def reserved_quantity(*, company, product, branch=None, warehouse=None) -> Decim
     return (total or Decimal("0")).quantize(Decimal("0.001"))
 
 
-@transaction.atomic
 def salesman_commission_outstanding(company, salesman, *, exclude_settlement_id=None):
     """رصيد العمولة المستحقة للمندوب: استحقاق الفواتير المرحّلة ناقص السدادات.
 
@@ -3106,6 +3105,7 @@ def _commission_accounts(company):
     return row.expense_account, row.payable_account
 
 
+@transaction.atomic
 def post_sales_invoice(
     invoice: SalesInvoice, *, created_by=None, pos=False, allow_over_limit=False, warehouse=None, location=None
 ) -> SalesInvoice:

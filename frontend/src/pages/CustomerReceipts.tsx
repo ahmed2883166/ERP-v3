@@ -24,6 +24,7 @@ import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
 import { rowLinkProps } from "../components/DocumentView";
+import { SearchSelect } from "../components/SearchSelect";
 
 /** مفتاح عدم تكرار لإيصال العميل (ضغطتان/إعادة إرسال = إيصال واحد). */
 function newReceiptKey(): string {
@@ -308,25 +309,25 @@ export default function CustomerReceiptsPage() {
         <Card title="بيانات الإيصال">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
-              <label className="field">
-                <span>العميل *</span>
-                <select
-                  value={customer}
-                  onChange={(e) => {
-                    setCustomer(e.target.value);
-                    // تخصيصات العميل السابق لا تخص العميل الجديد؛ كانت تبقى
-                    // مخفية وتُرسل وتدخل في المجموع.
-                    setAllocations({});
-                    setAllocationsFc({});
-                  }}
-                  required
-                >
-                  <option value="">— اختر العميل —</option>
-                  {(lookups.customers.data ?? []).map((c) => (
-                    <option key={c.id} value={String(c.id)}>{c.name}</option>
-                  ))}
-                </select>
-              </label>
+              <SearchSelect
+                label="العميل"
+                required
+                value={customer}
+                onChange={(v) => {
+                  setCustomer(v);
+                  // تخصيصات العميل السابق لا تخص العميل الجديد؛ كانت تبقى
+                  // مخفية وتُرسل وتدخل في المجموع.
+                  setAllocations({});
+                  setAllocationsFc({});
+                }}
+                emptyLabel={null}
+                placeholder="اكتب الاسم أو الموبايل"
+                options={(lookups.customers.data ?? []).map((c) => ({
+                  value: String(c.id),
+                  label: c.name,
+                  extra: [c.phone, c.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
               <label className="field">
                 <span>الفرع *</span>
                 <select value={branch} onChange={(e) => setBranch(e.target.value)} required>

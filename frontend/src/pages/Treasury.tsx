@@ -24,6 +24,7 @@ import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
 import { JournalEntryCard } from "../components/JournalEntryCard";
+import { SearchSelect } from "../components/SearchSelect";
 
 type FxDoc = {
   id: number;
@@ -820,14 +821,15 @@ export default function TreasuryPage() {
             </label>
             <label className="field">
               <span>حساب الدليل *</span>
-              <select
+              <SearchSelect
+                bare
+                ariaLabel="حساب الدليل"
                 value={accAccount}
-                onChange={(e) => setAccAccount(e.target.value)}
-              >
-                <option value="">— اختر حساب النقدية أو البنك —</option>
-                {(glAccounts.data ?? [])
-                  // الخادم يُصفّي بـ?treasury=1 (نقدية وبنوك)؛ الفلتر
-                  // المحلي حارس إضافي لو جاءت القائمة كاملة من خادم أقدم.
+                onChange={setAccAccount}
+                emptyLabel="— اختر حساب النقدية أو البنك —"
+                placeholder="كود الحساب أو اسمه"
+                options={(glAccounts.data ?? [])
+                  // الخادم يُصفّي بـ?treasury=1 (نقدية وبنوك)؛ الفلتر المحلي حارس إضافي.
                   .filter((a) => a.kind === "asset")
                   .filter(
                     (a) =>
@@ -835,12 +837,8 @@ export default function TreasuryPage() {
                         (t) => t.account != null && t.account === a.id,
                       ),
                   )
-                  .map((a) => (
-                    <option key={a.id} value={String(a.id)}>
-                      {a.code} — {a.name_ar}
-                    </option>
-                  ))}
-              </select>
+                  .map((a) => ({ value: String(a.id), label: a.name_ar, code: a.code }))}
+              />
             </label>
             <label className="field">
               <span>الرصيد الافتتاحي</span>
@@ -924,18 +922,20 @@ export default function TreasuryPage() {
             <div className="form-grid">
               <label className="field">
                 <span>حساب الخزينة *</span>
-                <select
-                  value={txAccount}
-                  onChange={(e) => setTxAccount(e.target.value)}
+                <SearchSelect
+                  bare
                   required
-                >
-                  <option value="">— اختر الحساب —</option>
-                  {(accounts.data ?? []).map((a) => (
-                    <option key={a.id} value={String(a.id)}>
-                      {a.name} ({labelOf(TREASURY_KIND_AR, a.kind)})
-                    </option>
-                  ))}
-                </select>
+                  ariaLabel="حساب الخزينة"
+                  value={txAccount}
+                  onChange={setTxAccount}
+                  emptyLabel="— اختر الحساب —"
+                  placeholder="اسم الخزينة أو البنك"
+                  options={(accounts.data ?? []).map((a) => ({
+                    value: String(a.id),
+                    label: a.name,
+                    extra: labelOf(TREASURY_KIND_AR, a.kind),
+                  }))}
+                />
               </label>
               <label className="field">
                 <span>نوع الحركة *</span>
@@ -1005,38 +1005,40 @@ export default function TreasuryPage() {
             <div className="form-grid">
               <label className="field">
                 <span>من حساب *</span>
-                <select
-                  value={trFrom}
-                  onChange={(e) => setTrFrom(e.target.value)}
+                <SearchSelect
+                  bare
                   required
-                >
-                  <option value="">— اختر الحساب —</option>
-                  {((trDestinations.data ?? []).length
+                  ariaLabel="من حساب"
+                  value={trFrom}
+                  onChange={setTrFrom}
+                  emptyLabel="— اختر الحساب —"
+                  placeholder="اسم الخزينة أو البنك"
+                  options={((trDestinations.data ?? []).length
                     ? (trDestinations.data ?? [])
                     : (accounts.data ?? []).map((a) => ({ id: a.id, name: a.name, kind: a.kind, branch_name: "" }))
-                  ).map((a) => (
-                    <option key={a.id} value={String(a.id)}>
-                      {a.branch_name
-                        ? `${a.name} — ${a.branch_name}`
-                        : `${a.name} (${labelOf(TREASURY_KIND_AR, a.kind)})`}
-                    </option>
-                  ))}
-                </select>
+                  ).map((a) => ({
+                    value: String(a.id),
+                    label: a.branch_name ? `${a.name} — ${a.branch_name}` : a.name,
+                    extra: labelOf(TREASURY_KIND_AR, a.kind),
+                  }))}
+                />
               </label>
               <label className="field">
                 <span>إلى حساب *</span>
-                <select
-                  value={trTo}
-                  onChange={(e) => setTrTo(e.target.value)}
+                <SearchSelect
+                  bare
                   required
-                >
-                  <option value="">— اختر الحساب —</option>
-                  {(accounts.data ?? []).map((a) => (
-                    <option key={a.id} value={String(a.id)}>
-                      {a.name} ({labelOf(TREASURY_KIND_AR, a.kind)})
-                    </option>
-                  ))}
-                </select>
+                  ariaLabel="إلى حساب"
+                  value={trTo}
+                  onChange={setTrTo}
+                  emptyLabel="— اختر الحساب —"
+                  placeholder="اسم الخزينة أو البنك"
+                  options={(accounts.data ?? []).map((a) => ({
+                    value: String(a.id),
+                    label: a.name,
+                    extra: labelOf(TREASURY_KIND_AR, a.kind),
+                  }))}
+                />
               </label>
               <label className="field">
                 <span>المبلغ {trCrossCurrency ? "بعملة الحساب المصدر" : ""} *</span>
@@ -1630,12 +1632,19 @@ export default function TreasuryPage() {
             <div className="form-grid">
               <label className="field">
                 <span>حساب الخزينة</span>
-                <select value={fxAccount} onChange={(e) => setFxAccount(e.target.value)} required>
-                  <option value="">— اختر —</option>
-                  {(accounts.data ?? []).map((a) => (
-                    <option key={a.id} value={a.id}>{a.name}</option>
-                  ))}
-                </select>
+                <SearchSelect
+                  bare
+                  required
+                  ariaLabel="حساب الخزينة"
+                  value={fxAccount}
+                  onChange={setFxAccount}
+                  emptyLabel="— اختر —"
+                  placeholder="اسم الخزينة أو البنك"
+                  options={(accounts.data ?? []).map((a) => ({
+                    value: String(a.id),
+                    label: a.name,
+                  }))}
+                />
               </label>
               <label className="field">
                 <span>النوع</span>

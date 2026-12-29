@@ -26,6 +26,7 @@ import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
+import { SearchSelect } from "../components/SearchSelect";
 
 interface TierDraft {
   min_quantity: string;
@@ -474,17 +475,20 @@ export default function PriceListsPage() {
                         <Fragment key={index}>
                           <tr>
                             <td>
-                              <select
+                              <SearchSelect
+                                bare
+                                overlay="fixed"
+                                ariaLabel="الصنف"
                                 value={line.product}
-                                onChange={(e) => setLine(index, { product: e.target.value })}
-                              >
-                                <option value="">— اختر الصنف —</option>
-                                {(lookups.products.data ?? []).map((p) => (
-                                  <option key={p.id} value={String(p.id)}>
-                                    {p.name}
-                                  </option>
-                                ))}
-                              </select>
+                                onChange={(v) => setLine(index, { product: v })}
+                                emptyLabel="— اختر الصنف —"
+                                placeholder="اسم الصنف أو كوده"
+                                options={(lookups.products.data ?? []).map((p) => ({
+                                  value: String(p.id),
+                                  label: p.name,
+                                  code: p.sku,
+                                }))}
+                              />
                             </td>
                             <td>
                               <input

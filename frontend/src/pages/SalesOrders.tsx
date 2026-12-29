@@ -38,6 +38,7 @@ import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
+import { SearchSelect } from "../components/SearchSelect";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -206,18 +207,20 @@ export default function SalesOrdersPage() {
               </label>
               <label className="field">
                 <span>العميل *</span>
-                <select
-                  value={customer}
-                  onChange={(e) => setCustomer(e.target.value)}
+                <SearchSelect
+                  bare
                   required
-                >
-                  <option value="">— اختر العميل —</option>
-                  {(lookups.customers.data ?? []).map((c) => (
-                    <option key={c.id} value={String(c.id)}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  ariaLabel="العميل"
+                  value={customer}
+                  onChange={setCustomer}
+                  emptyLabel={null}
+                  placeholder="اكتب الاسم أو الموبايل"
+                  options={(lookups.customers.data ?? []).map((c) => ({
+                    value: String(c.id),
+                    label: c.name,
+                    extra: [c.phone, c.tax_number].filter(Boolean).join(" "),
+                  }))}
+                />
               </label>
               <label className="field">
                 <span>الفرع *</span>

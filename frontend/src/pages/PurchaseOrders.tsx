@@ -33,6 +33,7 @@ import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
 import { ProcStatusBadge } from "./procurement/status";
+import { SearchSelect } from "../components/SearchSelect";
 
 const STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -164,12 +165,20 @@ export default function PurchaseOrdersPage() {
             <div className="form-grid">
               <label className="field">
                 <span>المورد *</span>
-                <select value={supplier} onChange={(e) => setSupplier(e.target.value)} required>
-                  <option value="">— اختر المورد —</option>
-                  {(lookups.suppliers.data ?? []).map((s) => (
-                    <option key={s.id} value={String(s.id)}>{s.name}</option>
-                  ))}
-                </select>
+                <SearchSelect
+                  bare
+                  required
+                  ariaLabel="المورد"
+                  value={supplier}
+                  onChange={setSupplier}
+                  emptyLabel={null}
+                  placeholder="اكتب الاسم أو الموبايل"
+                  options={(lookups.suppliers.data ?? []).map((s) => ({
+                    value: String(s.id),
+                    label: s.name,
+                    extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+                  }))}
+                />
               </label>
               <label className="field">
                 <span>الفرع *</span>

@@ -27,6 +27,7 @@ import {
   PageHeader,
   PaymentStatusBadge,
   useLoad, CreateLink } from "../components/ui";
+import { SearchSelect } from "../components/SearchSelect";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { AttachmentsCard } from "../components/Attachments";
 import { PrintPreview, type PrintDocument } from "../components/PrintPreview";
@@ -723,22 +724,21 @@ export default function PurchaseInvoicesPage() {
                     : "يُرقّم تلقائيًا عند الترحيل."}
                 </small>
               </label>
-              <label className="field invoice-field-supplier">
-                <span>المورد *</span>
-                <select
-                  data-kbd="partner"
-                  value={supplier}
-                  onChange={(e) => setSupplier(e.target.value)}
-                  required
-                >
-                  <option value="">— اختر المورد —</option>
-                  {(lookups.suppliers.data ?? []).map((s) => (
-                    <option key={s.id} value={String(s.id)}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <SearchSelect
+                label="المورد"
+                className="invoice-field-supplier"
+                dataKbd="partner"
+                required
+                value={supplier}
+                onChange={setSupplier}
+                emptyLabel={null}
+                placeholder="اكتب اسم المورد أو كوده"
+                options={(lookups.suppliers.data ?? []).map((s) => ({
+                  value: String(s.id),
+                  label: s.name,
+                  extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
               <label className="field invoice-field-branch">
                 <span>الفرع *</span>
                 <select

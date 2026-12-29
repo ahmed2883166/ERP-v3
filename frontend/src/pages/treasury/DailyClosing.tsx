@@ -3,6 +3,7 @@ import { apiGet, apiPost, fmtMoney, type TreasuryAccount } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
+import { SearchSelect } from "../../components/SearchSelect";
 import { fmtDateDMY, todayISO } from "../../dates";
 
 /** إقفال يوم خزينة واحدة كما يعيده الخادم — المبالغ نصوص (قرش دقيق). */
@@ -202,18 +203,19 @@ export default function TreasuryDailyClosingPage() {
         <form onSubmit={submit} className="form-grid">
           <label>
             حساب الخزينة
-            <select
-              value={accountId}
-              onChange={(event) => setAccountId(event.target.value)}
+            <SearchSelect
+              bare
               required
-            >
-              <option value="">— اختر —</option>
-              {(accounts.data ?? []).map((account) => (
-                <option key={account.id} value={account.id}>
-                  {account.name}
-                </option>
-              ))}
-            </select>
+              ariaLabel="حساب الخزينة"
+              value={accountId}
+              onChange={setAccountId}
+              emptyLabel="— اختر —"
+              placeholder="اسم الخزينة"
+              options={(accounts.data ?? []).map((account) => ({
+                value: String(account.id),
+                label: account.name,
+              }))}
+            />
           </label>
           <label>
             تاريخ الإقفال

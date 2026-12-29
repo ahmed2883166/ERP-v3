@@ -27,6 +27,7 @@ import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { ProcStatusBadge } from "./status";
 import { EmptyState } from "../../components/EmptyState";
+import { SearchSelect } from "../../components/SearchSelect";
 
 interface ReqLineDraft {
   product: string;
@@ -205,14 +206,19 @@ export default function RequisitionsPage() {
             <h3 className="sub-title">البنود المطلوبة</h3>
             {lines.map((l, i) => (
               <div key={i} className="line-row">
-                <select value={l.product} onChange={(e) => setLine(i, { product: e.target.value })}>
-                  <option value="">— اختر المنتج —</option>
-                  {(lookups.products.data ?? []).map((p) => (
-                    <option key={p.id} value={String(p.id)}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                <SearchSelect
+                  bare
+                  ariaLabel="المنتج"
+                  value={l.product}
+                  onChange={(v) => setLine(i, { product: v })}
+                  emptyLabel="— اختر المنتج —"
+                  placeholder="اسم الصنف أو كوده"
+                  options={(lookups.products.data ?? []).map((p) => ({
+                    value: String(p.id),
+                    label: p.name,
+                    code: p.sku,
+                  }))}
+                />
                 <input
                   type="number"
                   step="0.001"
@@ -383,17 +389,19 @@ export default function RequisitionsPage() {
       </Button>
       <label className="field">
         <span>المورّد لأمر الشراء</span>
-        <select
+        <SearchSelect
+          bare
+          ariaLabel="المورّد لأمر الشراء"
           value={convertSupplier}
-          onChange={(e) => setConvertSupplier(e.target.value)}
-        >
-          <option value="">— اختر المورّد —</option>
-          {(lookups.suppliers.data ?? []).map((s) => (
-            <option key={s.id} value={String(s.id)}>
-              {s.name}
-            </option>
-          ))}
-        </select>
+          onChange={setConvertSupplier}
+          emptyLabel="— اختر المورّد —"
+          placeholder="اكتب الاسم أو الموبايل"
+          options={(lookups.suppliers.data ?? []).map((s) => ({
+            value: String(s.id),
+            label: s.name,
+            extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+          }))}
+        />
       </label>
       <Button variant="primary" size="sm" type="button" onClick={() => void convertToOrder(r)}
       >

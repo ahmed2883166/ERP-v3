@@ -18,6 +18,7 @@ import {
   UnusedSubAccountsNotice,
   useLedgerTree,
 } from "../components/LedgerTreeAccount";
+import { SearchSelect } from "../components/SearchSelect";
 
 const STATUS_BADGE: Record<SupplierAdvance["status"], { label: string; tone: BadgeTone }> = {
   OPEN: { label: "مفتوحة", tone: "blue" },
@@ -146,15 +147,19 @@ export default function SupplierAdvancesPage() {
         <Card title="بيانات الدفعة">
           <form className="form-col" onSubmit={submit}>
             <div className="form-grid">
-              <label className="field">
-                <span>المورّد *</span>
-                <select value={supplier} onChange={(e) => setSupplier(e.target.value)} required>
-                  <option value="">— اختر المورّد —</option>
-                  {(lookups.suppliers.data ?? []).map((s) => (
-                    <option key={s.id} value={String(s.id)}>{s.name}</option>
-                  ))}
-                </select>
-              </label>
+              <SearchSelect
+                label="المورّد"
+                required
+                value={supplier}
+                onChange={setSupplier}
+                emptyLabel={null}
+                placeholder="اكتب الاسم أو الموبايل"
+                options={(lookups.suppliers.data ?? []).map((s) => ({
+                  value: String(s.id),
+                  label: s.name,
+                  extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
               <label className="field">
                 <span>الفرع *</span>
                 <select value={branch} onChange={(e) => setBranch(e.target.value)} required>

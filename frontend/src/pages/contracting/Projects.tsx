@@ -21,6 +21,7 @@ import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
+import { SearchSelect } from "../../components/SearchSelect";
 
 interface ProjectForm {
   name: string;
@@ -179,12 +180,19 @@ export default function ProjectsPage() {
             </label>
             <label className="field">
               <span>العميل</span>
-              <select value={form.client} onChange={(e) => setF("client", e.target.value)}>
-                <option value="">— بدون عميل —</option>
-                {(customers.data ?? []).map((c) => (
-                  <option key={c.id} value={String(c.id)}>{c.name}</option>
-                ))}
-              </select>
+              <SearchSelect
+                bare
+                ariaLabel="العميل"
+                value={form.client}
+                onChange={(v) => setF("client", v)}
+                emptyLabel="— بدون عميل —"
+                placeholder="اكتب الاسم أو الموبايل"
+                options={(customers.data ?? []).map((c) => ({
+                  value: String(c.id),
+                  label: c.name,
+                  extra: [c.phone, c.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
             </label>
             <label className="field">
               <span>الموقع</span>

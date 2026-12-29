@@ -32,6 +32,7 @@ import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
 import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
+import { SearchSelect } from "../components/SearchSelect";
 import { ProcStatusBadge } from "./procurement/status";
 
 const STATUS_OPTIONS = [
@@ -225,21 +226,19 @@ export default function PurchaseReturnsPage() {
                     ))}
                 </select>
               </label>
-              <label className="field">
-                <span>المورد *</span>
-                <select
-                  value={supplier}
-                  onChange={(e) => setSupplier(e.target.value)}
-                  required
-                >
-                  <option value="">— اختر المورد —</option>
-                  {(lookups.suppliers.data ?? []).map((s) => (
-                    <option key={s.id} value={String(s.id)}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <SearchSelect
+                label="المورد"
+                required
+                value={supplier}
+                onChange={setSupplier}
+                emptyLabel={null}
+                placeholder="اكتب الاسم أو الموبايل"
+                options={(lookups.suppliers.data ?? []).map((s) => ({
+                  value: String(s.id),
+                  label: s.name,
+                  extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
               <label className="field">
                 <span>الفرع *</span>
                 <select

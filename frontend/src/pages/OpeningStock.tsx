@@ -8,6 +8,7 @@ import { todayISO } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { resolveDefaultBranch } from "../hooks/useDefaultBranch";
+import { SearchSelect } from "../components/SearchSelect";
 
 // رصيد المخزون الافتتاحي — شاشة مستقلة (كانت ملتصقة أسفل شاشة الأرصدة).
 type OpeningStockRow = {
@@ -200,17 +201,19 @@ export default function OpeningStockPage() {
               </label>
               <label className="field">
                 <span>المنتج</span>
-                <select
+                <SearchSelect
+                  bare
+                  ariaLabel="المنتج"
                   value={opForm.product}
-                  onChange={(e) => setOpForm({ ...opForm, product: e.target.value })}
-                >
-                  <option value="">— اختر —</option>
-                  {(products.data ?? []).map((p) => (
-                    <option key={p.id} value={String(p.id)}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(v) => setOpForm({ ...opForm, product: v })}
+                  emptyLabel="— اختر —"
+                  placeholder="اسم الصنف أو كوده"
+                  options={(products.data ?? []).map((p) => ({
+                    value: String(p.id),
+                    label: p.name,
+                    code: p.sku,
+                  }))}
+                />
               </label>
               <label className="field">
                 <span>الكمية</span>

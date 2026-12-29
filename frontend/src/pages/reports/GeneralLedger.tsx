@@ -19,6 +19,7 @@ import { DateInput } from "../../components/DateInput";
 import { fmtPeriodArLong } from "../../datesAr";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { SearchSelect } from "../../components/SearchSelect";
 interface LedgerLine {
   date: string;
   entry_number: string;
@@ -161,16 +162,20 @@ export function GeneralLedgerPage() {
       <div className="filter-bar">
           <label className="field">
             <span>الحساب *</span>
-            <select
+            <SearchSelect
+              bare
+              required
+              ariaLabel="الحساب"
               value={accountCode}
-              onChange={(e) => setAccountCode(e.target.value)}
-            >
-              {(accounts.data ?? []).map((a) => (
-                <option key={a.id} value={a.code}>
-                  {a.code} — {a.name_ar}
-                </option>
-              ))}
-            </select>
+              onChange={setAccountCode}
+              emptyLabel={null}
+              placeholder="كود الحساب أو اسمه"
+              options={(accounts.data ?? []).map((a) => ({
+                value: a.code,
+                label: a.name_ar,
+                code: a.code,
+              }))}
+            />
           </label>
           <label className="field">
             <span>من</span>

@@ -7,6 +7,7 @@ import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../comp
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { fmtDateDMY } from "../dates";
+import { SearchSelect } from "../components/SearchSelect";
 
 interface CostLayer {
   id: number;
@@ -113,17 +114,19 @@ export function CostLayersPage() {
         <div className="form-grid">
           <label className="field">
             <span>المنتج</span>
-            <select
+            <SearchSelect
+              bare
+              ariaLabel="المنتج"
               value={productId}
-              onChange={(e) => setProductId(e.target.value)}
-            >
-              <option value="">— كل المنتجات —</option>
-              {(products.data ?? []).map((p) => (
-                <option key={p.id} value={String(p.id)}>
-                  {p.code ? `${p.code} — ${p.name}` : p.name}
-                </option>
-              ))}
-            </select>
+              onChange={setProductId}
+              emptyLabel="— كل المنتجات —"
+              placeholder="اسم الصنف أو كوده"
+              options={(products.data ?? []).map((p) => ({
+                value: String(p.id),
+                label: p.name,
+                code: p.code,
+              }))}
+            />
           </label>
           <label className="field">
             <span>المخزن</span>

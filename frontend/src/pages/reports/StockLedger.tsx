@@ -21,6 +21,7 @@ import { fmtDateDMY } from "../../dates";
 import { fmtQty } from "./format";
 import { fmtPeriodArLong } from "../../datesAr";
 import { monthStart, today, useLookups } from "../commercial";
+import { SearchSelect } from "../../components/SearchSelect";
 
 interface LedgerRow {
   date: string;
@@ -135,14 +136,19 @@ export function StockLedgerPage() {
         <div className="form-grid">
           <label className="field">
             <span>الصنف</span>
-            <select value={product} onChange={(e) => setProduct(e.target.value)}>
-              <option value="">— كل الأصناف —</option>
-              {(lookups.products.data ?? []).map((p) => (
-                <option key={p.id} value={String(p.id)}>
-                  {p.sku ? `${p.sku} — ${p.name}` : p.name}
-                </option>
-              ))}
-            </select>
+            <SearchSelect
+              bare
+              ariaLabel="الصنف"
+              value={product}
+              onChange={setProduct}
+              emptyLabel="— كل الأصناف —"
+              placeholder="اسم الصنف أو كوده"
+              options={(lookups.products.data ?? []).map((p) => ({
+                value: String(p.id),
+                label: p.name,
+                code: p.sku,
+              }))}
+            />
           </label>
           <label className="field">
             <span>المخزن</span>

@@ -16,6 +16,7 @@ import { DocumentChatter } from "../../components/DocumentChatter";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
 import { fmtQty } from "../reports/format";
+import { SearchSelect } from "../../components/SearchSelect";
 
 /** أسباب الإتلاف/الفاقد — مطابقة لـ MaterialLoss.Reason في الخادم. */
 const REASON_AR: Record<string, string> = {
@@ -196,14 +197,20 @@ export default function MaterialLossesPage() {
             </label>
             <label className="field">
               <span>الصنف *</span>
-              <select value={product} onChange={(e) => setProduct(e.target.value)} required>
-                <option value="">— اختر الصنف —</option>
-                {(products.data ?? []).map((p) => (
-                  <option key={p.id} value={String(p.id)}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+              <SearchSelect
+                bare
+                required
+                ariaLabel="الصنف"
+                value={product}
+                onChange={setProduct}
+                emptyLabel="— اختر الصنف —"
+                placeholder="اسم الصنف أو كوده"
+                options={(products.data ?? []).map((p) => ({
+                  value: String(p.id),
+                  label: p.name,
+                  code: p.sku,
+                }))}
+              />
             </label>
             <label className="field">
               <span>الكمية *</span>

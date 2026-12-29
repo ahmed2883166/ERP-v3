@@ -202,6 +202,17 @@
   scrollbar-gutter: auto;
 }
 
+/* تاب «البنود» في دورة المرتبات (قرار أحمد ٢٩/١٢): خانة البحث كانت
+   ملزوقة في عنوان الأعمدة، فبقت في سطرها بمسافة واضحة فوق الجدول. */
+.table-wrap--search-room .table-search {
+  margin-bottom: 0.85rem;
+  padding-top: 0.35rem;
+}
+
+.table-wrap--search-room .table-search input {
+  max-width: 24rem;
+}
+
 /* صف مفتوح: سجل المستند يُقرأ داخل الصفحة لا داخل صندوق متمرّر.
    بلا هذا السطر يُقتطع آخر أحداث السجل عند حد الـ760px. */
 .table-wrap--expanded {

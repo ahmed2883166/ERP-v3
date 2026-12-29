@@ -454,10 +454,18 @@ def named_contract_type_codes(country_code):
 def chart_for_seed(country_code):
     """دليل الحسابات الافتراضي للبذر: [(كود، اسم، نوع)] بترتيب الإعلان.
 
-    الحزمة وحدها مصدر الشجرة: بلد بلا حزمة يُرفض بصوت عالٍ (لا شركة بلا
-    دليل حسابات). الترتيب هو ترتيب الإعلان (`sort_order`) لا ترتيب الأكواد.
+    الحزمة هي المصدر، وبلد بلا حزمة سارية يبقى على `DEFAULT_CHART` كما هو
+    اليوم: البذر شبكة أمان لا تقرير أرقام — لو رفضنا هنا، أي شركة على قاعدة
+    بلا صف حزمة (تنصيب جديد، أو قاعدة بُنيت بلا بذر) تبقى بلا دليل حسابات
+    أصلًا، فتصير الشاشة كلها بلا مرجع. قراءة **الأرقام** تبقى صارمة عبر
+    `get_pack` كما هي. الترتيب هو ترتيب الإعلان (`sort_order`) لا ترتيب الأكواد.
     """
-    pack = get_pack(country_code)
+    code = (country_code or "").strip().upper()
+    if active_pack(code) is None:
+        from accounting.services import DEFAULT_CHART
+
+        return list(DEFAULT_CHART)
+    pack = get_pack(code)
     rows = PackChartAccount.objects.filter(pack=pack).order_by("sort_order", "code")
     return [(row.code, row.name_ar, row.kind) for row in rows]
 

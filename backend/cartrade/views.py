@@ -146,7 +146,7 @@ class VehicleViewSet(Base):
 
     @action(detail=True, methods=["post"])
     def receive(self, request, pk=None):
-        s = ReceiveSerializer(data=request.data)
+        s = ReceiveSerializer(data=request.data, context=self.get_serializer_context())
         s.is_valid(raise_exception=True)
         d = dict(s.validated_data)
         vehicle = self.get_object()
@@ -166,7 +166,7 @@ class VehicleViewSet(Base):
 
     @action(detail=True, methods=["post"])
     def sell(self, request, pk=None):
-        s = SellSerializer(data=request.data)
+        s = SellSerializer(data=request.data, context=self.get_serializer_context())
         s.is_valid(raise_exception=True)
         return self.run(services.sell_vehicle, self.get_object(), **s.validated_data)
 
@@ -177,7 +177,7 @@ class VehicleViewSet(Base):
     @action(detail=True, methods=["post"], url_path="write-off")
     def write_off(self, request, pk=None):
         """شطب عربية تالفة (CAR-4): خروج من المخزون بقيد 5200/1200 وسيريال DAMAGED."""
-        s = WriteOffSerializer(data=request.data)
+        s = WriteOffSerializer(data=request.data, context=self.get_serializer_context())
         s.is_valid(raise_exception=True)
         try:
             vehicle, value, entry = services.write_off_damaged_vehicle(
@@ -196,7 +196,7 @@ class VehicleViewSet(Base):
     @action(detail=True, methods=["post"], url_path="reverse-write-off")
     def reverse_write_off(self, request, pk=None):
         """عكس شطب عربية تالفة: صلاحية عكس + سبب مكتوب + تدقيق."""
-        s = ReverseWriteOffSerializer(data=request.data)
+        s = ReverseWriteOffSerializer(data=request.data, context=self.get_serializer_context())
         s.is_valid(raise_exception=True)
         try:
             vehicle, value = services.reverse_write_off_damaged_vehicle(
@@ -213,7 +213,7 @@ class VehicleViewSet(Base):
 
     @action(detail=True, methods=["post"])
     def reserve(self, request, pk=None):
-        s = ReserveSerializer(data=request.data)
+        s = ReserveSerializer(data=request.data, context=self.get_serializer_context())
         s.is_valid(raise_exception=True)
         try:
             result = services.reserve_vehicle(
@@ -265,7 +265,7 @@ class VehicleReservationViewSet(Base):
 
         الإنشاء الافتراضي كان يحفظ المستند وحده بلا عربون ولا تغيير حالة العربية.
         """
-        s = ReserveSerializer(data=request.data)
+        s = ReserveSerializer(data=request.data, context=self.get_serializer_context())
         s.is_valid(raise_exception=True)
         d = dict(s.validated_data)
         vehicle = d.pop("vehicle")
@@ -283,7 +283,7 @@ class VehicleReservationViewSet(Base):
 
     @action(detail=True, methods=["post"])
     def convert(self, request, pk=None):
-        s = ConvertReservationSerializer(data=request.data)
+        s = ConvertReservationSerializer(data=request.data, context=self.get_serializer_context())
         s.is_valid(raise_exception=True)
         return self.run(services.convert_reservation_to_sale, self.get_object(), **s.validated_data)
 
@@ -318,7 +318,7 @@ class VehicleInstallmentPlanViewSet(Base):
         return qs.prefetch_related("installments")
 
     def create(self, request, *args, **kwargs):
-        s = CreateInstallmentPlanSerializer(data=request.data)
+        s = CreateInstallmentPlanSerializer(data=request.data, context=self.get_serializer_context())
         s.is_valid(raise_exception=True)
         d = dict(s.validated_data)
         invoice = d.pop("invoice")
@@ -418,7 +418,7 @@ class VehicleInstallmentViewSet(Base):
 
     @action(detail=True, methods=["post"])
     def pay(self, request, pk=None):
-        s = PayInstallmentSerializer(data=request.data)
+        s = PayInstallmentSerializer(data=request.data, context=self.get_serializer_context())
         s.is_valid(raise_exception=True)
         try:
             payment = services.pay_installment(
@@ -440,7 +440,6 @@ class VehicleInstallmentViewSet(Base):
         )
         return Response(data, status=201)
 
-    @action(detail=False, methods=["get"])
     @staticmethod
     def _as_of(request):
         """تاريخ التقرير من الطلب — نص ISO يُحوَّل تاريخًا، والافتراضي اليوم."""
@@ -452,6 +451,10 @@ class VehicleInstallmentViewSet(Base):
             raise ValidationError({"as_of": "تاريخ غير صحيح (YYYY-MM-DD)."})
         return parsed
 
+    # الزخرفة كانت على `_as_of` (staticmethod) بدل `aging`، فضاع المسار:
+    # الشاشة تنادي /installments/aging/ فترجع 404 وتقرير أعمار الأقساط
+    # لا يظهر أصلًا. الزخرفة الآن على الفعل نفسه.
+    @action(detail=False, methods=["get"])
     def aging(self, request):
         return Response(
             services.installment_aging(self.get_company(), self._as_of(request), branch=branch_from_request(request))
@@ -490,7 +493,7 @@ class VehicleTradeInViewSet(Base):
     search_fields = ["old_vehicle__chassis_number", "customer__name", "sale_invoice__number"]
 
     def create(self, request, *args, **kwargs):
-        s = CreateTradeInSerializer(data=request.data)
+        s = CreateTradeInSerializer(data=request.data, context=self.get_serializer_context())
         s.is_valid(raise_exception=True)
         d = dict(s.validated_data)
         invoice = d.pop("sale_invoice")
@@ -507,7 +510,7 @@ class VehicleTradeInViewSet(Base):
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
-        s = ReverseTradeInSerializer(data=request.data)
+        s = ReverseTradeInSerializer(data=request.data, context=self.get_serializer_context())
         s.is_valid(raise_exception=True)
         try:
             doc = services.reverse_trade_in(

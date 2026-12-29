@@ -227,17 +227,6 @@ def _is_duplicate_company_name_error(exc) -> bool:
 
 
 @transaction.atomic
-def _known_country(code):
-    """هل الكود بلد معروف؟ من جدول البلدان (بيانات) لا من قائمة في الكود.
-
-    القائمة الثابتة كانت تجعل إضافة بلد ثالث تحتاج تعديل كود قبل أن تُقبل
-    الشركة؛ الجدول هو مصدر الحقيقة: بلد جديد = صف + حزمة، لا سطر كود.
-    """
-    from countries.services import country as country_row
-
-    return country_row(code) is not None
-
-
 def create_company_with_setup(
     *,
     name,
@@ -477,6 +466,17 @@ def create_company_with_full_setup(
         "manager_created": manager_created,
         "roles": roles,
     }
+
+
+def _known_country(code):
+    """هل الكود بلد معروف؟ من جدول البلدان (بيانات) لا من قائمة في الكود.
+
+    القائمة الثابتة كانت تجعل إضافة بلد ثالث تحتاج تعديل كود قبل أن تُقبل
+    الشركة؛ الجدول هو مصدر الحقيقة: بلد جديد = صف + حزمة، لا سطر كود.
+    """
+    from countries.services import country as country_row
+
+    return country_row(code) is not None
 
 
 def _posted_entries_in_range(company_id, start_date, end_date):

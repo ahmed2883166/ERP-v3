@@ -963,6 +963,13 @@ class SalesInvoice(NumberedDocumentMixin, models.Model):
         verbose_name="البائع",
         related_name="sales_invoices_as_salesman",
     )
+    # عمولة المندوب: نسبة على صافي إيراد الفاتورة (بعد الخصم والإضافات)
+    # تُستحق عند الترحيل بقيد مستقل الطرفين — مدين مصروف العمولة / دائن
+    # عمولة مستحقة للمندوب — فلا تمسّ قيد الإيراد ولا ذمة العميل.
+    # صفر = بلا عمولة فلا يُرحّل أي سطر. الحسابان من ربط إعدادات الشركة
+    # (SalesmanCommissionSettings) لا من إنشاء صامت في الشجرة.
+    commission_rate = models.DecimalField("نسبة عمولة المندوب %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    commission_amount = models.DecimalField("عمولة المندوب", **MONEY, default=Decimal("0"))
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -3520,3 +3527,140 @@ class SalesInvoiceAdjustment(models.Model):
     def signed_tax(self):
         tax = (self.amount * self.tax_rate / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         return tax if self.kind == SalesInvoiceAdjustmentItem.Kind.ADDITION else -tax
+
+
+class SalesmanCommissionSettings(models.Model):
+    """ربط حسابات عمولة المندوبين لكل شركة — بلا إنشاء صامت في الشجرة.
+
+    غياب الربط لا يمنع ترحيل فاتورة بلا عمولة؛ يمنع فقط ترحيل فاتورة
+    عليها مندوب ونسبة أكبر من صفر، برسالة تسمّي الربط الناقص.
+    """
+
+    company = models.OneToOneField(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="salesman_commission_settings",
+    )
+    expense_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف عمولة المندوبين",
+        related_name="+",
+    )
+    payable_account = models.ForeignKey(
+        "accounting.ChartOfAccount",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب عمولة المندوبين المستحقة",
+        related_name="+",
+    )
+
+    class Meta:
+        verbose_name = "ربط حسابات عمولة المندوبين"
+        verbose_name_plural = "ربط حسابات عمولة المندوبين"
+
+    def __str__(self):
+        return f"عمولات المندوبين — {self.company_id}"
+
+
+class SalesmanCommission(models.Model):
+    """نسبة عمولة مندوب المبيعات الافتراضية لكل شركة (تُنسخ على الفاتورة)."""
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="salesman_commissions",
+    )
+    salesman = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        verbose_name="المندوب",
+        related_name="commission_settings",
+    )
+    rate = models.DecimalField("النسبة %", max_digits=5, decimal_places=2, default=Decimal("0"))
+    is_active = models.BooleanField("نشط", default=True)
+
+    class Meta:
+        verbose_name = "نسبة عمولة مندوب"
+        verbose_name_plural = "نسب عمولات المندوبين"
+        constraints = [
+            models.UniqueConstraint(fields=["company", "salesman"], name="uniq_salesman_commission_company_user"),
+        ]
+
+    def __str__(self):
+        return f"{self.salesman_id} — {self.rate}%"
+
+
+class SalesmanCommissionSettlement(NumberedDocumentMixin, models.Model):
+    """سداد عمولة مندوب مستحقة (٢٢٣٠) من الخزينة.
+
+    الاستحقاق يُثبت عند ترحيل الفاتورة (مدين مصروف العمولة / دائن ٢٢٣٠)،
+    وهذا المستند يقفله: صرف من خزينة الفرع بقيد مدين ٢٢٣٠ / دائن الخزينة.
+    السداد لا يتجاوز رصيد العمولة المستحقة للمندوب (استحقاقات الفواتير
+    المرحّلة ناقص السدادات المرحّلة)، فيُمنع صرف عمولة لم تُستحق.
+    """
+
+    class Status(models.TextChoices):
+        POSTED = "POSTED", "مرحّل"
+        REVERSED = "REVERSED", "معكوس"
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="salesman_commission_settlements",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="salesman_commission_settlements",
+    )
+    salesman = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        verbose_name="المندوب",
+        related_name="commission_settlements",
+    )
+    number = models.CharField("رقم السند", max_length=32, blank=True, default="")
+    settlement_date = models.DateField("تاريخ السداد")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount",
+        on_delete=models.PROTECT,
+        verbose_name="خزينة الصرف",
+        related_name="salesman_commission_settlements",
+    )
+    amount = models.DecimalField("المبلغ المسدَّد", **MONEY)
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.POSTED)
+    journal_entry = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="القيد",
+        related_name="+",
+    )
+    notes = models.TextField("ملاحظات", blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأها",
+        related_name="+",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "سداد عمولة مندوب"
+        verbose_name_plural = "سداد عمولات المندوبين"
+
+    def __str__(self):
+        return f"{self.number or self.pk} — {self.amount}"

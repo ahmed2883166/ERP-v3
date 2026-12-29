@@ -2994,6 +2994,118 @@ def reserved_quantity(*, company, product, branch=None, warehouse=None) -> Decim
 
 
 @transaction.atomic
+def salesman_commission_outstanding(company, salesman, *, exclude_settlement_id=None):
+    """رصيد العمولة المستحقة للمندوب: استحقاق الفواتير المرحّلة ناقص السدادات.
+
+    الفاتورة المعكوسة لا تُحسب: قيدها وقيد عمولتها معكوسان معها.
+    """
+    from .models import SalesmanCommissionSettlement
+
+    accrued = SalesInvoice.objects.filter(
+        company=company, salesman=salesman, status=SalesInvoice.Status.POSTED
+    ).aggregate(total=models_Sum("commission_amount"))["total"] or Decimal("0")
+    settled_rows = SalesmanCommissionSettlement.objects.filter(
+        company=company, salesman=salesman, status=SalesmanCommissionSettlement.Status.POSTED
+    )
+    if exclude_settlement_id is not None:
+        # السداد الذي يُرحَّل الآن لا يُحسب من السدادات السابقة، وإلا حسب
+        # نفسه فصار الرصيد المتاح صفرًا ورُفض سداده.
+        settled_rows = settled_rows.exclude(pk=exclude_settlement_id)
+    settled = settled_rows.aggregate(total=models_Sum("amount"))["total"] or Decimal("0")
+    return (Decimal(accrued) - Decimal(settled)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def post_commission_settlement(settlement, *, created_by=None, confirm_negative_treasury=None):
+    """سداد عمولة مندوب من الخزينة: مدين ٢٢٣٠ / دائن الخزينة.
+
+    لا يتجاوز السداد الرصيد المستحق للمندوب — صرف عمولة لم تُستحق مرفوض.
+    """
+    from treasury.models import TreasuryTransaction
+    from treasury.services import post_treasury_transaction
+
+    from .models import SalesmanCommissionSettlement
+
+    locked = SalesmanCommissionSettlement.objects.select_for_update().get(pk=settlement.pk)
+    settlement.__dict__.update(locked.__dict__)
+    if settlement.status != SalesmanCommissionSettlement.Status.POSTED:
+        raise ValueError("السداد معكوس — لا يُرحّل مرة أخرى.")
+    if settlement.journal_entry_id:
+        raise ValueError("السداد مرحّل بالفعل.")
+    if settlement.amount is None or settlement.amount <= 0:
+        raise ValueError("مبلغ السداد لازم يكون أكبر من صفر.")
+    if settlement.salesman.company_id != settlement.company_id:
+        raise ValueError("المندوب لا يتبع شركة السداد.")
+    if settlement.treasury_account.company_id != settlement.company_id:
+        raise ValueError("خزينة الصرف لا تتبع شركة السداد.")
+    if settlement.branch_id is not None and settlement.branch.company_id != settlement.company_id:
+        raise ValueError("فرع السداد لا يتبع شركة السداد.")
+    _, payable_account = _commission_accounts(settlement.company)
+    outstanding = salesman_commission_outstanding(
+        settlement.company, settlement.salesman, exclude_settlement_id=settlement.pk
+    )
+    if settlement.amount > outstanding:
+        raise ValueError(f"مبلغ السداد ({settlement.amount}) أكبر من العمولة المستحقة للمندوب ({outstanding}).")
+    assign_number(settlement, "commission_settlement_counter", "CMS")
+    transaction = post_treasury_transaction(
+        company=settlement.company,
+        treasury_account=settlement.treasury_account,
+        kind=TreasuryTransaction.Kind.PAYMENT,
+        amount=settlement.amount,
+        transaction_date=settlement.settlement_date,
+        description=f"سداد عمولة مندوب {settlement.number}",
+        counterpart_account=payable_account,
+        created_by=created_by,
+        branch=settlement.branch,
+        journal_source_type="salesman_commission_settlement",
+        journal_source_id=str(settlement.pk),
+        confirm_negative_treasury=confirm_negative_treasury,
+    )
+    settlement.journal_entry = transaction.journal_entry
+    settlement.save(update_fields=["number", "journal_entry"])
+    log_action(
+        user=created_by,
+        company=settlement.company,
+        action="post",
+        resource_type="salesman_commission_settlement",
+        object_id=settlement.pk,
+        branch=settlement.branch,
+        label=settlement.number,
+        details={"amount": str(settlement.amount), "salesman": settlement.salesman_id},
+    )
+    return settlement
+
+
+def _commission_accounts(company):
+    """حسابا عمولة المندوبين من ربط إعدادات الشركة — بلا إنشاء صامت.
+
+    غياب الربط يرفض ترحيل فاتورة عليها عمولة برسالة تسمّي الحساب الناقص؛
+    ولا يمسّ ترحيل فاتورة بلا عمولة.
+    """
+    from .models import SalesmanCommissionSettings
+
+    row = SalesmanCommissionSettings.objects.filter(company=company).first()
+    missing = []
+    if row is None or row.expense_account_id is None:
+        missing.append("مصروف عمولة المندوبين")
+    if row is None or row.payable_account_id is None:
+        missing.append("عمولة المندوبين المستحقة")
+    if missing:
+        raise ValueError(
+            "ربط حسابات عمولة المندوبين ناقص ("
+            + " · ".join(missing)
+            + ") — اضبطه من إعدادات عمولة المندوبين قبل ترحيل فاتورة عليها عمولة."
+        )
+    for account, label in (
+        (row.expense_account, "مصروف عمولة المندوبين"),
+        (row.payable_account, "عمولة المندوبين المستحقة"),
+    ):
+        if account.company_id != company.pk:
+            raise ValueError(f"حساب {label} تابع لشركة أخرى — صحّح الربط.")
+        if not account.is_active:
+            raise ValueError(f"حساب {label} غير نشط — صحّح الربط.")
+    return row.expense_account, row.payable_account
+
+
 def post_sales_invoice(
     invoice: SalesInvoice, *, created_by=None, pos=False, allow_over_limit=False, warehouse=None, location=None
 ) -> SalesInvoice:
@@ -3357,6 +3469,37 @@ def post_sales_invoice(
         if invoice.cost_center_id:
             revenue_line["cost_center"] = invoice.cost_center
         journal_lines.append(revenue_line)
+    # عمولة المندوب: على صافي الإيراد المرحّل فعليًا بالأساسي، بقيد مستقل
+    # الطرفين (مدين مصروف / دائن مستحق) حتى لا يمسّ قيد الإيراد ولا ذمة
+    # العميل. الحسابان من ربط إعدادات الشركة، وغيابه يرفض الترحيل برسالة
+    # تسمّي الناقص — ولا يُنشأ حساب في الشجرة تلقائيًا.
+    net_revenue_base = sum((group["base"] for group in revenue_groups.values()), Decimal("0"))
+    commission_rate = invoice.commission_rate or Decimal("0")
+    commission_amount = Decimal("0")
+    if invoice.salesman_id and commission_rate > 0 and net_revenue_base > 0:
+        commission_amount = (net_revenue_base * commission_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+    if commission_amount > 0:
+        expense_account, payable_account = _commission_accounts(company)
+        commission_fc = (commission_amount / rate).quantize(CENT, rounding=ROUND_HALF_UP) if rate else commission_amount
+        journal_lines.append(
+            {
+                "account": expense_account,
+                "debit": commission_amount,
+                "credit": Decimal("0"),
+                "debit_fc": commission_fc,
+                "credit_fc": Decimal("0"),
+            }
+        )
+        journal_lines.append(
+            {
+                "account": payable_account,
+                "debit": Decimal("0"),
+                "credit": commission_amount,
+                "debit_fc": Decimal("0"),
+                "credit_fc": commission_fc,
+            }
+        )
+    invoice.commission_amount = commission_amount
     for adj in transport_adjustments:
         if adj.amount <= 0:
             continue
@@ -3445,6 +3588,7 @@ def post_sales_invoice(
             "total_fc",
             "wht_amount",
             "wht_amount_fc",
+            "commission_amount",
             "journal_entry",
             "status",
             "number",

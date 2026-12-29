@@ -12979,10 +12979,15 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
     working_capital = []
     working_capital_total = ZERO
     product_accounts = _product_account_codes(company)
+    # شجرة المخزون كاملة (1200 وما تحته بأي عمق) + المربوط بالأصناف: حساب
+    # مخصص غير مربوط بأي فئة كان يسقط من «تغير المخزون» في التدفق النقدي.
+    from retail.accounts import inventory_account_codes
+
+    inventory_codes = tuple(sorted(inventory_account_codes(company)))
     for key, label, asset_codes, liability_codes in _CFI_WORKING_CAPITAL_GROUPS:
         if key == "inventory":
             # حسابات المخزون المخصصة لفئات/أصناف تدخل مجموعة المخزون.
-            asset_codes = tuple(asset_codes) + tuple(sorted(product_accounts["inventory"]))
+            asset_codes = tuple(asset_codes) + tuple(sorted(product_accounts["inventory"])) + inventory_codes
         asset_codes = _codes(asset_codes)
         liability_codes = _codes(liability_codes)
         asset_change = _cfi_sum(closing_index, asset_codes) - _cfi_sum(opening_index, asset_codes)
@@ -13091,15 +13096,21 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
 
 
 def inventory_book_value_reconciliation(company, branch_id=None) -> dict:
-    """مطابقة القيمة الدفترية للمخزون (L-040) مع رصيد 1200 لكل فرع.
+    """مطابقة القيمة الدفترية للمخزون (L-040) مع أرصدة حسابات المخزون.
 
-    `Stock.book_value` يساوي مجموع ما رُحّل فعليًا على حساب المخزون لصف
-    المخزون (زيادة بالاستلام، نقص بالصرف، وتخفيض NRV). مجموع الصفوف في
-    الفرع لازم يساوي رصيد 1200 للفرع نفسه. أي فرق يظهر كسطر يحتاج
-    مراجعة — لا يُصحَّح تلقائيًا ولا يُخفى، لأن الفرق يعني حركة مخزون
-    رُحّلت بلا تحديث قيمة الصف (مسار ناقص) أو العكس.
+    `Stock.book_value` يساوي مجموع ما رُحّل فعليًا على حساب مخزون الصف
+    (زيادة بالاستلام، نقص بالصرف، وتخفيض NRV). المقارنة كانت على الحساب
+    1200 وحده، بينما الصنف أو فئته قد يُرحَّل على حساب مخزون مخصص (1250)
+    عبر `ProductAccountResolver` — فيظهر الفرق وهميًا رغم أن القيد سليم.
+    الآن تُجمع كل حسابات نوع المخزون: شجرة 1200 بأي عمق + الحسابات
+    المربوطة بفئات الأصناف وأصنافها، ويُعرض الفرق لكل حساب مع الإجمالي
+    حتى يبان موضع الخلل لا حجمه فقط.
+
+    أي فرق يظهر كسطر يحتاج مراجعة — لا يُصحَّح تلقائيًا ولا يُخفى، لأن
+    الفرق يعني حركة مخزون رُحّلت بلا تحديث قيمة الصف (مسار ناقص) أو العكس.
     """
-    from retail.models import Stock
+    from retail.accounts import PRODUCT_ACCOUNT_DEFAULT_CODES, inventory_account_codes
+    from retail.models import Product, Stock
 
     stocks = Stock.objects.filter(company=company)
     if branch_id:
@@ -13108,14 +13119,36 @@ def inventory_book_value_reconciliation(company, branch_id=None) -> dict:
     for row in stocks.values("branch_id").annotate(total=Sum("book_value")):
         totals[row["branch_id"]] = row["total"] or Decimal("0")
 
-    lines = effective_journal_lines(company).filter(account__code="1200")
+    codes = inventory_account_codes(company)
+    lines = effective_journal_lines(company).filter(account__code__in=codes)
     if branch_id:
         from accounting.services import branch_line_q
 
         lines = lines.filter(branch_line_q(branch_id))
     gl_totals = defaultdict(lambda: Decimal("0"))
-    for row in lines.values("branch_id").annotate(debit=Sum("debit"), credit=Sum("credit")):
-        gl_totals[row["branch_id"]] = (row["debit"] or Decimal("0")) - (row["credit"] or Decimal("0"))
+    gl_by_account = defaultdict(lambda: Decimal("0"))
+    account_names = {}
+    for row in lines.values("branch_id", "account__code", "account__name_ar").annotate(
+        debit=Sum("debit"), credit=Sum("credit")
+    ):
+        net = (row["debit"] or Decimal("0")) - (row["credit"] or Decimal("0"))
+        gl_totals[row["branch_id"]] += net
+        gl_by_account[row["account__code"]] += net
+        account_names.setdefault(row["account__code"], row["account__name_ar"] or "")
+
+    # توزيع قيمة الصفوف على حسابات المخزون: حساب الصنف ثم حساب فئته ثم
+    # الافتراضي 1200 — نفس ترتيب `resolve_product_accounts`.
+    products = {
+        row["pk"]: (row["inventory_account__code"], row["category__inventory_account__code"])
+        for row in Product.objects.filter(company=company).values(
+            "pk", "inventory_account__code", "category__inventory_account__code"
+        )
+    }
+    book_by_account = defaultdict(lambda: Decimal("0"))
+    for row in stocks.values("product_id").annotate(total=Sum("book_value")):
+        product_code, category_code = products.get(row["product_id"], (None, None))
+        code = product_code or category_code or PRODUCT_ACCOUNT_DEFAULT_CODES["inventory_account"]
+        book_by_account[code] += row["total"] or Decimal("0")
 
     branches = Branch.objects.filter(company=company)
     if branch_id:
@@ -13136,15 +13169,32 @@ def inventory_book_value_reconciliation(company, branch_id=None) -> dict:
                 "needs_review": difference != 0,
             }
         )
+    account_rows = []
+    for code in sorted(set(book_by_account) | set(gl_by_account) | set(codes)):
+        book = (book_by_account.get(code) or Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+        ledger = (gl_by_account.get(code) or Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
+        difference = (book - ledger).quantize(CENT, rounding=ROUND_HALF_UP)
+        account_rows.append(
+            {
+                "account_code": code,
+                "account_name": account_names.get(code, ""),
+                "inventory_book_value": str(book),
+                "gl_balance": str(ledger),
+                "difference": str(difference),
+                "needs_review": difference != 0,
+            }
+        )
     total_book = sum((totals.get(pk) or Decimal("0") for pk in totals), Decimal("0"))
     total_gl = sum((gl_totals.get(pk) or Decimal("0") for pk in gl_totals), Decimal("0"))
     return {
         "company": company.id,
         "branches": rows,
+        "accounts": account_rows,
         "inventory_book_value": str(total_book.quantize(CENT, rounding=ROUND_HALF_UP)),
         "gl_1200_balance": str(total_gl.quantize(CENT, rounding=ROUND_HALF_UP)),
         "difference": str((total_book - total_gl).quantize(CENT, rounding=ROUND_HALF_UP)),
         "rows_needing_review": sum(1 for row in rows if row["needs_review"]),
+        "accounts_needing_review": sum(1 for row in account_rows if row["needs_review"]),
     }
 
 

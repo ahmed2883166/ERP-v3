@@ -6,10 +6,20 @@
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import {
+  Card,
+  DataTable,
+  ErrorBox,
+  Loading,
+  PageHeader,
+  useLoad,
+} from "../../components/ui";
 import { ReportToolbar } from "../../components/ReportToolbar";
 import { useCompanyHeader } from "../../components/PrintPreview";
-import { ReportPrintHost, useReportPrint } from "../../components/reportPrintHost";
+import {
+  ReportPrintHost,
+  useReportPrint,
+} from "../../components/reportPrintHost";
 import { StatementSheet } from "../../components/StatementSheet";
 import { fmtDateArLong } from "../../datesAr";
 import { todayISO } from "../../dates";
@@ -65,14 +75,23 @@ export function ControlAccountGapsPage() {
             <DateInput value={asOf} onChange={setAsOf} />
           </label>
           <div className="form-actions">
-            <Button variant="primary" type="button" onClick={() => setApplied(asOf)}>
+            <Button
+              variant="primary"
+              type="button"
+              onClick={() => setApplied(asOf)}
+            >
               عرض
             </Button>
           </div>
         </div>
       </Card>
       <Card title="الفجوات">
-        <ReportToolbar path="/reports/control-account-gaps/" query={query} disabled={!data} onPrint={data ? print.start : undefined} />
+        <ReportToolbar
+          path="/reports/control-account-gaps/"
+          query={query}
+          disabled={!data}
+          onPrint={data ? print.start : undefined}
+        />
         {print.printing && data && (
           <ReportPrintHost paper="a4-landscape" onDone={print.stop}>
             <StatementSheet
@@ -88,13 +107,24 @@ export function ControlAccountGapsPage() {
               period={`في تاريخ ${applied}`}
               printDate={fmtDateArLong(todayISO())}
               paper="a4-landscape"
-              columns={[{ label: "الحساب" }, { label: "يراقب" }, { label: "الدفتري الفرعي", numeric: true }, { label: "رصيد الدفتر", numeric: true }, { label: "الفرق", numeric: true }, { label: "الحالة" }]}
+              columns={[
+                { label: "الحساب" },
+                { label: "يراقب" },
+                { label: "الدفتري الفرعي", numeric: true },
+                { label: "رصيد الدفتر", numeric: true },
+                { label: "الفرق", numeric: true },
+                { label: "الحالة" },
+              ]}
               rows={data.rows.map((row) => ({
                 cells: [
                   `${row.account} (${row.code})`,
                   row.control_for || "—",
-                  row.subledger_total == null ? "—" : fmtMoney(row.subledger_total),
-                  row.ledger_balance == null ? "—" : fmtMoney(row.ledger_balance),
+                  row.subledger_total == null
+                    ? "—"
+                    : fmtMoney(row.subledger_total),
+                  row.ledger_balance == null
+                    ? "—"
+                    : fmtMoney(row.ledger_balance),
                   row.difference == null ? "—" : fmtMoney(row.difference),
                   row.status,
                 ],
@@ -142,24 +172,36 @@ export function ControlAccountGapsPage() {
                       </>
                     ),
                   },
-                  { key: "control_for", header: "يراقب", text: true, render: (row) => row.control_for || "—" },
+                  {
+                    key: "control_for",
+                    header: "يراقب",
+                    text: true,
+                    render: (row) => row.control_for || "—",
+                  },
                   {
                     key: "subledger_total",
                     header: "الدفتري الفرعي",
                     numeric: true,
-                    render: (row) => (row.subledger_total == null ? "—" : fmtMoney(row.subledger_total)),
+                    render: (row) =>
+                      row.subledger_total == null
+                        ? "—"
+                        : fmtMoney(row.subledger_total),
                   },
                   {
                     key: "ledger_balance",
                     header: "رصيد الدفتر",
                     numeric: true,
-                    render: (row) => (row.ledger_balance == null ? "—" : fmtMoney(row.ledger_balance)),
+                    render: (row) =>
+                      row.ledger_balance == null
+                        ? "—"
+                        : fmtMoney(row.ledger_balance),
                   },
                   {
                     key: "difference",
                     header: "الفرق",
                     numeric: true,
-                    render: (row) => (row.difference == null ? "—" : fmtMoney(row.difference)),
+                    render: (row) =>
+                      row.difference == null ? "—" : fmtMoney(row.difference),
                   },
                   {
                     key: "status",
@@ -240,14 +282,23 @@ export function ReorderSuggestionsPage() {
             <DateInput value={asOf} onChange={setAsOf} />
           </label>
           <div className="form-actions">
-            <Button variant="primary" type="button" onClick={() => setApplied(asOf)}>
+            <Button
+              variant="primary"
+              type="button"
+              onClick={() => setApplied(asOf)}
+            >
               عرض
             </Button>
           </div>
         </div>
       </Card>
       <Card title="المقترحات">
-        <ReportToolbar path="/reports/reorder-suggestions/" query={query} disabled={!data} onPrint={data ? print.start : undefined} />
+        <ReportToolbar
+          path="/reports/reorder-suggestions/"
+          query={query}
+          disabled={!data}
+          onPrint={data ? print.start : undefined}
+        />
         {print.printing && data && (
           <ReportPrintHost paper="a4-landscape" onDone={print.stop}>
             <StatementSheet
@@ -263,17 +314,30 @@ export function ReorderSuggestionsPage() {
               period={applied ? `في تاريخ ${applied}` : "بلا تاريخ محدد"}
               printDate={fmtDateArLong(todayISO())}
               paper="a4-landscape"
-              columns={[{ label: "الصنف" }, { label: "الفرع" }, { label: "رصيد الفرع", numeric: true }, { label: "حد الطلب", numeric: true }, { label: "الكمية المقترحة", numeric: true }, { label: "الوارد", numeric: true }, { label: "الصافي", numeric: true }, { label: "القيمة التقديرية", numeric: true }]}
+              columns={[
+                { label: "الصنف" },
+                { label: "الفرع" },
+                { label: "رصيد الفرع", numeric: true },
+                { label: "حد الطلب", numeric: true },
+                { label: "الكمية المقترحة", numeric: true },
+                { label: "الوارد", numeric: true },
+                { label: "الصافي", numeric: true },
+                { label: "القيمة التقديرية", numeric: true },
+              ]}
               rows={data.rows.map((row) => ({
                 cells: [
-                  row.sku ? `${row.product_name} (${row.sku})` : row.product_name,
+                  row.sku
+                    ? `${row.product_name} (${row.sku})`
+                    : row.product_name,
                   row.branch_name,
                   row.branch_quantity,
                   row.reorder_level,
                   row.suggested_quantity,
                   row.incoming_quantity ?? "—",
                   row.net_suggested_quantity ?? "—",
-                  row.estimated_value == null ? "—" : fmtMoney(row.estimated_value),
+                  row.estimated_value == null
+                    ? "—"
+                    : fmtMoney(row.estimated_value),
                 ],
               }))}
               footerNote={`أصناف مقترحة: ${data.count} — إجمالي الكمية: ${data.total_suggested_quantity}`}
@@ -306,7 +370,11 @@ export function ReorderSuggestionsPage() {
               </div>
               <div className="kpi">
                 <span>القيمة التقديرية</span>
-                <strong>{data.total_estimated_value == null ? "—" : fmtMoney(data.total_estimated_value)}</strong>
+                <strong>
+                  {data.total_estimated_value == null
+                    ? "—"
+                    : fmtMoney(data.total_estimated_value)}
+                </strong>
               </div>
             </div>
             <DataTable
@@ -322,9 +390,24 @@ export function ReorderSuggestionsPage() {
                     </>
                   ),
                 },
-                { key: "branch_name", header: "الفرع", text: true, render: (row) => row.branch_name },
-                { key: "branch_quantity", header: "رصيد الفرع", numeric: true, render: (row) => row.branch_quantity },
-                { key: "reorder_level", header: "حد الطلب", numeric: true, render: (row) => row.reorder_level },
+                {
+                  key: "branch_name",
+                  header: "الفرع",
+                  text: true,
+                  render: (row) => row.branch_name,
+                },
+                {
+                  key: "branch_quantity",
+                  header: "رصيد الفرع",
+                  numeric: true,
+                  render: (row) => row.branch_quantity,
+                },
+                {
+                  key: "reorder_level",
+                  header: "حد الطلب",
+                  numeric: true,
+                  render: (row) => row.reorder_level,
+                },
                 {
                   key: "suggested_quantity",
                   header: "الكمية المقترحة",
@@ -347,7 +430,10 @@ export function ReorderSuggestionsPage() {
                   key: "estimated_value",
                   header: "القيمة التقديرية",
                   numeric: true,
-                  render: (row) => (row.estimated_value == null ? "—" : fmtMoney(row.estimated_value)),
+                  render: (row) =>
+                    row.estimated_value == null
+                      ? "—"
+                      : fmtMoney(row.estimated_value),
                 },
               ]}
               rows={data.rows}
@@ -370,9 +456,20 @@ interface BranchReconciliation {
   needs_review: boolean;
 }
 
+interface AccountReconciliation {
+  account_code: string;
+  account_name: string;
+  inventory_book_value: string;
+  gl_balance: string;
+  difference: string;
+  needs_review: boolean;
+}
+
 interface BookValueReconciliation {
   branches: BranchReconciliation[];
+  accounts: AccountReconciliation[];
   rows_needing_review: number;
+  accounts_needing_review: number;
 }
 
 export function InventoryBookValueReconciliationPage() {
@@ -382,7 +479,10 @@ export function InventoryBookValueReconciliationPage() {
   const companyId = companyIdOf(user);
   const query = `company=${companyId}`;
   const rep = useLoad<BookValueReconciliation>(
-    () => apiGet<BookValueReconciliation>(`/reports/inventory-book-value-reconciliation/?${query}`),
+    () =>
+      apiGet<BookValueReconciliation>(
+        `/reports/inventory-book-value-reconciliation/?${query}`,
+      ),
     [companyId],
   );
   const data = rep.data;
@@ -391,10 +491,15 @@ export function InventoryBookValueReconciliationPage() {
     <div>
       <PageHeader
         title="مطابقة قيمة المخزون بالدفتر"
-        subtitle="قيمة صفوف المخزون مقابل رصيد حساب 1200 لكل فرع — الفرق يعني حركة رُحّلت على الحساب بلا تحديث قيمة الصف أو العكس"
+        subtitle="قيمة صفوف المخزون مقابل أرصدة كل حسابات المخزون (شجرة 1200 والحسابات المخصصة للأصناف) لكل فرع — الفرق يعني حركة رُحّلت على الحساب بلا تحديث قيمة الصف أو العكس"
       />
       <Card title="المطابقة">
-        <ReportToolbar path="/reports/inventory-book-value-reconciliation/" query={query} disabled={!data} onPrint={data ? print.start : undefined} />
+        <ReportToolbar
+          path="/reports/inventory-book-value-reconciliation/"
+          query={query}
+          disabled={!data}
+          onPrint={data ? print.start : undefined}
+        />
         {print.printing && data && (
           <ReportPrintHost paper="a4-landscape" onDone={print.stop}>
             <StatementSheet
@@ -410,7 +515,13 @@ export function InventoryBookValueReconciliationPage() {
               period={"لكل فرع"}
               printDate={fmtDateArLong(todayISO())}
               paper="a4-landscape"
-              columns={[{ label: "الفرع" }, { label: "قيمة المخزون", numeric: true }, { label: "رصيد 1200", numeric: true }, { label: "الفرق", numeric: true }, { label: "الحالة" }]}
+              columns={[
+                { label: "الفرع" },
+                { label: "قيمة المخزون", numeric: true },
+                { label: "رصيد حسابات المخزون", numeric: true },
+                { label: "الفرق", numeric: true },
+                { label: "الحالة" },
+              ]}
               rows={data.branches.map((row) => ({
                 cells: [
                   row.branch_name,
@@ -443,7 +554,12 @@ export function InventoryBookValueReconciliationPage() {
             </div>
             <DataTable
               columns={[
-                { key: "branch_name", header: "الفرع", text: true, render: (row) => row.branch_name },
+                {
+                  key: "branch_name",
+                  header: "الفرع",
+                  text: true,
+                  render: (row) => row.branch_name,
+                },
                 {
                   key: "inventory_book_value",
                   header: "قيمة المخزون",
@@ -452,11 +568,16 @@ export function InventoryBookValueReconciliationPage() {
                 },
                 {
                   key: "gl_1200_balance",
-                  header: "رصيد 1200",
+                  header: "رصيد حسابات المخزون",
                   numeric: true,
                   render: (row) => fmtMoney(row.gl_1200_balance),
                 },
-                { key: "difference", header: "الفرق", numeric: true, render: (row) => fmtMoney(row.difference) },
+                {
+                  key: "difference",
+                  header: "الفرق",
+                  numeric: true,
+                  render: (row) => fmtMoney(row.difference),
+                },
                 {
                   key: "status",
                   header: "الحالة",
@@ -472,6 +593,52 @@ export function InventoryBookValueReconciliationPage() {
               rowKey={(row) => String(row.branch_id ?? row.branch_name)}
               tableClassName="table--mobile-cards"
             />
+            {/* الفرق لكل حساب: يبان موضعه لا حجمه فقط — صنف مرحّل على حساب
+                مخزون مخصص كان يظهر كفرق وهمي على 1200 قبل هذا التقرير. */}
+            <Card title="الفرق لكل حساب مخزون">
+              <DataTable
+                columns={[
+                  {
+                    key: "account",
+                    header: "الحساب",
+                    text: true,
+                    render: (row) =>
+                      `${row.account_code} — ${row.account_name}`,
+                  },
+                  {
+                    key: "inventory_book_value",
+                    header: "قيمة المخزون",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.inventory_book_value),
+                  },
+                  {
+                    key: "gl_balance",
+                    header: "رصيد الحساب",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.gl_balance),
+                  },
+                  {
+                    key: "difference",
+                    header: "الفرق",
+                    numeric: true,
+                    render: (row) => fmtMoney(row.difference),
+                  },
+                  {
+                    key: "status",
+                    header: "الحالة",
+                    render: (row) =>
+                      row.needs_review ? (
+                        <span className="badge badge-off">مراجعة</span>
+                      ) : (
+                        <span className="badge badge-on">مطابق</span>
+                      ),
+                  },
+                ]}
+                rows={data.accounts ?? []}
+                rowKey={(row) => row.account_code}
+                tableClassName="table--mobile-cards"
+              />
+            </Card>
           </>
         )}
       </Card>

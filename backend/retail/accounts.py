@@ -124,6 +124,28 @@ def account_tree_ids(company, root_codes):
     return result
 
 
+def inventory_account_codes(company):
+    """كل أكواد حسابات المخزون: شجرة 1200 (بأي عمق) + الحسابات المربوطة.
+
+    الحساب المخصص للصنف أو الفئة (1250 مثلًا) قد يكون تحت 1200 في الشجرة،
+    وقد يُربط بحساب خارجها. أي تقرير يقارن قيمة المخزون الدفترية بالأستاذ
+    يجب أن يجمع كل هذه الحسابات، لا 1200 وحدها: الفلتر الثابت كان يترك
+    رصيد الحساب المخصص خارج المقارنة فيظهر فرق وهمي.
+    """
+    from accounting.models import ChartOfAccount
+    from .models import Category, Product
+
+    ids = account_tree_ids(company, PRODUCT_ACCOUNT_ROOTS["inventory_account"])
+    codes = set(ChartOfAccount.objects.filter(company=company, pk__in=ids).values_list("code", flat=True))
+    for model in (Category, Product):
+        codes.update(
+            code
+            for code in model.objects.filter(company=company).values_list("inventory_account__code", flat=True)
+            if code
+        )
+    return codes
+
+
 def unlinked_product_accounts(company):
     """حسابات دليل داخلة شجرة المخزون/التكلفة/الإيراد وما ربطتها أي فئة.
 

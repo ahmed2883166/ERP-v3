@@ -48,11 +48,20 @@ def _expected_book_value(stock):
     return value.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def _gl_1200_by_branch(company):
+def _gl_inventory_by_branch(company):
+    """صافي حركة كل حسابات المخزون لكل فرع.
+
+    كان 1200 وحده: صنف مرحّل على حساب مخزون مخصص (1250) يخرج من المقارنة،
+    فإما يُكتب book_value غلط أو يُرفض البناء بفرق وهمي.
+    """
+    from retail.accounts import inventory_account_codes
+
     totals = defaultdict(lambda: Decimal("0"))
     rows = (
         JournalLine.objects.filter(
-            entry__company=company, entry__status=JournalEntry.Status.POSTED, account__code="1200"
+            entry__company=company,
+            entry__status=JournalEntry.Status.POSTED,
+            account__code__in=inventory_account_codes(company),
         )
         .values("branch_id")
         .annotate(debit=Sum("debit"), credit=Sum("credit"))
@@ -63,7 +72,7 @@ def _gl_1200_by_branch(company):
 
 
 class Command(BaseCommand):
-    help = "يعيد بناء قيمة المخزون الدفترية من الطبقات/المتوسط ويطابقها مع 1200."
+    help = "يعيد بناء قيمة المخزون الدفترية من الطبقات/المتوسط ويطابقها مع حسابات المخزون."
 
     def add_arguments(self, parser):
         parser.add_argument("--company-id", type=int, default=None)
@@ -71,7 +80,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--allow-gl-difference",
             action="store_true",
-            help="يسمح بالكتابة رغم فرق 1200 (لا يُستخدم إلا بقرار صريح).",
+            help="يسمح بالكتابة رغم فرق حسابات المخزون (لا يُستخدم إلا بقرار صريح).",
         )
 
     def handle(self, *args, **options):
@@ -93,7 +102,7 @@ class Command(BaseCommand):
                 new_by_branch[stock.branch_id] += expected
                 if expected != current:
                     changed.append((stock, current, expected))
-            gl = _gl_1200_by_branch(company)
+            gl = _gl_inventory_by_branch(company)
             differences = {}
             for branch_id in set(new_by_branch) | set(gl):
                 diff = (new_by_branch[branch_id] - (gl.get(branch_id) or Decimal("0"))).quantize(CENT)

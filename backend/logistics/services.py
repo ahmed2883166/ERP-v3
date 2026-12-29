@@ -59,11 +59,13 @@ from accounting.services import (
     get_or_create_account,
     journal_entry_is_effective,
     linked_account,
+    period_open_for,
     post_journal,
     reverse_journal,
 )
 from audit.services import log_action
 from core.clock import today as clock_today
+from core.dates_ar import fmt_date_ar
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 from core.posting_dates import assert_not_future
 from core.permissions import assert_treasury_in_branch
@@ -537,6 +539,49 @@ def transition_waybill(
     return waybill
 
 
+def _as_date(value, label):
+    """تاريخ كائنًا أو نصًا ISO — غير ذلك خطأ عربي واضح (لا 500)."""
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.date.fromisoformat(value.strip()[:10])
+        except ValueError:
+            pass
+    raise ValueError(f"{label} غير صحيح.")
+
+
+def _reversal_entry_date(entry, requested=None, *, label="العكس"):
+    """تاريخ قيد العكس: يوم العكس الفعلي، لا تاريخ المستند (سياسة L-003).
+
+    تأريخ العكس بتاريخ المستند كان يترك العكس محبوسًا في فترة المستند:
+    بعد إقفال شهره يرفضه ``reverse_journal`` نهائيًا (ولا بارامتر تاريخ في
+    المسار يحرّكه)، وقبل الإقفال يجعل الفترة الأصلية صافية صفرًا كأن
+    الحركة لم تقع بينما تقارير المستندات تعرضها قائمة. الأصل يبقى في
+    فترته والعكس يقع في فترة العكس.
+
+    - تاريخ صريح: يُستخدم كما هو بعد التحقق أنه لا يسبق القيد الأصلي وأنه
+      داخل فترة مفتوحة — لا يُزاح صامتًا.
+    - بلا تاريخ: اليوم (أو تاريخ الأصل إن كان لاحقًا)، وإن كانت فترته
+      مقفلة فأول يوم مفتوح بعده.
+    """
+    if requested not in (None, ""):
+        parsed = _as_date(requested, f"تاريخ {label}")
+        if parsed < entry.entry_date:
+            raise ValueError(
+                f"تاريخ {label} ({fmt_date_ar(parsed)}) يسبق تاريخ القيد الأصلي "
+                f"({fmt_date_ar(entry.entry_date)})."
+            )
+        if not period_open_for(entry.company, parsed):
+            raise ValueError(
+                f"تاريخ {label} ({fmt_date_ar(parsed)}) داخل فترة مقفلة — اختر تاريخًا داخل فترة مفتوحة."
+            )
+        return parsed
+    return first_open_entry_date(entry.company, max(clock_today(), entry.entry_date))
+
+
 @transaction.atomic
 def reverse_waybill_delivery(waybill_id, *, company, actor=None, reason, entry_date=None):
     """عكس تسليم بوليصة سُلّمت بالخطأ (T-04).
@@ -704,8 +749,12 @@ def recognize_waybill_costs_for_invoice(invoice, *, actor=None):
 
 
 @transaction.atomic
-def reverse_waybill_costs_for_invoice(invoice, *, actor=None):
-    """عكس إثبات التكلفة عند عكس فاتورة الشركة، بتاريخ الإثبات الأصلي."""
+def reverse_waybill_costs_for_invoice(invoice, *, actor=None, entry_date=None):
+    """عكس إثبات التكلفة عند عكس فاتورة الشركة — بتاريخ العكس لا بتاريخ الإثبات.
+
+    تأريخه بتاريخ الإثبات الأصلي كان يحبس العكس في شهر الفاتورة المقفل
+    فيرفضه ``reverse_journal`` نهائيًا، ويُصفّر شهر الإثبات من التكلفة.
+    """
     # عكس فاتورة عليها تسوية مطالبة قائمة يترك التسوية بلا فاتورة و١١٠٠
     # سالبًا؛ تُعكس التسوية أولًا ثم الفاتورة.
     live_settlement = OwnerClaimSettlement.objects.filter(
@@ -724,7 +773,11 @@ def reverse_waybill_costs_for_invoice(invoice, *, actor=None):
     for waybill in waybills:
         journal = waybill.cost_recognition_journal
         if journal is not None and journal.status == "POSTED":
-            reverse_journal(journal, created_by=actor, entry_date=journal.entry_date)
+            reverse_journal(
+                journal,
+                created_by=actor,
+                entry_date=_reversal_entry_date(journal, entry_date, label="عكس إثبات التكلفة"),
+            )
         if waybill.cost_recognition_journal_id:
             waybill.cost_recognition_journal = None
             waybill.save(update_fields=["cost_recognition_journal", "updated_at"])
@@ -1901,7 +1954,7 @@ def _assert_not_deducted(label, *, deduction, amount_applied):
 
 
 @transaction.atomic
-def reverse_owner_claim(claim_id, *, company, actor=None):
+def reverse_owner_claim(claim_id, *, company, actor=None, entry_date=None):
     """عكس مطالبة معتمدة — يُلغي اعتمادها ويردّ قيدها إن كان من التأمين.
 
     مطالبة التأمين تُرحّل عند الاعتماد Dr 2320 / Cr 2120 أو 4200 وتصبح
@@ -1962,7 +2015,11 @@ def reverse_owner_claim(claim_id, *, company, actor=None):
             if money(claim.amount_applied) != ZERO:
                 raise ValueError("مطالبة التأمين بلا قيد مرحّل — لا يوجد قيد لعكسه.")
         else:
-            reverse_journal(claim.journal_entry, created_by=actor, entry_date=claim.claim_date)
+            reverse_journal(
+                claim.journal_entry,
+                created_by=actor,
+                entry_date=_reversal_entry_date(claim.journal_entry, entry_date, label="عكس المطالبة"),
+            )
         claim.amount_applied = ZERO
     claim.status = OwnerClaim.Status.REVERSED
     claim.save(update_fields=["amount_applied", "status", "updated_at"])
@@ -2303,7 +2360,7 @@ def _settle_owner_claim_atomic(
 
 
 @transaction.atomic
-def reverse_owner_claim_settlement(settlement_id, *, company, actor=None) -> OwnerClaimSettlement:
+def reverse_owner_claim_settlement(settlement_id, *, company, actor=None, entry_date=None) -> OwnerClaimSettlement:
     """عكس سداد مطالبة للشركة المشحون لها — يفتح المطالبة للسداد من جديد.
 
     التسوية تقفل ٢١٢٠ بمدين مقابل ١١٠٠ أو الخزينة (والفرق على ٤٢٠٠)؛ بلا
@@ -2332,9 +2389,17 @@ def reverse_owner_claim_settlement(settlement_id, *, company, actor=None) -> Own
         # الحركة تحمل قيدها؛ عكسها من مستندها يردّ النقد والقيد معًا.
         reverse_treasury_transaction(settlement.treasury_transaction, created_by=actor, from_document=True)
     elif settlement.journal_entry_id and settlement.journal_entry.status == "POSTED":
-        reverse_journal(settlement.journal_entry, created_by=actor, entry_date=settlement.settlement_date)
+        reverse_journal(
+            settlement.journal_entry,
+            created_by=actor,
+            entry_date=_reversal_entry_date(settlement.journal_entry, entry_date, label="عكس سداد المطالبة"),
+        )
     if settlement.write_off_journal_entry_id and settlement.write_off_journal_entry.status == "POSTED":
-        reverse_journal(settlement.write_off_journal_entry, created_by=actor, entry_date=settlement.settlement_date)
+        reverse_journal(
+            settlement.write_off_journal_entry,
+            created_by=actor,
+            entry_date=_reversal_entry_date(settlement.write_off_journal_entry, entry_date, label="عكس شطب المطالبة"),
+        )
     settlement.status = OwnerClaimSettlement.Status.REVERSED
     settlement.reversed_at = timezone.now()
     settlement.reversed_by = actor
@@ -2414,7 +2479,7 @@ def issue_driver_custody(
 
 
 @transaction.atomic
-def reverse_driver_custody(custody_id, *, company, actor=None):
+def reverse_driver_custody(custody_id, *, company, actor=None, entry_date=None):
     """عكس عهدة سائق صُرفت بالخطأ: ردّ حركة الخزينة وقيدها وإلغاء العهدة.
 
     عهدة سبق خصم جزء منها في تسوية لا تُعكس: الخصم أثر محاسبي مستقل في
@@ -2434,7 +2499,12 @@ def reverse_driver_custody(custody_id, *, company, actor=None):
     if custody.treasury_transaction_id is None or custody.treasury_transaction.journal_entry_id is None:
         raise ValueError("عهدة السائق بلا حركة خزينة مرحّلة — لا يوجد قيد لعكسه.")
     # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
-    reverse_journal(custody.treasury_transaction.journal_entry, created_by=actor, entry_date=custody.custody_date)
+    custody_journal = custody.treasury_transaction.journal_entry
+    reverse_journal(
+        custody_journal,
+        created_by=actor,
+        entry_date=_reversal_entry_date(custody_journal, entry_date, label="عكس عهدة السائق"),
+    )
     custody.status = DriverCustody.Status.REVERSED
     custody.save(update_fields=["status", "updated_at"])
     _log(
@@ -2542,7 +2612,7 @@ def issue_owner_advance(*, company, branch, owner, amount, advance_date, treasur
 
 
 @transaction.atomic
-def reverse_owner_advance(advance_id, *, company, actor=None):
+def reverse_owner_advance(advance_id, *, company, actor=None, entry_date=None):
     """عكس دفعة مقدمة صُرفت بالخطأ: ردّ حركة الخزينة وقيدها وإلغاء الدفعة.
 
     دفعة سبق خصم جزء منها في تسوية لا تُعكس: يُعكس القيد أولًا ثم الدفعة.
@@ -2563,7 +2633,12 @@ def reverse_owner_advance(advance_id, *, company, actor=None):
     if advance.treasury_transaction_id is None or advance.treasury_transaction.journal_entry_id is None:
         raise ValueError("الدفعة المقدمة بلا حركة خزينة مرحّلة — لا يوجد قيد لعكسه.")
     # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
-    reverse_journal(advance.treasury_transaction.journal_entry, created_by=actor, entry_date=advance.advance_date)
+    advance_journal = advance.treasury_transaction.journal_entry
+    reverse_journal(
+        advance_journal,
+        created_by=actor,
+        entry_date=_reversal_entry_date(advance_journal, entry_date, label="عكس الدفعة المقدمة"),
+    )
     advance.status = OwnerAdvance.Status.REVERSED
     advance.save(update_fields=["status", "updated_at"])
     _log(actor, advance.company, "reverse", "owner_advance", advance, str(advance.amount), {"owner": advance.owner_id})
@@ -3136,13 +3211,18 @@ def reverse_owner_settlement(settlement_id, *, company, actor=None):
                 )
     if settlement.treasury_transaction_id and settlement.treasury_transaction.journal_entry_id:
         # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
+        treasury_journal = settlement.treasury_transaction.journal_entry
         reverse_journal(
-            settlement.treasury_transaction.journal_entry,
+            treasury_journal,
             created_by=actor,
-            entry_date=settlement.settlement_date,
+            entry_date=_reversal_entry_date(treasury_journal, label="عكس التسوية"),
         )
     if settlement.journal_entry_id:
-        reverse_journal(settlement.journal_entry, created_by=actor, entry_date=settlement.settlement_date)
+        reverse_journal(
+            settlement.journal_entry,
+            created_by=actor,
+            entry_date=_reversal_entry_date(settlement.journal_entry, label="عكس التسوية"),
+        )
     for deduction in deductions:
         if deduction.claim_id:
             claim = claims[deduction.claim_id]
@@ -3350,7 +3430,7 @@ def _discard_rejected_draft(model, pk):
 
 
 @transaction.atomic
-def reverse_insurance_release(release_id, *, company, actor=None):
+def reverse_insurance_release(release_id, *, company, actor=None, entry_date=None):
     release = (
         InsuranceRelease.objects.select_for_update(of=("self",))
         .select_related("treasury_account", "treasury_transaction")
@@ -3361,7 +3441,12 @@ def reverse_insurance_release(release_id, *, company, actor=None):
     _lock_owner(release.owner_id, release.company)
     if release.treasury_transaction_id and release.treasury_transaction.journal_entry_id:
         # reverse_journal يردّ رصيد الخزينة في المعاملة نفسها.
-        reverse_journal(release.treasury_transaction.journal_entry, created_by=actor, entry_date=release.release_date)
+        release_journal = release.treasury_transaction.journal_entry
+        reverse_journal(
+            release_journal,
+            created_by=actor,
+            entry_date=_reversal_entry_date(release_journal, entry_date, label="عكس صرف التأمين"),
+        )
     release.status = InsuranceRelease.Status.REVERSED
     release.save(update_fields=["status", "updated_at"])
     _log(
@@ -4600,7 +4685,7 @@ def post_trip_expense(
 
 
 @transaction.atomic
-def reverse_trip_expense(expense_id, *, company, actor=None):
+def reverse_trip_expense(expense_id, *, company, actor=None, entry_date=None):
     """عكس مصروف رحلة: قيد عكسي يردّ أثر المصروف (والخزينة إن كان مدفوعًا منها)."""
     expense = (
         TripExpense.objects.select_for_update(of=("self",))
@@ -4611,7 +4696,11 @@ def reverse_trip_expense(expense_id, *, company, actor=None):
         raise ValueError("مصروف الرحلة معكوس بالفعل — لا يمكن عكسه مرة أخرى.")
     if expense.journal_entry_id is None:
         raise ValueError("مصروف الرحلة بلا قيد مرحّل — لا يوجد قيد لعكسه.")
-    reverse_journal(expense.journal_entry, created_by=actor, entry_date=expense.expense_date)
+    reverse_journal(
+        expense.journal_entry,
+        created_by=actor,
+        entry_date=_reversal_entry_date(expense.journal_entry, entry_date, label="عكس مصروف الرحلة"),
+    )
     expense.status = TripExpense.Status.REVERSED
     expense.save(update_fields=["status", "updated_at"])
     _log(actor, company, "reverse", "trip_expense", expense, str(expense.amount), {"trip": expense.trip_id})

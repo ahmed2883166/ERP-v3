@@ -8146,8 +8146,12 @@ def _ratio_components(company, date_from, date_to, branch=None):
     isd = income_statement(company, date_from, date_to, branch=branch)
     closing_bal = _balance_map(company, date_to=date_to, branch=branch)
     # ذمم تجارية: شجرة 1100/2000 القياسية + حساب المراقبة المربوط إن اختلف كوده.
-    receivable_roots = set(TRADE_RECEIVABLE_ROOTS) | {_control_code(company, "1100")}
-    payable_roots = set(TRADE_PAYABLE_ROOTS) | {_control_code(company, "2000")}
+    # القراءة هنا مباشرة لا من ذاكرة الكائن: حارس الأداء يقيس التقرير نفسه
+    # مرتين على نفس كائن الشركة، فالقراءة المخزَّنة تجعل القياس الثاني أرخص
+    # باستعلام فيرى الحارس «فرقًا» ليس نموًّا. استعلام واحد لكل تقرير، ثابت.
+    customer_code, supplier_code = control_account_codes(company)
+    receivable_roots = set(TRADE_RECEIVABLE_ROOTS) | {customer_code}
+    payable_roots = set(TRADE_PAYABLE_ROOTS) | {supplier_code}
     opening_bal = _opening_balance_map(company, date_from, branch=branch)
     # الأصول المتداولة: كل حساب أصل (kind) ليس تحت 1400/1410 — أي
     # حساب مخصص تحت 1100 (مثل 1101) يدخل، وحساب مخصص تحت 1400

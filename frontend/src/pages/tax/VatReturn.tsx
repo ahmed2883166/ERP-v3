@@ -36,6 +36,8 @@ import { fmtDateArLong, fmtPeriodArLong } from "../../datesAr";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { FilingPenaltyPolicyCard } from "./FilingPenaltyPolicy";
+import { VatAmendmentPanel } from "./VatAmendmentPanel";
 
 interface VatPayment {
   id: number;
@@ -411,6 +413,8 @@ export function VatReturnPage() {
       )}
       {isNew && (
         <>
+      <FilingPenaltyPolicyCard canManage={canManage} />
+
       <Card title="إقرار جديد — معاينة الفترة">
         <ReportToolbar
           path="/tax/vat-returns/preview/"
@@ -593,6 +597,15 @@ export function VatReturnPage() {
               طباعة الإقرار
             </Button>
           </div>
+          {selected.status !== "DRAFT" && (
+            <VatAmendmentPanel
+              vatReturnId={selected.id}
+              periodKey={selected.period_key}
+              netPayable={String(selected.net_payable ?? "0")}
+              canManage={canManage}
+              onChanged={() => setRefreshKey((k) => k + 1)}
+            />
+          )}
           <div className="table-wrap">
             <table className="table">
               <thead>

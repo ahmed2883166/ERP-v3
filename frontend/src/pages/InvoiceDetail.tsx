@@ -497,6 +497,16 @@ export default function SalesInvoiceDetailPage() {
               rows={[
                 { label: "البائع", value: doc.salesman_name ?? "—", hideWhenEmpty: true },
                 {
+                  label: "نسبة عمولة المندوب",
+                  value: Number(doc.commission_rate ?? 0) ? `${Number(doc.commission_rate)}%` : "—",
+                  hideWhenEmpty: true,
+                },
+                {
+                  label: "عمولة المندوب المستحقة",
+                  value: Number(doc.commission_amount ?? 0) ? fmtMoney(doc.commission_amount) : "—",
+                  hideWhenEmpty: true,
+                },
+                {
                   label: "العملة",
                   value:
                     doc.currency && Number(doc.exchange_rate ?? 1) !== 1

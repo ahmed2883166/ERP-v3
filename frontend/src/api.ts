@@ -1723,6 +1723,8 @@ export interface Invoice {
   po_reference?: string;
   salesman?: number | null;
   salesman_name?: string | null;
+  commission_rate?: string | number;
+  commission_amount?: string | number;
   /** حقول المستند كما يخزّنها الخادم — تُستخدم عند تحميل المسودة للتعديل. */
   treasury_account?: number | null;
   price_list?: number | null;
@@ -2091,6 +2093,8 @@ export interface SalesInvoice {
   po_reference?: string;
   salesman?: number | null;
   salesman_name?: string | null;
+  commission_rate?: string | number;
+  commission_amount?: string | number;
 }
 
 export interface PurchaseOrderLine {

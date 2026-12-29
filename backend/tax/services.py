@@ -9,6 +9,7 @@
 
 import calendar
 import datetime
+import math
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
@@ -16,13 +17,14 @@ from django.db import models as dj_models
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account
+from accounting.services import get_account, post_journal
 from audit.services import log_action
 from core.country_features import is_feature_available
 from core.dates_ar import fmt_date_ar
 from core.models import Company
 from .models import (
     TaxCode,
+    VatFilingPenaltyPolicy,
     VatReturn,
     VatReturnPayment,
     WithholdingTaxRate,
@@ -1349,6 +1351,71 @@ def _post_manual_adjustment(vat_return: VatReturn, user=None):
     return entry
 
 
+def _assess_late_filing_penalty(vat_return, due_date, *, user=None):
+    """غرامة تأخير تقديم الإقرار (هـ١٢): تُقيَّم مقابل تاريخ الاستحقاق.
+
+    أيام التأخير تُحفظ على الإقرار دائمًا (ولو بلا غرامة) لتظهر في الشاشة
+    والتقرير. الغرامة = مبلغ ثابت + نسبة من الضريبة المستحقة لكل شهر تأخير
+    أو جزء منه، بقيم سياسة الشركة — ولا تُخترع نسبة من الكود.
+
+    بلا سياسة أو بقيم صفر: لا غرامة ولا حاجة لربط حسابات. بوجود غرامة
+    مستحقة وربط ناقص: يُرفض التقديم برسالة تسمّي الحساب الناقص، فلا تُقدَّم
+    فترة على المصلحة بلا تقييد غرامتها.
+    """
+    today = clock_today()
+    days_late = max((today - due_date).days, 0)
+    vat_return.late_days = days_late
+    if days_late <= 0:
+        return 0, Decimal("0")
+    policy = VatFilingPenaltyPolicy.objects.filter(company=vat_return.company).first()
+    if policy is None:
+        return days_late, Decimal("0")
+    base = vat_return.net_payable or Decimal("0")
+    if base < 0:
+        base = Decimal("0")
+    months = Decimal(math.ceil(days_late / 30))
+    penalty = (policy.fixed_amount or Decimal("0")) + (
+        base * (policy.percent_per_month or Decimal("0")) / Decimal("100") * months
+    )
+    penalty = penalty.quantize(CENT, rounding=ROUND_HALF_UP)
+    if penalty <= 0:
+        return days_late, Decimal("0")
+    missing = []
+    if policy.expense_account_id is None:
+        missing.append("مصروف غرامات التأخير")
+    if policy.payable_account_id is None:
+        missing.append("غرامات مستحقة للمصلحة")
+    if missing:
+        raise ValueError(
+            "ربط حسابات غرامة تأخير الإقرار ناقص ("
+            + " · ".join(missing)
+            + ") — اضبطه من سياسة غرامة تأخير الإقرار قبل تقديم إقرار متأخر."
+        )
+    for account, label in (
+        (policy.expense_account, "مصروف غرامات التأخير"),
+        (policy.payable_account, "غرامات مستحقة للمصلحة"),
+    ):
+        if account.company_id != vat_return.company_id:
+            raise ValueError(f"حساب {label} تابع لشركة أخرى — صحّح الربط.")
+        if not account.is_active:
+            raise ValueError(f"حساب {label} غير نشط — صحّح الربط.")
+    entry = post_journal(
+        company=vat_return.company,
+        entry_date=today,
+        description=f"غرامة تأخير تقديم إقرار {vat_return.period_key} ({days_late} يوم)",
+        lines=[
+            {"account": policy.expense_account, "debit": penalty, "credit": Decimal("0")},
+            {"account": policy.payable_account, "debit": Decimal("0"), "credit": penalty},
+        ],
+        source_type="vat_return_penalty",
+        source_id=str(vat_return.pk),
+        created_by=user,
+    )
+    vat_return.late_penalty = penalty
+    vat_return.penalty_entry = entry
+    return days_late, penalty
+
+
 @transaction.atomic
 def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     """تقديم الإقرار: ينشئ سجل تقديم في التقويم الضريبي (فيوقف تنبيه
@@ -1412,6 +1479,11 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
             "notes": "إقرار قيمة مضافة",
         },
     )
+    # غرامة التأخير: تُقيَّم قبل تثبيت التقديم، فإقرار متأخر بلا ربط حسابات
+    # يُرفض كاملًا ولا يُعلن على المصلحة.
+    _assess_late_filing_penalty(
+        vat_return, record.due_date or (vat_return.period_end + datetime.timedelta(days=15)), user=user
+    )
     vat_return.status = VatReturn.Status.SUBMITTED
     vat_return.submitted_by = user
     vat_return.submitted_at = timezone.now()
@@ -1428,6 +1500,9 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
             "submitted_at",
             "filed_record",
             "code_breakdown_snapshot",
+            "late_days",
+            "late_penalty",
+            "penalty_entry",
         ]
     )
     submitted_figures = {

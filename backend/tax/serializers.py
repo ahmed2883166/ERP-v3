@@ -4,6 +4,7 @@ from core.serializers import CompanyScopedRelatedFieldsMixin
 
 from .models import (
     TaxCode,
+    VatFilingPenaltyPolicy,
     VatReturn,
     VatReturnPayment,
     VatReturnRefund,
@@ -186,6 +187,9 @@ class VatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "submitted_by",
             "submitted_at",
             "code_breakdown_snapshot",
+            "late_days",
+            "late_penalty",
+            "penalty_entry",
             "created_at",
         ]
         read_only_fields = [
@@ -208,6 +212,9 @@ class VatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             "submitted_by",
             "submitted_at",
             "code_breakdown_snapshot",
+            "late_days",
+            "late_penalty",
+            "penalty_entry",
             "created_at",
         ]
 
@@ -273,3 +280,24 @@ class WhtSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "created_at",
         ]
         read_only_fields = fields
+
+
+class VatFilingPenaltyPolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """سياسة غرامة تأخير تقديم الإقرار — ربط حسابات وقيم القانون السارية."""
+
+    expense_account_name = serializers.CharField(source="expense_account.name_ar", read_only=True)
+    payable_account_name = serializers.CharField(source="payable_account.name_ar", read_only=True)
+
+    class Meta:
+        model = VatFilingPenaltyPolicy
+        fields = [
+            "id",
+            "company",
+            "fixed_amount",
+            "percent_per_month",
+            "expense_account",
+            "expense_account_name",
+            "payable_account",
+            "payable_account_name",
+        ]
+        read_only_fields = ["company"]

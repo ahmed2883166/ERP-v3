@@ -24,8 +24,17 @@ from core.permissions import (
 from reports.exporting import export_response
 from treasury.models import TreasuryAccount
 
-from .models import TaxCode, VatReturn, VatReturnPayment, WhtSettlement, WhtSettlementPayment, WithholdingTaxRate
+from .models import (
+    TaxCode,
+    VatFilingPenaltyPolicy,
+    VatReturn,
+    VatReturnPayment,
+    WhtSettlement,
+    WhtSettlementPayment,
+    WithholdingTaxRate,
+)
 from .serializers import (
+    VatFilingPenaltyPolicySerializer,
     TaxCodeSerializer,
     VatReturnSerializer,
     WhtSettlementSerializer,
@@ -574,6 +583,61 @@ class WithholdingTaxReportView(APIView):
         payload = withholding_tax_report(company, date_from, date_to, branch=branch)
         exported = export_response(request, payload, "wht-report", company=company, branch=branch)
         return exported if exported is not None else Response(payload)
+
+
+class VatFilingPenaltyPolicyView(APIView):
+    """سياسة غرامة تأخير تقديم الإقرار: قراءة وتحديث لشركة الطلب.
+
+    GET بلا سياسة مضبوطة يرجّع أصفارًا (لا غرامة) — الشاشة تعرض القيم
+    الحالية وتُحدّثها بـPUT. تعديل السياسة حدث تدقيقي (أرقام قانون).
+    """
+
+    permission_map = {"get": READ, "put": MANAGE, "patch": MANAGE}
+
+    def get(self, request):
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        policy = VatFilingPenaltyPolicy.objects.filter(company=company).first()
+        if policy is None:
+            return Response(
+                {
+                    "company": company.pk,
+                    "fixed_amount": "0.00",
+                    "percent_per_month": "0.000",
+                    "expense_account": None,
+                    "expense_account_name": None,
+                    "payable_account": None,
+                    "payable_account_name": None,
+                }
+            )
+        return Response(VatFilingPenaltyPolicySerializer(policy).data)
+
+    def put(self, request):
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        policy = VatFilingPenaltyPolicy.objects.filter(company=company).first()
+        serializer = VatFilingPenaltyPolicySerializer(policy, data=request.data, partial=policy is not None)
+        serializer.is_valid(raise_exception=True)
+        saved = serializer.save(company=company)
+        for field, label in (("expense_account", "مصروف غرامات التأخير"), ("payable_account", "غرامات مستحقة للمصلحة")):
+            account = getattr(saved, field, None)
+            if account is not None and account.company_id != company.pk:
+                raise ValidationError({field: f"حساب {label} تابع لشركة أخرى."})
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="vat_filing_penalty_policy",
+            object_id=saved.pk,
+            label="سياسة غرامة تأخير الإقرار",
+            details={
+                "fixed_amount": str(saved.fixed_amount),
+                "percent_per_month": str(saved.percent_per_month),
+            },
+        )
+        return Response(VatFilingPenaltyPolicySerializer(saved).data)
 
 
 class WhtSettlementViewSet(_CompanyWideSettingsMixin, CompanyScopedMixin, viewsets.ModelViewSet):

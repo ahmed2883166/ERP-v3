@@ -52,7 +52,21 @@ SOURCE_MARKER = Path("backend") / "manage.py"
 CLIENT_MARKER = Path("system") / "client.json"
 
 # ملفات ومجلدات بيانات العميل: لا تُستبدل في التحديث، ولا تُنسخ في اللقطة.
-PRESERVED_NAMES = {".env", ".env.local", "license", "logs", "backups", "media", "staticfiles"}
+PRESERVED_NAMES = {
+    ".env",
+    ".env.local",
+    "license",
+    "logs",
+    "backups",
+    "media",
+    "staticfiles",
+    # مجلد المفاتيح (backend/keys أو keys): مفتاح النسخ ومفتاح الحقول.
+    # كان غائبًا، والتحديث بـ--delete-stale (وهو ما تنفّذه أداة المالك في
+    # Admrail-Upgrade.ps1) يحذف كل ملف ليس في الحزمة الجديدة — فيُمحى
+    # المفتاح، ويُولَّد مفتاح حقول جديد صامت (فلا تُفك أرقام الموظفين
+    # القومية) وتصير النسخ القديمة غير قابلة للاستعادة. أسرار لا كود.
+    "keys",
+}
 PRESERVED_DIRS = {
     ".git",
     ".venv",

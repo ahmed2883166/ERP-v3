@@ -1823,6 +1823,7 @@ def apply_supplier_payment_to_shipment(
             created_by=actor if getattr(actor, "pk", None) else None,
         )
         _link_cheque_shipment(payment, shipment)
+        _close_settled_letters_of_credit(shipment, actor=actor)
         _log(
             actor,
             company,
@@ -1833,6 +1834,39 @@ def apply_supplier_payment_to_shipment(
             {"payment": payment.pk, "amount_fc": str(amount_fc), "amount_base": str(available_base)},
         )
         return applied
+
+
+def _close_settled_letters_of_credit(shipment: Shipment, *, actor=None) -> list:
+    """يقفل اعتمادات الشحنة المفتوحة لما تُقفل ذمة مورّدها (٢٧ ديسمبر).
+
+    الاعتماد كان يُغلق من `settle_letter_of_credit` وحده، فلو سُدّدت ذمة
+    الشحنة من مسار آخر (سداد مورّد مباشر/مقدمة مطبَّقة) يبقى الاعتماد
+    OPEN بلا مستحق — تسهيل مصرفي «مستخدم» لا وجود له، وهامشه محجوز بلا
+    سبب. القفل هنا تابع للذمة لا لمصدر السداد: الذمة صفر ⇒ لا سحب.
+    """
+    if shipment_supplier_carrying(shipment)["remaining_fc"] > 0:
+        return []
+    open_credits = LetterOfCredit.objects.filter(
+        company=shipment.company,
+        shipment=shipment,
+        status__in=(LetterOfCredit.Status.OPEN, LetterOfCredit.Status.AMENDED),
+    )
+    closed = []
+    for lc in open_credits:
+        lc.status = LetterOfCredit.Status.SETTLED
+        lc.settled_at = timezone.now()
+        lc.save(update_fields=["status", "settled_at", "updated_at"])
+        _log(
+            actor,
+            shipment.company,
+            "update",
+            "trade_letter_of_credit",
+            lc,
+            f"إقفال اعتماد {lc.number} — ذمة الشحنة {shipment.display_number} سُدّدت",
+            {"event": "trade_lc_auto_settled", "shipment": shipment.pk},
+        )
+        closed.append(lc)
+    return closed
 
 
 def settle_foreign_supplier(
@@ -1973,6 +2007,7 @@ def settle_foreign_supplier(
                 branch=shipment.branch,
                 label=f"سداد مورد شحنة {shipment.display_number}",
             )
+        _close_settled_letters_of_credit(shipment, actor=actor)
         _log(
             actor,
             company,
@@ -2683,6 +2718,14 @@ def settle_letter_of_credit(
         _require_branch_scope(branch_scope, lc, "الاعتماد المستندي")
         if lc.status not in {LetterOfCredit.Status.OPEN, LetterOfCredit.Status.AMENDED}:
             raise ValueError(f"لا تصفية لاعتماد حالته {lc.get_status_display()} — التصفية للاعتماد المفتوح.")
+        # انتهاء الأجل: الاعتماد لا يُسحب بعده (٢٧ ديسمبر). السداد نفسه لا
+        # يتوقف — يمرّ من مسار سداد المورّد العادي، فلا يُقفل على المحاسب
+        # باب دفع مستحق قائم.
+        if lc.expiry_date is not None and settlement_date > lc.expiry_date:
+            raise ValueError(
+                f"انتهاء أجل الاعتماد ({lc.expiry_date}) — لا تصفية بعده. "
+                "سدّد المورّد من مسار السداد العادي أو مدّد الأجل أولًا."
+            )
         shipment = lc.shipment
         if shipment is None:
             raise ValueError("الاعتماد غير مربوط بشحنة — لا ذمة مورّد تُقفل. اربط الاعتماد بالشحنة أولًا.")

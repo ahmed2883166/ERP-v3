@@ -3,14 +3,21 @@ import { fmtMoney, medicalApi, type MedicalPackage, type PatientPackage } from "
 import { usePermissions } from "../../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { fmtDateDMY } from "../../dates";
 import { PACKAGE_STATUS_AR, StatusPill, useMedicalLookups, today } from "./shared";
 
 /** باقات المرضى: البيع والرصيد المتبقي لكل مريض وعكس البيع. */
 export default function PatientPackagesPage() {
+  // القيد المفتوح: معرّفه وعنوانه — الباقة لها قيد بيع وقيد تسوية، والتمييز
+  // مطلوب وإلا فتح المستخدم قيدًا وهو يظن أنه الآخر.
+  const [journalFor, setJournalFor] = useState<{ id: number; title: string } | null>(null);
+
   const { hasPerm } = usePermissions();
   const canSell = hasPerm("medical:create");
   const canReverse = hasPerm("medical:reverse");
+  // التسوية تُرحّل قيودًا: نفس صلاحية الترحيل الطبي.
+  const canSettleExpired = hasPerm("medical:post");
   const { companyId, patients, branches, treasury } = useMedicalLookups();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -19,6 +26,8 @@ export default function PatientPackagesPage() {
   const [branchId, setBranchId] = useState("");
   const [treasuryId, setTreasuryId] = useState("");
   const [purchaseDate, setPurchaseDate] = useState(today());
+  // نتيجة آخر تسوية جماعية — صفر يعني «مفيش باقة منتهية بمتبقٍّ» وده خبر مقصود.
+  const [settled, setSettled] = useState<number | null>(null);
 
   const packages = useLoad<MedicalPackage[]>(
     () => medicalApi.packages.list(companyId ?? 0, { activeOnly: true }),
@@ -51,6 +60,32 @@ export default function PatientPackagesPage() {
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "تعذّر بيع الباقة");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // الباقة المنتهية بمتبقٍّ كانت تبقى التزامًا على 2145 للأبد: لا استهلاك
+  // بعد الانتهاء، ولا عكس لبيع فيه استهلاك، ولا مسار للتخلص من المتبقي.
+  // الزر يشغّل نفس خدمة أمر الإدارة (سياسة الشركة: اعتراف إيراد على 4315).
+  const settleExpired = async () => {
+    if (!canSettleExpired) return;
+    const ok = window.confirm(
+      "تسوية كل الباقات المنتهية التي بقي لها رصيد؟\n" +
+        "الأثر: يُعترف بالمتبقي إيرادًا على حساب «إيرادات باقات منتهية» (4315) " +
+        "ويُصفَّر الالتزام (2145)، وتصير الباقة «منتهية» فلا تُستهلك ولا تُسوّى مرة ثانية.\n" +
+        "لا يخرج نقد من الخزينة، والشركات على سياسة «بلا قيد» لا يُسوّى لها شيء.",
+    );
+    if (!ok) return;
+    setError(null);
+    setSettled(null);
+    setBusy(true);
+    try {
+      const result = await medicalApi.patientPackages.settleExpired();
+      setSettled(result.settled);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّرت تسوية الباقات المنتهية");
     } finally {
       setBusy(false);
     }
@@ -129,6 +164,23 @@ export default function PatientPackagesPage() {
       {sales.loading && <Loading />}
       {sales.error && <ErrorBox message={sales.error} />}
       <Card title="الباقات المشتراة">
+        {canSettleExpired && (
+          <div className="row-actions no-print" style={{ marginBottom: "0.75rem" }}>
+            <Button variant="outline-secondary" type="button" disabled={busy} onClick={() => void settleExpired()}>
+              {busy ? "جارٍ التسوية…" : "تسوية الباقات المنتهية"}
+            </Button>
+            <span className="muted small">
+              تُسوّى كل باقة انتهت صلاحيتها وبقي لها رصيد، حسب سياسة الشركة.
+            </span>
+          </div>
+        )}
+        {settled !== null && (
+          <p className="muted small">
+            {settled === 0
+              ? "لا توجد باقات منتهية بمتبقٍّ تستحق التسوية الآن."
+              : `سُوّيت ${settled} باقة منتهية — المتبقي أُثبت إيرادًا وصُفِّر الالتزام.`}
+          </p>
+        )}
         <DataTable
           rows={sales.data ?? []}
           rowKey={(row) => row.id}
@@ -177,7 +229,31 @@ export default function PatientPackagesPage() {
               key: "status",
               header: "الحالة",
               width: "8rem",
-              render: (row) => <StatusPill status={row.status} labels={PACKAGE_STATUS_AR} />,
+              render: (row) => (
+                <>
+                  <StatusPill status={row.status} labels={PACKAGE_STATUS_AR} />
+                  {row.journal_entry ? (
+                    <div>
+                      <JournalInlineLink
+                        number={row.journal_number}
+                        onClick={() =>
+                          setJournalFor({ id: Number(row.journal_entry), title: "قيد بيع الباقة" })
+                        }
+                      />
+                    </div>
+                  ) : null}
+                  {row.expiry_journal_entry ? (
+                    <div>
+                      <JournalInlineLink
+                        number={row.expiry_journal_number}
+                        onClick={() =>
+                          setJournalFor({ id: Number(row.expiry_journal_entry), title: "قيد تسوية الباقة" })
+                        }
+                      />
+                    </div>
+                  ) : null}
+                </>
+              ),
             },
             {
               key: "actions",
@@ -192,7 +268,10 @@ export default function PatientPackagesPage() {
             },
           ]}
         />
-      </Card>
+        {journalFor && (
+        <JournalEntryCard entryId={journalFor.id} title={journalFor.title} onClose={() => setJournalFor(null)} />
+      )}
+    </Card>
     </div>
   );
 }

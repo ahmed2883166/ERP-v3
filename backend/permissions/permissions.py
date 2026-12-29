@@ -220,6 +220,12 @@ class ModulePermission(BasePermission):
         actions = getattr(view, "action_map", None) or getattr(view, "actions", None)
         if actions is not None and request.method.lower() not in actions:
             return _NOT_IMPLEMENTED
+        # طريقة استبعدها الـViewSet نفسه (http_method_names) ليست مسألة صلاحية:
+        # الرد الصحيح 405، ونفس الرد لموجود وغير موجود فلا يكشف رقمًا
+        # (بند منخفض — حذف مستند شركة أخرى كان 403 والقراءة 404).
+        allowed_methods = getattr(view, "http_method_names", None)
+        if allowed_methods and request.method.lower() not in allowed_methods:
+            return _NOT_IMPLEMENTED
         perm_map = getattr(view, "permission_map", None)
         if not perm_map:
             return None

@@ -20,6 +20,7 @@ import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Button } from "../components/Button";
 import { PrintDocumentButton } from "../components/PrintDocumentButton";
+import { RowActions } from "../components/RowActions";
 import { DocumentChatter } from "../components/DocumentChatter";
 import { AttachmentsCard } from "../components/Attachments";
 import {
@@ -27,9 +28,17 @@ import {
   DocSection,
   DocTotals,
   DocViewPage,
-  JournalLink,
 } from "../components/DocumentView";
-import { DataTable, DocumentStatusBadge, ErrorBox, PaymentStatusBadge, useLoad } from "../components/ui";
+import { InvoiceTabPanel, InvoiceTabs, type InvoiceTabKey } from "../components/InvoiceTabs";
+import { JournalEntryCard } from "../components/JournalEntryCard";
+import {
+  DataTable,
+  DocumentStatusBadge,
+  ErrorBox,
+  PaymentStatusBadge,
+  StatusBadge,
+  useLoad,
+} from "../components/ui";
 import { fmtDateDMY } from "../dates";
 import { PAYMENT_METHOD_AR, labelOf } from "../labels";
 
@@ -59,11 +68,17 @@ export default function SalesInvoiceDetailPage() {
   const { hasPerm } = usePermissions();
   const companyId = companyIdOf(user);
   const canEdit = hasPerm("retail:edit");
+  // النسخ يحتاج صلاحية الإنشاء نفسها اللي تحتاجها القائمة.
+  const canCreate = hasPerm("retail:create");
+  // تسجيل سداد من الفاتورة يفتح إيصال العميل، وصلاحيته صلاحية الإيصال نفسها.
+  const canReceipt = hasPerm("retail:create") || hasPerm("partners:create");
   const canPost = hasPerm("retail:post");
   const canReverse = hasPerm("retail:reverse");
   const canApprove = hasPerm("retail:approve");
   const canDelete = hasPerm("retail:delete");
   const [busy, setBusy] = useState(false);
+  // تاب المستند: البنود (مفتوح) · بيانات إضافية · القيود المحاسبية.
+  const [tab, setTab] = useState<InvoiceTabKey>("lines");
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -181,24 +196,69 @@ export default function SalesInvoiceDetailPage() {
       .finally(() => setBusy(false));
   };
 
+  // نسخ الفاتورة: نفس مسار القائمة (/copy/) — مسودة جديدة بكل البنود
+  // والبيانات وبرقم جديد وتاريخ اليوم. من شاشة المستند نفتح النسخة مباشرة.
+  const copyDoc = async () => {
+    if (!canCreate) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const clone = await apiPost<SalesInvoice>(`/retail/invoices/${id}/copy/`, {
+        invoice_date: new Date().toISOString().slice(0, 10),
+      });
+      window.alert(`اتنسخت الفاتورة مسودة جديدة برقم ${clone.number ?? clone.id} وتاريخ اليوم.`);
+      navigate(`/retail/invoices/${clone.id}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "تعذّر نسخ الفاتورة");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // هيد المستند: إجراء أساسي واحد ظاهر، والباقي في «…» (قاعدة أحمد:
+  // «زر واحد ظاهر والباقي في ⋯» — شكوى بعثرة الإجراءات).
+  const payAction =
+    status === "POSTED" && remaining > 0.005 && canReceipt ? (
+      <Link
+        className="btn btn-primary btn-sm"
+        to={`/retail/receipts/new?customer=${doc?.customer ?? ""}&invoice=${doc?.id ?? id}&amount=${remaining}`}
+        title="تسجيل شيك أو دفعة على هذه الفاتورة — يُفتح إيصال العميل معبّى بالمتبقي"
+      >
+        تسجيل شيك/دفعة
+      </Link>
+    ) : null;
+  const postAction =
+    (status === "DRAFT" || status === "APPROVED") && canPost ? (
+      <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
+        {busy ? "جارٍ التنفيذ…" : "ترحيل"}
+      </Button>
+    ) : null;
+  const primaryAction = payAction ?? postAction;
   const actions = (
-    <>
+    <RowActions primary={primaryAction}>
       {EDITABLE.has(status) && canEdit && (
-        <Link className="btn btn-primary btn-sm" to={`/retail/invoices/${id}/edit`}>
+        <Link className="btn btn-outline-secondary btn-sm" to={`/retail/invoices/${id}/edit`}>
           تعديل
         </Link>
       )}
-      {(status === "DRAFT" || status === "APPROVED") && canPost && (
-        <Button variant="primary" size="sm" type="button" disabled={busy} onClick={post}>
-          {busy ? "جارٍ التنفيذ…" : "ترحيل"}
+      {canCreate && (
+        <Button
+          variant="outline-secondary"
+          size="sm"
+          type="button"
+          disabled={busy}
+          onClick={() => void copyDoc()}
+          title="نسخ كل البنود والبيانات إلى مسودة جديدة برقم جديد وتاريخ اليوم"
+        >
+          نسخ
         </Button>
       )}
       {status === "PENDING_APPROVAL" && canApprove && (
         <>
-          <Button variant="primary" size="sm" type="button" disabled={busy} onClick={approve}>
+          <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={approve}>
             اعتماد
           </Button>
-          <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={reject}>
+          <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={reject}>
             رفض
           </Button>
         </>
@@ -208,23 +268,34 @@ export default function SalesInvoiceDetailPage() {
           <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={returnToDraft}>
             إرجاع لمسودة
           </Button>
-          <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={cancel}>
+          <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={cancel}>
             إلغاء
           </Button>
         </>
       )}
       {status === "POSTED" && canReverse && (
-        <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={reverse}>
+        <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={reverse}>
           عكس بقيد
         </Button>
       )}
+      {/* بند ١٦: سداد الفاتورة من مكانها — يفتح سند القبض أو الشيك معبّأ
+          مسبقًا بالعميل والفاتورة والمتبقي. الشاشة نفسها وقواعدها، والزر
+          يظهر على فاتورة مرحّلة لها متبقٍّ فقط، وبصلاحية الترحيل. */}
+      {status === "POSTED" && Number(doc?.remaining_amount ?? 0) > 0 && hasPerm("cheques:create") && (
+        <Link
+          className="btn btn-outline-secondary btn-sm"
+          to={`/cheques/new?customer=${doc?.customer ?? ""}&invoice=${id}`}
+        >
+          تسجيل شيك
+        </Link>
+      )}
       {status === "DRAFT" && canDelete && (
-        <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={removeDraft}>
+        <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={removeDraft}>
           حذف المسودة
         </Button>
       )}
       <PrintDocumentButton docType="sales_invoice" id={Number(id)} />
-    </>
+    </RowActions>
   );
 
   /** لماذا لا يظهر «تعديل» — مكتوب لا صامت. */
@@ -248,6 +319,17 @@ export default function SalesInvoiceDetailPage() {
           <span className="doc-hero-actions">
             <DocumentStatusBadge status={doc.status} />
             {doc.status !== "REVERSED" && <PaymentStatusBadge status={doc.payment_status} />}
+            {/* شيك مستلَم لم يُصفَّ: الذمة انتقلت للشيك فالحالة «مدفوعة»، لكن
+                النقد لم يدخل. الوسم يقول ذلك صراحةً برقم الشيك واستحقاقه،
+                ويختفي بمجرد التحصيل أو الارتداد. */}
+            {Number(doc.pending_cheque_amount ?? 0) > 0 && (
+              <StatusBadge tone="amber">
+                مدفوعة بشيك تحت التحصيل —{" "}
+                {(doc.pending_cheques ?? [])
+                  .map((cheque) => `شيك ${cheque.number}${cheque.due_date ? ` (استحقاق ${fmtDateDMY(cheque.due_date)})` : ""}`)
+                  .join(" · ")}
+              </StatusBadge>
+            )}
           </span>
         ) : undefined
       }
@@ -264,35 +346,23 @@ export default function SalesInvoiceDetailPage() {
           {lockedNote && <p className="muted">{lockedNote}</p>}
 
           <DocFields
+            title="بيانات الفاتورة"
             rows={[
               { label: "الرقم", value: doc.number ?? "— (يُمنح عند الترحيل)" },
               { label: "التاريخ", value: fmtDateDMY(doc.invoice_date) },
               { label: "الاستحقاق", value: doc.due_date ? fmtDateDMY(doc.due_date) : "—", hideWhenEmpty: true },
               { label: "العميل", value: doc.customer_name ?? "بيع نقدي" },
               { label: "الفرع", value: doc.branch_name ?? "—" },
-              { label: "البائع", value: doc.salesman_name ?? "—", hideWhenEmpty: true },
               {
                 label: "طريقة الدفع",
                 value: labelOf(PAYMENT_METHOD_AR, doc.payment_method ?? "") || "—",
               },
-              {
-                label: "العملة",
-                value:
-                  doc.currency && Number(doc.exchange_rate ?? 1) !== 1
-                    ? `أجنبية — سعر الصرف ${doc.exchange_rate}`
-                    : "عملة الشركة",
-                hideWhenEmpty: true,
-              },
-              { label: "مرجع أمر الشراء", value: doc.po_reference ?? "—", hideWhenEmpty: true },
-              { label: "ملاحظات", value: doc.notes ?? "—", hideWhenEmpty: true },
-              { label: "شروط", value: doc.terms ?? "—", hideWhenEmpty: true },
-              {
-                label: "قيد الترحيل",
-                value: doc.journal_number ? <JournalLink number={doc.journal_number} /> : "لم تُرحَّل بعد",
-              },
             ]}
           />
 
+          <InvoiceTabs active={tab} onChange={setTab} idPrefix="sales-invoice" />
+
+          <InvoiceTabPanel tab="lines" active={tab === "lines"} idPrefix="sales-invoice">
           <DocSection title="البنود">
             <DataTable
                 tableClassName="table--mobile-cards table--compact"
@@ -418,6 +488,36 @@ export default function SalesInvoiceDetailPage() {
               />
             )}
           </DocSection>
+
+          </InvoiceTabPanel>
+
+          <InvoiceTabPanel tab="extra" active={tab === "extra"} idPrefix="sales-invoice">
+            <DocFields
+              title="بيانات إضافية"
+              rows={[
+                { label: "البائع", value: doc.salesman_name ?? "—", hideWhenEmpty: true },
+                {
+                  label: "العملة",
+                  value:
+                    doc.currency && Number(doc.exchange_rate ?? 1) !== 1
+                      ? `أجنبية — سعر الصرف ${doc.exchange_rate}`
+                      : "عملة الشركة",
+                  hideWhenEmpty: true,
+                },
+                { label: "مرجع أمر الشراء", value: doc.po_reference ?? "—", hideWhenEmpty: true },
+                { label: "ملاحظات", value: doc.notes ?? "—", hideWhenEmpty: true },
+                { label: "شروط", value: doc.terms ?? "—", hideWhenEmpty: true },
+              ]}
+            />
+          </InvoiceTabPanel>
+
+          <InvoiceTabPanel tab="journal" active={tab === "journal"} idPrefix="sales-invoice">
+            <JournalEntryCard
+              sourceType="sales_invoice"
+              sourceId={doc.id}
+              title="القيود المحاسبية"
+            />
+          </InvoiceTabPanel>
 
           <AttachmentsCard model="retail.salesinvoice" objectId={doc.id} title="مرفقات الفاتورة" />
 

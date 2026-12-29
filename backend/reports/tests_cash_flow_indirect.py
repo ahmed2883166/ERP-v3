@@ -129,7 +129,9 @@ class CashFlowIndirectTests(TestCase):
         self._sub_account("2001", "2000", "موردون فرع طنطا")
         self._sub_account("2002", "2001", "موردون فرع المحلة")
         self._entry([("1101", "1000", "0"), ("4000", "0", "1000")])
-        self._entry([("1200", "300", "0"), ("2001", "0", "300")])
+        # الترحيل على حساب أب له أبناء صار مرفوضًا في نواة الترحيل
+        # (منخفض ١، ٢٦/١٢): اللفّ على الجذر يُختبر من حساب فرعي بعمق ٣.
+        self._entry([("1200", "300", "0"), ("2002", "0", "300")])
         self._entry([("1200", "200", "0"), ("2002", "0", "200")])
 
         payload = cash_flow_indirect(self.company, self.today, self.today, branch=self.branch)

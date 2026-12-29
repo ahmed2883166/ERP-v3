@@ -19,7 +19,18 @@ import { docTypeAr } from "../../labels";
 import { DateInput } from "../../components/DateInput";
 
 import { fmtPeriodArLong } from "../../datesAr";
+import { searchParam } from "../../deepLink";
 import { Button } from "../../components/Button";
+import { SummaryStrip } from "../../components/SummaryStrip";
+/** نوع الحركة كما يرسله الخادم: نص عربي صريح («فاتورة مبيعات»، «شيك وارد رقم 12»،
+ *  «إيصال تحصيل»). كان يمرّ على docTypeAr الذي يقرأ أكوادًا إنجليزية (SALES_INVOICE)،
+ *  فيرجع «مستند آخر» لكل سطر — فما كانش يبان دا فاتورة ولا شيك. */
+export function movementTypeAr(docType?: string | null): string {
+  const text = String(docType ?? "").trim();
+  if (!text) return "—";
+  return /^[A-Z][A-Z0-9_]*$/.test(text) ? docTypeAr(text) : text;
+}
+
 function StatementTable({ lines }: { lines: StatementLine[] }) {
   return (
     <div className="table-wrap">
@@ -27,7 +38,7 @@ function StatementTable({ lines }: { lines: StatementLine[] }) {
       <thead>
         <tr>
           <th>التاريخ</th>
-          <th>المستند</th>
+          <th>النوع</th>
           <th>الرقم</th>
           <th>مدين</th>
           <th>دائن</th>
@@ -38,7 +49,7 @@ function StatementTable({ lines }: { lines: StatementLine[] }) {
         {lines.map((line, i) => (
           <tr key={`${line.date}-${line.number}-${i}`}>
             <td className="nowrap">{fmtDateDMY(line.date)}</td>
-            <td>{docTypeAr(line.doc_type)}</td>
+            <td>{movementTypeAr(line.doc_type)}</td>
             <td>{line.number}</td>
             <td className="num">{fmtMoney(line.debit)}</td>
             <td className="num">{fmtMoney(line.credit)}</td>
@@ -86,25 +97,31 @@ interface PartnerStatementData {
   };
 }
 
-export function PartnerStatementPage() {
+export function PartnerStatementPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   // «كل الحركات» افتراضيًا: بلا تاريخ بداية يبدأ الكشف من أول حركة للطرف.
   // الافتراضي القديم (أول الشهر) كان يخفي كل حركة أقدم فيبدو الكشف فاضيًا
   // ورصيده غير صفر. المستخدم يضيّق الفترة بنفسه لو أراد.
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState(today());
+  // الرابط بيوصل من أي شاشة فيها اسم طرف (حركات العملاء والموردين · الشيكات ·
+  // الفواتير): ?partner=<id>&partner_type=customer|supplier&from=&to= — الكشف
+  // يفتح على نفس الطرف والفترة بدل ما المستخدم يعيد الاختيار.
+  const linkedType: "customer" | "supplier" =
+    searchParam("partner_type") === "supplier" || searchParam("type") === "supplier" ? "supplier" : "customer";
+  const linkedPartner = searchParam("partner");
+  const linkedFrom = searchParam("from");
+  const linkedTo = searchParam("to");
+  const [dateFrom, setDateFrom] = useState(linkedFrom);
+  const [dateTo, setDateTo] = useState(linkedTo || today());
   const [showPrint, setShowPrint] = useState(false);
-  const [partnerType, setPartnerType] = useState<"customer" | "supplier">(
-    "customer",
-  );
-  const [partnerId, setPartnerId] = useState("");
+  const [partnerType, setPartnerType] = useState<"customer" | "supplier">(linkedType);
+  const [partnerId, setPartnerId] = useState(linkedPartner);
   const [applied, setApplied] = useState<{
     from: string;
     to: string;
     type: "customer" | "supplier";
     partner: string;
-  }>({ from: "", to: today(), type: "customer", partner: "" });
+  }>({ from: linkedFrom, to: linkedTo || today(), type: linkedType, partner: linkedPartner });
 
   const partners = useLoad<Partner[]>(
     () =>
@@ -127,10 +144,13 @@ export function PartnerStatementPage() {
 
   return (
     <div>
+      {!embedded && (
+
       <PageHeader
         title="كشف حساب عميل/مورد"
         subtitle="دفتر الأستاذ المساعد — رصيد افتتاحي + حركات برصيد متحرك"
       />
+      )}
       <Card title="الشريك والفترة">
         <div className="form-grid-inline">
           <label className="field">
@@ -207,48 +227,33 @@ export function PartnerStatementPage() {
             </p>
           ) : (
             <>
-              <div className="kpi-row">
-                <div className="kpi">
-                  <span>رصيد افتتاحي</span>
-                  <strong>{fmtMoney(report.opening_balance)}</strong>
-                </div>
-                <div className="kpi">
-                  <span>إجمالي مدين</span>
-                  <strong>{fmtMoney(report.totals.debit)}</strong>
-                </div>
-                <div className="kpi">
-                  <span>إجمالي دائن</span>
-                  <strong>{fmtMoney(report.totals.credit)}</strong>
-                </div>
-                <div className="kpi">
-                  <span>رصيد ختامي</span>
-                  <strong>{fmtMoney(report.closing_balance)}</strong>
-                </div>
-                <div className="kpi">
-                  <span>
-                    {report.partner_type === "supplier"
-                      ? "دفعات مقدمة (1190)"
-                      : "دفعات مقدمة متبقية (2140)"}
-                  </span>
-                  <strong>{fmtMoney(report.advance_closing_balance ?? "0")}</strong>
-                </div>
-              </div>
-              {report.summary && (
-                <div className="kpi" style={{ marginBottom: "0.75rem" }}>
-                  <div className="kpi">
-                    <span>{report.summary.due_label}</span>
-                    <strong>{fmtMoney(report.summary.due)}</strong>
-                  </div>
-                  <div className="kpi">
-                    <span>{report.summary.advance_label}</span>
-                    <strong>{fmtMoney(report.summary.advance)}</strong>
-                  </div>
-                  <div className="kpi">
-                    <span>الصافي</span>
-                    <strong>{fmtMoney(report.summary.net)}</strong>
-                  </div>
-                </div>
-              )}
+              {/* شريط ملخّص رقيق في سطر واحد فوق الجدول — الجدول هو البطل. */}
+              <SummaryStrip
+                items={[
+                  { label: "رصيد افتتاحي", value: fmtMoney(report.opening_balance) },
+                  { label: "مدين", value: fmtMoney(report.totals.debit) },
+                  { label: "دائن", value: fmtMoney(report.totals.credit) },
+                  {
+                    label:
+                      report.summary?.due_label ??
+                      (report.partner_type === "supplier" ? "مستحق للمورّد" : "مستحق على العميل"),
+                    value: fmtMoney(report.summary?.due ?? report.closing_balance),
+                  },
+                  {
+                    label: "الصافي",
+                    value: fmtMoney(report.summary?.net ?? report.closing_balance),
+                    strong: true,
+                  },
+                  ...(report.summary && Number(report.summary.advance ?? 0) !== 0
+                    ? [
+                        {
+                          label: report.summary.advance_label,
+                          value: fmtMoney(report.summary.advance),
+                        },
+                      ]
+                    : []),
+                ]}
+              />
               {(report.advance_lines ?? []).length > 0 && (
                 <DataTable
                   columns={[
@@ -257,7 +262,7 @@ export function PartnerStatementPage() {
                       key: "doc_type",
                       header: "حركة الدفعة المقدمة",
                       width: "10rem",
-                      render: (line) => docTypeAr(line.doc_type),
+                      render: (line) => movementTypeAr(line.doc_type),
                     },
                     { key: "number", header: "الرقم", className: "nowrap", width: "9.5rem", render: (line) => line.number },
                     { key: "amount", header: "المبلغ", numeric: true, render: (line) => fmtMoney(line.amount) },
@@ -281,11 +286,14 @@ export function PartnerStatementPage() {
                     { key: "date", header: "التاريخ", date: true, render: (line) => fmtDateDMY(line.date) },
                     {
                       key: "doc_type",
-                      header: "المستند",
+                      header: "النوع",
                       width: "9rem",
-                      render: (line) => docTypeAr(line.doc_type),
+                      render: (line) => movementTypeAr(line.doc_type),
                     },
-                    { key: "number", header: "الرقم", className: "nowrap", width: "9.5rem", render: (line) => line.number },
+                    /* عمود «الرقم» بقى يحمل ربط الإيصال بفواتيره (قرار ٢٨/١٢):
+                       «RCPT-00012 · INV-00002 (40.00) · غير مخصص (60.00)» —
+                       فبيلفّ سطرين بدل ما يتقصّر في 9.5rem. */
+                    { key: "number", header: "الرقم", wrap: true, render: (line) => line.number },
                     { key: "debit", header: "مدين", numeric: true, render: (line) => fmtMoney(line.debit) },
                     { key: "credit", header: "دائن", numeric: true, width: "7rem", render: (line) => fmtMoney(line.credit) },
                     {
@@ -314,10 +322,17 @@ export function PartnerStatementPage() {
             { label: "الفترة", value: fmtPeriodArLong(report.date_from, report.date_to) },
           ]}
           totals={[
+            // نفس ترتيب شريط الملخّص على الشاشة: افتتاحي ← مدين ← دائن ← مستحق ← الصافي.
             { label: "رصيد افتتاحي", value: fmtMoney(report.opening_balance) },
             { label: "إجمالي مدين", value: fmtMoney(report.totals.debit) },
             { label: "إجمالي دائن", value: fmtMoney(report.totals.credit) },
-            { label: "رصيد ختامي", value: fmtMoney(report.closing_balance), strong: true },
+            {
+              label:
+                report.summary?.due_label ??
+                (report.partner_type === "supplier" ? "مستحق للمورّد" : "مستحق على العميل"),
+              value: fmtMoney(report.summary?.due ?? report.closing_balance),
+            },
+            { label: "الصافي", value: fmtMoney(report.summary?.net ?? report.closing_balance), strong: true },
           ]}
           onClose={() => setShowPrint(false)}
         >

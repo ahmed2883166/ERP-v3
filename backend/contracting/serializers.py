@@ -573,6 +573,10 @@ class SubcontractorPaymentSerializer(
     contract_number = serializers.CharField(source="contract.display_number", read_only=True)
     subcontractor_name = serializers.CharField(source="contract.subcontractor.name", read_only=True)
     certified_amount = serializers.DecimalField(max_digits=15, decimal_places=2, read_only=True)
+    # قيد الدفعة هو قيد حركة الخزينة المرتبطة بها (post_treasury_transaction)،
+    # وليس قيدًا بمصدر منفصل — فيُقرأ من الحركة.
+    journal_entry = serializers.SerializerMethodField()
+    journal_number = serializers.SerializerMethodField()
 
     class Meta:
         model = SubcontractorPayment
@@ -592,6 +596,8 @@ class SubcontractorPaymentSerializer(
             "amount",
             "retention_held",
             "certified_amount",
+            "journal_entry",
+            "journal_number",
             "notes",
             "status",
         ]
@@ -602,6 +608,15 @@ class SubcontractorPaymentSerializer(
             "number",
             "status",
         ]
+
+    def get_journal_entry(self, obj):
+        txn = obj.treasury_transaction
+        return txn.journal_entry_id if txn is not None else None
+
+    def get_journal_number(self, obj):
+        txn = obj.treasury_transaction
+        entry = txn.journal_entry if txn is not None else None
+        return entry.number if entry is not None else None
 
     def validate(self, attrs):
         # الشهادة من عقد الدفعة نفسه — شهادة عقد آخر كانت تُسدَّد من
@@ -1038,6 +1053,8 @@ class MaterialIssueSerializer(
     project_name = serializers.CharField(source="project.name", read_only=True)
     product_name = serializers.CharField(source="product.name", read_only=True)
 
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+
     class Meta:
         model = MaterialIssue
         fields = [
@@ -1056,6 +1073,7 @@ class MaterialIssueSerializer(
             "remaining_quantity",
             "issue_date",
             "journal_entry",
+            "journal_number",
             "number",
             "notes",
             "status",
@@ -1159,6 +1177,8 @@ class MaterialLossSerializer(
     project_name = serializers.CharField(source="project.name", read_only=True)
     reason_display = serializers.CharField(source="get_reason_display", read_only=True)
 
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+
     class Meta:
         model = MaterialLoss
         fields = [
@@ -1179,6 +1199,7 @@ class MaterialLossSerializer(
             "notes",
             "status",
             "journal_entry",
+            "journal_number",
             "created_at",
         ]
         read_only_fields = ["company", "number", "unit_cost", "total_cost", "status", "journal_entry", "created_at"]
@@ -1199,6 +1220,8 @@ class MaterialIssueReturnSerializer(
     product_name = serializers.CharField(source="product.name", read_only=True)
     warehouse_name = serializers.CharField(source="warehouse.name", read_only=True)
 
+    journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+
     class Meta:
         model = MaterialIssueReturn
         fields = [
@@ -1217,6 +1240,7 @@ class MaterialIssueReturnSerializer(
             "total_cost",
             "return_date",
             "journal_entry",
+            "journal_number",
             "number",
             "notes",
             "status",
@@ -1458,6 +1482,11 @@ class ContractPenaltySettlementSerializer(
     DisplayNumberMixin, CompanyCurrencyGuardMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
     contract_number = serializers.CharField(source="contract.display_number", read_only=True)
+    # رقم القيد: الشاشة بتعرضه وتفتحه بسطوره (قاعدة ٢٧ ديسمبر).
+    journal_number = serializers.SerializerMethodField()
+
+    def get_journal_number(self, obj):
+        return obj.journal_entry.number if obj.journal_entry_id else None
 
     class Meta:
         model = ContractPenaltySettlement
@@ -1470,9 +1499,10 @@ class ContractPenaltySettlementSerializer(
             "settlement_date",
             "amount",
             "journal_entry",
+            "journal_number",
             "status",
             "notes",
         ]
-        read_only_fields = ["company", "number", "journal_entry", "status"]
+        read_only_fields = ["company", "number", "journal_entry", "journal_number", "status"]
         # بلا مبلغ = تسوية الغرامة المتبقية كلها (الافتراضي في الخدمة).
         extra_kwargs = {"amount": {"required": False}}

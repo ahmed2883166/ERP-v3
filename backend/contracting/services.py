@@ -103,8 +103,13 @@ from .models import (
 from cost_centers.services import assert_expense_cost_center
 
 CENT = Decimal("0.01")
+# الكمية المنفَّذة من بند المقايسة = أعمال معتمَدة فقط (معتمَد/مدفوع).
+# «المقدَّم» ليس تنفيذًا: مستخلص يتجاوز الكمية يُرفض عند الاعتماد ويبقى
+# SUBMITTED — لا توجد حالة REJECTED في ProgressBilling.Status — فعدّه
+# كان يحجز كمية المقايسة إلى الأبد ويمنع اعتماد مستخلص سليم بعد رفض
+# مستخلص متجاوز. حارس التجاوز بين مستخلصين قائم على قفل العقد في
+# approve_billing، فلا يعتمد على عدّ «المقدَّم».
 BILLING_FINAL_STATUSES = (
-    ProgressBilling.Status.SUBMITTED,
     ProgressBilling.Status.APPROVED,
     ProgressBilling.Status.PAID,
 )
@@ -431,6 +436,21 @@ def certificate_paid_total(certificate: SubcontractorCertificate) -> Decimal:
     ).aggregate(cash=Sum("amount"), held=Sum("retention_held"))
     return _money(
         (paid["cash"] or Decimal("0")) + (paid["held"] or Decimal("0")) + (certificate.retention_amount or Decimal("0"))
+    )
+
+
+def certificate_net_payable(certificate: SubcontractorCertificate) -> Decimal:
+    """صافي ما تستحقه الشهادة = أعمال + ضريبة − خصم منبع (المحجوز يُسوّى وحده).
+
+    المحجوز لا يُضاف هنا لأنه محتجَز عند الاعتماد ويظهر في
+    `certificate_paid_total`، فالسقف = الصافي − المسدَّد (نقدي + محجوز) =
+    أعمال + ضريبة − خصم منبع − محجوز − نقدي. القياس على `amount` وحدها
+    كان يسقّف الدفعة بأقل من الذمة بمقدار الضريبة وخصم المنبع.
+    """
+    return _money(
+        (certificate.amount or Decimal("0"))
+        + (certificate.tax_amount or Decimal("0"))
+        - (certificate.withholding_amount or Decimal("0"))
     )
 
 
@@ -884,22 +904,23 @@ def create_subcontractor_payment(
             raise ValueError("لا يمكن الدفع على شهادة غير معتمَدة.")
         if retention_held > 0 and (locked_certificate.retention_amount or Decimal("0")) > 0:
             raise ValueError("محجوز الشهادة احتُجز عند اعتمادها — ادفع الصافي فقط بلا محجوز إضافي.")
-        # سقف الشهادة = ذمة 2000 الدفترية التي أنشأها الاعتماد: الأعمال + الضريبة
-        # − الخصم من المنبع − المحجوز، ناقص ما سبق سداده. كان السقف
-        # `amount − certificate_paid_total` فيتجاهل الضريبة (فيمنع سداد ذمة
-        # قائمة ويترك رصيدًا عالقًا على 2000) والخصم من المنبع (فيسمح بدفع
-        # زائد صامت فوق الذمة). بلا ضريبة ولا خصم (شهادات قديمة) الرقم كما كان.
-        booked_liability = _money(
-            locked_certificate.amount
-            + (locked_certificate.tax_amount or Decimal("0"))
-            - (locked_certificate.withholding_amount or Decimal("0"))
-        )
-        remaining = _money(booked_liability - certificate_paid_total(locked_certificate))
+        remaining = _money(certificate_net_payable(locked_certificate) - certificate_paid_total(locked_certificate))
         if certified > remaining:
             raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المتبقي من الشهادة ({remaining}).")
         counterpart = get_or_create_account(company, "2000")
         retention_debit = get_or_create_account(company, "2000")
     else:
+        # عقد له شهادات معتمدة: الدفع عليه بلا شهادة كان يسقَّف بقيمة العقد
+        # وحدها (بلا ضريبة/خصم/محجوز) فيرفض ذمة صحيحة، أو يسمح بدفع يزيد
+        # على الذمة. السقف الصحيح هو صافي الشهادة، فيُطلب اختيارها.
+        has_certificates = SubcontractorCertificate.objects.filter(
+            contract=locked_contract, status=SubcontractorCertificate.Status.APPROVED
+        ).exists()
+        if has_certificates:
+            raise ValueError(
+                "هذا العقد له شهادات معتمدة — ادفع على الشهادة (اختر الشهادة) لا على العقد، "
+                "فسقف الدفعة هو صافي الشهادة: أعمال + ضريبة − خصم منبع − محجوز."
+            )
         outstanding = subcontractor_outstanding(company, locked_contract)
         if certified > outstanding:
             raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المستحق للعقد ({outstanding}).")

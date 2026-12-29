@@ -217,6 +217,8 @@ test.describe("الشاشات: فتح بلا تمرير أفقي وبلا أرق
     const availability = page.waitForResponse((response) => response.url().includes("/modules/available/"));
     await page.goto("/retail/invoices/new");
     await availability;
+    // التابات: قسم «بيانات اختيارية» بقى داخل تاب «بيانات إضافية» — الدوسة على التاب أولًا.
+    await page.getByRole("tab", { name: "بيانات إضافية" }).click();
     const details = page.getByText(/بيانات اختيارية/);
     await details.click();
     await expect(page.getByText("مرجع أمر شراء العميل (PO)", { exact: true })).toBeVisible();
@@ -302,13 +304,38 @@ test.describe("الشاشات: فتح بلا تمرير أفقي وبلا أرق
     }
 
     await page.setViewportSize({ width: 1280, height: 900 });
+    // شيك مستحق: الإجراءات الأساسية (تعديل · تحصيل/صرف · إلغاء) تظهر في الصف.
+    await page.route("**/api/cheques/cheques/?*", (route) =>
+      route.fulfill({
+        json: [
+          {
+            ...WIDE_ROW,
+            id: 1,
+            status: "PENDING",
+            status_display: "مستحق",
+            kind: "RECEIVED",
+            cheque_number: "200211",
+            partner_name: "سور ماركت الوفاء",
+            due_date: "2027-01-03",
+            amount: "9400.00",
+            remaining_amount: "9400.00",
+          },
+        ],
+      }),
+    );
     await page.goto("/cheques", { waitUntil: "domcontentloaded" });
+    // على الديسكتوب: الإجراءات الأساسية ظاهرة في الصف (٣ أزرار + «…»)،
+    // والباقي — ومنه «مرفقات» — داخل القائمة.
     const desktopActions = page.locator(".table--mobile-cards tbody td.row-actions").first();
     await expect(desktopActions).toBeVisible();
-    await expect(desktopActions.locator("button:visible")).toHaveCount(1);
+    // قرار أحمد (٢٨/١٢): «إلغاء» انتقلت جوّه «…» (cheques-row-cleanup) عشان
+    // الصف ما يبقاش مبعثر — الصف بقى زرارين أساسيين + «…».
+    await expect(desktopActions.locator(".row-actions-primary button:visible")).toHaveCount(2);
     await desktopActions.locator(".row-actions-more").click();
-    const desktopMenu = page.locator(".row-actions-pop--only[role=menu]").last();
+    const desktopMenu = page.locator(".row-actions-pop[role=menu]").last();
     await expect(desktopMenu).toBeVisible();
     await expect(desktopMenu.getByRole("button", { name: "مرفقات" })).toBeVisible();
+    // الحارس يفضل شغال: «إلغاء» موجودة ومتاحة جوّه القائمة، مش اتشالت.
+    await expect(desktopMenu.getByRole("button", { name: "إلغاء" })).toBeVisible();
   });
 });

@@ -110,6 +110,18 @@
       "statement_class": "REVENUE"
     },
     {
+      "code": "4235",
+      "name_ar": "خصم تعجيل سداد التقسيط",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "4240",
+      "name_ar": "إيرادات غرامات تعجيل السداد",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
       "code": "5000",
       "name_ar": "تكلفة البضاعة المباعة",
       "kind": "expense",
@@ -308,8 +320,20 @@
       "statement_class": "CURRENT_ASSET"
     },
     {
+      "code": "1130",
+      "name_ar": "شيكات برسم التحصيل",
+      "kind": "asset",
+      "statement_class": "CURRENT_ASSET"
+    },
+    {
       "code": "4310",
       "name_ar": "إيرادات الخدمات الطبية",
+      "kind": "revenue",
+      "statement_class": "REVENUE"
+    },
+    {
+      "code": "4315",
+      "name_ar": "إيرادات باقات منتهية",
       "kind": "revenue",
       "statement_class": "REVENUE"
     },

@@ -545,6 +545,11 @@ def documents_without_entries(company, treasury_account, start, end):
     for cheque in cheques:
         if cheque.clearance_receipt_id is not None or cheque.journal_entry_id is not None:
             continue
+        # صار للإيداع قيد «شيكات برسم التحصيل» (مدين 1130 / دائن ذمة الطرف)،
+        # فلم يبقَ مستندًا بلا قيد. وهو ليس بندًا بنكيًا أصلًا (لا سطر على
+        # البنك)، فلا يدخل الاستثناءات ولا الإيداعات بالطريق.
+        if cheque.under_collection_entry_id:
+            continue
         # وارد مؤجل له قيد استلام (أوراق قبض) — ليس بلا قيد.
         if cheque.post_dated_receipt_entry_id is not None:
             continue

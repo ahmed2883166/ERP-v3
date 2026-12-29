@@ -2,7 +2,7 @@
 
 قبل الإصلاح: عهدة 10,000 ومصروف موثّق 7,000 ومرتجع 2,500 تترك 500 معلّقة،
 ولا مسار لإقفالها — فتبقى العهدة PARTIALLY_SETTLED وتمنع صرف عهدة جديدة
-للموظف نفسه إلى الأبد. الآن يُحمَّل العجز على الموظف ذمةً مدينة (مدين 1150 /
+للموظف نفسه إلى الأبد. الآن يُحمَّل العجز على الموظف ذمةً مدينة (مدين 1155 /
 دائن حساب العهدة) بسبب مكتوب إلزامًا، فتُقفل العهدة ويبقى المبلغ قابلًا
 للخصم من المرتب أو التحصيل.
 
@@ -38,9 +38,9 @@ class CustodyShortageClosureTests(CustodyTestBase):
         custody = Custody.objects.get(pk=data["id"])
         self.assertEqual(custody.status, Custody.Status.CLOSED)
         self.assertEqual(custody.remaining_balance, Decimal("0"))
-        # حساب العهدة صُفّر، والعجز صار ذمة على الموظف (مدين 1150).
+        # حساب العهدة صُفّر، والعجز صار ذمة على الموظف (مدين 1155).
         self.assertEqual(gl_balance(self.company, "1160"), Decimal("0"))
-        self.assertEqual(gl_balance(self.company, "1150"), Decimal("500"))
+        self.assertEqual(gl_balance(self.company, "1155"), Decimal("500"))
         # الخزينة: 100,000 − 10,000 صرف + 2,500 مرتجع.
         self.assertEqual(gl_balance(self.company, "1000"), Decimal("92500"))
         journal = CustodySettlement.objects.get(pk=resp.data["id"]).expense_journal
@@ -86,7 +86,7 @@ class CustodyShortageClosureTests(CustodyTestBase):
         self.assertEqual(custody.status, Custody.Status.CLOSED)
         self.assertEqual(custody.remaining_balance, Decimal("0"))
         self.assertEqual(gl_balance(self.company, "1160"), Decimal("0"))
-        self.assertEqual(gl_balance(self.company, "1150"), Decimal("500"))
+        self.assertEqual(gl_balance(self.company, "1155"), Decimal("500"))
 
         # الطريق مفتوح لعهدة جديدة للموظف نفسه.
         second = self._issue(amount="1000", date="2027-02-01")
@@ -99,17 +99,17 @@ class CustodyShortageClosureTests(CustodyTestBase):
         self.assertEqual(resp.status_code, 201, resp.content)
         custody = Custody.objects.get(pk=data["id"])
         self.assertEqual(custody.status, Custody.Status.CLOSED)
-        self.assertEqual(gl_balance(self.company, "1150"), Decimal("3000"))
+        self.assertEqual(gl_balance(self.company, "1155"), Decimal("3000"))
         self.assertEqual(gl_balance(self.company, "1160"), Decimal("0"))
 
     def test_reverse_shortage_settlement_restores(self):
-        """عكس تسوية العجز يرجع العهدة كما كانت ويُصفّر 1150."""
+        """عكس تسوية العجز يرجع العهدة كما كانت ويُصفّر 1155."""
         data = self._issue(amount="10000")
         first = self._settle(data["id"], [self._line("6000", "7000")], returned="2500")
         self.assertEqual(first.status_code, 201, first.content)
         second = self._settle_shortage(data["id"], "500", reason="فرق نقدي")
         self.assertEqual(second.status_code, 201, second.content)
-        self.assertEqual(gl_balance(self.company, "1150"), Decimal("500"))
+        self.assertEqual(gl_balance(self.company, "1155"), Decimal("500"))
 
         resp = self.client.post(
             f"/api/custody/settlements/{second.data['id']}/reverse/",
@@ -120,7 +120,7 @@ class CustodyShortageClosureTests(CustodyTestBase):
         custody = Custody.objects.get(pk=data["id"])
         self.assertEqual(custody.status, Custody.Status.PARTIALLY_SETTLED)
         self.assertEqual(custody.remaining_balance, Decimal("500"))
-        self.assertEqual(gl_balance(self.company, "1150"), Decimal("0"))
+        self.assertEqual(gl_balance(self.company, "1155"), Decimal("0"))
         # عاد الرصيد المدين المتبقي على حساب العهدة (500 لم يُسوَّ بعد).
         self.assertEqual(gl_balance(self.company, "1160"), Decimal("500"))
 

@@ -22,6 +22,7 @@ import { PrintDocumentButton } from "../../components/PrintDocumentButton";
 import { fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 
 const RECEIPT_STATUS_OPTIONS = [
   { value: "DRAFT", label: "مسودة" },
@@ -64,7 +65,11 @@ export interface GoodsReceipt {
   receipt_date: string;
   received_by_name?: string;
   status: string;
+  /** قيد إذن الاستلام — يفتح كارت القيد بسطوره. */
+  journal_entry?: number | null;
   journal_number?: string | null;
+  /** قيمة الإذن محسوبة على الخادم (Σ الكمية المستلمة × تكلفة الوحدة). */
+  value?: string | number | null;
   lines: GoodsReceiptLine[];
 }
 
@@ -143,6 +148,8 @@ export default function GoodsReceiptsPage() {
   // صف التفاصيل: الحقول الثانوية (الفرع/المستلِم/البنود/القيد) تفتح تحت الصف
   // بدل أعمدة تدفع الجدول للعرض الزائد عن الشاشة.
   const [detailId, setDetailId] = useState<number | null>(null);
+  // كارت القيد المفتوح من سطر تفاصيل الإذن.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const filteredReceipts = (receipts.data ?? []).filter((r) => {
     if (receiptStatus && String(r.status ?? "").toUpperCase() !== receiptStatus) return false;
     const needle = receiptSearch.trim();
@@ -492,21 +499,33 @@ export default function GoodsReceiptsPage() {
                 key: "c4",
                 header: "القيمة",
                 numeric: true,
-                render: (r) => (
-                  <>
-  {fmtMoney(
-    (r.lines ?? []).reduce(
-      (sum, l) => sum + Number(l.received_quantity) * Number(l.unit_cost),
-      0,
-    ),
-  )}
-                  </>
-                ),
+                // القيمة من الخادم (`value`) — نفس الرقم اللى القيد اتحسب
+                // عليه. الجمع فى المتصفح fallback للسجلات القديمة بس.
+                render: (r) =>
+                  fmtMoney(
+                    r.value ??
+                      (r.lines ?? []).reduce(
+                        (sum, l) => sum + Number(l.received_quantity) * Number(l.unit_cost),
+                        0,
+                      ),
+                  ),
               },
               {
                 key: "c5",
                 header: "الحالة",
-                render: (r) => <ProcStatusBadge status={r.status} />,
+                render: (r) => (
+                  <>
+                    <ProcStatusBadge status={r.status} />
+                    {r.journal_entry ? (
+                      <div>
+                        <JournalInlineLink
+                          number={r.journal_number}
+                          onClick={() => setJournalFor(Number(r.journal_entry))}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                ),
               },
               {
                 key: "actions",
@@ -541,8 +560,7 @@ export default function GoodsReceiptsPage() {
               detailId === r.id ? (
                 <>
   <p className="muted small">
-    الفرع: {r.branch_name ?? "—"} · المستلِم: {r.received_by_name || "—"} · القيد:{" "}
-    {r.journal_number ?? "—"}
+    الفرع: {r.branch_name ?? "—"} · المستلِم: {r.received_by_name || "—"}
   </p>
   <p className="muted small">البنود: {linesSummary(r)}</p>
                 </>
@@ -552,6 +570,9 @@ export default function GoodsReceiptsPage() {
         )}
       </Card>
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد إذن الاستلام" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

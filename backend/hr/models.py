@@ -270,6 +270,10 @@ class Employee(CompanyScopedModel):
     is_doctor = models.BooleanField("طبيب", default=False)
     medical_specialty = models.CharField("التخصص الطبي", max_length=120, blank=True)
     consultation_fee = models.DecimalField("قيمة الكشف الافتراضية", max_digits=18, decimal_places=2, default=0)
+    # حصة الطبيب في إيراد الكشف (بند: تقرير إيراد الطبيب). نسبة على إجمالي
+    # الكشف المحتسب له في الفترة، وصفر = بلا حصة. لا تُصرف من المرتبات
+    # تلقائيًا: التقرير يبيّنها، وقرار صرفها يمر بدورة المرتبات.
+    doctor_share_pct = models.DecimalField("نسبة حصة الطبيب من الكشف %", max_digits=7, decimal_places=4, default=0)
     manager = models.ForeignKey(
         "self",
         null=True,
@@ -649,6 +653,16 @@ class PayrollComponent(CompanyScopedModel):
     # أجر نهاية الخدمة إلا بعلامة صريحة. «أي بند يدوي له قيمة مسندة =
     # مستمر» تخمين؛ العلامة تجعل الاستمرار قرارًا واعيًا على البند.
     is_recurring = models.BooleanField("بدل مستمر (يدخل أجر نهاية الخدمة)", default=False)
+    # العلاوة «غير المضمومة» معزولة عن وعاء نهاية الخدمة (قرار أحمد ٢٨/١٢/٢٠٢٦):
+    # بند يُنشأ من قرار زيادة بنمط «بند مستقل» لا يدخل الوعاء ولو كانت طريقته
+    # ثابتة أو نسبة — لأن قاعدة `component_in_eos_base` تدخل الثابت والنسبي
+    # افتراضيًا، فتزوّد المخصص بلا سند. الافتراضي «لا» فلا يتغيّر أي بند قائم.
+    excludes_from_eos_base = models.BooleanField("مستثنى من وعاء نهاية الخدمة", default=False)
+    is_variable = models.BooleanField(
+        "بند متغيّر",
+        default=False,
+        help_text="المتغيّر يدخل «بنود متغيرة» في تقرير الأجر التأميني؛ الثابت يدخل «بدلات ثابتة».",
+    )
     # طريقة الصرف: مع المرتب (يُسند ويظهر في الدورة) أو كشف منفصل يُصرف من
     # الخزينة/البنك ولا يدخل المرتب ولا تأميناته وضرائبه (قرار أحمد ٢٤/١٢).
     payout_mode = models.CharField(
@@ -658,6 +672,27 @@ class PayrollComponent(CompanyScopedModel):
         default="payroll",
     )
     is_active = models.BooleanField("نشط", default=True)
+
+    class AccountType(models.TextChoices):
+        """تصنيف البند الذي يحدد الحساب في الترحيل (قرار أحمد ٢٨/١٢/٢٠٢٦).
+
+        كل نوع بحساب مصروف وحساب مستحق باسمه في «ربط الحسابات»؛ والبنود
+        العادية تبقى على 6200/2200 كما هي. التصنيف حقل صريح لا استنتاج من
+        الاسم أو من وجود دورة مكافأة — الاسم يتغيّر والاستنتاج يغلط.
+        """
+
+        REGULAR = "regular", "عادي"
+        BONUS = "bonus", "مكافأة"
+        SALARY_INCREASE = "salary_increase", "علاوة"
+        HOLIDAY_ALLOWANCE = "holiday_allowance", "بدل عطلات"
+
+    account_type = models.CharField(
+        "تصنيف البند (للترحيل)",
+        max_length=20,
+        choices=AccountType.choices,
+        default=AccountType.REGULAR,
+        help_text="عادي يقفل على 6200/2200، والمكافأة/العلاوة/بدل العطلات على حسابهما المربوط.",
+    )
     expense_account = models.ForeignKey(
         "accounting.ChartOfAccount",
         null=True,
@@ -882,7 +917,10 @@ class ComponentApplication(CompanyScopedModel):
     status = models.CharField(
         "الحالة",
         max_length=10,
-        choices=(("applied", "مُطبَّق"), ("paid", "مصروف")),
+        # الكشف المنفصل: مُطبَّق ← معتمد ← مصروف. «معتمد» هى اللحظة اللي
+        # يُثبت فيها الاستحقاق في الدفاتر (مدين مصروف البند / دائن التزامه)،
+        # فالصرف بعدها يقفل الالتزام ولا يمسّ المصروف مرة تانية.
+        choices=(("applied", "مُطبَّق"), ("approved", "معتمد"), ("paid", "مصروف")),
         default="applied",
     )
     payment_transaction = models.ForeignKey(
@@ -899,6 +937,24 @@ class ComponentApplication(CompanyScopedModel):
         on_delete=models.PROTECT,
         related_name="reversed_component_applications",
     )
+    # قيد الاستحقاق الذي يُرحَّل عند الاعتماد — يُعكس وحده لو أُلغي الاعتماد،
+    # ويبقى قائمًا لو عُكس الصرف (الكشف يرجع «معتمد» والالتزام ما زال مستحقًا).
+    accrual_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="component_application_accrual",
+        verbose_name="قيد استحقاق الكشف",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="component_applications_approved",
+    )
+    approved_at = models.DateTimeField("تاريخ الاعتماد", null=True, blank=True)
     paid_at = models.DateTimeField("تاريخ الصرف", null=True, blank=True)
     applied_count = models.PositiveIntegerField("عدد من طُبّق عليه", default=0)
     total_amount = models.DecimalField("إجمالي قيمة البند", max_digits=18, decimal_places=4, default=0)
@@ -1878,6 +1934,47 @@ class PayrollPosting(models.Model):
         ]
 
 
+class PayrollCyclePayment(models.Model):
+    """دفعة صرف على دورة مرتبات — دفعات متعددة على نفس الدورة.
+
+    قرار أحمد ٢٨/١٢/٢٠٢٦: الصرف الجزئي فعلي، ولكل دفعة تاريخها. الدفعة
+    الواحدة حركة خزينة واحدة على التزام المرتبات (2200)، والعكس يبقى
+    أثرًا محفوظًا لا حذفًا. الدورة تبقى «مرحّلة» حتى تغطي الدفعات صافيها
+    فتصير «تم الصرف».
+    """
+
+    cycle = models.ForeignKey(PayrollCycle, on_delete=models.PROTECT, related_name="payments")
+    treasury_account = models.ForeignKey(
+        "treasury.TreasuryAccount", on_delete=models.PROTECT, related_name="payroll_cycle_payments"
+    )
+    amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=4)
+    payment_date = models.DateField("تاريخ الصرف")
+    treasury_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction", on_delete=models.PROTECT, related_name="payroll_cycle_payment"
+    )
+    journal_entry = models.OneToOneField(
+        "accounting.JournalEntry", on_delete=models.PROTECT, related_name="payroll_cycle_payment"
+    )
+    reversal_transaction = models.OneToOneField(
+        "treasury.TreasuryTransaction",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="payroll_cycle_payment_reversal",
+    )
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("payment_date", "id")
+        constraints = [models.CheckConstraint(condition=Q(amount__gt=0), name="ck_hr_payroll_cycle_payment_amount")]
+
+    def clean(self):
+        super().clean()
+        if self.amount <= 0:
+            raise ValidationError({"amount": "مبلغ الدفعة يجب أن يكون أكبر من صفر."})
+
+
 class PayrollLiabilitySettlement(CompanyScopedModel):
     """تسوية التزام مرتبات: سداد جزء من مستحقات المرتبات من الخزينة."""
 
@@ -2631,10 +2728,26 @@ class SalaryIncreaseDecision(CompanyScopedModel):
         APPROVED = "approved", "معتمد"
         APPLIED = "applied", "مُطبَّق"
         CANCELLED = "cancelled", "ملغي"
+        REVERSED = "reversed", "معكوس"
+
+    class LimitType(models.TextChoices):
+        """نوع الحد الأدنى/الأقصى للزيادة: مبلغ أو نسبة من أساسي كل موظف."""
+
+        FIXED = "fixed", "مبلغ"
+        PERCENT = "percent", "نسبة من الأساسي"
 
     title = models.CharField("عنوان القرار", max_length=200)
     increase_type = models.CharField("نوع الزيادة", max_length=10, choices=IncreaseType.choices)
     value = models.DecimalField("القيمة (نسبة % أو مبلغ)", max_digits=18, decimal_places=4)
+    # حدود الزيادة (قرار أحمد ٢٨/١٢): اختيارية، وتُطبَّق لكل موظف على حدة —
+    # النسبة تُحسب من أساسيه هو. فاضية = بلا أي قيد (السلوك القديم).
+    min_value = models.DecimalField("الحد الأدنى", max_digits=18, decimal_places=4, null=True, blank=True)
+    min_type = models.CharField("نوع الحد الأدنى", max_length=10, choices=LimitType.choices, default=LimitType.FIXED)
+    max_value = models.DecimalField("الحد الأقصى", max_digits=18, decimal_places=4, null=True, blank=True)
+    max_type = models.CharField("نوع الحد الأقصى", max_length=10, choices=LimitType.choices, default=LimitType.FIXED)
+    # قيمة لكل موظف لوحده (قرار أحمد ٢٨/١٢/٢٠٢٦): {"<employee_id>": {"type": "...", "value": "..."}}.
+    # فاضي = كل الموظفين على نوع الزيادة وقيمتها أعلاه (قرارات قديمة تعمل كما هي).
+    employee_values = models.JSONField("قيم الزيادة لكل موظف", default=dict, blank=True)
     scope = models.CharField("النطاق", max_length=12, choices=Scope.choices, default=Scope.ALL)
     apply_mode = models.CharField(
         "طريقة التطبيق",
@@ -2727,6 +2840,20 @@ class SalaryIncreaseDecision(CompanyScopedModel):
         super().clean()
         if self.value <= 0:
             raise ValidationError({"value": "قيمة الزيادة يجب أن تكون أكبر من صفر."})
+        # الحدود اختيارية: فاضية = بلا قيد. والتحقق لما تُملأ فقط.
+        if self.min_value is not None and self.min_value < 0:
+            raise ValidationError({"min_value": "الحد الأدنى لا يكون سالبًا."})
+        if self.max_value is not None and self.max_value <= 0:
+            raise ValidationError({"max_value": "الحد الأقصى يجب أن يكون أكبر من صفر."})
+        # المقارنة ممكنة فقط لو الحدان من نفس النوع (مبلغ/مبلغ أو نسبة/نسبة)؛
+        # المختلط يُقارن لكل موظف على أساسيه وقت المعاينة/التطبيق.
+        if (
+            self.min_value is not None
+            and self.max_value is not None
+            and self.min_type == self.max_type
+            and self.min_value > self.max_value
+        ):
+            raise ValidationError({"max_value": "الحد الأقصى أقل من الحد الأدنى — راجع القيمتين."})
         if not (1 <= self.effective_month <= 12):
             raise ValidationError({"effective_month": "شهر السريان يجب أن يكون بين 1 و12."})
         if self.scope == self.Scope.DEPARTMENT and not self.department_id:
@@ -2906,6 +3033,124 @@ class EndOfServiceSettlement(CompanyScopedModel):
             raise ValidationError({"termination_date": "تاريخ انتهاء الخدمة يسبق تاريخ التعيين."})
 
 
+class PublicHoliday(CompanyScopedModel):
+    """عطلة رسمية: تاريخ · اسم · مدفوعة/لا (قرار أحمد ٢٨/١٢/٢٠٢٦).
+
+    الجدول مرجع بدل الاعتماد على سجل الحضور: العطلة تُعلن قبل الشهر،
+    والحضور يسجّل ما حدث فعلًا. «مدفوعة» تعني أن من حضرها يستحق بدل
+    العطلات؛ غير المدفوعة لا تدخل الحساب.
+    """
+
+    date = models.DateField("التاريخ")
+    name_ar = models.CharField("اسم العطلة", max_length=160)
+    is_paid = models.BooleanField("مدفوعة", default=True, help_text="المدفوعة فقط تدخل بدل العطلات لمن حضرها.")
+    notes = models.CharField("ملاحظات", max_length=300, blank=True, default="")
+    is_active = models.BooleanField("نشطة", default=True)
+
+    class Meta:
+        ordering = ("-date", "pk")
+        constraints = [
+            models.UniqueConstraint(fields=("company", "date", "name_ar"), name="uq_hr_public_holiday"),
+        ]
+        indexes = [models.Index(fields=("company", "date"), name="hr_public_holiday_date_idx")]
+
+    def __str__(self):
+        return f"{self.date} — {self.name_ar}"
+
+
+class HolidayAllowanceRun(CompanyScopedModel):
+    """دورة بدل عطلات: مسودة ← معتمدة ← مُدرجة في دورة مرتب.
+
+    بدل العطلات = أجر اليوم × ٢ × عدد أيام العطلات **المدفوعة** التي حضرها
+    الموظف فعلًا (سجل حضور بحالة «حضور» على تاريخ عطلة). أجر اليوم من
+    الأساسي الساري في نهاية الفترة ÷ مقسم مجموعة القواعد (٣٠ افتراضيًا).
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "مسودة"
+        APPROVED = "approved", "معتمدة — بانتظار دورة مرتبات"
+        INCLUDED = "included", "أُدرجت في المرتبات"
+        CANCELLED = "cancelled", "ملغاة"
+
+    title = models.CharField("عنوان الدورة", max_length=200)
+    component = models.ForeignKey(PayrollComponent, on_delete=models.PROTECT, related_name="holiday_allowance_runs")
+    period_start = models.DateField("بداية الفترة")
+    period_end = models.DateField("نهاية الفترة")
+    status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
+    payroll_cycle = models.ForeignKey(
+        PayrollCycle, null=True, blank=True, on_delete=models.PROTECT, related_name="holiday_allowance_runs"
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="holiday_allowance_runs_created",
+        verbose_name="المنشئ",
+    )
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="holiday_allowance_runs_approved",
+    )
+    approved_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at",)
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(period_end__gte=models.F("period_start")),
+                name="ck_hr_holiday_run_period",
+            )
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.period_end and self.period_start and self.period_end < self.period_start:
+            raise ValidationError({"period_end": "نهاية الفترة تسبق بدايتها."})
+        if self.component_id:
+            if self.component.company_id != self.company_id:
+                raise ValidationError({"component": "عنصر المرتب يجب أن يتبع نفس الشركة."})
+            if self.component.kind != PayrollComponent.Kind.EARNING:
+                raise ValidationError({"component": "عنصر بدل العطلات يجب أن يكون عنصر استحقاق."})
+
+    def __str__(self):
+        return f"{self.title} ({self.period_start} → {self.period_end})"
+
+
+class HolidayAllowanceLine(models.Model):
+    """سطر بدل عطلات لموظف: أيام العطلات التي حضرها · أجر اليوم · المستحق."""
+
+    run = models.ForeignKey(HolidayAllowanceRun, on_delete=models.PROTECT, related_name="lines")
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="holiday_allowance_lines")
+    holiday_days = models.PositiveIntegerField("أيام العطلات التي حضرها", default=0)
+    # اللقطات: الكشف يطبع ما ضُرب فعلًا، فلا تغيّره زيادة راتب لاحقة.
+    basic_salary_snapshot = models.DecimalField(
+        "الأساسي وقت الدورة", max_digits=18, decimal_places=4, null=True, blank=True
+    )
+    daily_rate = models.DecimalField("أجر اليوم وقت الدورة", max_digits=18, decimal_places=4, null=True, blank=True)
+    amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=4)
+    included_cycle = models.ForeignKey(
+        PayrollCycle, null=True, blank=True, on_delete=models.PROTECT, related_name="holiday_allowance_lines"
+    )
+    included_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("employee__code",)
+        constraints = [
+            models.UniqueConstraint(fields=("run", "employee"), name="uq_hr_holiday_allowance_line"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="ck_hr_holiday_allowance_line_amount"),
+        ]
+
+    def clean(self):
+        super().clean()
+        if self.amount <= 0:
+            raise ValidationError({"amount": "مستحق بدل العطلات يجب أن يكون أكبر من صفر."})
+
+
 class BonusRun(CompanyScopedModel):
     """دورة مكافآت مربوطة بالمرتبات: مسودة ← معتمدة ← مُدرجة في دورة مرتب.
 
@@ -2922,6 +3167,8 @@ class BonusRun(CompanyScopedModel):
     class Calculation(models.TextChoices):
         FIXED = "fixed", "مبلغ ثابت لكل موظف"
         PERCENT_BASIC = "percent_basic", "نسبة من الراتب الأساسي"
+        # عدد أيام × أجر اليوم (الأساسي الساري ÷ مقسم مجموعة القواعد، ٣٠ افتراضيًا).
+        DAYS = "days", "عدد أيام × أجر اليوم"
 
     class Status(models.TextChoices):
         DRAFT = "draft", "مسودة"
@@ -2940,6 +3187,24 @@ class BonusRun(CompanyScopedModel):
         "طريقة الاحتساب", max_length=14, choices=Calculation.choices, default=Calculation.FIXED
     )
     value = models.DecimalField("القيمة (مبلغ أو نسبة %)", max_digits=18, decimal_places=4, default=0)
+    # طريقة «عدد أيام»: أيام المكافأة على مستوى الدورة، والمبلغ = الأيام × أجر اليوم.
+    days = models.PositiveIntegerField("عدد الأيام (طريقة عدد أيام)", default=0)
+    # حدود المكافأة (قرار أحمد ٢٨/١٢): اختيارية، النسبة تُحسب من أساسي كل
+    # موظف على حدة. فاضية = بلا قيد.
+    min_value = models.DecimalField("الحد الأدنى", max_digits=18, decimal_places=4, null=True, blank=True)
+    min_type = models.CharField(
+        "نوع الحد الأدنى",
+        max_length=10,
+        choices=(("fixed", "مبلغ"), ("percent", "نسبة من الأساسي")),
+        default="fixed",
+    )
+    max_value = models.DecimalField("الحد الأقصى", max_digits=18, decimal_places=4, null=True, blank=True)
+    max_type = models.CharField(
+        "نوع الحد الأقصى",
+        max_length=10,
+        choices=(("fixed", "مبلغ"), ("percent", "نسبة من الأساسي")),
+        default="fixed",
+    )
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.DRAFT)
     payroll_cycle = models.ForeignKey(
         PayrollCycle, null=True, blank=True, on_delete=models.PROTECT, related_name="bonus_runs"
@@ -3005,6 +3270,10 @@ class BonusLine(models.Model):
     run = models.ForeignKey(BonusRun, on_delete=models.PROTECT, related_name="lines")
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="bonus_lines")
     amount = models.DecimalField("المبلغ", max_digits=18, decimal_places=4)
+    # لقطة عدد الأيام وأجر اليوم لطريقة «عدد أيام»: الكشف يطبع ما ضُرب فعلًا،
+    # فتغيير الأساسي بعد الاعتماد لا يغيّر ورقة وُقّعت.
+    days = models.PositiveIntegerField("عدد الأيام وقت الدورة", null=True, blank=True)
+    daily_rate = models.DecimalField("أجر اليوم وقت الدورة", max_digits=18, decimal_places=4, null=True, blank=True)
     # الأساسي وقت توليد السطر: كشف «نسبة من الأساسي» يطبع الأساسي الذي
     # ضُربت به النسبة، فلا يتغيّر الرقم المطبوع بعد زيادة راتب الموظف.
     basic_salary_snapshot = models.DecimalField(

@@ -7,16 +7,20 @@ import functools
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Count, Q
+from accounting.models import JournalEntry
+from django.db.models import CharField, Count, OuterRef, Prefetch, Q, Subquery
+from django.db.models.functions import Cast
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from core.confirmations import coerce_confirm_flag
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.permissions import BranchScopedMixin, CompanyScopedMixin, branch_from_request, write_branch_from_request
+from core.permissions import company_from_request
 from hr.models import Employee
 
 from .models import (
@@ -63,6 +67,7 @@ from .serializers import (
     VisitInvoiceSerializer,
     VisitPaymentSerializer,
     VisitSerializer,
+    MedicalSettingsSerializer,
 )
 from .services import (
     allocate_patient_advance,
@@ -89,6 +94,7 @@ from .services import (
     reverse_patient_advance,
     reverse_patient_advance_allocation,
     reverse_patient_package,
+    settle_expired_patient_package,
     reverse_visit_invoice,
     reverse_visit_payment,
     settle_insurance_claim,
@@ -98,6 +104,7 @@ from .services import (
     sell_patient_package,
     submit_insurance_claim,
     update_draft_invoice,
+    medical_settings,
 )
 
 READ = ("medical", "view")
@@ -387,7 +394,20 @@ class VisitViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet)
 
 class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     branch_field = "visit__branch"
-    queryset = Prescription.objects.select_related("visit").prefetch_related("lines")
+    # قيد الصرف بمصدره (prescription_dispense) — Subquery واحد للقائمة.
+    _DISPENSE_ENTRY = JournalEntry.objects.filter(
+        source_type="prescription_dispense",
+        source_id=Cast(OuterRef("pk"), output_field=CharField()),
+    ).order_by("-id")
+
+    queryset = (
+        Prescription.objects.select_related("visit")
+        .prefetch_related("lines")
+        .annotate(
+            dispense_journal_id=Subquery(_DISPENSE_ENTRY.values("id")[:1]),
+            dispense_journal_number=Subquery(_DISPENSE_ENTRY.values("number")[:1]),
+        )
+    )
     serializer_class = PrescriptionSerializer
     filter_backends = [SearchFilter]
     search_fields = ["visit__patient__name", "visit__number"]
@@ -398,7 +418,8 @@ class PrescriptionViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         "dispense_precheck": ("medical", "view"),
         "flagged_count": ("medical", "view"),
     }
-    company_field = "visit__company"
+    # الحقل المباشر لا الزيارة (نفس سبب LabOrderViewSet).
+    company_field = "company"
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -523,7 +544,10 @@ class LabOrderViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewS
         "record_result": ("medical", "edit"),
         "cancel": ("medical", "edit"),
     }
-    company_field = "visit__company"
+    # الحقل المباشر لا الزيارة: المستند يحمل شركته، والفلترة بالزيارة كانت
+    # عزلًا بالتبعية — صف تنفصل فيه الشركتان (تصحيح يدوي/استرجاع نسخة)
+    # يختفي من شركته ويظهر لشركة الزيارة.
+    company_field = "company"
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -816,6 +840,10 @@ class VisitPaymentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         "partial_update": ("medical", "edit"),
         "destroy": ("medical", "delete"),
         "reverse": ("medical", "reverse"),
+        # تسوية باقة منتهية تُرحّل قيدًا (اعتراف إيراد أو رد نقدي).
+        "settle_expired": ("medical", "post"),
+        # التسوية الجماعية: نفس صلاحية الترحيل — تُرحّل قيودًا لكل باقة منتهية.
+        "settle_expired_packages": ("medical", "post"),
     }
     http_method_names = ["get", "post", "delete", "head", "options"]
 
@@ -952,7 +980,20 @@ class MedicalPackageViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """الباقات المشتراة: البيع والرصيد المتبقي للمريض وعكس البيع."""
 
-    queryset = PatientPackage.objects.select_related("patient", "package", "branch").prefetch_related("consumptions")
+    # قيد انتهاء/تسوية الباقة بمصدره — Subquery واحد للقائمة كلها.
+    _EXPIRY_ENTRY = JournalEntry.objects.filter(
+        source_type="patient_package_expiry",
+        source_id=Cast(OuterRef("pk"), output_field=CharField()),
+    ).order_by("-id")
+
+    queryset = (
+        PatientPackage.objects.select_related("patient", "package", "branch", "journal_entry")
+        .prefetch_related("consumptions__journal_entry")
+        .annotate(
+            expiry_journal_id=Subquery(_EXPIRY_ENTRY.values("id")[:1]),
+            expiry_journal_number=Subquery(_EXPIRY_ENTRY.values("number")[:1]),
+        )
+    )
     serializer_class = PatientPackageSerializer
     filter_backends = [SearchFilter]
     search_fields = ["number", "patient__name", "patient__phone", "package__name"]
@@ -964,6 +1005,8 @@ class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
         "reverse": ("medical", "reverse"),
         # تسوية باقة منتهية تُرحّل قيدًا (اعتراف إيراد أو رد نقدي).
         "settle_expired": ("medical", "post"),
+        # التسوية الجماعية: نفس صلاحية الترحيل — تُرحّل قيدًا لكل باقة منتهية.
+        "settle_expired_packages": ("medical", "post"),
     }
 
     def get_queryset(self):
@@ -996,6 +1039,46 @@ class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
         return Response(PatientPackageSerializer(sale).data, status=status.HTTP_201_CREATED)
 
     @_service_error
+    @action(detail=False, methods=["post"], url_path="settle-expired-packages")
+    def settle_expired_packages(self, request):
+        """تسوية كل الباقات المنتهية بمتبقٍّ في الشركة حسب سياستها.
+
+        نفس خدمة أمر الإدارة (`settle_expired_packages_by_policy`): تُعيد
+        عدد ما سُوّي فقط، وإعادة التشغيل آمنة (الباقة تصير EXPIRED فلا
+        تُلتقط ثانية). تسجيل من نفّذها يأتي من المستخدم الحالي.
+        """
+        from .services import settle_expired_packages_by_policy
+
+        settled = settle_expired_packages_by_policy(
+            self.get_company(), as_of=request.data.get("as_of") or None, actor=request.user
+        )
+        return Response({"settled": len(settled), "ids": [sale.pk for sale in settled]})
+
+    @_service_error
+    @action(detail=True, methods=["post"], url_path="settle-expired")
+    def settle_expired(self, request, pk=None):
+        """تسوية باقة انتهت صلاحيتها: اعتراف بالمتبقي إيرادًا أو رده نقدًا."""
+        treasury_account = None
+        treasury_id = request.data.get("treasury_account")
+        if treasury_id:
+            from treasury.models import TreasuryAccount
+
+            treasury_account = TreasuryAccount.objects.filter(company=self.get_company(), pk=treasury_id).first()
+            if treasury_account is None:
+                return Response({"detail": "حساب الخزينة غير موجود."}, status=status.HTTP_400_BAD_REQUEST)
+        sale = settle_expired_patient_package(
+            self.get_object().pk,
+            company=self.get_company(),
+            mode=request.data.get("mode") or "",
+            actor=request.user,
+            treasury_account=treasury_account,
+            settlement_date=request.data.get("settlement_date") or None,
+            notes=request.data.get("notes") or "",
+            confirm_negative_treasury=_flag(request.data.get("confirm_negative_treasury")),
+        )
+        return Response(self.get_serializer(sale).data)
+
+    @_service_error
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
         sale = reverse_patient_package(
@@ -1011,8 +1094,21 @@ class PatientPackageViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mode
 class PatientAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """سلف المرضى — نفس نمط سلف العملاء في retail: إنشاء وتخصيص ورد وعكس."""
 
+    # قيد فرق العملة المحقق بمصدره (patient_advance_allocation_fx) — Subquery
+    # واحد للتخصيصات كلها، فمافيش استعلام لكل سطر.
+    _FX_ENTRY = JournalEntry.objects.filter(
+        source_type="patient_advance_allocation_fx",
+        source_id=Cast(OuterRef("pk"), output_field=CharField()),
+    ).order_by("-id")
+
     queryset = PatientAdvance.objects.select_related("patient", "branch", "treasury_account").prefetch_related(
-        "allocations"
+        Prefetch(
+            "allocations",
+            queryset=PatientAdvanceAllocation.objects.annotate(
+                fx_journal_id=Subquery(_FX_ENTRY.values("id")[:1]),
+                fx_journal_number=Subquery(_FX_ENTRY.values("number")[:1]),
+            ).select_related("journal_entry"),
+        )
     )
     serializer_class = PatientAdvanceSerializer
     filter_backends = [SearchFilter]
@@ -1186,3 +1282,27 @@ class DoctorViewSet(
             .annotate(visits_count=Count("medical_visits", distinct=True))
             .order_by("full_name_ar")
         )
+
+
+class MedicalSettingsView(APIView):
+    """إعدادات الموديول الطبي: قراءة وتعديل سياسة انتهاء الباقة."""
+
+    permission_map = {"get": READ, "patch": ("medical", "edit"), "put": ("medical", "edit")}
+
+    def get(self, request):
+        company = company_from_request(request)
+        return Response(MedicalSettingsSerializer(medical_settings(company)).data)
+
+    def _save(self, request, partial):
+        company = company_from_request(request)
+        row = medical_settings(company)
+        serializer = MedicalSettingsSerializer(row, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    def patch(self, request):
+        return self._save(request, partial=True)
+
+    def put(self, request):
+        return self._save(request, partial=False)

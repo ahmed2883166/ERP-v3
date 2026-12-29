@@ -55,11 +55,15 @@ def document_notes_queryset(*, company, resource_type, object_id):
     )
 
 
-def history_payload(resource_type, entries):
+def history_payload(resource_type, entries, fallback_journal_number=None):
     """أحداث المستند بصيغة العرض: اسم الحقل عربي، والقيم أسماء لا أرقام.
 
     حلّ الأسماء يتم دفعة واحدة لكل الحقول في `build_changes`، فالمستند
     بمئة حدث لا يكلّف إلا استعلامات بعدد حقول العلاقة لا بعدد الأحداث.
+
+    fallback_journal_number: رقم قيد العكس لهذا المستند. الأحداث المسجّلة
+    قبل ٢٨/١٢ لا تحمل رقم القيد في تفاصيلها، فيُكمَّل هنا بقيد واحد
+    (استعلام واحد لكل مستند، لا لكل حدث) حتى يظهر رقم العكس في سطره.
     """
     changes_by_entry = build_changes(resource_type, entries)
     payload = []
@@ -67,6 +71,13 @@ def history_payload(resource_type, entries):
         user_name = "—"
         if entry.user is not None:
             user_name = (entry.user.get_full_name() or "").strip() or entry.user.username
+        details = dict(entry.details or {})
+        if (
+            fallback_journal_number
+            and entry.action == "reverse"
+            and not str(details.get("journal_number") or "").strip()
+        ):
+            details["journal_number"] = fallback_journal_number
         payload.append(
             {
                 "id": entry.pk,
@@ -79,6 +90,10 @@ def history_payload(resource_type, entries):
                 "label": entry.label,
                 "status": status_labels(resource_type, entry),
                 "changes": changes,
+                # التفاصيل الخام (سبب العكس، رقم قيد العكس، الإجمالي، …):
+                # الواجهة تبني منها عمود «التفاصيل» في سطر واحد. تُقرأ بصلاحية
+                # قراءة المستند نفسها التي تحمي السجل كله.
+                "details": details,
             }
         )
     return payload
@@ -136,7 +151,28 @@ class DocumentHistoryMixin:
                 object_id=document.pk,
             )
         )
-        return Response(history_payload(resource_type, entries))
+        return Response(history_payload(resource_type, entries, self.reversal_entry_number(document, entries)))
+
+    def reversal_entry_number(self, document, entries):
+        """رقم قيد العكس للمستند — للعرض في سطر العكس.
+
+        يُقرأ من القيد نفسه (قيد واحد `reversal_of` قيدَ المستند) مرة واحدة
+        وبس عند الحاجة: مستند بلا حدث عكس لا يكلّف استعلامًا. والأحداث
+        الحديثة تحمل الرقم في تفاصيلها أصلًا، فيُستغنى عنه.
+        """
+        needs_fallback = any(
+            entry.action == "reverse" and not str((entry.details or {}).get("journal_number") or "").strip()
+            for entry in entries
+        )
+        if not needs_fallback:
+            return None
+        journal_entry = getattr(document, "journal_entry", None)
+        if journal_entry is None:
+            return None
+        from accounting.models import JournalEntry
+
+        reversal = JournalEntry.objects.filter(reversal_of=journal_entry).order_by("-id").only("number").first()
+        return reversal.number if reversal is not None else None
 
     def note_permission(self):
         """صلاحية كتابة الملاحظة: تعديل المستند، وإلا قراءته.

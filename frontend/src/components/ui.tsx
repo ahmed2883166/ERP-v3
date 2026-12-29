@@ -193,6 +193,38 @@ export interface DataTableProps<T> {
   searchText?: (row: T) => string;
   /** اسم الجدول لقارئ الشاشة في خانة البحث. */
   searchLabel?: string;
+  /** عروض الأعمدة كلها من CSS (نِسَب على `<col class="col-…">`).
+   *
+   * للجداول ذات `table-layout: fixed`: بلا هذا الخيار يكتب DataTable
+   * `style="width:…"` على `<col>` من التلميحات، وهو يكسب على النسب في CSS. */
+  widthsFromCss?: boolean;
+}
+
+/** أقل من ١١٠٠px: الجداول تتخلى عن عروض الأعمدة المضمّنة (`<col style>`).
+ *
+ * تلميحات العرض في `WIDTH_HINTS` مقاسة لسطح المكتب؛ تحت ١١٠٠ كان مجموعها
+ * يطلب أكثر من الحاوية (قائمة فواتير البيع ٨ أعمدة: ٦٧٧px على حاوية ٦٦٦px)
+ * فيفيض الجدول ١٠px خارج الكارت. بلا `style` على `<col>` يتوزّع العرض على
+ * الأعمدة بحسب محتواها (`table-layout: auto`) ويدخل بلا قص ولا تمرير أفقي.
+ * فوق ١١٠٠ الشكل كما هو بالحرف.
+ */
+const NARROW_TABLE_QUERY = "(max-width: 1100px)";
+
+function useNarrowTable(): boolean {
+  const [narrow, setNarrow] = useState(
+    () => typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(NARROW_TABLE_QUERY).matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia(NARROW_TABLE_QUERY);
+    const onChange = () => setNarrow(query.matches);
+    onChange();
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+  return narrow;
 }
 
 function isNumeric<T>(column: DataTableColumn<T>): boolean {
@@ -351,6 +383,7 @@ export function DataTable<T>({
   searchPlaceholder,
   searchText,
   searchLabel,
+  widthsFromCss,
 }: DataTableProps<T>) {
   const [query, setQuery] = useState("");
   // نص الصف للبحث: إما دالة من الشاشة، وإما ما تعرضه الخلايا فعلًا — فلا
@@ -367,6 +400,8 @@ export function DataTable<T>({
   const sticky =
     stickyActions ?? columns[columns.length - 1]?.key === "actions";
   const flexKey = flexibleKey(columns);
+  // تحت ١١٠٠px: بلا عروض مضمّنة على <col> — التوزيع بحسب المحتوى.
+  const narrowTable = useNarrowTable();
   const tableClass = [
     "table",
     dense ? "table--dense" : undefined,
@@ -392,8 +427,12 @@ export function DataTable<T>({
         {caption ? <caption>{caption}</caption> : null}
         <colgroup>
           {columns.map((column) => {
-            const width =
-              column.key === flexKey ? undefined : defaultWidth(column);
+            // عرض صريح من الصفحة (نسبة مئوية في الجداول ذات table-layout: fixed)
+            // يكسب على تلميحات العرض وعلى استثناء العمود المرن.
+            const width = widthsFromCss
+              ? undefined
+              : column.width ??
+                (narrowTable || column.key === flexKey ? undefined : defaultWidth(column));
             const style: CSSProperties | undefined = width
               ? { width }
               : undefined;
@@ -510,14 +549,17 @@ export function Loading({ label = "جارٍ التحميل…" }: { label?: stri
 /* للمعتمد/المرحّل/المسدد/المتوفر، أحمر للمرفوض/غير المسدد/النافد،   */
 /* وأزرق (indigo) للمرحّل.                                            */
 /* ------------------------------------------------------------------ */
-export type BadgeTone = "grey" | "blue" | "green" | "amber" | "red";
+export type BadgeTone = "grey" | "blue" | "green" | "amber" | "red" | "void";
 
-const BADGE_TONE_STYLE: Record<BadgeTone, { background: string; color: string }> = {
+const BADGE_TONE_STYLE: Record<BadgeTone, { background: string; color: string; border?: string }> = {
   grey: { background: "var(--surface-muted)", color: "var(--muted)" },
   blue: { background: "var(--accent-soft)", color: "var(--accent-strong)" },
   green: { background: "var(--success-soft)", color: "var(--success)" },
   amber: { background: "var(--warning-soft)", color: "var(--warning)" },
   red: { background: "var(--danger-soft)", color: "var(--danger)" },
+  // «معكوسة»: أحمر فاتح بحدود متقطّعة — متميّز عن «مسودة» (رمادي) وعن
+  // «مرفوضة» (أحمر مصمت)، فسطر معكوس ما يتقريش مسودة.
+  void: { background: "var(--danger-soft)", color: "var(--danger)", border: "1px dashed var(--danger)" },
 };
 
 export function StatusBadge({
@@ -543,7 +585,7 @@ export const DOCUMENT_STATUS_BADGE: Record<string, { label: string; tone: BadgeT
   APPROVED: { label: "معتمدة", tone: "green" },
   REJECTED: { label: "مرفوضة", tone: "red" },
   POSTED: { label: "مرحّلة", tone: "blue" },
-  REVERSED: { label: "معكوسة", tone: "grey" },
+  REVERSED: { label: "معكوسة", tone: "void" },
   CANCELLED: { label: "ملغاة", tone: "red" },
   OPEN: { label: "مفتوحة", tone: "blue" },
   CLOSED: { label: "مغلقة", tone: "grey" },
@@ -711,7 +753,8 @@ export function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = [], cache
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, nonce]);
-  return { data, loading, error, setData, retry };
+  // `reload` اسم بديل لـ`retry`: صفحات ٢٨/١٢ بتنادي reload بعد أي إجراء.
+  return { data, loading, error, setData, retry, reload: retry };
 }
 
 // ---------- Generic list + create form (used by stub modules) ----------

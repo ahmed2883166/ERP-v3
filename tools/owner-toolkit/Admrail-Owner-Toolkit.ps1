@@ -54,6 +54,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Client.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-License.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-LicenseMode.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-OwnerGate.ps1")
 
 # تنظيف السجلات القديمة من أي سر مكتوب (مرة عند التشغيل).
 try { Remove-SecretsFromLogs -Directory (Split-Path -Parent $script:ToolkitLogPath) } catch { }
@@ -2545,6 +2546,13 @@ try {
     if ($SelfTest) { Invoke-Headless -Mode "SelfTest"; exit (Get-HeadlessExitCode -Failed $script:HeadlessFailed) }
 } finally {
     Exit-ToolkitSingleInstance -Lock $instanceLock
+}
+
+# قفل كلمة السر: قبل أي نافذة أو تبويب. كلمة سر الأداة تخص المالك وحده،
+# ولا تمس برنامج العميل ولا الواجهة ولا أداة العميل.
+if (-not (Invoke-OwnerGate -Ui Gui)) {
+    Write-ToolkitLog "لم تُدخل كلمة سر أداة المالك — أُغلقت الأداة." "WARN"
+    exit 3
 }
 
 try {

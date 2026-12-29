@@ -119,6 +119,7 @@ $ToolkitRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $ToolkitRoot "lib\Admrail-Client.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-License.ps1")
 . (Join-Path $ToolkitRoot "lib\Admrail-LicenseMode.ps1")
+. (Join-Path $ToolkitRoot "lib\Admrail-OwnerGate.ps1")
 
 $script:PgAdminPassword = $null
 $script:PgAppRole = ""
@@ -180,6 +181,7 @@ function Show-Status {
     Write-Line ("الخلفية: " + $(if ($status.BackendRunning) { "تعمل" } else { "متوقفة" }))
     Write-Line ("الواجهة: " + $(if ($status.FrontendRunning) { "تعمل" } else { "متوقفة" }))
     Write-Line (Get-LicenseModeSummary)
+    Write-Line (Get-OwnerGateSummary)
     Write-Line ("الرابط: " + $status.Url)
 }
 
@@ -620,6 +622,13 @@ function Update-InstallMenu {
 }
 
 $running = $true
+
+# قفل كلمة السر: قبل أي قائمة. لو اتلغى أو غلط ٥ مرات، مفيش أي اختيار متاح.
+if (-not (Invoke-OwnerGate -Ui Console)) {
+    Write-ToolkitLog "لم تُدخل كلمة سر أداة المالك — أُغلقت نسخة الطرفية." "WARN"
+    exit 3
+}
+
 while ($running) {
     Write-Line ""
     Write-Line "1) حالة البرنامج" "White"
@@ -643,6 +652,7 @@ while ($running) {
     Write-Line "19) املا البرنامج ببيانات تجريبية (للعرض)"
     Write-Line "20) الترخيص ووضعه (ترخيص / بدون ترخيص / مفتاح المرخّص / إصدار ترخيص)" "White"
     Write-Line "21) تحديث البرنامج لإصدار جديد أو الرجوع لإصدار سابق" "White"
+    Write-Line "22) كلمة سر أداة المالك (تغييرها / رمز استرجاع جديد)" "White"
     Write-Line "0) خروج" "White"
     $choice = Read-Host "اختر رقمًا"
     try {
@@ -668,6 +678,7 @@ while ($running) {
             "19" { New-DemoDataMenu }
             "20" { New-LicenseMenu }
             "21" { Update-InstallMenu }
+            "22" { [void](Invoke-OwnerGateChangePassword -Ui Console) }
             "0" { $running = $false }
             default { Write-Line "اختيار غير معروف." "Yellow" }
         }

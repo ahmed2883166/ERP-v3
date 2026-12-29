@@ -28,6 +28,7 @@ from hr.exceptions import SheetTaxChangedConfirmationRequired
 from hr.services import (
     apply_component_application,
     cancel_component_application_payment,
+    approve_component_application,
     pay_component_application,
     refresh_component_application_tax,
 )
@@ -161,6 +162,13 @@ class SheetCumulativeTaxTests(TestCase):
         )
 
     def _pay(self, application, payment_date=None, confirm=False):
+        # البوابة: كشف مستحقات غير معتمد مايتصرفش. الاعتماد يُثبت الاستحقاق
+        # (مصروف البند / التزامه) ثم يُصرف — والاختبارات هنا للضريبة التراكمية.
+        # الاعتماد مرة واحدة فقط: بعد صرف مرفوض (ضريبة اتغيرت) الكشف «معتمد»
+        # بالفعل، وإعادة الاعتماد مرفوضة من الخدمة نفسها.
+        application.refresh_from_db()
+        if application.status == "applied":
+            approve_component_application(application.pk, actor=self.hr)
         return pay_component_application(
             application.pk,
             treasury_account=self.cash,
@@ -216,14 +224,20 @@ class SheetCumulativeTaxTests(TestCase):
         self.assertIn("اتغيرت من 600.00 لـ750.00", message)
         self.assertIn("الصافي بقى 4250.00 بدل 4400.00", message)
         second.refresh_from_db()
-        # بلا تأكيد لا يتغير شيء في المستند ولا في الخزينة.
+        # بلا تأكيد لا يتغير شيء في المستند ولا في الخزينة، والكشف يبقى
+        # «معتمد»: البوابة عدّت، والصرف وحده هو اللي اتوقف.
         self.assertEqual(Decimal(second.tax_amount), Decimal("600"))
-        self.assertEqual(second.status, "applied")
+        self.assertEqual(second.status, "approved")
+        self.assertIsNone(second.payment_transaction_id)
 
         paid = self._pay(second, confirm=True)
 
         self.assertEqual(Decimal(paid.tax_amount), Decimal("750"))
         self.assertEqual(Decimal(paid.net_amount), Decimal("4250"))
+        # الصرف الفعلي هو اللي ينقل الحالة إلى «مصروف».
+        second.refresh_from_db()
+        self.assertEqual(second.status, "paid")
+        self.assertIsNotNone(second.payment_transaction_id)
         self.cash.refresh_from_db()
         # الخزينة دفعت صافي كل كشف: 4,400 ثم 4,250 المصحّح (لا 4,400 القديم).
         self.assertEqual(self.cash.current_balance, self.opening_balance - Decimal("4400") - Decimal("4250"))
@@ -264,14 +278,40 @@ class SheetCumulativeTaxTests(TestCase):
         self.assertEqual(Decimal(application.net_amount), Decimal("5000"))
         ComponentApplication.objects.filter(pk=application.pk).update(net_amount=Decimal("0"))
 
+        # `_pay` يعتمد أولًا، فالفحص هنا لحارس «صافي صفر» لا لحارس الاعتماد.
         before = TreasuryTransaction.objects.count()
         with self.assertRaises(ValidationError) as raised:
             self._pay(application)
 
-        self.assertIn("صافي الكشف صفر", "؛ ".join(raised.exception.messages))
+        message = "؛ ".join(raised.exception.messages)
+        self.assertIn("صافي الكشف صفر", message)
+        self.assertNotIn("لم يُعتمد", message)
+        self.assertEqual(TreasuryTransaction.objects.count(), before)
+        application.refresh_from_db()
+        # معتمد ولم يُصرف: لا حركة خزينة ولا نقد خرج.
+        self.assertEqual(application.status, "approved")
+        self.assertIsNone(application.payment_transaction_id)
+
+    # 5ب
+    def test_payment_without_approval_is_refused(self):
+        """كشف غير معتمد لا يُصرف: الاستحقاق يُثبت بالاعتماد أولًا."""
+        application = self._apply("SC-NOAPPROVE")
+        self.assertEqual(application.status, "applied")
+        before = TreasuryTransaction.objects.count()
+
+        with self.assertRaises(ValidationError) as raised:
+            pay_component_application(
+                application.pk,
+                treasury_account=self.cash,
+                actor=self.hr,
+                payment_date=clock_today(),
+            )
+
+        self.assertIn("لم يُعتمد", "؛ ".join(raised.exception.messages))
         self.assertEqual(TreasuryTransaction.objects.count(), before)
         application.refresh_from_db()
         self.assertEqual(application.status, "applied")
+        self.assertIsNone(application.accrual_journal_id)
 
     def test_api_text_false_does_not_confirm_tax_correction(self):
         """النص "false" ليس تأكيدًا لتصحيح الضريبة — bool("false") كانت تفتحه."""
@@ -285,17 +325,31 @@ class SheetCumulativeTaxTests(TestCase):
         client.force_authenticate(user=self.hr)
         # الـaction على EmployeeComponentViewSet (router: employee-components)،
         # مش payroll-components — العنوان الغلط بيرجع 404 فيعدّي الفحص الأول كذبًا.
+        approve_url = f"/api/hr/employee-components/applications/{second.pk}/approve/"
+        approved = client.post(approve_url, {}, format="json")
+        # البوابة من نفس مسار الـAPI: الاعتماد شرط للصرف، فبلا هذا النداء
+        # الطلب بيرجع 400 «لم يُعتمد» ويقيس البوابة لا علم التأكيد.
+        self.assertEqual(approved.status_code, 200, approved.content)
+        second.refresh_from_db()
+        self.assertEqual(second.status, "approved")
+        self.assertIsNotNone(second.accrual_journal_id)
+
         url = f"/api/hr/employee-components/applications/{second.pk}/pay/"
         payload = {"treasury_account": self.cash.pk, "confirm_tax_correction": "false"}
         before = TreasuryTransaction.objects.count()
         resp = client.post(url, payload, format="json")
         self.assertNotEqual(resp.status_code, 404, resp.content)
-        self.assertNotEqual(resp.status_code, 200, resp.content)
+        # 409 بتغيير الضريبة: النص "false" لا يؤكد شيئًا.
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.json().get("code"), "sheet_tax_changed")
         second.refresh_from_db()
-        self.assertEqual(second.status, "applied", 'الصرف مضى بنص "false"')
+        self.assertEqual(second.status, "approved", 'الصرف مضى بنص "false"')
+        self.assertEqual(Decimal(second.tax_amount), Decimal("600"))
         self.assertEqual(TreasuryTransaction.objects.count(), before, "حركة خزينة اتسجلت بلا تأكيد حقيقي")
 
         resp = client.post(url, {**payload, "confirm_tax_correction": "true"}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
         second.refresh_from_db()
         self.assertEqual(second.status, "paid")
+        self.assertEqual(Decimal(second.tax_amount), Decimal("750"))
+        self.assertEqual(Decimal(second.net_amount), Decimal("4250"))

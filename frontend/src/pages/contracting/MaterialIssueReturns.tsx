@@ -18,6 +18,7 @@ import { Card, ErrorBox, LoadError, Loading, PageHeader, useLoad,
 } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { EmptyState } from "../../components/EmptyState";
 import { fmtDateDMY } from "../../dates";
 import { StatusPill, today } from "./shared";
@@ -42,6 +43,7 @@ function estimateValue(quantity: string, unitCost: number | undefined): number {
 }
 
 export default function MaterialIssueReturnsPage() {
+
   const { user } = useAuth();
   const companyId = companyIdOf(user);
   return (
@@ -136,6 +138,7 @@ function IssueReturns({ companyId, selected, issueLoading, refreshIssue }: {
   issueLoading: boolean;
   refreshIssue: () => void;
 }) {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const { hasPerm } = usePermissions();
   // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
   const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -343,7 +346,19 @@ function IssueReturns({ companyId, selected, issueLoading, refreshIssue }: {
                        {
                 key: "c9",
                 header: "الحالة",
-                render: (row) => <StatusPill status={row.status} labels={RETURN_STATUS_AR} />,
+                render: (row) => (
+                      <>
+                        <StatusPill status={row.status} labels={RETURN_STATUS_AR} />
+                        {row.journal_entry ? (
+                          <div>
+                            <JournalInlineLink
+                              number={row.journal_number}
+                              onClick={() => setJournalFor(Number(row.journal_entry))}
+                            />
+                          </div>
+                        ) : null}
+                      </>
+                    ),
               },
                        {
                 key: "actions",
@@ -392,7 +407,10 @@ function IssueReturns({ companyId, selected, issueLoading, refreshIssue }: {
   tableClassName="table--mobile-cards"
 />
         )}
-      </Card>
+        {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد المستند" onClose={() => setJournalFor(null)} />
+      )}
+    </Card>
     </>
   );
 }

@@ -23,6 +23,7 @@ import { TreasuryReconciliation } from "../components/TreasuryReconciliation";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
+import { JournalEntryCard } from "../components/JournalEntryCard";
 
 type FxDoc = {
   id: number;
@@ -39,6 +40,8 @@ type FxDoc = {
   description: string;
   status: string;
   status_display: string;
+  /** القيد المرحّل للحركة — منه يُفتح كارت القيد بسطوره. */
+  journal_entry?: number | null;
 };
 
 type FxPreview = {
@@ -100,6 +103,8 @@ export default function TreasuryPage() {
   const navigate = useNavigate();
   const [accError, setAccError] = useState<string | null>(null);
   const [txError, setTxError] = useState<string | null>(null);
+  // كارت القيد المفتوح من عمود «القيد» في جدول الحركات.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [savingAcc, setSavingAcc] = useState(false);
   const [savingTx, setSavingTx] = useState(false);
 
@@ -407,6 +412,28 @@ export default function TreasuryPage() {
       await refreshRecon();
     } catch (err) {
       setTrError(err instanceof Error ? err.message : "تعذّر عكس التحويل");
+    }
+  };
+
+  // عكس حركة خزينة يدوية (بند ٩): الـendpoint موجود في الخادم من زمان
+  // (treasury/views.py:462) لكن الشاشة ما كانش فيها زرار له — التحويلات
+  // وحركات العملة فقط. القيد العكسي يعيد رصيد الحساب كما كان.
+  const reverseTransaction = async (t: TreasuryTx) => {
+    const kindAr = t.kind === "RECEIPT" ? "قبض" : t.kind === "PAYMENT" ? "صرف" : t.kind;
+    if (
+      !window.confirm(
+        `عكس ${kindAr} بمبلغ ${fmtMoney(t.amount)}؟ سيُرحَّل قيد عكسي ويعود رصيد الخزينة كما كان.`,
+      )
+    )
+      return;
+    setTxError(null);
+    try {
+      await apiPost<TreasuryTx>(`/treasury/transactions/${t.id}/reverse/`, {});
+      await refreshTx();
+      await refreshAccounts();
+      await refreshRecon();
+    } catch (err) {
+      setTxError(err instanceof Error ? err.message : "تعذّر عكس الحركة");
     }
   };
 
@@ -1152,28 +1179,26 @@ export default function TreasuryPage() {
                   return (
                     <RowActions
                       primary={
-                        canDeleteRow ? (
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            type="button"
-                            onClick={() => deleteDraft(`/treasury/transfers/${t.id}/`, refreshTransfers)}
-                          >
-                            حذف المسودة
-                          </Button>
-                        ) : canReverseRow ? (
-                          <Button variant="danger" size="sm" type="button" onClick={() => reverseTransfer(t.id)}>
-                            عكس
-                          </Button>
-                        ) : null
+                        <>
+                          {/* العكس أولًا، والحذف آخرًا بلون تحذيري — مفيش إجراء في مكانين. */}
+                          {canReverseRow && (
+                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => reverseTransfer(t.id)}>
+                              عكس
+                            </Button>
+                          )}
+                          {canDeleteRow && (
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              onClick={() => deleteDraft(`/treasury/transfers/${t.id}/`, refreshTransfers)}
+                            >
+                              حذف المسودة
+                            </Button>
+                          )}
+                        </>
                       }
-                    >
-                      {canDeleteRow && canReverseRow && (
-                        <Button variant="danger" size="sm" type="button" onClick={() => reverseTransfer(t.id)}>
-                          عكس
-                        </Button>
-                      )}
-                    </RowActions>
+                    />
                   );
                 },
               },
@@ -1253,10 +1278,79 @@ export default function TreasuryPage() {
                 header: "البيان",
                 render: (t) => t.description ?? "—",
               },
+              {
+                // عمود «القيد»: كل حركة نقدية/بنكية لها قيد، وكانت الشاشة
+                // تعرض الحركة بلا أي طريق لقيدها (قاعدة أحمد ٢٧/١٢).
+                key: "cj",
+                header: "القيد",
+                width: "7rem",
+                render: (t) =>
+                  t.journal_entry ? (
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setJournalFor(t.journal_entry ?? null)}
+                      title="عرض القيد بسطوره"
+                    >
+                      عرض القيد
+                    </Button>
+                  ) : (
+                    <span className="muted">—</span>
+                  ),
+              },
+              {
+                // حالة العكس: الحركة المعكوسة تُقرأ من قيدها العكسي برقمه،
+                // والقابلة للعكس (يدوية مرحّلة غير معكوسة) يظهر لها الزرار
+                // وحدها — حركة المستند تُعكس من مستندها لا من هنا.
+                key: "crev",
+                header: "العكس",
+                width: "8.5rem",
+                render: (t) =>
+                  t.is_reversed ? (
+                    <div>
+                      <span
+                        className="badge"
+                        style={{
+                          background: "var(--danger-soft)",
+                          color: "var(--danger)",
+                          border: "1px dashed var(--danger)",
+                        }}
+                      >
+                        معكوس
+                      </span>
+                      {t.reversal_journal_number && (
+                        <Link
+                          className="btn btn-link btn-sm p-0"
+                          style={{ fontSize: "0.72rem", textDecoration: "none" }}
+                          to={`/accounting/journals?search=${encodeURIComponent(t.reversal_journal_number)}`}
+                          title="القيد العكسي في شاشة القيود"
+                        >
+                          عكسي {t.reversal_journal_number}
+                        </Link>
+                      )}
+                    </div>
+                  ) : t.can_reverse && canReverse ? (
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => void reverseTransaction(t)}
+                      title="ترحيل قيد عكسي يعيد رصيد الخزينة كما كان"
+                    >
+                      عكس
+                    </Button>
+                  ) : (
+                    <span className="muted">—</span>
+                  ),
+              },
             ]}
           />
         )}
       </Card>
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد الحركة النقدية" onClose={() => setJournalFor(null)} />
+      )}
       <Card title="الحركات السالبة المؤكدة — آخر أسبوع">
         {negativeWeekly.loading ? (
           <Loading />
@@ -1367,41 +1461,43 @@ export default function TreasuryPage() {
                   return (
                     <RowActions
                       primary={
-                        canPostRow ? (
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            type="button"
-                            disabled={fxBusyId === d.id}
-                            onClick={() => postFxDoc(d.id)}
-                          >
-                            ترحيل
-                          </Button>
-                        ) : canReverseRow ? (
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            type="button"
-                            disabled={fxBusyId === d.id}
-                            onClick={() => reverseFxDoc(d.id)}
-                          >
-                            عكس
-                          </Button>
-                        ) : null
+                        <>
+                          {canPostRow && (
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              type="button"
+                              disabled={fxBusyId === d.id}
+                              onClick={() => postFxDoc(d.id)}
+                            >
+                              ترحيل
+                            </Button>
+                          )}
+                          {canReverseRow && (
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              disabled={fxBusyId === d.id}
+                              onClick={() => reverseFxDoc(d.id)}
+                            >
+                              عكس
+                            </Button>
+                          )}
+                          {canDeleteRow && (
+                            <Button
+                              variant="outline-danger"
+                              size="sm"
+                              type="button"
+                              disabled={fxBusyId === d.id}
+                              onClick={() => deleteDraft(`/treasury/fx-transactions/${d.id}/`, refreshFx)}
+                            >
+                              حذف المسودة
+                            </Button>
+                          )}
+                        </>
                       }
-                    >
-                      {canDeleteRow && (
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          type="button"
-                          disabled={fxBusyId === d.id}
-                          onClick={() => deleteDraft(`/treasury/fx-transactions/${d.id}/`, refreshFx)}
-                        >
-                          حذف المسودة
-                        </Button>
-                      )}
-                    </RowActions>
+                    />
                   );
                 },
               },

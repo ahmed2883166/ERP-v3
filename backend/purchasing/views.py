@@ -1,5 +1,7 @@
 """واجهات المشتريات (REST) — كل إجراءات الترحيل محمية بالأذونات."""
 
+from datetime import date
+
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from rest_framework import status, viewsets
@@ -190,12 +192,36 @@ class PurchaseInvoiceViewSet(
         return super().get_serializer_class()
 
     def get_queryset(self):
+        from django.db.models import OuterRef, Subquery
+
+        from accounting.models import JournalEntry
+
         qs = self.apply_branch_filter(super().get_queryset())
+        # مرجع مستند العكس — نفس معالجة فاتورة البيع: Subquery واحد للصفحة،
+        # ورقم العكس يظهر في صف الفاتورة المعكوسة بلا فتحها.
+        reversal = JournalEntry.objects.filter(reversal_of=OuterRef("journal_entry")).order_by("-id")
+        qs = qs.annotate(
+            reversal_entry_number=Subquery(reversal.values("number")[:1]),
+            reversal_entry_date=Subquery(reversal.values("entry_date")[:1]),
+        )
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "invoice_date")
         supplier = self.request.query_params.get("supplier")
         if supplier:
             qs = qs.filter(supplier_id=supplier)
+        # ?for_allocation=1: فواتير قابلة للتخصيص فقط — غير المسددة والمسددة
+        # جزئيًا (المتبقي > ٠). الفلتر في الخادم لا في الواجهة: المسددة
+        # بالكامل والمرتجعة والمعكوسة لا تُعرض أصلًا عند الدفع.
+        if self.request.query_params.get("for_allocation") in ("1", "true"):
+            from .services import purchase_invoice_payment_map
+
+            invoices = list(qs)
+            payments = purchase_invoice_payment_map(self.get_company(), invoices)
+            qs = qs.filter(
+                pk__in=[
+                    invoice.pk for invoice in invoices if payments.get(invoice.pk, {}).get("remaining_amount", 0) > 0
+                ]
+            )
         qs = filter_overdue_unpaid(
             qs,
             self.request,
@@ -263,8 +289,19 @@ class PurchaseInvoiceViewSet(
 
     @action(detail=True, methods=["post"])
     def reverse(self, request, pk=None):
+        # تاريخ قيد العكس: كان الحقل يُقبل ويُتجاهل بصمت فيُؤرَّخ العكس
+        # بيوم التنفيذ، فتقارير «حتى تاريخ» التاريخية تحمل الاستهلاك كأنه
+        # لم يُعكس (بند منخفض — موديول المشتريات). يُقرأ ويُمرَّر للخدمة،
+        # والتاريخ غير الصالح يُرفض 400 بدل التجاهل.
+        raw_date = (request.data or {}).get("entry_date")
+        entry_date = None
+        if raw_date:
+            try:
+                entry_date = date.fromisoformat(str(raw_date))
+            except (TypeError, ValueError):
+                return Response({"detail": "تاريخ قيد العكس غير صالح."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            reverse_purchase_invoice(self.get_object(), user=request.user)
+            reverse_purchase_invoice(self.get_object(), user=request.user, entry_date=entry_date)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)

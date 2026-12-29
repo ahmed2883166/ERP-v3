@@ -48,6 +48,7 @@ from .services import (
     cheque_aging,
     clear_cheque,
     create_cheque,
+    delete_cheque,
     deposit_cheque,
     due_cheques,
     lift_cheque_stop,
@@ -116,7 +117,8 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         "supplier__name",
         "related_invoice_number",
     ]
-    http_method_names = ["get", "post", "patch", "head", "options"]
+    # delete: حذف مسودة بلا أثر فقط (delete_cheque يرفض أي شيك استُخدم).
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
     permission_map = {
         "list": READ,
         "retrieve": READ,
@@ -124,7 +126,11 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         "aging": READ,
         "create": ("cheques", "create"),
         "partial_update": ("cheques", "edit"),
-        # الإيداع انتقال حالة بلا قيد محاسبي، فيحتاج صلاحية التعديل فقط.
+        # حذف المسودة تعديل مستند لا يملك أثرًا محاسبيًا — لا كود صلاحية
+        # جديد حتى لا تتغيّر أدوار الشغل القائمة.
+        "destroy": ("cheques", "edit"),
+        # الإيداع انتقال حالة يفتح قيد «شيكات برسم التحصيل» (1130) عند
+        # تفعيل المحاسبة، فيحتاج صلاحية التعديل فقط بلا كود جديد.
         "deposit": ("cheques", "edit"),
         "clear": ("cheques", "post"),
         "bounce": ("cheques", "reverse"),
@@ -161,23 +167,28 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         if partner:
             qs = qs.filter(customer__name__icontains=partner) | qs.filter(supplier__name__icontains=partner)
         due = self.request.query_params.get("due")
+        # الحالات المفتوحة التى لم يُقفلها تحصيل ولا ارتداد ولا إلغاء.
+        # «مودع للتحصيل» داخلها: الشيك خرج من الدرج ولم يدخل النقد، فهو
+        # ما زال مستحقًا للمتابعة — وبطاقة لوحة التحكم تعدّه
+        # (alerts/services.py)، فاستثناؤه هنا كان يفتح القائمة بعدد أقل من
+        # البطاقة ويُخفى الشيك عن صاحبه بعد إيداعه.
+        open_statuses = (
+            Cheque.Status.PENDING,
+            Cheque.Status.UNDER_COLLECTION,
+            Cheque.Status.DUE,
+            Cheque.Status.PARTIAL,
+        )
         if due == "today":
-            qs = qs.filter(
-                due_date=clock_today(),
-                status__in=(Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.PARTIAL),
-            )
+            qs = qs.filter(due_date=clock_today(), status__in=open_statuses)
         elif due == "overdue":
-            qs = qs.filter(
-                due_date__lt=clock_today(),
-                status__in=(Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.PARTIAL),
-            )
+            qs = qs.filter(due_date__lt=clock_today(), status__in=open_statuses)
         elif due == "soon":
             # «تستحق خلال ٧ أيام» — نفس نافذة تنبيه لوحة التحكم، فلا تفتح
             # البطاقة شاشة بعدد مختلف عن عددها.
             qs = qs.filter(
                 due_date__gte=clock_today(),
                 due_date__lte=clock_today() + datetime.timedelta(days=7),
-                status__in=(Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.PARTIAL),
+                status__in=open_statuses,
             )
         # رسوم الارتداد لكل صف في استعلام واحد بدل استعلام لكل شيك.
         return with_bounce_fees(qs)
@@ -421,9 +432,21 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
         return Response(ChequeSerializer(cheque).data)
 
     @_service_error
+    def destroy(self, request, *args, **kwargs):
+        """حذف شيك مسودة لم يترك أثرًا — يُسجَّل في سجل التدقيق."""
+        cheque = self.get_object()
+        delete_cheque(cheque, user=request.user, active_branch=self.get_active_branch())
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @_service_error
     @action(detail=True, methods=["post"])
     def deposit(self, request, pk=None):
-        """إيداع الشيك في البنك للتحصيل — بلا أي قيد محاسبي."""
+        """إيداع الشيك في البنك للتحصيل.
+
+        مع تفعيل ترحيل الشيكات المؤجلة يفتح الإيداع قيد «شيكات برسم
+        التحصيل» (1130) مقابل حساب النقدية/البنك؛ وبلا تفعيل يبقى انتقال
+        حالة فقط.
+        """
         cheque = self.get_object()
         serializer = ChequeDepositSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

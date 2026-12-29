@@ -1411,6 +1411,45 @@ class SalesOrderLine(models.Model):
         super().save(*args, **kwargs)
 
 
+class SalesOrderReservation(models.Model):
+    """حجز مخزون لأمر بيع مؤكد — كمية محجوزة تُخصم من المتاح لا من الرصيد.
+
+    بلا الحجز كان أمر مؤكد 40 لا يمنع بيع نفس الكمية لعميل آخر (البيع
+    يقرأ الرصيد الفعلي وحده). الحجز سطر لكل بند أمر، يُحرَّر عند الإلغاء
+    أو عند فوترة الكمية، فلا يبقى حجز معلّق على أمر انتهى.
+    """
+
+    company = models.ForeignKey("core.Company", on_delete=models.CASCADE, verbose_name="الشركة")
+    branch = models.ForeignKey("core.Branch", on_delete=models.CASCADE, verbose_name="الفرع")
+    order = models.ForeignKey(
+        SalesOrder, on_delete=models.CASCADE, verbose_name="أمر البيع", related_name="reservations"
+    )
+    order_line = models.ForeignKey(
+        SalesOrderLine, on_delete=models.CASCADE, verbose_name="بند الأمر", related_name="reservations"
+    )
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, verbose_name="الصنف", related_name="reservations")
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        verbose_name="المخزن",
+        related_name="reservations",
+    )
+    quantity = models.DecimalField("الكمية المحجوزة", max_digits=14, decimal_places=3, default=Decimal("0"))
+    released = models.BooleanField("محرَّر", default=False)
+    released_at = models.DateTimeField("تاريخ التحرير", null=True, blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "حجز مخزون لأمر بيع"
+        verbose_name_plural = "حجوزات مخزون أوامر البيع"
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"{self.order_id}/{self.product_id} — {self.quantity}"
+
+
 class SalesReturn(NumberedDocumentMixin, models.Model):
     """مرتجع مبيعات — يعيد المخزون بتكلفة البيع الأصلية ويعكس قيد البيع."""
 
@@ -2496,6 +2535,16 @@ class StockCountSession(NumberedDocumentMixin, models.Model):
         verbose_name="الفرع",
         related_name="stock_count_sessions",
     )
+    # بند ٢٣: جرد مخزن بعينه بدل جرد الفرع كله. اختياري: بلا مخزن تبقى
+    # الجلسة على مستوى الفرع (مجموع مخازنه) كما هي.
+    warehouse = models.ForeignKey(
+        "warehouses.Warehouse",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="المخزن (اختياري)",
+        related_name="count_sessions",
+    )
     number = models.CharField("رقم الجلسة", max_length=32, blank=True, default="")
     count_date = models.DateField("التاريخ")
     status = models.CharField(
@@ -2871,9 +2920,14 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
         verbose_name="عقد الخدمة",
         related_name="customer_advances",
     )
+    # فارغ = دفعة مصدرها شيك وارد مؤجل: الورقة في الدرج لا في خزينة،
+    # فالالتزام (2140) يقابله أوراق قبض (1125) لا نقد. الربط بالخزينة يبقى
+    # إلزاميًا في كل مسار قبض نقدي/بنكي (create_customer_advance).
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         verbose_name="حساب الخزينة/البنك",
         related_name="customer_advances",
     )
@@ -2958,6 +3012,20 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
     @property
     def remaining_amount(self):
         return self.amount - self.recognized_amount - self.allocated_amount - self.refunded_amount
+
+    @property
+    def net_unconsumed_amount(self):
+        """المتبقي الصافي غير المستهلك — رقم العرض لا أساس حساب.
+
+        `remaining_amount` إجمالي ومسارات ضريبة الدفعة تقرأه كذلك، والاعتراف
+        بالإيراد يستهلك الصافي وحده، فبعد إطفاء الجدول كاملًا يبقى فيه
+        ضريبة الدفعة ظاهرة كأنها متبقٍّ. هذا الحقل يعيد الصافي غير المستهلك
+        مُعادًا إلى إجماليه بنسبة الدفعة (نفس `advance_refundable`)، فيساوي
+        صفرًا عند الإطفاء الكامل والإجمالي قبل أي استهلاك.
+        """
+        from retail.services import advance_refundable
+
+        return advance_refundable(self)
 
     @property
     def net_amount(self):

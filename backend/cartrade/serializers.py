@@ -6,7 +6,9 @@ from tax.models import TaxCode
 from treasury.models import TreasuryAccount
 from retail.models import SalesInvoice
 from .models import (
+    EarlySettlementPolicy,
     Vehicle,
+    VehicleEarlySettlement,
     VehicleExpense,
     VehicleInstallment,
     VehicleInstallmentPlan,
@@ -214,6 +216,72 @@ class ReverseWriteOffSerializer(serializers.Serializer):
     reason = serializers.CharField()
 
 
+class EarlySettlementPolicySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """سياسة تعجيل السداد للشركة — وضع ونسبة وحسابا الأثر."""
+
+    mode_label = serializers.CharField(source="get_mode_display", read_only=True)
+    discount_account_code = serializers.CharField(source="discount_account.code", read_only=True, default=None)
+    discount_account_name = serializers.CharField(source="discount_account.name_ar", read_only=True, default=None)
+    penalty_account_code = serializers.CharField(source="penalty_account.code", read_only=True, default=None)
+    penalty_account_name = serializers.CharField(source="penalty_account.name_ar", read_only=True, default=None)
+
+    class Meta:
+        model = EarlySettlementPolicy
+        fields = [
+            "id",
+            "company",
+            "mode",
+            "mode_label",
+            "rate",
+            "discount_account",
+            "discount_account_code",
+            "discount_account_name",
+            "penalty_account",
+            "penalty_account_code",
+            "penalty_account_name",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "company", "updated_at"]
+
+
+class VehicleEarlySettlementSerializer(serializers.ModelSerializer):
+    """مستند تعجيل سداد جدول أقساط — للعرض بعد التسوية."""
+
+    plan_number = serializers.CharField(source="plan.display_number", read_only=True)
+    invoice_number = serializers.CharField(source="plan.invoice.number", read_only=True)
+    customer_name = serializers.CharField(source="plan.customer.name", read_only=True)
+    receipt_number = serializers.CharField(source="receipt.number", read_only=True, default=None)
+    adjustment_entry_number = serializers.CharField(source="adjustment_entry.number", read_only=True, default=None)
+    interest_entry_number = serializers.SerializerMethodField()
+    penalty_entry_number = serializers.SerializerMethodField()
+
+    def _entry_number(self, txn):
+        if txn is None or txn.journal_entry_id is None:
+            return None
+        return txn.journal_entry.number
+
+    def get_interest_entry_number(self, obj):
+        return self._entry_number(obj.interest_txn) if obj.interest_txn_id else None
+
+    def get_penalty_entry_number(self, obj):
+        return self._entry_number(obj.penalty_txn) if obj.penalty_txn_id else None
+
+    class Meta:
+        model = VehicleEarlySettlement
+        fields = "__all__"
+        # مستند للعرض بعد التسوية: كل الحقول للقراءة. `fields = "__all__"`
+        # نصٌّ لا قائمة، وDRF يرفض تمريره في read_only_fields.
+        read_only_fields = [field.name for field in VehicleEarlySettlement._meta.fields]
+
+
+class SettleEarlySerializer(serializers.Serializer):
+    """مدخلات تعجيل السداد: خزينة وتاريخ — والأرقام من سياسة الشركة."""
+
+    treasury_account = serializers.PrimaryKeyRelatedField(queryset=TreasuryAccount.objects.all())
+    settlement_date = serializers.DateField()
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
 class VehicleInstallmentPlanSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     """جدول أقساط عربية (بند ٥٣) — للعرض والقراءة، والإنشاء عبر الخدمة."""
 
@@ -226,6 +294,21 @@ class VehicleInstallmentPlanSerializer(CompanyScopedRelatedFieldsMixin, serializ
     remaining_amount = serializers.DecimalField(max_digits=18, decimal_places=2, read_only=True)
     paid_count = serializers.SerializerMethodField()
     next_due_date = serializers.SerializerMethodField()
+    early_settlement_number = serializers.SerializerMethodField()
+    early_settlement_date = serializers.SerializerMethodField()
+    early_settlement_total = serializers.SerializerMethodField()
+
+    def get_early_settlement_number(self, obj):
+        doc = getattr(obj, "early_settlement", None)
+        return doc.display_number if doc is not None else None
+
+    def get_early_settlement_date(self, obj):
+        doc = getattr(obj, "early_settlement", None)
+        return doc.settlement_date.isoformat() if doc is not None else None
+
+    def get_early_settlement_total(self, obj):
+        doc = getattr(obj, "early_settlement", None)
+        return str(doc.total_paid) if doc is not None else None
 
     def get_vehicle_label(self, obj):
         return vehicle_label(obj.vehicle)

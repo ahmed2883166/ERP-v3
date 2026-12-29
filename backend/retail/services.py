@@ -994,10 +994,16 @@ def _customer_invoice_carrying_remaining(
     # معالجة مستقلة، فيُبقى السلوك السابق (الإيصال غير المخصص كاملًا فقط)
     # حتى لا يُخصم المتبقي من القيمة الدفترية مرتين.
     fx_customer = any(inv.currency_id for inv in posted)
+    # نصيب الإيصال الذي صار دفعة مقدمة 2140 ليس رصيدًا دائنًا في 1100:
+    # خصمه هنا أيضًا حتى يتفق `customer_outstanding` مع تقرير الأعمار
+    # (قرار ٢٦ ديسمبر: الشاشتان تعرضان ما يقوله الدفتر — 1100 صفر).
+    advance_by_receipt = _advance_amounts_by_receipt(
+        company, [receipt.pk for receipt in pool_qs], as_of_date=as_of_date, branch=branch
+    )
     for receipt in pool_qs:
         receipt_total = receipt.amount
         refund = refunds.get((customer.pk, receipt.pk), Decimal("0"))
-        cash = max(Decimal("0"), receipt_total - refund)
+        cash = max(Decimal("0"), receipt_total - refund - advance_by_receipt.get(receipt.pk, Decimal("0")))
         settled, _allocated, _refund = cash_left_by_receipt.get(receipt.pk, (Decimal("0"), Decimal("0"), refund))
         remainder = cash - min(settled, cash)
         if fx_customer:
@@ -1055,29 +1061,51 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
     from accounting.services import entry_active_as_of, journal_reversal_flips
     from cheques.models import Cheque
 
+    from django.db.models import Q
+
     cheques = list(
         Cheque.objects.filter(
+            Q(post_dated_receipt_entry_id__isnull=False) | Q(under_collection_entry_id__isnull=False),
             company=company,
             kind=Cheque.Kind.RECEIVED,
-            post_dated_receipt_entry_id__isnull=False,
-            issue_date__lte=as_of_date if as_of_date is not None else datetime.date.max,
             **({"branch": branch} if branch is not None else {}),
             **({"customer_id": customer_id} if customer_id is not None else {}),
         )
-        .select_related("post_dated_receipt_entry")
+        .select_related("post_dated_receipt_entry", "under_collection_entry")
         .prefetch_related("allocations")
     )
     if not cheques:
         return []
-    flips = journal_reversal_flips([c.post_dated_receipt_entry_id for c in cheques])
-    rows = []
+    # قيد السداد لكل شيك: قيد الاستلام للمؤجل، وإلا قيد الإيداع للتحصيل
+    # (الشيك العادي صار سدادًا للعميل عند إيداعه في البنك). تاريخ السداد
+    # تاريخ القيد نفسه: الاستلام للشيك المؤجل والإيداع لغيره.
+    resolved = []
     for cheque in cheques:
-        entry = cheque.post_dated_receipt_entry
+        if cheque.post_dated_receipt_entry_id:
+            resolved.append(
+                (cheque, cheque.post_dated_receipt_entry_id, cheque.post_dated_receipt_entry, cheque.issue_date)
+            )
+        elif cheque.under_collection_entry_id:
+            resolved.append(
+                (
+                    cheque,
+                    cheque.under_collection_entry_id,
+                    cheque.under_collection_entry,
+                    cheque.deposit_date or cheque.issue_date,
+                )
+            )
+    if not resolved:
+        return []
+    flips = journal_reversal_flips([entry_id for _c, entry_id, _e, _d in resolved])
+    rows = []
+    for cheque, entry_id, entry, settlement_date in resolved:
+        if as_of_date is not None and settlement_date is not None and settlement_date > as_of_date:
+            continue
         # بلا تاريخ (customer_outstanding) يُفحص القيد حتى اليوم — تخطّي
         # الفحص كان يعدّ قيد استلام عُكس يدويًا سدادًا، فيتفرّق المستحق عن
         # الكشف والأعمار في نفس الحالة التي يقفلها هذا المسار.
         if not include_inactive and not entry_active_as_of(
-            cheque.post_dated_receipt_entry_id,
+            entry_id,
             flips,
             as_of_date if as_of_date is not None else clock_today(),
             entry_status=entry.status if entry is not None else None,
@@ -1093,8 +1121,13 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
                     "invoice_id": row.invoice_id,
                     "cheque_id": cheque.pk,
                     "cheque_number": cheque.cheque_number,
-                    "date": cheque.issue_date,
-                    "entry_id": cheque.post_dated_receipt_entry_id,
+                    # حالة الشيك وتاريخ استحقاقه: الشيك المستلَم غير المصفّى
+                    # سدادٌ للفاتورة لكن النقد لم يدخل بعد، فيُعرض وسمًا
+                    # صريحًا على الفاتورة (بند: الشيك تحت التحصيل).
+                    "cheque_status": cheque.status,
+                    "cheque_due_date": cheque.due_date,
+                    "date": settlement_date,
+                    "entry_id": entry_id,
                     "entry_status": entry.status if entry is not None else None,
                 }
             )
@@ -1108,8 +1141,13 @@ def _post_dated_received_settlements(company, as_of_date=None, branch=None, incl
                     "invoice_id": cheque.related_invoice_id,
                     "cheque_id": cheque.pk,
                     "cheque_number": cheque.cheque_number,
-                    "date": cheque.issue_date,
-                    "entry_id": cheque.post_dated_receipt_entry_id,
+                    # حالة الشيك وتاريخ استحقاقه: الشيك المستلَم غير المصفّى
+                    # سدادٌ للفاتورة لكن النقد لم يدخل بعد، فيُعرض وسمًا
+                    # صريحًا على الفاتورة (بند: الشيك تحت التحصيل).
+                    "cheque_status": cheque.status,
+                    "cheque_due_date": cheque.due_date,
+                    "date": settlement_date,
+                    "entry_id": entry_id,
                     "entry_status": entry.status if entry is not None else None,
                 }
             )
@@ -1151,6 +1189,35 @@ def _apply_post_dated_settlements(company, *, as_of_date, branch, posted_for, st
             stored[invoice_id] = already + take
         if settlement["amount"] - take > 0:
             pool[settlement_customer_id] = pool.get(settlement_customer_id, Decimal("0")) + settlement["amount"] - take
+
+
+def _advance_amounts_by_receipt(company, receipt_ids, as_of_date=None, branch=None):
+    """مبلغ كل إيصال سُجّل دفعة مقدمة على 2140 — ليس رصيدًا دائنًا في 1100.
+
+    إيصال قبض بلا فاتورة (أو بزيادة عن المستحق) تُحوَّل زيادته إلى
+    CustomerAdvance على 2140. نقد الإيصال يظل في مجمع الإيصالات، وتخصيص
+    المقدمة لاحقًا على فاتورة يدخل `stored` فيُخفّض متبقيها؛ فبلا استبعاد
+    المقدمة من المجمع يُخصم المبلغ مرتين: مرة تخصيصًا ومرة بقيةً في المجمع،
+    فيظهر «مقدم» وهمي وصافٍ سالب (بند ٩: إيصال/مقدمة 100,000 ثم فاتورة
+    100,000 استهلكتها ⇒ advances 100,000 وnet_total −100,000 و2140 صفر).
+
+    يُستخدم في مسار تقرير الأعمار (البيانات المحمّلة مسبقًا) وحده.
+    `customer_outstanding` يبقى على دلالة (فواتير − تحصيل) المقررة في
+    ٢٥ ديسمبر — قرار موثّق في تستاته، لا يُغيَّر من هنا.
+    """
+    from collections import defaultdict
+
+    if not receipt_ids:
+        return {}
+    qs = CustomerAdvance.objects.filter(company=company, source_receipt_id__in=receipt_ids)
+    if as_of_date is not None:
+        qs = qs.filter(advance_date__lte=as_of_date)
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    amounts = defaultdict(Decimal)
+    for receipt_id, amount in qs.values_list("source_receipt_id", "amount"):
+        amounts[receipt_id] += amount or Decimal("0")
+    return amounts
 
 
 def _carrying_prefetch(company, as_of_date=None, branch=None):
@@ -1342,16 +1409,18 @@ def _carrying_prefetch(company, as_of_date=None, branch=None):
             allocated_by_receipt[(customer_id, row["receipt_id"])] += row["total"] or Decimal("0")
     pool = defaultdict(Decimal)
     # المجمع من نفس الإيصالات المحمّلة أصلًا — بلا استعلام إضافي.
+    advance_by_receipt = _advance_amounts_by_receipt(company, active_receipt_ids, as_of_date=as_of_date, branch=branch)
     for receipt in receipt_candidates:
         if receipt.pk not in active_receipt_ids:
             continue
         if receipt.pk in allocated.get(receipt.customer_id, ()):
             continue
-        # النقد المحصَّل = مبلغ الإيصال، ناقص استرداداته، ناقص ما سدده من
-        # فواتير — والمتبقي يدخل المجمع (A13).
+        # النقد المحصَّل = مبلغ الإيصال، ناقص استرداداته، ناقص نصيبه الذي
+        # صار دفعة مقدمة 2140، ناقص ما سدده من فواتير — والمتبقي يدخل
+        # المجمع (A13).
         receipt_total = receipt.amount
         refund = refunds.get((receipt.customer_id, receipt.pk), Decimal("0"))
-        cash = max(Decimal("0"), receipt_total - refund)
+        cash = max(Decimal("0"), receipt_total - refund - advance_by_receipt.get(receipt.pk, Decimal("0")))
         settled = min(cash, allocated_by_receipt.get((receipt.customer_id, receipt.pk), Decimal("0")))
         pool[receipt.customer_id] += cash - settled
         refund_leftover[receipt.customer_id] += max(Decimal("0"), refund - receipt_total)
@@ -1626,6 +1695,54 @@ def _invoice_rows(queryset, company=None):
     return [_InvoiceRow(row, company) for row in queryset.values(*_INVOICE_ROW_FIELDS)]
 
 
+def _cheque_settlement_maps(company, *, as_of_date=None, branch=None, posted_for, customer_id=None):
+    """{معرّف العميل: {معرّف الفاتورة: ما سدّدته شيكاته}} و{العميل: الباقي المحصَّل}.
+
+    مصدر واحد للشيكات في خريطة حالة السداد: نفس `_post_dated_received_settlements`
+    الذي يغذي متبقي التوزيع والأعمار، فيتفق رقم الشاشة مع منطق التوزيع.
+    `posted_for(معرّف العميل)` يعيد فواتيره المرحّلة — من الذاكرة في المسار
+    المحمّل مسبقًا، فلا استعلام لكل عميل.
+    """
+    from collections import defaultdict
+
+    from cheques.models import Cheque as _Cheque
+
+    settlements = _post_dated_received_settlements(
+        company, as_of_date=as_of_date, branch=branch, customer_id=customer_id
+    )
+    stored = defaultdict(dict)
+    pool = defaultdict(Decimal)
+    # الشيكات التي لم تُصفَّ بعد: سدادٌ مسجَّل والنقد لم يدخل. تُجمع للفاتورة
+    # ليعرضها الوسم على الشاشة، فلا يقرأ المحاسب «مدفوعة» ويحسب الفلوس وصلت.
+    pending = defaultdict(lambda: defaultdict(list))
+    invoices_by_customer = {}
+    for settlement in settlements:
+        settlement_customer_id = settlement["customer_id"]
+        if settlement_customer_id not in invoices_by_customer:
+            invoices_by_customer[settlement_customer_id] = {inv.pk: inv for inv in posted_for(settlement_customer_id)}
+        invoice = invoices_by_customer[settlement_customer_id].get(settlement["invoice_id"])
+        if invoice is None:
+            pool[settlement_customer_id] += settlement["amount"]
+            continue
+        # الخطة لا تُسدد فوق مستحق الفاتورة: الزيادة نقد محصَّل يُوزَّع FIFO.
+        owed = invoice.total - (invoice.wht_amount or Decimal("0"))
+        already = stored[settlement_customer_id].get(invoice.pk, Decimal("0"))
+        take = min(settlement["amount"], max(owed - already, Decimal("0")))
+        if take > 0:
+            stored[settlement_customer_id][invoice.pk] = already + take
+            if settlement.get("cheque_status") != _Cheque.Status.CLEARED:
+                pending[settlement_customer_id][invoice.pk].append(
+                    {
+                        "number": settlement.get("cheque_number") or "",
+                        "due_date": str(settlement.get("cheque_due_date") or ""),
+                        "amount": str(take),
+                    }
+                )
+        if settlement["amount"] - take > 0:
+            pool[settlement_customer_id] += settlement["amount"] - take
+    return stored, pool, pending
+
+
 def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, customers=None):
     """بيانات خريطة السداد لكل العملاء — استعلامات مجمّعة بدل ٥ لكل عميل.
 
@@ -1787,7 +1904,18 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
     # المستدعي الذي حمّل العملاء أصلًا (تقرير الأعمار) يمرّرهم فلا يُعاد
     # استعلامهم؛ بلا تمرير يُحمَّلون هنا كما كان.
     if customers is None:
-        customers = {cust.pk: cust for cust in Customer.objects.filter(company=company, pk__in=customer_ids)}
+        # الرصيد الافتتاحي يُحتسب في المسار الكامل وحده (بلا فرع)، فطلب
+        # العملاء في تقرير مقيَّد بفرع استعلامٌ بلا مستخدم.
+        if branch is None:
+            customers = {cust.pk: cust for cust in Customer.objects.filter(company=company, pk__in=customer_ids)}
+        else:
+            customers = {}
+    _cheque_maps = _cheque_settlement_maps(
+        company,
+        as_of_date=as_of_date,
+        branch=branch,
+        posted_for=lambda cid: posted.get(cid, []),
+    )
     return {
         "posted": posted,
         "returns": returns,
@@ -1800,6 +1928,11 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
         "refund_leftover": refund_leftover,
         "pool_returns": pool_returns,
         "customers": customers,
+        # تسويات الشيكات: تُحسب مرة واحدة لكل الشركة، وإلا صار كل عميل
+        # استعلامات إضافية في تقرير الأعمار (نفس تكلفة ما أُلغيت هنا).
+        "cheque_stored": _cheque_maps[0],
+        "cheque_pool": _cheque_maps[1],
+        "cheque_pending": _cheque_maps[2],
     }
 
 
@@ -2001,6 +2134,31 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                 (sales_return_ar_amount(ret) for ret in unlinked_qs.select_related("sales_invoice", "company")),
                 Decimal("0"),
             )
+        # الشيكات سدادٌ بقيد مباشر بلا إيصال عميل: الشيك المؤجل المستلَم
+        # والشيك العادي المودَع للتحصيل. مصدرها نفسه الذي يغذي متبقي
+        # التوزيع والأعمار، فبلا إدخالها هنا تظهر الفاتورة المغطاة بشيك
+        # كامل «غير مدفوعة» بمتبقٍّ كامل بينما `invoice_remaining_for_allocation`
+        # يعدّها مسدَّدة.
+        stored = dict(stored)
+        if prefetched is not None:
+            cheque_stored = prefetched["cheque_stored"].get(customer_id, {})
+            cheque_pool = prefetched["cheque_pool"].get(customer_id, Decimal("0"))
+            cheque_pending = prefetched.get("cheque_pending", {}).get(customer_id, {})
+        else:
+            cheque_maps = _cheque_settlement_maps(
+                company,
+                as_of_date=as_of_date,
+                branch=branch,
+                posted_for=lambda _customer_id: posted,
+                customer_id=customer_id,
+            )
+            cheque_stored = cheque_maps[0].get(customer_id, {})
+            cheque_pool = cheque_maps[1].get(customer_id, Decimal("0"))
+            cheque_pending = cheque_maps[2].get(customer_id, {})
+        for cheque_invoice_id, cheque_amount in cheque_stored.items():
+            stored[cheque_invoice_id] = stored.get(cheque_invoice_id, Decimal("0")) + cheque_amount
+        # الباقي غير الموزَّع من الشيك نقدٌ محصَّل، فيُوزَّع FIFO كأي تحصيل.
+        pool += cheque_pool
         # التخصيص: الأقدم أولًا، بما لا يتجاوز المتبقي على كل فاتورة.
         allocated = {}
         for inv in posted:
@@ -2038,6 +2196,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             if inv.status == SalesInvoice.Status.REVERSED:
                 result[inv.pk] = {
                     "payment_status": PAYMENT_STATUS_REVERSED,
+                    "pending_cheque_amount": Decimal("0"),
+                    "pending_cheques": [],
                     "paid_amount": Decimal("0"),
                     "discount_amount": Decimal("0"),
                     "remaining_amount": Decimal("0"),
@@ -2060,6 +2220,8 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                     "remaining_amount": (inv.total or Decimal("0")) if unposted else Decimal("0"),
                     "excess_amount": Decimal("0"),
                     "returned_amount": Decimal("0"),
+                    "pending_cheque_amount": Decimal("0"),
+                    "pending_cheques": [],
                 }
             else:
                 owed, paid, excess = allocated.get(inv.pk, (inv.total, Decimal("0"), Decimal("0")))
@@ -2083,8 +2245,15 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
                     )
                 else:
                     status = PAYMENT_STATUS_PARTIAL
+                # الشيك المستلَم غير المصفّى: الحالة تبقى «مدفوعة» (الذمة
+                # انتقلت للشيك)، ويُعرض وسم صريح حتى لا يُقرأ السداد نقدًا
+                # وصل. المرتد لا يظهر: قيد استلامه معكوس فلا يدخل الخريطة.
+                pending_rows = cheque_pending.get(inv.pk, [])
+                pending_total = sum((Decimal(row["amount"]) for row in pending_rows), Decimal("0"))
                 result[inv.pk] = {
                     "payment_status": status,
+                    "pending_cheque_amount": pending_total.quantize(CENT, rounding=ROUND_HALF_UP),
+                    "pending_cheques": pending_rows,
                     "paid_amount": paid.quantize(CENT, rounding=ROUND_HALF_UP),
                     "discount_amount": discount.quantize(CENT, rounding=ROUND_HALF_UP),
                     "remaining_amount": max(remaining, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP),
@@ -2643,6 +2812,116 @@ def assert_discount_authorized(invoice: SalesInvoice, *, created_by=None) -> Non
 
 
 @transaction.atomic
+def reserve_sales_order(order, *, actor=None):
+    """يحجز كميات بنود أمر بيع مؤكد (مرة واحدة لكل بند).
+
+    الحجز لا يمسّ الرصيد الدفتري: يزيد «المحجوز» الذي يُخصم من المتاح في
+    `product_availability` وفي فحص كفاية المخزون عند البيع، فلا يبيع
+    مستخدم آخر كمية موعودة لعميل.
+    """
+    from retail.models import SalesOrderReservation
+
+    if order.status != SalesOrder.Status.CONFIRMED:
+        return []
+    # المخزن الافتراضي للفرع هو ما يُحجز منه: بلا مخزن على الحجز لا تعرفه
+    # قراءة المتاح (المحجوز يُخصم لكل مخزن على حدة).
+    from warehouses.models import Warehouse
+
+    warehouse = (
+        Warehouse.objects.filter(company=order.company, branch=order.branch, is_default=True).first()
+        or Warehouse.objects.filter(company=order.company, branch=order.branch).first()
+    )
+    existing = set(
+        SalesOrderReservation.objects.filter(order=order, released=False).values_list("order_line_id", flat=True)
+    )
+    created = []
+    for line in order.lines.select_related("product"):
+        if line.pk in existing:
+            continue
+        pending = (line.quantity or Decimal("0")) - (line.invoiced_quantity or Decimal("0"))
+        if pending <= 0:
+            continue
+        created.append(
+            SalesOrderReservation.objects.create(
+                company=order.company,
+                branch=order.branch,
+                order=order,
+                order_line=line,
+                product=line.product,
+                warehouse=warehouse,
+                quantity=pending,
+            )
+        )
+    if created:
+        log_action(
+            user=actor,
+            company=order.company,
+            action="update",
+            resource_type="sales_order",
+            object_id=order.pk,
+            branch=order.branch,
+            label=display_number(order),
+            details={
+                "code": "ORDER_RESERVATION_CREATED",
+                "warehouse": warehouse.pk if warehouse is not None else None,
+                "reservations": [
+                    {
+                        "order_line": reservation.order_line_id,
+                        "product": reservation.product_id,
+                        "quantity": str(reservation.quantity),
+                    }
+                    for reservation in created
+                ],
+            },
+        )
+    return created
+
+
+@transaction.atomic
+def release_sales_order_reservations(order, *, only_line=None, actor=None):
+    """يحرّر حجوزات أمر بيع (كله أو بندًا بعينه) عند الإلغاء أو الفوترة."""
+    from django.utils import timezone
+
+    from retail.models import SalesOrderReservation
+
+    qs = SalesOrderReservation.objects.filter(order=order, released=False)
+    if only_line is not None:
+        qs = qs.filter(order_line=only_line)
+    released = qs.update(released=True, released_at=timezone.now())
+    if released:
+        log_action(
+            user=actor,
+            company=order.company,
+            action="update",
+            resource_type="sales_order",
+            object_id=order.pk,
+            branch=order.branch,
+            label=display_number(order),
+            details={
+                "code": "ORDER_RESERVATION_RELEASED",
+                "released": released,
+                "order_line": only_line.pk if only_line is not None else None,
+            },
+        )
+    return released
+
+
+def reserved_quantity(*, company, product, branch=None, warehouse=None) -> Decimal:
+    """الكمية المحجوزة النشطة لصنف (بمخزن/فرع محدَّدين أو على مستوى الشركة)."""
+    from django.db.models import Sum
+
+    from retail.models import SalesOrderReservation
+
+    qs = SalesOrderReservation.objects.filter(company=company, product=product, released=False)
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    if warehouse is not None:
+        qs = qs.filter(warehouse=warehouse)
+    total = qs.aggregate(total=Sum("quantity"))["total"]
+    return (total or Decimal("0")).quantize(Decimal("0.001"))
+
+
+@transaction.atomic
 def post_sales_invoice(
     invoice: SalesInvoice, *, created_by=None, pos=False, allow_over_limit=False, warehouse=None, location=None
 ) -> SalesInvoice:
@@ -3116,6 +3395,10 @@ def post_sales_invoice(
     recognize_waybill_costs_for_invoice(invoice, actor=created_by)
     reverse_waybill_unbilled_revenue_for_invoice(invoice, actor=created_by)
     if invoice.sales_order_id:
+        # حجز أمر البيع: يُحرَّر بعد نجاح الترحيل وحده (داخل معاملته)، فلا
+        # يخرج من المتاح كمية فاتورة لم تُرحّل بعد — ولو فشل الترحيل رجع
+        # الحجز كما كان. الإرسال/الاعتماد لا يمسّانه.
+        _sync_order_reservations(invoice.sales_order, actor=created_by)
         _refresh_order_status(invoice.sales_order)
         # فاتورة نقل: علّم بوالصها «مفوترة» بعد الترحيل فقط (لا وهي مسودة).
     from logistics.services import sync_waybill_invoice_status
@@ -3243,7 +3526,44 @@ def _release_order_invoiced(invoice, *, actor=None):
                         remaining -= take
         elif any(line.invoiced_quantity > 0 for line in order.lines.all()):
             _warn_unreleased_order_reservation(order, invoice, actor=actor)
+    _sync_order_reservations(order, actor=actor)
     _refresh_order_status(order)
+
+
+def _sync_order_reservations(order, *, actor=None):
+    """مزامنة الحجز النشط لكل سطر مع كمية الأمر غير المفوترة.
+
+    الحجز يُنشأ عند التأكيد على (الكمية − المفوتر). التحرير يحدث في
+    مسارين فقط: ترحيل فاتورة ناجح (تُحرَّر الكمية المفوترة) وإلغاء/حذف/
+    عكس فاتورة (تعود). الإرسال والاعتماد لا يمسّان الحجز: تحريره قبل نجاح
+    الترحيل يفتح نافذة بيع مزدوج لكمية لم تُبع بعد.
+    """
+    from retail.models import SalesOrderReservation
+
+    for line in order.lines.all():
+        pending = (line.quantity or Decimal("0")) - (line.invoiced_quantity or Decimal("0"))
+        active = SalesOrderReservation.objects.filter(order_line=line, released=False).first()
+        if pending <= 0:
+            if active is not None:
+                active.released = True
+                active.released_at = timezone.now()
+                active.save(update_fields=["released", "released_at"])
+            continue
+        if active is not None:
+            if active.quantity != pending:
+                active.quantity = pending
+                active.save(update_fields=["quantity"])
+            continue
+        # سطر كان محجوزًا ثم تحرر (فاتورة عُكست): يُعاد تفعيل حجزه بكميته
+        # الجديدة بدل إنشاء صف آخر — والتاريخ يبقى على السطر نفسه.
+        restored = SalesOrderReservation.objects.filter(order_line=line).order_by("-pk").first()
+        if restored is None:
+            # أمر أُنشئ قبل الميزة (بلا أي صف حجز): لا نُنشئ حجزًا من هنا.
+            continue
+        restored.released = False
+        restored.released_at = None
+        restored.quantity = pending
+        restored.save(update_fields=["released", "released_at", "quantity"])
 
 
 def _reserve_order_invoiced(invoice, preferred=None):
@@ -3582,7 +3902,7 @@ def reverse_sales_invoice(
                 return_serials(
                     company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=numbers
                 )
-    reverse_journal(invoice.journal_entry, created_by=created_by, entry_date=entry_date)
+    reversal_entry = reverse_journal(invoice.journal_entry, created_by=created_by, entry_date=entry_date)
     # بيع عربية: عكس الفاتورة يُرجع الحجز فعّالًا والعربية محجوزة ويُلغي قيد
     # تطبيق العربون — وإلا بقيت العربية مباعة والحجز محوّلًا والـ2140/1100
     # تحمل أثر بيع ملغى.
@@ -3624,6 +3944,9 @@ def reverse_sales_invoice(
         branch=getattr(invoice, "branch", None),
         label=display_number(invoice),
         details={
+            # رقم قيد العكس: يظهر في سطر واحد في سجل المستند («عكس · JV-00077»)
+            # بلا ما المستخدم يدوّر عليه في شاشة القيود.
+            "journal_number": reversal_entry.number,
             "from_status": previous_status,
             "to_status": invoice.status,
             "total": str(invoice.total),
@@ -6544,11 +6867,30 @@ def create_customer_receipt(
             # الزائد عن المستحق يُسجَّل رصيدًا لصالح العميل (دفعة مقدمة)
             # ويُستهلك في أول فاتورة، ويُعاد تنبيه صريح بالمبلغ الزائد بدل
             # رفض يترك المال خارج البرنامج.
+            # الزائد عن المستحق لا يزيد عن الجزء **غير الموزَّع** من الإيصال:
+            # إيصال موزَّع بالكامل على فواتير لا يولّد سلفة، ولو كان العميل
+            # يحمل سلفة قائمة. المقارنة كانت بصافي المستحق (بعد خصم السلف
+            # القائمة)، فإيصال 6,000 على فاتورة 6,000 لعميل عنده سلفة 500
+            # سجّل سلفة 500 جديدة: 1100 يبقى فيه 500 مدين بلا فاتورة، و2140
+            # يتضاعف. السلفة القائمة تبقى كما هي وتُستهلك بمسار
+            # recognized_amount وحده (قرار أحمد، ٢٧ ديسمبر ٢٠٢٦).
+            allocated_so_far = sum((alloc for _inv, alloc, _fx in checked_allocations), Decimal("0"))
+            unallocated_now = amount - allocated_so_far
             excess = (guard_amount - outstanding).quantize(CENT, rounding=ROUND_HALF_UP)
+            if unallocated_now <= 0:
+                excess = Decimal("0")
+            else:
+                excess = min(excess, unallocated_now.quantize(CENT, rounding=ROUND_HALF_UP))
             excess_to_advance = excess
+            # التحذير يتبنى لما فيه زيادة فعلية فقط: إيصال موزَّع بالكامل
+            # لعميل عنده سلفة قائمة يطلع فيه `excess` صفرًا بعد الحد، فلا
+            # رسالة «زيادة بصفر» تعد بسلفة لن تُسجَّل — الرسالة تُحفظ على
+            # الإيصال وتظهر للمستخدم.
             excess_warning = (
                 f"المبلغ يزيد عن المستحق على العميل ({outstanding}) بـ {excess} — "
                 "سيُسجَّل الزائد دفعة مقدمة للعميل ويُستهلك في أول فاتورة."
+                if excess > 0
+                else ""
             )
     counterpart_lines = None
     settled_carrying = None
@@ -8521,7 +8863,15 @@ def cancel_delivery_note(note: DeliveryNote, *, created_by=None, entry_date=None
 # ---------------------------------------------------------------------------
 
 
-def _open_count_session_for_branch(company, branch, exclude_pk=None):
+def _open_count_session_for_branch(company, branch, exclude_pk=None, warehouse=None):
+    """جلسة جرد مفتوحة تتعارض مع جلسة جديدة.
+
+    بلا مخزن: أي جلسة مفتوحة في الفرع (السلوك القائم).
+    بمخزن: جلسة نفس المخزن، أو جلسة على مستوى الفرع كله (تشمله) — أما جلسة
+    مخزن آخر في نفس الفرع فلا تتعارض.
+    """
+    from django.db.models import Q
+
     qs = StockCountSession.objects.filter(
         company=company,
         branch=branch,
@@ -8529,6 +8879,8 @@ def _open_count_session_for_branch(company, branch, exclude_pk=None):
     )
     if exclude_pk is not None:
         qs = qs.exclude(pk=exclude_pk)
+    if warehouse is not None:
+        qs = qs.filter(Q(warehouse__isnull=True) | Q(warehouse=warehouse))
     return qs.first()
 
 
@@ -8562,8 +8914,17 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
         exclude_pk=session.pk,
     )
     assign_number(session, "count_counter", "CNT")
-    if _open_count_session_for_branch(session.company, session.branch, exclude_pk=session.pk) is not None:
-        raise ValueError("توجد جلسة جرد مفتوحة أخرى لهذا الفرع.")
+    if (
+        _open_count_session_for_branch(
+            session.company, session.branch, exclude_pk=session.pk, warehouse=session.warehouse
+        )
+        is not None
+    ):
+        raise ValueError(
+            "توجد جلسة جرد مفتوحة أخرى لنفس المخزن."
+            if session.warehouse_id
+            else "توجد جلسة جرد مفتوحة أخرى لهذا الفرع."
+        )
     if not session.lines.exists():
         raise ValueError("جلسة الجرد بلا بنود.")
     # عزل التشغيلات: لا تكرار لتشغيلة أو منتج بلا تشغيلة، ولا خلط
@@ -8592,6 +8953,8 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
             )
         if line.batch_id and line.batch.branch_id != session.branch_id:
             raise ValueError(f"التشغيلة {line.batch.batch_number} ليست في فرع جلسة الجرد.")
+        if line.batch_id and session.warehouse_id and line.batch.warehouse_id != session.warehouse_id:
+            raise ValueError(f"التشغيلة {line.batch.batch_number} ليست في مخزن جلسة الجرد.")
         if line.product.tracking_mode == Product.TrackingMode.SERIAL:
             raise ValueError(
                 f"المنتج {line.product.name} متتبع بالسيريال — الجرد الكمي "
@@ -8600,12 +8963,14 @@ def start_count_session(session: StockCountSession, *, created_by=None, branch=N
         if line.batch_id:
             line.system_quantity = line.batch.quantity
         else:
-            # لقطة الفرع الإجمالية (مجموع مخازنه) — الجلسة على مستوى الفرع.
+            # لقطة الفرع الإجمالية (مجموع مخازنه)، أو مخزن الجلسة وحده إن
+            # حُدّد — الجرد على مستوى الفرع افتراضيًا وعلى مستوى المخزن باختياره.
             from django.db.models import Sum as _CountSum
 
-            total = Stock.objects.filter(
-                company=session.company, branch=session.branch, product=line.product
-            ).aggregate(total=_CountSum("quantity"))["total"]
+            stock_rows = Stock.objects.filter(company=session.company, branch=session.branch, product=line.product)
+            if session.warehouse_id:
+                stock_rows = stock_rows.filter(warehouse_id=session.warehouse_id)
+            total = stock_rows.aggregate(total=_CountSum("quantity"))["total"]
             line.system_quantity = total if total is not None else Decimal("0")
         line.save(update_fields=["system_quantity"])
     session.status = StockCountSession.Status.COUNTING
@@ -8790,6 +9155,9 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
     adjustment = StockAdjustment.objects.create(
         company=session.company,
         branch=session.branch,
+        # جلسة المخزن تُرحّل تسويتها على المخزن نفسه، فلا تُوزَّع على مخازن
+        # الفرع (وهو ما يفعله الترحيل بلا مخزن).
+        warehouse=session.warehouse,
         kind=StockAdjustment.Kind.COUNT,
         reason_kind=StockAdjustment.Reason.COUNT,
         number=number,
@@ -8807,7 +9175,7 @@ def approve_count_session(session: StockCountSession, *, created_by=None, reason
             system_quantity=line.system_quantity,
             counted_quantity=line.counted_quantity or Decimal("0"),
         )
-    post_stock_adjustment(adjustment, created_by=created_by, count_session=session)
+    post_stock_adjustment(adjustment, created_by=created_by, count_session=session, warehouse=session.warehouse)
     # ضبط أرصدة التشغيلات على المعدود (بعد الترحيل).
     from .tracking import set_batch_quantity
 
@@ -9789,11 +10157,14 @@ def _advance_status(advance) -> str:
     غطى المبلغ، وإلا ALLOCATED — والعمودان يبيّنان التوزيع بين اعتراف
     وتخصيص. والمتبقي الموجب يُسمّى بأحدث مسار استُهلك به.
     """
-    remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+    # الاستهلاك يقاس على الصافي: الاعتراف يستهلك الصافي وحده، فطرحه من
+    # الإجمالي كان يُبقي ضريبة الدفعة «متبقيًا» فتبقى الدفعة جزئية بعد
+    # إطفاء جدولها كاملًا. الحالة عرض فقط، ولا تُقرأ في أي مسار ضريبي.
+    remaining = advance.net_amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
     if remaining <= 0:
         if advance.refunded_amount >= advance.amount:
             return CustomerAdvance.Status.REFUNDED
-        if advance.recognized_amount >= advance.amount:
+        if advance.recognized_amount >= advance.net_amount:
             return CustomerAdvance.Status.RECOGNIZED
         return CustomerAdvance.Status.ALLOCATED
     if advance.refunded_amount > 0:
@@ -9954,6 +10325,28 @@ def _advance_tax_remaining(advance) -> Decimal:
     if total_tax <= 0:
         return Decimal("0.00")
     return (total_tax - _advance_tax_moved(advance)).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def advance_refundable(advance) -> Decimal:
+    """السقف النقدي للرد من دفعة مقدمة — بلا مسّ `remaining_amount`.
+
+    `remaining_amount` إجمالي (الإجمالي − المعترف به − المخصَّص − المردود)،
+    والاعتراف يستهلك الصافي وحده، فيبقى بعد إطفاء الجدول كاملًا «متبقٍّ»
+    يساوي ضريبة الدفعة وهي ليست في 2140 أصلًا (قُيِّدت في 2100 يوم القبض).
+
+    السقف هنا = المتبقي الصافي مُعادًا إلى إجماليه بنسبة الدفعة نفسها:
+    قبل أي اعتراف يعطي الإجمالي كاملًا (فردّ الدفعة كاملة يرد الضريبة معها)،
+    وبعد الاعتراف الكامل يعطي صفرًا، وفي المنتصف بنسبة ما لم يُستهلك.
+    """
+    net_total = advance.net_amount
+    if net_total <= 0:
+        return Decimal("0.00")
+    net_remaining = net_total - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+    if net_remaining <= 0:
+        return Decimal("0.00")
+    gross_remaining = (net_remaining * advance.amount / net_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    paid_remaining = (advance.amount - advance.refunded_amount).quantize(CENT, rounding=ROUND_HALF_UP)
+    return min(gross_remaining, paid_remaining)
 
 
 def _advance_tax_for(advance, gross) -> Decimal:
@@ -11089,10 +11482,15 @@ def refund_customer_advance(
     advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
     if advance.status == CustomerAdvance.Status.REVERSED:
         raise ValueError("الدفعة المقدمة معكوسة — لا يمكن الرد منها.")
-    remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+    # السقف على ما لم يُستهلك فعليًا (الصافي مُعادًا لإجماليه): طرح الاعتراف
+    # من الإجمالي كان يترك ضريبة الدفعة «متبقيًا» وهميًا بعد إطفاء الجدول
+    # كاملًا، فيُقبل ردّها نقدًا من 2140 وهي ليست فيه.
+    remaining = advance_refundable(advance)
     if amount > remaining:
         raise ValueError(f"مبلغ الرد ({amount}) أكبر من الرصيد غير المستهلك من الدفعة ({remaining}).")
     treasury_account = treasury_account or advance.treasury_account
+    if treasury_account is None:
+        raise ValueError("حدد حساب الخزينة الذي يُرد منه — الدفعة مصدرها شيك بلا حساب خزينة.")
     if treasury_account.company_id != advance.company_id:
         raise ValueError("حساب الخزينة لا ينتمي إلى شركة الدفعة المقدمة.")
     if treasury_account.branch_id is not None and treasury_account.branch_id != advance.branch_id:

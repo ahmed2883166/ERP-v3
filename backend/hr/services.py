@@ -42,6 +42,7 @@ from .models import (
     BonusLine,
     BonusRun,
     BusinessTrip,
+    ComponentApplication,
     Employee,
     EmployeeBonus,
     EmployeeComponent,
@@ -49,21 +50,24 @@ from .models import (
     EmployeeLoan,
     EmployeeSalaryHistory,
     EndOfServiceSettlement,
+    HolidayAllowanceLine,
+    HolidayAllowanceRun,
     LeaveRequest,
     LoanInstallment,
     LoanRepayment,
     PayrollComponent,
     PayrollCycle,
+    PayrollCyclePayment,
     PayrollLiabilitySettlement,
     PayrollPosting,
     PayrollResult,
     PayrollResultLine,
     PayrollRuleSet,
+    PublicHoliday,
     RecruitmentCandidate,
     RecruitmentInterview,
     RecruitmentOffer,
     RecruitmentRequest,
-    ComponentApplication,
     SalaryIncreaseDecision,
     SalaryIncreaseLine,
     SalaryIncreaseSkip,
@@ -604,14 +608,26 @@ def _prior_bonus_taxable(cycle, employee):
             result__cycle__period_start__lte=end,
         )
         .exclude(result__cycle=cycle)
-        .filter(calculation_snapshot__method="bonus_run")
+        .filter(calculation_snapshot__method__in=("bonus_run", "employee_bonus"))
         .values_list("calculation_snapshot", flat=True)
     )
     bonus_line_ids = [snap.get("bonus_line_id") for snap in snapshots if snap and snap.get("bonus_line_id")]
+    # المكافأة الفردية (EmployeeBonus) لا بند لها ولا affects_taxable_base:
+    # خاضعة للضريبة بطبيعتها، ومبلغها محفوظ في لقطة السطر.
+    individual_total = sum(
+        (
+            Decimal(str(snap.get("amount") or "0"))
+            for snap in snapshots
+            if snap and snap.get("method") == "employee_bonus"
+        ),
+        Decimal("0"),
+    )
     if not bonus_line_ids:
-        return Decimal("0")
+        return individual_total
     lines = BonusLine.objects.filter(pk__in=bonus_line_ids).select_related("run__component")
-    return sum((line.amount for line in lines if line.run.component.affects_taxable_base), Decimal("0"))
+    return individual_total + sum(
+        (line.amount for line in lines if line.run.component.affects_taxable_base), Decimal("0")
+    )
 
 
 class _PreviewRollback(Exception):
@@ -984,22 +1000,14 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
     # HR-11: كل ما تحتاجه الحلقة يُقرأ مسبقًا على مستوى الدورة كلها —
     # استعلام واحد لكل نوع بدل استعلام لكل موظف (N+1).
     employee_ids = [employee.pk for employee in employees]
-    assignments_by_employee = {}
-    for assignment in (
-        EmployeeComponent.objects.filter(
-            employee_id__in=employee_ids,
-            is_active=True,
-            component__is_active=True,
-            effective_from__lte=cycle.period_end,
-        )
-        .filter(_models_q_end(cycle.period_start))
-        .select_related("component")
-        # LM-002: الترتيب صريح — الـMeta ترتّب بتاريخ السريان وحده، وبندان
-        # بنفس التاريخ كان ترتيبهما يتبع خطة الاستعلام. ترتيب السطور يحدد
-        # أي بند «أساسه الإجمالي» يرى ما قبله، فكان الرقم يتغيّر بين تشغيلين.
-        .order_by("component__code", "component_id", "id")
-    ):
-        assignments_by_employee.setdefault(assignment.employee_id, []).append(assignment)
+    assignments_by_employee = _cycle_assignments(cycle, employee_ids)
+    # موظف مؤمَّن عليه **بلا أي صف إسناد** لبند تأمينات نظامي: يُسند الآن
+    # بدل إيقاف الدورة برسالة لا يملك المستخدم طريقًا لتنفيذها (شركة أُنشئت
+    # قبل زرع البنود النظامية، أو علامة «خاضع للتأمينات» عُلِّمت قبل وجود
+    # سينك التعليم). لا يمسّ صفًا قائمًا: الموقوف أو المنتهي قرار مستخدم
+    # ويظل الحارس يوقف الدورة عليه.
+    if _heal_missing_statutory_assignments(cycle, employees, actor=actor):
+        assignments_by_employee = _cycle_assignments(cycle, employee_ids)
     attendance_by_employee = {}
     for record in AttendanceRecord.objects.filter(
         employee_id__in=employee_ids,
@@ -1499,6 +1507,79 @@ def calculate_payroll_cycle(cycle_id, actor=None, confirm_carried_forward_insura
             if bonus_line.run.payroll_cycle_id is None:
                 bonus_line.run.payroll_cycle = cycle
                 bonus_line.run.save(update_fields=("payroll_cycle",))
+        # بدل العطلات المعتمد: يُسحب مرة واحدة مثل المكافأة، ويُقفل على الدورة
+        # التي تحتوي بداية فترته — فلا تسحبه دورة ثانية أبدًا.
+        holiday_lines = (
+            HolidayAllowanceLine.objects.select_for_update(of=("self",))
+            .filter(
+                run__company=cycle.company,
+                run__status=HolidayAllowanceRun.Status.APPROVED,
+                employee=employee,
+                included_at__isnull=True,
+                run__period_start__gte=cycle.period_start,
+                run__period_start__lte=cycle.period_end,
+            )
+            .filter(Q(included_cycle__isnull=True) | Q(included_cycle=cycle))
+            .select_related("run__component")
+            .order_by("id")
+        )
+        for holiday_line in holiday_lines:
+            component = holiday_line.run.component
+            if unpaid_leave_employee and not component.pay_during_unpaid_leave:
+                continue
+            amount = money(holiday_line.amount)
+            earnings += amount
+            # بدل العطلات يُصرف مرة واحدة عن عطلات الفترة، فيُعامل كالمكافأة:
+            # لا يدخل الوعاء الشهري (يُضرب × ١٢ فيُضخَّم) بل وعاء الضريبة
+            # السنوي بالفرق — إلا إذا كان البند معفى صراحةً بسند.
+            if component.affects_taxable_base:
+                cycle_bonus_taxable += amount
+            lines.append(
+                (
+                    component,
+                    component.code,
+                    f"{component.name_ar} — {holiday_line.run.title}",
+                    component.kind,
+                    amount,
+                    False,
+                    {
+                        "method": "holiday_allowance_run",
+                        "holiday_run_id": holiday_line.run_id,
+                        "holiday_line_id": holiday_line.pk,
+                    },
+                )
+            )
+            if holiday_line.included_cycle_id is None:
+                holiday_line.included_cycle = cycle
+                holiday_line.save(update_fields=("included_cycle",))
+            if holiday_line.run.payroll_cycle_id is None:
+                holiday_line.run.payroll_cycle = cycle
+                holiday_line.run.save(update_fields=("payroll_cycle",))
+        # المكافأة الفردية تدخل المرتب بندًا مستقلًا (بند ١٥): تدخل
+        # الاستحقاقات والوعاء الخاضع للضريبة، وتُصرف مع المرتب لا من الخزينة
+        # بقرار منفصل، فيظهر أثرها في الكشف والقيد وكشف حساب الموظف.
+        for bonus, bonus_amount in _employee_bonus_lines(cycle, employee):
+            earnings += bonus_amount
+            # كالمكافأة من دورة المكافآت: لا تدخل الوعاء الشهري (يُضرب × 12
+            # فيُضخَّم مبلغ يُصرف مرة واحدة) ولا وعاء التأمين — تُجمع في وعاء
+            # المكافأة السنوي فتُحسب بفرق سنوي.
+            cycle_bonus_taxable += bonus_amount
+            lines.append(
+                (
+                    None,
+                    f"BONUS-{bonus.pk}",
+                    f"مكافأة — {bonus.bonus_date:%Y-%m-%d}",
+                    PayrollComponent.Kind.EARNING,
+                    bonus_amount,
+                    False,
+                    {
+                        "method": "employee_bonus",
+                        "employee_bonus_id": bonus.pk,
+                        "reason": bonus.reason,
+                        "amount": str(bonus_amount),
+                    },
+                )
+            )
         # تأمينات الموظف أولًا: تخفض الوعاء الضريبي (مصر) قبل الضريبة.
         taxable_base_before_employee_insurance = taxable_base
         for assignment in statutory_assignments:
@@ -2196,6 +2277,97 @@ def _payroll_accounts(company):
     }
 
 
+# تصنيف البند ⇒ (حقل حساب المصروف، حقل حساب المستحق، الاسم العربي) في «ربط الحسابات».
+PAYROLL_ACCOUNT_TYPES = {
+    "bonus": ("bonus_expense_account", "bonus_payable_account", "المكافآت"),
+    "salary_increase": (
+        "salary_increase_expense_account",
+        "salary_increase_payable_account",
+        "العلاوات",
+    ),
+    "holiday_allowance": (
+        "holiday_allowance_expense_account",
+        "holiday_allowance_payable_account",
+        "بدل العطلات",
+    ),
+}
+
+
+def _bonus_limit_amount(value, kind, basic):
+    """قيمة حد المكافأة بالمبلغ: النسبة تُحسب من أساسي الموظف نفسه."""
+    if value is None:
+        return None
+    if kind == "percent":
+        return money(basic * value / Decimal("100"))
+    return money(value)
+
+
+def clamp_bonus_amount(run, basic, amount):
+    """تظبيط مكافأة على حديها — (المبلغ، علامة الحد). فاضيين = بلا قيد."""
+    low = _bonus_limit_amount(run.min_value, run.min_type, basic)
+    high = _bonus_limit_amount(run.max_value, run.max_type, basic)
+    if low is not None and high is not None and low > high:
+        raise ValidationError({"max_value": "الحد الأقصى أقل من الحد الأدنى لهذا الموظف — راجع القيمتين."})
+    if low is not None and amount < low:
+        return low, "min"
+    if high is not None and amount > high:
+        return high, "max"
+    return amount, ""
+
+
+def _monthly_daily_divisor(company):
+    """مقسم أجر اليوم الشهري من أحدث مجموعة قواعد — ٣٠ افتراضيًا."""
+    from .models import PayrollRuleSet
+
+    rule_set = PayrollRuleSet.objects.filter(company=company).order_by("-effective_from", "-pk").first()
+    raw = (rule_set.configuration if rule_set is not None else {}).get("monthly_daily_divisor", 30)
+    try:
+        divisor = Decimal(str(raw))
+    except (InvalidOperation, TypeError, ValueError):
+        return Decimal("30")
+    return divisor if divisor.is_finite() and divisor > 0 else Decimal("30")
+
+
+def payroll_type_accounts(company, account_type):
+    """حسابا المصروف والمستحق لنوع بند: (المصروف، المستحق، استُخدم القياسي؟).
+
+    قرار أحمد ٢٩/١٢: غياب ربط النوع **لا يوقف ترحيل المرتبات** — الشركات
+    القائمة ماكانتش هتقدر ترحّل لحد ما تربط ست حسابات. فالناقص يرجع للحسابين
+    القياسيين 6200/2200، والقيمة الثالثة `True` تخلّي المستدعي يطلّع تحذيرًا
+    ظاهرًا وسطر تدقيق. الرفض فقط لو الحساب القياسي نفسه غير موجود.
+    """
+    from accounting.models import AccountingSettings
+
+    expense_field, payable_field, label = PAYROLL_ACCOUNT_TYPES[account_type]
+    settings = AccountingSettings.objects.filter(company=company).first()
+    expense = getattr(settings, expense_field, None) if settings is not None else None
+    payable = getattr(settings, payable_field, None) if settings is not None else None
+    if expense is not None and payable is not None:
+        return expense, payable, False
+    # القياسيان: مصروف الرواتب المجمّع والمستحق المجمّع.
+    expense = expense or get_or_create_account(company, "6200")
+    payable = payable or get_or_create_account(company, "2200")
+    if expense is None or payable is None:
+        raise ValidationError(
+            f"حسابات {label} غير مربوطة، والحسابان القياسيان (6200/2200) غير موجودين — "
+            "اربط النوع أو أنشئ الحسابين القياسيين قبل ترحيل الدورة."
+        )
+    return expense, payable, True
+
+
+def _typed_earning_lines(result):
+    """سطور الاستحقاق المصنَّفة (مكافأة/علاوة/بدل عطلات) في نتيجة موظف."""
+    out = {}
+    for line in result.lines.all():
+        if line.display_only or line.kind_snapshot != "earning" or line.amount <= 0:
+            continue
+        component = line.component
+        account_type = getattr(component, "account_type", "") if component is not None else ""
+        if account_type in PAYROLL_ACCOUNT_TYPES:
+            out.setdefault(account_type, []).append(line)
+    return out
+
+
 def _payroll_loan_lines(results):
     """سطور أقساط السلف الفعلية في نتائج فرع (بلا سطور العرض)."""
     return [
@@ -2278,6 +2450,25 @@ def _restore_loan_installments(results):
         loan.save(update_fields=("outstanding_balance", "status"))
 
 
+def _newer_posted_cycle(cycle):
+    """أحدث دورة مرحّلة/مصروفة بعد هذه الدورة — تكسر ترتيب الترحيل الزمني.
+
+    الترحيل يرفض دورة أقدم من آخر دورة مرحّلة. فلو انعكس ترحيل/صرف دورة
+    قديمة وهي محاطة بدورات أحدث، تبقى بلا سبيل للعودة: إعادة ترحيلها
+    تُرفض، فمرتباتها تخرج من الدفتر حتى تُعكس كل الأحدث بالترتيب.
+    """
+    return (
+        PayrollCycle.objects.filter(
+            company=cycle.company,
+            period_end__gt=cycle.period_end,
+            status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+        )
+        .exclude(pk=cycle.pk)
+        .order_by("period_end")
+        .first()
+    )
+
+
 @transaction.atomic
 def post_payroll_cycle(cycle_id, actor=None):
     """ترحيل استحقاق دورة المرتبات: قيد لكل فرع عبر post_journal."""
@@ -2292,6 +2483,7 @@ def post_payroll_cycle(cycle_id, actor=None):
     accounts = _payroll_accounts(cycle.company)
     # HR-17 (أ): تحذيرات الترحيل — تُرجَع مع النتيجة ولا توقف الترحيل.
     warnings = []
+    standard_fallback_types = set()
     # order_by() يلغي ترتيب النموذج (employee__code) الذي كان يدخل
     # في DISTINCT فيكرر الفرع مرة لكل موظف ويرحّل الدورة مضاعفة.
     results_by_branch = {}
@@ -2306,16 +2498,7 @@ def post_payroll_cycle(cycle_id, actor=None):
         raise ValidationError("يوجد ترحيل حالي لهذه الدورة في أحد الفروع؛ لا يمكن الترحيل مرتين.")
     # الترحيل بالترتيب الزمني: دورة أقدم من آخر دورة مرحّلة كانت تُرحَّل بعدها
     # فتدخل استقطاعاتها بعد حساب تسوية سنوية، فتخرج السنة باستقطاع زائد.
-    newer_posted = (
-        PayrollCycle.objects.filter(
-            company=cycle.company,
-            period_end__gt=cycle.period_end,
-            status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
-        )
-        .exclude(pk=cycle.pk)
-        .order_by("period_end")
-        .first()
-    )
+    newer_posted = _newer_posted_cycle(cycle)
     if newer_posted is not None:
         raise ValidationError(
             f"فيه دورة أحدث مرحّلة ({newer_posted.period_start} — {newer_posted.period_end}). "
@@ -2381,7 +2564,50 @@ def post_payroll_cycle(cycle_id, actor=None):
                         ),
                     }
                 )
+            # الأنواع المصنَّفة: قيد مستقل لكل نوع (مدين مصروف النوع / دائن
+            # مستحقه) بدل تجميعها على 6200/2200، والمبلغ يتشال من صافي 2200
+            # لأن الالتزام بقي على مستحق النوع لا على مستحق المرتب.
+            typed_line_ids = set()
+            typed_total = Decimal("0")
+            for account_type, typed_lines in _typed_earning_lines(result).items():
+                type_expense, type_payable, used_standard = payroll_type_accounts(cycle.company, account_type)
+                if used_standard:
+                    standard_fallback_types.add(PAYROLL_ACCOUNT_TYPES[account_type][2])
+                    warnings.append(
+                        {
+                            "employee_code": result.employee.code,
+                            "employee_name": result.employee.full_name_ar,
+                            "amount": "0",
+                            "message": (
+                                f"النوع «{PAYROLL_ACCOUNT_TYPES[account_type][2]}» غير مربوط في «ربط الحسابات»: "
+                                "استُخدم الحساب القياسي 6200/2200."
+                            ),
+                        }
+                    )
+                for typed_line in typed_lines:
+                    typed_line_ids.add(typed_line.pk)
+                    typed_total += typed_line.amount
+                    lines.append(
+                        {
+                            "account": type_expense,
+                            "debit": typed_line.amount,
+                            "credit": Decimal("0"),
+                            "description": typed_line.name_snapshot,
+                            "cost_center": _center(type_expense),
+                        }
+                    )
+                    lines.append(
+                        {
+                            "account": type_payable,
+                            "debit": Decimal("0"),
+                            "credit": typed_line.amount,
+                            "description": typed_line.name_snapshot,
+                        }
+                    )
             for line in result.lines.all():
+                if line.pk in typed_line_ids:
+                    # اتحسب في زوج النوع فوق — لا يتكرر على 6200.
+                    continue
                 component = line.component
                 if line.code_snapshot in ("EMPLOYER_SHARE_DISPLAY", "EMPLOYER_SHARE_OFFSET"):
                     continue
@@ -2531,6 +2757,29 @@ def post_payroll_cycle(cycle_id, actor=None):
                                 "cost_center": _center(account),
                             }
                         )
+                elif line.code_snapshot.startswith("DISC-") and not line.display_only:
+                    # جزاء: خصم من صافي المرتب لا يستحق لأي طرف خارجي، فيخفّض
+                    # مصروف المرتب نفسه على حساب سطر BASIC (نفس مسار SICK-DED).
+                    # بلا هذا الفرع كان السطر يسقط على مسار الاستقطاع العام
+                    # فيُطلب له حساب مستحقات غير موجود، فيُرفض ترحيل الدورة
+                    # كلها لأجل جزاء ٣٠٠ — وهو ما كان يوقف أي دورة فيها جزاء.
+                    basic_account = _snapshot_account(line, "expense_account_id")
+                    if basic_account is None:
+                        for basic_line in result.lines.all():
+                            if basic_line.code_snapshot == "BASIC":
+                                basic_account = _snapshot_account(basic_line, "expense_account_id")
+                                break
+                    account = basic_account or accounts["expense"]
+                    if line.amount > 0:
+                        lines.append(
+                            {
+                                "account": account,
+                                "debit": Decimal("0"),
+                                "credit": line.amount,
+                                "description": line.name_snapshot,
+                                "cost_center": _center(account),
+                            }
+                        )
                 elif line.kind_snapshot == "deduction" and not line.display_only:
                     if line.code_snapshot.startswith("LOAN-"):
                         installment_id = line.calculation_snapshot.get("installment_id")
@@ -2571,13 +2820,27 @@ def post_payroll_cycle(cycle_id, actor=None):
                                 "description": line.name_snapshot,
                             }
                         )
-            if result.net_pay > 0:
+            net_after_types = (result.net_pay or Decimal("0")) - typed_total
+            if net_after_types > 0:
                 lines.append(
                     {
                         "account": accounts["payable"],
                         "debit": Decimal("0"),
-                        "credit": result.net_pay,
+                        "credit": net_after_types,
                         "description": f"صافي مرتب {result.employee.full_name_ar}",
+                    }
+                )
+            elif net_after_types < 0 and (result.net_pay or Decimal("0")) >= 0:
+                # الصافي موجب لكن الأنواع المصنَّفة استهلكته: الجزء الزائد
+                # مدين على مستحق المرتب (الالتزام انتقل لمستحق النوع)، فيتوازن
+                # القيد. أما الصافي السالب فمديونيته سُجّلت في 1157 فوق —
+                # ولا يُقيَّد على 2200 مرة ثانية وإلا اختل التوازن بالفرق نفسه.
+                lines.append(
+                    {
+                        "account": accounts["payable"],
+                        "debit": -net_after_types,
+                        "credit": Decimal("0"),
+                        "description": f"نقل مستحق نوع من صافي مرتب {result.employee.full_name_ar}",
                     }
                 )
         if len(lines) < 2:
@@ -2640,6 +2903,20 @@ def post_payroll_cycle(cycle_id, actor=None):
     cycle.posted_by = actor
     cycle.posted_at = timezone.now()
     cycle.save(update_fields=("journal_entry", "status", "posted_by", "posted_at", "updated_at"))
+    if standard_fallback_types:
+        # أثر التدقيق: أي نوع رُحّل على الحساب القياسي لعدم ربطه (قرار أحمد ٢٩/١٢).
+        log_action(
+            user=actor,
+            company=cycle.company,
+            action="update",
+            resource_type="payroll_cycle",
+            object_id=cycle.pk,
+            label=f"دورة {cycle.pk}",
+            details={
+                "standard_accounts_used": sorted(standard_fallback_types),
+                "note": "أنواع غير مربوطة في «ربط الحسابات» رُحّلت على 6200/2200 القياسيين.",
+            },
+        )
     log_action(
         user=actor,
         company=cycle.company,
@@ -2651,27 +2928,69 @@ def post_payroll_cycle(cycle_id, actor=None):
     return {"cycle_id": cycle.pk, "status": cycle.status, "postings": posted, "warnings": warnings}
 
 
+def payroll_cycle_due(cycle):
+    """صافي الدورة الموجب: ما يجب صرفه من الخزينة (السالب مديونية لا يُصرف).
+
+    قراءة بحتة (جمع net_pay) — بلا `transaction.atomic` وبلا حدث تدقيق: وسمها
+    ذرّية كان يجعل حارس التدقيق يعدّها دالة تعديل بلا أثر.
+    """
+    return money(sum((max(row.net_pay, Decimal("0")) for row in cycle.results.all()), Decimal("0")))
+
+
+def payroll_cycle_paid_total(cycle):
+    """ما صُرف فعلًا على الدورة: دفعات جزئية + صرف كامل قديم لم يُعكس."""
+    paid = Decimal("0")
+    for payment in cycle.payments.filter(reversal_transaction__isnull=True):
+        paid += payment.amount
+    for posting in cycle.postings.filter(is_current=True).select_related("payment_treasury_transaction"):
+        txn = posting.payment_treasury_transaction
+        if txn is not None and posting.payment_reversal_transaction_id is None:
+            paid += txn.amount
+    return money(paid)
+
+
+def payroll_cycle_remaining(cycle):
+    """المتبقي على الدورة من صافيها بعد كل الدفعات."""
+    return money(payroll_cycle_due(cycle) - payroll_cycle_paid_total(cycle))
+
+
 @transaction.atomic
-def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=None):
-    """صرف صافي مرتبات الدورة من الخزينة — يرفض إن لم يكفِ الرصيد."""
+def pay_payroll_cycle(
+    cycle_id,
+    treasury_account_id,
+    actor=None,
+    branch_scope=None,
+    amount=None,
+    payment_date=None,
+):
+    """صرف من صافي الدورة — دفعة كاملة أو **دفعة جزئية** بتاريخها.
+
+    قرار أحمد ٢٨/١٢/٢٠٢٦: الصرف الجزئي فعلي (دفعات على نفس الدورة، لكل
+    دفعة تاريخها)، والخدمة ترفض **الزيادة عن المتبقي** فقط. أول دفعة
+    تغطي الصافي كله تمشي على المسار القديم (حركة لكل فرع)، وأي دفعة
+    أقل تُسجَّل في `PayrollCyclePayment` بحركة خزينة واحدة على 2200.
+    """
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
+    if cycle.status == PayrollCycle.Status.PAID:
+        raise ValidationError("الدورة مصروفة بالكامل — لا يوجد متبقٍ للصرف.")
     if cycle.status != PayrollCycle.Status.POSTED:
         raise ValidationError("يجب ترحيل استحقاق المرتبات محاسبيًا قبل الصرف.")
     # صرف بتاريخ دفع مستقبلي كان يخرج النقد من الخزينة اليوم: الرصيد
     # ينقص قبل يوم الصرف، وكشف الخزينة يخالف البنك. الصرف لا يسبق تاريخه.
     today = clock_today()
-    if cycle.payment_date > today:
+    effective_date = cycle.payment_date
+    if payment_date not in (None, ""):
+        try:
+            effective_date = date.fromisoformat(str(payment_date))
+        except ValueError:
+            raise ValidationError({"payment_date": "تاريخ الصرف غير صالح."}) from None
+    if effective_date > today:
         raise ValidationError(
-            f"تاريخ صرف الدورة ({cycle.payment_date}) في المستقبل — لا يُصرف قبل يوم الصرف. "
-            f"عدّل تاريخ الصرف إلى اليوم ({today}) أو أقدم، أو اصرف في يومه."
+            f"تاريخ الصرف ({effective_date}) في المستقبل — لا يُصرف قبل يوم الصرف. اختر اليوم ({today}) أو أقدم."
         )
     postings = list(cycle.postings.filter(is_current=True).select_related("branch").order_by("branch__name"))
-    # إعادة الصرف مسموحة بعد عكس كامل للصرف السابق (كل فرع له عكس)؛
-    # صرف قائم بلا عكس يمنع الصرف المزدوج.
-    if not postings or any(
-        item.payment_treasury_transaction_id and not item.payment_reversal_transaction_id for item in postings
-    ):
-        raise ValidationError("لا توجد قيود مرتبات جاهزة للصرف أو تم الصرف من قبل.")
+    if not postings:
+        raise ValidationError("لا توجد قيود مرتبات جاهزة للصرف.")
     posting_branch_ids = [item.branch_id for item in postings]
     if len(posting_branch_ids) != len(set(posting_branch_ids)):
         raise ValidationError("يوجد أكثر من ترحيل حالي لنفس الفرع في دورة المرتبات؛ رُفض الصرف حتى لا يتضاعف.")
@@ -2689,21 +3008,85 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
     # الالتزام مرتين.
     liability_account = get_or_create_account(cycle.company, "2200")
     ChartOfAccount.objects.select_for_update().filter(pk=liability_account.pk).first()
-    # HR-01: لا يُصرف صافي الدورة إذا استهلكت تسوية التزام أو صرف سابق
-    # رصيد 2200؛ بدونه يُخرج الصرف النقد مرتين لنفس الصافي.
-    # HR-17: الصافي السالب مديونية على الموظف (1157) لا يُصرف ولا يخفض
-    # التزام 2200 — الالتزام يحمل الصافي الموجب وحده، والخزينة تدفعه وحده.
-    due = money(sum((max(row.net_pay, Decimal("0")) for row in cycle.results.all()), Decimal("0")))
+    due = payroll_cycle_due(cycle)
+    paid_before = payroll_cycle_paid_total(cycle)
+    remaining = money(due - paid_before)
+    if remaining <= 0:
+        raise ValidationError(f"الدورة مصروفة بالكامل — المتبقي ({remaining}).")
+    # المبلغ: فارغ = المتبقي كله؛ وإلا دفعة جزئية لا تزيد عن المتبقي.
+    if amount in (None, ""):
+        requested = remaining
+    else:
+        try:
+            requested = money(Decimal(str(amount)))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValidationError({"amount": "مبلغ الصرف غير صالح."}) from None
+        if requested <= 0:
+            raise ValidationError({"amount": "مبلغ الصرف يجب أن يكون أكبر من صفر."})
+        if requested > remaining:
+            raise ValidationError(f"المبلغ المطلوب ({requested}) أكبر من المتبقي على الدورة ({remaining}).")
     available = available_liability_balance(cycle.company)
-    if available < due:
+    if available < requested:
         raise ValidationError(
-            f"رصيد التزام المرتبات ({available}) لا يغطي صافي الدورة ({due})؛ تسوية أو صرف سابق يستهلكه."
+            f"رصيد التزام المرتبات ({available}) لا يغطي المطلوب صرفه ({requested})؛ تسوية أو صرف سابق يستهلكه."
         )
     accounts = _payroll_accounts(cycle.company)
-    # صافي الدورة هو دين 2200 نفسه: أي تسوية سابقة للالتزام — ولو غير
-    # مرتبطة بالدورة — صرفت جزءًا منه بالفعل، فالصرف هنا يخرجه من الخزينة
-    # مرة ثانية. الرصيد المتاح على 2200 لازم يغطي صافي الدورة كله قبل
-    # أول حركة خزينة.
+    full_first_payment = requested == remaining and paid_before == 0
+    if not full_first_payment:
+        # دفعة جزئية: حركة خزينة واحدة على التزام المرتبات، بتاريخها.
+        txn = post_treasury_transaction(
+            company=cycle.company,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.PAYMENT,
+            amount=requested,
+            transaction_date=effective_date,
+            description=f"صرف مرتبات دورة {cycle.pk} — دفعة جزئية",
+            counterpart_account=accounts["payable"],
+            created_by=actor,
+        )
+        payment = PayrollCyclePayment.objects.create(
+            cycle=cycle,
+            treasury_account=treasury_account,
+            amount=requested,
+            payment_date=effective_date,
+            treasury_transaction=txn,
+            journal_entry=txn.journal_entry,
+            created_by=actor,
+        )
+        if requested == remaining:
+            cycle.status = PayrollCycle.Status.PAID
+            cycle.paid_by = actor
+            cycle.paid_at = timezone.now()
+            cycle.save(update_fields=("status", "paid_by", "paid_at", "updated_at"))
+        log_action(
+            user=actor,
+            company=cycle.company,
+            action="post",
+            resource_type="payroll_cycle",
+            object_id=cycle.pk,
+            label=f"دورة {cycle.pk} — صرف جزئي",
+            details={
+                "amount": str(requested),
+                "payment_id": payment.pk,
+                "remaining": str(money(remaining - requested)),
+            },
+        )
+        return {
+            "cycle_id": cycle.pk,
+            "status": cycle.status,
+            "amount": str(requested),
+            "remaining": str(money(remaining - requested)),
+            "payment_id": payment.pk,
+            "payments": [
+                {
+                    "payment_id": payment.pk,
+                    "treasury_transaction_id": txn.pk,
+                    "journal_entry_id": txn.journal_entry_id,
+                    "amount": str(requested),
+                    "payment_date": effective_date.isoformat(),
+                }
+            ],
+        }
     payments = []
     for posting in postings:
         results = [
@@ -2711,14 +3094,14 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
             for row in cycle.results.select_related("employee").prefetch_related("lines")
             if (row.branch_id or row.employee.branch_id) == posting.branch_id
         ]
-        amount = money(sum((max(row.net_pay, Decimal("0")) for row in results), Decimal("0")))
+        amount_for_branch = money(sum((max(row.net_pay, Decimal("0")) for row in results), Decimal("0")))
         # فرع بلا صافي موجب (كل موظفيه في إجازة بدون راتب مثلًا) لا يوقف صرف
         # بقية الفروع: لا حركة خزينة له ولا سطر صرف، وتُصرف الفروع الموجبة.
         # صافي الموظف السالب مديونية مسجَّلة في 1157 لا يخفض ما يُدفع لغيره.
-        if amount == 0:
+        if amount_for_branch == 0:
             continue
-        payments.append((posting, results, amount))
-    total_net = money(sum((amount for _, _, amount in payments), Decimal("0")))
+        payments.append((posting, results, amount_for_branch))
+    total_net = money(sum((amount_for_branch for _, _, amount_for_branch in payments), Decimal("0")))
     available = available_liability_balance(cycle.company)
     if total_net > available:
         raise ValidationError(
@@ -2726,17 +3109,57 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
             "جزء من الصافي صُرف بتسوية سابقة على الالتزام؛ اعكس التسوية ثم اصرف الدورة."
         )
     paid = []
-    for posting, results, amount in payments:
+    for posting, results, amount_for_branch in payments:
         txn = post_treasury_transaction(
             company=cycle.company,
             treasury_account=treasury_account,
             kind=TreasuryTransaction.Kind.PAYMENT,
-            amount=amount,
-            transaction_date=cycle.payment_date,
+            amount=amount_for_branch,
+            transaction_date=effective_date,
             description=f"صرف مرتبات دورة {cycle.pk} — {posting.branch.name}",
             counterpart_account=accounts["payable"],
             created_by=actor,
         )
+        # قيد الصرف قفل 2200 بكامل الصافي (بما فيه الأنواع المصنَّفة)، فالأنواع
+        # تُعاد تسويتها من مستحق المرتب إلى مستحق نوعها — فيقفل مستحق النوع
+        # نفسه ويبقى 2200 على المرتب وحده (قرار أحمد ٢٨/١٢/٢٠٢٦).
+        typed_by_type = {}
+        for result in results:
+            for account_type, typed_lines in _typed_earning_lines(result).items():
+                typed_by_type[account_type] = typed_by_type.get(account_type, Decimal("0")) + sum(
+                    (typed_line.amount for typed_line in typed_lines), Decimal("0")
+                )
+        if typed_by_type:
+            reclass_lines = []
+            for account_type, typed_amount in typed_by_type.items():
+                _type_expense, type_payable, _used_standard = payroll_type_accounts(cycle.company, account_type)
+                label = PAYROLL_ACCOUNT_TYPES[account_type][2]
+                reclass_lines.append(
+                    {
+                        "account": type_payable,
+                        "debit": typed_amount,
+                        "credit": Decimal("0"),
+                        "description": f"صرف {label} — دورة {cycle.pk}",
+                    }
+                )
+                reclass_lines.append(
+                    {
+                        "account": accounts["payable"],
+                        "debit": Decimal("0"),
+                        "credit": typed_amount,
+                        "description": f"تسوية {label} من مستحق المرتب — دورة {cycle.pk}",
+                    }
+                )
+            post_journal(
+                company=cycle.company,
+                entry_date=cycle.payment_date,
+                description=f"تسوية مستحقات الأنواع المصنَّفة مع صرف دورة {cycle.pk}",
+                lines=reclass_lines,
+                source_type="payroll_type_payment",
+                source_id=str(cycle.pk),
+                created_by=actor,
+                branch=posting.branch,
+            )
         posting.payment_treasury_transaction = txn
         posting.payment_journal_entry = txn.journal_entry
         posting.payment_reversal_transaction = None
@@ -2749,7 +3172,7 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
                 "branch_name": posting.branch.name,
                 "treasury_transaction_id": txn.pk,
                 "journal_entry_id": txn.journal_entry_id,
-                "amount": str(amount),
+                "amount": str(amount_for_branch),
             }
         )
     cycle.status = PayrollCycle.Status.PAID
@@ -2765,23 +3188,63 @@ def pay_payroll_cycle(cycle_id, treasury_account_id, actor=None, branch_scope=No
         label=f"دورة {cycle.pk} — صرف",
         details={"payments": len(paid)},
     )
-    return {"cycle_id": cycle.pk, "status": cycle.status, "payments": paid}
+    return {
+        "cycle_id": cycle.pk,
+        "status": cycle.status,
+        "amount": str(total_net),
+        "remaining": "0.00",
+        "payments": paid,
+    }
 
 
-@transaction.atomic
 def reverse_payroll_payment(cycle_id, actor=None):
     """عكس صرف المرتبات: حركة خزينة عكسية (قبض) تعيد الصافي للخزينة
     ولالتزام المرتبات، مع ردّ أقساط السلف المسددة — بلا حذف."""
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
-    if cycle.status != PayrollCycle.Status.PAID:
-        raise ValidationError("لا يوجد صرف منشور لعكسه في هذه الدورة.")
+    active_payments = list(cycle.payments.filter(reversal_transaction__isnull=True).order_by("-payment_date", "-pk"))
     postings = list(cycle.postings.filter(is_current=True).select_related("branch").order_by("branch__name"))
+    legacy_paying = [
+        item for item in postings if item.payment_treasury_transaction_id and not item.payment_reversal_transaction_id
+    ]
+    if not active_payments and not legacy_paying:
+        raise ValidationError("لا يوجد صرف منشور لعكسه في هذه الدورة.")
+    # عكس الصرف يرجّع الدورة «مرحّلة»، وإعادة صرفها تعتمد على ترحيلها.
+    # بعد دورات أحدث مرحّلة تُرفض إعادة ترحيلها، فالصرف يبقى معلّقًا.
+    newer = _newer_posted_cycle(cycle)
+    if newer is not None:
+        raise ValidationError(
+            f"فيه دورة أحدث مرحّلة ({newer.period_start} — {newer.period_end}). "
+            "اعكس الدورات الأحدث الأول بالترتيب (عكس الصرف ثم عكس الترحيل)، "
+            "وإلا تعذّرت إعادة صرف هذه الدورة."
+        )
     # فرع بصافي صفر لم تُسجَّل له حركة صرف عند الدفع، فلا عكس له.
-    paying = [item for item in postings if item.payment_treasury_transaction_id]
-    if not paying:
-        raise ValidationError("مستندات الصرف غير مكتملة لكل الفروع.")
+    paying = legacy_paying
     accounts = _payroll_accounts(cycle.company)
     reversed_items = []
+    # الدفعات الجزئية تُعكس أولًا (الأحدث أولًا) — لكل دفعة حركة خزينة عكسية.
+    for payment in active_payments:
+        txn = TreasuryTransaction.objects.select_for_update().get(pk=payment.treasury_transaction_id)
+        if txn.journal_entry.status != JournalEntry.Status.POSTED:
+            raise ValidationError("مستند الصرف مرتبط بقيد غير مرحّل؛ راجع المستندات.")
+        counter = post_treasury_transaction(
+            company=cycle.company,
+            treasury_account=txn.treasury_account,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=txn.amount,
+            transaction_date=clock_today(),
+            description=f"عكس دفعة صرف مرتبات دورة {cycle.pk} — {payment.payment_date}",
+            counterpart_account=accounts["payable"],
+            created_by=actor,
+        )
+        payment.reversal_transaction = counter
+        payment.save(update_fields=("reversal_transaction",))
+        reversed_items.append(
+            {
+                "payment_id": payment.pk,
+                "reversal_transaction_id": counter.pk,
+                "amount": str(txn.amount),
+            }
+        )
     for posting in paying:
         txn = TreasuryTransaction.objects.select_for_update().get(pk=posting.payment_treasury_transaction_id)
         if txn.journal_entry.status != JournalEntry.Status.POSTED:
@@ -2823,12 +3286,82 @@ def reverse_payroll_payment(cycle_id, actor=None):
 
 
 @transaction.atomic
+@transaction.atomic
+def revert_payroll_cycle_to_draft(cycle_id, actor=None):
+    """إرجاع دورة مرتبات إلى مسودة — **الصرف** هو الفيصل لا الترحيل.
+
+    قرار أحمد ٢٨/١٢/٢٠٢٦: «طالما لم تصرف من الخزينة».
+
+    - لا صرف من الخزينة: الرجوع مسموح ولو كان القيد مرحّلًا — يُعكس قيد
+      الدورة (قيد عكسي بتاريخ العكس)، ثم تُمسح نتائج الاحتساب وسطورها،
+      وتعود الدورة مسودة قابلة للتعديل وإعادة الاحتساب. كل ده في معاملة
+      واحدة، وأثره في سجل التدقيق.
+    - صرف من الخزينة (كلي أو جزئي) أو دورة مصروفة: مرفوض برسالة صريحة —
+      الصرف يُلغى أولًا. الصرف يمسّ النقد والبنك، فإرجاع مسودة فوقه يفتح
+      باب تعديل مرتبات مدفوعة.
+    """
+    cycle = PayrollCycle.objects.select_for_update(of=("self",)).select_related("company").get(pk=cycle_id)
+    if cycle.status == PayrollCycle.Status.DRAFT:
+        raise ValidationError("الدورة مسودة بالفعل — مفيش حاجة ترجعها.")
+    paid_posting = cycle.postings.filter(
+        payment_treasury_transaction__isnull=False,
+        payment_reversal_transaction__isnull=True,
+    ).first()
+    # الدفعات الجزئية صرفٌ من الخزينة كذلك — تمنع الرجوع لمسودة بنفس السبب.
+    partial_payment = cycle.payments.filter(reversal_transaction__isnull=True).exists()
+    if paid_posting is not None or partial_payment or cycle.status == PayrollCycle.Status.PAID:
+        raise ValidationError("اتصرف من الخزينة — الغي الصرف الأول (عكس الصرف)، وبعدها ينفع ترجع الدورة مسودة.")
+    previous_status = cycle.status
+    reversed_posting = False
+    # الترحيل مش مانع: يُعكس قيد الدورة ثم تُمسح النتائج. عكس الترحيل نفسه
+    # يرفض لو فيه دورة أحدث مرحّلة أو سداد للجهة — ورسالته هي اللي تظهر.
+    if cycle.status == PayrollCycle.Status.POSTED:
+        reverse_payroll_posting(cycle.pk, actor=actor)
+        cycle.refresh_from_db()
+        reversed_posting = True
+    results_count = cycle.results.count()
+    lines_count = PayrollResultLine.objects.filter(result__cycle=cycle).count()
+    PayrollResultLine.objects.filter(result__cycle=cycle).delete()
+    cycle.results.all().delete()
+    cycle.status = PayrollCycle.Status.DRAFT
+    cycle.approved_by = None
+    cycle.approved_at = None
+    cycle.posted_by = None
+    cycle.posted_at = None
+    cycle.save(update_fields=("status", "approved_by", "approved_at", "posted_by", "posted_at", "updated_at"))
+    log_action(
+        user=actor,
+        company=cycle.company,
+        action="update",
+        resource_type="payroll_cycle",
+        object_id=cycle.pk,
+        label=f"دورة {cycle.period_start} — {cycle.period_end}",
+        details={
+            "event": "payroll_reverted_to_draft",
+            "from_status": previous_status,
+            "posting_reversed": reversed_posting,
+            "results_deleted": results_count,
+            "lines_deleted": lines_count,
+        },
+    )
+    return cycle
+
+
 def reverse_payroll_posting(cycle_id, actor=None, entry_date=None):
     """عكس ترحيل الاستحقاق: قيد عكسي لكل قيد فرع — الدورة تعود معتمدة
     ويمكن إعادة ترحيلها. لا يُسمح به بعد الصرف (اعكس الصرف أولًا)."""
     cycle = PayrollCycle.objects.select_for_update().select_related("company").get(pk=cycle_id)
     if cycle.status != PayrollCycle.Status.POSTED:
         raise ValidationError("لا يوجد ترحيل منشور لعكسه في هذه الدورة.")
+    # نفس حارس الترتيب: عكس ترحيل دورة قديمة وهي محاطة بدورات أحدث يخرج
+    # مرتباتها من الدفتر بلا طريق للعودة — إعادة ترحيلها تُرفض.
+    newer = _newer_posted_cycle(cycle)
+    if newer is not None:
+        raise ValidationError(
+            f"فيه دورة أحدث مرحّلة ({newer.period_start} — {newer.period_end}). "
+            "اعكس الدورات الأحدث الأول بالترتيب (عكس الصرف ثم عكس الترحيل)، "
+            "وإلا تعذّرت إعادة ترحيل هذه الدورة."
+        )
     # سداد الجهة (ضريبة 2110 / تأمينات 2210) لا يُعكس مع ترحيل الدورة:
     # عكس الترحيل بعد سداد جزئي يقلب الالتزام مدينًا ويُخرج الأستاذ عن
     # الواقع. يُعكس السداد أولًا ثم الترحيل.
@@ -3434,7 +3967,9 @@ def seed_default_components(company):
         specs.append(
             (
                 "TAX",
-                "ضريبة كسب العمل",
+                # «بند» أول الاسم تفصله عن شاشة الإعدادات والتقرير — نفس
+                # الاسم كان يظهر في ثلاث شاشات بثلاث وظائف (قرار أحمد ٢٧/١٢).
+                "بند ضريبة كسب العمل",
                 PayrollComponent.Kind.DEDUCTION,
                 PayrollComponent.Method.PROGRESSIVE_TAX,
                 accounts["tax_payable"],
@@ -3445,7 +3980,7 @@ def seed_default_components(company):
         [
             (
                 "INS-EMP",
-                "اشتراكات التأمينات — الموظف",
+                "بند تأمينات الموظف",
                 PayrollComponent.Kind.DEDUCTION,
                 PayrollComponent.Method.EMPLOYEE_INSURANCE,
                 accounts["insurance_payable"],
@@ -3453,7 +3988,7 @@ def seed_default_components(company):
             ),
             (
                 "INS-EMPR",
-                "اشتراكات التأمينات — صاحب العمل",
+                "بند تأمينات صاحب العمل",
                 PayrollComponent.Kind.EMPLOYER_SHARE,
                 PayrollComponent.Method.EMPLOYER_INSURANCE,
                 accounts["insurance_payable"],
@@ -3785,6 +4320,53 @@ def refresh_component_application_tax(application_id, *, actor=None, payment_dat
     return application
 
 
+def _employee_application_value(values_by_employee, employee_pk, fallback):
+    """قيمة السطر: قيمة الموظف لو أُدخلت، وإلا القيمة المشتركة.
+
+    قرار أحمد ٢٨/١٢/٢٠٢٦: مفيش «مبلغ واحد للكل» — كل سطر ليه خانته،
+    والقيمة المشتركة تبقى احتياطًا للموظف اللي اتساب فاضي.
+    """
+    if not values_by_employee:
+        return fallback
+    override = values_by_employee.get(employee_pk)
+    return fallback if override is None else override
+
+
+def normalise_employee_values(raw):
+    """يحوّل [{employee, value}] إلى {employee_pk: Decimal} ويرفض ما ليس رقمًا."""
+    from decimal import Decimal as _D
+    from decimal import InvalidOperation as _I
+
+    values = {}
+    if not raw:
+        return values
+    if isinstance(raw, dict):
+        items = [{"employee": key, "value": val} for key, val in raw.items()]
+    else:
+        items = raw
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValidationError({"values": "قيم الموظفين يجب أن تكون قائمة من {employee, value}."})
+        employee_id = item.get("employee")
+        if employee_id in (None, ""):
+            raise ValidationError({"values": "سطر بلا موظف في قيم البند."})
+        try:
+            employee_id = int(employee_id)
+        except (TypeError, ValueError):
+            raise ValidationError({"values": "موظف غير معروف في قيم البند."}) from None
+        raw_value = item.get("value")
+        if raw_value in (None, ""):
+            continue
+        try:
+            parsed = _D(str(raw_value))
+        except (_I, TypeError, ValueError):
+            raise ValidationError({"values": "أدخل رقمًا صحيحًا في خانة الموظف."}) from None
+        if parsed < 0:
+            raise ValidationError({"values": "قيمة البند لا يمكن أن تكون سالبة."})
+        values[employee_id] = parsed
+    return values
+
+
 def preview_component_application(
     company,
     *,
@@ -3792,6 +4374,7 @@ def preview_component_application(
     year,
     month,
     value=None,
+    values_by_employee=None,
     scope=ComponentApplication.Scope.ALL,
     department=None,
     listed=(),
@@ -3877,7 +4460,9 @@ def preview_component_application(
                 {"employee": employee.pk, "code": employee.code, "name": employee.full_name_ar, "reason": reason}
             )
             continue
-        amount = money(_component_application_amount(company, component, employee, period_start, value))
+        # قيمة السطر كما أُدخلت (مبلغ أو نسبة) — الشاشة تعرضها وتعيدها.
+        input_value = _employee_application_value(values_by_employee, employee.pk, value)
+        amount = money(_component_application_amount(company, component, employee, period_start, input_value))
         total += amount
         # ضريبة الكشف المنفصل: بنفس محرك الدورة وعلى وعاء الشهر نفسه.
         row_tax = Decimal("0.00")
@@ -3902,6 +4487,7 @@ def preview_component_application(
                 "branch": employee.branch.name if employee.branch_id else "",
                 "branch_id": employee.branch_id,
                 "basic_salary": str(employee.basic_salary),
+                "input_value": "" if input_value is None else str(input_value),
                 "amount": str(amount),
                 # مبلغ يدخل وعاء ضريبة الكشف (صفر لو البند معفى بسند).
                 "taxable": str(amount if component.affects_taxable_base else Decimal("0")),
@@ -3949,6 +4535,7 @@ def apply_component_application(
     month,
     mode=ComponentApplication.Mode.ONCE,
     value=None,
+    values_by_employee=None,
     scope=ComponentApplication.Scope.ALL,
     department=None,
     listed=(),
@@ -3973,6 +4560,7 @@ def apply_component_application(
         year=year,
         month=month,
         value=value,
+        values_by_employee=values_by_employee,
         scope=scope,
         department=department,
         listed=listed,
@@ -4003,7 +4591,7 @@ def apply_component_application(
         EmployeeComponent.objects.create(
             employee_id=row["employee"],
             component=component,
-            value=value,
+            value=_employee_application_value(values_by_employee, row["employee"], value),
             effective_from=effective_from,
             effective_to=effective_to,
             is_active=True,
@@ -5662,6 +6250,11 @@ def component_in_eos_base(component):
     """
     if component is None or component.kind != PayrollComponent.Kind.EARNING:
         return False
+    # العلاوة غير المضمومة معزولة عن وعاء نهاية الخدمة (قرار أحمد ٢٨/١٢/٢٠٢٦):
+    # العلامة تسبق قاعدة «الثابت والنسبي داخلان افتراضيًا»، وإلا دخل البند
+    # المستقل الوعاء بمجرد أن طريقته ثابتة أو نسبة.
+    if component.excludes_from_eos_base:
+        return False
     if component.is_recurring:
         return True
     return component.method in (PayrollComponent.Method.FIXED, PayrollComponent.Method.PERCENT_BASIC)
@@ -6344,17 +6937,33 @@ def _resolve_salary_increase_employees(
 
 
 def _standalone_allowance_component(decision):
-    """بند العلاوة المستقل: يُعاد استخدام بند بنفس الاسم إن وُجد."""
+    """بند العلاوة غير المضمومة: نسبة من الأساسي أو مبلغ ثابت، ومعزول عن نهاية الخدمة.
+
+    قرار أحمد ٢٨/١٢/٢٠٢٦: «غير المضمومة ما تلمسش الأساس ولا التأمين ولا نهاية
+    الخدمة». فالبند يُنشأ بعلامة `excludes_from_eos_base` فيخرج من الوعاء،
+    ولا يُعاد استخدام بند قائم داخل في الوعاء (وإلا صار البند القائم — مثل
+    بدل سكن مستمر — خارج الوعاء بلا قرار).
+    """
     from .models import PayrollComponent
 
     name = (decision.component_name or "").strip()
     if not name:
         raise ValidationError({"component_name": "اكتب اسم البند المستقل قبل التطبيق."})
+    percent = decision.increase_type == SalaryIncreaseDecision.IncreaseType.PERCENT
+    method = PayrollComponent.Method.PERCENT_BASIC if percent else PayrollComponent.Method.FIXED
+    # اسم السطر في كشف المرتب/القسيمة = عنوان القرار نفسه (قرار أحمد ٢٨/١٢):
+    # قرار «زيادة سنوية ٢٠٢٦» يبان سطر استحقاق باسمه. وبلا عنوان:
+    # «زيادة راتب — <رقم القرار>».
+    # اسم سطر الاستحقاق في كشف المرتب = عنوان القرار نفسه (قرار أحمد ٢٨/١٢)،
+    # وبلا عنوان: «زيادة راتب — <رقم القرار>».
+    component_name = (decision.title or "").strip() or f"زيادة راتب — {decision.pk}"
     existing = (
         PayrollComponent.objects.filter(
             company=decision.company,
-            name_ar=name,
+            name_ar=component_name,
             kind=PayrollComponent.Kind.EARNING,
+            method=method,
+            excludes_from_eos_base=True,
         )
         .order_by("pk")
         .first()
@@ -6364,10 +6973,19 @@ def _standalone_allowance_component(decision):
     return PayrollComponent.objects.create(
         company=decision.company,
         code=f"INC-{decision.pk}",
-        name_ar=name,
+        name_ar=component_name,
         kind=PayrollComponent.Kind.EARNING,
-        method=PayrollComponent.Method.FIXED,
+        method=method,
+        # تصنيف صريح: العلاوة غير المضمومة بند «علاوة» فتقفل على حساب
+        # مصروفها ومستحقها في «ربط الحسابات» لا على 6200/2200.
+        account_type=PayrollComponent.AccountType.SALARY_INCREASE,
+        # نسبة من الأساسي: القيمة هي النسبة نفسها فيرتفع البند مع الأساسي؛
+        # مبلغ ثابت: القيمة الافتراضية صفر ويُسند المبلغ على الموظف.
         default_value=Decimal("0"),
+        base=PayrollComponent.Base.BASIC,
+        excludes_from_eos_base=True,
+        # القيد على حساب المرتبات المعتاد (6200) — قابل للتعديل من شاشة البنود.
+        expense_account=_payroll_accounts(decision.company)["expense"],
         # العلاوة دخل مرتبات خاضع (م ٩ — قانون ٩١/٢٠٠٥: كل المستحقات أيًا
         # كانت مسمياتها). الإعفاء للمادة (١٣) وحدها وبسند، ولا ينطبق على
         # علاوة تصرف نقدًا بلا مستندات.
@@ -6441,6 +7059,30 @@ def _disciplinary_deduction_lines(cycle, employee):
     return [(row, money(row.deduction_amount)) for row in candidates if row.pk not in already]
 
 
+def _employee_bonus_lines(cycle, employee):
+    """مكافآت الموظف الفردية المستحقة في فترة الدورة: (المكافأة، المبلغ).
+
+    بند ١٥: EmployeeBonus كان «سجلًا فقط» — لا يدخل المرتب ولا قيده، فيُصرف
+    من الخزينة خارج الرواتب ويضيع من كشف المرتب والوعاء الضريبي. الاستحقاق
+    بتاريخ المكافأة داخل فترة الدورة، ومنع التكرار بسطر قائم لنفس المكافأة
+    في الدورة نفسها (إعادة الاحتساب لا تُضاعفها).
+    """
+    candidates = EmployeeBonus.objects.filter(
+        employee=employee,
+        bonus_date__gte=cycle.period_start,
+        bonus_date__lte=cycle.period_end,
+        amount__gt=0,
+    ).order_by("bonus_date", "pk")
+    already = set(
+        PayrollResultLine.objects.filter(
+            result__cycle=cycle,
+            result__employee=employee,
+            code_snapshot__startswith="BONUS-",
+        ).values_list("code_snapshot", flat=True)
+    )
+    return [(row, money(row.amount)) for row in candidates if f"BONUS-{row.pk}" not in already]
+
+
 def _deduction_rule_lines(cycle, employee):
     """استقطاعات القواعد اليدوية المستحقة لموظف في دورة: (القاعدة، المبلغ).
 
@@ -6508,6 +7150,173 @@ def _increase_new_salary(previous, increase_type, value):
     return money(previous + value)
 
 
+def _employee_increase_terms(employee_values, increase_type, value, employee_pk):
+    """نوع الزيادة وقيمتها لموظف: قيمته الخاصة لو أُدخلت، وإلا قيمة القرار.
+
+    قرار أحمد ٢٨/١٢/٢٠٢٦: العلاوة نسبة أو مبلغ، وكل موظف لوحده — مفيش
+    «نسبة واحدة للكل». القيمة المشتركة تبقى احتياطًا للسطر الفاضي.
+    """
+    entry = (employee_values or {}).get(str(employee_pk))
+    if not entry:
+        return increase_type, value
+    if not isinstance(entry, dict):
+        raise ValidationError({"employee_values": "قيم الزيادة لكل موظف لازم تكون {موظف: {type, value}}."})
+    entry_type = entry.get("type") or increase_type
+    if entry_type not in SalaryIncreaseDecision.IncreaseType.values:
+        entry_type = increase_type
+    raw = entry.get("value")
+    if raw in (None, ""):
+        return increase_type, value
+    from decimal import InvalidOperation
+
+    try:
+        parsed = Decimal(str(raw))
+    except (InvalidOperation, TypeError, ValueError):
+        raise ValidationError({"employee_values": "قيمة الزيادة لازم تكون رقمًا."}) from None
+    if parsed <= 0:
+        raise ValidationError({"employee_values": "قيمة الزيادة لازم تكون أكبر من صفر."})
+    return entry_type, parsed
+
+
+def normalise_increase_values(raw):
+    """[{employee, type, value}] أو {id: {type, value}} → {"<id>": {"type", "value"}}.
+
+    الناتج يُحفظ في SalaryIncreaseDecision.employee_values كما هو (نصوص)،
+    فالقرار يبقى مقروءًا ويعمل قبل الاعتماد وبعده.
+    """
+    from decimal import InvalidOperation
+
+    values = {}
+    if not raw:
+        return values
+    if isinstance(raw, dict):
+        items = [
+            {
+                "employee": key,
+                "type": (val or {}).get("type") if isinstance(val, dict) else None,
+                "value": (val or {}).get("value") if isinstance(val, dict) else val,
+            }
+            for key, val in raw.items()
+        ]
+    else:
+        items = raw
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValidationError({"employee_values": "قيم الزيادة لازم تكون قائمة من {employee, type, value}."})
+        employee_id = item.get("employee")
+        if employee_id in (None, ""):
+            raise ValidationError({"employee_values": "سطر بلا موظف في قيم الزيادة."})
+        try:
+            employee_id = int(employee_id)
+        except (TypeError, ValueError):
+            raise ValidationError({"employee_values": "موظف غير معروف في قيم الزيادة."}) from None
+        entry_type = item.get("type") or ""
+        if entry_type and entry_type not in SalaryIncreaseDecision.IncreaseType.values:
+            raise ValidationError({"employee_values": "نوع زيادة غير معروف."})
+        raw_value = item.get("value")
+        if raw_value in (None, ""):
+            continue
+        try:
+            parsed = Decimal(str(raw_value))
+        except (InvalidOperation, TypeError, ValueError):
+            raise ValidationError({"employee_values": "قيمة الزيادة لازم تكون رقمًا."}) from None
+        if parsed <= 0:
+            raise ValidationError({"employee_values": "قيمة الزيادة لازم تكون أكبر من صفر."})
+        entry = {"value": str(money(parsed))}
+        if entry_type:
+            entry["type"] = entry_type
+        values[str(employee_id)] = entry
+    return values
+
+
+def _increase_limit_amount(value, kind, previous):
+    """قيمة حد الزيادة بالمبلغ: النسبة تُحسب من أساسي الموظف نفسه."""
+    if value is None:
+        return None
+    if kind == SalaryIncreaseDecision.LimitType.PERCENT:
+        return money(previous * value / Decimal("100"))
+    return money(value)
+
+
+def clamp_increase(previous, increase, decision):
+    """تظبيط الزيادة على الحد الأدنى/الأقصى — يرجع (الزيادة، علامة الحد).
+
+    الحدود اختيارية: بلا حدود ترجع الزيادة كما هي بلا أي قيد. والعلامة
+    "min"/"max" لما تتظبط، فالشاشة تعلّم الصف بأنه وصل الحد.
+    """
+    low = _increase_limit_amount(decision.min_value, decision.min_type, previous)
+    high = _increase_limit_amount(decision.max_value, decision.max_type, previous)
+    if low is not None and high is not None and low > high:
+        raise ValidationError({"max_value": "الحد الأقصى أقل من الحد الأدنى لهذا الموظف — راجع القيمتين."})
+    if low is not None and increase < low:
+        return low, "min"
+    if high is not None and increase > high:
+        return high, "max"
+    return increase, ""
+
+
+def reverse_salary_increase(decision_id, actor=None, branch=None):
+    """عكس قرار زيادة مُطبَّق: المسودة تُحذف، والمُطبَّق يُعكس (قاعدة أحمد).
+
+    «تضم»: سجل راتب عكسي بتاريخ اليوم يرجّع الأساسي القديم (وليس حذف السجل
+    الأصلي — التاريخ لا يُمحى). «غير مضمومة»: بند الموظف يُوقَف فيخرج من
+    المرتبات القادمة. القرار يبقى في القائمة بحالة «معكوس» بلا حذف.
+    """
+    from .models import EmployeeSalaryHistory
+
+    decision = (
+        SalaryIncreaseDecision.objects.select_for_update(of=("self",))
+        .filter(pk=decision_id, company__isnull=False)
+        .select_related("company")
+        .first()
+    )
+    if decision is None:
+        raise ValidationError("قرار الزيادة غير موجود.")
+    if branch is not None and decision.branch_id and decision.branch_id != branch.pk:
+        raise ValidationError("القرار يخص فرعًا آخر خارج نطاقك.")
+    if decision.status != SalaryIncreaseDecision.Status.APPLIED:
+        raise ValidationError("يُعكس القرار المُطبَّق فقط؛ المسودة تُحذف.")
+
+    today = clock_today()
+    for line in decision.lines.select_related("employee", "employee__branch"):
+        if branch is not None and line.employee.branch_id != branch.pk:
+            continue
+        employee = line.employee
+        if decision.apply_mode == SalaryIncreaseDecision.ApplyMode.STANDALONE:
+            # البند المستقل: يُوقَف فلا يُسحب في دورة جديدة (السطور المحتسبة
+            # في دورات سابقة تبقى كما هي — الماضي لا يُعاد كتابته).
+            EmployeeComponent.objects.filter(
+                employee=employee, component__code=f"INC-{decision.pk}", is_active=True
+            ).update(is_active=False)
+            continue
+        current = money(salary_for_date(employee, today))
+        EmployeeSalaryHistory.objects.create(
+            employee=employee,
+            effective_date=today,
+            previous_salary=current,
+            new_salary=line.previous_salary,
+            change_type=EmployeeSalaryHistory.ChangeType.ADJUSTMENT,
+            reason=f"عكس قرار زيادة: {decision.title}",
+            changed_by=actor,
+        )
+        employee._salary_history_update = True
+        employee.basic_salary = line.previous_salary
+        employee.save(update_fields=("basic_salary", "updated_at"))
+
+    decision.status = SalaryIncreaseDecision.Status.REVERSED
+    decision.save(update_fields=("status", "updated_at"))
+    log_action(
+        user=actor,
+        company=decision.company,
+        action="reverse",
+        resource_type="salary_increase_decision",
+        object_id=decision.pk,
+        label=decision.title,
+        details={"lines": decision.lines.count(), "apply_mode": decision.apply_mode},
+    )
+    return decision
+
+
 def preview_salary_increase(
     company,
     *,
@@ -6516,6 +7325,7 @@ def preview_salary_increase(
     value,
     effective_year,
     effective_month,
+    employee_values=None,
     department=None,
     employees=(),
     excluded_employees=(),
@@ -6538,6 +7348,7 @@ def preview_salary_increase(
         contract_type=(contract_type or "").strip(),
         increase_type=increase_type,
         value=value,
+        employee_values=employee_values or {},
         effective_year=effective_year,
         effective_month=effective_month,
     )
@@ -6555,6 +7366,10 @@ def preview_salary_increase(
     )
     effective = decision.effective_date
     day_before = effective - timedelta(days=1)
+    # شهر مراجعة أجر التأمين (يناير افتراضيًا): الزيادة فيه لا ترفع أجر
+    # التأمين تلقائيًا — تظهر كتعديل مقترح فقط (قاعدة أحمد المعتمدة).
+    review_month = getattr(company, "insurance_review_month", None)
+    insurance_review = bool(review_month) and int(effective.month) == int(review_month)
     rows = []
     blockers = []
     total_previous = Decimal("0")
@@ -6577,8 +7392,12 @@ def preview_salary_increase(
             )
             continue
         previous = money(salary_for_date(employee, day_before))
-        new_salary = _increase_new_salary(previous, increase_type, value)
+        row_type, row_value = _employee_increase_terms(employee_values, increase_type, value, employee.pk)
+        new_salary = _increase_new_salary(previous, row_type, row_value)
         increase = money(new_salary - previous)
+        # الحدود تُطبَّق على كل موظف على أساسيه، والصف يعلّم لما يتظبط.
+        increase, limit_hit = clamp_increase(previous, increase, decision)
+        new_salary = money(previous + increase)
         total_previous += previous
         total_increase += increase
         total_new += new_salary
@@ -6598,11 +7417,22 @@ def preview_salary_increase(
                 "previous_salary": str(previous),
                 "increase": str(increase),
                 "new_salary": str(new_salary),
+                # القيمة المستخدمة لهذا السطر — الشاشة تعرضها وتعدّلها.
+                "increase_type": row_type,
+                "value": str(money(row_value)),
+                # أجر التأمين ما بيتغيّرش مع الزيادة؛ ولو الزيادة في شهر
+                # المراجعة بيظهر **مقترح** للمراجعة، مش تحديث تلقائي.
+                "insurance_wage_current": (str(money(employee.insurance_wage)) if employee.is_insured else ""),
+                "insurance_wage_suggested": (
+                    str(money(new_salary)) if employee.is_insured and insurance_review else ""
+                ),
             }
         )
     return {
         "contract_type": decision.contract_type,
         "effective_date": effective,
+        "insurance_review_month": int(review_month) if review_month else None,
+        "insurance_review": insurance_review,
         # count = صفوف «اللي هياخدوا» وحدها؛ total = كل من دخل النطاق.
         "count": len(rows),
         "appliable": len(rows),
@@ -6686,6 +7516,11 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         raise ValidationError("لا موظفين في نطاق القرار بعد نوع العقد والاستبعادات؛ لم يُطبَّق شيء.")
     effective = decision.effective_date
     day_before = effective - timedelta(days=1)
+    # شهر مراجعة أجر التأمين: الزيادة فيه لا ترفع أجر التأمين تلقائيًا حتى
+    # لو سياسة الشركة «تحديث تلقائي» — تبقى مقترحًا يُعتمد من شاشة أجر
+    # التأمين (قاعدة أحمد المعتمدة).
+    # الشهر المرجعي لأجر التأمين يُحرس داخل `sync_insurance_wage_with_basic`
+    # نفسها (شهر المراجعة + سياسة auto)، فلا تكرار هنا.
     # المتعارض لا يوقف القرار: يُستثنى ويُمضى الباقي (قرار أحمد ٢٤/١٢/٢٠٢٦).
     # كان التعارض يرمي خطأ فيُرفض القرار كله بموظف واحد، فيضطر المستخدم
     # لاستثنائه بيده قبل التطبيق — وهو أخطر من العيب نفسه مع ١٠٠ موظف.
@@ -6706,15 +7541,29 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             )
             continue
         previous = money(salary_for_date(employee, day_before))
-        new_salary = _increase_new_salary(previous, decision.increase_type, decision.value)
+        row_type, row_value = _employee_increase_terms(
+            decision.employee_values, decision.increase_type, decision.value, employee.pk
+        )
+        new_salary = _increase_new_salary(previous, row_type, row_value)
+        # نفس حد القرار المحسوب في المعاينة يُطبَّق هنا: الحدود اختيارية،
+        # وبلاها ترجع الزيادة كما هي — فلا يخرج المطبَّق عن اللي اتعرض على المستخدم.
+        _increase, _limit_hit = clamp_increase(previous, money(new_salary - previous), decision)
+        new_salary = money(previous + _increase)
         if decision.apply_mode == SalaryIncreaseDecision.ApplyMode.STANDALONE:
             # بند مستقل: الزيادة تُسند كبند باسمه ولا تلمس الأساسي، فلا تتأثر
             # بها نسبة من الأساسي ولا نهاية الخدمة (قرار أحمد).
             component = _standalone_allowance_component(decision)
+            # نسبة من الأساسي: البند نفسه هو النسبة فيرتفع مع الأساسي تلقائيًا.
+            # مبلغ ثابت: فرق الزيادة كما هو.
+            standalone_value = (
+                money(decision.value)
+                if decision.increase_type == SalaryIncreaseDecision.IncreaseType.PERCENT
+                else money(new_salary - previous)
+            )
             EmployeeComponent.objects.create(
                 employee=employee,
                 component=component,
-                value=money(new_salary - previous),
+                value=standalone_value,
                 effective_from=effective,
                 is_active=True,
             )
@@ -6745,6 +7594,8 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
         if effective <= clock_today():
             employee.basic_salary = new_salary
             employee.save(update_fields=("basic_salary", "updated_at"))
+            # أجر التأمين يتحرك في **شهر المراجعة وحده** وبسياسة «auto»؛
+            # الدالة نفسها تحرس الشهر والسياسة، فالنداء غير مشروط.
             sync_insurance_wage_with_basic(employee, new_basic=new_salary, effective_date=effective)
         SalaryIncreaseLine.objects.create(
             decision=decision,
@@ -6795,7 +7646,226 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
     return decision
 
 
+def salary_increase_report(company, *, year=None, branch=None, contract_type=""):
+    """تقرير العلاوات: الاسم · الأساسي · العلاوة · الأساسي الجديد.
+
+    المصدر `SalaryIncreaseLine` (لقطة قبل/بعد لكل موظف في كل قرار مطبَّق)
+    لا بطاقة الموظف: بطاقة الموظف تحمل الراتب الحالي وحده، فقرار زيادة
+    قديم كان يختفي منها. الفلاتر سنة السريان/الفرع/نوع التعاقد، والسطر
+    بياخد نوع عقد الموظف وقت التطبيق لا نوعه الحالي.
+    """
+    lines = (
+        SalaryIncreaseLine.objects.filter(decision__company=company)
+        .select_related("employee", "employee__branch", "decision")
+        .order_by("decision__effective_year", "decision__effective_month", "employee__code")
+    )
+    if year:
+        lines = lines.filter(decision__effective_year=int(year))
+    if branch is not None:
+        lines = lines.filter(employee__branch=branch)
+    if contract_type:
+        lines = lines.filter(contract_type=contract_type)
+    rows = []
+    total_previous = Decimal("0")
+    total_increase = Decimal("0")
+    total_new = Decimal("0")
+    for line in lines:
+        previous = money(line.previous_salary)
+        new_salary = money(line.new_salary)
+        increase = money(new_salary - previous)
+        # حد القرار محسوب من الأساس السابق للسطر نفسه — نفس قاعدة المعاينة
+        # والتطبيق، فيعرض التقرير الشارة الصحيحة لكل صف.
+        _clamped, limit_hit = clamp_increase(previous, increase, line.decision)
+        total_previous += previous
+        total_increase += increase
+        total_new += new_salary
+        rows.append(
+            {
+                "employee": line.employee_id,
+                "code": line.employee.code,
+                "name": line.employee.full_name_ar,
+                "branch": line.employee.branch.name if line.employee.branch_id else "",
+                "contract_type": line.contract_type or line.employee.contract_type,
+                "decision": line.decision_id,
+                "decision_title": line.decision.title,
+                "effective_date": line.decision.effective_date.isoformat(),
+                "previous_salary": str(previous),
+                "increase": str(increase),
+                "new_salary": str(new_salary),
+                # "min"/"max" لما الحد ظبّط الزيادة — الشاشة تعرض شارة.
+                "limit": limit_hit,
+            }
+        )
+    return {
+        "year": int(year) if year else None,
+        "contract_type": contract_type,
+        "count": len(rows),
+        "rows": rows,
+        "totals": {
+            "previous": str(money(total_previous)),
+            "increase": str(money(total_increase)),
+            "new": str(money(total_new)),
+        },
+    }
+
+
 # --- صرف وعكس كشف بند منفصل ------------------------------------------------
+
+
+def _component_tax_payable(company):
+    """حساب التزام ضريبة كسب العمل — من ربط بند الضريبة لا من كود محفور.
+
+    `TAX.payable_account` هو نفس الحساب الذي يقيّد عليه محرك الدورة ضريبة
+    المرتبات، فسداد الكشف المنفصل يظهر في تقرير الضريبة نفسه.
+    """
+    component = PayrollComponent.objects.filter(company=company, code="TAX").first()
+    if component is None or component.payable_account_id is None:
+        return None
+    return component.payable_account
+
+
+@transaction.atomic
+def approve_component_application(application_id, *, actor=None, branch=None):
+    """اعتماد كشف بند منفصل: يُثبت الاستحقاق في الدفاتر قبل الصرف.
+
+    مدين **مصروف البند** بالإجمالي / دائن **التزام البند** بالصافي / دائن
+    **ضريبة كسب العمل** بالضريبة. الحسابان بالربط من بطاقة البند، وبند
+    الضريبة من بطاقة بند `TAX` — لا كود محفور ولا إنشاء حساب تلقائي: حساب
+    ناقص يُرفض برسالة تسمّى الحقل، كما في حارس التأمينات.
+    """
+    from accounting.services import first_open_entry_date, period_open_for, post_journal
+
+    application = (
+        ComponentApplication.objects.select_for_update(of=("self",))
+        .select_related("company", "component")
+        .get(pk=application_id)
+    )
+    if application.payout_mode != "separate":
+        raise ValidationError("هذا البند يُصرف مع دورة المرتبات؛ استحقاقه يُقيَّد مع الدورة لا بكشف منفصل.")
+    if application.status == "paid":
+        raise ValidationError("الكشف مصروف؛ لا يُعتمد بعد الصرف.")
+    if application.status == "approved":
+        raise ValidationError("الكشف معتمد من قبل؛ لا يُعتمد مرتين.")
+    if application.applied_count <= 0 or application.total_amount <= 0:
+        raise ValidationError("الكشف بلا مبالغ — لا شيء يُعتمد.")
+
+    component = application.component
+    missing = []
+    if component.expense_account_id is None:
+        missing.append("حساب المصروف")
+    if component.payable_account_id is None:
+        missing.append("حساب الالتزام")
+    tax_account = _component_tax_payable(application.company)
+    if application.tax_amount > 0 and tax_account is None:
+        missing.append("حساب ضريبة كسب العمل (بند TAX)")
+    if missing:
+        raise ValidationError(
+            {"component": (f"البند «{component.name_ar}» ناقصه: {'، '.join(missing)} — اربطه من شاشة تعريف البنود.")}
+        )
+
+    total = money(application.total_amount)
+    tax_amount = money(application.tax_amount or Decimal("0"))
+    net_amount = money(total - tax_amount)
+    lines = [
+        {"account": component.expense_account, "debit": total, "credit": Decimal("0")},
+        {"account": component.payable_account, "debit": Decimal("0"), "credit": net_amount},
+    ]
+    if tax_amount > 0:
+        lines.append({"account": tax_account, "debit": Decimal("0"), "credit": tax_amount})
+    # تاريخ الاستحقاق هو تاريخ سريان الكشف. لو فترته أُقفلت (أو قُدّم إقرار
+    # ضريبي عنها)، يُرحّل القيد على **أول فترة مفتوحة** بنفس آلية العكس
+    # (CLOSED_PERIOD_NEXT_OPEN) وسبب النقل مكتوب في القيد والسجل — لا كشف
+    # يعلق بين «مش قادر يعتمد» و«مش قادر يصرف»، ولا ترحيل صامت في فترة مقفلة.
+    entry_date = application.effective_from
+    shifted_from = None
+    if not period_open_for(application.company, entry_date):
+        try:
+            entry_date = first_open_entry_date(application.company, max(entry_date, clock_today()))
+        except ValueError:
+            raise ValidationError("لا توجد فترة محاسبية مفتوحة بعد تاريخ الكشف — افتح الفترة ثم اعتمد.") from None
+        shifted_from = application.effective_from
+    description = f"استحقاق كشف {component.name_ar} — {application.period_label}"
+    if shifted_from is not None:
+        description += f" (تاريخ الاستحقاق {shifted_from} في فترة مقفلة — رُحّل على أول فترة مفتوحة)"
+    journal = post_journal(
+        company=application.company,
+        entry_date=entry_date,
+        description=description,
+        lines=lines,
+        source_type="component_application",
+        source_id=str(application.pk),
+        created_by=actor,
+        branch=branch or application.branch,
+    )
+    application.accrual_journal = journal
+    application.status = "approved"
+    application.approved_by = actor
+    application.approved_at = timezone.now()
+    application.save(update_fields=("accrual_journal", "status", "approved_by", "approved_at"))
+    log_action(
+        user=actor,
+        company=application.company,
+        action="approve",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{component.name_ar} — {application.period_label}",
+        details={
+            "event": "component_sheet_approved",
+            "amount": str(total),
+            "tax": str(tax_amount),
+            "net": str(net_amount),
+            "accrual_journal": journal.pk,
+            "entry_date": str(entry_date),
+            "shifted_from_closed_period": str(shifted_from) if shifted_from is not None else None,
+        },
+    )
+    return application
+
+
+@transaction.atomic
+def cancel_component_application_approval(application_id, *, actor=None, confirm_negative_treasury=None):
+    """إلغاء اعتماد كشف منفصل لم يُصرف: يُعكس قيد الاستحقاق ويعود «مُطبَّق».
+
+    كشف مصروف لا يُلغى اعتماده من هنا — يُعكس صرفه أولًا (فيرجع «معتمد»)،
+    لأن إلغاء استحقاق مدفوع يترك نقدًا خرج بلا التزام يقابله.
+    """
+    from accounting.services import reverse_journal
+
+    application = (
+        ComponentApplication.objects.select_for_update(of=("self",))
+        .select_related("company", "component", "accrual_journal")
+        .get(pk=application_id)
+    )
+    if application.status == "paid":
+        raise ValidationError("الكشف مصروف؛ اعكس الصرف أولًا ثم ألغِ الاعتماد.")
+    if application.status != "approved":
+        raise ValidationError("الكشف غير معتمد؛ لا شيء يُلغى.")
+    reversal = None
+    if application.accrual_journal_id and application.accrual_journal.status == "POSTED":
+        reversal = reverse_journal(
+            application.accrual_journal,
+            created_by=actor,
+            confirm_negative_treasury=confirm_negative_treasury,
+            _document_reversal=True,
+        )
+    application.status = "applied"
+    application.approved_by = None
+    application.approved_at = None
+    application.save(update_fields=("status", "approved_by", "approved_at"))
+    log_action(
+        user=actor,
+        company=application.company,
+        action="reverse",
+        resource_type="component_application",
+        object_id=application.pk,
+        label=f"{application.component.name_ar} — {application.period_label}",
+        details={
+            "event": "component_sheet_approval_reversed",
+            "accrual_journal": application.accrual_journal_id,
+            "reversal": reversal.pk if reversal is not None else None,
+        },
+    )
+    return application
 
 
 @transaction.atomic
@@ -6831,6 +7901,8 @@ def pay_component_application(
         raise ValidationError("هذا البند يُصرف مع دورة المرتبات، لا بكشف منفصل.")
     if application.status == "paid":
         raise ValidationError("الكشف مصروف من قبل؛ اعكس الصرف أولًا لإعادة صرفه.")
+    if application.status != "approved":
+        raise ValidationError("الكشف لم يُعتمد بعد؛ اعتمده أولًا ليُثبت استحقاقه ثم اصرفه.")
     if application.applied_count <= 0 or application.total_amount <= 0:
         raise ValidationError("الكشف بلا مبالغ — لا شيء يُصرف.")
     component = application.component
@@ -6888,6 +7960,55 @@ def pay_component_application(
         application.save(update_fields=("rows", "tax_amount", "net_amount"))
     if net_amount <= 0:
         raise ValidationError("صافي الكشف صفر — راجع مبالغ التطبيق قبل الصرف.")
+    if component.payable_account_id is None:
+        raise ValidationError(
+            {"component": f"البند «{component.name_ar}» بلا حساب التزام؛ اربطه من شاشة تعريف البنود قبل الصرف."}
+        )
+    # فرق الضريبة بين الاعتماد والصرف (الوعاء التراكمي بيتحرك): يُسوّى قيد
+    # فرق على الالتزام وحساب الضريبة، فلا يتضخّم المصروف ولا يبقى التزام زائد.
+    # المرجع هو الضريبة **المثبتة في قيد الاستحقاق**، لا `application.tax_amount`
+    # — فالأخيرة قد تكون كُتبت للتو في فرع تصحيح الضريبة فوق (فتصير القيمة
+    # المخزنة هي المحسوبة نفسها ويطلع الفرق صفرًا دائمًا)، وقد يغيّرها
+    # `refresh-tax` من الشاشة بعد الاعتماد. الاعتماد هو لحظة الإثبات.
+    from accounting.models import JournalLine
+
+    accrued_tax = money(application.tax_amount or Decimal("0"))
+    if application.accrual_journal_id:
+        accrued_account = _component_tax_payable(application.company)
+        if accrued_account is not None:
+            posted_tax = JournalLine.objects.filter(
+                entry=application.accrual_journal, account=accrued_account
+            ).aggregate(total=Sum("credit"))["total"]
+            accrued_tax = money(posted_tax or Decimal("0"))
+    tax_delta = money(tax_amount - accrued_tax)
+    tax_adjustment = None
+    if tax_delta != 0:
+        tax_account = _component_tax_payable(application.company)
+        if tax_account is None:
+            raise ValidationError({"component": "حساب ضريبة كسب العمل (بند TAX) غير مربوط — اربطه قبل الصرف."})
+        tax_adjustment = post_journal(
+            company=application.company,
+            entry_date=payment_date or clock_today(),
+            description=f"فرق ضريبة كشف {component.name_ar} — {application.period_label}",
+            lines=[
+                {
+                    "account": component.payable_account,
+                    "debit": max(tax_delta, Decimal("0")),
+                    "credit": max(-tax_delta, Decimal("0")),
+                },
+                {
+                    "account": tax_account,
+                    "debit": max(-tax_delta, Decimal("0")),
+                    "credit": max(tax_delta, Decimal("0")),
+                },
+            ],
+            source_type="component_application",
+            source_id=str(application.pk),
+            created_by=actor,
+            branch=branch or treasury_account.branch,
+        )
+    # الخزينة تدفع الصافي مقابل **التزام البند** (لا المصروف): المصروف اتسجل
+    # عند الاعتماد مرة واحدة، والصرف هنا يقفل الالتزام فقط.
     transaction = post_treasury_transaction(
         company=application.company,
         treasury_account=treasury_account,
@@ -6895,27 +8016,11 @@ def pay_component_application(
         amount=net_amount,
         transaction_date=payment_date or clock_today(),
         description=f"صرف كشف {component.name_ar} — {application.period_label}",
-        counterpart_account=component.expense_account,
+        counterpart_account=component.payable_account,
         created_by=actor,
         branch=branch or treasury_account.branch,
     )
-    tax_journal = None
-    if tax_amount > 0:
-        accounts = _payroll_accounts(application.company)
-        tax_journal = post_journal(
-            company=application.company,
-            entry_date=payment_date or clock_today(),
-            description=f"ضريبة كشف {component.name_ar} — {application.period_label}",
-            lines=[
-                {"account": component.expense_account, "debit": tax_amount, "credit": Decimal("0")},
-                {"account": accounts["tax_payable"], "debit": Decimal("0"), "credit": tax_amount},
-            ],
-            # نفس وسم قيود المرتبات: تقرير الضريبة يطابق حركة 2110 من هذه القيود.
-            source_type="payroll",
-            source_id=str(application.pk),
-            created_by=actor,
-            branch=branch or treasury_account.branch,
-        )
+    tax_journal = tax_adjustment
     application.payment_transaction = transaction
     application.payment_reversal_transaction = None
     application.tax_journal = tax_journal
@@ -6988,7 +8093,9 @@ def cancel_component_application_payment(application_id, *, actor=None, confirm_
             confirm_negative_treasury=confirm_negative_treasury,
             _document_reversal=True,
         )
-    application.status = "applied"
+    # الصرف يُعكس والكشف يرجع «معتمد»: قيد الاستحقاق ما زال قائمًا، والالتزام
+    # لم يسقط بعكس النقد — يرجع «مُطبَّق» فقط بإلغاء الاعتماد نفسه.
+    application.status = "approved" if application.accrual_journal_id else "applied"
     application.paid_at = None
     application.save(update_fields=("payment_reversal_transaction", "status", "paid_at"))
     log_action(
@@ -8429,22 +9536,43 @@ def approve_bonus_run(run_id, actor=None, branch=None):
     )
     if branch is not None and run.lines.exclude(employee__branch=branch).exists():
         raise ValidationError("دورة المكافآت تضم سطورًا لموظفين من فرع آخر خارج نطاقك.")
+    # بند دورة المكافآت يُصنَّف «مكافأة» مرة واحدة عند الاعتماد (إن كان عاديًا)،
+    # فيقفل ترحيله على حساب المكافآت لا على حساب المرتبات المجمّع.
+    component = run.component
+    if component is not None and component.account_type == component.AccountType.REGULAR:
+        component.account_type = component.AccountType.BONUS
+        component.save(update_fields=("account_type",))
     if not run.lines.exists():
-        if run.value <= 0:
+        # طريقة «عدد أيام» بتتولّد من الأيام مش من القيمة، فقيمة صفرية مع
+        # أيام موجبة دورة صالحة (كانت تترفض خطأً).
+        if run.value <= 0 and not (run.calculation == BonusRun.Calculation.DAYS and run.days):
             raise ValidationError("أدخل سطور المكافآت يدويًا أو قيمة موجبة لتوليدها من النطاق.")
         employees = _scope_employees(run.company, run.scope, run.department, list(run.employees.all()))
         if branch is not None:
             employees = employees.filter(branch=branch)
         if not employees.exists():
             raise ValidationError("لا موظفين نشطين في نطاق دورة المكافآت.")
+        # مقسم أجر اليوم من مجموعة القواعد (٣٠ افتراضيًا) — نفس مصدر احتساب
+        # المرتبات، فلا يختلف أجر اليوم بين المكافأة والمرتب.
+        divisor = _monthly_daily_divisor(run.company)
         for employee in employees:
-            amount = (
-                money(employee.basic_salary * run.value / Decimal("100"))
-                if run.calculation == BonusRun.Calculation.PERCENT_BASIC
-                else money(run.value)
-            )
+            # الأساسي الساري في شهر الاستحقاق لا الأساسي الحالي (قرار أحمد
+            # ٢٨/١٢): مكافأة نسبة لشهر قبل سريان زيادة تُحسب على الأساسي القديم،
+            # ولشهر السريان أو بعده على الجديد. `salary_for_date` هي المرجع
+            # الواحد لكل الحسابات المرتبطة بالأساسي.
+            bonus_basic = salary_for_date(employee, run.target_period_end or clock_today())
+            daily_rate = None
+            if run.calculation == BonusRun.Calculation.DAYS:
+                daily_rate = money(bonus_basic / divisor) if divisor else Decimal("0")
+                amount = money(daily_rate * Decimal(run.days))
+            elif run.calculation == BonusRun.Calculation.PERCENT_BASIC:
+                amount = money(bonus_basic * run.value / Decimal("100"))
+            else:
+                amount = money(run.value)
+            # الحدود الاختيارية تُطبَّق بعد الحساب، وبنفس أسلوب قرار الزيادة.
+            amount, _limit_hit = clamp_bonus_amount(run, bonus_basic, amount)
             if amount <= 0:
-                raise ValidationError(f"مكافأة الموظف {employee.code} صفر؛ راجع القيمة أو الراتب.")
+                raise ValidationError(f"مكافأة الموظف {employee.code} صفر؛ راجع القيمة أو الأيام أو الراتب.")
             # لقطة الأساسي مع السطر: كشف «نسبة من الأساسي» يطبع الأساسي
             # الذي ضُربت به النسبة، فزيادة الراتب بعد الاعتماد لا تغيّر ورقة
             # وقّع عليها الموظف.
@@ -8452,7 +9580,11 @@ def approve_bonus_run(run_id, actor=None, branch=None):
                 run=run,
                 employee=employee,
                 amount=amount,
-                basic_salary_snapshot=employee.basic_salary,
+                # اللقطة = الأساسي الذي ضُربت به النسبة فعلًا، وأيام/أجر اليوم
+                # لطريقة «عدد أيام» حتى يطبع الكشف ما حُسب بالضبط.
+                basic_salary_snapshot=bonus_basic,
+                days=run.days if run.calculation == BonusRun.Calculation.DAYS else None,
+                daily_rate=daily_rate,
             )
     if run.lines.filter(amount__lte=0).exists():
         raise ValidationError("يوجد سطر مكافأة بمبلغ غير موجب.")
@@ -9015,6 +10147,54 @@ def record_insurance_event(employee, *, action, event_date, insurance_wage=None,
     return event
 
 
+@transaction.atomic
+def apply_insurance_wage_changes(company, changes, event_date, actor=None):
+    """تطبيق «الأجر التأميني الجديد» على ملفات الموظفين (قرار أحمد ٢٨/١٢/٢٠٢٦).
+
+    changes: قائمة (employee_id، الأجر الجديد). كل تعديل يُسجَّل حدثًا
+    تأمينيًا بتاريخ المراجعة (`WAGE_CHANGE`) — لا كتابة مباشرة على الحقل —
+    فيبقى السجل التاريخي كاملًا ويظهر في بطاقة الموظف. والحدث بتاريخ
+    مستقبلي لا يقلب الحالة اليوم بحكم `record_insurance_event` نفسها.
+
+    المبلغ المطبَّق هو ما يراه المستخدم في التقرير بعد تعديله بيده، لا
+    إعادة حساب — والقيمة السالبة مرفوضة.
+    """
+    from .models import Employee, EmployeeInsuranceEvent
+
+    if event_date is None:
+        raise ValidationError("حدّد تاريخ المراجعة قبل التطبيق.")
+    applied = []
+    for employee_id, wage in changes:
+        employee = Employee.objects.select_for_update().get(pk=employee_id, company=company)
+        amount = money(Decimal(str(wage)))
+        if amount < 0:
+            raise ValidationError({"wage": f"الأجر التأميني للموظف {employee.code} لا يكون سالبًا."})
+        if amount == money(employee.insurance_wage):
+            continue
+        record_insurance_event(
+            employee,
+            action=EmployeeInsuranceEvent.Action.WAGE_CHANGE,
+            event_date=event_date,
+            insurance_wage=amount,
+            notes="تطبيق تقرير الأجر التأميني (مراجعة يناير)",
+            actor=actor,
+        )
+        applied.append({"employee": employee.pk, "code": employee.code, "wage": str(amount)})
+    log_action(
+        user=actor,
+        company=company,
+        action="update",
+        resource_type="insurance_wage_review",
+        label=f"تطبيق الأجر التأميني على {len(applied)} موظف بتاريخ {event_date}",
+        # التاريخ مش معرّف مستند: `object_id` عدد صحيح، فتفاصيل الحدث تحمل التاريخ.
+        details={
+            "event_date": event_date.isoformat() if hasattr(event_date, "isoformat") else str(event_date),
+            "applied_count": len(applied),
+        },
+    )
+    return {"event_date": str(event_date), "applied_count": len(applied), "applied": applied}
+
+
 def insurance_state_as_of(employee, as_of):
     """(مؤمَّن؟، الأجر التأميني، الحدث الحاكم) في تاريخ — قراءة فقط.
 
@@ -9182,18 +10362,119 @@ def insurance_assignment_gaps(company, *, as_of=None, period_start=None, period_
     return gaps
 
 
+def _cycle_assignments(cycle, employee_ids):
+    """إسنادات الدورة: صفوف سارية وبندها نشط في فترة الدورة، مجمَّعة بالموظف."""
+    grouped = {}
+    for assignment in (
+        EmployeeComponent.objects.filter(
+            employee_id__in=employee_ids,
+            is_active=True,
+            component__is_active=True,
+            effective_from__lte=cycle.period_end,
+        )
+        .filter(_models_q_end(cycle.period_start))
+        .select_related("component")
+        # LM-002: الترتيب صريح — الـMeta ترتّب بتاريخ السريان وحده، وبندان
+        # بنفس التاريخ كان ترتيبهما يتبع خطة الاستعلام. ترتيب السطور يحدد
+        # أي بند «أساسه الإجمالي» يرى ما قبله، فكان الرقم يتغيّر بين تشغيلين.
+        .order_by("component__code", "component_id", "id")
+    ):
+        grouped.setdefault(assignment.employee_id, []).append(assignment)
+    return grouped
+
+
+def _heal_missing_statutory_assignments(cycle, employees, actor=None):
+    """إسناد بنود التأمينات النظامية لموظف مؤمَّن عليه **لا يملك لها صفًا أصلًا**.
+
+    الحالة اللي بيعالجها: علامة «خاضع للتأمينات» قائمة والإسناد لم يُنشأ قط
+    — شركة أُنشئت قبل زرع البنود النظامية، أو تعليم العلامة سبق سينك
+    `sync_insurance_assignments_on_flag_change`. الاحتساب كان بيقف على
+    هؤلاء برسالة تطلب إسنادًا لا يملك المستخدم طريقة لإجرائه من الشاشة
+    (البند النظامي لا يُسند يدويًا، وشاشة بنود الموظف لا تعرض ما لم يُسند).
+
+    **لا يمسّ صفًا موجودًا** ولو كان موقوفًا أو منتهيًا: ده قرار مستخدم أو
+    فجوة فترة حقيقية، ويلزمها رسالة صريحة لا إسناد صامت. وغياب البند
+    النظامي من الشركة لا يُتجاوَز: يُترك للحارس ليقولها بالاسم.
+    """
+    wanted = [method for method, _label in _STATUTORY_INSURANCE_LABELS]
+    components = {}
+    for component in PayrollComponent.objects.filter(company=cycle.company, method__in=wanted, is_active=True).order_by(
+        "pk"
+    ):
+        components.setdefault(component.method, component)
+    if not components:
+        return []
+    created = []
+    for employee in employees:
+        if not employee.is_insured:
+            continue
+        for method, component in components.items():
+            # أي صف — نشط أو موقوف، بأي تاريخ — يعني إن الإسناد اتقرر، فلا نلمسه.
+            if EmployeeComponent.objects.filter(employee=employee, component__method=method).exists():
+                continue
+            EmployeeComponent.objects.create(
+                employee=employee,
+                component=component,
+                value=None,
+                effective_from=max(cycle.period_start, employee.hire_date),
+                is_active=True,
+            )
+            created.append((employee, component))
+    if created:
+        for employee, component in created:
+            log_action(
+                user=actor,
+                company=cycle.company,
+                action="create",
+                resource_type="employee",
+                object_id=employee.pk,
+                branch=employee.branch,
+                label=employee.full_name_ar,
+                details={
+                    "event": "statutory_components_backfilled",
+                    "component": component.code,
+                    "method": component.method,
+                    "cycle": cycle.pk,
+                },
+            )
+    return created
+
+
 def _assert_insured_statutory_assignments(employee, assignments):
     """موظف مؤمَّن عليه بلا إسناد نظامي: توقف صريح قبل أي احتساب أو ترحيل."""
     if not employee.is_insured:
         return
     present = {assignment.component.method for assignment in assignments}
-    missing = [label for method, label in _STATUTORY_INSURANCE_LABELS if method not in present]
+    missing = [(method, label) for method, label in _STATUTORY_INSURANCE_LABELS if method not in present]
     if missing:
+        # سبب الغياب يحدد التصرف: صف قائم موقوف/منتهٍ ≠ صف لم يُنشأ قط.
+        has_row = {
+            method
+            for method in (item[0] for item in missing)
+            if EmployeeComponent.objects.filter(employee=employee, component__method=method).exists()
+        }
+        stopped = [label for method, label in missing if method in has_row]
+        absent = [label for method, label in missing if method not in has_row]
+        reasons = []
+        if stopped:
+            reasons.append(
+                "الإسناد موجود لكنه موقوف أو خارج فترة الدورة: "
+                + "، ".join(stopped)
+                + " — فعّله من تاب «بنود المرتبات» في ملف الموظف بتاريخ سريان يغطي الدورة"
+            )
+        if absent:
+            reasons.append(
+                "لا يوجد إسناد أصلًا: "
+                + "، ".join(absent)
+                + " — لو البند نفسه غير معرَّف أو موقوف، عرِّفه من «تعريف البنود» ← «+ بند جديد» بحقوله: "
+                "الكود · الاسم · النوع · طريقة الحساب «تأمينات الموظف حسب القواعد» أو «تأمينات صاحب العمل حسب القواعد»، "
+                "واربطه بحساب التزام موجود عندك في دليل الحسابات (مثل 2210) — البرنامج لا يُنشئ حسابات في شجرة الشركة. "
+                "ثم احفظ كارت الموظف بعلامة «خاضع للتأمينات» ليُسند تلقائيًا"
+            )
         raise ValidationError(
-            f"الموظف {employee.full_name_ar} ({employee.code}) مؤمَّن عليه ولا يوجد له إسناد: "
-            + "، ".join(missing)
-            + " — عرّف/أسند البند النظامي الناقص (شاشة بنود المرتبات) ثم أعد الاحتساب. "
-            "لا يُحتسب مرتب ولا يُرحَّل بلا تأمينات."
+            f"الموظف {employee.full_name_ar} ({employee.code}) مؤمَّن عليه ولا يوجد له إسناد ساري: "
+            + " | ".join(reasons)
+            + ". لا يُحتسب مرتب ولا يُرحَّل بلا تأمينات."
         )
 
 
@@ -9495,3 +10776,133 @@ def employee_annual_ledger(employee, year=None):
         "disciplinary": disciplinary,
         "eos_accrual": eos_accrual,
     }
+
+
+def holiday_days_attended(employee, start_date, end_date):
+    """أيام العطلات **المدفوعة** التي حضرها الموظف فعلًا داخل الفترة.
+
+    العطلة تُعلن في جدول العطلات، والحضور يسجّل الواقع: يوم عطلة مدفوعة
+    سجّل فيه الموظف «حضور» = عمل فيها فيستحق البدل. أي حالة أخرى
+    (غياب/إجازة/عطلة) لا تُحتسب.
+    """
+    paid_dates = PublicHoliday.objects.filter(
+        company_id=employee.company_id,
+        is_active=True,
+        is_paid=True,
+        date__gte=start_date,
+        date__lte=end_date,
+    ).values("date")
+    if not paid_dates:
+        return 0
+    return AttendanceRecord.objects.filter(
+        employee=employee,
+        status=AttendanceRecord.Status.PRESENT,
+        work_date__in=[row["date"] for row in paid_dates],
+    ).count()
+
+
+@transaction.atomic
+def approve_holiday_allowance_run(run_id, actor=None, branch=None):
+    """اعتماد دورة بدل عطلات: توليد السطور من جدول العطلات × الحضور.
+
+    المستحق = أجر اليوم × ٢ × عدد أيام العطلات المدفوعة التي حضرها، وأجر
+    اليوم من الأساسي الساري في نهاية الفترة ÷ مقسم مجموعة القواعد.
+    من لم يحضر أي عطلة مدفوعة لا سطر له — لا سطر بصفر.
+    """
+    run = (
+        HolidayAllowanceRun.objects.select_for_update(of=("self",))
+        .select_related("company", "component")
+        .get(pk=run_id)
+    )
+    if run.status != HolidayAllowanceRun.Status.DRAFT:
+        raise ValidationError("دورة بدل العطلات ليست مسودة؛ لا يمكن اعتمادها الآن.")
+    assert_not_self_approval(run.company_id, run.created_by_id, actor, exc=ValidationError)
+    component = run.component
+    if component is not None and component.account_type == component.AccountType.REGULAR:
+        component.account_type = component.AccountType.HOLIDAY_ALLOWANCE
+        component.save(update_fields=("account_type",))
+    if not run.lines.exists():
+        paid_holidays = PublicHoliday.objects.filter(
+            company=run.company,
+            is_active=True,
+            is_paid=True,
+            date__gte=run.period_start,
+            date__lte=run.period_end,
+        ).count()
+        if not paid_holidays:
+            raise ValidationError(
+                "لا عطلات مدفوعة في هذه الفترة؛ سجّل العطلات في جدول العطلات أولًا (تاريخ · اسم · مدفوعة)."
+            )
+        divisor = _monthly_daily_divisor(run.company)
+        employees = _active_employees(run.company)
+        if branch is not None:
+            employees = employees.filter(branch=branch)
+        created = 0
+        for employee in employees.order_by("code"):
+            days = holiday_days_attended(employee, run.period_start, run.period_end)
+            if not days:
+                continue
+            basic = salary_for_date(employee, run.period_end)
+            daily_rate = money(basic / divisor) if divisor else Decimal("0")
+            amount = money(daily_rate * Decimal("2") * Decimal(days))
+            if amount <= 0:
+                continue
+            HolidayAllowanceLine.objects.create(
+                run=run,
+                employee=employee,
+                holiday_days=days,
+                basic_salary_snapshot=basic,
+                daily_rate=daily_rate,
+                amount=amount,
+            )
+            created += 1
+        if not created:
+            raise ValidationError("لا موظف حاضر في أي عطلة مدفوعة داخل الفترة؛ لا مستحق لبدل العطلات.")
+    run.status = HolidayAllowanceRun.Status.APPROVED
+    run.approved_by = actor if getattr(actor, "pk", None) else None
+    run.approved_at = timezone.now()
+    run.save(update_fields=("status", "approved_by", "approved_at"))
+    log_action(
+        user=actor,
+        company=run.company,
+        action="approve",
+        resource_type="holiday_allowance_run",
+        object_id=run.pk,
+        label=f"اعتماد بدل عطلات {run.title}",
+    )
+    return run
+
+
+@transaction.atomic
+def release_holiday_allowance_run(run_id, actor=None):
+    """فك قفل سطور بدل العطلات المحجوزة في دورة مرتبات لم تُعتمد بعد."""
+    run = HolidayAllowanceRun.objects.select_for_update().get(pk=run_id)
+    if run.status != HolidayAllowanceRun.Status.APPROVED:
+        raise ValidationError("فك القفل لدورة بدل عطلات معتمدة لم تُدرج بعد فقط.")
+    claimed_cycles = {
+        line.included_cycle_id
+        for line in run.lines.filter(included_at__isnull=True, included_cycle__isnull=False).only("included_cycle_id")
+    }
+    committed = PayrollCycle.objects.filter(
+        pk__in=claimed_cycles,
+        status__in=(PayrollCycle.Status.APPROVED, PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+    )
+    if committed.exists():
+        cycle = committed.order_by("period_start").first()
+        raise ValidationError(
+            f"سطور هذه الدورة محجوزة في دورة مرتبات {cycle.pk} معتمدة/مرحّلة/مصروفة؛ "
+            "لا يُفك قفلها بعد الاعتماد — اعكس الدورة أو أعد احتسابها أولًا."
+        )
+    run.lines.filter(included_at__isnull=True, included_cycle__isnull=False).update(included_cycle=None)
+    if not run.lines.filter(included_cycle__isnull=False).exists():
+        run.payroll_cycle = None
+        run.save(update_fields=("payroll_cycle",))
+    log_action(
+        user=actor,
+        company=run.company,
+        action="release",
+        resource_type="holiday_allowance_run",
+        object_id=run.pk,
+        label=f"فك قفل بدل عطلات {run.title}",
+    )
+    return run

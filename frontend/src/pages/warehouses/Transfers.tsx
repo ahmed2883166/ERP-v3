@@ -6,6 +6,7 @@ import { apiGet, companyIdOf, type Branch } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { fmtDateDMY } from "../../dates";
 import {
@@ -49,6 +50,8 @@ export default function WarehouseTransfersPage() {
   // التحويل المطلوب عكسه — نافذة تأكيد داخلية بدل window.confirm: أزرارها
   // عربية وبنفس ثيم الشاشة (الوضع الليلي)، ورسالتها متعددة السطور.
   const [reverseTarget, setReverseTarget] = useState<WarehouseTransfer | null>(null);
+  // كارت القيد المفتوح من عمود «القيد» (مصدر warehouse_transfer برقم التحويل).
+  const [journalSource, setJournalSource] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useDefaultBranch();
@@ -107,6 +110,17 @@ export default function WarehouseTransfersPage() {
   const availableByWarehouse = new Map(
     (availability.data ?? []).map((row) => [row.warehouse_id, row.quantity]),
   );
+  // المتاح السالب (بيع زيادة على الرصيد الفعلي) يُفضح قبل كتابة أي كمية:
+  // رقم أحمر + وسم «بيع زيادة»، منفصل عن تحذير «المطلوبة أكبر من المتاح».
+  const availableValue = (warehouseId: number): number | null => {
+    const raw = availableByWarehouse.get(warehouseId);
+    if (raw === undefined) return null;
+    return Number(raw);
+  };
+  const negativeAvailable = (warehouseId: number): boolean => {
+    const value = availableValue(warehouseId);
+    return value !== null && value < 0;
+  };
   const availableQty = (warehouseId: number): string | null => {
     const qty = availableByWarehouse.get(warehouseId);
     if (qty === undefined || !availabilityProduct) return null;
@@ -272,7 +286,13 @@ export default function WarehouseTransfersPage() {
             </div>
             {fromWh && availableQty(fromWh.id) !== null && (
               <p className="muted">
-                المتاح في {fromWh.code} — {fromWh.name}: {availableQty(fromWh.id)} وحدة
+                المتاح في {fromWh.code} — {fromWh.name}:{" "}
+                <span style={negativeAvailable(fromWh.id) ? { color: "#b00020", fontWeight: 700 } : undefined}>
+                  {availableQty(fromWh.id)} وحدة
+                </span>
+                {negativeAvailable(fromWh.id) && (
+                  <span style={{ color: "#b00020", fontWeight: 700 }}> — بيع زيادة (المحجوز أكبر من الرصيد)</span>
+                )}
                 {shortOnSource
                   ? " — الكمية المطلوبة أكبر من المتاح، وسيرفض الخادم الترحيل."
                   : ""}
@@ -282,7 +302,12 @@ export default function WarehouseTransfersPage() {
               <p className="muted">
                 المتاح في {toWh.code} — {toWh.name}
                 {toWh.branch !== fromWh?.branch ? ` (${toWh.branch_name ?? ""})` : ""}:{" "}
-                {availableQty(toWh.id)} وحدة
+                <span style={negativeAvailable(toWh.id) ? { color: "#b00020", fontWeight: 700 } : undefined}>
+                  {availableQty(toWh.id)} وحدة
+                </span>
+                {negativeAvailable(toWh.id) && (
+                  <span style={{ color: "#b00020", fontWeight: 700 }}> — بيع زيادة (المحجوز أكبر من الرصيد)</span>
+                )}
               </p>
             )}
             {fromWh && toWh && fromWh.branch !== toWh.branch && (
@@ -399,6 +424,11 @@ export default function WarehouseTransfersPage() {
                 render: (t) => (
                   <>
                     <DocStatusBadge status={t.status} label={statusAr(t.status)} />
+                    {t.status === "POSTED" ? (
+                      <div>
+                        <JournalInlineLink onClick={() => setJournalSource(t.number)} />
+                      </div>
+                    ) : null}
                     {t.reverses ? <div className="muted">عكس للتحويل {t.reverses}</div> : null}
                     {t.is_reversed ? (
                       <div className="muted">معكوس بالمستند {t.reversal_number ?? ""}</div>
@@ -510,6 +540,14 @@ export default function WarehouseTransfersPage() {
             </div>
           </div>
         </div>
+      )}
+      {journalSource && (
+        <JournalEntryCard
+          sourceType="warehouse_transfer"
+          sourceId={journalSource}
+          title="قيد التحويل المخزني"
+          onClose={() => setJournalSource(null)}
+        />
       )}
     </div>
   );

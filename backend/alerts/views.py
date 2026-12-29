@@ -106,6 +106,34 @@ class DashboardAlertCardsView(APIView):
         return Response(data)
 
 
+class DueBoardView(APIView):
+    """لوحة الاستحقاقات: كل ما يستحق خلال ٣٠ يومًا مقسّمًا بالاستحقاق.
+
+    البوابة `core:view` (كل دور يملكها) لأن كل صف يحمل صلاحية شاشته
+    ويُصفّى بها: من لا يملك cheques:view لا يرى صفوف الشيكات ولو كانت
+    مبالغها كبيرة. الفرع النشط يصفّي المستندات التابعة لفرع.
+    """
+
+    required_permission = ("core", "view")
+
+    def get(self, request):
+        from core.permissions import company_from_request
+        from permissions.services import user_has_permission_in_request
+
+        from .dues import due_board
+
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        branch = branch_from_request(request)
+        data = due_board(
+            company,
+            branch=branch,
+            allowed=lambda module, action: user_has_permission_in_request(request, company, module, action),
+        )
+        return Response(data)
+
+
 class TaxFilingSettingViewSet(AuditLogMixin, CompanyWideWriteMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     """إعداد التقويم الضريبي: صف واحد لكل شركة، بلا فرع.
 

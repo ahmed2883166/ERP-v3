@@ -1,11 +1,13 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useDefaultBranch } from "../hooks/useDefaultBranch";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
   apiPost,
+  clearApiCache,
   companyIdOf,
   fmtMoney,
+  type CustomerAdvance,
   type CustomerReceipt,
   type SalesInvoice,
 } from "../api";
@@ -43,23 +45,34 @@ export default function CustomerReceiptsPage() {
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
+  // فلتر الحالة (طلب أحمد ٢٨/١٢): القوايم كانت بلا فلتر حالة خالص.
+  const [statusFilter, setStatusFilter] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   // مفتاح الإيصال: يُولَّد مع بدء نموذج جديد، ويثبت على إعادة الإرسال/الخطأ،
   // ويتبدّل بعد نجاح الحفظ فقط — فدبل-كليك أو retry شبكة لا ينشئ إيصالين
   // ولا سلفتين ولا حركتي خزينة.
   const [receiptKey, setReceiptKey] = useState(() => newReceiptKey());
-  const [customer, setCustomer] = useState("");
+  const prefill = (() => {
+    const q = new URLSearchParams(window.location.search);
+    const invoiceId = Number(q.get("invoice") ?? 0) || null;
+    const amountValue = q.get("amount") ?? "";
+    return { invoiceId, customer: q.get("customer") ?? "", amount: amountValue,
+      allocate: invoiceId && Number(amountValue) > 0 ? Number(amountValue) : null };
+  })();
+  const [customer, setCustomer] = useState(prefill.customer);
   const [branch, setBranch] = useDefaultBranch();
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [receiptDate, setReceiptDate] = useState(today());
-  const [amount, setAmount] = useState("");
+  const [amount, setAmount] = useState(prefill.amount);
   // نسبة ضريبة المخرجات على الزائد عن المستحق (الدفعة المقدمة).
   // فاضية = الخادم يستنبطها: نسبة فواتير الإيصال، ثم آخر فاتورة للعميل.
   const [taxRate, setTaxRate] = useState("");
   const [notes, setNotes] = useState("");
   // سداد مجموعة فواتير (الحزمة ب): تخصيص مخزَّن على فواتير محددة.
-  const [allocations, setAllocations] = useState<Record<number, number>>({});
+  const [allocations, setAllocations] = useState<Record<number, number>>(
+    prefill.invoiceId && prefill.allocate ? { [prefill.invoiceId]: prefill.allocate } : {},
+  );
   // المبلغ الأجنبي المسدد من كل فاتورة أجنبية: الخادم يقبل amount_fc
   // ويستخدمه لتحديد القيمة الدفترية للجزء المسدد. بلا إرساله كان السداد
   // يُقيَّم بسعر الصرف في تاريخ التحصيل، فيختلف عن سعر الفاتورة.
@@ -85,7 +98,7 @@ export default function CustomerReceiptsPage() {
     () =>
       customer
         ? apiGet<SalesInvoice[]>(
-            `/retail/invoices/?company=${companyId}&customer=${customer}&status=POSTED`,
+            `/retail/invoices/?company=${companyId}&customer=${customer}&status=POSTED&for_allocation=1`,
           )
         : Promise.resolve([] as SalesInvoice[]),
     [companyId, customer],
@@ -93,6 +106,51 @@ export default function CustomerReceiptsPage() {
   const openList = (openInvoices.data ?? []).filter(
     (inv) => Number(inv.remaining_amount ?? 0) > 0,
   );
+  // مقدمات العميل المتاحة (بند ١): القبض لا يُمنع، لكن المحاسب لازم يشوف
+  // الفلوس القديمة قبل ما يقبض نقدًا جديدًا — وإلا تكرر التحصيل صامتًا.
+  const openAdvances = useLoad<CustomerAdvance[]>(
+    async () => {
+      if (!customer) return [];
+      const list = await apiGet<CustomerAdvance[]>(
+        `/retail/customer-advances/?company=${companyId}&customer=${customer}`,
+      );
+      const exhausted = new Set(["ALLOCATED", "REFUNDED", "REVERSED"]);
+      return list.filter((row) => Number(row.remaining_amount ?? 0) > 0 && !exhausted.has(row.status ?? ""));
+    },
+    [companyId, customer],
+  );
+  const availableAdvanceRows = openAdvances.data ?? [];
+  const availableAdvanceTotal = availableAdvanceRows.reduce(
+    (sum, row) => sum + Number(row.remaining_amount ?? 0),
+    0,
+  );
+  const advanceWarning =
+    availableAdvanceTotal > 0
+      ? `العميل عنده مقدمة غير مخصصة ${fmtMoney(availableAdvanceTotal)} — ${availableAdvanceRows
+          .map((row) => `${row.number ?? row.id} (${fmtMoney(Number(row.remaining_amount ?? 0))})`)
+          .join("، ")}. خصصها على الفاتورة بدل قبض نقدي جديد، وإلا بقيت رصيدًا دائنًا.`
+      : null;
+  // التعبئة المسبقة مرة واحدة: بعد وصول فواتير العميل، تُختار الفاتورة
+  // المطلوبة ويُملأ مبلغها المتبقي في سطر التخصيص ومبلغ الإيصال.
+  const [prefillDone, setPrefillDone] = useState(false);
+  useEffect(() => {
+    if (!isNew || prefillDone || !prefill.invoiceId) return;
+    const list = openInvoices.data ?? [];
+    if (!list.length) return;
+    const target = list.find((inv) => inv.id === prefill.invoiceId);
+    if (!target) {
+      setPrefillDone(true);
+      return;
+    }
+    const remaining = Number(target.remaining_amount ?? 0);
+    // مبلغ صريح في الرابط (?amount=) يتقدّم على المتبقي — ما نكتبلوش فوقه.
+    if (remaining > 0 && !prefill.allocate) {
+      setAllocations((prev) => ({ ...prev, [target.id]: remaining }));
+      setAmount((prev) => prev || String(remaining));
+    }
+    setPrefillDone(true);
+  }, [isNew, prefillDone, prefill, openInvoices.data]);
+
   const allocatedTotal = Object.values(allocations).reduce((s, v) => s + (v || 0), 0);
   const hasAllocations = Object.keys(allocations).length > 0;
 
@@ -215,9 +273,19 @@ export default function CustomerReceiptsPage() {
       receipts.setData(await apiGet<CustomerReceipt[]>(listUrl()));
       // الزائد عن المستحق صار دفعة مقدمة: تنبيه صريح قبل مغادرة الشاشة
       // (القرار: لا نرفض نقدًا استلمه المستخدم، لكن لا نمرّره بصمت).
-      if (saved.warning_ar) window.alert(saved.warning_ar);
+      // تحذير الخادم بعد الحفظ: الزائد دفعة مقدمة، ومقدمة قديمة غير مخصصة
+      // للعميل — التنبيه قبل مغادرة الشاشة حتى لا يتكرر التحصيل صامتًا.
+      const serverWarnings = [saved.warning_ar, ...(saved.warnings ?? [])].filter(
+        (line): line is string => Boolean(line),
+      );
+      if (serverWarnings.length > 0) window.alert(serverWarnings.join("\n\n"));
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
-      navigate("/retail/receipts");
+      if (prefill.invoiceId) {
+        clearApiCache();
+        navigate(`/retail/invoices/${prefill.invoiceId}`);
+      } else {
+        navigate("/retail/receipts");
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "تعذّر حفظ الإيصال");
     } finally {
@@ -287,6 +355,11 @@ export default function CustomerReceiptsPage() {
                 <span>المبلغ *</span>
                 <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} required />
               </label>
+              {advanceWarning && (
+                <p className="form-warning" style={{ color: "#b02a37", margin: 0 }}>
+                  {advanceWarning}
+                </p>
+              )}
               <label className="field">
                 <span>ضريبة المخرجات على الزائد %</span>
                 <input
@@ -417,6 +490,12 @@ export default function CustomerReceiptsPage() {
           <CreateLink className="btn btn-primary" to="/retail/receipts/new">+ جديد</CreateLink>
         </div>
         <ListFilters
+            statusOptions={[
+              { value: "POSTED", label: "مرحّل" },
+              { value: "REVERSED", label: "معكوس" },
+            ]}
+            status={statusFilter}
+            onStatusChange={setStatusFilter}
           search={search}
           onSearchChange={setSearch}
           searchPlaceholder="ابحث برقم الإيصال أو اسم العميل…"
@@ -441,7 +520,9 @@ export default function CustomerReceiptsPage() {
           <EmptyState title="لا توجد إيصالات بعد." />
         ) : (
           <DataTable<CustomerReceipt>
-            rows={receipts.data ?? []}
+            rows={(receipts.data ?? []).filter((row) =>
+              statusFilter ? String(row.status ?? "").toUpperCase() === statusFilter.toUpperCase() : true,
+            )}
             rowKey={(r) => r.id}
             searchable={false}
             rowProps={(r) => rowLinkProps(`/retail/receipts/${r.id}`, navigate)}

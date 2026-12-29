@@ -37,6 +37,8 @@ export type PrintDocType =
   | "journal_entry"
   | "trial_balance"
   | "vat_return"
+  | "insurance_wage_report"
+  | "holiday_allowance_signature_sheet"
   | "income_statement"
   | "balance_sheet"
   | "equity_statement"
@@ -55,6 +57,14 @@ export type PrintDocType =
   | "cash_flow_indirect"
   | "sales_tax"
   | "payroll_tax"
+  | "employee_earnings"
+  | "bonus_report"
+  | "salary_increase_report"
+  | "payroll_cycle_report"
+  | "bonus_signature_sheet"
+  | "salary_increase_signature_sheet"
+  | "doctor_revenue"
+  | "salary_increases"
   | "social_insurance"
   | "ratios"
   | "analytical_expenses"
@@ -70,13 +80,22 @@ export type PrintDocType =
   | "cartrade_installment_aging"
   | "cartrade_installment_due"
   | "cartrade_trade_ins"
+  | "sales_by_invoice"
+  | "unified_aging"
+  | "period_depreciation"
+  | "custody_petty_cash_aging"
+  | "activity_profitability"
+  | "restaurant_activity"
+  | "as_of_snapshot"
   | "working_capital"
   | "period_comparison"
   | "patient_statement"
   | "project_profitability"
   | "subcontractor_statement"
   | "service_contract_profitability"
-  | "owner_profitability";
+  | "owner_profitability"
+  | "pre_close_board"
+  | "audit_log";
 
 export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   sales_invoice: "فاتورة بيع",
@@ -97,11 +116,21 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   journal_entry: "قيد يومية",
   trial_balance: "ميزان المراجعة",
   vat_return: "إقرار ضريبة القيمة المضافة",
+  insurance_wage_report: "تقرير الأجر التأميني الجديد",
+  holiday_allowance_signature_sheet: "كشف توقيع بدل العطلات",
   cash_flow: "قائمة التدفقات النقدية",
   cash_flow_indirect: "التدفقات النقدية — غير المباشرة",
   sales_tax: "تقرير ضريبة المبيعات والمشتريات",
   payroll_tax: "تقرير ضريبة كسب العمل",
+  employee_earnings: "بيان استحقاقات الموظفين",
+  bonus_report: "تقرير المكافآت",
+  salary_increase_report: "تقرير العلاوات",
+  payroll_cycle_report: "تقرير دورة مرتبات مجمّع",
+  bonus_signature_sheet: "كشف توقيعات المكافآت",
+  salary_increase_signature_sheet: "كشف توقيعات العلاوات",
+  doctor_revenue: "تقرير إيراد الأطباء",
   social_insurance: "تقرير التأمينات الاجتماعية",
+  salary_increases: "تقرير العلاوات",
   ratios: "النسب المالية التحليلية",
   analytical_expenses: "تحليل المصروفات",
   purchase_analytics: "تحليلات المشتريات",
@@ -121,6 +150,15 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   subcontractor_statement: "كشف حساب مقاول باطن",
   service_contract_profitability: "ربحية العقود الخدمية",
   owner_profitability: "ربحية أصحاب العربيات",
+  pre_close_board: "قبل ما تقفل السنة",
+  audit_log: "سجل التدقيق",
+  sales_by_invoice: "ربحية الفواتير",
+  unified_aging: "أعمار موحدة — عملاء وموردون",
+  period_depreciation: "إهلاك الفترة ومطابقة 1400/1410",
+  custody_petty_cash_aging: "أعمار العهد والنثريات",
+  activity_profitability: "ربحية النشاط الموحدة",
+  restaurant_activity: "تقرير نشاط المطعم",
+  as_of_snapshot: "لقطة بتاريخ",
   working_capital: "رأس المال العامل",
   period_comparison: "مقارنة فترة بفترة",
   income_statement: "قائمة الدخل",

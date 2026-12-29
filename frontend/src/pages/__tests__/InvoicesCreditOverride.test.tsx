@@ -61,13 +61,16 @@ describe("InvoicesPage — تأكيد تجاوز حد الائتمان", () => {
     vi.spyOn(window, "confirm").mockReset();
   });
 
-  // «ترحيل» هو الإجراء الأساسي الظاهر على الصف، والبقية داخل قائمة «…».
+  // الإجراءات الأساسية في الصف: عرض (التفاصيل) · تعديل · حذف، والباقي — ومنه
+  // «ترحيل» — داخل قائمة «…».
   const openRowMenu = () => {
     fireEvent.click(screen.getAllByTitle("إجراءات أخرى")[0]);
   };
 
   const reachOverride = async () => {
     render(<MemoryRouter><InvoicesPage /></MemoryRouter>);
+    await screen.findAllByRole("button", { name: "التفاصيل" });
+    openRowMenu();
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
     await screen.findByText("تجاوز حد الائتمان للعميل");
     openRowMenu();
@@ -77,17 +80,20 @@ describe("InvoicesPage — تأكيد تجاوز حد الائتمان", () => {
   it("lets a read-only user open invoice details and printing without offering posting", async () => {
     allowed = ["retail:view"];
     render(<MemoryRouter><InvoicesPage /></MemoryRouter>);
-    // عمود الإجراءات بقى «ترحيل + ⋯»: التفاصيل والطباعة جوه المنيو.
+    // «التفاصيل» ظاهرة على الصف، و«ترحيل» و«طباعة» جوه المنيو.
     expect(await screen.findByTitle("إجراءات أخرى")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "ترحيل" })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "التفاصيل" })[0]).toBeVisible();
     openRowMenu();
-    expect(await screen.findByRole("button", { name: "التفاصيل" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "ترحيل" })).not.toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "طباعة" })).toBeVisible();
   });
 
   it("does not offer a credit override to a posting role without approval permission", async () => {
     allowed = ["retail:view", "retail:post"];
     render(<MemoryRouter><InvoicesPage /></MemoryRouter>);
+    await screen.findAllByRole("button", { name: "التفاصيل" });
+    await screen.findAllByRole("button", { name: "التفاصيل" });
+    openRowMenu();
     fireEvent.click(await screen.findByRole("button", { name: "ترحيل" }));
     await screen.findByText("تجاوز حد الائتمان للعميل");
     openRowMenu();

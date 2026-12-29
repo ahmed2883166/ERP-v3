@@ -185,7 +185,16 @@ class PaymentMapPrefetchEquivalenceTests(TestCase):
         # ولا يزيدان مع عدد العملاء أو الفواتير. +1 لاستعلام تطبيق عربون حجز
         # العربية (مصدر ذمة ثابت، لا يتبع عدد العملاء ولا الفواتير).
         # 29 = 28 + استعلام ثابت واحد لصفوف مقاصة مبادلة العربيات (بند ٥٤).
-        self.assertLessEqual(len(ctx.captured_queries), 29, len(ctx.captured_queries))
+        # 31 = 29 + استعلامين ثابتين من إصلاحي ٢٦ ديسمبر: مبلغ الإيصال الذي
+        # صار دفعة مقدمة 2140 (يُستبعد من المجمع فلا يُخصم مرتين)، ومقدمات
+        # 2140 القائمة لكل عميل (عمود advance_2140). الاثنان مجمّعان لكل
+        # الشركة مرة واحدة — لا يتبعان عدد العملاء ولا الفواتير، وهو ما
+        # يحميه اختبار AgingQueryCountTests (٤٠ عميلًا بنفس العدد).
+        # 32 = 31 + استعلام واحد ثابت لتسويات الشيكات (٢٧ ديسمبر): الشيك
+        # سداد بقيد مباشر بلا إيصال، فأُدخل في خريطة حالة السداد من مصدره
+        # الواحد (`_post_dated_received_settlements`) مرة لكل الشركة، لا
+        # لكل عميل — وAgingQueryCountTests يحمي بقاءه ثابتًا.
+        self.assertLessEqual(len(ctx.captured_queries), 32, len(ctx.captured_queries))
         self.assertIn("buckets", report)
         self.assertEqual(len(report["customers"]), 3)
 

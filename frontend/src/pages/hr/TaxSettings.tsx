@@ -110,6 +110,8 @@ export default function TaxSettingsPage() {
   }, [companyId]);
 
   const versions = settings?.versions ?? [];
+  // البلوكات مطوية افتراضيًا: الشاشة تفضل صغيرة مهما زادت القوانين.
+  const [openVersions, setOpenVersions] = useState<Record<number, boolean>>({});
   const current = useMemo(
     () => versions.find((version) => version.id === settings?.current_id) ?? versions[0] ?? null,
     [versions, settings],
@@ -451,31 +453,68 @@ export default function TaxSettingsPage() {
             </Card>
           )}
 
-          {mode === "view" && current && (
-            <Card title="شرائح الإصدار الساري">
-              <DataTable
-                columns={[
-                  { key: "c1", header: "المجموعة", numeric: true, width: "30%", render: (r) => (r.incomeMax ? fmtMoney(r.incomeMax) : "أعلى من الكل") },
-                  { key: "c2", header: "حتى (سنوي)", numeric: true, width: "45%", render: (r) => (r.upTo ? fmtMoney(r.upTo) : "بلا حد") },
-                  { key: "c3", header: "النسبة", numeric: true, width: "25%", render: (r) => `${r.rate}%` },
-                ]}
-                rows={current.bracket_groups.flatMap((group, groupIndex) =>
-                  group.brackets.map((bracket, bracketIndex) => ({
-                    key: `${groupIndex}-${bracketIndex}`,
-                    incomeMax: group.income_max,
-                    upTo: bracket.up_to,
-                    rate: bracket.rate,
-                  })),
-                )}
-                rowKey={(r) => r.key}
-                tableClassName="table--mobile-cards"
-              />
-              <p className="muted small">
-                عمود «المجموعة» هو حد الدخل السنوي التي تنطبق عليه المجموعة: كل مجموعة تحذف الشريحة الدنيا
-                تدريجيًا مع ارتفاع الدخل (قاعدة الـ600 ألف في مصر). المجموعة المنطبقة تُختار على الخادم.
-              </p>
-            </Card>
-          )}
+          {mode === "view" &&
+            versions.map((version) => {
+              // كل قانون/فترة سريان فى بلوك مستقل مطوى افتراضيًا: مهما زادت
+              // القوانين تفضل الشاشة صغيرة، والمستخدم يفتح اللى عايزه.
+              const isOpen = Boolean(openVersions[version.id]);
+              const isCurrent = version.id === settings?.current_id;
+              return (
+                <Card
+                  key={version.id}
+                  title={`من ${fmtDateDMY(version.valid_from)}${
+                    version.valid_to ? ` حتى ${fmtDateDMY(version.valid_to)}` : ""
+                  }${isCurrent ? " — الساري" : ""}`}
+                >
+                  <div className="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                    <span className="muted small">
+                      الإعفاء الشخصي السنوي: <strong>{fmtMoney(version.annual_personal_exemption)}</strong>
+                    </span>
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() =>
+                        setOpenVersions((prev) => ({ ...prev, [version.id]: !prev[version.id] }))
+                      }
+                    >
+                      {isOpen ? "إخفاء" : "عرض"}
+                    </Button>
+                  </div>
+                  {isOpen && (
+                    <DataTable
+                      columns={[
+                        {
+                          key: "c1",
+                          header: "المجموعة",
+                          numeric: true,
+                          width: "30%",
+                          render: (r) => (r.incomeMax ? fmtMoney(r.incomeMax) : "أعلى من الكل"),
+                        },
+                        {
+                          key: "c2",
+                          header: "حتى (سنوي)",
+                          numeric: true,
+                          width: "45%",
+                          render: (r) => (r.upTo ? fmtMoney(r.upTo) : "بلا حد"),
+                        },
+                        { key: "c3", header: "النسبة", numeric: true, width: "25%", render: (r) => `${r.rate}%` },
+                      ]}
+                      rows={version.bracket_groups.flatMap((group, groupIndex) =>
+                        group.brackets.map((bracket, bracketIndex) => ({
+                          key: `${version.id}-${groupIndex}-${bracketIndex}`,
+                          incomeMax: group.income_max,
+                          upTo: bracket.up_to,
+                          rate: bracket.rate,
+                        })),
+                      )}
+                      rowKey={(r) => r.key}
+                      tableClassName="table--mobile-cards"
+                    />
+                  )}
+                </Card>
+              );
+            })}
 
           <Card title="الربط ببند الاستقطاع">
             <DataTable

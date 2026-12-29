@@ -38,7 +38,7 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from .models import Cheque, ChequeAllocation, ChequeClearance
 from core.clock import today as clock_today
 
-from . import post_dated
+from . import post_dated, under_collection
 
 ZERO = Decimal("0")
 
@@ -213,8 +213,12 @@ def _allocation_rows(allocations):
     for row in allocations:
         if not isinstance(row, dict):
             raise ValueError("تخصيصات الشيك يجب أن تكون قائمة من {invoice, amount}.")
-        if _invoice_id(row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id")) is None:
-            raise ValueError("كل تخصيص يحتاج فاتورة.")
+        has_invoice = (
+            _invoice_id(row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id")) is not None
+        )
+        has_accrual = row.get("accrual") not in (None, "")
+        if not has_invoice and not has_accrual:
+            raise ValueError("كل تخصيص يحتاج فاتورة أو استحقاق مصروف.")
         rows.append(row)
     return rows
 
@@ -228,13 +232,29 @@ def _plan_rows(allocations):
     rows = _allocation_rows(allocations)
     if not rows:
         return []
-    seen = set()
+    seen_invoices = set()
+    seen_accruals = set()
     plan = []
     for row in rows:
+        raw_accrual = row.get("accrual")
+        if raw_accrual not in (None, ""):
+            # سطر استحقاق مصروف: لا فاتورة ولا مبلغ أجنبي (الاستحقاق بعملة
+            # الشركة)، والتكرار مرفوض مثل الفاتورة.
+            accrual_id = int(raw_accrual)
+            if accrual_id <= 0:
+                raise ValueError("استحقاق غير صالح في توزيع الشيك.")
+            if accrual_id in seen_accruals:
+                raise ValueError("استحقاق مكرر في توزيع الشيك.")
+            seen_accruals.add(accrual_id)
+            amount = _money(row.get("amount"), label="مبلغ التوزيع")
+            if amount <= 0:
+                raise ValueError("مبلغ التوزيع يجب أن يكون أكبر من صفر.")
+            plan.append({"invoice_id": None, "accrual_id": accrual_id, "amount": amount, "amount_fc": None})
+            continue
         invoice_id = _invoice_id(row.get("invoice") if row.get("invoice") is not None else row.get("invoice_id"))
-        if invoice_id in seen:
+        if invoice_id in seen_invoices:
             raise ValueError("فاتورة مكررة في توزيع الشيك.")
-        seen.add(invoice_id)
+        seen_invoices.add(invoice_id)
         amount = _money(row.get("amount"), label="مبلغ التوزيع")
         if amount <= 0:
             raise ValueError("مبلغ التوزيع يجب أن يكون أكبر من صفر.")
@@ -242,6 +262,7 @@ def _plan_rows(allocations):
         plan.append(
             {
                 "invoice_id": invoice_id,
+                "accrual_id": None,
                 "amount": amount,
                 "amount_fc": _money(amount_fc, label="المبلغ الأجنبي الموزَّع") if amount_fc not in (None, "") else None,
             }
@@ -273,7 +294,14 @@ def _resolve_cheque_currency(company, *, currency, exchange_rate, amount_fc, amo
             raise ValueError("المبلغ الأجنبي وسعر الصرف يحتاجان عملة شيك أجنبية — حدّد العملة أولًا.")
         return None, None, None
     if currency.pk == company.currency_id:
-        # عملة الشركة نفسها: لا معنى لحقول أجنبية.
+        # عملة الشركة نفسها: لا معنى لحقول أجنبية — وكانت تُهمَل بصمت،
+        # فيُدخل المستخدم مبلغًا بعملة أخرى أو سعر صرف ويُحفظ الشيك بلا
+        # أثر لهما ويظن أن الورقة أجنبية. الرفض الصريح أوضح (بند ٨).
+        if amount_fc not in (None, "") or exchange_rate not in (None, ""):
+            raise ValueError(
+                "عملة الشيك هي عملة الشركة — لا تُدخل مبلغًا بعملة أجنبية أو سعر صرف. "
+                "لتسجيل شيك بعملة أخرى اختر عملته أولًا."
+            )
         return None, None, None
     amount = _money(amount, label="مبلغ الشيك")
     fc = _money(amount_fc, label="المبلغ بعملة الشيك") if amount_fc not in (None, "") else None
@@ -423,7 +451,13 @@ def _store_plan(cheque, plan, *, created_by=None):
         rows.append(
             ChequeAllocation(
                 cheque=cheque,
+                document_type=(
+                    ChequeAllocation.DocumentType.ACCRUAL
+                    if row.get("accrual_id")
+                    else ChequeAllocation.DocumentType.INVOICE
+                ),
                 invoice_id=row["invoice_id"],
+                accrual_id=row.get("accrual_id") or None,
                 amount=amount,
                 amount_fc=_money(amount_fc, label="المبلغ الأجنبي الموزَّع") if amount_fc not in (None, "") else None,
                 created_by=created_by,
@@ -663,8 +697,7 @@ def create_cheque(
         ):
             raise ValueError("رقم الشيك مكرر لنفس النوع في هذه الشركة.") from exc
         raise ValueError("تعذّر حفظ الشيك — تحقق من بياناته.") from exc
-    # بند 44: الشيك الصادر المؤجل يُرحَّل عند الإصدار (مفتاح الشركة
-    # post_dated_cheques_enabled، مطفّي افتراضيًا فلا أثر رجعي).
+    # بند 44: الشيك الصادر المؤجل يُرحَّل عند الإصدار (مفتاح الشركة؛ لا أثر رجعي على الشيكات القديمة).
     post_dated.post_issue(cheque, user=created_by, branch=branch)
     # بند ٣٢: الشيك الوارد المؤجل يُرحّل عند الاستلام (مدين أوراق قبض /
     # دائن العميل) بنفس مفتاح الشركة.
@@ -696,12 +729,14 @@ def _default_allocations_for_linked_invoice(cheque, amount, branch):
     نفسها التي كان المستخدم سيكتبها يدويًا (فتُفحص وتُخزَّن بالمسار الصريح
     نفسه: فاتورة مرحّلة، نفس الطرف، نفس الفرع، المبلغ ≤ المتبقي).
 
-    تعيد None حين لا تكفي الفواتير المفتوحة لتغطية المبلغ، فيبقى السلوك
-    القديم (إيصال بلا تخصيص / سلفة).
+    تعيد **قائمة فارغة** حين لا تكفي الفواتير المفتوحة لتغطية المبلغ أو لا
+    فاتورة مربوطة، فيبقى السلوك القديم (إيصال بلا تخصيص / سلفة). كانت تعيد
+    None، ومسار الإصدار المؤجل كان يجمع على الناتج مباشرة فيرمي TypeError
+    لكل شيك صادر بلا فاتورة مربوطة — وهي الحالة الشائعة.
     """
     amount = Decimal(str(amount))
     if amount <= 0 or branch is None or cheque.related_invoice_id is None:
-        return None
+        return []
     from accounting.services import effective_linked_journal_q
 
     left = amount
@@ -751,7 +786,7 @@ def _default_allocations_for_linked_invoice(cheque, amount, branch):
             rows.append({"invoice": invoice.pk, "amount": take})
             left -= take
     if left > 0 or not rows:
-        return None
+        return []
     return rows
 
 
@@ -792,11 +827,14 @@ def _validate_invoice_link(kind, invoice_id, *, company):
 
 @transaction.atomic
 def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
-    """إيداع شيك في البنك للتحصيل — انتقال حالة بلا أي قيد.
+    """إيداع شيك في البنك للتحصيل.
 
-    الشيك المودع ليس نقدًا بعد: لا يرحّل قيدًا، ولا يمسّ 1010 ولا ذمة
-    العميل/المورّد ولا أعمارها، ولا يُحتسب في «المعلّق» ولا في
-    «المحصّل» — له خانة ثالثة حتى يُحصَّل (CLEARED) أو يرتد (BOUNCED).
+    مع تفعيل ترحيل الشيكات المؤجلة يفتح الإيداع قيد «شيكات برسم التحصيل»
+    (1130) مقابل حساب النقدية/البنك (انظر ``cheques.under_collection``)،
+    وبلا تفعيل يبقى انتقال حالة بلا قيد. في الحالتين الشيك المودع ليس
+    نقدًا بعد: لا يمسّ 1010 عند الإيداع، ولا ذمة العميل/المورّد ولا
+    أعمارها، ولا يُحتسب في «المعلّق» ولا في «المحصّل» — له خانة ثالثة حتى
+    يُحصَّل (CLEARED) أو يرتد (BOUNCED).
     """
     # قفل الصف وإعادة القراءة (نمط clear_cheque): إيداع متزامن مع
     # تحصيل/إلغاء آخر يتسلسل ويرى الحالة الجديدة.
@@ -839,6 +877,9 @@ def deposit_cheque(cheque, *, user=None, deposit_date=None, active_branch=None):
         cheque.first_deposit_date = deposit_date
     cheque.deposit_date = deposit_date
     cheque.save(update_fields=["status", "deposit_date", "first_deposit_date"])
+    # العُرف المحاسبي: الشيك المودع يقف في «شيكات برسم التحصيل» (مدين 1130 /
+    # دائن ذمة الطرف) — قيد واحد بلا أي سطر على البنك، يُعكس عند سحب الإيداع.
+    under_collection.post_deposit(cheque, user=user, branch=cheque.branch, entry_date=deposit_date)
     log_action(
         user=user,
         company=cheque.company,
@@ -1181,7 +1222,11 @@ def clear_cheque(
     # بند ٣٢: الشيك الوارد المؤجل ليس له إيصال عميل، فالتوزيع الذي عدّله
     # المستخدم في شاشة التحصيل يعيش على خطة الشيك ويُحسب منه في الأعمار.
     # بلا هذا الفحص كان التوزيع يُحفظ في الخطة ويُتجاهل في القيد بلا رسالة.
-    if cheque.kind == Cheque.Kind.RECEIVED and cheque.post_dated_receipt_entry_id and allocations:
+    if (
+        cheque.kind == Cheque.Kind.RECEIVED
+        and (cheque.post_dated_receipt_entry_id or under_collection.live_entry(cheque))
+        and allocations
+    ):
         _validate_plan_rows(
             company=cheque.company,
             kind=cheque.kind,
@@ -1199,7 +1244,9 @@ def clear_cheque(
             ],
             amount=portion,
         )
-    if cheque.kind == Cheque.Kind.RECEIVED and cheque.post_dated_receipt_entry_id:
+    if cheque.kind == Cheque.Kind.RECEIVED and (
+        cheque.post_dated_receipt_entry_id or under_collection.live_entry(cheque)
+    ):
         # بند ٣٢: السداد وقع عند الاستلام (خطة الشيك على الفواتير + قيد
         # 1120/1100)، فلا إيصال عميل جديد عند التحصيل. لكن التوزيع الذي
         # عدّله المستخدم في شاشة التحصيل يُكتب على خطة الشيك — الأعمار
@@ -1222,7 +1269,9 @@ def clear_cheque(
         # إعادة تحصيل شيك مؤجل ارتد: قيد استلامه معكوس — يُرحَّل من جديد
         # قبل التحصيل فيبقى الشيك مؤجلًا بدل أن يصير إيصال عميل عادي.
         post_dated.ensure_receipt_entry(cheque, user=user, branch=branch, entry_date=clear_date)
-        receipt_interim = post_dated.post_receipt_clearance(
+        # الشيك المودع للتحصيل: مدين البنك / دائن 1130 — سطر واحد، بلا
+        # إيصال عميل (ذمة العميل سُدّدت عند الإيداع).
+        deposited_txn = under_collection.post_clearance(
             cheque,
             user=user,
             treasury_account=account,
@@ -1231,7 +1280,23 @@ def clear_cheque(
             branch=branch,
             amount=portion,
         )
-        if receipt_interim is not None:
+        receipt_interim = (
+            None
+            if deposited_txn is not None
+            else post_dated.post_receipt_clearance(
+                cheque,
+                user=user,
+                treasury_account=account,
+                clear_date=clear_date,
+                confirm_negative_treasury=confirm_negative_treasury,
+                branch=branch,
+                amount=portion,
+            )
+        )
+        if deposited_txn is not None:
+            cheque.journal_entry = deposited_txn.journal_entry
+            receipt = None
+        elif receipt_interim is not None:
             cheque.journal_entry = receipt_interim.journal_entry
             receipt = None
         elif cheque.party_type != Cheque.PartyType.CUSTOMER:
@@ -1340,7 +1405,11 @@ def clear_cheque(
         # بند ٤٩: الباقي ما زال مستحقًا — خطته تبقى للباقي بعد خصم ما
         # نُفِّذ الآن، فلا يظهر توزيع صُرف فعلًا على أنه مستحق.
         _consume_plan(cheque, allocations, created_by=user)
-    elif allocations or not (cheque.post_dated_issue_payment_id or cheque.post_dated_receipt_entry_id):
+    elif allocations or not (
+        cheque.post_dated_issue_payment_id
+        or cheque.post_dated_receipt_entry_id
+        or under_collection.live_entry(cheque) is not None
+    ):
         _store_plan(
             cheque,
             [
@@ -1469,6 +1538,9 @@ def has_posted_financial_effect(cheque):
         cheque.journal_entry_id,
         cheque.post_dated_interim_entry_id,
         cheque.post_dated_receipt_entry_id,
+        # قيد الإيداع في «شيكات برسم التحصيل» أثر قائم كذلك: تعديل مبلغ
+        # الشيك بعده يترك قيدًا بمبلغ قديم.
+        cheque.under_collection_entry_id,
     ]
     entry_ids.extend(cheque.clearances.values_list("journal_entry_id", flat=True))
     entry_ids = [entry_id for entry_id in entry_ids if entry_id]
@@ -1602,6 +1674,9 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         # 2105). ارتداده قبل الصرف كان يُعلّمه مرتدًا ويترك قيد الإصدار
         # قائمًا، فيبقى 2000 مدينًا و2105 دائنًا على التزام سُدِّد مرتين
         # عند الاستبدال. محو أثر الإصدار هنا كالإلغاء تمامًا.
+        # الشيك المودع: قيد «شيكات برسم التحصيل» يُعكس فيرجع الشيك وذمته.
+        if under_collection.live_entry(cheque) is not None:
+            under_collection.reverse_deposit(cheque, user=user, entry_date=bounce_date)
         if (
             cheque.post_dated_issue_payment_id
             or cheque.post_dated_receipt_entry_id
@@ -1706,6 +1781,10 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         raise ValueError("تعذّر عكس مستند الشيك — راجع سجل التدقيق.")
     # الشيك المؤجل: عكس التصفية وحده يترك 2105 دائنًا بقيد الإصدار،
     # فمحو أثر الإصدار واجب — وإلا بقيت ذمة المورد مسدَّدة على شيك ارتد.
+    # الشيك المودع: عكس التحصيل أعاد 1130، فقيد الإيداع يُعكس أيضًا وإلا
+    # بقيت الورقة في «شيكات برسم التحصيل» وهي عادت للدرج مرتدة.
+    if under_collection.live_entry(cheque) is not None:
+        under_collection.reverse_deposit(cheque, user=user, entry_date=bounce_date)
     if cheque.post_dated_issue_payment_id or cheque.post_dated_receipt_entry_id or cheque.post_dated_interim_entry_id:
         post_dated.undo_issue(cheque, user=user, entry_date=bounce_date)
     cheque.reversal_entry = reversal
@@ -1852,7 +1931,13 @@ def reverse_cheque_clearance(
     if entry is None:
         raise ValueError("الشيك المحصَّل بلا قيد تحصيل — راجع سجل التدقيق.")
     restore = (restore_status or "").strip().upper()
-    allowed = ("", Cheque.Status.PENDING, Cheque.Status.DUE, Cheque.Status.CANCELLED)
+    allowed = (
+        "",
+        Cheque.Status.PENDING,
+        Cheque.Status.DUE,
+        Cheque.Status.CANCELLED,
+        Cheque.Status.UNDER_COLLECTION,
+    )
     if restore not in allowed:
         raise ValueError("الحالة بعد عكس التحصيل يجب أن تكون PENDING أو DUE أو CANCELLED.")
     if not restore:
@@ -1861,6 +1946,10 @@ def reverse_cheque_clearance(
             if cheque.due_date is not None and cheque.due_date <= clock_today()
             else Cheque.Status.PENDING
         )
+    # الشيك المودع يعود «مودعًا للتحصيل» لا منتظرًا: الورقة ما زالت في البنك
+    # وقيد الإيداع قائم — إرجاعه «بانتظار» يجعل شيكًا مودعًا يبدو في الدرج.
+    if under_collection.live_entry(cheque) is not None and restore in (Cheque.Status.PENDING, Cheque.Status.DUE):
+        restore = Cheque.Status.UNDER_COLLECTION
     # بند ٤٩: عكس الجزء الأخير وحده — تحصيلات سابقة صحيحة لا تُمحى.
     latest_clearance = (
         cheque.clearances.select_related("journal_entry").order_by("-journal_entry__entry_date", "-id").first()
@@ -1881,6 +1970,9 @@ def reverse_cheque_clearance(
         action_date = parse_date(action_date)
         if action_date is None:
             raise ValueError("تاريخ عكس التحصيل غير صحيح.")
+    # إلغاء شيك مودع بعد عكس تحصيله: قيد الإيداع يُعكس مع الإلغاء.
+    if restore == Cheque.Status.CANCELLED and under_collection.live_entry(cheque) is not None:
+        under_collection.reverse_deposit(cheque, user=user, entry_date=action_date)
     # الخروج من CLEARED قبل عكس المستند: حارس reverse_supplier_payment يرفض
     # عكس دفعة «صرف شيك محصَّل». الفشل بعدها يتراجع بالمعاملة كاملة.
     if remaining_after > 0:
@@ -2114,6 +2206,9 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
         cheque.bounced_date = None
     if previous == Cheque.Status.UNDER_COLLECTION:
         cheque.deposit_date = None
+        # سحب الإيداع يعكس قيد «شيكات برسم التحصيل» (مدين 1130 / دائن ذمة
+        # الطرف) فيرجع الشيك وذمته وأعماره كما كانوا قبل الإيداع.
+        under_collection.reverse_deposit(cheque, user=user, entry_date=action_date)
     cheque.action_date = action_date
     cheque.save(
         update_fields=[
@@ -2161,6 +2256,83 @@ def revert_cheque_action(cheque, *, user=None, active_branch=None, reason="", ac
         },
     )
     return cheque
+
+
+@transaction.atomic
+def delete_cheque(cheque, *, user=None, active_branch=None):
+    """حذف شيك لم يترك أثرًا إلا قيد إنشائه — يُعكس القيد ثم يُحذف المستند.
+
+    الشيك المسودة هو شيك أُدخل بالغلط ولم يُستخدم: لم يُودَع ولم يُحصَّل ولم
+    يُخصَّص على فواتير ولم يُسجَّل عليه إجراء. الشركة الجديدة تُرحّل قيد
+    استلام الشيك الوارد (أو إصدار الصادر المؤجل) لحظة الإنشاء، فالحذف يعكس
+    ذلك القيد **في نفس المعاملة** — وإلا بقيت ذمة معلّقة على شيك لم يبقَ له
+    وجود. أي أثر آخر (تحصيل · إيداع للتحصيل · ارتداد · إلغاء · إيقاف ·
+    رسوم · تخصيص فواتير · قيد ثانٍ) ⇒ رفض برسالة تسمّي السبب: المستخدم
+    يُلغى أو يُعكس أثره، ولا يُحذف.
+    """
+    Cheque.objects.select_for_update().get(pk=cheque.pk)
+    cheque.refresh_from_db()
+    _assert_cheque_in_scope(cheque, active_branch)
+    blockers = []
+    if cheque.status != Cheque.Status.PENDING:
+        blockers.append(f"حالته {cheque.get_status_display()}")
+    if cheque.journal_entry_id or cheque.reversal_entry_id:
+        blockers.append("عليه قيد تحصيل/صرف")
+    if cheque.under_collection_entry_id:
+        blockers.append("سبق إيداعه للتحصيل")
+    if cheque.clearance_receipt_id or cheque.clearance_payment_id or cheque.clearances.exists():
+        blockers.append("عليه تحصيل/صرف")
+    if cheque.deposit_date or cheque.first_deposit_date:
+        blockers.append("سبق إيداعه")
+    if cheque.collected_amount:
+        blockers.append("محصَّل جزئيًا")
+    if cheque.action_date or cheque.stop_date or cheque.stop_presented_date:
+        blockers.append("عليه إجراء (إيقاف/ارتداد/إلغاء)")
+    if bounce_fees_total(cheque):
+        blockers.append("عليه رسوم ارتداد")
+    if cheque.allocations.exists():
+        blockers.append("موزَّع على فواتير")
+    if blockers:
+        raise ValueError("لا يمكن حذف الشيك — " + "، ".join(blockers) + ". الشيك المستخدم يُلغى أو يُعكس أثره، ولا يُحذف.")
+    # قيد الإنشاء وحده هو المسموح بعكسه مع الحذف.
+    creation_entry = bool(
+        cheque.post_dated_issue_payment_id or cheque.post_dated_interim_entry_id or cheque.post_dated_receipt_entry_id
+    )
+    reversed_entries = []
+    if creation_entry:
+        post_dated.undo_issue(cheque, user=user, entry_date=clock_today())
+        reversed_entries = list(
+            JournalEntry.objects.filter(
+                company=cheque.company,
+                reversal_of__source_type="cheque_post_dated",
+                reversal_of__source_id=str(cheque.pk),
+            ).values_list("number", flat=True)
+        )
+    snapshot = {
+        "cheque_number": cheque.cheque_number,
+        "kind": cheque.kind,
+        "bank_name": cheque.bank_name,
+        "amount": str(cheque.amount),
+        "partner": cheque.partner_name,
+        "issue_date": str(cheque.issue_date),
+        "due_date": str(cheque.due_date),
+        "status": cheque.status,
+        "creation_entry_reversed": creation_entry,
+        "reversed_entries": reversed_entries,
+    }
+    company = cheque.company
+    cheque_pk = cheque.pk
+    cheque.delete()
+    log_action(
+        user=user,
+        company=company,
+        action="delete",
+        resource_type="cheque",
+        object_id=cheque_pk,
+        label=f"شيك {snapshot['cheque_number']} — {snapshot['amount']}",
+        details={"event": "cheque_deleted", **snapshot},
+    )
+    return cheque_pk
 
 
 CHEQUE_AGING_BUCKETS = (
@@ -2463,7 +2635,7 @@ def charge_bounce_fee(
 
 
 @transaction.atomic
-def _replacement_plan(cheque, new_amount):
+def _replacement_plan(cheque, new_amount, new_amount_fc=None):
     """خطة توزيع الشيك البديل — مقصوصة على مبلغه (بند ١٥).
 
     نسخ خطة الأصل حرفيًا كان يرفض البديل الأقل: «مجموع التوزيع (40,000)
@@ -2471,6 +2643,15 @@ def _replacement_plan(cheque, new_amount):
     بنفس التخصيص كان ينجح). هنا يُوزَّع بالمبلغ الجديد بالأقدم أولًا،
     والفرق يبقى على رصيد الطرف يُسوَّى بسند قبض/صرف — وهو ما كان يفعله
     المستخدم يدويًا.
+
+    بند ٦: السطر المقصوص جزئيًا كان يُسقط `amount_fc` (كانت تُنسخ مع
+    السطر الكامل وحده)، فيضيع المبلغ الأجنبي الموزَّع على تلك الفاتورة
+    ويُحسب سدادها بالعملة المحلية وحدها. القيمة الأجنبية تُقسم بنسبة
+    القص نفسها؛ والفرق الذي ينتج عن التقريب يبقى على السطر الأخير حتى
+    يساوي مجموع الخطة القيمة الأجنبية للشيك البديل.
+    التسوية نفسها في نهاية الدالة: مجموع القيم الأجنبية للأسطر = القيمة
+    الأجنبية للشيك البديل بالقرش، وإلا طالب التوزيع بعملة أجنبية أكبر
+    من التي تحملها الورقة فتسدد الفواتير أكثر مما حُصّل.
     """
     rows = list(cheque.allocations.all().order_by("id"))
     if not rows:
@@ -2484,11 +2665,112 @@ def _replacement_plan(cheque, new_amount):
         if take <= 0:
             continue
         entry = {"invoice": row.invoice_id, "amount": take}
-        if row.amount_fc and take == row.amount:
-            entry["amount_fc"] = row.amount_fc
+        if row.amount_fc:
+            if take == row.amount:
+                entry["amount_fc"] = row.amount_fc
+            else:
+                share = (Decimal(row.amount_fc) * take / Decimal(row.amount)).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+                if share > 0:
+                    entry["amount_fc"] = share
         plan.append(entry)
         left -= take
     return plan or None
+
+
+def _rebalance_plan_foreign(plan, target_fc, *, rate=None, unchanged=False):
+    """تسوية القيم الأجنبية للخطة مع قيمة الشيك البديل (بند ٦).
+
+    نِسَب الأسطر تأتي من الشيك الأصلي، ونسبة الشيك الجديد من مبلغه، فقد
+    يطالب التوزيع بعملة أجنبية أكبر أو أقل من التي تحملها الورقة. القيد
+    الوحيد هنا: **مجموع** القيم الأجنبية للأسطر = قيمة الشيك البديل.
+
+    بلا قص (`unchanged`) لا يُعاد كتابة أي قرش: التوزيع يبقى كما هو، لأن
+    الورقة نفسها لم تتغيّر. وعند القص تُقاس كل الأسطر بالنسبة نفسها
+    (توزيع نسبي)، فلا ينتقل سداد من فاتورة إلى أخرى بغير نسبته، والقروش
+    الباقية بعد التقريب تُضاف إلى آخر سطر يحمل قيمة أجنبية.
+
+    لا سقف لكل سطر: علاقة `amount` بـ`amount_fc` ليست ثابتة في البرنامج
+    (شيك أجنبي أكبر محليًا من فاتورته حالة معتمدة)، فسطر بنسبة مختلفة عن
+    سعر الشيك بيانات مشروعة. فرق كبير في النسبة يُعاد كتحذير للعرض فقط،
+    ولا يمنع الاستبدال.
+    """
+    if not plan:
+        return []
+    rows = [entry for entry in plan if entry.get("amount_fc")]
+    if unchanged or target_fc in (None, "") or not rows:
+        return []
+    target = Decimal(str(target_fc))
+    allocated = sum((Decimal(entry["amount_fc"]) for entry in rows), Decimal("0"))
+    if allocated <= 0:
+        return []
+    if allocated != target:
+        factor = target / allocated
+        for entry in rows:
+            entry["amount_fc"] = (Decimal(entry["amount_fc"]) * factor).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        residual = (target - sum((Decimal(entry["amount_fc"]) for entry in rows), Decimal("0"))).quantize(
+            Decimal("0.01")
+        )
+        if residual != 0:
+            holder = rows[-1]
+            adjusted = Decimal(holder["amount_fc"]) + residual
+            holder["amount_fc"] = adjusted if adjusted > 0 else Decimal("0.00")
+    warnings = []
+    rate = Decimal(str(rate)) if rate not in (None, "") else None
+    if rate is not None and rate > 0:
+        for entry in rows:
+            local = Decimal(entry["amount"])
+            implied = Decimal(entry["amount_fc"]) * rate
+            if local > 0 and abs(implied - local) > (local * Decimal("0.01")):
+                warnings.append(
+                    f"توزيع الشيك البديل: قيمة السطر الأجنبية ({entry['amount_fc']}) "
+                    f"لا تناسب مبلغه المحلي ({entry['amount']}) بسعر {rate} — راجع التوزيع."
+                )
+    return warnings
+
+
+def _replacement_currency_fields(cheque, new_amount, *, currency=None, exchange_rate=None, amount_fc=None):
+    """عملة الشيك البديل وسعره وقيمته الأجنبية (بند ٦).
+
+    البديل كان يُنشأ بلا عملة ولا سعر ولا قيمة أجنبية: شيك أجنبي مرتد
+    يصير عند الاستبدال ورقة محلية، فيضيع بُعد العملة كلّه من الشيك
+    والتوزيع والتحصيل. هنا تُورَّث عملة الأصل وسعره، وتُشتق القيمة
+    الأجنبية بالنسبة نفسها حين يتغيّر المبلغ. ولو لم يستقم المبلغ الجديد
+    على السعر المورَّث عند تقريب القيمة الأجنبية إلى قرشين، يُشتق السعر
+    من القيمة الأجنبية المقروبة (فرق أقل من نصف قرش أجنبي) بدل رفض
+    الاستبدال أو تغيير مبلغ المستخدم.
+    """
+    if cheque.currency_id is None or cheque.currency_id == cheque.company.currency_id:
+        return currency, exchange_rate, amount_fc
+    if currency is None:
+        currency = cheque.currency
+    if currency.pk != cheque.currency_id:
+        # عملة أخرى غير عملة الأصل: لا تُورَّث قيمة أجنبية ولا سعر.
+        return currency, exchange_rate, amount_fc
+    if exchange_rate in (None, ""):
+        exchange_rate = cheque.exchange_rate
+    if amount_fc not in (None, "") or cheque.amount_fc is None:
+        return currency, exchange_rate, amount_fc
+    new_amount = Decimal(str(new_amount))
+    if new_amount == Decimal(cheque.amount):
+        return currency, exchange_rate, cheque.amount_fc
+    rate = Decimal(str(exchange_rate)) if exchange_rate not in (None, "") else Decimal("0")
+    if rate <= 0:
+        raise ValueError("سعر صرف الشيك البديل يجب أن يكون أكبر من صفر.")
+    fc = (new_amount / rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if fc <= 0:
+        raise ValueError("المبلغ بعملة الشيك البديل يجب أن يكون أكبر من صفر.")
+    expected = (fc * rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if abs(expected - new_amount) > Decimal("0.01"):
+        # المبلغ المحلي لا يستقيم على السعر المورَّث عند تقريب القيمة
+        # الأجنبية إلى قرشين. لا نرفض الاستبدال (مبلغ المستخدم هو الأصل)
+        # ولا نغيّر المبلغ المحلي: نترك السعر يُشتق من القيمة الأجنبية
+        # المقروبة، فيبقى فرق السعر أقل من نصف قرش أجنبي.
+        exchange_rate = None
+    return currency, exchange_rate, fc
 
 
 @transaction.atomic
@@ -2501,6 +2783,9 @@ def replace_cheque(
     issue_date=None,
     due_date=None,
     notes="",
+    currency=None,
+    exchange_rate=None,
+    amount_fc=None,
     user=None,
     active_branch=None,
 ):
@@ -2520,6 +2805,17 @@ def replace_cheque(
     amount = cheque.amount if amount in (None, "") else amount
     issue_date = issue_date or clock_today()
     due_date = due_date or issue_date
+    # بند ٦: البديل يرث عملة الأصل وسعره وقيمته الأجنبية (أو يأخذها صراحةً).
+    currency, exchange_rate, amount_fc = _replacement_currency_fields(
+        cheque, amount, currency=currency, exchange_rate=exchange_rate, amount_fc=amount_fc
+    )
+    plan = _replacement_plan(cheque, Decimal(str(amount)))
+    warnings = _rebalance_plan_foreign(
+        plan,
+        amount_fc,
+        rate=exchange_rate or cheque.exchange_rate,
+        unchanged=Decimal(str(amount)) == Decimal(cheque.amount),
+    )
     replacement = create_cheque(
         company=cheque.company,
         kind=cheque.kind,
@@ -2540,11 +2836,14 @@ def replace_cheque(
         replaces=cheque,
         branch=cheque.branch,
         created_by=user,
+        currency=currency,
+        exchange_rate=exchange_rate,
+        amount_fc=amount_fc,
         # البديل ورقة أخرى للالتزام نفسه: توزيعه على الفواتير يُنسخ.
         # بند ٢٨: البديل ورقة أخرى للالتزام نفسه، فقيمة التخصيص الأجنبية
         # (amount_fc) تُنسخ معه — بلاها يضيع مبلغ العملة الأجنبية ويُعاد
         # حساب السداد بالعملة المحلية وحدها.
-        allocations=_replacement_plan(cheque, Decimal(str(amount))),
+        allocations=plan,
         # بند ٢٢٧: البديل يرث تصنيف الأصل — شيك وارد بلا خطة يبقى «رصيد
         # عميل» صريحًا، وإلا رُفض الاستبدال برسالة «لازم يتخصص».
         allocate_to_balance=(
@@ -2565,8 +2864,13 @@ def replace_cheque(
         resource_type="cheque",
         object_id=replacement.pk,
         label=f"شيك {replacement.cheque_number} — {replacement.amount}",
-        details={"replaces": cheque.cheque_number, "replaced_cheque_id": cheque.pk},
+        details={
+            "replaces": cheque.cheque_number,
+            "replaced_cheque_id": cheque.pk,
+            **({"warnings": warnings} if warnings else {}),
+        },
     )
+    replacement.warnings = warnings
     return replacement
 
 

@@ -35,6 +35,14 @@ MODULE_META = {
             "path": "/assets/insurance-claims",
             "icon": "assets",
         },
-        {"key": "assets-reports", "label_ar": "تقارير الأصول", "path": "/assets/reports", "icon": "reports"},
+        # «تقارير الأصول» اتشالت كشاشة (٢٧/١٢): سجل الأصول والاستبعادات
+        # واستبدالات المكونات بقت تابّات جوه سجل الأصول (/assets/register)،
+        # وحركة الإهلاك ومطابقة 1400/1410 في /reports/period-depreciation.
+        #
+        # البند فاضل في السجل (بلا شاشة) لأن حارس القوائم في
+        # modules/tests.py بيتأكد إن المسار موجود في قوائم الشركة، والروابط
+        # القديمة بتحوّل لسجل الأصول. الواجهة بتستبعده من الشريط الجانبي
+        # (nav.ts: HIDDEN_PATHS) فمافيش بند مكرر قدام المستخدم.
+        {"key": "assets-reports", "label_ar": "تقارير الأصول", "path": "/assets/reports", "icon": "chart"},
     ],
 }

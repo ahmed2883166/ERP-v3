@@ -98,6 +98,14 @@ def clear_state() -> None:
         pass
 
 
+def _key_text_matches(text: str, key: bytes) -> bool:
+    """هل نص مفتاح (base64) يساوي المفتاح المعطى؟ غير الصالح = لا."""
+    try:
+        return crypto._decode_key(text, "BACKUP_ENCRYPTION_KEY") == key
+    except crypto.BackupCryptoError:
+        return False
+
+
 def rotation_key_pair() -> tuple[bytes, list[bytes]] | None:
     """(المفتاح الجديد, المفاتيح القديمة) من ملف الحالة، أو None بلا تدوير.
 
@@ -255,6 +263,38 @@ def rotate(*, keep: bool = True, report_dir: Path | None = None, limit: int | No
     """
     started_at = time.time()
     state = read_state()
+    env_key_text = (getattr(settings, "BACKUP_ENCRYPTION_KEY", "") or "").strip()
+    if state is not None and state.get("phase") == PHASE_ENV_PENDING:
+        # .env صار بالمفتاح الجديد بعد التعليمات: التدوير السابق اكتمل فعلًا،
+        # وملف الحالة كان يبقى للأبد فيعطّل كل تدوير تالٍ (كل تشغيل يعيد
+        # المفتاح نفسه ويقول «منتظر .env» أبدًا). هنا يُغلق ويُبلَّغ بالاكتماف،
+        # بلا توليد مفتاح جديد في نفس التشغيل — المستخدم جاء ليُنهي تدويرًا
+        # قائمًا لا ليبدأ واحدًا آخر.
+        pending = rotation_key_pair()
+        if pending is not None and env_key_text and _key_text_matches(env_key_text, pending[0]):
+            files = state.get("files") or {}
+            done = sum(1 for record in files.values() if record.get("status") == "ok")
+            report = {
+                "started_at": state.get("started_at"),
+                "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "seconds": round(time.time() - started_at, 2),
+                "rotated": 0,
+                "skipped": done,
+                "failed": 0,
+                "total": len(files),
+                "new_key_id": crypto.key_id(pending[0]).hex(),
+                "new_key": state["new_key"],
+                "files": list(files.values()),
+                "finalized": True,
+                "phase": PHASE_DONE,
+                "instructions": [
+                    "التدوير السابق اكتمل: BACKUP_ENCRYPTION_KEY في البيئة صار المفتاح الجديد، "
+                    "وملف الحالة أُغلق. شغّل الأمر مرة أخرى إن أردت بدء تدوير جديد."
+                ],
+            }
+            clear_state()
+            _write_report(report, report_dir)
+            return report
     current_key, accepted_keys = crypto.load_keys()
     if state is None:
         new_key_text = crypto.generate_key_text()
@@ -372,9 +412,12 @@ def rotate(*, keep: bool = True, report_dir: Path | None = None, limit: int | No
     # -- الإنهاء: كل النسخ تُفك بالجديد --
     crypto.write_key_file(new_key_text)
     crypto.append_previous_key_texts(old_key_texts)
-    env_key = (getattr(settings, "BACKUP_ENCRYPTION_KEY", "") or "").strip()
+    env_key = env_key_text
+    # هل البيئة تحمل المفتاح الجديد فعلًا؟ المقارنة بالمفتاح لا بالنص: النص
+    # قد يكون بصيغة base64 مختلفة عن ملف المفاتيح ومعناه واحد.
+    env_matches_new = bool(env_key) and _key_text_matches(env_key, new_key)
     report["finalized"] = True
-    if env_key:
+    if env_key and not env_matches_new:
         # المفتاح في البيئة يتقدّم على الملف: نُبقي ملف الحالة حتى يُحدَّث
         # .env، فيظل البرنامج يستخدم الجديد ويفك القديم بلا توقف.
         state["phase"] = PHASE_ENV_PENDING
@@ -396,6 +439,10 @@ def rotate(*, keep: bool = True, report_dir: Path | None = None, limit: int | No
             "اكتمل التدوير: كل النسخ مشفرة بالمفتاح الجديد، والقديم محفوظ للقراءة في "
             f"{previous_key_file()} (وفي BACKUP_ENCRYPTION_KEY_PREVIOUS إن كان مضبوطًا)."
         )
+        if env_key:
+            report["instructions"].append(
+                "BACKUP_ENCRYPTION_KEY في البيئة يحمل المفتاح الجديد فعلًا — ملف الحالة أُغلق، وتدوير تالٍ ممكن في أي وقت."
+            )
     _write_report(report, report_dir)
     return report
 

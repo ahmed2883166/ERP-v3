@@ -14,6 +14,7 @@ import {
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
+import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { statusAr, today, useDocAction, useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
@@ -21,6 +22,7 @@ import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
+import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { DocStatusBadge } from "./procurement/status";
 
 interface CountDraft {
@@ -43,9 +45,13 @@ export default function StockCountsPage() {
   const lookups = useLookups(companyId);
 
   const [formError, setFormError] = useState<string | null>(null);
+  // كارت القيد المفتوح من عمود «التسوية».
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [branch, setBranch] = useDefaultBranch();
   const [countDate, setCountDate] = useState(today());
+  // بند ٢٣: جرد مخزن بعينه — اختياري. فاضي = جرد الفرع كله كما كان.
+  const [warehouse, setWarehouse] = useState("");
   const [notes, setNotes] = useState("");
   const [items, setItems] = useState<CountDraft[]>([{ product: "", batch: "" }]);
 
@@ -83,6 +89,16 @@ export default function StockCountsPage() {
     () => apiGet<ProductBatch[]>(`/retail/batches/?company=${companyId}`),
     [companyId],
   );
+  // مخازن فرع الجلسة وحدها: الخادم يرفض مخزنًا من فرع آخر، فلا نعرضه أصلًا.
+  const warehouses = useLoad<{ id: number; name: string }[]>(
+    () =>
+      branch
+        ? apiGet<{ id: number; name: string }[]>(
+            `/warehouses/warehouses/?company=${companyId}&branch=${branch}`,
+          )
+        : Promise.resolve([] as { id: number; name: string }[]),
+    [companyId, branch],
+  );
 
   const setItem = (i: number, patch: Partial<CountDraft>) =>
     setItems((prev) => prev.map((it, idx) => (idx === i ? { ...it, ...patch } : it)));
@@ -106,6 +122,7 @@ export default function StockCountsPage() {
         company: companyId,
         branch: branch ? Number(branch) : null,
         count_date: countDate,
+        warehouse: warehouse ? Number(warehouse) : null,
         notes: notes || undefined,
         products: valid.map((it) => ({
           product: Number(it.product),
@@ -114,6 +131,7 @@ export default function StockCountsPage() {
       });
       setItems([{ product: "", batch: "" }]);
       setNotes("");
+      setWarehouse("");
       await reload();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/retail/stock-counts");
@@ -218,6 +236,24 @@ export default function StockCountsPage() {
               <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={countDate} onChange={(v) => setCountDate(v)} required />
+              </label>
+              <label className="field">
+                <span>المخزن (اختياري)</span>
+                <select
+                  value={warehouse}
+                  onChange={(e) => setWarehouse(e.target.value)}
+                  aria-describedby="stock-count-warehouse-hint"
+                >
+                  <option value="">— كل مخازن الفرع —</option>
+                  {(warehouses.data ?? []).map((w) => (
+                    <option key={w.id} value={String(w.id)}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+                <small className="muted" id="stock-count-warehouse-hint">
+                  اختر مخزنًا لجرد هذا المخزن وحده؛ اتركه فاضيًا لجرد الفرع كله.
+                </small>
               </label>
               <label className="field">
                 <span>ملاحظات</span>
@@ -340,6 +376,13 @@ export default function StockCountsPage() {
                       </Link>
                       {s.adjustment_status ? (
                         <span className="muted small"> — {statusAr(s.adjustment_status)}</span>
+                      ) : null}
+                      {s.adjustment_journal_entry ? (
+                        <div>
+                          <JournalInlineLink
+                            onClick={() => setJournalFor(Number(s.adjustment_journal_entry))}
+                          />
+                        </div>
                       ) : null}
                     </>
                   ) : (
@@ -499,6 +542,12 @@ export default function StockCountsPage() {
                       جلسة معكوسة: التسوية الناتجة وأرصدة التشغيلات رجعت لحالة ما قبل الاعتماد.
                     </p>
                   )}
+                  {/* تاب السجل: أحداث الجلسة من سجل التدقيق نفسه (بلا سجلات
+                      مكررة) بنفس جدول سطر-لكل-عملية المستخدم في كل المستندات. */}
+                  <DocumentHistoryPanel
+                    endpoint={`/retail/stock-counts/${s.id}/history/`}
+                    title={`سجل الجرد ${s.number ?? s.id}`}
+                  />
                 </>
               ) : null
             }
@@ -606,6 +655,9 @@ export default function StockCountsPage() {
         </div>
       )}
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد تسوية الجرد" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

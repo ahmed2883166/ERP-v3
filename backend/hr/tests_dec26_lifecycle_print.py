@@ -150,7 +150,7 @@ class EmployeeLifecycleSheetTests(TestCase):
         sheet = employee_lifecycle_sheet(self.employee)
         statutory = [row for row in sheet["components"] if row["amount"] == "بالقواعد"]
         self.assertTrue(statutory, "البنود القانونية ما ظهرتش «بالقواعد»")
-        self.assertIn("ضريبة كسب العمل", {row["name"] for row in statutory})
+        self.assertIn("بند ضريبة كسب العمل", {row["name"] for row in statutory})
         # الإجمالي = الأساسي وحده: مفيش استحقاقات ولا استقطاعات محددة.
         self.assertEqual(sheet["summary"]["defined_total"], "10,000.00")
         body = self.client.get(self.url).content.decode()

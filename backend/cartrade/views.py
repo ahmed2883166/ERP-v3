@@ -1,9 +1,16 @@
 from rest_framework import viewsets
+from rest_framework.views import APIView
 from rest_framework.filters import SearchFilter
 from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
-from core.permissions import CompanyScopedMixin, BranchScopedMixin, branch_from_request, write_branch_from_request
+from core.permissions import (
+    BranchScopedMixin,
+    CompanyScopedMixin,
+    branch_from_request,
+    company_from_request,
+    write_branch_from_request,
+)
 from decimal import Decimal
 
 from django.utils.dateparse import parse_date
@@ -19,6 +26,9 @@ from .models import (
 )
 from .serializers import (
     ConvertReservationSerializer,
+    EarlySettlementPolicySerializer,
+    SettleEarlySerializer,
+    VehicleEarlySettlementSerializer,
     CreateInstallmentPlanSerializer,
     CreateTradeInSerializer,
     PayInstallmentSerializer,
@@ -73,6 +83,8 @@ class Base(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
         "due": READ,
         "overdue": READ,
         "trade_in_report": READ,
+        "early_settlement_preview": READ,
+        "early_settlement": POST,
     }
 
     def get_queryset(self):
@@ -320,6 +332,52 @@ class VehicleInstallmentPlanViewSet(Base):
         except ValueError as e:
             raise ValidationError({"detail": str(e)}) from e
         return Response(self.get_serializer(plan).data, status=201)
+
+    @action(detail=True, methods=["get"], url_path="early-settlement-preview")
+    def early_settlement_preview(self, request, pk=None):
+        """أرقام تعجيل السداد قبل الترحيل — من سياسة الشركة على المتبقي."""
+        plan = self.get_object()
+        return Response(services.early_settlement_quote(plan))
+
+    @action(detail=True, methods=["post"], url_path="early-settlement")
+    def early_settlement(self, request, pk=None):
+        """ترحيل تعجيل السداد: تصفية المتبقي وإقفال الجدول وقيد الأثر."""
+        s = SettleEarlySerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        try:
+            doc = services.settle_early(
+                self.get_object(),
+                user=request.user,
+                branch_scope=write_branch_from_request(request),
+                **s.validated_data,
+            )
+        except ValueError as e:
+            raise ValidationError({"detail": str(e)}) from e
+        return Response(VehicleEarlySettlementSerializer(doc).data, status=201)
+
+
+class EarlySettlementPolicyView(APIView):
+    """سياسة تعجيل سداد أقساط العربيات — قراءة وتعديل على مستوى الشركة."""
+
+    permission_map = {"get": READ, "patch": EDIT, "put": EDIT}
+
+    def get(self, request):
+        company = company_from_request(request)
+        return Response(EarlySettlementPolicySerializer(services.early_settlement_policy(company)).data)
+
+    def _save(self, request, partial):
+        company = company_from_request(request)
+        row = services.early_settlement_policy(company)
+        serializer = EarlySettlementPolicySerializer(row, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        serializer.save(updated_by=request.user)
+        return Response(EarlySettlementPolicySerializer(row).data)
+
+    def patch(self, request):
+        return self._save(request, partial=True)
+
+    def put(self, request):
+        return self._save(request, partial=False)
 
 
 class VehicleInstallmentViewSet(Base):

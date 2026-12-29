@@ -93,6 +93,40 @@ database, not lost data.
   (`py/erp_backup.py` loads `backend/backup/crypto.py`), so a backup taken here
   can be restored from inside the ERP as well.
 
+## Owner password
+
+The Owner Toolkit can take backups, restore them, manage databases and issue
+licences, so it is locked with the owner's password. The lock covers the Owner
+Toolkit only: the client tool (`Client-Toolkit.cmd`) and the ERP web program are
+not affected.
+
+- **First launch:** you set a password (8 characters minimum, typed twice). A
+  **recovery code** is shown once on screen and is never written anywhere by
+  itself. The toolkit then asks whether to save it to a file: you pick the
+  folder, and it refuses the Desktop and any folder inside OneDrive (it syncs to
+  the cloud and other machines, and this code opens backups, restore and licence
+  issuing), suggesting a folder outside OneDrive instead. A saved file is locked
+  to the current Windows account with `icacls`. If you decline, it warns once
+  that a lost code leaves the backup encryption key as the only way back.
+- **Every later launch:** the password comes before any menu or window. Five
+  wrong attempts close the toolkit without touching anything.
+- **Forgot it?** Type `نسيت` in the password box, then pick one: the recovery
+  code from the saved file, the backup encryption key recorded on this machine
+  (`.env`, no typing), or the backup encryption key typed from your own copy.
+- **Change it:** console option 22 (asks for the current password first).
+- **Storage:** PBKDF2-HMAC-SHA256, 260,000 iterations, a random salt per
+  password, in `%LOCALAPPDATA%\Admrail ERP v3\OwnerToolkit\owner-gate.json` plus
+  a matching seal file (`owner-gate.seal.json`). Neither the password, the
+  recovery code nor the backup key is ever stored or logged in plain text.
+- **Honest limit:** this is a barrier against casual access (whoever sits at the
+  machine, or opened the toolkit by mistake). It is **not** a security boundary
+  against someone who can write to the toolkit state folder
+  (`%LOCALAPPDATA%\Admrail ERP v3\OwnerToolkit`): deleting the gate and seal files
+  puts the toolkit back at first run, where a new password can be set. That is
+  expected, because whoever holds the files holds the code. Real protection is
+  that `tools\owner-toolkit` is not shipped in the client package and that the
+  repository is private.
+
 ## Portable package
 
 The toolkit already prefers a bundled `runtime\python.exe` when present. What is
@@ -107,6 +141,7 @@ installer. PostgreSQL stays an external prerequisite either way.
 powershell -ExecutionPolicy Bypass -File tests\Test-ToolkitInstallers.ps1
 powershell -ExecutionPolicy Bypass -File tests\Test-ToolkitCore.ps1
 powershell -ExecutionPolicy Bypass -File tests\Test-ToolkitPostgres.ps1 -HostName 127.0.0.1 -Port 5432 -AdminPassword "****"
+powershell -ExecutionPolicy Bypass -File tests\Test-OwnerGate.ps1
 ```
 
 `Test-ToolkitInstallers.ps1` covers the install decisions, exit-code messages,

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import ReportsPage from "../Reports";
+import { AssetsReportsTabs } from "../AssetsReportsTabs";
 
 const disposal = {
   id: 7,
@@ -55,7 +55,7 @@ vi.mock("../../../permissions", () => ({
 
 import { assetsApi } from "../../../api";
 
-describe("ReportsPage — عكس استبعاد الأصل", () => {
+describe("تقارير الأصول (تابّات سجل الأصول) — عكس استبعاد الأصل", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(assetsApi.registerReport).mockResolvedValue({
@@ -74,7 +74,8 @@ describe("ReportsPage — عكس استبعاد الأصل", () => {
 
   it("يطلب تأكيدًا ثم يعكس الاستبعاد ويحدّث حالته", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-    render(<ReportsPage />);
+    render(<AssetsReportsTabs />);
+    fireEvent.click(await screen.findByRole("tab", { name: "الاستبعادات" }));
 
     fireEvent.click(
       await screen.findByRole("button", { name: "عكس الاستبعاد" }),
@@ -97,7 +98,8 @@ describe("ReportsPage — عكس استبعاد الأصل", () => {
 
   it("لا ينادي العكس عند إلغاء التأكيد", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<ReportsPage />);
+    render(<AssetsReportsTabs />);
+    fireEvent.click(await screen.findByRole("tab", { name: "الاستبعادات" }));
 
     fireEvent.click(
       await screen.findByRole("button", { name: "عكس الاستبعاد" }),
@@ -107,11 +109,35 @@ describe("ReportsPage — عكس استبعاد الأصل", () => {
     expect(screen.getByText("ساري")).toBeInTheDocument();
   });
 
+  it("بيعرض ثلاث تابات: سجل الأصول · الاستبعادات · استبدالات المكونات", async () => {
+    vi.mocked(assetsApi.registerReport).mockResolvedValue({
+      rows: [
+        {
+          id: 3,
+          code: "AST-003",
+          name: "سيارة نقل",
+          category: "سيارات",
+          net_book_value: "118000",
+          status: "ACTIVE",
+        },
+      ],
+      totals: { cost: "200000", accumulated: "82000", net_book_value: "118000" },
+    } as never);
+    render(<AssetsReportsTabs />);
+    for (const label of ["سجل الأصول", "الاستبعادات", "استبدالات المكونات"]) {
+      expect(screen.getByRole("tab", { name: label })).toBeTruthy();
+    }
+    // التاب الافتراضي هو سجل الأصول بقيمته الدفترية وإجمالياته.
+    expect(await screen.findByText("سيارة نقل")).toBeTruthy();
+    expect(screen.getByText(/صافي القيمة الدفترية/)).toBeTruthy();
+  });
+
   it("لا يعرض زر العكس لاستبعاد معكوس أصلًا", async () => {
     vi.mocked(assetsApi.disposals.list).mockResolvedValue([
       { ...disposal, reversal_journal: 12 },
     ]);
-    render(<ReportsPage />);
+    render(<AssetsReportsTabs />);
+    fireEvent.click(await screen.findByRole("tab", { name: "الاستبعادات" }));
 
     expect(await screen.findByText("معكوس")).toBeInTheDocument();
     expect(

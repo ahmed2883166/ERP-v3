@@ -13,6 +13,7 @@ import {
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../../components/ui";
+import { JournalEntryCard } from "../../components/JournalEntryCard";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import {
   LedgerAccountField,
@@ -82,6 +83,8 @@ export default function PrepaidPage() {
   const [running, setRunning] = useState(false);
 
   const [scheduleId, setScheduleId] = useState<number | null>(null);
+  // كارت القيد المفتوح من عمود «القيد» في جدول الاستهلاك.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   // مفتاح عدم التكرار: يُرسل مع الطلب فلا يُسجَّل المصروف مرتين لو ضغط
   // المستخدم الزر مرتين أو أعاد المتصفح الإرسال. يُجدَّد بعد كل نجاح.
   const [formKey, setFormKey] = useState(() => newIdempotencyKey());
@@ -330,7 +333,7 @@ export default function PrepaidPage() {
               <DateInput value={recordDate} onChange={setRecordDate} required />
             </label>
             <div className="form-actions">
-              <Button plain type="submit" disabled={saving}>
+              <Button type="submit" disabled={saving}>
                 {saving ? "جارٍ التسجيل…" : "تسجيل المصروف المقدم"}
               </Button>
               <Link className="btn btn-outline-secondary" to="/prepaid">رجوع للقائمة</Link>
@@ -354,7 +357,7 @@ export default function PrepaidPage() {
               <input type="number" min="1" max="12" value={runMonth}
                 onChange={(e) => setRunMonth(Number(e.target.value))} />
             </label>
-            <Button plain type="button" onClick={runAmortizationMonth} disabled={running}>
+            <Button type="button" onClick={runAmortizationMonth} disabled={running}>
               {running ? "جارٍ التشغيل…" : `تشغيل استهلاك ${monthName(runYear, runMonth)}`}
             </Button>
           </div>
@@ -494,6 +497,7 @@ export default function PrepaidPage() {
                 <th>الشهر</th>
                 <th>المبلغ</th>
                 <th>الحالة</th>
+                <th>القيد</th>
                 <th>إجراءات</th>
               </tr>
             </thead>
@@ -508,10 +512,19 @@ export default function PrepaidPage() {
                     <td className="num">{fmtMoney(Number(row.amount))}</td>
                     <td>{row.amortized ? "مُستهلك" : "لم يُستهلك"}</td>
                     <td>
+                      {posted?.journal_entry ? (
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => setJournalFor(posted.journal_entry ?? null)} title="عرض قيد إطفاء الشهر بسطوره">
+                          عرض القيد
+                        </Button>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </td>
+                    <td>
                       {canReverse && posted && (
-                        <button type="button" className="btn-small btn-danger" onClick={() => reverseAmortization(posted.id)}>
+                        <Button type="button" size="sm" variant="outline-danger" onClick={() => reverseAmortization(posted.id)}>
                           عكس القسط
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>
@@ -520,6 +533,9 @@ export default function PrepaidPage() {
             </tbody>
           </table>
         </Card>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد إطفاء المصروف المقدم" onClose={() => setJournalFor(null)} />
       )}
         </>
       )}

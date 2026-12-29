@@ -23,6 +23,8 @@ import { AccrualInstallmentsPanel } from "./AccrualInstallmentsPanel";
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { RowActions } from "../../components/RowActions";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { EmptyState } from "../../components/EmptyState";
 
 const STATUS_LABELS: Record<string, string> = {
@@ -63,6 +65,8 @@ export default function AccrualsPage() {
   const [recordDate, setRecordDate] = useState(today());
 
   const [payId, setPayId] = useState<number | null>(null);
+  // كارت القيد المفتوح من عمود «القيد».
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [payAmount, setPayAmount] = useState("");
   const [payTreasury, setPayTreasury] = useState("");
   const [payDate, setPayDate] = useState(today());
@@ -243,7 +247,7 @@ export default function AccrualsPage() {
               <DateInput value={recordDate} onChange={setRecordDate} required />
             </label>
             <div className="form-actions">
-              <Button plain type="submit" disabled={saving}>
+              <Button type="submit" disabled={saving}>
                 {saving ? "جارٍ التسجيل…" : "تسجيل الاستحقاق"}
               </Button>
               <Link className="btn btn-outline-secondary" to="/accruals">رجوع للقائمة</Link>
@@ -302,7 +306,9 @@ export default function AccrualsPage() {
               <th>المدفوع</th>
               <th>المتبقي</th>
               <th>الحالة</th>
-              <th></th>
+              {/* عمود الإجراءات بعرض أزراره فقط (1% = أضيق عرض ممكن للمحتوى)،
+                  وأعمدة البيانات هى التى تتوزع على عرض الجدول — فلا فراغ فى النص. */}
+              <th style={{ width: "1%" }}></th>
             </tr>
           </thead>
           <tbody>
@@ -319,39 +325,63 @@ export default function AccrualsPage() {
                 <td className="num">{fmtMoney(a.amount)}</td>
                 <td className="num">{fmtMoney(a.paid_amount)}</td>
                 <td className="num">{fmtMoney(a.remaining_balance)}</td>
-                <td>{STATUS_LABELS[a.status] ?? a.status}</td>
-                <td className="row-actions nowrap">
-                  {canPost && (a.status === "OPEN" || a.status === "PARTIALLY_PAID") && (
-                    <button
-                      type="button"
-                      className="btn-small"
-                      title="دفع"
-                      aria-label="دفع"
-                      onClick={() => setPayId(a.id)}
-                    >
-                      دفع
-                    </button>
-                  )}{" "}
-                  <button
-                    type="button"
-                    className="btn-small"
-                    title="الأقساط"
-                    aria-label="الأقساط"
-                    onClick={() => setScheduleId(a.id)}
+                <td>
+                  {STATUS_LABELS[a.status] ?? a.status}
+                  {a.record_journal ? (
+                    <div>
+                      <JournalInlineLink onClick={() => setJournalFor(a.record_journal ?? null)} />
+                    </div>
+                  ) : null}
+                </td>
+                <td className="nowrap" style={{ width: "1%", whiteSpace: "nowrap" }}>
+                  {/* «مفيش زحمة»: الإجراءان المستخدمان يوميًا ظاهران (دفع · الأقساط)،
+                      والعكس — وهو الأقل استخدامًا والأخطر — داخل «…». */}
+                  {/* minWidth: max-content — العمود بعرض أزراره فقط، والأزرار
+                      تفضل في سطر واحد بدل ما تلتف وتطول الصف. */}
+                  <div style={{ minWidth: "max-content" }}>
+                  <RowActions
+                    compact
+                    primary={
+                      <>
+                        {canPost && (a.status === "OPEN" || a.status === "PARTIALLY_PAID") && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            title="دفع"
+                            aria-label="دفع"
+                            onClick={() => setPayId(a.id)}
+                          >
+                            دفع
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          title="الأقساط"
+                          aria-label="الأقساط"
+                          onClick={() => setScheduleId(a.id)}
+                        >
+                          ☰
+                        </Button>
+                      </>
+                    }
                   >
-                    ☰
-                  </button>{" "}
-                  {canReverse && a.status === "OPEN" && (
-                    <button
-                      type="button"
-                      className="btn-small btn-danger"
-                      title="عكس الاستحقاق"
-                      aria-label="عكس الاستحقاق"
-                      onClick={() => reverseAccrual(a.id)}
-                    >
-                      ↺
-                    </button>
-                  )}
+                    {canReverse && a.status === "OPEN" && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline-danger"
+                        title="عكس الاستحقاق"
+                        aria-label="عكس الاستحقاق"
+                        onClick={() => reverseAccrual(a.id)}
+                      >
+                        ↺ عكس الاستحقاق
+                      </Button>
+                    )}
+                  </RowActions>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -393,7 +423,7 @@ export default function AccrualsPage() {
               تاريخ الدفع
               <DateInput value={payDate} onChange={setPayDate} required />
             </label>
-            <Button plain type="submit" disabled={paying}>
+            <Button type="submit" disabled={paying}>
               {paying ? "جارٍ الدفع…" : "دفع"}
             </Button>
           </form>
@@ -416,9 +446,9 @@ export default function AccrualsPage() {
                     <td>{p.status === "REVERSED" ? "معكوسة" : "مرحّلة"}</td>
                     <td>
                       {canReverse && p.status !== "REVERSED" && (
-                        <button type="button" className="btn-small btn-danger" onClick={() => reversePayment(p.id)}>
+                        <Button type="button" size="sm" variant="outline-danger" onClick={() => reversePayment(p.id)}>
                           عكس
-                        </button>
+                        </Button>
                       )}
                     </td>
                   </tr>
@@ -428,6 +458,9 @@ export default function AccrualsPage() {
             </div>
           )}
         </Card>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد إثبات الاستحقاق" onClose={() => setJournalFor(null)} />
       )}
         </>
       )}

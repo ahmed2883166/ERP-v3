@@ -20,7 +20,7 @@ from audit.services import log_action
 from core.clock import today as clock_today, local_date
 from core.confirmations import coerce_confirm_flag
 
-from .models import ChartOfAccount, JournalEntry
+from .models import ChartOfAccount, JournalEntry, JournalLine
 from .services import (
     effective_journal_lines,
     get_or_create_account,
@@ -149,6 +149,47 @@ def _closing_line_specs(rows):
     return specs
 
 
+# سمات المبلغ على صفوف الموانع — أول سمة موجودة هي مبلغ الصف.
+# المانع قد يكون صف مستند (فاتورة/مسودة/شيك) أو dict (إهلاك، إجازات).
+_AMOUNT_ATTRS = ("board_total", "total", "net_total", "total_amount", "amount", "client_price", "net_amount")
+
+
+def _row_amount(row):
+    """مبلغ صف المانع كـDecimal، أو None إن كان الصف بلا مبلغ.
+
+    بعض الموانع بطبيعتها بلا مبلغ (جلسة جرد مفتوحة، شهر بلا مرتبات،
+    تعذّر حساب إهلاك) — تُعرض بشرطة في شاشة «قبل ما تقفل السنة» ولا
+    تُحسب صفرًا يوهم أنها بمبلغ صفر.
+    """
+    if isinstance(row, dict):
+        for key in ("board_total", "amount", "total", "total_amount"):
+            value = row.get(key)
+            if value is None:
+                continue
+            try:
+                return Decimal(str(value)).quantize(CENT, rounding=ROUND_HALF_UP)
+            except (ArithmeticError, ValueError):
+                return None
+        return None
+    for attr in _AMOUNT_ATTRS:
+        value = getattr(row, attr, None)
+        if value is None or callable(value):
+            continue
+        try:
+            return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+        except (ArithmeticError, TypeError, ValueError):
+            continue
+    return None
+
+
+def _rows_amount(rows):
+    """(إجمالي مبالغ الصفوف كنص أو None، عدد الصفوف التي لها مبلغ)."""
+    amounts = [amount for amount in (_row_amount(row) for row in rows) if amount is not None]
+    if not amounts:
+        return None, 0
+    return str(sum(amounts, ZERO).quantize(CENT, rounding=ROUND_HALF_UP)), len(amounts)
+
+
 def _as_list(value):
     """قائمة من قيمة قد تكون نصًا واحدًا: نص ⇒ عنصر واحد لا حروفه."""
     if value is None:
@@ -188,12 +229,18 @@ def pre_close_check(
     def _block(kind, title, path, rows, label_fn, hint=""):
         if not rows:
             return
+        amount, amount_rows = _rows_amount(rows)
         blockers.append(
             {
                 "kind": kind,
                 "title": title,
                 "path": path,
                 "count": len(rows),
+                # مبلغ المانع: مجموع مبالغ صفوفه، وNone إن كانت صفوفه بلا
+                # مبالغ (جلسة جرد، شهر بلا مرتبات). تعرضه شاشة «قبل ما
+                # تقفل السنة» بجانب العدد، ولا يُحسب هنا أي رقم جديد.
+                "amount": amount,
+                "amount_rows": amount_rows,
                 "items": [label_fn(r) for r in rows[:10]],
                 # hint: ما يفعله العميل بالضبط لهذا المانع — المانع بلا حل
                 # مكتوب يترك المستخدم أمام «لا يمكن الإقفال» بلا مخرج.
@@ -207,7 +254,11 @@ def pre_close_check(
             status=JournalEntry.Status.DRAFT,
             entry_date__gte=start,
             entry_date__lte=end,
-        ).order_by("entry_date", "id")
+        )
+        # مبلغ القيد المسودة = مجموع مدين سطوره (يساوي الدائن للقيد المتوازن).
+        # يُحسب في الاستعلام الواحد بدل استعلام لكل قيد في الشاشة.
+        .annotate(board_total=Coalesce(Sum("lines__debit"), ZERO))
+        .order_by("entry_date", "id")
     )
     _block(
         "draft_journals",
@@ -1140,6 +1191,25 @@ def pre_close_check(
         .exclude(currency=company.currency)
         .order_by("name")
     )
+    # حساب بعملة أجنبية رصيده صفر ولم يتحرك خلال السنة المالية الجاري
+    # إقفالها ليس رصيدًا قائمًا يحتاج إعادة تقييم: حسابات العملات
+    # المهيأة بلا استخدام (أو التي تصفّرت) كانت تحجب إقفال السنة كلها.
+    # الفحص على حركة السنة نفسها لا على كل التاريخ، فحساب اتحرك سنة
+    # سابقة وتصفّر يخرج من المانع، وحساب تحرك هذه السنة يبقى فيه.
+    if foreign_accounts:
+        moved_this_year = JournalLine.objects.filter(
+            entry__company=company,
+            entry__status=JournalEntry.Status.POSTED,
+            entry__entry_date__gte=start,
+            entry__entry_date__lte=end,
+        ).values("account_id")
+        idle_zero = set(
+            TreasuryAccount.objects.filter(company=company, currency__isnull=False, current_balance=0)
+            .exclude(currency=company.currency)
+            .exclude(account_id__in=moved_this_year)
+            .values_list("pk", flat=True)
+        )
+        foreign_accounts = [account for account in foreign_accounts if account.pk not in idle_zero]
     if foreign_accounts:
         # ب-١١: إعادة تقييم يناير لا تكفي لإقفال ديسمبر — المطلوب تقييم
         # بتاريخ نهاية السنة نفسه، وإلا ثُبّت سعر
@@ -1394,6 +1464,7 @@ def pre_close_notices(company, fiscal_year):
         .distinct()
     )
     notices = []
+    amount, amount_rows = _rows_amount(rows)
     if rows:
         notices.append(
             {
@@ -1401,6 +1472,8 @@ def pre_close_notices(company, fiscal_year):
                 "title": "شيكات مستحقة أو تحت التحصيل داخل السنة — لن تظهر في تقارير السنة بعد إقفالها",
                 "path": "/cheques",
                 "count": len(rows),
+                "amount": amount,
+                "amount_rows": amount_rows,
                 "items": [
                     {
                         "label": f"{c.cheque_number} — {c.partner_name}",
@@ -1436,6 +1509,8 @@ def pre_close_notices(company, fiscal_year):
                 "title": "بوالص نقل مسلَّمة داخل السنة غير مفوترة/غير مسوّاة — إيرادها يدخل السنة التالية",
                 "path": "/logistics/waybills",
                 "count": len(delivered),
+                "amount": _rows_amount(delivered)[0],
+                "amount_rows": _rows_amount(delivered)[1],
                 "items": [
                     {
                         "label": w.number or str(w.pk),
@@ -1464,6 +1539,9 @@ def pre_close_notices(company, fiscal_year):
                 "title": "عهد سائقين مفتوحة حتى نهاية السنة — خصمها يقع في سنة لاحقة",
                 "path": "/logistics/driver-custodies",
                 "count": len(custodies),
+                # المتبقي من العهدة لا أصلها: هو ما سيبقى معلّقًا بعد الإقفال.
+                "amount": str(sum((c.remaining for c in custodies), ZERO).quantize(CENT, rounding=ROUND_HALF_UP)),
+                "amount_rows": len(custodies),
                 "items": [
                     {
                         "label": f"عهدة #{c.pk} — {c.driver.name}",
@@ -1495,6 +1573,8 @@ def pre_close_notices(company, fiscal_year):
                 "title": "شحنات تجارة خارجية في الطريق نهاية السنة — استلامها وتكلفتها في السنة التالية",
                 "path": "/foreigntrade/shipments",
                 "count": len(in_transit),
+                "amount": None,
+                "amount_rows": 0,
                 "items": [
                     {
                         "label": sh.number or str(sh.pk),

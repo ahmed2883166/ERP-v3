@@ -79,13 +79,13 @@ vi.mock("../../permissions", () => ({
 }));
 
 import { assetsApi } from "../../api";
-import AssetsReportsPage from "../assets/Reports";
+import DepreciationPage from "../assets/Depreciation";
 
-describe("تقارير الأصول — حركة الإهلاك للفترة", () => {
+describe("الإهلاك — حركة الإهلاك للفترة (انتقلت من تقارير الأصول)", () => {
   it("تجمع أقساط الشهر المختار على الأصل وتستبعد غيره", async () => {
     render(
       <MemoryRouter>
-        <AssetsReportsPage />
+        <DepreciationPage />
       </MemoryRouter>,
     );
     const monthInput = (await screen.findByLabelText("الشهر")) as HTMLInputElement;
@@ -93,15 +93,17 @@ describe("تقارير الأصول — حركة الإهلاك للفترة", (
 
     await waitFor(() => expect(screen.getByText(/إجمالي الإهلاك المرحّل في 12\/2026/)).toBeTruthy());
     // الفترة تُطلب من الخادم: لا نجيب كل أقساط الشركة ونفلتر في المتصفح.
-    const call = vi.mocked(assetsApi.depreciations.list).mock.calls.at(-1)!;
-    expect(call[1]).toMatchObject({ periodFrom: "2026-12-01", periodTo: "2026-12-31" });
+    const periodCalls = vi
+      .mocked(assetsApi.depreciations.list)
+      .mock.calls.filter((call) => Boolean(call[1]));
+    expect(periodCalls.at(-1)?.[1]).toMatchObject({ periodFrom: "2026-12-01", periodTo: "2026-12-31" });
     // 500 + 250 لشهر ديسمبر، والـ999 لشهر نوفمبر خارج الفترة.
     expect(screen.getAllByText(/750\.00/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/999\.00/)).toBeNull();
     expect(screen.getByText("سيارة نقل")).toBeTruthy();
     expect(screen.queryByText("حاسب")).toBeNull();
     // قسط واحد جزئي + قسط شهري على نفس الأصل = قسطان على قيد واحد.
-    expect(screen.getByText(/2 قسطًا/)).toBeTruthy();
-    expect(screen.getByText(/1 قيدًا/)).toBeTruthy();
+    expect(screen.getAllByText(/2 قسطًا/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/1 قيدًا/).length).toBeGreaterThan(0);
   });
 });

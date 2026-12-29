@@ -226,6 +226,17 @@ def backup_dirs():
         configured = str(getattr(settings, setting, "") or "").strip()
         if configured:
             dirs.add(Path(configured))
+    # المجلد اللي النسخ بتتكتب فيه فعلًا: في حزمة عميل قد يختلف عن
+    # BACKUP_DIR (قيمة داخل مجلد البرنامج بتستبدل بافتراضي آمن)، والمفتاح
+    # لازم يبقى بره المكان اللي النسخ فيه — لا بره قيمة ما بتُستخدمش.
+    # `backup_dir_target` مش `backup_dir`: دي دالة فحص، ومش مطلوب منها
+    # تعمل مجلد على القرص (كانت بتنشئه بمجرد فحص مكان المفتاح).
+    try:
+        from . import services
+
+        dirs.add(services.backup_dir_target()[0])
+    except Exception:  # noqa: BLE001 — فحص المفتاح لا يسقط بسبب مكان النسخ
+        pass
     resolved = set()
     for directory in dirs:
         try:
@@ -361,7 +372,7 @@ def generate_key_text():
     return base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
 
 
-def ensure_backup_key(*, path=None, env_path=None):
+def ensure_backup_key(*, path=None, env_path=None, force_new=False):
     """يضمن وجود مفتاح نسخ صالح على القرص — ويعيد (النص، هل أُنشئ الآن).
 
     التثبيت النظيف كان بلا مسار يجهّز المفتاح: غيابه يوقف أول نسخة
@@ -370,19 +381,25 @@ def ensure_backup_key(*, path=None, env_path=None):
     لا يُستبدل أبدًا (استبداله يمحو قابلية استعادة كل نسخة قديمة)؛
     force=True للتدوير اليدوي فقط وبعد نقل القديم إلى
     BACKUP_ENCRYPTION_KEY_PREVIOUS.
+
+    مسار مضبوط صراحةً في BACKUP_ENCRYPTION_KEY_FILE وملفه غائب = مفتاح
+    ضاع (تحديث حذف مجلد المفاتيح مثلًا)، لا تثبيت جديد: توليد مفتاح
+    مكانه صامتًا يجعل كل النسخ القديمة غير قابلة للاستعادة برسالة
+    «مفتاح غير مطابق» بلا أن يعرف أحد السبب. هنا يُرفض بخطأ صريح،
+    والتوليد يحتاج force_new=True من صاحبه وهو يعلم أنه يبدأ مفاتيح جديدة.
     """
     from_env = (getattr(settings, "BACKUP_ENCRYPTION_KEY", "") or "").strip()
     if from_env:
         # مفتاح البيئة هو الذي يقرأه البرنامج فعلًا، فوجود ملف آخر لا يعني مفتاحًا آخر.
         _decode_key(from_env, "BACKUP_ENCRYPTION_KEY")
         return from_env, False
+    configured = str(getattr(settings, "BACKUP_ENCRYPTION_KEY_FILE", "") or "").strip()
     if path is not None:
         target = Path(path)
     else:
         # نفس مسار load_keys: التثبيت القائم يحمل المسار القديم صريحًا في .env،
         # فلازم يُنقل هنا كمان — وإلا أول لمسة من هنا تفشل بخطأ بينما الترقية
         # من load_keys تنجح (الترقية كانت تقف حسب مين لمس المفتاح الأول).
-        configured = str(getattr(settings, "BACKUP_ENCRYPTION_KEY_FILE", "") or "").strip()
         if configured:
             target = _relocate_legacy_configured_key(Path(configured))
         else:
@@ -393,6 +410,14 @@ def ensure_backup_key(*, path=None, env_path=None):
         if existing:
             _decode_key(existing, "BACKUP_ENCRYPTION_KEY_FILE")
             return existing, False
+    if configured and not force_new and Path(configured).resolve() == target.resolve():
+        raise BackupCryptoError(
+            f"ملف مفتاح النسخ المضبوط في BACKUP_ENCRYPTION_KEY_FILE غير موجود ({target}). "
+            "هذا يعني أن المفتاح ضاع — وكل نسخة مشفّرة به لن تُستعاد بمفتاح آخر. "
+            "أعد ملف المفتاح من نسختك المحفوظة خارج السيرفر (أو من مجلد keys في نسخة احتياطية للبرنامج). "
+            "لو قررت البدء بمفتاح جديد وترك النسخ القديمة، شغّل init_backup_key --force-new "
+            "(أو ensure_backup_key(force_new=True)) بعد أن تحفظ الملف المفقود."
+        )
     text = generate_key_text()
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_name(target.name + ".tmp")

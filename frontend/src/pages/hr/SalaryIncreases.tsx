@@ -394,7 +394,11 @@ export default function SalaryIncreasesPage() {
     if (!Number.isFinite(numeric) || numeric <= 0) return 0;
     return increaseType === "percent" ? (Number(basic) * numeric) / 100 : numeric;
   };
-  const selectedEmployees = poolRows.filter((emp) => selected.includes(emp.id));
+  // المستبعد (تعارض سريان) لا يدخل التطبيق ولا الإجمالي، فعلامته في جدول
+  // الاختيار تُعرض شيلها ويُستثنى من حساب الجدول: كان الجدول يعرض «٧ متحددين»
+  // وإجماليًا، والكارت تحته يعرض «٤ متأثرين» وإجماليًا آخر لنفس الحاجة.
+  const blockedIds = new Set((preview?.blockers ?? []).map((b) => b.employee));
+  const selectedEmployees = poolRows.filter((emp) => selected.includes(emp.id) && !blockedIds.has(emp.id));
   const tableTotalAfterIncrease = selectedEmployees
     .reduce((total, emp) => total + Number(emp.basic_salary) + increaseOf(emp.basic_salary), 0);
   const tableTotalIncrease = selectedEmployees
@@ -602,7 +606,7 @@ export default function SalaryIncreasesPage() {
                       render: (emp: Employee) => (
                         <input
                           type="checkbox"
-                          checked={selected.includes(emp.id)}
+                          checked={selected.includes(emp.id) && !blockedIds.has(emp.id)}
                           aria-label={`اختيار ${emp.full_name_ar}`}
                           onChange={(e) =>
                             setSelected((current) =>
@@ -664,7 +668,7 @@ export default function SalaryIncreasesPage() {
                   emptyMessage="لا موظفين مطابقين للفلاتر."
                   tableClassName="table--excel table--mobile-cards"
                   footer={[
-                    `متحدد ${selected.length} من ${poolRows.length}`,
+                    `متحدد ${selectedEmployees.length} من ${poolRows.length}`,
                     "",
                     "",
                     "",

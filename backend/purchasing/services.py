@@ -18,6 +18,7 @@ from accounting.services import (
     post_journal,
     resolve_tree_account,
     reverse_journal,
+    supplier_control_account,
     treasury_journal_is_effective,
 )
 from audit.services import log_action, log_model_change
@@ -622,7 +623,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             )
         journal_lines.append(
             {
-                "account": get_account(invoice.company, "2000"),
+                "account": supplier_control_account(invoice.company),
                 "debit": Decimal("0"),
                 "credit": invoice.total,
                 "debit_fc": Decimal("0"),
@@ -1156,7 +1157,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     # المستحق للمورّد بعد خصم المنبع؛ والمخصوم دائن على 2130.
     entry_lines.append(
         {
-            "account": get_account(invoice.company, "2000"),
+            "account": supplier_control_account(invoice.company),
             "debit": Decimal("0"),
             "credit": totals["total"] - invoice.wht_amount,
             "debit_fc": Decimal("0"),
@@ -2513,7 +2514,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         )
     entry_lines = [
         {
-            "account": get_account(pr.company, "2000"),
+            "account": supplier_control_account(pr.company),
             "debit": ap_debit,
             "credit": Decimal("0"),
             "debit_fc": totals_fc["total"] - wht_return_fc if is_fc else Decimal("0"),
@@ -2827,9 +2828,9 @@ def _returned_revaluation_portion(invoice, as_of_date=None) -> Decimal:
         returns = returns.filter(return_date__lte=as_of_date)
     total = Decimal("0")
     for pr in returns:
-        ap_debit = JournalLine.objects.filter(entry=pr.journal_entry, account__code="2000").aggregate(
-            total=Sum("debit")
-        )["total"] or Decimal("0")
+        ap_debit = JournalLine.objects.filter(
+            entry=pr.journal_entry, account=supplier_control_account(invoice.company)
+        ).aggregate(total=Sum("debit"))["total"] or Decimal("0")
         wht_return_base = (pr.subtotal * wht_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
         total += (ap_debit - (pr.total - wht_return_base)).quantize(CENT, rounding=ROUND_HALF_UP)
     return total
@@ -4190,7 +4191,7 @@ def record_supplier_advance_from_payment(payment, amount, *, user=None):
         description=f"دفعة مقدمة للمورّد {payment.supplier.name} — {number} (من دفعة {payment.number or payment.pk})",
         lines=[
             {"account": advance_account, "debit": amount, "credit": Decimal("0")},
-            {"account": get_account(company, "2000"), "debit": Decimal("0"), "credit": amount},
+            {"account": supplier_control_account(company), "debit": Decimal("0"), "credit": amount},
         ],
         source_type="supplier_advance",
         source_id=str(advance.pk),
@@ -4450,7 +4451,7 @@ def post_supplier_payment(
             Decimal("0"),
         )
         counterpart_lines = [
-            {"account": get_account(payment.company, "2000"), "debit": carrying_total, "credit": Decimal("0")}
+            {"account": supplier_control_account(payment.company), "debit": carrying_total, "credit": Decimal("0")}
         ]
         if losses > 0:
             counterpart_lines.append(
@@ -4466,7 +4467,7 @@ def post_supplier_payment(
         kind="PAYMENT",
         amount=payment.amount,
         transaction_date=payment.payment_date,
-        counterpart_account=get_account(payment.company, "2000"),
+        counterpart_account=supplier_control_account(payment.company),
         counterpart_lines=counterpart_lines,
         description=f"دفعة للمورّد {supplier.name}",
         created_by=user,
@@ -5359,7 +5360,7 @@ def consume_supplier_advances(invoice, user=None):
             rate = fx["rate"]
             lines = [
                 {
-                    "account": get_account(invoice.company, "2000"),
+                    "account": supplier_control_account(invoice.company),
                     "debit": take,
                     "credit": Decimal("0"),
                     "debit_fc": fx["fc_settled"],
@@ -5377,7 +5378,7 @@ def consume_supplier_advances(invoice, user=None):
             currency = None
             rate = None
             lines = [
-                {"account": get_account(invoice.company, "2000"), "debit": take, "credit": Decimal("0")},
+                {"account": supplier_control_account(invoice.company), "debit": take, "credit": Decimal("0")},
                 {
                     "account": resolve_tree_account(invoice.company, SUPPLIER_ADVANCE_CODE, advance.ledger_account),
                     "debit": Decimal("0"),
@@ -5422,11 +5423,19 @@ def consume_supplier_advances(invoice, user=None):
                             "debit": realized,
                             "credit": Decimal("0"),
                         },
-                        {"account": get_account(invoice.company, "2000"), "debit": Decimal("0"), "credit": realized},
+                        {
+                            "account": supplier_control_account(invoice.company),
+                            "debit": Decimal("0"),
+                            "credit": realized,
+                        },
                     ]
                 else:
                     realized_lines = [
-                        {"account": get_account(invoice.company, "2000"), "debit": -realized, "credit": Decimal("0")},
+                        {
+                            "account": supplier_control_account(invoice.company),
+                            "debit": -realized,
+                            "credit": Decimal("0"),
+                        },
                         {
                             "account": get_or_create_account(invoice.company, "4710"),
                             "debit": Decimal("0"),

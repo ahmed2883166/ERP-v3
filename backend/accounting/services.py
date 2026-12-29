@@ -801,7 +801,14 @@ ACCOUNT_SETTING_LABELS = {
     "leave_provision_expense_account": "مصروف مخصص الإجازات (تقديري)",
     "notes_receivable_account": "أوراق قبض",
     "medical_claims_provision_account": "مخصص مطالبات التأمين",
+    "customer_control_account": "حساب العملاء الرقابي",
+    "supplier_control_account": "حساب الموردين الرقابي",
 }
+
+# الكودان القياسيان لحسابي المراقبة — يُستخدمان فقط عند غياب الربط، فلا
+# تتغير شركة قائمة. كل استدعاء في الخدمات يمر بدالة التحقق أدناه.
+CUSTOMER_CONTROL_CODE = "1100"
+SUPPLIER_CONTROL_CODE = "2000"
 
 
 def accounting_settings(company: Company):
@@ -829,6 +836,40 @@ def linked_account(company: Company, field: str) -> ChartOfAccount:
     if not account.is_active:
         raise ValueError(f"الحساب المربوط لـ«{label}» ({account.code}) غير نشط — فعّله أو اربط حسابًا آخر.")
     return account
+
+
+def _control_account(company: Company, field: str, fallback_code: str) -> ChartOfAccount:
+    """حساب المراقبة من ربط الشركة، وإلا الكود القياسي — بلا إنشاء ولا تعديل.
+
+    الربط يسبق الكود دائمًا. الربط غير الصالح (حساب شركة أخرى، أو حساب
+    محذوف) يُرفض برسالة تسمّي الربط؛ ولا يُسقط صامتًا إلى 1100/2000 لأن
+    السقوط الصامت يقيّد ذممًا على حساب لا يقصده المشغّل.
+    """
+    label = ACCOUNT_SETTING_LABELS.get(field, field)
+    account = getattr(accounting_settings(company), field, None)
+    if account is None:
+        return get_account(company, fallback_code)
+    if account.company_id != company.pk:
+        raise ValueError(f"حساب «{label}» مربوط بحساب يتبع شركة أخرى — صحّح الربط من إعدادات المحاسبة.")
+    if not account.is_active:
+        raise ValueError(f"حساب «{label}» المربوط ({account.code}) غير نشط — فعّله أو اربط حسابًا آخر.")
+    return account
+
+
+def customer_control_account(company: Company) -> ChartOfAccount:
+    """حساب العملاء الرقابي: الربط إن وُجد، وإلا 1100."""
+    return _control_account(company, "customer_control_account", CUSTOMER_CONTROL_CODE)
+
+
+def supplier_control_account(company: Company) -> ChartOfAccount:
+    """حساب الموردين الرقابي: الربط إن وُجد، وإلا 2000."""
+    return _control_account(company, "supplier_control_account", SUPPLIER_CONTROL_CODE)
+
+
+def control_account_code(company: Company, partner_type: str) -> str:
+    """كود حساب المراقبة لنوع طرف: customer أو supplier."""
+    account = customer_control_account(company) if partner_type == "customer" else supplier_control_account(company)
+    return account.code
 
 
 def _lock_period_rows(company, dates):

@@ -10,11 +10,13 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db.models import Q, Sum
 
 from accounting.services import (
+    customer_control_account,
     effective_journal_lines,
     effective_linked_journal_q,
     get_account,
     get_or_create_account,
     post_journal,
+    supplier_control_account,
 )
 from audit.services import log_action
 from core.models import Company, Currency
@@ -928,7 +930,11 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
                     "invoice_number": inv.number,
                     "partner_name": partner.name if partner else "",
                     "invoice_date": str(inv.invoice_date),
-                    "account_code": "1100" if kind == "SALES" else "2000",
+                    "account_code": (
+                        customer_control_account(company).code
+                        if kind == "SALES"
+                        else supplier_control_account(company).code
+                    ),
                     "original_rate": str(inv.exchange_rate),
                     "remaining_fc": str(remaining_fc),
                     "remaining_base_original": str(_to_cents(remaining_base)),
@@ -969,7 +975,7 @@ def invoice_revaluation_preview(company: Company, currency: Currency, as_of_date
                 "invoice_number": shipment.display_number,
                 "partner_name": shipment.supplier.name if shipment.supplier_id else "",
                 "invoice_date": str(shipment.journal_entry.entry_date),
-                "account_code": "2000",
+                "account_code": supplier_control_account(company).code,
                 "original_rate": str(shipment.exchange_rate),
                 "remaining_fc": str(remaining_fc),
                 "remaining_base_original": str(carrying_state["remaining_original_base"]),

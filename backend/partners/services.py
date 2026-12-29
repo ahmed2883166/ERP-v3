@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
 
-from accounting.services import get_account, post_journal
+from accounting.services import customer_control_account, get_account, post_journal, supplier_control_account
 from audit.decorators import audited
 from audit.services import log_action
 from core.models import Company
@@ -200,13 +200,13 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
         magnitude = abs(opening)
         lines = (
             [
-                {"account": get_account(company, "1100"), "debit": magnitude, "credit": Decimal("0")},
+                {"account": customer_control_account(company), "debit": magnitude, "credit": Decimal("0")},
                 {"account": get_account(company, "3100"), "debit": Decimal("0"), "credit": magnitude},
             ]
             if opening > 0
             else [
                 {"account": get_account(company, "3100"), "debit": magnitude, "credit": Decimal("0")},
-                {"account": get_account(company, "1100"), "debit": Decimal("0"), "credit": magnitude},
+                {"account": customer_control_account(company), "debit": Decimal("0"), "credit": magnitude},
             ]
         )
         post_journal(
@@ -252,11 +252,11 @@ def create_supplier_with_opening(*, company: Company, name, opening_balance=Deci
         lines = (
             [
                 {"account": get_account(company, "3100"), "debit": magnitude, "credit": Decimal("0")},
-                {"account": get_account(company, "2000"), "debit": Decimal("0"), "credit": magnitude},
+                {"account": supplier_control_account(company), "debit": Decimal("0"), "credit": magnitude},
             ]
             if opening > 0
             else [
-                {"account": get_account(company, "2000"), "debit": magnitude, "credit": Decimal("0")},
+                {"account": supplier_control_account(company), "debit": magnitude, "credit": Decimal("0")},
                 {"account": get_account(company, "3100"), "debit": Decimal("0"), "credit": magnitude},
             ]
         )
@@ -300,7 +300,6 @@ def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, 
     model = Customer if kind == "customer" else Supplier
     resource_type = "customer" if kind == "customer" else "supplier"
     partner_label = "عميل" if kind == "customer" else "مورّد"
-    gl_code = "1100" if kind == "customer" else "2000"
     locked = model.objects.select_for_update().get(pk=partner.pk)
     new_balance = _parse_new_opening_balance(new_opening_balance)
     reason = str(reason or "").strip()
@@ -312,7 +311,9 @@ def _adjust_opening_balance(*, partner, kind: str, new_opening_balance, reason, 
         raise ValueError("الرصيد الافتتاحي الجديد يساوي الحالي — لا يوجد فرق لتعديله.")
     # نفس مسار الإنشاء: الحساب يُقرأ من الدليل (get_account) ولا يُنشأ
     # هنا بمسار مختلف — وإلا اختلف تصنيف الحساب بين المسارين.
-    gl_account = get_account(locked.company, gl_code)
+    gl_account = (
+        customer_control_account(locked.company) if kind == "customer" else supplier_control_account(locked.company)
+    )
     opening_account = get_account(locked.company, "3100")
     magnitude = abs(diff)
     if kind == "customer":

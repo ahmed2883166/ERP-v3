@@ -18,6 +18,7 @@ from django.utils import timezone
 from accounting.services import (
     EFFECTIVE_STATUSES,
     NegativeTreasuryConfirmationRequired,
+    customer_control_account,
     effective_linked_journal_q,
     entry_active_as_of,
     get_account,
@@ -359,7 +360,7 @@ def _invoice_posted_rate(invoice: SalesInvoice) -> Decimal | None:
     entry = invoice.journal_entry if invoice.journal_entry_id else None
     if entry is None:
         return None
-    line = entry.lines.filter(account__code="1100").first()
+    line = entry.lines.filter(account=customer_control_account(invoice.company)).first()
     if line is None:
         return None
     base = (line.debit or Decimal("0")) - (line.credit or Decimal("0"))
@@ -579,7 +580,8 @@ def sales_return_ar_amount(sales_return) -> Decimal:
             from accounting.models import JournalLine
 
             ar_credit = JournalLine.objects.filter(
-                entry_id=sales_return.journal_entry_id, account__code="1100"
+                entry_id=sales_return.journal_entry_id,
+                account=customer_control_account(sales_return.company),
             ).aggregate(total=Sum("credit"))["total"] or Decimal("0")
             settle_ar = Decimal(ar_credit) - Decimal(stored)
             return (net - settle_ar).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -661,9 +663,9 @@ def _sales_returned_revaluation_portion(invoice, as_of_date=None) -> Decimal:
         returns = returns.filter(return_date__lte=as_of_date)
     total = Decimal("0")
     for sales_return in returns:
-        ar_credit = JournalLine.objects.filter(entry=sales_return.journal_entry, account__code="1100").aggregate(
-            total=Sum("credit")
-        )["total"] or Decimal("0")
+        ar_credit = JournalLine.objects.filter(
+            entry=sales_return.journal_entry, account=customer_control_account(sales_return.company)
+        ).aggregate(total=Sum("credit"))["total"] or Decimal("0")
         if ar_credit <= 0:
             continue
         total += (ar_credit - sales_return_net_amount(sales_return)).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -3404,7 +3406,7 @@ def post_sales_invoice(
         # المخصوم يُثبت مدينة على 1140 «ضريبة خصم منبع مدينة».
         journal_lines.append(
             {
-                "account": get_account(company, "1100"),
+                "account": customer_control_account(company),
                 "debit": invoice.total - invoice.wht_amount,
                 "credit": Decimal("0"),
                 "debit_fc": invoice.total_fc - invoice.wht_amount_fc,
@@ -5726,7 +5728,7 @@ def post_sales_return(
         # المرتجع) فيتوقف برد 409 يطلب تأكيدًا صريحًا بدل حظر دائم.
         refund_account = locked.account
     elif sales_return.customer is not None:
-        refund_account = get_account(company, "1100")
+        refund_account = customer_control_account(company)
     else:
         raise ValueError("المرتجع يحتاج عميلًا أو حساب خزينة لرد المبلغ.")
     # الرد النقدي لا يتجاوز ما حُصّل على الفاتورة: الباقي رصيد مدين يخفّض
@@ -5799,14 +5801,14 @@ def post_sales_return(
             advance_portion = (ar_decrease - ar_portion).quantize(CENT, rounding=ROUND_HALF_UP)
             sales_return.refund_ar_amount = ar_portion
             if ar_portion:
-                journal_lines.append({"account": get_account(company, "1100"), "credit": ar_portion})
+                journal_lines.append({"account": customer_control_account(company), "credit": ar_portion})
             if advance_portion:
                 journal_lines.append({"account": get_account(company, "2140"), "credit": advance_portion})
         elif ar_decrease > 0:
             # المرتجع إشعار دائن على الذمة: 1100 يُخفَّض بقيمته كاملة، ثم
             # الكاش الخارج يقفل منه ما حُصّل فعلًا فقط. الزيادة رصيد للعميل
             # عندنا ⇒ دفعة مقدمة (2140)، لا ذمة مدينة على 1100.
-            journal_lines.append({"account": get_account(company, "1100"), "credit": ar_decrease})
+            journal_lines.append({"account": customer_control_account(company), "credit": ar_decrease})
             cash_part = cash_refund
             collected = _sales_return_cash_collected(company, sales_return)
             settle_ar = min(cash_part, max(collected, Decimal("0")))
@@ -5814,13 +5816,13 @@ def post_sales_return(
             # نصيب الذمة يُخزَّن على المستند (انظر refund_ar_amount).
             sales_return.refund_ar_amount = (ar_decrease - settle_ar).quantize(CENT, rounding=ROUND_HALF_UP)
             if settle_ar:
-                journal_lines.append({"account": get_account(company, "1100"), "debit": settle_ar})
+                journal_lines.append({"account": customer_control_account(company), "debit": settle_ar})
             if overpaid:
                 journal_lines.append({"account": get_account(company, "2140"), "debit": overpaid})
             if cash_part:
                 journal_lines.append({"account": refund_account, "credit": cash_part})
         else:
-            journal_lines.append({"account": get_account(company, "1100"), "debit": -ar_decrease})
+            journal_lines.append({"account": customer_control_account(company), "debit": -ar_decrease})
             if refund_account is not None:
                 journal_lines.append({"account": refund_account, "debit": -ar_decrease})
     if fx_reval_share != 0:
@@ -6826,7 +6828,7 @@ def record_customer_advance_from_receipt(receipt, amount, *, created_by=None, ta
             raise ValueError("مفتاح دفعة الإيصال مستخدم لبيانات مختلفة.")
         return existing
     advance_lines = [
-        {"account": get_account(company, "1100"), "debit": amount, "credit": Decimal("0")},
+        {"account": customer_control_account(company), "debit": amount, "credit": Decimal("0")},
         {"account": advance_account, "debit": Decimal("0"), "credit": net_amount},
     ]
     if tax_amount > 0:
@@ -7140,7 +7142,9 @@ def create_customer_receipt(
             (-fx["realized_signed"] for _inv, _alloc, fx in checked_allocations if fx and fx["realized_signed"] < 0),
             Decimal("0"),
         )
-        counterpart_lines = [{"account": get_account(company, "1100"), "debit": Decimal("0"), "credit": carrying_total}]
+        counterpart_lines = [
+            {"account": customer_control_account(company), "debit": Decimal("0"), "credit": carrying_total}
+        ]
         if gains > 0:
             counterpart_lines.append(
                 {"account": get_or_create_account(company, "4710"), "debit": Decimal("0"), "credit": gains}
@@ -7165,7 +7169,7 @@ def create_customer_receipt(
         amount=amount,
         transaction_date=receipt_date,
         description=f"تحصيل من العميل {customer.name} — {number}",
-        counterpart_account=get_account(company, "1100"),
+        counterpart_account=customer_control_account(company),
         counterpart_lines=counterpart_lines,
         created_by=created_by,
         confirm_negative_treasury=confirm_negative_treasury,
@@ -11216,7 +11220,7 @@ def _post_customer_advance_allocation(
                 "credit_fc": Decimal("0"),
             },
             {
-                "account": get_account(advance.company, "1100"),
+                "account": customer_control_account(advance.company),
                 "debit": Decimal("0"),
                 "credit": amount,
                 "debit_fc": Decimal("0"),
@@ -11237,7 +11241,7 @@ def _post_customer_advance_allocation(
                 "debit": amount - tax_share,
                 "credit": Decimal("0"),
             },
-            {"account": get_account(advance.company, "1100"), "debit": Decimal("0"), "credit": amount},
+            {"account": customer_control_account(advance.company), "debit": Decimal("0"), "credit": amount},
         ]
         if tax_share > 0:
             lines.insert(
@@ -11308,11 +11312,11 @@ def _post_customer_advance_allocation(
                         "debit": -realized,
                         "credit": Decimal("0"),
                     },
-                    {"account": get_account(advance.company, "1100"), "debit": Decimal("0"), "credit": -realized},
+                    {"account": customer_control_account(advance.company), "debit": Decimal("0"), "credit": -realized},
                 ]
                 if realized < 0
                 else [
-                    {"account": get_account(advance.company, "1100"), "debit": realized, "credit": Decimal("0")},
+                    {"account": customer_control_account(advance.company), "debit": realized, "credit": Decimal("0")},
                     {
                         "account": get_or_create_account(advance.company, "4710"),
                         "debit": Decimal("0"),

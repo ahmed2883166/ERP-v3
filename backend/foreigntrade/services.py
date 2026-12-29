@@ -17,6 +17,7 @@ from accounting.services import (
     linked_account,
     post_journal,
     reverse_journal,
+    supplier_control_account,
 )
 from audit.services import log_action
 from core.numbering import assign_number
@@ -42,7 +43,6 @@ from core.clock import today as clock_today
 from core.posting_dates import assert_not_future
 
 # الحسابات المستخدمة — أكواد الدليل الافتراضي، وتُقرأ من دليل الشركة.
-SUPPLIER_PAYABLE_CODE = "2000"  # الموردون — ذمم دائنة
 VAT_CODE = "2100"  # ضريبة القيمة المضافة (مدخلات على الاستيراد)
 ACCRUED_EXPENSE_CODE = "2120"  # مصروفات مستحقة (شحن/تأمين/رسوم/جمارك)
 COST_VARIANCE_CODE = "5100"  # فروقات التكلفة المعيارية (طريقة STD فقط)
@@ -454,7 +454,7 @@ def receive_shipment(
         if goods_value:
             lines.append(
                 {
-                    "account": get_account(shipment.company, SUPPLIER_PAYABLE_CODE),
+                    "account": supplier_control_account(shipment.company),
                     "debit": Decimal("0"),
                     "credit": goods_value,
                 }
@@ -732,7 +732,7 @@ def post_value_delta(
         # المقابل بنفس تقسيم قيد الاستلام: فرق قيمة البضاعة على ذمم المورّد،
         # وفرق بنود التكلفة على المصروف المستحق، وفرق الرسم على الحساب العابر
         # (مدين وقت البيان، فلا يُدائن 2120 تاني).
-        add(get_account(shipment.company, SUPPLIER_PAYABLE_CODE), -goods_delta)
+        add(supplier_control_account(shipment.company), -goods_delta)
         add(get_account(shipment.company, ACCRUED_EXPENSE_CODE), -costs_delta)
         if duty_delta:
             # الحساب العابر يُقرأ فقط عند وجود فرق رسم: شركة بلا بيان جمركي
@@ -1536,7 +1536,7 @@ def shipment_receipt_documents(shipment: Shipment) -> list[dict]:
     documents = []
     if entry_ids:
         lines = (
-            JournalLine.objects.filter(entry_id__in=entry_ids, account__code=SUPPLIER_PAYABLE_CODE)
+            JournalLine.objects.filter(entry_id__in=entry_ids, account=supplier_control_account(shipment.company))
             .select_related("entry")
             .order_by("entry__entry_date", "entry_id")
         )
@@ -1947,13 +1947,9 @@ def settle_foreign_supplier(
         unrealized_portion = money(booked - settled_original)
         lines = []
         if booked > 0:
-            lines.append(
-                {"account": get_account(company, SUPPLIER_PAYABLE_CODE), "debit": booked, "credit": Decimal("0")}
-            )
+            lines.append({"account": supplier_control_account(company), "debit": booked, "credit": Decimal("0")})
         elif booked < 0:
-            lines.append(
-                {"account": get_account(company, SUPPLIER_PAYABLE_CODE), "debit": Decimal("0"), "credit": -booked}
-            )
+            lines.append({"account": supplier_control_account(company), "debit": Decimal("0"), "credit": -booked})
         lines.append({"account": treasury_account.account, "debit": Decimal("0"), "credit": paid})
         if fx_difference > 0:
             lines.append(
@@ -2759,13 +2755,9 @@ def settle_letter_of_credit(
         margin_account = linked_account(company, "lc_margin_account")
         lines = []
         if booked > 0:
-            lines.append(
-                {"account": get_account(company, SUPPLIER_PAYABLE_CODE), "debit": booked, "credit": Decimal("0")}
-            )
+            lines.append({"account": supplier_control_account(company), "debit": booked, "credit": Decimal("0")})
         elif booked < 0:
-            lines.append(
-                {"account": get_account(company, SUPPLIER_PAYABLE_CODE), "debit": Decimal("0"), "credit": -booked}
-            )
+            lines.append({"account": supplier_control_account(company), "debit": Decimal("0"), "credit": -booked})
         if fx_difference > 0:
             lines.append(
                 {"account": get_account(company, FX_LOSS_CODE), "debit": fx_difference, "credit": Decimal("0")}

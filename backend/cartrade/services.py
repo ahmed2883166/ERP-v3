@@ -1,7 +1,13 @@
 from decimal import Decimal, ROUND_HALF_UP
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from accounting.services import get_account, post_journal, resolve_tree_account, reverse_journal
+from accounting.services import (
+    customer_control_account,
+    post_journal,
+    resolve_tree_account,
+    reverse_journal,
+    supplier_control_account,
+)
 from audit.services import log_action
 from core.numbering import assign_number, assert_not_before_last_numbered
 from treasury.models import TreasuryTransaction
@@ -587,7 +593,7 @@ def apply_reservation_deposits_to_invoice(invoice, *, user=None):
                     "debit": deposit,
                     "credit": Decimal("0"),
                 },
-                {"account": get_account(vehicle.company, "1100"), "debit": Decimal("0"), "credit": deposit},
+                {"account": customer_control_account(vehicle.company), "debit": Decimal("0"), "credit": deposit},
             ],
             source_type="cartrade_reservation_apply",
             source_id=str(reservation.pk),
@@ -731,7 +737,7 @@ def sell_vehicle(
                     "debit": deposit,
                     "credit": Decimal("0"),
                 },
-                {"account": get_account(v.company, "1100"), "debit": Decimal("0"), "credit": deposit},
+                {"account": customer_control_account(v.company), "debit": Decimal("0"), "credit": deposit},
             ],
             source_type="cartrade_reservation_apply",
             source_id=str(reservation.pk),
@@ -1657,7 +1663,11 @@ def create_installment_plan(
             entry_date=plan.plan_date,
             description=f"فوائد تقسيط مستحقة — جدول {plan.display_number}",
             lines=[
-                {"account": get_account(inv.company, "1100"), "debit": plan.finance_charge, "credit": Decimal("0")},
+                {
+                    "account": customer_control_account(inv.company),
+                    "debit": plan.finance_charge,
+                    "credit": Decimal("0"),
+                },
                 {
                     "account": get_or_create_account(inv.company, INTEREST_INCOME_CODE),
                     "debit": Decimal("0"),
@@ -1743,7 +1753,7 @@ def pay_installment(installment, *, treasury_account, payment_date, amount=None,
             amount=interest_part,
             transaction_date=payment_date,
             description=f"فائدة قسط {inst.sequence} — جدول {plan.display_number}",
-            counterpart_account=get_account(plan.company, "1100"),
+            counterpart_account=customer_control_account(plan.company),
             created_by=user,
             branch=plan.branch,
             journal_source_type="cartrade_installment_interest",
@@ -2004,11 +2014,11 @@ def create_trade_in(
     #    من قيمة المبادلة (تمويل سالب) يُقيَّد الفائض مدينًا على العميل.
     #    بلا رهن: قيد مقاصة بلا خزينة، نفس الأطراف.
     if lien > 0:
-        lines = [{"account": get_account(inv.company, "2000"), "debit": value, "credit": Decimal("0")}]
+        lines = [{"account": supplier_control_account(inv.company), "debit": value, "credit": Decimal("0")}]
         if applied > 0:
-            lines.append({"account": get_account(inv.company, "1100"), "debit": Decimal("0"), "credit": applied})
+            lines.append({"account": customer_control_account(inv.company), "debit": Decimal("0"), "credit": applied})
         if excess > 0:
-            lines.append({"account": get_account(inv.company, "1100"), "debit": excess, "credit": Decimal("0")})
+            lines.append({"account": customer_control_account(inv.company), "debit": excess, "credit": Decimal("0")})
         doc.lien_payment = post_treasury_transaction(
             company=inv.company,
             treasury_account=treasury_account,
@@ -2029,8 +2039,8 @@ def create_trade_in(
             entry_date=appraisal_date,
             description=f"مقاصة مبادلة عربية {old.chassis_number} على فاتورة {inv.number}",
             lines=[
-                {"account": get_account(inv.company, "2000"), "debit": value, "credit": Decimal("0")},
-                {"account": get_account(inv.company, "1100"), "debit": Decimal("0"), "credit": applied},
+                {"account": supplier_control_account(inv.company), "debit": value, "credit": Decimal("0")},
+                {"account": customer_control_account(inv.company), "debit": Decimal("0"), "credit": applied},
             ],
             source_type="cartrade_tradein_settle",
             source_id=str(doc.pk),
@@ -2149,10 +2159,11 @@ def tradein_supplier_offsets(company, supplier):
         source_id__in=[str(pk) for pk in doc_ids],
         status=JournalEntry.Status.POSTED,
     ).prefetch_related("lines__account")
+    supplier_account_id = supplier_control_account(company).pk
     total = Decimal("0")
     for entry in entries:
         for line in entry.lines.all():
-            if line.account.code == "2000":
+            if line.account_id == supplier_account_id:
                 total += line.debit
     return money(total)
 
@@ -2180,10 +2191,11 @@ def tradein_customer_offsets(company, customer):
         source_id__in=[str(pk) for pk in doc_ids],
         status=JournalEntry.Status.POSTED,
     ).prefetch_related("lines__account")
+    customer_account_id = customer_control_account(company).pk
     total = Decimal("0")
     for entry in entries:
         for line in entry.lines.all():
-            if line.account.code == "1100":
+            if line.account_id == customer_account_id:
                 total += line.credit
     return money(total)
 
@@ -2365,7 +2377,7 @@ def settle_early(plan, *, treasury_account, settlement_date, user=None, branch_s
             amount=charged_interest,
             transaction_date=settlement_date,
             description=f"فائدة تعجيل سداد — جدول {p.display_number}",
-            counterpart_account=get_account(p.company, "1100"),
+            counterpart_account=customer_control_account(p.company),
             created_by=user,
             branch=p.branch,
             journal_source_type="cartrade_early_settlement_interest",
@@ -2379,7 +2391,7 @@ def settle_early(plan, *, treasury_account, settlement_date, user=None, branch_s
             description=f"خصم تعجيل سداد — جدول {p.display_number}",
             lines=[
                 {"account": account, "debit": discount, "credit": Decimal("0")},
-                {"account": get_account(p.company, "1100"), "debit": Decimal("0"), "credit": discount},
+                {"account": customer_control_account(p.company), "debit": Decimal("0"), "credit": discount},
             ],
             source_type="cartrade_early_settlement",
             source_id=str(doc.pk),
@@ -2393,7 +2405,7 @@ def settle_early(plan, *, treasury_account, settlement_date, user=None, branch_s
             entry_date=settlement_date,
             description=f"غرامة تعجيل سداد — جدول {p.display_number}",
             lines=[
-                {"account": get_account(p.company, "1100"), "debit": penalty, "credit": Decimal("0")},
+                {"account": customer_control_account(p.company), "debit": penalty, "credit": Decimal("0")},
                 {"account": account, "debit": Decimal("0"), "credit": penalty},
             ],
             source_type="cartrade_early_settlement",
@@ -2408,7 +2420,7 @@ def settle_early(plan, *, treasury_account, settlement_date, user=None, branch_s
             amount=penalty,
             transaction_date=settlement_date,
             description=f"تحصيل غرامة تعجيل سداد — جدول {p.display_number}",
-            counterpart_account=get_account(p.company, "1100"),
+            counterpart_account=customer_control_account(p.company),
             created_by=user,
             branch=p.branch,
             journal_source_type="cartrade_early_settlement_penalty",

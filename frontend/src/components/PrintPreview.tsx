@@ -63,6 +63,7 @@ export type PrintDocType =
   | "payroll_cycle_report"
   | "bonus_signature_sheet"
   | "salary_increase_signature_sheet"
+  | "doctor_revenue"
   | "salary_increases"
   | "social_insurance"
   | "ratios"
@@ -127,6 +128,7 @@ export const PRINT_DOC_TYPE_LABELS: Record<PrintDocType, string> = {
   payroll_cycle_report: "تقرير دورة مرتبات مجمّع",
   bonus_signature_sheet: "كشف توقيعات المكافآت",
   salary_increase_signature_sheet: "كشف توقيعات العلاوات",
+  doctor_revenue: "تقرير إيراد الأطباء",
   social_insurance: "تقرير التأمينات الاجتماعية",
   salary_increases: "تقرير العلاوات",
   ratios: "النسب المالية التحليلية",

@@ -8,6 +8,7 @@ import "../src/look.css";
 import "../src/tables.css";
 import { AuthProvider } from "../src/auth";
 import { PermissionsProvider } from "../src/permissions";
+import { CartradeInstallmentsPage } from "../src/pages/cartrade/installments";
 import {
   CartradeProfitabilityPage,
   CartradeReservationsPage,
@@ -116,6 +117,104 @@ const PROFIT = {
   ],
 };
 
+const PLANS = [
+  {
+    id: 21,
+    number: "VINST-0021",
+    customer_name: "شركة النقل السريع",
+    invoice_number: "SINV-000412",
+    principal_amount: "1140000.00",
+    finance_charge: "100000.00",
+    paid_count: 3,
+    installments_count: 12,
+    remaining_amount: "1045000.00",
+    next_due_date: "2027-01-01",
+    status: "ACTIVE",
+    early_settlement_number: "",
+  },
+  {
+    id: 20,
+    number: "VINST-0020",
+    customer_name: "مؤسسة الدلتا",
+    invoice_number: "SINV-000405",
+    principal_amount: "700000.00",
+    finance_charge: "0.00",
+    paid_count: 12,
+    installments_count: 12,
+    remaining_amount: "0.00",
+    next_due_date: null,
+    status: "CLOSED",
+    early_settlement_number: "VES-0004",
+  },
+];
+
+const PLAN_INSTALLMENTS = [
+  {
+    id: 211,
+    plan: 21,
+    plan_number: "VINST-0021",
+    invoice_number: "SINV-000412",
+    customer_name: "شركة النقل السريع",
+    sequence: 4,
+    due_date: "2027-01-01",
+    amount: "103333.33",
+    paid_amount: "0.00",
+    remaining_amount: "103333.33",
+    status: "PENDING",
+    days_late: 0,
+  },
+  {
+    id: 210,
+    plan: 21,
+    plan_number: "VINST-0021",
+    invoice_number: "SINV-000412",
+    customer_name: "شركة النقل السريع",
+    sequence: 3,
+    due_date: "2026-12-01",
+    amount: "103333.33",
+    paid_amount: "103333.33",
+    remaining_amount: "0.00",
+    status: "PAID",
+    days_late: 0,
+  },
+];
+
+const SETTLEMENT_POLICY = {
+  id: 1,
+  company: 1,
+  mode: "DISCOUNT",
+  mode_label: "خصم تعجيل السداد",
+  rate: "20.0000",
+  discount_account: 41,
+  discount_account_code: "4235",
+  discount_account_name: "خصم تعجيل سداد التقسيط",
+  penalty_account: 42,
+  penalty_account_code: "4240",
+  penalty_account_name: "إيرادات غرامات تعجيل السداد",
+};
+
+const SETTLEMENT_QUOTE = {
+  plan_id: 21,
+  plan_number: "VINST-0021",
+  invoice_number: "SINV-000412",
+  customer_id: 2,
+  customer_name: "شركة النقل السريع",
+  settlement_mode: "DISCOUNT",
+  settlement_mode_label: "خصم تعجيل السداد",
+  rate: "20.0000",
+  remaining_installments: 9,
+  remaining_principal: "934999.99",
+  remaining_interest: "90000.01",
+  discount_amount: "18000.00",
+  penalty_amount: "0.00",
+  charged_interest: "72000.01",
+  total_due: "1007000.00",
+  discount_account_code: "4235",
+  penalty_account_code: "",
+  basis_ar:
+    "المتبقي من الأصل وفائدة الأقساط غير المسددة. الغرامة = نسبة السياسة × أصل المتبقي، والخصم = نسبة السياسة × فائدة المتبقي (ولا يتجاوزها). المقبوض = الأصل + الفائدة المحتسبة بعد الخصم + الغرامة.",
+};
+
 function json(data: unknown) {
   return new Response(JSON.stringify(data), {
     status: 200,
@@ -151,6 +250,17 @@ function pick(url: string): unknown {
     ];
   if (url.includes("/partners/suppliers/")) return [{ id: 4, name: "معرض الشاحنات" }];
   if (url.includes("/treasury/accounts/")) return [{ id: 9, name_ar: "الصندوق الرئيسي" }];
+  if (url.includes("/cartrade/early-settlement-policy/")) return SETTLEMENT_POLICY;
+  if (url.includes("/early-settlement-preview/")) return SETTLEMENT_QUOTE;
+  if (url.includes("/cartrade/plans/")) return PLANS;
+  if (url.includes("/cartrade/installments/")) return PLAN_INSTALLMENTS;
+  if (url.includes("/accounting/accounts/"))
+    return [
+      { id: 41, code: "4235", name_ar: "خصم تعجيل سداد التقسيط" },
+      { id: 42, code: "4240", name_ar: "إيرادات غرامات تعجيل السداد" },
+    ];
+  if (url.includes("/retail/invoices/"))
+    return [{ id: 12, number: "SINV-000412", total: "1240000.00", payment_method: "CREDIT", status: "POSTED" }];
   if (url.includes("/cartrade/vehicles/profitability/")) return PROFIT;
   if (url.includes("/cartrade/vehicles/")) return VEHICLES;
   if (url.includes("/cartrade/reservations/")) return RESERVATIONS;
@@ -178,6 +288,7 @@ createRoot(document.getElementById("root")!).render(
               <main className="content">
                 <Routes>
                   <Route path="/cartrade/vehicles" element={<CartradeVehiclesPage />} />
+                  <Route path="/cartrade/installments" element={<CartradeInstallmentsPage />} />
                   <Route path="/cartrade/reservations" element={<CartradeReservationsPage />} />
                   <Route path="/cartrade/profitability" element={<CartradeProfitabilityPage />} />
                 </Routes>

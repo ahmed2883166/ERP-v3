@@ -45,6 +45,8 @@ export default function CustomerReceiptsPage() {
   const navigate = useNavigate();
   const lookups = useLookups(companyId);
 
+  // فلتر الحالة (طلب أحمد ٢٨/١٢): القوايم كانت بلا فلتر حالة خالص.
+  const [statusFilter, setStatusFilter] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   // مفتاح الإيصال: يُولَّد مع بدء نموذج جديد، ويثبت على إعادة الإرسال/الخطأ،
@@ -488,6 +490,12 @@ export default function CustomerReceiptsPage() {
           <CreateLink className="btn btn-primary" to="/retail/receipts/new">+ جديد</CreateLink>
         </div>
         <ListFilters
+            statusOptions={[
+              { value: "POSTED", label: "مرحّل" },
+              { value: "REVERSED", label: "معكوس" },
+            ]}
+            status={statusFilter}
+            onStatusChange={setStatusFilter}
           search={search}
           onSearchChange={setSearch}
           searchPlaceholder="ابحث برقم الإيصال أو اسم العميل…"
@@ -512,7 +520,9 @@ export default function CustomerReceiptsPage() {
           <EmptyState title="لا توجد إيصالات بعد." />
         ) : (
           <DataTable<CustomerReceipt>
-            rows={receipts.data ?? []}
+            rows={(receipts.data ?? []).filter((row) =>
+              statusFilter ? String(row.status ?? "").toUpperCase() === statusFilter.toUpperCase() : true,
+            )}
             rowKey={(r) => r.id}
             searchable={false}
             rowProps={(r) => rowLinkProps(`/retail/receipts/${r.id}`, navigate)}

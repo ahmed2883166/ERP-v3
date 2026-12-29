@@ -1020,6 +1020,31 @@ class EmployeeEarningsView(_ReportView):
         return self._respond(request, "employee-earnings", payload)
 
 
+class DoctorRevenueView(_ReportView):
+    """تقرير إيراد الأطباء — عدد الزيارات والكشف والإيراد وحصة كل طبيب.
+
+    بيانات الموديول الطبي وحده: التقرير يخص نشاطًا، فتعطيل «طبي» يرفضه.
+    """
+
+    required_activity = "medical"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        raw_doctor = (request.query_params.get("doctor") or "").strip()
+        doctor = None
+        if raw_doctor:
+            if not raw_doctor.isdigit():
+                return Response({"detail": "الطبيب غير صحيح."}, status=status.HTTP_400_BAD_REQUEST)
+            doctor = raw_doctor
+        payload = services.doctor_revenue(company, date_from, date_to, branch=self._branch(request), doctor=doctor)
+        return self._respond(request, "doctor-revenue", payload)
+
+
 class SocialInsuranceView(_ReportView):
     """تقرير التأمينات الاجتماعية / GOSI حسب البلد — من دورات معتمدة فقط.
 

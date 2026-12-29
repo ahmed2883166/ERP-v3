@@ -2027,6 +2027,44 @@ def _salary_increase_signature_sheet(payload):
     for note in payload.get("notes") or []:
         document.notes.append(note)
     return document
+def _doctor_revenue(payload):
+    """تقرير إيراد الأطباء: صف لكل طبيب + ملخص الإجماليات."""
+    totals = payload.get("totals") or {}
+    table = Section(
+        title="إيراد الأطباء",
+        columns=[
+            _text("doctor_code", "الكود"),
+            _text("doctor_name", "الطبيب"),
+            _text("specialty", "التخصص"),
+            _int("visits", "عدد الزيارات"),
+            _int("invoices", "عدد الفواتير"),
+            _money("examination_total", "إجمالي الكشف"),
+            _money("revenue", "الإيراد"),
+            _percent("share_pct", "نسبة الحصة %"),
+            _money("share_amount", "حصة الطبيب"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={
+            "visits": totals.get("visits"),
+            "invoices": totals.get("invoices"),
+            "examination_total": totals.get("examination_total"),
+            "revenue": totals.get("revenue"),
+            "share_amount": totals.get("share_amount"),
+        },
+    )
+    summary = _kv(
+        _pairs(
+            ("من", payload.get("date_from")),
+            ("إلى", payload.get("date_to")),
+            ("الفرع", payload.get("branch_name") or "كل الفروع"),
+            ("عدد الأطباء", totals.get("doctor_count")),
+            ("إجمالي الزيارات", totals.get("visits")),
+            ("إجمالي الكشف", totals.get("examination_total")),
+            ("إجمالي الإيراد", totals.get("revenue")),
+            ("إجمالي الحصص", totals.get("share_amount")),
+        )
+    )
+    return Document(title="تقرير إيراد الأطباء", sections=[table, summary])
 
 
 REPORT_SPECS = {
@@ -2062,6 +2100,7 @@ REPORT_SPECS = {
     "bonus-signature-sheet": ("كشف توقيعات المكافآت", _bonus_signature_sheet),
     "salary-increase-signature-sheet": ("كشف توقيعات العلاوات", _salary_increase_signature_sheet),
     "social-insurance": ("تقرير التأمينات الاجتماعية", _social_insurance),
+    "doctor-revenue": ("تقرير إيراد الأطباء", _doctor_revenue),
     "sales-tax": ("تقرير ضريبة المبيعات", _sales_tax),
     "general-ledger": ("دفتر الأستاذ العام", _general_ledger),
     "partner-statement": ("كشف حساب شريك", _partner_statement),

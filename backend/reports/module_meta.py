@@ -222,6 +222,14 @@ MODULE_META = {
             "icon": "receipt",
         },
         {
+            "key": "doctor-revenue",
+            "label_ar": "إيراد الأطباء",
+            "description_ar": "عدد الزيارات وقيمة الكشف والإيراد وحصة كل طبيب",
+            "path": "/reports/doctor-revenue",
+            "module": "medical",
+            "icon": "users",
+        },
+        {
             "key": "employee-earnings",
             "label_ar": "بيان استحقاقات الموظفين",
             "description_ar": "الأساسي والبدلات وإجمالي استحقاق كل موظف عن فترة",

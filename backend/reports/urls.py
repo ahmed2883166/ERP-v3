@@ -13,6 +13,7 @@ from .views import (
     CashFlowView,
     CustodyPettyCashAgingView,
     DashboardSummaryView,
+    DoctorRevenueView,
     DeadStockView,
     EquityStatementView,
     FxReclassReviewView,
@@ -141,6 +142,7 @@ urlpatterns = [
     ),
     # التقارير الضريبية حسب البلد — من النواة (تقرأ النتائج المخزنة فقط).
     path("payroll-tax/", PayrollTaxView.as_view(), name="payroll-tax"),
+    path("doctor-revenue/", DoctorRevenueView.as_view(), name="doctor-revenue"),
     path("employee-earnings/", EmployeeEarningsView.as_view(), name="employee-earnings"),
     # تقارير المرتبات الجديدة (٢٨/١٢): المكافآت · العلاوات · الدورة المجمّعة.
     path("bonus-report/", BonusReportView.as_view(), name="bonus-report"),

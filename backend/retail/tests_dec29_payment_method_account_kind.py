@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from rest_framework.test import APIClient
 
 from accounting.services import get_or_create_account, seed_default_chart
 from core.services import create_company_with_setup
@@ -139,6 +140,29 @@ class PaymentMethodAccountKindTests(TestCase):
             payment_date=self.today,
         )
         self.assertEqual(SalesPayment.objects.filter(invoice=invoice).count(), 2)
+
+    def test_api_rejects_a_mismatched_payment_under_the_payments_key(self):
+        """الواجهة تقرأ الخطأ تحت سطر الدفع: لازم يرجع ٤٠٠ على مفتاح `payments`."""
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        body = {
+            "branch": self.branch.pk,
+            "customer": self.customer.pk,
+            "payment_method": "MIXED",
+            "invoice_date": str(self.today),
+            "lines": [{"product": self.product.pk, "quantity": "10", "price": "100"}],
+            "payments": [
+                {"treasury_account": self.cash.pk, "method": "BANK", "amount": "300", "payment_date": str(self.today)},
+                {"treasury_account": self.cash.pk, "method": "CASH", "amount": "700", "payment_date": str(self.today)},
+            ],
+        }
+        response = client.post("/api/retail/invoices/", body, format="json")
+        self.assertEqual(response.status_code, 400, response.content)
+        payload = response.data
+        self.assertIn("payments", payload, payload)
+        message = str(payload["payments"])
+        self.assertIn("تحويل بنكي", message)
+        self.assertEqual(SalesInvoice.objects.filter(number__startswith="SI").exclude(pk=None).count(), 0)
 
     def test_session_expected_cash_matches_the_drawer_movement(self):
         """فاتورة مختلطة صحيحة: ٧٠٠ نقدي على الدرج + ٣٠٠ بنك على البنك."""

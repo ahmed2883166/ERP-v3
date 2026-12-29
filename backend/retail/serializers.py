@@ -1569,9 +1569,19 @@ class SalesInvoiceSerializer(
                 }
             )
 
+    def _validate_payment_accounts(self, payments_data):
+        """طريقة كل سطر دفع تطابق نوع حساب خزينته — خطأ تحت سطر الدفع."""
+        from .services import payment_method_account_error
+
+        for row in payments_data or []:
+            mismatch = payment_method_account_error(row.get("method"), row.get("treasury_account"))
+            if mismatch:
+                raise serializers.ValidationError({"payments": mismatch})
+
     def create(self, validated_data):
         lines_data = validated_data.pop("lines", [])
         payments_data = validated_data.pop("payments", [])
+        self._validate_payment_accounts(payments_data)
         adjustments_data = validated_data.pop("adjustments", None)
         if not lines_data:
             raise serializers.ValidationError("الفاتورة تحتاج بندًا واحدًا على الأقل.")
@@ -1788,6 +1798,7 @@ class SalesInvoiceSerializer(
             raise serializers.ValidationError("لا يمكن تعديل فاتورة بانتظار الاعتماد أو معتمدة أو مرحّلة أو معكوسة.")
         lines_data = validated_data.pop("lines", None)
         payments_data = validated_data.pop("payments", None)
+        self._validate_payment_accounts(payments_data)
         adjustments_data = validated_data.pop("adjustments", None)
         # فاتورة بُنيت على بوالص نقل أو أوامر خدمة: بنودها وأسعارها
         # لقطات من تلك المستندات، وعميلها هو عميل البوالص. تعديلها قبل
@@ -4343,9 +4354,14 @@ class PosSaleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer)
         invoice_account = attrs.get("treasury_account")
         invoice_account_id = getattr(invoice_account, "pk", invoice_account)
         seen_accounts = set()
+        from .services import payment_method_account_error
+
         for row in payments:
             account = row.get("treasury_account")
             account_id = getattr(account, "pk", account)
+            mismatch = payment_method_account_error(row.get("method"), account)
+            if mismatch:
+                raise serializers.ValidationError({"payments": mismatch})
             if account_id in seen_accounts:
                 raise serializers.ValidationError(
                     {"payments": "حساب خزينة مكرر في الدفعات — اجمع المبلغ في سطر واحد لكل حساب."}

@@ -2323,6 +2323,38 @@ def _assert_treasury_for_document(account, branch, *, label="المستند"):
         )
 
 
+def payment_method_account_error(method, account, *, kind=None):
+    """رسالة عدم تطابق طريقة الدفع مع نوع حساب الخزينة، أو None إن تطابقا.
+
+    «نقدي» لا يقبل إلا حسابًا نقديًا و«بنك» لا يقبل إلا حسابًا بنكيًا: دفعة
+    «بنك» على حساب الدرج تزيد رصيده ولا تُحتسب في نقدية الوردية، فيبقى فرق
+    دائم عند الإغلاق لا يفسّره شيء.
+    """
+    from treasury.models import TreasuryAccount
+
+    if account is None:
+        return None
+    if kind is None:
+        kind = getattr(account, "kind", None)
+    if kind is None:
+        kind = TreasuryAccount.objects.filter(pk=account.pk).values_list("kind", flat=True).first()
+    expected = {
+        SalesPayment.Method.CASH: TreasuryAccount.Kind.CASH,
+        SalesPayment.Method.BANK: TreasuryAccount.Kind.BANK,
+    }.get(method)
+    if expected is None or kind is None or kind == expected:
+        return None
+    labels = {
+        SalesPayment.Method.CASH: "نقدي",
+        SalesPayment.Method.BANK: "تحويل بنكي",
+    }
+    return (
+        f"طريقة الدفع «{labels.get(method, method)}» لا تطابق نوع حساب الخزينة "
+        f"«{account.name}» ({dict(TreasuryAccount.Kind.choices).get(kind, kind)}) — "
+        "اختر حسابًا من نفس النوع."
+    )
+
+
 def _sync_invoice_payments(invoice: SalesInvoice):
     """تجهيز دفعات الفاتورة قبل الترحيل حسب طريقة الدفع.
 
@@ -8625,9 +8657,14 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
         ).values_list("source_id", flat=True)
         if str(value).isdigit()
     ]
-    # التصنيف بحساب الخزينة نفسه لا بطريقة الدفع: ما دخل الدرج هو ما زاد
-    # رصيد حسابه، فأي دفعة على حساب الجلسة تُحتسب ولو كُتبت طريقتها خطأً
-    # (التحقق الآن يمنع ذلك في الإدخال، وهذا يحمي البيانات القديمة).
+    # ⚠️ لا تعِد فلتر `method=SalesPayment.Method.CASH` هنا: التصنيف في
+    # إغلاق الوردية بحساب الجلسة (treasury_account) لا بطريقة الدفع.
+    # السبب: ما يخرج من الدرج فعلًا هو كل ما سُجّل على حساب خزينة الجلسة،
+    # لأن ترحيل الدفعة يزيد رصيد حسابها هي، لا حسابًا بحسب طريقة الدفع.
+    # أي دفعة على حساب الجلسة كُتبت طريقتها «بنك» (بيانات قديمة أو خطأ إدخال
+    # قبل التحقق الحالي) زادت رصيد الدرج ولم تكن تُحتسب، فيظهر فرق وهمي في
+    # الوردية لا يفسّره شيء. التحقق في SalesPayment.save وserializers يمنع
+    # الحالات الجديدة؛ هذا الفلتر يحمي البيانات القديمة.
     cash_payments = list(
         SalesPayment.objects.filter(
             invoice__company=session.company,

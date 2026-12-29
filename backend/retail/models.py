@@ -1193,16 +1193,11 @@ class SalesPayment(models.Model):
         kind = getattr(account, "kind", None)
         if kind is None:
             kind = TreasuryAccount.objects.filter(pk=account.pk).values_list("kind", flat=True).first()
-        expected = {
-            self.Method.CASH: TreasuryAccount.Kind.CASH,
-            self.Method.BANK: TreasuryAccount.Kind.BANK,
-        }.get(self.method)
-        if expected is None or kind is None or kind == expected:
-            return
-        raise ValueError(
-            f"طريقة الدفع «{self.get_method_display()}» لا تطابق نوع حساب الخزينة "
-            f"«{account.name}» ({account.get_kind_display()}) — اختر حسابًا من نفس النوع."
-        )
+        from .services import payment_method_account_error
+
+        message = payment_method_account_error(self.method, account, kind=kind)
+        if message:
+            raise ValueError(message)
 
     def __str__(self):
         return f"{self.invoice.number} — {self.amount} ({self.get_method_display()})"

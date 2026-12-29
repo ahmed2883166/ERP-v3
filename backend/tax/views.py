@@ -35,12 +35,16 @@ from .models import (
 )
 from .serializers import (
     VatFilingPenaltyPolicySerializer,
+    VatReturnAmendmentSerializer,
     TaxCodeSerializer,
     VatReturnSerializer,
     WhtSettlementSerializer,
     WithholdingTaxRateSerializer,
 )
+from accounting.models import ChartOfAccount
+
 from .services import (
+    amend_vat_return,
     cancel_vat_payment,
     cancel_wht_settlement_payment,
     create_vat_return,
@@ -282,6 +286,8 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
         "preview": READ,
         "refresh": MANAGE,
         "submit": MANAGE,
+        "amend": MANAGE,
+        "amendments": READ,
         "settle": MANAGE,
         "reverse_settlement": MANAGE,
         "pay": MANAGE,
@@ -413,6 +419,46 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(instance).data)
+
+    @action(detail=True, methods=["get"])
+    def amendments(self, request, pk=None):
+        """تعديلات الإقرار — الأحدث أولًا."""
+        instance = self.get_object()
+        rows = instance.amendments.select_related("difference_account").order_by("-id")
+        return Response(VatReturnAmendmentSerializer(rows, many=True).data)
+
+    @action(detail=True, methods=["post"])
+    def amend(self, request, pk=None):
+        """إقرار معدّل: {corrected_net_payable, reason, difference_account}.
+
+        يسجّل الرقم الصحيح ويقيّد الفرق عن آخر رقم مُعلن وحده؛ الأصلي لا يُمسّ.
+        """
+        self._assert_company_wide_settings("تعديل إقرار القيمة المضافة")
+        instance = self.get_object()
+        account_id = request.data.get("difference_account")
+        if not account_id:
+            return Response({"detail": "حساب فرق الإقرار إلزامي."}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            account = ChartOfAccount.objects.get(pk=account_id, company=instance.company)
+        except ChartOfAccount.DoesNotExist:
+            return Response(
+                {"detail": "حساب فرق الإقرار غير موجود في دليل حسابات الشركة."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            amendment = amend_vat_return(
+                instance,
+                corrected_net_payable=request.data.get("corrected_net_payable"),
+                reason=request.data.get("reason", ""),
+                difference_account=account,
+                user=request.user,
+                entry_date=datetime.date.fromisoformat(request.data["entry_date"])
+                if request.data.get("entry_date")
+                else None,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(VatReturnAmendmentSerializer(amendment).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
     def settle(self, request, pk=None):

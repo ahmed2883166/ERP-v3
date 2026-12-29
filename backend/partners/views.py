@@ -3,16 +3,18 @@
 from decimal import Decimal, InvalidOperation
 
 from rest_framework import status, viewsets
+from rest_framework.exceptions import ValidationError
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
 from rest_framework.response import Response
 
 from audit.mixins import AuditLogMixin
-from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin
+from core.permissions import CompanyScopedMixin, CompanyWideWriteMixin, company_from_request
 from permissions.services import user_has_permission_in_request
 
-from .models import Customer, PaymentTerm, Supplier
+from .models import Customer, PartnerContact, PaymentTerm, Supplier
 from .serializers import (
+    PartnerContactSerializer,
     CustomerSerializer,
     OpeningBalanceAdjustSerializer,
     PaymentTermSerializer,
@@ -276,3 +278,86 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(SupplierSerializer(supplier).data, status=status.HTTP_201_CREATED)
+
+
+class PartnerContactViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """جهات اتصال العميل/المورد: ?customer= أو ?supplier= للتصفية."""
+
+    audit_resource_type = "partner_contact"
+    audit_fields = ("name", "job_title", "phone", "mobile", "email", "is_primary", "is_active")
+    audit_label_field = "name"
+    queryset = PartnerContact.objects.select_related("company", "customer", "supplier")
+    serializer_class = PartnerContactSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "phone", "mobile", "email", "job_title"]
+    http_method_names = ["get", "post", "put", "patch", "delete", "head", "options"]
+    permission_map = {
+        "list": ("partners", "view"),
+        "retrieve": ("partners", "view"),
+        "create": ("partners", "edit"),
+        "update": ("partners", "edit"),
+        "partial_update": ("partners", "edit"),
+        "destroy": ("partners", "edit"),
+    }
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        customer = self.request.query_params.get("customer")
+        supplier = self.request.query_params.get("supplier")
+        if customer:
+            queryset = queryset.filter(customer_id=customer)
+        if supplier:
+            queryset = queryset.filter(supplier_id=supplier)
+        return queryset
+
+    def perform_create(self, serializer):
+        company = company_from_request(self.request)
+        if company is None:
+            raise ValidationError({"detail": "لا توجد شركة نشطة."})
+        self._assert_same_company(serializer.validated_data, company)
+        self._clear_primary_before_save(serializer.validated_data, company)
+        serializer.save(company=company)
+
+    @staticmethod
+    def _assert_same_company(data, company):
+        owner = data.get("customer") or data.get("supplier")
+        if owner is not None and owner.company_id != company.pk:
+            raise ValidationError({"customer": "الطرف تابع لشركة أخرى."})
+
+    @staticmethod
+    def _clear_primary_before_save(data, company, *, exclude_pk=None):
+        """رئيسية واحدة لكل طرف: تُلغى القديمة **قبل** حفظ الجديدة.
+
+        القيد الفريد الشرطي في قاعدة البيانات يرفض وجود رئيسيتين ولو
+        للحظة، فالإلغاء بعد الحفظ كان يرفع IntegrityError بدل أن يستبدل.
+        """
+        if not data.get("is_primary"):
+            return
+        customer = data.get("customer")
+        supplier = data.get("supplier")
+        others = PartnerContact.objects.filter(company_id=company.pk, is_primary=True)
+        if exclude_pk is not None:
+            others = others.exclude(pk=exclude_pk)
+        if customer is not None:
+            others = others.filter(customer_id=customer.pk)
+        elif supplier is not None:
+            others = others.filter(supplier_id=supplier.pk)
+        else:
+            return
+        others.update(is_primary=False)
+
+    def perform_update(self, serializer):
+        # الطرف لا يُنقل بين عميل ومورد بعد الإنشاء: نقل جهة اتصال يغيّر
+        # صاحبها بصمت. تُنشأ جهة جديدة على الطرف الآخر وتُعطَّل القديمة.
+        if "customer" in serializer.validated_data or "supplier" in serializer.validated_data:
+            instance = serializer.instance
+            new_customer = serializer.validated_data.get("customer", instance.customer)
+            new_supplier = serializer.validated_data.get("supplier", instance.supplier)
+            if (new_customer and new_customer.pk) != (instance.customer_id) or (new_supplier and new_supplier.pk) != (
+                instance.supplier_id
+            ):
+                raise ValidationError({"customer": "لا يمكن نقل جهة الاتصال لطرف آخر — أنشئ جهة جديدة."})
+        company = serializer.instance.company
+        self._assert_same_company(serializer.validated_data, company)
+        self._clear_primary_before_save(serializer.validated_data, company, exclude_pk=serializer.instance.pk)
+        serializer.save()

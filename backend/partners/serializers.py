@@ -6,7 +6,7 @@ from rest_framework import serializers
 from core.confirmations import coerce_confirm_flag
 from core.serializers import CompanyScopedRelatedFieldsMixin
 
-from .models import Customer, PaymentTerm, Supplier
+from .models import Customer, PartnerContact, PaymentTerm, Supplier
 
 
 class PaymentTermSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -278,3 +278,67 @@ class OpeningBalanceAdjustSerializer(CompanyScopedRelatedFieldsMixin, serializer
     # دفعة مقدمة، أو مورد عليه دفعة لنا)، والإنشاء والخدمة يدعمونه.
     new_opening_balance = serializers.DecimalField(max_digits=18, decimal_places=2)
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+
+class PartnerContactSerializer(serializers.ModelSerializer):
+    """جهة اتصال على عميل أو مورد — الطرف والشركة يُملآن من المسار/الطلب."""
+
+    class Meta:
+        model = PartnerContact
+        fields = [
+            "id",
+            "company",
+            "customer",
+            "supplier",
+            "name",
+            "job_title",
+            "phone",
+            "mobile",
+            "email",
+            "is_primary",
+            "is_active",
+            "notes",
+            "created_at",
+        ]
+        read_only_fields = ["company", "created_at"]
+        # قيد «رئيسية واحدة لكل طرف» شرطي في قاعدة البيانات؛ والـView يلغي
+        # الرئيسية السابقة قبل الحفظ. مدقّق DRF التلقائي يرفض التعيين بدل
+        # أن يُلغي القديمة، فنُلغيه هنا ونبقي القيد كشبكة أمان.
+        validators = []
+
+    def validate(self, attrs):
+        customer = attrs.get("customer", getattr(self.instance, "customer", None))
+        supplier = attrs.get("supplier", getattr(self.instance, "supplier", None))
+        if bool(customer) == bool(supplier):
+            raise serializers.ValidationError(
+                {"customer": "جهة الاتصال تتبع عميلًا واحدًا أو موردًا واحدًا — لا الاثنين ولا أي منهما."}
+            )
+        if not any((attrs.get("phone"), attrs.get("mobile"), attrs.get("email"))):
+            raise serializers.ValidationError({"phone": "أدخل هاتفًا أو محمولًا أو بريدًا واحدًا على الأقل."})
+        company = attrs.get("company") or getattr(self.instance, "company", None) or self.context.get("company")
+        owner = customer or supplier
+        if company is not None and owner is not None and owner.company_id != company.pk:
+            raise serializers.ValidationError({"customer": "الطرف تابع لشركة أخرى."})
+        # تكرار: نفس الهاتف/المحمول على نفس الطرف مرفوض — إعادة إدخال جهة
+        # الاتصال (استيراد أو رفعة مكررة) لا تنشئ صفًا ثانيًا بالخطأ.
+        phone = (attrs.get("phone") or getattr(self.instance, "phone", "") or "").strip()
+        mobile = (attrs.get("mobile") or getattr(self.instance, "mobile", "") or "").strip()
+        duplicate = None
+        if owner is not None:
+            base = PartnerContact.objects.filter(
+                company=owner.company_id,
+                customer=customer if customer else None,
+                supplier=supplier if supplier else None,
+            )
+            if self.instance is not None:
+                base = base.exclude(pk=self.instance.pk)
+            for value, field in ((phone, "phone"), (mobile, "mobile")):
+                if not value:
+                    continue
+                found = base.filter(**{field: value}).first()
+                if found is not None:
+                    duplicate = found
+                    break
+        if duplicate is not None:
+            raise serializers.ValidationError({"phone": f"توجد جهة اتصال بنفس الرقم على الطرف ({duplicate.name})."})
+        return attrs

@@ -4071,9 +4071,12 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
             take = min(remaining, left)
             auto.append({"invoice": invoice.pk, "amount": take})
             left -= take
-        # لا نُخصّص جزئيًا: دفعة أكبر من المستحق تبقى غير مخصَّصة (سلفة)
-        # كما كانت، ودفعة تساوي فاتورة أو فواتير بعينها تُخصَّص بالكامل.
-        allocations = auto if auto and left == 0 else []
+        # الجزء الذي استهلكه الرصيد الافتتاحي ليس تخصيص فاتورة، لكنه سداد
+        # حقيقي: المتاح للتخصيص = الافتتاحي + الفواتير المفتوحة. كان الفلتر
+        # يشترط أن يغطي التخصيص مبلغ الدفعة كله، فدفعة ٧٠٠ على افتتاحي ٥٠٠
+        # وفاتورة ٢٠٠ تُرفض لأن تخصيصها ٢٠٠ فقط. الآن نقارن بالمتاح الكلي،
+        # والباقي غير المخصَّص يبقى سلفة/رصيدًا دائنًا كما في المسار اليدوي.
+        allocations = auto
         if not allocations:
             return []
     total = Decimal("0")
@@ -4115,8 +4118,10 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
         if total > Decimal(str(amount)):
             raise ValueError(f"مجموع التخصيصات ({total}) أكبر من مبلغ الدفعة ({amount}).")
         return checked
-    if total != Decimal(str(amount)):
-        raise ValueError(f"مجموع التخصيصات ({total}) يجب أن يساوي مبلغ الدفعة ({amount}).")
+    # نفس قاعدة المسار اليدوي: التخصيص لا يتجاوز الدفعة، والباقي (سلفة أو
+    # استهلاك رصيد افتتاحي) لا يُخصَّص على فاتورة.
+    if total > Decimal(str(amount)):
+        raise ValueError(f"مجموع التخصيصات ({total}) أكبر من مبلغ الدفعة ({amount}).")
     return checked
 
 

@@ -70,11 +70,12 @@ def activate_contract(contract_id, actor=None) -> ServiceContract:
         raise ValueError("العقد يحتاج عميلًا قبل التفعيل.")
     if contract.branch_id is None:
         raise ValueError("العقد يحتاج فرعًا قبل التفعيل.")
-    if contract.billing_mode == ServiceContract.BillingMode.MONTHLY:
+    if is_subscription(contract):
         if contract.start_date is None:
-            raise ValueError("عقد الاشتراك الشهري يحتاج تاريخ بدء.")
+            raise ValueError("عقد الاشتراك يحتاج تاريخ بدء.")
         if contract.price <= 0:
-            raise ValueError("عقد الاشتراك الشهري يحتاج قيمة شهرية أكبر من صفر.")
+            monthly = contract.billing_mode == ServiceContract.BillingMode.MONTHLY
+            raise ValueError(f"عقد الاشتراك يحتاج قيمة {'شهرية' if monthly else 'سنوية'} أكبر من صفر.")
     contract.status = ServiceContract.Status.ACTIVE
     contract.save(update_fields=["status", "updated_at"])
     _log(actor, contract.company, "activate", "service_contract", contract, contract.title)
@@ -88,8 +89,8 @@ def complete_contract(contract_id, actor=None) -> ServiceContract:
         raise ValueError("لا يمكن إكمال عقد ليس نشطًا.")
     if contract.orders.filter(status__in=OPEN_ORDER_STATUSES).exists():
         raise ValueError("العقد له أوامر شغل مفتوحة — أنهِها أو ألغِها أولًا.")
-    if contract.billing_mode == ServiceContract.BillingMode.MONTHLY and contract.end_date is None:
-        raise ValueError("عقد الاشتراك الشهري يحتاج تاريخ انتهاء قبل الإكمال حتى لا تُولَّد فواتير بعده.")
+    if is_subscription(contract) and contract.end_date is None:
+        raise ValueError("عقد الاشتراك يحتاج تاريخ انتهاء قبل الإكمال حتى لا تُولَّد فواتير بعده.")
     contract.status = ServiceContract.Status.COMPLETED
     contract.save(update_fields=["status", "updated_at"])
     _log(actor, contract.company, "complete", "service_contract", contract, contract.title)
@@ -147,8 +148,8 @@ def renew_contract(contract_id, *, start_date=None, price=None, end_date=None, a
     new_price = contract.price if price in (None, "") else Decimal(str(price))
     if not new_price.is_finite() or new_price < 0:
         raise ValueError("سعر التجديد غير صحيح.")
-    if new_price <= 0 and contract.billing_mode == ServiceContract.BillingMode.MONTHLY:
-        raise ValueError("تجديد اشتراك شهري يحتاج قيمة شهرية أكبر من صفر.")
+    if new_price <= 0 and is_subscription(contract):
+        raise ValueError("تجديد اشتراك دوري يحتاج قيمة أكبر من صفر.")
     # تجديد يبدأ داخل فترة سبق توليد دورتها في العقد الحالي: العقد القديم
     # ينتهي قبل بداية الجديد، لكن دورته المولّدة تغطي الشهر كاملًا — فتُفوتر
     # الأيام المشتركة مرتين (دورة القديم كاملة + دورة الجديد من تاريخ البدء).
@@ -235,8 +236,8 @@ def terminate_contract(contract_id, *, termination_date, reason="", actor=None) 
     )
     if contract.status != ServiceContract.Status.ACTIVE:
         raise ValueError("لا يُنهى بتسوية إلا عقد نشط.")
-    if contract.billing_mode != ServiceContract.BillingMode.MONTHLY:
-        raise ValueError("التسوية للاشتراك الشهري فقط — العقد لمرة واحدة يُكمل أو يُلغى.")
+    if not is_subscription(contract):
+        raise ValueError("التسوية للاشتراك الدوري (شهري أو سنوي) فقط — العقد لمرة واحدة يُكمل أو يُلغى.")
     if isinstance(termination_date, str):
         termination_date = datetime.date.fromisoformat(termination_date)
     if termination_date is None:
@@ -997,11 +998,7 @@ def create_invoice_from_orders(*, company, order_ids, invoice_date=None, actor=N
         # الفوترة: الأمر يصبح INVOICED فيخرج من دورة العقد (sales_invoice
         # ليس null). أمر الساعات يبقى على الدورة لأن الدورة تجمعه بأجرة
         # الساعات مع قيمة الاشتراك في فاتورة واحدة.
-        if (
-            order.contract_id
-            and order.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
-            and order.amount <= 0
-        ):
+        if order.contract_id and is_subscription(order.contract) and order.amount <= 0:
             raise ValueError(f"أمر الشغل «{order.title}» مغطى باشتراك شهري — يُفوتر من دورة العقد لا منفردًا.")
         service_charge = order_service_charge(order)
         if service_charge > 0:
@@ -1077,15 +1074,46 @@ def _month_bounds(day: datetime.date):
     return datetime.date(day.year, day.month, 1), datetime.date(day.year, day.month, last)
 
 
+def is_subscription(contract) -> bool:
+    """عقد اشتراك (شهري أو سنوي) — تُولَّد له دورات فوترة دورية."""
+    return contract.billing_mode in (
+        ServiceContract.BillingMode.MONTHLY,
+        ServiceContract.BillingMode.ANNUAL,
+    )
+
+
+def _year_bounds(contract, any_day: datetime.date):
+    """سنة الفوترة التي يقع فيها يوم — من ذكرى تاريخ بدء العقد.
+
+    العقد بلا تاريخ بدء يُحسب على السنة الميلادية. ٢٩ فبراير يصير ٢٨ في
+    السنوات غير الكبيسة بدل رفع استثناء يمنع الفوترة.
+    """
+
+    def _anniversary(year):
+        try:
+            return (contract.start_date or datetime.date(year, 1, 1)).replace(year=year)
+        except ValueError:
+            return datetime.date(year, 2, 28)
+
+    year_start = _anniversary(any_day.year)
+    if year_start > any_day:
+        year_start = _anniversary(any_day.year - 1)
+    year_end = _anniversary(year_start.year + 1) - datetime.timedelta(days=1)
+    return year_start, year_end
+
+
 def _cycle_period(contract, any_day: datetime.date):
-    month_start, month_end = _month_bounds(any_day)
-    start = max(month_start, contract.start_date or month_start)
-    end = min(month_end, contract.end_date or month_end)
+    if contract.billing_mode == ServiceContract.BillingMode.ANNUAL:
+        period_start, period_end = _year_bounds(contract, any_day)
+    else:
+        period_start, period_end = _month_bounds(any_day)
+    start = max(period_start, contract.start_date or period_start)
+    end = min(period_end, contract.end_date or period_end)
     if end < start:
         raise ValueError("الفترة خارج مدة العقد.")
-    days_in_month = (month_end - month_start).days + 1
+    days_in_period = (period_end - period_start).days + 1
     covered_days = (end - start).days + 1
-    amount = _money(contract.price * Decimal(covered_days) / Decimal(days_in_month))
+    amount = _money(contract.price * Decimal(covered_days) / Decimal(days_in_period))
     return start, end, amount
 
 
@@ -1119,8 +1147,8 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
         .select_related("company", "branch", "customer")
         .get(pk=contract_id)
     )
-    if contract.billing_mode != ServiceContract.BillingMode.MONTHLY:
-        raise ValueError("العقد ليس اشتراكًا شهريًا.")
+    if not is_subscription(contract):
+        raise ValueError("العقد ليس اشتراكًا دوريًا (شهري أو سنوي).")
     if contract.status not in (ServiceContract.Status.ACTIVE, ServiceContract.Status.COMPLETED):
         raise ValueError("لا يمكن فوترة عقد ليس نشطًا أو مكتملًا.")
     if contract.status == ServiceContract.Status.COMPLETED and contract.end_date is None:
@@ -1246,7 +1274,11 @@ def generate_billing_cycle(contract_id, *, period_day=None, invoice_date=None, a
                 "product": product,
                 "quantity": Decimal("1"),
                 "unit_price": amount,
-                "description": f"اشتراك خدمة — {contract.title} ({start:%Y-%m})"[:255],
+                "description": (
+                    f"اشتراك خدمة سنوي — {contract.title} ({start:%Y-%m-%d} — {end:%Y-%m-%d})"
+                    if contract.billing_mode == ServiceContract.BillingMode.ANNUAL
+                    else f"اشتراك خدمة — {contract.title} ({start:%Y-%m})"
+                )[:255],
                 "tax_rate": contract.tax_rate,
                 "discount_amount": Decimal("0"),
             }
@@ -1384,7 +1416,10 @@ def generate_due_invoices(*, company=None, as_of=None, actor=None, branch=None) 
         raise ValueError(f"تاريخ التوليد ({as_of}) في المستقبل — التوليد يقف عند اليوم فقط.")
     qs = (
         ServiceContract.objects.filter(
-            billing_mode=ServiceContract.BillingMode.MONTHLY,
+            billing_mode__in=[
+                ServiceContract.BillingMode.MONTHLY,
+                ServiceContract.BillingMode.ANNUAL,
+            ],
             start_date__isnull=False,
             start_date__lte=as_of,
         )
@@ -1804,7 +1839,7 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
                 continue
             if date_to and done_day > date_to:
                 continue
-        monthly = order.contract_id and order.contract.billing_mode == ServiceContract.BillingMode.MONTHLY
+        monthly = order.contract_id and is_subscription(order.contract)
         # قرار ٣/١٠: أمر الاشتراك يُفوتر مرة واحدة — المبلغ الثابت بقيمته
         # وأمر الساعات بأجرته — فالتقدير يشمل الخدمة دائمًا ويطابق الفاتورة.
         estimated = order_billable_amount(order, include_service=True)
@@ -1835,7 +1870,10 @@ def service_reports(*, company, branch=None, date_from=None, date_to=None) -> di
     fixed_under_subscription_total = Decimal("0")
     fixed_orders = (
         orders.filter(
-            contract__billing_mode=ServiceContract.BillingMode.MONTHLY,
+            contract__billing_mode__in=[
+                ServiceContract.BillingMode.MONTHLY,
+                ServiceContract.BillingMode.ANNUAL,
+            ],
             amount__gt=0,
             status=ServiceOrder.Status.DONE,
             sales_invoice__isnull=True,

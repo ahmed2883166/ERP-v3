@@ -51,7 +51,7 @@ interface ServiceContract {
   description: string;
   start_date: string | null;
   end_date: string | null;
-  billing_mode: "ONE_OFF" | "MONTHLY";
+  billing_mode: "ONE_OFF" | "MONTHLY" | "ANNUAL";
   billing_mode_display: string;
   price: string;
   hourly_rate: string;
@@ -598,10 +598,17 @@ export function ServiceContractsPage() {
               <select value={form.billing_mode} onChange={(e) => setF("billing_mode", e.target.value)}>
                 <option value="ONE_OFF">مرة واحدة / حسب أوامر الشغل</option>
                 <option value="MONTHLY">اشتراك شهري</option>
+                <option value="ANNUAL">اشتراك سنوي</option>
               </select>
             </label>
             <label className="field">
-              <span>{form.billing_mode === "MONTHLY" ? "قيمة الاشتراك الشهري" : "سعر العقد"}</span>
+              <span>
+                {form.billing_mode === "MONTHLY"
+                  ? "قيمة الاشتراك الشهري"
+                  : form.billing_mode === "ANNUAL"
+                    ? "قيمة الاشتراك السنوي"
+                    : "سعر العقد"}
+              </span>
               <input type="number" min="0" step="0.01" value={form.price} onChange={(e) => setF("price", e.target.value)} />
             </label>
             <label className="field">
@@ -807,10 +814,10 @@ export function ServiceContractsPage() {
       {selected && (
         <>
           <Card title={`دورات فوترة: ${selected.title}`}>
-            {selected.billing_mode === "MONTHLY" && canPost && ["ACTIVE", "COMPLETED"].includes(selected.status) && (
+            {["MONTHLY", "ANNUAL"].includes(selected.billing_mode) && canPost && ["ACTIVE", "COMPLETED"].includes(selected.status) && (
               <div className="d-flex flex-wrap gap-2 align-items-end mb-3">
                 <label className="field">
-                  <span>أي يوم داخل شهر الدورة</span>
+                  <span>{selected.billing_mode === "ANNUAL" ? "أي يوم داخل سنة الدورة" : "أي يوم داخل شهر الدورة"}</span>
                   <DateInput value={cyclePeriod} onChange={(v) => setCyclePeriod(v)} />
                 </label>
                 <label className="field">
@@ -1378,7 +1385,12 @@ export function ServiceOrdersPage() {
                   <input
                     type="checkbox"
                     aria-label={`اختيار ${order.title}`}
-                    disabled={!(order.status === "DONE" && order.contract_billing_mode !== "MONTHLY")}
+                    disabled={
+                      !(
+                        order.status === "DONE" &&
+                        !["MONTHLY", "ANNUAL"].includes(order.contract_billing_mode ?? "")
+                      )
+                    }
                     checked={invoiceSelection.includes(order.id)}
                     onChange={(e) =>
                       setInvoiceSelection((prev) =>

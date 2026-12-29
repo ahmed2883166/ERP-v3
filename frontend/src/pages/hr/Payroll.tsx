@@ -676,6 +676,7 @@ export default function PayrollPage() {
                         rows={linesSummary}
                         rowKey={(row) => row.key}
                         searchable={false}
+                        wrapClassName="table-wrap--search-room"
                         tableClassName="table--mobile-cards"
                       />
                       <h3 className="card-subtitle">بنود الموظفين</h3>
@@ -710,6 +711,7 @@ export default function PayrollPage() {
                         ]}
                         rows={allLines}
                         rowKey={(line) => line.id}
+                        wrapClassName="table-wrap--search-room"
                         tableClassName="table--mobile-cards"
                       />
                     </>

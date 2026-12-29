@@ -14,6 +14,7 @@ from django.test import TestCase
 
 from accounting.models import JournalLine
 from accounting.services import accounting_settings, get_account, seed_default_chart
+from core.clock import today as clock_today
 from core.models import Currency, User
 from core.services import create_company_with_setup
 from modules.services import activate_activity, activate_core_modules
@@ -296,7 +297,10 @@ class LetterOfCreditTests(TradeStructuralBase):
         self.assertEqual(shipment_supplier_balance(self.import_shipment)["remaining_fc"], Decimal("0.000"))
 
     def test_future_open_date_is_rejected(self):
-        future = TODAY + datetime.timedelta(days=10)
+        # «النهاردة» الحقيقية لا TODAY المثبت: لو اتحسبت من 2026-12-20
+        # بقى +10 أيام تاريخًا ماضيًا مع تقادم التاريخ الثابت، فما بقى
+        # في المستقبل شيء يرفضه الحارس.
+        future = clock_today() + datetime.timedelta(days=10)
         with self.assertRaisesMessage(ValueError, "مستقب"):
             open_letter_of_credit(
                 self.lc.pk,
@@ -404,7 +408,10 @@ class AccruedCostSettlementTests(TradeStructuralBase):
             )
 
     def test_future_settlement_date_is_rejected(self):
-        future = TODAY + datetime.timedelta(days=10)
+        # «النهاردة» الحقيقية لا TODAY المثبت: لو اتحسبت من 2026-12-20
+        # بقى +10 أيام تاريخًا ماضيًا مع تقادم التاريخ الثابت، فما بقى
+        # في المستقبل شيء يرفضه الحارس.
+        future = clock_today() + datetime.timedelta(days=10)
         with self.assertRaisesMessage(ValueError, "مستقب"):
             settle_accrued_costs(
                 company=self.company,

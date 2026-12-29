@@ -11,6 +11,7 @@ from decimal import Decimal
 from rest_framework.test import APIClient
 
 from accounting.services import get_account
+from core.clock import local_date
 from core.models import User
 from hr.models import (
     BonusLine,
@@ -150,7 +151,9 @@ class BonusReportTests(PayrollReportsBase):
     def test_run_without_target_period_falls_back_to_creation_date(self):
         run = self._bonus_run(target=None)
         BonusLine.objects.create(run=run, employee=self.first, amount=Decimal("900"))
-        created = run.created_at.date()
+        # التاريخ المحلي لا UTC: بين منتصف الليل وUTC يكون «يوم الأمس»،
+        # فيقع السطر خارج نافذة اليوم الذي بُنيت عليه الدورة.
+        created = local_date(run.created_at)
         report = self._report(created, created)
         self.assertEqual([row["amount"] for row in report["rows"]], ["900.00"])
         self.assertEqual(self._report()["totals"]["lines"], 2)

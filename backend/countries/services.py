@@ -278,7 +278,9 @@ def get_tax_pack(country_code):
         "has_income_tax": has_income_tax,
         "tax_table_code": table_rule.get("code") if has_income_tax else None,
         "tax_table_name_ar": table_rule.get("name_ar", "") if has_income_tax else "",
-        "tax_law_reference": table_rule.get("law_reference", "") if has_income_tax else "",
+        # المرجع القانوني يُعاد ولو لم يكن على الرواتب ضريبة دخل: نص «لا ضريبة
+        # دخل على الرواتب — GOSI» أوضح للمستخدم من حقل فاضٍ يقرأه كبيانات ناقصة.
+        "tax_law_reference": table_rule.get("law_reference", ""),
         "insurance": insurance_config(code),
         "insurance_version": insurance_pack_version(code),
     }

@@ -1030,21 +1030,23 @@ def _default_chart_codes():
 
 
 def seed_zakat_roles(company) -> int:
-    """بذر أدوار الزكاة لشركة على **الدليل الافتراضي وحده**.
+    """بذر أدوار الزكاة لشركة على **دليل بلدها الافتراضي وحده**.
 
     البذر لا يخمّن: يشترط أن تكون أكواد دليل الشركة مطابقة تمامًا لأكواد
-    الدليل الافتراضي، وأن يطابق اسم الحساب ونوعه ما في الدليل. أي اختلاف
+    دليل البلد الذي بُذرت به (`chart_for_seed`) — فشركة سعودية تُبذر بدليل
+    الحزمة السعودية لا بدليل مصر/الافتراضي — وأن يطابق اسم الحساب ونوعه ما
+    في الدليل. أي اختلاف
     (دليل مخصص أو كود أُعيد استخدامه لطبيعة أخرى) يوقف البذر كله، فتبقى
     الشركة «غير مضبوطة» وتأخذ رسالة صريحة بدل خريطة مغلوطة تعدّي بصمت.
     """
     from accounting.models import ChartOfAccount
-    from accounting.services import DEFAULT_CHART
+    from countries.services import chart_for_seed
 
     from .models import ZakatAccountRole
 
     from .models import ZakatCompanySettings
 
-    expected = {code: (name, kind) for code, name, kind in DEFAULT_CHART}
+    expected = {code: (name, kind) for code, name, kind in chart_for_seed(company.country)}
     accounts = list(ChartOfAccount.objects.filter(company=company))
     if not accounts:
         return 0

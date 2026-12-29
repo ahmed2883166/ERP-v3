@@ -5598,26 +5598,6 @@ def leave_policy_for(company, on_date=None):
     """
     from .models import LeavePolicy
 
-    # الترحيل مطفأ افتراضيًا، ويبدأ من سنة إنشاء السياسة عند تفعيله —
-    # لا لفّ من سنة تعيين الموظفين القدامى (M-057).
-    defaults = {
-        "carryover_max_days": Decimal("0"),
-        "carryover_start_year": clock_today().year,
-        "effective_from": _leave_policy_start_date(company),
-    }
-    # عتبة الاستحقاق الأعلى من حزمة البلد (قاعدة `leave_annual`): نظام
-    # العمل السعودي م109 يرفعها بعد خمس سنوات بلا شرط سن، ومصر بعد عشر
-    # سنوات أو سن الخمسين. افتراضيات النموذج تبقى لمن لا قاعدة له.
-    leave_rule = payroll_rule(company.country, "leave_annual") or {}
-    if leave_rule:
-        defaults.update(
-            {
-                "annual_days": Decimal(str(leave_rule.get("base_days", 21))),
-                "long_service_years": int(leave_rule.get("threshold_years", 10)),
-                "long_service_age": int(leave_rule.get("threshold_age", 0)),
-                "long_service_annual_days": Decimal(str(leave_rule.get("higher_days", 30))),
-            }
-        )
     policies = LeavePolicy.objects.filter(company=company)
     if on_date is None:
         on_date = clock_today()
@@ -5630,10 +5610,41 @@ def leave_policy_for(company, on_date=None):
     policy = policies.order_by("effective_from", "id").first()
     if policy is not None:
         return policy
+    # الافتراضيات تُبنى فقط عند إنشاء أول إصدار: قراءة قاعدة الحزمة وتاريخ
+    # بداية السياسة استعلامان لا يحتاجهما كل نداء لرصيد الإجازات (كانا
+    # يظهران في مسار القراءة الساخن: 16 استعلامًا بدل 15).
+    defaults = _leave_policy_defaults(company)
     policy, _ = LeavePolicy.objects.get_or_create(
         company=company, effective_from=defaults["effective_from"], defaults=defaults
     )
     return policy
+
+
+def _leave_policy_defaults(company):
+    """افتراضيات أول إصدار سياسة إجازات لشركة.
+
+    الترحيل مطفأ افتراضيًا، ويبدأ من سنة إنشاء السياسة عند تفعيله — لا لفّ
+    من سنة تعيين الموظفين القدامى (M-057). وعتبة الاستحقاق الأعلى من حزمة
+    البلد (قاعدة `leave_annual`): نظام العمل السعودي م109 يرفعها بعد خمس
+    سنوات بلا شرط سن، ومصر بعد عشر سنوات أو سن الخمسين. افتراضيات النموذج
+    تبقى لمن لا قاعدة له.
+    """
+    defaults = {
+        "carryover_max_days": Decimal("0"),
+        "carryover_start_year": clock_today().year,
+        "effective_from": _leave_policy_start_date(company),
+    }
+    leave_rule = payroll_rule(company.country, "leave_annual") or {}
+    if leave_rule:
+        defaults.update(
+            {
+                "annual_days": Decimal(str(leave_rule.get("base_days", 21))),
+                "long_service_years": int(leave_rule.get("threshold_years", 10)),
+                "long_service_age": int(leave_rule.get("threshold_age", 0)),
+                "long_service_annual_days": Decimal(str(leave_rule.get("higher_days", 30))),
+            }
+        )
+    return defaults
 
 
 def leave_policy_versions(company):

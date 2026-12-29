@@ -69,6 +69,9 @@ export default function PosPage() {
   // سبب تعديل السعر/الخصم: إلزامي على الخادم لأي تعديل ويُسجَّل في التدقيق (LM-001).
   const [overrideReason, setOverrideReason] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("CASH");
+  // خطأ سطر الدفع يظهر تحت حقول الدفع نفسها، لا في صندوق الخطأ العام أعلى
+  // الصفحة: المستخدم يقرأ سبب الرفض بجوار الطريقة والحساب الذين سبّباه.
+  const [paymentError, setPaymentError] = useState("");
   const [customer, setCustomer] = useState("");
   const [bankAccount, setBankAccount] = useState("");
   const [cashAmount, setCashAmount] = useState("");
@@ -479,7 +482,14 @@ export default function PosPage() {
       setBankAmount("");
       setCustomer("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذّر إتمام البيع");
+      const message = err instanceof Error ? err.message : "تعذّر إتمام البيع";
+      if (message.includes("طريقة الدفع")) {
+        setPaymentError(message);
+        setError("");
+      } else {
+        setError(message);
+        setPaymentError("");
+      }
     } finally {
       setBusy(false);
     }
@@ -504,11 +514,20 @@ export default function PosPage() {
 
   // excludeId: حساب مستبعد من القائمة — في الدفع المختلط يُستبعد حساب
   // خزينة الجلسة لأنه درج النقدية نفسه؛ اختياره كحساب بنك كان يُرفض بـ400.
-  const treasuryOptions = (value: string, onChange: (v: string) => void, placeholder: string, excludeId?: string) => (
+  // kindFilter: حساب البنك لا يعرض إلا حسابات بنكية. عرض حساب نقدي هنا كان
+  // يسمح بدفعة «بنك» على الدرج: تزيد رصيده ولا تحتسبها الوردية.
+  const treasuryOptions = (
+    value: string,
+    onChange: (v: string) => void,
+    placeholder: string,
+    excludeId?: string,
+    kindFilter?: string,
+  ) => (
     <select value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">{placeholder}</option>
       {(lookups.treasury.data ?? [])
         .filter((t) => !excludeId || String(t.id) !== excludeId)
+        .filter((t) => !kindFilter || t.kind === kindFilter)
         .map((t) => (
         <option key={t.id} value={String(t.id)}>
           {t.name} ({t.kind})
@@ -882,7 +901,13 @@ export default function PosPage() {
                 />
                 <label className="field">
                   <span>طريقة الدفع</span>
-                  <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
+                  <select
+                    value={paymentMethod}
+                    onChange={(e) => {
+                      setPaymentMethod(e.target.value);
+                      setPaymentError("");
+                    }}
+                  >
                     <option value="CASH">نقدي</option>
                     <option value="BANK">تحويل بنكي</option>
                     <option value="MIXED">مختلط (نقدي + بنك)</option>
@@ -903,6 +928,7 @@ export default function PosPage() {
                       setBankAccount,
                       paymentMethod === "BANK" ? "— خزينة الجلسة —" : "— اختر الحساب —",
                       paymentMethod === "MIXED" ? String(openSession?.treasury_account ?? "") : undefined,
+                      "BANK",
                     )}
                   </label>
                 )}
@@ -917,6 +943,11 @@ export default function PosPage() {
                       <input type="number" step="0.01" min="0" value={bankAmount} onChange={(e) => setBankAmount(e.target.value)} />
                     </label>
                   </>
+                )}
+                {paymentError && (
+                  <div className="error-box" role="alert" style={{ gridColumn: "1 / -1" }}>
+                    {paymentError}
+                  </div>
                 )}
               </div>
               <div className="total-bar">

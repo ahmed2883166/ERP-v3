@@ -64,16 +64,25 @@ function renderAt(url: string) {
   );
 }
 
+/** خانة العميل نفسها — قايمة الخيارات عليها aria-label فيه نفس الاسم. */
+function customerField(): HTMLElement {
+  const field = screen
+    .getAllByLabelText(/العميل/)
+    .find((element) => element.getAttribute("role") === "combobox");
+  if (!field) throw new Error("خانة العميل مش موجودة");
+  return field as HTMLElement;
+}
+
 describe("إيصال العميل من شاشة الفاتورة", () => {
   it("يبدأ بالعميل والفاتورة والمبلغ المتبقي معبّين", async () => {
     renderAt("/retail/receipts/new?customer=3&invoice=7&amount=456");
 
     // العميل جاي من الرابط — نستنى قيمته توصل للخانة (منتقي بحث الآن).
     await waitFor(() =>
-      expect(screen.getByLabelText(/العميل/).getAttribute("data-value")).toBe("3"),
+      expect(customerField().getAttribute("data-value")).toBe("3"),
     );
-    // والاسم المختار ظاهر للمستخدم.
-    expect(screen.getByText(/المختار: شركة النور/)).toBeTruthy();
+    // والاسم المختار ظاهر جوه الخانة نفسها (مش مخبي في الحالة).
+    expect((customerField() as HTMLInputElement).value).toBe("شركة النور");
 
     // المبلغ الكلي معبّى بالمتبقي.
     const amount = screen.getByLabelText(/المبلغ \*/) as HTMLInputElement;
@@ -88,8 +97,8 @@ describe("إيصال العميل من شاشة الفاتورة", () => {
 
   it("بلا بارامترز: النموذج فاضي زي الأول", async () => {
     renderAt("/retail/receipts/new");
-    const customer = await screen.findByLabelText(/العميل/);
-    expect(customer.getAttribute("data-value")).toBe("");
+    await waitFor(() => expect(customerField()).toBeTruthy());
+    expect(customerField().getAttribute("data-value")).toBe("");
     const amount = screen.getByLabelText(/المبلغ \*/) as HTMLInputElement;
     expect(amount.value).toBe("");
   });

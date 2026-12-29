@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
+import { SearchSelect } from "../SearchSelect";
+
+const OPTIONS = [
+  { value: "12", label: "المخزون", code: "1200" },
+  { value: "13", label: "الصندوق", code: "1210" },
+];
+
+function Harness() {
+  const [value, setValue] = useState("");
+  return (
+    <SearchSelect
+      label="الحساب"
+      value={value}
+      onChange={setValue}
+      options={OPTIONS}
+      emptyLabel={null}
+    />
+  );
+}
+
+const input = () => screen.getByLabelText("الحساب") as HTMLInputElement;
+
+function pick(text: string) {
+  fireEvent.focus(input());
+  fireEvent.change(input(), { target: { value: text } });
+  const listId = input().getAttribute("aria-controls") as string;
+  const list = document.getElementById(listId) as HTMLElement;
+  fireEvent.click(within(list).getByText(new RegExp(text)));
+}
+
+describe("SearchSelect — عرض القيمة المختارة", () => {
+  it("بعد الاختيار الخانة تعرض الكود والاسم بشكل ثابت", () => {
+    render(<Harness />);
+    pick("المخزون");
+    // القيمة ظاهرة للمستخدم، مش مخبية في الحالة.
+    expect(input().value).toBe("1200 — المخزون");
+    expect(input().getAttribute("data-value")).toBe("12");
+  });
+
+  it("زر × يفضّي القيمة والعرض", () => {
+    render(<Harness />);
+    pick("المخزون");
+    expect(input().value).toBe("1200 — المخزون");
+    fireEvent.click(screen.getByRole("button", { name: "مسح الحساب" }));
+    expect(input().value).toBe("");
+    expect(input().getAttribute("data-value")).toBe("");
+  });
+
+  it("الكتابة فوق قيمة مختارة تبدأ بحثًا جديدًا والقيمة القديمة تفضل لحد الاختيار", () => {
+    render(<Harness />);
+    pick("المخزون");
+    // المستخدم بيفتح الخانة ويكتب من غير ما يدوس ×.
+    fireEvent.focus(input());
+    fireEvent.change(input(), { target: { value: "الصن" } });
+    // نص البحث ظاهر، لكن القيمة المحفوظة ما اتمسحتش.
+    expect(input().value).toBe("الصن");
+    expect(input().getAttribute("data-value")).toBe("12");
+    // وبعد اختيار بديل تتغيّر القيمة والعرض مع بعض.
+    pick("الصندوق");
+    expect(input().value).toBe("1210 — الصندوق");
+    expect(input().getAttribute("data-value")).toBe("13");
+  });
+
+  it("Escape بعد كتابة بحث يرجع لعرض القيمة المختارة بدل ما يمسحها", () => {
+    render(<Harness />);
+    pick("المخزون");
+    fireEvent.focus(input());
+    fireEvent.change(input(), { target: { value: "الصن" } });
+    fireEvent.keyDown(input(), { key: "Escape" });
+    expect(input().value).toBe("1200 — المخزون");
+    expect(input().getAttribute("data-value")).toBe("12");
+  });
+});

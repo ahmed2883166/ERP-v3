@@ -2898,7 +2898,12 @@ def post_payroll_cycle(cycle_id, actor=None):
                 "entry_number": entry.number,
             }
         )
-    cycle.journal_entry = JournalEntry.objects.get(pk=posted[0]["journal_entry_id"])
+    # أول قيد فعلي، مش أول فرع: فرع بمرتبات صفرية بيترحّل بلا قيد
+    # (journal_entry_id=None)، فلو كان الأول كانت الدورة كلها تفشل بـ
+    # JournalEntry.DoesNotExist رغم إن الترحيل نجح لكل الفروع.
+    first_entry_id = next((row["journal_entry_id"] for row in posted if row.get("journal_entry_id")), None)
+    if first_entry_id is not None:
+        cycle.journal_entry = JournalEntry.objects.get(pk=first_entry_id)
     cycle.status = PayrollCycle.Status.POSTED
     cycle.posted_by = actor
     cycle.posted_at = timezone.now()

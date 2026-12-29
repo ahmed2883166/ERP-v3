@@ -1,7 +1,7 @@
 // تعبئة مسبقة من شاشة الفاتورة: زر «تسجيل شيك/دفعة» يفتح إيصال العميل
 // بالعميل والفاتورة والمبلغ المتبقي — نفس النموذج ونفس مسار الحفظ.
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
@@ -68,10 +68,12 @@ describe("إيصال العميل من شاشة الفاتورة", () => {
   it("يبدأ بالعميل والفاتورة والمبلغ المتبقي معبّين", async () => {
     renderAt("/retail/receipts/new?customer=3&invoice=7&amount=456");
 
-    // العميل جاي من الرابط — نستنى خيارات العملاء تتحمّل قبل قراءة القيمة.
-    await screen.findByRole("option", { name: "شركة النور" });
-    const customer = screen.getByLabelText(/العميل/) as HTMLSelectElement;
-    expect(customer.value).toBe("3");
+    // العميل جاي من الرابط — نستنى قيمته توصل للخانة (منتقي بحث الآن).
+    await waitFor(() =>
+      expect(screen.getByLabelText(/العميل/).getAttribute("data-value")).toBe("3"),
+    );
+    // والاسم المختار ظاهر للمستخدم.
+    expect(screen.getByText(/المختار: شركة النور/)).toBeTruthy();
 
     // المبلغ الكلي معبّى بالمتبقي.
     const amount = screen.getByLabelText(/المبلغ \*/) as HTMLInputElement;
@@ -86,8 +88,8 @@ describe("إيصال العميل من شاشة الفاتورة", () => {
 
   it("بلا بارامترز: النموذج فاضي زي الأول", async () => {
     renderAt("/retail/receipts/new");
-    const customer = (await screen.findByLabelText(/العميل/)) as HTMLSelectElement;
-    expect(customer.value).toBe("");
+    const customer = await screen.findByLabelText(/العميل/);
+    expect(customer.getAttribute("data-value")).toBe("");
     const amount = screen.getByLabelText(/المبلغ \*/) as HTMLInputElement;
     expect(amount.value).toBe("");
   });

@@ -54,7 +54,8 @@ export function SearchSelect({
   options: SearchOption[];
   value: string;
   onChange: (value: string) => void;
-  label: string;
+  /** عنوان الخانة الظاهر — مطلوب في الوضع العادي، وبيغني عنه ariaLabel في bare. */
+  label?: string;
   placeholder?: string;
   required?: boolean;
   disabled?: boolean;
@@ -89,6 +90,7 @@ export function SearchSelect({
   // بعد الاختيار نُعيد التركيز لنفس الخانة؛ لا نفتح القائمة تاني بسببها.
   const justChose = useRef(false);
 
+  const fieldLabel = ariaLabel ?? label ?? "";
   const selected = options.find((option) => option.value === value) ?? null;
 
   const filtered = useMemo(() => {
@@ -117,7 +119,7 @@ export function SearchSelect({
     const node = listRef.current?.querySelector<HTMLElement>(
       `[data-index="${active}"]`,
     );
-    node?.scrollIntoView({ block: "nearest" });
+    node?.scrollIntoView?.({ block: "nearest" });
   }, [active, open]);
 
   useEffect(() => {
@@ -204,6 +206,7 @@ export function SearchSelect({
       data-kbd={dataKbd}
       data-testid={dataTestId}
       data-line={dataLine}
+      data-value={value}
       title={title}
       className={inputClassName}
       type="text"
@@ -211,7 +214,9 @@ export function SearchSelect({
       role="combobox"
       aria-expanded={open}
       aria-controls={listId}
-      aria-label={ariaLabel ?? `بحث ${label}`}
+      // الاسم المتاح = عنوان الخانة نفسه: هو اللي بيقرأه قارئ الشاشة
+      // وبيدور عليه الاختبار، ومفيش <label> مربوط يزاحمه.
+      aria-label={fieldLabel}
       placeholder={placeholder}
       disabled={disabled}
       // مطلوب فقط ما دام ما فيه اختيار — الخانة تفضل فاضية بعد الاختيار.
@@ -237,7 +242,7 @@ export function SearchSelect({
   const clearNode = selected && (
     <button
       type="button"
-      aria-label={`مسح ${label}`}
+      aria-label={`مسح ${fieldLabel}`}
       title="مسح الاختيار"
       disabled={disabled}
       onClick={() => {
@@ -265,7 +270,7 @@ export function SearchSelect({
       id={listId}
       ref={listRef}
       role="listbox"
-      aria-label={label}
+      aria-label={`${fieldLabel} — الخيارات`}
       style={
         overlay === "fixed"
           ? {
@@ -346,7 +351,7 @@ export function SearchSelect({
   return (
     <div className={className ? `field ${className}` : "field"}>
       <span>
-        {label}
+        {fieldLabel}
         {required ? " *" : ""}
       </span>
       <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>

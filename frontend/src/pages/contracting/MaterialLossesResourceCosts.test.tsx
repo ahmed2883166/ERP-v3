@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { apiGet, contractingApi, type MaterialLoss, type ProjectResourceCost } from "../../api";
 import MaterialLossesPage from "./MaterialLosses";
 import ResourceCostsPage from "./ResourceCosts";
+import { pickSearchByLabel } from "../../test/pickers";
 
 vi.mock("../../api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../api")>();
@@ -167,11 +168,10 @@ describe("شاشة إتلاف/فاقد المواد", () => {
 
   it("شاشة الإنشاء ترسل الكمية والسبب والتاريخ", async () => {
     renderAt(lossNewPath);
-    await screen.findByRole("option", { name: "فرع طنطا" });
-    await screen.findByRole("option", { name: "أسمنت" });
+    // الصنف بقى منتقي بحث: بنكتب اسمه وننقر الخيار بعد ما تحمّل القايمة.
+    await waitFor(() => pickSearchByLabel(/الصنف/, "أسمنت"));
     fireEvent.change(screen.getByLabelText("الفرع *"), { target: { value: "4" } });
     fireEvent.change(screen.getByLabelText("المشروع (اختياري)"), { target: { value: "1" } });
-    fireEvent.change(screen.getByLabelText("الصنف *"), { target: { value: "5" } });
     fireEvent.change(screen.getByLabelText("الكمية *"), { target: { value: "10" } });
     fireEvent.click(screen.getByRole("button", { name: /تسجيل المستند/ }));
     await waitFor(() =>

@@ -26,6 +26,7 @@ vi.mock("../../permissions", () => ({
 }));
 
 import { apiGet, apiPost } from "../../api";
+import { pickSearchByLabel } from "../../test/pickers";
 import CustomerReceiptsPage from "../CustomerReceipts";
 import SupplierPaymentsPage from "../SupplierPayments";
 
@@ -80,10 +81,10 @@ describe("المبلغ الأجنبي في تخصيص الفواتير", () => {
     );
 
     const form = (await screen.findByRole("button", { name: /حفظ|تسجيل|إنشاء/ })).closest("form")!;
-    const selects = [...form.querySelectorAll("select")];
-    fireEvent.change(selects[0], { target: { value: "5" } });
-    fireEvent.change(selects[1], { target: { value: "1" } });
-    fireEvent.change(selects[2], { target: { value: "3" } });
+    // العميل والخزينة بقوا منتقي بحث: كتابة الاسم ثم نقر الخيار.
+    pickSearchByLabel(/العميل/, "عميل");
+    fireEvent.change(screen.getByLabelText(/الفرع/), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText(/حساب الخزينة/), { target: { value: "3" } });
 
     // مربع اختيار الفاتورة داخل صفها (لا مربع «حفظ كمسودة» أسفل النموذج).
     const row = (await screen.findByText("INV-USD-1")).closest("tr")!;
@@ -119,10 +120,9 @@ describe("المبلغ الأجنبي في تخصيص الفواتير", () => {
     );
 
     const form = (await screen.findByRole("button", { name: /حفظ|تسجيل|إنشاء/ })).closest("form")!;
-    const selects = [...form.querySelectorAll("select")];
-    fireEvent.change(selects[0], { target: { value: "7" } });
-    fireEvent.change(selects[1], { target: { value: "1" } });
-    fireEvent.change(selects[2], { target: { value: "3" } });
+    pickSearchByLabel(/المورد/, "مورّد");
+    fireEvent.change(screen.getByLabelText(/الفرع/), { target: { value: "1" } });
+    fireEvent.change(screen.getByLabelText(/حساب الخزينة/), { target: { value: "3" } });
 
     // مربع اختيار الفاتورة داخل صفها (لا مربع «حفظ كمسودة» أسفل النموذج).
     const row = (await screen.findByText("INV-USD-1")).closest("tr")!;

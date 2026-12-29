@@ -28,6 +28,7 @@ vi.mock("../../permissions", () => ({
 }));
 
 import { apiGet, apiPost, apiPut } from "../../api";
+import { pickSearchByLabel } from "../../test/pickers";
 import PurchaseInvoicesPage from "../PurchaseInvoices";
 
 // منتج حقيقي: له وحدة (شيكارة) وسعر شراء 120 وضريبة 14%.
@@ -106,7 +107,8 @@ async function pickProduct(row: HTMLElement, productId: string) {
 
 async function fillHeader() {
   await waitFor(() => expect(screen.getByLabelText(/المورد/)).toBeTruthy());
-  fireEvent.change(screen.getByLabelText(/المورد/), { target: { value: "5" } });
+  // المورد بقى منتقي بحث: نكتب اسمه وننقر الخيار (مورد الأسمنت = ٥).
+  pickSearchByLabel(/المورد/, "مورد الأسمنت");
   fireEvent.change(screen.getByLabelText(/الفرع/), { target: { value: "1" } });
 }
 

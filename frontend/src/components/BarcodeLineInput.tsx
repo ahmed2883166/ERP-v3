@@ -54,7 +54,7 @@ export function BarcodeLineInput({
   useEffect(() => {
     if (!results) return;
     const node = listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`);
-    node?.scrollIntoView({ block: "nearest" });
+    node?.scrollIntoView?.({ block: "nearest" });
   }, [active, results]);
 
   const pick = (product: Product) => {

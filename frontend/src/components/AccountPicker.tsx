@@ -149,7 +149,7 @@ export function AccountPicker({
 
   useEffect(() => {
     const node = listRef.current?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`);
-    node?.scrollIntoView({ block: "nearest" });
+    node?.scrollIntoView?.({ block: "nearest" });
   }, [activeIndex]);
 
   const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {

@@ -21,6 +21,7 @@ vi.mock("../../auth", () => ({
 import { apiGet, apiPost } from "../../api";
 import { OwnerProfilesPage } from "../logistics/owners";
 import { WaybillFromShipmentPage } from "../logistics/waybill-from-shipment";
+import { pickSearchByLabel } from "../../test/pickers";
 
 const mockedGet = vi.mocked(apiGet);
 const mockedPost = vi.mocked(apiPost);
@@ -123,7 +124,7 @@ describe("شاشة البوليصة من شحنة", () => {
     );
     await waitFor(() => expect(screen.getByText("شركة الشحن الأولى")).toBeTruthy());
     fireEvent.click(screen.getAllByRole("radio")[0]);
-    fireEvent.change(screen.getByLabelText("صاحب العربية"), { target: { value: "3" } });
+    pickSearchByLabel("صاحب العربية", "صاحب العربية أحمد");
     fireEvent.change(screen.getByLabelText("سعر صاحب العربية"), { target: { value: "9000" } });
     fireEvent.click(screen.getByRole("button", { name: "إنشاء البوليصة" }));
     await waitFor(() => expect(mockedPost).toHaveBeenCalled());

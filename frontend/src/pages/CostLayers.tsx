@@ -124,7 +124,7 @@ export function CostLayersPage() {
               options={(products.data ?? []).map((p) => ({
                 value: String(p.id),
                 label: p.name,
-                code: p.code,
+                code: p.code ?? undefined,
               }))}
             />
           </label>

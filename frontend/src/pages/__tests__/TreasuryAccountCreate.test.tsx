@@ -29,6 +29,7 @@ vi.mock("../../permissions", () => ({
 
 import { apiGet, apiPost } from "../../api";
 import TreasuryPage from "../Treasury";
+import { pickSearchOption } from "../../test/pickers";
 
 describe("TreasuryPage — إنشاء حساب خزينة", () => {
   beforeEach(() => {
@@ -85,6 +86,9 @@ describe("TreasuryPage — إنشاء حساب خزينة", () => {
     );
 
     const name = await screen.findByLabelText("اسم الحساب *");
+    // حساب الدليل بقى منتقي بحث: القايمة بتظهر عند فتح الخانة.
+    const accountInput = await screen.findByLabelText("حساب الدليل");
+    fireEvent.focus(accountInput);
     await waitFor(() =>
       expect(screen.getByText("1010 — البنك الأهلي")).toBeTruthy(),
     );
@@ -95,9 +99,7 @@ describe("TreasuryPage — إنشاء حساب خزينة", () => {
     expect(screen.queryByText("3100 — رأس المال")).toBeNull();
 
     fireEvent.change(name, { target: { value: "خزينة فرع طنطا" } });
-    fireEvent.change(screen.getByLabelText("حساب الدليل *"), {
-      target: { value: "12" },
-    });
+    pickSearchOption(accountInput, "1010 — البنك الأهلي");
     fireEvent.change(screen.getByLabelText("الرصيد الافتتاحي"), {
       target: { value: "5000" },
     });

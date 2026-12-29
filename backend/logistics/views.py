@@ -4,6 +4,7 @@ import datetime
 import functools
 import os
 
+from core.document_guards import assert_not_treasury_linked
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Prefetch, Q
 from django.http import FileResponse
@@ -246,6 +247,7 @@ class ShipmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
         serializer.save(company=self.get_company())
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         # شحنة عليها بوليصة لا تُحذف: البوليصة مستند مالي مرتبط بها، وحذف
         # الشحنة تحتها يفصل المستند عن أصله. الرفض هنا 400 برسالة عربية
         # قبل أن يصل الأمر إلى قيد PROTECT في قاعدة البيانات.
@@ -255,6 +257,10 @@ class ShipmentViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
 
 
 class TripViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
+        return super().perform_destroy(instance)
+
     queryset = Trip.objects.select_related("branch", "vehicle", "driver").all()
     serializer_class = TripSerializer
     permission_map = BASE
@@ -471,6 +477,7 @@ class WaybillViewSet(DocumentHistoryMixin, AuditLogMixin, CompanyScopedMixin, Br
         return Response(rows)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.status != Waybill.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف بوليصة ليست مسودة — ألغها بدل الحذف.")
         instance.delete()
@@ -591,6 +598,7 @@ class WaybillExtraChargeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.
         serializer.save()
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.waybill.status in (
             Waybill.Status.DELIVERED,
             Waybill.Status.INVOICED,
@@ -662,6 +670,7 @@ class OwnerClaimViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelVie
         serializer.save(company=self.get_company(), created_by=self.request.user)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.status != OwnerClaim.Status.DRAFT:
             raise DRFValidationError("لا يمكن حذف مطالبة ليست مسودة.")
         instance.delete()
@@ -1337,6 +1346,10 @@ class LogisticsUnbilledRevenueView(CompanyScopedMixin, APIView):
 
 
 class TransportInvoiceAdjustmentItemViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
+        return super().perform_destroy(instance)
+
     queryset = TransportInvoiceAdjustmentItem.objects.select_related("customer", "account").all()
     serializer_class = TransportInvoiceAdjustmentItemSerializer
     permission_map = BASE
@@ -1393,6 +1406,7 @@ class TransportInvoiceAdjustmentViewSet(CompanyScopedMixin, BranchScopedMixin, v
         self._recompute(instance.invoice)
 
     def perform_destroy(self, instance):
+        assert_not_treasury_linked(instance)
         if instance.invoice.status != "DRAFT":
             raise DRFValidationError({"detail": "لا يمكن حذف إضافة/خصم فاتورة غير مسودة."})
         invoice = instance.invoice

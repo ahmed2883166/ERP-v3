@@ -2,6 +2,7 @@
 
 import datetime
 
+from core.document_guards import assert_not_treasury_linked
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
@@ -328,6 +329,8 @@ class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScoped
 
         if instance.status != JournalEntry.Status.DRAFT:
             raise DRFValidationError({"detail": "لا يمكن حذف قيد غير مسودة — القيد المرحّل يُعكس بدل أن يُحذف."})
+        # قاعدة أحمد (٢٨/١٢): القيد الذي حرّك خزينة/بنك لا يُحذف ولو كان مسودة.
+        assert_not_treasury_linked(instance, label="القيد")
         log_model_change(
             instance=instance,
             fields=("number", "entry_date", "description", "status", "branch", "source_type", "source_id"),

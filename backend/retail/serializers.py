@@ -1100,6 +1100,8 @@ class SalesInvoiceSerializer(
             "po_reference",
             "salesman",
             "salesman_name",
+            "commission_rate",
+            "commission_amount",
             "lines",
             "payments",
             "adjustments",
@@ -1144,6 +1146,7 @@ class SalesInvoiceSerializer(
             "total_fc",
             "wht_amount",
             "wht_amount_fc",
+            "commission_amount",
             "journal_entry",
             "created_at",
             "rejection_reason",
@@ -1292,6 +1295,23 @@ class SalesInvoiceSerializer(
         salesman = attrs.get("salesman", getattr(self.instance, "salesman", None))
         if salesman is not None and salesman.company_id != company.pk:
             raise serializers.ValidationError({"salesman": "البائع لا ينتمي إلى هذه الشركة."})
+        # نسبة العمولة: صريحة على الفاتورة تتقدّم، وإلا الافتراضية المضبوطة
+        # للمندوب في شركته. بلا مندوب تبقى صفرًا فلا عمولة.
+        if salesman is None:
+            attrs["commission_rate"] = Decimal("0")
+        elif "commission_rate" not in attrs:
+            from .models import SalesmanCommission
+
+            default_rate = (
+                SalesmanCommission.objects.filter(company=company, salesman=salesman, is_active=True)
+                .values_list("rate", flat=True)
+                .first()
+            )
+            if default_rate is not None:
+                attrs["commission_rate"] = default_rate
+        rate = attrs.get("commission_rate")
+        if rate is not None and (rate < 0 or rate > 100):
+            raise serializers.ValidationError({"commission_rate": "نسبة العمولة بين 0 و100."})
         order = attrs.get("sales_order", getattr(self.instance, "sales_order", None))
         if order is not None:
             if order.company_id != company.pk:

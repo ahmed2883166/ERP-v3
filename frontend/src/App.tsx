@@ -170,6 +170,10 @@ const InsuranceWageReportPage = lazy(() =>
 );
 const SignatureSheetsPage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.SignatureSheetsPage })),
+);
+const SalaryIncreasesReportPage = lazy(() =>
+  import("./pages/reports").then((m) => ({ default: m.SalaryIncreasesReportPage })),
+);
 const DoctorRevenuePage = lazy(() =>
   import("./pages/reports").then((m) => ({ default: m.DoctorRevenuePage })),
 );

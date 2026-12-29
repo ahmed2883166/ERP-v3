@@ -357,8 +357,10 @@ class ComponentApplyTests(TestCase):
         )
         self.cash.refresh_from_db()
         before = self.cash.current_balance
-        from hr.services import pay_component_application
+        from hr.services import approve_component_application, pay_component_application
 
+        # الاعتماد أولًا: الاستحقاق يُثبت في الدفاتر قبل خروج النقد.
+        approve_component_application(application.pk, actor=self.hr)
         paid = pay_component_application(
             application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON
         )
@@ -372,13 +374,16 @@ class ComponentApplyTests(TestCase):
         self.assertEqual(Decimal(paid.tax_amount), Decimal("600.00"))
         self.assertEqual(Decimal(paid.net_amount), Decimal("2400.00"))
         self.assertEqual(transaction.amount, Decimal(paid.net_amount))
-        self.assertEqual(transaction.counterpart_account_id, separate.expense_account_id)
+        # الصرف يقفل **التزام البند** لا المصروف: المصروف اتسجل عند الاعتماد.
+        self.assertEqual(transaction.counterpart_account_id, separate.payable_account_id)
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance, before - Decimal(paid.net_amount))
+        # الضريبة سُجلت عند الاعتماد (قيد الاستحقاق) لا عند الصرف.
         tax_credit = JournalLine.objects.filter(
-            entry=paid.tax_journal, account=get_account(self.company, "2110")
+            entry=paid.accrual_journal, account=get_account(self.company, "2110")
         ).aggregate(total=Sum("credit"))["total"]
         self.assertEqual(tax_credit, Decimal(paid.tax_amount))
+        self.assertIsNone(paid.tax_journal)
         # لا إسناد حتى بعد الصرف: الصرف لم يقرّب الكشف من المرتب.
         self.assertFalse(EmployeeComponent.objects.filter(component=separate).exists())
 
@@ -396,11 +401,15 @@ class ComponentApplyTests(TestCase):
         )
         self.cash.refresh_from_db()
         before = self.cash.current_balance
+        from hr.services import approve_component_application
+
+        approve_component_application(application.pk, actor=self.hr)
         pay_component_application(application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON)
 
         reverted = cancel_component_application_payment(application.pk, actor=self.hr)
 
-        self.assertEqual(reverted.status, "applied")
+        # عكس الصرف يرجّع «معتمد»: قيد الاستحقاق ما زال قائمًا والالتزام لم يسقط.
+        self.assertEqual(reverted.status, "approved")
         self.assertIsNotNone(reverted.payment_reversal_transaction_id)
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance, before)
@@ -431,6 +440,9 @@ class ComponentApplyTests(TestCase):
         application = apply_component_application(
             self.company, component=separate, year=PERIOD[0], month=PERIOD[1], actor=self.hr
         )
+        from hr.services import approve_component_application
+
+        approve_component_application(application.pk, actor=self.hr)
         pay_component_application(application.pk, treasury_account=self.cash, actor=self.hr, payment_date=PAID_ON)
 
         with self.assertRaises(ValidationError) as raised:
@@ -609,7 +621,10 @@ class ComponentApplyTests(TestCase):
             self.company, component=component, year=PERIOD[0], month=PERIOD[1], actor=self.hr
         )
         before = self.cash.current_balance
+        from hr.services import approve_component_application
 
+        # الاعتماد أولًا: الاستحقاق (مصروف/التزام) يُثبت قبل خروج النقد.
+        approve_component_application(application.pk, actor=self.hr)
         paid = pay_component_application(
             application.pk,
             treasury_account=self.cash,
@@ -622,20 +637,20 @@ class ComponentApplyTests(TestCase):
         # الخزينة تدفع الصافي فقط.
         self.assertEqual(before - self.cash.current_balance, Decimal(paid.net_amount))
         self.assertEqual(Decimal(paid.payment_transaction.amount), Decimal(paid.net_amount))
-        # الضريبة التزام على 2110 بمبلغ الضريبة.
-        self.assertIsNotNone(paid.tax_journal_id)
+        # الضريبة التزام على 2110 بمبلغ الضريبة — تُقيَّد عند الاعتماد.
+        self.assertIsNotNone(paid.accrual_journal_id)
         tax_credit = JournalLine.objects.filter(
-            entry=paid.tax_journal, account=get_account(self.company, "2110")
+            entry=paid.accrual_journal, account=get_account(self.company, "2110")
         ).aggregate(total=Sum("credit"))["total"]
         self.assertEqual(tax_credit, Decimal(paid.tax_amount))
-        # المصروف على حساب البند = الضريبة + الصافي = الإجمالي.
+        # المصروف على حساب البند = الإجمالي، مرة واحدة وعند الاعتماد.
         expense_debit = JournalLine.objects.filter(
             entry__company=self.company,
             account=component.expense_account,
-            entry__source_type__in=("treasury_transaction", "payroll"),
+            entry__source_type="component_application",
             entry__status="POSTED",
         ).aggregate(total=Sum("debit"))["total"]
-        self.assertGreaterEqual(expense_debit, Decimal(paid.total_amount))
+        self.assertEqual(expense_debit, Decimal(paid.total_amount))
 
     # 28
     def test_reversing_the_payment_reverses_the_tax_journal(self):
@@ -648,6 +663,9 @@ class ComponentApplyTests(TestCase):
         application = apply_component_application(
             self.company, component=component, year=PERIOD[0], month=PERIOD[1], actor=self.hr
         )
+        from hr.services import approve_component_application, cancel_component_application_approval
+
+        approve_component_application(application.pk, actor=self.hr)
         paid = pay_component_application(
             application.pk,
             treasury_account=self.cash,
@@ -657,9 +675,21 @@ class ComponentApplyTests(TestCase):
 
         reversed_sheet = cancel_component_application_payment(paid.pk, actor=self.hr)
 
-        self.assertEqual(reversed_sheet.status, "applied")
+        # عكس الصرف يرجّع الكشف «معتمد»: الاستحقاق ما زال قائمًا.
+        self.assertEqual(reversed_sheet.status, "approved")
         self.assertIsNone(reversed_sheet.paid_at)
-        # صافي حركة 2110 بعد العكس = صفر: الالتزام رجع كما كان.
+        # والالتزام الضريبي يفضل على 2110 بمبلغ الضريبة (ما اتلغاش بعكس النقد).
+        net_credit = JournalLine.objects.filter(
+            entry__company=self.company,
+            account=get_account(self.company, "2110"),
+            entry__status__in=("POSTED", "REVERSED"),
+        ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
+        self.assertEqual(
+            (net_credit["credit"] or Decimal("0")) - (net_credit["debit"] or Decimal("0")),
+            Decimal(paid.tax_amount),
+        )
+        # وإلغاء الاعتماد هو اللى يشيل الالتزام: صافي 2110 = صفر.
+        cancel_component_application_approval(paid.pk, actor=self.hr)
         net_credit = JournalLine.objects.filter(
             entry__company=self.company,
             account=get_account(self.company, "2110"),
@@ -704,6 +734,9 @@ class ComponentApplyTests(TestCase):
         application = apply_component_application(
             self.company, component=component, year=PERIOD[0], month=PERIOD[1], actor=self.hr
         )
+        from hr.services import approve_component_application
+
+        approve_component_application(application.pk, actor=self.hr)
         pay_component_application(
             application.pk,
             treasury_account=self.cash,

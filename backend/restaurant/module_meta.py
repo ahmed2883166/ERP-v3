@@ -20,5 +20,6 @@ MODULE_META = {
     "menus": [
         {"key": "menu-items", "label_ar": "قائمة الطعام", "path": "/restaurant/menu-items", "icon": "menu"},
         {"key": "orders", "label_ar": "طلبات الطاولات", "path": "/restaurant/orders", "icon": "order"},
+        {"key": "activity-report", "label_ar": "تقرير النشاط", "path": "/restaurant/reports/activity", "icon": "chart"},
     ],
 }

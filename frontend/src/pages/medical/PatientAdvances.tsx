@@ -3,11 +3,14 @@ import { fmtMoney, medicalApi, type PatientAdvance, type VisitInvoice } from "..
 import { usePermissions } from "../../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { fmtDateDMY } from "../../dates";
 import { ADVANCE_STATUS_AR, StatusPill, useMedicalLookups, today } from "./shared";
 
 /** سلف المرضى: قبض مقدم (2145) يُخصم على فاتورة (2145/1100) أو يُرد. */
 export default function PatientAdvancesPage() {
+  const [journalFor, setJournalFor] = useState<{ id: number; title: string } | null>(null);
+
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("medical:create");
   const canPost = hasPerm("medical:post");
@@ -202,7 +205,37 @@ export default function PatientAdvancesPage() {
               tableClassName="table--mobile-cards"
               searchable={false}
               columns={[
-                { key: "invoice", header: "الفاتورة", render: (row) => row.invoice_number ?? row.invoice },
+                {
+                  key: "invoice",
+                  header: "الفاتورة",
+                  // القيد جوّه خلية الفاتورة مش عمود جديد: الجدول ده جدول
+                  // تفاصيل جوّه كارت، وعمود زيادة بيزوّد زحمة بلا فايدة.
+                  render: (row) => (
+                    <>
+                      {row.invoice_number ?? row.invoice}
+                      {row.journal_entry ? (
+                        <div>
+                          <JournalInlineLink
+                            number={row.journal_number}
+                            onClick={() =>
+                              setJournalFor({ id: Number(row.journal_entry), title: "قيد تخصيص دفعة المريض" })
+                            }
+                          />
+                        </div>
+                      ) : null}
+                      {row.fx_journal_entry ? (
+                        <div>
+                          <JournalInlineLink
+                            number={row.fx_journal_number}
+                            onClick={() =>
+                              setJournalFor({ id: Number(row.fx_journal_entry), title: "قيد فرق العملة — التخصيص" })
+                            }
+                          />
+                        </div>
+                      ) : null}
+                    </>
+                  ),
+                },
                 { key: "date", header: "التاريخ", date: true, render: (row) => fmtDateDMY(row.allocation_date) },
                 { key: "amount", header: "المبلغ", numeric: true, render: (row) => fmtMoney(row.amount) },
                 { key: "origin", header: "المصدر", render: (row) => (row.origin === "AUTO" ? "تلقائي" : "يدوي") },
@@ -291,7 +324,10 @@ export default function PatientAdvancesPage() {
             },
           ]}
         />
-      </Card>
+        {journalFor && (
+        <JournalEntryCard entryId={journalFor.id} title={journalFor.title} onClose={() => setJournalFor(null)} />
+      )}
+    </Card>
     </div>
   );
 }

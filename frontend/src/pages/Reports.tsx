@@ -5,8 +5,7 @@ import {
   apiGet,
   companyIdOf,
   fmtMoney,
-  type ApAging,
-  type ArAging,
+  type AsOfSnapshot,
   type BalanceSheet,
   type BalanceSheetLine,
   type BalanceSheetSection,
@@ -18,10 +17,11 @@ import {
 } from "../api";
 import { useAuth } from "../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
-import { PrintPreview, useCompanyHeader } from "../components/PrintPreview";
+import { useCompanyHeader } from "../components/PrintPreview";
 import { StatementSheet, type StatementColumn, type StatementRow } from "../components/StatementSheet";
 import { ScreenStatement } from "../components/ScreenStatement";
 import { ReportPrintHost, useReportPrint } from "../components/reportPrintHost";
+import { ReportPrint } from "../components/ReportPrint";
 import { balanceSheetRows, incomeStatementRows, statementColumns } from "../components/statementRows";
 import { monthStart, today } from "./commercial";
 import type { ReactNode } from "react";
@@ -307,6 +307,7 @@ export function BalanceSheetPaper({
   const assetSections = sections.filter((section) => assetKeys.includes(section.key));
   const liabilitySections = sections.filter((section) => liabilityKeys.includes(section.key));
   const equitySection = sections.find((section) => section.key === "equity");
+  const eliminationSection = sections.find((section) => section.key === "eliminations");
   const totalLiabilitiesAndEquity = Number(data.liabilities) + Number(data.total_equity);
   const colSpan = options.columns === "balance" ? 2 : 4;
   const groupRow = (label: string, key: string) => (
@@ -416,6 +417,9 @@ export function BalanceSheetPaper({
             {Number(data.net_income) !== 0 &&
               subtotalRow("صافي ربح الفترات", String(data.net_income), "net-income")}
             {subtotalRow("إجمالي حقوق الملكية", String(data.total_equity), "equity-total")}
+            {/* إلغاء جاري الفروع في ورقة الطباعة كذلك: القسم لا يُطبع إلا إذا
+                رجّعه الخادم (لا جاري = لا قسم)، وصافيه صفر فلا يغيّر إجماليًا. */}
+            {eliminationSection && sectionBlock(eliminationSection)}
             {subtotalRow("إجمالي الخصوم وحقوق الملكية", String(totalLiabilitiesAndEquity), "total-both")}
           </tbody>
         </table>
@@ -424,6 +428,7 @@ export function BalanceSheetPaper({
         إجمالي الأصول {fmtMoney(data.assets)} = إجمالي الخصوم وحقوق الملكية{" "}
         {fmtMoney(totalLiabilitiesAndEquity)} — الفرق {fmtMoney(data.difference)}
       </p>
+      {data.inter_branch_note_ar && <p className="print-bs-note">{data.inter_branch_note_ar}</p>}
     </div>
   );
 }
@@ -461,6 +466,25 @@ export function BalanceSheetPage() {
         : Promise.resolve(null),
     [companyId, priorAsOf, appliedBranch],
   );
+  // لقطة بتاريخ: الميزانية والميزان والأعمار والمخزون والنقدية في ورقة واحدة
+  // من endpoint واحد (`as-of-snapshot`) — كل رقم كما هو من الخادم.
+  const [snapshot, setSnapshot] = useState<AsOfSnapshot | null>(null);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  const openSnapshot = async () => {
+    setSnapshotLoading(true);
+    setSnapshotError(null);
+    try {
+      const data = await apiGet<AsOfSnapshot>(
+        `/reports/as-of-snapshot/?company=${companyId}&as_of=${applied}${branchQuery}`,
+      );
+      setSnapshot(data);
+    } catch (err) {
+      setSnapshotError(err instanceof Error ? err.message : "تعذّر تجهيز اللقطة");
+    } finally {
+      setSnapshotLoading(false);
+    }
+  };
   const header = useCompanyHeader(true);
   const sheet = rep.data;
   const rows = sheet
@@ -530,6 +554,15 @@ export function BalanceSheetPage() {
               >
                 عرض
               </Button>
+              <Button
+                variant="outline-secondary"
+                type="button"
+                disabled={snapshotLoading}
+                onClick={() => void openSnapshot()}
+              >
+                {snapshotLoading ? "جارٍ تجهيز اللقطة…" : "لقطة بتاريخ"}
+              </Button>
+              {snapshotError && <span className="muted">{snapshotError}</span>}
             </div>
           </div>
         }
@@ -574,6 +607,69 @@ export function BalanceSheetPage() {
             }
           />
         </ReportPrintHost>
+      )}
+      {snapshot && (
+        <ReportPrint
+          docType="as_of_snapshot"
+          title="لقطة بتاريخ"
+          period={`في تاريخ ${fmtDateArLong(snapshot.as_of)}`}
+          note="كل رقم من تقريره المستقل على نفس تاريخ الفعّالية — قراءة فقط، والفرق في الميزانية معروض ولا يُسوّى."
+          sections={[
+            {
+              title: "الميزانية العمومية",
+              columns: ["البيان", "المبلغ"],
+              rows: [
+                ["إجمالي الأصول", fmtMoney(snapshot.balance_sheet.assets)],
+                ["إجمالي الخصوم", fmtMoney(snapshot.balance_sheet.liabilities)],
+                // ترتيب شاشة الميزانية نفسها: صافي ربح الفترة سطر «منها» قبل
+                // إجمالي حقوق الملكية (والأخير يشمل الأول) — فلا يُحسب مرتين.
+                ["منها: صافي ربح الفترة", fmtMoney(snapshot.balance_sheet.net_income)],
+                ["إجمالي حقوق الملكية", fmtMoney(snapshot.balance_sheet.total_equity)],
+                ["الفرق", fmtMoney(snapshot.balance_sheet.difference)],
+                ["متوازنة", snapshot.balance_sheet.balanced ? "نعم" : "لا"],
+              ],
+              numericFrom: 1,
+            },
+            {
+              title: "ميزان المراجعة",
+              columns: ["البيان", "القيمة"],
+              rows: [
+                ["عدد الحسابات", `${snapshot.trial_balance.account_count}`],
+                ["إجمالي مدين", fmtMoney(snapshot.trial_balance.debit_total)],
+                ["إجمالي دائن", fmtMoney(snapshot.trial_balance.credit_total)],
+                ["متوازن", snapshot.trial_balance.balanced ? "نعم" : "لا"],
+              ],
+              numericFrom: 1,
+            },
+            {
+              title: "أعمار الذمم",
+              columns: ["البيان", "عملاء (مدين)", "موردون (دائن)"],
+              rows: [
+                ["الإجمالي", fmtMoney(snapshot.receivables.total), fmtMoney(snapshot.payables.total)],
+                ["المقدمات / فائض السداد", fmtMoney(snapshot.receivables.advances), fmtMoney(snapshot.payables.advances)],
+                ["الصافي", fmtMoney(snapshot.receivables.net_total), fmtMoney(snapshot.payables.net_total)],
+                ["المتأخر", fmtMoney(snapshot.receivables.overdue), fmtMoney(snapshot.payables.overdue)],
+                ["غير مستحقة", fmtMoney(snapshot.receivables.buckets.current ?? "0"), fmtMoney(snapshot.payables.buckets.current ?? "0")],
+                ["من 1 إلى 30", fmtMoney(snapshot.receivables.buckets["1_30"] ?? "0"), fmtMoney(snapshot.payables.buckets["1_30"] ?? "0")],
+                ["من 31 إلى 60", fmtMoney(snapshot.receivables.buckets["31_60"] ?? "0"), fmtMoney(snapshot.payables.buckets["31_60"] ?? "0")],
+                ["من 61 إلى 90", fmtMoney(snapshot.receivables.buckets["61_90"] ?? "0"), fmtMoney(snapshot.payables.buckets["61_90"] ?? "0")],
+                ["أكثر من 90", fmtMoney(snapshot.receivables.buckets.over_90 ?? "0"), fmtMoney(snapshot.payables.buckets.over_90 ?? "0")],
+              ],
+              numericFrom: 1,
+            },
+            {
+              title: "المخزون والنقدية",
+              columns: ["البيان", "القيمة"],
+              rows: [
+                ["عدد أصناف المخزون", `${snapshot.inventory.row_count}`],
+                ["قيمة المخزون", fmtMoney(snapshot.inventory.value)],
+                ["رصيد النقدية", fmtMoney(snapshot.cash)],
+              ],
+              numericFrom: 1,
+            },
+          ]}
+          onClose={() => setSnapshot(null)}
+        />
       )}
     </>
   );
@@ -730,152 +826,6 @@ export function EquityStatementPage() {
   );
 }
 
-export function ArAgingPage() {
-  const { user } = useAuth();
-  const companyId = companyIdOf(user);
-  const [asOf, setAsOf] = useState(today());
-  const [applied, setApplied] = useState(today());
-  const [showPrint, setShowPrint] = useState(false);
-  const rep = useReport<ArAging>(
-    `/reports/ar-aging/?company=${companyId}&as_of=${applied}`,
-    [companyId, applied],
-  );
-  const companyName = typeof user?.company === "object" ? user.company?.name : "";
-  return (
-    <>
-    <ReportShell
-      title="أعمار الذمم المدينة"
-      onPrint={() => setShowPrint(true)}
-      printDisabled={!rep.data}
-      exportUrl={`/reports/ar-aging/?company=${companyId}&as_of=${applied}`}
-      subtitle="مستحقات العملاء حسب عمر الفاتورة"
-      filters={
-        <div className="form-grid-inline">
-          <label className="field">
-            <span>في تاريخ</span>
-            <DateInput value={asOf} onChange={setAsOf} />
-          </label>
-          <div className="form-actions">
-            <Button variant="primary" type="button" onClick={() => setApplied(asOf)}>
-              عرض
-            </Button>
-          </div>
-        </div>
-      }
-    >
-      {rep.loading ? (
-        <Loading />
-      ) : rep.error ? (
-        <ErrorBox message={rep.error} />
-      ) : !rep.data ? (
-        <EmptyState title="لا توجد بيانات." />
-      ) : (
-        <>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الشريحة</th><th className="col-pin-end">المبلغ</th>
-                </tr>
-              </thead>
-              <tbody>
-                <MoneyRow label="غير مستحقة بعد" value={rep.data.buckets.current} />
-                <MoneyRow label="من 1 إلى 30 يومًا" value={rep.data.buckets["1_30"]} />
-                <MoneyRow label="من 31 إلى 60 يومًا" value={rep.data.buckets["31_60"]} />
-                <MoneyRow label="من 61 إلى 90 يومًا" value={rep.data.buckets["61_90"]} />
-                <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
-                <MoneyRow label="الإجمالي" value={rep.data.total} bold />
-                <MoneyRow label="مقدمات/فائض سداد العملاء (مستندية)" value={rep.data.advances ?? 0} />
-                <MoneyRow label="رصيد مقدمات العملاء في الدفتر (2140)" value={rep.data.ledger_advance_balance_2140 ?? 0} />
-                <MoneyRow label="الصافي" value={rep.data.net_total ?? rep.data.total} bold />
-              </tbody>
-            </table>
-          </div>
-          <h3 className="sub-title">حسب العميل</h3>
-          {(rep.data.customers ?? []).length === 0 ? (
-            <EmptyState title="لا توجد مستحقات." />
-          ) : (
-            <div className="table-wrap">
-              <table className="table sticky-first table--aging">
-                <thead>
-                  <tr>
-                    <th>العميل</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rep.data.customers.map((c, i) => (
-                    <tr key={`${c.customer_name}-${i}`}>
-                      <td className="name">{c.customer_name}
-                        <span className="cell-sub">متأخر: {fmtMoney(c.overdue ?? 0)}</span>
-                      </td>
-                      <td className="num">{fmtMoney(c.current)}</td>
-                      <td className="num">{fmtMoney(c["1_30"])}</td>
-                      <td className="num">{fmtMoney(c["31_60"])}</td>
-                      <td className="num">{fmtMoney(c["61_90"])}</td>
-                      <td className="num">{fmtMoney(c.over_90)}</td>
-                      <td className="num">{fmtMoney(c.advances ?? 0)}</td>
-                      <td className="num">{fmtMoney(c.total)}</td>
-                      <td className="num col-pin-end"><strong>{fmtMoney(c.net_total ?? c.total)}</strong></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {rep.data.overdue != null && (
-            <p className="muted">
-              المتأخر عن تاريخ الاستحقاق: <strong>{fmtMoney(rep.data.overdue)}</strong>
-            </p>
-          )}
-          {rep.data.branchless_opening_excluded && (
-            <p className="muted" role="note">{rep.data.branchless_opening_excluded.note_ar}</p>
-          )}
-        </>
-      )}
-    </ReportShell>
-    {showPrint && rep.data && (
-      <PrintPreview
-        docType="ar_aging"
-        title={`أعمار الذمم المدينة — في ${applied}`}
-        companyName={companyName}
-        totals={[
-          { label: "غير مستحقة بعد", value: fmtMoney(rep.data.buckets.current) },
-          { label: "من 1 إلى 30 يومًا", value: fmtMoney(rep.data.buckets["1_30"]) },
-          { label: "من 31 إلى 60 يومًا", value: fmtMoney(rep.data.buckets["31_60"]) },
-          { label: "من 61 إلى 90 يومًا", value: fmtMoney(rep.data.buckets["61_90"]) },
-          { label: "أكثر من 90 يومًا", value: fmtMoney(rep.data.buckets.over_90) },
-          { label: "الإجمالي", value: fmtMoney(rep.data.total), strong: true },
-        ]}
-        onClose={() => setShowPrint(false)}
-      >
-        <table>
-          <thead>
-            <tr>
-              <th>العميل</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th>الإجمالي</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rep.data.customers.map((c, i) => (
-              <tr key={`${c.customer_name}-${i}`}>
-                <td>{c.customer_name}</td>
-                <td className="num">{fmtMoney(c.current)}</td>
-                      <td className="num">{fmtMoney(c["1_30"])}</td>
-                <td className="num">{fmtMoney(c["31_60"])}</td>
-                <td className="num">{fmtMoney(c["61_90"])}</td>
-                <td className="num">{fmtMoney(c.over_90)}</td>
-                <td className="num">{fmtMoney(c.overdue ?? 0)}</td>
-                <td className="num"><strong>{fmtMoney(c.total)}</strong></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </PrintPreview>
-    )}
-    </>
-  );
-}
-
-
 type MedicalAgingRow = {
   partner_id: number | string;
   partner_name: string;
@@ -887,6 +837,8 @@ type MedicalAgingRow = {
   total: string;
   overdue: string;
   advances?: string;
+  // مقدمات 2140 القائمة لكل عميل (عمود مستقل في تقرير الأعمار).
+  advance_2140?: string;
   net_total?: string;
 };
 
@@ -935,6 +887,7 @@ function MedicalAgingTable({ rows, label }: { rows: MedicalAgingRow[]; label: st
     </div>
   );
 }
+
 
 export function MedicalReceivablesAgingPage() {
   const { user } = useAuth();
@@ -1006,147 +959,10 @@ export function MedicalReceivablesAgingPage() {
   );
 }
 
-export function ApAgingPage() {
-  const { user } = useAuth();
-  const companyId = companyIdOf(user);
-  const [asOf, setAsOf] = useState(today());
-  const [applied, setApplied] = useState(today());
-  const [showPrint, setShowPrint] = useState(false);
-  const rep = useReport<ApAging>(
-    `/reports/ap-aging/?company=${companyId}&as_of=${applied}`,
-    [companyId, applied],
-  );
-  const companyName = typeof user?.company === "object" ? user.company?.name : "";
-  return (
-    <>
-    <ReportShell
-      title="أعمار الذمم الدائنة"
-      onPrint={() => setShowPrint(true)}
-      printDisabled={!rep.data}
-      exportUrl={`/reports/ap-aging/?company=${companyId}&as_of=${applied}`}
-      subtitle="مستحقات الموردين حسب عمر الفاتورة — مرآة أعمار الذمم المدينة"
-      filters={
-        <div className="form-grid-inline">
-          <label className="field">
-            <span>في تاريخ</span>
-            <DateInput value={asOf} onChange={setAsOf} />
-          </label>
-          <div className="form-actions">
-            <Button variant="primary" type="button" onClick={() => setApplied(asOf)}>
-              عرض
-            </Button>
-          </div>
-        </div>
-      }
-    >
-      {rep.loading ? (
-        <Loading />
-      ) : rep.error ? (
-        <ErrorBox message={rep.error} />
-      ) : !rep.data ? (
-        <EmptyState title="لا توجد بيانات." />
-      ) : (
-        <>
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>الشريحة</th><th className="col-pin-end">المبلغ</th>
-                </tr>
-              </thead>
-              <tbody>
-                <MoneyRow label="غير مستحقة بعد" value={rep.data.buckets.current} />
-                <MoneyRow label="من 1 إلى 30 يومًا" value={rep.data.buckets["1_30"]} />
-                <MoneyRow label="من 31 إلى 60 يومًا" value={rep.data.buckets["31_60"]} />
-                <MoneyRow label="من 61 إلى 90 يومًا" value={rep.data.buckets["61_90"]} />
-                <MoneyRow label="أكثر من 90 يومًا" value={rep.data.buckets.over_90} />
-                <MoneyRow label="المتأخر عن الاستحقاق" value={rep.data.overdue} />
-                <MoneyRow label="الإجمالي" value={rep.data.total} bold />
-                <MoneyRow label="مقدمات/فائض سداد للموردين (مستندية)" value={rep.data.advances ?? 0} />
-                <MoneyRow label="رصيد مقدمات الموردين في الدفتر (1190)" value={rep.data.ledger_advance_balance_1190 ?? 0} />
-                <MoneyRow label="الصافي" value={rep.data.net_total ?? rep.data.total} bold />
-              </tbody>
-            </table>
-          </div>
-          <h3 className="sub-title">حسب المورد</h3>
-          {(rep.data.suppliers ?? []).length === 0 ? (
-            <EmptyState title="لا توجد مستحقات." />
-          ) : (
-            <div className="table-wrap">
-              <table className="table sticky-first table--aging">
-                <thead>
-                  <tr>
-                    <th>المورد</th><th className="nowrap">غير مستحقة</th><th className="nowrap table__range">1–30</th><th className="nowrap table__range">31–60</th><th className="nowrap table__range">61–90</th><th className="nowrap table__range">+90</th><th className="nowrap">مقدم/فائض</th><th className="nowrap">الإجمالي</th><th className="col-pin-end">الصافي</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rep.data.suppliers.map((s, i) => (
-                    <tr key={`${s.supplier_name}-${i}`}>
-                      <td className="name">{s.supplier_name}
-                        <span className="cell-sub">متأخر: {fmtMoney(s.overdue ?? 0)}</span>
-                      </td>
-                      <td className="num">{fmtMoney(s.current)}</td>
-                      <td className="num">{fmtMoney(s["1_30"])}</td>
-                      <td className="num">{fmtMoney(s["31_60"])}</td>
-                      <td className="num">{fmtMoney(s["61_90"])}</td>
-                      <td className="num">{fmtMoney(s.over_90)}</td>
-                      <td className="num">{fmtMoney(s.advances ?? 0)}</td>
-                      <td className="num">{fmtMoney(s.total)}</td>
-                      <td className="num col-pin-end"><strong>{fmtMoney(s.net_total ?? s.total)}</strong></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {rep.data.branchless_opening_excluded && (
-            <p className="muted" role="note">{rep.data.branchless_opening_excluded.note_ar}</p>
-          )}
-        </>
-      )}
-    </ReportShell>
-    {showPrint && rep.data && (
-      <PrintPreview
-        docType="ap_aging"
-        title={`أعمار الذمم الدائنة — في ${applied}`}
-        companyName={companyName}
-        totals={[
-          { label: "غير مستحقة بعد", value: fmtMoney(rep.data.buckets.current) },
-          { label: "من 1 إلى 30 يومًا", value: fmtMoney(rep.data.buckets["1_30"]) },
-          { label: "من 31 إلى 60 يومًا", value: fmtMoney(rep.data.buckets["31_60"]) },
-          { label: "من 61 إلى 90 يومًا", value: fmtMoney(rep.data.buckets["61_90"]) },
-          { label: "أكثر من 90 يومًا", value: fmtMoney(rep.data.buckets.over_90) },
-          { label: "المتأخر عن الاستحقاق", value: fmtMoney(rep.data.overdue) },
-          { label: "الإجمالي", value: fmtMoney(rep.data.total), strong: true },
-        ]}
-        onClose={() => setShowPrint(false)}
-      >
-        <table>
-          <thead>
-            <tr>
-              <th>المورد</th><th>غير مستحقة</th><th>من 1 إلى 30</th><th>من 31 إلى 60</th><th>من 61 إلى 90</th><th>أكثر من 90</th><th>متأخر</th><th>الإجمالي</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rep.data.suppliers.map((s, i) => (
-              <tr key={`${s.supplier_name}-${i}`}>
-                <td>{s.supplier_name}</td>
-                <td className="num">{fmtMoney(s.current)}</td>
-                      <td className="num">{fmtMoney(s["1_30"])}</td>
-                <td className="num">{fmtMoney(s["31_60"])}</td>
-                <td className="num">{fmtMoney(s["61_90"])}</td>
-                <td className="num">{fmtMoney(s.over_90)}</td>
-                <td className="num">{fmtMoney(s.overdue ?? 0)}</td>
-                <td className="num"><strong>{fmtMoney(s.total)}</strong></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </PrintPreview>
-    )}
-    </>
-  );
-}
+// «أعمار الذمم المدينة» و«أعمار الذمم الدائنة» اتشالوا كشاشتين (٢٧/١٢):
+// نفس الأرقام بقت في «أعمار موحدة» (/reports/unified-aging) — بينادي
+// ar_aging/ap_aging نفسيهما ويعرض الجانبين + سطر تسوية 1100/2000.
+// فلتر «إظهار الأرصدة الصفرية» انتقل معه (include_zero على جانب الموردين).
 
 export function SalesByProductPage() {
   const { user } = useAuth();
@@ -1335,6 +1151,8 @@ export function StockReportPage() {
   const [appliedBranch, setAppliedBranch] = useState("");
   const [asOf, setAsOf] = useState(today());
   const [appliedAsOf, setAppliedAsOf] = useState(today());
+  // فلتر «الراكد فقط»: كان في شاشة المخزون التشغيلية قبل دمجها هنا (٢٧/١٢).
+  const [slowOnly, setSlowOnly] = useState(false);
   const branches = useLoad<{ id: number; name: string }[]>(
     () => apiGet<{ id: number; name: string }[]>(`/core/branches/?company=${companyId}`),
     [companyId],
@@ -1365,13 +1183,13 @@ export function StockReportPage() {
   );
   // عمود كل خلاياه «—» لا يحمل معلومة (مخزن غير مسند، حد إعادة طلب غير
   // مضبوط، منتج غير منخفض): نخفيه بدل صفوف شرطات بلا معنى.
-  const stockRows = rep.data?.rows ?? [];
+  const allStockRows = rep.data?.rows ?? [];
+  const stockRows = slowOnly ? allStockRows.filter((row) => row.slow_moving) : allStockRows;
+  // الكود شرطي (مش كل صنف له SKU)، أما الفرع والمخزن وحد إعادة الطلب
+  // والحالة فثابتة دائمًا: الشاشة القديمة كانت تعرضهم فاضيين، وإخفاؤهم
+  // كان يخلّي التقرير يبدو ناقصًا. الخلية الفاضية تقول «—».
   const stockCols = {
     sku: stockRows.some((r) => Boolean(r.sku)),
-    branch: stockRows.some((r) => Boolean(r.branch_name)),
-    warehouse: stockRows.some((r) => Boolean(r.warehouse_name)),
-    reorder: stockRows.some((r) => r.reorder_level != null),
-    low: stockRows.some((r) => Boolean(r.low_stock)),
   };
   return (
     <ReportShell
@@ -1394,6 +1212,15 @@ export function StockReportPage() {
             <span>في تاريخ</span>
             <DateInput value={asOf} onChange={setAsOf} />
           </label>
+          <label className="field field-check">
+            <input
+              type="checkbox"
+              checked={slowOnly}
+              onChange={(event) => setSlowOnly(event.target.checked)}
+              aria-label="الراكد فقط"
+            />
+            <span>الراكد فقط</span>
+          </label>
           <div className="form-actions">
             <Button
               variant="primary"
@@ -1413,8 +1240,8 @@ export function StockReportPage() {
         <Loading />
       ) : rep.error ? (
         <ErrorBox message={rep.error} />
-      ) : (rep.data?.rows ?? []).length === 0 ? (
-        <EmptyState title="لا توجد أرصدة مخزون." />
+      ) : stockRows.length === 0 ? (
+        <EmptyState title={slowOnly ? "لا يوجد مخزون راكد في هذه الفترة." : "لا توجد أرصدة مخزون."} />
       ) : (
         <>
           <div className="total-bar">
@@ -1426,29 +1253,31 @@ export function StockReportPage() {
                 <tr>
                   <th>المنتج</th>
                   {stockCols.sku && <th>الكود</th>}
-                  {stockCols.branch && <th>الفرع</th>}
-                  {stockCols.warehouse && <th>المخزن</th>}
+                  <th>الفرع</th>
+                  <th>المخزن</th>
                   <th>كمية المخزن</th><th>إجمالي الفرع</th><th>التكلفة</th><th>القيمة</th>
-                  {stockCols.reorder && <th>حد إعادة الطلب</th>}
-                  {stockCols.low && <th>الحالة</th>}
+                  <th>حد إعادة الطلب</th>
+                  <th>الحالة</th>
                   <th>آخر حركة</th><th>الركود</th>
                 </tr>
               </thead>
               <tbody>
-                {(rep.data?.rows ?? []).map((r, i) => (
+                {stockRows.map((r, i) => (
                   <tr key={`${r.product_id ?? r.product_name}-${r.branch_id ?? ""}-${r.warehouse_id ?? "none"}-${i}`}>
                     <td>{r.product_name}</td>
                     {stockCols.sku && <td>{r.sku ?? "—"}</td>}
-                    {stockCols.branch && <td>{r.branch_name ?? "—"}</td>}
-                    {stockCols.warehouse && (
-                      <td>{r.warehouse_name ? `${r.warehouse_name}${r.warehouse_code ? ` (${r.warehouse_code})` : ""}` : "—"}</td>
-                    )}
+                    <td>{r.branch_name ?? "—"}</td>
+                    <td>
+                      {r.warehouse_name
+                        ? `${r.warehouse_name}${r.warehouse_code ? ` (${r.warehouse_code})` : ""}`
+                        : "—"}
+                    </td>
                     <td>{r.quantity}</td>
                     <td>{r.branch_quantity ?? r.quantity}</td>
                     <td className="num">{r.unit_cost == null ? "—" : fmtMoney(r.unit_cost)}</td>
                     <td className="num">{r.value == null ? "—" : fmtMoney(r.value)}</td>
-                    {stockCols.reorder && <td>{r.reorder_level ?? "—"}</td>}
-                    {stockCols.low && <td>{r.low_stock ? <span className="badge badge-off">منخفض</span> : "—"}</td>}
+                    <td>{r.reorder_level ?? "—"}</td>
+                    <td>{r.low_stock ? <span className="badge badge-off">منخفض</span> : "—"}</td>
                     <td>{r.last_movement_date ?? "—"}</td>
                     <td>{r.slow_moving ? <span className="badge badge-off">راكد {r.days_since_last_movement} يومًا</span> : "—"}</td>
                   </tr>

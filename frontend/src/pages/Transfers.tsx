@@ -62,6 +62,9 @@ const TRANSFER_STATUS_AR: Record<string, string> = {
 
 const RECEIVABLE = ["IN_TRANSIT", "PARTIALLY_RECEIVED", "RECEIVED_WITH_DISCREPANCY"];
 
+/** حالات يقبلها العكس: المرحّل بخطوة واحدة والمستلم. المشحون لم يُستلم بعد، والمسودة تُحذف. */
+const REVERSIBLE = ["POSTED", "RECEIVED", "PARTIALLY_RECEIVED", "RECEIVED_WITH_DISCREPANCY"];
+
 /** استلام تحويل: كل تأكيد استلام يُسجَّل مستندًا مستقلًا (GET transfers/{id}/receipts/). */
 interface TransferReceiptLine {
   id: number;
@@ -85,6 +88,7 @@ export default function TransfersPage() {
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("retail:create");
   const canPost = hasPerm("retail:post");
+  const canReverse = hasPerm("retail:reverse");
   const companyId = companyIdOf(user);
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/retail/transfers/new"));
@@ -387,6 +391,14 @@ export default function TransfersPage() {
                                 <Button variant="outline-secondary" size="sm" type="button" onClick={() => startReceive(t)}
                                 >
                                   تأكيد الاستلام
+                                </Button>
+                              )}
+                              {/* العكس متاح للمرحّل والمستلم فقط: المشحون بضاعته في الطريق
+                                  (يُستلم أولًا)، والمسودة تُحذف لا تُعكس. */}
+                              {canReverse && REVERSIBLE.includes(t.status ?? "") && (
+                                <Button variant="outline-danger" size="sm" type="button" disabled={actions.busy(t.id)} onClick={() => void actions.act(t.id, "reverse", docNumber(t))}
+                                >
+                                  عكس
                                 </Button>
                               )}
                             </>

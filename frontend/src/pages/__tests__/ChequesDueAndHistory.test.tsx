@@ -110,7 +110,8 @@ describe("شاشة الشيكات", () => {
     );
     expect(await screen.findByText(/تصفية 06\/02\/2026/)).toBeTruthy();
     expect(screen.getByText(/ارتداد 12\/02\/2026/)).toBeTruthy();
-    expect(screen.getByText(/قيد عكسي JV-77/)).toBeTruthy();
+    // القيد العكسي انتقل من نص تحت الحالة إلى عمود «القيد» كرابط يُفتح.
+    expect(screen.getByText(/عكسي JV-77/)).toBeTruthy();
     // بند ٣١: رسوم الارتداد من حركات الخزينة، لا عمود في الشيك.
     expect(screen.getByText(/رسوم ارتداد 150\.00/)).toBeTruthy();
   });

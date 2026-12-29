@@ -187,7 +187,11 @@ jobs:
     needs: shard_matrix
     name: Backend tests ${{ matrix.shard }}/${{ matrix.of }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # الشظية الأثقل وصلت 29:35 من سقف 30 دقيقة فأُلغيت مرتين متتاليتين على
+    # نفس الهيد — الإلغاء مش فشل تست لكنه بوابة حمرا. السقف هنا للسلامة من
+    # تعليق حقيقي، لا لقياس أداء الشظايا: رفعه إلى 45 يعطي هامشًا لشظية
+    # بطيئة بدل أن تُلغي نفسها. (ci-branch.yml على 60 أصلًا.)
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.shard_matrix.outputs.matrix) }}

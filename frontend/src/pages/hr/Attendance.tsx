@@ -189,7 +189,10 @@ export default function AttendancePage() {
     setFridayWorked(Boolean(r.friday_worked));
     setLateMinutes(String(r.late_minutes ?? 0));
     setNotes(r.notes ?? "");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    // من ٢٨/١٢ المستند ما بيمررش (body { overflow:hidden }) والشاشة
+    // الداخلية `.main` هي الممرِّرة، فـwindow.scrollTo ما بقاش له أثر
+    // والنموذج كان يفتح تحت مكانه. نمرّر الحاوية نفسها.
+    document.querySelector<HTMLElement>(".main")?.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   return (

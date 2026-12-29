@@ -18,6 +18,7 @@ import { useAuth } from "../../auth";
 import { fmtDateDMY } from "../../dates";
 import { docNumber } from "../../labels";
 import { DocumentChatter } from "../../components/DocumentChatter";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../../components/ui";
@@ -604,6 +605,7 @@ export function OwnerSettlementsPage() {
   const { hasPerm } = usePermissions();
   const canPost = hasPerm("logistics:post");
   const canReverse = hasPerm("logistics:reverse");
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [reverseFor, setReverseFor] = useState<{ kind: "custody" | "advance"; row: Row } | null>(null);
   const [reversing, setReversing] = useState(false); const [reverseError, setReverseError] = useState<string | null>(null);
   const waybills=useLoad<Row[]>(()=>owner?apiGet(`/logistics/waybills/?company=${common.companyId ?? 0}&owner=${owner}&unsettled=1`):Promise.resolve([]),[common.companyId,owner]);
@@ -688,7 +690,7 @@ export function OwnerSettlementsPage() {
       </>}
     </Card>
     <Card title="أرصدة التأمين والادخار — على مستوى الشركة"><div className="table-wrap"><table className="table"><thead><tr><th>صاحب العربية</th><th>تأمين/ادخار محتجَز</th><th>مطالبات باقية</th><th>عهد باقية</th><th>دفعات باقية</th></tr></thead><tbody>{(reports.data?.owner_balances??[]).map((o:Row)=><tr key={o.id ?? o.owner_id}><td>{o.name}</td><td className="num">{money(o.insurance_balance)}</td><td className="num">{money(o.claims_remaining ?? o.open_claims)}</td><td className="num">{money(o.custody_remaining)}</td><td className="num">{money(o.advances_remaining)}</td></tr>)}</tbody></table></div></Card>
-    <Card title="التسويات"><div className="table-wrap"><table className="table table-dense"><thead><tr><th>التسوية</th><th>صاحب العربية</th><th>المستحق</th><th>عمولة</th><th>تأمين</th><th>ادخار</th><th>عهد</th><th>مطالبات</th><th>دفعات</th><th>خصم منبع</th><th>صافي الصرف</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{(settlements.data??[]).map((s)=><tr key={s.id}><td>{s.number}</td><td>{s.owner_name}</td><td className="num">{money(s.gross_entitlement)}</td><td className="num">{money(s.commission_total)}</td><td className="num">{money(s.insurance_total)}</td><td className="num">{money(s.savings_total)}</td><td className="num">{money(s.custody_total)}</td><td className="num">{money(s.claims_total)}</td><td className="num">{money(s.advances_total)}</td><td className="num">{money(s.wht_amount)}</td><td><strong>{money(s.net_paid)}</strong></td><td><StatusBadge tone={tone(s.status)}>{s.status_display}</StatusBadge></td><td><PrintDocumentButton docType="owner_settlement" id={s.id} label="تصفية" /> {s.status==="POSTED"&&canReverse&&<Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm(`عكس التسوية ${s.number}؟ سيُعكس قيد الخزينة ويعود أثر العهد والمطالبات والدفعات. لا يمكن التراجع.`))return;void run(()=>apiPost(`/logistics/owner-settlements/${s.id}/reverse/`,{}),"تم عكس التسوية");}}>عكس</Button>}</td></tr>)}</tbody></table></div></Card>
+    <Card title="التسويات"><div className="table-wrap"><table className="table table-dense"><thead><tr><th>التسوية</th><th>صاحب العربية</th><th>المستحق</th><th>عمولة</th><th>تأمين</th><th>ادخار</th><th>عهد</th><th>مطالبات</th><th>دفعات</th><th>خصم منبع</th><th>صافي الصرف</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{(settlements.data??[]).map((s)=><tr key={s.id}><td>{s.number}</td><td>{s.owner_name}</td><td className="num">{money(s.gross_entitlement)}</td><td className="num">{money(s.commission_total)}</td><td className="num">{money(s.insurance_total)}</td><td className="num">{money(s.savings_total)}</td><td className="num">{money(s.custody_total)}</td><td className="num">{money(s.claims_total)}</td><td className="num">{money(s.advances_total)}</td><td className="num">{money(s.wht_amount)}</td><td><strong>{money(s.net_paid)}</strong></td><td><StatusBadge tone={tone(s.status)}>{s.status_display}</StatusBadge>{s.journal_entry&&<div><JournalInlineLink number={s.journal_number} onClick={()=>setJournalFor(Number(s.journal_entry))}/></div>}</td><td><PrintDocumentButton docType="owner_settlement" id={s.id} label="تصفية" /> {s.status==="POSTED"&&canReverse&&<Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm(`عكس التسوية ${s.number}؟ سيُعكس قيد الخزينة ويعود أثر العهد والمطالبات والدفعات. لا يمكن التراجع.`))return;void run(()=>apiPost(`/logistics/owner-settlements/${s.id}/reverse/`,{}),"تم عكس التسوية");}}>عكس</Button>}</td></tr>)}</tbody></table></div></Card>
     {reverseFor&&<ReverseDialog
       id="reverse-custody-title"
       title={reverseFor.kind==="custody"?"عكس عهدة سائق":"عكس دفعة مقدمة"}
@@ -710,6 +712,7 @@ export function OwnerSettlementsPage() {
       onConfirm={()=>void reverseDoc()}
       onCancel={()=>{if(!reversing){setReverseFor(null);setReverseError(null);}}}
     />}
+    {journalFor&&<JournalEntryCard entryId={journalFor} title="قيد خصومات تسوية صاحب العربية" onClose={()=>setJournalFor(null)}/>}
   </div>;
 }
 
@@ -725,6 +728,7 @@ export function ClaimsPage() {
   const [settle,setSettle]=useState<Row>({method:"TREASURY",amount:"",treasury_account:"",sales_invoice:"",write_off:false,settlement_date:today()});
   const [settling,setSettling]=useState(false); const [settleError,setSettleError]=useState<string|null>(null);
   const query=`company=${common.companyId ?? 0}${debounced?`&search=${encodeURIComponent(debounced)}`:""}${status?`&status=${status}`:""}`;
+  const [journalFor,setJournalFor]=useState<number|null>(null);
   const list=useLoad<Row[]>(()=>apiGet(`/logistics/claims/?${query}`),[query]);
   const waybills=useLoad<Row[]>(()=>apiGet(`/logistics/waybills/?company=${common.companyId ?? 0}`),[common.companyId]);
   // فواتير النقل المرحّلة لنفس الشركة المشحون لها — خصم المطالبة عليها بدل الصرف النقدي.
@@ -791,13 +795,15 @@ export function ClaimsPage() {
       <label>لصالح<select value={form.destination} onChange={(e)=>setForm({...form,destination:e.target.value})}><option value="SHIPPER">الشركة المشحون لها</option><option value="USER">نحن (استرداد)</option></select></label>
       <DateField label="التاريخ" value={form.claim_date} onChange={(v)=>setForm({...form,claim_date:v})}/><Button plain type="submit" className="btn btn-primary">إنشاء مطالبة</Button></form></Card>}
     <Card title="المطالبات"><ListFilters search={search} onSearchChange={setSearch} status={status} onStatusChange={setStatus} statusOptions={[{value:"DRAFT",label:"مسودة"},{value:"APPROVED",label:"معتمدة"},{value:"PARTIAL",label:"مخصومة جزئيًا"},{value:"SETTLED",label:"مخصومة"},{value:"REJECTED",label:"مرفوضة"},{value:"REVERSED",label:"معكوسة"}]} count={list.data?.length??null}/>
-    <div className="table-wrap"><table className="table"><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td className="num">{money(c.amount)}</td><td className="num">{money(c.amount_applied)}</td><td className="num">{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge>{c.destination==="SHIPPER"&&<div className="muted small">المتاح للسداد للمشحون له: {money(shipperRemaining(c))}</div>}</td><td>
+    <div className="table-wrap"><table className="table"><thead><tr><th>البوليصة</th><th>الشركة</th><th>صاحب العربية</th><th>النوع</th><th>المبلغ</th><th>المخصوم</th><th>الباقي</th><th>الحالة</th><th>إجراءات</th></tr></thead><tbody>{(list.data??[]).map((c)=><tr key={c.id}><td>{c.waybill_number}</td><td><strong>{c.shipper_name}</strong></td><td>{c.owner_name}</td><td>{c.kind_display}</td><td className="num">{money(c.amount)}</td><td className="num">{money(c.amount_applied)}</td><td className="num">{money(c.remaining)}</td><td><StatusBadge tone={tone(c.status)}>{c.status_display}</StatusBadge>{c.journal_entry&&<div><JournalInlineLink number={c.journal_number} onClick={()=>setJournalFor(Number(c.journal_entry))}/></div>}{c.destination==="SHIPPER"&&<div className="muted small">المتاح للسداد للمشحون له: {money(shipperRemaining(c))}</div>}</td><td>
       <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={()=>setSelected(c)}>مرفقات</Button>{" "}
       {canApprove&&c.status==="DRAFT"&&<><Button plain type="button" className="btn btn-sm btn-success" onClick={()=>{if(!window.confirm("اعتماد المطالبة؟ سيُرحَّل قيد استحقاق على 2320 ويصبح خصمًا متاحًا في التسويات."))return;void run(()=>apiPost(`/logistics/claims/${c.id}/approve/`,{}),"تم اعتماد المطالبة");}}>اعتماد</Button>{" "}<Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm(`رفض مطالبة بمبلغ ${money(c.amount)} على البوليصة ${c.waybill_number}؟ الرفض نهائي.`))return;void run(()=>apiPost(`/logistics/claims/${c.id}/reject/`,{}),"تم رفض المطالبة");}}>رفض</Button></>}{" "}
       {canReverse&&CLAIM_REVERSIBLE.includes(c.status)&&<ReverseButton disabledReason={c.deduction_source==="SETTLEMENT"&&Number(c.amount_applied)>0?"سبقت خصمها في تسوية — اعكس التسوية أولًا":undefined} onClick={()=>{setReverseError(null);setReverseFor(c);}}/>}
       {canApprove&&c.destination==="SHIPPER"&&Number(shipperRemaining(c))>0&&!["DRAFT","REJECTED","REVERSED"].includes(c.status)&&<>{" "}<Button plain type="button" className="btn btn-sm btn-outline-success nowrap" onClick={()=>openSettle(c)}>سداد للمشحون له</Button></>}
       {canReverse&&shipperSettlements(c).map((settlement: Row)=><div key={settlement.id} className="muted small">
         {fmtDateDMY(settlement.settlement_date)} · {money(settlement.amount)}{" "}
+        {settlement.journal_entry&&<JournalInlineLink number={settlement.journal_number} onClick={()=>setJournalFor(Number(settlement.journal_entry))}/>}{" "}
+        {settlement.write_off_journal_entry&&<>· شطب <JournalInlineLink number={settlement.write_off_journal_number} onClick={()=>setJournalFor(Number(settlement.write_off_journal_entry))}/></>}{" "}
         <Button plain type="button" className="btn btn-sm btn-outline-danger nowrap" onClick={()=>{
           if(!window.confirm(`عكس السداد بمبلغ ${money(settlement.amount)} للشركة المشحون لها؟ سيُرد القيد وحركة الخزينة.`))return;
           void reverseSettlement(c, settlement);
@@ -827,6 +833,7 @@ export function ClaimsPage() {
       <ErrorBox message={settleError}/>
     </Card>}
     {selected&&<AttachmentsCard model="logistics.ownerclaim" objectId={selected.id} title={`أدلة مطالبة ${selected.waybill_number}`}/>}
+    {journalFor&&<JournalEntryCard entryId={journalFor} title="قيد المطالبة" onClose={()=>setJournalFor(null)}/>}
     {reverseFor&&<ReverseDialog
       id="reverse-claim-title"
       title="عكس المطالبة"
@@ -989,8 +996,9 @@ export function LogisticsReportsPage() {
         </>}
       </Card>
       {table("تحصيل الشركات",report.data?.shipper_receivables,[["name","الشركة"],["invoiced","مفوتر"],["collected","محصّل"],["outstanding","متبقٍ"]])}
-      <p className="muted">الأرصدة التالية على مستوى الشركة كلها، غير مقصورة على الفرع المختار.</p>
-      {table("أرصدة أصحاب العربيات",report.data?.owner_balances,[["name","صاحب العربية"],["insurance_balance","تأمين/ادخار"],["claims_remaining","مطالبات"],["custody_remaining","عهد"],["advances_remaining","دفعات مقدمة"]])}
+      {/* «أرصدة أصحاب العربيات» اتشالت من هنا (٢٧/١٢): المالك الوحيد
+          لأرباح وأرصدة أصحاب العربيات هو «ربحية أصحاب العربيات»
+          /reports/owner-profitability بفلتر صاحب عربية. */}
       {table("عهد السائقين",report.data?.driver_custody_balances,[["name","السائق"],["owner_name","صاحب العربية"],["balance","رصيد العهدة"]])}
     </>}
       {showPrint && (

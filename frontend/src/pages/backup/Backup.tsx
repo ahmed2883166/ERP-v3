@@ -701,7 +701,7 @@ export default function BackupPage() {
                 </div>
               )
             ) : null}
-            {schedulerHealth ? (
+            {schedulerHealth && !schedulerHealth.restore_trial_due ? (
               <p className="muted small">
                 {schedulerHealth.last_restore_trial_at
                   ? `آخر تجربة استعادة دورية: ${fmtDateTimeDMY(schedulerHealth.last_restore_trial_at)} — ${
@@ -709,6 +709,12 @@ export default function BackupPage() {
                     }${schedulerHealth.last_restore_trial_file ? ` (${schedulerHealth.last_restore_trial_file})` : ""}.`
                   : "لم تُجرَ تجربة استعادة دورية بعد — تُسجَّل تلقائيًا كل أسبوع بعد تفعيل مجدول النسخ على الخادم."}
               </p>
+            ) : null}
+            {schedulerHealth?.backup_dir_moved ? (
+              <Notice tone="warning">{schedulerHealth.backup_dir_message}</Notice>
+            ) : null}
+            {schedulerHealth?.restore_trial_due ? (
+              <Notice tone="warning">{schedulerHealth.restore_trial_message}</Notice>
             ) : null}
             <ErrorBox message={schedError} />
             {isSystemAdmin ? (

@@ -14,6 +14,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from accounting.models import JournalEntry
 from accounting.services import effective_journal_lines, get_account
 from cheques.models import Cheque
 from cheques.services import (
@@ -32,7 +33,7 @@ from retail.costing import receive_stock
 from retail.models import Product, SalesInvoice, SalesInvoiceLine
 from retail.services import customer_outstanding, post_sales_invoice
 from retail.tests import make_company
-from treasury.models import TreasuryAccount
+from treasury.models import TreasuryAccount, TreasuryTransaction
 
 
 class UnderCollectionCycleTests(TestCase):
@@ -109,28 +110,44 @@ class UnderCollectionCycleTests(TestCase):
             created_by=self.user,
         )
 
-    def _assert_books(self, bank, receivable, outstanding):
+    def _assert_books(self, bank, receivable, outstanding, under_collection=Decimal("0.00")):
         # بند ٣٢: استلام الشيك الوارد المؤجل يقفل ذمة العميل على «أوراق
         # قبض» (1120) — فـ1100 يبقى صفرًا حتى التحصيل، والأعمار تتبعه.
         # المستحق الفاتوري (`customer_outstanding`) لا يتحرك لأن التسوية
         # تعيش على خطة الشيك.
         self.assertEqual(self._gl("1010"), bank)
         self.assertEqual(self._gl("1100"), receivable)
+        # العُرف المحاسبي: الشيك المودع يقف في «شيكات برسم التحصيل» حتى يُحصَّل.
+        self.assertEqual(self._gl("1130"), under_collection)
         self.assertEqual(self._ar_report(), self._gl("1100"))
         self.assertEqual(customer_outstanding(self.company, self.customer), outstanding)
 
     # -- الانتقالات -----------------------------------------------------------
-    def test_deposit_moves_status_without_any_ledger_effect(self):
+    def test_deposit_parks_the_cheque_in_under_collection_without_touching_the_bank(self):
+        """الإيداع قيد واحد: مدين 1130 / دائن أوراق القبض — بلا أي سطر بنكي.
+
+        الشيك المؤجل المستلَم سُدّدت ذمته عند الاستلام على أوراق القبض، فالإيداع
+        ينقله من أوراق القبض إلى «شيكات برسم التحصيل»؛ والبنك لا يتغيّر.
+        """
         cheque = self._cheque()
+        transactions_before = TreasuryTransaction.objects.filter(company=self.company).count()
         deposit_cheque(cheque, user=self.user, deposit_date=self.today)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.UNDER_COLLECTION)
         self.assertEqual(cheque.deposit_date, self.today)
+        # حقل journal_entry مخصّص لقيد التحصيل/الصرف — قيد الإيداع في حقله.
         self.assertIsNone(cheque.journal_entry)
+        self.assertIsNotNone(cheque.under_collection_entry)
+        entry = cheque.under_collection_entry
+        self.assertEqual(entry.status, JournalEntry.Status.POSTED)
+        lines = {line.account.code: (line.debit, line.credit) for line in entry.lines.all()}
+        self.assertEqual(lines["1130"], (Decimal("300.00"), Decimal("0.00")))
+        self.assertEqual(lines["1120"], (Decimal("0.00"), Decimal("300.00")))
+        self.assertNotIn("1010", lines)
+        # ولا حركة خزينة: الإيداع ليس قبضًا ولا صرفًا.
+        self.assertEqual(TreasuryTransaction.objects.filter(company=self.company).count(), transactions_before)
         self.assertIsNone(cheque.cleared_at)
-        # لا نقد ولا ذمة تحرّكت.
-        # بند ٣٢: الاستلام يقفل ذمة العميل على أوراق القبض ⇒ المستحق صفر.
-        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("300.00"))
 
     def test_deposited_cheque_is_neither_pending_nor_collected(self):
         # شيك استحق أمس (إصدار قبل أسبوع) ومودع اليوم.
@@ -156,8 +173,9 @@ class UnderCollectionCycleTests(TestCase):
     def test_collect_after_deposit_posts_the_usual_entry(self):
         cheque = self._cheque()
         deposit_cheque(cheque, user=self.user, deposit_date=self.today)
-        # بند ٣٢: الاستلام يقفل ذمة العميل على أوراق القبض ⇒ المستحق صفر.
-        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
+        # بند ٣٢ + العُرف: الاستلام يقفل الذمة على أوراق القبض، والإيداع
+        # ينقلها إلى «شيكات برسم التحصيل» ⇒ المستحق صفر و1130 = 300.
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("300.00"))
         clear_cheque(
             cheque,
             user=self.user,
@@ -166,8 +184,14 @@ class UnderCollectionCycleTests(TestCase):
         )
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.CLEARED)
-        # بعد التحصيل: البنك مدين، 1100 صفر، والمستحق صفر (الشيك سدّد الفاتورة).
-        self._assert_books(Decimal("300.00"), Decimal("0.00"), Decimal("0.00"))
+        # بعد التحصيل: البنك مدين، 1130 يُقفل، 1100 صفر، والمستحق صفر.
+        self._assert_books(Decimal("300.00"), Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
+        # تحصيل الشيك المودع سطر واحد (مدين البنك / دائن 1130) بلا إيصال عميل
+        # جديد — الذمة سُدّدت عند الإيداع.
+        self.assertIsNone(cheque.clearance_receipt_id)
+        lines = {line.account.code: (line.debit, line.credit) for line in cheque.journal_entry.lines.all()}
+        self.assertEqual(lines["1010"], (Decimal("300.00"), Decimal("0.00")))
+        self.assertEqual(lines["1130"], (Decimal("0.00"), Decimal("300.00")))
 
     def test_bounce_after_deposit_reverses_nothing(self):
         cheque = self._cheque()
@@ -175,9 +199,11 @@ class UnderCollectionCycleTests(TestCase):
         bounce_cheque(cheque, user=self.user)
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.BOUNCED)
-        # لم يُرحَّل شيء في الإيداع، فلا قيد عكس ولا أثر على الأرصدة.
+        # قيد الإيداع يُعكس فيرجع الشيك من «شيكات برسم التحصيل» لذمة الطرف.
         self.assertIsNone(cheque.journal_entry)
         self.assertIsNone(cheque.reversal_entry)
+        deposit_entry = JournalEntry.objects.get(pk=cheque.under_collection_entry_id)
+        self.assertEqual(deposit_entry.status, JournalEntry.Status.REVERSED)
         # بند ٣٢: الارتداد قبل التحصيل يمحو أثر الاستلام (undo_issue) فيرجع
         # 1100 مدينًا بالذمة كما كان قبل الشيك.
         self._assert_books(Decimal("0.00"), Decimal("300.00"), Decimal("300.00"))
@@ -240,8 +266,8 @@ class UnderCollectionCycleTests(TestCase):
             )
         cheque.refresh_from_db()
         self.assertEqual(cheque.status, Cheque.Status.UNDER_COLLECTION)
-        # بند ٣٢: الاستلام يقفل ذمة العميل على أوراق القبض ⇒ المستحق صفر.
-        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
+        # الشيك مودع ولم يُحصَّل: 1130 = 300 والذمة والبنك صفر.
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("300.00"))
 
     # -- الواجهة --------------------------------------------------------------
     def test_api_deposit_endpoint_returns_under_collection(self):
@@ -258,5 +284,5 @@ class UnderCollectionCycleTests(TestCase):
         self.assertEqual(response.data["status_display"], "مودع للتحصيل")
         self.assertEqual(response.data["deposit_date"], str(self.today))
         self.assertIsNone(response.data["journal_entry"])
-        # بند ٣٢: الاستلام يقفل ذمة العميل على أوراق القبض ⇒ المستحق صفر.
-        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"))
+        # قيد الإيداع في حقله الخاص: 1130 = 300 بلا أي سطر بنكي.
+        self._assert_books(Decimal("0.00"), Decimal("0.00"), Decimal("0.00"), Decimal("300.00"))

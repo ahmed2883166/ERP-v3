@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import CustodyPage from "../Custody";
 
@@ -64,6 +64,8 @@ describe("CustodyPage — حالة العهدة المعكوسة", () => {
         <CustodyPage />
       </MemoryRouter>,
     );
+    // «إخفاء المعكوس» مفعّل افتراضيًا (٢٨/١٢): نكشف الصف قبل فحص شارته.
+    fireEvent.click(await screen.findByRole("checkbox", { name: /إخفاء المعكوس/ }));
     const badge = await screen.findByText("معكوسة", { selector: "span" });
     expect(badge.className).toContain("badge-danger");
     expect(screen.queryByText("REVERSED")).toBeNull();
@@ -81,6 +83,7 @@ describe("CustodyPage — حالة العهدة المعكوسة", () => {
         <CustodyPage />
       </MemoryRouter>,
     );
+    fireEvent.click(await screen.findByRole("checkbox", { name: /إخفاء المعكوس/ }));
     await screen.findByText("معكوسة", { selector: "span" });
     // زر فلتر «معكوسة» بجانب شارة الصف
     expect(screen.getAllByText("معكوسة").length).toBeGreaterThanOrEqual(2);

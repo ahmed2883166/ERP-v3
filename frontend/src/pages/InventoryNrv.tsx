@@ -238,7 +238,23 @@ export function InventoryNrvPanel() {
                 key: "number",
                 header: "الرقم",
                 emphasis: "name",
-                render: (a) => a.number ?? a.id,
+                render: (a) => (
+                  <>
+                    {a.number ?? a.id}
+                    {a.journal_number ? (
+                      <div>
+                        <Link
+                          className="btn btn-link btn-sm p-0"
+                          style={{ fontSize: "0.75rem", textDecoration: "none" }}
+                          to={`/accounting/journals?search=${encodeURIComponent(a.journal_number)}`}
+                          title="فتح القيد فى شاشة القيود"
+                        >
+                          قيد {a.journal_number}
+                        </Link>
+                      </div>
+                    ) : null}
+                  </>
+                ),
                 secondary: (a) => fmtDateDMY(a.assessment_date),
               },
               { key: "product", header: "المنتج", text: true, render: (a) => a.product_name ?? "—" },
@@ -288,7 +304,21 @@ export function InventoryNrvPanel() {
                   <span><span className="muted">الفرع: </span>{a.branch_name ?? "—"}</span>
                   <span><span className="muted">NRV/وحدة: </span>{fmtMoney(Number(a.nrv_per_unit))}</span>
                   <span><span className="muted">القيمة قبل: </span>{fmtMoney(Number(a.book_value_before))}</span>
-                  <span><span className="muted">القيد: </span>{a.journal_number ?? "—"}</span>
+                  <span>
+                    <span className="muted">القيد: </span>
+                    {a.journal_number ? (
+                      <Link
+                        className="btn btn-link btn-sm p-0"
+                        style={{ fontSize: "0.75rem", textDecoration: "none" }}
+                        to={`/accounting/journals?search=${encodeURIComponent(a.journal_number)}`}
+                        title="فتح القيد فى شاشة القيود"
+                      >
+                        {a.journal_number}
+                      </Link>
+                    ) : (
+                      "—"
+                    )}
+                  </span>
                 </div>
               ) : null
             }

@@ -37,6 +37,12 @@ MODULE_META = {
             "icon": "subpayment",
         },
         {
+            "key": "penalty-settlements",
+            "label_ar": "تسويات غرامات التأخير",
+            "path": "/contracting/penalty-settlements",
+            "icon": "billing",
+        },
+        {
             "key": "subcertificates",
             "label_ar": "شهادات مقاولي الباطن",
             "path": "/contracting/sub-certificates",
@@ -68,6 +74,8 @@ MODULE_META = {
             "icon": "cost",
         },
         {"key": "expenses", "label_ar": "مصروفات المشاريع", "path": "/contracting/expenses", "icon": "expense"},
-        {"key": "cost-report", "label_ar": "تقارير تكلفة المشاريع", "path": "/contracting/cost-report", "icon": "cost"},
+        # «تقارير تكلفة المشاريع» اتشالت (٢٧/١٢): نفس الأرقام بقت في
+        # «ربحية المشاريع» /reports/project-profitability بفلتر «المشروع»
+        # — نفس دالة project_cost_report، ومالك واحد للتقرير.
     ],
 }

@@ -31,6 +31,7 @@ import { DocumentHistoryPanel } from "../components/DocumentHistory";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
+import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { ProcStatusBadge } from "./procurement/status";
 
 const STATUS_OPTIONS = [
@@ -41,6 +42,8 @@ const STATUS_OPTIONS = [
 
 export default function PurchaseReturnsPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
+  // كارت القيد المفتوح من عمود «رقم القيد».
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("purchasing:create");
@@ -65,6 +68,10 @@ export default function PurchaseReturnsPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
+  // «إخفاء المعكوس» افتراضيًا (طلب أحمد ٢٨/١٢): القوايم تبقى نضيفة،
+  // والمستخدم يظهر المعكوس لما يحتاجه بدل ما يلاقيه مخلوطًا بالشغّال.
+  const [hideReversed, setHideReversed] = useState(true);
+  const isReversedRow = (value?: string | null) => String(value ?? "").toUpperCase() === "REVERSED";
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
 
@@ -295,6 +302,8 @@ export default function PurchaseReturnsPage() {
               statusOptions={STATUS_OPTIONS}
               status={status}
               onStatusChange={setStatus}
+              hideReversed={hideReversed}
+              onHideReversedChange={setHideReversed}
               showDates
               dateFrom={dateFrom}
               dateTo={dateTo}
@@ -317,7 +326,7 @@ export default function PurchaseReturnsPage() {
             ) : (
               <DataTable<PurchaseReturn>
                 tableClassName="table--mobile-cards"
-                rows={returns.data ?? []}
+                rows={(returns.data ?? []).filter((row) => !(hideReversed && isReversedRow(row.status)))}
                 rowKey={(r) => r.id}
                 searchable={false}
                 columns={[
@@ -350,7 +359,16 @@ export default function PurchaseReturnsPage() {
                     key: "journal",
                     header: "رقم القيد",
                     className: "col-code",
-                    render: (r) => r.journal_number ?? "—",
+                    // رقم القيد كان نصًّا لا يُفتح — صار يفتح الكارت بسطوره.
+                    render: (r) =>
+                      r.journal_entry ? (
+                        <JournalInlineLink
+                          number={r.journal_number}
+                          onClick={() => setJournalFor(Number(r.journal_entry))}
+                        />
+                      ) : (
+                        "—"
+                      ),
                   },
                   {
                     key: "actions",
@@ -393,6 +411,9 @@ export default function PurchaseReturnsPage() {
             </Button>
           </div>
         </Card>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد مرتجع الشراء" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

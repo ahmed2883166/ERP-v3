@@ -272,8 +272,16 @@ describe("Purchase invoice action column", () => {
     render(<MemoryRouter initialEntries={["/purchasing/invoices"]}><PurchaseInvoicesPage /></MemoryRouter>);
     expect(await screen.findByRole("button", { name: "تفاصيل" })).toBeVisible();
     expect(screen.queryByRole("button", { name: "ترحيل" })).not.toBeInTheDocument();
-    // حذف المسودة إجراء ثانوي: داخل قائمة «…» وليس ظاهرًا على الصف.
-    fireEvent.click(screen.getAllByTitle("إجراءات أخرى")[0]);
-    expect(await screen.findByRole("button", { name: "حذف المسودة" })).toBeVisible();
+    // قرار أحمد ٢٨/١٢: الصف زر أساسي واحد («تفاصيل») + «…» فيها الباقي.
+    // «حذف المسودة» بقت جوّه القائمة — والصلاحية لسه محروسة: المستخدم
+    // اللي معاه purchasing:delete بس يشوفها، ومش مكررة برّه.
+    expect(screen.queryByRole("button", { name: "حذف المسودة" })).not.toBeInTheDocument();
+    const more = await screen.findByRole("button", { name: "…" });
+    fireEvent.click(more);
+    const menu = document.querySelector(".row-actions-pop") as HTMLElement;
+    expect(menu).not.toBeNull();
+    const inMenu = within(menu).getByRole("button", { name: "حذف المسودة" });
+    expect(inMenu).toBeVisible();
+    expect(screen.getAllByRole("button", { name: "حذف المسودة" })).toHaveLength(1);
   });
 });

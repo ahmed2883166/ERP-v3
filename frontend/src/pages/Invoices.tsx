@@ -48,7 +48,7 @@ import {
   AdjustmentSelection,
   useAdjustmentSelection,
 } from "../components/InvoiceAdjustments";
-import { fmtDateDMY, fmtDateTimeDMY } from "../dates";
+import { ageDaysAr, daysSince, fmtDateDMY, fmtDateTimeDMY } from "../dates";
 import { DateInput } from "../components/DateInput";
 import { today } from "./commercial";
 import { PAYMENT_METHOD_AR, labelOf } from "../labels";
@@ -58,6 +58,8 @@ import { EmptyState } from "../components/EmptyState";
 import { DocumentTable } from "../components/DocumentTable";
 import { rowLinkProps } from "../components/DocumentView";
 import { previewSalesInvoiceTotals } from "../invoiceTotals";
+import { InvoiceTabPanel, InvoiceTabs, type InvoiceTabKey } from "../components/InvoiceTabs";
+import { JournalEntryCard } from "../components/JournalEntryCard";
 import { InvoiceTotalsBar } from "../components/InvoiceTotalsBar";
 import { ProductCardLink, ProductThumb } from "../components/ProductCard";
 import { BarcodeLineInput } from "../components/BarcodeLineInput";
@@ -93,7 +95,7 @@ const STATUS_LABELS: Record<string, string> = {
   REVERSED: "معكوسة",
 };
 
-const STATUS_BADGE: Record<string, { background: string; color: string }> = {
+const STATUS_BADGE: Record<string, { background: string; color: string; border?: string }> = {
   DRAFT: { background: "var(--surface-muted)", color: "var(--muted)" },
   PENDING_APPROVAL: {
     background: "var(--warning-soft)",
@@ -102,7 +104,9 @@ const STATUS_BADGE: Record<string, { background: string; color: string }> = {
   APPROVED: { background: "var(--success-soft)", color: "var(--success)" },
   REJECTED: { background: "var(--danger-soft)", color: "var(--danger)" },
   POSTED: { background: "var(--accent-soft)", color: "var(--accent-strong)" },
-  REVERSED: { background: "var(--surface-muted)", color: "var(--muted)" },
+  // أحمر فاتح بحدود متقطّعة: متميّز عن «مسودة» (رمادي) وعن «مرفوضة» (أحمر
+  // مصمت) — الفاتورة المعكوسة كانت تُقرأ مسودة فتبان كأنها اختفت.
+  REVERSED: { background: "var(--danger-soft)", color: "var(--danger)", border: "1px dashed var(--danger)" },
 };
 
 /**
@@ -161,6 +165,9 @@ export default function InvoicesPage() {
   // اختصارات الكيبورد: النموذج نفسه هو جذر التركيز، والمساعدة نافذة فوقه.
   const formRef = useRef<HTMLFormElement | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  // تاب شاشة الفاتورة: «البنود» مفتوح افتراضيًا (نفس الشكل الحالي)،
+  // و«بيانات إضافية» و«القيود المحاسبية» بيفتحهم المستخدم.
+  const [tab, setTab] = useState<InvoiceTabKey>("lines");
   // F9 يحفظ ويرحّل: الترحيل يجري بعد نجاح الحفظ فقط، وفشله يُبقي المسودة.
   const postAfterSave = useRef(false);
   // حذف مسودة الفاتورة من القائمة (المسودة وحدها؛ ما بعدها يُعكس).
@@ -169,6 +176,10 @@ export default function InvoicesPage() {
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
+  // «إخفاء المعكوس» افتراضيًا (طلب أحمد ٢٨/١٢): القوايم تبقى نضيفة،
+  // والمستخدم يظهر المعكوس لما يحتاجه بدل ما يلاقيه مخلوطًا بالشغّال.
+  const [hideReversed, setHideReversed] = useState(true);
+  const isReversedRow = (value?: string | null) => String(value ?? "").toUpperCase() === "REVERSED";
   // بطاقة «فواتير متأخرة» في لوحة التحكم تفتح القائمة على المتأخر وحده.
   const [dueFilter, setDueFilter] = useState(
     () => new URLSearchParams(window.location.search).get("due") || "",
@@ -1176,7 +1187,7 @@ export default function InvoicesPage() {
                   )}
                 </div>
               )}
-            <div className="form-grid invoice-fields-grid">
+            <div className="form-grid invoice-fields-grid invoice-fields-grid--six">
               {/* رقم الفاتورة أول حقل في الشبكة بدل كارت ترويسة كامل:
                   فراغه يعني الرقم التلقائي عند الترحيل. */}
               <label className="field invoice-field-number">
@@ -1263,6 +1274,14 @@ export default function InvoicesPage() {
                   ))}
                 </select>
               </label>
+            </div>
+          </Card>
+          {/* شريط التابات تحت الترويسة مباشرة: البنود (مفتوح) · بيانات
+              إضافية · القيود المحاسبية — زي أودو. */}
+          <InvoiceTabs active={tab} onChange={setTab} idPrefix="sales-invoice" />
+          <InvoiceTabPanel tab="extra" active={tab === "extra"} idPrefix="sales-invoice">
+          <Card title="بيانات إضافية">
+            <div className="form-grid invoice-fields-grid invoice-extra-grid">
               <label className="field invoice-field-currency">
                 <span>العملة</span>
                 <select
@@ -1435,9 +1454,16 @@ export default function InvoicesPage() {
                 </label>
               </div>
             </details>
-              </Card>
-            </div>
-          </div>
+          </Card>
+          </InvoiceTabPanel>
+          <InvoiceTabPanel tab="journal" active={tab === "journal"} idPrefix="sales-invoice">
+            <JournalEntryCard
+              sourceType="sales_invoice"
+              sourceId={editId ?? null}
+              title="القيود المحاسبية"
+            />
+          </InvoiceTabPanel>
+              <InvoiceTabPanel tab="lines" active={tab === "lines"} idPrefix="sales-invoice">
               <Card
               title={
                 /* الزر فوق الجدول في متناول اليد، والإجمالي في فوتره. */
@@ -1804,6 +1830,7 @@ export default function InvoicesPage() {
               exchangeRateMissing={totalsPreview.exchangeRateMissing}
             />
               </Card>
+              </InvoiceTabPanel>
             <div className="invoice-footer">
             <div className="invoice-action-bar">
             <ErrorBox message={formError} />
@@ -1822,6 +1849,8 @@ export default function InvoicesPage() {
             </p>
             </div>
 
+            </div>
+            </div>
             </div>
         </form>
       )}
@@ -1892,6 +1921,9 @@ export default function InvoicesPage() {
               }
               status={status}
               onStatusChange={setStatus}
+              primaryStatuses={["POSTED", "REVERSED"]}
+              hideReversed={hideReversed}
+              onHideReversedChange={setHideReversed}
               showDates
               dateFrom={dateFrom}
               dateTo={dateTo}
@@ -1940,40 +1972,89 @@ export default function InvoicesPage() {
               <EmptyState title="لا توجد فواتير مطابقة." />
             ) : (
               <DataTable
-                tableClassName={`table--mobile-cards${showActions ? " sticky-actions table-dense" : ""}`}
+                tableClassName={`table--mobile-cards table-invoices-fixed${showActions ? " sticky-actions table-dense" : ""}`}
+                widthsFromCss
                 wrapClassName={expandedId ? "table-wrap--expanded" : undefined}
                 rowKey={(inv) => inv.id}
-                rows={invoices.data ?? []}
+                rows={(invoices.data ?? []).filter((row) => !(hideReversed && isReversedRow(row.status)))}
                 rowProps={(inv) => rowLinkProps(`/retail/invoices/${inv.id}`, navigate)}
                 emptyMessage="لا توجد فواتير بعد."
                 columns={[
                   {
                     key: "number",
                     header: "الرقم",
-                    width: "8.5rem",
+                    className: "col-number",
                     render: (inv) => <Link to={`/retail/invoices/${inv.id}`}>{inv.number ?? inv.id}</Link>,
                   },
-                  { key: "date", header: "التاريخ", width: "7rem", render: (inv) => fmtDateDMY(inv.invoice_date) },
-                  { key: "customer", header: "العميل", text: true, render: (inv) => inv.customer_name ?? "—" },
+                  {
+                    key: "date",
+                    header: "التاريخ",
+                    className: "col-date",
+                    // «من كام يوم» بقت سطرًا صغيرًا تحت التاريخ بدل عمود تاسع:
+                    // ٩ أعمدة كانت تطلب ١١٢٨px والكارت ١٠٢٥ → الأعمدة تفيض
+                    // خارج حدود الكارت على ١٢٨٠. المعيار: الأعمدة الزايدة تنزل
+                    // سطرًا ثانويًا لا تمريرًا أفقيًا.
+                    render: (inv) => (
+                      <span className="cell-stack">
+                        <span>{fmtDateDMY(inv.invoice_date)}</span>
+                        <span className="cell-stack__sub">{ageDaysAr(daysSince(inv.invoice_date))}</span>
+                      </span>
+                    ),
+                  },
+                  // العميل هو العمود المرن (emphasis="name") فيبقى الاسم مقروءًا،
+                  // والإجمالي emphasis="total" — الرقم أكبر من الاسم كما في قاعدة
+                  // الجداول، والصف يفضل سطرًا واحدًا.
+                  { key: "customer", className: "col-customer", header: "العميل", emphasis: "name", render: (inv) => inv.customer_name ?? "—" },
                   {
                     key: "total",
+                    className: "col-total",
                     header: "الإجمالي",
                     align: "end",
-                    width: "8.5rem",
                     emphasis: "total",
                     render: (inv) => fmtMoney(inv.total),
                   },
                   {
-                    key: "status",
+                    key: "paid",
+                    header: "المدفوع",
+                    align: "end",
+                    className: "col-paid",
+                    render: (inv) => <span className="text-muted">{fmtMoney(inv.paid_amount ?? 0)}</span>,
+                  },
+                  {
+                    key: "remaining",
+                    header: "المتبقي",
+                    align: "end",
+                    className: "col-remaining",
+                    render: (inv) => {
+                      const remaining = Number(inv.remaining_amount ?? 0);
+                      return remaining > 0 ? fmtMoney(remaining) : "—";
+                    },
+                  },
+                  {
+                    key: "status", className: "col-status",
                     header: "الحالة",
-                    width: "9rem",
+                    // سطر واحد دائمًا (قرار أحمد ٢٨/١٢): البادج ثم «· JV-00077».
+                    // كان الرقم ينزل سطرًا تحت البادج فيطول الصف؛ العرض من
+                    // المحتوى لا ثابت، وnowrap يمنع اللف من غير فايض أفقي.
                     render: (inv) => (
-                      <>
+                      <span className="status-inline">
                         <span className="badge" style={STATUS_BADGE[inv.status ?? ""] ?? undefined}>
                           {STATUS_LABELS[inv.status ?? ""] ?? inv.status ?? "—"}
                         </span>
                         {inv.status !== "REVERSED" && <PaymentStatusBadge status={inv.payment_status} />}
-                      </>
+                        {inv.reversal_entry_number && (
+                          <>
+                            <span className="status-inline__sep" aria-hidden="true">·</span>
+                            <Link
+                              className="status-inline__ref"
+                              to={`/accounting/journals?search=${encodeURIComponent(inv.reversal_entry_number)}`}
+                              title="القيد العكسي في شاشة القيود"
+                            >
+                              {inv.reversal_entry_number}
+                            </Link>
+                          </>
+                        )}
+                      </span>
                     ),
                   },
                   ...(showActions
@@ -1984,27 +2065,42 @@ export default function InvoicesPage() {
                           /* زر «ترحيل» + «⋯» فقط بعد ما انتقلت بقية الإجراءات
                              للقائمة؛ ١٢rem كانت من عهد الأزرار المفرودة، وكانت
                              تاخد عرض اسم العميل على الشاشات الضيقة. */
-                          width: "9rem",
+                          className: "col-actions",
                           render: (inv: NonNullable<typeof invoices.data>[number]) => (
                                             <RowActions
                                               compact
                                               primary={
                                                 <>
-                                                  {(inv.status === "APPROVED" ||
-                                                    (inv.status === "DRAFT" && !approvalRequired)) &&
-                                                    canPost && (
-                                                      <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "post")}
-                                                      >
-                                                        ترحيل
-                                                      </Button>
-                                                    )}
+                                                  {/* قرار أحمد ٢٨/١٢: الصف زر أساسي واحد («التفاصيل»)
+                                                      + «…» فيها الباقي (تعديل · حذف المسودة · ترحيل…)
+                                                      — نفس نمط الشيكات، والصف سطر واحد. */}
+                                                  <Button variant="outline-primary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
+                                                  >
+                                                    {expandedId === inv.id ? "إخفاء التفاصيل" : "التفاصيل"}
+                                                  </Button>
                                                 </>
                                               }
                                             >
-                                            <Button variant="outline-secondary" size="sm" type="button" onClick={() => void toggleExpand(inv)}
-                                            >
-                                              {expandedId === inv.id ? "إخفاء التفاصيل" : "التفاصيل"}
-                                            </Button>
+                                            {inv.status === "DRAFT" && canEdit && (
+                                              <Button variant="outline-secondary" size="sm" type="button" onClick={() => navigate(`/retail/invoices/${inv.id}/edit`)}
+                                              >
+                                                تعديل
+                                              </Button>
+                                            )}
+                                            {inv.status === "DRAFT" && canDelete && (
+                                              <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
+                                              >
+                                                {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
+                                              </Button>
+                                            )}
+                                            {(inv.status === "APPROVED" ||
+                                              (inv.status === "DRAFT" && !approvalRequired)) &&
+                                              canPost && (
+                                                <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void act(inv, "post")}
+                                                >
+                                                  ترحيل
+                                                </Button>
+                                              )}
                                             {approvalRequired &&
                                               (inv.status === "DRAFT" || inv.status === "REJECTED") &&
                                               canEdit && (
@@ -2043,12 +2139,6 @@ export default function InvoicesPage() {
                                                   عكس مع المرتجعات
                                                 </Button>
                                               )}
-                                            {inv.status === "DRAFT" && canDelete && (
-                                              <Button variant="outline-danger" size="sm" type="button" disabled={deletingId === inv.id} onClick={() => void deleteDraft(inv)}
-                                              >
-                                                {deletingId === inv.id ? "جارٍ…" : "حذف المسودة"}
-                                              </Button>
-                                            )}
                                             {canCreate && (
                                               <Button variant="outline-secondary" size="sm" type="button" disabled={busyId === inv.id} onClick={() => void copyInvoice(inv)}
                                                 title="نسخ كل البنود والبيانات إلى مسودة جديدة برقم جديد وتاريخ اليوم"

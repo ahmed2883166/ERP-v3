@@ -568,7 +568,8 @@ export default function ReconciliationPage() {
                     <strong>مستندات بلا قيد محاسبي (استثناءات لا فروق مطابقة):</strong>
                     {(summary.exceptions ?? []).map((x) => (
                       <div key={`${x.document}-${x.date}`}>
-                        {x.document} — {x.date} — {fmtMoney(x.amount)}: {x.detail}
+                        {x.cheque ? <Link to={`/documents/cheque/${x.cheque}`}>{x.document}</Link> : x.document} —{" "}
+                        {x.date} — {fmtMoney(x.amount)}: {x.detail}
                       </div>
                     ))}
                   </div>
@@ -684,7 +685,20 @@ export default function ReconciliationPage() {
               {
                 key: "c3",
                 header: "القيد المطابَق",
-                render: (l) => l.matched_entry_number ?? "غير مطابَق",
+                // رقم القيد المطابَق كان نصًّا لا يُفتح: صار رابطًا يفتح القيد
+                // في شاشة القيود (قاعدة أحمد: كل عملية ليها قيد يبان منها).
+                render: (l) =>
+                  l.matched_entry_number ? (
+                    <Link
+                      className="btn btn-outline-secondary btn-sm"
+                      to={`/accounting/journals?search=${encodeURIComponent(l.matched_entry_number)}`}
+                      title="فتح القيد في شاشة القيود"
+                    >
+                      {l.matched_entry_number}
+                    </Link>
+                  ) : (
+                    "غير مطابَق"
+                  ),
               },
               {
                 key: "c4",

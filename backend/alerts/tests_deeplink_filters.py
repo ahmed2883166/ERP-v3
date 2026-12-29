@@ -140,3 +140,65 @@ class StockSlowFilterTests(DueFilterTestBase):
         self.assertEqual(res.status_code, 200)
         rows = res.data if isinstance(res.data, list) else res.data.get("results", [])
         self.assertEqual({row["product_name"] for row in rows}, {"صنف راكد"})
+
+
+class ChequeUnderCollectionDueFilterTests(DueFilterTestBase):
+    """الشيك المودع للتحصيل لازم يظهر فى فلاتر الاستحقاق.
+
+    بطاقات لوحة التحكم تعدّه (`alerts/services.py`: PENDING + UNDER_COLLECTION
+    + DUE) وتفتح `/cheques?due=overdue` و`?due=soon`، فلو الفلتر استثناه
+    يفتح الرابط قائمة بعدد أقل من البطاقة — وده اللى كان بيخفى الشيك عن
+    صاحبه بمجرد إيداعه للتحصيل.
+    """
+
+    def cheque(self, number, *, due_in_days, status=Cheque.Status.UNDER_COLLECTION):
+        return Cheque.objects.create(
+            company=self.company,
+            branch=self.branch,
+            kind=Cheque.Kind.RECEIVED,
+            cheque_number=number,
+            bank_name="بنك",
+            amount=Decimal("1000"),
+            issue_date=self.today - datetime.timedelta(days=30),
+            due_date=self.today + datetime.timedelta(days=due_in_days),
+            status=status,
+            deposit_date=self.today if status == Cheque.Status.UNDER_COLLECTION else None,
+            first_deposit_date=self.today if status == Cheque.Status.UNDER_COLLECTION else None,
+        )
+
+    def rows(self, params):
+        res = self.client.get("/api/cheques/cheques/", params)
+        self.assertEqual(res.status_code, 200)
+        data = res.data if isinstance(res.data, list) else res.data.get("results", [])
+        return {row["cheque_number"] for row in data}
+
+    def test_under_collection_overdue_appears_in_due_overdue(self):
+        self.cheque("U-OVERDUE", due_in_days=-5)
+        self.assertIn("U-OVERDUE", self.rows({"due": "overdue"}))
+
+    def test_under_collection_due_soon_appears_in_due_soon(self):
+        self.cheque("U-SOON", due_in_days=3)
+        self.assertIn("U-SOON", self.rows({"due": "soon"}))
+
+    def test_under_collection_due_today_appears_in_due_today(self):
+        self.cheque("U-TODAY", due_in_days=0)
+        self.assertIn("U-TODAY", self.rows({"due": "today"}))
+
+    def test_closed_cheques_stay_out_of_due_filters(self):
+        """المصفّى/الملغى/المرتد لا يعود للفلاتر — التوسيع للوديعة وحدها."""
+        for index, status in enumerate((Cheque.Status.CLEARED, Cheque.Status.CANCELLED, Cheque.Status.BOUNCED)):
+            self.cheque(f"CLOSED-{index}", due_in_days=-5, status=status)
+        rows = self.rows({"due": "overdue"})
+        self.assertEqual({row for row in rows if row.startswith("CLOSED-")}, set())
+
+    def test_overdue_count_matches_dashboard_card(self):
+        """عدد البطاقة = عدد صفوف القائمة التى تفتحها (نفس تعريف العدّ)."""
+        from alerts.services import dashboard_alert_cards
+
+        self.cheque("U-OVERDUE-1", due_in_days=-5)
+        self.cheque("U-OVERDUE-2", due_in_days=-9)
+        self.cheque("OPEN-OVERDUE", due_in_days=-2, status=Cheque.Status.DUE)
+        card = next(
+            c for c in dashboard_alert_cards(self.company, self.branch)["cards"] if c["key"] == "cheques_overdue"
+        )
+        self.assertEqual(card["count"], len(self.rows({"due": "overdue"})))

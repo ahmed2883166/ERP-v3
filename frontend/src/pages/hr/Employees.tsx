@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { useCompanyModule } from "../../hooks/useCompanyModule";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDownload,
@@ -171,11 +172,16 @@ export default function EmployeesPage() {
   const editId = editMatch ? Number(editMatch.params.id) : null;
   const navigate = useNavigate();
   const canEdit = hasPerm("hr:edit");
-  const canDelete = hasPerm("hr:delete");
+  // حذف الموظف بلا أي تعامل يحتاج hr:edit لا hr:delete (قرار أحمد ٢٧/١٢:
+  // لا كود صلاحية جديد). الحارس الحقيقي هو منع الحذف عند وجود تعامل.
+  const canDelete = hasPerm("hr:edit");
   // الراتب والرقم القومي والحساب البنكي بيانات مرتّبات (hr:view_payroll)،
   // مفصولة عن صلاحية عرض ملف الموظف (بند 18/12 LM-003).
   const canViewPayroll = hasPerm("hr:view_payroll");
   const companyId = companyIdOf(user);
+  // «طبيب» علامة طبية لا سمة موارد بشرية: تظهر في شاشة الموظف **فقط** لما
+  // يكون موديول الطبي مفعّلًا للشركة، وتبقى في مكانها داخل موديول الطبي.
+  const medicalActive = useCompanyModule(companyId, "medical");
 
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
@@ -404,8 +410,14 @@ export default function EmployeesPage() {
   };
 
   const deleteEmployee = async (emp: Employee) => {
-    if (!window.confirm(`حذف الموظف ${emp.full_name_ar} (${emp.code})؟`))
-      return;
+    // الحذف نهائي: مفيش تراجع، والرسالة تقول كده صريح قبل التأكيد.
+    const confirmed = window.confirm(
+      `حذف الموظف ${emp.full_name_ar} (${emp.code})؟\n\n` +
+        "الحذف نهائي ومش بيرجع، والموظف بيختفي من كل القوائم والعدّادات والتقارير.\n" +
+        "مسموح فقط لو مفيش له أي تعامل (مرتبات · سلفة · جزاء · علاوة · تأمين · حضور · إجازة · عهد).\n" +
+        "لو عليه أي تعامل، النظام هيرفض ويقول السبب — استخدم «إنهاء الخدمة» أو الإيقاف بدل الحذف.",
+    );
+    if (!confirmed) return;
     try {
       await hrApi.employees.remove(emp.id);
       if (selected?.id === emp.id) setSelected(null);
@@ -607,33 +619,37 @@ export default function EmployeesPage() {
                 ))}
               </select>
             </label>
-            <label className="field">
-              <span>طبيب؟</span>
-              <input
-                type="checkbox"
-                checked={form.is_doctor}
-                onChange={(e) => setF("is_doctor", e.target.checked)}
-              />
-            </label>
-            {form.is_doctor && (
+            {medicalActive && (
               <>
                 <label className="field">
-                  <span>التخصص الطبي</span>
+                  <span>طبيب؟</span>
                   <input
-                    value={form.medical_specialty}
-                    onChange={(e) => setF("medical_specialty", e.target.value)}
+                    type="checkbox"
+                    checked={form.is_doctor}
+                    onChange={(e) => setF("is_doctor", e.target.checked)}
                   />
                 </label>
-                <label className="field">
-                  <span>قيمة الكشف الافتراضية</span>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={form.consultation_fee}
-                    onChange={(e) => setF("consultation_fee", e.target.value)}
-                  />
-                </label>
+                {form.is_doctor && (
+                  <>
+                    <label className="field">
+                      <span>التخصص الطبي</span>
+                      <input
+                        value={form.medical_specialty}
+                        onChange={(e) => setF("medical_specialty", e.target.value)}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>قيمة الكشف الافتراضية</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={form.consultation_fee}
+                        onChange={(e) => setF("consultation_fee", e.target.value)}
+                      />
+                    </label>
+                  </>
+                )}
               </>
             )}
             <label className="field">
@@ -815,20 +831,22 @@ export default function EmployeesPage() {
                 {tab.label}
               </Button>
             ))}
-            <Button
-              plain
-              type="button"
-              className="chip-tab"
-              role="tab"
-              aria-selected={doctorsOnly}
-              onClick={() => setDoctorsOnly((prev) => !prev)}
-            >
-              الأطباء
-            </Button>
+            {medicalActive && (
+              <Button
+                plain
+                type="button"
+                className="chip-tab"
+                role="tab"
+                aria-selected={doctorsOnly}
+                onClick={() => setDoctorsOnly((prev) => !prev)}
+              >
+                الأطباء
+              </Button>
+            )}
           </div>
           <div className="toolbar-meta">
             <span className="result-count">عدد النتائج: {filteredEmployees.length}</span>
-            <Button plain type="button" className="btn btn-sm btn-outline-secondary" onClick={() => void exportExcel()}
+            <Button size="sm" variant="secondary" type="button" onClick={() => void exportExcel()}
               disabled={exporting}
             >
               {exporting ? "جارٍ التصدير…" : "تصدير Excel"}
@@ -909,30 +927,33 @@ export default function EmployeesPage() {
                   header: "إجراءات",
                   render: (emp) => (
                     <div className="row-actions">
+                      {/* الإجراءات الثلاثة الأساسية ظاهرة في الصف (عرض · تعديل · حذف)،
+                          والحذف آخرها بلون تحذيري، والباقي في «…». */}
                       <RowActions
                         primary={
-                          // زر عادي بحجم الجداول: «plain» كان يرسمه كنص عادي
-                          // جانب «…» فبدا خارج ستايل أزرار الجداول (ملاحظة
-                          // أحمد ٢٦/١٢). «…» تفضل لقائمة تعديل/إعادة تعيين/حذف.
-                          <Button variant="outline-primary" size="sm" type="button"
-                            onClick={() => setSelected(emp)}>
-                            التفاصيل
-                          </Button>
+                          <>
+                            <Button variant="outline-primary" size="sm" type="button"
+                              onClick={() => setSelected(emp)}>
+                              التفاصيل
+                            </Button>
+                            {canEdit && (
+                              <Button variant="outline-secondary" size="sm" type="button"
+                                onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}>
+                                تعديل
+                              </Button>
+                            )}
+                            {canDelete && (
+                              <Button variant="outline-danger" size="sm" type="button"
+                                onClick={() => void deleteEmployee(emp)}>
+                                حذف
+                              </Button>
+                            )}
+                          </>
                         }
                       >
-                        {canEdit && (
-                          <Button plain type="button" onClick={() => navigate(`/hr/employees/${emp.id}/edit`)}>
-                            تعديل
-                          </Button>
-                        )}
                         {canCreate && canRehire(emp) && (
-                          <Button plain type="button" onClick={() => void rehireEmployee(emp)}>
+                          <Button size="sm" variant="secondary" type="button" onClick={() => void rehireEmployee(emp)}>
                             إعادة تعيين
-                          </Button>
-                        )}
-                        {canDelete && (
-                          <Button plain type="button" onClick={() => void deleteEmployee(emp)}>
-                            حذف
                           </Button>
                         )}
                       </RowActions>
@@ -1547,7 +1568,7 @@ export function EmployeeComponentsTab({
                   <td className="num">{row.value == null ? "—" : fmtMoney(row.value)}</td>
                   <td>
                     {canEdit ? (
-                      <Button plain type="button" disabled={busyId === row.id}
+                      <Button size="sm" variant="secondary" type="button" disabled={busyId === row.id}
                         onClick={() => void run(row.id, { is_active: true })}>
                         رجّعه
                       </Button>

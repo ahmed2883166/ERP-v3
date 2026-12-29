@@ -17,6 +17,7 @@ import { fmtDateDMY } from "../../dates";
 import { docNumber } from "../../labels";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 
 export default function ClaimsPage() {
   const { hasPerm } = usePermissions();
@@ -24,6 +25,8 @@ export default function ClaimsPage() {
   const { companyId } = useMedicalLookups();
 
   const [formError, setFormError] = useState<string | null>(null);
+  // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [selected, setSelected] = useState<InsuranceClaim | null>(null);
   const [decision, setDecision] = useState("APPROVED");
   const [approvedAmount, setApprovedAmount] = useState("");
@@ -163,7 +166,16 @@ export default function ClaimsPage() {
               {
                 key: "c6",
                 header: "الحالة",
-                render: (c) => <StatusPill status={c.status} labels={CLAIM_STATUS_AR} />,
+                render: (c) => (
+                    <>
+                      <StatusPill status={c.status} labels={CLAIM_STATUS_AR} />
+                      {c.journal_entry ? (
+                        <div>
+                          <JournalInlineLink onClick={() => setJournalFor(c.journal_entry ?? null)} />
+                        </div>
+                      ) : null}
+                    </>
+                  ),
               },
               {
                 key: "actions",
@@ -181,6 +193,9 @@ export default function ClaimsPage() {
 />
         )}
       </Card>
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد مطالبة التأمين" onClose={() => setJournalFor(null)} />
+      )}
     </div>
   );
 }

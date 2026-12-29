@@ -121,6 +121,11 @@ class TreasuryAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 class TreasuryTransactionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
     counterpart_name = serializers.CharField(source="counterpart_account.name_ar", read_only=True)
+    # حالة العكس: تُقرأ من annotation في القائمة (رقم قيد العكس) ومن قيد
+    # الحركة نفسه — بلا استعلام لكل صف.
+    reversal_journal_number = serializers.SerializerMethodField()
+    is_reversed = serializers.SerializerMethodField()
+    can_reverse = serializers.SerializerMethodField()
 
     class Meta:
         model = TreasuryTransaction
@@ -137,9 +142,36 @@ class TreasuryTransactionSerializer(CompanyScopedRelatedFieldsMixin, serializers
             "counterpart_name",
             "cost_center",
             "journal_entry",
+            "reversal_journal_number",
+            "is_reversed",
+            "can_reverse",
             "created_at",
         ]
         read_only_fields = ["company", "journal_entry", "created_at"]
+
+    def get_reversal_journal_number(self, obj):
+        """رقم قيد العكس — من annotation القائمة، أو None لحركة سليمة."""
+        return getattr(obj, "reversal_journal_number", None)
+
+    def get_is_reversed(self, obj):
+        journal = obj.journal_entry
+        if getattr(obj, "reversal_journal_number", None):
+            return True
+        # قيد الحركة المعكوس حالته ما بقتش POSTED — نفس علامة الخدمة.
+        return journal is not None and journal.status != "POSTED"
+
+    def get_can_reverse(self, obj):
+        """الزرار يظهر للحركة اليدوية المرحّلة غير المعكوسة فقط.
+
+        حركة المستند (تحصيل/عهدة/مرتبات/تسوية…) تُعكس من مستندها: عكسها من
+        هنا كان يرد النقد ويترك المستند مدفوعًا (treasury/services.py:1538).
+        القيد الموسوم بمصدر مستند يحمل source_type غير الوسم العام، فالفحص
+        هنا بلا استعلام إضافي.
+        """
+        journal = obj.journal_entry
+        if journal is None or journal.status != "POSTED" or self.get_is_reversed(obj):
+            return False
+        return journal.source_type == "treasury_transaction"
 
     def validate(self, attrs):
         treasury_account = attrs.get("treasury_account", getattr(self.instance, "treasury_account", None))

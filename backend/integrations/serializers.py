@@ -236,6 +236,15 @@ class ZakatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
     paid_total = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
     payments = serializers.SerializerMethodField()
+    # قيد استحقاق الزكاة وقيد السداد: الشاشة كانت بتعرض الحالة بس (٢٨ ديسمبر).
+    journal_number = serializers.SerializerMethodField()
+    payment_journal_number = serializers.SerializerMethodField()
+
+    def get_journal_number(self, obj):
+        return obj.journal_entry.number if obj.journal_entry_id else None
+
+    def get_payment_journal_number(self, obj):
+        return obj.payment_entry.number if obj.payment_entry_id else None
 
     def get_paid_total(self, obj):
         from .services import zakat_paid_total
@@ -308,7 +317,9 @@ class ZakatReturnSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSe
             "remaining_amount",
             "payments",
             "journal_entry",
+            "journal_number",
             "payment_entry",
+            "payment_journal_number",
             "notes",
             "created_at",
         ]

@@ -4,10 +4,31 @@ from core.models import NumberedDocumentMixin
 
 from decimal import Decimal
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+
+# سياق يسمح بحذف قيود غير مسودة — يُفتح من مسار حذف بيانات الشركة أثناء
+# استعادة نسخة احتياطية فقط (backup/company_restore.py). القاعدة (أحمد،
+# ٢٧ ديسمبر ٢٠٢٦) تبقى كما هي: المستخدم لا يحذف قيدًا مرحّلًا من الشاشة
+# ولا من الـAPI ولا من أي سكربت. لكن **الاسترداد لا يتوقف أبدًا**: استعادة
+# شركة تستبدل بياناتها فتحذف قيودها المرحّلة، وهي أهم بند عند أحمد.
+# العلم محصور في المسار الذي يفتحه، فلا يفتح بابًا لغيره.
+ALLOW_POSTED_DELETE = ContextVar("accounting_allow_posted_delete", default=False)
+
+
+@contextmanager
+def allow_posted_delete():
+    """يفتح الحذف الجماعي للقيود داخل الكتلة، ويُغلقه عند الخروج."""
+    token = ALLOW_POSTED_DELETE.set(True)
+    try:
+        yield
+    finally:
+        ALLOW_POSTED_DELETE.reset(token)
 
 
 class ChartOfAccount(models.Model):
@@ -201,6 +222,25 @@ class ChartOfAccount(models.Model):
         return super().save(*args, **kwargs)
 
 
+class JournalEntryQuerySet(models.QuerySet):
+    """حارس الحذف الجماعي: قيد غير مسودة لا يُمسح بـqueryset.delete().
+
+    قاعدة أحمد (٢٧ ديسمبر ٢٠٢٦): القيد المرحّل ممنوع حذفه نهائيًا — لا من
+    الشاشة ولا من قاعدة البيانات. `perform_destroy` يحرس الـAPI، لكن سكربت
+    أو `JournalEntry.objects.filter(...).delete()` كان يمرّ من تحته؛ هذا
+    الحارس يوقف أي حذف جماعي فيه صف واحد غير مسودة قبل تنفيذ أي حذف.
+    """
+
+    def delete(self):
+        if ALLOW_POSTED_DELETE.get():
+            # مسار استعادة النسخة الاحتياطية: الاسترداد يحذف بيانات الشركة
+            # كلها قبل كتابة النسخة، ومنها قيود مرحّلة.
+            return super().delete()
+        if self.exclude(status=JournalEntry.Status.DRAFT).exists():
+            raise ValidationError("لا يمكن حذف قيد غير مسودة — القيد المرحّل يُعكس بدل أن يُحذف.")
+        return super().delete()
+
+
 class JournalEntry(NumberedDocumentMixin, models.Model):
     """قيد يومية — كل مستند تجاري يمر من هنا."""
 
@@ -208,6 +248,11 @@ class JournalEntry(NumberedDocumentMixin, models.Model):
         DRAFT = "DRAFT", "مسودة"
         POSTED = "POSTED", "مرحّل"
         REVERSED = "REVERSED", "معكوس"
+        # ملغى: مسودة لم تُرحَّل أُلغيت فتبقى في السجل بلا أثر في الأرصدة.
+        # القيد لا يُحذف من الشاشة ولا من قاعدة البيانات (قاعدة أحمد،
+        # ٢٧ ديسمبر ٢٠٢٦): التصحيح بقيد عكسي، والمسودة الملغاة تحفظ أثر
+        # المحاولة لمن راجع الدفاتر بدل أن تختفي بلا سجل.
+        CANCELLED = "CANCELLED", "ملغى"
 
     company = models.ForeignKey(
         "core.Company",
@@ -314,6 +359,16 @@ class JournalEntry(NumberedDocumentMixin, models.Model):
                 name="uniq_posted_fx_revaluation_per_date",
             ),
         ]
+
+    objects = JournalEntryQuerySet.as_manager()
+
+    def delete(self, *args, **kwargs):
+        """قيد غير مسودة لا يُحذف من الموديل نفسه — حتى من سكربت أو shell."""
+        if ALLOW_POSTED_DELETE.get():
+            return super().delete(*args, **kwargs)
+        if self.status != self.Status.DRAFT:
+            raise ValidationError("لا يمكن حذف قيد غير مسودة — القيد المرحّل يُعكس بدل أن يُحذف.")
+        return super().delete(*args, **kwargs)
 
     def __str__(self):
         return f"{self.display_number} ({self.get_status_display()})"
@@ -537,6 +592,14 @@ class AccountingSettings(models.Model):
         verbose_name="حساب تكلفة النقل",
         related_name="settings_transport_cost",
     )
+    expired_package_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيرادات الباقات المنتهية",
+        related_name="settings_expired_package_revenue",
+    )
     owner_payable_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,
@@ -679,6 +742,16 @@ class AccountingSettings(models.Model):
         verbose_name="أوراق قبض",
         related_name="+",
     )
+    # شيكات برسم التحصيل: حساب الأصل الذي يقف فيه الشيك الوارد من لحظة
+    # إيداعه في البنك حتى تحصيله. ربط صريح قابل للتغيير، والافتراضي 1130.
+    cheques_under_collection_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="شيكات برسم التحصيل",
+        related_name="settings_cheques_under_collection",
+    )
     eos_provision_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,
@@ -778,6 +851,60 @@ class AccountingSettings(models.Model):
     updated_at = models.DateTimeField("آخر تحديث", auto_now=True)
 
     # نوع الحساب المتوقع لكل ربط — يُفحص عند الحفظ وعند الربط من الواجهة.
+    # مكافآت · علاوات · بدل عطلات (قرار أحمد ٢٨/١٢/٢٠٢٦): كل نوع بحساب مصروف
+    # وحساب مستحق باسمه — قيد الاستحقاق مدين مصروف النوع / دائن مستحقه، وقيد
+    # الصرف يقفل مستحق النوع نفسه (من قيد الدورة لو البند دخلها، أو بسند صرف
+    # مستقل لو اعتمد بره الدورة). الغياب يوقف الترحيل برسالة تسمّي الحساب
+    # الناقص — لا رجوع صامت إلى 6200 المجمّع.
+    bonus_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف المكافآت",
+        related_name="settings_bonus_expense",
+    )
+    bonus_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مكافآت مستحقة",
+        related_name="settings_bonus_payable",
+    )
+    salary_increase_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف العلاوات",
+        related_name="settings_salary_increase_expense",
+    )
+    salary_increase_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب علاوات مستحقة",
+        related_name="settings_salary_increase_payable",
+    )
+    holiday_allowance_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف بدل العطلات",
+        related_name="settings_holiday_allowance_expense",
+    )
+    holiday_allowance_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب بدل عطلات مستحق",
+        related_name="settings_holiday_allowance_payable",
+    )
+
     EXPECTED_KINDS = {
         "unbilled_revenue_account": ChartOfAccount.Kind.REVENUE,
         "unbilled_receivable_account": ChartOfAccount.Kind.ASSET,
@@ -794,6 +921,12 @@ class AccountingSettings(models.Model):
         "lc_margin_account": ChartOfAccount.Kind.ASSET,
         "medical_claims_provision_account": ChartOfAccount.Kind.LIABILITY,
         "export_cost_account": ChartOfAccount.Kind.EXPENSE,
+        "bonus_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "bonus_payable_account": ChartOfAccount.Kind.LIABILITY,
+        "salary_increase_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "salary_increase_payable_account": ChartOfAccount.Kind.LIABILITY,
+        "holiday_allowance_expense_account": ChartOfAccount.Kind.EXPENSE,
+        "holiday_allowance_payable_account": ChartOfAccount.Kind.LIABILITY,
     }
 
     class Meta:

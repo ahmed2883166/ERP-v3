@@ -4,6 +4,7 @@ import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   contractingApi,
   fmtMoney,
+  type SubcontractorCertificate,
   type SubcontractorPayment,
 } from "../../api";
 import { usePermissions } from "../../permissions";
@@ -22,11 +23,14 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 
 export default function SubPaymentsPage() {
   const { hasPerm } = usePermissions();
   // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
   const [expandedId, setExpandedId] = useState<number | null>(null);
+  // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const canPost = hasPerm("contracting:post");
   const canReverse = hasPerm("contracting:reverse");
   const { companyId, subContracts, branches, treasury } = useContractingLookups();
@@ -43,6 +47,7 @@ export default function SubPaymentsPage() {
   const [treasuryAccount, setTreasuryAccount] = useState("");
   const [paymentDate, setPaymentDate] = useState(today());
   const [amount, setAmount] = useState("");
+  const [certificate, setCertificate] = useState("");
   const [retentionHeld, setRetentionHeld] = useState("0");
   const [notes, setNotes] = useState("");
 
@@ -51,6 +56,17 @@ export default function SubPaymentsPage() {
     [companyId],
   );
   const { search, setSearch, filtered } = useRowFilter(list.data ?? []);
+
+  // شهادات العقد المعتمدة: الدفعة على عقد له شهادات تُسقَّف بصافي الشهادة
+  // (أعمال + ضريبة − خصم منبع − محجوز)، فتُمرَّر الشهادة مع الدفعة.
+  const certificates = useLoad<SubcontractorCertificate[]>(
+    () =>
+      contract
+        ? contractingApi.certificates.list(companyId ?? 0, { contract: Number(contract) })
+        : Promise.resolve([]),
+    [companyId, contract],
+  );
+  const approvedCertificates = (certificates.data ?? []).filter((c) => c.status === "APPROVED");
 
   const refresh = async () => {
     list.setData(await contractingApi.subPayments.list(companyId ?? 0));
@@ -78,6 +94,7 @@ export default function SubPaymentsPage() {
         payment_date: paymentDate,
         amount: Number(amount),
         retention_held: Number(retentionHeld || 0),
+        certificate: certificate ? Number(certificate) : undefined,
         notes: notes || "",
       });
       setContract("");
@@ -86,6 +103,7 @@ export default function SubPaymentsPage() {
       setPaymentDate(today());
       setAmount("");
       setRetentionHeld("0");
+      setCertificate("");
       setNotes("");
       await refresh();
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
@@ -168,6 +186,17 @@ export default function SubPaymentsPage() {
               <input type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} required />
             </label>
             <label className="field">
+              <span>شهادة الأعمال{certificate ? " *" : ""}</span>
+              <select value={certificate} onChange={(e) => setCertificate(e.target.value)}>
+                <option value="">— بلا شهادة (دفعة على العقد) —</option>
+                {approvedCertificates.map((c) => (
+                  <option key={c.id} value={String(c.id)}>
+                    {c.number || `#${c.id}`} — {fmtMoney(c.amount)} — {fmtDateDMY(c.certificate_date)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
               <span>المحجوز من هذه الدفعة</span>
               <input type="number" step="0.01" min="0" value={retentionHeld} onChange={(e) => setRetentionHeld(e.target.value)} />
             </label>
@@ -228,7 +257,19 @@ export default function SubPaymentsPage() {
                        {
                 key: "c8",
                 header: "الحالة",
-                render: (p) => <StatusPill status={p.status} labels={POSTED_STATUS_AR} />,
+                render: (p) => (
+                  <>
+                    <StatusPill status={p.status} labels={POSTED_STATUS_AR} />
+                    {p.journal_entry ? (
+                      <div>
+                        <JournalInlineLink
+                          number={p.journal_number}
+                          onClick={() => setJournalFor(p.journal_entry ?? null)}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                ),
               },
                        {
                 key: "actions",
@@ -269,6 +310,9 @@ export default function SubPaymentsPage() {
         )}
       </Card>
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد دفعة مقاول الباطن" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

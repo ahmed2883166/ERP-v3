@@ -2186,3 +2186,242 @@ def tradein_customer_offsets(company, customer):
             if line.account.code == "1100":
                 total += line.credit
     return money(total)
+
+
+# ---------------------------------------------------------------------------
+# تعجيل سداد أقساط العربية: سياسة الشركة (غرامة أو خصم) على المتبقي.
+# ---------------------------------------------------------------------------
+EARLY_SETTLEMENT_DISCOUNT_CODE = "4235"
+EARLY_SETTLEMENT_PENALTY_CODE = "4240"
+
+
+def early_settlement_policy(company):
+    """سياسة تعجيل السداد للشركة (تُنشأ بالافتراضي عند أول طلب)."""
+    from .models import EarlySettlementPolicy
+
+    row, _created = EarlySettlementPolicy.objects.get_or_create(company=company)
+    return row
+
+
+def early_settlement_account(company, mode, policy=None):
+    """حساب أثر التعجيل: ربط السياسة إن وُجد، وإلا الحساب الافتراضي ويُربط."""
+    from accounting.services import get_or_create_account
+
+    policy = policy or early_settlement_policy(company)
+    if mode == "DISCOUNT":
+        field, code = "discount_account", EARLY_SETTLEMENT_DISCOUNT_CODE
+    elif mode == "PENALTY":
+        field, code = "penalty_account", EARLY_SETTLEMENT_PENALTY_CODE
+    else:
+        return None
+    account = getattr(policy, field)
+    if account is not None:
+        if account.company_id != company.pk:
+            raise ValueError("حساب تعجيل السداد يتبع شركة أخرى.")
+        return account
+    account = get_or_create_account(company, code)
+    setattr(policy, field, account)
+    policy.save(update_fields=[field, "updated_at"])
+    return account
+
+
+def early_settlement_quote(plan):
+    """أرقام تعجيل السداد قبل الترحيل — نفس ما تُرحّله `settle_early`.
+
+    الغرامة على أصل المتبقي، والخصم على فائدة المتبقي (الفائدة غير
+    المكتسبة عن المدة الباقية) ولا يتجاوزها. الفائدة المحتسبة = متبقي
+    الفائدة ناقص الخصم، والمقبوض = الأصل + الفائدة المحتسبة + الغرامة.
+    """
+    policy = early_settlement_policy(plan.company)
+    mode = policy.mode
+    rate = Decimal(str(policy.rate or 0))
+    principal = Decimal("0")
+    interest = Decimal("0")
+    remaining_count = 0
+    for row in plan.installments.all():
+        part = money(row.principal_amount) - money(row.paid_principal)
+        charge = money(row.interest_amount) - money(row.paid_interest)
+        if part <= 0 and charge <= 0:
+            continue
+        principal += max(Decimal("0"), part)
+        interest += max(Decimal("0"), charge)
+        remaining_count += 1
+    principal = money(principal)
+    interest = money(interest)
+    discount = Decimal("0")
+    penalty = Decimal("0")
+    if mode == "DISCOUNT" and rate > 0:
+        discount = min(interest, money(interest * rate / Decimal("100")))
+    if mode == "PENALTY" and rate > 0:
+        penalty = money(principal * rate / Decimal("100"))
+    charged_interest = money(interest - discount)
+    total = money(principal + charged_interest + penalty)
+    discount_account = early_settlement_account(plan.company, "DISCOUNT", policy) if mode == "DISCOUNT" else None
+    penalty_account = early_settlement_account(plan.company, "PENALTY", policy) if mode == "PENALTY" else None
+    return {
+        "plan_id": plan.pk,
+        "plan_number": plan.display_number,
+        "invoice_number": plan.invoice.number,
+        "customer_id": plan.customer_id,
+        "customer_name": plan.customer.name,
+        "settlement_mode": mode,
+        "settlement_mode_label": policy.get_mode_display(),
+        "rate": str(rate),
+        "remaining_installments": remaining_count,
+        "remaining_principal": str(principal),
+        "remaining_interest": str(interest),
+        "discount_amount": str(discount),
+        "penalty_amount": str(penalty),
+        "charged_interest": str(charged_interest),
+        "total_due": str(total),
+        "discount_account_code": discount_account.code if discount_account is not None else "",
+        "penalty_account_code": penalty_account.code if penalty_account is not None else "",
+        "basis_ar": (
+            "المتبقي من الأصل وفائدة الأقساط غير المسددة. الغرامة = نسبة السياسة × أصل المتبقي، "
+            "والخصم = نسبة السياسة × فائدة المتبقي (ولا يتجاوزها). المقبوض = الأصل + الفائدة "
+            "المحتسبة بعد الخصم + الغرامة."
+        ),
+    }
+
+
+@transaction.atomic
+def settle_early(plan, *, treasury_account, settlement_date, user=None, branch_scope=None, notes=""):
+    """تعجيل سداد جدول أقساط: تصفية المتبقي مرة واحدة وإقفال الجدول.
+
+    الأثر: إيصال عميل على أصل المتبقي مخصَّص على الفاتورة، وحركة خزينة
+    على الفائدة المحتسبة تقفل 1100، ثم قيد منفصل بحساب واضح: خصم (مدين
+    4235 / دائن 1100) أو غرامة (مدين 1100 / دائن 4240) وتُحصَّل بحركة
+    خزينة ثانية. بعدها 1100 على الفاتورة صفر، وكل قسط مسدد، والجدول مغلق.
+    """
+    from retail.services import create_customer_receipt
+    from .models import VehicleEarlySettlement, VehicleInstallment, VehicleInstallmentPlan
+
+    p = (
+        # of=("self",): مع select_related يصبح القفل على الجانب الأيسر من
+        # outer join، وPostgreSQL يرفضه ("FOR UPDATE cannot be applied to
+        # the nullable side of an outer join"). نقفل صف الجدول وحده.
+        VehicleInstallmentPlan.objects.select_for_update(of=("self",))
+        .select_related("company", "branch", "customer", "invoice", "vehicle")
+        .get(pk=plan.pk)
+    )
+    if branch_scope and p.branch_id != branch_scope.pk:
+        raise ValueError("خارج نطاق فرعك.")
+    if p.status == VehicleInstallmentPlan.Status.CANCELLED:
+        raise ValueError("جدول الأقساط ملغى.")
+    if p.status == VehicleInstallmentPlan.Status.CLOSED:
+        raise ValueError("الجدول مسدد بالكامل — لا تعجيل سداد عليه.")
+    if hasattr(p, "early_settlement"):
+        raise ValueError("الجدول مسوّى بتعجيل سداد بالفعل.")
+    check(treasury_account, p.company, "حساب الخزينة")
+    if treasury_account.branch_id is not None and treasury_account.branch_id != p.branch_id:
+        raise ValueError("حساب الخزينة من فرع آخر — اختر خزينة فرع الجدول.")
+    quote = early_settlement_quote(p)
+    principal = Decimal(quote["remaining_principal"])
+    interest = Decimal(quote["remaining_interest"])
+    discount = Decimal(quote["discount_amount"])
+    penalty = Decimal(quote["penalty_amount"])
+    charged_interest = Decimal(quote["charged_interest"])
+    total = Decimal(quote["total_due"])
+    if principal + interest <= 0:
+        raise ValueError("لا متبقي على الجدول — لا شيء يُسوّى.")
+    mode = quote["settlement_mode"]
+    doc = VehicleEarlySettlement(
+        company=p.company,
+        branch=p.branch,
+        plan=p,
+        settlement_date=settlement_date,
+        mode=mode,
+        rate=Decimal(quote["rate"]),
+        remaining_principal=principal,
+        remaining_interest=interest,
+        discount_amount=discount,
+        penalty_amount=penalty,
+        charged_interest=charged_interest,
+        total_paid=total,
+        treasury_account=treasury_account,
+        notes=notes,
+        created_by=user,
+    )
+    doc.full_clean()
+    assign_number(doc, "cartrade_early_settlement_counter", "VES")
+    doc.save()
+    if principal > 0:
+        doc.receipt = create_customer_receipt(
+            company=p.company,
+            branch=p.branch,
+            customer=p.customer,
+            treasury_account=treasury_account,
+            amount=principal,
+            receipt_date=settlement_date,
+            notes=f"تعجيل سداد جدول {p.display_number} — أصل المتبقي",
+            allocations=[{"invoice": p.invoice_id, "amount": principal}],
+            created_by=user,
+        )
+    if charged_interest > 0:
+        doc.interest_txn = post_treasury_transaction(
+            company=p.company,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=charged_interest,
+            transaction_date=settlement_date,
+            description=f"فائدة تعجيل سداد — جدول {p.display_number}",
+            counterpart_account=get_account(p.company, "1100"),
+            created_by=user,
+            branch=p.branch,
+            journal_source_type="cartrade_early_settlement_interest",
+            journal_source_id=str(doc.pk),
+        )
+    if discount > 0:
+        account = early_settlement_account(p.company, "DISCOUNT")
+        doc.adjustment_entry = post_journal(
+            company=p.company,
+            entry_date=settlement_date,
+            description=f"خصم تعجيل سداد — جدول {p.display_number}",
+            lines=[
+                {"account": account, "debit": discount, "credit": Decimal("0")},
+                {"account": get_account(p.company, "1100"), "debit": Decimal("0"), "credit": discount},
+            ],
+            source_type="cartrade_early_settlement",
+            source_id=str(doc.pk),
+            created_by=user,
+            branch=p.branch,
+        )
+    if penalty > 0:
+        account = early_settlement_account(p.company, "PENALTY")
+        doc.adjustment_entry = post_journal(
+            company=p.company,
+            entry_date=settlement_date,
+            description=f"غرامة تعجيل سداد — جدول {p.display_number}",
+            lines=[
+                {"account": get_account(p.company, "1100"), "debit": penalty, "credit": Decimal("0")},
+                {"account": account, "debit": Decimal("0"), "credit": penalty},
+            ],
+            source_type="cartrade_early_settlement",
+            source_id=str(doc.pk),
+            created_by=user,
+            branch=p.branch,
+        )
+        doc.penalty_txn = post_treasury_transaction(
+            company=p.company,
+            treasury_account=treasury_account,
+            kind=TreasuryTransaction.Kind.RECEIPT,
+            amount=penalty,
+            transaction_date=settlement_date,
+            description=f"تحصيل غرامة تعجيل سداد — جدول {p.display_number}",
+            counterpart_account=get_account(p.company, "1100"),
+            created_by=user,
+            branch=p.branch,
+            journal_source_type="cartrade_early_settlement_penalty",
+            journal_source_id=str(doc.pk),
+        )
+    doc.save(update_fields=["receipt", "interest_txn", "penalty_txn", "adjustment_entry"])
+    for row in p.installments.exclude(status=VehicleInstallment.Status.PAID):
+        row.paid_principal = money(row.principal_amount)
+        row.paid_interest = money(row.interest_amount)
+        row.paid_at = settlement_date
+        row.status = VehicleInstallment.Status.PAID
+        row.save(update_fields=["paid_principal", "paid_interest", "paid_at", "status", "updated_at"])
+    p.status = VehicleInstallmentPlan.Status.CLOSED
+    p.save(update_fields=["status", "updated_at"])
+    audit(doc, user, "post", {"plan": p.display_number, "mode": mode, "total": str(total)})
+    return doc

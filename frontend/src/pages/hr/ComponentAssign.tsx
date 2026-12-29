@@ -3,7 +3,7 @@
 // الاستبعاد تلقائي (إسناد سارٍ · منتهي الخدمة · عقد منتهٍ · لم يُعيَّن بعد)،
 // ولا تُحسب المبالغ هنا: الخادم يحسبها بنفس دالة الاحتساب.
 import { useEffect, useMemo, useState } from "react";
-import { ApiConfirmationError, apiDownload, apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee, type PayrollComponent } from "../../api";
+import { ApiConfirmationError, apiDelete, apiDownload, apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee, type PayrollComponent } from "../../api";
 import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
@@ -11,6 +11,7 @@ import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { EmployeeChecklist } from "../../components/EmployeeChecklist";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { methodLabel } from "./payrollComponentOptions";
 
 /** تغيير الضريبة على الوعاء التراكمي بين العرض والصرف. */
@@ -53,6 +54,8 @@ interface PreviewRow {
   position: string;
   branch: string;
   basic_salary: string;
+  /** القيمة كما أُدخلت لهذا الموظف (مبلغ أو نسبة) — ترجع من المعاينة. */
+  input_value?: string;
   amount: string;
   impact: string;
   /** ضريبة الكشف المنفصل وصافيه — «كشف منفصل» طريقة دفع لا إعفاء. */
@@ -61,6 +64,16 @@ interface PreviewRow {
   taxable?: string;
 }
 interface ExcludedRow { employee: number; code: string; name: string; reason: string }
+/** إسناد قائم لبند على موظف — «فك الارتباط» يحذف السطر ده وحده. */
+interface ExistingAssignment {
+  id: number;
+  employee: number;
+  component: number;
+  value?: string | null;
+  effective_from?: string;
+  effective_to?: string | null;
+  is_active?: boolean;
+}
 interface Preview {
   component: number;
   component_name: string;
@@ -107,6 +120,8 @@ export default function ComponentApplyPage() {
   const canApply = hasPerm("hr:create");
   // صرف الكشف يخرج نقدًا: صلاحية خزينة، وعكسه صلاحية عكس خزينة.
   const canPay = hasPerm("treasury:post");
+  // اعتماد كشف البند المنفصل يُرحّل الاستحقاق في الدفاتر: صلاحية اعتماد.
+  const canApprove = hasPerm("hr:approve");
   const canReverse = hasPerm("treasury:reverse");
 
   const components = useLoad<PayrollComponent[]>(
@@ -144,7 +159,6 @@ export default function ComponentApplyPage() {
     () => apiGet(`/hr/employee-components/applications/?company=${companyId ?? 0}`),
     [companyId, reloadKey],
   );
-
   const now = new Date();
   const [componentId, setComponentId] = useState("");
   const [year, setYear] = useState(String(now.getFullYear()));
@@ -165,8 +179,25 @@ export default function ComponentApplyPage() {
 
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
+  // قيمة كل سطر لوحده (قرار أحمد ٢٨/١٢/٢٠٢٦): مفيش «مبلغ واحد للكل».
+  const [rowValues, setRowValues] = useState<Record<number, string>>({});
+  // إسنادات البند المختار: الموظف اللي عنده البند يبان معلَّم، وسلّته تفك
+  // الارتباط بدل ما التطبيق يكرّر السطر (قرار أحمد ٢٨/١٢/٢٠٢٦).
+  const existing = useLoad<ExistingAssignment[]>(
+    async () => {
+      if (!componentId) return [];
+      const data = await apiGet<ExistingAssignment[] | { results: ExistingAssignment[] }>(
+        `/hr/employee-components/?component=${componentId}`,
+      );
+      return Array.isArray(data) ? data : data.results ?? [];
+    },
+    [componentId, reloadKey],
+  );
+
   // تابّان: «تطبيق» للشغل، و«السجل» لآخر التطبيقات — الشاشة مش كشف حساب.
   const [view, setView] = useState<"apply" | "log">("apply");
+  // كارت القيد المفتوح من سجل التطبيقات (مصدر component_application).
+  const [journalApp, setJournalApp] = useState<number | null>(null);
   const [showExcluded, setShowExcluded] = useState(false);
   const [showResultExcluded, setShowResultExcluded] = useState(false);
   const [payTarget, setPayTarget] = useState<Application | null>(null);
@@ -190,6 +221,50 @@ export default function ComponentApplyPage() {
   // الكشف المنفصل: طريقة دفع — الضريبة تُستقطع منه ويُصرف الصافي.
   const separate = component?.payout_mode === "separate";
   const activeEmployees = (employees.data ?? []).filter((employee) => employee.status === "active");
+  // الخانة تتبدّل حسب طريقة البند (قرار أحمد ٢٨/١٢/٢٠٢٦): مبلغ ثابت → جنيه،
+  // نسبة → % والقيمة المحسوبة تظهر جنبها. الطرق المحسوبة من النظام
+  // (تأمينات/ضريبة/حسب الأيام) مالهاش خانة يدوية.
+  const percentMethod = component?.method === "percent_basic";
+  const perRowEditable = ["fixed", "percent_basic", "manual"].includes(component?.method ?? "");
+  const typedRowAmount = (row: PreviewRow) => {
+    const typed = rowValues[row.employee];
+    if (typed === undefined || typed === "" || !Number.isFinite(Number(typed))) return Number(row.amount);
+    if (percentMethod) return (Number(row.basic_salary) * Number(typed)) / 100;
+    return Number(typed);
+  };
+  const liveTotal = preview
+    ? preview.rows.reduce((sum, row) => sum + (perRowEditable ? typedRowAmount(row) : Number(row.amount)), 0)
+    : 0;
+  const liveTotalText = liveTotal.toFixed(2);
+  // الموظف اللي عنده البند أصلًا: يتعلَّم، وسلّته تفك الارتباط (مش تكرّر).
+  const existingByEmployee = new Map(
+    (existing.data ?? []).filter((item) => item.is_active !== false).map((item) => [item.employee, item]),
+  );
+  const removeRow = async (row: PreviewRow) => {
+    const link = existingByEmployee.get(row.employee);
+    if (!link) {
+      setSelected((current) => current.filter((id) => id !== row.employee));
+      return;
+    }
+    const ok = window.confirm(
+      `فك ارتباط «${row.code} ${row.name}» بالبند؟\n` +
+        "ده بيفك ارتباط الموظف بالبند بس — الموظف نفسه مش هيتحذف من البرنامج.",
+    );
+    if (!ok) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await apiDelete(`/hr/employee-components/${link.id}/`);
+      setReloadKey((key) => key + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر فك الارتباط");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const addEmployee = () => {
+    setScope("list");
+  };
 
   const body = () => ({
     component: Number(componentId),
@@ -197,6 +272,9 @@ export default function ComponentApplyPage() {
     month: Number(month),
     mode,
     value: value === "" ? null : Number(value),
+    values: Object.entries(rowValues)
+      .filter(([, typed]) => typed !== "" && Number.isFinite(Number(typed)))
+      .map(([employee, typed]) => ({ employee: Number(employee), value: Number(typed) })),
     scope,
     department: scope === "department" ? Number(departmentId) : null,
     employees: scope === "list" ? selected : [],
@@ -213,6 +291,11 @@ export default function ComponentApplyPage() {
     (scope !== "department" || departmentId !== "") &&
     (scope !== "list" || selected.length > 0);
 
+  // تغيير البند أو الشهر يبدأ بقيم جديدة — قيم شهر سابق ما تنتقلش لشهر تاني.
+  useEffect(() => {
+    setRowValues({});
+  }, [componentId, year, month]);
+
   // المعاينة تتحسب تلقائيًا مع كل تغيير: الجدول هو الشاشة، مش خطوة يدوية.
   useEffect(() => {
     if (!ready) { setPreview(null); return; }
@@ -225,7 +308,7 @@ export default function ComponentApplyPage() {
     }, 450);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [componentId, year, month, mode, value, scope, departmentId, selected.join(","), contractType, grade, position, branch, fromDate, toDate]);
+  }, [componentId, year, month, mode, value, scope, departmentId, selected.join(","), contractType, grade, position, branch, fromDate, toDate, JSON.stringify(rowValues)]);
 
   const apply = async () => {
     if (!preview || preview.rows.length === 0) return;
@@ -310,6 +393,45 @@ export default function ComponentApplyPage() {
         return;
       }
       setError(err instanceof Error ? err.message : "تعذّر صرف الكشف");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** اعتماد كشف منفصل: يُثبت الاستحقاق (مصروف/التزام) قبل الصرف. */
+  const approveSheet = async (application: Application) => {
+    if (!window.confirm(
+      `اعتماد كشف «${application.component_name}» بإجمالي ${fmtMoney(application.total_amount)}؟ `
+      + "يُثبت الاستحقاق في الدفاتر (مصروف البند / التزامه) قبل الصرف.",
+    )) return;
+    setBusy(true); setError(null);
+    try {
+      const updated = await apiPost<Application>(
+        `/hr/employee-components/applications/${application.id}/approve/`,
+        {},
+      );
+      setResult(updated);
+      setReloadKey((key) => key + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر اعتماد الكشف");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** إلغاء اعتماد كشف لم يُصرف: يُعكس قيد الاستحقاق ويعود «مُطبَّق». */
+  const cancelApproval = async (application: Application) => {
+    if (!window.confirm(`إلغاء اعتماد كشف «${application.component_name}» وعكس قيد استحقاقه؟`)) return;
+    setBusy(true); setError(null);
+    try {
+      const updated = await apiPost<Application>(
+        `/hr/employee-components/applications/${application.id}/cancel-approval/`,
+        {},
+      );
+      setResult(updated);
+      setReloadKey((key) => key + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "تعذّر إلغاء الاعتماد");
     } finally {
       setBusy(false);
     }
@@ -503,7 +625,7 @@ export default function ComponentApplyPage() {
                 </select>
               </label>
               <label className="field">
-                <span>القيمة (فارغ = قيمة البند)</span>
+                <span>قيمة افتراضية (تُستخدم للسطر اللي اتساب فاضي)</span>
                 <input type="number" step="0.01" min="0" value={value} onChange={(e) => setValue(e.target.value)} />
               </label>
               <label className="field">
@@ -578,7 +700,8 @@ export default function ComponentApplyPage() {
 
           {component?.payout_mode === "separate" && (
             <div className="small muted" style={{ marginTop: "0.4rem" }}>
-              كشف منفصل — لا يُسند ولا يدخل دورة المرتبات ولا تأميناتها؛ يُصرف من الخزينة أو البنك على حساب مصروف البند.
+              كشف منفصل — لا يُسند ولا يدخل دورة المرتبات ولا تأميناتها. يُعتمد أولًا فيُثبت استحقاقه
+              (مصروف البند / التزامه)، ثم يُصرف من الخزينة أو البنك على حساب الالتزام لا المصروف.
             </div>
           )}
 
@@ -590,7 +713,7 @@ export default function ComponentApplyPage() {
             <Card title={`المعاينة — ${preview.component_name} · ${preview.period.label}`}>
               <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap", justifyContent: "space-between", marginBottom: "0.6rem" }}>
                 <div className="small muted">
-                  {preview.rows.length} موظف · الإجمالي {fmtMoney(preview.totals.amount)}
+                  {preview.rows.length} موظف · الإجمالي {fmtMoney(liveTotalText)}
                   {separate && (
                     <>
                       {" · "}الضريبة {fmtMoney(preview.totals.tax ?? "0")}
@@ -599,7 +722,16 @@ export default function ComponentApplyPage() {
                     </>
                   )}
                 </div>
-                <div style={{ display: "flex", gap: "0.4rem" }}>
+                <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={addEmployee}
+                    title="اختيار موظف بالبحث وإضافته للقائمة"
+                  >
+                    + إضافة موظف
+                  </Button>
                   <Button
                     variant="outline-secondary"
                     size="sm"
@@ -629,12 +761,49 @@ export default function ComponentApplyPage() {
               <DataTable
                 dense
                 columns={[
-                  { key: "c1", header: "الاسم", text: true, render: (row) => row.name },
+                  {
+                    key: "c1",
+                    header: "الاسم",
+                    text: true,
+                    render: (row) => (
+                      <>
+                        {row.name}
+                        {existingByEmployee.has(row.employee) && (
+                          <span className="badge" style={{ marginInlineStart: "0.4rem", opacity: 0.8 }}>
+                            مُسند
+                          </span>
+                        )}
+                      </>
+                    ),
+                  },
                   { key: "c2", header: "الكود", className: "nowrap", render: (row) => row.code },
                   { key: "c3", header: "الدرجة", render: (row) => row.grade || "—" },
                   { key: "c4", header: "المسمى", render: (row) => row.position || "—" },
                   { key: "c5", header: "الفرع", render: (row) => row.branch || "—" },
                   { key: "c6", header: "الأساسي", numeric: true, render: (row) => fmtMoney(row.basic_salary) },
+                  {
+                    key: "c7i",
+                    header: percentMethod ? "النسبة %" : "المبلغ",
+                    numeric: true,
+                    render: (row: PreviewRow) =>
+                      perRowEditable ? (
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          inputMode="decimal"
+                          aria-label={`قيمة ${row.name}`}
+                          placeholder={row.input_value ?? (value === "" ? "" : value)}
+                          value={rowValues[row.employee] ?? ""}
+                          onChange={(e) =>
+                            setRowValues((current) => ({ ...current, [row.employee]: e.target.value }))
+                          }
+                          style={{ width: "6.5rem", textAlign: "center" }}
+                        />
+                      ) : (
+                        "—"
+                      ),
+                  },
                   { key: "c7", header: "قيمة البند", numeric: true, render: (row) => fmtMoney(row.amount) },
                   {
                     key: "c8",
@@ -664,6 +833,27 @@ export default function ComponentApplyPage() {
                         },
                       ]
                     : []),
+                  {
+                    key: "c99",
+                    header: "",
+                    render: (row: PreviewRow) => (
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        disabled={busy}
+                        title={
+                          existingByEmployee.has(row.employee)
+                            ? "فك ارتباط الموظف بالبند"
+                            : "استبعاد الموظف من التطبيق"
+                        }
+                        aria-label={`فك ارتباط ${row.name}`}
+                        onClick={() => void removeRow(row)}
+                      >
+                        🗑
+                      </Button>
+                    ),
+                  },
                 ]}
                 rows={preview.rows}
                 rowKey={(row) => row.employee}
@@ -673,17 +863,19 @@ export default function ComponentApplyPage() {
                   separate
                     ? [
                         `الإجمالي — ${preview.rows.length} موظف`,
-                        "", "", "", "", "",
-                        fmtMoney(preview.totals.amount),
-                        fmtMoney(preview.totals.amount),
+                        "", "", "", "", "", "",
+                        fmtMoney(liveTotalText),
+                        fmtMoney(liveTotalText),
                         fmtMoney(preview.totals.tax ?? "0"),
                         fmtMoney(preview.totals.net ?? preview.totals.amount),
+                        "",
                       ]
                     : [
                         `الإجمالي — ${preview.rows.length} موظف`,
-                        "", "", "", "", "",
-                        fmtMoney(preview.totals.amount),
-                        fmtMoney(preview.totals.amount),
+                        "", "", "", "", "", "",
+                        fmtMoney(liveTotalText),
+                        fmtMoney(liveTotalText),
+                        "",
                       ]
                 }
                 tableClassName="table--excel table--mobile-cards"
@@ -729,17 +921,41 @@ export default function ComponentApplyPage() {
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                  {result.payout_mode === "separate" && result.status !== "paid" && (
+                  {result.payout_mode === "separate" && result.status === "applied" && (
                     <Button
                       variant="primary"
                       size="sm"
                       type="button"
-                      disabled={!canPay || busy}
-                      title={canPay ? undefined : "الصرف من الخزينة يحتاج صلاحية خزينة"}
-                      onClick={() => void openPay(result)}
+                      disabled={!canApprove || busy}
+                      title={canApprove ? undefined : "اعتماد الكشف يحتاج صلاحية اعتماد"}
+                      onClick={() => void approveSheet(result)}
                     >
-                      صرف
+                      اعتماد
                     </Button>
+                  )}
+                  {result.payout_mode === "separate" && result.status === "approved" && (
+                    <>
+                      <span className="badge bg-info">معتمد — استحقاقه مُقيَّد</span>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        type="button"
+                        disabled={!canPay || busy}
+                        title={canPay ? undefined : "الصرف من الخزينة يحتاج صلاحية خزينة"}
+                        onClick={() => void openPay(result)}
+                      >
+                        صرف
+                      </Button>
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        disabled={!canApprove || busy}
+                        onClick={() => void cancelApproval(result)}
+                      >
+                        إلغاء الاعتماد
+                      </Button>
+                    </>
                   )}
                   {result.payout_mode === "separate" && result.status === "paid" && (
                     <>
@@ -796,13 +1012,24 @@ export default function ComponentApplyPage() {
                 key: "c3c",
                 header: "الحالة",
                 render: (row) =>
-                  row.payout_mode === "separate" ? (
-                    <span className={`badge ${row.status === "paid" ? "bg-success" : "bg-warning text-dark"}`}>
-                      {row.status === "paid" ? "مصروف" : "بانتظار الصرف"}
-                    </span>
-                  ) : (
-                    <span className="badge bg-secondary">داخل المرتب</span>
-                  ),
+                  <>
+                    {row.payout_mode === "separate" ? (
+                      <span
+                        className={`badge ${
+                          row.status === "paid" ? "bg-success" : row.status === "approved" ? "bg-info" : "bg-warning text-dark"
+                        }`}
+                      >
+                        {row.status === "paid" ? "مصروف" : row.status === "approved" ? "معتمد" : "بانتظار الاعتماد"}
+                      </span>
+                    ) : (
+                      <span className="badge bg-secondary">داخل المرتب</span>
+                    )}
+                    {row.status !== "applied" ? (
+                      <div>
+                        <JournalInlineLink onClick={() => setJournalApp(row.id)} />
+                      </div>
+                    ) : null}
+                  </>,
               },
               { key: "c4", header: "عدد الموظفين", numeric: true, render: (row) => String(row.applied_count) },
               { key: "c5", header: "الإجمالي", numeric: true, render: (row) => fmtMoney(row.total_amount) },
@@ -838,17 +1065,40 @@ export default function ComponentApplyPage() {
                     >
                       طباعة
                     </Button>
-                    {row.payout_mode === "separate" && row.status !== "paid" && (
+                    {row.payout_mode === "separate" && row.status === "applied" && (
                       <Button
                         variant="primary"
                         size="sm"
                         type="button"
-                        disabled={!canPay || busy}
-                        title={canPay ? undefined : "الصرف من الخزينة يحتاج صلاحية خزينة"}
-                        onClick={() => void openPay(row)}
+                        disabled={!canApprove || busy}
+                        title={canApprove ? undefined : "اعتماد الكشف يحتاج صلاحية اعتماد"}
+                        onClick={() => void approveSheet(row)}
                       >
-                        صرف
+                        اعتماد
                       </Button>
+                    )}
+                    {row.payout_mode === "separate" && row.status === "approved" && (
+                      <>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          type="button"
+                          disabled={!canPay || busy}
+                          title={canPay ? undefined : "الصرف من الخزينة يحتاج صلاحية خزينة"}
+                          onClick={() => void openPay(row)}
+                        >
+                          صرف
+                        </Button>
+                        <Button
+                          variant="outline-secondary"
+                          size="sm"
+                          type="button"
+                          disabled={!canApprove || busy}
+                          onClick={() => void cancelApproval(row)}
+                        >
+                          إلغاء الاعتماد
+                        </Button>
+                      </>
                     )}
                     {row.payout_mode === "separate" && row.status === "paid" && (
                       <Button
@@ -873,6 +1123,14 @@ export default function ComponentApplyPage() {
           />
           {payTarget && <div style={{ marginTop: "0.5rem" }}>{payDialog}</div>}
         </Card>
+      )}
+      {journalApp != null && (
+        <JournalEntryCard
+          sourceType="component_application"
+          sourceId={journalApp}
+          title="قيد تطبيق البند"
+          onClose={() => setJournalApp(null)}
+        />
       )}
     </div>
   );

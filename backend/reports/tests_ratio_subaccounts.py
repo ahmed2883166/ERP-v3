@@ -38,6 +38,9 @@ class RatioSubAccountAggregationTests(TestCase):
             lines=[{"account": code, "debit": d, "credit": c} for code, d, c in lines],
             created_by=self.user,
             confirm_negative_treasury=True,
+            # التجميع يُختبر على رصيد الجذر نفسه + أبنائه، فالأرصدة على الجذر
+            # هنا تحاكي قيودًا سابقة لمنع الترحيل على الحسابات الأب.
+            allow_parent_account=True,
         )
 
     def test_sub_accounts_enter_ratio_components_and_match_balance_sheet(self):

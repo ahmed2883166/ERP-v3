@@ -1,8 +1,8 @@
-// بند ٢٤٤: ميزان المراجعة بسنة مقارنة — الرابط القديم كان يحوّل للميزان
-// العادي (حركة فترة واحدة بلا مقارنة). الشاشة الآن تعرض المقارنة، وتأخذ
-// الفترة من الرابط، والميزان العادي يعطي مدخلًا صريحًا لها.
+// ميزان المراجعة بسنة مقارنة: كان شاشة مستقلة برابط؛ صار خيارًا جوه شاشة
+// الميزان نفسها (٢٧/١٢) — نفس الـAPI (`compare_year=`) ونفس أعمدة
+// المقارنة، بلا مسار مكرر ولا شاشة تانية لنفس التقرير.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 vi.mock("../../api", async (importOriginal) => {
@@ -28,9 +28,9 @@ vi.mock("../../permissions", () => ({
 
 import { apiGet } from "../../api";
 import TrialBalancePage from "../TrialBalance";
-import { TrialBalanceComparisonPage } from "../reports/TrialBalanceComparison";
 
 beforeEach(() => {
+  vi.mocked(apiGet).mockReset();
   vi.mocked(apiGet).mockImplementation(() =>
     Promise.resolve({
       rows: [],
@@ -53,31 +53,31 @@ beforeEach(() => {
   );
 });
 
-describe("ميزان المراجعة — المقارنة", () => {
-  it("الميزان العادي يعطي رابط مقارنة بنفس الفترة", async () => {
+describe("ميزان المراجعة — المقارنة بسنة سابقة", () => {
+  it("الخيار موجود جوه الشاشة (مش رابط لشاشة تانية)", async () => {
     window.history.pushState({}, "", "/?date_from=2026-03-01&date_to=2026-03-31");
     render(
       <MemoryRouter>
         <TrialBalancePage />
       </MemoryRouter>,
     );
-    const link = await screen.findByRole("link", { name: "مقارنة بسنة سابقة" });
-    expect(link.getAttribute("href")).toBe(
-      "/reports/trial-balance-comparison?date_from=2026-03-01&date_to=2026-03-31",
-    );
+    expect(await screen.findByLabelText("مقارنة بسنة سابقة")).toBeTruthy();
+    // الرابط القديم للشاشة المستقلة ما بقاش موجود.
+    expect(screen.queryByRole("link", { name: "مقارنة بسنة سابقة" })).toBeNull();
   });
 
-  it("شاشة المقارنة تطلب سنة مقارنة بنفس الفترة القادمة من الرابط", async () => {
-    window.history.pushState({}, "", "/reports/trial-balance-comparison?date_from=2026-03-01&date_to=2026-03-31");
+  it("بتشغيل الخيار تُطلب سنة المقارنة بنفس فترة الشاشة", async () => {
+    window.history.pushState({}, "", "/?date_from=2026-03-01&date_to=2026-03-31");
     render(
-      <MemoryRouter initialEntries={["/reports/trial-balance-comparison?date_from=2026-03-01&date_to=2026-03-31"]}>
-        <TrialBalanceComparisonPage />
+      <MemoryRouter>
+        <TrialBalancePage />
       </MemoryRouter>,
     );
+    fireEvent.click(await screen.findByLabelText("مقارنة بسنة سابقة"));
     expect(await screen.findByText(/ميزان المراجعة — مقارنة/)).toBeTruthy();
-    const urls = vi.mocked(apiGet).mock.calls.map((c) => String(c[0]));
-    expect(urls.some((u) => u.includes("compare_year="))).toBe(true);
-    expect(urls.some((u) => u.includes("date_from=2026-03-01"))).toBe(true);
-    expect(urls.some((u) => u.includes("date_to=2026-03-31"))).toBe(true);
+    const urls = vi.mocked(apiGet).mock.calls.map((call) => String(call[0]));
+    expect(urls.some((url) => url.includes("compare_year="))).toBe(true);
+    expect(urls.some((url) => url.includes("date_from=2026-03-01"))).toBe(true);
+    expect(urls.some((url) => url.includes("date_to=2026-03-31"))).toBe(true);
   });
 });

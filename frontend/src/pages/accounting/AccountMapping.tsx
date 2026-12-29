@@ -25,6 +25,13 @@ export type AccountSettings = {
   leave_provision_expense_account?: number | null;
   /** عجز العهدة المحمَّل على الموظف — ذمة مدينة، لا يُنشأ حسابها تلقائيًا. */
   shortage_receivable_account?: number | null;
+  /** مكافآت · علاوات · بدل عطلات: مصروف ومستحق لكل نوع باسمه (٢٨/١٢/٢٠٢٦). */
+  bonus_expense_account?: number | null;
+  bonus_payable_account?: number | null;
+  salary_increase_expense_account?: number | null;
+  salary_increase_payable_account?: number | null;
+  holiday_allowance_expense_account?: number | null;
+  holiday_allowance_payable_account?: number | null;
 };
 
 /** الربطات التي تعتمدها عمليات النقل — الحساب يأتي من الدليل لا من الكود. */
@@ -39,6 +46,14 @@ const LINK_FIELDS: { key: keyof AccountSettings & string; label: string; kind: s
   { key: "leave_provision_account", label: "مخصص الإجازات (الالتزام)", kind: "liability" },
   { key: "leave_provision_expense_account", label: "مصروف مخصص الإجازات", kind: "expense" },
   { key: "shortage_receivable_account", label: "عجز العهدة المحمَّل على الموظف", kind: "asset" },
+  // كل نوع من الثلاثة بحساب مصروف وحساب مستحق باسمه: قيد الاستحقاق يقفل على
+  // المصروف والمستحق، وقيد الصرف يقفل مستحق النوع نفسه (قرار أحمد ٢٨/١٢).
+  { key: "bonus_expense_account", label: "مصروف المكافآت", kind: "expense" },
+  { key: "bonus_payable_account", label: "مكافآت مستحقة", kind: "liability" },
+  { key: "salary_increase_expense_account", label: "مصروف العلاوات", kind: "expense" },
+  { key: "salary_increase_payable_account", label: "علاوات مستحقة", kind: "liability" },
+  { key: "holiday_allowance_expense_account", label: "مصروف بدل العطلات", kind: "expense" },
+  { key: "holiday_allowance_payable_account", label: "بدل عطلات مستحق", kind: "liability" },
 ];
 
 /** ربط الحسابات المحاسبية — إعداد مستقل بدل أن يزاحم دليل الحسابات. */

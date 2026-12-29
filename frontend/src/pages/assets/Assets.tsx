@@ -29,9 +29,11 @@ import {
 import { todayISO, fmtDateDMY } from "../../dates";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { EmptyState } from "../../components/EmptyState";
 import { AttachmentsCard } from "../../components/Attachments";
 import { TablePrintPreview } from "../../components/TablePrint";
+import { AssetsReportsTabs } from "./AssetsReportsTabs";
 import { labelOfStatus } from "../../labels";
 
 function today(): string {
@@ -56,6 +58,8 @@ const ASSET_ACCOUNT_ROLES: { field: string; label: string; kind: string }[] = [
 const ACCOUNT_KIND_LABEL: Record<string, string> = { asset: "أصل", expense: "مصروف", revenue: "إيراد" };
 
 export default function RegisterPage() {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
+
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
   // صف التفاصيل عند الطلب: صف واحد مفتوح في كل مرة.
@@ -127,7 +131,20 @@ export default function RegisterPage() {
   const [acqTreasury, setAcqTreasury] = useState("");
   const [acqSupplier, setAcqSupplier] = useState("");
   const [acqAmount, setAcqAmount] = useState("");
+  const [acqTaxRate, setAcqTaxRate] = useState("");
   const [acqInvoiceDate, setAcqInvoiceDate] = useState(today());
+  // معاينة فصل الضريبة قبل الترحيل: الشاشة ترسل الإجمالي ونسبته، والخادم
+  // يفصل الصافي (تكلفة الأصل) والضريبة (مدين 2100). العرض هنا للتحقق
+  // البصري فقط — لا يُرسل رقم محسوب هنا، بل الإجمالي والنسبة كما هما.
+  const acqTaxRateNumber = Number(acqTaxRate);
+  const acqAmountNumber = Number(acqAmount);
+  const acqTaxSplit =
+    acqTaxRateNumber > 0 && acqAmountNumber > 0
+      ? (() => {
+          const net = Math.round((acqAmountNumber / (1 + acqTaxRateNumber / 100)) * 100) / 100;
+          return { net: net.toFixed(2), tax: (acqAmountNumber - net).toFixed(2) };
+        })()
+      : null;
 
   // انخفاض قيمة / إعادة تقييم / إنتاج
   const [impairAmount, setImpairAmount] = useState("");
@@ -958,19 +975,37 @@ export default function RegisterPage() {
                 </select>
               </label>
               <label>
-                مبلغ الفاتورة
+                إجمالي الفاتورة (شامل الضريبة)
                 <input type="number" min="0" step="0.01" value={acqAmount} onChange={(e) => setAcqAmount(e.target.value)} />
+              </label>
+              <label>
+                نسبة الضريبة %
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  step="0.01"
+                  placeholder="0 — بلا ضريبة"
+                  value={acqTaxRate}
+                  onChange={(e) => setAcqTaxRate(e.target.value)}
+                />
               </label>
               <label>
                 تاريخ الفاتورة
                 <DateInput value={acqInvoiceDate} onChange={setAcqInvoiceDate} />
               </label>
+              {acqTaxSplit && (
+                <p className="muted small" style={{ gridColumn: "1 / -1", margin: 0 }}>
+                  الصافي {fmtMoney(acqTaxSplit.net)} — الضريبة {fmtMoney(acqTaxSplit.tax)} (مدين 2100)
+                </p>
+              )}
               <Button variant="primary" type="button" disabled={!acqSupplier || !acqAmount} onClick={() =>
                   runAction(
                     () =>
                       assetsApi.assets.acquireInvoice(selected.id, {
                         supplier: Number(acqSupplier),
                         amount: Number(acqAmount),
+                        tax_rate: acqTaxRate === "" ? null : Number(acqTaxRate),
                         invoice_date: acqInvoiceDate,
                       }),
                     "تم ترحيل فاتورة المورّد: مدين الأصول الثابتة / دائن الموردين.",
@@ -1514,7 +1549,17 @@ export default function RegisterPage() {
             <span>الافتراضية بلا اضمحلال: <strong>{<>{fmtMoney(r.hypothetical_book_value)}{r.is_capped ? " (سقف)" : ""}</>}</strong></span>
             <span>مبلغ العكس: <strong>{fmtMoney(r.reversal_amount)}</strong></span>
             <span>بعد العكس: <strong>{fmtMoney(r.carrying_amount_after)}</strong></span>
-            <span>القيد: <strong>{r.reversal_journal_number ?? r.journal_number ?? "—"}</strong></span>
+            <span>
+              القيد:{" "}
+              {r.reversal_journal || r.journal_entry ? (
+                <JournalInlineLink
+                  number={r.reversal_journal_number ?? r.journal_number}
+                  onClick={() => setJournalFor(Number(r.reversal_journal ?? r.journal_entry))}
+                />
+              ) : (
+                "—"
+              )}
+            </span>
           </div>
           ) : null
         }
@@ -1623,6 +1668,9 @@ export default function RegisterPage() {
         </>
       )}
       </div>
+      {/* تقارير الأصول (٢٧/١٢): سجل الأصول · الاستبعادات · استبدالات
+          المكونات — كانت شاشة /assets/reports منفصلة، وبقت تابّات هنا. */}
+      <AssetsReportsTabs onShowSchedule={(assetId) => setSelectedId(assetId)} />
       {showPrint && (
         <TablePrintPreview
           source={printRef}
@@ -1631,11 +1679,15 @@ export default function RegisterPage() {
           onClose={() => setShowPrint(false)}
         />
       )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد الأصل" onClose={() => setJournalFor(null)} />
+      )}
     </div>
   );
 }
 
 export function AssetCountCard({ companyId, canCreate, canPost }: { companyId: number; canCreate: boolean; canPost: boolean }) {
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const counts = useLoad(
     () => assetsApi.counts.list(companyId),
@@ -1779,6 +1831,9 @@ export function AssetCountCard({ companyId, canCreate, canPost }: { companyId: n
             </div>
           )}
         </div>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد الأصل" onClose={() => setJournalFor(null)} />
       )}
     </Card>
   );

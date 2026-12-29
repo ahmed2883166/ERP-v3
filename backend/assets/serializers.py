@@ -543,7 +543,7 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             units = attrs.get("total_units", getattr(instance, "total_units", None))
             if method == Asset.Method.UNITS_OF_PRODUCTION and (units is None or Decimal(str(units)) <= 0):
                 raise serializers.ValidationError(
-                    {"total_units": "أدخل إجمالي الوحدات المتوقعة — طريقة وحدات الإنتاج تحتاج رقمًا أكبر من صفر."}
+                    {"total_units": "طريقة الإهلاك «وحدات الإنتاج» تحتاج إجمالي وحدات متوقعة أكبر من صفر."}
                 )
         return attrs
 
@@ -829,6 +829,8 @@ class AssetImpairmentReversalSerializer(CompanyScopedRelatedFieldsMixin, seriali
             "impairment",
             "status",
             "status_label",
+            "journal_entry",
+            "journal_number",
             "event_date",
             "recoverable_value",
             "hypothetical_book_value",
@@ -915,6 +917,10 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
     from_employee_name = serializers.CharField(source="from_employee.full_name_ar", read_only=True, default=None)
     to_employee_name = serializers.CharField(source="to_employee.full_name_ar", read_only=True, default=None)
     status_label = serializers.CharField(source="get_status_display", read_only=True)
+    # قيد نقل الأصل بين الفروع (asset_branch_transfer): القيد مربوط بمصدره لا
+    # بمفتاح على الحركة، فالحقلان يجيان من annotation فى الـqueryset.
+    journal_entry = serializers.SerializerMethodField()
+    journal_number = serializers.SerializerMethodField()
 
     class Meta:
         model = AssetMovement
@@ -942,6 +948,8 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             "notes",
             "status",
             "status_label",
+            "journal_entry",
+            "journal_number",
             "created_at",
             "completed_at",
             "reversed_at",
@@ -949,6 +957,8 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
         read_only_fields = [
             "company",
             "document_number",
+            "journal_entry",
+            "journal_number",
             "from_branch",
             "from_employee",
             "from_custodian",
@@ -996,6 +1006,12 @@ class AssetMovementSerializer(CompanyScopedRelatedFieldsMixin, serializers.Model
             if not changed:
                 raise serializers.ValidationError("الوجهة مطابقة للمكان الحالي — لا شيء يُنقل.")
         return attrs
+
+    def get_journal_entry(self, obj):
+        return getattr(obj, "transfer_journal_id", None)
+
+    def get_journal_number(self, obj):
+        return getattr(obj, "transfer_journal_number", None)
 
 
 class AssetPhysicalInventoryLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -1202,11 +1218,26 @@ class AssetTreasuryActionSerializer(CompanyScopedRelatedFieldsMixin, serializers
 
 
 class AssetAcquireInvoiceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
-    """اقتناء بفاتورة مورّد: المورّد من شركة الطلب والمبلغ موجب."""
+    """اقتناء بفاتورة مورّد: المورّد من شركة الطلب والمبلغ موجب.
+
+    ``amount`` إجمالي الفاتورة شاملًا الضريبة، و``tax_rate`` نسبتها المئوية.
+    بلا ``tax_rate`` تبقى الفاتورة بلا ضريبة (السلوك القديم)، وبها تُفصل
+    الضريبة عن تكلفة الأصل: مدين الأصل بالصافي ومدين 2100 بالضريبة ودائن
+    المورّد بالإجمالي — وإلا رُسملت الضريبة في تكلفة الأصل وضاعت مدخلاتها
+    من الإقرار ومن 2100 (بند ٧ العالي، تقرير ٢٦ ديسمبر).
+    """
 
     company = serializers.PrimaryKeyRelatedField(read_only=True)
     supplier = serializers.PrimaryKeyRelatedField(queryset=Supplier.objects.all())
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    tax_rate = serializers.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+        required=False,
+        allow_null=True,
+    )
     invoice_date = BlankableDateField()
     invoice_number = serializers.CharField(max_length=64, required=False, allow_blank=True, allow_null=True)
 

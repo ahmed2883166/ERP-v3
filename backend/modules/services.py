@@ -126,6 +126,10 @@ def activate_module(company, code: str):
         raise ValueError(f"موديول غير معروف: {code}")
     _assert_module_country(company, module)
     _activate_with_deps(company, module)
+    # تفعيل موديول النقل وحده (من شاشة الوحدات) مسار تفعيل آخر: يربط
+    # حسابات البوليصة كما يفعل تفعيل النشاط، وإلا توقف أول تسليم.
+    if module.code == "logistics":
+        _bind_logistics_defaults(company)
     return module
 
 
@@ -194,6 +198,8 @@ def activate_activity(company, activity_code: str):
         activated_codes.add(module.code)
     if "foreigntrade" in activated_codes:
         _bind_foreigntrade_defaults(company)
+    if "logistics" in activated_codes:
+        _bind_logistics_defaults(company)
     # الحقل هو مصدر ترخيص النشاط (انظر core.activity_scope): تفعيل النشاط
     # من أي مسار يسجّله، وإلا بقيت الشركة «بلا أنشطة» فتُستنبط أنشطتها من
     # الموديولات المفعّلة — وهي تشمل موديولات جرّتها الاعتمادات.
@@ -201,6 +207,40 @@ def activate_activity(company, activity_code: str):
     if activity_code not in current:
         company.activities = [*current, activity_code]
         company.save(update_fields=["activities"])
+
+
+def _bind_logistics_defaults(company):
+    """ربط حسابات البوليصة الافتراضية عند تفعيل نشاط النقل.
+
+    تسليم أول بوليصة لشركة جديدة كان يُرفض «اربط حساب تكلفة النقل من دليل
+    الحسابات» قبل أن يوجد في البرنامج ما يربطه، فيتوقف المالك عند أول بوليصة
+    (بند الربط المجمع ٢). التفعيل يربط حسابات مسار التسليم الأربعة على أرصدة
+    قياسية، وكل ربط يبقى قابلًا للتغيير من ربط الحسابات المحاسبية. الربط
+    اليدوي القائم لا يُستبدل.
+    """
+    from accounting.services import accounting_settings, get_or_create_account
+
+    defaults = (
+        ("transport_cost_account", "6100"),
+        ("unbilled_revenue_account", "4010"),
+        ("unbilled_receivable_account", "1230"),
+        ("owner_payable_account", "2000"),
+    )
+    settings_row = accounting_settings(company)
+    changed = []
+    for field, code in defaults:
+        if getattr(settings_row, f"{field}_id", None):
+            continue
+        try:
+            account = get_or_create_account(company, code)
+        except ValueError:
+            # دليل حسابات الشركة لا يحمل الحساب (دليل مخصّص أو شركة قديمة):
+            # الربط تحسين لا شرط للتفعيل — تفعيل النشاط لا يسقط بسببه.
+            continue
+        setattr(settings_row, field, account)
+        changed.append(field)
+    if changed:
+        settings_row.save(update_fields=[*changed, "updated_at"])
 
 
 def _bind_foreigntrade_defaults(company):
@@ -292,6 +332,29 @@ def _view_modules_for_user(company, user):
     return known, {code for code in known if f"{code}:view" in granted}
 
 
+def _company_data_flags(company):
+    """أعلام بيانات الشركة لتصفية تقارير موديولات النواة (٢٨/١٢).
+
+    تقارير الإهلاك/المرتبات/العهد كانت تظهر لكل شركة ولو مالهاش أصول ولا
+    موظفين ولا عهد — بنود فاضية في القائمة. البند يحمل ``requires_data``
+    ويظهر بس لو العلم بتاعه True. استعلام واحد لكل علم، ويُحسب مرة واحدة
+    لكل بناء قوائم (مش لكل بند).
+    """
+    from assets.models import Asset
+    from custody.models import Custody
+    from hr.models import Employee
+    from petty_cash.models import PettyCashFund
+
+    return {
+        "assets": Asset.objects.filter(company=company).exists(),
+        "employees": Employee.objects.filter(company=company).exists(),
+        # «أعمار العهد والنثريات» يغطي الاثنين: عهدة موظف أو صندوق نثريات.
+        "custody": (
+            Custody.objects.filter(company=company).exists() or PettyCashFund.objects.filter(company=company).exists()
+        ),
+    }
+
+
 def get_company_menus(company, user=None):
     """قوائم التنقل للشركة — من الموديولات المفعّلة فقط، وببنود بلدها وحدها.
 
@@ -303,6 +366,7 @@ def get_company_menus(company, user=None):
     (أدوات داخلية وتستات تبني القائمة للشركة).
     """
     menus = []
+    data_flags = None
     known_view_modules, allowed_view_modules = _view_modules_for_user(company, user)
     purchased = {code for code in (getattr(company, "activities", None) or []) if code}
     active_modules = list(get_active_modules(company).order_by("is_core", "code"))
@@ -311,6 +375,14 @@ def get_company_menus(company, user=None):
         if not _module_menus_visible(company, module, purchased):
             continue
         for menu in visible_menus_for_company(company, module.menus or []):
+            # تقرير يشترط بيانات موجودة (أصول/موظفين/عهد): يتخطّى لو الشركة
+            # مالهاش البيانات دي، بدل ما يظهر فاضي في القائمة.
+            need = menu.get("requires_data")
+            if need:
+                if data_flags is None:
+                    data_flags = _company_data_flags(company)
+                if not data_flags.get(need):
+                    continue
             # موديولات البند: المالك المعلن (أو موديول التطبيق) ثم بدائله.
             # بند شاشة يخص موديولًا آخر (تقرير النقل داخل «التقارير»):
             # تعطيل ذلك الموديول يُخفيه من القائمة، والسيرفر يرفضه.
@@ -328,6 +400,9 @@ def get_company_menus(company, user=None):
                 {
                     "key": menu.get("key"),
                     "label_ar": menu.get("label_ar"),
+                    # وصف سطر واحد تحت الاسم (اختياري): يفرّق بين الشاشات
+                    # المتشابهة الأسماء — البنود بلا وصف تظهر كما كانت.
+                    "description_ar": menu.get("description_ar", ""),
                     "path": menu.get("path"),
                     "icon": menu.get("icon", ""),
                     "module": module.code,

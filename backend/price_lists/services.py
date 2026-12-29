@@ -311,10 +311,19 @@ PRICE_LIST_LINKS = (
 
 
 def price_list_usage(price_list) -> dict:
-    """{التسمية: العدد} لكل كيان مربوط بالقائمة — فارغ يعني غير مستخدمة."""
+    """{التسمية: العدد} لكل كيان مربوط بالقائمة — فارغ يعني غير مستخدمة.
+
+    التخصيص اتجاهه من القائمة إلى الشريك (`PriceList.customer/supplier`)،
+    والروابط في `PRICE_LIST_LINKS` اتجاهها العكسي؛ فقائمة عميل بلا روابط
+    عكسية كانت تُحذف بصمت ويعود العميل للتسعير الافتراضي.
+    """
     from django.apps import apps
 
     usage = {}
+    if price_list.customer_id:
+        usage["تخصيص لعميل"] = 1
+    if price_list.supplier_id:
+        usage["تخصيص لمورّد"] = 1
     for app_label, model_name, label in PRICE_LIST_LINKS:
         model = apps.get_model(app_label, model_name)
         count = model.objects.filter(price_list=price_list).count()

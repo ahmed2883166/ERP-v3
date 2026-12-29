@@ -1012,5 +1012,66 @@ class PackagePathWiringTests(unittest.TestCase):
         self.assertNotIn('"المجلد غير موجود."', menu)
 
 
+class KeysSurviveUpdateTests(unittest.TestCase):
+    """مجلد المفاتيح (keys) بيانات أسرار لا كود: التحديث لا يمسّه أبدًا.
+
+    تدقيق ٢٨/١٢/٢٠٢٦: `PRESERVED_NAMES` لم تكن فيه «keys»، وأداة المالك
+    تنفّذ التحديث بـ`--delete-stale` (Admrail-Upgrade.ps1). فكان تحديث واحد
+    يحذف `backend/keys/backup_encryption.key` و`field_encryption.key`:
+    البرنامج يولّد مفتاح حقول جديدًا صامتًا (أرقام الموظفين القومية لا تُفك)،
+    وكل النسخ القديمة تصبح غير قابلة للاستعادة.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.install = make_source_install(base / "install", version="v5", code="old")
+        self.package = make_source_install(base / "package", version="v6", code="new")
+        for name in (".env", "license/license.json", "backend/media/invoice.pdf", "backend/backups/erp-v3-backup-1.dump"):
+            (self.package / name).unlink()
+        self.keys = self.install / "backend" / "keys"
+        self.keys.mkdir(parents=True, exist_ok=True)
+        self.backup_key = self.keys / "backup_encryption.key"
+        self.backup_key.write_text("backup-key-text\n", encoding="utf-8")
+        self.field_key = self.keys / "field_encryption.key"
+        self.field_key.write_text("field-key-text\n", encoding="utf-8")
+        # ملف كود قديم فعليًا: التحديث لازم يحذفه، فلا يكون الاختبار «لا حذف أبدًا».
+        (self.install / "backend" / "module_removed_in_v6.py").write_text("# old\n", encoding="utf-8")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_delete_stale_update_keeps_both_keys(self):
+        result = erp_upgrade.apply_update(self.install, self.package, delete_stale=True)
+        self.assertEqual(self.backup_key.read_text(encoding="utf-8"), "backup-key-text\n")
+        self.assertEqual(self.field_key.read_text(encoding="utf-8"), "field-key-text\n")
+        self.assertNotIn("backend/keys/backup_encryption.key", result["deleted"])
+        self.assertNotIn("backend/keys/field_encryption.key", result["deleted"])
+        self.assertFalse((self.install / "backend" / "module_removed_in_v6.py").exists())
+
+    def test_keys_not_overwritten_by_package_copy(self):
+        # حزمة جديدة فيها ملف بنفس الاسم لا يجوز أن يطمس المفتاح القائم.
+        (self.package / "backend" / "keys").mkdir(parents=True, exist_ok=True)
+        (self.package / "backend" / "keys" / "backup_encryption.key").write_text("from-package\n", encoding="utf-8")
+        erp_upgrade.apply_update(self.install, self.package, delete_stale=True)
+        self.assertEqual(self.backup_key.read_text(encoding="utf-8"), "backup-key-text\n")
+
+    def test_snapshot_does_not_carry_keys(self):
+        # اللقطة للكود و.env والترخيص: لا تنسخ مفاتيح ولا تلمسها.
+        versions = Path(self.tmp.name) / "versions"
+        result = erp_upgrade.snapshot(self.install, versions, keep=3)
+        tree = Path(result["snapshot"]) / "install"
+        self.assertFalse((tree / "backend" / "keys").exists())
+        self.assertTrue(self.backup_key.is_file())
+
+    def test_rollback_does_not_remove_keys(self):
+        versions = Path(self.tmp.name) / "versions"
+        snap = erp_upgrade.snapshot(self.install, versions, keep=3)
+        erp_upgrade.apply_update(self.install, self.package, delete_stale=True)
+        erp_upgrade.restore(self.install, Path(snap["snapshot"]), delete_extras=True)
+        self.assertTrue(self.backup_key.is_file())
+        self.assertTrue(self.field_key.is_file())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

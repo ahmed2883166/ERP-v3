@@ -78,14 +78,19 @@ def _dict_rows(mapping, labels, kind=MONEY):
 # ---------------------------------------------------------------------------
 
 _INCOME_LABELS = (
-    ("activity_revenue", "إيرادات النشاط"),
+    ("activity_revenue", "إيراد النشاط"),
     ("cogs", "تكلفة البضاعة المباعة"),
     ("project_costs", "تكاليف المشروعات"),
     ("gross_profit", "مجمل الربح"),
     ("other_revenue", "إيرادات أخرى"),
     ("standard_cost_variance", "انحراف التكلفة المعيارية"),
     ("stock_difference", "فروق الجرد"),
-    ("other_expenses", "مصروفات أخرى"),
+    # المصروفات التشغيلية مفصولة (٢٨/١٢): كل مجموعة بند، ومجموعها = other_expenses.
+    ("selling_expenses", "مصروفات بيعية وتوزيعية"),
+    ("admin_expenses", "مصروفات إدارية وعمومية"),
+    ("depreciation_expense", "الإهلاك"),
+    ("misc_expenses", "مصروفات أخرى"),
+    ("other_expenses", "إجمالي المصروفات التشغيلية"),
     ("net_income", "صافي الربح"),
 )
 
@@ -206,14 +211,22 @@ def _aging(payload, rows_key, name_key, name_label, title):
         ("61_90", "61-90 يوم"),
         ("over_90", "أكثر من 90 يومًا"),
     )
-    summary = _kv(
-        _pairs(
-            ("إجمالي الذمم", payload.get("total")),
-            ("السلف", payload.get("advances")),
-            ("الصافي", payload.get("net_total")),
-            ("المتأخر", payload.get("overdue")),
-        )
-    )
+    # عمود «مقدمات 2140» يخص أعمار العملاء وحدهم: المقدمات غير المستهلكة
+    # صارت تُعرض هناك وحدها، وبقي «السلف» لنقد الإيصالات غير المخصص. يظهر
+    # العمود فقط حين يرسله الخادم، فلا يتغيّر تصدير أعمار الموردين.
+    rows = list(payload.get(rows_key) or [])
+    has_advance_2140 = payload.get("advance_2140_total") is not None or any("advance_2140" in row for row in rows)
+    summary_pairs = [
+        ("إجمالي الذمم", payload.get("total")),
+        ("السلف", payload.get("advances")),
+    ]
+    if has_advance_2140:
+        summary_pairs.append(("مقدمات غير مستهلكة (2140)", payload.get("advance_2140_total")))
+    summary_pairs += [
+        ("الصافي", payload.get("net_total")),
+        ("المتأخر", payload.get("overdue")),
+    ]
+    summary = _kv(_pairs(*summary_pairs))
     bucket_section = Section(
         title="شرائح الأعمار",
         columns=[_text("label", "الشريحة"), _money("value", "القيمة")],
@@ -225,6 +238,10 @@ def _aging(payload, rows_key, name_key, name_label, title):
     columns += [
         _money("total", "الإجمالي"),
         _money("advances", "السلف"),
+    ]
+    if has_advance_2140:
+        columns.append(_money("advance_2140", "مقدمات (2140)"))
+    columns += [
         _money("net_total", "الصافي"),
         _money("overdue", "المتأخر"),
     ]
@@ -237,10 +254,12 @@ def _aging(payload, rows_key, name_key, name_label, title):
             "overdue": payload.get("overdue"),
         }
     )
+    if has_advance_2140:
+        totals["advance_2140"] = payload.get("advance_2140_total")
     table = Section(
         title=title,
         columns=columns,
-        rows=list(payload.get(rows_key) or []),
+        rows=rows,
         totals=totals,
     )
     return Document(title=title, sections=[summary, bucket_section, table])
@@ -1829,6 +1848,227 @@ def _owner_profitability(payload):
     return Document(title="ربحية أصحاب العربيات بصافي التسوية", sections=[summary, table])
 
 
+# ---------------------------------------------------------------------------
+# تقارير المرتبات: المكافآت · العلاوات · دورة المرتبات المجمّعة
+# ---------------------------------------------------------------------------
+
+
+def _bonus_report(payload):
+    totals = payload.get("totals") or {}
+    section = Section(
+        title="المكافآت",
+        columns=[
+            _text("employee_code", "الكود"),
+            _text("employee_name", "الموظف"),
+            _text("department_name", "القسم"),
+            _text("calculation_label", "النوع"),
+            _money("basic", "الأساس"),
+            _money("amount", "المبلغ"),
+            _text("run_title", "الدورة"),
+            _text("run_status_label", "الحالة"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={
+            "employee_name": f"الإجمالي ({totals.get('employee_count', 0)} موظف)",
+            "amount": totals.get("amount"),
+        },
+    )
+    document = Document(title="تقرير المكافآت", sections=[section])
+    if payload.get("basis_note"):
+        document.notes.append(payload["basis_note"])
+    return document
+
+
+def _salary_increase_report(payload):
+    totals = payload.get("totals") or {}
+    section = Section(
+        title="العلاوات",
+        columns=[
+            _text("employee_code", "الكود"),
+            _text("employee_name", "الموظف"),
+            _text("department_name", "القسم"),
+            _text("contract_type_label", "نوع العقد"),
+            _money("previous_salary", "الراتب قبل"),
+            _money("increase", "الزيادة"),
+            _money("new_salary", "الراتب بعد"),
+            _date("effective_date", "تاريخ السريان"),
+            _text("decision_title", "القرار"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={
+            "employee_name": f"الإجمالي ({totals.get('employee_count', 0)} موظف)",
+            "previous_salary": totals.get("previous"),
+            "increase": totals.get("increase"),
+            "new_salary": totals.get("new"),
+        },
+    )
+    document = Document(title="تقرير العلاوات", sections=[section])
+    if payload.get("basis_note"):
+        document.notes.append(payload["basis_note"])
+    return document
+
+
+def _payroll_cycle_report(payload):
+    cycle = payload.get("cycle") or {}
+    totals = payload.get("totals") or {}
+    header = Section(
+        title="رأس الدورة",
+        columns=[_text("label", "البند"), _text("value", "القيمة")],
+        rows=[
+            {"label": "الفترة", "value": f"{cycle.get('period_start', '')} ← {cycle.get('period_end', '')}"},
+            {"label": "تاريخ الصرف", "value": cycle.get("payment_date", "")},
+            {"label": "الحالة", "value": cycle.get("status_label", "")},
+            {"label": "الفرع", "value": payload.get("branch_name") or "كل الفروع"},
+        ],
+    )
+    summary = Section(
+        title="الإجماليات",
+        columns=[_text("label", "البند"), _money("value", "المبلغ")],
+        rows=[
+            {"label": "إجمالي الاستحقاقات", "value": totals.get("earnings")},
+            {"label": "الاستقطاعات (منها التأمينات والضريبة)", "value": totals.get("deductions")},
+            {"label": "منها: تأمينات الموظف", "value": totals.get("insurance_employee")},
+            {"label": "منها: ضريبة كسب العمل", "value": totals.get("tax")},
+            {"label": "حصة صاحب العمل (خارج الاستقطاعات)", "value": totals.get("employer_share")},
+            {"label": "صافي المستحق", "value": totals.get("net_pay")},
+            {"label": "عدد الموظفين", "value": str(totals.get("employee_count", 0))},
+        ],
+    )
+    items = Section(
+        title="تفصيل بالبنود",
+        columns=[
+            _text("kind_label", "النوع"),
+            _text("name", "البند"),
+            _money("amount", "المبلغ"),
+        ],
+        rows=list(payload.get("items") or []),
+    )
+    people = Section(
+        title="الموظفون",
+        columns=[
+            _text("employee_code", "الكود"),
+            _text("employee_name", "الموظف"),
+            _money("earnings", "الاستحقاقات"),
+            _money("deductions", "الاستقطاعات"),
+            _money("net_pay", "الصافي"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={
+            "employee_name": f"الإجمالي ({totals.get('employee_count', 0)} موظف)",
+            "earnings": totals.get("earnings"),
+            "deductions": totals.get("deductions"),
+            "net_pay": totals.get("net_pay"),
+        },
+    )
+    document = Document(title="تقرير دورة مرتبات مجمّع", sections=[header, summary, items, people])
+    if cycle.get("period_start") and cycle.get("period_end"):
+        document.period = f"{cycle['period_start']} ← {cycle['period_end']}"
+    for note in payload.get("notes") or []:
+        document.notes.append(note)
+    return document
+
+
+# ---------------------------------------------------------------------------
+# كشوف التوقيعات (٢٨ ديسمبر ٢٠٢٦): مكافآت · علاوات
+# ---------------------------------------------------------------------------
+
+
+def _bonus_signature_sheet(payload):
+    mode = payload.get("mode") or "fixed"
+    columns = [_text("employee_name", "اسم الموظف")]
+    if mode != "fixed":
+        columns.append(_money("basic", "الأساسي"))
+    if mode == "days":
+        columns.append(_number("days", "عدد الأيام"))
+    columns.append(_money("amount", "المستحق"))
+    columns.append(_text("signature", "التوقيع"))
+    totals = payload.get("totals") or {}
+    total_row = {"employee_name": "الإجمالي", "amount": totals.get("amount")}
+    run = payload.get("run") or {}
+    document = Document(
+        title=f"كشف توقيعات مكافآت — {run.get('title', '')}".strip(),
+        sections=[
+            Section(
+                columns=columns,
+                rows=list(payload.get("rows") or []),
+                totals=total_row,
+            )
+        ],
+    )
+    for note in payload.get("notes") or []:
+        document.notes.append(note)
+    return document
+
+
+def _salary_increase_signature_sheet(payload):
+    totals = payload.get("totals") or {}
+    decision = payload.get("decision") or {}
+    section = Section(
+        columns=[
+            _text("employee_name", "اسم الموظف"),
+            _money("previous_salary", "الأساس قبل"),
+            _money("increase", "الزيادة"),
+            _money("new_salary", "الأساس بعد"),
+            _date("effective_date", "تاريخ السريان"),
+            _text("signature", "التوقيع"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={
+            "employee_name": "الإجمالي",
+            "previous_salary": totals.get("previous"),
+            "increase": totals.get("increase"),
+            "new_salary": totals.get("new"),
+        },
+    )
+    document = Document(
+        title=f"كشف توقيعات علاوات — {decision.get('title', '')}".strip(),
+        sections=[section],
+    )
+    for note in payload.get("notes") or []:
+        document.notes.append(note)
+    return document
+
+
+def _doctor_revenue(payload):
+    """تقرير إيراد الأطباء: صف لكل طبيب + ملخص الإجماليات."""
+    totals = payload.get("totals") or {}
+    table = Section(
+        title="إيراد الأطباء",
+        columns=[
+            _text("doctor_code", "الكود"),
+            _text("doctor_name", "الطبيب"),
+            _text("specialty", "التخصص"),
+            _int("visits", "عدد الزيارات"),
+            _int("invoices", "عدد الفواتير"),
+            _money("examination_total", "إجمالي الكشف"),
+            _money("revenue", "الإيراد"),
+            _percent("share_pct", "نسبة الحصة %"),
+            _money("share_amount", "حصة الطبيب"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={
+            "visits": totals.get("visits"),
+            "invoices": totals.get("invoices"),
+            "examination_total": totals.get("examination_total"),
+            "revenue": totals.get("revenue"),
+            "share_amount": totals.get("share_amount"),
+        },
+    )
+    summary = _kv(
+        _pairs(
+            ("من", payload.get("date_from")),
+            ("إلى", payload.get("date_to")),
+            ("الفرع", payload.get("branch_name") or "كل الفروع"),
+            ("عدد الأطباء", totals.get("doctor_count")),
+            ("إجمالي الزيارات", totals.get("visits")),
+            ("إجمالي الكشف", totals.get("examination_total")),
+            ("إجمالي الإيراد", totals.get("revenue")),
+            ("إجمالي الحصص", totals.get("share_amount")),
+        )
+    )
+    return Document(title="تقرير إيراد الأطباء", sections=[table, summary])
+
+
 REPORT_SPECS = {
     "owners-aging": ("أعمار أصحاب العربيات", None),
     "dashboard-summary": ("لوحة المعلومات — ملخص إداري", _dashboard_summary),
@@ -1856,7 +2096,13 @@ REPORT_SPECS = {
     "working-capital": ("رأس المال العامل", _working_capital),
     "period-comparison": ("مقارنة فترة بفترة", _period_comparison),
     "payroll-tax": ("تقرير ضريبة كسب العمل", _payroll_tax),
+    "bonus-report": ("تقرير المكافآت", _bonus_report),
+    "salary-increase-report": ("تقرير العلاوات", _salary_increase_report),
+    "payroll-cycle-report": ("تقرير دورة مرتبات مجمّع", _payroll_cycle_report),
+    "bonus-signature-sheet": ("كشف توقيعات المكافآت", _bonus_signature_sheet),
+    "salary-increase-signature-sheet": ("كشف توقيعات العلاوات", _salary_increase_signature_sheet),
     "social-insurance": ("تقرير التأمينات الاجتماعية", _social_insurance),
+    "doctor-revenue": ("تقرير إيراد الأطباء", _doctor_revenue),
     "sales-tax": ("تقرير ضريبة المبيعات", _sales_tax),
     "general-ledger": ("دفتر الأستاذ العام", _general_ledger),
     "partner-statement": ("كشف حساب شريك", _partner_statement),

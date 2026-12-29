@@ -14,15 +14,28 @@ from permissions.services import user_has_permission_in_request
 
 from .models import (
     AttendanceRecord,
+    BonusLine,
+    BonusRun,
+    BusinessTrip,
+    ComponentApplication,
     DeductionRule,
     Department,
     Employee,
+    EmployeeBenefit,
     EmployeeBonus,
     EmployeeComponent,
     EmployeeContract,
     EmployeeDisciplinary,
+    EmployeeFamilyMember,
+    EmployeeInsuranceEvent,
     EmployeeLoan,
     EmployeeSalaryHistory,
+    EndOfServiceSettlement,
+    HolidayAllowanceLine,
+    HolidayAllowanceRun,
+    InsuranceAuthority,
+    InsuranceSettlement,
+    InsuranceSettlementPayment,
     JobGrade,
     JobPosition,
     LeavePolicy,
@@ -31,26 +44,16 @@ from .models import (
     LoanRepayment,
     PayrollComponent,
     PayrollCycle,
-    InsuranceAuthority,
-    InsuranceSettlement,
-    InsuranceSettlementPayment,
     PayrollLiabilitySettlement,
     PayrollPosting,
     PayrollResult,
     PayrollResultLine,
-    BonusLine,
-    BonusRun,
-    BusinessTrip,
-    EmployeeBenefit,
-    EmployeeFamilyMember,
-    EmployeeInsuranceEvent,
-    EndOfServiceSettlement,
     PayrollRuleSet,
+    PublicHoliday,
     RecruitmentCandidate,
     RecruitmentInterview,
     RecruitmentOffer,
     RecruitmentRequest,
-    ComponentApplication,
     SalaryIncreaseDecision,
     SalaryIncreaseLine,
     SalaryIncreaseSkip,
@@ -446,6 +449,9 @@ class PayrollComponentSerializer(ValidatedModelSerializer):
             "affects_insurance_base",
             "pay_during_unpaid_leave",
             "is_recurring",
+            "account_type",
+            "is_variable",
+            "excludes_from_eos_base",
             "payout_mode",
             "is_active",
             "expense_account",
@@ -1910,6 +1916,8 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "title",
             "increase_type",
             "value",
+            # قيمة لكل موظف لوحده: {"<employee_id>": {"type": "percent|fixed", "value": "..."}}
+            "employee_values",
             "scope",
             "apply_mode",
             "component_name",
@@ -1920,6 +1928,10 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
             "branch",
             "employees",
             "excluded_employees",
+            "min_value",
+            "min_type",
+            "max_value",
+            "max_type",
             "effective_year",
             "effective_month",
             "effective_date",
@@ -1953,6 +1965,18 @@ class SalaryIncreaseDecisionSerializer(ValidatedModelSerializer):
                         raise serializers.ValidationError({field: "كل الموظفين يجب أن يتبعوا نفس الشركة."})
         if self.instance and self.instance.status != "draft":
             raise serializers.ValidationError("قرار الزيادة لا يُعدَّل بعد اعتماده.")
+        employee_values = attrs.get("employee_values")
+        if employee_values not in (None, ""):
+            from django.core.exceptions import ValidationError as DjangoValidationError
+
+            from .services import normalise_increase_values
+
+            try:
+                attrs["employee_values"] = normalise_increase_values(employee_values)
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError(
+                    getattr(exc, "message_dict", None) or {"employee_values": exc.messages}
+                ) from None
         if company:
             self._validate_contract_type(attrs, company)
         apply_mode = attrs.get("apply_mode", getattr(self.instance, "apply_mode", "merge_basic"))
@@ -2120,7 +2144,18 @@ class BonusLineSerializer(ValidatedModelSerializer):
 
     class Meta:
         model = BonusLine
-        fields = ["id", "run", "employee", "employee_name", "employee_code", "amount", "included_cycle", "included_at"]
+        fields = [
+            "id",
+            "run",
+            "employee",
+            "employee_name",
+            "employee_code",
+            "amount",
+            "days",
+            "daily_rate",
+            "included_cycle",
+            "included_at",
+        ]
         read_only_fields = ["included_cycle", "included_at"]
 
     def validate(self, attrs):
@@ -2134,6 +2169,17 @@ class BonusRunSerializer(ValidatedModelSerializer):
     lines = BonusLineSerializer(many=True, read_only=True)
     component_name = serializers.CharField(source="component.name_ar", read_only=True)
     total_amount = serializers.SerializerMethodField()
+    # دورة المكافآت لا تُقيَّد في الدفاتر بنفسها: تُسحب في دورة مرتبات، والقيد
+    # يُرحَّل معها. الشاشة تحتاج حالة تلك الدورة لتعرض لينك «قيود اليومية»
+    # بعد الترحيل فقط (قرار أحمد ٢٧/١٢)، فلا تفتح رابطًا بلا قيود.
+    # SerializerMethodField لا CharField(source=...): الحقل المصدر بمصدر متداخل
+    # **يُحذف المفتاح** من الـJSON لما تكون الدورة None، فتتوقع الواجهة مفتاحًا
+    # موجودًا وتقع. الطريقة ترجّع None صريحة فيبقى شكل الاستجابة ثابتًا.
+    payroll_cycle_status = serializers.SerializerMethodField()
+    payroll_cycle_period = serializers.SerializerMethodField()
+    # «2026-12 — دورة 42»: نفس عنوان الدورة الذي تحمله القسيمة وكشف المرتبات،
+    # فيجدها المستخدم بالرقم نفسه في شاشة المرتبات (قرار ٢٧/١٢).
+    payroll_cycle_label = serializers.SerializerMethodField()
 
     class Meta:
         model = BonusRun
@@ -2148,8 +2194,20 @@ class BonusRunSerializer(ValidatedModelSerializer):
             "employees",
             "calculation",
             "value",
+            "days",
+            # حدود المكافأة الاختيارية (قرار أحمد ٢٨/١٢): الشاشة بتبعتها،
+            # وبلاها كانت تُهمَل بصمت فيبقى الاعتماد بلا قيد.
+            "min_value",
+            "min_type",
+            "max_value",
+            "max_type",
             "status",
             "payroll_cycle",
+            "payroll_cycle_status",
+            "payroll_cycle_period",
+            "payroll_cycle_label",
+            "target_period_start",
+            "target_period_end",
             "created_by",
             "approved_by",
             "approved_at",
@@ -2170,6 +2228,25 @@ class BonusRunSerializer(ValidatedModelSerializer):
     def get_total_amount(self, obj):
         return str(sum((line.amount for line in obj.lines.all()), Decimal("0")))
 
+    def get_payroll_cycle_status(self, obj):
+        """حالة دورة المرتبات التي ضمّت المكافأة، أو None قبل الإدراج."""
+        return obj.payroll_cycle.status if obj.payroll_cycle_id else None
+
+    def get_payroll_cycle_period(self, obj):
+        """فترة دورة المرتبات التي ضمّت المكافأة، لعرضها في اللينك والتنبيه."""
+        cycle = obj.payroll_cycle
+        if cycle is None:
+            return None
+        return f"{cycle.period_start} — {cycle.period_end}"
+
+    def get_payroll_cycle_label(self, obj):
+        """عنوان الدورة برقمها — نفس صيغة القسيمة وكشف المرتبات."""
+        from .payslips import cycle_label
+
+        if obj.payroll_cycle is None:
+            return None
+        return cycle_label(obj.payroll_cycle)
+
     def validate(self, attrs):
         company = self.context.get("company") or getattr(self.instance, "company", None)
         if company:
@@ -2178,6 +2255,16 @@ class BonusRunSerializer(ValidatedModelSerializer):
                     raise serializers.ValidationError({"employees": "كل الموظفين يجب أن يتبعوا نفس الشركة."})
         if self.instance and self.instance.status != "draft":
             raise serializers.ValidationError("دورة المكافآت لا تُعدَّل بعد اعتمادها.")
+        # الفترة المستهدفة بطرفيها معًا: القيد في قاعدة البيانات يرفض الطرف
+        # الواحد بـIntegrityError (خطأ 500)، فالرفض هنا 400 برسالة واضحة.
+        start = attrs.get("target_period_start", getattr(self.instance, "target_period_start", None))
+        end = attrs.get("target_period_end", getattr(self.instance, "target_period_end", None))
+        if (start is None) != (end is None):
+            raise serializers.ValidationError(
+                {"target_period_start": "الفترة المستهدفة تُحدَّد بطرفيها معًا (بداية ونهاية)."}
+            )
+        if start is not None and end is not None and end < start:
+            raise serializers.ValidationError({"target_period_end": "نهاية الفترة المستهدفة قبل بدايتها."})
         return attrs
 
 
@@ -2187,6 +2274,12 @@ class BusinessTripSerializer(ValidatedModelSerializer):
     days = serializers.IntegerField(read_only=True)
     allowance_total = serializers.SerializerMethodField()
     allowance_total_base = serializers.SerializerMethodField()
+    # رقم قيد التسوية: الشاشة كانت بتعرض الحالة بس (قاعدة ٢٧ ديسمبر).
+    settlement_journal_number = serializers.SerializerMethodField()
+
+    def get_settlement_journal_number(self, obj):
+        entry = obj.settlement_journal_entry
+        return entry.number if entry else None
 
     class Meta:
         model = BusinessTrip
@@ -2212,6 +2305,7 @@ class BusinessTripSerializer(ValidatedModelSerializer):
             "expense_account",
             "advance_transaction",
             "settlement_journal_entry",
+            "settlement_journal_number",
             "difference_transaction",
             "actual_amount",
             "actual_amount_base",
@@ -2311,3 +2405,86 @@ class EmployeeBenefitSerializer(_CompanyEmployeeValidatedSerializer):
             "created_at",
         ]
         read_only_fields = ["created_at"]
+
+
+class PublicHolidaySerializer(ValidatedModelSerializer):
+    """عطلة رسمية: تاريخ · اسم · مدفوعة/لا."""
+
+    class Meta:
+        model = PublicHoliday
+        fields = ["id", "company", "date", "name_ar", "is_paid", "notes", "is_active"]
+        read_only_fields = ["company"]
+
+
+class HolidayAllowanceLineSerializer(ValidatedModelSerializer):
+    employee_name = serializers.CharField(source="employee.full_name_ar", read_only=True)
+    employee_code = serializers.CharField(source="employee.code", read_only=True)
+
+    class Meta:
+        model = HolidayAllowanceLine
+        fields = [
+            "id",
+            "run",
+            "employee",
+            "employee_name",
+            "employee_code",
+            "holiday_days",
+            "basic_salary_snapshot",
+            "daily_rate",
+            "amount",
+            "included_cycle",
+            "included_at",
+        ]
+        read_only_fields = ["run", "included_cycle", "included_at"]
+
+
+class HolidayAllowanceRunSerializer(ValidatedModelSerializer):
+    lines = HolidayAllowanceLineSerializer(many=True, read_only=True)
+    component_name = serializers.CharField(source="component.name_ar", read_only=True)
+    total_amount = serializers.SerializerMethodField()
+    payroll_cycle_status = serializers.SerializerMethodField()
+    payroll_cycle_label = serializers.SerializerMethodField()
+
+    class Meta:
+        model = HolidayAllowanceRun
+        fields = [
+            "id",
+            "company",
+            "title",
+            "component",
+            "component_name",
+            "period_start",
+            "period_end",
+            "status",
+            "payroll_cycle",
+            "payroll_cycle_status",
+            "payroll_cycle_label",
+            "created_by",
+            "approved_by",
+            "approved_at",
+            "total_amount",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "status",
+            "payroll_cycle",
+            "created_by",
+            "approved_by",
+            "approved_at",
+            "created_at",
+        ]
+
+    def get_total_amount(self, obj):
+        return str(sum((line.amount for line in obj.lines.all()), Decimal("0")))
+
+    def get_payroll_cycle_status(self, obj):
+        return obj.payroll_cycle.status if obj.payroll_cycle_id else None
+
+    def get_payroll_cycle_label(self, obj):
+        from .payslips import cycle_label
+
+        if obj.payroll_cycle is None:
+            return None
+        return cycle_label(obj.payroll_cycle)

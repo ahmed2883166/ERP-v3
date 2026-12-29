@@ -53,9 +53,15 @@ function headerLabels(table: HTMLTableElement): string[] {
 function labelTable(table: HTMLTableElement) {
   const heads = headerLabels(table);
   const visibleHeads = heads.filter(Boolean);
-  const asCards = visibleHeads.length >= MIN_COLUMNS;
+  // شاشة تطلب الكروت بنفسها (`tableClassName="table-cards"`) تُحترم حتى لو
+  // أعمدتها أقل من ستة: حركات العملاء والموردين خمسة أعمدة، وعلى ٣٩٠ كان
+  // عمودا «دائن» و«الرصيد بعد الحركة» يُقصّان خارج الحاوية — يعني المستخدم
+  // مش شايف رصيده، وهو جوهر الشاشة. الكلاس اليدوي يبقى، والخلايا تتوسّم
+  // بعناوينها زي أي جدول كروت.
+  const forced = table.classList.contains("table-cards");
+  const asCards = forced || visibleHeads.length >= MIN_COLUMNS;
 
-  table.classList.toggle("table-cards", asCards);
+  if (!forced) table.classList.toggle("table-cards", asCards);
   if (!asCards) return;
 
   for (const body of Array.from(table.tBodies)) {

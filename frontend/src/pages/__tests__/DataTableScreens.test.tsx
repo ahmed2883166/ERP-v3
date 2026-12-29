@@ -25,22 +25,10 @@ vi.mock("../../permissions", () => ({
 }));
 
 import { apiGet } from "../../api";
-import StockPage from "../Stock";
 import BatchesPage from "../Batches";
 
 beforeEach(() => {
   vi.mocked(apiGet).mockImplementation((path: string) => {
-    if (path.startsWith("/retail/stock/")) {
-      return Promise.resolve([
-        {
-          product: 7,
-          product_name: "صنف الاختبار",
-          branch_name: "الفرع الرئيسي",
-          quantity: "12.5",
-          branch_quantity: "12.5",
-        },
-      ] as never);
-    }
     if (path.startsWith("/retail/batches/")) {
       return Promise.resolve([
         {
@@ -60,20 +48,6 @@ beforeEach(() => {
 });
 
 describe("شاشات الجداول المحوَّلة — العرض", () => {
-  it("المخزون: الصف يظهر والأرقام في خلايا num", async () => {
-    render(
-      <MemoryRouter>
-        <StockPage />
-      </MemoryRouter>,
-    );
-    const table = await screen.findByRole("table");
-    expect(table.className).toContain("table");
-    const row = (await screen.findByText("صنف الاختبار")).closest("tr")!;
-    // الكمية وإجمالي الفرع: خليتان رقميتان على الأقل في الصف
-    const numericCells = within(row).getAllByRole("cell").filter((c) => c.className.includes("num"));
-    expect(numericCells.length).toBeGreaterThanOrEqual(2);
-  });
-
   it("التشغيلات: رقم التشغيلة يظهر في خلية كود والحالة شارة", async () => {
     render(
       <MemoryRouter>

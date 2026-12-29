@@ -80,7 +80,7 @@ export default function SupplierPaymentsPage() {
     () =>
       supplier
         ? apiGet<PurchaseInvoice[]>(
-            `/purchasing/invoices/?company=${companyId}&supplier=${supplier}&status=POSTED`,
+            `/purchasing/invoices/?company=${companyId}&supplier=${supplier}&status=POSTED&for_allocation=1`,
           )
         : Promise.resolve([] as PurchaseInvoice[]),
     [companyId, supplier],

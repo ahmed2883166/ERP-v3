@@ -1,4 +1,11 @@
-import { useState, type FormEvent } from "react";
+// ══ النسخة النهائية الكاملة (٢٨/١٢/٢٠٢٦) — تشمل كل تعديلات اليوم ══
+// ١) طريقة «عدد أيام»: أيام الدورة × أجر اليوم، بلقطات (days/daily_rate) على السطر.
+// ٢) تابات الأهلية (المستحقون/المستبعدون) مع نقل تلقائي وتحديد الكل افتراضيًا.
+// ٣) حدود المكافأة: حد أدنى/أقصى (مبلغ أو نسبة من أساسي كل موظف) — فاضية = بلا قيد،
+//    والتحقق لما يتملّوا بس.
+// ٤) حساب المبلغ في جدول الاختيار (amountOf) مظبوط بنفس منطق الخادم بعد الحدود،
+//    فالمعروض = المحفوظ.
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiDelete,
@@ -29,12 +36,30 @@ interface BonusLineRow {
 interface BonusRun {
   id: number; title: string; component_name: string; scope: string; calculation: string;
   value: string; status: string; total_amount: string; lines: BonusLineRow[];
+  // دورة المرتبات التي سحبت المكافأة وحالتها: القيد يُرحَّل معها لا مع
+  // دورة المكافآت، فلينك «قيود اليومية» يظهر بعد ترحيلها فقط.
+  payroll_cycle: number | null;
+  payroll_cycle_status: string | null;
+  payroll_cycle_period: string | null;
+  payroll_cycle_label: string | null;
+  // الفترة المستهدفة: أي دورة مرتبات تُسحب فيها المكافأة (اختيارية، بطرفيها معًا).
+  target_period_start: string | null; target_period_end: string | null;
 }
 
 const STATUS: Record<string, string> = {
   draft: "مسودة", approved: "معتمدة — بانتظار دورة مرتبات", included: "أُدرجت في المرتبات", cancelled: "ملغاة",
 };
 const SCOPE: Record<string, string> = { all: "الكل", department: "إدارة", list: "قائمة" };
+// حالات الموظف المعروضة — نفس قيم شاشة الموظفين (Employees.tsx: EMP_STATUS_LABELS).
+// التمييز مهم هنا: «في إجازة» ليس «غير نشط»، والشاشة تقبل الإجازة والخادم كذلك.
+const EMPLOYEE_STATUS: Record<string, string> = {
+  active: "نشط",
+  leave: "في إجازة",
+  unpaid_leave: "إجازة بدون راتب",
+  suspended: "موقوف",
+  resigned: "مستقيل",
+  retired: "معاش",
+};
 
 export default function BonusRunsPage() {
   const [historyDoc, setHistoryDoc] = useState<{ id: number; number?: string | null; display_number?: string | null } | null>(null);
@@ -49,6 +74,8 @@ export default function BonusRunsPage() {
   const canApprove = hasPerm("hr:approve");
   // حذف بند يحتاج hr:delete في الخادم، والتعديل hr:edit — الزر يظهر بصلاحيته.
   const canDeleteLine = hasPerm("hr:delete");
+  // قيود المكافأة تُفتح في شاشة قيود اليومية، فتحتاج صلاحية عرض الحسابات.
+  const canViewJournals = hasPerm("accounting:view");
   const [reloadKey, setReloadKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -63,8 +90,25 @@ export default function BonusRunsPage() {
   const [scope, setScope] = useState("list");
   const [department, setDepartment] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
+  // تابا قايمة الموظفين: التقسيم على **حالة الاختيار** لا على الأهلية —
+  // «المستحقين» من اخترتهم للدورة، و«غير مستحقين» باقي موظفي الشركة
+  // للإضافة منهم. الافتراضي: المستحقين، وإن لم يُختر أحد فالباقي مباشرة.
+  // تابا الموظفين: مستحقون (يقبلهم الخادم) وغير مستحقين (بسبب مكتوب).
+  const [employeeTab, setEmployeeTab] = useState<"eligible" | "excluded" | null>(null);
+  // نتيجة «إضافة الكل»: كم اتضاف وكم اتجاهل (غير النشط لا يقبله الخادم).
   const [calculation, setCalculation] = useState("fixed");
+  // طريقة «عدد أيام»: الأيام على مستوى الدورة (قرار أحمد ٢٨/١٢).
+  const [days, setDays] = useState("");
+  // حدود المكافأة (اختيارية): فاضية = بلا قيد.
+  const [minValue, setMinValue] = useState("");
+  const [minType, setMinType] = useState("fixed");
+  const [maxValue, setMaxValue] = useState("");
+  const [maxType, setMaxType] = useState("fixed");
   const [value, setValue] = useState("");
+  // الفترة المستهدفة: بلا طرفيها تبقى المكافأة على السلوك القديم (أول دورة
+  // مرتبات تشمل الموظف بعد الاعتماد)، فالحقلان اختياريان.
+  const [targetStart, setTargetStart] = useState("");
+  const [targetEnd, setTargetEnd] = useState("");
   const [selectedRun, setSelectedRun] = useState<number | null>(null);
   // سطور المكافآت: الدورة تولّدها من النطاق عند الاعتماد، أو تُدخل يدويًا
   // في المسودة (سطر لكل موظف بمبلغ مختلف). الخادم يسمح بالإضافة والتعديل
@@ -107,16 +151,52 @@ export default function BonusRunsPage() {
     });
   };
 
+  // نطاق «قائمة موظفين»: العلامة محددة افتراضيًا لكل مستحق، والمستخدم
+  // بيشيل علامة اللي مش ليه فينتقل لتاب «غير مستحقين».
+  useEffect(() => {
+    if (!isNew || scope !== "list") return;
+    const active = (employees.data ?? []).filter(
+      (emp) =>
+        ["active", "leave", "unpaid_leave"].includes(emp.status ?? "") &&
+        !["resigned", "retired"].includes(emp.employment_status ?? ""),
+    );
+    setSelected(active.map((emp) => emp.id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isNew, scope, employees.data]);
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    // نفس تحقق الخادم: الفترة بطرفيها معًا، والنهاية لا تسبق البداية.
+    if ((targetStart && !targetEnd) || (!targetStart && targetEnd)) {
+      setError("الفترة المستهدفة تُحدَّد بطرفيها معًا (بداية ونهاية).");
+      return;
+    }
+    if (targetStart && targetEnd && targetEnd < targetStart) {
+      setError("نهاية الفترة المستهدفة قبل بدايتها.");
+      return;
+    }
+    // الحدود اختيارية: التحقق لما يتملّوا بس — نفس قاعدة الخادم.
+    if (minValue && maxValue && minType === maxType && Number(minValue) > Number(maxValue)) {
+      setError("الحد الأقصى أقل من الحد الأدنى — راجع القيمتين.");
+      return;
+    }
+    setError(null);
     void run(async () => {
       await apiPost("/hr/bonus-runs/", {
         title, component: Number(component), scope,
         department: scope === "department" ? Number(department) : null,
         employees: scope === "list" ? selected : [],
         calculation, value: Number(value),
+        days: calculation === "days" ? Number(days || 0) : 0,
+        min_value: minValue ? Number(minValue) : null,
+        min_type: minType,
+        max_value: maxValue ? Number(maxValue) : null,
+        max_type: maxType,
+        target_period_start: targetStart || null,
+        target_period_end: targetEnd || null,
       });
-      setTitle(""); setValue(""); setSelected([]);
+      setTitle(""); setValue(""); setDays(""); setSelected([]); setTargetStart(""); setTargetEnd("");
+      setMinValue(""); setMaxValue("");
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/hr/bonus-runs");
     });
@@ -157,21 +237,185 @@ export default function BonusRunsPage() {
               <select value={calculation} onChange={(e) => setCalculation(e.target.value)}>
                 <option value="fixed">مبلغ ثابت لكل موظف</option>
                 <option value="percent_basic">نسبة من الراتب الأساسي</option>
+                <option value="days">عدد أيام × أجر اليوم</option>
               </select></label>
-            <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => setValue(e.target.value)} required /></label>
-            {scope === "list" && (
-              <div className="field"><span>الموظفون</span>
-                <div>
-                  {(employees.data ?? []).filter((emp) => emp.status === "active").map((emp) => (
-                    <label key={emp.id} style={{ display: "inline-block", marginInlineEnd: 12 }}>
-                      <input type="checkbox" checked={selected.includes(emp.id)}
-                        onChange={() => setSelected(selected.includes(emp.id) ? selected.filter((x) => x !== emp.id) : [...selected, emp.id])} />{" "}
-                      {emp.full_name_ar} ({emp.code})
-                    </label>
-                  ))}
-                </div>
-              </div>
+            {calculation === "days" && (
+              <label className="field"><span>عدد الأيام *</span>
+                <input type="number" min="1" step="1" value={days}
+                  onChange={(e) => setDays(e.target.value)} required />
+                <small className="muted">
+                  أجر اليوم = الأساسي الساري في شهر الاستحقاق ÷ مقسم مجموعة القواعد (٣٠ افتراضيًا).
+                </small>
+              </label>
             )}
+            <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => setValue(e.target.value)} required /></label>
+            <label className="field"><span>الحد الأدنى (اختياري)</span>
+              <div style={{ display: "flex", gap: "0.4rem" }}>
+                <input type="number" step="0.01" min="0" value={minValue} onChange={(e) => setMinValue(e.target.value)} />
+                <select value={minType} onChange={(e) => setMinType(e.target.value)}>
+                  <option value="fixed">مبلغ</option>
+                  <option value="percent">نسبة من الأساسي</option>
+                </select>
+              </div>
+            </label>
+            <label className="field"><span>الحد الأقصى (اختياري)</span>
+              <div style={{ display: "flex", gap: "0.4rem" }}>
+                <input type="number" step="0.01" min="0" value={maxValue} onChange={(e) => setMaxValue(e.target.value)} />
+                <select value={maxType} onChange={(e) => setMaxType(e.target.value)}>
+                  <option value="fixed">مبلغ</option>
+                  <option value="percent">نسبة من الأساسي</option>
+                </select>
+              </div>
+            </label>
+            <label className="field"><span>بداية الفترة المستهدفة</span>
+              <input type="date" value={targetStart} onChange={(e) => setTargetStart(e.target.value)} /></label>
+            <label className="field"><span>نهاية الفترة المستهدفة</span>
+              <input type="date" value={targetEnd} onChange={(e) => setTargetEnd(e.target.value)} /></label>
+            {scope === "list" && (() => {
+              const all = employees.data ?? [];
+              // «مستحق» = من يقبله الخادم في الدورة (نشط/إجازة/إجازة بدون راتب)،
+              // و«غير مستحق» = الباقي بسبب مكتوب (استقالة · تقاعد · موقوف).
+              // الاختيار بعلامة في التابين، والإجمالي على المتحدد فعلًا.
+              const serverAccepts = (emp: Employee) =>
+                ["active", "leave", "unpaid_leave"].includes(emp.status ?? "") &&
+                !["resigned", "retired"].includes(emp.employment_status ?? "");
+              const eligibilityReason = (emp: Employee) => {
+                const statusLabel = labelOfStatus(EMPLOYEE_STATUS, emp.status);
+                if (["resigned", "retired"].includes(emp.employment_status ?? "")) {
+                  return `الحالة الوظيفية: ${emp.employment_status === "retired" ? "تقاعد" : "استقالة"}`;
+                }
+                if (!["active", "leave", "unpaid_leave"].includes(emp.status ?? "")) {
+                  return `الحالة: ${statusLabel}`;
+                }
+                return "";
+              };
+              const eligible = all.filter((emp) => serverAccepts(emp));
+              const ruleExcluded = all
+                .filter((emp) => !serverAccepts(emp))
+                .map((emp) => ({ employee: emp, reason: eligibilityReason(emp) || "—" }));
+              // شيل العلامة = استبعاد يدوي: الصف ينتقل فورًا لتاب «غير المستحقين»
+              // بسببه، ويرجع لتاب «مستحقون» أول ما تترجع العلامة (قرار أحمد ٢٨/١٢).
+              const manualExcluded = eligible
+                .filter((emp) => !selected.includes(emp.id))
+                .map((emp) => ({ employee: emp, reason: "مستبعد يدويًا" }));
+              const excluded = [...manualExcluded, ...ruleExcluded];
+              const activeTab = employeeTab ?? "eligible";
+              const rows =
+                activeTab === "eligible"
+                  ? eligible.filter((emp) => selected.includes(emp.id))
+                  : excluded.map((row) => row.employee);
+              const componentName = components.data?.find((c) => String(c.id) === component)?.name_ar ?? "";
+              // نفس حساب الخادم + نفس تظبيط الحدود، فالمبلغ المعروض = المحفوظ.
+              const amountOf = (emp: Employee) => {
+                const basic = Number(emp.basic_salary || 0);
+                let amount =
+                  calculation === "percent_basic"
+                    ? (Number(value || 0) * basic) / 100
+                    : calculation === "days"
+                      ? (basic / 30) * Number(days || 0)
+                      : Number(value || 0);
+                const low = minValue
+                  ? minType === "percent"
+                    ? (basic * Number(minValue)) / 100
+                    : Number(minValue)
+                  : null;
+                const high = maxValue
+                  ? maxType === "percent"
+                    ? (basic * Number(maxValue)) / 100
+                    : Number(maxValue)
+                  : null;
+                if (low !== null && amount < low) amount = low;
+                if (high !== null && amount > high) amount = high;
+                return amount;
+              };
+              const selectedEmployees = all.filter((emp) => selected.includes(emp.id));
+              const totalSelected = selectedEmployees.reduce((total, emp) => total + amountOf(emp), 0);
+              const toggle = (id: number) =>
+                setSelected((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+              return (
+                <div className="field" style={{ gridColumn: "1 / -1" }}>
+                  <div className="chip-tabs" role="tablist" aria-label="قائمة الموظفين" style={{ marginBottom: "0.5rem" }}>
+                    <button type="button" role="tab" className="chip-tab"
+                      aria-selected={activeTab === "eligible"} onClick={() => setEmployeeTab("eligible")}>
+                      مستحقون {eligible.length}
+                    </button>
+                    <button type="button" role="tab" className="chip-tab"
+                      aria-selected={activeTab === "excluded"} onClick={() => setEmployeeTab("excluded")}>
+                      غير مستحقون {excluded.length}
+                    </button>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.4rem" }}>
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => setSelected(rows.map((emp) => emp.id))}
+                    >
+                      تحديد الكل
+                    </Button>
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelected([])}>
+                      إلغاء الكل
+                    </Button>
+                  </div>
+                  <DataTable
+                    columns={[
+                      {
+                        key: "pick",
+                        header: "☑",
+                        className: "nowrap",
+                        render: (emp: Employee) => (
+                          <input
+                            type="checkbox"
+                            checked={selected.includes(emp.id)}
+                            aria-label={`اختيار ${emp.full_name_ar}`}
+                            onChange={() => toggle(emp.id)}
+                          />
+                        ),
+                      },
+                      {
+                        key: "name",
+                        header: "اسم الموظف",
+                        text: true,
+                        render: (emp: Employee) => emp.full_name_ar,
+                      },
+                      ...(activeTab === "excluded"
+                        ? [
+                            {
+                              key: "reason",
+                              header: "سبب الاستبعاد",
+                              render: (emp: Employee) =>
+                                excluded.find((row) => row.employee.id === emp.id)?.reason ||
+                                eligibilityReason(emp) ||
+                                "—",
+                            },
+                          ]
+                        : [
+                            {
+                              key: "amount",
+                              header: "المبلغ",
+                              numeric: true,
+                              render: (emp: Employee) => fmtMoney(amountOf(emp)),
+                            },
+                          ]),
+                    ]}
+                    rows={rows}
+                    rowKey={(emp) => emp.id}
+                    searchable={false}
+                    wrapClassName="table-wrap--scroll"
+                    emptyMessage={
+                      activeTab === "eligible"
+                        ? "لا موظفين مستحقين."
+                        : `لا موظفين غير مستحقين${componentName ? ` — ${componentName}` : ""}.`
+                    }
+                    footer={[
+                      `متحدد ${selected.length} من ${all.length}`,
+                      "",
+                      activeTab === "excluded" ? "" : `إجمالي المكافآت: ${fmtMoney(totalSelected)}`,
+                    ]}
+                  />
+                </div>
+              );
+            })()}
             <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>إنشاء مسودة</button><Link className="btn btn-outline-secondary" to="/hr/bonus-runs">رجوع للقائمة</Link></div>
           </form>
         </Card>
@@ -288,6 +532,24 @@ export default function BonusRunsPage() {
               <h3 style={{ fontSize: "0.95rem", marginBottom: "0.5rem" }}>
                 بنود دورة «{run.title}» — {run.lines.length} موظف بإجمالي {fmtMoney(run.total_amount)}
               </h3>
+              {/* قيود المكافأة: دورة المكافآت لا تُقيَّد بنفسها — تُسحب في دورة
+                  مرتبات والقيد يُرحَّل معها. فاللينك يظهر بعد ترحيل تلك الدورة
+                  فقط (نفس نمط المرتبات)، وقبلها تنبيه بالدورة التي تحملها. */}
+              {(run.payroll_cycle_status === "posted" || run.payroll_cycle_status === "paid") && canViewJournals && (
+                <div style={{ marginBottom: "0.6rem" }}>
+                  <Link
+                    className="btn btn-sm btn-outline-secondary"
+                    to={`/accounting/journals?source_type=payroll&source_id=${run.payroll_cycle}`}
+                  >
+                    قيود اليومية — قيود دورة المرتبات التي ضمّت المكافأة
+                  </Link>
+                </div>
+              )}
+              {run.status === "included" && run.payroll_cycle && !(run.payroll_cycle_status === "posted" || run.payroll_cycle_status === "paid") && (
+                <p style={{ color: "#667085", fontSize: "0.85rem", marginBottom: "0.6rem" }}>
+                  المكافأة محمّلة على دورة المرتبات «{run.payroll_cycle_label}» ({run.payroll_cycle_period}) — القيود تظهر بعد ترحيل الدورة.
+                </p>
+              )}
               <DataTable
                 columns={[
                   { key: "c1", header: "الموظف", text: true, render: (l) => l.employee_name },

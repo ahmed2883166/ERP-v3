@@ -10,6 +10,7 @@ import { ReportPrintHost, useReportPrint } from "../components/reportPrintHost";
 import { StatementSheet } from "../components/StatementSheet";
 import { trialBalanceRows } from "../components/statementRows";
 import { ReportToolbar } from "../components/ReportToolbar";
+import { TrialBalanceComparePanel } from "../components/TrialBalanceComparePanel";
 import { fmtDateArLong } from "../datesAr";
 import { todayISO } from "../dates";
 import { Button } from "../components/Button";
@@ -49,6 +50,11 @@ export default function TrialBalancePage() {
     return isoDate(new Date(now.getFullYear(), now.getMonth(), 1));
   });
   const [dateTo, setDateTo] = useState(() => linkedTo || isoDate(new Date()));
+  // «مقارنة بسنة سابقة» بقت خيارًا جوه الشاشة (٢٧/١٢) بدل شاشة مستقلة:
+  // نفس الـAPI ونفس الأعمدة، ومالك واحد لميزان المراجعة.
+  const thisYear = new Date().getFullYear();
+  const [compare, setCompare] = useState(false);
+  const [compareYear, setCompareYear] = useState(thisYear - 1);
   const [data, setData] = useState<TrialBalance | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -187,14 +193,28 @@ export default function TrialBalancePage() {
             <Button variant="primary" type="submit" disabled={loading}>
               {loading ? "جارٍ التحميل…" : "عرض الميزان"}
             </Button>
-            {/* الميزان العادي يعرض حركة فترة واحدة؛ المقارنة بسنة سابقة
-                كانت مدمجة في رابط يحوّل لهذه الشاشة فيضيع الطلب. */}
-            <Link
-              className="btn btn-outline-secondary"
-              to={`/reports/trial-balance-comparison?date_from=${dateFrom}&date_to=${dateTo}`}
-            >
-              مقارنة بسنة سابقة
-            </Link>
+            {/* المقارنة بسنة سابقة: خيار جوه الشاشة (كانت شاشة مستقلة). */}
+            <label className="field field-check">
+              <input
+                type="checkbox"
+                checked={compare}
+                onChange={(event) => setCompare(event.target.checked)}
+                aria-label="مقارنة بسنة سابقة"
+              />
+              <span>مقارنة بسنة سابقة</span>
+            </label>
+            {compare && (
+              <label className="field">
+                <span>سنة المقارنة</span>
+                <input
+                  type="number"
+                  value={compareYear}
+                  min={1900}
+                  max={2100}
+                  onChange={(event) => setCompareYear(parseInt(event.target.value, 10) || compareYear)}
+                />
+              </label>
+            )}
           </div>
         </form>
         <ErrorBox message={error} />
@@ -315,6 +335,15 @@ export default function TrialBalancePage() {
         </Card>
       ) : (
         <p className="muted">اختر الفترة ثم اضغط «عرض الميزان».</p>
+      )}
+
+      {compare && (
+        <TrialBalanceComparePanel
+          companyId={companyId ?? null}
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          compareYear={compareYear}
+        />
       )}
 
       {print.printing && data && (

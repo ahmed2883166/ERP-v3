@@ -145,6 +145,8 @@ from .services import (
     post_stock_adjustment,
     post_stock_transfer,
     receive_stock_transfer,
+    release_sales_order_reservations,
+    reserve_sales_order,
     reverse_nrv_assessment,
     ship_stock_transfer,
     pos_sale,
@@ -1015,11 +1017,36 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
 
     def get_queryset(self):
         qs = self.apply_branch_filter(super().get_queryset())
+        # مرجع مستند العكس: قيد واحد عكسي (reversal_of) لكل فاتورة معكوسة.
+        # Subquery واحد للصفحة كلها — لا استعلام لكل صف — فيظهر رقم مستند
+        # العكس في صف القائمة بلا فتح الفاتورة.
+        from accounting.models import JournalEntry
+
+        reversal = JournalEntry.objects.filter(reversal_of=OuterRef("journal_entry")).order_by("-id")
+        qs = qs.annotate(
+            reversal_entry_number=Subquery(reversal.values("number")[:1]),
+            reversal_entry_date=Subquery(reversal.values("entry_date")[:1]),
+        )
         qs = filter_by_status(qs, self.request)
         qs = filter_by_date_range(qs, self.request, "invoice_date")
         customer = self.request.query_params.get("customer")
         if customer:
             qs = qs.filter(customer_id=customer)
+        # ?for_allocation=1: فواتير قابلة للتحصيل فقط — غير المسددة والمسددة
+        # جزئيًا (المتبقي > ٠)، بالفلتر في الخادم لا في الواجهة.
+        if self.request.query_params.get("for_allocation") in ("1", "true"):
+            from .services import sales_invoice_payment_map
+
+            # المرحّلة فقط: خريطة السداد تُرجع للمسودة متبقيًا وحالة «غير
+            # مسدد»، فبلا هذا الشرط تعبر المسودة إلى قائمة التحصيل.
+            qs = qs.filter(status="POSTED")
+            invoices = list(qs)
+            payments = sales_invoice_payment_map(self.get_company(), invoices)
+            qs = qs.filter(
+                pk__in=[
+                    invoice.pk for invoice in invoices if payments.get(invoice.pk, {}).get("remaining_amount", 0) > 0
+                ]
+            )
         qs = filter_overdue_unpaid(
             qs,
             self.request,
@@ -1587,6 +1614,8 @@ class SalesOrderViewSet(
         assign_number(order, "sales_order_counter", "SO")
         order.status = SalesOrder.Status.CONFIRMED
         order.save(update_fields=["number", "status"])
+        # حجز كميات الأمر: أمر مؤكد يحمي كميته من بيعها لعميل آخر.
+        reserve_sales_order(order, actor=request.user)
         self.audit_status_change(order, "confirm", previous)
         return Response(self.get_serializer(order).data)
 
@@ -1605,6 +1634,7 @@ class SalesOrderViewSet(
         previous = order.status
         order.status = SalesOrder.Status.CANCELLED
         order.save(update_fields=["status"])
+        release_sales_order_reservations(order, actor=request.user)
         self.audit_status_change(order, "cancel", previous)
         return Response(self.get_serializer(order).data)
 
@@ -1979,7 +2009,8 @@ def _count_session_snapshot(session) -> dict:
     }
 
 
-class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+class StockTransferViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "stock_transfer"
     queryset = (
         StockTransfer.objects.select_related(
             "from_branch", "to_branch", "from_warehouse", "to_warehouse", "transit_warehouse"
@@ -1991,6 +2022,8 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
     permission_map = {
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
+        # سجل التحويل يُقرأ بصلاحية قراءة المستند نفسه، لا بصلاحية تدقيق عامة.
+        "history": RETAIL_READ,
         "create": ("retail", "create"),
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),
@@ -2190,7 +2223,8 @@ class StockTransferViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.Model
         return Response(self.get_serializer(transfer).data)
 
 
-class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+class StockAdjustmentViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    history_resource_type = "stock_adjustment"
     queryset = (
         StockAdjustment.objects.select_related("branch", "journal_entry").prefetch_related("lines__product").all()
     )
@@ -2198,6 +2232,7 @@ class StockAdjustmentViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
     permission_map = {
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
+        "history": RETAIL_READ,
         "create": ("retail", "create"),
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),
@@ -2561,20 +2596,25 @@ class DeliveryNoteViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelV
         return Response(self.get_serializer(note).data)
 
 
-class StockCountSessionViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
+class StockCountSessionViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
     """جلسات الجرد: نطاق الفرع النشط قراءة وإنشاءً وتعديلًا.
 
     مرشح ?branch= الاختياري لم يكن قيدًا أمنيًا، والفرع كان يُقبل كما
     يُرسل، فتفتح جلسة جرد على فرع آخر (واعتمادها يسوّي مخزونه).
     """
 
+    history_resource_type = "stock_count_session"
+
     queryset = (
-        StockCountSession.objects.select_related("branch").prefetch_related("lines__product", "lines__batch").all()
+        StockCountSession.objects.select_related("branch", "adjustment")
+        .prefetch_related("lines__product", "lines__batch")
+        .all()
     )
     serializer_class = StockCountSessionSerializer
     permission_map = {
         "list": RETAIL_READ,
         "retrieve": RETAIL_READ,
+        "history": RETAIL_READ,
         "create": ("retail", "create"),
         "update": ("retail", "edit"),
         "partial_update": ("retail", "edit"),
@@ -2894,9 +2934,9 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
             "refunds",
             Prefetch(
                 "allocations",
-                queryset=CustomerAdvanceAllocation.objects.select_related("invoice", "created_by").order_by(
-                    "-allocation_date", "-id"
-                ),
+                queryset=CustomerAdvanceAllocation.objects.select_related(
+                    "invoice", "created_by", "journal_entry"
+                ).order_by("-allocation_date", "-id"),
             ),
         )
         .all()
@@ -2925,7 +2965,16 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
     def get_queryset(self):
         qs = super().get_queryset()
-        return self.apply_branch_filter(filter_by_date_range(qs, self.request, "advance_date"))
+        qs = self.apply_branch_filter(filter_by_date_range(qs, self.request, "advance_date"))
+        # ?customer=<id> يحصر المقدمات في عميل واحد. كان الباراميتر يُتجاهل
+        # (SearchFilter وحده)، فتظهر مقدمات عميل آخر لعميل لا يملك أي مقدمة
+        # — وتحذير «عنده مقدمة غير مخصصة» يقود المحاسب إلى تخصيص خاطئ.
+        customer = (self.request.query_params.get("customer") or "").strip()
+        if customer:
+            if not customer.isdigit():
+                return qs.none()
+            qs = qs.filter(customer_id=int(customer))
+        return qs
 
     def perform_create(self, serializer):
         fill_branch(serializer, self)

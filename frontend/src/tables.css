@@ -187,11 +187,11 @@
 
 /* ---------- منطقة الجدول: تمرير أفقي بدل ضغط الأعمدة ---------- */
 .table-wrap {
-  /* التمرير الأفقي هو الحل الوحيد حين تكثر الأعمدة */
-  overflow: auto;
-  overflow-y: auto;
-  /* أقصى ارتفاع يجعل الرأس الثابت مفيدًا فعلًا */
-  max-height: min(70vh, 760px);
+  /* قرار ٢٨/١٢: الجدول ما بيمررش نفسه — الشاشة الداخلية (`.main`) هي
+     اللي بتمرر، وسكرول واحد بس يبان. الرأس يفضل لاصقًا لأن `.main`
+     هو الحاوية الممرِّرة. */
+  overflow: visible;
+  max-height: none;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -206,6 +206,24 @@
    بلا هذا السطر يُقتطع آخر أحداث السجل عند حد الـ760px. */
 .table-wrap--expanded {
   max-height: none;
+}
+
+/* جدول الاختيار داخل الفورم (قرار زيادة · دورة مكافآت): هو قلب الشاشة،
+   فيمرر نفسه بحد أقصى ارتفاع ويبقى الرأس والإجمالي ثابتين — الاختيار
+   من أول صف لآخره من غير ما الشاشة كلها تنزل. اختياري: باقي الجداول
+   تفضل بسكرول الصفحة الواحد (`.main`). */
+.table-wrap--scroll {
+  max-height: calc(100vh - 24rem);
+  min-height: 16rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+@media print {
+  .table-wrap--scroll {
+    max-height: none;
+    overflow: visible;
+  }
 }
 
 /* ---------- الجدول نفسه ---------- */
@@ -227,7 +245,10 @@ table.table,
 /* ---------- الرأس ---------- */
 .table thead th {
   position: sticky;
-  top: 0;
+  /* من ٢٨/١٢: حاوية التمرير هي `.main` والشريط العلوي لاصق في أعلاها، فرأس
+     الجدول بـtop: 0 كان يختفي تحته (قياس ١٢٨٠: تداخل ٦٠px = الشريط كله).
+     `--topbar-h` يقيسه topbar-offset.ts ويتحدّث لو الشريط لفّ سطرين. */
+  top: var(--topbar-h, 0px);
   z-index: 2;
   background: var(--surface-muted);
   color: var(--muted);
@@ -305,6 +326,19 @@ table.table,
   font-weight: 700;
   border-top: 1px solid var(--border-strong, var(--border));
   border-bottom: 0;
+  /* صف الإجماليات يفضل ظاهرًا أثناء التمرير (٢٨/١٢): في جدول طويل كان
+     الرقم يطلع بره الشاشة عند النزول، والرأس لاصق من فوق والإجمالي من
+     تحت — سكرول واحد (`.main`) وطرفان ثابتان، بلا صندوق تمرير ثانٍ. */
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+}
+
+@media print {
+  /* على الورق لا تثبيت: صف الإجماليات يُطبع في مكانه آخر الجدول. */
+  .table tfoot td {
+    position: static;
+  }
 }
 
 /* ---------- جدول بلا صفوف (يستخدمه DataTable) ---------- */
@@ -625,7 +659,7 @@ table.table,
   position: sticky;
   inset-inline-end: 0;
   width: 10rem;
-  min-width: 10rem;
+  min-width: 11rem;
   max-width: 10rem;
   z-index: 1;
   background: var(--surface);
@@ -879,7 +913,9 @@ input[type="radio"]:disabled {
   display: flex;
   align-items: center;
   gap: 0.35rem;
-  flex-wrap: nowrap;
+  /* الأزرار الثلاثة الأساسية تلتف على سطرين داخل عمود ضيق بدل ما تفرض عرضًا
+     يكبّر الجدول عن حاويته (كان تمريرًا أفقيًا عند 1024px). */
+  flex-wrap: wrap;
 }
 .row-actions-more {
   min-width: 2rem;
@@ -970,10 +1006,11 @@ input[type="radio"]:disabled {
 /* ---------- الحاوية ---------- */
 .table-wrap {
   /* عمودي فقط (الرأس الثابت). التمرير الأفقي ممنوع: الأعمدة الزايدة تنزل
-     صف تفاصيل تحت السجل (renderDetailRow في DataTable). */
-  overflow-y: auto;
-  overflow-x: hidden;
-  max-height: min(70vh, 760px);
+     صف تفاصيل تحت السجل (renderDetailRow في DataTable).
+     ومن ٢٨/١٢: مفيش تمرير ولا ارتفاع أقصى — `.main` هي الممرِّرة الوحيدة،
+     والرأس يلزق عليها. */
+  overflow: visible;
+  max-height: none;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -1042,7 +1079,10 @@ table.table,
 /* ---------- الرأس: ثابت، تباين أقوى من surface-muted على surface ---------- */
 .table thead th {
   position: sticky;
-  top: 0;
+  /* من ٢٨/١٢: حاوية التمرير هي `.main` والشريط العلوي لاصق في أعلاها، فرأس
+     الجدول بـtop: 0 كان يلزق تحته ويختفي (قياس ١٢٨٠: تداخل ٦٠px = الشريط
+     كله). `--topbar-h` يقيسه topbar-offset.ts، ويتحدّث لو الشريط لفّ سطرين. */
+  top: var(--topbar-h, 0px);
   z-index: 3;
   box-sizing: border-box;
   padding: 0.55rem 0.6rem;
@@ -1143,6 +1183,13 @@ table.table,
   }
   .table-cards td > * { min-width: 0; }
   .table-cards td.num { text-align: end; }
+  /* الرصيد بعد الحركة أبرز سطر في الكارت (قرار ٢٨/١٢): على ٣٩٠
+     المستخدم لازم يشوف رصيده بعد كل حركة من غير ما يفتح الشاشة
+     على العمود الأخير. فاصل خفيف + درجة أثقل، بلا لون جديد. */
+  .table.table-cards td.balance {
+    border-top: 1px dashed var(--border-strong);
+    font-weight: 800;
+  }
 }
 .table thead th.col-actions { text-align: end; }
 
@@ -1221,6 +1268,26 @@ table.table,
 /* الأساسي أصغر من نص الجدول (0.83 مقابل 0.87) وبوزن متوسط، والثانوي
    (كود/SKU) أصغر وباهت تحته؛ السطران معًا داخل ارتفاع الصف القياسي. */
 .table td.name { padding-block: 0.25rem; }
+/* خلية سطرين: القيمة الأساسية وسطر ثانوي صغير تحتها (التاريخ + «من كام يوم»،
+   أو الاسم + النوع/الرقم). بديل العمود التاسع الذي كان يفيض خارج الكارت. */
+.cell-stack { display: inline-flex; flex-direction: column; gap: 0.05rem; line-height: 1.25; }
+.cell-stack__sub { font-size: 0.72rem; color: var(--muted); }
+/* الحالة في سطر واحد: البادج + رقم القيد العكسي مفصولين بنقطة خفيفة.
+   nowrap يمنع نزول الرقم سطرًا تحت البادج (قرار أحمد ٢٨/١٢)، والعمود ياخد
+   عرضه من المحتوى فلا فايض أفقي على ١٢٨٠. */
+.status-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  white-space: nowrap;
+}
+.status-inline__sep { color: var(--muted); }
+.status-inline__ref {
+  font-size: 0.72rem;
+  color: var(--muted);
+  text-decoration: none;
+}
+.status-inline__ref:hover { color: var(--text); text-decoration: underline; }
 
 .cell-name { display: block; min-width: 9rem; }
 
@@ -1433,6 +1500,22 @@ table.table,
 .table td.row-actions .row-actions,
 .table td.row-actions {
   flex-wrap: wrap;
+}
+/* بند ١٣: عمود الإجراءات كان ينضغط لعرض أقل من زرار واحد (~26px)، فتُقصّ
+   الأزرار كلها ولا يفيد الالتفاف: اللف لا ينفع في خلية أضيق من الزرار.
+   الحد الأدنى للعرض هنا، والالتفاف أعلاه يكمله — والاثنان معًا: صفر أزرار
+   مقصوصة عند 1400 (قياس Playwright على الشاشة نفسها).
+   الحد الأدنى على الخلية التي فيها أكثر من زرار وحدها: الجداول ذات الإجراء
+   الواحد تبقى بعرضها الطبيعي، فلا يتغيّر شكل ٢٥ شاشة بلا داعٍ.
+   ويُطبَّق من 1280px وفوق فقط: عند 1024 مساحة الجدول لا تحتمل عمودًا أوسع،
+   فتكبر 46px عن حاويتها (تست e2e «قائمة فواتير البيع على 1024px»). تحت
+   1280 يبقى السلوك كما كان تمامًا — لا أسوأ ولا تمرير أفقي جديد.
+   ولا تغيير في justify-content (كان سيسري على كل الشاشات ويقلب ترتيب
+   الأزرار فوق البادجات). */
+@media (min-width: 1280px) {
+  .table td.row-actions:has(.btn + .btn) {
+    min-width: 11rem;
+  }
 }
 /* ---------- الإجراءات: آخر عمود، زر أساسي + قائمة «...» ---------- */
 .table td.row-actions {
@@ -1649,7 +1732,7 @@ table.table,
 /* Shared action labels/cells never split Arabic words, but keep their
    natural column width so a narrow action column cannot crush its neighbors. */
 .table th.row-actions,
-.table td.row-actions,
+.table td.row-actions:has(.btn + .btn),
 .table.sticky-actions thead th:last-child,
 .table.sticky-actions tbody td:last-child,
 .table.sticky-actions-solo thead th:last-child,
@@ -1897,6 +1980,7 @@ table.table,
   display: flex;
   align-items: center;
   gap: 0.3rem;
+  flex-wrap: wrap;
 }
 
 /* وضع الكروت: خلية الشارة كانت بارتفاع ثابت و overflow: hidden، فالتسمية
@@ -2038,6 +2122,8 @@ table.table,
 }
 .cheque-detail__dates { display: flex; flex-wrap: wrap; gap: 0.15rem 1rem; }
 .cheque-detail__dates > div { white-space: nowrap; }
+/* سطر قيود اليومية داخل تفاصيل الشيك: يلتف على الشاشات الضيقة */
+.cheque-detail__entries { display: flex; flex-wrap: wrap; gap: 0.15rem 0.4rem; }
 
 /* ملخّص ربط الحسابات في صف الجدول */
 .linked-summary { display: flex; align-items: center; gap: 0.5rem; flex-wrap: nowrap; }
@@ -2131,4 +2217,187 @@ table.table,
     max-width: none;
     direction: rtl;
   }
+}
+
+/* سجل المستند: عملية واحدة = سطر واحد.
+   خلية «التفاصيل» سطر واحد مقصوص (…) وتُفتح بالضغط عليها أو تُقرأ كاملة
+   في التلميح — بلا صف جديد ولا تفريع للعملية على عدة أسطر. */
+.history-table {
+  table-layout: fixed;
+}
+
+.history-details {
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.history-details.is-open {
+  display: block;
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.history-details:hover {
+  text-decoration: underline dotted;
+}
+
+/* على الكروت (٣٩٠) التفاصيل تتفتح كاملة: لا تمرير أفقي ولا قصّ نص داخل كارت. */
+@media (max-width: 900px) {
+  .table--mobile-cards:not(.table-cards) .history-details {
+    -webkit-line-clamp: unset;
+    display: block;
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* ==========================================================================
+   أقل من ١١٠٠px (لابتوب ١٠٢٤): الجداول بلا عروض أعمدة مضمّنة
+   ==========================================================================
+   DataTable بقى يبعت `<col style="width…">` من `WIDTH_HINTS` على ١١٠٠px
+   وطالع بس؛ تحت كده التوزيع auto بحسب المحتوى. لكن المحتوى نفسه (تواريخ،
+   أرقام، شارات، اسم العميل) بـ`white-space: nowrap` فحدّه الأدنى = عرض نصه،
+   ومجموعه على ١٠٢٤ كان ٨١٩px في حاوية ٦٦٦px (فايض ١٥٣px). الحل: نقصّ
+   الحشو والخط في هذا النطاق فقط حتى يدخل المحتوى كله بلا قص ولا إخفاء عمود.
+   فوق ١١٠٠px مفيش أي تغيير. */
+@media (max-width: 1100px) {
+  /* هامش أمان ~٣٠px: قياسات CI بتطلع أوسع من المحلي (خط/عرض مختلف)،
+     فبنسيب فراغ بدل ما الفايض يظهر على رنر تاني. */
+  .table,
+  .table.table--dense, .table.table-dense, .table.dense { font-size: 0.72rem; }
+  .table thead th,
+  .table.table--dense thead th, .table.table-dense thead th, .table.dense thead th {
+    padding: 0.38rem 0.22rem; font-size: 0.66rem;
+  }
+  .table tbody td, .table tfoot td,
+  .table.table--dense tbody td, .table.table-dense tbody td, .table.dense tbody td {
+    padding-inline: 0.2rem;
+  }
+  .table td.num, .table th.num,
+  .table td.money, .table th.money,
+  .table td.qty, .table th.qty { padding-inline: 0.18rem; }
+  /* عمود الاسم ما ينزلش تحت 6rem: 82px كانت بتكسر الاسم على ٣ سطور. */
+  .table td.name, .table th.name { min-width: 5.5rem; }
+  .table .badge { font-size: 0.64rem; padding: 0.1rem 0.28rem; }
+  .table td .btn-sm { padding: 0.08rem 0.26rem; font-size: 0.68rem; }
+  /* حدود `.cell-text`/`.cell-name` (9rem/7rem) مقاسة لسطح المكتب؛ على ١٠٢٤
+     هي اللي كانت بتفرض ١١٢px على عمود «المتبقي» فيفايض الجدول. تحت ١١٠٠
+     العرض من المحتوى نفسه (النص بيلتف سطرين max). */
+  .table .cell-text, .table .cell-text--plain, .table .cell-name { min-width: 0; }
+  /* الأرقام ما تتكسرش نصين: «456.0» فوق «0» شكل مكسور (شوف لقطة ١٠٢٤). */
+  .table .cell-text, .table .cell-text--plain { white-space: nowrap; overflow-wrap: normal; }
+  .table .cell-stack { font-size: 0.62rem; }
+  .table td.num, .table th.num { min-width: 0; }
+}
+
+/* ==========================================================================
+   جداول الفواتير (مبيعات + مشتريات): تخطيط ثابت بنِسَب مئوية
+   ==========================================================================
+   قرار ٢٨/١٢: القياسات على رنر الـCI بتطلع مختلفة عن المحلي (خط/عرض)،
+   فالتخطيط التلقائي كان يضغط «العميل» لـ٨٨px على ١٠٢٤ ويفيض الجدول على
+   ١٢٨٠. `table-layout: fixed` + نِسَب مئوية على `<col>` يجعل الفايض
+   مستحيلًا رياضيًا: مجموع النسب = ١٠٠٪ من عرض الحاوية على أي خط وأي بيئة.
+   الاسم الطويل يتقصّر بنقط مع `title` كامل (table-tooltips) — مش يوسّع الجدول.
+   ========================================================================== */
+.table.table-invoices-fixed {
+  table-layout: fixed;
+  width: 100%;
+}
+.table.table-invoices-fixed col,
+.table.table-invoices-fixed td,
+.table.table-invoices-fixed th {
+  min-width: 0;
+}
+.table.table-invoices-fixed .cell-name,
+.table.table-invoices-fixed .cell-name__primary {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-line-clamp: unset;
+}
+
+/* عمود الإجراءات المثبت كان بيفرض min-width 11rem (176px) فيكسر نِسَب
+   التخطيط الثابت ويطلّع الجدول ١٣px أوسع من حاويته على ١٢٨٠. */
+.table.table-invoices-fixed.sticky-actions th:last-child,
+.table.table-invoices-fixed.sticky-actions td:last-child,
+.table.table-invoices-fixed.sticky-actions-solo th:last-child,
+.table.table-invoices-fixed.sticky-actions-solo td:last-child {
+  width: auto;
+  min-width: 0;
+  max-width: none;
+}
+
+/* تحت ١١٠٠: أزرار الصف أصغر شوية حتى تدخل في ١٢.٥٪ (٨٣px على ١٠٢٤). */
+@media (max-width: 1100px) {
+  .table.table-invoices-fixed td.row-actions .btn-sm {
+    padding: 0.06rem 0.22rem;
+    font-size: 0.66rem;
+  }
+}
+
+/* ٨ أعمدة × ٦٦٦px على ١٠٢٤: خط أصغر ٣٪ يخلي كل الأرقام تدخل كاملة. */
+@media (max-width: 1100px) {
+  .table.table-invoices-fixed { font-size: 0.7rem; }
+}
+@media (max-width: 1100px) {
+  .table.table-invoices-fixed td.row-actions .btn-sm {
+    padding: 0.05rem 0.16rem;
+    font-size: 0.62rem;
+  }
+}
+
+/* نِسَب أعمدة جداول الفواتير: سطح المكتب (≥١١٠١) — عميل ٢٢٪ وأزرار على سطر واحد. */
+.table.table-invoices-fixed col.col-number { width: 10.5%; }
+.table.table-invoices-fixed col.col-date { width: 12%; }
+.table.table-invoices-fixed col.col-customer { width: 20.5%; }
+.table.table-invoices-fixed col.col-total { width: 12.5%; }
+.table.table-invoices-fixed col.col-paid { width: 11%; }
+.table.table-invoices-fixed col.col-remaining { width: 14%; }
+.table.table-invoices-fixed col.col-status { width: 9.5%; }
+.table.table-invoices-fixed col.col-actions { width: 10%; }
+
+/* الاسم: سطرين كحد أقصى بدل نقط على طول — الأسماء التجارية الطويلة تبان. */
+.table.table-invoices-fixed td.col-customer,
+.table.table-invoices-fixed td.name {
+  white-space: normal;
+  height: auto;
+  min-height: var(--row-h);
+  padding-block: 0.25rem;
+}
+.table.table-invoices-fixed .cell-name__primary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+/* تحت ١١٠٠: نفس النسب اللي اتقاست على ١٠٢٤ (العميل ١٤.٥٪ = ٩٦px حد أدنى). */
+@media (max-width: 1100px) {
+  .table.table-invoices-fixed col.col-number { width: 11.5%; }
+  .table.table-invoices-fixed col.col-date { width: 10.5%; }
+  .table.table-invoices-fixed col.col-customer { width: 14.5%; }
+  .table.table-invoices-fixed col.col-total { width: 14.5%; }
+  .table.table-invoices-fixed col.col-paid { width: 12%; }
+  .table.table-invoices-fixed col.col-remaining { width: 14%; }
+  .table.table-invoices-fixed col.col-status { width: 11.5%; }
+  .table.table-invoices-fixed col.col-actions { width: 11.5%; }
 }

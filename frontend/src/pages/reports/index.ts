@@ -4,6 +4,9 @@ export { CashFlowPage } from "./CashFlow";
 export { CashFlowIndirectPage } from "./CashFlowIndirect";
 // صفحات التقارير الضريبية حسب البلد.
 export { PayrollTaxPage } from "./PayrollTax";
+export { SalaryIncreasesReportPage } from "./SalaryIncreasesReport";
+export { EmployeeEarningsPage } from "./EmployeeEarnings";
+export { DoctorRevenuePage } from "./DoctorRevenue";
 export { SocialInsurancePage } from "./SocialInsurance";
 export { SalesTaxPage } from "./SalesTax";
 // دفتر الأستاذ العام + المساعد + المصروف التحليلي.
@@ -12,7 +15,7 @@ export { PartnerStatementPage } from "./PartnerStatement";
 export { PartnersMovementsPage } from "./PartnersMovements";
 export { AnalyticalExpensesPage } from "./AnalyticalExpenses";
 // أعمار الذمم الدائنة — مرآة أعمار الذمم المدينة (في Reports.tsx).
-export { ApAgingPage } from "../Reports";export { default as PurchaseAnalyticsPage } from "./PurchaseAnalytics";
+export { default as PurchaseAnalyticsPage } from "./PurchaseAnalytics";
 
 // شاشتان جديدتان: مراجعة إعادة تصنيف فروق العملة، والتزامات مقاولي الباطن.
 export { FxReclassReviewPage } from "./FxReclassReview";
@@ -32,6 +35,20 @@ export { SubcontractorStatementPage } from "./SubcontractorStatement";
 export { ServiceContractProfitabilityPage } from "./ServiceContractProfitability";
 export { OwnerProfitabilityPage } from "./OwnerProfitability";
 
+// الأعمار الموحدة وإهلاك الفترة وأعمار العهد والنثريات وربحية النشاط.
+export { UnifiedAgingPage } from "./UnifiedAging";
+export { PeriodDepreciationPage } from "./PeriodDepreciation";
+export { CustodyPettyCashAgingPage } from "./CustodyPettyCashAging";
+export { ActivityProfitabilityPage } from "./ActivityProfitability";
+
+// ربحية كل فاتورة بيع: صافي الفاتورة ناقص تكلفة بنودها.
+export { SalesByInvoicePage } from "./SalesByInvoice";
+
 // رأس المال العامل ومقارنة فترة بفترة.
 export { WorkingCapitalPage } from "./WorkingCapital";
 export { PeriodComparisonPage } from "./PeriodComparison";
+export { default as BonusReportPage } from "./BonusReport";
+export { default as SalaryIncreaseReportPage } from "./SalaryIncreaseReport";
+export { default as PayrollCycleReportPage } from "./PayrollCycleReport";
+export { default as SignatureSheetsPage } from "./SignatureSheets";
+export { default as InsuranceWageReportPage } from "./InsuranceWageReport";

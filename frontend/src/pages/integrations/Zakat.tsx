@@ -18,6 +18,7 @@ import { Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, CreateLink }
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { TableEmpty } from "../../components/TableEmpty";
 
 interface ZakatAdjustmentLine {
@@ -37,6 +38,10 @@ interface ZakatPayment {
 
 interface ZakatReturn {
   id: number;
+  journal_entry?: number | null;
+  journal_number?: string | null;
+  payment_entry?: number | null;
+  payment_journal_number?: string | null;
   period_start: string;
   period_end: string;
   equity: string;
@@ -110,6 +115,8 @@ export function ZakatPage() {
   // بند ٦٦: ضغطتان كانتا تُنشئان إقرارين.
   const { busy, guard } = useBusyGuard();
   const [refreshKey, setRefreshKey] = useState(0);
+  // قيد الإقرار المفتوح: الاستحقاق أو السداد (قاعدة ٢٧ ديسمبر).
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   // سطور التعديل: الإقرار المفتوح وسطوره الجديدة.
   const [editingLines, setEditingLines] = useState<number | null>(null);
   const [newLine, setNewLine] = useState<{ reason: string; amount: string }>({ reason: "", amount: "" });
@@ -260,6 +267,19 @@ export function ZakatPage() {
                   <td className="num">{fmtMoney(r.amount)}</td>
                   <td>
                     <StatusBadge tone={r.status === "paid" ? "green" : r.status === "approved" ? "amber" : "grey"}>{r.status_display}</StatusBadge>
+                    {r.journal_entry && (
+                      <div>
+                        <JournalInlineLink number={r.journal_number} onClick={() => setJournalFor(Number(r.journal_entry))} />
+                      </div>
+                    )}
+                    {r.payment_entry && (
+                      <div>
+                        <JournalInlineLink
+                          number={r.payment_journal_number}
+                          onClick={() => setJournalFor(Number(r.payment_entry))}
+                        />
+                      </div>
+                    )}
                     {hasUncomputedPart(r) && (
                       <span className="badge bg-warning text-dark ms-1" title={`زيادة التزامات متداولة ${fmtMoney(r.current_liability_excess)} غير محسوبة — المادة 29/2/ب`}>
                         تقدير
@@ -348,6 +368,9 @@ export function ZakatPage() {
               ))}
             </tbody>
           </table></div>
+        )}
+        {journalFor && (
+          <JournalEntryCard entryId={journalFor} title="قيد إقرار الزكاة" onClose={() => setJournalFor(null)} />
         )}
       </Card>
       {canManage && (

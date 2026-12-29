@@ -1548,6 +1548,36 @@ def vat_account_balance(company):
     return (totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0"))
 
 
+def vat_settled_totals(vat_returns) -> dict:
+    """المسدَّد لكل إقرار في استعلام واحد — {return_id: total}.
+
+    نفس قاعدة ``vat_settled_total`` بالضبط (نفس المصدر ونفس نوع الحركة)،
+    لكن مجموعًا مرة واحدة لكل الإقرارات. لوحة الاستحقاقات تقرأ المسدد
+    لكل إقرار داخل الأفق مع كل فتح للرئيسية، فاستعلام لكل إقرار كان
+    يجعل عدد الاستعلامات ينمو مع عدد الفترات.
+    """
+    from accounting.models import JournalEntry
+    from treasury.models import TreasuryTransaction
+
+    returns = list(vat_returns)
+    if not returns:
+        return {}
+    ids = {str(vat_return.pk): vat_return.pk for vat_return in returns}
+    totals = {pk: Decimal("0") for pk in ids.values()}
+    transactions = TreasuryTransaction.objects.filter(
+        company=returns[0].company,
+        journal_entry__source_type="vat_settlement",
+        journal_entry__source_id__in=list(ids),
+        journal_entry__status=JournalEntry.Status.POSTED,
+    ).select_related("journal_entry")
+    for txn in transactions:
+        key = txn.journal_entry.source_id
+        if key not in ids:
+            continue
+        totals[ids[key]] += txn.amount if txn.kind == TreasuryTransaction.Kind.PAYMENT else -txn.amount
+    return {pk: _to_cents(total) for pk, total in totals.items()}
+
+
 def vat_settled_total(vat_return) -> Decimal:
     """إجمالي ما سُدّد من الإقرار: حركات تسويته المرحّلة على الخزينة.
 
@@ -1556,18 +1586,7 @@ def vat_settled_total(vat_return) -> Decimal:
     الإقرار لا يعرف أنه سُدّد بعضه فيرفض أي تسوية تانية أو يقبل تكرار
     السداد كاملًا.
     """
-    from accounting.models import JournalEntry
-    from treasury.models import TreasuryTransaction
-
-    total = Decimal("0")
-    for txn in TreasuryTransaction.objects.filter(
-        company=vat_return.company,
-        journal_entry__source_type="vat_settlement",
-        journal_entry__source_id=str(vat_return.pk),
-        journal_entry__status=JournalEntry.Status.POSTED,
-    ).select_related("journal_entry"):
-        total += txn.amount if txn.kind == TreasuryTransaction.Kind.PAYMENT else -txn.amount
-    return _to_cents(total)
+    return vat_settled_totals([vat_return]).get(vat_return.pk, Decimal("0"))
 
 
 def vat_refunded_total(vat_return) -> Decimal:

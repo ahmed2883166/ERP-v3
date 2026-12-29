@@ -102,14 +102,33 @@ function statusLabel(status: string): string {
 export function ProjectProfitabilityPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
-  const [dateTo, setDateTo] = useState("");
+  // الفلاتر تُقرأ من الرابط أيضًا: زرار «تقرير التكلفة» في شاشة المشاريع
+  // بيوصل هنا بـ?project=<id> (٢٧/١٢) — من غير قراءة الـparam الزرار كان
+  // بيفتح الشاشة بلا فلتر، أي بلا فايدة.
+  const urlParams = new URLSearchParams(window.location.search);
+  const linkedProject = urlParams.get("project") ?? "";
+  const linkedDateTo = urlParams.get("date_to") ?? "";
+  const [dateTo, setDateTo] = useState(linkedDateTo);
   const [showPrint, setShowPrint] = useState(false);
-  const [applied, setApplied] = useState("");
+  const [applied, setApplied] = useState(linkedDateTo);
+  // فلتر «مشروع واحد»: الشاشة دي بقت المالك الوحيد لتقرير تكلفة/ربحية
+  // المشروع (٢٧/١٢) بعد شيل شاشة «تقارير تكلفة المشاريع» — نفس الأرقام:
+  // إيراد المستخلصات، التكاليف، الهامش، والتكلفة عند الإتمام (EAC).
+  const [projectId, setProjectId] = useState(linkedProject);
+  const [appliedProject, setAppliedProject] = useState(linkedProject);
+  const projects = useLoad<{ id: number; name: string }[]>(
+    () => apiGet<{ id: number; name: string }[]>(`/contracting/projects/?company=${companyId ?? 0}`),
+    [companyId],
+  );
 
   const dateQuery = applied ? `&date_to=${applied}` : "";
+  const projectQuery = appliedProject ? `&project=${appliedProject}` : "";
   const rep = useLoad<ProjectProfitabilityData>(
-    () => apiGet<ProjectProfitabilityData>(`/reports/project-profitability/?company=${companyId}${dateQuery}`),
-    [companyId, applied],
+    () =>
+      apiGet<ProjectProfitabilityData>(
+        `/reports/project-profitability/?company=${companyId}${dateQuery}${projectQuery}`,
+      ),
+    [companyId, applied, appliedProject],
   );
   const report = rep.data;
   // سطر تفاصيل تحت الصف للأعمدة الزايدة (بلا تمرير أفقي).
@@ -134,8 +153,26 @@ export function ProjectProfitabilityPage() {
             <span>تاريخ القطع (اختياري)</span>
             <DateInput value={dateTo} onChange={setDateTo} />
           </label>
+          <label className="field">
+            <span>المشروع</span>
+            <select value={projectId} onChange={(event) => setProjectId(event.target.value)}>
+              <option value="">كل المشاريع</option>
+              {(projects.data ?? []).map((project) => (
+                <option key={project.id} value={String(project.id)}>
+                  {project.name}
+                </option>
+              ))}
+            </select>
+          </label>
           <div className="form-actions">
-            <Button variant="primary" type="button" onClick={() => setApplied(dateTo)}>
+            <Button
+              variant="primary"
+              type="button"
+              onClick={() => {
+                setApplied(dateTo);
+                setAppliedProject(projectId);
+              }}
+            >
               عرض
             </Button>
           </div>
@@ -144,7 +181,7 @@ export function ProjectProfitabilityPage() {
       <Card title="ربحية المشاريع">
         <ReportToolbar
           path="/reports/project-profitability/"
-          query={`company=${companyId}${dateQuery}`}
+          query={`company=${companyId}${dateQuery}${projectQuery}`}
           disabled={!report}
           onPrint={() => setShowPrint(true)}
         />

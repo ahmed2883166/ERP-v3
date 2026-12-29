@@ -29,6 +29,7 @@ import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
+import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 
 interface BillingLineDraft {
@@ -52,6 +53,8 @@ export default function BillingsPage() {
   const navigate = useNavigate();
 
   const [error, setError] = useState<string | null>(null);
+  // كارت القيد المفتوح من رابط «قيد» تحت الحالة.
+  const [journalFor, setJournalFor] = useState<number | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -527,7 +530,20 @@ export default function BillingsPage() {
                 numeric: true,
                 render: (b) => fmtMoney(b.net_amount),
               },
-              { key: "c7", header: "الحالة", render: (b) => <StatusPill status={b.status} labels={BILLING_STATUS_AR} /> },
+              {
+                key: "c7",
+                header: "الحالة",
+                render: (b) => (
+                  <>
+                    <StatusPill status={b.status} labels={BILLING_STATUS_AR} />
+                    {b.journal_entry ? (
+                      <div>
+                        <JournalInlineLink onClick={() => setJournalFor(b.journal_entry ?? null)} />
+                      </div>
+                    ) : null}
+                  </>
+                ),
+              },
               {
                 key: "actions",
                 header: "إجراءات",
@@ -759,6 +775,9 @@ export default function BillingsPage() {
         </Card>
       )}
         </>
+      )}
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد استحقاق المستخلص" onClose={() => setJournalFor(null)} />
       )}
     </div>
   );

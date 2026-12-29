@@ -230,7 +230,8 @@ class SalaryIncreaseStatementModeTests(TestCase):
     def test_standalone_keeps_basic_and_adds_a_component(self):
         decision = self._apply(SalaryIncreaseDecision.ApplyMode.STANDALONE, component_name="زيادة غير مضمومة")
         self.assertEqual(salary_for_date(self.emp, datetime.date(2026, 3, 1)), Decimal("10000.00"))
-        assignment = EmployeeComponent.objects.get(employee=self.emp, component__name_ar="زيادة غير مضمومة")
+        # اسم سطر الاستحقاق = عنوان القرار (قرار أحمد ٢٨/١٢)، لا component_name.
+        assignment = EmployeeComponent.objects.get(employee=self.emp, component__name_ar=decision.title)
         self.assertEqual(assignment.value, Decimal("1000.00"))
         self.assertFalse(component_in_eos_base(assignment.component))
         self.assertFalse(assignment.component.affects_insurance_base)

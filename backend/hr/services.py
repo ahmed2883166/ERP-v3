@@ -9912,6 +9912,30 @@ def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
     return trip
 
 
+def _trip_reversal_date(requested, original_date):
+    """تاريخ عكس مرحلة مهمة: يوم العكس لا تاريخ المستند، ولا يسبق الأصل.
+
+    تأريخ عكس السلفة بتاريخ صرفها كان يجعل شهر الصرف صافيًا صفرًا كأن
+    الحركة لم تقع، ويحبس العكس بعد إقفال الشهر (لا يمرّ الترحيل في فترة
+    مقفلة)، بينما عكس التسوية في نفس الدالة يقع في فترة العكس — فتصير
+    المرحلة الواحدة بتاريخين.
+    """
+    if requested in (None, ""):
+        return max(clock_today(), original_date)
+    if isinstance(requested, date):
+        resolved = requested
+    else:
+        try:
+            resolved = date.fromisoformat(str(requested).strip()[:10])
+        except ValueError as exc:
+            raise ValidationError("تاريخ العكس غير صحيح — استخدم YYYY-MM-DD.") from exc
+    if resolved < original_date:
+        raise ValidationError(
+            f"تاريخ عكس السلفة ({resolved}) لا يسبق تاريخ صرفها ({original_date})."
+        )
+    return resolved
+
+
 @transaction.atomic
 def reverse_business_trip(trip_id, actor=None, branch=None, entry_date=None):
     """عكس مرحلي: التسوية بقيد عكسي (قبل رد/صرف الفرق)، أو السلفة بقبض عكسي."""
@@ -9950,12 +9974,15 @@ def reverse_business_trip(trip_id, actor=None, branch=None, entry_date=None):
         return trip
     if trip.status == BusinessTrip.Status.ADVANCE_PAID and trip.advance_transaction_id:
         custody = get_or_create_account(trip.company, "1160")
+        # تاريخ العكس نفسه المستخدم في فرع التسوية أعلاه: يوم العكس، لا
+        # تاريخ صرف السلفة.
+        advance_reversal_date = _trip_reversal_date(entry_date, trip.advance_transaction.transaction_date)
         counter = post_treasury_transaction(
             company=trip.company,
             treasury_account=trip.advance_transaction.treasury_account,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=trip.advance_transaction.amount,
-            transaction_date=trip.advance_transaction.transaction_date,
+            transaction_date=advance_reversal_date,
             description=f"عكس سلفة مهمة {trip.destination} — {trip.employee.full_name_ar}",
             counterpart_account=custody,
             created_by=actor,

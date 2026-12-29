@@ -1398,6 +1398,10 @@ def reverse_purchase_invoice(
         raise ValueError("لا يمكن عكس فاتورة شراء غير مرحّلة.")
     if not invoice.journal_entry_id:
         raise ValueError("فاتورة الشراء بلا قيد.")
+    # تاريخ العكس واحد للقيد ولسحب المخزون: الصريح، وإلا يوم العكس (ولا يسبق
+    # تاريخ القيد الأصلي — نفس قاعدة reverse_journal). حركة مخزون بتاريخ غير
+    # تاريخ قيدها تجعل قيمة المخزون الدفتري لا تساوي رصيد 1200 في نهاية الفترة.
+    reversal_date = entry_date or max(clock_today(), invoice.journal_entry.entry_date)
     if not _asset_replacement_reversal and invoice.asset_replacements.filter(status="POSTED").exists():
         raise ValueError(
             "هذه الفاتورة مرتبطة باستبدال مكوّن أصل — لا يمكن عكسها من مسار عكس الفاتورة العادي؛ "
@@ -1430,7 +1434,7 @@ def reverse_purchase_invoice(
         reverse_journal(
             invoice.journal_entry,
             created_by=user,
-            entry_date=entry_date,
+            entry_date=reversal_date,
             _asset_replacement_reversal=_asset_replacement_reversal,
         )
         invoice.status = PurchaseInvoice.Status.REVERSED
@@ -1554,8 +1558,9 @@ def reverse_purchase_invoice(
                 source_type="purchase_invoice_line",
                 source_id=line.pk,
             ),
-            # يوم عكس الفاتورة لا تاريخ الترحيل.
-            movement_date=clock_today(),
+            # يوم عكس الفاتورة (تاريخ العكس) لا تاريخ الترحيل ولا «النهاردة»:
+            # حركة مخزون في فترة وقيد في أخرى تفصل المخزون عن الأستاذ.
+            movement_date=reversal_date,
         )
         # عكس التتبع: خصم الكمية من التشغيلة المستلمة (يُرفض إن
         # صُرف جزء منها بالفعل)، وحذف السيريالات المنشأة عند الاستلام
@@ -1594,7 +1599,7 @@ def reverse_purchase_invoice(
                 if sold:
                     raise ValueError(f"السيريال {sold[0]} مباع — لا يمكن عكس فاتورة الشراء.")
                 ProductSerial.objects.filter(**scope).delete()
-    reversal_entry = reverse_journal(invoice.journal_entry, created_by=user, entry_date=entry_date)
+    reversal_entry = reverse_journal(invoice.journal_entry, created_by=user, entry_date=reversal_date)
     previous_status = invoice.status
     invoice.status = PurchaseInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])

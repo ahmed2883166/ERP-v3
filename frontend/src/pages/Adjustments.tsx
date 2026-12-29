@@ -24,6 +24,7 @@ import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { DocStatusBadge } from "./procurement/status";
+import { SearchSelect } from "../components/SearchSelect";
 
 interface AdjLineDraft {
   product: string;
@@ -225,12 +226,19 @@ export default function AdjustmentsPage() {
               const diff = sys == null || counted == null ? null : counted - sys;
               return (
                 <div key={i} className="line-row">
-                  <select value={l.product} onChange={(e) => setLine(i, { product: e.target.value, batch: "", unit_cost: "" })}>
-                    <option value="">— اختر المنتج —</option>
-                    {(lookups.products.data ?? []).map((p) => (
-                      <option key={p.id} value={String(p.id)}>{p.name}</option>
-                    ))}
-                  </select>
+                  <SearchSelect
+                    bare
+                    ariaLabel="المنتج"
+                    value={l.product}
+                    onChange={(v) => setLine(i, { product: v, batch: "", unit_cost: "" })}
+                    emptyLabel="— اختر المنتج —"
+                    placeholder="اسم الصنف أو كوده"
+                    options={(lookups.products.data ?? []).map((p) => ({
+                      value: String(p.id),
+                      label: p.name,
+                      code: p.sku,
+                    }))}
+                  />
                   {isBatchTracked(l.product) ? (
                     <select
                       value={l.batch}

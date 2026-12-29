@@ -1,7 +1,7 @@
 // منتقي حسابات من دليل الحسابات: يعرض الشجرة بمستوياتها (بمسافات بادئة)
 // ويعرض مسار الحساب كاملًا، ويقترح أولًا حسابات النوع المناسب
 // (مصروف للاستحقاق، التزام للاستقطاع) مع حرية اختيار أي حساب.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import type { Account } from "../api";
 
 export interface AccountTreeNode {
@@ -105,12 +105,20 @@ export function AccountPicker({
   collapsible = false,
 }: AccountPickerProps) {
   const [query, setQuery] = useState("");
+  // الخيار النشط بالكيبورد: ↑/↓ يحركانه وEnter يختاره — البحث بالكتابة
+  // وحده كان محتاج ماوس بعد ما تلاقي الحساب (قرار أحمد ٢٩/١٢).
+  const [activeIndex, setActiveIndex] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  // بعد الاختيار نركّز على صندوق الاختيار نفسه (tabIndex=-1) حتى يكمل Tab
+  // من نفس المكان بدل ما يرجع لأول الصفحة.
+  const chipRef = useRef<HTMLDivElement | null>(null);
   // القائمة المغلقة: تُفتح بطلب المستخدم وتُغلق بعد الاختيار.
   const [picking, setPicking] = useState(false);
   const listOpen = !collapsible || picking;
   const choose = (accountId: string) => {
     onChange(accountId);
     if (collapsible) setPicking(false);
+    window.setTimeout(() => chipRef.current?.focus(), 0);
   };
   const nodes = useMemo(() => buildAccountTree(accounts), [accounts]);
 
@@ -132,15 +140,57 @@ export function AccountPicker({
     : visible;
   const selected = nodes.find((node) => String(node.account.id) === value) ?? null;
 
+  // ترتيب العرض نفسه (المقترح ثم الباقي) — التنقل يمشي عليه.
+  const flatVisible = useMemo(() => [...suggested, ...rest], [suggested, rest]);
+
+  useEffect(() => {
+    setActiveIndex((prev) => (prev >= flatVisible.length ? 0 : prev));
+  }, [flatVisible]);
+
+  useEffect(() => {
+    const node = listRef.current?.querySelector<HTMLElement>(`[data-index="${activeIndex}"]`);
+    node?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIndex]);
+
+  const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % Math.max(flatVisible.length, 1));
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + flatVisible.length) % Math.max(flatVisible.length, 1));
+      return;
+    }
+    if (event.key === "Enter") {
+      const node = flatVisible[activeIndex];
+      if (node) {
+        event.preventDefault();
+        event.stopPropagation();
+        choose(String(node.account.id));
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setQuery("");
+      return;
+    }
+  };
+
   const option = (node: AccountTreeNode) => {
     const active = String(node.account.id) === value;
+    const focused = flatVisible[activeIndex] === node;
     return (
       <button
         key={node.account.id}
         type="button"
         className="account-picker-option"
         aria-pressed={active}
+        data-index={flatVisible.indexOf(node)}
         disabled={disabled}
+        onMouseEnter={() => setActiveIndex(flatVisible.indexOf(node))}
         onClick={() => choose(String(node.account.id))}
         style={{
           display: "block",
@@ -149,7 +199,7 @@ export function AccountPicker({
           padding: "0.3rem 0.5rem",
           paddingInlineStart: `${0.5 + node.level * 1.1}rem`,
           border: "none",
-          background: active ? "var(--band-strong)" : "transparent",
+          background: active || focused ? "var(--band-strong)" : "transparent",
           fontWeight: active ? 600 : 400,
           color: "var(--text)",
           cursor: disabled ? "not-allowed" : "pointer",
@@ -171,6 +221,8 @@ export function AccountPicker({
       </span>
       {selected ? (
         <div
+          ref={chipRef}
+          tabIndex={-1}
           style={{
             display: "flex",
             alignItems: "center",
@@ -213,9 +265,14 @@ export function AccountPicker({
       ) : listOpen ? (
         <input
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="ابحث في دليل الحسابات بالكود أو الاسم"
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActiveIndex(0);
+          }}
+          onKeyDown={onSearchKeyDown}
+          placeholder="ابحث بالكود أو الاسم — ↑/↓ ثم Enter"
           aria-label={`بحث ${label}`}
+          aria-controls={`${label}-account-list`}
           disabled={disabled}
         />
       ) : (
@@ -232,6 +289,8 @@ export function AccountPicker({
       <div
         role="listbox"
         aria-label={label}
+        id={`${label}-account-list`}
+        ref={listRef}
         style={{
           maxHeight: "210px",
           overflowY: "auto",

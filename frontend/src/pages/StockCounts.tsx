@@ -24,6 +24,7 @@ import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
 import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { DocStatusBadge } from "./procurement/status";
+import { SearchSelect } from "../components/SearchSelect";
 
 interface CountDraft {
   product: string;
@@ -263,14 +264,19 @@ export default function StockCountsPage() {
             <h3 className="sub-title">المنتجات المراد جردها</h3>
             {items.map((it, i) => (
               <div key={i} className="line-row">
-                <select value={it.product} onChange={(e) => setItem(i, { product: e.target.value, batch: "" })}>
-                  <option value="">— اختر المنتج —</option>
-                  {(lookups.products.data ?? []).map((p) => (
-                    <option key={p.id} value={String(p.id)}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                <SearchSelect
+                  bare
+                  ariaLabel="المنتج"
+                  value={it.product}
+                  onChange={(v) => setItem(i, { product: v, batch: "" })}
+                  emptyLabel="— اختر المنتج —"
+                  placeholder="اسم الصنف أو كوده"
+                  options={(lookups.products.data ?? []).map((p) => ({
+                    value: String(p.id),
+                    label: p.name,
+                    code: p.sku,
+                  }))}
+                />
                 {(() => {
                   const product = (lookups.products.data ?? []).find(
                     (p) => String(p.id) === it.product,

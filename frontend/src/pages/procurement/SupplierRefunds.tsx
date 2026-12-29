@@ -27,6 +27,7 @@ import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { ProcStatusBadge } from "./status";
 import { EmptyState } from "../../components/EmptyState";
+import { SearchSelect } from "../../components/SearchSelect";
 
 export default function SupplierRefundsPage() {
   const { user } = useAuth();
@@ -166,21 +167,23 @@ export default function SupplierRefundsPage() {
               </label>
               <label className="field">
                 <span>المورّد *</span>
-                <select
+                <SearchSelect
+                  bare
+                  required
+                  ariaLabel="المورّد"
                   value={supplier}
-                  onChange={(e) => {
-                    setSupplier(e.target.value);
+                  onChange={(v) => {
+                    setSupplier(v);
                     setReturnId("");
                   }}
-                  required
-                >
-                  <option value="">— اختر المورّد —</option>
-                  {(lookups.suppliers.data ?? []).map((s) => (
-                    <option key={s.id} value={String(s.id)}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
+                  emptyLabel={null}
+                  placeholder="اكتب الاسم أو الموبايل"
+                  options={(lookups.suppliers.data ?? []).map((s) => ({
+                    value: String(s.id),
+                    label: s.name,
+                    extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+                  }))}
+                />
               </label>
               <label className="field">
                 <span>مرتجع المورّد (مرحّل) *</span>

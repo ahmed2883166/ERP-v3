@@ -80,9 +80,10 @@ describe("InvoicesPage — إدخال سريع", () => {
     const input = await screen.findByLabelText("باركود أو كود الصنف");
     fireEvent.change(input, { target: { value: "622100214" } });
     fireEvent.keyDown(input, { key: "Enter" });
+    // خانة الصنف بقت منتقي بحث: القيمة المختارة تُقرأ من data-value.
     await waitFor(() => {
-      const select = container.querySelector<HTMLSelectElement>("[data-kbd='product']");
-      expect(select?.value).toBe("11");
+      const product = container.querySelector<HTMLInputElement>("[data-kbd='product']");
+      expect(product?.getAttribute("data-value")).toBe("11");
     });
     const qty = container.querySelector<HTMLInputElement>("[data-kbd='qty']");
     expect(Number(qty?.value)).toBe(1);

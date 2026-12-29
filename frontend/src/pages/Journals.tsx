@@ -29,6 +29,7 @@ import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 import { TableSearch, filterRows } from "../components/TableSearch";
 import { JournalEntryDetail } from "../components/JournalEntryDetail";
+import { SearchSelect } from "../components/SearchSelect";
 import { journalRowText, sourceDocumentUrl, sourceFilterValue } from "../journalSources";
 
 // مُعاد التصدير لبقية الشاشات واختباراتها: الرابط والفلتر صارا في وحدة
@@ -382,51 +383,48 @@ export default function JournalsPage() {
             <h3 className="sub-title">بنود القيد</h3>
             {lines.map((l, i) => (
               <div key={i} className="line-row">
-                <select
+                <SearchSelect
+                  bare
+                  ariaLabel="الحساب"
                   value={l.account}
-                  onChange={(e) =>
+                  onChange={(v) =>
                     setLine(i, {
-                      account: e.target.value,
+                      account: v,
                       cost_center: undefined,
                     })
                   }
-                >
-                  <option value="">— اختر الحساب —</option>
-                  {(accounts.data ?? []).map((a) => (
-                    <option key={a.id} value={String(a.id)}>
-                      {a.code} — {a.name_ar}
-                    </option>
-                  ))}
-                </select>
+                  emptyLabel="— اختر الحساب —"
+                  placeholder="كود الحساب أو اسمه"
+                  options={(accounts.data ?? []).map((a) => ({
+                    value: String(a.id),
+                    label: a.name_ar,
+                    code: a.code,
+                  }))}
+                />
                 {l.account && (
-                  <select
-                    className="line-partner"
+                  <SearchSelect
+                    bare
+                    inputClassName="line-partner"
+                    ariaLabel="الطرف (اختياري) — عميل أو مورّد"
                     value={l.partner ?? ""}
-                    onChange={(e) =>
-                      setLine(i, { partner: e.target.value || undefined })
-                    }
-                    title="الطرف (اختياري) — عميل أو مورّد"
-                  >
-                    <option value="">— الطرف —</option>
-                    {(customers.data ?? []).length > 0 && (
-                      <optgroup label="عملاء">
-                        {(customers.data ?? []).map((p) => (
-                          <option key={`c-${p.id}`} value={`customer:${p.id}`}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                    {(suppliers.data ?? []).length > 0 && (
-                      <optgroup label="موردون">
-                        {(suppliers.data ?? []).map((p) => (
-                          <option key={`s-${p.id}`} value={`supplier:${p.id}`}>
-                            {p.name}
-                          </option>
-                        ))}
-                      </optgroup>
-                    )}
-                  </select>
+                    onChange={(v) => setLine(i, { partner: v || undefined })}
+                    emptyLabel="— الطرف —"
+                    placeholder="عميل أو مورّد"
+                    options={[
+                      // النوع جزء من اسم الخيار: قيد على عميل بدل مورّد بنفس
+                      // الاسم يحطّ المبلغ على الحساب الغلط (قرار أحمد ٢٩/١٢).
+                      ...(customers.data ?? []).map((p) => ({
+                        value: `customer:${p.id}`,
+                        label: `عميل — ${p.name}`,
+                        extra: "عميل",
+                      })),
+                      ...(suppliers.data ?? []).map((p) => ({
+                        value: `supplier:${p.id}`,
+                        label: `مورّد — ${p.name}`,
+                        extra: "مورّد",
+                      })),
+                    ]}
+                  />
                 )}
                 {(accounts.data ?? []).find((a) => String(a.id) === l.account)
                   ?.kind === "expense" && (

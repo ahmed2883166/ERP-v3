@@ -13,6 +13,7 @@ import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { useLookups } from "./commercial";
 import { fmtDateDMY } from "../dates";
 import { EmptyState } from "../components/EmptyState";
+import { SearchSelect } from "../components/SearchSelect";
 
 const KIND_LABEL: Record<string, string> = {
   AVAILABLE: "متاح",
@@ -72,14 +73,20 @@ export default function BatchesPage() {
         <div className="form-grid">
           <label className="field">
             <span>المنتج</span>
-            <select value={product} onChange={(e) => setProduct(e.target.value)}>
-              <option value="">— كل المنتجات —</option>
-              {(lookups.products.data ?? []).map((p) => (
-                <option key={p.id} value={String(p.id)}>
-                  {p.name} {p.tracking_mode ? `(${p.tracking_mode === "BATCH" ? "تشغيلة" : p.tracking_mode === "SERIAL" ? "سيريال" : "بدون تتبع"})` : ""}
-                </option>
-              ))}
-            </select>
+            <SearchSelect
+              bare
+              ariaLabel="المنتج"
+              value={product}
+              onChange={setProduct}
+              emptyLabel="— كل المنتجات —"
+              placeholder="اسم الصنف أو كوده"
+              options={(lookups.products.data ?? []).map((p) => ({
+                value: String(p.id),
+                label: p.name,
+                code: p.sku,
+                extra: p.tracking_mode === "BATCH" ? "تشغيلة" : p.tracking_mode === "SERIAL" ? "سيريال" : "بدون تتبع",
+              }))}
+            />
           </label>
           <label className="field">
             <span>الفرع</span>

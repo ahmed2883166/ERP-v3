@@ -12,6 +12,7 @@ import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
 import { RowActions } from "../components/RowActions";
 import { DocStatusBadge } from "./procurement/status";
+import { SearchSelect } from "../components/SearchSelect";
 
 // تقييم مخزون بصافي القيمة البيعية (NRV): الترحيل يخفّض طبقات
 // التكلفة/المتوسط إلى NRV ويرحّل قيدًا مدين 5200 / دائن 1200،
@@ -150,12 +151,20 @@ export function InventoryNrvPanel() {
               </label>
               <label className="field">
                 <span>المنتج *</span>
-                <select value={product} onChange={(e) => setProduct(e.target.value)} required>
-                  <option value="">— اختر المنتج —</option>
-                  {(lookups.products.data ?? []).map((p) => (
-                    <option key={p.id} value={String(p.id)}>{p.name}</option>
-                  ))}
-                </select>
+                <SearchSelect
+                  bare
+                  required
+                  ariaLabel="المنتج"
+                  value={product}
+                  onChange={setProduct}
+                  emptyLabel="— اختر المنتج —"
+                  placeholder="اسم الصنف أو كوده"
+                  options={(lookups.products.data ?? []).map((p) => ({
+                    value: String(p.id),
+                    label: p.name,
+                    code: p.sku,
+                  }))}
+                />
               </label>
               <label className="field">
                 <span>صافي القيمة البيعية للوحدة *</span>

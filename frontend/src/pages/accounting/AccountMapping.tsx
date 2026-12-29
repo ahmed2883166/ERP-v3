@@ -5,6 +5,7 @@ import { useAuth } from "../../auth";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
+import { SearchSelect } from "../../components/SearchSelect";
 
 export type AccountSettings = {
   id: number;
@@ -148,22 +149,20 @@ export default function AccountMappingPage() {
                 <label className="form-label" htmlFor={`link-${field.key}`}>
                   {field.label}
                 </label>
-                <select
+                <SearchSelect
+                  bare
                   id={`link-${field.key}`}
-                  className="form-select"
+                  inputClassName="form-select"
+                  ariaLabel={field.label}
                   value={linkValue(field.key)}
+                  onChange={(v) => setLinks({ ...links, [field.key]: v })}
                   disabled={!canEditSettings}
-                  onChange={(e) => setLinks({ ...links, [field.key]: e.target.value })}
-                >
-                  <option value="">— غير مربوط —</option>
-                  {(accounts.data ?? [])
+                  emptyLabel="— غير مربوط —"
+                  placeholder="اكتب كود الحساب أو اسمه"
+                  options={(accounts.data ?? [])
                     .filter((a) => a.kind === field.kind)
-                    .map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.code} — {a.name_ar}
-                      </option>
-                    ))}
-                </select>
+                    .map((a) => ({ value: String(a.id), label: a.name_ar, code: a.code }))}
+                />
               </div>
             ))}
             <div className="col-md-4">

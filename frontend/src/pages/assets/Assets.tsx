@@ -33,6 +33,7 @@ import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEnt
 import { EmptyState } from "../../components/EmptyState";
 import { AttachmentsCard } from "../../components/Attachments";
 import { TablePrintPreview } from "../../components/TablePrint";
+import { SearchSelect } from "../../components/SearchSelect";
 import { AssetsReportsTabs } from "./AssetsReportsTabs";
 import { labelOfStatus } from "../../labels";
 
@@ -573,29 +574,29 @@ export default function RegisterPage() {
                           {custom ? "مخصص" : inherited ? "من الفئة" : "غير مربوط في الفئة"}
                         </em>
                       </span>
-                      <select
+                      <SearchSelect
+                        bare
+                        dataTestId={`asset-account-${role.field}`}
+                        ariaLabel={role.label}
                         value={accountOverrides[role.field] ?? (inherited ? String(inherited) : "")}
-                        data-testid={`asset-account-${role.field}`}
-                        onChange={(event) =>
+                        onChange={(v) =>
                           setAccountOverrides((current) => {
                             const next = { ...current };
-                            if (event.target.value) next[role.field] = event.target.value;
+                            if (v) next[role.field] = v;
                             else delete next[role.field];
                             return next;
                           })
                         }
-                      >
-                        <option value="">
-                          {inherited ? `من الفئة — ${accountName(inherited)}` : "— غير مربوط —"}
-                        </option>
-                        {(accounts.data ?? [])
+                        emptyLabel={inherited ? `من الفئة — ${accountName(inherited)}` : "— غير مربوط —"}
+                        placeholder="كود الحساب أو اسمه"
+                        options={(accounts.data ?? [])
                           .filter((account) => !role.kind || account.kind === role.kind)
-                          .map((account) => (
-                            <option key={account.id} value={String(account.id)}>
-                              {account.code} {account.name_ar}
-                            </option>
-                          ))}
-                      </select>
+                          .map((account) => ({
+                            value: String(account.id),
+                            label: account.name_ar,
+                            code: account.code,
+                          }))}
+                      />
                     </label>
                   );
                 })}
@@ -890,23 +891,25 @@ export default function RegisterPage() {
                         {editAsset.accounts_source === "MANUAL" ? "مخصص" : "من الفئة"}
                       </em>
                     </span>
-                    <select
+                    <SearchSelect
+                      bare
+                      dataTestId={`asset-edit-account-${role.field}`}
+                      ariaLabel={role.label}
                       value={editAccounts[role.field] ?? ""}
-                      disabled={editAsset.is_acquired}
-                      data-testid={`asset-edit-account-${role.field}`}
-                      onChange={(event) =>
-                        setEditAccounts((current) => ({ ...current, [role.field]: event.target.value }))
+                      onChange={(v) =>
+                        setEditAccounts((current) => ({ ...current, [role.field]: v }))
                       }
-                    >
-                      <option value="">— غير مربوط —</option>
-                      {(accounts.data ?? [])
+                      disabled={editAsset.is_acquired}
+                      emptyLabel="— غير مربوط —"
+                      placeholder="كود الحساب أو اسمه"
+                      options={(accounts.data ?? [])
                         .filter((account) => !role.kind || account.kind === role.kind)
-                        .map((account) => (
-                          <option key={account.id} value={String(account.id)}>
-                            {account.code} {account.name_ar}
-                          </option>
-                        ))}
-                    </select>
+                        .map((account) => ({
+                          value: String(account.id),
+                          label: account.name_ar,
+                          code: account.code,
+                        }))}
+                    />
                   </label>
                 ))}
               </div>
@@ -967,12 +970,19 @@ export default function RegisterPage() {
               </Button>
               <label>
                 المورّد (اقتناء بفاتورة آجلة)
-                <select value={acqSupplier} onChange={(e) => setAcqSupplier(e.target.value)}>
-                  <option value="">— اختر —</option>
-                  {(suppliers.data ?? []).map((s) => (
-                    <option key={s.id} value={s.id}>{s.name}</option>
-                  ))}
-                </select>
+                <SearchSelect
+                  bare
+                  ariaLabel="المورّد (اقتناء بفاتورة آجلة)"
+                  value={acqSupplier}
+                  onChange={setAcqSupplier}
+                  emptyLabel="— اختر —"
+                  placeholder="اكتب الاسم أو الموبايل"
+                  options={(suppliers.data ?? []).map((s) => ({
+                    value: String(s.id),
+                    label: s.name,
+                    extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+                  }))}
+                />
               </label>
               <label>
                 إجمالي الفاتورة (شامل الضريبة)
@@ -1151,12 +1161,19 @@ export default function RegisterPage() {
                   {purchaseSource === "SUPPLIER_INVOICE" && (
                     <label>
                       المورّد
-                      <select value={replaceSupplier} onChange={(e) => setReplaceSupplier(e.target.value)}>
-                        <option value="">— اختر —</option>
-                        {(suppliers.data ?? []).map((s) => (
-                          <option key={s.id} value={s.id}>{s.name}</option>
-                        ))}
-                      </select>
+                      <SearchSelect
+                        bare
+                        ariaLabel="المورّد"
+                        value={replaceSupplier}
+                        onChange={setReplaceSupplier}
+                        emptyLabel="— اختر —"
+                        placeholder="اكتب الاسم أو الموبايل"
+                        options={(suppliers.data ?? []).map((s) => ({
+                          value: String(s.id),
+                          label: s.name,
+                          extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+                        }))}
+                      />
                     </label>
                   )}
                   {purchaseSource === "WARRANTY" && (

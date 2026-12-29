@@ -23,6 +23,7 @@ vi.mock("../../permissions", () => ({
 
 import { apiGet, apiPost } from "../../api";
 import { ZakatPage } from "../integrations/Zakat";
+import { pickSearchOption } from "../../test/pickers";
 
 const approvedReturn = {
   id: 4,
@@ -53,8 +54,9 @@ describe("ZakatPage — تأكيد السداد", () => {
         <ZakatPage />
       </MemoryRouter>,
     );
-    const select = await screen.findByRole("combobox");
-    fireEvent.change(select, { target: { value: "3" } });
+    // الخزينة بقت منتقي بحث: نكتب اسمها وننقر الخيار (٣ = الخزينة الرئيسية).
+    const treasury = await screen.findByRole("combobox");
+    pickSearchOption(treasury, "الخزينة الرئيسية");
     return screen.getByRole("button", { name: "سداد" });
   };
 

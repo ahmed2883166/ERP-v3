@@ -11,6 +11,7 @@ import { Button } from "../../components/Button";
 import { useBusyGuard } from "../../hooks/useBusyGuard";
 import { TableEmpty } from "../../components/TableEmpty";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
+import { SearchSelect } from "../../components/SearchSelect";
 
 type Row = Record<string, any>;
 
@@ -136,18 +137,20 @@ export function WaybillFromShipmentPage() {
           </label>
           <label>
             صاحب العربية
-            <select
+            <SearchSelect
+              bare
               required
+              ariaLabel="صاحب العربية"
               value={form.owner}
-              onChange={(e) => setForm({ ...form, owner: e.target.value, vehicle: "" })}
-            >
-              <option value="">اختر…</option>
-              {(suppliers.data ?? []).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+              onChange={(v) => setForm({ ...form, owner: v, vehicle: "" })}
+              emptyLabel="اختر…"
+              placeholder="اكتب الاسم أو الموبايل"
+              options={(suppliers.data ?? []).map((s) => ({
+                value: String(s.id),
+                label: s.name,
+                extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+              }))}
+            />
           </label>
           <label>
             العربية

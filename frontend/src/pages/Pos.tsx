@@ -34,6 +34,7 @@ import { DateInput } from "../components/DateInput";
 import { fmtDateDMY } from "../dates";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { SearchSelect } from "../components/SearchSelect";
 
 type CartLine = PosCartLine & { product: Product };
 
@@ -867,15 +868,18 @@ export default function PosPage() {
                     />
                   </label>
                 )}
-                <label className="field">
-                  <span>العميل (اختياري)</span>
-                  <select value={customer} onChange={(e) => setCustomer(e.target.value)}>
-                    <option value="">— بيع نقدي بدون عميل —</option>
-                    {(lookups.customers.data ?? []).map((c) => (
-                      <option key={c.id} value={String(c.id)}>{c.name}</option>
-                    ))}
-                  </select>
-                </label>
+                <SearchSelect
+                  label="العميل (اختياري)"
+                  value={customer}
+                  onChange={setCustomer}
+                  emptyLabel="— بيع نقدي بدون عميل —"
+                  placeholder="اكتب الاسم أو الموبايل"
+                  options={(lookups.customers.data ?? []).map((c) => ({
+                    value: String(c.id),
+                    label: c.name,
+                    extra: [c.phone, c.tax_number].filter(Boolean).join(" "),
+                  }))}
+                />
                 <label className="field">
                   <span>طريقة الدفع</span>
                   <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>

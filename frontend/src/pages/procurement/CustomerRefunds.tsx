@@ -26,6 +26,7 @@ import { Button } from "../../components/Button";
 import { RowActions } from "../../components/RowActions";
 import { ProcStatusBadge } from "./status";
 import { EmptyState } from "../../components/EmptyState";
+import { SearchSelect } from "../../components/SearchSelect";
 
 export default function CustomerRefundsPage() {
   const { user } = useAuth();
@@ -160,21 +161,23 @@ export default function CustomerRefundsPage() {
               </label>
               <label className="field">
                 <span>العميل *</span>
-                <select
+                <SearchSelect
+                  bare
+                  required
+                  ariaLabel="العميل"
                   value={customer}
-                  onChange={(e) => {
-                    setCustomer(e.target.value);
+                  onChange={(v) => {
+                    setCustomer(v);
                     setReceiptId("");
                   }}
-                  required
-                >
-                  <option value="">— اختر العميل —</option>
-                  {(lookups.customers.data ?? []).map((c) => (
-                    <option key={c.id} value={String(c.id)}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  emptyLabel={null}
+                  placeholder="اكتب الاسم أو الموبايل"
+                  options={(lookups.customers.data ?? []).map((c) => ({
+                    value: String(c.id),
+                    label: c.name,
+                    extra: [c.phone, c.tax_number].filter(Boolean).join(" "),
+                  }))}
+                />
               </label>
               <label className="field">
                 <span>إيصال التحصيل *</span>

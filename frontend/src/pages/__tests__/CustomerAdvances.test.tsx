@@ -35,6 +35,7 @@ vi.mock("../../permissions", () => ({
 }));
 
 import { apiGet, apiPost, apiPostNoBody } from "../../api";
+import { pickSearchByLabel } from "../../test/pickers";
 
 const advance = {
   id: 7,
@@ -190,7 +191,8 @@ describe("CustomerAdvancesPage — الدفعات المقدمة", { timeout: 60
 
   it("إنشاء دفعة مقدمة ينادي API بالجسم الصحيح", async () => {
     await renderPage("/retail/customer-advances/new");
-    fireEvent.change(screen.getByLabelText(/العميل/), { target: { value: "1" } });
+    // العميل بقى منتقي بحث: كتابة الاسم ثم نقر الخيار.
+    pickSearchByLabel(/العميل/, "عميل اختبار");
     fireEvent.change(screen.getByLabelText(/الفرع/), { target: { value: "1" } });
     fireEvent.change(screen.getByLabelText(/حساب الخزينة/), { target: { value: "1" } });
     fireEvent.change(screen.getByLabelText(/^المبلغ/), { target: { value: "5000" } });

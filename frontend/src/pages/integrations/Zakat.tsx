@@ -20,6 +20,7 @@ import { fmtDateDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { TableEmpty } from "../../components/TableEmpty";
+import { SearchSelect } from "../../components/SearchSelect";
 
 interface ZakatAdjustmentLine {
   id: number;
@@ -301,10 +302,19 @@ export function ZakatPage() {
                       )}
                       {r.status === "approved" && Number(r.amount) > 0 && (
                         <>
-                          <select className="form-select form-select-sm d-inline-block w-auto" value={treasury} onChange={(e) => setTreasury(e.target.value)}>
-                            <option value="">اختر الخزينة</option>
-                            {(accounts.data ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                          </select>
+                          <SearchSelect
+                            bare
+                            inputClassName="form-select form-select-sm d-inline-block w-auto"
+                            ariaLabel="الخزينة"
+                            value={treasury}
+                            onChange={setTreasury}
+                            emptyLabel="اختر الخزينة"
+                            placeholder="اسم الخزينة"
+                            options={(accounts.data ?? []).map((a) => ({
+                              value: String(a.id),
+                              label: a.name,
+                            }))}
+                          />
                           <Button variant="primary" size="sm" className="btn-outline-success ms-1" type="button" disabled={!treasury} onClick={() => {
                               const account = (accounts.data ?? []).find((a) => String(a.id) === treasury);
                               if (!window.confirm(

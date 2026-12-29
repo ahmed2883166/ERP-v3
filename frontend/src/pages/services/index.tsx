@@ -36,6 +36,7 @@ import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
 import { TablePrintPreview } from "../../components/TablePrint";
 import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { fmtQty } from "../reports/format";
+import { SearchSelect } from "../../components/SearchSelect";
 
 type Money = string | number | null | undefined;
 
@@ -565,12 +566,20 @@ export function ServiceContractsPage() {
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>العميل *</span>
-              <select value={form.customer} onChange={(e) => setF("customer", e.target.value)} required>
-                <option value="">— اختر العميل —</option>
-                {(customers.data ?? []).map((customer) => (
-                  <option key={customer.id} value={customer.id}>{customer.name}</option>
-                ))}
-              </select>
+              <SearchSelect
+                bare
+                required
+                ariaLabel="العميل"
+                value={form.customer}
+                onChange={(v) => setF("customer", v)}
+                emptyLabel={null}
+                placeholder="اكتب الاسم أو الموبايل"
+                options={(customers.data ?? []).map((customer) => ({
+                  value: String(customer.id),
+                  label: customer.name,
+                  extra: [customer.phone, customer.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
             </label>
             <label className="field">
               <span>الفرع</span>
@@ -1240,12 +1249,19 @@ export function ServiceOrdersPage() {
             </label>
             <label className="field">
               <span>العميل</span>
-              <select value={form.customer} onChange={(e) => setF("customer", e.target.value)}>
-                <option value="">— من العقد —</option>
-                {(customers.data ?? []).map((customer) => (
-                  <option key={customer.id} value={customer.id}>{customer.name}</option>
-                ))}
-              </select>
+              <SearchSelect
+                bare
+                ariaLabel="العميل"
+                value={form.customer}
+                onChange={(v) => setF("customer", v)}
+                emptyLabel="— من العقد —"
+                placeholder="اكتب الاسم أو الموبايل"
+                options={(customers.data ?? []).map((customer) => ({
+                  value: String(customer.id),
+                  label: customer.name,
+                  extra: [customer.phone, customer.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
             </label>
             <label className="field">
               <span>الفرع</span>

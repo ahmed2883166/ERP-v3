@@ -24,6 +24,7 @@ import {
 } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
+import { SearchSelect } from "../../components/SearchSelect";
 
 interface TreasuryAccountOption {
   id: number;
@@ -491,14 +492,19 @@ export function ShipmentCostPaymentsPage() {
             </label>
             <label className="field">
               <span>شركة الشحن / المورّد</span>
-              <select value={supplier} onChange={(event) => setSupplier(event.target.value)}>
-                <option value="">— بدون —</option>
-                {(suppliers.data ?? []).map((row) => (
-                  <option key={row.id} value={String(row.id)}>
-                    {row.name}
-                  </option>
-                ))}
-              </select>
+              <SearchSelect
+                bare
+                ariaLabel="شركة الشحن / المورّد"
+                value={supplier}
+                onChange={setSupplier}
+                emptyLabel="— بدون —"
+                placeholder="اكتب الاسم أو الموبايل"
+                options={(suppliers.data ?? []).map((row) => ({
+                  value: String(row.id),
+                  label: row.name,
+                  extra: [row.phone, row.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
             </label>
             <label className="field">
               <span>نوع التكلفة</span>

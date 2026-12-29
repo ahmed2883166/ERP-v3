@@ -29,6 +29,7 @@ vi.mock("../../permissions", () => ({
 
 import { apiGet, apiPost } from "../../api";
 import CustomerReceiptsPage from "../CustomerReceipts";
+import { pickSearchByLabel } from "../../test/pickers";
 
 beforeEach(() => {
   vi.mocked(apiGet).mockImplementation((path: string) => {
@@ -51,11 +52,10 @@ const keyOf = (call: number) =>
 /** يملأ أول نموذج إيصال في الصفحة ويرسله. */
 async function fillAndSubmit() {
   const form = (await screen.findByRole("button", { name: /حفظ|تسجيل|إنشاء/ })).closest("form")!;
-  const selects = [...form.querySelectorAll("select")];
-  // الترتيب في JSX: العميل، الفرع، حساب الخزينة.
-  fireEvent.change(selects[0], { target: { value: "5" } });
-  fireEvent.change(selects[1], { target: { value: "1" } });
-  fireEvent.change(selects[2], { target: { value: "3" } });
+  // العميل بقى منتقي بحث؛ الفرع والخزينة لسه <select>.
+  pickSearchByLabel(/العميل/, "عميل الاختبار");
+  fireEvent.change(screen.getByLabelText(/الفرع/), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText(/حساب الخزينة/), { target: { value: "3" } });
   const amount = form.querySelector('input[type="number"]') as HTMLInputElement;
   fireEvent.change(amount, { target: { value: "500" } });
   fireEvent.submit(form);

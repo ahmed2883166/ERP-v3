@@ -21,6 +21,7 @@ vi.mock("../../permissions", () => ({
 }));
 
 import { apiGet, apiPost } from "../../api";
+import { pickSearchByLabel, pickSearchOption } from "../../test/pickers";
 import InvoicesPage from "../Invoices";
 
 let partnerDiscount = { discount_percent: "10", discount_fixed: "25" };
@@ -66,10 +67,11 @@ function setup() {
 
 async function prepareInvoice(rows: () => HTMLElement[]) {
   await waitFor(() => expect(rows().length).toBe(1));
-  fireEvent.change(screen.getByLabelText("العميل"), { target: { value: "17" } });
+  // العميل بقى منتقي بحث: نكتب اسمه وننقر الخيار (عميل تجريبي = ١٧).
+  pickSearchByLabel("العميل", "عميل تجريبي");
   fireEvent.change(screen.getByLabelText("الفرع"), { target: { value: "1" } });
-  const product = within(rows()[0]).getByLabelText("المنتج");
-  fireEvent.change(product, { target: { value: "23" } });
+  // الصنف كمان بقى منتقي بحث داخل خلية السطر.
+  pickSearchOption(within(rows()[0]).getByLabelText("المنتج"), "منتج تجريبي");
   fireEvent.change(within(rows()[0]).getByLabelText("الكمية"), { target: { value: "3" } });
   await waitFor(() => expect((within(rows()[0]).getByLabelText("السعر") as HTMLInputElement).value).toBe("1250"));
   // خصم العميل الافتراضي يملأ خانة الخصم الواحدة: النسبة أولًا وإلا المبلغ.

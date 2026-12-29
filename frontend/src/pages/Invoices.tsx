@@ -63,6 +63,7 @@ import { JournalEntryCard } from "../components/JournalEntryCard";
 import { InvoiceTotalsBar } from "../components/InvoiceTotalsBar";
 import { ProductCardLink, ProductThumb } from "../components/ProductCard";
 import { BarcodeLineInput } from "../components/BarcodeLineInput";
+import { SearchSelect } from "../components/SearchSelect";
 import { ShortcutsHelp } from "../components/ShortcutsHelp";
 import { focusField, useInvoiceKeyboard } from "../invoiceKeyboard";
 
@@ -1282,21 +1283,20 @@ export default function InvoicesPage() {
                 />
                 <small className="muted">يُحسب من شرط السداد.</small>
               </label>
-              <label className="field invoice-field-customer">
-                <span>العميل</span>
-                <select
-                  data-kbd="partner"
-                  value={customer}
-                  onChange={(e) => setCustomer(e.target.value)}
-                >
-                  <option value="">— بدون عميل (بيع نقدي) —</option>
-                  {(customers.data ?? []).map((c) => (
-                    <option key={c.id} value={String(c.id)}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <SearchSelect
+                label="العميل"
+                className="invoice-field-customer"
+                dataKbd="partner"
+                value={customer}
+                onChange={setCustomer}
+                emptyLabel="— بدون عميل (بيع نقدي) —"
+                placeholder="اكتب اسم العميل أو كوده"
+                options={(customers.data ?? []).map((c) => ({
+                  value: String(c.id),
+                  label: c.name,
+                  extra: [c.phone, c.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
               <label className="field invoice-field-branch">
                 <span>الفرع</span>
                 <select
@@ -1601,22 +1601,25 @@ export default function InvoicesPage() {
                                 hasImage={product.has_image}
                               />
                             )}
-                            <select
-                              className="erp-table-product-name"
-                              data-kbd="product"
-                              data-line={i}
-                              aria-label="المنتج"
-                              value={l.product}
+                            <SearchSelect
+                              bare
+                              overlay="fixed"
+                              inputClassName="erp-table-product-name"
+                              dataKbd="product"
+                              dataLine={i}
+                              ariaLabel="المنتج"
                               title={warning ?? undefined}
-                              onChange={(e) => pickProduct(i, e.target.value)}
-                            >
-                              <option value="">— اختر المنتج —</option>
-                              {(products.data ?? []).map((p) => (
-                                <option key={p.id} value={String(p.id)}>
-                                  {p.name} — {fmtMoney(p.sale_price)}
-                                </option>
-                              ))}
-                            </select>
+                              value={l.product}
+                              onChange={(v) => pickProduct(i, v)}
+                              emptyLabel="— اختر المنتج —"
+                              placeholder="اسم الصنف أو كوده"
+                              options={(products.data ?? []).map((p) => ({
+                                value: String(p.id),
+                                label: p.name,
+                                code: p.sku,
+                                extra: fmtMoney(p.sale_price),
+                              }))}
+                            />
                             {warning && (
                               <span
                                 className="invoice-stock-warning"

@@ -58,6 +58,7 @@ import SalesReturnsPage from "../SalesReturns";
 import SupplierPaymentsPage from "../SupplierPayments";
 import PurchaseInvoiceDetail from "../PurchaseInvoiceDetail";
 import RecruitmentPage from "../hr/Recruitment";
+import { pickSearchByLabel } from "../../test/pickers";
 import DashboardPage from "../Dashboard";
 import PartnersPage from "../Partners";
 import PosPage from "../Pos";
@@ -305,8 +306,9 @@ describe("٥/٤ — تغيير المورد يمسح التخصيصات", () => 
         <SupplierPaymentsPage />
       </MemoryRouter>,
     );
-    const supplierSelect = await screen.findByLabelText(/المورد/);
-    fireEvent.change(supplierSelect, { target: { value: "5" } });
+    // المورد بقى منتقي بحث: كتابة الاسم ثم نقر الخيار.
+    await screen.findByLabelText(/المورد/);
+    pickSearchByLabel(/المورد/, "مورد أ");
 
     const invoiceRow = (await screen.findByText("PI-77")).closest("tr") as HTMLElement;
     fireEvent.click(within(invoiceRow).getByRole("checkbox"));
@@ -315,7 +317,7 @@ describe("٥/٤ — تغيير المورد يمسح التخصيصات", () => 
     );
 
     // تغيير المورد: التخصيص المخفي كان يُرسل مع الدفعة.
-    fireEvent.change(supplierSelect, { target: { value: "6" } });
+    pickSearchByLabel(/المورد/, "مورد ب");
     await waitFor(() =>
       expect(screen.queryAllByText(/مجموع التخصيصات/).length).toBe(0),
     );
@@ -573,13 +575,10 @@ describe("٥/١٠ — ضغطتان على الرصيد الافتتاحي", () =
         <OpeningStockPage />
       </MemoryRouter>,
     );
-    await screen.findByRole("option", { name: /أسمنت/ });
+    // الصنف بقى منتقي بحث؛ الفرع لسه <select> عادي.
+    await waitFor(() => pickSearchByLabel(/المنتج/, "أسمنت"));
     const selects = container.querySelectorAll("select");
     fireEvent.change(selects[0], { target: { value: "1" } });
-    const productSelect = Array.from(selects).find((sel) =>
-      Array.from(sel.options).some((o) => o.textContent?.includes("أسمنت")),
-    ) as HTMLSelectElement;
-    fireEvent.change(productSelect, { target: { value: "11" } });
 
     const quantity = await screen.findByLabelText(/الكمية/);
     fireEvent.change(quantity, { target: { value: "2" } });

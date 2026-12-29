@@ -14,6 +14,7 @@ import { RowActions } from "../../components/RowActions";
 import { EmptyState } from "../../components/EmptyState";
 import { ListFilters } from "../../components/ListFilters";
 import { StatusBadge } from "../../components/ui";
+import { SearchSelect } from "../../components/SearchSelect";
 
 interface SubForm {
   name: string;
@@ -140,12 +141,19 @@ export default function SubcontractorsPage() {
             </label>
             <label className="field">
               <span>المورّد المرتبط</span>
-              <select value={form.supplier} onChange={(e) => setF("supplier", e.target.value)}>
-                <option value="">— بدون مورّد —</option>
-                {(suppliers.data ?? []).map((s) => (
-                  <option key={s.id} value={String(s.id)}>{s.name}</option>
-                ))}
-              </select>
+              <SearchSelect
+                bare
+                ariaLabel="المورّد المرتبط"
+                value={form.supplier}
+                onChange={(v) => setF("supplier", v)}
+                emptyLabel="— بدون مورّد —"
+                placeholder="اكتب الاسم أو الموبايل"
+                options={(suppliers.data ?? []).map((s) => ({
+                  value: String(s.id),
+                  label: s.name,
+                  extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
             </label>
             <label className="field">
               <span>الهاتف</span>

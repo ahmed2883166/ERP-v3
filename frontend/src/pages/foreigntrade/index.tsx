@@ -48,6 +48,7 @@ import {
 } from "../../components/ui";
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
+import { SearchSelect } from "../../components/SearchSelect";
 
 interface TradeShipment {
   id: number;
@@ -526,14 +527,19 @@ export function TradeShipmentFormPage() {
           </label>
           <label className="field">
             <span>المورّد</span>
-            <select value={state.supplier} onChange={(e) => set("supplier", e.target.value)}>
-              <option value="">— اختر —</option>
-              {(suppliers.data ?? []).map((supplier) => (
-                <option key={supplier.id} value={String(supplier.id)}>
-                  {supplier.name}
-                </option>
-              ))}
-            </select>
+            <SearchSelect
+              bare
+              ariaLabel="المورّد"
+              value={state.supplier}
+              onChange={(v) => set("supplier", v)}
+              emptyLabel="— اختر —"
+              placeholder="اكتب الاسم أو الموبايل"
+              options={(suppliers.data ?? []).map((supplier) => ({
+                value: String(supplier.id),
+                label: supplier.name,
+                extra: [supplier.phone, supplier.tax_number].filter(Boolean).join(" "),
+              }))}
+            />
           </label>
           <label className="field">
             <span>مرجع الشحنة</span>
@@ -1052,14 +1058,20 @@ export function TradeShipmentDetailPage() {
           <form className="form-grid" onSubmit={addLine}>
             <label className="field">
               <span>الصنف *</span>
-              <select value={lineProduct} onChange={(e) => setLineProduct(e.target.value)} required>
-                <option value="">— اختر —</option>
-                {(products.data ?? []).map((product) => (
-                  <option key={product.id} value={String(product.id)}>
-                    {product.name}
-                  </option>
-                ))}
-              </select>
+              <SearchSelect
+                bare
+                required
+                ariaLabel="الصنف"
+                value={lineProduct}
+                onChange={setLineProduct}
+                emptyLabel="— اختر —"
+                placeholder="اسم الصنف أو كوده"
+                options={(products.data ?? []).map((product) => ({
+                  value: String(product.id),
+                  label: product.name,
+                  code: product.sku,
+                }))}
+              />
             </label>
             <label className="field">
               <span>الكمية *</span>
@@ -1285,14 +1297,19 @@ export function TradeLettersOfCreditPage() {
             </label>
             <label className="field">
               <span>المورّد</span>
-              <select value={state.supplier} onChange={(e) => set("supplier", e.target.value)}>
-                <option value="">— اختر —</option>
-                {(suppliers.data ?? []).map((supplier) => (
-                  <option key={supplier.id} value={String(supplier.id)}>
-                    {supplier.name}
-                  </option>
-                ))}
-              </select>
+              <SearchSelect
+                bare
+                ariaLabel="المورّد"
+                value={state.supplier}
+                onChange={(v) => set("supplier", v)}
+                emptyLabel="— اختر —"
+                placeholder="اكتب الاسم أو الموبايل"
+                options={(suppliers.data ?? []).map((supplier) => ({
+                  value: String(supplier.id),
+                  label: supplier.name,
+                  extra: [supplier.phone, supplier.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
             </label>
             <label className="field">
               <span>الشحنة</span>

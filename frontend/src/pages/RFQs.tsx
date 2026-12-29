@@ -30,6 +30,7 @@ import {
 import { DateInput } from "../components/DateInput";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { SearchSelect } from "../components/SearchSelect";
 
 interface RfqLineDraft {
   product: string;
@@ -301,14 +302,19 @@ export default function RFQsPage() {
             <h3 className="sub-title">البنود المطلوبة</h3>
             {lines.map((l, i) => (
               <div key={i} className="line-row">
-                <select value={l.product} onChange={(e) => setLine(i, { product: e.target.value })}>
-                  <option value="">— اختر المنتج —</option>
-                  {(lookups.products.data ?? []).map((p) => (
-                    <option key={p.id} value={String(p.id)}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
+                <SearchSelect
+                  bare
+                  ariaLabel="المنتج"
+                  value={l.product}
+                  onChange={(v) => setLine(i, { product: v })}
+                  emptyLabel="— اختر المنتج —"
+                  placeholder="اسم الصنف أو كوده"
+                  options={(lookups.products.data ?? []).map((p) => ({
+                    value: String(p.id),
+                    label: p.name,
+                    code: p.sku,
+                  }))}
+                />
                 <input
                   type="number"
                   step="0.001"
@@ -493,14 +499,19 @@ export default function RFQsPage() {
                                 <div className="form-grid">
                                   <label className="field">
                                     <span>المورّد</span>
-                                    <select value={quoteSupplier} onChange={(e) => setQuoteSupplier(e.target.value)}>
-                                      <option value="">— اختر المورّد —</option>
-                                      {(lookups.suppliers.data ?? []).map((s) => (
-                                        <option key={s.id} value={String(s.id)}>
-                                          {s.name}
-                                        </option>
-                                      ))}
-                                    </select>
+                                    <SearchSelect
+                                      bare
+                                      ariaLabel="المورّد"
+                                      value={quoteSupplier}
+                                      onChange={setQuoteSupplier}
+                                      emptyLabel="— اختر المورّد —"
+                                      placeholder="اكتب الاسم أو الموبايل"
+                                      options={(lookups.suppliers.data ?? []).map((s) => ({
+                                        value: String(s.id),
+                                        label: s.name,
+                                        extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+                                      }))}
+                                    />
                                   </label>
                                   <label className="field">
                                     <span>مدة التوريد (يوم)</span>

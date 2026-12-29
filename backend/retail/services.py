@@ -2811,6 +2811,76 @@ def assert_discount_authorized(invoice: SalesInvoice, *, created_by=None) -> Non
     )
 
 
+def _branch_on_hand(*, company, branch, product) -> Decimal:
+    """رصيد الصنف في الفرع كله (كل مخازنه)."""
+    from django.db.models import Sum
+
+    total = Stock.objects.filter(company=company, branch=branch, product=product).aggregate(total=Sum("quantity"))[
+        "total"
+    ]
+    return Decimal(total or 0)
+
+
+def _stock_reservations_for_branch(*, company, branch, product, exclude_order_ids=()):
+    """الكمية المحجوزة بأوامر بيع مؤكدة في (فرع، صنف) — بند ١ (٢٦ ديسمبر).
+
+    أمر البيع المؤكد كان وعدًا بلا حجز: لا حقل حجز على `Stock` ولا على بند
+    الأمر، و`product_availability` تقرأ الكمية الفعلية وحدها — فأمر مؤكد
+    40 وحدة ثم بيع كل رصيد المخزن لعميل آخر يُقبل، والأمر يبقى بلا بضاعة.
+    الحجز هنا **محسوب** من حالة الأوامر لا مخزَّنًا في حقل: الإلغاء
+    والفوترة يحرّرانه تلقائيًا بلا مسار مزامنة يمكن أن ينحرف.
+
+    المحجوز على البند = الكمية − ما سُلِّم − ما فُوتر (بلا سالب): المسلَّم
+    خرج من المخزن فعلًا فلم يعد يحتاج حجزًا، والمفوتر استهلك حجزه.
+
+    يعيد (الكمية المحجوزة، رقم أول أمر محجوز) لتسمية الأمر في الرسالة.
+    """
+    queryset = SalesOrderLine.objects.filter(
+        order__company=company,
+        order__branch=branch,
+        order__status=SalesOrder.Status.CONFIRMED,
+        product=product,
+    ).select_related("order")
+    exclude = {pk for pk in (exclude_order_ids or ()) if pk}
+    if exclude:
+        queryset = queryset.exclude(order_id__in=exclude)
+    total = Decimal("0")
+    first_order = ""
+    for line in queryset:
+        reserved = line.quantity - (line.delivered_quantity or Decimal("0")) - (line.invoiced_quantity or Decimal("0"))
+        if reserved <= 0:
+            continue
+        total += reserved
+        if not first_order:
+            first_order = line.order.number or f"#{line.order_id}"
+    return total, first_order
+
+
+def _assert_unreserved_stock_available(*, invoice, line, quantity, exclude_order_ids=()):
+    """يرفض بيعًا يمسّ كمية محجوزة بأمر بيع مؤكد — بلا رفض حالة مشروعة.
+
+    الفحص على مستوى الفرع (أمر البيع بلا مخزن)، ولا يُطلق إلا إذا كان
+    المتاح فعلًا (رصيد الفرع − المحجوز) أقل من المطلوب.
+    """
+    reserved, order_number = _stock_reservations_for_branch(
+        company=invoice.company,
+        branch=invoice.branch,
+        product=line.product,
+        exclude_order_ids=exclude_order_ids,
+    )
+    if reserved <= 0:
+        return
+    on_hand = _branch_on_hand(company=invoice.company, branch=invoice.branch, product=line.product)
+    available = on_hand - reserved
+    if quantity <= available:
+        return
+    raise ValueError(
+        f"كمية «{line.product.name}» محجوزة بأمر بيع مؤكد ({order_number}): "
+        f"المتاح للبيع {available} (رصيد الفرع {on_hand} − المحجوز {reserved})، المطلوب {quantity} — "
+        "قلّل الكمية أو ألغِ الأمر أو انتظر توريدًا."
+    )
+
+
 @transaction.atomic
 def reserve_sales_order(order, *, actor=None):
     """يحجز كميات بنود أمر بيع مؤكد (مرة واحدة لكل بند).
@@ -3133,6 +3203,18 @@ def post_sales_invoice(
                         f"عدد السيريالات للمنتج {line.product.name} "
                         f"({len(serial_rows)}) لا يساوي الكمية ({qty_to_consume})."
                     )
+            # حجز أوامر البيع المؤكدة (بند ١ — ٢٦ ديسمبر): البيع لا يأكل
+            # كمية وُعد بها عميل آخر. الأمر المفوتر الآن مستثنى (الفاتورة
+            # لا تحجز على نفسها)، والفحص على الفرع لأن الأمر بلا مخزن.
+            _assert_unreserved_stock_available(
+                invoice=invoice,
+                line=line,
+                quantity=qty_to_consume,
+                exclude_order_ids={
+                    invoice.sales_order_id,
+                    line.sales_order_line.order_id if line.sales_order_line_id else None,
+                },
+            )
             # مخزن محدد صراحةً: الرصيد يُقرأ من مخزنه هو لا من إجمالي
             # الفرع — والرسالة تسمّي المخزن بدل رفض مبهم من محرك التكلفة.
             if warehouse is not None:

@@ -84,6 +84,9 @@ class CodeBreakdownMixedSignsTests(TestCase):
                 "customer": self.customer.pk,
                 "invoice_date": str(invoice_date),
                 "payment_method": "CREDIT",
+                # سعر البند أقل من قائمة الأسعار (200)، وقاعدة ٢٨/١٢ تطلب
+                # سببًا مكتوبًا لأي تخفيض — التست يمرّر السبب ولا يغيّر أي تأكيد.
+                "manual_price_discount_reason": "تخفيض سعر البند لاختبار أكواد ضريبة مختلطة الإشارة",
                 "lines": [
                     {
                         "product": self.product.pk,

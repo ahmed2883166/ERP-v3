@@ -1080,7 +1080,18 @@ class SalesInvoiceViewSet(DocumentHistoryMixin, CompanyScopedMixin, BranchScoped
             object_id=invoice.pk,
             branch=getattr(invoice, "branch", None),
             label=display_number(invoice),
-            details={"total": str(invoice.total)},
+            details={
+                "total": str(invoice.total),
+                # فرق السعر اليدوي عن قائمة الأسعار وسببه: كان يمرّ بلا أثر.
+                **(
+                    {
+                        "manual_price_discount": str(invoice.manual_price_discount),
+                        "manual_price_discount_reason": getattr(serializer, "_manual_price_reason", ""),
+                    }
+                    if (invoice.manual_price_discount or 0) > 0
+                    else {}
+                ),
+            },
         )
 
     def destroy(self, request, *args, **kwargs):

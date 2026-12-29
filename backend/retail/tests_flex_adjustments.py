@@ -108,6 +108,8 @@ class SalesFlexAdjustmentTests(TestCase):
             "exchange_rate": "50",
             "lines": [{"product": self.service.pk, "quantity": "1", "price": "100", "tax_rate": "0"}],
             "adjustments": [{"item": self.add_item.pk, "amount": "10"}],
+            # سعر أقل من قائمة الأسعار (١٠٠٠٠) = فرق يدوي بسبب مكتوب.
+            "manual_price_discount_reason": "سعر خاص بعقد صيانة سنوي",
         }
         resp = self.client.post("/api/retail/invoices/", body, format="json")
         self.assertEqual(resp.status_code, 201, resp.content)

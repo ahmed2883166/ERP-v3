@@ -978,6 +978,33 @@ class LineDiscountTotalMixin(serializers.Serializer):
         return format(total, ".2f")
 
 
+def _manual_price_gap(pricing, unit_price, quantity, unit=None, base_unit=None, fallback_price=None):
+    """فرق السعر اليدوي عن سعر قائمة الأسعار لسطر واحد، بعملة المستند.
+
+    تعديل السعر لأسفل خصمٌ فعلي (LM-001) لكنه لا يظهر في أي حقل خصم لأن
+    السعر نفسه هو المخفَّض، فكان يمرّ خارج سياسة الخصم وتقاريرها في
+    الفواتير العادية (نقطة البيع وحدها كانت تسجّله). هنا يُحسب الفرق
+    ليُسجَّل في `manual_price_discount` ويدخل فحص حد الاعتماد.
+    """
+    # وحدة بديلة: سعرها ليس سعر قائمة الأساس، فلا تُقارَن به (لا فرق وهمي).
+    unit_id = getattr(unit, "pk", None)
+    base_id = getattr(base_unit, "pk", None)
+    if unit_id is not None and base_id is not None and unit_id != base_id:
+        return Decimal("0")
+    # سعر القائمة: من قائمة الأسعار إن وُجدت، وإلا سعر بيع الصنف — نفس
+    # السعر الذي يُحلّ به البند حين لا يرسل المستخدم سعرًا.
+    list_price = getattr(pricing, "unit_price", None)
+    if list_price is None:
+        list_price = fallback_price
+    if list_price is None:
+        return Decimal("0")
+    list_price = Decimal(str(list_price))
+    typed = Decimal(str(unit_price or 0))
+    if list_price <= typed:
+        return Decimal("0")
+    return ((list_price - typed) * Decimal(str(quantity or 0))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
 class SalesInvoiceSerializer(
     LineDiscountTotalMixin, DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
@@ -1009,6 +1036,15 @@ class SalesInvoiceSerializer(
     pending_cheques = serializers.SerializerMethodField()
     # حالة الفاتورة الإلكترونية (اختيارية) — فارغة إن لا سجل ربط.
     einvoice_status = serializers.SerializerMethodField()
+    # مرجع مستند العكس (رقمه وتاريخه) — يُقرأ من annotation في القائمة، فلا
+    # استعلام لكل صف. غائب خارج مسار القائمة/التفصيل ⇒ null بلا كسر.
+    reversal_entry_number = serializers.SerializerMethodField()
+    reversal_entry_date = serializers.SerializerMethodField()
+    # سبب تخفيض سعر بند عن قائمة الأسعار — إلزامي حين يوجد فرق، وكتابة فقط
+    # (يُسجَّل في تدقيق المستند، لا يُخزَّن في الفاتورة).
+    manual_price_discount_reason = serializers.CharField(
+        required=False, allow_blank=True, write_only=True, max_length=255
+    )
     # مرجع مستند العكس (رقمه وتاريخه) — يُقرأ من annotation في القائمة، فلا
     # استعلام لكل صف. غائب خارج مسار القائمة/التفصيل ⇒ null بلا كسر.
     reversal_entry_number = serializers.SerializerMethodField()
@@ -1078,10 +1114,15 @@ class SalesInvoiceSerializer(
             "discount_amount",
             "remaining_amount",
             "excess_amount",
+            "reversal_entry_number",
+            "reversal_entry_date",
             "returned_amount",
             "pending_cheque_amount",
             "pending_cheques",
             "einvoice_status",
+            # سبب تخفيض السعر اليدوي: كتابة فقط (يُسجَّل في تدقيق المستند،
+            # ولا يُخزَّن في الفاتورة) — لازم يكون في fields وإلا DRF يرفضه.
+            "manual_price_discount_reason",
             "reversal_entry_number",
             "reversal_entry_date",
             "price_list",
@@ -1532,6 +1573,8 @@ class SalesInvoiceSerializer(
         # (خصم صريح يلغي خصم العميل، ويمكن تعديله بعدها من الصفحة).
         auto_discount = "discount_total" not in validated_data
         discount_input = validated_data.pop("discount_total", None)
+        # سبب فرق السعر اليدوي: حقل كتابة فقط، يُسحب قبل create/setattr.
+        manual_reason_input = validated_data.pop("manual_price_discount_reason", "")
         self._assert_document_discount_allowed(
             discount_input,
             lines_data,
@@ -1565,6 +1608,7 @@ class SalesInvoiceSerializer(
             if discount_input is not None:
                 invoice.discount_total_fc = Decimal(str(discount_input))
             price_list_discount_fc = Decimal("0")
+            manual_price_gap_fc = Decimal("0")
             for line_data in lines_data:
                 product = line_data["product"]
                 serial_numbers = line_data.pop("serial_numbers", None)
@@ -1588,6 +1632,15 @@ class SalesInvoiceSerializer(
                     line_data["unit_price"]
                     if line_data.get("unit_price") is not None
                     else (pricing.unit_price if pricing.unit_price is not None else product.sale_price)
+                )
+                # فرق السعر اليدوي عن القائمة: خصم فعلي لم يكن يُسجَّل هنا.
+                manual_price_gap_fc += _manual_price_gap(
+                    pricing,
+                    resolved_price,
+                    line_data["quantity"],
+                    unit=line_data.get("unit"),
+                    base_unit=getattr(product, "base_unit", None),
+                    fallback_price=getattr(product, "sale_price", None),
                 )
                 # الخصم لا يتجاوز قيمة البند حتى حين لا ترسل الواجهة سعرًا
                 # (يُحلّ من قائمة الأسعار): فحص سطر البند لا يرى السعر حينها،
@@ -1648,6 +1701,17 @@ class SalesInvoiceSerializer(
 
                 invoice.discount_total_fc = customer_discount_amount(invoice.customer, subtotal)
             invoice.price_list_discount_fc = price_list_discount_fc
+            invoice.manual_price_discount = manual_price_gap_fc
+            if manual_price_gap_fc > 0:
+                # سبب إلزامي لأي فرق سعر يدوي (نفس قاعدة نقطة البيع).
+                from .services import validate_override_reason
+
+                try:
+                    self._manual_price_reason = validate_override_reason(
+                        manual_reason_input, label="تخفيض سعر بند عن قائمة الأسعار"
+                    )
+                except ValueError as exc:
+                    raise serializers.ValidationError({"manual_price_discount_reason": str(exc)})
             try:
                 apply_sales_invoice_adjustments(invoice, adjustments_data)
             except ValueError as exc:
@@ -1672,6 +1736,7 @@ class SalesInvoiceSerializer(
                     "wht_amount_fc",
                     "price_list_discount_fc",
                     "price_list_discount",
+                    "manual_price_discount",
                 ]
             )
         return invoice
@@ -1749,6 +1814,8 @@ class SalesInvoiceSerializer(
         customer_changed = "customer" in validated_data and validated_data["customer"] != instance.customer
         # الخصم المُدخل بعملة الفاتورة — يُحفظ في discount_total_fc.
         discount_input = validated_data.pop("discount_total", None)
+        # سبب فرق السعر اليدوي: حقل كتابة فقط، يُسحب قبل create/setattr.
+        manual_reason_input = validated_data.pop("manual_price_discount_reason", "")
         self._assert_document_discount_allowed(
             discount_input,
             lines_data
@@ -1800,6 +1867,7 @@ class SalesInvoiceSerializer(
                     _release_order_invoiced(instance)
                 instance.lines.all().delete()
                 price_list_discount_fc = Decimal("0")
+                manual_price_gap_fc = Decimal("0")
                 for line_data in lines_data:
                     product = line_data["product"]
                     serial_numbers = line_data.pop("serial_numbers", None)
@@ -1820,6 +1888,14 @@ class SalesInvoiceSerializer(
                         line_data["unit_price"]
                         if line_data.get("unit_price") is not None
                         else (pricing.unit_price if pricing.unit_price is not None else product.sale_price)
+                    )
+                    manual_price_gap_fc += _manual_price_gap(
+                        pricing,
+                        unit_price,
+                        line_data["quantity"],
+                        unit=line_data.get("unit"),
+                        base_unit=getattr(product, "base_unit", None),
+                        fallback_price=getattr(product, "sale_price", None),
                     )
                     gross = Decimal(str(line_data["quantity"])) * Decimal(str(unit_price or 0))
                     list_line_discount = pricing.discounts_for(gross)[2]
@@ -1871,6 +1947,16 @@ class SalesInvoiceSerializer(
                     instance.discount_total_fc = list_document_discount
                     price_list_discount_fc += list_document_discount
                 instance.price_list_discount_fc = price_list_discount_fc
+                instance.manual_price_discount = manual_price_gap_fc
+                if manual_price_gap_fc > 0:
+                    from .services import validate_override_reason
+
+                    try:
+                        self._manual_price_reason = validate_override_reason(
+                            manual_reason_input, label="تخفيض سعر بند عن قائمة الأسعار"
+                        )
+                    except ValueError as exc:
+                        raise serializers.ValidationError({"manual_price_discount_reason": str(exc)})
                 if instance.sales_order_id:
                     from .services import _reserve_order_invoiced
 

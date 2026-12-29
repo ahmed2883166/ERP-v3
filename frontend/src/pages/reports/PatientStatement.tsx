@@ -11,6 +11,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { fmtDateDMY } from "../../dates";
 import { fmtPeriodArLong } from "../../datesAr";
+import { searchParam } from "../../deepLink";
 import { monthStart, today } from "../commercial";
 
 interface PatientOption {
@@ -58,12 +59,15 @@ interface PatientStatementData {
 export function PatientStatementPage({ embedded = false }: { embedded?: boolean } = {}) {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
-  const [patientId, setPatientId] = useState<number | "">("");
+  // الرابط بيوصل من بطاقة المريض في «الأطراف»: ?patient=<id> — الكشف يفتح
+  // على نفس المريض بدل ما المستخدم يعيد اختياره (نفس سلوك كشف العميل).
+  const linkedPatient = Number(searchParam("patient") ?? "") || "";
+  const [patientId, setPatientId] = useState<number | "">(linkedPatient);
   const [dateFrom, setDateFrom] = useState(monthStart());
   const [dateTo, setDateTo] = useState(today());
   const [showPrint, setShowPrint] = useState(false);
   const [applied, setApplied] = useState<{ patient: number | ""; from: string; to: string }>({
-    patient: "",
+    patient: linkedPatient,
     from: monthStart(),
     to: today(),
   });

@@ -58,12 +58,23 @@ from core.clock import today as clock_today
 # حسابا المراقبة (بند ٤): 1100/2000 صارا ربطًا لكل شركة. أي كود آخر في
 # التقارير (1120، 2020، 2300…) يبقى كما هو؛ وهذه الدالة تعيد كود الربط
 # إن وُجد وإلا الكود القياسي، فلا يتغير رقم في أي شركة قائمة.
+# ذاكرة أكواد المراقبة داخل التقرير الواحد: تُصفَّر في بداية كل تقرير عام.
+# لا تُخزَّن على كائن الشركة: الحارس يقيس التقرير مرتين على الكائن نفسه،
+# فالتخزين الدائم يجعل القياس الثاني أرخص باستعلام فيرى «فرقًا» ليس نموًّا.
+_CONTROL_CODES_CACHE: dict[int, tuple[str, str]] = {}
+
+
+def _reset_control_codes():
+    """بداية تقرير: لا كود محفوظ من نداء سابق."""
+    _CONTROL_CODES_CACHE.clear()
+
+
 def _control_codes_pair(company):
     """(كود العملاء، كود الموردين) مرة واحدة لكل تقرير — استعلام واحد."""
-    cached = getattr(company, "_control_codes_cache", None)
+    cached = _CONTROL_CODES_CACHE.get(company.pk)
     if cached is None:
         cached = control_account_codes(company)
-        company._control_codes_cache = cached
+        _CONTROL_CODES_CACHE[company.pk] = cached
     return cached
 
 
@@ -2057,6 +2068,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     بفرعها؛ الرصيد الافتتاحي على مستوى الشركة بلا فرع فيُستبعد من
     أعمار فرع واحد ويظهر في «كل الفروع» فقط.
     """
+    _reset_control_codes()
     from retail.services import _invoice_active_as_of_q
 
     from retail.services import _invoice_rows
@@ -2545,6 +2557,7 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
     المراجعة). التقرير يعرض الفرق صريحًا لكل حساب، والحسابات التي لا
     دفتر فرعي معروف لها تُعرض «بلا دفتر فرعي» ليُراجعها المحاسب يدويًا.
     """
+    _reset_control_codes()
     from accounting.services import control_account_reason, trial_balance
 
     def _dec(value):
@@ -2713,6 +2726,7 @@ def unified_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
     include_zero: يُمرَّر لجانب الموردين كما كان في شاشة أعمار الذمم الدائنة
     قبل دمجها هنا (٢٧/١٢) — مورد له حركة حتى التاريخ ورصيده صفر يظهر.
     """
+    _reset_control_codes()
     from core.activity_scope import company_has_activity
 
     def _dec(value):
@@ -3616,6 +3630,7 @@ def ap_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
     التقرير يعرض الأرصدة القائمة وحدها؛ وصفوفه تُعلَّم `zero_balance`
     حتى لا تُقرأ «بيانات ناقصة» بدل «رصيد صفر».
     """
+    _reset_control_codes()
     from purchasing.services import _invoice_active_as_of_q as _purchase_invoice_active_as_of_q
 
     invoices = list(
@@ -6404,6 +6419,7 @@ def inventory_turnover_report(company, date_from, date_to, branch=None) -> dict:
     بلا مبيعات، وأرصدة بلا مخزن)؛ الفرق يُعلن في `reconciliation` برقمه
     ولا يُخفى ولا يُجبَر على التطابق.
     """
+    _reset_control_codes()
     period_days = (date_to - date_from).days + 1
     if period_days <= 0:
         raise ValidationError("الفترة معكوسة: تاريخ النهاية قبل تاريخ البداية.")
@@ -6541,6 +6557,7 @@ def working_capital_report(company, as_of, branch=None, compare_as_of=None) -> d
     تاريخ المقارنة افتراضيًا نفس اليوم من السنة السابقة: قائمة بلا
     مقارنة تخفي الاتجاه.
     """
+    _reset_control_codes()
     prior_as_of = compare_as_of if compare_as_of is not None else _replace_year(as_of, as_of.year - 1)
     # الربط يُقرأ مرة واحدة للنداءين — لا استعلام لكل فترة.
     codes = control_account_codes(company)
@@ -6983,6 +7000,7 @@ def dashboard_summary(company, branch=None, as_of=None) -> dict:
     (Project.branch)؛ مشروع بلا فرع يظهر في «كل الفروع» فقط —
     نفس سياسة القيود بلا فرع (افتتاحي عام/قيود قديمة).
     """
+    _reset_control_codes()
     from contracting.models import ProgressBilling
     from contracting.services import billing_outstanding
     from medical.models import Appointment, VisitInvoice
@@ -7629,6 +7647,7 @@ def subcontractor_payables_report(company, branch=None):
     والمحجوز القائم على 2300، ورصيد 2000 المنسوب للعقد، مع تمييز صريح
     أنها التزامات مقاولي باطن. لا تنشئ ولا تعدّل شيئًا.
     """
+    _reset_control_codes()
     from accounting.services import EFFECTIVE_STATUSES
     from contracting.models import SubcontractorCertificate, SubcontractorContract, SubcontractorPayment
     from contracting.services import subcontractor_outstanding, subcontractor_retention_held
@@ -8151,7 +8170,7 @@ def _ratio_components(company, date_from, date_to, branch=None, codes=None):
     # القراءة هنا مباشرة لا من ذاكرة الكائن: حارس الأداء يقيس التقرير نفسه
     # مرتين على نفس كائن الشركة، فالقراءة المخزَّنة تجعل القياس الثاني أرخص
     # باستعلام فيرى الحارس «فرقًا» ليس نموًّا. استعلام واحد لكل تقرير، ثابت.
-    customer_code, supplier_code = codes or control_account_codes(company)
+    customer_code, supplier_code = codes or _control_codes_pair(company)
     receivable_roots = set(TRADE_RECEIVABLE_ROOTS) | {customer_code}
     payable_roots = set(TRADE_PAYABLE_ROOTS) | {supplier_code}
     opening_bal = _opening_balance_map(company, date_from, branch=branch)
@@ -8495,6 +8514,7 @@ def financial_ratios(company, date_from, date_to, compare_year=None, branch=None
     branch: نطاق الفرع (يُمرَّر للمكوّنات كلها)؛ بلا فرع = كل الفروع
     شاملًا القيود بلا فرع، كما في الميزان.
     """
+    _reset_control_codes()
     prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year)
     days = Decimal((date_to - date_from).days + 1)
     codes = control_account_codes(company)
@@ -10420,6 +10440,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
     بداية الفترة فصاعدًا — وتعديل داخل الفترة يظهر حركة بتاريخ قيده،
     فلا يفسد تعديل ديسمبر كشف نوفمبر.
     """
+    _reset_control_codes()
     from currency.models import FxInvoiceRevaluation
 
     # «كل الحركات» افتراضيًا: date_from=None يعني من أول حركة للطرف لا من
@@ -13085,6 +13106,7 @@ def subcontractor_statement(company, subcontractor, date_from, date_to, branch=N
     الفرق بين رصيد المستندات ورصيد الدفتر يُعلن ولا يُسوّى: سببه قيد يدوي
     على 2000 أو مستند مرحّل بلا قيد، وهو ما يجب أن يراه المحاسب.
     """
+    _reset_control_codes()
     from accounting.services import EFFECTIVE_STATUSES
     from contracting.models import (
         SubcontractorCertificate,

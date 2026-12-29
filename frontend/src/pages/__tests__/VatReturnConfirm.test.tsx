@@ -48,6 +48,19 @@ const draft = {
 };
 const submitted = { ...draft, id: 6, period_key: "2026-10", status: "SUBMITTED" };
 
+/**
+ * قائمة «حساب الخزينة» وحدها: الشاشة بقت فيها أكتر من combobox بعد إضافة لوحة
+ * التعديل وحقل سياسة الغرامة، فالبحث بالدور وحده يطابق أكتر من عنصر.
+ */
+async function treasurySelect(): Promise<HTMLSelectElement> {
+  const combos = (await screen.findAllByRole("combobox")) as HTMLSelectElement[];
+  const found = combos.find((el) =>
+    Array.from(el.options ?? []).some((option) => option.text.includes("اختر حساب خزينة")),
+  );
+  if (!found) throw new Error("قائمة حساب الخزينة مش موجودة على الشاشة");
+  return found;
+}
+
 describe("VatReturnPage — تأكيد التقديم والتسوية", () => {
   beforeEach(() => {
     vi.mocked(apiGet).mockImplementation((path: string) => {
@@ -98,7 +111,7 @@ describe("VatReturnPage — تأكيد التقديم والتسوية", () => {
   it("لا تسوّي الإقرار المقدَّم عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);
     await openReturn("2026-10");
-    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "2" } });
+    fireEvent.change(await treasurySelect(), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "تسوية الإقرار" }));
     expect(window.confirm).toHaveBeenCalled();
     expect(apiPost).not.toHaveBeenCalled();
@@ -107,7 +120,7 @@ describe("VatReturnPage — تأكيد التقديم والتسوية", () => {
   it("تسوّي الإقرار المقدَّم بعد التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(true);
     await openReturn("2026-10");
-    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "2" } });
+    fireEvent.change(await treasurySelect(), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "تسوية الإقرار" }));
     await waitFor(() =>
       expect(apiPost).toHaveBeenCalledWith("/tax/vat-returns/6/settle/", expect.objectContaining({ treasury_account: 2 })),
@@ -119,7 +132,7 @@ describe("VatReturnPage — تأكيد التقديم والتسوية", () => {
       : [{ id: 2, name: "خزينة الضريبة", current_balance: "100000.00" }]);
     vi.mocked(window.confirm).mockReturnValue(true);
     await openReturn("2026-10");
-    fireEvent.change(await screen.findByRole("combobox"), { target: { value: "2" } });
+    fireEvent.change(await treasurySelect(), { target: { value: "2" } });
     fireEvent.click(screen.getByRole("button", { name: "استرداد الرصيد الدائن" }));
     await waitFor(() => expect(apiPost).toHaveBeenCalledWith(
       "/tax/vat-returns/6/settle/", expect.objectContaining({ treasury_account: 2, allow_credit_refund: true }),

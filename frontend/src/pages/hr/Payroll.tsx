@@ -1,3 +1,9 @@
+// ══ تابات دورة المرتبات (٢٩/١٢/٢٠٢٦) — مبنية على main c6ab9684 ══
+// الاحتساب (احتساب · معاينة · إرسال للمراجعة · اعتماد · إرجاع لمسودة · النتائج)
+// البنود (إجمالي كل بند + بنود الموظفين + إلغاء خصم جزاء)
+// الصرف (ملخص المبالغ · ترحيل · عكس ترحيل · عكس صرف · عرض القيد هنا · الصرف
+// الجزئي بالمبلغ والتاريخ والمتبقي).
+// كل حاجة كانت في الشاشة قبل التابات موجودة زي ما هي — الترتيب بس اتقسّم.
 import { useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
@@ -94,6 +100,9 @@ export default function PayrollPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [payAccount, setPayAccount] = useState("");
+  // تابات دورة المرتبات (قرار أحمد ٢٩/١٢): الاحتساب · البنود · الصرف —
+  // كل تاب بشغله، بدل صفحة واحدة طويلة فيها كل حاجة مع بعض.
+  const [cycleTab, setCycleTab] = useState<"calc" | "lines" | "pay">("calc");
   // صرف جزئي (قرار أحمد ٢٨/١٢): مبلغ وتاريخ لكل دفعة، والفاضي = المتبقي.
   const [payAmount, setPayAmount] = useState("");
   const [payDate, setPayDate] = useState(today());
@@ -229,6 +238,69 @@ export default function PayrollPage() {
   };
 
   const cycle = detail.data ?? null;
+
+  // بنود الدورة مسطّحة: كل سطر بموظفه، وإجمالي لكل بند على حدة —
+  // تاب «البنود» بيقرأ من الاتنين دول، وتاب «الصرف» من إجماليات النتائج.
+  type ResultLine = {
+    id: number;
+    code_snapshot: string;
+    name_snapshot: string;
+    kind_snapshot: string;
+    amount: string;
+    display_only?: boolean;
+    disciplinary?: number | null;
+  };
+  type ResultRow = {
+    id: number;
+    employee_code: string;
+    employee_name: string;
+    earnings_total?: string;
+    employee_deductions_total?: string;
+    employer_share_total?: string;
+    net_pay?: string;
+    company_cost?: string;
+    lines?: ResultLine[];
+  };
+  const resultRows = ((cycle?.results ?? []) as unknown) as ResultRow[];
+  const allLines = resultRows.flatMap((row) =>
+    (row.lines ?? []).map((line) => ({
+      ...line,
+      employee_code: row.employee_code,
+      employee_name: row.employee_name,
+      resultId: row.id,
+    })),
+  );
+  const summaryMap = new Map<
+    string,
+    { key: string; code: string; name: string; kind: string; amount: number; employees: Set<number> }
+  >();
+  for (const line of allLines) {
+    const key = `${line.code_snapshot}|${line.kind_snapshot}`;
+    const entry =
+      summaryMap.get(key) ??
+      {
+        key,
+        code: line.code_snapshot,
+        name: line.name_snapshot,
+        kind: line.kind_snapshot,
+        amount: 0,
+        employees: new Set<number>(),
+      };
+    entry.amount += Number(line.amount ?? 0);
+    entry.employees.add(line.resultId);
+    summaryMap.set(key, entry);
+  }
+  const linesSummary = Array.from(summaryMap.values()).sort((a, b) => b.amount - a.amount);
+  const payTotals = resultRows.reduce(
+    (acc, row) => ({
+      earnings: acc.earnings + Number(row.earnings_total ?? 0),
+      deductions: acc.deductions + Number(row.employee_deductions_total ?? 0),
+      net: acc.net + Number(row.net_pay ?? 0),
+      employer: acc.employer + Number(row.employer_share_total ?? 0),
+      cost: acc.cost + Number(row.company_cost ?? 0),
+    }),
+    { earnings: 0, deductions: 0, net: 0, employer: 0, cost: 0 },
+  );
 
   const statusOptions = Array.from(
     new Set((cycles.data ?? []).map((row) => String(row.status ?? "").toUpperCase()).filter(Boolean)),
@@ -375,7 +447,39 @@ export default function PayrollPage() {
             <ErrorBox message={detail.error} />
           ) : (
             <>
-              <div className="form-actions">
+              {/* تابات الدورة: الاحتساب (إجراءات الحساب والنتائج) · البنود
+                  (إجمالي كل بند + بنود الموظفين) · الصرف (الترحيل والصرف
+                  والقيود وملخص المبالغ). */}
+              <div className="row-actions" style={{ marginBottom: "0.75rem" }}>
+                <Button
+                  variant={cycleTab === "calc" ? "primary" : "outline-secondary"}
+                  size="sm"
+                  type="button"
+                  onClick={() => setCycleTab("calc")}
+                >
+                  الاحتساب
+                </Button>
+                <Button
+                  variant={cycleTab === "lines" ? "primary" : "outline-secondary"}
+                  size="sm"
+                  type="button"
+                  onClick={() => setCycleTab("lines")}
+                >
+                  البنود
+                </Button>
+                <Button
+                  variant={cycleTab === "pay" ? "primary" : "outline-secondary"}
+                  size="sm"
+                  type="button"
+                  onClick={(() => setCycleTab("pay"))}
+                >
+                  الصرف
+                </Button>
+              </div>
+
+              {cycleTab === "calc" && (
+                <>
+                  <div className="form-actions">
                 {canPost && (cycle.status === "draft" || cycle.status === "calculated" || cycle.status === "review") && (
                   <Button variant="primary" type="button" disabled={acting === `${cycle.id}:calculate`} onClick={() => {
                     // مصر-٥: حزمة تأمينات منتهية = الاحتساب بأرقام سنة
@@ -412,24 +516,6 @@ export default function PayrollPage() {
                     اعتماد
                   </Button>
                 )}
-                {canPost && cycle.status === "approved" && (
-                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:post`} onClick={() => void runAction(cycle.id, "post", () => hrApi.cycles.post(cycle.id))}
-                  >
-                    ترحيل
-                  </Button>
-                )}
-                {canReverse && cycle.status === "paid" && (
-                  <Button variant="outline-danger" type="button" disabled={acting === `${cycle.id}:reverse_payment`} onClick={() => void runAction(cycle.id, "reverse_payment", () => hrApi.cycles.reversePayment(cycle.id))}
-                  >
-                    عكس الصرف
-                  </Button>
-                )}
-                {canReverse && cycle.status === "posted" && (
-                  <Button variant="outline-danger" type="button" disabled={acting === `${cycle.id}:reverse_posting`} onClick={() => void runAction(cycle.id, "reverse_posting", () => hrApi.cycles.reversePosting(cycle.id))}
-                  >
-                    عكس الترحيل
-                  </Button>
-                )}
                 {/* إرجاع لمسودة (قرار ٢٨/١٢): الصرف هو الفيصل لا الترحيل —
                     بلا صرف يرجع ولو القيد مرحّل (يُعكس القيد وتُمسح النتائج). */}
                 {canPost && REVERTIBLE.has(cycle.status) && (
@@ -452,108 +538,7 @@ export default function PayrollPage() {
                     {acting === `${cycle.id}:revert` ? "جارٍ الإرجاع…" : "إرجاع لمسودة"}
                   </Button>
                 )}
-              </div>
-
-              {/* قيود الدورة: تظهر بعد الترحيل فقط — قبله مفيش قيود أصلًا
-                  (قرار أحمد ٢٧/١٢: اللينك بعد الحفظ/الترحيل، مش زرار دائم). */}
-              {(cycle.status === "posted" || cycle.status === "paid") && canViewJournals && (
-                <div style={{ marginBottom: "0.6rem" }}>
-                  {/* القيد يبان هنا بسطوره (قاعدة ٢٧ ديسمبر) — واللينك للفتح في اليومية. */}
-                  <Button
-                    variant="outline-secondary"
-                    size="sm"
-                    type="button"
-                    onClick={() => setJournalCycle(journalCycle === cycle.id ? null : cycle.id)}
-                  >
-                    {journalCycle === cycle.id ? "إخفاء القيد" : "عرض القيد هنا"}
-                  </Button>{" "}
-                  <Link
-                    className="btn btn-sm btn-outline-secondary"
-                    to={`/accounting/journals?source_type=payroll&source_id=${cycle.id}`}
-                  >
-                    قيود اليومية — قيود هذه الدورة
-                  </Link>
-                </div>
-              )}
-              {journalCycle === cycle.id && (
-                <div style={{ marginBottom: "0.6rem" }}>
-                  <JournalEntryCard
-                    sourceType="payroll"
-                    sourceId={cycle.id}
-                    title={`قيود دورة ${fmtDateDMY(cycle.period_start)} — ${fmtDateDMY(cycle.period_end)}`}
-                    onClose={() => setJournalCycle(null)}
-                  />
-                </div>
-              )}
-
-              {canPost && cycle.status === "posted" && (
-                <form
-                  className="form-grid"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!payAccount) return;
-                    void runAction(cycle.id, "pay", () =>
-                      hrApi.cycles.pay(
-                        cycle.id,
-                        Number(payAccount),
-                        payAmount === "" ? null : Number(payAmount),
-                        payDate || null,
-                      ),
-                    );
-                  }}
-                >
-                  <label className="field">
-                    <span>حساب الخزينة للصرف *</span>
-                    <select value={payAccount} onChange={(e) => setPayAccount(e.target.value)} required>
-                      <option value="">— اختر حساب الخزينة —</option>
-                      {(treasuryAccounts.data ?? []).map((a) => (
-                        <option key={a.id} value={String(a.id)}>
-                          {a.name} ({a.kind}) — الرصيد {fmtMoney(a.current_balance)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="field">
-                    <span>المبلغ (فارغ = المتبقي كله)</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      inputMode="decimal"
-                      value={payAmount}
-                      onChange={(e) => setPayAmount(e.target.value)}
-                      placeholder={payStatus.data?.remaining ?? ""}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>تاريخ الصرف</span>
-                    <DateInput value={payDate} onChange={(v) => setPayDate(v)} />
-                  </label>
-                  <div className="form-actions">
-                    <Button variant="primary" type="submit" disabled={acting === `${cycle.id}:pay`}>
-                      {acting === `${cycle.id}:pay` ? "جارٍ الصرف…" : "صرف"}
-                    </Button>
                   </div>
-                  {payStatus.data && (
-                    <p className="small muted" style={{ gridColumn: "1 / -1", margin: 0 }}>
-                      صافي الدورة {fmtMoney(payStatus.data.due)} · اتصرف{" "}
-                      {fmtMoney(payStatus.data.paid)} · <strong>المتبقي {fmtMoney(payStatus.data.remaining)}</strong>
-                      {payStatus.data.payments.length > 0 && (
-                        <>
-                          {" — "}
-                          {payStatus.data.payments.length} دفعة:{" "}
-                          {payStatus.data.payments
-                            .map((p) => `${fmtMoney(p.amount)} (${fmtDateDMY(p.payment_date)})`)
-                            .join(" · ")}
-                        </>
-                      )}
-                    </p>
-                  )}
-                </form>
-              )}
-
-              <ErrorBox message={actionError} />
-
               <ErrorBox message={previewError} />
               {preview && (
                 <>
@@ -669,6 +654,207 @@ export default function PayrollPage() {
                   }
                   tableClassName="table--mobile-cards"
                 />
+              )}
+                </>
+              )}
+
+              {cycleTab === "lines" && (
+                <>
+                  <ErrorBox message={actionError} />
+                  {allLines.length === 0 ? (
+                    <p className="muted">لم يُحتسب بعد — اضغط «احتساب» في تاب الاحتساب لعرض البنود.</p>
+                  ) : (
+                    <>
+                      <h3 className="card-subtitle">إجمالي البنود</h3>
+                      <DataTable
+                        columns={[
+                          { key: "c1", header: "البند", text: true, render: (row) => <>{row.code} — {row.name}</> },
+                          { key: "c2", header: "النوع", render: (row) => KIND_LABELS[row.kind] ?? row.kind },
+                          { key: "c3", header: "عدد الموظفين", numeric: true, render: (row) => row.employees.size },
+                          { key: "c4", header: "الإجمالي", numeric: true, render: (row) => fmtMoney(row.amount) },
+                        ]}
+                        rows={linesSummary}
+                        rowKey={(row) => row.key}
+                        searchable={false}
+                        tableClassName="table--mobile-cards"
+                      />
+                      <h3 className="card-subtitle">بنود الموظفين</h3>
+                      <DataTable
+                        columns={[
+                          {
+                            key: "c1",
+                            header: "الموظف",
+                            text: true,
+                            render: (line) => <>{line.employee_code} — {line.employee_name}</>,
+                          },
+                          { key: "c2", header: "البند", render: (line) => <>{line.code_snapshot} — {line.name_snapshot}</> },
+                          { key: "c3", header: "النوع", render: (line) => KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot },
+                          { key: "c4", header: "المبلغ", numeric: true, render: (line) => fmtMoney(line.amount) },
+                          { key: "c5", header: "ملاحظة", render: (line) => (line.display_only ? "عرض فقط" : "—") },
+                          {
+                            key: "c6",
+                            header: "إجراء",
+                            render: (line) =>
+                              line.disciplinary && cycle && !["posted", "paid"].includes(cycle.status) ? (
+                                <Button
+                                  variant="outline-secondary"
+                                  size="sm"
+                                  type="button"
+                                  disabled={acting === `line:${line.id}`}
+                                  onClick={() => void dismissDisciplinaryLine(line.id)}
+                                >
+                                  إلغاء الخصم
+                                </Button>
+                              ) : null,
+                          },
+                        ]}
+                        rows={allLines}
+                        rowKey={(line) => line.id}
+                        tableClassName="table--mobile-cards"
+                      />
+                    </>
+                  )}
+                </>
+              )}
+
+              {cycleTab === "pay" && (
+                <>
+                  <ErrorBox message={actionError} />
+                  <h3 className="card-subtitle">ملخص المبالغ</h3>
+                  <DataTable
+                    columns={[
+                      { key: "c1", header: "الاستحقاقات", numeric: true, render: () => fmtMoney(payTotals.earnings) },
+                      { key: "c2", header: "الاستقطاعات", numeric: true, render: () => fmtMoney(payTotals.deductions) },
+                      { key: "c3", header: "صافي المستحق", numeric: true, render: () => fmtMoney(payTotals.net) },
+                      { key: "c4", header: "حصة صاحب العمل", numeric: true, render: () => fmtMoney(payTotals.employer) },
+                      { key: "c5", header: "تكلفة الشركة", numeric: true, render: () => fmtMoney(payTotals.cost) },
+                    ]}
+                    rows={[{}]}
+                    rowKey={() => "totals"}
+                    searchable={false}
+                    tableClassName="table--mobile-cards"
+                  />
+
+                  <div className="form-actions">
+                {canPost && cycle.status === "approved" && (
+                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:post`} onClick={() => void runAction(cycle.id, "post", () => hrApi.cycles.post(cycle.id))}
+                  >
+                    ترحيل
+                  </Button>
+                )}
+                {canReverse && cycle.status === "paid" && (
+                  <Button variant="outline-danger" type="button" disabled={acting === `${cycle.id}:reverse_payment`} onClick={() => void runAction(cycle.id, "reverse_payment", () => hrApi.cycles.reversePayment(cycle.id))}
+                  >
+                    عكس الصرف
+                  </Button>
+                )}
+                {canReverse && cycle.status === "posted" && (
+                  <Button variant="outline-danger" type="button" disabled={acting === `${cycle.id}:reverse_posting`} onClick={() => void runAction(cycle.id, "reverse_posting", () => hrApi.cycles.reversePosting(cycle.id))}
+                  >
+                    عكس الترحيل
+                  </Button>
+                )}
+                  </div>
+
+              {/* قيود الدورة: تظهر بعد الترحيل فقط — قبله مفيش قيود أصلًا
+                  (قرار أحمد ٢٧/١٢: اللينك بعد الحفظ/الترحيل، مش زرار دائم). */}
+              {(cycle.status === "posted" || cycle.status === "paid") && canViewJournals && (
+                <div style={{ marginBottom: "0.6rem" }}>
+                  {/* القيد يبان هنا بسطوره (قاعدة ٢٧ ديسمبر) — واللينك للفتح في اليومية. */}
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => setJournalCycle(journalCycle === cycle.id ? null : cycle.id)}
+                  >
+                    {journalCycle === cycle.id ? "إخفاء القيد" : "عرض القيد هنا"}
+                  </Button>{" "}
+                  <Link
+                    className="btn btn-sm btn-outline-secondary"
+                    to={`/accounting/journals?source_type=payroll&source_id=${cycle.id}`}
+                  >
+                    قيود اليومية — قيود هذه الدورة
+                  </Link>
+                </div>
+              )}
+              {journalCycle === cycle.id && (
+                <div style={{ marginBottom: "0.6rem" }}>
+                  <JournalEntryCard
+                    sourceType="payroll"
+                    sourceId={cycle.id}
+                    title={`قيود دورة ${fmtDateDMY(cycle.period_start)} — ${fmtDateDMY(cycle.period_end)}`}
+                    onClose={() => setJournalCycle(null)}
+                  />
+                </div>
+              )}
+
+              {canPost && cycle.status === "posted" && (
+                <form
+                  className="form-grid"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!payAccount) return;
+                    void runAction(cycle.id, "pay", () =>
+                      hrApi.cycles.pay(
+                        cycle.id,
+                        Number(payAccount),
+                        payAmount === "" ? null : Number(payAmount),
+                        payDate || null,
+                      ),
+                    );
+                  }}
+                >
+                  <label className="field">
+                    <span>حساب الخزينة للصرف *</span>
+                    <select value={payAccount} onChange={(e) => setPayAccount(e.target.value)} required>
+                      <option value="">— اختر حساب الخزينة —</option>
+                      {(treasuryAccounts.data ?? []).map((a) => (
+                        <option key={a.id} value={String(a.id)}>
+                          {a.name} ({a.kind}) — الرصيد {fmtMoney(a.current_balance)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>المبلغ (فارغ = المتبقي كله)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      inputMode="decimal"
+                      value={payAmount}
+                      onChange={(e) => setPayAmount(e.target.value)}
+                      placeholder={payStatus.data?.remaining ?? ""}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>تاريخ الصرف</span>
+                    <DateInput value={payDate} onChange={(v) => setPayDate(v)} />
+                  </label>
+                  <div className="form-actions">
+                    <Button variant="primary" type="submit" disabled={acting === `${cycle.id}:pay`}>
+                      {acting === `${cycle.id}:pay` ? "جارٍ الصرف…" : "صرف"}
+                    </Button>
+                  </div>
+                  {payStatus.data && (
+                    <p className="small muted" style={{ gridColumn: "1 / -1", margin: 0 }}>
+                      صافي الدورة {fmtMoney(payStatus.data.due)} · اتصرف{" "}
+                      {fmtMoney(payStatus.data.paid)} · <strong>المتبقي {fmtMoney(payStatus.data.remaining)}</strong>
+                      {payStatus.data.payments.length > 0 && (
+                        <>
+                          {" — "}
+                          {payStatus.data.payments.length} دفعة:{" "}
+                          {payStatus.data.payments
+                            .map((p) => `${fmtMoney(p.amount)} (${fmtDateDMY(p.payment_date)})`)
+                            .join(" · ")}
+                        </>
+                      )}
+                    </p>
+                  )}
+                </form>
+              )}
+
+                </>
               )}
             </>
           )}

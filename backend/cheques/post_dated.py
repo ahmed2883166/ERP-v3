@@ -27,7 +27,13 @@ from decimal import Decimal
 from django.db import transaction
 
 from accounting.models import JournalEntry
-from accounting.services import get_account, get_or_create_account, linked_account, post_journal, reverse_journal
+from accounting.services import (
+    customer_control_account,
+    get_or_create_account,
+    linked_account,
+    post_journal,
+    reverse_journal,
+)
 from core.clock import today as clock_today
 from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -275,7 +281,7 @@ def settlement_account(cheque):
     """
     if cheque.party_type == Cheque.PartyType.INSURANCE:
         return get_or_create_account(cheque.company, INSURANCE_RECEIVABLE_CODE)
-    return get_account(cheque.company, "1100")
+    return customer_control_account(cheque.company)
 
 
 def notes_receivable_account(company, cheque=None):
@@ -347,7 +353,11 @@ def _receipt_counterpart_lines(cheque, entry_date):
     # الجزء غير الموزَّع من الشيك يبقى على ذمة الطرف كما كان.
     unallocated = cheque.amount - allocated_total
     lines = [
-        {"account": get_account(cheque.company, "1100"), "debit": Decimal("0"), "credit": carrying_total + unallocated}
+        {
+            "account": customer_control_account(cheque.company),
+            "debit": Decimal("0"),
+            "credit": carrying_total + unallocated,
+        }
     ]
     if gains > 0:
         lines.append({"account": get_or_create_account(cheque.company, "4710"), "debit": Decimal("0"), "credit": gains})

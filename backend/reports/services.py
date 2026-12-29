@@ -17,6 +17,7 @@ from accounting.models import AccountingSettings, ChartOfAccount, JournalEntry, 
 from accounting.services import (
     EFFECTIVE_STATUSES,
     branch_line_q,
+    control_account_codes,
     effective_journal_lines,
     effective_linked_journal_q,
     journal_reversal_flips,
@@ -27,6 +28,7 @@ from hr.models import PayrollCycle, TaxTableVersion
 from hr.services import insurance_config_for, money
 from countries.services import get_tax_pack, pack_insurance_config
 from partners.models import Customer, Supplier
+
 from purchasing.models import (
     PurchaseInvoice,
     PurchaseReturn,
@@ -51,6 +53,47 @@ from retail.models import (
 from treasury.models import TreasuryAccount
 from django.utils import timezone
 from core.clock import today as clock_today
+
+
+# حسابا المراقبة (بند ٤): 1100/2000 صارا ربطًا لكل شركة. أي كود آخر في
+# التقارير (1120، 2020، 2300…) يبقى كما هو؛ وهذه الدالة تعيد كود الربط
+# إن وُجد وإلا الكود القياسي، فلا يتغير رقم في أي شركة قائمة.
+# ذاكرة أكواد المراقبة داخل التقرير الواحد: تُصفَّر في بداية كل تقرير عام.
+# لا تُخزَّن على كائن الشركة: الحارس يقيس التقرير مرتين على الكائن نفسه،
+# فالتخزين الدائم يجعل القياس الثاني أرخص باستعلام فيرى «فرقًا» ليس نموًّا.
+_CONTROL_CODES_CACHE: dict[int, tuple[str, str]] = {}
+
+
+def _reset_control_codes():
+    """بداية تقرير: لا كود محفوظ من نداء سابق."""
+    _CONTROL_CODES_CACHE.clear()
+
+
+def _control_codes_pair(company):
+    """(كود العملاء، كود الموردين) مرة واحدة لكل تقرير — استعلام واحد."""
+    cached = _CONTROL_CODES_CACHE.get(company.pk)
+    if cached is None:
+        cached = control_account_codes(company)
+        _CONTROL_CODES_CACHE[company.pk] = cached
+    return cached
+
+
+def _control_code(company, code):
+    """كود حساب المراقبة كما هو مربوط لهذه الشركة، وإلا الكود القياسي.
+
+    التقارير قراءة فقط: شركة بلا دليل حسابات (شركات اختبارية، أو دليل لم
+    يُبذر بعد) أو ربط غير صالح لا يُسقط التقرير — يرجع الكود القياسي كما
+    كان قبل الربط، فتخرج النتيجة نفسها (صفر حركة على حساب غير موجود).
+    """
+    if code not in ("1100", "2000"):
+        return code
+    customer, supplier = _control_codes_pair(company)
+    return customer if code == "1100" else supplier
+
+
+def _control_codes(company):
+    return {_control_code(company, "1100"), _control_code(company, "2000")}
+
 
 CENT = Decimal("0.01")
 
@@ -1528,7 +1571,7 @@ def _opening_data_prefetch(company, partner_type, partner_ids, as_of_date, openi
 
     from django.db.models import F, Min, Sum
 
-    code = "1100" if partner_type == "customer" else "2000"
+    code = _control_code(company, "1100" if partner_type == "customer" else "2000")
     ids = [str(pk) for pk in partner_ids]
     effective = {}
     for row in (
@@ -1580,7 +1623,7 @@ def _opening_balance_as_of(company, partner_type, partner, as_of_date):
     """الرصيد الافتتاحي كما كان في تاريخ التقرير: القيمة الحالية
     ناقص فروق قيود التعديل المؤرخة بعد التقرير (مرآة كشف الشريك) —
     تعديل ديسمبر لا يغيّر أعمار نوفمبر."""
-    code = "1100" if partner_type == "customer" else "2000"
+    code = _control_code(company, "1100" if partner_type == "customer" else "2000")
     entries = (
         JournalEntry.objects.filter(
             company=company,
@@ -1667,7 +1710,12 @@ def _branchless_opening_disclosure(company, partner_type, as_of_date):
 
 
 def _entry_credit_on(entry, code):
-    """دائن حساب معيّن داخل قيد محمّل السطور، أو None إن لم يظهر فيه."""
+    """دائن حساب معيّن داخل قيد محمّل السطور، أو None إن لم يظهر فيه.
+
+    الكود يصل محلولًا من الربط: تحويله هنا كان يستدعي `_control_code` لكل
+    قيد، وكائن الشركة في `entry.company` نسخة جديدة كل مرة فتسقط الذاكرة
+    المؤقتة ويظهر استعلام لكل صف — وهو نمو يتبع عدد الصفوف.
+    """
     total = Decimal("0")
     found = False
     for line in entry.lines.all():
@@ -1712,6 +1760,8 @@ def _cartrade_deposit_credit_rows(company, as_of_date, branch=None, partner=None
         if res.sale_invoice_id is not None
     }
     flips = journal_reversal_flips([e.pk for e in entries])
+    # كود حساب العملاء من الربط مرة واحدة قبل الطابور — لا لكل قيد.
+    control_code = _control_code(company, "1100")
     rows = []
     for entry in entries:
         reservation = reservations.get(entry.source_id or "")
@@ -1721,7 +1771,7 @@ def _cartrade_deposit_credit_rows(company, as_of_date, branch=None, partner=None
             continue
         if not entry_active_as_of(entry.pk, flips, as_of_date, entry_status=entry.status):
             continue
-        amount = _entry_credit_on(entry, "1100")
+        amount = _entry_credit_on(entry, control_code)
         if not amount:
             continue
         rows.append(
@@ -1766,6 +1816,7 @@ def _cartrade_tradein_credit_rows(company, as_of_date, branch=None, partner=None
     if not docs:
         return []
     flips = journal_reversal_flips([doc.settlement_entry_id for doc in docs])
+    control_code = _control_code(company, "1100")
     rows = []
     for doc in docs:
         if partner is not None and doc.customer_id != partner.pk:
@@ -1773,7 +1824,7 @@ def _cartrade_tradein_credit_rows(company, as_of_date, branch=None, partner=None
         entry = doc.settlement_entry
         if not entry_active_as_of(entry.pk, flips, as_of_date, entry_status=entry.status):
             continue
-        amount = _entry_credit_on(entry, "1100")
+        amount = _entry_credit_on(entry, control_code)
         if not amount:
             continue
         rows.append(
@@ -2017,6 +2068,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     بفرعها؛ الرصيد الافتتاحي على مستوى الشركة بلا فرع فيُستبعد من
     أعمار فرع واحد ويظهر في «كل الفروع» فقط.
     """
+    _reset_control_codes()
     from retail.services import _invoice_active_as_of_q
 
     from retail.services import _invoice_rows
@@ -2505,6 +2557,7 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
     المراجعة). التقرير يعرض الفرق صريحًا لكل حساب، والحسابات التي لا
     دفتر فرعي معروف لها تُعرض «بلا دفتر فرعي» ليُراجعها المحاسب يدويًا.
     """
+    _reset_control_codes()
     from accounting.services import control_account_reason, trial_balance
 
     def _dec(value):
@@ -2564,6 +2617,18 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
             lambda: -(_dec(_ap_aging()["net_total"]) + _dec(_subcontractor_2000())),
         ),
     }
+    # حساب مراقبة مربوط بكود غير 1100/2000 وبلا control_role: دوره هو دور
+    # الحساب القياسي، وإلا صار «بلا دفتر فرعي» بعد أن صار الربط ممكنًا.
+    mapped_roles = {}
+    for control_role, mapped_code in (
+        ("1100", _control_code(company, "1100")),
+        ("2000", _control_code(company, "2000")),
+    ):
+        if mapped_code == control_role:
+            continue
+        control = ChartOfAccount.objects.filter(company=company, code=mapped_code).first()
+        if control is not None and not (getattr(control, "control_role", "") or "").strip():
+            mapped_roles[mapped_code] = control_role
     rows = []
     for row in trial_balance(company, date_to=as_of_date, branch=branch)["rows"]:
         account = ChartOfAccount.objects.filter(company=company, code=row["code"]).first()
@@ -2573,7 +2638,7 @@ def control_account_gaps(company, as_of_date, branch=None) -> dict:
         if reason is None:
             continue
         ledger = _dec(row["closing_balance"])
-        role = (getattr(account, "control_role", "") or "").strip()
+        role = (getattr(account, "control_role", "") or "").strip() or mapped_roles.get(row["code"], "")
         resolver = known.get(role)
         if resolver is None:
             rows.append(
@@ -2636,7 +2701,7 @@ def _subcontractor_2000_balance(company, as_of_date, branch=None) -> Decimal:
         entry__company=company,
         entry__status__in=EFFECTIVE_STATUSES,
         entry__entry_date__lte=as_of_date,
-        account__code="2000",
+        account__code=_control_code(company, "2000"),
     ).filter(
         Q(entry__source_type="subcontractor_certificate", entry__source_id__in=cert_ids)
         | Q(entry__source_type__startswith="subcontractor_payment", entry__source_id__in=pay_ids)
@@ -2661,6 +2726,7 @@ def unified_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
     include_zero: يُمرَّر لجانب الموردين كما كان في شاشة أعمار الذمم الدائنة
     قبل دمجها هنا (٢٧/١٢) — مورد له حركة حتى التاريخ ورصيده صفر يظهر.
     """
+    _reset_control_codes()
     from core.activity_scope import company_has_activity
 
     def _dec(value):
@@ -2683,9 +2749,11 @@ def unified_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
     if medical is not None:
         patient_net = _dec(medical["patient_total"]) - _dec(medical.get("patient_advances", "0"))
 
+    ar_code = _control_code(company, "1100")
+    ap_code = _control_code(company, "2000")
     ledger = {}
     for row in trial_balance(company, date_to=as_of_date, branch=branch)["rows"]:
-        if row["code"] in ("1100", "2000"):
+        if row["code"] in (ar_code, ap_code):
             ledger[row["code"]] = _dec(row["closing_balance"])
 
     def _rows(rows, side, id_key, name_key):
@@ -2737,7 +2805,7 @@ def unified_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
     if medical is not None:
         ar_basis += " + ذمم المرضى (صافي بعد فائض السداد)"
     ar_settlement = _settlement(
-        "1100",
+        ar_code,
         "debit",
         ar_rows,
         ar_net,
@@ -2746,7 +2814,7 @@ def unified_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
         "رصيد 1100 في الدفتر يزيد/ينقص عن الأعمار بقيد مباشر على الحساب بلا مستند",
     )
     ap_settlement = _settlement(
-        "2000",
+        ap_code,
         "credit",
         ap_rows,
         ap_net,
@@ -2766,7 +2834,7 @@ def unified_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
             {
                 "key": "ar",
                 "title": "الذمم المدينة (العملاء)",
-                "account_code": "1100",
+                "account_code": ar_code,
                 "rows": ar_rows,
                 "buckets": ar["buckets"],
                 "total": ar["total"],
@@ -2778,7 +2846,7 @@ def unified_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
             {
                 "key": "ap",
                 "title": "الذمم الدائنة (الموردون)",
-                "account_code": "2000",
+                "account_code": ap_code,
                 "rows": ap_rows,
                 "buckets": ap["buckets"],
                 "total": ap["total"],
@@ -3562,6 +3630,7 @@ def ap_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
     التقرير يعرض الأرصدة القائمة وحدها؛ وصفوفه تُعلَّم `zero_balance`
     حتى لا تُقرأ «بيانات ناقصة» بدل «رصيد صفر».
     """
+    _reset_control_codes()
     from purchasing.services import _invoice_active_as_of_q as _purchase_invoice_active_as_of_q
 
     invoices = list(
@@ -3733,9 +3802,9 @@ def ap_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
             continue
         amount = ret.total or Decimal("0")
         if ret.journal_entry_id:
-            ap_debit = JournalLine.objects.filter(entry_id=ret.journal_entry_id, account__code="2000").aggregate(
-                total=Sum("debit")
-            )["total"]
+            ap_debit = JournalLine.objects.filter(
+                entry_id=ret.journal_entry_id, account__code=_control_code(company, "2000")
+            ).aggregate(total=Sum("debit"))["total"]
             if ap_debit is not None:
                 amount = ap_debit
         remaining = Decimal(amount)
@@ -6350,6 +6419,7 @@ def inventory_turnover_report(company, date_from, date_to, branch=None) -> dict:
     بلا مبيعات، وأرصدة بلا مخزن)؛ الفرق يُعلن في `reconciliation` برقمه
     ولا يُخفى ولا يُجبَر على التطابق.
     """
+    _reset_control_codes()
     period_days = (date_to - date_from).days + 1
     if period_days <= 0:
         raise ValidationError("الفترة معكوسة: تاريخ النهاية قبل تاريخ البداية.")
@@ -6487,9 +6557,12 @@ def working_capital_report(company, as_of, branch=None, compare_as_of=None) -> d
     تاريخ المقارنة افتراضيًا نفس اليوم من السنة السابقة: قائمة بلا
     مقارنة تخفي الاتجاه.
     """
+    _reset_control_codes()
     prior_as_of = compare_as_of if compare_as_of is not None else _replace_year(as_of, as_of.year - 1)
-    current = _ratio_components(company, as_of, as_of, branch=branch)
-    prior = _ratio_components(company, prior_as_of, prior_as_of, branch=branch)
+    # الربط يُقرأ مرة واحدة للنداءين — لا استعلام لكل فترة.
+    codes = control_account_codes(company)
+    current = _ratio_components(company, as_of, as_of, branch=branch, codes=codes)
+    prior = _ratio_components(company, prior_as_of, prior_as_of, branch=branch, codes=codes)
     ca_total = current["closing"]["current_assets"]
     cl_total = current["closing"]["current_liabilities"]
     prior_ca_total = prior["closing"]["current_assets"]
@@ -6927,6 +7000,7 @@ def dashboard_summary(company, branch=None, as_of=None) -> dict:
     (Project.branch)؛ مشروع بلا فرع يظهر في «كل الفروع» فقط —
     نفس سياسة القيود بلا فرع (افتتاحي عام/قيود قديمة).
     """
+    _reset_control_codes()
     from contracting.models import ProgressBilling
     from contracting.services import billing_outstanding
     from medical.models import Appointment, VisitInvoice
@@ -7573,11 +7647,12 @@ def subcontractor_payables_report(company, branch=None):
     والمحجوز القائم على 2300، ورصيد 2000 المنسوب للعقد، مع تمييز صريح
     أنها التزامات مقاولي باطن. لا تنشئ ولا تعدّل شيئًا.
     """
+    _reset_control_codes()
     from accounting.services import EFFECTIVE_STATUSES
     from contracting.models import SubcontractorCertificate, SubcontractorContract, SubcontractorPayment
     from contracting.services import subcontractor_outstanding, subcontractor_retention_held
 
-    payable_account = ChartOfAccount.objects.filter(company=company, code="2000").first()
+    payable_account = ChartOfAccount.objects.filter(company=company, code=_control_code(company, "2000")).first()
 
     def _ledger_payable(contract):
         """رصيد 2000 المنسوب للعقد من القيود الفعّالة — لا من قيمة العقد."""
@@ -8078,7 +8153,7 @@ def _interest_coverage_note(components) -> str:
     return "لا تُحسب: الأساس أو المقام صفر أو سالب."
 
 
-def _ratio_components(company, date_from, date_to, branch=None):
+def _ratio_components(company, date_from, date_to, branch=None, codes=None):
     """مكوّنات النسب لفترة: قائمة دخل الفترة + أرصدة بدايتها ونهايتها ومتوسطها.
 
     branch: النسب كلها على نطاق الفرع نفسه (دخل + ميزانية + أرصدة)،
@@ -8091,6 +8166,13 @@ def _ratio_components(company, date_from, date_to, branch=None):
     """
     isd = income_statement(company, date_from, date_to, branch=branch)
     closing_bal = _balance_map(company, date_to=date_to, branch=branch)
+    # ذمم تجارية: شجرة 1100/2000 القياسية + حساب المراقبة المربوط إن اختلف كوده.
+    # القراءة هنا مباشرة لا من ذاكرة الكائن: حارس الأداء يقيس التقرير نفسه
+    # مرتين على نفس كائن الشركة، فالقراءة المخزَّنة تجعل القياس الثاني أرخص
+    # باستعلام فيرى الحارس «فرقًا» ليس نموًّا. استعلام واحد لكل تقرير، ثابت.
+    customer_code, supplier_code = codes or _control_codes_pair(company)
+    receivable_roots = set(TRADE_RECEIVABLE_ROOTS) | {customer_code}
+    payable_roots = set(TRADE_PAYABLE_ROOTS) | {supplier_code}
     opening_bal = _opening_balance_map(company, date_from, branch=branch)
     # الأصول المتداولة: كل حساب أصل (kind) ليس تحت 1400/1410 — أي
     # حساب مخصص تحت 1100 (مثل 1101) يدخل، وحساب مخصص تحت 1400
@@ -8189,7 +8271,7 @@ def _ratio_components(company, date_from, date_to, branch=None):
             while node and node not in seen:
                 seen.add(node)
                 names.append(_names.get(node) or "")
-                if node in TRADE_PAYABLE_ROOTS:
+                if node in payable_roots:
                     in_tree = True
                     break
                 node = _parents.get(node)
@@ -8263,7 +8345,7 @@ def _ratio_components(company, date_from, date_to, branch=None):
             # 1230 (بوالص مسلمة لم تُفوتر) ومحجوز ضمان مستخلصات 1310.
             # 1140 (ضريبة خصم منبع مدينة) ليست ذمة تجارية فلا تُحسب في
             # أيام التحصيل — وإلا بدت الذمم أكبر مما هي.
-            "receivables": _root_and_descendants(TRADE_RECEIVABLE_ROOTS, balances),
+            "receivables": _root_and_descendants(receivable_roots, balances),
             # موردون تجاريون: شجرة 2000 + بضاعة مستلمة لم تُفوتر 2020 +
             # محجوز ضمان مقاولي الباطن 2300، **بلا التزامات غير تجارية**
             # (مثل التزام شراء أصل ثابت) — التزام شراء أصل ليس موردًا،
@@ -8432,10 +8514,12 @@ def financial_ratios(company, date_from, date_to, compare_year=None, branch=None
     branch: نطاق الفرع (يُمرَّر للمكوّنات كلها)؛ بلا فرع = كل الفروع
     شاملًا القيود بلا فرع، كما في الميزان.
     """
+    _reset_control_codes()
     prior_from, prior_to = _prior_period(company, date_from, date_to, compare_year)
     days = Decimal((date_to - date_from).days + 1)
-    cur = _ratio_components(company, date_from, date_to, branch=branch)
-    pri = _ratio_components(company, prior_from, prior_to, branch=branch)
+    codes = control_account_codes(company)
+    cur = _ratio_components(company, date_from, date_to, branch=branch, codes=codes)
+    pri = _ratio_components(company, prior_from, prior_to, branch=branch, codes=codes)
 
     def _days_ratio(balance, base, period_days):
         # رصيد سالب (ذمم/مخزون/موردون) لا يُترجم إلى «أيام» سالبة تُعرض
@@ -10356,6 +10440,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
     بداية الفترة فصاعدًا — وتعديل داخل الفترة يظهر حركة بتاريخ قيده،
     فلا يفسد تعديل ديسمبر كشف نوفمبر.
     """
+    _reset_control_codes()
     from currency.models import FxInvoiceRevaluation
 
     # «كل الحركات» افتراضيًا: date_from=None يعني من أول حركة للطرف لا من
@@ -10374,7 +10459,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         """قيود تعديل الرصيد الافتتاحي للشريك مع فرقها الموقّع على
         حساب الذمم (موجب = زيادة المستحق). القيود الفعّالة فقط
         (مرحّلة + معكوسة يلغيها قيد عكسها بنفس source_type)."""
-        code = "1100" if partner_type == "customer" else "2000"
+        code = _control_code(company, "1100" if partner_type == "customer" else "2000")
         entries = (
             JournalEntry.objects.filter(
                 company=company,
@@ -10403,6 +10488,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
     def _gl_amount(txn, code, side):
         if txn is None or not txn.journal_entry_id:
             return None
+        code = _control_code(company, code)
         total = Decimal("0")
         found = False
         for line in txn.journal_entry.lines.select_related("account"):
@@ -10473,6 +10559,7 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
         return ret.total
 
     def _return_move_amount(ret, code, side):
+        code = _control_code(company, code)
         """مبلغ حركة المرتجع على الذمة — قيده هو الحكم.
 
         مرتجع فاتورة أجنبية خفّض 1100/2000 بقيمته الدفترية، ومعها خرج
@@ -11847,8 +11934,9 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             """أثر القيد على حساب الذمم 2000: دائن موجب (زيادة المستحق)."""
             total = Decimal("0")
             found = False
+            payable_code = _control_code(company, "2000")
             for line in entry.lines.all():
-                if line.account.code == "2000":
+                if line.account.code == payable_code:
                     total += line.credit - line.debit
                     found = True
             return total if found else None
@@ -13074,6 +13162,7 @@ def subcontractor_statement(company, subcontractor, date_from, date_to, branch=N
     الفرق بين رصيد المستندات ورصيد الدفتر يُعلن ولا يُسوّى: سببه قيد يدوي
     على 2000 أو مستند مرحّل بلا قيد، وهو ما يجب أن يراه المحاسب.
     """
+    _reset_control_codes()
     from accounting.services import EFFECTIVE_STATUSES
     from contracting.models import (
         SubcontractorCertificate,
@@ -13206,7 +13295,7 @@ def subcontractor_statement(company, subcontractor, date_from, date_to, branch=N
     closing = opening + total_certified - total_paid
 
     # رصيد 2000 على قيوده حتى تاريخ الكشف — قراءة مستقلة عن المستندات.
-    payable_account = ChartOfAccount.objects.filter(company=company, code="2000").first()
+    payable_account = ChartOfAccount.objects.filter(company=company, code=_control_code(company, "2000")).first()
     ledger_balance = Decimal("0")
     if payable_account is not None and contract_ids:
         certificate_ids = [

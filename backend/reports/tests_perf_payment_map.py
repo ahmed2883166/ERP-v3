@@ -194,7 +194,9 @@ class PaymentMapPrefetchEquivalenceTests(TestCase):
         # سداد بقيد مباشر بلا إيصال، فأُدخل في خريطة حالة السداد من مصدره
         # الواحد (`_post_dated_received_settlements`) مرة لكل الشركة، لا
         # لكل عميل — وAgingQueryCountTests يحمي بقاءه ثابتًا.
-        self.assertLessEqual(len(ctx.captured_queries), 32, len(ctx.captured_queries))
+        # 33 = 32 + استعلام واحد لحسابي المراقبة (بند ٤): الربط يُقرأ مرة
+        # واحدة لكل تقرير (control_account_codes) لا لكل عميل.
+        self.assertLessEqual(len(ctx.captured_queries), 33, len(ctx.captured_queries))
         self.assertIn("buckets", report)
         self.assertEqual(len(report["customers"]), 3)
 
@@ -240,4 +242,6 @@ class AgingQueryCountTests(TestCase):
             report = ar_aging(company, __import__("datetime").date(2026, 12, 31))
         self.assertEqual(len(report["customers"]), 40)
         # قبل التجميع كان العدد ~٥ استعلامات لكل عميل (٤٠ عميلًا = ٢٠٠+).
-        self.assertLessEqual(len(ctx.captured_queries), 30, len(ctx.captured_queries))
+        # 31 = 30 + استعلام واحد لحسابي المراقبة (بند ٤): الربط يُقرأ مرة
+        # واحدة لكل تقرير، فالثابت لا يكبر مع عدد العملاء.
+        self.assertLessEqual(len(ctx.captured_queries), 31, len(ctx.captured_queries))

@@ -32,6 +32,9 @@ export type AccountSettings = {
   salary_increase_payable_account?: number | null;
   holiday_allowance_expense_account?: number | null;
   holiday_allowance_payable_account?: number | null;
+  /** حسابا المراقبة (بند ٤): فارغان = 1100/2000، فلا يتغير سلوك شركة قائمة. */
+  customer_control_account?: number | null;
+  supplier_control_account?: number | null;
 };
 
 /** الربطات التي تعتمدها عمليات النقل — الحساب يأتي من الدليل لا من الكود. */
@@ -54,6 +57,10 @@ const LINK_FIELDS: { key: keyof AccountSettings & string; label: string; kind: s
   { key: "salary_increase_payable_account", label: "علاوات مستحقة", kind: "liability" },
   { key: "holiday_allowance_expense_account", label: "مصروف بدل العطلات", kind: "expense" },
   { key: "holiday_allowance_payable_account", label: "بدل عطلات مستحق", kind: "liability" },
+  // حسابا المراقبة (بند ٤): العملاء والموردون. غياب الربط يرجع إلى 1100/2000
+  // في شجرة الشركة — الشركات الشغالة الآن لا يتغير قيد واحد عندها.
+  { key: "customer_control_account", label: "حساب العملاء الرقابي", kind: "asset" },
+  { key: "supplier_control_account", label: "حساب الموردين الرقابي", kind: "liability" },
 ];
 
 /** ربط الحسابات المحاسبية — إعداد مستقل بدل أن يزاحم دليل الحسابات. */
@@ -111,7 +118,7 @@ export default function AccountMappingPage() {
 
   return (
     <div>
-      <PageHeader title="ربط الحسابات المحاسبية" subtitle="حسابات العمليات: النقل، الذمم غير المفوترة، مخصص الإجازات، عجز العهدة" />
+      <PageHeader title="ربط الحسابات المحاسبية" subtitle="حسابات العمليات: النقل، الذمم غير المفوترة، العملاء والموردون، مخصص الإجازات، عجز العهدة" />
       <div style={{ marginBottom: "0.75rem" }}>
         <Link className="btn btn-outline-secondary" to="/accounting/accounts">
           ← رجوع إلى دليل الحسابات

@@ -12,12 +12,14 @@ from django.db.models import F, Q, Sum
 
 from accounting.models import ChartOfAccount, JournalLine
 from accounting.services import (
-    linked_account,
-    _check_period_open,
     account_in_tree,
+    customer_control_account,
     get_or_create_account,
+    linked_account,
     post_journal,
     reverse_journal,
+    supplier_control_account,
+    _check_period_open,
 )
 from audit.decorators import audited
 from audit.services import log_action
@@ -202,9 +204,9 @@ def filed_vat_return_for(company, day):
 def _accounts(company):
     """حسابات المقاولات — تُنشأ عند الحاجة لشركات أُنشئت قبل إضافتها."""
     return {
-        "receivable": get_or_create_account(company, "1100"),
+        "receivable": customer_control_account(company),
         "retention_receivable": get_or_create_account(company, "1310"),
-        "payable": get_or_create_account(company, "2000"),
+        "payable": supplier_control_account(company),
         "retention_payable": get_or_create_account(company, "2300"),
         "revenue": get_or_create_account(company, "4300"),
         "inventory": get_or_create_account(company, "1200"),
@@ -907,8 +909,8 @@ def create_subcontractor_payment(
         remaining = _money(certificate_net_payable(locked_certificate) - certificate_paid_total(locked_certificate))
         if certified > remaining:
             raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المتبقي من الشهادة ({remaining}).")
-        counterpart = get_or_create_account(company, "2000")
-        retention_debit = get_or_create_account(company, "2000")
+        counterpart = supplier_control_account(company)
+        retention_debit = supplier_control_account(company)
     else:
         # عقد له شهادات معتمدة: الدفع عليه بلا شهادة كان يسقَّف بقيمة العقد
         # وحدها (بلا ضريبة/خصم/محجوز) فيرفض ذمة صحيحة، أو يسمح بدفع يزيد
@@ -1188,7 +1190,7 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
     _assert_payment_retention_can_be_reversed(payment)
     # دفعة مرتبطة بشهادة سدّدت ذمة (2000)؛ دفعة بلا شهادة اعترفت
     # بتكلفة (6300) — العكس يعكس الطرف نفسه.
-    counterpart_code = "2000" if payment.certificate_id else "6300"
+    counterpart_code = supplier_control_account(payment.company).code if payment.certificate_id else "6300"
     counter = post_treasury_transaction(
         company=payment.company,
         treasury_account=payment.treasury_account,
@@ -2066,7 +2068,7 @@ def collect_billing(
         amount=amount,
         transaction_date=collection_date,
         description=f"تحصيل مستخلص {document_label(billing)}",
-        counterpart_account=get_or_create_account(company, "1100"),
+        counterpart_account=customer_control_account(company),
         created_by=user,
         branch=branch,
     )
@@ -2124,7 +2126,7 @@ def reverse_collection(collection_id, *, company, actor=None, branch_scope=None)
         amount=collection.amount,
         transaction_date=clock_today(),
         description=f"عكس تحصيل مستخلص {document_label(collection.billing)}",
-        counterpart_account=get_or_create_account(collection.company, "1100"),
+        counterpart_account=customer_control_account(collection.company),
         created_by=actor,
         branch=collection.branch,
     )

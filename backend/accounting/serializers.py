@@ -184,6 +184,20 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
     interest_expense_accounts = serializers.PrimaryKeyRelatedField(
         many=True, required=False, queryset=ChartOfAccount.objects.all()
     )
+    # حسابا المراقبة (بند ٤): العملاء والموردون. فارغان = 1100/2000، فلا
+    # يتغير شيء على الشركات القائمة.
+    customer_control_account_code = serializers.CharField(
+        source="customer_control_account.code", read_only=True, default=None
+    )
+    customer_control_account_name = serializers.CharField(
+        source="customer_control_account.name_ar", read_only=True, default=None
+    )
+    supplier_control_account_code = serializers.CharField(
+        source="supplier_control_account.code", read_only=True, default=None
+    )
+    supplier_control_account_name = serializers.CharField(
+        source="supplier_control_account.name_ar", read_only=True, default=None
+    )
 
     class Meta:
         model = AccountingSettings
@@ -238,6 +252,13 @@ class AccountingSettingsSerializer(CompanyScopedRelatedFieldsMixin, serializers.
             "leave_provision_account",
             "leave_provision_expense_account",
             "shortage_receivable_account",
+            # حسابا المراقبة الأساسيان — إعداد على مستوى الشركة مع fallback.
+            "customer_control_account",
+            "customer_control_account_code",
+            "customer_control_account_name",
+            "supplier_control_account",
+            "supplier_control_account_code",
+            "supplier_control_account_name",
             # مكافآت · علاوات · بدل عطلات: مصروف ومستحق لكل نوع (٢٨/١٢/٢٠٢٦).
             "bonus_expense_account",
             "bonus_payable_account",

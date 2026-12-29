@@ -47,6 +47,20 @@ EXCLUDED_OPENING_CODES = {"1100", "2000", "1000", "1010", "1120"}
 # ١١٦٠): رصيدها الافتتاحي يُدخل من صندوقه/عهدته، وإدخاله هنا يترك
 # الفرق معلقًا في حساب الرقابة بلا مستند يبرره كل السنوات.
 CONTROL_SUBLEDGER_CODES = {"1020", "1160"}
+
+
+def control_codes(company):
+    """كودا حسابي المراقبة كما هما مربوطان لهذه الشركة (1100/2000 افتراضيًا).
+
+    القيد الافتتاحي العام لا يمسّ ذمم العملاء/الموردين لأنها مغطاة
+    بتدفقاتها. مع صيرورة الحسابين ربطًا، صار البديل المربوط مستبعدًا كذلك —
+    وإلا تسلل رصيد الذمم إلى القيد العام من الحساب المخصص.
+    """
+    from .services import customer_control_account, supplier_control_account
+
+    return {customer_control_account(company).code, supplier_control_account(company).code}
+
+
 OPENING_EQUITY_CODE = "3100"
 CENT = Decimal("0.01")
 
@@ -169,7 +183,9 @@ def opening_entry_status(company, branch=None, entry_date=None) -> dict:
         "branch_note_ar": "لكل فرع قيد افتتاحي مستقل، وقيود مشتركة واحدة بلا فرع (المقر) تظهر في ميزان كل الفروع فقط.",
         "period_open": period_open,
         "period_name": period_name,
-        "excluded_codes": sorted(EXCLUDED_OPENING_CODES | CONTROL_SUBLEDGER_CODES | linked_codes),
+        "excluded_codes": sorted(
+            EXCLUDED_OPENING_CODES | CONTROL_SUBLEDGER_CODES | linked_codes | control_codes(company)
+        ),
         "covered": {
             "customers_opening": str(customers_total),
             "suppliers_opening": str(suppliers_total),
@@ -205,6 +221,9 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
     has_equity = False
     prepared = []
     treasury_links = treasury_linked_accounts(company)
+    # الأكواد الممنوعة في القيد العام تُحسب مرة واحدة قبل الطابور: قراءة
+    # ربط المراقبة داخل الحلقة كانت تعيد استعلاماتها لكل سطر.
+    blocked_codes = EXCLUDED_OPENING_CODES | control_codes(company)
     for index, raw in enumerate(lines, start=1):
         account = raw.get("account")
         if isinstance(account, str):
@@ -228,7 +247,7 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
                 "(صندوق نثريات / عهد) — رصيده الافتتاحي يُدخل من مستند الصندوق أو العهدة "
                 "نفسه، لا من القيد الافتتاحي العام، وإلا رُحّل الفرق في حساب الرقابة بلا مستند."
             )
-        if account.code in EXCLUDED_OPENING_CODES:
+        if account.code in blocked_codes:
             raise ValueError(
                 f"الحساب {account.code} ({account.name_ar}) مغطى بتدفق "
                 "افتتاحي آخر (عميل/مورّد/خزينة/ذمم تأمين) — لا يُدخل في القيد "

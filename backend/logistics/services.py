@@ -53,8 +53,9 @@ from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
     accounting_settings,
     branch_line_q,
-    first_open_entry_date,
+    customer_control_account,
     effective_journal_lines,
+    first_open_entry_date,
     get_or_create_account,
     journal_entry_is_effective,
     linked_account,
@@ -2226,7 +2227,7 @@ def _settle_owner_claim_atomic(
         settlement.sales_invoice = invoice
         lines = [
             {"account": liability, "debit": amount + settlement.write_off, "credit": Decimal("0")},
-            {"account": get_or_create_account(company, "1100"), "debit": Decimal("0"), "credit": amount},
+            {"account": customer_control_account(company), "debit": Decimal("0"), "credit": amount},
         ]
         if settlement.write_off > 0:
             lines.append(

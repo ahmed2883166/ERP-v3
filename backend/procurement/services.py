@@ -10,7 +10,13 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, post_journal, reverse_journal
+from accounting.services import (
+    customer_control_account,
+    get_account,
+    post_journal,
+    reverse_journal,
+    supplier_control_account,
+)
 from core.posting_dates import assert_not_future
 from audit.services import log_action
 from core.numbering import assign_number, assert_not_before_last_numbered
@@ -816,7 +822,9 @@ def post_landed_cost(doc, user=None):
         entry_lines.append({"account": get_account(doc.company, "5000"), "debit": cogs_portion, "credit": Decimal("0")})
     if std_portion > 0:
         entry_lines.append({"account": get_account(doc.company, "5100"), "debit": std_portion, "credit": Decimal("0")})
-    entry_lines.append({"account": get_account(doc.company, "2000"), "debit": Decimal("0"), "credit": doc.total_amount})
+    entry_lines.append(
+        {"account": supplier_control_account(doc.company), "debit": Decimal("0"), "credit": doc.total_amount}
+    )
     entry = post_journal(
         company=doc.company,
         entry_date=doc.document_date,
@@ -1044,7 +1052,7 @@ def post_customer_refund(ref, user=None):
         kind="PAYMENT",
         amount=amount,
         transaction_date=ref.refund_date,
-        counterpart_account=get_account(ref.company, "1100"),
+        counterpart_account=customer_control_account(ref.company),
         description=f"استرداد نقدي للعميل {ref.customer.name} — {ref.number}",
         created_by=user,
     )
@@ -1164,7 +1172,7 @@ def post_supplier_refund(ref, user=None):
         kind="RECEIPT",
         amount=amount,
         transaction_date=ref.refund_date,
-        counterpart_account=get_account(ref.company, "2000"),
+        counterpart_account=supplier_control_account(ref.company),
         description=f"استرداد نقدي من المورّد {ref.supplier.name} — {ref.number}",
         created_by=user,
     )

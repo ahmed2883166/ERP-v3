@@ -23,6 +23,7 @@ from django.db.models import Max, Sum
 
 from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import (
+    customer_control_account,
     get_or_create_account,
     period_open_for,
     post_journal,
@@ -97,7 +98,7 @@ def _next_number(company, counter_field: str, prefix: str) -> str:
 def _accounts(company):
     """حسابات القطاع الطبي — تُنشأ عند الحاجة لشركات أُنشئت قبل إضافتها."""
     return {
-        "receivable": get_or_create_account(company, "1100"),
+        "receivable": customer_control_account(company),
         "insurance_receivable": get_or_create_account(company, "1120"),
         "revenue": get_or_create_account(company, "4310"),
         "inventory": get_or_create_account(company, "1200"),
@@ -1669,7 +1670,7 @@ def collect_visit_payment(
         )
     if kind == VisitPayment.Kind.PATIENT:
         outstanding = patient_outstanding(invoice)
-        counterpart = get_or_create_account(company, "1100")
+        counterpart = customer_control_account(company)
     elif kind == VisitPayment.Kind.INSURANCE:
         claim = getattr(invoice, "insurance_claim", None)
         if claim is None or claim.status not in (
@@ -1818,7 +1819,9 @@ def reverse_visit_payment(payment_id, *, company, actor=None) -> VisitPayment:
     txn = payment.treasury_transaction
     if txn is None or txn.journal_entry.status != "POSTED":
         raise ValueError("التحصيل مرتبط بقيد غير مرحّل؛ راجع المستندات.")
-    counterpart_code = "1100" if payment.kind == VisitPayment.Kind.PATIENT else "1120"
+    counterpart_code = (
+        customer_control_account(payment.company).code if payment.kind == VisitPayment.Kind.PATIENT else "1120"
+    )
     counter = post_treasury_transaction(
         company=payment.company,
         treasury_account=payment.treasury_account,
@@ -2992,7 +2995,7 @@ def _post_patient_advance_allocation(
     if fx is None:
         fx = _patient_advance_allocation_fx(advance.company, invoice, amount)
     deferred = _patient_deferred_account(advance.company, advance.ledger_account)
-    receivable = get_or_create_account(advance.company, "1100")
+    receivable = customer_control_account(advance.company)
     if fx is not None:
         entry = post_journal(
             company=advance.company,

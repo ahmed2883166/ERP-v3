@@ -806,6 +806,28 @@ class AccountingSettings(models.Model):
         verbose_name="حساب خسائر فروق عملة محققة",
         related_name="settings_realized_fx_loss",
     )
+    # حسابا المراقبة الأساسيان (بند ٤ من الفرز): العملاء والموردون. كان
+    # 1100/2000 محفورين في الخدمات؛ صارا ربطًا لكل شركة على حدة، وغياب
+    # الربط يرجع للكود القياسي (1100/2000) فلا يتغير سلوك شركة قائمة ولا
+    # يتأثر قيد واحد. حسابات الموردين/العملاء الرقابية تبقى أصولًا/التزامات.
+    customer_control_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب العملاء الرقابي",
+        related_name="settings_customer_control",
+        help_text="ذمم العملاء المدينة. فارغ = 1100 من شجرة الشركة.",
+    )
+    supplier_control_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الموردين الرقابي",
+        related_name="settings_supplier_control",
+        help_text="ذمم الموردين الدائنة. فارغ = 2000 من شجرة الشركة.",
+    )
     default_payment_terms_days = models.PositiveIntegerField(
         "مهلة السداد الافتراضية (أيام)",
         default=30,
@@ -918,6 +940,8 @@ class AccountingSettings(models.Model):
         "leave_provision_account": ChartOfAccount.Kind.LIABILITY,
         "leave_provision_expense_account": ChartOfAccount.Kind.EXPENSE,
         "shortage_receivable_account": ChartOfAccount.Kind.ASSET,
+        "customer_control_account": ChartOfAccount.Kind.ASSET,
+        "supplier_control_account": ChartOfAccount.Kind.LIABILITY,
         "lc_margin_account": ChartOfAccount.Kind.ASSET,
         "medical_claims_provision_account": ChartOfAccount.Kind.LIABILITY,
         "export_cost_account": ChartOfAccount.Kind.EXPENSE,

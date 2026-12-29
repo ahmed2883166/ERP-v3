@@ -28,7 +28,7 @@ from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import get_account, get_or_create_account, reverse_journal
+from accounting.services import customer_control_account, get_or_create_account, reverse_journal
 from audit.services import log_action
 from core.dates_ar import fmt_date_ar
 from core.permissions import assert_treasury_in_branch
@@ -2571,7 +2571,7 @@ def charge_bounce_fee(
     if charge_to_customer:
         if cheque.kind != Cheque.Kind.RECEIVED or cheque.customer_id is None:
             raise ValueError("تحميل رسوم الارتداد على العميل لشيك وارد له عميل فقط.")
-        expense_account = get_account(cheque.company, "1100")
+        expense_account = customer_control_account(cheque.company)
     elif expense_account is None:
         # الافتراضي: حساب البنوك والعمولات المستقل (6010) — قابل للتغيير
         # بباراميتر لكل عملية.

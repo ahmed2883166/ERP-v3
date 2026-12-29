@@ -1699,8 +1699,12 @@ def _branchless_opening_disclosure(company, partner_type, as_of_date):
 
 
 def _entry_credit_on(entry, code):
-    """دائن حساب معيّن داخل قيد محمّل السطور، أو None إن لم يظهر فيه."""
-    code = _control_code(entry.company, code)
+    """دائن حساب معيّن داخل قيد محمّل السطور، أو None إن لم يظهر فيه.
+
+    الكود يصل محلولًا من الربط: تحويله هنا كان يستدعي `_control_code` لكل
+    قيد، وكائن الشركة في `entry.company` نسخة جديدة كل مرة فتسقط الذاكرة
+    المؤقتة ويظهر استعلام لكل صف — وهو نمو يتبع عدد الصفوف.
+    """
     total = Decimal("0")
     found = False
     for line in entry.lines.all():
@@ -1745,6 +1749,8 @@ def _cartrade_deposit_credit_rows(company, as_of_date, branch=None, partner=None
         if res.sale_invoice_id is not None
     }
     flips = journal_reversal_flips([e.pk for e in entries])
+    # كود حساب العملاء من الربط مرة واحدة قبل الطابور — لا لكل قيد.
+    control_code = _control_code(company, "1100")
     rows = []
     for entry in entries:
         reservation = reservations.get(entry.source_id or "")
@@ -1754,7 +1760,7 @@ def _cartrade_deposit_credit_rows(company, as_of_date, branch=None, partner=None
             continue
         if not entry_active_as_of(entry.pk, flips, as_of_date, entry_status=entry.status):
             continue
-        amount = _entry_credit_on(entry, "1100")
+        amount = _entry_credit_on(entry, control_code)
         if not amount:
             continue
         rows.append(
@@ -1799,6 +1805,7 @@ def _cartrade_tradein_credit_rows(company, as_of_date, branch=None, partner=None
     if not docs:
         return []
     flips = journal_reversal_flips([doc.settlement_entry_id for doc in docs])
+    control_code = _control_code(company, "1100")
     rows = []
     for doc in docs:
         if partner is not None and doc.customer_id != partner.pk:
@@ -1806,7 +1813,7 @@ def _cartrade_tradein_credit_rows(company, as_of_date, branch=None, partner=None
         entry = doc.settlement_entry
         if not entry_active_as_of(entry.pk, flips, as_of_date, entry_status=entry.status):
             continue
-        amount = _entry_credit_on(entry, "1100")
+        amount = _entry_credit_on(entry, control_code)
         if not amount:
             continue
         rows.append(

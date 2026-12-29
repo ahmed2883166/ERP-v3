@@ -294,6 +294,9 @@ const PatientPackagesPage = lazy(() =>
 const PatientAdvancesPage = lazy(() =>
   import("./pages/medical").then((m) => ({ default: m.PatientAdvancesPage })),
 );
+const InsuranceOpeningReceivablesPage = lazy(() =>
+  import("./pages/medical").then((m) => ({ default: m.InsuranceOpeningReceivablesPage })),
+);
 const ClaimsProvisionsPage = lazy(() =>
   import("./pages/medical").then((m) => ({ default: m.ClaimsProvisionsPage })),
 );
@@ -1605,6 +1608,10 @@ export default function App() {
                   <Route path="/medical/packages" element={<MedicalPackagesPage />} />
                   <Route path="/medical/patient-packages" element={<PatientPackagesPage />} />
                   <Route path="/medical/patient-advances" element={<PatientAdvancesPage />} />
+                  <Route
+                    path="/medical/insurance-opening-receivables"
+                    element={<InsuranceOpeningReceivablesPage />}
+                  />
                   <Route path="/medical/claims-provisions" element={<ClaimsProvisionsPage />} />
                   <Route path="/contracting/penalty-settlements" element={<PenaltySettlementsPage />} />
                   <Route path="/contracting/penalty-settlements/new" element={<PenaltySettlementsPage />} />

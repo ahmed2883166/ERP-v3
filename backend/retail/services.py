@@ -4654,6 +4654,11 @@ def pos_sale(
             )
         if account_branch_id is not None and account_branch_id != branch.pk:
             raise ValueError("حساب الخزينة لا ينتمي إلى فرع البيع.")
+        # نوع الحساب مقابل طريقة الدفع: «بنكي» على حساب نقدي (أو العكس) يمر
+        # من هنا في نقطة البيع، فيزيد رصيد الدرج بلا أن تحتسبه الوردية.
+        mismatch = payment_method_account_error(method, account, kind=kind)
+        if mismatch:
+            raise ValueError(mismatch)
         if (str(method or "").upper() == SalesPayment.Method.CASH or kind == TreasuryAccount.Kind.CASH) and (
             account_id != session.treasury_account_id
         ):

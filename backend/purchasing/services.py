@@ -1132,7 +1132,16 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         applied = min(nonrec_applied_to_stock, nonrec_base).quantize(CENT, rounding=ROUND_HALF_UP)
         if applied > 0:
             # تُرسمل على حساب مخزون كل بند بنسبة قيمته من إجمالي المخزون.
-            entry_lines.extend(_inventory_entries_lines(invoice.company, inventory_entries, applied, side="debit"))
+            # بفاتورة مرتبطة بإذن استلام لا قيمة مخزون على بنودها (الكمية
+            # استُلمت بالإذن)، فالقائمة تكون فارغة ويسقط التوزيع على 1200 —
+            # فيذهب بالضريبة إلى حساب غير حساب مخزون الصنف إن كان مخصصًا.
+            # التوزيع هنا على بنود الأصناف الصافية، فالحساب يتبع الصنف دائمًا.
+            stock_entries = inventory_entries or [
+                (line.product, net_costs[index])
+                for index, line in enumerate(lines)
+                if line.product_id and net_costs[index] > 0
+            ]
+            entry_lines.extend(_inventory_entries_lines(invoice.company, stock_entries, applied, side="debit"))
         unapplied = (nonrec_base - applied).quantize(CENT, rounding=ROUND_HALF_UP)
         if unapplied > 0:
             entry_lines.append(

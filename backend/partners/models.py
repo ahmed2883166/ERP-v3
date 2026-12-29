@@ -10,6 +10,7 @@
 
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError
 from django.db import models
 
 
@@ -159,3 +160,82 @@ class Supplier(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class PartnerContact(models.Model):
+    """جهة اتصال إضافية على العميل أو المورد (هـ١٥).
+
+    الشريك له جهة اتصال رئيسية واحدة (تُستخدم في الطباعة والمراسلة) وأي
+    عدد من جهات الاتصال الأخرى (محاسب العميل، مسؤول المشتريات، فني…).
+    العميل أو المورد واحد فقط لكل جهة اتصال — قيد قاعدة بيانات لا فحص
+    واجهة، فلا تُنشأ جهة اتصال معلّقة بين طرفين.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="partner_contacts",
+    )
+    customer = models.ForeignKey(
+        Customer,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        verbose_name="العميل",
+        related_name="contacts",
+    )
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        verbose_name="المورد",
+        related_name="contacts",
+    )
+    name = models.CharField("الاسم", max_length=255)
+    job_title = models.CharField("المسمى الوظيفي", max_length=120, blank=True)
+    phone = models.CharField("الهاتف", max_length=32, blank=True)
+    mobile = models.CharField("المحمول", max_length=32, blank=True)
+    email = models.EmailField("البريد الإلكتروني", blank=True)
+    is_primary = models.BooleanField("جهة الاتصال الرئيسية", default=False)
+    is_active = models.BooleanField("نشطة", default=True)
+    notes = models.TextField("ملاحظات", blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "جهة اتصال شريك"
+        verbose_name_plural = "جهات اتصال الشركاء"
+        ordering = ["-is_primary", "name", "id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(customer__isnull=False, supplier__isnull=True)
+                    | models.Q(customer__isnull=True, supplier__isnull=False)
+                ),
+                name="ck_partner_contact_one_owner",
+            ),
+            models.UniqueConstraint(
+                fields=("customer",),
+                condition=models.Q(is_primary=True),
+                name="uq_partner_contact_primary_customer",
+            ),
+            models.UniqueConstraint(
+                fields=("supplier",),
+                condition=models.Q(is_primary=True),
+                name="uq_partner_contact_primary_supplier",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+        owner_company = None
+        if self.customer_id:
+            owner_company = self.customer.company_id
+        elif self.supplier_id:
+            owner_company = self.supplier.company_id
+        if owner_company is not None and self.company_id and owner_company != self.company_id:
+            raise ValidationError({"company": "جهة الاتصال يجب أن تكون في شركة الطرف نفسه."})
+
+    def __str__(self):
+        return f"{self.name} — {self.phone or self.mobile or self.email}"

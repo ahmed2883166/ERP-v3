@@ -2002,6 +2002,8 @@ def reverse_cheque_clearance(
             "action_date",
             "cancel_reason",
             "invoice_link_mismatch",
+            "clearance_receipt_id",
+            "clearance_payment_id",
         ]
     )
     reversal = None
@@ -2047,8 +2049,44 @@ def reverse_cheque_clearance(
     cheque.collected_amount = remaining_after if remaining_after > 0 else Decimal("0")
     if remaining_after > 0 and previous_clearance is not None:
         cheque.journal_entry = previous_clearance.journal_entry
+        # الحقل الرئيسي (آخر إيصال/دفعة) كان يبقى على التحصيل المعكوس، فعكس
+        # الجزء الذي قبله كان يمرّ على الإيصال نفسه مرة ثانية بدل الإيصال
+        # السابق الصحيح (سلسلة تحصيلات جزئية تتعطل من ثاني عكس). يُربط الآن
+        # بمستند القيد السارٍ: إيصال العميل أو دفعة المورّد.
+        if cheque.kind == Cheque.Kind.RECEIVED:
+            from retail.models import CustomerReceipt
+
+            cheque.clearance_receipt_id = (
+                CustomerReceipt.objects.filter(
+                    company=cheque.company,
+                    treasury_transaction__journal_entry=previous_clearance.journal_entry,
+                )
+                .values_list("pk", flat=True)
+                .first()
+            )
+        else:
+            from purchasing.models import SupplierPayment
+
+            cheque.clearance_payment_id = (
+                SupplierPayment.objects.filter(
+                    company=cheque.company,
+                    treasury_transaction__journal_entry=previous_clearance.journal_entry,
+                )
+                .values_list("pk", flat=True)
+                .first()
+            )
     cheque.reversal_entry = reversal
-    cheque.save(update_fields=["reversal_entry", "collected_amount", "journal_entry"])
+    # الحقلان في update_fields: بدونهما يُكتب المعرّف السابق في الذاكرة فقط
+    # ويبقى في القاعدة على المستند المعكوس، فيتعطل العكس التالي.
+    cheque.save(
+        update_fields=[
+            "reversal_entry",
+            "collected_amount",
+            "journal_entry",
+            "clearance_receipt_id",
+            "clearance_payment_id",
+        ]
+    )
     log_action(
         user=user,
         company=cheque.company,

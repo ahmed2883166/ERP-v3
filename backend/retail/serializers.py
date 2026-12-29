@@ -14,7 +14,7 @@ from core.serializers import (
 )
 
 from core.permissions import default_branch_for_create
-from core.validation import line_tax_rate_error
+from core.validation import MAX_LINE_TAX_RATE, line_tax_rate_error
 from partners.models import Customer
 from permissions.services import user_has_permission_in_request
 from price_lists.services import document_discount, effective_price_list
@@ -38,6 +38,8 @@ from .models import (
     PosSession,
     Product,
     ProductBatch,
+    ProductExchange,
+    ProductExchangeLine,
     ProductSerial,
     ProductUnit,
     UnitOfMeasure,
@@ -2602,6 +2604,237 @@ class SalesReturnSerializer(
                 ]
             )
         return sales_return
+
+
+# ---------------------------------------------------------------------------
+# استبدال منتج (بند هـ٣)
+# ---------------------------------------------------------------------------
+
+
+class ProductExchangeLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    # بند الفاتورة الأصلية: يُقيَّد بشركة المستند عبر فاتورته.
+    company_lookups = {"invoice_line": "invoice"}
+
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    unit_name = serializers.CharField(source="unit.name", read_only=True)
+
+    class Meta:
+        model = ProductExchangeLine
+        fields = [
+            "id",
+            "side",
+            "product",
+            "product_name",
+            "invoice_line",
+            "quantity",
+            "unit",
+            "unit_name",
+            "unit_factor",
+            "unit_price",
+            "tax_rate",
+            "line_total",
+        ]
+        read_only_fields = ["line_total", "unit_factor"]
+
+    def validate(self, attrs):
+        quantity = attrs.get("quantity", getattr(self.instance, "quantity", None))
+        if quantity is not None and Decimal(str(quantity)) <= 0:
+            raise serializers.ValidationError({"quantity": "كمية بند الاستبدال يجب أن تكون أكبر من صفر."})
+        unit_price = attrs.get("unit_price", getattr(self.instance, "unit_price", None))
+        if unit_price is not None and Decimal(str(unit_price)) < 0:
+            raise serializers.ValidationError({"unit_price": "سعر الوحدة لا يكون سالبًا."})
+        tax_rate = attrs.get("tax_rate", getattr(self.instance, "tax_rate", None))
+        if tax_rate is not None and (
+            Decimal(str(tax_rate)) < 0 or Decimal(str(tax_rate)) > Decimal(str(MAX_LINE_TAX_RATE))
+        ):
+            raise serializers.ValidationError({"tax_rate": "نسبة الضريبة خارج النطاق المسموح."})
+        return attrs
+
+
+class ProductExchangeSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """مستند استبدال: مرتجع + بديل، والفرق وحده يُحصَّل أو يُرد."""
+
+    number = serializers.SerializerMethodField()
+    lines = ProductExchangeLineSerializer(many=True)
+    customer_name = serializers.CharField(source="customer.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    sales_invoice_number = serializers.CharField(source="sales_invoice.number", read_only=True)
+    sales_return_number = serializers.CharField(source="sales_return.number", read_only=True, default=None)
+    replacement_invoice_number = serializers.CharField(
+        source="replacement_invoice.number", read_only=True, default=None
+    )
+    receipt_number = serializers.CharField(source="receipt.number", read_only=True, default=None)
+
+    class Meta:
+        model = ProductExchange
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "customer",
+            "customer_name",
+            "sales_invoice",
+            "sales_invoice_number",
+            "treasury_account",
+            "number",
+            "exchange_date",
+            "status",
+            "returned_subtotal",
+            "returned_tax_total",
+            "returned_total",
+            "replacement_subtotal",
+            "replacement_tax_total",
+            "replacement_total",
+            "difference",
+            "sales_return",
+            "sales_return_number",
+            "replacement_invoice",
+            "replacement_invoice_number",
+            "receipt",
+            "receipt_number",
+            "notes",
+            "lines",
+            "created_at",
+        ]
+        read_only_fields = [
+            "company",
+            "status",
+            "returned_subtotal",
+            "returned_tax_total",
+            "returned_total",
+            "replacement_subtotal",
+            "replacement_tax_total",
+            "replacement_total",
+            "difference",
+            "sales_return",
+            "replacement_invoice",
+            "receipt",
+            "created_at",
+        ]
+        extra_kwargs = {
+            "branch": {"required": False},
+            "exchange_date": {"required": False},
+            # العميل يأتي من الفاتورة الأصلية إن لم يُرسل.
+            "customer": {"required": False},
+        }
+
+    def validate(self, attrs):
+        attrs = default_branch_for_create(self, attrs)
+        branch = attrs.get("branch", getattr(self.instance, "branch", None))
+        invoice = attrs.get("sales_invoice", getattr(self.instance, "sales_invoice", None))
+        if invoice is None:
+            raise serializers.ValidationError({"sales_invoice": "الاستبدال يحتاج الفاتورة الأصلية."})
+        if invoice.status != SalesInvoice.Status.POSTED:
+            raise serializers.ValidationError(
+                {"sales_invoice": "الفاتورة الأصلية غير مرحّلة — لا يُستبدل على فاتورة لم تدخل الدفاتر."}
+            )
+        if branch is not None and invoice.branch_id != branch.pk:
+            raise serializers.ValidationError(
+                {"branch": "فرع الاستبدال لا يطابق فرع الفاتورة الأصلية — يُستبدل على فرع البيع نفسه."}
+            )
+        customer = attrs.get("customer", getattr(self.instance, "customer", None))
+        if customer is not None and invoice.customer_id != customer.pk:
+            raise serializers.ValidationError(
+                {"customer": "عميل الاستبدال لا يطابق عميل الفاتورة الأصلية — يُستبدل على عميل البيع نفسه."}
+            )
+        # فرع المستند من الفاتورة حين لا يُرسل صريحًا.
+        if branch is None and invoice.branch_id is not None:
+            attrs["branch"] = invoice.branch
+        lines = attrs.get("lines", [])
+        if lines:
+            sides = {line.get("side") for line in lines}
+            if ProductExchangeLine.Side.RETURNED not in sides:
+                raise serializers.ValidationError({"lines": "أضف الصنف المُرتجع — الاستبدال يبدأ بردّ صنف."})
+            if ProductExchangeLine.Side.REPLACEMENT not in sides:
+                raise serializers.ValidationError({"lines": "أضف الصنف البديل — العميل يستلم صنفًا آخر."})
+            invoiced = {}
+            for invoice_line in invoice.lines.all():
+                invoiced[invoice_line.product_id] = invoiced.get(invoice_line.product_id, Decimal("0")) + Decimal(
+                    str(invoice_line.quantity)
+                )
+            for line in lines:
+                if line.get("side") != ProductExchangeLine.Side.RETURNED:
+                    continue
+                product = line.get("product")
+                invoice_line = line.get("invoice_line")
+                if invoice_line is not None:
+                    if invoice_line.invoice_id != invoice.pk:
+                        raise serializers.ValidationError(
+                            {"lines": "بند الفاتورة الأصلية لا ينتمي لفاتورة هذا الاستبدال."}
+                        )
+                    if product is not None and invoice_line.product_id != product.pk:
+                        raise serializers.ValidationError(
+                            {"lines": "بند الفاتورة الأصلية لا يخص منتج البند — لا يُستبدل منتج بآخر مكانه."}
+                        )
+                    continue
+                if product is not None and product.pk not in invoiced:
+                    raise serializers.ValidationError(
+                        {"lines": f"المنتج {product.name} ليس في الفاتورة الأصلية — لا يمكن ردّه عليها."}
+                    )
+        return attrs
+
+    def create(self, validated_data):
+        from .services import compute_exchange_totals
+
+        lines_data = validated_data.pop("lines", [])
+        if not lines_data:
+            raise serializers.ValidationError("الاستبدال يحتاج بندًا واحدًا على الأقل.")
+        validated_data.setdefault("exchange_date", clock_today())
+        validated_data.setdefault("customer", validated_data["sales_invoice"].customer)
+        with transaction.atomic():
+            exchange = ProductExchange.objects.create(**validated_data)
+            for line_data in lines_data:
+                product = line_data["product"]
+                invoice_line = line_data.get("invoice_line")
+                side = line_data["side"]
+                # طرف المرتجع يرث سعر بند الفاتورة وضريبته — المرتجع يعكس
+                # البيع، فلا يُردّ بسعر آخر بلا قصد صريح من الشاشة.
+                unit_price = line_data.get("unit_price")
+                if unit_price is None:
+                    unit_price = invoice_line.unit_price if invoice_line else product.sale_price
+                tax_rate = line_data.get("tax_rate")
+                if tax_rate is None or (Decimal(str(tax_rate)) == 0 and invoice_line is not None):
+                    tax_rate = invoice_line.tax_rate if invoice_line else product.tax_rate
+                if side == ProductExchangeLine.Side.RETURNED and invoice_line is not None:
+                    if not product.is_service and Decimal(str(unit_price)) > invoice_line.unit_price:
+                        raise serializers.ValidationError(
+                            {"lines": "سعر الوحدة في المرتجع يتجاوز سعر بند الفاتورة الأصلية — لا يُردّ أكثر مما بيع."}
+                        )
+                ProductExchangeLine.objects.create(
+                    exchange=exchange,
+                    side=side,
+                    product=product,
+                    invoice_line=invoice_line,
+                    unit=line_data.get("unit"),
+                    quantity=line_data["quantity"],
+                    unit_price=unit_price,
+                    tax_rate=tax_rate,
+                )
+            compute_exchange_totals(exchange)
+            exchange.save(
+                update_fields=[
+                    "returned_subtotal",
+                    "returned_tax_total",
+                    "returned_total",
+                    "replacement_subtotal",
+                    "replacement_tax_total",
+                    "replacement_total",
+                    "difference",
+                ]
+            )
+        return exchange
+
+    def update(self, instance, validated_data):
+        # المسودة تُعدَّل في رأسها فقط؛ تعديل البنود يعيد حساب الإجماليات
+        # والفرق، فيُرفض بوضوح ويُعاد إنشاء المستند.
+        if "lines" in validated_data:
+            raise serializers.ValidationError(
+                {"lines": "تعديل بنود الاستبدال غير مدعوم — احذف المسودة وأنشئ استبدالًا جديدًا."}
+            )
+        if instance.status != ProductExchange.Status.DRAFT:
+            raise serializers.ValidationError({"detail": "لا يُعدَّل استبدال مرحّل — اعكسه بدلًا من تعديله."})
+        return super().update(instance, validated_data)
 
 
 # ---------------------------------------------------------------------------

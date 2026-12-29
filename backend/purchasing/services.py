@@ -57,6 +57,8 @@ from .models import (
     PurchaseReturnLine,
     SupplierAdvance,
     SupplierAdvanceConsumption,
+    SupplierExchange,
+    SupplierExchangeLine,
     SupplierPayment,
     SupplierQuote,
     SupplierRFQ,
@@ -5578,3 +5580,203 @@ def reverse_supplier_advance(advance, user=None, confirm_negative_treasury=None)
         details={"amount": str(advance.amount)},
     )
     return advance
+
+
+# ---------------------------------------------------------------------------
+# تبديل مورّد — مرتجع شراء + فاتورة بديل، والفرق وحده على حساب المورّد
+# ---------------------------------------------------------------------------
+
+
+def _exchange_side_lines(exchange: SupplierExchange, side: str):
+    return [line for line in exchange.lines.select_related("product", "invoice_line__invoice") if line.side == side]
+
+
+def compute_supplier_exchange_totals(exchange: SupplierExchange) -> SupplierExchange:
+    """إجماليات الطرفين والفرق من البنود — معاينة قبل الترحيل."""
+    returned = _exchange_side_lines(exchange, SupplierExchangeLine.Side.RETURNED)
+    replacement = _exchange_side_lines(exchange, SupplierExchangeLine.Side.REPLACEMENT)
+    returned_totals = compute_totals(returned)
+    replacement_totals = compute_totals(replacement)
+    exchange.returned_subtotal = returned_totals["subtotal"]
+    exchange.returned_tax_total = returned_totals["tax_total"]
+    exchange.returned_total = returned_totals["total"]
+    exchange.replacement_subtotal = replacement_totals["subtotal"]
+    exchange.replacement_tax_total = replacement_totals["tax_total"]
+    exchange.replacement_total = replacement_totals["total"]
+    exchange.difference = (replacement_totals["total"] - returned_totals["total"]).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
+    return exchange
+
+
+@transaction.atomic
+def post_supplier_exchange(exchange: SupplierExchange, *, created_by=None) -> SupplierExchange:
+    """ترحيل تبديل مورّد: مرتجع شراء على الفاتورة الأصلية + فاتورة البديل.
+
+    البضاعة الراجعة تخرج بطبقة تكلفتها، والبديلة تدخل بطبقتها، والفرق
+    بين إجمالي المستندين وحده يبقى على حساب المورّد.
+    """
+    exchange = _adopt_locked(exchange, SupplierExchange.objects.select_for_update().get(pk=exchange.pk))
+    exchange._state.fields_cache.clear()
+    if exchange.status != SupplierExchange.Status.DRAFT:
+        raise ValueError("لا يمكن ترحيل تبديل ليس مسودة.")
+    lines = list(exchange.lines.select_related("product", "invoice_line__invoice"))
+    returned = [line for line in lines if line.side == SupplierExchangeLine.Side.RETURNED]
+    replacement = [line for line in lines if line.side == SupplierExchangeLine.Side.REPLACEMENT]
+    if not returned:
+        raise ValueError("مستند التبديل بلا صنف مُرتجع — التبديل يبدأ بردّ صنف للمورّد.")
+    if not replacement:
+        raise ValueError("مستند التبديل بلا صنف بديل — أضف الصنف الذي يدخل المخزن بدلًا منه.")
+    invoice = exchange.purchase_invoice
+    if invoice is None or invoice.company_id != exchange.company_id:
+        raise ValueError("فاتورة الشراء الأصلية غير موجودة في هذه الشركة.")
+    if invoice.status != PurchaseInvoice.Status.POSTED:
+        raise ValueError("فاتورة الشراء الأصلية غير مرحّلة — لا يُبدّل على فاتورة لم تدخل المخزون.")
+    if invoice.branch_id != exchange.branch_id:
+        raise ValueError("فرع التبديل لا يطابق فرع فاتورة الشراء الأصلية.")
+    if invoice.supplier_id != exchange.supplier_id:
+        raise ValueError("مورّد التبديل لا يطابق مورّد فاتورة الشراء الأصلية.")
+    company = exchange.company
+    for line in lines:
+        if line.quantity is None or Decimal(str(line.quantity)) <= 0:
+            raise ValueError(f"كمية بند «{line.product.name}» يجب أن تكون أكبر من صفر.")
+        if line.product.tracking_mode == "SERIAL":
+            raise ValueError(f"«{line.product.name}» متتبع بالسيريال — تبديله لسه مش مدعوم؛ سجّله مرتجعًا وفاتورة.")
+    invoice_lines_by_product = {}
+    for invoice_line in invoice.lines.all():
+        invoice_lines_by_product.setdefault(invoice_line.product_id, []).append(invoice_line)
+    for line in returned:
+        if line.invoice_line_id:
+            if line.invoice_line.invoice_id != invoice.pk:
+                raise ValueError("بند فاتورة الشراء الأصلية لا ينتمي لفاتورة هذا التبديل.")
+            if line.invoice_line.product_id != line.product_id:
+                raise ValueError("بند فاتورة الشراء الأصلية لا يخص منتج البند.")
+            continue
+        candidates = invoice_lines_by_product.get(line.product_id, [])
+        if not candidates:
+            raise ValueError(f"المنتج «{line.product.name}» ليس في فاتورة الشراء الأصلية — لا يمكن ردّه عليها.")
+        if len(candidates) > 1:
+            raise ValueError(f"المنتج «{line.product.name}» على أكثر من بند — حدّد بند الفاتورة المرتجع.")
+        line.invoice_line = candidates[0]
+        line.save(update_fields=["invoice_line"])
+    assert_not_before_last_numbered(
+        company,
+        SupplierExchange,
+        "exchange_date",
+        exchange.exchange_date,
+        label="تبديل الموردين",
+        exclude_pk=exchange.pk,
+    )
+    assign_number(exchange, "supplier_exchange_counter", "SX")
+    compute_supplier_exchange_totals(exchange)
+
+    purchase_return = PurchaseReturn.objects.create(
+        company=company,
+        branch=exchange.branch,
+        supplier=exchange.supplier,
+        purchase_invoice=invoice,
+        return_date=exchange.exchange_date,
+        notes=f"تبديل مورّد {exchange.number}",
+        created_by=created_by,
+    )
+    for line in returned:
+        PurchaseReturnLine.objects.create(
+            purchase_return=purchase_return,
+            product=line.product,
+            invoice_line=line.invoice_line,
+            unit=line.unit,
+            quantity=line.quantity,
+            unit_cost=line.unit_price,
+            tax_rate=line.tax_rate,
+        )
+    post_purchase_return(purchase_return, user=created_by)
+
+    replacement_invoice = PurchaseInvoice.objects.create(
+        company=company,
+        branch=exchange.branch,
+        supplier=exchange.supplier,
+        invoice_date=exchange.exchange_date,
+        payment_method=PurchaseInvoice.PaymentMethod.CREDIT,
+        notes=f"بديل تبديل مورّد {exchange.number}",
+        created_by=created_by,
+    )
+    for line in replacement:
+        PurchaseInvoiceLine.objects.create(
+            invoice=replacement_invoice,
+            product=line.product,
+            unit=line.unit,
+            quantity=line.quantity,
+            unit_cost=line.unit_price,
+            tax_rate=line.tax_rate,
+        )
+    post_purchase_invoice(replacement_invoice, user=created_by)
+
+    exchange.purchase_return = purchase_return
+    exchange.replacement_invoice = replacement_invoice
+    exchange.returned_subtotal = purchase_return.subtotal
+    exchange.returned_tax_total = purchase_return.tax_total
+    exchange.returned_total = purchase_return.total
+    exchange.replacement_subtotal = (replacement_invoice.subtotal - replacement_invoice.discount_amount).quantize(
+        CENT, rounding=ROUND_HALF_UP
+    )
+    exchange.replacement_tax_total = replacement_invoice.tax_total
+    exchange.replacement_total = replacement_invoice.total
+    exchange.difference = (replacement_invoice.total - purchase_return.total).quantize(CENT, rounding=ROUND_HALF_UP)
+    exchange.status = SupplierExchange.Status.POSTED
+    exchange.save(
+        update_fields=[
+            "number",
+            "status",
+            "purchase_return",
+            "replacement_invoice",
+            "returned_subtotal",
+            "returned_tax_total",
+            "returned_total",
+            "replacement_subtotal",
+            "replacement_tax_total",
+            "replacement_total",
+            "difference",
+        ]
+    )
+    log_action(
+        user=created_by,
+        company=company,
+        action="post",
+        resource_type="supplier_exchange",
+        object_id=exchange.pk,
+        label=display_number(exchange),
+        details={
+            "returned_total": str(exchange.returned_total),
+            "replacement_total": str(exchange.replacement_total),
+            "difference": str(exchange.difference),
+            "purchase_return": purchase_return.number,
+            "replacement_invoice": replacement_invoice.number,
+        },
+    )
+    return exchange
+
+
+@transaction.atomic
+def reverse_supplier_exchange(exchange: SupplierExchange, *, created_by=None, reason="", entry_date=None):
+    """عكس تبديل مورّد: عكس فاتورة البديل ثم المرتجع."""
+    exchange = _adopt_locked(exchange, SupplierExchange.objects.select_for_update().get(pk=exchange.pk))
+    exchange._state.fields_cache.clear()
+    if exchange.status != SupplierExchange.Status.POSTED:
+        raise ValueError("لا يمكن عكس تبديل غير مرحّل.")
+    note = reason or f"عكس تبديل مورّد {exchange.display_number}"
+    if exchange.replacement_invoice_id and exchange.replacement_invoice.status == PurchaseInvoice.Status.POSTED:
+        reverse_purchase_invoice(exchange.replacement_invoice, user=created_by, entry_date=entry_date)
+    if exchange.purchase_return_id and exchange.purchase_return.status == PurchaseReturn.Status.POSTED:
+        reverse_purchase_return(exchange.purchase_return, user=created_by)
+    exchange.status = SupplierExchange.Status.REVERSED
+    exchange.save(update_fields=["status"])
+    log_action(
+        user=created_by,
+        company=exchange.company,
+        action="reverse",
+        resource_type="supplier_exchange",
+        object_id=exchange.pk,
+        label=display_number(exchange),
+        details={"reason": note, "difference": str(exchange.difference)},
+    )
+    return exchange

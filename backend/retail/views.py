@@ -57,6 +57,8 @@ from .models import (
     PosSession,
     Product,
     ProductBatch,
+    ProductExchange,
+    ProductExchangeLine,
     ProductSerial,
     ProductUnit,
     SalesInvoice,
@@ -94,6 +96,7 @@ from .serializers import (
     PosSessionSerializer,
     ProductBatchSerializer,
     ProductSerializer,
+    ProductExchangeSerializer,
     ProductSerialSerializer,
     SalesInvoiceAdjustmentItemSerializer,
     SalesInvoiceAdjustmentSerializer,
@@ -140,6 +143,7 @@ from .services import (
     convert_quotation_to_order,
     count_session_variances,
     post_delivery_note,
+    post_product_exchange,
     post_sales_invoice,
     post_sales_return,
     post_nrv_assessment,
@@ -153,6 +157,7 @@ from .services import (
     pos_sale,
     preview_pos_sale,
     reject_sales_invoice,
+    reverse_product_exchange,
     reverse_sales_invoice,
     reverse_sales_return,
     save_counted_quantities,
@@ -1787,6 +1792,124 @@ class SalesReturnViewSet(
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(sales_return).data)
+
+
+class ProductExchangeViewSet(
+    DocumentHistoryMixin, AuditedDocumentMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet
+):
+    """استبدال منتج: مرتجع + بديل، والفرق وحده يُحصَّل أو يُرد (بند هـ٣)."""
+
+    history_resource_type = "product_exchange"
+    audit_resource = "product_exchange"
+    # بند الاستبدال بلا خصم سطري: الحقول تُسمّى صراحةً بدل قائمة المستندات
+    # الأخرى، وإلا قرأ المدقق حقلًا غير موجود على البند.
+    audit_line_fields = ("side", "quantity", "unit_price", "tax_rate", "line_total")
+    audit_fields = (
+        "customer",
+        "branch",
+        "sales_invoice",
+        "treasury_account",
+        "exchange_date",
+        "status",
+        "difference",
+        "notes",
+    )
+    queryset = (
+        ProductExchange.objects.select_related(
+            "customer",
+            "branch",
+            "sales_invoice",
+            "sales_return",
+            "replacement_invoice",
+            "receipt",
+        )
+        .prefetch_related("lines__product")
+        .all()
+    )
+    serializer_class = ProductExchangeSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "customer__name", "sales_invoice__number"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "history": RETAIL_READ,
+        "report": RETAIL_READ,
+        "create": ("retail", "create"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "delete"),
+        "post": ("retail", "post"),
+        "reverse": ("retail", "reverse"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_status(qs, self.request)
+        qs = filter_by_date_range(qs, self.request, "exchange_date")
+        return self.apply_branch_filter(qs)
+
+    def perform_destroy(self, instance):
+        """المسودة وحدها تُحذف: المرحّل أثر في الدفاتر، تصحيحه بالعكس."""
+        if instance.status != ProductExchange.Status.DRAFT:
+            raise DRFValidationError({"detail": "لا يمكن حذف استبدال مرحّل — اعكسه بدلًا من حذفه."})
+        super().perform_destroy(instance)
+
+    @action(detail=True, methods=["post"])
+    def post(self, request, pk=None):
+        exchange = self.get_object()
+        try:
+            post_product_exchange(exchange, created_by=request.user, branch=self.get_active_branch())
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(exchange).data)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, pk=None):
+        exchange = self.get_object()
+        try:
+            reverse_product_exchange(
+                exchange,
+                created_by=request.user,
+                branch=self.get_active_branch(),
+                reason=request.data.get("reason") or "",
+                entry_date=request.data.get("entry_date") or None,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(exchange).data)
+
+    @action(detail=False, methods=["get"])
+    def report(self, request):
+        """تقرير الاستبدالات: تاريخ · عميل · الصنفان · الفرق.
+
+        صف لكل استبدال مع نصّي الطرفين وقيمتيهما والفرق، فيُقرأ التقرير
+        من نداء واحد بلا فتح كل مستند.
+        """
+        rows = []
+        for exchange in self.get_queryset().prefetch_related("lines__product"):
+            returned = [line for line in exchange.lines.all() if line.side == ProductExchangeLine.Side.RETURNED]
+            replacement = [line for line in exchange.lines.all() if line.side == ProductExchangeLine.Side.REPLACEMENT]
+
+            def _items(lines):
+                return "، ".join(f"{line.product.name} × {line.quantity}" for line in lines)
+
+            rows.append(
+                {
+                    "id": exchange.pk,
+                    "number": display_number(exchange),
+                    "exchange_date": exchange.exchange_date,
+                    "customer": exchange.customer_id,
+                    "customer_name": exchange.customer.name if exchange.customer_id else "",
+                    "status": exchange.status,
+                    "returned_items": _items(returned),
+                    "replacement_items": _items(replacement),
+                    "returned_total": exchange.returned_total,
+                    "replacement_total": exchange.replacement_total,
+                    "difference": exchange.difference,
+                    "sales_invoice_number": exchange.sales_invoice.number if exchange.sales_invoice_id else "",
+                }
+            )
+        return Response(rows)
 
 
 class CustomerReceiptViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

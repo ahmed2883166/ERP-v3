@@ -13,6 +13,7 @@ from .views import (
     PosSessionViewSet,
     ProductBatchViewSet,
     ProductSerialViewSet,
+    ProductExchangeViewSet,
     ProductViewSet,
     SalesInvoiceAdjustmentItemViewSet,
     SalesInvoiceAdjustmentViewSet,
@@ -46,6 +47,7 @@ router.register("invoice-adjustments", SalesInvoiceAdjustmentViewSet, basename="
 router.register("quotations", SalesQuotationViewSet)
 router.register("orders", SalesOrderViewSet)
 router.register("returns", SalesReturnViewSet)
+router.register("exchanges", ProductExchangeViewSet)
 router.register("customer-receipts", CustomerReceiptViewSet)
 router.register("customer-advances", CustomerAdvanceViewSet)
 router.register("transfers", StockTransferViewSet)

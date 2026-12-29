@@ -13,6 +13,7 @@ from .views import (
     CashFlowView,
     CustodyPettyCashAgingView,
     DashboardSummaryView,
+    DoctorRevenueView,
     DeadStockView,
     EquityStatementView,
     FxReclassReviewView,
@@ -27,6 +28,14 @@ from .views import (
     PatientStatementView,
     PayrollTaxView,
     EmployeeEarningsView,
+    BonusReportView,
+    SalaryIncreaseReportView,
+    ApplyInsuranceWageView,
+    InsuranceWageReportView,
+    PayrollCycleReportView,
+    BonusSignatureSheetView,
+    HolidayAllowanceSignatureSheetView,
+    SalaryIncreaseSignatureSheetView,
     PeriodDepreciationView,
     PurchaseByProductView,
     PurchaseBySupplierView,
@@ -119,6 +128,13 @@ urlpatterns = [
         InventoryBookValueReconciliationView.as_view(),
         name="inventory-book-value-reconciliation",
     ),
+    # اسم المسار اللي الواجهة بتنادي بيه فعلًا (ExtraReports.tsx وReportToolbar).
+    # المسار الأصلي فاضل شغال عشان أي إشارة مرجعية أو تكامل قديم.
+    path(
+        "inventory-book-value-reconciliation/",
+        InventoryBookValueReconciliationView.as_view(),
+        name="inventory-book-value-reconciliation-alias",
+    ),
     path("subcontractor-payables/", SubcontractorPayablesView.as_view(), name="subcontractor-payables"),
     path("owner-profitability/", OwnerProfitabilityView.as_view(), name="owner-profitability"),
     path(
@@ -136,7 +152,25 @@ urlpatterns = [
     ),
     # التقارير الضريبية حسب البلد — من النواة (تقرأ النتائج المخزنة فقط).
     path("payroll-tax/", PayrollTaxView.as_view(), name="payroll-tax"),
+    path("doctor-revenue/", DoctorRevenueView.as_view(), name="doctor-revenue"),
     path("employee-earnings/", EmployeeEarningsView.as_view(), name="employee-earnings"),
+    # تقارير المرتبات الجديدة (٢٨/١٢): المكافآت · العلاوات · الدورة المجمّعة.
+    path("bonus-report/", BonusReportView.as_view(), name="bonus-report"),
+    path("salary-increase-report/", SalaryIncreaseReportView.as_view(), name="salary-increase-report"),
+    path("payroll-cycle-report/", PayrollCycleReportView.as_view(), name="payroll-cycle-report"),
+    path("insurance-wage-report/", InsuranceWageReportView.as_view(), name="insurance-wage-report"),
+    path("insurance-wage-report/apply/", ApplyInsuranceWageView.as_view(), name="insurance-wage-report-apply"),
+    path("bonus-signature-sheet/", BonusSignatureSheetView.as_view(), name="bonus-signature-sheet"),
+    path(
+        "salary-increase-signature-sheet/",
+        SalaryIncreaseSignatureSheetView.as_view(),
+        name="salary-increase-signature-sheet",
+    ),
+    path(
+        "holiday-allowance-signature-sheet/",
+        HolidayAllowanceSignatureSheetView.as_view(),
+        name="holiday-allowance-signature-sheet",
+    ),
     path("social-insurance/", SocialInsuranceView.as_view(), name="social-insurance"),
     path("sales-tax/", SalesTaxView.as_view(), name="sales-tax"),
     # دفتر الأستاذ العام + المساعد + المصروف التحليلي — من النواة.

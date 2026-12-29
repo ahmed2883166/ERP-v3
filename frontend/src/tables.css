@@ -208,6 +208,24 @@
   max-height: none;
 }
 
+/* جدول الاختيار داخل الفورم (قرار زيادة · دورة مكافآت): هو قلب الشاشة،
+   فيمرر نفسه بحد أقصى ارتفاع ويبقى الرأس والإجمالي ثابتين — الاختيار
+   من أول صف لآخره من غير ما الشاشة كلها تنزل. اختياري: باقي الجداول
+   تفضل بسكرول الصفحة الواحد (`.main`). */
+.table-wrap--scroll {
+  max-height: calc(100vh - 24rem);
+  min-height: 16rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+@media print {
+  .table-wrap--scroll {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
 /* ---------- الجدول نفسه ---------- */
 table.table,
 .table {
@@ -308,6 +326,19 @@ table.table,
   font-weight: 700;
   border-top: 1px solid var(--border-strong, var(--border));
   border-bottom: 0;
+  /* صف الإجماليات يفضل ظاهرًا أثناء التمرير (٢٨/١٢): في جدول طويل كان
+     الرقم يطلع بره الشاشة عند النزول، والرأس لاصق من فوق والإجمالي من
+     تحت — سكرول واحد (`.main`) وطرفان ثابتان، بلا صندوق تمرير ثانٍ. */
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+}
+
+@media print {
+  /* على الورق لا تثبيت: صف الإجماليات يُطبع في مكانه آخر الجدول. */
+  .table tfoot td {
+    position: static;
+  }
 }
 
 /* ---------- جدول بلا صفوف (يستخدمه DataTable) ---------- */

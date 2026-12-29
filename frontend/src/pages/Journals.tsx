@@ -137,6 +137,10 @@ export default function JournalsPage() {
   const [search, setSearch] = useState(() => searchParam());
   const debouncedSearch = useDebouncedValue(search);
   const [status, setStatus] = useState("");
+  // «إخفاء المعكوس» افتراضيًا (طلب أحمد ٢٨/١٢): القوايم تبقى نضيفة،
+  // والمستخدم يظهر المعكوس لما يحتاجه بدل ما يلاقيه مخلوطًا بالشغّال.
+  const [hideReversed, setHideReversed] = useState(true);
+  const isReversedRow = (value?: string | null) => String(value ?? "").toUpperCase() === "REVERSED";
   // فلتر المصدر المتعدد: كل نوع مصدر بتسميته وعدده من الخادم، واختيار
   // أكثر من نوع في الطلب نفسه (‏?source_type=a,b).
   // فلتر جاهز من رابط: ?source_type=payroll&source_id=12 — يفتح قيود دورة
@@ -207,7 +211,9 @@ export default function JournalsPage() {
   );
 
   // الصفوف المعروضة بعد البحث المحلي — نفس ترتيب القادم من الخادم.
-  const visibleRows = filterRows(journals.data ?? [], rowSearch, journalRowText);
+  const visibleRows = filterRows(journals.data ?? [], rowSearch, journalRowText).filter(
+    (row) => !(hideReversed && isReversedRow(row.status)),
+  );
 
   const totalDebit = lines.reduce((s, l) => s + (Number(l.debit) || 0), 0);
   const totalCredit = lines.reduce((s, l) => s + (Number(l.credit) || 0), 0);
@@ -596,6 +602,8 @@ export default function JournalsPage() {
               statusOptions={STATUS_OPTIONS}
               status={status}
               onStatusChange={setStatus}
+              hideReversed={hideReversed}
+              onHideReversedChange={setHideReversed}
               showDates
               dateFrom={dateFrom}
               dateTo={dateTo}

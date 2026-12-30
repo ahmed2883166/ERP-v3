@@ -425,8 +425,10 @@ export default function PosPage() {
       treasuryAccount = acc;
       payments = [{ treasury_account: acc, method: "CASH", amount: total }];
     } else if (paymentMethod === "BANK") {
-      const acc = Number(bankAccount || sessionTreasury);
-      if (!acc) return setError("اختر حساب البنك.");
+      // التحويل البنكي يحتاج حسابًا بنكيًا صريحًا: درج الجلسة صندوق نقدي،
+      // والقبض عليه «بنكي» يُقيَّد بنكًا بينما النقد يدخل الدرج.
+      const acc = Number(bankAccount);
+      if (!acc) return setError("اختر حساب البنك — التحويل البنكي لا يُقبض على درج النقدية.");
       treasuryAccount = acc;
       payments = [{ treasury_account: acc, method: "BANK", amount: total }];
     } else if (paymentMethod === "MIXED") {
@@ -504,11 +506,20 @@ export default function PosPage() {
 
   // excludeId: حساب مستبعد من القائمة — في الدفع المختلط يُستبعد حساب
   // خزينة الجلسة لأنه درج النقدية نفسه؛ اختياره كحساب بنك كان يُرفض بـ400.
-  const treasuryOptions = (value: string, onChange: (v: string) => void, placeholder: string, excludeId?: string) => (
+  // kind: نوع الحساب المطلوب — قائمة «حساب البنك» لا تعرض صناديق النقدية،
+  // فالتحويل البنكي على درج نقدي يُرفض في الخادم ويُربك مطابقة الوردية.
+  const treasuryOptions = (
+    value: string,
+    onChange: (v: string) => void,
+    placeholder: string,
+    excludeId?: string,
+    kind?: string,
+  ) => (
     <select value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">{placeholder}</option>
       {(lookups.treasury.data ?? [])
         .filter((t) => !excludeId || String(t.id) !== excludeId)
+        .filter((t) => !kind || t.kind === kind)
         .map((t) => (
         <option key={t.id} value={String(t.id)}>
           {t.name} ({t.kind})
@@ -897,12 +908,13 @@ export default function PosPage() {
                 )}
                 {(paymentMethod === "BANK" || paymentMethod === "MIXED") && (
                   <label className="field">
-                    <span>حساب البنك {paymentMethod === "BANK" ? "(افتراضي: خزينة الجلسة)" : "*"}</span>
+                    <span>حساب البنك *</span>
                     {treasuryOptions(
                       bankAccount,
                       setBankAccount,
-                      paymentMethod === "BANK" ? "— خزينة الجلسة —" : "— اختر الحساب —",
+                      "— اختر الحساب —",
                       paymentMethod === "MIXED" ? String(openSession?.treasury_account ?? "") : undefined,
+                      "BANK",
                     )}
                   </label>
                 )}

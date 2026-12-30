@@ -134,8 +134,14 @@ def _schedule_type(product) -> int:
 
 
 def _tax_type(line) -> int:
-    """نوع الضريبة: كود جدول = 2، وأي كود آخر = 1 (سلع عامة)."""
+    """نوع الضريبة: كود جدول = 2، وأي كود آخر = 1 (سلع عامة).
+
+    بنود المرتجع بلا كود ضريبي على السطر نفسه — الكود يُقرأ من بند
+    الفاتورة الأصلية، وإلا صار كل مرتجع «سلع عامة» حتى لو كان جدولًا.
+    """
     code = getattr(line, "tax_code", None)
+    if code is None:
+        code = getattr(getattr(line, "invoice_line", None), "tax_code", None)
     category = getattr(code, "category", None)
     if category == "SCHEDULE":
         return TAX_TYPE_SCHEDULE
@@ -399,7 +405,8 @@ def collect_sales(company, period_start, period_end) -> dict:
             invoice_date__lte=period_end,
         )
         .select_related("customer", "journal_entry")
-        .prefetch_related("lines__product", "lines__unit", "lines__tax_code")
+        # بند المرتجع لا حقل tax_code له: الكود من بند الفاتورة الأصلية.
+        .prefetch_related("lines__product", "lines__unit", "lines__invoice_line__tax_code")
         .order_by("invoice_date", "pk")
     )
     reversed_docs = list(

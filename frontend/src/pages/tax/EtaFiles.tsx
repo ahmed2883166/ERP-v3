@@ -29,10 +29,10 @@ interface EtaSide {
 }
 
 interface EtaCheck {
-  period_key: string;
-  sales: EtaSide;
-  purchases: EtaSide;
-  matched: boolean;
+  period_key?: string;
+  sales?: EtaSide | null;
+  purchases?: EtaSide | null;
+  matched?: boolean;
 }
 
 function money(value: string | number): string {
@@ -72,7 +72,19 @@ function DownloadButton({ vatReturnId, kind, label }: { vatReturnId: number; kin
   );
 }
 
-function SideTable({ title, side }: { title: string; side: EtaSide }) {
+function SideTable({ title, side }: { title: string; side?: EtaSide | null }) {
+  // كل قراءة محروسة: استجابة ناقصة من الخادم (أو إصدار قديم) لا تُسقط
+  // الشاشة كلها — البطاقة تظهر فارغة والأزرار تفضل شغالة.
+  if (!side) {
+    return (
+      <div>
+        <h4>{title}</h4>
+        <p className="muted small">مفيش بيانات مطابقة.</p>
+      </div>
+    );
+  }
+  const components = side.components ?? [];
+  const notes = side.notes ?? [];
   const difference = Number(side.difference ?? 0);
   return (
     <div>
@@ -97,7 +109,7 @@ function SideTable({ title, side }: { title: string; side: EtaSide }) {
           </tr>
         </tbody>
       </table>
-      {difference !== 0 && side.components.length > 0 && (
+      {difference !== 0 && components.length > 0 && (
         <table className="table">
           <thead>
             <tr>
@@ -107,7 +119,7 @@ function SideTable({ title, side }: { title: string; side: EtaSide }) {
             </tr>
           </thead>
           <tbody>
-            {side.components.map((component) => (
+            {components.map((component) => (
               <tr key={component.name}>
                 <td>{component.name}</td>
                 <td className="num">{money(component.tax)}</td>
@@ -117,9 +129,9 @@ function SideTable({ title, side }: { title: string; side: EtaSide }) {
           </tbody>
         </table>
       )}
-      {side.notes.length > 0 && (
+      {notes.length > 0 && (
         <ul className="muted small">
-          {side.notes.map((note, index) => (
+          {notes.map((note, index) => (
             <li key={index}>{note.text}</li>
           ))}
         </ul>
@@ -150,25 +162,35 @@ export function EtaFilesPanel({ vatReturnId }: { vatReturnId: number }) {
     };
   }, [companyId, vatReturnId]);
 
-  if (error) return <ErrorBox message={error} />;
-  if (!data) return <p className="muted small">جارٍ تجهيز ملفات مصلحة الضرائب…</p>;
+  const sales = data?.sales ?? null;
+  const purchases = data?.purchases ?? null;
+  const hasComparison = Boolean(sales || purchases);
 
   return (
     <div className="eta-files">
       <p className="muted small">
-        {`ملفان بالصيغة الرسمية (أعمدة المصلحة الـ24 كما هي) — يُرفعان على بوابة مصلحة الضرائب مع إقرار ${data.period_key}.`}
+        {data?.period_key
+          ? `ملفان بالصيغة الرسمية (أعمدة المصلحة الـ24 كما هي) — يُرفعان على بوابة مصلحة الضرائب مع إقرار ${data.period_key}.`
+          : "ملفان بالصيغة الرسمية (أعمدة المصلحة الـ24 كما هي) — يُرفعان على بوابة مصلحة الضرائب مع الإقرار."}
       </p>
       <div className="row-actions" style={{ marginBottom: "0.5rem" }}>
         <DownloadButton vatReturnId={vatReturnId} kind="sales" label="تنزيل شيت المبيعات" />
         <DownloadButton vatReturnId={vatReturnId} kind="purchase" label="تنزيل شيت المشتريات" />
       </div>
-      <p className="small">
-        {data.matched
-          ? "ضريبة الملفين مطابقة لضريبة الإقرار بالقرش."
-          : "في فرق بين ضريبة الملف والإقرار — الأسباب موضّحة بالأسفل."}
-      </p>
-      <SideTable title="المبيعات" side={data.sales} />
-      <SideTable title="المشتريات" side={data.purchases} />
+      {error && <ErrorBox message={error} />}
+      {!error && !data && <p className="muted small">جارٍ تجهيز ملفات مصلحة الضرائب…</p>}
+      {!error && data && !hasComparison && <p className="muted small">مفيش بيانات مطابقة.</p>}
+      {hasComparison && (
+        <>
+          <p className="small">
+            {data?.matched
+              ? "ضريبة الملفين مطابقة لضريبة الإقرار بالقرش."
+              : "في فرق بين ضريبة الملف والإقرار — الأسباب موضّحة بالأسفل."}
+          </p>
+          <SideTable title="المبيعات" side={sales} />
+          <SideTable title="المشتريات" side={purchases} />
+        </>
+      )}
     </div>
   );
 }

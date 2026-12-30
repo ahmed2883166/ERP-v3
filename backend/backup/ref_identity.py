@@ -317,6 +317,9 @@ PLAIN_ID_EXEMPT = {
     # معرّفات خارجية/شخصية لا صفوف في القاعدة: تنتقل كما هي.
     ("cartrade.VehicleSupplier", "national_id"): "رقم قومي لا مرجع صف",
     ("medical.Patient", "national_id"): "رقم قومي لا مرجع صف",
+    # رقم العميل القومي/الجواز (عمود «ID» في شيت إقرار القيمة المضافة):
+    # نص شخصي لا مرجع صف — ينتقل كما هو مع نسخة الشركة.
+    ("partners.Customer", "national_id"): "رقم قومي لا مرجع صف",
     ("integrations.IntegrationSettings", "client_id"): "معرّف عند جهة خارجية",
     ("integrations.IntegrationSettings", "device_id"): "معرّف جهاز خارجي",
     ("integrations.RawPunch", "external_id"): "معرّف عند جهة خارجية",

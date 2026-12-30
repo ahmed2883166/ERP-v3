@@ -28,6 +28,8 @@ export interface DateInputProps {
   placeholder?: string;
   /** زر «اختيار من التقويم» (يفتح تقويم المتصفح ويبقى النص dd/mm/yyyy). */
   withPicker?: boolean;
+  /** تلميح الخانة حين يكون للتاريخ معنى خاص في الشاشة (اختياري). */
+  title?: string;
   testId?: string;
 }
 
@@ -44,6 +46,7 @@ export function DateInput({
   // كأنه صيغة أجنبية. الصيغة نفسها لم تتغيّر: يوم/شهر/سنة.
   placeholder = "يوم/شهر/سنة",
   withPicker = true,
+  title,
   testId,
 }: DateInputProps) {
   const [text, setText] = useState<string>(() => isoToDMYInput(value));
@@ -140,7 +143,7 @@ export function DateInput({
         required={required}
         disabled={disabled}
         aria-label={ariaLabel}
-        title="التاريخ بصيغة يوم/شهر/سنة — مثال: 16/12/2026"
+        title={title ?? "التاريخ بصيغة يوم/شهر/سنة — مثال: 16/12/2026"}
         aria-invalid={invalid || undefined}
         data-testid={testId}
       />

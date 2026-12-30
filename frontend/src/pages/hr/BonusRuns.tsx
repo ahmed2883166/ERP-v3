@@ -27,6 +27,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
 import { labelOfStatus } from "../../labels";
+import { DateInput } from "../../components/DateInput";
 
 // دورات المكافآت المربوطة بالمرتبات (فجوة HR 8).
 
@@ -268,9 +269,9 @@ export default function BonusRunsPage() {
               </div>
             </label>
             <label className="field"><span>بداية الفترة المستهدفة</span>
-              <input type="date" value={targetStart} onChange={(e) => setTargetStart(e.target.value)} /></label>
+              <DateInput value={targetStart} onChange={setTargetStart} /></label>
             <label className="field"><span>نهاية الفترة المستهدفة</span>
-              <input type="date" value={targetEnd} onChange={(e) => setTargetEnd(e.target.value)} /></label>
+              <DateInput value={targetEnd} onChange={setTargetEnd} /></label>
             {scope === "list" && (() => {
               const all = employees.data ?? [];
               // «مستحق» = من يقبله الخادم في الدورة (نشط/إجازة/إجازة بدون راتب)،
@@ -441,7 +442,7 @@ export default function BonusRunsPage() {
             </label>
             <label className="field">
               <span>التاريخ *</span>
-              <input type="date" value={singleDate} onChange={(e) => setSingleDate(e.target.value)} required />
+              <DateInput value={singleDate} onChange={setSingleDate} required />
             </label>
             <label className="field">
               <span>السبب</span>

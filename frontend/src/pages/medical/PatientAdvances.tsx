@@ -6,6 +6,7 @@ import { Button } from "../../components/Button";
 import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { fmtDateDMY } from "../../dates";
 import { ADVANCE_STATUS_AR, StatusPill, useMedicalLookups, today } from "./shared";
+import { DateInput } from "../../components/DateInput";
 
 /** سلف المرضى: قبض مقدم (2145) يُخصم على فاتورة (2145/1100) أو يُرد. */
 export default function PatientAdvancesPage() {
@@ -137,7 +138,7 @@ export default function PatientAdvancesPage() {
             </label>
             <label className="field">
               <span>التاريخ</span>
-              <input type="date" value={advanceDate} onChange={(e) => setAdvanceDate(e.target.value)} />
+              <DateInput value={advanceDate} onChange={setAdvanceDate} />
             </label>
             <label className="field">
               <span>الفرع *</span>

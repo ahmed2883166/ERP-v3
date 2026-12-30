@@ -17,7 +17,7 @@ from django.db import models as dj_models
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import get_account, post_journal
+from accounting.services import post_journal, vat_account, withholding_tax_account
 from audit.services import log_action
 from core.country_features import is_feature_available
 from core.dates_ar import fmt_date_ar
@@ -794,13 +794,18 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
         التقرير لا يغيّر رصيده (إقفال لاحق لا يعيد كتابة ماضٍ).
         """
         branch_scope = Q(entry__branch=branch) if branch is not None else Q()
-        agg = JournalLine.objects.filter(
-            branch_scope,
-            entry__company=company,
-            entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
-            entry__entry_date__lte=date_to,
-            account__code=code,
-        ).aggregate(debit=dj_models.Sum("debit"), credit=dj_models.Sum("credit"))
+        # الحساب نفسه حين يُمرَّر كائنًا (حساب مربوط)، والكود حين يُمرَّر نصًا.
+        lookup = Q(account=code) if hasattr(code, "pk") else Q(account__code=code)
+        agg = (
+            JournalLine.objects.filter(
+                branch_scope,
+                entry__company=company,
+                entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
+                entry__entry_date__lte=date_to,
+            )
+            .filter(lookup)
+            .aggregate(debit=dj_models.Sum("debit"), credit=dj_models.Sum("credit"))
+        )
         return str(_to_cents(sign * ((agg["debit"] or Decimal("0")) - (agg["credit"] or Decimal("0")))))
 
     return {
@@ -821,7 +826,7 @@ def withholding_tax_report(company: Company, date_from, date_to, branch=None) ->
         },
         # 2130 التزام (دائن موجب) و1140 أصل (مدين موجب).
         "outstanding": {
-            "payable_2130": _closing("2130", -1),
+            "payable_2130": _closing(withholding_tax_account(company), -1),
             "receivable_1140": _closing("1140", 1),
         },
     }
@@ -961,9 +966,9 @@ def vat_opening_balance(company: Company, period_start, period_end=None) -> Deci
     from django.db.models import Sum
 
     from accounting.models import JournalLine
-    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+    from accounting.services import EFFECTIVE_STATUSES
 
-    account = get_or_create_account(company, "2100")
+    account = vat_account(company)
     totals = JournalLine.objects.filter(
         entry__company=company,
         entry__status__in=EFFECTIVE_STATUSES,
@@ -1006,14 +1011,14 @@ def _vat_account_movements(company, period_start, period_end, source_types=None)
     from django.db.models import Sum
 
     from accounting.models import JournalLine
-    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+    from accounting.services import EFFECTIVE_STATUSES
 
     rows = JournalLine.objects.filter(
         entry__company=company,
         entry__status__in=EFFECTIVE_STATUSES,
         entry__entry_date__gte=period_start,
         entry__entry_date__lte=period_end,
-        account=get_or_create_account(company, "2100"),
+        account=vat_account(company),
     )
     if source_types is not None:
         rows = rows.filter(entry__source_type__in=source_types)
@@ -1314,7 +1319,7 @@ def _post_manual_adjustment(vat_return: VatReturn, user=None):
         company=vat_return.company, source_type="vat_adjustment", source_id=str(vat_return.pk)
     ).exists():
         return None
-    tax_account = get_account(vat_return.company, "2100")
+    tax_account = vat_account(vat_return.company)
     difference_account = get_or_create_account(vat_return.company, "5990")
     # 2100 حساب صافٍ: مدين بضريبة المدخلات القابلة للاسترداد ودائن
     # بضريبة المخرجات، وصافي الإقرار = دائن − مدين + التسوية. فالتسوية
@@ -1404,11 +1409,11 @@ def amend_vat_return(
         lines=(
             [
                 {"account": difference_account, "debit": difference, "credit": Decimal("0")},
-                {"account": get_account(original.company, "2100"), "debit": Decimal("0"), "credit": difference},
+                {"account": vat_account(original.company), "debit": Decimal("0"), "credit": difference},
             ]
             if difference > 0
             else [
-                {"account": get_account(original.company, "2100"), "debit": -difference, "credit": Decimal("0")},
+                {"account": vat_account(original.company), "debit": -difference, "credit": Decimal("0")},
                 {"account": difference_account, "debit": Decimal("0"), "credit": -difference},
             ]
         ),
@@ -1707,12 +1712,12 @@ def vat_account_balance(company):
     from django.db.models import Sum
 
     from accounting.models import JournalLine
-    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+    from accounting.services import EFFECTIVE_STATUSES
 
     totals = JournalLine.objects.filter(
         entry__company=company,
         entry__status__in=EFFECTIVE_STATUSES,
-        account=get_or_create_account(company, "2100"),
+        account=vat_account(company),
     ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
     return (totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0"))
 
@@ -1940,7 +1945,7 @@ def settle_vat_return(
         amount=pay_amount,
         transaction_date=settlement_date,
         description=f"تسوية إقرار القيمة المضافة {vat_return.period_key}",
-        counterpart_account=get_account(vat_return.company, "2100"),
+        counterpart_account=vat_account(vat_return.company),
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
         # قيد التسوية يحرّك خزينة فرع بعينه، فيُنسب لفرعها حتى
@@ -2204,7 +2209,7 @@ def _earlier_unfiled_vat_month(company, period_start, months_back=24):
     from django.db.models.functions import TruncMonth
 
     from accounting.models import JournalLine
-    from accounting.services import EFFECTIVE_STATUSES, FILED_PERIOD_EXEMPT_SOURCES, get_or_create_account
+    from accounting.services import EFFECTIVE_STATUSES, FILED_PERIOD_EXEMPT_SOURCES
 
     # الشهر المقدَّم يُعرَف من تاريخ بداية فترته لا من مفتاح نصي: المفتاح
     # قد يكون فارغًا في إقرارات أُنشئت خارج create_vat_return، فيُقرأ شهر
@@ -2228,7 +2233,7 @@ def _earlier_unfiled_vat_month(company, period_start, months_back=24):
             entry__status__in=EFFECTIVE_STATUSES,
             entry__entry_date__gte=start,
             entry__entry_date__lt=period_start,
-            account=get_or_create_account(company, "2100"),
+            account=vat_account(company),
         )
         .exclude(entry__source_type__in=FILED_PERIOD_EXEMPT_SOURCES)
         .exclude(entry__source_type__in=opening_sources)
@@ -2514,12 +2519,12 @@ def wht_account_balance(company):
     from django.db.models import Sum
 
     from accounting.models import JournalLine
-    from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+    from accounting.services import EFFECTIVE_STATUSES
 
     totals = JournalLine.objects.filter(
         entry__company=company,
         entry__status__in=EFFECTIVE_STATUSES,
-        account=get_or_create_account(company, "2130"),
+        account=withholding_tax_account(company),
     ).aggregate(credit=Sum("credit"), debit=Sum("debit"))
     return _to_cents((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))
 
@@ -2805,7 +2810,7 @@ def pay_wht_settlement(
         amount=amount,
         transaction_date=payment_date,
         description=f"تسوية خصم المنبع {locked.period_key}",
-        counterpart_account=get_account(locked.company, "2130"),
+        counterpart_account=withholding_tax_account(locked.company),
         created_by=user,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=treasury_account.branch,

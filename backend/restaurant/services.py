@@ -19,7 +19,12 @@ from decimal import Decimal, ROUND_HALF_UP
 from django.db import models, transaction
 from django.utils import timezone
 
-from accounting.services import NegativeTreasuryConfirmationRequired, get_account, period_open_for
+from accounting.services import (
+    NegativeTreasuryConfirmationRequired,
+    get_account,
+    period_open_for,
+    vat_account,
+)
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
@@ -168,7 +173,7 @@ def post_restaurant_order(order: RestaurantOrder, user=None) -> RestaurantOrder:
         raise RestaurantPostingError(str(exc)) from exc
     treasury = _branch_treasury(order)
     revenue = get_account(order.company, "4000")
-    vat = get_account(order.company, "2100")
+    vat = vat_account(order.company)
     counterpart_lines = [
         {
             "account": revenue,
@@ -323,7 +328,7 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
 
     treasury = order.treasury_transaction.treasury_account
     revenue = get_account(order.company, "4000")
-    vat = get_account(order.company, "2100")
+    vat = vat_account(order.company)
     # نصيب المرتجع من العمولة بنسبة قيمته من إجمالي الطلب، والمرتجع
     # المكمل يأخذ باقي العمولة الفعلي فلا يضيع قرش.
     commission_total = _money(order.commission_amount)
@@ -455,7 +460,7 @@ def cancel_paid_order(order: RestaurantOrder, *, reason, user=None, confirm_nega
     if total <= 0:
         raise RestaurantPostingError("إجمالي الطلب صفر — لا قيد عكس.")
     revenue = get_account(order.company, "4000")
-    vat = get_account(order.company, "2100")
+    vat = vat_account(order.company)
     counterpart_lines = []
     if subtotal > 0:
         counterpart_lines.append(

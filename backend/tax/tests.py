@@ -658,7 +658,9 @@ class NonRecoverableTaxTests(TestCase):
         invoice_id = resp.data["id"]
         resp = self.client.post(f"/api/purchasing/invoices/{invoice_id}/post/", {}, format="json")
         self.assertEqual(resp.status_code, 200, resp.content)
-        invoice_line_b = resp.data["lines"][1]
+        # السطر بالصنف لا برقمه في القائمة: ترتيب سطور الاستجابة ليس عقدًا،
+        # والاعتماد عليه كان يُفشل التست بلا تغيير في الكود.
+        invoice_line_b = next(line for line in resp.data["lines"] if line["product"] == self.product_b.pk)
         ret = self.client.post(
             "/api/purchasing/returns/",
             {

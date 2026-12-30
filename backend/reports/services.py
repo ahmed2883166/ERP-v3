@@ -22,6 +22,7 @@ from accounting.services import (
     effective_linked_journal_q,
     journal_reversal_flips,
     trial_balance,
+    vat_account,
 )
 from core.models import Branch
 from hr.models import PayrollCycle, TaxTableVersion
@@ -2069,13 +2070,17 @@ def _contracting_open_items(company, as_of_date, branch=None):
     return _contracting_open_items_with_credits(company, as_of_date, branch)[0]
 
 
-def _ledger_balance_as_of(company, code, as_of_date, branch=None) -> Decimal:
+def _ledger_balance_as_of(company, code, as_of_date, branch=None, account=None) -> Decimal:
     """رصيد حساب في الدفتر (مدين − دائن) حتى تاريخ، بنطاق الفرع نفسه.
 
     تجميع واحد على سطور الحساب نفسه بدل ميزان مراجعة كامل — الأعمار
     والضريبة تُستدعى في اللوحة، فلا يجوز أن تضيف كلٌّ منها ميزانًا كاملًا.
+    account: الحساب نفسه حين يكون مربوطًا (لا يُقرأ بالكود).
     """
-    lines = effective_journal_lines(company).filter(account__code=code, entry__entry_date__lte=as_of_date)
+    if account is not None:
+        lines = effective_journal_lines(company).filter(account=account, entry__entry_date__lte=as_of_date)
+    else:
+        lines = effective_journal_lines(company).filter(account__code=code, entry__entry_date__lte=as_of_date)
     if branch is not None:
         lines = lines.filter(branch_line_q(branch))
     totals = lines.aggregate(debit=Sum("debit"), credit=Sum("credit"))
@@ -9673,7 +9678,12 @@ def _sales_tax_monthly(company, date_from, date_to, branch=None):
     from treasury.models import TreasuryTransaction as _TT
 
     # قراءة تقرير لا تنشئ حسابات في الشجرة: بحث فقط، وغيابه يعني لا ضريبة.
-    _tax_account = ChartOfAccount.objects.filter(company=company, code="2100").first()
+    # الحساب من ربط الشركة (الربط ثم ٢١٠٠) — التقرير الذي يقرأ ٢١٠٠ وحده
+    # يعرض صفرًا لشركة رحّلت ضريبتها على حساب مربوط.
+    try:
+        _tax_account = vat_account(company)
+    except ValueError:
+        _tax_account = None
     _txns = _TT.objects.filter(company=company).filter(
         Q(restaurant_order__isnull=False)
         | Q(restaurant_order_return__isnull=False)
@@ -9854,11 +9864,12 @@ def _restaurant_tax_totals(company, date_from, date_to, branch=None) -> dict:
     # قراءة تقرير لا تكتب: الحساب الغائب يعني لا قيود عليه أصلًا،
     # فلا يُنشأ 2100/4000 في شجرة الشركة لمجرد فتح تقرير الضريبة
     # (مطاعم 11). الإنشاء مكانه الترحيل لا القراءة.
-    account_ids = dict(
-        ChartOfAccount.objects.filter(company=company, code__in=("2100", "4000")).values_list("code", "pk")
-    )
-    account_pk = account_ids.get("2100")
-    revenue_pk = account_ids.get("4000")
+    try:
+        _vat_row = vat_account(company)
+    except ValueError:
+        _vat_row = None
+    account_pk = _vat_row.pk if _vat_row is not None else None
+    revenue_pk = ChartOfAccount.objects.filter(company=company, code="4000").values_list("pk", flat=True).first()
     if account_pk is None and revenue_pk is None:
         return empty
     transactions = TreasuryTransaction.objects.filter(company=company).filter(
@@ -10032,7 +10043,17 @@ def sales_tax(company, date_from, date_to, branch=None) -> dict:
     net = output_tax - input_tax
     # رصيد 2100 المرحّل من قبل الفترة: صافي الفترة وحده كان يعرض مستحقًا
     # 1,400 بينما الإقرار بعد مرحّل مدين 5,000 (مدخلات زائدة) هو −3,600.
-    opening_payable = -_ledger_balance_as_of(company, "2100", date_from - datetime.timedelta(days=1), branch=branch)
+    try:
+        _vat_account = vat_account(company)
+    except ValueError:
+        _vat_account = None
+    opening_payable = (
+        -_ledger_balance_as_of(
+            company, "2100", date_from - datetime.timedelta(days=1), branch=branch, account=_vat_account
+        )
+        if _vat_account is not None
+        else Decimal("0")
+    )
     net_after_carryforward = opening_payable + net
     return {
         "company": company.id,

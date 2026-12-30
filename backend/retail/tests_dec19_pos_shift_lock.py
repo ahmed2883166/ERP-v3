@@ -23,6 +23,11 @@ from treasury.models import TreasuryAccount
 
 
 class PosShiftLockTests(TransactionTestCase):
+    # قاعدة التست تُفرَّغ بعد كل TransactionTestCase؛ بلا هذا العلم تفقد
+    # بيانات الهجرات (حزم البلد والأكواد الضريبية) فيفشل أي كلاس بعدها
+    # في نفس القاعدة — أي أن نتيجة الشارد تعتمد على ترتيب التستات.
+    serialized_rollback = True
+
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.product = Product.objects.create(

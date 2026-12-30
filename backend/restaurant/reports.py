@@ -15,7 +15,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import models
 
-from accounting.services import effective_journal_lines
+from accounting.services import effective_journal_lines, vat_account
 
 from .models import RestaurantOrder, RestaurantOrderLine, RestaurantOrderReturn, RestaurantOrderReturnLine
 
@@ -228,12 +228,21 @@ def restaurant_activity_report(company, *, branch=None, date_from=None, date_to=
         ]
         or ZERO
     )
-    ledger_vat = _money(
-        journal_lines.filter(account__code="2100").aggregate(total=models.Sum(models.F("credit") - models.F("debit")))[
-            "total"
-        ]
-        or ZERO
-    )
+    # حساب الضريبة من ربط الشركة (الربط ثم ٢١٠٠): تقرير يقرأ ٢١٠٠ وحده
+    # يعرض ضريبة صفرًا لشركة ربطت ضريبتها على حساب آخر.
+    try:
+        vat_account_row = vat_account(company)
+    except ValueError:
+        vat_account_row = None
+    if vat_account_row is None:
+        ledger_vat = ZERO
+    else:
+        ledger_vat = _money(
+            journal_lines.filter(account=vat_account_row).aggregate(
+                total=models.Sum(models.F("credit") - models.F("debit"))
+            )["total"]
+            or ZERO
+        )
     ledger = {
         "revenue": str(ledger_revenue),
         "vat": str(ledger_vat),

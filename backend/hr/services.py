@@ -390,6 +390,23 @@ def calculate_component(
     return money(amount)
 
 
+def _active_ruleset_configuration(company):
+    """إعدادات مجموعة القواعد النشطة للشركة.
+
+    للمتصل الذي لم يمرّر إعدادات مخزنة (شاشة أو تقرير): تُقرأ من مجموعة
+    القواعد النشطة بدل إرجاع قاموس فاضي — القاموس الفاضي كان يعني صفر
+    تأمينات بصمت لمن ينسى تمرير `stored`.
+    """
+    company_id = getattr(company, "pk", None)
+    if company_id is None:
+        return {}
+    from .models import PayrollRuleSet
+
+    rule_set = PayrollRuleSet.objects.filter(company_id=company_id, is_active=True).order_by("-effective_from").first()
+    configuration = getattr(rule_set, "configuration", None)
+    return configuration if isinstance(configuration, dict) else {}
+
+
 def insurance_config_for(company, employee, on_date=None, stored=None):
     """إعدادات التأمينات التي يحسب بها المحرك لهذا الموظف في تاريخ.
 
@@ -405,7 +422,7 @@ def insurance_config_for(company, employee, on_date=None, stored=None):
             on_date=on_date,
             is_new_law=getattr(employee, "is_gosi_new_law", False),
         )
-    configuration = stored if isinstance(stored, dict) else {}
+    configuration = stored if isinstance(stored, dict) else _active_ruleset_configuration(company)
     insurance = configuration.get("insurance") or {}
     if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
         return configuration.get("insurance_expat") or insurance
@@ -458,6 +475,29 @@ def _snapshot_cycle_rule_configuration(cycle):
     return True
 
 
+def _assert_insurance_numbers_configured(company, insurance):
+    """حزمة البلد تعرّف تأمينات والمجموعة المخزَّنة بلا أرقام ← رفض صريح.
+
+    الصفر الصامت هنا أخطر من الخصم الغلط: الشركة تصرف مرتبات بلا استقطاع
+    وتكتشف بعد شهور. الرفض يسمّي الناقص ويوجّه إلى مجموعة القواعد. أما
+    بلد حزمته تعرّف تأمينات بصفر مقصود (نسب صفرية)، فالأرقام موجودة
+    (مفاتيح بقيم 0) ولا يُرفض شيء — الصفر المعلن ليس غيابًا.
+    """
+    if insurance:
+        return
+    from countries.models import PackInsuranceVersion
+    from countries.services import active_pack
+
+    pack = active_pack(company.country)
+    if pack is None or not PackInsuranceVersion.objects.filter(pack=pack).exists():
+        return
+    raise ValidationError(
+        "أرقام التأمينات غير مضبوطة لمجموعة قواعد الشركة: حزمة البلد تعرّف تأمينات، "
+        "ومجموعة القواعد المخزَّنة بلا حد أدنى أو أقصى أو نسب. اضبط أرقام التأمينات "
+        "في مجموعة القواعد (أو أنشئ مجموعة جديدة من حزمة البلد) قبل احتساب المرتبات."
+    )
+
+
 def _insurance_configuration_for(cycle, employee):
     """قواعد التأمينات لموظف في دورة — مصدر واحد لسطور INS-EMP/INS-EMPR
     وللإجماليات في كتلة الشهر الجزئي (كانت تقرأ configuration الخام فتعطي
@@ -471,7 +511,9 @@ def _insurance_configuration_for(cycle, employee):
     # بند ٢٢١: اللقطة المؤرخة على الدورة أولًا؛ الإعدادات الحية للمجموعة
     # تُقرأ فقط لدورة لم تُحتسب بعد (بلا لقطة).
     configuration = _cycle_rule_configuration(cycle)
-    return insurance_config_for(cycle.company, employee, on_date=cycle.period_end, stored=configuration)
+    insurance = insurance_config_for(cycle.company, employee, on_date=cycle.period_end, stored=configuration)
+    _assert_insurance_numbers_configured(cycle.company, insurance)
+    return insurance
 
 
 def _rule_configuration_for(cycle, employee):

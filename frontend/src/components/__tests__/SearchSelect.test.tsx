@@ -64,6 +64,22 @@ describe("SearchSelect — عرض القيمة المختارة", () => {
     expect(input().getAttribute("data-value")).toBe("13");
   });
 
+  it("النقر على الخانة بعد الاختيار يفتح القايمة ولا يمسح القيمة", () => {
+    render(<Harness />);
+    pick("المخزون");
+    // القايمة اتقفلت بعد الاختيار والتركيز لسه في الخانة.
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(input().value).toBe("1200 — المخزون");
+    // نقرة واحدة على الخانة (من غير كتابة ولا ×) تفتح القايمة من تاني.
+    fireEvent.click(input());
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    // والقيمة زي ما هي، والخيار الحالي معلَّم في القايمة.
+    expect(input().value).toBe("1200 — المخزون");
+    expect(input().getAttribute("data-value")).toBe("12");
+    const list = document.getElementById(input().getAttribute("aria-controls") as string) as HTMLElement;
+    expect(within(list).getByRole("option", { name: /1200 — المخزون/ })).toBeTruthy();
+  });
+
   it("Escape بعد كتابة بحث يرجع لعرض القيمة المختارة بدل ما يمسحها", () => {
     render(<Harness />);
     pick("المخزون");

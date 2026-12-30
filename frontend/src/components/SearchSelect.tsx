@@ -255,6 +255,9 @@ export function SearchSelect({
         setOpen(true);
         setActive(0);
       }}
+      // نقرة على الخانة تفتح القايمة حتى لو التركيز فيها أصلًا (بعد اختيار
+      // سابق مثلًا) — من غير ما تمسح القيمة المعروضة.
+      onClick={() => setOpen(true)}
       onKeyDown={onKeyDown}
       onBlur={() => {
         // تأخير بسيط حتى يلحق النقر على الخيار قبل الإغلاق.

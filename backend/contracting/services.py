@@ -16,6 +16,7 @@ from accounting.services import (
     account_in_tree,
     customer_control_account,
     get_or_create_account,
+    input_vat_account,
     linked_account,
     post_journal,
     reverse_journal,
@@ -30,6 +31,7 @@ from core.posting_dates import assert_not_future
 from core.numbering import assert_posting_date_order, document_label
 from core.numbering import assign_number as _assign_number_shared
 from tax.services import assert_period_not_filed
+from retail.accounts import ProductAccountResolver
 from retail.tracking import consume_batch_fifo, consume_tracked_stock
 from retail.models import Product, Stock, StockCostLayer
 from retail.costing import (
@@ -203,16 +205,21 @@ def filed_vat_return_for(company, day):
 
 
 def _accounts(company):
-    """حسابات المقاولات — تُنشأ عند الحاجة لشركات أُنشئت قبل إضافتها."""
+    """حسابات المقاولات — تُنشأ عند الحاجة لشركات أُنشئت قبل إضافتها.
+
+    حساب المخزون **ليس** هنا: صرف المواد ومرتجعها وإتلافها تُقيَّد على حساب
+    مخزون الصنف نفسه (منتج ← فئة ← ١٢٠٠ الافتراضي) عبر
+    `ProductAccountResolver`، فمادة في فئة بحساب مخزون مخصص لا تخرج من ١٢٠٠
+    الجذر. وحساب الضريبة يأتي من ربط إعدادات المحاسبة قبل الكود ٢١٠٠.
+    """
     return {
         "receivable": customer_control_account(company),
         "retention_receivable": get_or_create_account(company, "1310"),
         "payable": supplier_control_account(company),
         "retention_payable": get_or_create_account(company, "2300"),
         "revenue": get_or_create_account(company, "4300"),
-        "inventory": get_or_create_account(company, "1200"),
         "project_cost": get_or_create_account(company, "6300"),
-        "tax": get_or_create_account(company, "2100"),
+        "tax": input_vat_account(company),
         # دفعات العملاء المقدمة: تُقبض على 2140 وتُسترد داخل قيد المستخلص.
         "advance": get_or_create_account(company, "2140"),
         "wht_receivable": get_or_create_account(company, "1140"),
@@ -2272,7 +2279,7 @@ def reverse_retention_release(release_id, *, company, actor=None, branch_scope=N
 )
 def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> MaterialIssue:
     """ترحيل صرفية مواد: صرف من المخزون بتكلفة محرك الجرد + قيد
-    مدين 6300 / دائن 1200."""
+    مدين 6300 / دائن حساب مخزون الصنف."""
     issue = (
         MaterialIssue.objects.select_for_update()
         .select_related(
@@ -2424,13 +2431,14 @@ def post_material_issue(issue_id, *, company, actor=None, branch_scope=None) -> 
                 warehouse=issue_warehouse,
             )
     accounts = _accounts(issue.company)
+    inventory_account = ProductAccountResolver(issue.company).account(issue.product, "inventory_account")
     entry = post_journal(
         company=issue.company,
         entry_date=issue.issue_date,
         description=f"صرف مواد لمشروع {issue.project.name} — {issue.product.name}",
         lines=[
             {"account": accounts["project_cost"], "debit": total_cost, "credit": Decimal("0")},
-            {"account": accounts["inventory"], "debit": Decimal("0"), "credit": total_cost},
+            {"account": inventory_account, "debit": Decimal("0"), "credit": total_cost},
         ],
         source_type="material_issue",
         source_id=issue.pk,
@@ -2780,7 +2788,7 @@ def create_material_issue_return(
     label_field="number",
 )
 def post_material_issue_return(return_id, *, company, actor=None, branch_scope=None) -> MaterialIssueReturn:
-    """ترحيل مرتجع: إعادة الشرائح للمخزن + قيد مدين 1200 / دائن 6300."""
+    """ترحيل مرتجع: إعادة الشرائح للمخزن + قيد مدين حساب مخزون الصنف / دائن 6300."""
     document = (
         MaterialIssueReturn.objects.select_for_update()
         .select_related("company", "branch", "material_issue", "product", "warehouse")
@@ -2847,12 +2855,13 @@ def post_material_issue_return(return_id, *, company, actor=None, branch_scope=N
             label="مرتجع المواد",
         )
     accounts = _accounts(company)
+    inventory_account = ProductAccountResolver(company).account(issue.product, "inventory_account")
     entry = post_journal(
         company=company,
         entry_date=document.return_date,
         description=f"مرتجع مواد من صرفية {issue.display_number} — {issue.product.name}",
         lines=[
-            {"account": accounts["inventory"], "debit": total_cost, "credit": Decimal("0")},
+            {"account": inventory_account, "debit": total_cost, "credit": Decimal("0")},
             {"account": accounts["project_cost"], "debit": Decimal("0"), "credit": total_cost},
         ],
         source_type="material_issue_return",
@@ -3122,7 +3131,7 @@ def post_material_loss(loss_id, *, company, actor=None, branch_scope=None) -> Ma
     """ترحيل إتلاف/فاقد: خروج المخزون بتكلفة الطبقات + قيد الخسارة.
 
     مدين 6300 لو الفاقد على مشروع (تكلفة المشروع)، أو 5200 فروقات جرد
-    المخزون لو مستودع عام / دائن 1200 المخزون.
+    المخزون لو مستودع عام / دائن حساب مخزون الصنف (١٢٠٠ افتراضيًا).
     """
     loss = (
         MaterialLoss.objects.select_for_update(of=("self",))
@@ -3178,7 +3187,11 @@ def post_material_loss(loss_id, *, company, actor=None, branch_scope=None) -> Ma
         ),
         lines=[
             {"account": get_or_create_account(loss.company, account_code), "debit": total_cost, "credit": Decimal("0")},
-            {"account": get_or_create_account(loss.company, "1200"), "debit": Decimal("0"), "credit": total_cost},
+            {
+                "account": ProductAccountResolver(loss.company).account(loss.product, "inventory_account"),
+                "debit": Decimal("0"),
+                "credit": total_cost,
+            },
         ],
         source_type="material_loss",
         source_id=loss.pk,

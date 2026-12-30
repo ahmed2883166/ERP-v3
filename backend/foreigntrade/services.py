@@ -2114,10 +2114,35 @@ def reverse_shipment_receipt(
             )
         movement_date = entry_date or clock_today()
         reversed_quantities = []
-        for line in shipment.lines.select_related("product").order_by("id"):
+        unreceived_lines = []
+        lines = list(shipment.lines.select_related("product").order_by("id"))
+        # مرجع العكس هو المستلَم المسجَّل لكل بند، لا كمية البند في الشحنة.
+        recorded_received = {line.pk: money(line.received_quantity or Decimal("0")) for line in lines}
+        # شحنة قديمة استُلمت قبل تتبع المستلَم لكل بند: كل بنودها صفر وقيد
+        # استلامها قائم — تُعكس بكامل كمياتها كما كانت (توافق للخلف).
+        legacy_receipt = bool(lines) and not any(quantity > 0 for quantity in recorded_received.values())
+        for line in lines:
             # المستلَم فعلًا من البند: شحنة استُلمت جزئيًا لا يُرجع منها إلا
-            # ما دخل المخزون فعلًا (بند ٣٨).
-            line_received = money(line.received_quantity or Decimal("0")) or money(line.quantity)
+            # ما دخل المخزون فعلًا (بند ٣٨). السقوط على كمية البند عند صفر
+            # مستلَم كان يعكس بندًا لم تدخل بضاعته المخزن: يصرف من رصيد
+            # الصنف كله (طريقة STD بلا حارس طبقات) أو يفشل العكس برسالة
+            # طبقات مضللة. لا صرف إلا بقدر ما سُجّل استلامه.
+            line_received = money(line.quantity) if legacy_receipt else recorded_received[line.pk]
+            if line_received < 0:
+                raise ValueError(
+                    f"المستلَم المسجَّل من بند «{line.product.name}» سالب ({line_received}) — "
+                    "بيانات الشحنة غير متسقة؛ صحّح البند قبل عكس الاستلام."
+                )
+            if line_received > money(line.quantity):
+                raise ValueError(
+                    f"المستلَم المسجَّل من بند «{line.product.name}» ({line_received}) أكبر من كميته "
+                    f"في الشحنة ({line.quantity}) — بيانات غير متسقة؛ صحّح البند قبل عكس الاستلام."
+                )
+            if line_received == 0:
+                # بند لم تدخل منه وحدة واحدة: لا شيء يُرجع منه، ولا يُصرف
+                # بدلًا منه من رصيد الصنف الداخل من شحنة أو استلام آخر.
+                unreceived_lines.append(line.product_id)
+                continue
             # تشغيلة البند تُخفَّض مع المخزون: عكس الاستلام كان يرجع الكمية
             # والطبقات ويترك رصيد التشغيلة قائمًا، فيظهر مخزون تشغيلة لم يعد
             # موجودًا ويُباع منه لاحقًا. الطبقات تُصرف من طبقات هذه التشغيلة
@@ -2215,6 +2240,9 @@ def reverse_shipment_receipt(
                 "original_journal_entry": original_entry_id,
                 "reversal_journal_entry": reversal_entry.pk,
                 "lines": reversed_quantities,
+                # بنود لم تُستلم: عُدّت بلا صرف حتى يظهر في سجل التدقيق أن
+                # الشحنة كانت ببيانات غير متسقة لا أن العكس نسيها.
+                "unreceived_lines": unreceived_lines,
             },
         )
         return shipment

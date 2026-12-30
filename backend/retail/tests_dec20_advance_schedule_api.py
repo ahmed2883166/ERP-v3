@@ -8,10 +8,11 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, post_journal
+from core.clock import today as clock_today
 from core.models import FiscalYear, Period
 from partners.services import create_customer_with_opening
 from retail.models import CustomerAdvanceScheduleLine
@@ -20,12 +21,13 @@ from retail.tests import make_company
 from treasury.models import TreasuryAccount
 
 
+@override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
 class AdvanceScheduleApiTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.company, cls.branch, cls.user = make_company()
         cls.customer = create_customer_with_opening(company=cls.company, name="عميل API", opening_balance=0)
-        cls.today = datetime.date.today()
+        cls.today = clock_today()
         year = cls.today.year
         fiscal_year = FiscalYear.objects.filter(
             company=cls.company, start_date__lte=cls.today, end_date__gte=cls.today

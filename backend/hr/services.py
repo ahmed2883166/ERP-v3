@@ -8009,7 +8009,9 @@ def cancel_component_application_approval(application_id, *, actor=None, confirm
     application.status = "applied"
     application.approved_by = None
     application.approved_at = None
-    application.save(update_fields=("status", "approved_by", "approved_at"))
+    # قيد العكس يُحفظ على الكشف: كان القيد المعكوس وحده هو ما يبقى مربوطًا.
+    application.accrual_reversal_journal = reversal
+    application.save(update_fields=("status", "approved_by", "approved_at", "accrual_reversal_journal"))
     log_action(
         user=actor,
         company=application.company,

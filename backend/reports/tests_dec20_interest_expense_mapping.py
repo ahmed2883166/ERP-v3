@@ -197,7 +197,14 @@ class NoMatchTests(InterestExpenseBase):
         # كل حسابات المصروف كان يرمي ProtectedError قبل أن يصل الاختبار لحارسه.
         # الحارس هنا «لا مصروف فائدة معروف»، والفك قبل الحذف ينشئ نفس الحالة:
         # شركة بلا أي حساب مصروف.
-        AccountingSettings.objects.filter(company=self.company).update(leave_provision_expense_account=None)
+        # الروابط الافتراضية الجديدة (فروق العملة المحققة والدخل البنكي) تُضاف
+        # إلى نفس الحالة: شركة بلا أي حساب مصروف ولا ربط يقف في طريق الحذف.
+        AccountingSettings.objects.filter(company=self.company).update(
+            leave_provision_expense_account=None,
+            realized_fx_loss_account=None,
+            realized_fx_gain_account=None,
+            bank_income_account=None,
+        )
         ChartOfAccount.objects.filter(company=self.company, kind=ChartOfAccount.Kind.EXPENSE).delete()
         report = self.report()
         self.assertIsNone(self.coverage(report)["value"])

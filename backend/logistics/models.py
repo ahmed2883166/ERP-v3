@@ -887,6 +887,26 @@ class Waybill(NumberedDocumentMixin, models.Model):
         verbose_name="قيد عكس الإيراد غير المفوتر عند الفوترة",
         related_name="waybill_unbilled_revenue_reversals",
     )
+    # بند ١٠ (مسح الموديولات — ٣٠/١٢/٢٠٢٦): عكس التسليم كان يصفّر
+    # `owner_journal` و`unbilled_revenue_journal` بعد عكسهما، فتفقد البوليصة
+    # الربط بالقيود المعكوسة (مسار الفاتورة عنده حقل عكس خاص، والبوليصة لأ).
+    # الحقلان يحفظان قيد العكس نفسه، فتبقى الحكاية مقروءة: الأصل ← العكس.
+    owner_reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس مستحق صاحب العربية",
+        related_name="waybill_owner_reversals",
+    )
+    delivery_reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="قيد عكس إيراد التسليم غير المفوتر",
+        related_name="waybill_delivery_reversals",
+    )
     delivered_at = models.DateTimeField(null=True, blank=True)
     notes = models.TextField("ملاحظات", blank=True)
     created_by = models.ForeignKey(

@@ -109,9 +109,36 @@ class PurchasingStateAuditTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         return invoice_id
 
+    def _post_grn(self, order, qty="4"):
+        from decimal import Decimal
+
+        from django.utils import timezone
+
+        from purchasing.models import GoodsReceiptLine, GoodsReceiptNote
+        from purchasing.services import post_goods_receipt
+
+        grn = GoodsReceiptNote.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            purchase_order=order,
+            number=f"GRN-AUD-{qty}",
+            receipt_date=timezone.localdate(),
+        )
+        GoodsReceiptLine.objects.create(
+            goods_receipt=grn,
+            purchase_order_line=order.lines.first(),
+            product=self.product,
+            received_quantity=Decimal(qty),
+            unit_cost=Decimal("50"),
+        )
+        return post_goods_receipt(grn, user=self.user)
+
     def test_receipt_status_change_is_logged_with_actor_and_transition(self):
         order = self._approved_order(qty="10")
-        self._post_invoice_on_order(order, "4")
+        # الاستلام الحقيقي هو ما يحرّك حالة الأمر: فاتورة على أمر لم تُستلم
+        # بضاعته لا تُعلنه مستلمًا (بند ورقة القرار ٢).
+        self._post_grn(order, "4")
 
         rows = [
             row

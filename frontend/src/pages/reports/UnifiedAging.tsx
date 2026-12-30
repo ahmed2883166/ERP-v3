@@ -2,7 +2,7 @@
 // تسوية بين الدفتري الفرعي ورصيد الحساب الرقابي (1100/2000). الفرق يُعرض
 // ولا يُسوّى — قرار معتمد. كل رقم من الخادم: لا جمع ولا حساب هنا.
 import { useState } from "react";
-import { apiGet, companyIdOf, fmtMoney } from "../../api";
+import { apiGet, companyIdOf, fmtMoney, type BranchlessOpeningExcluded } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad, type DataTableColumn } from "../../components/ui";
 import { ReportPrint } from "../../components/ReportPrint";
@@ -62,6 +62,7 @@ interface AgingSide {
   net_total: string;
   overdue: string;
   settlement: Settlement;
+  branchless_opening_excluded?: BranchlessOpeningExcluded | null;
 }
 
 interface UnifiedAgingData {
@@ -71,7 +72,7 @@ interface UnifiedAgingData {
   unallocated_total: string;
   patient_advances_used: string | null;
   subcontractor_2000: string;
-  branchless_opening_excluded: string | null;
+  branchless_opening_excluded: BranchlessOpeningExcluded | null;
 }
 
 interface SettlementLine {
@@ -166,6 +167,9 @@ function SideBlock({ side }: { side: AgingSide }) {
       ) : (
         <DataTable columns={columns} rows={side.rows} rowKey={(row) => `${side.key}-${row.partner_id}-${row.partner_name}`} searchable={false} footer={footer} />
       )}
+      {side.branchless_opening_excluded && (
+        <div className="notice-box">{side.branchless_opening_excluded.note_ar}</div>
+      )}
       <SettlementTable settlement={side.settlement} />
     </Card>
   );
@@ -229,9 +233,6 @@ export function UnifiedAgingPage() {
                 : []),
             ]}
           />
-        )}
-        {report?.branchless_opening_excluded && (
-          <div className="notice-box">{report.branchless_opening_excluded}</div>
         )}
       </Card>
       {rep.loading ? (

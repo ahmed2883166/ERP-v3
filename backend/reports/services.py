@@ -2870,6 +2870,9 @@ def unified_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
                 "net_total": ar["net_total"],
                 "overdue": ar["overdue"],
                 "settlement": ar_settlement,
+                # افتتاحي بلا فرع خارج تقرير الفرع: يُفصَح عنه في جانبه
+                # لا في الإجمالي وحده، وإلا اختفى من الشاشة.
+                "branchless_opening_excluded": ar.get("branchless_opening_excluded"),
             },
             {
                 "key": "ap",
@@ -2882,6 +2885,10 @@ def unified_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
                 "net_total": ap["net_total"],
                 "overdue": ap["overdue"],
                 "settlement": ap_settlement,
+                # مرآة جانب العملاء: الذمة الافتتاحية للمورّد بلا فرع كانت
+                # تُفصَح في تقرير الدائنين وحده، فالشاشة الموحدة (التي حلت
+                # مكانه) كانت تعرض صفرًا ولا تُعلن الـ٣٬٠٠٠ — بند ورقة القرار.
+                "branchless_opening_excluded": ap.get("branchless_opening_excluded"),
             },
         ],
         "settlement": [ar_settlement, ap_settlement],

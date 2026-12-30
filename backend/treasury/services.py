@@ -2048,7 +2048,9 @@ def reverse_treasury_fx(doc, *, created_by=None, confirm_negative_treasury=None)
         created_by=created_by or doc.created_by,
         confirm_negative_treasury=confirm_negative_treasury,
         branch=doc.treasury_account.branch,
-        journal_source_type="treasury_fx",
+        # بند ١٣ (مسح الموديولات): قيد العكس كان يحمل نفس نوع مصدر الأصل
+        # (`treasury_fx`)، فلا يمكن التمييز بين قيد القبض/الصرف وقيد عكسه.
+        journal_source_type="treasury_fx_reversal",
         journal_source_id=str(doc.pk),
     )
     doc.reversal_transaction = txn

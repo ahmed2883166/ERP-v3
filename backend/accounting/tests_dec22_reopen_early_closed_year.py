@@ -14,7 +14,7 @@ fiscal_year.end_date — وهو تاريخ مستقبلي في الإقفال ا
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.closing import close_fiscal_year, reopen_fiscal_year
 from accounting.models import JournalEntry
@@ -25,6 +25,7 @@ from core.services import create_fiscal_year
 from reports.services import income_statement
 
 
+@override_settings(TEST_TODAY=datetime.date(2026, 6, 30))
 class ReopenEarlyClosedYearTests(TestCase):
     def setUp(self):
         self.company, self.user = make_company()

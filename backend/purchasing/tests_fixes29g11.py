@@ -178,6 +178,7 @@ class PurchaseInvoiceOrderLineLinkTests(TestCase):
         invoice.refresh_from_db()
         order.refresh_from_db()
         self.assertEqual(invoice.status, PurchaseInvoice.Status.POSTED)
-        self.assertEqual(order.lines.get().received_quantity, Decimal("10"))
-        self.assertEqual(order.status, PurchaseOrder.Status.RECEIVED)
-        self.assertEqual(self._stock_quantity(), Decimal("10"))
+        # بند ورقة القرار ٢: الفاتورة لا تُعلن الأمر مستلمًا ولا تُدخل المخزون.
+        self.assertEqual(order.lines.get().received_quantity, Decimal("0"))
+        self.assertEqual(order.status, PurchaseOrder.Status.APPROVED)
+        self.assertEqual(self._stock_quantity(), Decimal("0"))

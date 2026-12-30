@@ -351,6 +351,21 @@ def reverse_treasury_daily_closing(closing, *, reason="", created_by=None) -> Tr
     locked = TreasuryDailyClosing.objects.select_for_update().select_related("treasury_account").get(pk=closing.pk)
     if locked.status != TreasuryDailyClosing.Status.POSTED:
         raise ValueError("الإقفال معكوس بالفعل.")
+    # بند ١٤ (مسح الموديولات): عكس إقفال أقدم فوق إقفال أحدث مرحّل لنفس
+    # الخزينة يفتح اليوم الأقدم والأحدث مقفول — فيُقبل حركة على يوم مسدود
+    # ويختل رصيد الخزينة. العكس بترتيب عكسي: الأحدث أولًا.
+    newer = (
+        TreasuryDailyClosing.objects.filter(
+            company=locked.company,
+            treasury_account_id=locked.treasury_account_id,
+            status=TreasuryDailyClosing.Status.POSTED,
+            closing_date__gte=locked.closing_date,
+        )
+        .exclude(pk=locked.pk)
+        .exists()
+    )
+    if newer:
+        raise ValueError(f"يوجد إقفال أحدث مرحّل لنفس الخزينة بعد {locked.closing_date} — اعكس الإقفالات الأحدث أولًا.")
     reversal = None
     if locked.journal_entry_id:
         reversal = reverse_journal(locked.journal_entry, created_by=created_by)

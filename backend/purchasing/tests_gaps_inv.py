@@ -219,6 +219,13 @@ class GoodsReceiptTests(TestCase):
             tax_rate=Decimal("0"),
         )
         post_purchase_invoice(invoice, user=self.user)
+        # بند ورقة القرار ٢: الفاتورة لا تستلم بضاعة لم يصل إذنها. المخزون
+        # يفضل ٦، وقيمة الأربعة المفوترة تُعلَّق على 2020 حتى إذن الاستلام.
+        self.assertEqual(self._stock_qty(), Decimal("6"))
+        invoice_rows = _journal_amounts(invoice.journal_entry)
+        self.assertEqual(invoice_rows["2020"], (Decimal("200.00"), Decimal("0")))
+        self.assertNotIn("1200", invoice_rows)
+        post_goods_receipt(self._create_grn(order, "4"), user=self.user)
         self.assertEqual(self._stock_qty(), Decimal("10"))
 
     def test_direct_invoice_without_grn_still_works(self):

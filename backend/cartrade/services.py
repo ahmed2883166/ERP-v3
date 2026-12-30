@@ -928,10 +928,22 @@ def reverse_write_off_damaged_vehicle(vehicle, *, reason="", user=None, branch_s
     )
     if entry is None:
         raise ValueError("لا يوجد قيد شطب مرحّل لهذه العربية — لا شيء يُعكس.")
-    value = sum((line.debit for line in entry.lines.all()), Decimal("0"))
+    # بند ١١ (مسح الموديولات): قيمة الشطب = مدين سطر مصروف الشطب (5200)
+    # وحده. كان مجموع كل مدين في القيد، فأي سطر مدين إضافي (تسوية، فرق
+    # تكلفة) يضخّم قيمة العربية العائدة للمخزون.
+    from accounting.services import get_or_create_account
+
+    write_off_account_id = get_or_create_account(v.company, "5200").pk
+    value = sum(
+        (line.debit for line in entry.lines.all() if line.account_id == write_off_account_id),
+        Decimal("0"),
+    )
     value = money(value)
     if value <= 0:
-        raise ValueError("قيمة قيد الشطب صفر — لا يمكن إعادة العربية للمخزون بلا قيمة.")
+        raise ValueError(
+            "قيد الشطب لا يحمل مدينًا على حساب مصروف الشطب (5200) — راجع القيد قبل العكس؛ "
+            "لا تُقدَّر قيمة العربية من مجموع مدين القيد."
+        )
     reversal_date = clock_today()
     receive_stock(
         company=v.company,

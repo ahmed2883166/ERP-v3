@@ -124,7 +124,12 @@ class PurchaseInvoicePurchaseOrderMatchTests(TestCase):
 
         invoice.refresh_from_db()
         self.assertEqual(invoice.status, PurchaseInvoice.Status.POSTED)
-        self.assertEqual(
-            Stock.objects.filter(company=self.company, product=self.product).get().quantity,
-            Decimal("1"),
-        )
+        # بند ورقة القرار ٢: بند مربوط بأمر لم تُستلم بضاعته لا يدخل المخزون؛
+        # قيمته تُعلَّق على 2020 حتى إذن الاستلام.
+        self.assertFalse(Stock.objects.filter(company=self.company, product=self.product).exists())
+        from accounting.services import trial_balance
+
+        gl = {
+            row["code"]: str(row["closing_balance"]) for row in trial_balance(self.company, date_to=self.today)["rows"]
+        }
+        self.assertEqual(gl.get("2020", "0.00"), "50.00")

@@ -8,8 +8,9 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
+from core.clock import today as clock_today
 from accounting.closing import pre_close_check
 from accounting.services import effective_journal_lines, get_account, post_journal
 from core.models import FiscalYear, Period
@@ -34,12 +35,13 @@ def _balance(company, code):
     return debit - credit
 
 
+@override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
 class AdvanceScheduleTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.company, cls.branch, cls.user = make_company()
         cls.customer = create_customer_with_opening(company=cls.company, name="عميل إطفاء", opening_balance=0)
-        cls.today = datetime.date.today()
+        cls.today = clock_today()
         cls.treasury = TreasuryAccount.objects.create(
             company=cls.company,
             branch=cls.branch,

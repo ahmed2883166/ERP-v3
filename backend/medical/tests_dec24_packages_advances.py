@@ -237,6 +237,23 @@ class PatientAdvanceTests(PackageBase):
         )
         self.assertEqual(over.status_code, 400, over.content)
 
+    def test_advance_reversal_is_tagged_as_treasury_reversal(self):
+        """عكس السلفة يمرّ من مستند الخزينة: القيد العكسي موسوم treasury_reversal."""
+        advance = self._advance("500")
+
+        resp = self.client.post(f"/api/medical/patient-advances/{advance['id']}/reverse/", {}, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+
+        row = PatientAdvance.objects.get(pk=advance["id"])
+        self.assertTrue(
+            JournalEntry.objects.filter(
+                company=self.company,
+                source_type="treasury_reversal",
+                source_id=str(row.treasury_transaction_id),
+                status=JournalEntry.Status.POSTED,
+            ).exists()
+        )
+
     def test_reverse_advance_refused_while_allocated(self):
         advance = self._advance("500")
         visit = self._make_visit()

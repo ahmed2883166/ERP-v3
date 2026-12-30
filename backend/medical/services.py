@@ -38,7 +38,7 @@ from retail.costing import consume_stock
 from retail.models import Product, Stock, StockCostLayer
 from retail.tracking import consume_batch_fifo, consume_tracked_stock
 from treasury.models import TreasuryTransaction
-from treasury.services import post_treasury_transaction
+from treasury.services import post_treasury_transaction, reverse_treasury_transaction
 
 from .audit_trail import (
     APPOINTMENT_AUDIT_FIELDS,
@@ -2848,11 +2848,14 @@ def reverse_patient_package(
         raise ValueError("الباقة مستهلكة جزئيًا — اعكس استهلاكاتها أولًا ثم اعكس البيع.")
     txn = sale.treasury_transaction
     if txn is not None and txn.journal_entry_id:
-        reverse_journal(
-            txn.journal_entry,
+        # العكس من مستند الخزينة نفسه (from_document): القيد العكسي يحمل وسم
+        # treasury_reversal كباقي عكوس الخزينة، فيُقرأ في شاشتها وتقاريرها
+        # كعكس حركة لا كقيد يدوي خارج الخزينة. رصيد الخزينة يُردّ في الحالتين.
+        reverse_treasury_transaction(
+            txn,
             created_by=actor,
-            entry_date=max(clock_today(), txn.journal_entry.entry_date),
             confirm_negative_treasury=confirm_negative_treasury,
+            from_document=True,
         )
     sale.status = PatientPackage.Status.REVERSED
     sale.save(update_fields=("status",))
@@ -3341,11 +3344,12 @@ def reverse_patient_advance(
         raise ValueError("السلفة مردود منها للمريض — اعكس الردود أولًا ثم اعكس السلفة.")
     txn = advance.treasury_transaction
     if txn is not None and txn.journal_entry_id:
-        reverse_journal(
-            txn.journal_entry,
+        # نفس مسار الباقة: عكس حركة الخزينة من مستندها الموسوم.
+        reverse_treasury_transaction(
+            txn,
             created_by=actor,
-            entry_date=max(clock_today(), txn.journal_entry.entry_date),
             confirm_negative_treasury=confirm_negative_treasury,
+            from_document=True,
         )
     advance.status = PatientAdvance.Status.REVERSED
     advance.save(update_fields=("status",))

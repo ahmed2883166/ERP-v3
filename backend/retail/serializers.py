@@ -22,6 +22,7 @@ from treasury.models import TreasuryAccount
 from warehouses.models import StorageLocation, Warehouse
 
 from .accounts import PRODUCT_ACCOUNT_FIELDS, PRODUCT_ACCOUNT_KINDS, PRODUCT_ACCOUNT_LABELS
+from .payment_guards import payment_method_account_error
 from .models import (
     Category,
     CustomerAdvance,
@@ -4348,6 +4349,13 @@ class PosSaleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer)
             raise serializers.ValidationError({"payments": "الدفع المختلط يحتاج سطر دفعة واحدًا على الأقل (نقدي/بنكي)."})
         invoice_account = attrs.get("treasury_account")
         invoice_account_id = getattr(invoice_account, "pk", invoice_account)
+        # حساب الفاتورة نفسه يتبع نوعها: نقدي على صندوق، بنكي على بنك.
+        # في المختلط الحساب على مستوى الفاتورة غائب عادةً (كل سطر بحسابه).
+        invoice_error = payment_method_account_error(method, invoice_account)
+        if invoice_error is not None:
+            # تحت المفتاحين معًا: الشاشة تقرأ payments، ورسالة الحقل تبقى
+            # في موضعها لحساب الفاتورة نفسه.
+            raise serializers.ValidationError({"treasury_account": invoice_error, "payments": [invoice_error]})
         seen_accounts = set()
         for row in payments:
             account = row.get("treasury_account")
@@ -4357,12 +4365,17 @@ class PosSaleSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer)
                     {"payments": "حساب خزينة مكرر في الدفعات — اجمع المبلغ في سطر واحد لكل حساب."}
                 )
             seen_accounts.add(account_id)
-            if method == SalesInvoice.PaymentMethod.MIXED:
-                continue
-            if row.get("method") != method:
-                raise serializers.ValidationError({"payments": "طريقة سطر الدفعة تخالف طريقة دفع الفاتورة."})
-            if invoice_account_id is not None and account_id != invoice_account_id:
-                raise serializers.ValidationError({"payments": "حساب سطر الدفعة يخالف حساب خزينة الفاتورة."})
+            if method != SalesInvoice.PaymentMethod.MIXED:
+                if row.get("method") != method:
+                    raise serializers.ValidationError({"payments": "طريقة سطر الدفعة تخالف طريقة دفع الفاتورة."})
+                if invoice_account_id is not None and account_id != invoice_account_id:
+                    raise serializers.ValidationError({"payments": "حساب سطر الدفعة يخالف حساب خزينة الفاتورة."})
+            # نوع الحساب يتبع طريقة السطر — في المختلط كذلك: سطر نقدي على
+            # حساب بنكي (أو العكس) كان يمر من المسلسل ثم يُقيَّد بنكًا بينما
+            # النقد يدخل الدرج، فيظهر الفرق في مطابقة الإغلاق.
+            kind_error = payment_method_account_error(row.get("method"), account)
+            if kind_error is not None:
+                raise serializers.ValidationError({"payments": kind_error})
         return attrs
 
 

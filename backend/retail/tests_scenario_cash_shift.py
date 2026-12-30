@@ -12,7 +12,6 @@
   + تحصيلات نقدية − مرتجعات نقدية، والفرق = المعدود − المتوقع.
 """
 
-import unittest
 from decimal import Decimal
 
 from django.test import TestCase
@@ -251,14 +250,13 @@ class ReceiptVsSalesTests(CashShiftScenarioBase):
 
 
 class TreasuryTransferTests(CashShiftScenarioBase):
-    @unittest.expectedFailure
     def test_06_transfer_cash_to_bank_moves_balances_and_not_shift_total(self):
         """تحويل ٤٠٠ من الدرج للبنك: الرصيدان يتحركان، والمتوقع ينزل لرصيد الدرج.
 
         عيب مؤكد (قرار أحمد ٣٠ ديسمبر): الإيداع البنكي داخل الوردية يخصم
-        من النقدية المتوقعة. التست مكتوب على السلوك الصحيح ومعلَّم
-        expectedFailure حتى يظل الـCI أخضر؛ إصلاحه في مسار الإقفال بند
-        منفصل، وعندها يصير «unexpected success» فيُزال التعليق.
+        من النقدية المتوقعة. كان التست معلَّم expectedFailure حتى يظل
+        الـCI أخضر؛ أُصلح مسار الإقفال (تحويلات الدرج في المتوقع) فصار
+        يمرّ، وأُزيل التعليق.
         """
         session = self.open_session()
         self.sell(quantity=5, payment_method=SalesInvoice.PaymentMethod.CASH)  # ٥٠٠ في الدرج

@@ -126,6 +126,7 @@ from .serializers import (
     UnitOfMeasureSerializer,
     ProductUnitSerializer,
 )
+from .payment_guards import PaymentLineError
 from .services import (
     accept_quotation,
     approve_count_session,
@@ -1362,6 +1363,11 @@ class PosSaleView(APIView):
                 price_overrides=payload.get("price_overrides"),
                 override_reason=payload.get("override_reason"),
             )
+        except PaymentLineError as exc:
+            # رفض يخص سطر دفع (طريقة لا تطابق نوع الحساب، أو نقد على غير درج
+            # الجلسة): يُعرض تحت مفتاح payments مثل حارس المسلسل، فتقرأه
+            # الشاشة في مكانه بدل رسالة عامة.
+            return Response({"payments": [str(exc)]}, status=status.HTTP_400_BAD_REQUEST)
         except (ValueError, Product.DoesNotExist) as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(SalesInvoiceSerializer(invoice).data, status=status.HTTP_201_CREATED)

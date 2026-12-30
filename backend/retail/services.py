@@ -63,6 +63,7 @@ from .costing import (
     transfer_stock,
 )
 from .accounts import ProductAccountResolver, distribute_total
+from .payment_guards import PaymentLineError, payment_method_account_error
 from .models import (
     CustomerAdvance,
     CustomerAdvanceAllocation,
@@ -4617,30 +4618,40 @@ def pos_sale(
         raise ValueError("الوردية اتقفلت — افتح وردية جديدة قبل البيع.")
     from treasury.models import TreasuryAccount
 
-    def _check_cash(account, method):
+    def _resolve_treasury_account(account):
+        if hasattr(account, "kind"):
+            return account
+        account_id = getattr(account, "pk", account)
+        return TreasuryAccount.objects.filter(pk=account_id, company=company).first()
+
+    def _check_payment_account(account, method):
+        """طريقة الدفع تطابق نوع الحساب، والنقد لا يدخل إلا درج الجلسة.
+
+        قبل الإصلاح كان الحارس يفحص «نقدي داخل الدرج» فقط: سطر بنكي على
+        الدرج النقدي يمر (نوعه صندوق ولا شيء يمنعه)، وسطر نقدي على حساب
+        بنكي يمر من المسلسل في الدفعات المختلطة. الحاصل: الدفعة تُقيَّد
+        بنكًا والنقد يدخل الدرج — أو العكس — فيظهر الفرق في مطابقة الإغلاق
+        بعد شهور لا وقت البيع.
+        """
         if account is None:
             return
-        account_id = account.pk if hasattr(account, "pk") else int(account)
-        kind = getattr(account, "kind", None)
-        if kind is None:
-            kind = TreasuryAccount.objects.filter(pk=account_id, company=company).values_list("kind", flat=True).first()
-        account_branch_id = getattr(account, "branch_id", None)
-        if account_branch_id is None and not hasattr(account, "branch_id"):
-            account_branch_id = (
-                TreasuryAccount.objects.filter(pk=account_id, company=company)
-                .values_list("branch_id", flat=True)
-                .first()
-            )
-        if account_branch_id is not None and account_branch_id != branch.pk:
+        resolved = _resolve_treasury_account(account)
+        if resolved is None:
+            raise PaymentLineError("حساب الخزينة غير موجود في شركتك.")
+        if resolved.branch_id is not None and resolved.branch_id != branch.pk:
             raise ValueError("حساب الخزينة لا ينتمي إلى فرع البيع.")
-        if (str(method or "").upper() == SalesPayment.Method.CASH or kind == TreasuryAccount.Kind.CASH) and (
-            account_id != session.treasury_account_id
-        ):
-            raise ValueError("النقدية في الوردية تدخل خزينة الجلسة فقط — لا يمكن اختيار خزينة نقدية أخرى.")
+        mismatch = payment_method_account_error(method, resolved)
+        if mismatch is not None:
+            raise PaymentLineError(mismatch)
+        # أي حساب نقدي في البيع هو درج الجلسة نفسه: اختيار صندوق آخر
+        # يخلط نقدية درجين في مطابقة إغلاق واحدة (حتى لو كانت طريقة السطر
+        # «بنكي» — الحساب نفسه صندوق فلا يُقبل).
+        if resolved.kind == TreasuryAccount.Kind.CASH and resolved.pk != session.treasury_account_id:
+            raise PaymentLineError("النقدية في الوردية تدخل خزينة الجلسة فقط — لا يمكن اختيار خزينة نقدية أخرى.")
 
-    _check_cash(treasury_account, payment_method)
+    _check_payment_account(treasury_account, payment_method)
     for pay in payments or []:
-        _check_cash(pay.get("treasury_account"), pay.get("method", SalesPayment.Method.CASH))
+        _check_payment_account(pay.get("treasury_account"), pay.get("method", SalesPayment.Method.CASH))
     if payment_method == SalesInvoice.PaymentMethod.CASH and treasury_account is None:
         treasury_account = session.treasury_account
     from decimal import InvalidOperation
@@ -8779,6 +8790,44 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
     drawer_payments = drawer_moves.filter(kind=_TreasuryTransaction.Kind.PAYMENT).aggregate(total=_Sum("amount"))[
         "total"
     ] or Decimal("0")
+    # تحويلات الخزينة التي تمس الدرج داخل الوردية: إيداع بنكي من الدرج أو
+    # سحب من البنك إلى الدرج. التحويل لا يكتب حركة خزينة على طرفيه، فكان
+    # يغيب عن المتوقع كله — إيداع ٥٠٠ من الدرج يُنزل الدرج إلى صفر ويترك
+    # المتوقع ٥٠٠ فيظهر عجز وهمي بمبلغ الإيداع. الإيداع (الدرج طرف مُرسل)
+    # يقلّل المتوقع، والسحب إلى الدرج يزيده.
+    # العكس يُحتسب في نافذته: تحويل عُكس داخل الوردية يلغي أثره، وتحويل
+    # سابق عُكس داخلها يعكس اتجاهه — وإلا بقي فرق وهمي بمبلغه.
+    from treasury.models import TreasuryTransfer as _TreasuryTransfer
+
+    drawer_transfers_in = Decimal("0")
+    drawer_transfers_out = Decimal("0")
+    drawer_transfers = (
+        _TreasuryTransfer.objects.select_related("journal_entry", "reversal_entry")
+        .filter(
+            models_Q(from_account_id=session.treasury_account_id) | models_Q(to_account_id=session.treasury_account_id)
+        )
+        .filter(
+            models_Q(journal_entry__created_at__gte=session.opened_at, journal_entry__created_at__lte=now)
+            | models_Q(reversal_entry__created_at__gte=session.opened_at, reversal_entry__created_at__lte=now)
+        )
+    )
+    for transfer in drawer_transfers:
+        drawer_is_sender = transfer.from_account_id == session.treasury_account_id
+        # المبلغ بعملة الطرف الداخل إلى الدرج: من الدرج مبلغ التحويل، وإلى
+        # الدرج المبلغ الأساسي المقبوض فيه.
+        amount = Decimal(str((transfer.amount if drawer_is_sender else transfer.to_base_amount) or 0))
+        entry = transfer.journal_entry
+        reversal = transfer.reversal_entry
+        if entry is not None and session.opened_at <= entry.created_at <= now:
+            if drawer_is_sender:
+                drawer_transfers_out += amount
+            else:
+                drawer_transfers_in += amount
+        if reversal is not None and session.opened_at <= reversal.created_at <= now:
+            if drawer_is_sender:
+                drawer_transfers_in += amount
+            else:
+                drawer_transfers_out += amount
     # عكس حركة سبقت الوردية: النقد يعود إلى الدرج (عكس صرف) أو يخرج منه
     # (عكس قبض) **داخل هذه الوردية**، والحركة الأصلية في وردية سابقة فلا
     # يراها drawer_moves — بلا احتساب أثر العكس يظهر فرق وهمي بمبلغه
@@ -8801,9 +8850,11 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
         + cash_sales
         + other_cash_receipts
         + reversal_into_drawer
+        + drawer_transfers_in
         - cash_returns
         - drawer_payments
         - reversal_out_of_drawer
+        - drawer_transfers_out
     )
     session.expected_cash = expected.quantize(CENT, rounding=ROUND_HALF_UP)
     session.counted_cash = counted_cash.quantize(CENT, rounding=ROUND_HALF_UP)
@@ -8823,6 +8874,8 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
         "other_cash_receipts": str(other_cash_receipts),
         "cash_returns": str(cash_returns),
         "drawer_payments": str(drawer_payments),
+        "drawer_transfers_in": str(drawer_transfers_in),
+        "drawer_transfers_out": str(drawer_transfers_out),
         "reversal_into_drawer": str(reversal_into_drawer),
         "reversal_out_of_drawer": str(reversal_out_of_drawer),
         "expected_cash": str(session.expected_cash),
@@ -8856,7 +8909,8 @@ def close_pos_session(session: PosSession, *, counted_cash, closed_by=None, bran
             "opening_balance": str(session.opening_balance),
             "other_cash_receipts": str(other_cash_receipts),
             "drawer_payments": str(drawer_payments),
-            "reversal_into_drawer": str(reversal_into_drawer),
+            "drawer_transfers_in": str(drawer_transfers_in),
+            "drawer_transfers_out": str(drawer_transfers_out),
             "reversal_out_of_drawer": str(reversal_out_of_drawer),
             "treasury_account": session.treasury_account_id,
             "branch": session.branch_id,

@@ -1282,6 +1282,24 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
     def get_queryset(self):
         return self.apply_branch_filter(super().get_queryset().prefetch_related("user_roles__role"))
 
+    def list(self, request, *args, **kwargs):
+        """قائمة المستخدمين ليست للمشاهد (م١١ — قرار أحمد ٣٠/١٢).
+
+        المشاهد لا يحتاج معرفة زملائه ولا صلاحياتهم، والقائمة كانت تظهر له
+        (بالاسم فقط) لأنها مبنية على ``core:view``. الحجب هنا في الـendpoint
+        نفسه، لا في الواجهة وحدها، فلا يمرّ طلب مباشر.
+        """
+        from rest_framework.exceptions import PermissionDenied as _Denied
+
+        # فحص نطاق الفرع أولًا: مستخدم بلا فرع يأخذ رسالته الصريحة
+        # («غير مرتبط بفرع») لا رسالة الصلاحية — الرسالتان صحيحتان، والأسبق
+        # أوضح للمستخدم في حالته.
+        self.get_queryset()
+        user = request.user
+        if not getattr(user, "is_superuser", False) and getattr(user, "role", None) == User.Role.VIEWER:
+            raise _Denied("قائمة المستخدمين متاحة لمدير النظام ومسؤول الموارد البشرية فقط.")
+        return super().list(request, *args, **kwargs)
+
     def get_serializer_class(self):
         if self.action == "create":
             return UserCreateSerializer

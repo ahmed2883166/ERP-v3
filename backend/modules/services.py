@@ -365,6 +365,8 @@ def get_company_menus(company, user=None):
     هو، لا قوائم الشركة كلها. منادات بلا مستخدم تُبقي السلوك القديم
     (أدوات داخلية وتستات تبني القائمة للشركة).
     """
+    from permissions.services import user_has_permission
+
     menus = []
     data_flags = None
     known_view_modules, allowed_view_modules = _view_modules_for_user(company, user)
@@ -393,6 +395,14 @@ def get_company_menus(company, user=None):
             # L-015: لا تُرسل أسماء شاشات لا يملك المستخدم عرضها — ويكفي
             # أن يملك view على أحد موديولات البند (إيصال عميل يظهر لمن
             # يملك partners:view أو retail:view).
+            # صلاحية صريحة على البند (م١١): بند يعلن ``permission`` مثل
+            # "core:manage" لا يظهر لمن لا يملكها — الحجب في الـAPI وحده
+            # يترك بندًا ظاهرًا يفتح على رفض.
+            declared = menu.get("permission")
+            if declared and user is not None:
+                module_code, _, action = declared.partition(":")
+                if not user_has_permission(user, company, module_code, action or "view"):
+                    continue
             known_owners = [code for code in owners if code in known_view_modules]
             if known_owners and not any(code in allowed_view_modules for code in known_owners):
                 continue

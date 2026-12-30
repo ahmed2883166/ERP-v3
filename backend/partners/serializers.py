@@ -150,6 +150,8 @@ class CustomerSerializer(
             "email",
             "address",
             "tax_number",
+            # الرقم القومي/الجواز — عمود «ID» في شيت إقرار القيمة المضافة.
+            "national_id",
             "credit_limit",
             "opening_balance",
             "opening_date",

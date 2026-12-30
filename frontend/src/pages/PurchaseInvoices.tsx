@@ -177,6 +177,9 @@ export default function PurchaseInvoicesPage() {
   // لو مكررة. الكتابة اليدوية لمن يملك صلاحية الترحيل.
   const [manualNumber, setManualNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(today());
+  // رقم فاتورة المورّد كما كتبه هو — عمود «رقم الفاتورة» في شيت مشتريات
+  // إقرار القيمة المضافة. رقم البرنامج (PI-…) لا يعرفه المورّد ولا المصلحة.
+  const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState("");
   // تاريخ الاستحقاق: فارغ = يحدده الخادم من شروط دفع المورد.
   const [dueDate, setDueDate] = useState("");
   const [purchaseOrder, setPurchaseOrder] = useState("");
@@ -212,6 +215,7 @@ export default function PurchaseInvoicesPage() {
           return;
         }
         setManualNumber(doc.number ?? "");
+        setSupplierInvoiceNumber(doc.supplier_invoice_number ?? "");
         setInvoiceDate(doc.invoice_date);
         setDueDate(doc.due_date ?? "");
         setPaymentMethod(doc.payment_method ?? "CREDIT");
@@ -579,6 +583,7 @@ export default function PurchaseInvoicesPage() {
         invoice_date: invoiceDate,
         // رقم مكتوب بيد المستخدم؛ فراغه يعني الرقم التلقائي عند الترحيل.
         number: manualNumber.trim() || undefined,
+        supplier_invoice_number: supplierInvoiceNumber.trim(),
         due_date: dueDate || null,
         payment_method: paymentMethod,
         treasury_account: cashInvoice ? Number(treasuryAccount) : null,
@@ -723,6 +728,16 @@ export default function PurchaseInvoicesPage() {
                     ? "بصيغة PI-00042، أو اتركه فارغًا ليأخذ الرقم التالي تلقائيًا عند الترحيل."
                     : "يُرقّم تلقائيًا عند الترحيل."}
                 </small>
+              </label>
+              <label className="field">
+                <span>رقم فاتورة المورّد</span>
+                <input
+                  type="text"
+                  maxLength={64}
+                  value={supplierInvoiceNumber}
+                  onChange={(e) => setSupplierInvoiceNumber(e.target.value)}
+                  title="الرقم المكتوب على فاتورة المورّد — يُصدَّر في شيت إقرار القيمة المضافة"
+                />
               </label>
               <SearchSelect
                 label="المورد"

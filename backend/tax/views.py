@@ -3,6 +3,7 @@
 import datetime
 
 from django.db import transaction
+from django.http import HttpResponse
 
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -24,6 +25,14 @@ from core.permissions import (
 from reports.exporting import export_response
 from treasury.models import TreasuryAccount
 
+from .eta_export import (
+    XLSX_CONTENT_TYPE,
+    build_purchase_file,
+    build_sales_file,
+    purchase_file_name,
+    reconcile as reconcile_eta,
+    sales_file_name,
+)
 from .models import (
     TaxCode,
     VatFilingPenaltyPolicy,
@@ -284,6 +293,10 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
         "partial_update": MANAGE,
         "destroy": MANAGE,
         "preview": READ,
+        # تصدير شيت مصلحة الضرائب قراءة: يبني ملفًا من أرقام الإقرار
+        # نفسها ولا يغيّر أي حالة.
+        "eta_file": READ,
+        "eta_check": READ,
         "refresh": MANAGE,
         "submit": MANAGE,
         "amend": MANAGE,
@@ -398,6 +411,50 @@ class VatReturnViewSet(CountryFeatureViewMixin, _CompanyWideSettingsMixin, Compa
         # الإقرار على مستوى الشركة كلها (لا فرع)، فالترويسة "كل الفروع".
         exported = export_response(request, payload, "vat-return", company=company, branch=None)
         return exported if exported is not None else Response(payload)
+
+    @action(detail=True, methods=["get"], url_path="eta-file")
+    def eta_file(self, request, pk=None):
+        """شيت مصلحة الضرائب (نموذج ١٠) جاهزًا للرفع: ?kind=sales|purchase.
+
+        الملف يُبنى من فواتير الفترة نفسها التي بُني منها الإقرار، بلا أي
+        تغيير في الحساب؛ وأرقامه تطابَق مع أرقام الإقرار في eta_check.
+        """
+        vat_return = self.get_object()
+        company = self.get_company()
+        kind = (request.query_params.get("kind") or "sales").strip().lower()
+        if kind not in ("sales", "purchase"):
+            return Response(
+                {"detail": "نوع الملف غير صحيح — sales أو purchase."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if kind == "sales":
+            content, collected = build_sales_file(company, vat_return.period_start, vat_return.period_end)
+            filename = sales_file_name(vat_return.period_key)
+        else:
+            content, collected = build_purchase_file(company, vat_return.period_start, vat_return.period_end)
+            filename = purchase_file_name(vat_return.period_key)
+        log_action(
+            user=request.user,
+            company=company,
+            action="export",
+            resource_type="vat_eta_file",
+            label=f"تنزيل شيت مصلحة الضرائب ({kind}) لإقرار {vat_return.period_key}",
+            details={
+                "kind": kind,
+                "period_key": vat_return.period_key,
+                "rows": collected["count"],
+                "tax": str(collected["totals"]["tax"]),
+            },
+        )
+        response = HttpResponse(content, content_type=XLSX_CONTENT_TYPE)
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
+
+    @action(detail=True, methods=["get"], url_path="eta-check")
+    def eta_check(self, request, pk=None):
+        """مطابقة ملفات الشيت مع أرقام الإقرار، وسبب كل فرق (للشاشة)."""
+        vat_return = self.get_object()
+        return Response(reconcile_eta(self.get_company(), vat_return))
 
     @action(detail=True, methods=["post"])
     def refresh(self, request, pk=None):

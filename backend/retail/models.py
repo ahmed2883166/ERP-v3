@@ -296,6 +296,24 @@ class Product(models.Model):
     # نفسه (retail/views.py) بلا Pillow، مثل شعار الشركة.
     image = models.FileField("صورة الصنف", upload_to="product-images/", blank=True)
     is_service = models.BooleanField("منتج خدمة (بلا مخزون)", default=False)
+
+    class ScheduleGoodsType(models.IntegerChoices):
+        """عمود «نوع سلع الجدول» في شيت إقرار القيمة المضافة (0/1/2).
+
+        القيم من قائمة التحقق داخل ملف المصلحة نفسه: 0 لا يوجد، 1 جدول
+        أول، 2 جدول ثاني. الصنف العادي 0، ولا يغيّر شيئًا في حساب الضريبة
+        (النسبة على البند تبقى مصدر الحقيقة) — الحقل للتصدير وحده.
+        """
+
+        NONE = 0, "لا يوجد"
+        FIRST = 1, "جدول أول"
+        SECOND = 2, "جدول ثاني"
+
+    schedule_goods_type = models.PositiveSmallIntegerField(
+        "نوع سلع الجدول (إقرار الضريبة)",
+        choices=ScheduleGoodsType.choices,
+        default=ScheduleGoodsType.NONE,
+    )
     is_active = models.BooleanField("نشط", default=True)
     # تجاوز حسابات الفئة لهذا الصنف وحده. فارغ = يرث حساب الفئة،
     # وفارغ في الفئة كذلك = الافتراضي بالكود (1200/5000/4000).

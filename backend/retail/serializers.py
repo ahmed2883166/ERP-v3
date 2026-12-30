@@ -284,6 +284,8 @@ class ProductSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "sale_price",
             "tax_rate",
             "tax_code",
+            # نوع سلع الجدول (0/1/2) لشيت إقرار القيمة المضافة.
+            "schedule_goods_type",
             "cost_method",
             "standard_cost",
             "reorder_level",

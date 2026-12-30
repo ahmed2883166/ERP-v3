@@ -42,6 +42,8 @@ function PartnerSection({
   const [email, setEmail] = useState("");
   // الرقم الضريبي مطلوب للفاتورة الإلكترونية، والعنوان يظهر في المستندات.
   const [taxNumber, setTaxNumber] = useState("");
+  // الرقم القومي/الجواز — عمود «ID» في شيت إقرار القيمة المضافة.
+  const [nationalId, setNationalId] = useState("");
   const [address, setAddress] = useState("");
   const [openingBalance, setOpeningBalance] = useState("");
   // تاريخ قيد الرصيد الافتتاحي (M-001): فارغه = اليوم في الخادم. بلا هذا
@@ -128,6 +130,7 @@ function PartnerSection({
     setPhone(p.phone ?? "");
     setEmail(p.email ?? "");
     setTaxNumber(p.tax_number ?? "");
+    setNationalId(p.national_id ?? "");
     setAddress(p.address ?? "");
     setOpeningBalance(p.opening_balance != null ? String(p.opening_balance) : "");
     setOpeningDate("");
@@ -201,6 +204,7 @@ function PartnerSection({
         phone: phone || null,
         email: email || null,
         tax_number: taxNumber.trim(),
+        national_id: isCustomer ? nationalId.trim() : undefined,
         address: address.trim(),
         payment_term: paymentTerm ? Number(paymentTerm) : null,
         opening_balance: editingId ? undefined : openingBalance ? Number(openingBalance) : 0,
@@ -283,6 +287,17 @@ function PartnerSection({
           <span>الرقم الضريبي</span>
           <input value={taxNumber} onChange={(e) => setTaxNumber(e.target.value)} dir="ltr" />
         </label>
+        {isCustomer && (
+          <label className="field">
+            <span>الرقم القومي / رقم جواز السفر</span>
+            <input
+              value={nationalId}
+              onChange={(e) => setNationalId(e.target.value)}
+              dir="ltr"
+              title="مطلوب في شيت إقرار القيمة المضافة لفاتورة المستهلك النهائي"
+            />
+          </label>
+        )}
         <label className="field">
           <span>العنوان</span>
           <input value={address} onChange={(e) => setAddress(e.target.value)} />

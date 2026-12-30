@@ -8,7 +8,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, seed_default_chart, trial_balance
@@ -36,6 +36,7 @@ def _gl(company, code, as_of):
     return Decimal("0")
 
 
+@override_settings(TEST_TODAY=datetime.date(2026, 6, 30))
 class PartnerAgingReversalTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name())

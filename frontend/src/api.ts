@@ -2160,6 +2160,8 @@ export interface PurchaseInvoiceLine {
 export interface PurchaseInvoice {
   id: number;
   number?: string;
+  /** رقم فاتورة المورّد كما كتبه هو — عمود «رقم الفاتورة» في شيت مشتريات إقرار الضريبة. */
+  supplier_invoice_number?: string;
   invoice_date: string;
   due_date?: string | null;
   payment_method?: "CREDIT" | "CASH";

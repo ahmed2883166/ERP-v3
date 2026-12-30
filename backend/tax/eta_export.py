@@ -405,8 +405,7 @@ def collect_sales(company, period_start, period_end) -> dict:
             invoice_date__lte=period_end,
         )
         .select_related("customer", "journal_entry")
-        # بند المرتجع لا حقل tax_code له: الكود من بند الفاتورة الأصلية.
-        .prefetch_related("lines__product", "lines__unit", "lines__invoice_line__tax_code")
+        .prefetch_related("lines__product", "lines__unit", "lines__tax_code")
         .order_by("invoice_date", "pk")
     )
     reversed_docs = list(
@@ -456,7 +455,8 @@ def collect_sales(company, period_start, period_end) -> dict:
             return_date__lte=period_end,
         )
         .select_related("customer", "journal_entry")
-        .prefetch_related("lines__product", "lines__unit", "lines__tax_code")
+        # بند المرتجع لا حقل tax_code له: الكود من بند الفاتورة الأصلية.
+        .prefetch_related("lines__product", "lines__unit", "lines__invoice_line__tax_code")
         .order_by("return_date", "pk")
     )
     reversed_returns = {doc.pk for doc in _reversed_within_period(SalesReturn, company, period_start, period_end)}

@@ -402,9 +402,7 @@ def _active_ruleset_configuration(company):
         return {}
     from .models import PayrollRuleSet
 
-    rule_set = (
-        PayrollRuleSet.objects.filter(company_id=company_id, is_active=True).order_by("-effective_from").first()
-    )
+    rule_set = PayrollRuleSet.objects.filter(company_id=company_id, is_active=True).order_by("-effective_from").first()
     configuration = getattr(rule_set, "configuration", None)
     return configuration if isinstance(configuration, dict) else {}
 

@@ -58,7 +58,11 @@ def key_file_path(configured_path: str = "") -> Path:
     explicit = (configured_path or getattr(settings, "FIELD_ENCRYPTION_KEY_FILE", "") or "").strip()
     if explicit:
         return Path(explicit)
-    return Path(getattr(settings, "BASE_DIR", ".") or ".") / KEY_DIR_NAME / KEY_FILENAME
+    # نفس مجلد مفتاح النسخ: خارج مجلد البرنامج (backup.crypto.keys_dir)،
+    # فالتحديث الذي يستبدل مجلد البرنامج لا يمحو مفتاح الحقول.
+    from backup.crypto import keys_dir
+
+    return keys_dir() / KEY_FILENAME
 
 
 def _chmod_private(path: Path) -> None:

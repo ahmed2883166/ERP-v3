@@ -31,7 +31,18 @@ class FieldKeyLocationTests(SimpleTestCase):
         base.mkdir()
         backups = Path(tmp) / "backups"
         backups.mkdir()
-        return base, backups, override_settings(BASE_DIR=base, BACKUP_DIR=str(backups), FIELD_ENCRYPTION_KEY_FILE="")
+        # مجلد المفاتيح صار خارج مجلد البرنامج (قرار ٣٠/١٢/٢٠٢٦): هنا مجلد
+        # صريح داخل الـtmp حتى لا يُكتب شيء في مجلد المستخدم الحقيقي.
+        return (
+            base,
+            backups,
+            override_settings(
+                BASE_DIR=base,
+                BACKUP_DIR=str(backups),
+                FIELD_ENCRYPTION_KEY_FILE="",
+                ERP_KEYS_DIR=str(base / "keys"),
+            ),
+        )
 
     def test_default_path_is_outside_backup_dir(self):
         with TemporaryDirectory() as tmp:
@@ -40,6 +51,19 @@ class FieldKeyLocationTests(SimpleTestCase):
                 path = key_file_path()
             self.assertEqual(path, base / "keys" / "field_encryption.key")
             self.assertNotIn(backups, path.parents)
+
+    def test_production_default_is_outside_the_program_folder(self):
+        """الافتراضي في التشغيل الحقيقي (لا اختبار): مجلد بيانات المستخدم،
+        وليس BASE_DIR/keys الذي يُستبدل في التحديث."""
+        with TemporaryDirectory() as tmp:
+            base, _backups, _over = self._settings(tmp)
+            with (
+                override_settings(BASE_DIR=base, TESTING=False, ERP_KEYS_DIR=""),
+                patch.dict("os.environ", {"XDG_DATA_HOME": str(Path(tmp) / "xdg")}, clear=False),
+            ):
+                path = key_file_path()
+        self.assertNotIn(base, path.parents, "مفتاح الحقول لا يُحفظ داخل مجلد البرنامج")
+        self.assertTrue(str(path).startswith(str(Path(tmp) / "xdg")))
 
     def test_generated_key_lands_outside_backup_dir(self):
         with TemporaryDirectory() as tmp:

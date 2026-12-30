@@ -491,8 +491,10 @@ class BackupSettingsTestRemoteView(_BackupBase):
 class BackupDownloadView(_SystemBackupBase):
     """تحميل نسخة احتياطية جديدة (pg_dump -Fc) كملف.
 
-    نسخة كاملة من قاعدة البيانات كلها (كل الشركات)، فهي إجراء على مستوى
-    النظام: المشرف العام وحده (SystemSuperuserOnly). خارج معاملة الطلب حتى
+    نسخة كاملة للتنصيب — قاعدة البيانات كلها بكل شركاتها، فهي إجراء على مستوى
+    النظام: المشرف العام وحده (SystemSuperuserOnly). ملف «نسخة شركة» في هذا
+    البرنامج هو التصدير المشفّر بكلمة سر (شاشة «نسخة احتياطية لكل شركة»)، لا
+    هذه النسخة؛ واسم الملف هنا يحمل شركة الطالب ولا يجعل محتواه مقتصرًا عليها. خارج معاملة الطلب حتى
     لا تبقى معاملة مفتوحة طوال pg_dump؛ سجل التدقيق يُكتب قبل تسليم الملف،
     وفشله يمنع التنزيل.
     """
@@ -533,6 +535,9 @@ class BackupDownloadView(_SystemBackupBase):
                 filename=filename,
                 content_type="application/octet-stream",
             )
+            # نطاق الملف صريح في الترويسة: نسخة كاملة للتنصيب (كل الشركات)،
+            # واسم الملف يحمل شركة الطالب لا محتواه.
+            response["X-Backup-Scope"] = "full-install"
             response["X-Backup-Filename"] = filename
             response["X-Backup-Size"] = str(size)
             response["X-Secondary-Backup"] = (
@@ -584,12 +589,14 @@ class AutoBackupDownloadView(_SystemBackupBase):
             label=filename,
             details={"auto_backup_download": True, "owner_company_id": owner_company_id},
         )
-        return FileResponse(
+        response = FileResponse(
             open(path, "rb"),
             as_attachment=True,
             filename=filename,
             content_type="application/octet-stream",
         )
+        response["X-Backup-Scope"] = "full-install"
+        return response
 
 
 class ResetCompanyBackupDownloadView(_BackupBase):
@@ -675,6 +682,10 @@ class ResetCompanyBackupDownloadView(_BackupBase):
             content_type="application/octet-stream",
         )
         response["X-Company-Backup-Expires"] = link_expires_at.isoformat()
+        # نطاق صريح: هذه نسخة شركة واحدة (تصدير مشفّر)، بخلاف النسخة الكاملة
+        # للتنصيب — التمييز في الترويسة يجعل الخلط بين الملفين مستحيلًا في
+        # أي أداة تنزيل أو سكربت.
+        response["X-Backup-Scope"] = "company"
         return response
 
 

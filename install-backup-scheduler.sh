@@ -37,12 +37,14 @@ Q_LOG_DIR="$(printf '%q' "$LOG_DIR")"
 LINE_BACKUP="0 * * * * cd $Q_BACKEND && $Q_PYTHON manage.py run_scheduled_backups >> $Q_LOG_DIR/erp-v3-backup.log 2>&1 # erp-v3-backups"
 LINE_INVOICES="0 3 * * * cd $Q_BACKEND && $Q_PYTHON manage.py generate_due_service_invoices >> $Q_LOG_DIR/erp-v3-invoices.log 2>&1 # erp-v3-service-invoices"
 LINE_INSURANCE="30 3 * * * cd $Q_BACKEND && $Q_PYTHON manage.py apply_due_insurance_events >> $Q_LOG_DIR/erp-v3-insurance.log 2>&1 # erp-v3-insurance-events"
+# الأحد ٤:٠٠ ص — نفس جدول مهمة ويندوز «ERP-v3 Restore Trial».
+LINE_RESTORE="0 4 * * 0 cd $Q_BACKEND && $Q_PYTHON manage.py restore_trial >> $Q_LOG_DIR/erp-v3-restore-trial.log 2>&1 # erp-v3-restore-trial"
 
-NAMES=("فحص النسخ" "فواتير الخدمات المستحقة" "أحداث التأمين المستحقة")
-TAGS=(erp-v3-backups erp-v3-service-invoices erp-v3-insurance-events)
-COMMANDS=(run_scheduled_backups generate_due_service_invoices apply_due_insurance_events)
-LINES=("$LINE_BACKUP" "$LINE_INVOICES" "$LINE_INSURANCE")
-REQUIRED=(1 1 0)
+NAMES=("فحص النسخ" "فواتير الخدمات المستحقة" "أحداث التأمين المستحقة" "تجربة الاستعادة")
+TAGS=(erp-v3-backups erp-v3-service-invoices erp-v3-insurance-events erp-v3-restore-trial)
+COMMANDS=(run_scheduled_backups generate_due_service_invoices apply_due_insurance_events restore_trial)
+LINES=("$LINE_BACKUP" "$LINE_INVOICES" "$LINE_INSURANCE" "$LINE_RESTORE")
+REQUIRED=(1 1 0 0)
 
 command_state() {
   # حالة أمر Django: ok / missing / "broken: <سبب>".
@@ -69,7 +71,7 @@ tag_present() {
 
 if [ "${1:-}" = "--check" ]; then
   missing=0
-  for i in 0 1 2; do
+  for i in 0 1 2 3; do
     name="${NAMES[$i]}"
     tag="${TAGS[$i]}"
     cmd="${COMMANDS[$i]}"
@@ -112,7 +114,7 @@ NEW="$KEEP"
 failed=0
 installed_count=0
 installed_names=""
-for i in 0 1 2; do
+for i in 0 1 2 3; do
   name="${NAMES[$i]}"
   cmd="${COMMANDS[$i]}"
   req="${REQUIRED[$i]}"

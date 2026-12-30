@@ -99,6 +99,20 @@ class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
             return None
         return max(0, int((obj.finished_at - obj.started_at).total_seconds()))
 
+    # نطاق الملف صريحًا: كل نسخ الجدول نسخ كاملة للتنصيب (كل الشركات)،
+    # واسم الملف يحمل الشركة التي طلبتها. الشاشة كانت تعرضها كأنها «نسخة
+    # الشركة» — وهذا وهم عزل. التصدير المشفّر بكلمة سر هو نسخة الشركة وحدها.
+    scope = serializers.SerializerMethodField()
+    scope_label = serializers.SerializerMethodField()
+
+    def get_scope(self, obj):
+        return "full_install"
+
+    def get_scope_label(self, obj):
+        from .services import FULL_INSTALL_BACKUP_LABEL
+
+        return FULL_INSTALL_BACKUP_LABEL
+
     # محتوى الحزمة (قاعدة/مرفقات/مفاتيح/ترخيص) وما غاب منها: من السطر
     # الثاني في ملف بصمة النسخة بجوارها — بلا فك تشفير.
     package = serializers.SerializerMethodField()
@@ -132,6 +146,8 @@ class BackupRunSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeri
         model = BackupRun
         fields = [
             "id",
+            "scope",
+            "scope_label",
             "company",
             "schedule",
             "filename",

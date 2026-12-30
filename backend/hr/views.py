@@ -729,21 +729,26 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
             and not can_view_all_branches(self.request.user, self.get_company())
         ):
             raise DRFValidationError({"branch": "لا يمكن نقل الموظف إلى فرع آخر خارج نطاقك."})
+        # الحفظ والحدث التأميني ومزامنة الحصص معاملة واحدة: قبل كده كان
+        # الحفظ يقع أولًا، فلو رفع أي منهما خطأ كان الموظف محفوظًا بأجر
+        # جديد وبلا حدث ولا حصص، والـAPI يرجّع خطأ للمستخدم — حالة نصفية
+        # لا تُصلح من الشاشة.
         try:
-            employee = serializer.save()
+            with transaction.atomic():
+                employee = serializer.save()
+                self.log_audit("update", employee, before=before)
+                # تغيير العلامة يسند حصتي التأمين أو يوقفهما بآخر يوم في شهر
+                # التغيير (idempotent، وبلا أثر رجعي).
+                sync_insurance_assignments_on_flag_change(employee, was_insured=was_insured, actor=self.request.user)
+                # الأجر التأميني و«مؤمّن عليه» يُدخلان يدويًا من كارت الموظف
+                # (قرار أحمد ٢٦/١٢)، فتعديلهما يسجّل حدثًا تأمينيًا مؤرخًا
+                # تلقائيًا — بلا خطوة إضافية على المستخدم. ده مصدر تقرير
+                # دورة الحياة، وبه يتقسم الشهر عند منتصفه.
+                self._record_manual_insurance_change(employee, was_insured=was_insured, was_wage=was_insurance_wage)
         except DjangoValidationError as exc:
             raise DRFValidationError(
                 exc.message_dict if hasattr(exc, "message_dict") else "؛ ".join(exc.messages)
             ) from exc
-        self.log_audit("update", employee, before=before)
-        # بعد نجاح الحفظ وتسجيل التدقيق: تغيير العلامة يسند حصتي التأمين أو
-        # يوقفهما بآخر يوم في شهر التغيير (idempotent، وبلا أثر رجعي).
-        sync_insurance_assignments_on_flag_change(employee, was_insured=was_insured, actor=self.request.user)
-        # الأجر التأميني و«مؤمّن عليه» يُدخلان يدويًا من كارت الموظف (قرار
-        # أحمد ٢٦/١٢)، فتعديلهما يسجّل حدثًا تأمينيًا مؤرخًا تلقائيًا — بلا
-        # خطوة إضافية على المستخدم. ده مصدر تقرير دورة الحياة، وبه يتقسم
-        # الشهر عند منتصفه (insurance_base_segments).
-        self._record_manual_insurance_change(employee, was_insured=was_insured, was_wage=was_insurance_wage)
 
     def destroy(self, request, *args, **kwargs):
         """حذف الموظف — مسموح فقط لمن لا تعامل له.
@@ -783,7 +788,10 @@ class EmployeeViewSet(HrAuditMixin, BranchScopedMixin, CompanyScopedMixin, views
         insured_now = bool(employee.is_insured)
         wage_now = employee.insurance_wage
         flag_changed = bool(was_insured) != insured_now
-        wage_changed = was_wage is not None and wage_now != was_wage
+        # أول أجر تأميني على موظف مؤمَّن (كان None ثم صار رقمًا) تغيير فعلي
+        # لازم يتسجّل كحدث مؤرخ، وإلا قرأ حساب الشرائح الأجر الحالي على
+        # شهور سابقة وطبّق أثرًا رجعيًا على فترات مقفولة.
+        wage_changed = (was_wage or 0) != (wage_now or 0)
         if not flag_changed and not wage_changed:
             return None
         if not flag_changed and not insured_now:

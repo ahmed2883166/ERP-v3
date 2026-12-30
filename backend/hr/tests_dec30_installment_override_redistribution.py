@@ -70,6 +70,18 @@ class InstallmentOverrideRedistributionTests(HrTestBase):
             payment_date=datetime.date(2026, 12, 15),
         )
         loan.refresh_from_db()
+        # سداد ١٦٬٠٠٠ يغطي القسط الأول (٤٬٠٠٠) و١٢٬٠٠٠ من الأخير ⇒ يتبقى
+        # ٤٬٠٠٠. المهم إن الفرق ما اتبلعش: مجموع (مسدد + متبقي) = ٢٠٬٠٠٠.
+        self.assertEqual(money(loan.outstanding_balance), Decimal("4000.00"))
+        self.assertEqual(self._sum_due(loan), Decimal("20000.00"))
+        record_loan_repayment(
+            loan,
+            treasury_account=self.cash,
+            amount=Decimal("4000"),
+            actor=self.user,
+            payment_date=datetime.date(2026, 12, 20),
+        )
+        loan.refresh_from_db()
         self.assertEqual(money(loan.outstanding_balance), Decimal("0.00"))
         self.assertEqual(loan.status, EmployeeLoan.Status.SETTLED)
         self.assertEqual(self._sum_due(loan), Decimal("20000.00"))
@@ -99,3 +111,51 @@ class InstallmentOverrideRedistributionTests(HrTestBase):
         first.refresh_from_db()
         self.assertEqual(money(first.effective_amount), Decimal("10000.00"))
         self.assertEqual(self._sum_due(loan), Decimal("20000.00"))
+
+
+@override_settings(TEST_TODAY=datetime.date(2027, 12, 31))
+class RepaymentAllocationGuardTests(HrTestBase):
+    """سداد أكبر من الأقساط المتبقية يُرفض بدل ما يتبلع بصمت."""
+
+    def setUp(self):
+        super().setUp()
+        self._fund("100000")
+        self.employee = self._employee(code="E961", basic="30000", insured=False, insurance_wage="0")
+
+    def test_repayment_bigger_than_open_installments_is_refused(self):
+        from hr.services import disburse_loan
+
+        loan = EmployeeLoan.objects.create(
+            employee=self.employee,
+            company=self.company,
+            reference="LOAN-ALLOC-1",
+            issue_date=TODAY,
+            principal=Decimal("20000"),
+            installment_count=2,
+            installment_amount=Decimal("10000"),
+            outstanding_balance=Decimal("20000"),
+        )
+        disburse_loan(loan, self.cash, actor=self.user, disbursement_date=TODAY)
+        loan.refresh_from_db()
+        first = loan.installments.order_by("due_date", "id").first()
+        # القسط الأول مسدد بالكامل والباقي أُلغى: المتاح للتخصيص ٠ فقط.
+        first.status = LoanInstallment.Status.PAID
+        first.paid_amount = first.effective_amount
+        first.save(update_fields=("status", "paid_amount"))
+        loan.installments.exclude(pk=first.pk).update(status=LoanInstallment.Status.CANCELLED)
+        loan.outstanding_balance = money(Decimal("20000") - first.effective_amount)
+        loan.save(update_fields=("outstanding_balance",))
+
+        with self.assertRaises(ValidationError):
+            record_loan_repayment(
+                loan,
+                treasury_account=self.cash,
+                amount=Decimal("5000"),
+                actor=self.user,
+                payment_date=datetime.date(2026, 12, 15),
+            )
+        loan.refresh_from_db()
+        self.cash.refresh_from_db()
+        # لا حركة خزينة ولا تغيير في الرصيد: العملية كلها اتلغت.
+        self.assertEqual(money(loan.outstanding_balance), Decimal("10000.00"))
+        self.assertEqual(self.cash.current_balance, Decimal("80000.00"))

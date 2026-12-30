@@ -258,6 +258,24 @@ def bonus_marginal_tax(monthly_base, prior_one_off, new_one_off, rule_configurat
     return money(annual_income_tax(with_new, tax) - annual_income_tax(without_new, tax))
 
 
+def clip_to_band(value, minimum, maximum=None):
+    """قصّ قيمة على حد أدنى وأقصى — القاعدة الواحدة لكل أجور التأمينات.
+
+    كانت مكتوبة يدويًا في أكثر من موضع (حصة صاحب العمل، الأساس التأميني
+    للبند)، فأي تعديل على القاعدة كان لازم يتكرر في كل موضع. `maximum`
+    صفر أو None = بلا حد أقصى. لو الأقصى أقل من الأدنى (إعداد خاطئ) تُعاد
+    القيمة كما هي بدل قلب النتيجة.
+    """
+    value = Decimal(str(value or 0))
+    minimum = Decimal(str(minimum or 0))
+    if maximum in (None, "", 0, "0"):
+        return max(value, minimum)
+    maximum = Decimal(str(maximum))
+    if maximum < minimum:
+        return value
+    return min(max(value, minimum), maximum)
+
+
 def employer_insurance_amount(insurance, insurance_base, base_is_final=False):
     """حصة صاحب العمل مع فصل الأخطار المهنية عن المعاش/ساند.
 
@@ -277,10 +295,10 @@ def employer_insurance_amount(insurance, insurance_base, base_is_final=False):
         base = insurance_base
         hazard_base = insurance_base
     else:
-        base = min(max(insurance_base, minimum), maximum)
+        base = clip_to_band(insurance_base, minimum, maximum)
         hazard_min = Decimal(str(insurance.get("hazard_min_base") or 0))
         hazard_max = Decimal(str(insurance.get("hazard_max_base") or 0)) or maximum
-        hazard_base = min(max(insurance_base, hazard_min), hazard_max)
+        hazard_base = clip_to_band(insurance_base, hazard_min, hazard_max)
     if hazard_rate <= 0:
         return base * rate / Decimal("100")
     return base * (rate - hazard_rate) / Decimal("100") + hazard_base * hazard_rate / Decimal("100")
@@ -302,7 +320,7 @@ def component_base_amount(component, *, basic_salary, earnings, insurance_wage, 
         wage = insurance_wage or Decimal("0")
         if wage <= 0:
             return Decimal("0")
-        return min(max(wage, minimum), maximum) if maximum >= minimum else wage
+        return clip_to_band(wage, minimum, maximum)
     if base == "basic_plus_allowances":
         return basic_salary + max(Decimal("0"), earnings - basic_salary)
     if base == "gross":
@@ -8414,17 +8432,38 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
         raise ValidationError(
             f"لا أقساط غير مسددة تستحق من {effective_from}؛ لا شيء يُعاد جدولته. سدّد السلفة مباشرة بدل تعديل القسط."
         )
+    # الأساس هو رصيد السلفة نفسه لا مجموع الأقساط: الحارس يضمن تطابقهما،
+    # ولو اختلفا (بيانات قديمة) نرفض بدل ما نوزّع رقمًا مخالفًا للرصيد.
+    assert_loan_consistent(loan)
     remaining = money(sum((money(item.effective_amount - item.paid_amount) for item in unpaid), Decimal("0")))
     if remaining <= 0:
         raise ValidationError("لا رصيد متبقٍ على الأقساط القادمة.")
+    if remaining > money(loan.outstanding_balance):
+        raise ValidationError(
+            f"مجموع الأقساط القادمة ({remaining}) أكبر من رصيد السلفة ({money(loan.outstanding_balance)}) — "
+            "راجع تعديلات الأقساط قبل إعادة الجدولة."
+        )
     if money(new_amount * (len(unpaid) - 1)) >= remaining:
         raise ValidationError(
             f"قيمة القسط الجديدة ({new_amount}) تُنهي السلفة قبل آخر قسط — الرصيد الباقي على {len(unpaid)} قسطًا {remaining}. "
             "اخفض القسط أو سدّد الباقي بسداد مباشر."
         )
     changes = []
+    cleared_overrides = []
     for index, installment in enumerate(unpaid):
         target = remaining - money(new_amount * (len(unpaid) - 1)) if index == len(unpaid) - 1 else new_amount
+        if installment.override_amount is not None:
+            # مسح استثناء دورة قديم حدث فعلي: يُسجَّل بقيمته ومن فعله ومتى،
+            # لا يُمحى بصمت.
+            cleared_overrides.append(
+                {
+                    "installment": installment.pk,
+                    "override_amount": str(installment.override_amount),
+                    "override_reason": installment.override_reason,
+                    "override_by": installment.override_by_id,
+                    "override_at": str(installment.override_at) if installment.override_at else None,
+                }
+            )
         if money(installment.amount) != target:
             changes.append({"installment": installment.pk, "from": str(installment.amount), "to": str(target)})
             installment.amount = target
@@ -8450,6 +8489,8 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
             "reason": (reason or "").strip(),
             "remaining_balance": str(remaining),
             "changes": changes,
+            "cleared_overrides": cleared_overrides,
+            "actor": getattr(actor, "pk", None),
         },
     )
     assert_loan_consistent(loan)
@@ -8760,6 +8801,15 @@ def record_loan_repayment(
         installment.save(update_fields=("paid_amount", "status", "paid_date"))
         allocation.append({"installment_id": installment.pk, "amount": str(take)})
         remaining = money(remaining - take)
+    # حارس التخصيص: كل جنيه دخل الخزينة لازم يقابل قسطًا. بلا هذا كان
+    # المبلغ الزائد عن الأقساط المتبقية يُخصم من الرصيد ويُرحَّل كقبض بلا
+    # قسط يحمله، فيظهر رصيد سلفة أقل من مجموع أقساطها بلا خطأ ولا تحذير.
+    allocated = money(sum((Decimal(str(item["amount"])) for item in allocation), Decimal("0")))
+    if allocated != money(amount):
+        raise ValidationError(
+            f"المبلغ المخصص للأقساط ({allocated}) لا يساوي مبلغ السداد ({money(amount)}) — "
+            "راجع الأقساط المتبقية على السلفة قبل تسجيل السداد."
+        )
     repayment = LoanRepayment.objects.create(
         loan=loan,
         amount=amount,

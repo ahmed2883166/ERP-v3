@@ -112,12 +112,14 @@ export function AccountPicker({
   // بعد الاختيار نركّز على صندوق الاختيار نفسه (tabIndex=-1) حتى يكمل Tab
   // من نفس المكان بدل ما يرجع لأول الصفحة.
   const chipRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   // القائمة المغلقة: تُفتح بطلب المستخدم وتُغلق بعد الاختيار.
   const [picking, setPicking] = useState(false);
   const listOpen = !collapsible || picking;
   const choose = (accountId: string) => {
     onChange(accountId);
-    if (collapsible) setPicking(false);
+    // نرجع لصندوق العرض بعد أي اختيار — القيمة ظاهرة بكودها واسمها.
+    setPicking(false);
     window.setTimeout(() => chipRef.current?.focus(), 0);
   };
   const nodes = useMemo(() => buildAccountTree(accounts), [accounts]);
@@ -219,10 +221,28 @@ export function AccountPicker({
         {label}
         {required ? " *" : ""}
       </span>
-      {selected ? (
+      {selected && !picking ? (
         <div
           ref={chipRef}
-          tabIndex={-1}
+          tabIndex={0}
+          role="button"
+          aria-label={`تغيير ${label} — المختار ${selected.account.code} ${selected.account.name_ar}`}
+          title="اضغط لتغيير الحساب — الاختيار الحالي يفضل لحد ما تختار غيره"
+          onClick={() => {
+            if (disabled) return;
+            setQuery("");
+            setPicking(true);
+            window.setTimeout(() => inputRef.current?.focus(), 0);
+          }}
+          onKeyDown={(event) => {
+            if (disabled) return;
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              setQuery("");
+              setPicking(true);
+              window.setTimeout(() => inputRef.current?.focus(), 0);
+            }
+          }}
           style={{
             display: "flex",
             alignItems: "center",
@@ -237,10 +257,12 @@ export function AccountPicker({
             type="button"
             aria-label={`مسح ${label}`}
             title="مسح الاختيار واختيار حساب آخر"
-            onClick={() => {
+            onClick={(event) => {
+              event.stopPropagation();
               setQuery("");
               onChange("");
-              if (collapsible) setPicking(true);
+              setPicking(true);
+              window.setTimeout(() => inputRef.current?.focus(), 0);
             }}
             disabled={disabled}
             style={{
@@ -264,6 +286,7 @@ export function AccountPicker({
         </div>
       ) : listOpen ? (
         <input
+          ref={inputRef}
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -284,6 +307,12 @@ export function AccountPicker({
         >
           اختيار {label}
         </button>
+      )}
+      {selected && picking && (
+        <small className="muted">
+          الحالي: {selected.account.code} — {selected.account.name_ar} — يفضل لحد ما
+          تختار غيره.
+        </small>
       )}
       {listOpen && (
       <div

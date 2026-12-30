@@ -20,7 +20,9 @@ from decimal import Decimal
 from foreigntrade.models import Shipment, ShipmentLine
 from foreigntrade.services import receive_shipment, reverse_shipment_receipt
 from foreigntrade.tests import TradeBase, _balances, stock_value
-from retail.models import Product
+from audit.models import AuditLog
+from retail.costing import receive_stock
+from retail.models import Product, Stock
 
 
 class UnreceivedLineReversalTests(TradeBase):
@@ -100,6 +102,15 @@ class UnreceivedLineReversalTests(TradeBase):
         self.assertEqual(stock_value(self.company, self.branch, self.product_b), Decimal("20000.00"))
         # ذمة شحنة الصنف ب الأخرى (٢٠٬٠٠٠) باقية كما هي — عُكس قيد شحنة أ وحده.
         self.assertEqual(_balances(self.company, "2000"), Decimal("-20000.00"))
+        # سجل التدقيق يقول أي بند عُدّى بلا صرف، فلا يُقرأ العكس كأنه نسي بندًا.
+        audit = AuditLog.objects.filter(
+            company=self.company,
+            resource_type="trade_shipment",
+            action="reverse",
+            object_id=shipment.pk,
+        ).latest("id")
+        self.assertEqual(audit.details["unreceived_lines"], [self.product_b.pk])
+        self.assertEqual(audit.details["lines"], [{"product": self.product.pk, "quantity": "100.000"}])
 
     def test_std_unreceived_line_is_not_drawn_from_other_stock(self):
         # STD: مسار الصرف لا يمرّ على طبقات المستند، فبلا الحارس تُصرف كمية
@@ -164,3 +175,33 @@ class UnreceivedLineReversalTests(TradeBase):
         self.assertEqual(stock_value(self.company, self.branch, self.product), Decimal("0.00"))
         self.assertEqual(stock_value(self.company, self.branch, self.product_b), Decimal("0.00"))
         self.assertEqual(_balances(self.company, "2000"), Decimal("0.00"))
+
+    def test_fractional_recorded_quantity_is_not_rounded_away(self):
+        # الكميات مسموح فيها ٠٫٠٠١، وتقريب المستلَم للقرش كان يقرأ ٠٫٠٠٤
+        # صفرًا فيتخطّى البند ويترك بضاعته في المخزون بعد العكس. الرصيد
+        # والطبقة مبنيان مباشرةً هنا لأن مسار الاستلام نفسه يقرّب كميات
+        # البنود دون القرش (موضع منفصل يحتاج باتشه).
+        shipment = self._shipment([(self.product, "100")])
+        receive_shipment(shipment.pk, company=self.company, actor=self.admin)
+        fractional_line = ShipmentLine.objects.create(
+            shipment=shipment,
+            product=self.product_b,
+            quantity=Decimal("0.004"),
+            unit_price=Decimal("10"),
+        )
+        ShipmentLine.objects.filter(pk=fractional_line.pk).update(received_quantity=Decimal("0.004"))
+        receive_stock(
+            company=self.company,
+            branch=self.branch,
+            product=self.product_b,
+            quantity=Decimal("0.004"),
+            unit_cost=Decimal("500"),
+            source_type="foreigntrade_shipment",
+            source_id=str(shipment.pk),
+        )
+
+        reverse_shipment_receipt(shipment.pk, company=self.company, actor=self.admin, reason="إلغاء الشحنة")
+
+        stock = Stock.objects.get(company=self.company, branch=self.branch, product=self.product_b)
+        self.assertEqual(stock.quantity, Decimal("0"))
+        self.assertEqual(stock_value(self.company, self.branch, self.product_b), Decimal("0.00"))

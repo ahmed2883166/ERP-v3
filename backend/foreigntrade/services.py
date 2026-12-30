@@ -2117,7 +2117,7 @@ def reverse_shipment_receipt(
         unreceived_lines = []
         lines = list(shipment.lines.select_related("product").order_by("id"))
         # مرجع العكس هو المستلَم المسجَّل لكل بند، لا كمية البند في الشحنة.
-        recorded_received = {line.pk: money(line.received_quantity or Decimal("0")) for line in lines}
+        recorded_received = {line.pk: line.received_quantity or Decimal("0") for line in lines}
         # شحنة قديمة استُلمت قبل تتبع المستلَم لكل بند: كل بنودها صفر وقيد
         # استلامها قائم — تُعكس بكامل كمياتها كما كانت (توافق للخلف).
         legacy_receipt = bool(lines) and not any(quantity > 0 for quantity in recorded_received.values())
@@ -2127,13 +2127,13 @@ def reverse_shipment_receipt(
             # مستلَم كان يعكس بندًا لم تدخل بضاعته المخزن: يصرف من رصيد
             # الصنف كله (طريقة STD بلا حارس طبقات) أو يفشل العكس برسالة
             # طبقات مضللة. لا صرف إلا بقدر ما سُجّل استلامه.
-            line_received = money(line.quantity) if legacy_receipt else recorded_received[line.pk]
+            line_received = line.quantity if legacy_receipt else recorded_received[line.pk]
             if line_received < 0:
                 raise ValueError(
                     f"المستلَم المسجَّل من بند «{line.product.name}» سالب ({line_received}) — "
                     "بيانات الشحنة غير متسقة؛ صحّح البند قبل عكس الاستلام."
                 )
-            if line_received > money(line.quantity):
+            if line_received > line.quantity:
                 raise ValueError(
                     f"المستلَم المسجَّل من بند «{line.product.name}» ({line_received}) أكبر من كميته "
                     f"في الشحنة ({line.quantity}) — بيانات غير متسقة؛ صحّح البند قبل عكس الاستلام."

@@ -178,6 +178,111 @@ jobs:
           python manage.py check
           python manage.py makemigrations --check --dry-run
 
+      # ————— حارس الهجرات: قاعدة فاضية، شركة بالمسار الحقيقي، قاعدة مُرقّاة —————
+      #
+      # لماذا: `check` + `makemigrations --check` بيقارنوا الحالة بالنماذج،
+      # مش السكيما الفعلية. عيب `permissions_permission.action` (varchar(16)
+      # على قاعدة مُرقّاة مسجّل لها إن الهجرة اتعملت) عدّى من هنا سنين: كل
+      # `migrate` وكل إنشاء شركة بيقع بـ`value too long for type character
+      # varying(16)` لأن `post_migrate` بيبذر `vat_reopen_offset` (١٧ حرفًا).
+      # الخطوات دي بتغطي المسارين: قاعدة جديدة من الصفر، وقاعدة قديمة
+      # ضيّقة العمود — والتانية هي اللي كانت بتضرب عند العميل.
+      - name: Migration guards — fresh DB, real company, upgraded DB
+        working-directory: backend
+        run: |
+          set -eu
+          # ١) قاعدة فاضية: كل الهجرات من الصفر + بذر post_migrate.
+          python manage.py migrate --noinput
+
+          # ٢) شركة كاملة بالمسار الحقيقي (دليل حسابات + موديولات + أدوار
+          #    افتراضية عبر seed_default_roles) — نفس اللي بيحصل في الإعداد.
+          python manage.py shell <<'PY'
+          from core.services import create_company_with_full_setup
+
+          setup = create_company_with_full_setup(
+              name="CI Guard Co",
+              manager_data={"username": "ci-guard", "password": "ci-guard-pass-1234"},
+          )
+          company = setup["company"]
+          assert company.pk, "إنشاء الشركة بالمسار الحقيقي ما أنتجش شركة"
+          assert setup["roles"].get("admin") is not None, "أدوار الشركة ما اتبذرتش"
+          print("company created:", company.pk, "roles:", len(setup["roles"]))
+          PY
+
+          # ٣) قاعدة مُرقّاة: نرجّع الهجرة 0030 لحالة «مش مطبّقة» بلا SQL
+          #    (زي قاعدة مسجّلة إن 0023 اتعملت وعمودها لسه ١٦)، ونضيّق العمود
+          #    بإيدينا، ونسيب migrate يصلّحه. من غير 0030 الخطوة دي بتقع.
+          python manage.py migrate permissions 0029 --fake
+          python manage.py shell <<'PY'
+          from django.db import connection
+
+          with connection.cursor() as cur:
+              cur.execute(
+                  "DELETE FROM permissions_rolepermission WHERE permission_id IN "
+                  "(SELECT id FROM permissions_permission WHERE length(action) > 16)"
+              )
+              cur.execute("DELETE FROM permissions_permission WHERE length(action) > 16")
+              cur.execute(
+                  "ALTER TABLE permissions_permission ALTER COLUMN action TYPE varchar(16)"
+              )
+          print("narrowed action to varchar(16)")
+          PY
+          python manage.py migrate --noinput
+          python manage.py shell <<'PY'
+          from django.db import connection
+
+          from permissions.models import Permission
+
+          with connection.cursor() as cur:
+              cur.execute(
+                  "SELECT character_maximum_length FROM information_schema.columns "
+                  "WHERE table_name='permissions_permission' AND column_name='action'"
+              )
+              width = cur.fetchone()[0]
+          assert width == 32, f"عمود action لسه {width} بعد الترقية — هجرة 0030 ما وسّعتهوش"
+          assert Permission.objects.filter(action="vat_reopen_offset").exists(), (
+              "البذر بعد الترقية ما أنشأش vat_reopen_offset"
+          )
+          print("upgraded database healed:", width)
+          PY
+
+          # ٤) فحص عام: أي عمود نصي أضيق من طوله في الموديل = هجرة غيّرت
+          #    الحالة بلا ما تلمس القاعدة. الفحص ده بيمنع تكرار نفس العيب.
+          python manage.py shell <<'PY'
+          from django.apps import apps
+          from django.db import connection
+
+          TEXT = {
+              "CharField",
+              "SlugField",
+              "EmailField",
+              "URLField",
+              "FilePathField",
+              "GenericIPAddressField",
+              "IPAddressField",
+          }
+          narrow = []
+          with connection.cursor() as cur:
+              for model in apps.get_models():
+                  table = model._meta.db_table
+                  for field in model._meta.concrete_fields:
+                      if field.get_internal_type() not in TEXT:
+                          continue
+                      limit = getattr(field, "max_length", None)
+                      if not limit:
+                          continue
+                      cur.execute(
+                          "SELECT character_maximum_length FROM information_schema.columns "
+                          "WHERE table_name=%s AND column_name=%s",
+                          [table, field.column],
+                      )
+                      row = cur.fetchone()
+                      if row and row[0] is not None and row[0] < limit:
+                          narrow.append(f"{table}.{field.column}: القاعدة {row[0]} < الموديل {limit}")
+          assert not narrow, "أعمدة أضيق من الموديل: " + "; ".join(narrow)
+          print("column widths match models")
+          PY
+
   # ————— اختبارات الخلفية: كل تطبيق في شظية واحدة —————
   # ————— مصفوفة الشظايا: 13 لرأس كامل، 5 لمجموعة موديولات، 3 لمجموعة صغيرة —————
   # حد التوازي على الخطة المجانية ٢٠ job. رأس كامل = ١٦ job (يشغل الريبو لوحده)،

@@ -486,11 +486,22 @@ def collect_sales(company, period_start, period_end) -> dict:
     }
 
 
+def _row_sign(row) -> int:
+    """إشارة الصف في مجاميع الإقرار: الإشعارات (2 إضافة، 3 خصم) تُخصم.
+
+    المبالغ داخل الشيت موجبة دائمًا كما تطلب المصلحة، والاتجاه من نوع
+    المستند: إشعار خصم (مرتجع) يقلّل المبيعات/المشتريات، وإشعار إضافة
+    يزيدها. جمع العمود بلا إشارة كان يجعل المرتجع يزيد الإقرار بدل أن
+    ينقصه (٣٥ + ١٤ = ٤٩ بدل ٣٥ − ١٤ = ٢١).
+    """
+    return -1 if row[0] in (DOC_CREDIT_ADD, DOC_CREDIT_DEDUCT) else 1
+
+
 def _rows_totals(rows) -> dict:
-    """مجاميع الشيت من صفوفه نفسها (عمود الصافي 22 والضريبة 23 والإجمالي 24)."""
-    net = sum((Decimal(str(row[21])) for row in rows), Decimal("0"))
-    tax = sum((Decimal(str(row[22])) for row in rows), Decimal("0"))
-    total = sum((Decimal(str(row[23])) for row in rows), Decimal("0"))
+    """مجاميع الشيت بإشارة نوع المستند (الصافي 22 والضريبة 23 والإجمالي 24)."""
+    net = sum((_row_sign(row) * Decimal(str(row[21])) for row in rows), Decimal("0"))
+    tax = sum((_row_sign(row) * Decimal(str(row[22])) for row in rows), Decimal("0"))
+    total = sum((_row_sign(row) * Decimal(str(row[23])) for row in rows), Decimal("0"))
     return {"net": _money(net), "tax": _money(tax), "total": _money(total)}
 
 

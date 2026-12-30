@@ -144,6 +144,21 @@ class EtaVatExportTests(TestCase):
         workbook = load_workbook(io.BytesIO(content))
         return workbook.worksheets[0]
 
+    def _find_row(self, sheet, count, *, doc_type, number, product):
+        """صف البند المطلوب: نوع المستند + رقم الفاتورة + اسم المنتج.
+
+        البحث بالمنتج وحده لا يكفي: مرتجع البيع يحمل نفس المنتج، فكان
+        يطابق صف الإشعار بدل صف الفاتورة.
+        """
+        for row in range(3, 3 + count):
+            if (
+                sheet.cell(row, 1).value == doc_type
+                and sheet.cell(row, 4).value == number
+                and sheet.cell(row, 12).value == product
+            ):
+                return row
+        raise AssertionError(f"لا يوجد صف {doc_type}/{number}/{product}")
+
     # ------------------------------------------------------------ الشيت
     def test_sales_sheet_keeps_the_official_columns(self):
         content, _collected = build_sales_file(self.company, self.start, self.end)
@@ -158,8 +173,7 @@ class EtaVatExportTests(TestCase):
     def test_sales_line_values_match_the_invoice(self):
         content, collected = build_sales_file(self.company, self.start, self.end)
         sheet = self._sheet(content)
-        rows = {sheet.cell(row, 12).value: row for row in range(3, 3 + collected["count"])}
-        goods = rows["جهاز"]
+        goods = self._find_row(sheet, collected["count"], doc_type=1, number="SI-1", product="جهاز")
         self.assertEqual(sheet.cell(goods, 1).value, 1)  # فاتورة
         self.assertEqual(sheet.cell(goods, 2).value, 1)  # سلع عامة
         self.assertEqual(sheet.cell(goods, 3).value, 0)  # لا سلع جدول
@@ -178,12 +192,14 @@ class EtaVatExportTests(TestCase):
         self.assertEqual(Decimal(str(sheet.cell(goods, 23).value)), Decimal("28"))
         self.assertEqual(Decimal(str(sheet.cell(goods, 24).value)), Decimal("228"))
         # بند الخدمة: نوع البيان 4 خدمة.
-        service = rows["تركيب"]
+        service = self._find_row(sheet, collected["count"], doc_type=1, number="SI-1", product="تركيب")
         self.assertEqual(sheet.cell(service, 14).value, 4)
 
     def test_sales_sheet_tax_ties_to_the_return(self):
         _content, collected = build_sales_file(self.company, self.start, self.end)
+        # 35 ضريبة الفاتورة − 14 ضريبة المرتجع = 21، وهي ضريبة مخرجات الإقرار.
         self.assertEqual(collected["totals"]["tax"], Decimal(self.vat.output_tax).quantize(Decimal("0.01")))
+        self.assertEqual(collected["totals"]["tax"], Decimal("21.00"))
 
     def test_sales_return_is_a_credit_note_adjustment(self):
         content, collected = build_sales_file(self.company, self.start, self.end)

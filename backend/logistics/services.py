@@ -659,11 +659,15 @@ def reverse_waybill_delivery(waybill_id, *, company, actor=None, reason, entry_d
     for entry in list(extras_entries):
         reverse_journal(entry, created_by=actor, entry_date=reversal_date)
         reversed_ids.append(entry.pk)
+    # بند ١٠: قيد العكس نفسه يُحفظ في حقل مخصص قبل تفريغ ربط الأصل — كانت
+    # البوليصة تفقد الربط بالقيود المعكوسة بعد عكس التسليم.
+    reversal_journals = {}
     for field in ("unbilled_revenue_journal", "owner_journal"):
         entry = getattr(waybill, field)
         if entry is not None and entry.status == JournalEntry.Status.POSTED:
-            reverse_journal(entry, created_by=actor, entry_date=reversal_date)
+            reversal = reverse_journal(entry, created_by=actor, entry_date=reversal_date)
             reversed_ids.append(entry.pk)
+            reversal_journals[field] = reversal
 
     previous_delivery_date = waybill.delivery_date
     waybill.status = Waybill.Status.IN_TRANSIT
@@ -671,6 +675,9 @@ def reverse_waybill_delivery(waybill_id, *, company, actor=None, reason, entry_d
     waybill.delivered_at = None
     waybill.unbilled_revenue_journal = None
     waybill.owner_journal = None
+    # قيدا العكس يبقيان مربوطين بالبوليصة (بند ١٠): الأصل يُفرَّغ، والعكس يُسجَّل.
+    waybill.delivery_reversal_journal = reversal_journals.get("unbilled_revenue_journal")
+    waybill.owner_reversal_journal = reversal_journals.get("owner_journal")
     waybill.save(
         update_fields=[
             "status",
@@ -678,6 +685,8 @@ def reverse_waybill_delivery(waybill_id, *, company, actor=None, reason, entry_d
             "delivered_at",
             "unbilled_revenue_journal",
             "owner_journal",
+            "delivery_reversal_journal",
+            "owner_reversal_journal",
             "updated_at",
         ]
     )

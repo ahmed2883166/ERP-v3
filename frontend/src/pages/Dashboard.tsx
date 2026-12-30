@@ -32,6 +32,7 @@ interface DashboardSummary {
   trial_balance_totals: { debit: number | string; credit: number | string };
   today_revenue: number | string;
   month_revenue: number | string;
+  month_other_revenue?: number | string;
   month_expenses: number | string;
   month_net: number | string;
   ar_total: number | string;
@@ -39,7 +40,13 @@ interface DashboardSummary {
   ar_advances?: number | string;
   ar_net_total?: number | string;
   ar_buckets: ArAging["buckets"];
-  chart: { key: string; label: string; revenue: number | string; expenses: number | string }[];
+  chart: {
+    key: string;
+    label: string;
+    revenue: number | string;
+    other_revenue?: number | string;
+    expenses: number | string;
+  }[];
   active: { retail: boolean; medical: boolean; contracting: boolean };
   top_products: SalesByProductRow[];
   low_stock: StockReportRow[];
@@ -66,6 +73,7 @@ interface DashData {
   tbTotals: { debit: number; credit: number } | null;
   todayRevenue: number | null;
   monthRevenue: number | null;
+  monthOtherRevenue: number | null;
   monthExpenses: number | null;
   monthNet: number | null;
   arTotal: number | null;
@@ -446,6 +454,7 @@ export default function DashboardPage() {
           },
           todayRevenue: num(summary.today_revenue),
           monthRevenue: num(summary.month_revenue),
+          monthOtherRevenue: num(summary.month_other_revenue ?? 0),
           monthExpenses: num(summary.month_expenses),
           monthNet: num(summary.month_net),
           arTotal: num(summary.ar_total),
@@ -600,7 +609,9 @@ export default function DashboardPage() {
               icon={<IconChart />}
               label="إيراد الشهر"
               value={money(data.monthRevenue)}
-              sub="من أول الشهر حتى اليوم"
+              sub={`إيراد النشاط من أول الشهر — إيراد آخر ${money(
+                data.monthOtherRevenue,
+              )}`}
             />
             <KpiCard
               icon={<IconDown />}

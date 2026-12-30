@@ -222,7 +222,10 @@ class Fixes9BranchTests(TaxReportBase):
         self.assertEqual(
             Decimal(dashboard_summary(self.company, branch=self.branch_b)["month_revenue"]), Decimal("2000")
         )
-        self.assertEqual(Decimal(dashboard_summary(self.company)["month_revenue"]), Decimal("3300"))
+        # 4200 (300 بلا فرع) إيراد آخر لا نشاط: المؤشر 3000، والـ300 بند منفصل
+        # (كان 3300 قبل فصل إيراد النشاط عن الإيراد الآخر — ٣٠/١٢).
+        self.assertEqual(Decimal(dashboard_summary(self.company)["month_revenue"]), Decimal("3000"))
+        self.assertEqual(Decimal(dashboard_summary(self.company)["month_other_revenue"]), Decimal("300"))
         # أعمار العملاء: أ=1000، ب=2000، الكل=3000.
         self.assertEqual(Decimal(dashboard_summary(self.company, branch=self.branch)["ar_total"]), Decimal("1000"))
         self.assertEqual(Decimal(dashboard_summary(self.company)["ar_total"]), Decimal("3000"))

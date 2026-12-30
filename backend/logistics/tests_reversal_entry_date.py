@@ -66,4 +66,5 @@ class ReversalEntryDateTests(LogisticsBase):
                 entry_date=document_date - datetime.timedelta(days=1),
             )
         advance = OwnerAdvance.objects.get(pk=advance_id)
-        self.assertEqual(advance.status, OwnerAdvance.Status.POSTED)
+        # السلفة لم تُعكس: حالتها تبقى مفتوحة (لا توجد حالة POSTED في الموديل).
+        self.assertEqual(advance.status, OwnerAdvance.Status.OPEN)

@@ -218,10 +218,10 @@ def _bind_logistics_defaults(company):
     قياسية، وكل ربط يبقى قابلًا للتغيير من ربط الحسابات المحاسبية. الربط
     اليدوي القائم لا يُستبدل.
     """
-    from accounting.services import accounting_settings, get_or_create_account
+    from accounting.services import TRANSPORT_COST_CODE, accounting_settings, get_or_create_account
 
     defaults = (
-        ("transport_cost_account", "6100"),
+        ("transport_cost_account", TRANSPORT_COST_CODE),
         ("unbilled_revenue_account", "4010"),
         ("unbilled_receivable_account", "1230"),
         ("owner_payable_account", "2000"),
@@ -258,7 +258,7 @@ def _bind_foreigntrade_defaults(company):
     قابلًا للتغيير من إعدادات الشركة.
     """
     from accounting.models import AccountingSettings
-    from accounting.services import get_or_create_account
+    from accounting.services import EXPORT_COST_CODE, get_or_create_account
 
     updated = []
     if not getattr(company, "customs_transit_account_id", None):
@@ -268,7 +268,7 @@ def _bind_foreigntrade_defaults(company):
         company.save(update_fields=updated)
     settings_row = AccountingSettings.objects.filter(company=company).first()
     if settings_row is not None and settings_row.export_cost_account_id is None:
-        settings_row.export_cost_account = get_or_create_account(company, "6110")
+        settings_row.export_cost_account = get_or_create_account(company, EXPORT_COST_CODE)
         settings_row.save(update_fields=["export_cost_account"])
 
 

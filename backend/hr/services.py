@@ -26,6 +26,7 @@ from django.utils import timezone
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
     EFFECTIVE_STATUSES,
+    accrued_expense_account,
     branch_line_q,
     get_or_create_account,
     post_journal,
@@ -7659,6 +7660,8 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             for item in skipped
         ]
     )
+    # الأثر الرجعي على الفترات المقفولة: قيد تسوية بتاريخ اليوم، لا إعادة حساب.
+    retro = _post_retro_salary_increase_adjustment(decision, actor=actor)
     decision.status = SalaryIncreaseDecision.Status.APPLIED
     decision.applied_by = actor
     decision.applied_at = timezone.now()
@@ -7675,9 +7678,88 @@ def apply_salary_increase(decision_id, actor=None, branch=None):
             "contract_type": decision.contract_type,
             "skipped": len(skipped),
             "skipped_names": [f"{item['code']} {item['name']}" for item in skipped],
+            "retro": retro,
         },
     )
     return decision
+
+
+def _post_retro_salary_increase_adjustment(decision, *, actor=None):
+    """أثر الزيادة الرجعي على الفترات المقفولة — قيد تسوية صريح بتاريخ اليوم.
+
+    قرار أحمد ٢٩/١٢: الزيادة تسري من تاريخها، وتُحتسب في الدورات **المفتوحة**
+    وحدها (الاحتساب يقرأ التاريخية، فالدورة المفتوحة تلتقطها عند احتسابها).
+    أما الدورات المرحّلة أو المصروفة فلا تُعاد ولا تُلمس: أثرها يُقيَّد في
+    قيد تسوية بتاريخ اليوم على حسابي الزيادة (مصروف/مستحق)، لأن إعادة حساب
+    فترة مقفولة تغيّر قيودًا رحّلت وتقارير أُغلقت.
+
+    يعيد ملخصًا (أو None إن لم يكن هناك أثر) — ويُسجَّل في التدقيق مع القرار.
+    """
+
+    from accounting.services import accounting_settings, post_journal
+    from hr.models import PayrollCycle, SalaryIncreaseLine
+
+    effective = decision.effective_date
+    today = clock_today()
+    if effective >= today:
+        return None
+    closed = PayrollCycle.objects.filter(
+        company=decision.company,
+        status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
+        period_end__gte=effective,
+        period_start__lte=today,
+    )
+    if not closed.exists():
+        return None
+    months = closed.count()
+    settings_row = accounting_settings(decision.company)
+    expense = getattr(settings_row, "salary_increase_expense_account", None)
+    payable = getattr(settings_row, "salary_increase_payable_account", None)
+    lines = list(SalaryIncreaseLine.objects.filter(decision=decision).select_related("employee"))
+    if not lines:
+        return None
+    if expense is None or payable is None:
+        missing = "مصروف العلاوات" if expense is None else "علاوات مستحقة"
+        raise ValidationError(
+            f"لا يمكن تقييد أثر رجعي للزيادة: «{missing}» غير مربوط في الإعدادات المحاسبية. "
+            "اربطه من شاشة ربط الحسابات ثم أعد المحاولة."
+        )
+    per_branch = {}
+    for line in lines:
+        difference = money(line.new_salary - line.previous_salary) * months
+        if difference <= 0:
+            continue
+        branch_id = line.employee.branch_id
+        per_branch[branch_id] = per_branch.get(branch_id, money(0)) + difference
+    if not per_branch:
+        return None
+    entries = []
+    for branch_id, amount in per_branch.items():
+        entry = post_journal(
+            company=decision.company,
+            entry_date=today,
+            description=f"أثر رجعي لزيادة رواتب: {decision.title} ({months} دورة مقفولة)",
+            lines=[
+                {
+                    "account": expense,
+                    "debit": amount,
+                    "credit": money(0),
+                    "description": f"زيادة رواتب بأثر رجعي — {decision.title}",
+                },
+                {
+                    "account": payable,
+                    "debit": money(0),
+                    "credit": amount,
+                    "description": f"زيادة رواتب مستحقة بأثر رجعي — {decision.title}",
+                },
+            ],
+            source_type="salary_increase",
+            source_id=str(decision.pk),
+            created_by=actor,
+            branch=branch_id,
+        )
+        entries.append({"branch_id": branch_id, "amount": str(amount), "journal_entry_id": entry.pk})
+    return {"months": months, "entries": entries, "total": str(sum(Decimal(row["amount"]) for row in entries))}
 
 
 def salary_increase_report(company, *, year=None, branch=None, contract_type=""):
@@ -9770,7 +9852,7 @@ def settle_business_trip(trip_id, actual_amount=None, actor=None, branch=None):
     difference = money(actual_base - advance)
     expense = trip.expense_account or get_or_create_account(trip.company, "6000")
     custody = get_or_create_account(trip.company, "1160")
-    payable = trip.payable_account or get_or_create_account(trip.company, "2120")
+    payable = trip.payable_account or accrued_expense_account(trip.company)
     lines = []
     if actual_base > 0:
         lines.append(
@@ -9873,7 +9955,7 @@ def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
         raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
     difference = money(trip.difference_amount)
     if difference > 0:
-        payable = trip.payable_account or get_or_create_account(trip.company, "2120")
+        payable = trip.payable_account or accrued_expense_account(trip.company)
         txn = post_treasury_transaction(
             company=trip.company,
             treasury_account=treasury_account,

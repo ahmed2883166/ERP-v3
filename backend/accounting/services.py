@@ -775,6 +775,11 @@ def get_or_create_account(company: Company, code: str) -> ChartOfAccount:
 # حسابا الضريبة الافتراضيان — يُربطان عند بذر الدليل إن كان الحقل فارغًا.
 INPUT_VAT_CODE = "2100"
 WHT_PAYABLE_CODE = "2130"
+# أكواد قياسية لأدوار لها ربط في إعدادات المحاسبة — تُستخدم كسقوط أخير
+# فقط، وفي بذر الربط الافتراضي عند تفعيل النشاط.
+ACCRUED_EXPENSE_CODE = "2120"
+TRANSPORT_COST_CODE = "6100"
+EXPORT_COST_CODE = "6110"
 
 ACCOUNT_SETTING_LABELS = {
     "unbilled_revenue_account": "الإيراد غير المفوتر",
@@ -878,6 +883,25 @@ def input_vat_account(company: Company) -> ChartOfAccount:
 def withholding_tax_account(company: Company) -> ChartOfAccount:
     """حساب الخصم من المنبع: الربط إن وُجد، وإلا الكود القياسي 2130."""
     return _control_account(company, "withholding_tax_account", WHT_PAYABLE_CODE)
+
+
+def accrued_expense_account(company: Company) -> ChartOfAccount:
+    """حساب المصروفات المستحقة: الربط إن وُجد، وإلا الكود القياسي 2120.
+
+    مستحقات الرحلات والمطالبات تُقيَّد هنا، فشركة ربطت «المصروفات المستحقة»
+    على حساب فرعي من شجرتها لا تُقيَّد التزاماتها على 2120 الجذر.
+    """
+    return _control_account(company, "accrued_expense_account", ACCRUED_EXPENSE_CODE)
+
+
+def transport_cost_account(company: Company) -> ChartOfAccount:
+    """حساب تكلفة النقل: الربط إن وُجد، وإلا الكود القياسي 6100."""
+    return _control_account(company, "transport_cost_account", TRANSPORT_COST_CODE)
+
+
+def export_cost_account(company: Company) -> ChartOfAccount:
+    """حساب مصروفات التصدير: الربط إن وُجد، وإلا الكود القياسي 6110."""
+    return _control_account(company, "export_cost_account", EXPORT_COST_CODE)
 
 
 def control_account_codes(company: Company) -> tuple[str, str]:

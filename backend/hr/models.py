@@ -1433,6 +1433,26 @@ class LoanInstallment(models.Model):
         """المبلغ المستحق على هذا القسط: تعديل الدورة إن وُجد وإلا الأصل."""
         return self.override_amount if self.override_amount is not None else self.amount
 
+    @property
+    def due(self):
+        """المتبقي على القسط الآن — المصدر الوحيد لحساب «المستحق».
+
+        كل مسار (سداد مباشر، خصم مرتب، تسوية نهاية خدمة، عكس أي منهم)
+        كان بيحسبها بنفسه، فظهرت أرقام مختلفة لنفس القسط. أي حساب جديد
+        لازم يمرّ من هنا.
+        """
+        from decimal import Decimal as _Decimal
+
+        remaining = (self.effective_amount or _Decimal("0")) - (self.paid_amount or _Decimal("0"))
+        return remaining if remaining > _Decimal("0") else _Decimal("0")
+
+    @property
+    def is_paid(self):
+        """هل القسط مسدد بالكامل؟ المقارنة على effective_amount لا amount."""
+        from decimal import Decimal as _Decimal
+
+        return (self.paid_amount or _Decimal("0")) >= (self.effective_amount or _Decimal("0"))
+
 
 class LoanRepayment(models.Model):
     """سداد مباشر لسلفة موظف خارج المرتب (خزينة/بنك).

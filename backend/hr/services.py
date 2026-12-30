@@ -8369,6 +8369,7 @@ def cancel_loan_disbursement(loan, *, actor=None, confirm_negative_treasury=None
             "treasury_reversal": "already_reversed" if already_reversed else "reversed",
         },
     )
+    assert_loan_consistent(loan)
     return loan
 
 
@@ -8451,6 +8452,7 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
             "changes": changes,
         },
     )
+    assert_loan_consistent(loan)
     return loan
 
 
@@ -8540,7 +8542,31 @@ def set_installment_override(loan, *, installment, amount, reason=None, actor=No
             "reason": target.override_reason,
         },
     )
+    assert_loan_consistent(target.loan)
     return target
+
+
+def assert_loan_consistent(loan):
+    """حارس التطابق: مجموع ما تبقى على الأقساط = رصيد السلفة.
+
+    كل عملية على السلفة (صرف، سداد، خصم مرتب، تسوية نهاية خدمة، عكس أي
+    منها، تعديل قسط أو override، إلغاء) لازم تنتهي والقاعدة دي محققة:
+    `Σ(effective_amount − paid_amount) == outstanding_balance`. أي فرق يعني
+    أن جزءًا من أصل السلفة بلا قسط يحمله (أو العكس) — وهو النوع اللي كان
+    بيخلي الموظف يسدد السلفة وتفضل الأقساط غير مفسِّرة للتحصيل.
+    """
+    from decimal import Decimal as _Decimal
+
+    total = _Decimal("0")
+    for installment in loan.installments.exclude(status=LoanInstallment.Status.CANCELLED):
+        total += _Decimal(str(installment.effective_amount or 0)) - _Decimal(str(installment.paid_amount or 0))
+    outstanding = _Decimal(str(loan.outstanding_balance or 0))
+    if money(total) != money(outstanding):
+        raise ValidationError(
+            f"سلفة {loan.reference}: رصيد السلفة {money(outstanding)} ومجموع الأقساط {money(total)}، "
+            f"الفرق {money(outstanding - total)} — راجع تعديلات الأقساط (override أو تغيير المبلغ) "
+            "قبل أي عملية جديدة."
+        )
 
 
 def _locked_loan(loan):
@@ -8603,6 +8629,7 @@ def freeze_loan(loan, *, reason=None, frozen_at=None, actor=None):
             "outstanding_balance": str(loan.outstanding_balance),
         },
     )
+    assert_loan_consistent(loan)
     return loan
 
 
@@ -8656,6 +8683,7 @@ def unfreeze_loan(loan, *, unfrozen_at=None, actor=None):
             "rescheduled": rescheduled,
         },
     )
+    assert_loan_consistent(loan)
     return loan
 
 
@@ -8762,6 +8790,7 @@ def record_loan_repayment(
             "allocation": allocation,
         },
     )
+    assert_loan_consistent(loan)
     return repayment
 
 
@@ -8847,6 +8876,7 @@ def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=N
             "outstanding_balance": str(loan.outstanding_balance),
         },
     )
+    assert_loan_consistent(loan)
     return repayment
 
 

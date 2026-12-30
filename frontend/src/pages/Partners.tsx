@@ -9,6 +9,7 @@ import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryC
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
 import { EmptyState } from "../components/EmptyState";
+import { DateInput } from "../components/DateInput";
 
 const CREDIT_BADGE: Record<string, { label: string; tone: "green" | "amber" | "red" }> = {
   ok: { label: "ضمن الحد", tone: "green" },
@@ -302,10 +303,9 @@ function PartnerSection({
         </label>
         <label className="field">
           <span>تاريخ الرصيد الافتتاحي</span>
-          <input
-            type="date"
+          <DateInput
             value={openingDate}
-            onChange={(e) => setOpeningDate(e.target.value)}
+            onChange={setOpeningDate}
             disabled={editingId !== null}
             title="تاريخ قيد الرصيد الافتتاحي في الدفاتر. اتركه فارغًا ليُسجَّل بتاريخ اليوم."
           />

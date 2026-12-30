@@ -13,6 +13,14 @@ MODULE_META = {
     "menus": [
         {"key": "dashboard", "label_ar": "لوحة التحكم", "path": "/", "icon": "dashboard"},
         {"key": "companies", "label_ar": "الشركات والفروع", "path": "/core/companies", "icon": "building"},
-        {"key": "users", "label_ar": "المستخدمون", "path": "/users", "icon": "users"},
+        {
+            "key": "users",
+            "label_ar": "المستخدمون",
+            "path": "/users",
+            "icon": "users",
+            # م١١ (قرار أحمد ٣٠/١٢): إدارة المستخدمين للمدير ومسؤول الموارد
+            # البشرية — المشاهد لا يرى البند ولا الشاشة.
+            "permission": "core:manage",
+        },
     ],
 }

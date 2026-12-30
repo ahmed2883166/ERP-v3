@@ -6,6 +6,7 @@ import { Button } from "../../components/Button";
 import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { fmtDateDMY } from "../../dates";
 import { PACKAGE_STATUS_AR, StatusPill, useMedicalLookups, today } from "./shared";
+import { DateInput } from "../../components/DateInput";
 
 /** باقات المرضى: البيع والرصيد المتبقي لكل مريض وعكس البيع. */
 export default function PatientPackagesPage() {
@@ -151,7 +152,7 @@ export default function PatientPackagesPage() {
             </label>
             <label className="field">
               <span>تاريخ الشراء</span>
-              <input type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} />
+              <DateInput value={purchaseDate} onChange={setPurchaseDate} />
             </label>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={busy}>

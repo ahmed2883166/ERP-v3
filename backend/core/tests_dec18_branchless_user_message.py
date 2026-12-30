@@ -37,8 +37,14 @@ class BranchlessUserMessageTests(TestCase):
             username="no-branch", password="pass12345", role=User.Role.VIEWER, company=cls.company, branch=None
         )
         assign_role(cls.branchless, viewer_role, cls.company, None)
+        # دور غير «مشاهدة فقط»: قرار ٣٠/١٢ منع المشاهد من قائمة المستخدمين،
+        # فالغرض هنا فحص نطاق الفرع لا دور المشاهد.
         cls.branch_user = User.objects.create_user(
-            username="with-branch", password="pass12345", role=User.Role.VIEWER, company=cls.company, branch=cls.branch
+            username="with-branch",
+            password="pass12345",
+            role=User.Role.ACCOUNTANT,
+            company=cls.company,
+            branch=cls.branch,
         )
         assign_role(cls.branch_user, viewer_role, cls.company, cls.branch)
 

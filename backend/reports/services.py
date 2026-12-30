@@ -13098,14 +13098,20 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
 
 
 def inventory_book_value_reconciliation(company, branch_id=None) -> dict:
-    """مطابقة القيمة الدفترية للمخزون (L-040) مع رصيد 1200 لكل فرع.
+    """مطابقة القيمة الدفترية للمخزون (L-040) مع رصيد حسابات المخزون لكل فرع.
 
     `Stock.book_value` يساوي مجموع ما رُحّل فعليًا على حساب المخزون لصف
     المخزون (زيادة بالاستلام، نقص بالصرف، وتخفيض NRV). مجموع الصفوف في
-    الفرع لازم يساوي رصيد 1200 للفرع نفسه. أي فرق يظهر كسطر يحتاج
-    مراجعة — لا يُصحَّح تلقائيًا ولا يُخفى، لأن الفرق يعني حركة مخزون
-    رُحّلت بلا تحديث قيمة الصف (مسار ناقص) أو العكس.
+    الفرع لازم يساوي رصيد حسابات المخزون للفرع نفسه. أي فرق يظهر كسطر
+    يحتاج مراجعة — لا يُصحَّح تلقائيًا ولا يُخفى، لأن الفرق يعني حركة
+    مخزون رُحّلت بلا تحديث قيمة الصف (مسار ناقص) أو العكس.
+
+    الحسابات المقروءة ليست ١٢٠٠ وحده: كل شجرة المخزون تحت ١٢٠٠ (حساب
+    فرعي مثل «مخزون مواد طبية»)، وأي حساب مخزون رُبط بفئة منتج أو بصنف
+    ولو كان كوده خارج الشجرة. القراءة على ١٢٠٠ وحدها كانت تُظهر أي حساب
+    مخصص كفرق وهمي — وهو بالضبط التقرير الذي يُفترض أن يفضح فرقًا حقيقيًا.
     """
+    from retail.accounts import account_tree_ids
     from retail.models import Stock
 
     stocks = Stock.objects.filter(company=company)
@@ -13115,7 +13121,13 @@ def inventory_book_value_reconciliation(company, branch_id=None) -> dict:
     for row in stocks.values("branch_id").annotate(total=Sum("book_value")):
         totals[row["branch_id"]] = row["total"] or Decimal("0")
 
-    lines = effective_journal_lines(company).filter(account__code="1200")
+    inventory_account_ids = account_tree_ids(company, ("1200",))
+    linked_codes = _product_account_codes(company)["inventory"] - {"1200"}
+    if linked_codes:
+        inventory_account_ids |= set(
+            ChartOfAccount.objects.filter(company=company, code__in=linked_codes).values_list("pk", flat=True)
+        )
+    lines = effective_journal_lines(company).filter(account_id__in=inventory_account_ids)
     if branch_id:
         from accounting.services import branch_line_q
 

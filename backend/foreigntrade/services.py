@@ -683,7 +683,7 @@ def post_value_delta(
             delta = money(line.landed_total * line_share - line.posted_landed_total)
             if not delta:
                 continue
-            sold = line.sold_quantity
+            sold = shipment_line_sold_quantity(shipment, line)
             if sold < 0:
                 sold = Decimal("0")
             if received_quantity and sold > received_quantity:
@@ -1261,9 +1261,15 @@ def shipment_profitability(shipment: Shipment, *, as_of=None) -> dict:
             Decimal("0"),
         )
     )
-    sold_quantity = (
+    document_sold_quantity = (
         sum((line.quantity for sale in posted for line in sale.lines.all()), Decimal("0")) - returned_quantity
     )
+    # المباع الفعلي: أقصى (مستندات الشحنة، حركة المخزون). فاتورة بيع عادية من
+    # مخزون الشحنة كانت لا تُحتسب هنا، فتظهر الشحنة وكأن بضاعتها كلها باقية.
+    stock_sold_quantity = sum(
+        (sold for _received, sold in shipment_stock_sold_by_product(shipment).values()), Decimal("0")
+    )
+    sold_quantity = max(document_sold_quantity, stock_sold_quantity)
     reserved_quantity = sum(
         (
             line.quantity
@@ -1392,6 +1398,80 @@ def cancel_shipment(shipment_id, *, company, actor=None, branch_scope=None) -> S
             {"event": "trade_shipment_cancelled"},
         )
         return shipment
+
+
+ZERO = Decimal("0")
+
+
+def shipment_stock_sold_by_product(shipment: Shipment) -> dict:
+    """المباع الفعلي من كل صنف في الشحنة، من حركة المخزون لا من مستنداتها وحدها.
+
+    الشحنة المستلمة تُرحّل طبقات تكلفة موسومة بها (`source_type` =
+    `foreigntrade_shipment` و`source_id` = رقم الشحنة). أي خروج للبضاعة —
+    بيع من داخل الشحنة أو فاتورة بيع عادية أو صرف — يستهلك الطبقة، فالباقي
+    في الطبقات هو البضاعة اللي لسه في المخزن، والفرق عن المستلَم هو المباع.
+
+    قبل كده كان المباع يُقرأ من `ShipmentLine.sold_quantity` وحدها، وهي
+    بتتحرك بمستندات الشحنة فقط: بيع عادي من مخزون الشحنة كان يخلّي الشحنة
+    شايفة بضاعتها كاملة (متبقي ١٠ من ١٠ بعد بيع ٤)، وتقرير الربحية يقول
+    مفيش مبيعات، وفرق التكلفة اللاحق (M-043) يتحمّل كله على مخزون مش
+    موجود بدل ما يتقسم بين المخزون وتكلفة المبيعات.
+
+    يرجع {product_id: (المستلَم, المباع)}.
+    """
+    from retail.models import StockCostLayer
+
+    received_by_product: dict = {}
+    document_sold_by_product: dict = {}
+    for line in shipment.lines.all():
+        quantity = Decimal(str(line.received_quantity or line.quantity or 0))
+        received_by_product[line.product_id] = received_by_product.get(line.product_id, ZERO) + quantity
+        document_sold_by_product[line.product_id] = document_sold_by_product.get(line.product_id, ZERO) + Decimal(
+            str(line.sold_quantity or 0)
+        )
+
+    result: dict = {}
+    for product_id, received in received_by_product.items():
+        if not shipment_has_receipt(shipment) or received <= 0:
+            result[product_id] = (received, document_sold_by_product.get(product_id, ZERO))
+            continue
+        remaining = sum(
+            (
+                row.quantity
+                for row in StockCostLayer.objects.filter(
+                    company=shipment.company,
+                    branch=shipment.branch,
+                    product_id=product_id,
+                    source_type="foreigntrade_shipment",
+                    source_id=str(shipment.pk),
+                    quantity__gt=0,
+                )
+            ),
+            ZERO,
+        )
+        stock_sold = received - remaining
+        if stock_sold < 0:
+            stock_sold = ZERO
+        if stock_sold > received:
+            stock_sold = received
+        # أقصى الرقمين: مستند الشحنة قد يسبق حركة المخزون (بيع مسجّل على
+        # الشحنة قبل الصرف)، وحركة المخزون قد تسبق المستند (بيع عادي).
+        sold = max(document_sold_by_product.get(product_id, ZERO), stock_sold)
+        result[product_id] = (received, sold)
+    return result
+
+
+def shipment_line_sold_quantity(shipment: Shipment, line) -> Decimal:
+    """المباع الفعلي لبند واحد، موزَّعًا على بنود الصنف الواحد بنسبة المستلَم."""
+    by_product = shipment_stock_sold_by_product(shipment)
+    received, sold = by_product.get(line.product_id, (ZERO, ZERO))
+    line_received = Decimal(str(line.received_quantity or line.quantity or 0))
+    if received <= 0 or line_received <= 0:
+        return Decimal(str(line.sold_quantity or 0))
+    if received == line_received:
+        return sold
+    share = sold * line_received / received
+    return share.quantize(Decimal("0.001"))
 
 
 def shipment_goods_value_fc(shipment: Shipment) -> Decimal:

@@ -458,6 +458,29 @@ def _snapshot_cycle_rule_configuration(cycle):
     return True
 
 
+def _assert_insurance_numbers_configured(company, insurance):
+    """حزمة البلد تعرّف تأمينات والمجموعة المخزَّنة بلا أرقام ← رفض صريح.
+
+    الصفر الصامت هنا أخطر من الخصم الغلط: الشركة تصرف مرتبات بلا استقطاع
+    وتكتشف بعد شهور. الرفض يسمّي الناقص ويوجّه إلى مجموعة القواعد. أما
+    بلد حزمته تعرّف تأمينات بصفر مقصود (نسب صفرية)، فالأرقام موجودة
+    (مفاتيح بقيم 0) ولا يُرفض شيء — الصفر المعلن ليس غيابًا.
+    """
+    if insurance:
+        return
+    from countries.models import PackInsuranceVersion
+    from countries.services import active_pack
+
+    pack = active_pack(company.country)
+    if pack is None or not PackInsuranceVersion.objects.filter(pack=pack).exists():
+        return
+    raise ValidationError(
+        "أرقام التأمينات غير مضبوطة لمجموعة قواعد الشركة: حزمة البلد تعرّف تأمينات، "
+        "ومجموعة القواعد المخزَّنة بلا حد أدنى أو أقصى أو نسب. اضبط أرقام التأمينات "
+        "في مجموعة القواعد (أو أنشئ مجموعة جديدة من حزمة البلد) قبل احتساب المرتبات."
+    )
+
+
 def _insurance_configuration_for(cycle, employee):
     """قواعد التأمينات لموظف في دورة — مصدر واحد لسطور INS-EMP/INS-EMPR
     وللإجماليات في كتلة الشهر الجزئي (كانت تقرأ configuration الخام فتعطي
@@ -471,7 +494,9 @@ def _insurance_configuration_for(cycle, employee):
     # بند ٢٢١: اللقطة المؤرخة على الدورة أولًا؛ الإعدادات الحية للمجموعة
     # تُقرأ فقط لدورة لم تُحتسب بعد (بلا لقطة).
     configuration = _cycle_rule_configuration(cycle)
-    return insurance_config_for(cycle.company, employee, on_date=cycle.period_end, stored=configuration)
+    insurance = insurance_config_for(cycle.company, employee, on_date=cycle.period_end, stored=configuration)
+    _assert_insurance_numbers_configured(cycle.company, insurance)
+    return insurance
 
 
 def _rule_configuration_for(cycle, employee):

@@ -8225,7 +8225,7 @@ def cancel_component_application_payment(application_id, *, actor=None, confirm_
     المستندات، فلا تُعكس مرتين.
     """
     from accounting.services import reverse_journal
-    from treasury.services import reverse_treasury_transaction
+    from treasury.services import post_treasury_transaction
 
     application = (
         ComponentApplication.objects.select_for_update(of=("self",))
@@ -8235,14 +8235,29 @@ def cancel_component_application_payment(application_id, *, actor=None, confirm_
     if application.status != "paid":
         raise ValidationError("الكشف ليس مصروفًا؛ لا شيء يُعكس.")
     transaction = application.payment_transaction
-    if transaction is not None:
-        reversal = reverse_treasury_transaction(
-            transaction,
+    if transaction is not None and transaction.journal_entry_id is not None:
+        # نفس نمط عكس السداد: حركة خزينة مقابلة بالنوع المعاكس هي التي
+        # ترحّل القيد وتعدّل الرصيد مرة واحدة، وتُحفظ كحركة عكس حقيقية في
+        # `payment_reversal_transaction` بدل الإشارة إلى الحركة الأصلية.
+        application.payment_reversal_transaction = post_treasury_transaction(
+            company=application.company,
+            treasury_account=transaction.treasury_account,
+            kind=(
+                TreasuryTransaction.Kind.PAYMENT
+                if transaction.kind == TreasuryTransaction.Kind.RECEIPT
+                else TreasuryTransaction.Kind.RECEIPT
+            ),
+            amount=transaction.amount,
+            transaction_date=clock_today(),
+            description=f"عكس صرف كشف مكون {application.component.name_ar} — {application.period_label}",
+            counterpart_account=transaction.counterpart_account,
+            cost_center=transaction.cost_center,
             created_by=actor,
             confirm_negative_treasury=confirm_negative_treasury,
-            from_document=True,
+            branch=transaction.treasury_account.branch,
+            journal_source_type="treasury_reversal",
+            journal_source_id=str(transaction.pk),
         )
-        application.payment_reversal_transaction = reversal
     # قيد الضريبة يُعكس هو الآخر: إرجاع الكشف «بانتظار الصرف» يعني إرجاع
     # الالتزام على 2110 كما كان، وإلا بقي التزام ضريبة على كشف غير مصروف.
     tax_reversal = None
@@ -8720,7 +8735,7 @@ def record_loan_repayment(
 @transaction.atomic
 def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=None):
     """عكس سداد مباشر: الحركة والقيد والأقساط والرصيد معًا."""
-    from treasury.services import reverse_treasury_transaction
+    from treasury.services import post_treasury_transaction
 
     repayment = (
         LoanRepayment.objects.select_for_update(of=("self",))
@@ -8733,20 +8748,34 @@ def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=N
     txn = repayment.treasury_transaction
     reversal = None
     if txn is not None and txn.journal_entry_id is not None:
-        entry = txn.journal_entry
-        already_reversed = (
-            entry.status != JournalEntry.Status.POSTED
-            or JournalEntry.objects.filter(
-                company=loan.company, source_type="treasury_reversal", source_id=str(txn.pk)
-            ).exists()
+        # عكس السداد = **حركة خزينة مقابلة** بالنوع المعاكس، بنفس نمط
+        # contracting/accruals: هي التي ترحّل قيدها وتعدّل الرصيد مرة واحدة،
+        # وتُحفظ في `reversal_transaction` كحركة عكس حقيقية (قبلها كان
+        # الحقل يحمل الحركة الأصلية، فلم يكن للسداد المعكوس أي صف في سجل
+        # الخزينة وتقارير الأنواع تفقده). مسار `reverse_journal` يعدّل
+        # الرصيد أيضًا، فالخلط بين المسارين يخصم المبلغ مرتين.
+        reversal = post_treasury_transaction(
+            company=loan.company,
+            treasury_account=txn.treasury_account,
+            kind=(
+                TreasuryTransaction.Kind.PAYMENT
+                if txn.kind == TreasuryTransaction.Kind.RECEIPT
+                else TreasuryTransaction.Kind.RECEIPT
+            ),
+            amount=txn.amount,
+            transaction_date=clock_today(),
+            description=f"عكس سداد سلفة {loan.reference} — {loan.employee.full_name_ar}",
+            counterpart_account=txn.counterpart_account,
+            cost_center=txn.cost_center,
+            created_by=actor,
+            confirm_negative_treasury=confirm_negative_treasury,
+            branch=loan.employee.branch_id and loan.employee.branch or txn.treasury_account.branch,
+            # وسم قيد الحركة المقابلة كمصدر عكس للحركة الأصلية: كل الحُرّاس
+            # في النظام (بما فيها منع العكس المكرر في مسارات hr وخزينة)
+            # بيدوّروا على قيد بهذا الوسم، فبدونه يظنون الحركة غير معكوسة.
+            journal_source_type="treasury_reversal",
+            journal_source_id=str(txn.pk),
         )
-        if not already_reversed:
-            reversal = reverse_treasury_transaction(
-                txn,
-                created_by=actor,
-                confirm_negative_treasury=confirm_negative_treasury,
-                from_document=True,
-            )
     for item in repayment.allocation or []:
         installment = loan.installments.select_for_update().filter(pk=item.get("installment_id")).first()
         if installment is None:
@@ -9359,12 +9388,16 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
         ):
             if inst_remaining <= 0:
                 break
-            due = money(installment.amount - installment.paid_amount)
+            # المستحق على القسط = effective_amount (تعديل الدورة إن وُجد)
+            # لا المبلغ الأصلي: التسوية كانت تخصم ١٠٠٠ من قسط عدّلته الدورة
+            # إلى ٦٠٠، فتوزّع الزيادة على أقساط أخرى وتترك حالة قسط لا تطابق
+            # المبلغ المستحق. السداد المباشر يمشي على effective_amount.
+            due = money(installment.effective_amount - installment.paid_amount)
             paid_now = min(due, inst_remaining)
             installment.paid_amount = money(installment.paid_amount + paid_now)
             installment.status = (
                 LoanInstallment.Status.PAID
-                if installment.paid_amount >= installment.amount
+                if installment.paid_amount >= installment.effective_amount
                 else LoanInstallment.Status.PARTIAL
             )
             installment.paid_date = (
@@ -9635,7 +9668,7 @@ def reverse_eos_settlement(settlement_id, actor=None, branch=None, entry_date=No
             installment.paid_amount = money(installment.paid_amount - Decimal(inst["amount"]))
             installment.status = (
                 LoanInstallment.Status.PAID
-                if installment.paid_amount >= installment.amount
+                if installment.paid_amount >= installment.effective_amount
                 else (LoanInstallment.Status.PARTIAL if installment.paid_amount > 0 else LoanInstallment.Status.DUE)
             )
             if installment.status != LoanInstallment.Status.PAID:

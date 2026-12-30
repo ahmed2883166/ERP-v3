@@ -111,19 +111,14 @@ class LoanRepaymentReversalTests(HrTestBase):
         #    على 1150 (مدين) والخزينة (دائن) موسوم بمصدر الحركة الأصلية.
         self.assertEqual(self.cash.current_balance, Decimal("80000.00"))
         self.assertIsNotNone(repayment.reversal_transaction_id)
-        # `reversal_transaction` يشاور على الحركة **الأصلية** (قبض السداد)
-        # ويوسمها «اتعكست» — `reverse_treasury_transaction` بترجّع الحركة
-        # المقفولة بعد عكس قيدها ولا تُنشئ حركة خزينة جديدة. الحركة الواقعة
-        # هي القيد العكسي نفسه، وبنلقاه بمصدره لا من الحركة.
-        original = TreasuryTransaction.objects.get(pk=repayment.reversal_transaction_id)
-        self.assertEqual(original.pk, repayment.treasury_transaction_id)
-        self.assertEqual(original.kind, TreasuryTransaction.Kind.RECEIPT)
-        self.assertEqual(money(original.amount), Decimal("20000.00"))
-        entry = JournalEntry.objects.get(
-            company=self.company,
-            source_type="treasury_reversal",
-            source_id=str(repayment.treasury_transaction_id),
-        )
+        reversal = TreasuryTransaction.objects.get(pk=repayment.reversal_transaction_id)
+        # حركة عكس حقيقية: صف خزينة مستقل بالنوع المعاكس (صرف)، لا إشارة
+        # للحركة الأصلية — وإلا غاب العكس من تقارير حركات الخزينة.
+        self.assertNotEqual(reversal.pk, repayment.treasury_transaction_id)
+        self.assertEqual(reversal.kind, TreasuryTransaction.Kind.PAYMENT)
+        self.assertEqual(money(reversal.amount), Decimal("20000.00"))
+        self.assertEqual(reversal.treasury_account_id, self.cash.pk)
+        entry = reversal.journal_entry
         lines = {(line.account.code, money(line.debit), money(line.credit)) for line in entry.lines.all()}
         self.assertEqual(
             lines,

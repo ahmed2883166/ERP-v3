@@ -8458,10 +8458,18 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
 def set_installment_override(loan, *, installment, amount, reason=None, actor=None):
     """تعديل قسط **دورة واحدة** فقط («هدفع الشهر دا كذا»).
 
-    لا يغيّر جدول السلفة: القسط المستهدف يأخذ المبلغ لهذه الدورة وحدها،
-    والرصيد ينقص بالمدفوع فعلًا والباقي يبقى على الأقساط التالية. السقف هو
-    الرصيد الباقي — أي مبلغ أكبر يُرفض ويُعرض الباقي، فلا رصيد سالب ولا
-    مبلغ زيادة يُرحَّل.
+    «الدورة الواحدة» تعني أن الأقساط الوسطى لا تتغيّر، **لا** أن الفرق
+    يضيع: الفرق بين المبلغ المجدول والمبلغ الجديد يُنقل إلى آخر قسط غير
+    مسدد في الجدول (وإن كان المستهدف هو الأخير، فالذي قبله)، حتى يبقى
+    مجموع (المسدد + المتبقي على كل الأقساط) = أصل السلفة في أي لحظة.
+    بلا هذا كان override ٤٬٠٠٠ على قسطين ١٠٬٠٠٠+١٠٬٠٠٠ يترك ٦٬٠٠٠ بلا
+    قسط يحملها، فيسدّد الموظف ١٦٬٠٠٠ وتُقفل السلفة وسجل الأقساط لا يفسّر
+    التحصيل.
+
+    النقل على القسط الأخير تحديدًا لأن توليد الجدول نفسه يضع الفروق عليه
+    (`last_installment = principal − amount×(count−1)`)، فلا قاعدة جديدة.
+    السقف هو الرصيد الباقي — أي مبلغ أكبر يُرفض ويُعرض الباقي، فلا رصيد
+    سالب ولا مبلغ زيادة يُرحَّل.
     """
     loan = _locked_loan(loan)
     if loan.status == EmployeeLoan.Status.CANCELLED:
@@ -8484,11 +8492,36 @@ def set_installment_override(loan, *, installment, amount, reason=None, actor=No
             f"مبلغ القسط ({amount}) أكبر من الرصيد الباقي من السلفة ({outstanding}). أدخل مبلغًا لا يزيد عن الباقي."
         )
     previous = target.override_amount
+    baseline = money(previous if previous is not None else target.amount)
     target.override_amount = amount
     target.override_reason = (reason or "").strip()[:255]
     target.override_by = actor
     target.override_at = timezone.now()
     target.save(update_fields=("override_amount", "override_reason", "override_by", "override_at"))
+    # نقل الفرق لآخر قسط غير مسدد (غير المستهدف) — القاعدة في الـdocstring.
+    delta = money(baseline - amount)
+    if delta:
+        receivers = list(
+            loan.installments.select_for_update()
+            .exclude(pk=target.pk)
+            .exclude(status__in=(LoanInstallment.Status.PAID, LoanInstallment.Status.CANCELLED))
+            .order_by("-due_date", "-id")
+        )
+        for receiver in receivers:
+            if not delta:
+                break
+            room = money(Decimal(str(receiver.amount)) - Decimal("0.01"))
+            moved = min(abs(delta), room) if delta > 0 else abs(delta)
+            if moved <= 0:
+                continue
+            receiver.amount = money(Decimal(str(receiver.amount)) + (moved if delta > 0 else -moved))
+            receiver.save(update_fields=("amount",))
+            delta = money(delta - moved) if delta > 0 else money(delta + moved)
+        if delta:
+            raise ValidationError(
+                "لا يوجد قسط غير مسدد يستوعب الفرق بين المبلغ المجدول والمبلغ الجديد؛ "
+                "عدّل المبلغ بما يحفظ مجموع الأقساط = أصل السلفة."
+            )
     log_action(
         user=actor,
         company=loan.company,

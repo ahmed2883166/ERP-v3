@@ -4,6 +4,8 @@ import datetime
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from accounting.services import customer_control_account, get_account, post_journal, supplier_control_account
 from audit.decorators import audited
@@ -411,3 +413,107 @@ def set_opening_balance(*, partner, kind: str, new_opening_balance, reason, entr
         actor=actor,
         entry_date=entry_date,
     )
+
+
+# ---------------------------------------------------------------------------
+# دمج طرف مكرر (ه١٤ — قرار أحمد ٢٩/١٢/٢٠٢٦)
+# ---------------------------------------------------------------------------
+# قواعد القرار:
+#   * الدمج فقط لما يكون الاتنين نفس الطرف فعلًا — تعارض في البيانات الأساسية
+#     (رقم ضريبي أو هاتف مختلف) يوقف الدمج ويطلب تأكيدًا صريحًا.
+#   * المستندات والقيود والأرصدة تنتقل للطرف الأساسي.
+#   * المكرر لا يُحذف: يُقفل ويُعلَّم «مدمج في …» فيبقى أثر الدمج مقروءًا.
+#   * كل خطوة تُسجَّل في التدقيق.
+MERGE_CONFLICT_FIELDS = ("tax_number", "phone")
+
+
+def merge_parties(primary, duplicate, *, actor=None, confirm_conflict=False):
+    """دمج طرف مكرر في الأساسي — عميل أو مورّد.
+
+    يعيد ملخصًا: عدد الصفوف المنقولة لكل موديل، والرصيد المجموع، والتعارضات
+    التي احتاجت تأكيدًا. يرفض الدمج بدل أن يخمّن حين تتعارض البيانات الأساسية.
+    """
+    from django.apps import apps as django_apps
+
+    from audit.services import log_action as _log
+
+    model = type(primary)
+    if type(duplicate) is not model:
+        raise ValidationError("لا يمكن دمج عميل في مورّد أو العكس.")
+    if primary.pk == duplicate.pk:
+        raise ValidationError("لا يمكن دمج الطرف في نفسه.")
+    if primary.company_id != duplicate.company_id:
+        raise ValidationError("الطرفان من شركتين مختلفتين — الدمج بين شركتين ممنوع.")
+    if duplicate.merged_into_id is not None:
+        raise ValidationError(f"«{duplicate.name}» مدمج بالفعل في «{duplicate.merged_into.name}» — لا يُدمج مرتين.")
+    conflicts = []
+    for field_name in MERGE_CONFLICT_FIELDS:
+        left = (getattr(primary, field_name, "") or "").strip()
+        right = (getattr(duplicate, field_name, "") or "").strip()
+        if left and right and left != right:
+            label = model._meta.get_field(field_name).verbose_name
+            conflicts.append(f"{label}: «{left}» مقابل «{right}»")
+    if conflicts and not confirm_conflict:
+        raise ValidationError(
+            "الطرفان مختلفان في بيانات أساسية ("
+            + "؛ ".join(conflicts)
+            + ") — لو متأكد إنهما نفس الطرف أعد الدمج بتأكيد صريح."
+        )
+
+    moved = {}
+    skipped = []
+    with transaction.atomic():
+        for candidate in django_apps.get_models():
+            if candidate is model:
+                # الحقل الذاتي (merged_into) لا يُنقل: هو أثر الدمج نفسه.
+                continue
+            for field in candidate._meta.fields:
+                if field.related_model is not model:
+                    continue
+                if getattr(field, "many_to_many", False):
+                    continue
+                try:
+                    count = candidate.objects.filter(**{field.name: duplicate}).update(**{field.name: primary})
+                except Exception as exc:  # قيد تفرّد يمنع النقل — يُبلَّغ ولا يُبتلع
+                    skipped.append(f"{candidate._meta.verbose_name}: {field.name} ({exc})")
+                    continue
+                if count:
+                    key = f"{candidate._meta.label}.{field.name}"
+                    moved[key] = moved.get(key, 0) + count
+        # الأرصدة الافتتاحية تتجمع على الأساسي.
+        if hasattr(primary, "opening_balance"):
+            total = (primary.opening_balance or Decimal("0")) + (duplicate.opening_balance or Decimal("0"))
+            primary.opening_balance = total
+            primary.save(update_fields=["opening_balance"])
+        duplicate.is_active = False
+        duplicate.merged_into = primary
+        duplicate.merged_at = timezone.now()
+        duplicate.save(
+            update_fields=["is_active", "merged_into", "merged_at", "name"]
+            if False
+            else ["is_active", "merged_into", "merged_at"]
+        )
+        _log(
+            user=actor,
+            company=primary.company,
+            action="merge",
+            resource_type=model._meta.model_name,
+            object_id=primary.pk,
+            label=f"دمج {model._meta.verbose_name}: {duplicate.name} في {primary.name}",
+            details={
+                "event": "party_merged",
+                "primary_id": primary.pk,
+                "duplicate_id": duplicate.pk,
+                "duplicate_name": duplicate.name,
+                "moved": moved,
+                "skipped": skipped,
+                "conflicts_confirmed": conflicts,
+            },
+        )
+    return {
+        "primary_id": primary.pk,
+        "duplicate_id": duplicate.pk,
+        "moved": moved,
+        "skipped": skipped,
+        "confirmed_conflicts": conflicts,
+    }

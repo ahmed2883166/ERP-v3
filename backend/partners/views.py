@@ -21,6 +21,7 @@ from .serializers import (
     SupplierSerializer,
 )
 from .services import (
+    merge_parties,
     adjust_customer_opening_balance,
     adjust_supplier_opening_balance,
     create_customer_with_opening,
@@ -145,6 +146,7 @@ class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         "update": ("partners", "edit"),
         "partial_update": ("partners", "edit"),
         "adjust_opening_balance": ("partners", "edit"),
+        "merge": ("partners", "edit"),
     }
 
     def update(self, request, *args, **kwargs):
@@ -152,6 +154,33 @@ class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         if error is not None:
             return error
         return super().update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["post"])
+    def merge(self, request, pk=None):
+        """دمج طرف مكرر في هذا الطرف (ه١٤ — قرار أحمد ٢٩/١٢).
+
+        الجسم: {"duplicate": <id>, "confirm_conflict": false}. الدمج يرفض
+        لو البيانات الأساسية متعارضة إلا بتأكيد صريح، ولا يحذف المكرر: يقفله
+        ويعلّمه «مدمج في» بعد نقل مستنداته وأرصدته للأساسي.
+        """
+        primary = self.get_object()
+        duplicate_id = request.data.get("duplicate")
+        if not duplicate_id:
+            return Response({"detail": "حدّد الطرف المكرر (duplicate)."}, status=status.HTTP_400_BAD_REQUEST)
+        duplicate = self.get_queryset().filter(pk=duplicate_id).first()
+        if duplicate is None:
+            return Response({"detail": "الطرف المكرر غير موجود في شركتك."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            summary = merge_parties(
+                primary,
+                duplicate,
+                actor=request.user,
+                confirm_conflict=bool(request.data.get("confirm_conflict")),
+            )
+        except ValidationError as exc:
+            detail = exc.detail[0] if isinstance(exc.detail, list) else exc.detail
+            return Response({"detail": str(detail)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(summary)
 
     @action(detail=True, methods=["post"], url_path="adjust-opening-balance")
     def adjust_opening_balance(self, request, pk=None):
@@ -227,6 +256,7 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         "update": ("partners", "edit"),
         "partial_update": ("partners", "edit"),
         "adjust_opening_balance": ("partners", "edit"),
+        "merge": ("partners", "edit"),
     }
 
     def update(self, request, *args, **kwargs):
@@ -234,6 +264,33 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         if error is not None:
             return error
         return super().update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["post"])
+    def merge(self, request, pk=None):
+        """دمج طرف مكرر في هذا الطرف (ه١٤ — قرار أحمد ٢٩/١٢).
+
+        الجسم: {"duplicate": <id>, "confirm_conflict": false}. الدمج يرفض
+        لو البيانات الأساسية متعارضة إلا بتأكيد صريح، ولا يحذف المكرر: يقفله
+        ويعلّمه «مدمج في» بعد نقل مستنداته وأرصدته للأساسي.
+        """
+        primary = self.get_object()
+        duplicate_id = request.data.get("duplicate")
+        if not duplicate_id:
+            return Response({"detail": "حدّد الطرف المكرر (duplicate)."}, status=status.HTTP_400_BAD_REQUEST)
+        duplicate = self.get_queryset().filter(pk=duplicate_id).first()
+        if duplicate is None:
+            return Response({"detail": "الطرف المكرر غير موجود في شركتك."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            summary = merge_parties(
+                primary,
+                duplicate,
+                actor=request.user,
+                confirm_conflict=bool(request.data.get("confirm_conflict")),
+            )
+        except ValidationError as exc:
+            detail = exc.detail[0] if isinstance(exc.detail, list) else exc.detail
+            return Response({"detail": str(detail)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(summary)
 
     @action(detail=True, methods=["post"], url_path="adjust-opening-balance")
     def adjust_opening_balance(self, request, pk=None):

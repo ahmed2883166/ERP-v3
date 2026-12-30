@@ -92,6 +92,18 @@ class Customer(models.Model):
         related_name="customers",
     )
     is_active = models.BooleanField("نشط", default=True)
+    # دمج الطرف المكرر (ه١٤ — قرار أحمد ٢٩/١٢): المكرر لا يُحذف — يُقفل
+    # ويُعلَّم «مدمج في» الطرف الأساسي، فتبقى مستنداته القديمة مفهومة ولا
+    # يضيع أثر الدمج.
+    merged_into = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="merged_duplicates",
+        verbose_name="مدمج في",
+    )
+    merged_at = models.DateTimeField("تاريخ الدمج", null=True, blank=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:
@@ -151,6 +163,15 @@ class Supplier(models.Model):
         related_name="suppliers",
     )
     is_active = models.BooleanField("نشط", default=True)
+    merged_into = models.ForeignKey(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="merged_duplicates",
+        verbose_name="مدمج في",
+    )
+    merged_at = models.DateTimeField("تاريخ الدمج", null=True, blank=True)
     created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
 
     class Meta:

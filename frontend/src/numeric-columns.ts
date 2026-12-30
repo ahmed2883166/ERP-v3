@@ -6,8 +6,9 @@ import { fmtMoney } from "./api";
  *
  * القاعدة (من صاحب البرنامج): الرقم المالي لا يُقصّ ولا يلتصق بجاره.
  * - عرض العمود بيتقاس من أطول رقم موجود فعلاً في الصفحة، مش رقم ثابت.
- * - لو الأرقام الكاملة مش داخلة الشاشة، تتعرض مختصرة (مليار / مليون / ألف)
- *   والرقم الكامل يفضل في `title` وفي الطباعة.
+ * - الرقم الكامل هو المعروض دائمًا: لا اختصار إلى «1.00 مليون». لو ما دخلش
+ *   الشاشة، الجدول بيتحرك أفقيًا (‏.table-wrap) بدل ما الرقم يتقص.
+ *   (بند ورقة القرار ٦ — الاختصار كان يخفي الرقم الحقيقي عن القارئ.)
  * - على الموبايل (تحت ٧٠٠px) الجدول بيتحول كروت، فالمساحة متاحة للرقم كامل.
  */
 
@@ -32,7 +33,6 @@ function textWidthPx(cell: HTMLElement | null, sample: string): number {
 }
 
 const PADDING = 18; // حشو الخلية الأفقي
-const CARDS_MAX_WIDTH = 700;
 
 export interface NumericColumnsOptions {
   /** حاوية الجدول (.table-wrap) */
@@ -81,19 +81,10 @@ export function useNumericColumns({
     const widest = (format: (value: number) => string) =>
       Math.max(0, ...values.map((value) => textWidthPx(cell, format(value))));
 
-    const cards = window.innerWidth <= CARDS_MAX_WIDTH;
-    const fullNum = widest(fmtMoney) + PADDING;
-    // القياس بيتم قبل ما التخطيط يستقر أحيانًا (الحاوية بتكون أعرض في أول
-    // render)، فيطلع الجدول ٢٠px بره الشاشة. نقيس الجدول نفسه كمان:
-    // لو عرضه الفعلي أكبر من حاويته، نضغط الأرقام.
-    const tableEl = wrapRef.current?.querySelector("table") as HTMLElement | null;
-    const overflow =
-      !!tableEl && tableEl.scrollWidth > (wrapRef.current?.clientWidth ?? 0) + 1;
-    const compact =
-      !cards && (fullNum * values.length + fixed + minName > available || overflow);
-    const numWidth = Math.ceil(
-      (compact ? widest(shortMoney) : widest(fmtMoney)) + PADDING,
-    );
+    // الأرقام كاملة دائمًا: العمود بيتوسّع على أطول رقم، والجدول بيتحرك
+    // أفقيًا لو ما دخلش الشاشة — بدل ما الرقم يتقص إلى «1.00 مليون».
+    const compact = false;
+    const numWidth = Math.ceil(widest(fmtMoney) + PADDING);
     const name = Math.max(minName, available - fixed - numWidth * values.length - 4);
     const next = {
       nameWidth: `${Math.round(name)}px`,
@@ -107,20 +98,6 @@ export function useNumericColumns({
         ? prev
         : next,
     );
-  });
-
-  // إعادة قياس بعد أول رسم: أول حساب بياخد عرض الحاوية قبل استقرار
-  // القائمة الجانبية/الشريط، فبيفضل الجدول أعرض من الحاوية بشوية.
-  useLayoutEffect(() => {
-    const id = window.requestAnimationFrame(() => {
-      const wrap = wrapRef.current;
-      const table = wrap?.querySelector("table") as HTMLElement | null;
-      if (!wrap || !table) return;
-      if (table.scrollWidth > wrap.clientWidth + 1) {
-        setLayout((prev) => (prev.compact ? prev : { ...prev, compact: true }));
-      }
-    });
-    return () => window.cancelAnimationFrame(id);
   });
 
   return {

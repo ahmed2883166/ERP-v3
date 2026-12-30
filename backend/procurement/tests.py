@@ -229,7 +229,15 @@ class RequisitionTests(ProcurementBaseTests):
         self._approve_order(order.pk)
         inv = self._create_invoice(qty="5", order_id=order.pk, po_line_id=order.lines.first().pk)
         self._post_invoice(inv["id"])
-        self.assertEqual(Stock.objects.get(branch=self.branch, product=self.product).quantity, Decimal("5"))
+        # بند ورقة القرار ٢: فاتورة على أمر لم تُستلم بضاعته لا تُدخل مخزونًا؛
+        # قيمتها تُعلَّق على 2020 حتى إذن الاستلام.
+        self.assertFalse(Stock.objects.filter(branch=self.branch, product=self.product).exists())
+        from accounting.services import trial_balance
+
+        gl = {
+            row["code"]: str(row["closing_balance"]) for row in trial_balance(self.company, date_to=self.today)["rows"]
+        }
+        self.assertEqual(gl.get("2020", "0.00"), "250.00")
 
     def test_convert_before_review_rejected(self):
         req = self._create_req()

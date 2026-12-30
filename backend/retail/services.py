@@ -5129,10 +5129,16 @@ def _inherit_invoice_document_discount(sales_return: SalesReturn, lines) -> None
     invoice = sales_return.sales_invoice if sales_return.sales_invoice_id else None
     if invoice is None or invoice.status != SalesInvoice.Status.POSTED:
         return
-    if (invoice.discount_total_fc or Decimal("0")) <= 0:
-        return
-    shares = _invoice_document_discount_shares(invoice)
     by_pk = {line.pk: line for line in invoice.lines.all()}
+    # بند ورقة القرار ٥: خصم **بند** الفاتورة يُورَّث كخصم المستند بالحرف.
+    # كان الشرط يخرج مبكرًا لو الفاتورة بلا خصم مستند، فمرتجع فاتورة
+    # مخفّضة على مستوى البند يرد السعر الكامل (١٠٠ بدل ٩٠) — زيادة ردّ
+    # وإيراد وذمة غير مسددة.
+    line_discounts = {pk: (line.discount_amount or Decimal("0")) for pk, line in by_pk.items()}
+    has_doc_discount = (invoice.discount_total_fc or Decimal("0")) > 0
+    if not has_doc_discount and not any(amount > 0 for amount in line_discounts.values()):
+        return
+    shares = _invoice_document_discount_shares(invoice) if has_doc_discount else {}
     prior_qty, prior_net, _unlinked = _prior_return_line_values(
         invoice.pk, exclude_pk=sales_return.pk if sales_return.pk else None
     )
@@ -5144,7 +5150,7 @@ def _inherit_invoice_document_discount(sales_return: SalesReturn, lines) -> None
         if invoice_line is None or invoice_base_qty <= 0:
             continue
         gross_line = invoice_line.line_total or Decimal("0")
-        net_line = gross_line - shares[invoice_line.pk]
+        net_line = gross_line - shares.get(invoice_line.pk, Decimal("0"))
         cum_qty = min(
             prior_qty.get(invoice_line.pk, Decimal("0")) + line.base_quantity(),
             invoice_base_qty,
@@ -5160,7 +5166,11 @@ def _inherit_invoice_document_discount(sales_return: SalesReturn, lines) -> None
         # سقف هذا المرتجع: حصته هو من خصم بند الفاتورة بحسب كميته، فلا
         # يبتلع مرتجع واحد خصم مرتجع آخر (كان مرتجع زائد الكمية يظهر
         # بصافي صفر بدل خطأ الكمية).
-        cap = (shares[invoice_line.pk] * line.base_quantity() / invoice_base_qty).quantize(CENT, rounding=ROUND_HALF_UP)
+        cap = (
+            (shares.get(invoice_line.pk, Decimal("0")) + line_discounts.get(invoice_line.pk, Decimal("0")))
+            * line.base_quantity()
+            / invoice_base_qty
+        ).quantize(CENT, rounding=ROUND_HALF_UP)
         inherited = min(max(inherited, Decimal("0")), gross, cap)
         # خصم بند أدخله المستخدم أكبر من الموروث يبقى كما هو (ردّ أقل)،
         # فلا يرفع الإصلاح قيمة الردّ فوق ما اختاره المستخدم.
@@ -7150,6 +7160,15 @@ def create_customer_receipt(
                 if excess > 0
                 else ""
             )
+    # بند ورقة القرار ٧: قبض بلا أي تخصيص كان يدخل دفعة مقدمة بصمت — لا
+    # تخصيص مخزَّن ولا تنبيه، فيظن المستخدم أنه سدّد فواتير. التحذير صريح
+    # ولا يرفض: النقد استُلم فعلًا، والمبلغ كله يبقى على حساب العميل (2140)
+    # ويُستهلك في أول فاتورة.
+    if not excess_warning and not checked_allocations and amount > 0:
+        excess_warning = (
+            f"الإيصال غير مخصَّص على أي فاتورة — المبلغ كله ({amount}) يُسجَّل دفعة مقدمة "
+            "للعميل ويُستهلك في أول فاتورة. لو المقصود سداد فواتير قائمة، خصّصها قبل الحفظ."
+        )
     counterpart_lines = None
     settled_carrying = None
     if checked_allocations:

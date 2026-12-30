@@ -904,6 +904,8 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     inventory_value = Decimal("0")
     variance_total = Decimal("0")
     grni_clearing = Decimal("0")
+    # بنود أمر شراء لم تُستلم بضاعتها بعد: قيمتها تُعلَّق على 2020 لا 1200.
+    parked_on_grni = Decimal("0")
     nonrec_applied_to_stock = Decimal("0")
     # قيمة المخزون لكل بند: بها يُرحَّل المخزون على حساب صنفه
     # (منتج > فئة > 1200) بدل كود ثابت للشركة كلها.
@@ -1027,6 +1029,14 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         # فاتورة مباشرة: المخزون دخل بسعر الفاتورة نفسه فلا فرق سعر.
         line.price_variance = Decimal("0")
         line.save(update_fields=["nonrec_tax_applied_to_stock", "nonrec_tax_applied_quantity", "price_variance"])
+        if line.purchase_order_line_id:
+            # بند ورقة القرار ٢: بند مربوط ببند أمر شراء لم تُستلم بضاعته بعد.
+            # إدخال المخزون هنا اعتراف مبكر بالبضاعة قبل وصولها؛ فالقيمة
+            # تُعلَّق على 2020 «بضاعة مفوترة لم تُستلم» حتى إذن الاستلام،
+            # ويبقى 1200 مطابقًا للمخزون الفعلي. الفاتورة المباشرة بلا أمر
+            # (الفاتورة هي مستند الاستلام) تبقى كما هي.
+            parked_on_grni += allocated_cost
+            continue
         # تتبع التشغيلة/السيريال عند الاستلام (في نفس المعاملة).
         from retail.tracking import create_serials, get_or_create_batch, receive_batch
 
@@ -1127,6 +1137,11 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         entry_lines = list(
             ProductAccountResolver(invoice.company).lines(inventory_entries, field="inventory_account", side="debit")
         )
+        if parked_on_grni > 0:
+            # مدين 2020 مقابل البنود التي لم تُستلم بضاعتها بعد (بند ٢).
+            entry_lines.append(
+                {"account": grni_account(invoice.company), "debit": parked_on_grni, "credit": Decimal("0")}
+            )
     # الضريبة غير القابلة للاسترداد تكلفة لا ضريبة مدخلات: تُرسمل
     # على المخزون (1200)، ولا تدخل 2100 إلا القابلة للاسترداد.
     tax_split_fc = split_tax_totals(lines, discount=discount_fc)
@@ -1287,14 +1302,10 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             grl = line.goods_receipt_line
             grl.invoiced_quantity += line.base_quantity()
             grl.save(update_fields=["invoiced_quantity"])
-    elif invoice.purchase_order_id:
-        for line in lines:
-            if line.purchase_order_line_id:
-                pol = line.purchase_order_line
-                # التخزين بوحدة البند: ١٢٠ قطعة على أمر بالكرتونة = ١٠ كراتين.
-                pol.received_quantity += pol.to_order_unit(line.base_quantity())
-                pol.save(update_fields=["received_quantity"])
-        refresh_order_receipt_status(invoice.purchase_order, user=user)
+    # بند ورقة القرار ٢: فاتورة على أمر لم تُستلم بضاعته لا تُعلن الأمر
+    # «مستلمًا». كانت تزيد المستلم على بند الأمر، فيصير الأمر RECEIVED
+    # ويُرفض إذن الاستلام الحقيقي بعدها («أمر مكتمل الاستلام») — والبضاعة
+    # كانت تدخل المخزون بالفاتورة. البند يبقى مفتوحًا حتى يصل الإذن.
     consume_supplier_advances(invoice, user=user)
     if invoice.payment_method == PurchaseInvoice.PaymentMethod.CASH:
         _post_cash_purchase_payment(invoice, user=user)
@@ -1529,6 +1540,10 @@ def reverse_purchase_invoice(
             details={"total": str(invoice.total)},
         )
         return invoice
+    # بند ورقة القرار ٢: فاتورة على أمر لم تُستلم بضاعته علّقت قيمتها على
+    # 2020 ولم تدخل المخزون — عكسها يعكس القيد وحده، بلا سحب طبقات ولا
+    # خصم من «مستلم» بند الأمر (لم يُزَد أصلًا).
+    parked_on_grni_invoice = not invoice.goods_receipt_id and any(line.purchase_order_line_id for line in lines)
     for line in lines:
         # مرتجع مرحّل على بند الفاتورة خصم نصيبه من المخزون أصلًا؛ عكس
         # الفاتورة بعده يسحب الكمية كاملة فيُخصم النصيب مرتين وينقص
@@ -1552,10 +1567,11 @@ def reverse_purchase_invoice(
             unit_cost_base = (unit_cost_base + applied_tax / reverse_base_qty).quantize(
                 Decimal("0.0001"), rounding=ROUND_HALF_UP
             )
-        if line.product.is_service:
+        if line.product.is_service or parked_on_grni_invoice:
             # خدمة: لم تُستلم مخزنيًا عند الترحيل، فلا شيء يُسحب عند العكس؛
             # عكس القيد وحده يعيد 5300/2000. المرور بمسار المخزون كان
             # يرفض عكس فاتورة مختلطة فيها بند خدمة.
+            # وكذلك بند فاتورة معلَّقة على 2020 (بند ٢): لا طبقة تُسحب.
             continue
         remove_receipt_layers(
             company=invoice.company,
@@ -1635,7 +1651,7 @@ def reverse_purchase_invoice(
             "total": str(invoice.total),
         },
     )
-    if invoice.purchase_order_id:
+    if invoice.purchase_order_id and not parked_on_grni_invoice:
         po, locked_pols = _lock_purchase_order(invoice.purchase_order_id)
         for line in lines:
             if line.purchase_order_line_id in locked_pols:

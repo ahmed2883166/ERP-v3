@@ -109,13 +109,25 @@ class ReceiptReversalWarehouseTests(TestCase):
             tax_rate=Decimal("0"),
         )
         post_purchase_invoice(invoice, user=self.user)
-        self.assertEqual(self._quantity(self.w1, product), Decimal("10.000"))
+        # بند ورقة القرار ٢: أمر لم تُستلم بضاعته — لا مخزون في أي مخزن،
+        # والقيمة معلَّقة على 2020 حتى إذن الاستلام.
+        self.assertEqual(self._quantity(self.w1, product), Decimal("0.000"))
+        self.assertEqual(self._quantity(self.w2, product), Decimal("0.000"))
+        from accounting.services import trial_balance
+
+        def _grni():
+            rows = trial_balance(self.company, date_to=self.today)["rows"]
+            return next((str(row["closing_balance"]) for row in rows if row["code"] == "2020"), "0.00")
+
+        self.assertEqual(_grni(), "1000.00")
 
         self._switch_default()
         reverse_purchase_invoice(invoice, user=self.user)
 
+        # العكس يعكس القيد وحده: لا طبقات تُسحب، و2020 يرجع صفرًا.
         self.assertEqual(self._quantity(self.w1, product), Decimal("0.000"))
         self.assertEqual(self._quantity(self.w2, product), Decimal("0.000"))
+        self.assertEqual(_grni(), "0.00")
 
     def test_goods_receipt_without_warehouse_reverses_from_the_recorded_warehouse(self):
         product = self._product("WH-GRN")

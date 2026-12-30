@@ -152,8 +152,10 @@ class AdvanceChequeReceiptGuardTests(TestCase):
         self.assertEqual(receipt.warning_ar, "")
         self.assertEqual(customer_outstanding(self.company, customer), Decimal("0.00"))
 
-    def test_manual_allocation_above_the_remaining_keeps_working_without_a_warning(self):
-        """التوزيع اليدوي مسار المستخدم الصريح — لا تنبيه زائد عليه."""
+    def test_manual_allocation_without_invoices_warns_that_it_is_an_advance(self):
+        """التوزيع اليدوي مسار المستخدم الصريح — لا تنبيه «زائد عن المستحق»،
+        لكن إيصالًا بلا أي تخصيص يُنبَّه صريحًا أنه صار دفعة مقدمة
+        (بند ورقة القرار ٧)."""
         customer = self._customer_with_advance("عميل ٣٤ ج")
         receipt = create_customer_receipt(
             company=self.company,
@@ -164,7 +166,8 @@ class AdvanceChequeReceiptGuardTests(TestCase):
             manual_allocations=True,
             created_by=self.user,
         )
-        self.assertEqual(receipt.warning_ar, "")
+        self.assertIn("غير مخصَّص", receipt.warning_ar)
+        self.assertNotIn("يزيد عن المستحق", receipt.warning_ar)
         # نفس التعديل المقصود ٢٦ ديسمبر: الإيصال اليدوي بلا تخصيص صار كله
         # مقدمة على 2140 (2,000)، فحساب العميل 1100 يحمل الفاتورة المفتوحة
         # 1,000 وحدها ⇒ المستحق 1,000 (كان −1,000: خصم المقدمة من الذمة).

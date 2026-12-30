@@ -605,6 +605,12 @@ def seed_default_chart(company: Company):
     default_links = {
         "input_vat_account": INPUT_VAT_CODE,
         "withholding_tax_account": WHT_PAYABLE_CODE,
+        # بند ورقة القرار ٣: أول تسوية عملة أو أول فائدة بنكية في شركة جديدة
+        # كانت تقف «الحساب غير مربوط». الفروق المحققة (4710/5710) منفصلة عن
+        # غير المحققة (4720/5720) عمدًا، والدخل البنكي على 4200 «إيرادات أخرى».
+        "realized_fx_gain_account": "4710",
+        "realized_fx_loss_account": "5710",
+        "bank_income_account": "4200",
         "owner_wht_account": "2130",
         "owner_insurance_account": "2320",
         "owner_savings_account": "2321",

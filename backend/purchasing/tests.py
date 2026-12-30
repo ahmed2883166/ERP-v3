@@ -133,7 +133,9 @@ class PurchasingFlowTests(TestCase):
         self.assertEqual(lines["1200"][0], Decimal("500.00"))  # مدين مخزون
         self.assertEqual(lines["2000"][1], Decimal("500.00"))  # دائن مورّد
 
-    def test_partial_receipt_updates_order_status(self):
+    def test_invoice_on_unreceived_order_does_not_mark_it_received(self):
+        """بند ورقة القرار ٢: الفاتورة ليست استلامًا — الأمر يبقى معتمدًا
+        والمخزون صفر حتى يصل إذن الاستلام."""
         order = self._create_order(qty="10")
         self.client.force_authenticate(user=self.approver)
         self.client.post(f"/api/purchasing/orders/{order['id']}/approve/")
@@ -143,14 +145,17 @@ class PurchasingFlowTests(TestCase):
         resp = self.client.post(f"/api/purchasing/invoices/{invoice['id']}/post/")
         self.assertEqual(resp.status_code, 200, resp.content)
         order_obj = PurchaseOrder.objects.get(pk=order["id"])
-        self.assertEqual(order_obj.status, "PARTIAL")
-        self.assertEqual(order_obj.lines.first().received_quantity, Decimal("4"))
-        # الاستلام الثاني يكمل الكمية → RECEIVED
+        self.assertEqual(order_obj.status, "APPROVED")
+        self.assertEqual(order_obj.lines.first().received_quantity, Decimal("0"))
+        self.assertEqual(self._stock(), Decimal("0"))
+        # فاتورة ثانية بالباقي: نفس القاعدة — لا استلام مزدوج ولا إغلاق للأمر.
         invoice2 = self._create_invoice(qty="6", order_id=order["id"], po_line_id=po_line.pk)
         resp2 = self.client.post(f"/api/purchasing/invoices/{invoice2['id']}/post/")
         self.assertEqual(resp2.status_code, 200, resp2.content)
         order_obj.refresh_from_db()
-        self.assertEqual(order_obj.status, "RECEIVED")
+        self.assertEqual(order_obj.status, "APPROVED")
+        self.assertEqual(order_obj.lines.first().received_quantity, Decimal("0"))
+        self.assertEqual(self._stock(), Decimal("0"))
 
     def test_receipt_more_than_order_refused(self):
         order = self._create_order(qty="5")

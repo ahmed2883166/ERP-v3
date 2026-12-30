@@ -261,6 +261,32 @@ def insertion_order(rows_by_model):
 # ------------------------------------------------------------- التحويل
 
 
+_AUTO_ADD_FIELDS = {}
+
+
+def _auto_add_fields(model):
+    """حقول auto_now_add في الموديل — التي يكتبها Django بنفسه عند الإدراج."""
+    fields = _AUTO_ADD_FIELDS.get(model)
+    if fields is None:
+        fields = [field for field in model._meta.concrete_fields if getattr(field, "auto_now_add", False)]
+        _AUTO_ADD_FIELDS[model] = fields
+    return fields
+
+
+def _parse_row_datetime(raw):
+    """قيمة تاريخ من صف النسخة (ISO) → datetime، أو None لو غير صالحة."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    from django.utils.dateparse import parse_datetime
+
+    value = parse_datetime(raw.strip())
+    if value is None:
+        return None
+    if getattr(settings, "USE_TZ", False) and timezone.is_naive(value):
+        value = timezone.make_aware(value, timezone.get_current_timezone())
+    return value
+
+
 def _decode_row(model, row, excluded):
     """صف JSON → قيم جاهزة للإدراج (FK باسم <field>_id)."""
     values = {}
@@ -1201,7 +1227,11 @@ def _insert_rows(label, model, rows, excluded, pk_map, company, pending, global_
     mapping = {}
     objects = []
     old_ids = []
+    auto_fields = _auto_add_fields(model)
+    original_times = []
     for row in rows:
+        if auto_fields:
+            original_times.append({field.attname: _parse_row_datetime(row.get(field.attname)) for field in auto_fields})
         values = _decode_row(model, row, excluded)
         if label == USER_LABEL:
             values = _sanitize_user(values, company)
@@ -1220,6 +1250,21 @@ def _insert_rows(label, model, rows, excluded, pk_map, company, pending, global_
     created = model.objects.bulk_create(objects, batch_size=500)
     for old_id, obj in zip(old_ids, created):
         mapping[old_id] = obj.pk
+    if auto_fields and created:
+        # bulk_create يمرّ على pre_save فيكتب auto_now_add = وقت الاسترجاع،
+        # فيضيع تاريخ إنشاء كل مستند/قيد/عميل أصلي وتصبح الشركة المستعادة
+        # كلها بتاريخ لحظة الاسترجاع. يُعاد التاريخ من النسخة بتحديث مباشر
+        # (bulk_update لا يمرّ على pre_save)، والقيمة الغائبة تُترك كما هي.
+        restored_times = []
+        for times, obj in zip(original_times, created):
+            values = {name: value for name, value in times.items() if value is not None}
+            if not values:
+                continue
+            for name, value in values.items():
+                setattr(obj, name, value)
+            restored_times.append(obj)
+        if restored_times:
+            model.objects.bulk_update(restored_times, [field.attname for field in auto_fields], batch_size=500)
     return mapping
 
 

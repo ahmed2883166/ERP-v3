@@ -32,6 +32,7 @@ from accounting.services import (
 from audit.services import log_action, log_model_change
 from core.confirmations import negative_treasury_confirmed
 from core.models import Branch
+from core.dates_ar import fmt_date_ar
 from core.permissions import assert_document_branch
 from core.numbering import assign_number, assert_not_before_last_numbered, claim_manual_number, display_number
 from core.services import assert_not_self_approval, next_number
@@ -10180,8 +10181,10 @@ def receive_stock_transfer(
 
 
 @transaction.atomic
-def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="") -> StockTransfer:
+def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="", entry_date=None) -> StockTransfer:
     """عكس تحويل مخزون مرحّل/مستلم بمستند عكسي مرتبط (بند ٩).
+
+    entry_date: تاريخ حركة التحويل العكسي وقيده؛ عند غيابه يبقى السلوك القديم كما هو.
 
     العكس تحويل مستقل برقمه وحركته وقيده، اتجاهه معاكس (الوجهة ← المصدر)
     ويشير للأصل في `reversal_of`، فالأصل لا يُعكس مرتين — قيد قاعدة
@@ -10209,6 +10212,16 @@ def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="
         raise ValueError("لهذا التحويل مستند عكس بالفعل — لا يُعكس مرتين.")
     if not (reason or "").strip():
         raise ValueError("سبب عكس التحويل مطلوب.")
+    if isinstance(entry_date, str):
+        entry_date = datetime.date.fromisoformat(entry_date.strip()) if entry_date.strip() else None
+    elif isinstance(entry_date, datetime.datetime):
+        entry_date = entry_date.date()
+    if entry_date is not None and entry_date < locked.transfer_date:
+        raise ValueError(
+            f"تاريخ العكس ({fmt_date_ar(entry_date)}) يسبق تاريخ التحويل الأصلي "
+            f"({fmt_date_ar(locked.transfer_date)}) — لا يمكن ترحيل عكس مستند بتاريخ قبل وقوعه. "
+            "اختر تاريخًا مساويًا أو لاحقًا."
+        )
     source_lines = list(locked.lines.select_related("product", "batch").order_by("pk"))
     if not source_lines:
         raise ValueError("التحويل بلا بنود.")
@@ -10222,7 +10235,7 @@ def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="
         to_branch=locked.from_branch,
         from_warehouse=locked.to_warehouse,
         to_warehouse=locked.from_warehouse,
-        transfer_date=clock_today(),
+        transfer_date=entry_date if entry_date is not None else clock_today(),
         status=StockTransfer.Status.DRAFT,
         reversal_of=locked,
         reversal_reason=reason.strip()[:255],

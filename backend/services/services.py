@@ -463,16 +463,25 @@ def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=
             sell_serials(serial_rows)
         journal = None
         if total_cost > 0:
+            # الحساب المدين يتحدد من موضع التكلفة فعلًا وقت الصرف: تكلفة أمر
+            # لم يُنجز بعد = أعمال تحت التنفيذ (1240)، لا مصروف فوري (5000)،
+            # فصرف خامة في ديسمبر وإيرادها في يناير كان يحمّل ديسمبر تكلفة
+            # عمل لم يُسلَّم (M-101). أما خامة تُصرف بعد إنجاز الأمر فتكلفتها
+            # مصروف وقته، فتُقيَّد على حساب تكلفة الصنف مباشرة: تحويل
+            # الإنجاز وقع قبلها فلن يعود إلى ١٢٤٠ ليُقفلها، وكانت تبقى
+            # هناك بلا مصروف ولا قفل.
+            cost_account = (
+                ProductAccountResolver(order.company).account(material.product, "cogs_account")
+                if order.status == ServiceOrder.Status.DONE
+                else get_or_create_account(order.company, "1240")
+            )
             journal = post_journal(
                 company=order.company,
                 entry_date=issue_date,
                 description=f"صرف خامة لأمر شغل خدمة — {order.title}",
-                # تكلفة أمر لم يُنجز بعد = أعمال تحت التنفيذ (1240)، لا
-                # مصروف فوري (5000): صرف خامة في ديسمبر وإيرادها في يناير
-                # كان يحمّل ديسمبر تكلفة عمل لم يُسلَّم (M-101).
                 lines=[
                     {
-                        "account": get_or_create_account(order.company, "1240"),
+                        "account": cost_account,
                         "debit": total_cost,
                         "credit": Decimal("0"),
                     },
@@ -667,15 +676,29 @@ def reopen_order(order_id, actor=None) -> ServiceOrder:
     return order
 
 
+def _material_cost_account(order, material, *, resolver=None):
+    """الحساب الذي يحمل تكلفة الخامة المصروفة الآن.
+
+    التكلفة تتبع حالة الأمر، لأن كل حركة على مسار الأمر تحفظ هذا الترتيب:
+    الصرف يُقيَّد على ١٢٤٠ ما دام الأمر غير منجز، والإنجاز ينقل تكلفة كل
+    الخامات المصروفة إلى حساب التكلفة، وإعادة الفتح تُرجعها إلى ١٢٤٠.
+    فحيث ما وقفت حالة الأمر، تكلفة الخامة معها — والردّ يخرج من هناك.
+    """
+    resolver = resolver or ProductAccountResolver(order.company)
+    if order.status == ServiceOrder.Status.DONE:
+        return resolver.account(material.product, "cogs_account")
+    return get_or_create_account(order.company, "1240")
+
+
 @transaction.atomic
 def return_order_material(order_id, material_id, *, quantity=None, reason="", actor=None) -> ServiceWorkOrderMaterial:
     """ردّ خامة مصروفة من أمر شغل — تعود للمخزون بتكلفة الصرف ويُعكس قيدها.
 
     الصرف كان ذا اتجاه واحد: خامة صُرفت بالخطأ أو زادت عن الحاجة لا
     سبيل لردّها من الموديول، فتبقى تكلفتها محمّلة على الأمر وعلى 5000
-    ومخزونها ناقصًا بلا مستند. الردّ يعكس القيد (كليًا بعكس قيد الصرف،
-    وجزئيًا بقيد تصحيح 1200/5000) ويعيد الكمية بتكلفة الصرف نفسها لا
-    بتكلفة اليوم.
+    ومخزونها ناقصًا بلا مستند. الردّ يعكس القيد (كليًا بعكس قيد الصرف
+    قبل الإنجاز، وبقيد تصحيح مخزون/الحساب الذي يحمل التكلفة جزئيًا أو
+    بعد الإنجاز) ويعيد الكمية بتكلفة الصرف نفسها لا بتكلفة اليوم.
     """
     order = _locked_order(order_id)
     material = (
@@ -705,6 +728,14 @@ def return_order_material(order_id, material_id, *, quantity=None, reason="", ac
     unit_cost = material.unit_cost or Decimal("0")
     cost = _money(returned_qty * unit_cost)
     full_return = returned_qty == material.quantity
+    # الردّ يخرج من الحساب الذي دخلت منه التكلفة فعلًا. قبل الإصلاح كان
+    # يخرج من ٥٠٠٠ دائمًا فيبقى المبلغ كاملًا في ١٢٤٠ ويظهر ٥٠٠٠ دائنًا بلا
+    # مصروف في الردّ الجزئي قبل الإنجاز، ويعكس قيد الصرف وحده في الردّ
+    # الكامل بعده فيبقى تحويل ١٢٤٠←٥٠٠٠ قائمًا: ١٢٤٠ سالب وتكلفة في ٥٠٠٠
+    # والمخزون رجع.
+    resolver = ProductAccountResolver(order.company)
+    cost_account = _material_cost_account(order, material, resolver=resolver)
+    cost_in_expense = cost_account.pk == resolver.account(material.product, "cogs_account").pk
     # إعادة للمخزون بنفس نوع دفتر أوامر الشغل وبإشارة موجبة (الكمية في
     # الحركة موقعة: موجب = دخول)، فالسجل يقول من أين رجعت الكمية.
     receive_stock(
@@ -723,7 +754,12 @@ def return_order_material(order_id, material_id, *, quantity=None, reason="", ac
         movement_date=clock_today(),
     )
     if cost > 0:
-        if full_return and material.journal_entry_id:
+        # الردّ الكامل قبل الإنجاز يعكس قيد الصرف نفسه: المخزون يرجع
+        # بالتكلفة نفسها و١٢٤٠ يُقفل، والقيد الأصلي يُعلَّم معكوسًا. أما
+        # بعد الإنجاز فلا يُعكس قيد الصرف (تكلفة الخامة لم تعد في ١٢٤٠)،
+        # بل قيد تصحيح واحد: مخزون مدين / الحساب الذي يحمل التكلفة دائن —
+        # فيرجع المخزون وتخرج التكلفة من المصروف بلا مساس بـ١٢٤٠.
+        if full_return and material.journal_entry_id and not cost_in_expense:
             reverse_journal(material.journal_entry, created_by=actor)
         else:
             post_journal(
@@ -732,14 +768,15 @@ def return_order_material(order_id, material_id, *, quantity=None, reason="", ac
                 description=f"ردّ خامة من أمر شغل خدمة — {order.title}",
                 lines=[
                     {
-                        # ردّ الخامة إلى حساب مخزون صنفها، والخروج من حساب
-                        # تكلفة الصنف نفسه — لا من ١٢٠٠/٥٠٠٠ الجذرين.
-                        "account": ProductAccountResolver(order.company).account(material.product, "inventory_account"),
+                        # ردّ الخامة إلى حساب مخزون صنفها، والخروج من الحساب
+                        # الذي يحمل تكلفتها الآن (١٢٤٠ أو ٥٠٠٠) — لا من
+                        # ١٢٠٠ الجذر.
+                        "account": resolver.account(material.product, "inventory_account"),
                         "debit": cost,
                         "credit": Decimal("0"),
                     },
                     {
-                        "account": ProductAccountResolver(order.company).account(material.product, "cogs_account"),
+                        "account": cost_account,
                         "debit": Decimal("0"),
                         "credit": cost,
                     },

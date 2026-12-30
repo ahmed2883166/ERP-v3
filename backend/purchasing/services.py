@@ -15,6 +15,7 @@ from accounting.services import (
     get_account,
     get_or_create_account,
     journal_reversal_flips,
+    linked_account_or,
     post_journal,
     resolve_tree_account,
     reverse_journal,
@@ -616,7 +617,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             # ضريبة المدخلات على 2100 — بها تُخصم في الإقرار.
             journal_lines.append(
                 {
-                    "account": get_account(invoice.company, "2100"),
+                    "account": linked_account_or(invoice.company, "input_vat_account", "2100"),
                     "debit": tax_total,
                     "credit": Decimal("0"),
                 }
@@ -1118,7 +1119,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if totals["tax_total"] > 0:
         entry_lines.append(
             {
-                "account": get_account(invoice.company, "2100"),
+                "account": linked_account_or(invoice.company, "input_vat_account", "2100"),
                 "debit": rec_base,
                 "credit": Decimal("0"),
                 "debit_fc": tax_split_fc["recoverable"],
@@ -1191,7 +1192,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if invoice.wht_amount > 0:
         entry_lines.append(
             {
-                "account": get_account(invoice.company, "2130"),
+                "account": linked_account_or(invoice.company, "withholding_tax_account", "2130"),
                 "debit": Decimal("0"),
                 "credit": invoice.wht_amount,
                 "debit_fc": Decimal("0"),
@@ -1397,6 +1398,10 @@ def reverse_purchase_invoice(
         raise ValueError("لا يمكن عكس فاتورة شراء غير مرحّلة.")
     if not invoice.journal_entry_id:
         raise ValueError("فاتورة الشراء بلا قيد.")
+    # تاريخ العكس واحد للقيد ولسحب المخزون: الصريح، وإلا يوم العكس (ولا يسبق
+    # تاريخ القيد الأصلي — نفس قاعدة reverse_journal). حركة مخزون بتاريخ غير
+    # تاريخ قيدها تجعل قيمة المخزون الدفتري لا تساوي رصيد 1200 في نهاية الفترة.
+    reversal_date = entry_date or max(clock_today(), invoice.journal_entry.entry_date)
     if not _asset_replacement_reversal and invoice.asset_replacements.filter(status="POSTED").exists():
         raise ValueError(
             "هذه الفاتورة مرتبطة باستبدال مكوّن أصل — لا يمكن عكسها من مسار عكس الفاتورة العادي؛ "
@@ -1429,7 +1434,7 @@ def reverse_purchase_invoice(
         reverse_journal(
             invoice.journal_entry,
             created_by=user,
-            entry_date=entry_date,
+            entry_date=reversal_date,
             _asset_replacement_reversal=_asset_replacement_reversal,
         )
         invoice.status = PurchaseInvoice.Status.REVERSED
@@ -1553,8 +1558,9 @@ def reverse_purchase_invoice(
                 source_type="purchase_invoice_line",
                 source_id=line.pk,
             ),
-            # يوم عكس الفاتورة لا تاريخ الترحيل.
-            movement_date=clock_today(),
+            # يوم عكس الفاتورة (تاريخ العكس) لا تاريخ الترحيل ولا «النهاردة»:
+            # حركة مخزون في فترة وقيد في أخرى تفصل المخزون عن الأستاذ.
+            movement_date=reversal_date,
         )
         # عكس التتبع: خصم الكمية من التشغيلة المستلمة (يُرفض إن
         # صُرف جزء منها بالفعل)، وحذف السيريالات المنشأة عند الاستلام
@@ -1593,7 +1599,7 @@ def reverse_purchase_invoice(
                 if sold:
                     raise ValueError(f"السيريال {sold[0]} مباع — لا يمكن عكس فاتورة الشراء.")
                 ProductSerial.objects.filter(**scope).delete()
-    reversal_entry = reverse_journal(invoice.journal_entry, created_by=user, entry_date=entry_date)
+    reversal_entry = reverse_journal(invoice.journal_entry, created_by=user, entry_date=reversal_date)
     previous_status = invoice.status
     invoice.status = PurchaseInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
@@ -2548,7 +2554,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     if wht_return_base > 0:
         entry_lines.append(
             {
-                "account": get_account(pr.company, "2130"),
+                "account": linked_account_or(pr.company, "withholding_tax_account", "2130"),
                 "debit": wht_return_base,
                 "credit": Decimal("0"),
             }
@@ -2575,7 +2581,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     if return_rec_base > 0:
         entry_lines.append(
             {
-                "account": get_account(pr.company, "2100"),
+                "account": linked_account_or(pr.company, "input_vat_account", "2100"),
                 "debit": Decimal("0"),
                 "credit": return_rec_base,
             }

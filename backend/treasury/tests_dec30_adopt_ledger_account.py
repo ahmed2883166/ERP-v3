@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from django.db.models import Sum
 from django.test import TestCase
+from rest_framework.test import APIClient
 
 from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import get_account
@@ -27,6 +28,10 @@ from treasury.services import post_treasury_transaction
 class AdoptedLedgerAccountPostingTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        # مسار الـAPI محمي بمصادقة: بلا تسجيل الدخول يرد 401 قبل أي فحص،
+        # فالتست كان بيقيس المصادقة لا ربط الحساب (زي tests_bank_link_dec16).
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
         self.cash = TreasuryAccount.objects.create(
             company=self.company,
             name="الخزينة الرئيسية",

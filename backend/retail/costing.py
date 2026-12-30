@@ -1983,11 +1983,14 @@ def transfer_stock(
     trace_fifo=False,
     fifo_reverse_trace=None,
     partial_reverse_trace=False,
+    from_layer_ids=None,
 ) -> Decimal:
     """نقل كمية + تكلفتها بين فرعين — أو بين مخزنين في نفس الفرع.
 
     نفس الفرع يتطلب مخزنين مختلفين (وإلا فلا نقل)؛ إجمالي الفرع
     لا يتغير، والطبقات تنتقل من مخزن لآخر.
+    from_layer_ids: طبقات المصدر المقصودة بعينها (عكس مستند): تُستهلك
+    هي وحدها بترتيبها وبـstrict_layers — لا أقدم طبقة في المخزن.
     يعيد إجمالي التكلفة المنقولة.
     """
     movement_date = movement_date or entry_date
@@ -2044,8 +2047,8 @@ def transfer_stock(
             warehouse=resolved_from,
             batch=batch,
             layer_source=((from_source_type, from_source_id) if from_source_type else None),
-            layer_ids=restore_by_id.keys() if restore_by_id else None,
-            strict_layers=strict_layers or bool(restore_by_id),
+            layer_ids=(restore_by_id.keys() if restore_by_id else from_layer_ids),
+            strict_layers=strict_layers or bool(restore_by_id) or bool(from_layer_ids),
             # تاريخ الحركة لكل طريقة تكلفة: كان يُمرَّر لـFIFO وحده، فحركة
             # الخروج في المتوسط المرجّح تبقى بلا تاريخ وتُقرأ بتاريخ إنشائها
             # — تقرير مخزن تاريخي يرى الداخل بلا خارجه (بند ٢، ٢٦ ديسمبر).

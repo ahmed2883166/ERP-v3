@@ -17,6 +17,11 @@ from core.tests_mfa import code_at, enroll, make_user
 
 
 class MfaChallengeConcurrencyTests(TransactionTestCase):
+    # قاعدة التست تُفرَّغ بعد كل TransactionTestCase؛ بلا هذا العلم تفقد
+    # بيانات الهجرات (حزم البلد والأكواد الضريبية) فيفشل أي كلاس بعدها
+    # في نفس القاعدة — أي أن نتيجة الشارد تعتمد على ترتيب التستات.
+    serialized_rollback = True
+
     def setUp(self):
         self.user = make_user("user-mfa-race")
         self.device, self.codes = enroll(self.user)

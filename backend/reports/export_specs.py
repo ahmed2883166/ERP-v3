@@ -1520,6 +1520,7 @@ def _dashboard_summary(payload):
             ("إجمالي دائن ميزان المراجعة", trial.get("credit")),
             ("إيراد اليوم", payload.get("today_revenue")),
             ("إيراد الشهر", payload.get("month_revenue")),
+            ("إيراد آخر (غير النشاط)", payload.get("month_other_revenue")),
             ("مصروفات الشهر", payload.get("month_expenses")),
             ("صافي ربح الشهر", payload.get("month_net")),
             ("إجمالي ذمم العملاء", payload.get("ar_total")),

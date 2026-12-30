@@ -23,7 +23,13 @@ from accounting.services import (
 from audit.services import log_action
 from core.numbering import assign_number
 from retail.accounts import resolve_product_accounts
-from retail.costing import consume_stock, fifo_cost_for_quantity, receive_stock
+from retail.costing import (
+    consume_stock,
+    consume_stock_at_cost,
+    fifo_cost_for_quantity,
+    receive_stock,
+    resolve_cost_method,
+)
 from retail.models import Product, SalesInvoice, SalesReturn, StockMovement
 from retail.serializers import SalesInvoiceSerializer
 
@@ -2172,21 +2178,44 @@ def reverse_shipment_receipt(
             # يعيد قيمة الاستلام بينما المخزون يفقد قيمة أخرى: شحنات عكس
             # صغيرة بـ2,310 خرجت بـ3,562.70 فصار رصيد المخزون أقل من 1200
             # بـ1,252.70 (بند ٦). strict: لا سقوط على سعر الشراء.
-            consume_stock(
-                company=company,
-                branch=shipment.branch,
-                product=line.product,
-                quantity=line_received,
-                kind=StockMovement.Kind.PURCHASE_RETURN,
-                source_type="foreigntrade_shipment_reversal",
-                source_id=str(shipment.pk),
-                created_by=actor,
-                warehouse=shipment.warehouse,
-                batch=batch,
-                layer_source=("foreigntrade_shipment", shipment.pk),
-                strict_layers=True,
-                movement_date=movement_date,
-            )
+            if resolve_cost_method(company, line.product) == "AVG":
+                # متوسط مرجح: الاستلام أضاف للمخزون قيمة محددة (الكمية ×
+                # تكلفة الاستلام المسجلة على البند)، والعكس يشيل نفس القيمة
+                # بالضبط فيرجع متوسط الرصيد الباقي كما كان. والاستلام المتوسط
+                # لا ينشئ طبقات تكلفة أصلًا، فمسار consume_stock بطبقات
+                # المستند كان يرفض كل عكس لصنف متوسط («طبقات المستند الأصلي
+                # لم تعد تكفي»). السحب بمتوسط المخزون الحالي كان يغيّر
+                # متوسط الباقي الذي لم يتغير أصلًا — فتُسحب بتكلفة الاستلام.
+                consume_stock_at_cost(
+                    company=company,
+                    branch=shipment.branch,
+                    product=line.product,
+                    quantity=line_received,
+                    unit_cost=line.landed_unit_cost,
+                    kind=StockMovement.Kind.PURCHASE_RETURN,
+                    source_type="foreigntrade_shipment_reversal",
+                    source_id=str(shipment.pk),
+                    created_by=actor,
+                    warehouse=shipment.warehouse,
+                    batch=batch,
+                    movement_date=movement_date,
+                )
+            else:
+                consume_stock(
+                    company=company,
+                    branch=shipment.branch,
+                    product=line.product,
+                    quantity=line_received,
+                    kind=StockMovement.Kind.PURCHASE_RETURN,
+                    source_type="foreigntrade_shipment_reversal",
+                    source_id=str(shipment.pk),
+                    created_by=actor,
+                    warehouse=shipment.warehouse,
+                    batch=batch,
+                    layer_source=("foreigntrade_shipment", shipment.pk),
+                    strict_layers=True,
+                    movement_date=movement_date,
+                )
             if batch is not None:
                 batch.quantity -= line_received
                 batch.save(update_fields=["quantity"])

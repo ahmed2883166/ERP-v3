@@ -654,12 +654,30 @@ def post_value_delta(
 
         inventory_by_account: dict = {}
         cogs_by_account: dict = {}
-        for line in shipment.lines.select_related("product").order_by("id"):
+        lines_in_shipment = list(shipment.lines.select_related("product").order_by("id"))
+        # المستلَم المسجَّل لكل بند بالكمية كما هي (ثلاث خانات)، لا مقرَّبًا
+        # للقرش: بند مستلَمه ٠٫٠٠٤ كان يُقرأ صفرًا فيُعطى حكمًا غلط.
+        recorded_received = {line.pk: line.received_quantity or Decimal("0") for line in lines_in_shipment}
+        # شحنة قديمة استُلمت قبل تتبع المستلَم لكل بند: كل بنودها صفر وقيد
+        # استلامها قائم — نسبتها ١ كما كانت (توافق للخلف).
+        legacy_receipt = bool(lines_in_shipment) and not any(quantity > 0 for quantity in recorded_received.values())
+        for line in lines_in_shipment:
             # ب42: في الشحنة المستلمة جزئيًا، الفرق يُحسب لما دخل المخزن
             # فعلًا: قيمة البند × نسبة المستلم − الأساس المرحّل. للشحنة
             # المكتملة النسبة ١ فيساوي الفرق القديم بالحرف.
             quantity = Decimal(str(line.quantity or 0))
-            received_quantity = money(line.received_quantity or 0) or quantity
+            # المستلَم المسجَّل لا كمية البند: السقوط على الكمية كان يعطي
+            # بندًا لم تدخل منه وحدة نصيبًا كاملًا من فرق تكلفة الشحن، فيرفع
+            # المخزون/تكلفة المبيعات بقيمة بضاعة لم تدخل المخزن (نفس عيب
+            # عكس الاستلام).
+            if legacy_receipt:
+                received_quantity = quantity
+            else:
+                received_quantity = recorded_received[line.pk]
+                if received_quantity <= 0:
+                    # بند لم يُستلم: لا نصيب له في فرق التكلفة. لا يُصحَّح
+                    # هنا أساس بند غير متسق — تُصحَّح الشحنة أولًا.
+                    continue
             line_share = (received_quantity / quantity) if quantity else Decimal("1")
             delta = money(line.landed_total * line_share - line.posted_landed_total)
             if not delta:
@@ -1398,9 +1416,16 @@ def shipment_received_share(shipment: Shipment) -> Decimal:
         line_total = money(line.line_total_egp)
         ordered += line_total
         if line_quantity > 0:
-            received += money(line_total * (money(line.received_quantity or 0) / line_quantity))
+            # الكمية بثلاث خانات كما هي: تقريبها للقرش كان يجعل ٠٫٠٠٤ صفرًا.
+            received_quantity = line.received_quantity or Decimal("0")
+            received += money(line_total * (received_quantity / line_quantity))
     if ordered <= 0:
         return Decimal("1") if shipment.received_at is not None else Decimal("0")
+    if received == 0 and shipment.received_at is not None:
+        # شحنة قديمة استُلمت قبل تتبع المستلَم لكل بند: خُتم استلامها وقيدها
+        # قائم وكل بنودها صفر — نسبتها ١. بلا هذا يُحسب فرق قيمتها صفرًا
+        # بينما بنودها تُرحّل نصيبها كاملًا، فيُرفض القيد «غير متوازن».
+        return Decimal("1")
     share = received / ordered
     if share >= 1:
         return Decimal("1")

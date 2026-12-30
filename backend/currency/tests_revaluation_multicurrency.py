@@ -13,7 +13,7 @@ from django.db.models import Sum
 from django.test import TestCase
 
 from accounting.services import effective_journal_lines, get_account, post_journal
-from core.services import get_or_create_currency
+from core.services import create_fiscal_year, get_or_create_currency
 
 from .models import ExchangeRate
 from .services import revaluation_preview, revalue_currency
@@ -111,6 +111,11 @@ class MultiCurrencyRevaluationTests(TestCase):
         # اليورو يرتفع 50 → 60 بعد غد: 50€ تساوي 3,000 مقابل دفتري
         # 2,500 → ربح 500 بالضبط، والجنيه والدولار لا يمسان.
         day_after = self.today + datetime.timedelta(days=2)
+        # نهاية ديسمبر: day_after يقع في السنة الميلادية التالية، وسنة
+        # الشركة المالية تغطي سنة الإنشاء وحدها — فتُفتح سنة التاريخ
+        # الجديد حتى يجد الترحيل فترة مفتوحة تغطيه (كما في يناير الحقيقي).
+        if day_after.year != self.today.year:
+            create_fiscal_year(self.company, day_after.year)
         ExchangeRate.objects.create(company=self.company, currency=self.eur, rate_date=day_after, rate=Decimal("60"))
         eur_entry, eur_preview2 = revalue_currency(self.company, self.eur, day_after, user=self.user)
         self.assertEqual(eur_preview2["total_difference"], "500.00")

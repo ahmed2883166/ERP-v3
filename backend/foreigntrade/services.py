@@ -45,6 +45,7 @@ from .models import (
     ShipmentSaleLine,
     ShipmentSupplierPayment,
     money,
+    qty,
 )
 from core.clock import today as clock_today
 from core.posting_dates import assert_not_future
@@ -261,12 +262,12 @@ def _receipt_quantities(shipment, quantities=None) -> dict:
     """
     requested = {}
     for line in shipment.lines.select_related("product").order_by("id"):
-        remaining = money(line.quantity - (line.received_quantity or Decimal("0")))
+        remaining = qty(line.quantity - (line.received_quantity or Decimal("0")))
         if quantities is None or str(line.pk) not in quantities:
             take = remaining
         else:
             try:
-                take = money(Decimal(str(quantities[str(line.pk)])))
+                take = qty(Decimal(str(quantities[str(line.pk)])))
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"كمية غير صحيحة لبند «{line.product.name}».") from exc
             if take <= 0:
@@ -502,9 +503,9 @@ def receive_shipment(
             branch=shipment.branch,
         )
         for line in shipment.lines.select_related("product"):
-            line.received_quantity = money((line.received_quantity or Decimal("0")) + requested[line.pk])
+            line.received_quantity = qty((line.received_quantity or Decimal("0")) + requested[line.pk])
             line.save(update_fields=["received_quantity"])
-        complete = all(money(line.received_quantity) >= money(line.quantity) for line in shipment.lines.all())
+        complete = all(qty(line.received_quantity) >= qty(line.quantity) for line in shipment.lines.all())
         if not complete:
             # استلام جزئي: الشحنة تبقى «وصلت» حتى يكتمل استلام كل بنودها،
             # والقيد المرحّل يخص ما استُلم فقط (بند ٣٨).
@@ -604,7 +605,7 @@ def _record_partial_baseline(shipment: Shipment) -> None:
         if quantity <= 0:
             line.posted_landed_total = money(line.landed_total)
         else:
-            line_share = money(line.received_quantity or 0) / quantity
+            line_share = qty(line.received_quantity or 0) / quantity
             line.posted_landed_total = money(line.landed_total * line_share)
         line.save(update_fields=["posted_landed_total"])
     share = shipment_received_share(shipment)

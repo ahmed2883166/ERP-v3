@@ -75,7 +75,9 @@ class ReversalDateTests(TestCase):
             treasury_account=cash,
             kind=TreasuryTransaction.Kind.RECEIPT,
             amount=Decimal("5000"),
-            transaction_date=datetime.date(2025, 12, 1),
+            # تاريخ اليوم: سنة مالية مفتوحة دائمًا في بيئة التست، وتمويل الدرج
+            # لا علاقة له بتاريخ حركة المخزون المختبَرة.
+            transaction_date=datetime.date.today(),
             description="تمويل",
             created_by=cls.user,
         )
@@ -127,11 +129,16 @@ class ReversalDateTests(TestCase):
             company=self.company, movement_date__lte=datetime.date(2026, 1, 31)
         ).count()
 
+        from accounting.models import JournalEntry
+
         reverse_sales_return(sales_return, created_by=self.user, reason="خطأ", entry_date=reversal_date)
         sales_return.refresh_from_db()
 
-        self.assertEqual(sales_return.reversal_entry.entry_date, reversal_date, "قيد العكس بتاريخ المرتجع الأصلي")
-        self.assertNotEqual(sales_return.reversal_entry.pk, original_entry.pk)
+        # قيد العكس مربوط بالأصل عبر reversal_of (المرتجع لا يحمل حقل قيد عكس).
+        reversal_entry = JournalEntry.objects.get(reversal_of=original_entry)
+        self.assertEqual(reversal_entry.entry_date, reversal_date, "قيد العكس بتاريخ المرتجع الأصلي")
+        original_entry.refresh_from_db()
+        self.assertEqual(original_entry.status, JournalEntry.Status.REVERSED)
         reversal_movements = StockMovement.objects.filter(company=self.company, source_type="sales_return_reverse")
         self.assertTrue(reversal_movements.exists(), "لا حركة مخزون للعكس")
         self.assertEqual(

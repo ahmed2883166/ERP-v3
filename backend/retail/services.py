@@ -4034,6 +4034,11 @@ def reverse_sales_invoice(
     # `entry_date` الصريح (عكس بتاريخ سابق أو لاحق) يسبق «اليوم»، وإلا صار
     # القيد في فبراير وحركة المخزون وفروق التكلفة في تاريخ آخر.
     reversal_date = entry_date or clock_today()
+    # عكس لا يسبق أصله: فاتورة مؤرخة في المستقبل عكسها اليوم يقع قبل القيد
+    # نفسه فيقلب ترتيب الأثر في الأستاذ (reverse_journal يرفضه افتراضيًا)،
+    # فالحركة والقيد يأخذان تاريخ القيد الأصلي حين يكون لاحقًا ليوم العكس.
+    if invoice.journal_entry is not None and reversal_date < invoice.journal_entry.entry_date:
+        reversal_date = invoice.journal_entry.entry_date
     # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).
     assert_stock_not_restored(
         company=invoice.company,
@@ -5946,6 +5951,9 @@ def reverse_sales_return(
     # حركة المخزون وفروق التكلفة بينما القيد بتاريخ العكس — فيظهر أثر
     # العكس في فترتين مختلفتين وتتغير تقارير الفترة القديمة بعد العكس.
     reversal_date = entry_date or clock_today()
+    # نفس قاعدة الفاتورة: عكس المرتجع لا يسبق قيده الأصلي.
+    if sales_return.journal_entry is not None and reversal_date < sales_return.journal_entry.entry_date:
+        reversal_date = sales_return.journal_entry.entry_date
     reverse_cost_variance_journals(
         company=sales_return.company,
         source_type="sales_return",

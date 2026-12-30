@@ -7413,7 +7413,13 @@ def _transfer_journal_lines(transfer, inventory_lines, clearing, total, rounding
 
 @transaction.atomic
 def post_stock_transfer(
-    transfer: StockTransfer, *, created_by=None, from_warehouse=None, to_warehouse=None, line_layer_ids=None
+    transfer: StockTransfer,
+    *,
+    created_by=None,
+    from_warehouse=None,
+    to_warehouse=None,
+    line_layer_ids=None,
+    extra_inventory=None,
 ) -> StockTransfer:
     """ترحيل تحويل مخزون: نقل الكمية والتكلفة بين الفرعين مع قيد 1200.
 
@@ -7426,6 +7432,9 @@ def post_stock_transfer(
     أنشأها الأصل في الوجهة) لا من أقدم طبقة في مخزن الوجهة. بلا هذا
     الدليل كان العكس يستهلك طبقة أقدم بتكلفة أخرى (٨٠ بدل ١٠٠)، فترجع
     الكمية صح والقيمة غلط.
+    extra_inventory: (القيمة، [(منتج، قيمة)]، فرق التقريب) لحركة رجعت
+    بالقيد نفسه قبل الترحيل (عجز التحويل من المخزن العابر) — تُضاف إلى
+    مجموع القيد وبنوده فيبقى للمستند قيد واحد.
     """
     # قفل صف التحويل قبل فحص الحالة: ترحيلان متزامنان يتسلسلان،
     # والثاني يرى الحالة بعد الأول فيُرفض.
@@ -7578,6 +7587,11 @@ def post_stock_transfer(
         line.shipped_quantity = line.quantity
         line.received_quantity = line.quantity
         line.save(update_fields=["unit_cost", "shipped_quantity", "received_quantity"])
+    if extra_inventory:
+        extra_total, extra_entries, extra_rounding = extra_inventory
+        total_all += Decimal(str(extra_total))
+        rounding_total += Decimal(str(extra_rounding))
+        transfer_entries.extend(extra_entries)
     _post_transfer_journal(
         transfer,
         total_all,
@@ -10305,6 +10319,124 @@ def _transfer_reversal_source_layers(transfer, source_lines, received_path):
     return result
 
 
+def _transfer_shortage_sources(transfer, line, *, product_line_counts):
+    """شرائح العجز المتبقية في المخزن العابر، بمصدر شحنها وكميتها وتشغيلتها.
+
+    العجز (المشحون − المستلم) لم يصل الوجهة أبدًا، فطبقاته باقية في المخزن
+    العابر موسومة بمصدر شحنها (رقم التحويل أو رقمه#الشريحة). تُقرأ هي بعينها
+    حتى يُستهلك كل شريحة بمصدرها الصريح (strict_layers) فلا يسحب العكس طبقة
+    شحنة أخرى في العابر.
+    """
+
+    shortage = Decimal(str(line.shipped_quantity or 0)) - Decimal(str(line.received_quantity or 0))
+    if shortage <= 0 or transfer.transit_warehouse_id is None:
+        return []
+    base = _transfer_ship_source_base(transfer, line, product_line_counts)
+    plan = []
+    remaining = shortage
+    for source_id in _transfer_ship_sources(transfer, line, base):
+        if remaining <= 0:
+            break
+        layers = list(
+            StockCostLayer.objects.filter(
+                company=transfer.company,
+                branch=transfer.to_branch,
+                warehouse=transfer.transit_warehouse,
+                product=line.product,
+                source_type="stock_transfer",
+                source_id=source_id,
+                quantity__gt=0,
+            ).order_by("received_date", "id")
+        )
+        available = sum((layer.quantity for layer in layers), Decimal("0"))
+        if available <= 0:
+            continue
+        take = min(available, remaining)
+        plan.append({"source_id": source_id, "quantity": take, "batch": layers[0].batch})
+        remaining -= take
+    return plan
+
+
+def _return_transfer_shortage(original, line, *, reversal, product_line_counts, created_by=None, entry_date=None):
+    """إرجاع عجز التحويل من المخزن العابر إلى مخزن المصدر عند العكس.
+
+    العكس كان يرجّع المستلم وحده، فيبقى العجز (المشحون − المستلم) معلقًا في
+    المخزن العابر أبدًا: كمية وهمية في تقارير المخزون وقيمة في 1200 بلا بضاعة
+    تقابلها. العكس الآن يعيد العجز أيضًا — كل شريحة من طبقات شحنها هي
+    بتكلفتها — فيعود المخزن العابر صفرًا وترجع حصة فرع الوجهة من 1200 كاملة.
+
+    يعيد (قيمة ما رجع، فرق تقريبه) أو None إن لم يكن على البند عجز.
+    """
+    plan = _transfer_shortage_sources(original, line, product_line_counts=product_line_counts)
+    if not plan:
+        return None
+    from warehouses.services import resolve_warehouse
+
+    source_warehouse = resolve_warehouse(original.company, original.from_branch, original.from_warehouse)
+    total = Decimal("0")
+    rounding = Decimal("0")
+    for chunk in plan:
+        detail = transfer_stock(
+            company=original.company,
+            from_branch=original.to_branch,
+            to_branch=original.from_branch,
+            product=line.product,
+            quantity=chunk["quantity"],
+            source_type="stock_transfer_shortage_return",
+            source_id=str(reversal.pk),
+            created_by=created_by,
+            from_warehouse=original.transit_warehouse,
+            to_warehouse=source_warehouse,
+            batch=chunk["batch"],
+            to_batch=chunk["batch"],
+            from_source_type="stock_transfer",
+            from_source_id=chunk["source_id"],
+            strict_layers=True,
+            detail=True,
+            movement_date=entry_date,
+        )
+        total += detail["total"]
+        rounding += detail["rounding_difference"]
+        if chunk["batch"] is not None:
+            # رصيد التشغيلة محفوظ على مستوى الفرع لا المخزن: الشحن خصمه من
+            # فرع المصدر، فالإرجاع يزيده فيه بنفس التشغيلة.
+            from .tracking import receive_batch
+
+            receive_batch(
+                company=original.company,
+                branch=original.from_branch,
+                product=line.product,
+                batch_number=chunk["batch"].batch_number,
+                expiry_date=chunk["batch"].expiry_date,
+                quantity=chunk["quantity"],
+            )
+    if line.product.tracking_mode == Product.TrackingMode.SERIAL:
+        # سيريالات العجز بقيت «في الطريق» في فرع الوجهة؛ العكس يرجعها لمخزن
+        # المصدر متاحة، وإلا بقيت محجوزة في الطريق بلا مستند يلمّها.
+        received = {str(number) for number in (line.received_serial_numbers or [])}
+        pending = [str(number) for number in (line.serial_numbers or []) if str(number) not in received]
+        pending = pending[: int(Decimal(str(line.shipped_quantity or 0)) - Decimal(str(line.received_quantity or 0)))]
+        if pending:
+            rows = list(
+                ProductSerial.objects.select_for_update().filter(company=original.company, serial_number__in=pending)
+            )
+            for row in rows:
+                if row.status == ProductSerial.Status.IN_TRANSIT:
+                    row.branch = original.from_branch
+                    row.status = ProductSerial.Status.AVAILABLE
+                    row.save(update_fields=["branch", "status"])
+            if rows:
+                from .tracking import sync_vehicle_branch
+
+                sync_vehicle_branch(
+                    company=original.company,
+                    product=line.product,
+                    serial_numbers=pending,
+                    to_branch=original.from_branch,
+                )
+    return (total, rounding)
+
+
 @transaction.atomic
 def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="", entry_date=None) -> StockTransfer:
     """عكس تحويل مخزون مرحّل/مستلم بمستند عكسي مرتبط (بند ٩).
@@ -10395,7 +10527,38 @@ def reverse_stock_transfer(transfer: StockTransfer, *, created_by=None, reason="
         reversal_layer_map[created.pk] = layer_map.get(line.pk)
     if not reversal.lines.exists():
         raise ValueError("لا كمية مستلمة تُعكس في هذا التحويل.")
-    post_stock_transfer(reversal, created_by=created_by, line_layer_ids=reversal_layer_map)
+    # العجز في المخزن العابر يرجع مع العكس: حصته من قيمة الشحن ما زالت في
+    # 1200 بفرع الوجهة بلا بضاعة وصلت — تُرجَع لمخزن المصدر بنفس قيد العكس
+    # (قيد واحد للمستند، لا قيد منفصل يترك نصف العملية بلا أثر).
+    shortage_total = Decimal("0")
+    shortage_rounding = Decimal("0")
+    shortage_entries = {}
+    if received_path:
+        product_line_counts = {}
+        for row in source_lines:
+            product_line_counts[row.product_id] = product_line_counts.get(row.product_id, 0) + 1
+        for line in source_lines:
+            returned = _return_transfer_shortage(
+                locked,
+                line,
+                reversal=reversal,
+                product_line_counts=product_line_counts,
+                created_by=created_by,
+                entry_date=entry_date,
+            )
+            if returned is None:
+                continue
+            value, rounding = returned
+            shortage_total += value
+            shortage_rounding += rounding
+            if value:
+                shortage_entries[line.product] = shortage_entries.get(line.product, Decimal("0")) + value
+    post_stock_transfer(
+        reversal,
+        created_by=created_by,
+        line_layer_ids=reversal_layer_map,
+        extra_inventory=(shortage_total, list(shortage_entries.items()), shortage_rounding),
+    )
     locked.status = StockTransfer.Status.REVERSED
     locked.save(update_fields=["status"])
     log_action(

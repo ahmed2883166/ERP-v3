@@ -24,6 +24,7 @@ from accounting.services import (
     treasury_journal_is_effective,
 )
 from audit.services import log_action, log_model_change
+from core.dates_ar import fmt_date_ar
 from core.numbering import assign_number, assert_not_before_last_numbered, claim_manual_number, display_number
 from core.posting_dates import assert_not_future
 from core.services import assert_not_self_approval, next_number
@@ -70,6 +71,21 @@ from core.clock import today as clock_today
 from django.utils import timezone
 
 CENT = Decimal("0.01")
+
+
+def _normalize_reversal_entry_date(entry_date, original_date, document_label):
+    """طبّع تاريخ العكس الصريح وارفض ما يسبق تاريخ المستند الأصلي."""
+    if isinstance(entry_date, str):
+        entry_date = datetime.date.fromisoformat(entry_date.strip()) if entry_date.strip() else None
+    elif isinstance(entry_date, datetime.datetime):
+        entry_date = entry_date.date()
+    if entry_date is not None and entry_date < original_date:
+        raise ValueError(
+            f"تاريخ العكس ({fmt_date_ar(entry_date)}) يسبق تاريخ {document_label} الأصلي "
+            f"({fmt_date_ar(original_date)}) — لا يمكن ترحيل عكس مستند بتاريخ قبل وقوعه. "
+            "اختر تاريخًا مساويًا أو لاحقًا."
+        )
+    return entry_date
 
 
 def _inventory_entries_lines(company, entries, amount, *, side):
@@ -2727,8 +2743,11 @@ def _return_line_warehouse(line, company, branch):
 
 
 @transaction.atomic
-def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
-    """عكس مرتجع مورّد: إعادة الكمية لطبقتها الأصلية وعكس قيد المرتجع."""
+def reverse_purchase_return(pr: PurchaseReturn, user=None, *, entry_date=None) -> PurchaseReturn:
+    """عكس مرتجع مورّد: إعادة الكمية لطبقتها الأصلية وعكس قيد المرتجع.
+
+    entry_date: تاريخ حركة العكس وقيده؛ عند غيابه يبقى السلوك القديم كما هو.
+    """
     pr = _adopt_locked(pr, PurchaseReturn.objects.select_for_update().get(pk=pr.pk))
     pr._state.fields_cache.clear()
     if pr.status != PurchaseReturn.Status.POSTED:
@@ -2749,8 +2768,10 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         )
     from retail.costing import restore_stock
 
-    # يوم العكس نفسه: الحركة والقيود في الفترة نفسها.
-    reversal_date = clock_today()
+    entry_date = _normalize_reversal_entry_date(entry_date, pr.return_date, "المرتجع")
+    # بلا تاريخ صريح: حافظ على التاريخ القديم للحركة؛ القيد يحسم افتراضيه
+    # داخل reverse_journal. وبالتاريخ الصريح، الحركة والقيد يستخدمان اليوم نفسه.
+    reversal_date = entry_date if entry_date is not None else clock_today()
     lines = list(
         pr.lines.select_related("product", "invoice_line", "invoice_line__goods_receipt_line__goods_receipt").all()
     )
@@ -2816,7 +2837,10 @@ def reverse_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
                 restore_vehicles_on_purchase_return_reversal(
                     company=pr.company, product=line.product, serial_numbers=serials
                 )
-    reverse_journal(pr.journal_entry, created_by=user)
+    if entry_date is None:
+        reverse_journal(pr.journal_entry, created_by=user)
+    else:
+        reverse_journal(pr.journal_entry, created_by=user, entry_date=entry_date)
     pr.status = PurchaseReturn.Status.REVERSED
     pr.save(update_fields=["status"])
     log_action(
@@ -5124,10 +5148,11 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
 
 
 @transaction.atomic
-def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
+def reverse_goods_receipt(grn: GoodsReceiptNote, user=None, *, entry_date=None) -> GoodsReceiptNote:
     """عكس إذن استلام: سحب البضاعة وعكس قيد 1200/2020.
 
     يُرفض إن فُوتر أي جزء منه بفاتورة مرحّلة — اعكس الفاتورة أولًا.
+    entry_date: تاريخ حركة العكس وقيده؛ عند غيابه يبقى السلوك القديم كما هو.
     """
     # القفل الموحّد نفسه لترحيل الفاتورة: لا يقرأ العكس
     # invoiced_quantity صفرًا بينما فوترة متزامنة تُرحَّل.
@@ -5137,6 +5162,8 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
         raise ValueError("لا يمكن عكس إذن استلام غير مرحّل.")
     if not grn.journal_entry_id:
         raise ValueError("إذن الاستلام بلا قيد.")
+    entry_date = _normalize_reversal_entry_date(entry_date, grn.receipt_date, "إذن الاستلام")
+    reversal_date = entry_date if entry_date is not None else clock_today()
     lines = list(locked_grls.values())
     for line in lines:
         if line.invoiced_quantity > 0:
@@ -5164,8 +5191,8 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                     source_id=line.pk,
                 )
             ),
-            # يوم عكس الإذن لا تاريخ الترحيل.
-            movement_date=clock_today(),
+            # يوم عكس الإذن لا تاريخ الترحيل، إلا إذا اختير تاريخ صريح.
+            movement_date=reversal_date,
         )
         from retail.models import ProductBatch, ProductSerial
 
@@ -5198,7 +5225,10 @@ def reverse_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
                 if not_available:
                     raise ValueError(f"السيريال {not_available[0]} غير متاح — لا يمكن عكس إذن الاستلام.")
                 ProductSerial.objects.filter(**scope).delete()
-    reverse_journal(grn.journal_entry, created_by=user)
+    if entry_date is None:
+        reverse_journal(grn.journal_entry, created_by=user)
+    else:
+        reverse_journal(grn.journal_entry, created_by=user, entry_date=entry_date)
     grn.status = GoodsReceiptNote.Status.REVERSED
     grn.save(update_fields=["status"])
     order, locked_pols = _lock_purchase_order(grn.purchase_order_id)

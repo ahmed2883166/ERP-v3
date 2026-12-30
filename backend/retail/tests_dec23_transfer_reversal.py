@@ -10,9 +10,11 @@ from decimal import Decimal
 
 from django.test import TestCase
 
+from accounting.models import JournalEntry
+from core.clock import today as clock_today
 from core.models import Branch
 from retail.costing import receive_stock
-from retail.models import Product, Stock, StockTransfer, StockTransferLine
+from retail.models import Product, Stock, StockMovement, StockTransfer, StockTransferLine
 from retail.services import post_stock_transfer, receive_stock_transfer, reverse_stock_transfer, ship_stock_transfer
 from retail.tests import make_company
 
@@ -126,3 +128,48 @@ class StockTransferReversalTests(TestCase):
         self.assertEqual(transfer.status, StockTransfer.Status.REVERSED)
         self.assertEqual(self._qty(self.branch2, product), Decimal("0"))
         self.assertEqual(self._qty(self.branch, product), Decimal("10"))
+
+    def _posted_transfer_for_entry_date_test(self, suffix):
+        self.today = clock_today() - datetime.timedelta(days=2)
+        product = self._product(f"ENTRY-{suffix}")
+        self._receive(product, 10, 100)
+        transfer, _line = self._transfer(product, 2)
+        return product, transfer
+
+    def test_reverse_stock_transfer_without_entry_date_keeps_existing_dates(self):
+        _product, transfer = self._posted_transfer_for_entry_date_test("DEFAULT")
+
+        reversal = reverse_stock_transfer(transfer, created_by=self.user, reason="عكس افتراضي")
+
+        reversal_journal = JournalEntry.objects.get(source_type="stock_transfer", source_id=reversal.number)
+        reversal_movements = StockMovement.objects.filter(source_type="stock_transfer", source_id=reversal.number)
+        self.assertEqual(reversal.transfer_date, clock_today())
+        self.assertEqual(reversal_journal.entry_date, clock_today())
+        self.assertTrue(reversal_movements.exists())
+        self.assertEqual(set(reversal_movements.values_list("movement_date", flat=True)), {clock_today()})
+
+    def test_reverse_stock_transfer_entry_date_applies_to_stock_document_and_journal(self):
+        _product, transfer = self._posted_transfer_for_entry_date_test("EXPLICIT")
+        requested_date = self.today + datetime.timedelta(days=1)
+
+        reversal = reverse_stock_transfer(
+            transfer, created_by=self.user, reason="عكس بتاريخ صريح", entry_date=requested_date
+        )
+
+        reversal_journal = JournalEntry.objects.get(source_type="stock_transfer", source_id=reversal.number)
+        reversal_movements = StockMovement.objects.filter(source_type="stock_transfer", source_id=reversal.number)
+        self.assertEqual(reversal.transfer_date, requested_date)
+        self.assertEqual(reversal_journal.entry_date, requested_date)
+        self.assertTrue(reversal_movements.exists())
+        self.assertEqual(set(reversal_movements.values_list("movement_date", flat=True)), {requested_date})
+
+    def test_reverse_stock_transfer_rejects_entry_date_before_document(self):
+        _product, transfer = self._posted_transfer_for_entry_date_test("BEFORE")
+        requested_date = self.today - datetime.timedelta(days=1)
+
+        with self.assertRaisesMessage(ValueError, "يسبق تاريخ التحويل الأصلي"):
+            reverse_stock_transfer(transfer, created_by=self.user, reason="تاريخ قبل الأصل", entry_date=requested_date)
+
+        transfer.refresh_from_db()
+        self.assertEqual(transfer.status, StockTransfer.Status.POSTED)
+        self.assertFalse(StockTransfer.objects.filter(reversal_of=transfer).exists())

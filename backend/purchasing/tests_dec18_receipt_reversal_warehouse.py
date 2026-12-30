@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
+from core.clock import today as clock_today
 from core.services import create_fiscal_year
 from partners.services import create_supplier_with_opening
 from purchasing.models import (
@@ -27,7 +28,7 @@ from purchasing.services import (
     reverse_purchase_invoice,
 )
 from purchasing.tests import make_company
-from retail.models import Product, Stock
+from retail.models import Product, Stock, StockMovement
 from warehouses.models import Warehouse
 
 
@@ -144,3 +145,58 @@ class ReceiptReversalWarehouseTests(TestCase):
 
         self.assertEqual(self._quantity(self.w1, product), Decimal("0.000"))
         self.assertEqual(self._quantity(self.w2, product), Decimal("0.000"))
+
+    def _posted_grn_for_entry_date_test(self, suffix):
+        self.today = clock_today() - datetime.timedelta(days=2)
+        product = self._product(f"ENTRY-{suffix}")
+        order, pol = self._order(product)
+        grn = GoodsReceiptNote.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=self.supplier,
+            purchase_order=order,
+            number=f"GRN-ENTRY-{suffix}",
+            receipt_date=self.today,
+            warehouse=self.w1,
+        )
+        line = GoodsReceiptLine.objects.create(
+            goods_receipt=grn,
+            purchase_order_line=pol,
+            product=product,
+            received_quantity=Decimal("2"),
+            unit_cost=Decimal("100"),
+        )
+        post_goods_receipt(grn, user=self.user)
+        return grn, line
+
+    def test_reverse_goods_receipt_without_entry_date_keeps_existing_dates(self):
+        grn, line = self._posted_grn_for_entry_date_test("DEFAULT")
+        original_entry_date = grn.journal_entry.entry_date
+
+        reverse_goods_receipt(grn, user=self.user)
+
+        movement = StockMovement.objects.filter(source_id=str(line.pk)).order_by("pk").last()
+        reversal_entry = grn.journal_entry.reversals.get()
+        self.assertEqual(movement.movement_date, clock_today())
+        self.assertEqual(reversal_entry.entry_date, max(clock_today(), original_entry_date))
+
+    def test_reverse_goods_receipt_entry_date_applies_to_stock_and_journal(self):
+        grn, line = self._posted_grn_for_entry_date_test("EXPLICIT")
+        requested_date = self.today + datetime.timedelta(days=1)
+
+        reverse_goods_receipt(grn, user=self.user, entry_date=requested_date)
+
+        movement = StockMovement.objects.filter(source_id=str(line.pk)).order_by("pk").last()
+        self.assertEqual(movement.movement_date, requested_date)
+        self.assertEqual(grn.journal_entry.reversals.get().entry_date, requested_date)
+
+    def test_reverse_goods_receipt_rejects_entry_date_before_document(self):
+        grn, _line = self._posted_grn_for_entry_date_test("BEFORE")
+        requested_date = self.today - datetime.timedelta(days=1)
+
+        with self.assertRaisesMessage(ValueError, "يسبق تاريخ إذن الاستلام الأصلي"):
+            reverse_goods_receipt(grn, user=self.user, entry_date=requested_date)
+
+        grn.refresh_from_db()
+        self.assertEqual(grn.status, GoodsReceiptNote.Status.POSTED)
+        self.assertFalse(grn.journal_entry.reversals.exists())

@@ -114,6 +114,11 @@ class SupplierAdvanceIdempotencyTests(_SupplierAdvanceFixture, TestCase):
 
 
 class SupplierAdvanceIdempotencyRaceTests(_SupplierAdvanceFixture, TransactionTestCase):
+    # قاعدة التست تُفرَّغ بعد كل TransactionTestCase؛ بلا هذا العلم تفقد
+    # بيانات الهجرات (حزم البلد والأكواد الضريبية) فيفشل أي كلاس بعدها
+    # في نفس القاعدة — أي أن نتيجة الشارد تعتمد على ترتيب التستات.
+    serialized_rollback = True
+
     """سباق حقيقي: طلبان متوازيان بنفس المفتاح في اللحظة نفسها."""
 
     def setUp(self):

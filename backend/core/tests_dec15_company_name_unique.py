@@ -12,6 +12,11 @@ from core.services import create_company_with_setup, get_or_create_currency
 
 
 class CompanyNameUniqueTests(TransactionTestCase):
+    # قاعدة التست تُفرَّغ بعد كل TransactionTestCase؛ بلا هذا العلم تفقد
+    # بيانات الهجرات (حزم البلد والأكواد الضريبية) فيفشل أي كلاس بعدها
+    # في نفس القاعدة — أي أن نتيجة الشارد تعتمد على ترتيب التستات.
+    serialized_rollback = True
+
     def setUp(self):
         self.currency = get_or_create_currency("EGP")
 

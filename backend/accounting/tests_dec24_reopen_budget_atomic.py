@@ -31,6 +31,11 @@ from core.services import create_fiscal_year
 
 
 class ReopenOutsideTransactionTests(TransactionTestCase):
+    # قاعدة التست تُفرَّغ بعد كل TransactionTestCase؛ بلا هذا العلم تفقد
+    # بيانات الهجرات (حزم البلد والأكواد الضريبية) فيفشل أي كلاس بعدها
+    # في نفس القاعدة — أي أن نتيجة الشارد تعتمد على ترتيب التستات.
+    serialized_rollback = True
+
     """بند ٣٨: إعادة الفتح تعمل بلا معاملة محيطة (سكربت/أمر إداري)."""
 
     def test_reopen_outside_a_transaction_reaches_its_own_verdict(self):

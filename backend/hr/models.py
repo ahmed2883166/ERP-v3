@@ -947,6 +947,17 @@ class ComponentApplication(CompanyScopedModel):
         related_name="component_application_accrual",
         verbose_name="قيد استحقاق الكشف",
     )
+    # بند ١٧ (مسح الموديولات): إلغاء الاعتماد يعكس قيد الاستحقاق ويترك
+    # `accrual_journal` مشيرًا إلى القيد المعكوس، فلا يظهر قيد العكس في أي
+    # مكان. الحقل يحفظ قيد العكس نفسه (نفس نمط البوليصة والفاتورة).
+    accrual_reversal_journal = models.ForeignKey(
+        "accounting.JournalEntry",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="component_application_accrual_reversals",
+        verbose_name="قيد عكس استحقاق الكشف",
+    )
     approved_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         null=True,

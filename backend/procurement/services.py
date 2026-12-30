@@ -7,7 +7,7 @@ retail.costing / purchasing) — لا مسار ترحيل موازٍ هنا.
 from core.clock import local_date
 from decimal import Decimal, ROUND_HALF_UP
 
-from django.db import transaction
+from django.db import models, transaction
 from django.utils import timezone
 
 from accounting.services import (
@@ -913,13 +913,23 @@ def reverse_landed_cost(doc, user=None):
             warehouse_id = alloc.warehouse_id
             if warehouse_id is None:
                 _, _, warehouse_id = _receipt_source_and_warehouse(doc.company, doc.branch, alloc.invoice_line)
-            moved = StockMovement.objects.filter(
-                company=doc.company,
-                branch=doc.branch,
-                warehouse_id=warehouse_id,
-                product=alloc.product,
-                created_at__gt=doc.posted_at,
-            ).exists()
+            # بند ١٢ (مسح الموديولات): الحركة تُقاس بتاريخ حركتها لا بتاريخ
+            # إنشاء الصف. صف أُنشئ متأخرًا عن حركته الفعلية (إدخال بأثر رجعي)
+            # كان يمرّ من الحارس، وحركة فعلية بعد الترحيل بصف قديم كانت تفوته.
+            # تاريخ الحركة أولًا، و`created_at` احتياطًا لحركة بلا تاريخ.
+            moved = (
+                StockMovement.objects.filter(
+                    company=doc.company,
+                    branch=doc.branch,
+                    warehouse_id=warehouse_id,
+                    product=alloc.product,
+                )
+                .filter(
+                    models.Q(movement_date__gt=doc.posted_at.date())
+                    | models.Q(movement_date__isnull=True, created_at__gt=doc.posted_at)
+                )
+                .exists()
+            )
             if moved:
                 raise ValueError(
                     f"تغيّر مخزون {alloc.product.name} بعد ترحيل التكاليف الإضافية — لا يمكن عكسها بعد صرف أو استلام."

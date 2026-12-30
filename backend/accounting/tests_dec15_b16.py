@@ -6,9 +6,10 @@
    سجل التدقيق باسم الحساب والدفتر الفرعي الذي يطابقه.
 """
 
+import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from accounting.closing import close_fiscal_year, preview_close
@@ -18,6 +19,7 @@ from core.services import create_fiscal_year
 from modules.tests import make_company
 
 
+@override_settings(TEST_TODAY=datetime.date(2026, 6, 30))
 class EarlyFiscalYearCloseTests(TestCase):
     def setUp(self):
         self.company, self.user = make_company()

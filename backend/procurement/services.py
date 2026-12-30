@@ -645,9 +645,11 @@ def post_landed_cost(doc, user=None):
     - FIFO: تكلفة وحدة طبقات استلام الفاتورة ترتفع بالموزَّع على
       الكمية المتبقية منها؛ والموزَّع على الكمية المصروفة يذهب
       لتكلفة البضاعة المباعة (5000).
-    - AVG: المتوسط المرجح يرتفع بالموزَّع على المتبقي؛ والمصروف إلى 5000.
+    - AVG: المتوسط المرجح يرتفع بالموزَّع على المتبقي؛ والمصروف إلى حساب
+      تكلفة الصنف (٥٠٠٠ افتراضيًا).
     - STD: المخزون يبقى بالمعياري، والموزَّع كله فرق معياري (5100).
-    القيد: مدين 1200 (المتبقي) + مدين 5000/5100 / دائن الموردين (2000).
+    القيد: مدين حساب مخزون الصنف (المتبقي) + مدين حساب تكلفة الصنف/5100 /
+    دائن الموردين (2000).
     التعديل يمسّ سجلات الطبقات/المتوسط نفسها التي يقرأ منها محرك
     التكلفة — فلا يوجد مسار تقييم ثانٍ.
     """
@@ -695,6 +697,10 @@ def post_landed_cost(doc, user=None):
     # نصيب المخزون لكل صنف: القيد يُقيَّد على حساب مخزون الصنف/فئته
     # (محلّل الحسابات) لا على 1200 الثابت لكل الشركة.
     inventory_entries = []
+    # نصيب تكلفة البضاعة المباعة لكل صنف: يُقيَّد على حساب تكلفة الصنف
+    # (منتج ← فئة ← ٥٠٠٠) لا على ٥٠٠٠ الجذر، فلا تختلط تكلفة أصناف
+    # بحسابات مخصصة في حساب واحد.
+    cogs_entries = []
     created_allocations = []
     for alloc in allocations:
         method = alloc["method"]
@@ -707,7 +713,10 @@ def post_landed_cost(doc, user=None):
             inventory_portion += inventory_amount
             if inventory_amount:
                 inventory_entries.append((alloc["product"], inventory_amount))
-            cogs_portion += (alloc["unit_extra"] * alloc["consumed_quantity"]).quantize(CENT, rounding=ROUND_HALF_UP)
+            cogs_amount = (alloc["unit_extra"] * alloc["consumed_quantity"]).quantize(CENT, rounding=ROUND_HALF_UP)
+            cogs_portion += cogs_amount
+            if cogs_amount:
+                cogs_entries.append((alloc["product"], cogs_amount))
         if method == "FIFO":
             for adj in alloc["layer_adjustments"]:
                 layer = StockCostLayer.objects.select_for_update().get(pk=adj["layer_id"])
@@ -806,10 +815,10 @@ def post_landed_cost(doc, user=None):
         else:
             std_portion += residual
 
+    from retail.accounts import ProductAccountResolver
+
     entry_lines = []
     if inventory_entries:
-        from retail.accounts import ProductAccountResolver
-
         entry_lines.extend(
             ProductAccountResolver(doc.company).lines(
                 inventory_entries,
@@ -819,7 +828,26 @@ def post_landed_cost(doc, user=None):
             )
         )
     if cogs_portion > 0:
-        entry_lines.append({"account": get_account(doc.company, "5000"), "debit": cogs_portion, "credit": Decimal("0")})
+        # تصحيح التقريب المضافة أعلاه قد تكون زادت cogs_portion بلا صنف:
+        # الباقي يُحمَّل على أكبر نصيب صنف، فلا يبقى فرق بين مجموع السطور
+        # والإجمالي ولا يذهب قرش إلى حساب الجذر بلا صنف.
+        cogs_allocated = sum((amount for _product, amount in cogs_entries), Decimal("0"))
+        remainder = cogs_portion - cogs_allocated
+        if remainder != 0:
+            if cogs_entries:
+                index = max(range(len(cogs_entries)), key=lambda i: cogs_entries[i][1])
+                product, value = cogs_entries[index]
+                cogs_entries[index] = (product, value + remainder)
+            else:
+                cogs_entries.append((None, remainder))
+        entry_lines.extend(
+            ProductAccountResolver(doc.company).lines(
+                cogs_entries,
+                field="cogs_account",
+                side="debit",
+                branch=doc.branch,
+            )
+        )
     if std_portion > 0:
         entry_lines.append({"account": get_account(doc.company, "5100"), "debit": std_portion, "credit": Decimal("0")})
     entry_lines.append(

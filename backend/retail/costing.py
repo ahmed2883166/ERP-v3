@@ -2476,6 +2476,7 @@ def restore_receipt_layers(
         restored = [(layer, quantity, unit_cost)]
     total = created_total
     layer_restored_qty = Decimal("0")
+    layer_restored_value = Decimal("0")
     for layer, take, take_cost in restored:
         # الكمية تعود للطبقة نفسها بقيمة المستند المحفوظة، وتُعاد تكلفة
         # وحدتها كمتوسط داخل الطبقة (قيمتها القائمة + قيمة المستند):
@@ -2490,11 +2491,16 @@ def restore_receipt_layers(
         layer.save(update_fields=["quantity", "unit_cost"])
         total += take * take_cost
         layer_restored_qty += take
-    # الكميات التي عادت كطبقات جديدة رفعها receive_stock بنفسه؛ تُضاف
-    # هنا الكميات التي عادت لطبقات قائمة فقط، وإلا تضاعف الرصيد.
+        layer_restored_value += take * take_cost
+    # الكميات التي عادت كطبقات جديدة رفعها receive_stock بنفسه (كمية وقيمة)؛
+    # تُضاف هنا الكميات التي عادت لطبقات قائمة فقط، وإلا تضاعف الرصيد.
+    # والقيمة الدفترية تزيد بنفس قيمة الطبقة المستعادة: إسقاطها كان يرفع
+    # الكمية والطبقة و1200 (بقيد العكس) ويترك book_value ناقصًا بمقدار
+    # المستند المعكوس — فرق دائم بين الرقم المرصود والطبقات.
     if layer_restored_qty:
         stock.quantity += layer_restored_qty
-        stock.save(update_fields=["quantity"])
+        stock.book_value = (stock.book_value + layer_restored_value).quantize(CENT, rounding=ROUND_HALF_UP)
+        stock.save(update_fields=["quantity", "book_value"])
     movement_unit_cost = (total / quantity).quantize(COST4, rounding=ROUND_HALF_UP)
     total = total.quantize(CENT, rounding=ROUND_HALF_UP)
     _log_movement(

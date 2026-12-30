@@ -21,6 +21,7 @@ from accounting.services import get_or_create_account, post_journal, reverse_jou
 from audit.services import log_action
 from core.clock import today as clock_today
 from core.permissions import branch_scope_q
+from retail.accounts import ProductAccountResolver
 from retail.costing import consume_stock, receive_stock
 from retail.models import Product, SalesInvoice, StockMovement
 from retail.serializers import SalesInvoiceSerializer
@@ -476,7 +477,9 @@ def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=
                         "credit": Decimal("0"),
                     },
                     {
-                        "account": get_or_create_account(order.company, "1200"),
+                        # خروج الخامة من حساب مخزون صنفها (منتج ← فئة ← ١٢٠٠)
+                        # لا من ١٢٠٠ الجذر.
+                        "account": ProductAccountResolver(order.company).account(material.product, "inventory_account"),
                         "debit": Decimal("0"),
                         "credit": total_cost,
                     },
@@ -589,27 +592,35 @@ def complete_order(
 
 
 def _transfer_order_wip(order, *, actor=None, to_wip=False):
-    """نقل تكلفة خامات الأمر بين 1240 (أعمال تحت التنفيذ) و5000 (التكلفة).
+    """نقل تكلفة خامات الأمر بين 1240 (أعمال تحت التنفيذ) وحساب تكلفة الصنف.
 
     to_wip=True عند إعادة الفتح (5000 ← 1240)، وإلا عند الإنجاز (1240 ← 5000).
     المبلغ = مجموع تكلفة الخامات المصروفة على الأمر، وقيد واحد بالمبلغ
     كله مربوط بالأمر في وصفه ليُراجَع لاحقًا.
     """
-    total = sum((material.total_cost or Decimal("0")) for material in order.materials.filter(consumed=True))
-    total = _money(total)
+    materials = [
+        material
+        for material in order.materials.filter(consumed=True).select_related("product")
+        if (material.total_cost or Decimal("0")) > 0
+    ]
+    total = _money(sum((material.total_cost or Decimal("0")) for material in materials))
     if total <= 0:
         return None
     wip = get_or_create_account(order.company, "1240")
-    cost = get_or_create_account(order.company, "5000")
+    # تكلفة الخامات تُنقل إلى حساب تكلفة كل صنف (منتج ← فئة ← ٥٠٠٠) لا إلى
+    # ٥٠٠٠ الجذر: أمر فيه خامة لها حساب تكلفة مخصص كان يجمّع تكلفتها في
+    # الجذر، فيظهر ٥٠٠٠ أعلى وحساب الصنف صفرًا.
+    cost_entries = [(material.product, material.total_cost or Decimal("0")) for material in materials]
+    resolver = ProductAccountResolver(order.company)
     if to_wip:
         lines = [
             {"account": wip, "debit": total, "credit": Decimal("0")},
-            {"account": cost, "debit": Decimal("0"), "credit": total},
+            *resolver.lines(cost_entries, field="cogs_account", side="credit", branch=order.branch),
         ]
         description = f"إعادة فتح أمر شغل — إرجاع تكلفة الخامات إلى أعمال تحت التنفيذ: {order.title}"
     else:
         lines = [
-            {"account": cost, "debit": total, "credit": Decimal("0")},
+            *resolver.lines(cost_entries, field="cogs_account", side="debit", branch=order.branch),
             {"account": wip, "debit": Decimal("0"), "credit": total},
         ]
         description = f"إنجاز أمر شغل — تحويل تكلفة الخامات من أعمال تحت التنفيذ: {order.title}"
@@ -721,12 +732,14 @@ def return_order_material(order_id, material_id, *, quantity=None, reason="", ac
                 description=f"ردّ خامة من أمر شغل خدمة — {order.title}",
                 lines=[
                     {
-                        "account": get_or_create_account(order.company, "1200"),
+                        # ردّ الخامة إلى حساب مخزون صنفها، والخروج من حساب
+                        # تكلفة الصنف نفسه — لا من ١٢٠٠/٥٠٠٠ الجذرين.
+                        "account": ProductAccountResolver(order.company).account(material.product, "inventory_account"),
                         "debit": cost,
                         "credit": Decimal("0"),
                     },
                     {
-                        "account": get_or_create_account(order.company, "5000"),
+                        "account": ProductAccountResolver(order.company).account(material.product, "cogs_account"),
                         "debit": Decimal("0"),
                         "credit": cost,
                     },

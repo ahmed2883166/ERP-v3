@@ -866,6 +866,20 @@ def supplier_control_account(company: Company) -> ChartOfAccount:
     return _control_account(company, "supplier_control_account", SUPPLIER_CONTROL_CODE)
 
 
+def input_vat_account(company: Company) -> ChartOfAccount:
+    """حساب ضريبة المدخلات: الربط إن وُجد، وإلا الكود القياسي 2100.
+
+    الربط أولًا كقاعدة عامة: الشركة التي ربطت ضريبة المدخلات على حساب آخر
+    لا تُقيَّد ضريبتها على 2100، والكود القياسي سقوط أخير لشركة بلا ربط.
+    """
+    return _control_account(company, "input_vat_account", INPUT_VAT_CODE)
+
+
+def withholding_tax_account(company: Company) -> ChartOfAccount:
+    """حساب الخصم من المنبع: الربط إن وُجد، وإلا الكود القياسي 2130."""
+    return _control_account(company, "withholding_tax_account", WHT_PAYABLE_CODE)
+
+
 def control_account_codes(company: Company) -> tuple[str, str]:
     """(كود حساب العملاء، كود حساب الموردين) باستعلام واحد.
 

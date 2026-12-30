@@ -14,6 +14,8 @@ from accounting.services import (
     entry_active_as_of,
     get_account,
     get_or_create_account,
+    input_vat_account,
+    withholding_tax_account,
     journal_reversal_flips,
     post_journal,
     resolve_tree_account,
@@ -616,7 +618,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             # ضريبة المدخلات على 2100 — بها تُخصم في الإقرار.
             journal_lines.append(
                 {
-                    "account": get_account(invoice.company, "2100"),
+                    "account": input_vat_account(invoice.company),
                     "debit": tax_total,
                     "credit": Decimal("0"),
                 }
@@ -1118,7 +1120,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if totals["tax_total"] > 0:
         entry_lines.append(
             {
-                "account": get_account(invoice.company, "2100"),
+                "account": input_vat_account(invoice.company),
                 "debit": rec_base,
                 "credit": Decimal("0"),
                 "debit_fc": tax_split_fc["recoverable"],
@@ -1191,7 +1193,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if invoice.wht_amount > 0:
         entry_lines.append(
             {
-                "account": get_account(invoice.company, "2130"),
+                "account": withholding_tax_account(invoice.company),
                 "debit": Decimal("0"),
                 "credit": invoice.wht_amount,
                 "debit_fc": Decimal("0"),
@@ -1417,6 +1419,11 @@ def reverse_purchase_invoice(
             "وإلا بقيت التكلفة الإضافية ودائن الموردين (2000) قائمين بلا مخزون."
         )
     _reverse_invoice_advance_consumptions(invoice, user=user)
+    # تاريخ عكس واحد للقيد وسحب المخزون معًا: التاريخ الممرَّر صريحًا، وإلا
+    # اليوم ولا يسبق تاريخ القيد الأصلي — نفس قاعدة reverse_journal. عكس
+    # القيد بتاريخ وسحب المخزون بتاريخ آخر كان يفصل دفتر المخزون عن 1200
+    # في الفترة (المخزون يُسحب اليوم و1200 يُعاد في تاريخ العكس أو العكس).
+    reversal_date = entry_date or max(clock_today(), invoice.journal_entry.entry_date)
     if invoice.asset_id:
         # فاتورة أصل: عكس القيد فقط (بلا مخزون). إن كانت هي قيد اقتناء
         # الأصل فلا يجوز عكسها بعد ترحيل أي إهلاك عليه، وتكلفة السجل
@@ -1429,7 +1436,7 @@ def reverse_purchase_invoice(
         reverse_journal(
             invoice.journal_entry,
             created_by=user,
-            entry_date=entry_date,
+            entry_date=reversal_date,
             _asset_replacement_reversal=_asset_replacement_reversal,
         )
         invoice.status = PurchaseInvoice.Status.REVERSED
@@ -1492,7 +1499,7 @@ def reverse_purchase_invoice(
                 )
             grl.invoiced_quantity -= line.base_quantity()
             grl.save(update_fields=["invoiced_quantity"])
-        reverse_journal(invoice.journal_entry, created_by=user, entry_date=entry_date)
+        reverse_journal(invoice.journal_entry, created_by=user, entry_date=reversal_date)
         invoice.status = PurchaseInvoice.Status.REVERSED
         invoice.save(update_fields=["status"])
         log_action(
@@ -1553,8 +1560,8 @@ def reverse_purchase_invoice(
                 source_type="purchase_invoice_line",
                 source_id=line.pk,
             ),
-            # يوم عكس الفاتورة لا تاريخ الترحيل.
-            movement_date=clock_today(),
+            # يوم عكس الفاتورة لا تاريخ الترحيل — وهو نفسه تاريخ قيد العكس.
+            movement_date=reversal_date,
         )
         # عكس التتبع: خصم الكمية من التشغيلة المستلمة (يُرفض إن
         # صُرف جزء منها بالفعل)، وحذف السيريالات المنشأة عند الاستلام
@@ -1593,7 +1600,7 @@ def reverse_purchase_invoice(
                 if sold:
                     raise ValueError(f"السيريال {sold[0]} مباع — لا يمكن عكس فاتورة الشراء.")
                 ProductSerial.objects.filter(**scope).delete()
-    reversal_entry = reverse_journal(invoice.journal_entry, created_by=user, entry_date=entry_date)
+    reversal_entry = reverse_journal(invoice.journal_entry, created_by=user, entry_date=reversal_date)
     previous_status = invoice.status
     invoice.status = PurchaseInvoice.Status.REVERSED
     invoice.save(update_fields=["status"])
@@ -2548,7 +2555,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     if wht_return_base > 0:
         entry_lines.append(
             {
-                "account": get_account(pr.company, "2130"),
+                "account": withholding_tax_account(pr.company),
                 "debit": wht_return_base,
                 "credit": Decimal("0"),
             }
@@ -2575,7 +2582,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
     if return_rec_base > 0:
         entry_lines.append(
             {
-                "account": get_account(pr.company, "2100"),
+                "account": input_vat_account(pr.company),
                 "debit": Decimal("0"),
                 "credit": return_rec_base,
             }

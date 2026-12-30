@@ -1895,6 +1895,50 @@ def reverse_bounce(cheque, *, user=None, active_branch=None, reason="", action_d
     return cheque
 
 
+def _live_clearances(cheque):
+    """تحصيلات الشيك السارية (غير المعكوسة)، من الأحدث إلى الأقدم.
+
+    `ChequeClearance` سجل دائم لكل تحصيل وقع (يقرأه التقرير التاريخي
+    `_cheque_open_at`)، فصفوف التحصيلات المعكوسة تبقى فيه بعد عكسها. ترتيب
+    الصفوف وحدها كان يجعل العكس التالي يقرأ التحصيل المعكوس نفسه، فيردّ
+    جزءًا وهميًا ويعكس مستندًا معكوسًا.
+    """
+    live = []
+    for clearance in cheque.clearances.select_related("journal_entry").order_by("-journal_entry__entry_date", "-id"):
+        entry = clearance.journal_entry
+        if entry is None:
+            continue
+        if entry.status == JournalEntry.Status.REVERSED or entry.reversals.exists():
+            continue
+        live.append(clearance)
+    return live
+
+
+def _clearance_document_ids(cheque, clearance):
+    """(إيصال العميل، دفعة المورّد) اللذان رحّلا قيد تحصيلٍ بعينه.
+
+    المستند لا يُخزَّن على صف التحصيل، فيُستدل عليه من قيده: الإيصال/الدفعة
+    يملكان حركة خزينة تحمل قيد التحصيل نفسه.
+    """
+    entry = clearance.journal_entry
+    if entry is None:
+        return None, None
+    from purchasing.models import SupplierPayment
+    from retail.models import CustomerReceipt
+
+    receipt_id = (
+        CustomerReceipt.objects.filter(company=cheque.company, treasury_transaction__journal_entry=entry)
+        .values_list("pk", flat=True)
+        .first()
+    )
+    payment_id = (
+        SupplierPayment.objects.filter(company=cheque.company, treasury_transaction__journal_entry=entry)
+        .values_list("pk", flat=True)
+        .first()
+    )
+    return receipt_id, payment_id
+
+
 @transaction.atomic
 def reverse_cheque_clearance(
     cheque,
@@ -1951,9 +1995,11 @@ def reverse_cheque_clearance(
     if under_collection.live_entry(cheque) is not None and restore in (Cheque.Status.PENDING, Cheque.Status.DUE):
         restore = Cheque.Status.UNDER_COLLECTION
     # بند ٤٩: عكس الجزء الأخير وحده — تحصيلات سابقة صحيحة لا تُمحى.
-    latest_clearance = (
-        cheque.clearances.select_related("journal_entry").order_by("-journal_entry__entry_date", "-id").first()
-    )
+    # العكس التالي يأخذ آخر تحصيل **سارٍ**، لا آخر صف في السجل (المعكوس يبقى
+    # صفًا دائمًا للتقارير التاريخية).
+    live_clearances = _live_clearances(cheque)
+    latest_clearance = live_clearances[0] if live_clearances else None
+    previous_clearance = live_clearances[1] if len(live_clearances) > 1 else None
     portion = (
         Decimal(latest_clearance.amount)
         if latest_clearance is not None and latest_clearance.amount
@@ -1975,14 +2021,17 @@ def reverse_cheque_clearance(
         under_collection.reverse_deposit(cheque, user=user, entry_date=action_date)
     # الخروج من CLEARED قبل عكس المستند: حارس reverse_supplier_payment يرفض
     # عكس دفعة «صرف شيك محصَّل». الفشل بعدها يتراجع بالمعاملة كاملة.
+    # المستند الرئيسي على الشيك (إيصال العميل/دفعة المورّد) يعود إلى مستند
+    # التحصيل السابق الساري مع العكس الجزئي: بقاؤه على المستند المعكوس كان
+    # يجعل العكس التالي يعكس الإيصال المعكوس نفسه (خطأ «معكوس بالفعل») أو
+    # يردّ مبلغًا من مستند غير مستنده. ومع العكس الكامل لا يبقى تحصيل سارٍ،
+    # فيُفرَّغ الحقلان.
+    new_receipt_id = None
+    new_payment_id = None
     if remaining_after > 0:
         cheque.status = Cheque.Status.PARTIAL
-        previous_clearance = (
-            cheque.clearances.select_related("journal_entry")
-            .exclude(pk=getattr(latest_clearance, "pk", None))
-            .order_by("-journal_entry__entry_date", "-id")
-            .first()
-        )
+        if previous_clearance is not None:
+            new_receipt_id, new_payment_id = _clearance_document_ids(cheque, previous_clearance)
         cheque.cleared_date = previous_clearance.journal_entry.entry_date if previous_clearance is not None else None
         cheque.cleared_at = timezone.now()
     else:
@@ -2048,7 +2097,19 @@ def reverse_cheque_clearance(
     if remaining_after > 0 and previous_clearance is not None:
         cheque.journal_entry = previous_clearance.journal_entry
     cheque.reversal_entry = reversal
-    cheque.save(update_fields=["reversal_entry", "collected_amount", "journal_entry"])
+    # المستند الرئيسي يُكتب بعد عكس مستند التحصيل الأخير لا قبله: العكس نفسه
+    # يقرأ `clearance_receipt_id`/`clearance_payment_id` ليعكس المستند المعني.
+    cheque.clearance_receipt_id = new_receipt_id
+    cheque.clearance_payment_id = new_payment_id
+    cheque.save(
+        update_fields=[
+            "reversal_entry",
+            "collected_amount",
+            "journal_entry",
+            "clearance_receipt_id",
+            "clearance_payment_id",
+        ]
+    )
     log_action(
         user=user,
         company=cheque.company,

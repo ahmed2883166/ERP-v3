@@ -871,13 +871,20 @@ def supplier_control_account(company: Company) -> ChartOfAccount:
     return _control_account(company, "supplier_control_account", SUPPLIER_CONTROL_CODE)
 
 
-def input_vat_account(company: Company) -> ChartOfAccount:
-    """حساب ضريبة المدخلات: الربط إن وُجد، وإلا الكود القياسي 2100.
+def vat_account(company: Company) -> ChartOfAccount:
+    """حساب ضريبة القيمة المضافة (٢١٠٠): الربط إن وُجد، وإلا الكود القياسي.
 
-    الربط أولًا كقاعدة عامة: الشركة التي ربطت ضريبة المدخلات على حساب آخر
-    لا تُقيَّد ضريبتها على 2100، والكود القياسي سقوط أخير لشركة بلا ربط.
+    حساب واحد للمدخلات والمخرجات في هذا الدليل: ضريبة الفواتير مدينة عند
+    الشراء ودائنة عند البيع، وإقرار الضريبة يقرأ صافي حركته. فالربط واحد
+    لكل من يُقيّد الضريبة ومن يقرأها — الإقرار والتقارير والترحيل — وإلا
+    رحّلت الشركة ضريبتها على حساب مربوط وقرأ الإقرار ٢١٠٠ فلم يرَ شيئًا.
     """
     return _control_account(company, "input_vat_account", INPUT_VAT_CODE)
+
+
+def input_vat_account(company: Company) -> ChartOfAccount:
+    """اسم قديم لحساب الضريبة نفسه — يبقى للتوافق مع مسارات المشتريات."""
+    return vat_account(company)
 
 
 def withholding_tax_account(company: Company) -> ChartOfAccount:

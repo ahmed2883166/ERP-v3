@@ -28,6 +28,7 @@ from accounting.services import (
     resolve_tree_account,
     reverse_journal,
     treasury_journal_is_effective,
+    vat_account,
 )
 from audit.services import log_action, log_model_change
 from core.confirmations import negative_treasury_confirmed
@@ -3533,7 +3534,7 @@ def post_sales_invoice(
     if invoice.tax_total != 0:
         journal_lines.append(
             {
-                "account": get_account(company, "2100"),
+                "account": vat_account(company),
                 "debit": -invoice.tax_total if invoice.tax_total < 0 else Decimal("0"),
                 "credit": invoice.tax_total if invoice.tax_total > 0 else Decimal("0"),
                 "debit_fc": -invoice.tax_total_fc if invoice.tax_total_fc < 0 else Decimal("0"),
@@ -5734,7 +5735,7 @@ def post_sales_return(
     if sales_return.tax_total != 0:
         journal_lines.append(
             {
-                "account": get_account(company, "2100"),
+                "account": vat_account(company),
                 "debit": sales_return.tax_total if sales_return.tax_total > 0 else Decimal("0"),
                 "credit": -sales_return.tax_total if sales_return.tax_total < 0 else Decimal("0"),
             }
@@ -6863,9 +6864,7 @@ def record_customer_advance_from_receipt(receipt, amount, *, created_by=None, ta
     if tax_amount > 0:
         # الضريبة المستحقة على المقبوض تدخل 2100 يوم القبض، وتُطفأ لاحقًا
         # بحصة التخصيص مقابل ضريبة الفاتورة فلا تُحتسب مرتين.
-        advance_lines.append(
-            {"account": get_or_create_account(company, "2100"), "debit": Decimal("0"), "credit": tax_amount}
-        )
+        advance_lines.append({"account": vat_account(company), "debit": Decimal("0"), "credit": tax_amount})
     post_journal(
         company=company,
         entry_date=receipt.receipt_date,
@@ -10761,7 +10760,7 @@ def create_customer_advance(
     if tax_amount > 0:
         counterpart_lines = [
             {"account": advance_account, "debit": Decimal("0"), "credit": amount - tax_amount},
-            {"account": get_or_create_account(company, "2100"), "debit": Decimal("0"), "credit": tax_amount},
+            {"account": vat_account(company), "debit": Decimal("0"), "credit": tax_amount},
         ]
     txn = post_treasury_transaction(
         company=company,
@@ -10965,7 +10964,7 @@ def recognize_customer_advance(
     if tax_amount > 0:
         lines.append(
             {
-                "account": get_or_create_account(advance.company, "2100"),
+                "account": vat_account(advance.company),
                 "debit": Decimal("0"),
                 "credit": tax_amount,
             }
@@ -11345,7 +11344,7 @@ def _post_customer_advance_allocation(
         if tax_share > 0:
             lines.insert(
                 1,
-                {"account": get_or_create_account(advance.company, "2100"), "debit": tax_share, "credit": Decimal("0")},
+                {"account": vat_account(advance.company), "debit": tax_share, "credit": Decimal("0")},
             )
     entry = post_journal(
         company=advance.company,
@@ -11382,7 +11381,7 @@ def _post_customer_advance_allocation(
             description=f"ضريبة تخصيص دفعة مقدمة {advance.number} على فاتورة {invoice.number}",
             lines=[
                 {
-                    "account": get_or_create_account(advance.company, "2100"),
+                    "account": vat_account(advance.company),
                     "debit": tax_share,
                     "credit": Decimal("0"),
                 },
@@ -11838,7 +11837,7 @@ def refund_customer_advance(
     if refund_tax > 0:
         refund_lines = [
             {"account": refund_counterpart, "debit": amount - refund_tax, "credit": Decimal("0")},
-            {"account": get_or_create_account(advance.company, "2100"), "debit": refund_tax, "credit": Decimal("0")},
+            {"account": vat_account(advance.company), "debit": refund_tax, "credit": Decimal("0")},
         ]
     txn = post_treasury_transaction(
         company=advance.company,

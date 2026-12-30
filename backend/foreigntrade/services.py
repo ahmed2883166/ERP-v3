@@ -18,6 +18,7 @@ from accounting.services import (
     post_journal,
     reverse_journal,
     supplier_control_account,
+    vat_account,
 )
 from audit.services import log_action
 from core.numbering import assign_number
@@ -43,7 +44,6 @@ from core.clock import today as clock_today
 from core.posting_dates import assert_not_future
 
 # الحسابات المستخدمة — أكواد الدليل الافتراضي، وتُقرأ من دليل الشركة.
-VAT_CODE = "2100"  # ضريبة القيمة المضافة (مدخلات على الاستيراد)
 ACCRUED_EXPENSE_CODE = "2120"  # مصروفات مستحقة (شحن/تأمين/رسوم/جمارك)
 COST_VARIANCE_CODE = "5100"  # فروقات التكلفة المعيارية (طريقة STD فقط)
 FX_GAIN_CODE = "4710"  # أرباح فروق عملة
@@ -847,7 +847,9 @@ def post_customs_declaration(declaration_id, *, company, actor=None, branch_scop
             raise ValueError("الضريبة المدفوعة أكبر من المستحقة — الفرق مقدمة لا سداد.")
 
         accrued = get_account(company, ACCRUED_EXPENSE_CODE)
-        vat = get_account(company, VAT_CODE)
+        # ضريبة الاستيراد على حساب الضريبة المربوط (الربط ثم ٢١٠٠)، وإلا
+        # غابت ضريبة الاستيراد عن إقرار شركة ربطت ضريبتها على حساب آخر.
+        vat = vat_account(company)
         lines = []
         # الضريبة كما هي اليوم بالحرف: مدين 2100 بكاملها (مدخلات)، ودائن 2120
         # بكاملها (مستحقة للجمارك) — ثم يُخصم المدفوع منها نقدًا. لا تغيير في

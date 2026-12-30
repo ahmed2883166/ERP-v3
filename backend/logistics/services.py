@@ -52,6 +52,7 @@ from django.utils import timezone
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
     accounting_settings,
+    accrued_expense_account,
     branch_line_q,
     customer_control_account,
     effective_journal_lines,
@@ -62,6 +63,7 @@ from accounting.services import (
     period_open_for,
     post_journal,
     reverse_journal,
+    transport_cost_account,
 )
 from audit.services import log_action
 from core.clock import today as clock_today
@@ -733,7 +735,7 @@ def recognize_waybill_costs_for_invoice(invoice, *, actor=None):
             entry_date=invoice.invoice_date,
             description=f"إثبات تكلفة نقل بوليصة {waybill.number} عند فوترة {waybill.shipper.name}",
             lines=[
-                {"account": get_or_create_account(waybill.company, "6100"), "debit": deferred},
+                {"account": transport_cost_account(waybill.company), "debit": deferred},
                 {"account": get_or_create_account(waybill.company, "1220"), "credit": deferred},
             ],
             source_type="waybill_cost_recognition",
@@ -1823,7 +1825,11 @@ def _lock_owner(owner_id, company):
 
 
 def _claim_destination_account(company, claim):
-    return get_or_create_account(company, "2120" if claim.destination == OwnerClaim.Destination.SHIPPER else "4200")
+    # مطالبة لصالح الشركة على الشاحن: التزام مصروفات مستحقة (الربط ثم
+    # ٢١٢٠)؛ وتعويض لنا: إيراد آخر ٤٢٠٠ (حساب داخلي بلا ربط).
+    if claim.destination == OwnerClaim.Destination.SHIPPER:
+        return accrued_expense_account(company)
+    return get_or_create_account(company, "4200")
 
 
 @transaction.atomic
@@ -2232,7 +2238,7 @@ def _settle_owner_claim_atomic(
     write_off = bool(write_off and difference > 0)
     if write_off and not (notes or "").strip():
         raise ValueError("الشطب يحتاج سببًا مكتوبًا في الملاحظات — لا شطب صامت.")
-    liability = get_or_create_account(company, "2120")
+    liability = accrued_expense_account(company)
     settlement = OwnerClaimSettlement(
         company=company,
         branch=claim.branch,
@@ -2732,7 +2738,7 @@ def create_owner_settlement(
         raise ValueError("إحدى البوالص غير موجودة لصاحب العربية هذا.")
     # حسابات المستحق والتكلفة مربوطة بالشركة لا محفورة هنا.
     owner_payable_account = linked_account(company, "owner_payable_account")
-    transport_cost_account = linked_account(company, "transport_cost_account")
+    transport_cost_link = linked_account(company, "transport_cost_account")
     lines_data = []
     gross = withholding = owner_extras = commission = ZERO
     # احتجاز التأمين والادخار منفصلان في الدفاتر (T-07): كل بوليصة تحمل
@@ -2945,14 +2951,20 @@ def create_owner_settlement(
             # مصروف على صاحب العربية دفعناه نحن: خرج من الخزينة على التكلفة
             # فعلًا، فيُسترد من مستحقه ويُخفَّض به المصروف المسجل — لا إيراد
             # وهمي في 4200.
-            journal_lines.append({"account": transport_cost_account, "credit": cost_credit})
+            journal_lines.append({"account": transport_cost_link, "credit": cost_credit})
         # تجميع المطالبات حسب وجهتها حتى لا تتكرر سطور الحساب نفسه بلا داع.
         claim_by_destination = {}
         for claim, amount in applied["claims"]:
             claim_by_destination[claim.destination] = claim_by_destination.get(claim.destination, ZERO) + amount
         for destination, amount in claim_by_destination.items():
-            code = "2120" if destination == OwnerClaim.Destination.SHIPPER else "4200"
-            journal_lines.append({"account": get_or_create_account(company, code), "credit": amount})
+            # التزام الشاحن على حساب المصروفات المستحقة المربوط (٢١٢٠)،
+            # وتعويضنا إيراد آخر ٤٢٠٠.
+            claim_account = (
+                accrued_expense_account(company)
+                if destination == OwnerClaim.Destination.SHIPPER
+                else get_or_create_account(company, "4200")
+            )
+            journal_lines.append({"account": claim_account, "credit": amount})
         if custody_total > 0:
             journal_lines.append({"account": get_or_create_account(company, "1170"), "credit": custody_total})
         if advances_total > 0:
@@ -4009,7 +4021,7 @@ def shipper_collections_report(company, *, branch=None, date_from=None, date_to=
       بالرقم ولا يُوزَّع. لا يُعاد حساب أي مبلغ من المستندات.
     """
     _assert_report_period(date_from, date_to)
-    from accounting.models import ChartOfAccount, JournalEntry, JournalLine
+    from accounting.models import JournalEntry, JournalLine
     from reports.services import ar_aging, general_ledger, trial_balance
     from retail.models import CustomerReceipt, SalesInvoice
     from retail.services import sales_invoice_payment_map
@@ -4138,11 +4150,19 @@ def shipper_collections_report(company, *, branch=None, date_from=None, date_to=
             }
         )
 
-    # ---------- قسم 2120: الدفتر أولًا ----------
-    account = ChartOfAccount.objects.filter(company=company, code="2120").first()
+    # ---------- قسم المصروفات المستحقة: الدفتر أولًا ----------
+    # الحساب من الربط (الربط ثم ٢١٢٠): تقرير يقرأ ٢١٢٠ وحده يعرض صفرًا
+    # لشركة ربطت مستحقاتها على حساب فرعي من شجرتها.
+    try:
+        account = accrued_expense_account(company)
+    except ValueError:
+        # ربط غير صالح (حساب شركة أخرى أو موقوف): لا يُسقط التقرير كله،
+        # والقسم يظهر فارغًا كما كان قبل الترحيل.
+        account = None
+    accrued_code = account.code if account is not None else "2120"
     empty_section = {
-        "account": "2120",
-        "account_name": "مصروفات مستحقة",
+        "account": accrued_code,
+        "account_name": account.name_ar if account is not None else "مصروفات مستحقة",
         "opening_balance": "0.00",
         "totals": {"debit": "0.00", "credit": "0.00"},
         "closing_balance": "0.00",
@@ -4297,7 +4317,7 @@ def shipper_collections_report(company, *, branch=None, date_from=None, date_to=
             )
 
         trial_rows = trial_balance(company, date_to=as_of, branch=branch)["rows"]
-        trial_row = next((row for row in trial_rows if row["code"] == "2120"), None)
+        trial_row = next((row for row in trial_rows if row["code"] == accrued_code), None)
         trial_balance_value = (
             Decimal(str(trial_row["credit"] or "0")) - Decimal(str(trial_row["debit"] or "0"))
             if trial_row

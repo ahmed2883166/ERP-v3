@@ -26,6 +26,7 @@ from django.utils import timezone
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
     EFFECTIVE_STATUSES,
+    accrued_expense_account,
     branch_line_q,
     get_or_create_account,
     post_journal,
@@ -9770,7 +9771,7 @@ def settle_business_trip(trip_id, actual_amount=None, actor=None, branch=None):
     difference = money(actual_base - advance)
     expense = trip.expense_account or get_or_create_account(trip.company, "6000")
     custody = get_or_create_account(trip.company, "1160")
-    payable = trip.payable_account or get_or_create_account(trip.company, "2120")
+    payable = trip.payable_account or accrued_expense_account(trip.company)
     lines = []
     if actual_base > 0:
         lines.append(
@@ -9873,7 +9874,7 @@ def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
         raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
     difference = money(trip.difference_amount)
     if difference > 0:
-        payable = trip.payable_account or get_or_create_account(trip.company, "2120")
+        payable = trip.payable_account or accrued_expense_account(trip.company)
         txn = post_treasury_transaction(
             company=trip.company,
             treasury_account=treasury_account,

@@ -6119,6 +6119,25 @@ def annual_entitlement_days(employee, policy, period_start, period_end):
     return (base * Decimal(before_days) + higher * Decimal(after_days)) / Decimal(total_days)
 
 
+def available_annual_leave_after_cap(employee, as_of=None):
+    """الرصيد السنوي المتراكم بعد سقف الترحيل — للاستخدام في التسوية فقط.
+
+    سقف الترحيل يُطبَّق على **المُرحَّل** من السنوات السابقة، لا على استحقاق
+    السنة الجارية: الموظف الذي له عشر سنوات و٢٠٠ يوم بسقف ٣٠ لا يخسر ١٧٠
+    يومًا، بل يخسر الفايض عن (استحقاق سنته + ٣٠). الحساب القديم كان يقارن
+    بالمتبقي في **سنة واحدة** فيقصّ الرصيد المتراكم إلى رصيد سنة.
+    """
+    as_of = as_of or clock_today()
+    if isinstance(as_of, str):
+        as_of = date.fromisoformat(as_of)
+    accumulated = Decimal(str(accumulated_annual_leave(employee, end_date=as_of) or 0))
+    policy = leave_policy_for(employee.company, on_date=as_of)
+    cap = Decimal(str(getattr(policy, "carryover_max_days", 0) or 0))
+    this_year = leave_balance(employee, as_of.year, as_of_date=as_of)["balances"]["annual"]
+    entitlement = Decimal(str(this_year["entitlement"]))
+    return min(accumulated, max(entitlement + cap, Decimal("0")))
+
+
 def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     """رصيد الإجازة السنوية المتراكم عبر سنوات الخدمة (BUG-013):
     استحقاق كل سنة خدمة كاملة/جزئية تناسبيًا − المعتمد بأيام العمل
@@ -9039,7 +9058,7 @@ def leave_provision_target(employee, as_of=None):
     # أكبر من المدفوع (فرق دائم على 2125 لا يُغلق).
     policy = leave_policy_for(employee.company, on_date=as_of)
     if getattr(policy, "cap_applies_to_settlement", False) and days > 0:
-        available = Decimal(str(leave_balance(employee, as_of.year)["balances"]["annual"]["remaining"]))
+        available = available_annual_leave_after_cap(employee, as_of)
         days = min(days, max(available, Decimal("0")))
     if days <= 0:
         return money(Decimal("0"))
@@ -9211,13 +9230,20 @@ def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_
     # المفاجأة عند التسوية. والحقل الاختياري على السياسة يسمح لعميل في
     # بلد يسمح بذلك بتطبيق السقف على المستحق — افتراضيًا مقفول.
     policy = leave_policy_for(employee.company, on_date=termination_date)
+    # as_of_date إجباري: بلا تمريره كان period_end يفضل ٣١ ديسمبر فيخصم
+    # إجازات معتمدة بعد تاريخ نهاية الخدمة.
     available_leave_days = Decimal(
-        str(leave_balance(employee, termination_date.year)["balances"]["annual"]["remaining"])
+        str(
+            leave_balance(employee, termination_date.year, as_of_date=termination_date)["balances"]["annual"][
+                "remaining"
+            ]
+        )
     )
     if available_leave_days < 0:
         available_leave_days = Decimal("0.00")
     if getattr(policy, "cap_applies_to_settlement", False):
-        capped = min(unused_leave_days, available_leave_days)
+        # السقف يُقارن بالمتراكم بعد سقف الترحيل لا برصيد سنة واحدة.
+        capped = min(unused_leave_days, max(available_annual_leave_after_cap(employee, termination_date), Decimal("0")))
         if capped < unused_leave_days:
             unused_leave_days = capped
             unused_leave_amount = money(salary / Decimal("30") * unused_leave_days)

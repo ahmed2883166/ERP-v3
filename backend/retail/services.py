@@ -4139,7 +4139,10 @@ def reverse_sales_invoice(
                 return_serials(
                     company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=numbers
                 )
-    reversal_entry = reverse_journal(invoice.journal_entry, created_by=created_by, entry_date=reversal_date)
+    # بلا تاريخ صريح لا نمرّر شيئًا: reverse_journal نفسه يأخذ max(اليوم، تاريخ
+    # القيد الأصلي) ويتخطى حارس «تاريخ مستقبلي» — تمرير تاريخ القيد الأصلي
+    # صراحةً كان يُرفض كتاريخ مستقبلي في فاتورة مؤرخة لقدام.
+    reversal_entry = reverse_journal(invoice.journal_entry, created_by=created_by, entry_date=entry_date)
     # بيع عربية: عكس الفاتورة يُرجع الحجز فعّالًا والعربية محجوزة ويُلغي قيد
     # تطبيق العربون — وإلا بقيت العربية مباعة والحجز محوّلًا والـ2140/1100
     # تحمل أثر بيع ملغى.
@@ -6046,7 +6049,7 @@ def reverse_sales_return(
             else sales_return_net_amount(sales_return)
         )
         locked.save(update_fields=["current_balance"])
-    reverse_journal(sales_return.journal_entry, created_by=created_by, entry_date=reversal_date)
+    reverse_journal(sales_return.journal_entry, created_by=created_by, entry_date=entry_date)
     sales_return.status = SalesReturn.Status.REVERSED
     sales_return.save(update_fields=["status"])
     from cartrade.services import restore_vehicles_on_return_reversal

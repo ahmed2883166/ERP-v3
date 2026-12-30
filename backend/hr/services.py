@@ -390,6 +390,25 @@ def calculate_component(
     return money(amount)
 
 
+def _active_ruleset_configuration(company):
+    """إعدادات مجموعة القواعد النشطة للشركة.
+
+    للمتصل الذي لم يمرّر إعدادات مخزنة (شاشة أو تقرير): تُقرأ من مجموعة
+    القواعد النشطة بدل إرجاع قاموس فاضي — القاموس الفاضي كان يعني صفر
+    تأمينات بصمت لمن ينسى تمرير `stored`.
+    """
+    company_id = getattr(company, "pk", None)
+    if company_id is None:
+        return {}
+    from .models import PayrollRuleSet
+
+    rule_set = (
+        PayrollRuleSet.objects.filter(company_id=company_id, is_active=True).order_by("-effective_from").first()
+    )
+    configuration = getattr(rule_set, "configuration", None)
+    return configuration if isinstance(configuration, dict) else {}
+
+
 def insurance_config_for(company, employee, on_date=None, stored=None):
     """إعدادات التأمينات التي يحسب بها المحرك لهذا الموظف في تاريخ.
 
@@ -405,7 +424,7 @@ def insurance_config_for(company, employee, on_date=None, stored=None):
             on_date=on_date,
             is_new_law=getattr(employee, "is_gosi_new_law", False),
         )
-    configuration = stored if isinstance(stored, dict) else {}
+    configuration = stored if isinstance(stored, dict) else _active_ruleset_configuration(company)
     insurance = configuration.get("insurance") or {}
     if getattr(employee, "is_saudi_national", True) is False and configuration.get("insurance_expat"):
         return configuration.get("insurance_expat") or insurance

@@ -913,6 +913,7 @@ def reverse_landed_cost(doc, user=None):
             warehouse_id = alloc.warehouse_id
             if warehouse_id is None:
                 _, _, warehouse_id = _receipt_source_and_warehouse(doc.company, doc.branch, alloc.invoice_line)
+            posted_date = local_date(doc.posted_at)
             # بند ١٢ (مسح الموديولات): الحركة تُقاس بتاريخ حركتها لا بتاريخ
             # إنشاء الصف. صف أُنشئ متأخرًا عن حركته الفعلية (إدخال بأثر رجعي)
             # كان يمرّ من الحارس، وحركة فعلية بعد الترحيل بصف قديم كانت تفوته.
@@ -925,7 +926,14 @@ def reverse_landed_cost(doc, user=None):
                     product=alloc.product,
                 )
                 .filter(
-                    models.Q(movement_date__gt=doc.posted_at.date())
+                    # يوم الترحيل محليًا لا بتوقيت UTC: `posted_at` مخزّن UTC،
+                    # وحركات المخزون بتواريخ محلية. بين ٢٢:٠٠ و٢٤:٠٠ UTC يكون
+                    # تاريخ UTC يومًا سابقًا فينحسب كل شيء لاحقًا خطأً.
+                    models.Q(movement_date__gt=posted_date)
+                    # حركة في نفس يوم الترحيل: الحكم لوقت إنشاء الصف، فحركة
+                    # سُجّلت بعد الترحيل في نفس اليوم تغيّر المخزون بعده.
+                    | models.Q(movement_date=posted_date, created_at__gt=doc.posted_at)
+                    # حركة بلا تاريخ: created_at هو المتاح.
                     | models.Q(movement_date__isnull=True, created_at__gt=doc.posted_at)
                 )
                 .exists()

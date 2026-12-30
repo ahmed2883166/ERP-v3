@@ -8,6 +8,7 @@
 import datetime
 from decimal import Decimal
 
+from core.clock import local_date
 from retail.costing import consume_stock
 from retail.models import StockMovement
 
@@ -40,7 +41,9 @@ class LandedReversalMovementDateTests(LandedCostTests):
         movement = self._movement()
         StockMovement.objects.filter(pk=movement.pk).update(
             created_at=posted_at - datetime.timedelta(days=1),
-            movement_date=(posted_at + datetime.timedelta(days=1)).date(),
+            # التاريخ المحلي لا UTC: posted_at مخزّن UTC، و`.date()` عليه
+            # بعد العاشرة مساءً محليًا يعطي يومًا سابقًا فيسقط الاختبار.
+            movement_date=local_date(posted_at) + datetime.timedelta(days=1),
         )
         resp = self.client.post(f"/api/procurement/landed-costs/{doc['id']}/reverse/")
         self.assertEqual(resp.status_code, 400, resp.content)
@@ -51,7 +54,7 @@ class LandedReversalMovementDateTests(LandedCostTests):
         movement = self._movement()
         StockMovement.objects.filter(pk=movement.pk).update(
             created_at=posted_at + datetime.timedelta(days=1),
-            movement_date=(posted_at - datetime.timedelta(days=1)).date(),
+            movement_date=local_date(posted_at) - datetime.timedelta(days=1),
         )
         resp = self.client.post(f"/api/procurement/landed-costs/{doc['id']}/reverse/")
         self.assertEqual(resp.status_code, 200, resp.content)

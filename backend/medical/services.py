@@ -25,6 +25,7 @@ from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import (
     customer_control_account,
     get_or_create_account,
+    input_vat_account,
     period_open_for,
     post_journal,
     resolve_tree_account,
@@ -34,6 +35,7 @@ from audit.decorators import audited
 from audit.services import log_action
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 from core.services import next_number
+from retail.accounts import ProductAccountResolver, distribute_total
 from retail.costing import consume_stock
 from retail.models import Product, Stock, StockCostLayer
 from retail.tracking import consume_batch_fifo, consume_tracked_stock
@@ -96,14 +98,19 @@ def _next_number(company, counter_field: str, prefix: str) -> str:
 
 
 def _accounts(company):
-    """حسابات القطاع الطبي — تُنشأ عند الحاجة لشركات أُنشئت قبل إضافتها."""
+    """حسابات القطاع الطبي الثابتة — تُنشأ عند الحاجة لشركات أُنشئت قبل إضافتها.
+
+    حسابا المخزون وتكلفة المبيعات **ليسا** هنا: الدواء يُقيَّد على حساب
+    صنفه (منتج ← فئة ← ١٢٠٠/٥٠٠٠ الافتراضي) عبر `ProductAccountResolver`،
+    فدواء في فئة «مخزون مواد طبية» لا تُقيَّد تكلفته على ١٢٠٠ الجذر.
+    وحساب الضريبة يأتي من ربط إعدادات المحاسبة (`input_vat_account`) قبل
+    الكود القياسي ٢١٠٠.
+    """
     return {
         "receivable": customer_control_account(company),
         "insurance_receivable": get_or_create_account(company, "1120"),
         "revenue": get_or_create_account(company, "4310"),
-        "inventory": get_or_create_account(company, "1200"),
-        "cogs": get_or_create_account(company, "5000"),
-        "tax": get_or_create_account(company, "2100"),
+        "tax": input_vat_account(company),
         # شطب دواء صُرف ثم أُلغيت فاتورته (MD-01) — خسارة مسماة،
         # لا تبقى تكلفة الدواء داخل 5000 بلا تفسير.
         "medicine_writeoff": get_or_create_account(company, "5700"),
@@ -502,7 +509,7 @@ def pending_batch_layers_missing(company, branch, lines) -> list:
 
 def dispense_prescription(prescription_id, *, company, actor=None) -> Prescription:
     """صرف روشتة: استهلاك الأصناف المخزّنة من المخزون بتكلفة محرك الجرد
-    + قيد مدين 5000 / دائن 1200 بإجمالي التكلفة.
+    + قيد مدين حساب تكلفة الصنف / دائن حساب مخزون الصنف (5000/1200 افتراضيًا).
 
     يرفض الذرة كاملة إن نقص مخزون أي صنف (المعاملة الذرية تتراجع عن كل
     شيء)؛ السطور الخارجية تُتخطى بلا أثر على المخزون.
@@ -579,7 +586,8 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
             f"تاريخ الزيارة {dispensed_on} داخل فترة مقفلة أو لا تغطيها فترة محاسبية مفتوحة — "
             "لم يُصرف شيء. افتح فترة الزيارة أو صحّح تاريخ الزيارة."
         )
-    accounts = _accounts(rx.company)
+    # الحسابات تُحلّ لكل سطر عبر ProductAccountResolver؛ النداء باقٍ كتحقّق مبكر.
+    _accounts(rx.company)
     total_cost = Decimal("0")
     issued_serials = {}
     for line in stocked:
@@ -728,13 +736,19 @@ def dispense_prescription(prescription_id, *, company, actor=None) -> Prescripti
             )
         total_cost += cost
     if total_cost > 0:
+        # تكلفة كل سطر على حساب تكلفة صنفه، والمخزون على حساب مخزون صنفه:
+        # القيد كان على 5000/1200 المحفورين، فصنف له حساب مخصص (أو فئة لها
+        # حساب) تُقيَّد تكلفته على الجذر — والحساب المخصص يبقى صفرًا فيظهر
+        # COGS أقل وقيمة مخزون أكبر مما هما عليه فعلًا.
+        resolver = ProductAccountResolver(rx.company)
+        cost_entries = [(line.product, line.total_cost or Decimal("0")) for line in stocked]
         post_journal(
             company=rx.company,
             entry_date=dispensed_on,
             description=f"صرف أدوية — زيارة {visit.number}",
             lines=[
-                {"account": accounts["cogs"], "debit": total_cost, "credit": Decimal("0")},
-                {"account": accounts["inventory"], "debit": Decimal("0"), "credit": total_cost},
+                *resolver.lines(cost_entries, field="cogs_account", side="debit", branch=visit.branch),
+                *resolver.lines(cost_entries, field="inventory_account", side="credit", branch=visit.branch),
             ],
             source_type="prescription_dispense",
             source_id=rx.pk,
@@ -1468,6 +1482,12 @@ def reverse_visit_invoice(
     if invoice.journal_entry is not None:
         reverse_journal(invoice.journal_entry, created_by=actor, entry_date=reversal_date)
     if write_off_dispensed_medicine and dispensed_cost > 0:
+        # الشطب يعكس تكلفة الصرف من حساب تكلفة صنفها نفسه (لا 5000 الجذر):
+        # المتبقي المشطوب يُوزَّع على تكلفة السطور بنسبتها، فيُقيَّد كل دواء
+        # على حسابه، ويبقى إجمالي الشطب كما هو بالقرش.
+        writeoff_entries = [(line.product, line.total_cost or Decimal("0")) for line in dispensed_lines]
+        shares = distribute_total([amount for _product, amount in writeoff_entries], dispensed_cost)
+        resolver = ProductAccountResolver(invoice.company)
         writeoff_entry = post_journal(
             company=invoice.company,
             entry_date=reversal_date,
@@ -1478,7 +1498,12 @@ def reverse_visit_invoice(
                     "debit": dispensed_cost,
                     "credit": Decimal("0"),
                 },
-                {"account": accounts["cogs"], "debit": Decimal("0"), "credit": dispensed_cost},
+                *resolver.lines(
+                    [(product, share) for (product, _amount), share in zip(writeoff_entries, shares)],
+                    field="cogs_account",
+                    side="credit",
+                    branch=visit.branch,
+                ),
             ],
             source_type=MEDICINE_WRITEOFF_SOURCE,
             source_id=str(visit.pk),

@@ -7,6 +7,7 @@ import { Card, ErrorBox, Loading, PageHeader,
 import { Button } from "../../components/Button";
 import { JournalEntryCard } from "../../components/JournalEntryCard";
 import { usePermissions } from "../../permissions";
+import { DateInput } from "../../components/DateInput";
 
 // مخصص نهاية الخدمة: التزام تقديري (مكافأة كل موظف عامل حتى تاريخ) مقابل ما
 // رُحّل. الترحيل قرار صريح — لا ترحيل تلقائي — والشاشة تعرض الفرق أولًا.
@@ -114,11 +115,11 @@ export function EosProvisionPage() {
       <Card title="حتى تاريخ">
         <div className="form-row">
           <label htmlFor="eos-provision-as-of">التاريخ</label>
-          <input
+          <DateInput
             id="eos-provision-as-of"
-            type="date"
             value={asOf}
-            onChange={(event) => setAsOf(event.target.value)}
+            onChange={setAsOf}
+            ariaLabel="التاريخ"
           />
           <Button type="button" onClick={() => void load()} disabled={loading}>
             تحديث

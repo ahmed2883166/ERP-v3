@@ -22,6 +22,7 @@ import { usePermissions } from "../../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { fmtDateArLong } from "../../datesAr";
+import { DateInput } from "../../components/DateInput";
 
 interface PublicHoliday {
   id: number;
@@ -179,7 +180,7 @@ export default function HolidayAllowancesPage() {
           <form onSubmit={addHoliday} className="form-grid" style={{ marginBottom: "0.75rem" }}>
             <label className="field">
               <span>التاريخ *</span>
-              <input type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
+              <DateInput value={date} onChange={setDate} required />
             </label>
             <label className="field">
               <span>اسم العطلة *</span>
@@ -248,11 +249,11 @@ export default function HolidayAllowancesPage() {
             </label>
             <label className="field">
               <span>من تاريخ *</span>
-              <input type="date" value={periodStart} onChange={(e) => setPeriodStart(e.target.value)} required />
+              <DateInput value={periodStart} onChange={setPeriodStart} required />
             </label>
             <label className="field">
               <span>إلى تاريخ *</span>
-              <input type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} required />
+              <DateInput value={periodEnd} onChange={setPeriodEnd} required />
             </label>
             <div style={{ display: "flex", alignItems: "end" }}>
               <Button type="submit" disabled={busy}>

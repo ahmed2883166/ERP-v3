@@ -5,6 +5,7 @@ import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../c
 import { Button } from "../../components/Button";
 import { fmtDateDMY } from "../../dates";
 import { useMedicalLookups, today } from "./shared";
+import { DateInput } from "../../components/DateInput";
 
 /** مخصص مطالبات التأمين (2150): تقدير يقابل ذمم التأمين المفتوحة (1120). */
 export default function ClaimsProvisionsPage() {
@@ -56,7 +57,7 @@ export default function ClaimsProvisionsPage() {
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>بتاريخ *</span>
-              <input type="date" value={asOfDate} onChange={(e) => setAsOfDate(e.target.value)} required />
+              <DateInput value={asOfDate} onChange={setAsOfDate} required />
             </label>
             <label className="field">
               <span>النسبة % *</span>

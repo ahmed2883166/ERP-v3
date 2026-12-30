@@ -7,6 +7,7 @@ import { Card, ErrorBox, Loading, PageHeader,
 import { Button } from "../../components/Button";
 import { JournalEntryCard } from "../../components/JournalEntryCard";
 import { usePermissions } from "../../permissions";
+import { DateInput } from "../../components/DateInput";
 
 // مخصص الإجازات: الالتزام المتراكم على الشركة مقابل ما رُحّل فعليًا حتى تاريخ.
 // الشاشة تعرض الفرق لكل موظف قبل الترحيل (نفس أرقام مانع الإقفال)، وزر واحد
@@ -116,11 +117,11 @@ export function LeaveProvisionPage() {
       <Card title="حتى تاريخ">
         <div className="form-row">
           <label htmlFor="provision-as-of">التاريخ</label>
-          <input
+          <DateInput
             id="provision-as-of"
-            type="date"
             value={asOf}
-            onChange={(event) => setAsOf(event.target.value)}
+            onChange={setAsOf}
+            ariaLabel="التاريخ"
           />
           <Button type="button" onClick={() => void load()} disabled={loading}>
             تحديث

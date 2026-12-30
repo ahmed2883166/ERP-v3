@@ -852,10 +852,9 @@ export default function TreasuryPage() {
             </label>
             <label className="field">
               <span>تاريخ الرصيد الافتتاحي</span>
-              <input
-                type="date"
+              <DateInput
                 value={accOpeningDate}
-                onChange={(e) => setAccOpeningDate(e.target.value)}
+                onChange={setAccOpeningDate}
                 title="تاريخ قيد الرصيد الافتتاحي في الدفاتر. اتركه فارغًا ليُقيَّد على بداية أقدم سنة مالية للشركة."
               />
               <small className="muted">فارغ = بداية أقدم سنة مالية للشركة.</small>

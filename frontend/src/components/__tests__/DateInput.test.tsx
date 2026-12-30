@@ -90,4 +90,18 @@ describe("DateInput — خانة التاريخ الموحّدة dd/mm/yyyy", ()
     expect(field()).toHaveAttribute("dir", "ltr");
     expect(field()).toHaveAttribute("inputmode", "numeric");
   });
+
+  it("القيمة اللي بتتحفظ تفضل ISO زي ما جت — العرض يوم/شهر/سنة مش بيتحفظ", () => {
+    const onChange = vi.fn();
+    render(<DateInput value="2026-12-29" onChange={onChange} />);
+    const field = screen.getByRole("textbox") as HTMLInputElement;
+    // العرض مصري.
+    expect(field.value).toBe("29/12/2026");
+    // الخروج من الخانة من غير تعديل لا يغيّر القيمة ولا يبعت نص العرض.
+    fireEvent.blur(field);
+    expect(onChange).not.toHaveBeenCalled();
+    // الكتابة بالصيغة المصرية تُرجع ISO نفسه للـAPI.
+    fireEvent.change(field, { target: { value: "05/01/2027" } });
+    expect(onChange).toHaveBeenLastCalledWith("2027-01-05");
+  });
 });

@@ -211,10 +211,17 @@ class PurchasingFlowTests(TestCase):
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertEqual(self._stock(), Decimal("6"))
 
-    def test_supplier_payment_refused_on_insufficient_balance(self):
+    def test_supplier_payment_over_balance_hits_the_treasury_guard(self):
+        """دفعة ٦٠٠ على مستحق ٥٠٠: التجاوز سلفة لا رفض — الحارس الباقي هو الخزينة.
+
+        تغيير قاعدة (30/12/2026): كان الحارس يرفض الدفعة الأكبر من المستحق
+        (400)، وهو ما كان يرفض أيضًا دفعة صحيحة على مورّد عليه رصيد
+        افتتاحي + فاتورة. القاعدة الآن: التجاوز يُسجَّل سلفة عند المورّد،
+        والرفض الباقي هو رصيد الخزينة السالب (409 + كود التأكيد) لأن
+        الخزينة هنا رصيدها صفر. لم يُمسّ مسار التأكيد نفسه.
+        """
         invoice = self._create_invoice()
         self.client.post(f"/api/purchasing/invoices/{invoice['id']}/post/")
-        # الرصيد 10000 لكن المستحق 500 — دفعة 600 تتجاوز المستحق
         body = {
             "branch": self.branch.pk,
             "supplier": self.supplier.pk,
@@ -223,7 +230,9 @@ class PurchasingFlowTests(TestCase):
             "amount": "600",
         }
         resp = self.client.post("/api/purchasing/payments/", body, format="json")
-        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(resp.status_code, 409, resp.content)
+        self.assertEqual(resp.data["code"], "negative_treasury_confirmation_required")
+        self.assertEqual(SupplierPayment.objects.count(), 0)
 
     def test_supplier_payment_refused_on_insufficient_cash(self):
         self.cash.current_balance = Decimal("100")

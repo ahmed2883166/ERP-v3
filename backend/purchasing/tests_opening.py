@@ -86,18 +86,32 @@ class SupplierOpeningTests(TestCase):
         self.assertEqual(payment.amount, Decimal("2000"))
         self.assertEqual(supplier_outstanding(self.company, supplier), Decimal("3000"))
 
-    def test_payment_over_opening_balance_refused(self):
+    def test_payment_over_opening_balance_becomes_advance(self):
+        """دفعة أكبر من المستحق لم تُعد مرفوضة — الفائض سلفة عند المورّد.
+
+        تغيير قاعدة (30/12/2026): كان الحارس يرفض أي دفعة أكبر من المستحق
+        («المبلغ يتجاوز المستحق للمورّد»)، وكان ذلك يرفض دفعة صحيحة على
+        مورّد عليه رصيد افتتاحي + فاتورة. القاعدة الآن: التخصيص على
+        الفواتير والافتتاحي، والفائض يُسجَّل سلفة (مدين 1190 / دائن 2000)
+        بدل الرفض — رفضه كان يجبر المستخدم على مستند سلفة منفصل لأجل مبلغ
+        صغير. حارس رصيد الخزينة السالب باقٍ كما هو.
+        """
         supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=Decimal("5000"))
-        with self.assertRaises(ValueError):
-            create_supplier_payment(
-                company=self.company,
-                branch=self.branch,
-                supplier=supplier,
-                treasury_account=self.cash,
-                payment_date=datetime.date.today(),
-                amount=Decimal("5001"),
-                user=self.user,
-            )
+        payment = create_supplier_payment(
+            company=self.company,
+            branch=self.branch,
+            supplier=supplier,
+            treasury_account=self.cash,
+            payment_date=datetime.date.today(),
+            amount=Decimal("5001"),
+            user=self.user,
+        )
+        self.assertEqual(payment.status, "POSTED")
+        self.assertEqual(supplier_outstanding(self.company, supplier), Decimal("0"))
+        # دفعة بلا تخصيص فواتير تبقى «على حساب المورّد» كما كانت: الجنيه
+        # الزائد رصيد دائن للمورّد لا مستند سلفة. السلفة تُسجَّل حين تُخصَّص
+        # فواتير ويبقى فائض بعد الافتتاحي والتكاليف الإضافية.
+        self.assertIsNone(supplier.supplier_advances.first())
 
     def test_purchase_invoice_due_date_from_supplier_term(self):
         term = PaymentTerm.objects.create(company=self.company, name="آجل 60", days=60)

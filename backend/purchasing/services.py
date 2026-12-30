@@ -3008,6 +3008,43 @@ def _advance_consumption_as_of(consumption_qs, as_of_date):
     return out
 
 
+def _payment_pool_remainders(payment_ids):
+    """نقد كل دفعة متبقٍ لسداد ما لم يُخصَّص صراحةً: المبلغ − التخصيصات − السلفة.
+
+    الدفعة المخصَّصة جزئيًا كانت تُستبعد من تجمّع المدفوعات كليًا، فباقيها
+    غير المخصَّص (الرصيد الافتتاحي غالبًا) لا يُستهلك ويبقى في شريحة
+    الأعمار بينما 2000 في الدفتر مصفَّر. ويُستثنى ما سُجِّل سلفةً لأنه خرج
+    من الذمة إلى 1190 بقيده، وإلا استُهلك مرتين.
+    """
+    from django.db.models import Sum
+
+    ids = list(payment_ids)
+    if not ids:
+        return []
+    allocated = {
+        row["payment_id"]: row["total"] or Decimal("0")
+        for row in PaymentAllocation.objects.filter(payment_id__in=ids)
+        .values("payment_id")
+        .annotate(total=Sum("amount"))
+    }
+    advanced = {
+        row["source_payment_id"]: row["total"] or Decimal("0")
+        for row in SupplierAdvance.objects.filter(source_payment_id__in=ids)
+        .exclude(status=SupplierAdvance.Status.REVERSED)
+        .values("source_payment_id")
+        .annotate(total=Sum("amount"))
+    }
+    rows = []
+    for pay in SupplierPayment.objects.filter(pk__in=ids).values("pk", "supplier_id", "amount"):
+        remainder = (
+            (pay["amount"] or Decimal("0"))
+            - allocated.get(pay["pk"], Decimal("0"))
+            - advanced.get(pay["pk"], Decimal("0"))
+        )
+        rows.append((pay["pk"], pay["supplier_id"], remainder if remainder > 0 else Decimal("0")))
+    return rows
+
+
 def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None, opening_balance=None, prefetched=None):
     """المتبقي بالقيمة الدفترية لكل فاتورة شراء مرحّلة لمورّد.
 
@@ -3144,23 +3181,7 @@ def _invoice_carrying_remaining(company, supplier, as_of_date=None, branch=None,
     )
     for invoice_id, amount in _advance_consumption_as_of(consumption_qs, as_of_date).items():
         stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
-    allocated_qs = PaymentAllocation.objects.filter(
-        payment__company=company,
-        payment__supplier_id=supplier.pk,
-        **({"payment__branch": branch} if branch is not None else {}),
-    )
-    if as_of_date is not None:
-        allocated_qs = allocated_qs.filter(payment__payment_date__lte=as_of_date)
-    allocated_ids = set(allocated_qs.values_list("payment_id", flat=True))
-    pool_qs = (
-        SupplierPayment.objects.filter(company=company, supplier=supplier, pk__in=active_payment_ids)
-        .exclude(pk__in=allocated_ids)
-        .select_related("treasury_transaction__journal_entry")
-    )
-    pool = sum(
-        ((pay.settled_base if pay.settled_base is not None else pay.amount) for pay in pool_qs),
-        Decimal("0"),
-    )
+    pool = sum((row[2] for row in _payment_pool_remainders(active_payment_ids)), Decimal("0"))
     # PP-01: التكاليف الإضافية المرحّلة دائنة على 2000 لمستحقها
     # (قد يكون ناقلًا غير مورّد الفاتورة) فهي ذمة قائمة كالفاتورة:
     # تدخل المستحق والأعمار، ويستهلكها فائض تجمع الدفعات بعد
@@ -3299,20 +3320,9 @@ def _purchase_carrying_prefetch(company, as_of_date=None, branch=None):
     for invoice_id, amount in _advance_consumption_as_of(consumption_qs, as_of_date).items():
         stored[invoice_id] += amount
 
-    allocated_qs = PaymentAllocation.objects.filter(
-        payment__company=company, **({"payment__branch": branch} if branch is not None else {})
-    )
-    if as_of_date is not None:
-        allocated_qs = allocated_qs.filter(payment__payment_date__lte=as_of_date)
-    allocated_ids = set(allocated_qs.values_list("payment_id", flat=True))
     pool = defaultdict(Decimal)
-    pool_qs = (
-        SupplierPayment.objects.filter(company=company, pk__in=active_payment_ids)
-        .exclude(pk__in=allocated_ids)
-        .select_related("treasury_transaction__journal_entry")
-    )
-    for pay in pool_qs:
-        pool[pay.supplier_id] += pay.settled_base if pay.settled_base is not None else pay.amount
+    for _payment_id, supplier_id, remainder in _payment_pool_remainders(active_payment_ids):
+        pool[supplier_id] += remainder
 
     landed = defaultdict(list)
     for doc in landed_docs_as_of(company, branch=branch, as_of_date=as_of_date):
@@ -4065,9 +4075,10 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
     from currency.services import settled_invoice_fx
 
     allocations = list(allocations or [])
+    skipped = Decimal("0")
     if not allocations and manual:
         # توزيع يدوي بلا فواتير: الدفعة كلها على حساب المورّد.
-        return []
+        return [], skipped
     if not allocations:
         # تخصيص تلقائي FIFO: سند الدفعة بلا تخصيص صريح كان يُرحَّل بلا ربط
         # بأي فاتورة، فيظهر عمود «الفواتير المسددة» «—» وتبقى الفاتورة
@@ -4093,6 +4104,15 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
         ):
             if left <= 0:
                 break
+            # الفاتورة الأجنبية لا تدخل التوزيع التلقائي: تسويتها تحتاج
+            # سعر الصرف وفرق العملة المحقق، ومسارها المعتمد التخصيص
+            # الصريح. تركها على تجمّع المدفوعات كما كان قبل التعديل.
+            if invoice.currency_id and invoice.currency_id != company.currency_id:
+                try:
+                    skipped += max(purchase_invoice_remaining_for_allocation(company, invoice), Decimal("0"))
+                except ValueError:
+                    pass
+                continue
             try:
                 remaining = purchase_invoice_remaining_for_allocation(company, invoice)
             except ValueError:
@@ -4102,11 +4122,12 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
             take = min(remaining, left)
             auto.append({"invoice": invoice.pk, "amount": take})
             left -= take
-        # لا نُخصّص جزئيًا: دفعة أكبر من المستحق تبقى غير مخصَّصة (سلفة)
-        # كما كانت، ودفعة تساوي فاتورة أو فواتير بعينها تُخصَّص بالكامل.
-        allocations = auto if auto and left == 0 else []
+        # التوزيع يستهلك الافتتاحي أولًا ثم الفواتير، وما يبقى بعدها سلفة؛
+        # فلا تُسقط التخصيصات الجزئية: دفعة ٨٠٠ على مستحق ٧٠٠ تُخصَّص
+        # ٧٠٠ (افتتاحي ٥٠٠ + فاتورة ٢٠٠) و١٠٠ سلفة.
+        allocations = auto
         if not allocations:
-            return []
+            return [], skipped
     total = Decimal("0")
     seen = set()
     checked = []
@@ -4142,13 +4163,13 @@ def _validate_payment_allocations(company, branch, supplier, allocations, amount
             raise ValueError(f"تخصيص {alloc_amount} على الفاتورة {invoice.number} يتجاوز متبقيها ({remaining}).")
         total += alloc_amount
         checked.append((invoice, alloc_amount, fx))
-    if manual:
-        if total > Decimal(str(amount)):
-            raise ValueError(f"مجموع التخصيصات ({total}) أكبر من مبلغ الدفعة ({amount}).")
-        return checked
-    if total != Decimal(str(amount)):
-        raise ValueError(f"مجموع التخصيصات ({total}) يجب أن يساوي مبلغ الدفعة ({amount}).")
-    return checked
+    # قاعدة واحدة للمسار اليدوي والتلقائي: مجموع التخصيصات لا يتجاوز مبلغ
+    # الدفعة، والباقي يستهلك الرصيد الافتتاحي ثم يصير سلفة. المساواة
+    # التامة كانت ترفض دفعة سليمة على مورّد عليه افتتاحي + فاتورة، لأن
+    # الافتتاحي لا يُخزَّن تخصيصًا على فاتورة (مجموع التخصيصات ٢٠٠ ≠ ٧٠٠).
+    if total > Decimal(str(amount)):
+        raise ValueError(f"مجموع التخصيصات ({total}) أكبر من مبلغ الدفعة ({amount}).")
+    return checked, skipped
 
 
 def _validate_supplier_payment(
@@ -4171,21 +4192,48 @@ def _validate_supplier_payment(
     supplier = _Supplier.objects.select_for_update().get(pk=supplier.pk)
     if supplier.company_id != company.pk:
         raise ValueError("المورّد لا يتبع هذه الشركة — لا يمكن تسجيل دفعة له عليها.")
-    checked_allocations = _validate_payment_allocations(
+    checked_allocations, skipped_foreign = _validate_payment_allocations(
         company, branch, supplier, allocations, amount, payment_date=payment_date, manual=manual_allocations
     )
     settled_total = sum(
         (fx["settled_original_base"] if fx else alloc for _inv, alloc, fx in checked_allocations),
         Decimal("0"),
     )
-    outstanding = supplier_outstanding(company, supplier)
-    # نظير حارس العميل: مع توزيع يدوي (أو مورّد لا مستحق عليه) تمرّ الدفعة
-    # والباقي يبقى رصيدًا دائنًا/سلفة تُستهلك في أول فاتورة.
-    if not manual_allocations and outstanding > 0:
-        guard_amount = settled_total if checked_allocations else amount
-        if guard_amount > outstanding:
-            raise ValueError(f"المبلغ ({amount}) يتجاوز المستحق للمورّد ({outstanding}).")
-    return supplier, checked_allocations, settled_total
+    # لا حارس على مبلغ الدفعة مقابل المستحق: التجاوز يتحول سلفة عند
+    # المورّد (1190) لا يُرفض — الدفعة الزيادة رصيد له عندنا، ورفضها
+    # يجبر المستخدم على مستند سلفة منفصل لأجل مبلغ صغير. حارس رصيد
+    # الخزينة السالب باقٍ في treasury (409 negative_treasury_confirmation_required)
+    # فلا دفع أكبر من الكاش المتاح بلا تأكيد صريح.
+    #
+    # المبلغ غير المخصَّص على فواتير يوزَّع بالترتيب: الرصيد الافتتاحي
+    # (دين قديم) ثم التكاليف الإضافية المرحّلة (ذمة بلا فاتورة) — وكلاهما
+    # ليس سلفة — وما يبقى بعدها سلفة.
+    allocated_total = sum((alloc for _inv, alloc, _fx in checked_allocations), Decimal("0"))
+    left = max(amount - allocated_total, Decimal("0"))
+    opening_left = _supplier_opening_left(company, supplier, payment_date)
+    opening_take = min(opening_left, left)
+    left -= opening_take
+    landed_take = min(_supplier_landed_left(company, supplier, branch, payment_date), left)
+    left -= landed_take
+    # فاتورة أجنبية استُبعدت من التوزيع التلقائي (تسويتها بتخصيص صريح):
+    # ما يغطيه تجمّع المدفوعات منها ليس سلفة.
+    left = max(left - skipped_foreign, Decimal("0"))
+    # دفعة بلا أي تخصيص وليست يدوية تبقى «على حساب المورّد» كما كانت:
+    # التجمّع يوزّعها على الفواتير والافتتاحي والتكاليف الإضافية.
+    if not checked_allocations and not manual_allocations:
+        left = Decimal("0")
+    return supplier, checked_allocations, settled_total, opening_take, landed_take, left
+
+
+def _supplier_landed_left(company, supplier, branch, as_of_date):
+    """متبقي التكاليف الإضافية المرحّلة (PP-01) على المورّد حتى تاريخ الدفع.
+
+    ذمة بلا فاتورة: تدخل المستحق والأعمار، فيجب أن يغطيها فائض الدفعة
+    قبل أن يصير سلفة — وإلا صار المتبقي سلفة وبقيت التكلفة في المستحق.
+    """
+    carrying = _invoice_carrying_remaining(company, supplier, as_of_date=as_of_date, branch=branch)
+    landed = carrying.get("_landed_remaining", [])
+    return sum((row["remaining"] for row in landed), Decimal("0"))
 
 
 def record_supplier_advance_from_payment(payment, amount, *, user=None):
@@ -4356,7 +4404,7 @@ def create_supplier_payment(
     عملة محقق (خسارة مدين 5710 / ربح دائن 4710) في القيد نفسه.
     """
     amount = Decimal(str(amount))
-    supplier, checked_allocations, settled_total = _validate_supplier_payment(
+    supplier, checked_allocations, settled_total, _opening_take, _landed_take, _advance = _validate_supplier_payment(
         company,
         branch,
         supplier,
@@ -4453,15 +4501,17 @@ def post_supplier_payment(
     # مسودة وُزِّعت توزيعًا يدويًا جزئيًا: الباقي يبقى على حساب المورّد عند
     # الترحيل أيضًا، فلا تُرفض مسودة سليمة لأن مجموعها أقل من المبلغ.
     manual_allocations = payment.manual_allocations
-    supplier, checked_allocations, settled_total = _validate_supplier_payment(
-        payment.company,
-        payment.branch,
-        payment.supplier,
-        payment.treasury_account,
-        payment.payment_date,
-        payment.amount,
-        stored_allocations or None,
-        manual_allocations=manual_allocations,
+    supplier, checked_allocations, settled_total, opening_take, landed_take, advance_amount = (
+        _validate_supplier_payment(
+            payment.company,
+            payment.branch,
+            payment.supplier,
+            payment.treasury_account,
+            payment.payment_date,
+            payment.amount,
+            stored_allocations or None,
+            manual_allocations=manual_allocations,
+        )
     )
     counterpart_lines = None
     settled_carrying = None
@@ -4538,10 +4588,13 @@ def post_supplier_payment(
     payment.save(update_fields=["number", "treasury_transaction", "settled_base", "settled_carrying", "status"])
     # الجزء غير الموزَّع (توزيع يدوي) يصير سلفة مستندية تُستهلك في فاتورة
     # قادمة — لا رصيد دائن قاعد بلا مستند.
-    allocated_total = sum((alloc for _inv, alloc, _fx in checked_allocations), Decimal("0"))
-    unallocated = Decimal(str(payment.amount)) - allocated_total
-    if payment.manual_allocations and unallocated > 0:
-        record_supplier_advance_from_payment(payment, unallocated, user=user)
+    # السلفة = مبلغ الدفعة − ما خُصِّص على فواتير − ما استهلك الرصيد
+    # الافتتاحي − ما غطّى تكاليف إضافية − ما يغطيه تجمّع المدفوعات من
+    # فاتورة أجنبية. كانت تُسجَّل في التوزيع اليدوي وحده، فتخرج دفعة آلية
+    # فيها فائض بلا سلفة (رصيد دائن بلا مستند)؛ والافتتاحي والتكاليف
+    # الإضافية ليستا سلفة.
+    if advance_amount > 0:
+        record_supplier_advance_from_payment(payment, advance_amount, user=user)
     log_action(
         user=user,
         company=payment.company,

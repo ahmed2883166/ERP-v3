@@ -5,12 +5,19 @@ from decimal import Decimal
 
 from django.test import TransactionTestCase
 
+from accounting.models import JournalEntry
 from accounting.services import get_account
 from contracting.tests_concurrency import run_concurrent
 from partners.models import Customer, Supplier
 from partners.services import create_customer_with_opening, create_supplier_with_opening
-from purchasing.models import PurchaseInvoice, PurchaseInvoiceLine, SupplierPayment
-from purchasing.services import create_supplier_payment, post_purchase_invoice
+from purchasing.models import (
+    PaymentAllocation,
+    PurchaseInvoice,
+    PurchaseInvoiceLine,
+    SupplierAdvance,
+    SupplierPayment,
+)
+from purchasing.services import create_supplier_payment, post_purchase_invoice, supplier_outstanding
 from purchasing.tests import make_company
 from retail.models import CustomerAdvance, CustomerReceipt, Product, SalesInvoice, SalesInvoiceLine
 from retail.services import create_customer_receipt, customer_outstanding, post_sales_invoice
@@ -101,7 +108,20 @@ class PartnerConcurrencyTests(TransactionTestCase):
         self.cash.refresh_from_db()
         self.assertEqual(self.cash.current_balance - before, Decimal("16000.00"))
 
-    def test_concurrent_supplier_payments_reject_excess(self):
+    def test_concurrent_supplier_payments_record_the_excess_as_advance(self):
+        """دفعتان متزامنتان ٨٠٠٠ على مستحق ١٠٠٠٠: تمرّان، والزائد سلفة.
+
+        تغيير قاعدة (30/12/2026): كان حارس «المبلغ يتجاوز المستحق» يرفض
+        الدفعة الأكبر من المستحق، فكان التزامن يُنتج ["err", "ok"]. القاعدة
+        الآن: التخصيص على الفواتير والرصيد الافتتاحي، والفائض يُسجَّل سلفة
+        عند المورّد (مدين 1190 / دائن 2000) بدل الرفض — لأن رفض الزيادة كان
+        يرفض أيضًا دفعة صحيحة على مورّد عليه افتتاحي + فاتورة، ويجبر على
+        مستند سلفة منفصل لأجل مبلغ صغير.
+        الحماية الحقيقية التي كان الرفض يضمنها، بشكلها الجديد:
+        ١) مفيش تخصيص مزدوج: مجموع التخصيصات على الفاتورة = مستحقها بالظبط.
+        ٢) مفيش فلوس بتضيع: الزائد ٦٠٠٠ سلفة مستندية على 1190.
+        ٣) مفيش رصيد سالب في الخزينة (اختبار الحارس تحت).
+        """
         supplier = create_supplier_with_opening(company=self.company, name="مورّد", opening_balance=0)
         product = Product.objects.create(
             company=self.company,
@@ -134,9 +154,79 @@ class PartnerConcurrencyTests(TransactionTestCase):
                 user=self.user,
             ).pk
 
+        before = TreasuryAccount.objects.get(pk=self.cash.pk).current_balance
         results = run_concurrent(pay)
-        self.assertEqual(sorted(kind for kind, _ in results), ["err", "ok"], results)
+        self.assertEqual(sorted(kind for kind, _ in results), ["ok", "ok"], results)
+        payments = SupplierPayment.objects.filter(supplier=supplier)
+        self.assertEqual(payments.count(), 2)
+        # ١) مفيش تخصيص مزدوج: الفاتورة ١٠٠٠٠ اتخصّصت مرة واحدة بالظبط.
+        allocated = sum((row.amount for row in PaymentAllocation.objects.filter(invoice=invoice)), Decimal("0"))
+        self.assertEqual(allocated, Decimal("10000.00"))
+        # ٢) الزائد ٦٠٠٠ سلفة مستندية (1190) لا رصيد دائن بلا مستند.
+        self.assertEqual(supplier_outstanding(self.company, supplier), Decimal("0.00"))
+        advances = SupplierAdvance.objects.filter(company=self.company, supplier=supplier)
+        self.assertEqual(sum((row.amount for row in advances), Decimal("0")), Decimal("6000.00"))
+        # ٣) القيدان متوازنان، والخزينة نزلت بقدر المدفوع فعلًا (١٦٠٠٠).
+        for entry in JournalEntry.objects.filter(company=self.company).prefetch_related("lines"):
+            debit = sum((line.debit for line in entry.lines.all()), Decimal("0"))
+            credit = sum((line.credit for line in entry.lines.all()), Decimal("0"))
+            self.assertEqual(debit, credit, f"قيد غير متوازن {entry.number}: {debit} != {credit}")
+        self.cash.refresh_from_db()
+        self.assertEqual(before - self.cash.current_balance, Decimal("16000.00"))
+
+    def test_concurrent_supplier_payments_never_overdraw_the_treasury(self):
+        """تزامن لا يعمل رصيد خزينة سالبًا: كاش ٦٠٠ ودفعتان ٤٠٠ → واحدة ترفض.
+
+        الحارس الباقي بعد تغيير قاعدة التجاوز (30/12/2026) هو رصيد الخزينة:
+        الدفعة التي تُخرج الرصيد سالبًا بلا تأكيد صريح تُرفض بكود
+        negative_treasury_confirmation_required. الدفعتان هنا ٤٠٠ لا ٧٠٠
+        لأن ٧٠٠ وحدها أكبر من الكاش ٦٠٠، فكانت الرفض هيكون بسبب المبلغ لا
+        بسبب التزامن — والتست مش هيثبت حاجة عن الترتيب.
+        """
+        supplier = create_supplier_with_opening(company=self.company, name="مورّد كاش", opening_balance=0)
+        product = Product.objects.create(
+            company=self.company,
+            name="صنف كاش",
+            sku="C-2",
+            purchase_price=Decimal("10000"),
+            sale_price=Decimal("12000"),
+            cost_method="FIFO",
+        )
+        invoice = PurchaseInvoice.objects.create(
+            company=self.company,
+            branch=self.branch,
+            supplier=supplier,
+            number="P-C-2",
+            invoice_date=self.today,
+        )
+        PurchaseInvoiceLine.objects.create(
+            invoice=invoice, product=product, quantity=Decimal("1"), unit_cost=Decimal("10000"), tax_rate=Decimal("0")
+        )
+        post_purchase_invoice(invoice, user=self.user)
+        self.cash.current_balance = Decimal("600")
+        self.cash.save(update_fields=["current_balance"])
+
+        def pay():
+            return create_supplier_payment(
+                company=self.company,
+                branch=self.branch,
+                supplier=Supplier.objects.get(pk=supplier.pk),
+                treasury_account=self.cash,
+                payment_date=self.today,
+                amount=Decimal("400"),
+                user=self.user,
+            ).pk
+
+        results = run_concurrent(pay)
+        kinds = sorted(kind for kind, _ in results)
+        self.assertEqual(kinds, ["err", "ok"], results)
+        message = next(value for kind, value in results if kind == "err")
+        # رسالة الحارس نفسه (الرد 409 في الـAPI يحمل الكود
+        # negative_treasury_confirmation_required لنفس الاستثناء).
+        self.assertIn("رصيد الخزينة تحت الصفر", str(message))
         self.assertEqual(SupplierPayment.objects.filter(supplier=supplier).count(), 1)
+        self.cash.refresh_from_db()
+        self.assertGreaterEqual(self.cash.current_balance, Decimal("0"), "الخزينة لم تصبح سالبة")
 
 
 class SalesReturnConcurrencyTests(TransactionTestCase):

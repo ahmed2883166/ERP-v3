@@ -101,13 +101,24 @@ class AllocationBase(TestCase):
 
 
 class SupplierPaymentAllocationTests(AllocationBase):
-    @unittest.expectedFailure
-    def test_01_opening_balance_then_invoice_clears_supplier(self):
-        """افتتاحي ٥٠٠ + فاتورة ٢٠٠، دفع ٧٠٠ → التخصيص ٥٠٠ افتتاحي + ٢٠٠ فاتورة، الرصيد صفر.
+    def assert_entries_balanced(self):
+        """كل قيد في الشركة مدينه = دائنه — لا قيد ناقص في أي مسار."""
+        from accounting.models import JournalEntry
 
-        عيب مؤكد: التخصيص التلقائي يستهلك الافتتاحي (٥٠٠) ويخصّص ٢٠٠ على
-        الفاتورة، لكن الافتتاحي لا يُخزَّن كتخصيص، فبوابة الترحيل تجد
-        مجموع التخصيصات ٢٠٠ ≠ مبلغ الدفعة ٧٠٠ وترفض الدفعة بالكامل.
+        entries = JournalEntry.objects.filter(company=self.company).prefetch_related("lines")
+        self.assertTrue(entries.exists(), "لا قيود لفحصها")
+        for entry in entries:
+            debit = sum((line.debit for line in entry.lines.all()), Decimal("0"))
+            credit = sum((line.credit for line in entry.lines.all()), Decimal("0"))
+            self.assertEqual(debit, credit, f"قيد غير متوازن {entry.number}: {debit} != {credit}")
+
+    def test_01_opening_balance_then_invoice_clears_supplier(self):
+        """افتتاحي ٥٠٠ + فاتورة ٢٠٠، دفع ٧٠٠ → التخصيص ٢٠٠ فاتورة، الرصيد صفر، بلا سلفة.
+
+        الافتتاحي لا يُخزَّن تخصيصًا على فاتورة، فبوابة الترحيل كانت تجد
+        مجموع التخصيصات ٢٠٠ ≠ مبلغ الدفعة ٧٠٠ وترفض الدفعة بالكامل. الآن
+        مجموع التخصيصات ≤ مبلغ الدفعة، والباقي (٥٠٠) يستهلك الرصيد
+        الافتتاحي — سداد دين قديم لا سلفة.
         """
         supplier = create_supplier_with_opening(company=self.company, name="مورد افتتاحي", opening_balance=500)
         invoice = self.purchase_invoice(supplier, 200, number="PI-A1")
@@ -125,16 +136,17 @@ class SupplierPaymentAllocationTests(AllocationBase):
         self.assert_money(supplier_outstanding(self.company, supplier), "0", "المستحق بعد الدفع")
         self.assertEqual(self.allocations_of(payment), {"PI-A1": Decimal("200.00")}, "التخصيص المخزَّن")
         self.assert_money(self.gl("2000"), "0", "حساب الموردين في الأستاذ")
+        self.assertEqual(SupplierAdvance.objects.filter(company=self.company, supplier=supplier).count(), 0, "لا سلفة")
         invoice.refresh_from_db()
         self.assertEqual(invoice.status, PurchaseInvoice.Status.POSTED)
+        self.assert_entries_balanced()
 
-    @unittest.expectedFailure
     def test_02_overpayment_keeps_the_rest_as_advance(self):
-        """دفع ٨٠٠ على مستحق ٧٠٠ → ٧٠٠ تخصيص و١٠٠ دفعة مقدمة، لا رفض.
+        """دفع ٨٠٠ على مستحق ٧٠٠ → ٧٠٠ تخصيص (٢٠٠ فاتورة + ٥٠٠ افتتاحي) و١٠٠ سلفة، لا رفض.
 
-        السلوك الحالي: رفض صريح «المبلغ (800) يتجاوز المستحق للمورّد
-        (700.00)». الزيادة تُقبل فقط بتخصيص يدوي كامل (`manual_allocations`
-        مع قائمة تخصيصات)، وهذا ما يفعله مستند الدفعة المقدمة لا الدفعة.
+        الزيادة فوق المتاح لا تُقبل، أما ما دون المتاح فيُخصَّص، والفائض عن
+        المتاح بعد استهلاك الافتتاحي والفواتير يُسجَّل سلفة (مدين 1190 /
+        دائن 2000) لا رصيدًا دائنًا بلا مستند.
         """
         supplier = create_supplier_with_opening(company=self.company, name="مورد زيادة", opening_balance=500)
         self.purchase_invoice(supplier, 200, number="PI-A2")
@@ -149,10 +161,90 @@ class SupplierPaymentAllocationTests(AllocationBase):
             user=self.user,
         )
         self.assertEqual(payment.status, SupplierPayment.Status.POSTED)
+        self.assertEqual(self.allocations_of(payment), {"PI-A2": Decimal("200.00")}, "التخصيص المخزَّن")
         self.assert_money(supplier_outstanding(self.company, supplier), "0", "المستحق")
         advance = SupplierAdvance.objects.filter(company=self.company, supplier=supplier).first()
         self.assertIsNotNone(advance, "الزيادة لم تُسجَّل دفعة مقدمة")
         self.assert_money(advance.amount, "100", "مبلغ الدفعة المقدمة")
+        self.assert_money(self.gl("1190"), "100", "دفعات مقدمة للموردين في الأستاذ")
+        self.assert_money(self.gl("2000"), "0", "حساب الموردين في الأستاذ")
+        self.assert_entries_balanced()
+
+    def test_02c_manual_allocation_uses_the_same_rule(self):
+        """المسار اليدوي: ٧٠٠ على (افتتاحي ٥٠٠ + فاتورة ٢٠٠) → تخصيص ٢٠٠، بلا سلفة."""
+        supplier = create_supplier_with_opening(company=self.company, name="مورد يدوي", opening_balance=500)
+        invoice = self.purchase_invoice(supplier, 200, number="PI-A4")
+
+        payment = create_supplier_payment(
+            company=self.company,
+            branch=self.branch,
+            supplier=supplier,
+            treasury_account=self.cash,
+            payment_date=TODAY,
+            amount=Decimal("700"),
+            user=self.user,
+            manual_allocations=True,
+            allocations=[{"invoice": invoice.pk, "amount": Decimal("200")}],
+        )
+        self.assertEqual(payment.status, SupplierPayment.Status.POSTED)
+        self.assertEqual(self.allocations_of(payment), {"PI-A4": Decimal("200.00")}, "التخصيص المخزَّن")
+        self.assert_money(supplier_outstanding(self.company, supplier), "0", "المستحق")
+        self.assertEqual(SupplierAdvance.objects.filter(company=self.company, supplier=supplier).count(), 0, "لا سلفة")
+        self.assert_money(self.gl("2000"), "0", "حساب الموردين في الأستاذ")
+        self.assert_entries_balanced()
+
+    def test_02d_manual_allocation_overpayment_records_the_excess_as_advance(self):
+        """المسار اليدوي: ٨٠٠ على نفس الحالة → ١٠٠ سلفة، و٥٠٠ على الافتتاحي."""
+        supplier = create_supplier_with_opening(company=self.company, name="مورد يدوي زيادة", opening_balance=500)
+        invoice = self.purchase_invoice(supplier, 200, number="PI-A5")
+
+        create_supplier_payment(
+            company=self.company,
+            branch=self.branch,
+            supplier=supplier,
+            treasury_account=self.cash,
+            payment_date=TODAY,
+            amount=Decimal("800"),
+            user=self.user,
+            manual_allocations=True,
+            allocations=[{"invoice": invoice.pk, "amount": Decimal("200")}],
+        )
+        self.assert_money(supplier_outstanding(self.company, supplier), "0", "المستحق")
+        advance = SupplierAdvance.objects.filter(company=self.company, supplier=supplier).first()
+        self.assertIsNotNone(advance, "الزيادة لم تُسجَّل دفعة مقدمة")
+        self.assert_money(advance.amount, "100", "مبلغ الدفعة المقدمة")
+        self.assert_money(self.gl("1190"), "100", "دفعات مقدمة للموردين")
+        self.assert_money(self.gl("2000"), "0", "حساب الموردين")
+        self.assert_entries_balanced()
+
+    def test_02f_treasury_balance_guard_still_applies(self):
+        """التجاوز على المستحق مسموح (يتحول سلفة)، أما دفع أكبر من كاش الخزينة فمرفوض.
+
+        قاعدة التجاوز اتغيّرت في 30/12/2026: كانت الدفعة الأكبر من المستحق
+        تُرفض بحارس «المبلغ يتجاوز المستحق»، فكانت ٧٠٠ على (افتتاحي ٥٠٠ +
+        فاتورة ٢٠٠) تُرفض وهي صحيحة، وكان المورد الزيادة يتطلب مستند سلفة
+        منفصلًا لأجل ١٠٠ جنيه. القاعدة الآن: التجاوز سلفة، ورفضه ليس
+        حماية. حارس رصيد الخزينة السالب لم يُمسّ.
+        """
+        supplier = create_supplier_with_opening(company=self.company, name="مورد خزينة", opening_balance=500)
+        self.purchase_invoice(supplier, 200, number="PI-A7")
+        self.cash.current_balance = Decimal("100")
+        self.cash.save(update_fields=["current_balance"])
+
+        with self.assertRaises(Exception) as ctx:
+            create_supplier_payment(
+                company=self.company,
+                branch=self.branch,
+                supplier=supplier,
+                treasury_account=self.cash,
+                payment_date=TODAY,
+                amount=Decimal("700"),
+                user=self.user,
+            )
+        self.assertEqual(getattr(ctx.exception, "code", None), "negative_treasury_confirmation_required")
+        self.assertEqual(SupplierPayment.objects.filter(supplier=supplier).count(), 0, "لم تُنشأ دفعة")
+        self.cash.refresh_from_db()
+        self.assert_money(self.cash.current_balance, "100", "الخزينة لم تتحرك")
 
     def test_03_two_invoices_paid_oldest_first(self):
         """فاتورتان ٣٠٠ + ٤٠٠، دفع ٥٠٠ → ٣٠٠ على الأقدم و٢٠٠ على التالية، والباقي ٢٠٠."""

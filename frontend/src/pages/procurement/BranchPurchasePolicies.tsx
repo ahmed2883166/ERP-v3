@@ -8,6 +8,7 @@ import { DataTable, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, C
 import { useLookups } from "../commercial";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { MultiSearchSelect } from "../../components/MultiSearchSelect";
 
 // سياسة شراء لكل فرع: تعطيل الشراء في الفرع أو حصر مورديه المسموحين.
 // فرع بلا سياسة = شراء غير مقيد. تُفرض السياسة عند إنشاء أمر الشراء
@@ -142,20 +143,18 @@ export default function BranchPurchasePoliciesPage() {
                   onChange={(e) => setEnabled(e.target.checked)}
                 />
               </label>
-              <label className="field">
-                <span>الموردون المسموحون (فارغ = الكل)</span>
-                <select
-                  multiple
-                  value={allowed}
-                  onChange={(e) =>
-                    setAllowed(Array.from(e.target.selectedOptions, (o) => o.value))
-                  }
-                >
-                  {(lookups.suppliers.data ?? []).map((s) => (
-                    <option key={s.id} value={String(s.id)}>{s.name}</option>
-                  ))}
-                </select>
-              </label>
+              <MultiSearchSelect
+                label="الموردون المسموحون (فارغ = الكل)"
+                values={allowed}
+                onChange={setAllowed}
+                placeholder="اكتب اسم المورّد أو الموبايل لإضافته"
+                note="المختارون يظهرون كشرائح فوق الخانة — × يشيل المورّد."
+                options={(lookups.suppliers.data ?? []).map((s) => ({
+                  value: String(s.id),
+                  label: s.name,
+                  extra: [s.phone, s.tax_number].filter(Boolean).join(" "),
+                }))}
+              />
             </div>
             <p className="muted small">
               فرع بلا سياسة شراؤه غير مقيد. سياسة معطّلة ترفض إنشاء أوامر

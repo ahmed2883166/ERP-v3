@@ -24,6 +24,14 @@ from retail.models import Product
 from tax.services import seed_tax_codes
 
 
+def _free_code(company, start):
+    """أول كود غير مستخدم في دليل الشركة بدءًا من `start`."""
+    code = int(start)
+    while ChartOfAccount.objects.filter(company=company, code=str(code)).exists():
+        code += 1
+    return str(code)
+
+
 class LinkedVatAndWithholdingAccountsTests(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -40,15 +48,17 @@ class LinkedVatAndWithholdingAccountsTests(TestCase):
             sale_price=Decimal("200"),
             cost_method="AVG",
         )
+        # كود حر: 2105 موجود في دليل الحسابات المبذور، والتست يحتاج حسابًا
+        # مخصصًا مربوطًا لا نسخة من الحساب القياسي.
         cls.custom_vat = ChartOfAccount.objects.create(
             company=cls.company,
-            code="2105",
+            code=_free_code(cls.company, "2105"),
             name_ar="ضريبة مدخلات مخصصة",
             kind=ChartOfAccount.Kind.LIABILITY,
         )
         cls.custom_wht = ChartOfAccount.objects.create(
             company=cls.company,
-            code="2135",
+            code=_free_code(cls.company, "2135"),
             name_ar="خصم منبع مخصص",
             kind=ChartOfAccount.Kind.LIABILITY,
         )

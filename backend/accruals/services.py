@@ -27,6 +27,7 @@ from accounting.services import (
     post_journal,
     resolve_tree_account,
     reverse_journal,
+    vat_account,
 )
 from audit.services import log_action
 from core.clock import today as clock_today
@@ -641,7 +642,9 @@ def record_prepayment(
         raise ValidationError("ضريبة المصروف المقدم لا يمكن أن تكون سالبة.")
     if tax > 0:
         if tax_account is None:
-            tax_account = resolve_tree_account(company, "2100", None, label="المقدم (ضريبة): ")
+            # الربط أولًا: شركة ربطت ضريبتها على حساب آخر لا تُقيَّد
+            # ضريبة مقدمها على ٢١٠٠ فتضيع من إقرارها.
+            tax_account = vat_account(company)
         elif tax_account.company_id != company.pk:
             raise ValidationError("حساب الضريبة لا يتبع الشركة.")
     paid_total = total + tax

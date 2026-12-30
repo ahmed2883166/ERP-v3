@@ -867,13 +867,21 @@ def migrate_install_keys_dir(*, base=None, target=None, env_path=None) -> dict:
         same = False
     if same or not source.is_dir():
         return report
-    try:
-        destination.mkdir(parents=True, exist_ok=True)
-        os.chmod(destination, 0o700)
-    except OSError as exc:
-        logger.warning("تعذّر إنشاء مجلد المفاتيح %s: %s — المفاتيح تبقى في مكانها القديم.", destination, exc)
-        report["skipped"].append(str(source))
-        return report
+    ready = []
+
+    def _destination_ready() -> bool:
+        """مجلد الوجهة يُنشأ عند أول قطعة تُنقل فعلًا — لا لمجرد الفحص."""
+        if ready:
+            return ready[0]
+        try:
+            destination.mkdir(parents=True, exist_ok=True)
+            os.chmod(destination, 0o700)
+            ready.append(True)
+        except OSError as exc:
+            logger.warning("تعذّر إنشاء مجلد المفاتيح %s: %s — المفاتيح تبقى في مكانها القديم.", destination, exc)
+            ready.append(False)
+        return ready[0]
+
     for child in sorted(source.iterdir()):
         name = child.name
         if child.is_dir():
@@ -884,6 +892,9 @@ def migrate_install_keys_dir(*, base=None, target=None, env_path=None) -> dict:
             if target_dir.exists():
                 report["conflicts"].append(name)
                 logger.warning("مجلد %s موجود في المكانين — القديم لم يُمسّ (%s).", name, child)
+                continue
+            if not _destination_ready():
+                report["skipped"].append(name)
                 continue
             try:
                 os.replace(child, target_dir)
@@ -920,6 +931,9 @@ def migrate_install_keys_dir(*, base=None, target=None, env_path=None) -> dict:
                     name,
                     child,
                 )
+            continue
+        if not _destination_ready():
+            report["skipped"].append(name)
             continue
         try:
             _move_key_file(child, target_file)

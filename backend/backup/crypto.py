@@ -210,6 +210,8 @@ def load_keys():
 # ومفتاحها مع بعض، فيسقط التشفير كله بلا أي خطأ ظاهر.
 KEY_DIR_NAME = "keys"
 KEY_FILE_NAME = "backup_encryption.key"
+# متغير البيئة الذي ينقل مجلد المفاتيح كله (Docker/سيرفر بمجلد بيانات خاص).
+KEYS_DIR_ENV = "ERP_KEYS_DIR"
 # المسار القديم (داخل مجلد النسخ) — يُنقل تلقائيًا مرة واحدة عند أول استخدام.
 LEGACY_KEY_RELATIVE = ("backups", "backup_encryption.key")
 
@@ -263,13 +265,67 @@ def assert_key_outside_backups(path):
     return target
 
 
+def _setting(name, default=""):
+    """قيمة إعداد بأمان حتى لو نُودِيت أثناء تحميل settings نفسها.
+
+    نقل مجلد المفاتيح يحدث في أول تحميل للإعدادات (قبل أن تصير settings
+    مهيأة)، وgetattr على LazySettings وقتها يرفع ImproperlyConfigured لا
+    AttributeError — فالقراءة هنا محمية صراحةً.
+    """
+    try:
+        if not settings.configured:
+            return default
+        return getattr(settings, name, default)
+    except Exception:  # noqa: BLE001 — إعدادات لم تكتمل بعد
+        return default
+
+
+def keys_dir():
+    """مجلد المفاتيح — **خارج مجلد البرنامج**، مرة واحدة لكل تنصيب.
+
+    المفاتيح كانت في BASE_DIR/keys (داخل مجلد البرنامج)، ومجلد البرنامج
+    يُستبدل في كل تحديث/إعادة تثبيت. حذفه يعني مفتاح نسخ ضائع (كل النسخ
+    القديمة لا تُستعاد) ومفتاح حقول يُولَّد جديدًا صامتًا (أرقام الموظفين
+    القومية لا تُفك). هنا يُحفظ في مجلد بيانات ثابت، بنفس منطق BACKUP_DIR
+    وMEDIA_ROOT:
+
+      * ERP_KEYS_DIR إن كان مضبوطًا (Docker، أو مجلد على قرص آخر).
+      * ويندوز: %ProgramData%\Admrail\keys (ACL النظام، لا يُمسّ بالتحديث).
+      * لينكس: $XDG_DATA_HOME/admrail/keys أو ~/.local/share/admrail/keys.
+
+    المجلد يُنشأ بصلاحية 0700 عند أول استخدام (write_key_file/ensure_backup_key).
+    """
+    configured = (os.environ.get(KEYS_DIR_ENV) or _setting("ERP_KEYS_DIR") or "").strip()
+    if configured:
+        return Path(configured)
+    if _setting("TESTING", False):
+        # الاختبارات: مجلد مفاتيح داخل BASE_DIR المؤقت — وإلا كتبت كل مجموعة
+        # الاختبارات مفاتيح في مجلد المستخدم الحقيقي (~/.local/share)، وهو
+        # تلويث لجهاز المطوّر وتشابك بين تشغيلات متوازية.
+        return Path(_setting("BASE_DIR", ".") or ".") / KEY_DIR_NAME
+    return Path(default_keys_dir_text())
+
+
+def default_keys_dir_text() -> str:
+    """نص المسار الافتراضي — منفصل عن Path حتى يُختبر على أي منصة.
+
+    Path على لينكس يرفض بناء مسار ويندوز (WindowsPath غير مدعوم هناك)،
+    فالاختبار يفحص النص بينما البناء الفعلي يحدث على المنصة الحقيقية.
+    """
+    if os.name == "nt":
+        program_data = (os.environ.get("PROGRAMDATA") or "").strip() or r"C:\ProgramData"
+        return program_data.rstrip("\\/") + "\\Admrail\\keys"
+    xdg = (os.environ.get("XDG_DATA_HOME") or "").strip()
+    base = Path(xdg) if xdg else Path.home() / ".local" / "share"
+    return str(base / "admrail" / "keys")
+
+
 def key_file_path():
-    """مسار ملف المفتاح: BACKUP_ENCRYPTION_KEY_FILE أو keys/backup_encryption.key."""
+    """مسار ملف المفتاح: BACKUP_ENCRYPTION_KEY_FILE أو <مجلد المفاتيح>/backup_encryption.key."""
     configured = (getattr(settings, "BACKUP_ENCRYPTION_KEY_FILE", "") or "").strip()
     if configured:
         return Path(configured)
-    base = Path(getattr(settings, "BASE_DIR", ".") or ".")
-    return base / KEY_DIR_NAME / KEY_FILE_NAME
+    return keys_dir() / KEY_FILE_NAME
 
 
 def _relocate_legacy_configured_key(configured_path):
@@ -301,7 +357,7 @@ def migrate_legacy_key_file(*, force=False):
     base = Path(getattr(settings, "BASE_DIR", ".") or ".")
     legacy = base.joinpath(*LEGACY_KEY_RELATIVE)
     # المكان الجديد الافتراضي بغض النظر عن المسار المضبوط (هو نفسه القديم هنا).
-    target = base / KEY_DIR_NAME / KEY_FILE_NAME
+    target = keys_dir() / KEY_FILE_NAME
     if not legacy.is_file():
         return None
     if target.exists():
@@ -690,3 +746,217 @@ def decrypt_file(src, dst, keys=None):
             pass
         raise
     return dst
+
+
+# ---------------------------------------------------------------------------
+# نقل مجلد المفاتيح من مجلد البرنامج إلى مجلد البيانات (مرة واحدة)
+# ---------------------------------------------------------------------------
+
+INSTALL_KEYS_DIRNAME = "keys"
+# ملفات المفاتيح وحالتها التي تنتقل معها: المفتاح الحالي، المفاتيح السابقة،
+# مفتاح الحقول، وملف حالة التدوير الجاري (لو بقي في القديم لبدأ التدوير من
+# الصفر بعد النقل). تقارير التدوير مجلد كامل ينتقل كذلك.
+MIGRATED_KEY_NAMES = (
+    KEY_FILE_NAME,
+    "backup_encryption.previous",
+    "field_encryption.key",
+    "backup_key_rotation.json",
+)
+MIGRATED_KEY_DIRS = ("rotation-reports",)
+ENV_KEY_PATH_VARS = ("BACKUP_ENCRYPTION_KEY_FILE", "FIELD_ENCRYPTION_KEY_FILE")
+
+
+def _move_key_file(src: Path, dest: Path) -> None:
+    """نقل ملف مفتاح بين قرصين مختلفين أيضًا (EXDEV)، بصلاحية 0600."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(src, dest)
+    except OSError:
+        data = src.read_bytes()
+        descriptor = os.open(dest, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if dest.read_bytes() != data:
+            raise OSError("نسخة المفتاح المنقولة لا تطابق الأصل")
+        src.unlink()
+    try:
+        os.chmod(dest, 0o600)
+    except OSError:
+        pass
+
+
+def _rewrite_env_key_paths(env_file, old_dir: Path, new_dir: Path) -> dict:
+    """يحدّث مسارات المفاتيح في .env التي تشير لمجلد البرنامج القديم.
+
+    بلا هذا يبقى .env يقول `BACKUP_ENCRYPTION_KEY_FILE=backend/keys/...`
+    بعد نقل الملف، فيفشل كل نسخ برسالة «تعذّرت قراءة ملف المفتاح» وهو في
+    مكانه الجديد. القيم التي تشير لمكان مخصص آخر لا تُمسّ.
+    """
+    updated = {}
+    path = Path(env_file)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return updated
+    lines = text.splitlines()
+    changed = False
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            continue
+        key, _, value = stripped.partition("=")
+        key = key.strip()
+        if key not in ENV_KEY_PATH_VARS:
+            continue
+        raw = value.strip().strip('"').strip("'")
+        if not raw:
+            continue
+        try:
+            resolved = Path(raw).resolve()
+            inside = resolved == old_dir or old_dir in resolved.parents
+        except OSError:
+            inside = raw.startswith(str(old_dir))
+        if not inside:
+            continue
+        new_value = new_dir / Path(raw).name
+        lines[index] = f"{key}={new_value}"
+        updated[key] = str(new_value)
+        changed = True
+    if changed:
+        try:
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        except OSError:
+            logger.warning("تعذّر تحديث مسارات المفاتيح في %s بعد نقلها.", path)
+            return {}
+    return updated
+
+
+def migrate_install_keys_dir(*, base=None, target=None, env_path=None) -> dict:
+    """ينقل مجلد `keys` من مجلد البرنامج إلى مجلد البيانات — مرة واحدة.
+
+    التحديث أو إعادة فتح ZIP فوق التثبيت يستبدل مجلد البرنامج، وكان مجلد
+    المفاتيح داخله: فيضيع مفتاح النسخ (النسخ القديمة لا تُستعاد) ويُولَّد
+    مفتاح حقول جديد صامت (الأرقام القومية لا تُفك). النقل هنا تلقائي وعند
+    أول تشغيل بعد التحديث:
+
+      * لا يستبدل مفتاحًا موجودًا في الوجهة أبدًا: ملف مطابق يُحذف من
+        القديم، وملف مختلف يبقى في مكانه ويُسجَّل «تعارض» صريح للمراجعة.
+      * المفاتيح السابقة وملف حالة التدوير وتقاريره تنتقل معه.
+      * .env يُحدَّث للمسار الجديد، ويُعاد في التقرير ليضبطه المستدعي في
+        العملية الحالية بلا إعادة تشغيل.
+      * قابل للتكرار: تشغيله بعد النقل لا يجد مجلدًا قديمًا فيرجع فورًا.
+
+    يعيد {target, moved, duplicates, conflicts, env, skipped}.
+    """
+    base_dir = Path(base or _setting("BASE_DIR", ".") or ".")
+    source = base_dir / INSTALL_KEYS_DIRNAME
+    destination = Path(target) if target else keys_dir()
+    report = {
+        "target": str(destination),
+        "moved": [],
+        "duplicates": [],
+        "conflicts": [],
+        "env": {},
+        "skipped": [],
+    }
+    try:
+        same = source.resolve() == destination.resolve()
+    except OSError:
+        same = False
+    if same or not source.is_dir():
+        return report
+    try:
+        destination.mkdir(parents=True, exist_ok=True)
+        os.chmod(destination, 0o700)
+    except OSError as exc:
+        logger.warning("تعذّر إنشاء مجلد المفاتيح %s: %s — المفاتيح تبقى في مكانها القديم.", destination, exc)
+        report["skipped"].append(str(source))
+        return report
+    for child in sorted(source.iterdir()):
+        name = child.name
+        if child.is_dir():
+            if name not in MIGRATED_KEY_DIRS:
+                report["skipped"].append(name)
+                continue
+            target_dir = destination / name
+            if target_dir.exists():
+                report["conflicts"].append(name)
+                logger.warning("مجلد %s موجود في المكانين — القديم لم يُمسّ (%s).", name, child)
+                continue
+            try:
+                os.replace(child, target_dir)
+            except OSError:
+                import shutil
+
+                shutil.copytree(child, target_dir, dirs_exist_ok=True)
+                shutil.rmtree(child, ignore_errors=True)
+            report["moved"].append(name)
+            continue
+        if not child.is_file():
+            report["skipped"].append(name)
+            continue
+        if name not in MIGRATED_KEY_NAMES:
+            report["skipped"].append(name)
+            continue
+        target_file = destination / name
+        if target_file.exists():
+            try:
+                same_content = target_file.read_bytes() == child.read_bytes()
+            except OSError:
+                same_content = False
+            if same_content:
+                try:
+                    child.unlink()
+                except OSError:
+                    pass
+                report["duplicates"].append(name)
+            else:
+                report["conflicts"].append(name)
+                logger.warning(
+                    "مفتاح %s موجود في المكانين بقيمتين مختلفتين — القديم لم يُمسّ (%s). "
+                    "راجعهما واختر الصحيح قبل حذف أي منهما.",
+                    name,
+                    child,
+                )
+            continue
+        try:
+            _move_key_file(child, target_file)
+        except OSError as exc:
+            logger.warning("تعذّر نقل مفتاح %s إلى %s: %s", child, target_file, exc)
+            report["conflicts"].append(name)
+            continue
+        report["moved"].append(name)
+    try:
+        if source.is_dir() and not any(source.iterdir()):
+            source.rmdir()
+    except OSError:
+        pass
+    env_candidates = []
+    if env_path is not None:
+        env_candidates.append(Path(env_path))
+    configured_env = _setting("ENV_FILE") or ""
+    if configured_env:
+        env_candidates.append(Path(configured_env))
+    env_candidates.append(base_dir.parent / ".env")
+    env_candidates.append(base_dir / ".env")
+    seen = set()
+    for candidate in env_candidates:
+        try:
+            key = str(candidate.resolve())
+        except OSError:
+            key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        report["env"].update(_rewrite_env_key_paths(candidate, source, destination))
+    if report["moved"] or report["env"]:
+        logger.warning(
+            "نُقل مجلد مفاتيح النسخ من مجلد البرنامج إلى %s (%s ملفًا) — مجلد البرنامج يُستبدل في التحديث، "
+            "والمفاتيح لا تُحفظ فيه. احتفظ بنسخة من %s خارج الجهاز.",
+            destination,
+            len(report["moved"]),
+            destination / KEY_FILE_NAME,
+        )
+    return report

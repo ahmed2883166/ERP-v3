@@ -140,7 +140,7 @@ def cmd_init_key(args: list[str]) -> int:
     """تجهيز مفتاح تشفير النسخ في تثبيت جديد — بلا طباعة المفتاح نفسه."""
     crypto = load_crypto_module()
     root = find_app_root()
-    target = Path(args[0]) if args else root / "backups" / "backup_encryption.key"
+    target = Path(args[0]) if args else crypto.key_file_path()
     try:
         _text, created = crypto.ensure_backup_key(path=target, env_path=root / ".env")
     except Exception as exc:  # noqa: BLE001 — رسالة البرنامج نفسها تُعرض كما هي

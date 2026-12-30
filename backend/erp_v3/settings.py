@@ -332,6 +332,19 @@ FRONTEND_DIST = os.environ.get("FRONTEND_DIST", "").strip()
 # (انظر docker-compose.yml: مجلد backups).
 BACKUP_DIR = os.environ.get("BACKUP_DIR", "") or (BASE_DIR / "backups")
 
+# مجلد المفاتيح (مفتاح تشفير النسخ ومفتاح الحقول): **خارج مجلد البرنامج** —
+# يُضبط بـERP_KEYS_DIR، والافتراضي %ProgramData%\Admrail\keys على ويندوز
+# و~/.local/share/admrail/keys على لينكس. التثبيتات القديمة تحمله داخل مجلد
+# البرنامج (backend/keys) الذي يُستبدل في كل تحديث، فيُنقل تلقائيًا مرة واحدة
+# هنا قبل قراءة أي مفتاح، ويُحدَّث مساره في .env.
+ERP_KEYS_DIR = os.environ.get("ERP_KEYS_DIR", "")
+if not _TESTING:
+    from backup.crypto import migrate_install_keys_dir  # noqa: E402
+
+    _keys_migration = migrate_install_keys_dir(base=BASE_DIR, env_path=ENV_FILE)
+    for _key_env_name, _key_env_value in (_keys_migration.get("env") or {}).items():
+        os.environ[_key_env_name] = _key_env_value
+
 # مفتاح تشفير الحقول: بيئة ← ملف محفوظ مع النسخ ← توليد مرة واحدة.
 # في الاختبارات يبقى السلوك القديم (بيئة أو اشتقاق من SECRET_KEY) حتى لا
 # تُكتب ملفات مفتاح على القرص أثناء تشغيل المجموعة.

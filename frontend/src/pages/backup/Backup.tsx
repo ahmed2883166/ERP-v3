@@ -458,7 +458,7 @@ export default function BackupPage() {
       </div>
       <PageHeader
           title="النسخ الاحتياطي والتصفير"
-          subtitle="نسخة كاملة من قاعدة البيانات، واستعادتها، وتصفير البرنامج"
+          subtitle="نسخة كاملة للتنصيب (للمالك) — كل الشركات، واستعادتها، وتصفير البرنامج"
         />
         <Card>
           <Notice tone="warning">ليس لديك صلاحية عرض النسخ الاحتياطي.</Notice>
@@ -510,7 +510,9 @@ export default function BackupPage() {
                 وأدوات الخادم خلف «تفاصيل متقدمة» مطوية. */}
             <p className="muted">
               حجم البيانات الحالي: <strong>{fmtSize(st?.size_bytes)}</strong> —
-              النسخة تشمل بيانات الشركة كلها وتُحفظ مشفّرة.
+              النسخة الكاملة للتنصيب تشمل كل الشركات وتُحفظ مشفّرة. نسخة
+              الشركة وحدها (تصدير مشفّر بكلمة سر) من صفحة «نسخة احتياطية لكل
+              شركة».
             </p>
             <details className="advanced-details">
               <summary>تفاصيل متقدمة</summary>

@@ -204,7 +204,9 @@ function PartnerSection({
         phone: phone || null,
         email: email || null,
         tax_number: taxNumber.trim(),
-        national_id: isCustomer ? nationalId.trim() : undefined,
+        // الرقم القومي للعميل فقط — المورد لا حقل له في الخادم، فالمفتاح
+        // يُرسل عبر spread شرطي ولا يوجد أصلًا في حمولة المورد.
+        ...(isCustomer ? { national_id: nationalId.trim() } : {}),
         address: address.trim(),
         payment_term: paymentTerm ? Number(paymentTerm) : null,
         opening_balance: editingId ? undefined : openingBalance ? Number(openingBalance) : 0,

@@ -999,6 +999,8 @@ def inventory_account(company: Company) -> ChartOfAccount:
     شجرة لا تعرف 1200، أو إلى حساب آخر يحمل الكود نفسه بمعنى مختلف.
     """
     return _control_account(company, "inventory_account", INVENTORY_CODE)
+
+
 def price_variance_account(company: Company) -> ChartOfAccount:
     """فروق سعر/تكلفة الشراء: الربط إن وُجد، وإلا الكود القياسي 5100.
 
@@ -1008,6 +1010,8 @@ def price_variance_account(company: Company) -> ChartOfAccount:
     آخر يحمل الرقم نفسه بمعنى مختلف.
     """
     return _control_account(company, "price_variance_account", PRICE_VARIANCE_CODE)
+
+
 def general_expense_account(company: Company) -> ChartOfAccount:
     """المصروفات العمومية والإدارية: الربط إن وُجد، وإلا الكود 6000."""
     return _control_account(company, "general_expense_account", GENERAL_EXPENSE_CODE)

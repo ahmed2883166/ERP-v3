@@ -5,15 +5,21 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0048_accountingsettings_inventory_account'),
+        ("accounting", "0048_accountingsettings_inventory_account"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='accountingsettings',
-            name='price_variance_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_price_variance', to='accounting.chartofaccount', verbose_name='حساب فروق سعر/تكلفة الشراء'),
+            model_name="accountingsettings",
+            name="price_variance_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_price_variance",
+                to="accounting.chartofaccount",
+                verbose_name="حساب فروق سعر/تكلفة الشراء",
+            ),
         ),
     ]

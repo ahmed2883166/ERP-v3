@@ -7,6 +7,7 @@ import { apiDelete, apiGet, apiPost, fmtMoney } from "../../api";
 import { usePermissions } from "../../permissions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
+import { DateInput } from "../../components/DateInput";
 import { JournalEntryCard } from "../../components/JournalEntryCard";
 import { fmtDateDMY } from "../../dates";
 import { useMedicalLookups, today } from "./shared";
@@ -182,7 +183,7 @@ export default function InsuranceOpeningReceivablesPage() {
             </label>
             <label className="field">
               <span>تاريخ الرصيد *</span>
-              <input type="date" value={asOfDate} onChange={(e) => setAsOfDate(e.target.value)} required />
+              <DateInput value={asOfDate} onChange={setAsOfDate} required ariaLabel="تاريخ الرصيد" />
             </label>
             <label className="field">
               <span>الفرع</span>

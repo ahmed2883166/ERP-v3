@@ -368,7 +368,9 @@ class PayrollYearChainTests(HrTestBase):
         self.assertEqual(future[0], Decimal("900.0000"), f"{self._current_step}: جدول الأقساط {future}")
         # مجموع كل الأقساط غير المسددة = رصيد السلفة بالظبط (آخر قسط يأخذ الباقي).
         all_due = loan.installments.filter(status="due").aggregate(total=Sum("amount"))["total"] or Decimal("0")
-        self.assertEqual(all_due, loan.outstanding_balance, f"{self._current_step}: {all_due} ≠ {loan.outstanding_balance}")
+        self.assertEqual(
+            all_due, loan.outstanding_balance, f"{self._current_step}: {all_due} ≠ {loan.outstanding_balance}"
+        )
 
         upcoming = loan.installments.filter(status="due").order_by("due_date").first()
         self.assertIsNotNone(upcoming, f"{self._current_step}: لا قسط قادم لتعديله")
@@ -500,9 +502,7 @@ class PayrollYearChainTests(HrTestBase):
     def step_11_raise_takes_effect(self, employee):
         self._step(11, "سريان الزيادة")
         employee.refresh_from_db()
-        self.assertEqual(
-            salary_for_date(employee, datetime.date(2028, 1, 15)), Decimal("35000.00"), self._current_step
-        )
+        self.assertEqual(salary_for_date(employee, datetime.date(2028, 1, 15)), Decimal("35000.00"), self._current_step)
         # دورة يناير ٢٠٢٨ مسودة + معاينة: نفس محرك الاحتساب بلا حفظ ولا قيد،
         # فلا حركة خزينة بتاريخ مستقبلي.
         cycle_id = self._cycle(JAN_2028, "2028-02-05")

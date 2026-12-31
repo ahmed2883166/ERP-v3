@@ -789,9 +789,7 @@ def post_value_delta(
         )
         costs_delta = money(debit_total - goods_delta)
         cost_pool = money(shipment.costs_total + shipment.customs_duty)
-        duty_delta = money(
-            costs_delta * shipment.customs_duty / cost_pool if cost_pool else Decimal("0")
-        )
+        duty_delta = money(costs_delta * shipment.customs_duty / cost_pool if cost_pool else Decimal("0"))
 
         lines: list = []
 

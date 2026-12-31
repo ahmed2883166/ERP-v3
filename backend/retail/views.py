@@ -107,6 +107,7 @@ from .serializers import (
     SalesOrderConvertSerializer,
     SalesOrderSerializer,
     SalesQuotationSerializer,
+    SalesReturnPostSerializer,
     SalesReturnSerializer,
     StockAdjustmentSerializer,
     StockAdjustmentPostSerializer,
@@ -1780,9 +1781,22 @@ class SalesReturnViewSet(
 
     @action(detail=True, methods=["post"])
     def post(self, request, pk=None):
+        """ترحيل المرتجع — وخيار معالجة الزائد عن رصيد العميل.
+
+        الشاشة ترسل excess_to_customer_advance=True فيُقيَّد الزائد التزام
+        مقدمة (2140) بمستنده بدل رصيد دائن على 1100. طلب بلا الحقل يبقى
+        على السلوك القائم (False)، فلا يتغير أي عميل API لا يرسله.
+        """
         sales_return = self.get_object()
+        options = SalesReturnPostSerializer(data=request.data)
+        options.is_valid(raise_exception=True)
         try:
-            post_sales_return(sales_return, created_by=request.user, branch=self.get_active_branch())
+            post_sales_return(
+                sales_return,
+                created_by=request.user,
+                branch=self.get_active_branch(),
+                excess_to_customer_advance=options.validated_data["excess_to_customer_advance"],
+            )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(sales_return).data)

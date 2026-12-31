@@ -2482,6 +2482,16 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
         return attrs
 
 
+class SalesReturnPostSerializer(serializers.Serializer):
+    """خيارات ترحيل مرتجع البيع — ما يقرأه الخادم من جسم طلب الترحيل.
+
+    الغياب = السلوك القائم (الزائد رصيد دائن على 1100) فلا يتغير أي عميل
+    API لا يرسل الحقل. إرساله True يُقيّد الزائد التزام مقدمة (2140).
+    """
+
+    excess_to_customer_advance = serializers.BooleanField(required=False, default=False)
+
+
 class SalesReturnSerializer(
     LineDiscountTotalMixin, DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
@@ -2500,6 +2510,15 @@ class SalesReturnSerializer(
     price_list_name = serializers.CharField(source="price_list.name", read_only=True, default=None)
     # رقم القيد كما يقرأه المحاسب — صفحة عرض المرتجع تفتح به قيد اليومية.
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
+    # الزائد فوق رصيد العميل الذي سيُقيَّد دفعة مقدمة (2140) إن اختاره
+    # المحاسب عند الترحيل. من الخادم لأن الشاشة لا تعرف متبقي الفاتورة بعد
+    # الإيصالات والمرتجعات السابقة، وnull = لا زائد (أو لا فاتورة/رد نقدي).
+    excess_to_advance_amount = serializers.SerializerMethodField()
+
+    def get_excess_to_advance_amount(self, obj):
+        from retail.services import sales_return_excess_to_advance_preview
+
+        return sales_return_excess_to_advance_preview(obj)
 
     class Meta:
         model = SalesReturn
@@ -2528,6 +2547,7 @@ class SalesReturnSerializer(
             "total",
             "journal_entry",
             "journal_number",
+            "excess_to_advance_amount",
             "notes",
             "lines",
             "created_at",
@@ -4011,6 +4031,11 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
     refunds = CustomerAdvanceRefundSerializer(many=True, read_only=True)
     ledger_account_code = serializers.SerializerMethodField()
     ledger_account_name = serializers.SerializerMethodField()
+    # مستند المصدر كما يُقرأ في الشاشة: زائد مرتجع بيع يظهر بأصل الالتزام.
+    # لا يُكتب من الواجهة — يُملأ في خدمة ترحيل المرتجع وحدها.
+    source_sales_return_number = serializers.CharField(
+        source="source_sales_return.number", read_only=True, default=None
+    )
     # بند ٢٧: مفتاح عدم التكرار يُرسل ولا يُعرض في المخرجات.
     idempotency_key = serializers.CharField(
         required=False, allow_blank=True, allow_null=True, max_length=64, write_only=True
@@ -4032,6 +4057,8 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "ledger_account_code",
             "ledger_account_name",
             "treasury_transaction",
+            "source_sales_return",
+            "source_sales_return_number",
             "number",
             "advance_date",
             "amount",
@@ -4057,6 +4084,7 @@ class CustomerAdvanceSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
             "company",
             "number",
             "treasury_transaction",
+            "source_sales_return",
             "recognized_amount",
             "allocated_amount",
             "refunded_amount",

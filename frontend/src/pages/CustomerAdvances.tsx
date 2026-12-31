@@ -582,7 +582,12 @@ export default function CustomerAdvancesPage() {
                 width: "9rem",
                 emphasis: "name",
                 render: (adv) => adv.number ?? adv.id,
-                secondary: (adv) => fmtDateDMY(adv.advance_date),
+                // أصل الالتزام ظاهر تحت رقم الدفعة: مقدمة وُلدت من زائد مرتجع
+                // بيع تُقرأ بمصدرها، فلا تبقى دفعة بلا سند معروف.
+                secondary: (adv) =>
+                  [fmtDateDMY(adv.advance_date), adv.source_sales_return_number ? `زائد مرتجع ${adv.source_sales_return_number}` : null]
+                    .filter(Boolean)
+                    .join(" · "),
               },
               {
                 key: "customer",

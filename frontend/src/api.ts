@@ -2360,6 +2360,11 @@ export interface SalesReturn {
   /** قيد الترحيل — صفحة العرض تربط به قيد اليومية. */
   journal_entry?: number | null;
   journal_number?: string | null;
+  /**
+   * الزائد فوق رصيد العميل الذي سيُقيَّد دفعة مقدمة (2140) إن اختاره
+   * المحاسب عند الترحيل — محسوب في الخادم. null/غائب = لا زائد.
+   */
+  excess_to_advance_amount?: string | number | null;
   notes?: string;
   lines: SalesReturnLine[];
 }
@@ -2453,6 +2458,9 @@ export interface CustomerAdvance {
   treasury_account_name?: string;
   /** حساب الدليل (الالتزام) — فارغ = الجذر 2140. */
   ledger_account?: number | null;
+  /** مرتجع البيع المصدر — زائد مرتجع على فاتورة مسدّدة (للقراءة فقط). */
+  source_sales_return?: number | null;
+  source_sales_return_number?: string | null;
   ledger_account_code?: string;
   ledger_account_name?: string;
   advance_date: string;

@@ -3176,6 +3176,18 @@ class CustomerAdvance(NumberedDocumentMixin, models.Model):
         verbose_name="الإيصال المصدر",
         related_name="advances",
     )
+    # مرتجع البيع الذي وُلدت منه هذه الدفعة: زائد مرتجع على فاتورة مسدّدة
+    # (إشعار دائن بلا رد نقدي) التزام مقدمة (2140) في قيد المرتجع نفسه.
+    # المستند هنا يجعل الالتزام مرئيًا في شاشة الدفعات المقدمة وقابلًا
+    # للتخصيص والرد كأي مقدمة. فارغ في كل الدفعات الأخرى (قبض، شيك، إيصال).
+    source_sales_return = models.ForeignKey(
+        "retail.SalesReturn",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="مرتجع البيع المصدر",
+        related_name="customer_advances",
+    )
     number = models.CharField("رقم الدفعة المقدمة", max_length=32)
     advance_date = models.DateField("التاريخ")
     amount = models.DecimalField("المبلغ", **MONEY)

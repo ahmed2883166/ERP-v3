@@ -2589,6 +2589,45 @@ REVERSAL_BEFORE_ORIGINAL_REJECT = "reject"
 REVERSAL_BEFORE_ORIGINAL_CLAMP = "clamp"
 
 
+def treasury_entry(document):
+    """قيد حركة الخزينة لمستند سداد (None إن كانت بلا حركة أو بلا قيد)."""
+    txn = document.treasury_transaction if document.treasury_transaction_id else None
+    return txn.journal_entry if txn is not None and txn.journal_entry_id else None
+
+
+def documents_active_as_of(rows, as_of_date, entry_of, reversed_status):
+    """مستندات سداد فعّالة حتى تاريخ — بالحركة المؤرخة لا بالحالة الجارية.
+
+    خدمة العكس تنقل حالة المستند إلى REVERSED وتعكس قيده بتاريخ. تقرير
+    تاريخ يسبق ذلك التاريخ يجب أن يظل يرى السداد: فلتر `status=POSTED`
+    كان يُسقطه فيظهر المستحق أكبر من حقيقته في ذلك اليوم، والفائض أو
+    الدفعة المقدمة صفرًا. القاعدة: المستند فعّال إن كان قيده فعّالًا في
+    ذلك التاريخ بعد قلبات سلسلة العكس (`journal_reversal_flips`)، ونفس
+    ما يفعله الكشف (`partner_statement`) والاستردادات.
+
+    rows: مستندات السداد (إيصال/دفعة/استرداد) بعد تصفية التاريخ والفرع.
+    entry_of: دالة تُرجع قيد المستند أو None (انظر `treasury_entry`).
+    reversed_status: قيمة الحالة التي تعني «معكوس» في هذا النموذج.
+    """
+    if as_of_date is None:
+        return [row for row in rows if row.status != reversed_status]
+    flips = journal_reversal_flips([getattr(entry_of(row), "pk", None) for row in rows])
+    active = []
+    for row in rows:
+        entry = entry_of(row)
+        if row.status == reversed_status and entry is None:
+            # عكس بلا قيد مرتبط: لا تاريخ له، فيُعامل كملغًى (سلوك الفلتر القديم).
+            continue
+        if entry_active_as_of(
+            getattr(entry, "pk", None),
+            flips,
+            as_of_date,
+            entry_status=getattr(entry, "status", None),
+        ):
+            active.append(row)
+    return active
+
+
 def reversal_document_date(
     requested,
     original_date,

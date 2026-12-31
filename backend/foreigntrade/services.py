@@ -140,10 +140,14 @@ def allocate_costs(shipment: Shipment, *, save: bool = True, allow_received: boo
     # المسار الموثّق الوحيد بعد الاستلام هو تسوية القيمة (post_value_delta):
     # بيرحّل الفرق بقيد، فبيسمح له بالمرور. أي نداء تاني على شحنة مستلمة
     # كان بيكتب رقم بلا قيد — ده اللي بنمنعه.
-    if shipment.received_at is not None and not allow_received:
+    # الحارس على «أي استلام» لا على اكتماله: الاستلام الجزئي يترك
+    # `received_at` فارغًا، فكان تعديل بند تكلفة بعده يعيد التوزيع ويكتب
+    # `landed_unit_cost` و`landed_total` جديدين بلا أي قيد — رقم على المستند
+    # ورقم في الدفاتر. التصحيح بعد أي استلام يمرّ من تسوية القيمة.
+    if shipment_has_receipt(shipment) and not allow_received:
         raise ValueError(
-            "شحنة مستلمة: لا إعادة توزيع للتكاليف — التكلفة الواقعة مُرحّلة في المخزون بقيد الاستلام. "
-            "صحّح القيمة بتسوية قيمة موثقة بدل إعادة التوزيع."
+            "شحنة مستلمة (كليًا أو جزئيًا): لا إعادة توزيع للتكاليف — التكلفة الواقعة مُرحّلة في المخزون "
+            "بقيد الاستلام. صحّح القيمة بتسوية قيمة موثقة بدل إعادة التوزيع."
         )
     _assert_single_customs_duty(shipment)
     lines = list(shipment.lines.select_related("product").order_by("id"))
@@ -331,7 +335,9 @@ def receive_shipment(
         if declaration is not None and declaration.status != CustomsDeclaration.Status.POSTED:
             raise ValueError("اعتمد البيان الجمركي أولًا — الرسم الجمركي جزء من تكلفة الشحنة.")
 
-        totals = allocate_costs(shipment)
+        # مسار الاستلام يعيد التوزيع بنفسه: استلام جزئي تالٍ يوزّع التكاليف
+        # على البنود من جديد، والفرق عمّا سُجّل سابقًا يمرّ في تسوية قيمة.
+        totals = allocate_costs(shipment, allow_received=True)
         target_warehouse = warehouse if warehouse is not None else shipment.warehouse
         previous_warehouse_id = shipment.warehouse_id
         if target_warehouse is not None and shipment.warehouse_id != target_warehouse.pk:
@@ -355,10 +361,21 @@ def receive_shipment(
         variance_total = Decimal("0")
         received_value_egp = Decimal("0")
         ordered_value_egp = Decimal("0")
+        received_cost_egp = Decimal("0")
         for line in shipment.lines.select_related("product").order_by("id"):
-            take = requested[line.pk]
+            # بند استُلم بالكامل في استلام سابق لا يظهر في `requested`؛ كان
+            # `requested[line.pk]` يرمي KeyError في الاستلام الجزئي التالي
+            # (استلام الباقي) فلا تكتمل الشحنة أبدًا.
+            take = requested.get(line.pk, Decimal("0"))
+            if take <= 0:
+                continue
             ordered_value_egp += money(line.line_total_egp)
-            received_value_egp += money(line.line_total_egp * (take / line.quantity))
+            goods_share_line = money(line.line_total_egp * (take / line.quantity))
+            received_value_egp += goods_share_line
+            # التكلفة المحمّلة على الكمية المستلمة فعلًا = ما دخل المخزن لها
+            # ناقص قيمة بضاعتها، مقروءة من تكلفة الوحدة الواقعة التي وُزّعت
+            # بطريقة الشحنة (قيمة أو كمية) — فلا تفترض طريقة بعينها.
+            received_cost_egp += money(money(take * line.landed_unit_cost) - goods_share_line)
             # التشغيلة تُحلّ قبل حركة المخزون حتى تُوسم طبقة التكلفة بها
             # (نفس مسار فاتورة الشراء وإذن الاستلام — لا مسار مخزون ثانٍ).
             receipt_batch = None
@@ -434,7 +451,17 @@ def receive_shipment(
         # كامل قيمة الشحنة على المخزون وذمة المورد.
         share = (received_value_egp / ordered_value_egp) if ordered_value_egp else Decimal("1")
         goods_value = money(totals["goods_value"] * share)
-        costs_total = money((totals["costs_total"] + totals["customs_duty"]) * share)
+        # نصيب التكاليف من الاستلام يُقرأ من التكلفة المحمّلة على الكمية
+        # المستلمة نفسها، لا بنسبة قيمة البضاعة: شحنة موزَّعة «بالكمية»
+        # (بند رخيص يُستلم نصفه وبند غالٍ يُستلم كله) كان نصيبها بالقيمة
+        # أصغر من تكلفتها الفعلية، فيُقيَّد الفرق في 5100 «فروقات تكلفة»
+        # ويُبالغ في التزام التكاليف المستحقة رغم أن التكلفة لم تتغيّر.
+        cost_pool = money(totals["costs_total"] + totals["customs_duty"])
+        costs_total = money(received_cost_egp) if cost_pool else Decimal("0")
+        if costs_total < 0:
+            costs_total = Decimal("0")
+        if cost_pool and costs_total > cost_pool:
+            costs_total = cost_pool
         actual_total = money(goods_value + costs_total)
         difference = money(actual_total - inventory_total)
 
@@ -468,7 +495,10 @@ def receive_shipment(
             )
         # الرسم الجمركي يُقاصّ حسابه العابر (مدين وقت البيان) — لا يُدائن 2120
         # مرة ثانية، وإلا صار المستحق على المخلص ضعف الرسم.
-        duty_at_receipt = money(shipment.customs_duty * share)
+        # الرسم يُقاصّ بنسبة ما استُلم من التكاليف نفسها، لا بنسبة قيمة
+        # البضاعة — وإلا اختلّ نصيب الرسم عن نصيب بقية التكاليف.
+        cost_share = (costs_total / cost_pool) if cost_pool else Decimal("0")
+        duty_at_receipt = money(shipment.customs_duty * cost_share)
         other_costs = money(costs_total - duty_at_receipt)
         if other_costs:
             lines.append(
@@ -503,7 +533,9 @@ def receive_shipment(
             branch=shipment.branch,
         )
         for line in shipment.lines.select_related("product"):
-            line.received_quantity = qty((line.received_quantity or Decimal("0")) + requested[line.pk])
+            line.received_quantity = qty(
+                (line.received_quantity or Decimal("0")) + requested.get(line.pk, Decimal("0"))
+            )
             line.save(update_fields=["received_quantity"])
         complete = all(qty(line.received_quantity) >= qty(line.quantity) for line in shipment.lines.all())
         if not complete:
@@ -610,8 +642,21 @@ def _record_partial_baseline(shipment: Shipment) -> None:
         line.save(update_fields=["posted_landed_total"])
     share = shipment_received_share(shipment)
     shipment.posted_goods_value = money(shipment.goods_value * share)
-    shipment.posted_costs_total = money(shipment.costs_total * share)
-    shipment.posted_customs_duty = money(shipment.customs_duty * share)
+    # التكاليف المرحّلة تُقرأ من قيمة ما رُحّل فعلًا في المخزون ناقص بضاعته،
+    # لا بنسبة قيمة البضاعة: الشحنة الموزَّعة «بالكمية» تحمل على المستلم
+    # نصيبًا من التكاليف يخالف نسبة قيمته، وأساس قيمي هنا يجعل أول فرق
+    # قيمة بعد الاستلام الجزئي غير متوازن.
+    posted_landed = sum((line.posted_landed_total for line in shipment.lines.all()), Decimal("0"))
+    posted_costs = money(posted_landed - shipment.posted_goods_value)
+    if posted_costs < 0:
+        posted_costs = Decimal("0")
+    cost_pool = money(shipment.costs_total + shipment.customs_duty)
+    if cost_pool and posted_costs > cost_pool:
+        posted_costs = cost_pool
+    shipment.posted_costs_total = money(posted_costs)
+    shipment.posted_customs_duty = money(
+        shipment.customs_duty * (posted_costs / cost_pool) if cost_pool else Decimal("0")
+    )
     shipment.save(
         update_fields=[
             "posted_goods_value",
@@ -736,8 +781,15 @@ def post_value_delta(
 
         received_share = shipment_received_share(shipment)
         goods_delta = money(shipment.goods_value * received_share - shipment.posted_goods_value)
-        costs_delta = money(shipment.costs_total * received_share - shipment.posted_costs_total)
-        duty_delta = money(shipment.customs_duty * received_share - shipment.posted_customs_duty)
+        # المدين هو الحقيقة: مجموع فروق التكلفة الواقعة للكميات المستلمة.
+        # الدائن يُشتق منه (بضاعة + تكاليف) فيتوازن القيد دائمًا، بدل حساب
+        # كل جهة بأساس مختلف (قيمة مقابل كمية) فيخرج قيد غير متوازن.
+        debit_total = money(
+            sum(inventory_by_account.values(), Decimal("0")) + sum(cogs_by_account.values(), Decimal("0"))
+        )
+        costs_delta = money(debit_total - goods_delta)
+        cost_pool = money(shipment.costs_total + shipment.customs_duty)
+        duty_delta = money(costs_delta * shipment.customs_duty / cost_pool if cost_pool else Decimal("0"))
 
         lines: list = []
 

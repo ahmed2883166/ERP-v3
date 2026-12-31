@@ -15,13 +15,14 @@ from accounting.services import (
     get_account,
     get_or_create_account,
     input_vat_account,
-    withholding_tax_account,
     journal_reversal_flips,
     post_journal,
+    purchased_services_account,
     resolve_tree_account,
     reverse_journal,
     supplier_control_account,
     treasury_journal_is_effective,
+    withholding_tax_account,
 )
 from audit.services import log_action, log_model_change
 from core.dates_ar import fmt_date_ar
@@ -1206,7 +1207,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if service_cost_base > 0:
         entry_lines.append(
             {
-                "account": get_or_create_account(invoice.company, "5300"),
+                "account": purchased_services_account(invoice.company),
                 "debit": service_cost_base,
                 "credit": Decimal("0"),
             }
@@ -2600,7 +2601,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         # السطر يبقى القيد غير متوازن أو يُحمَّل الفرق على المخزون.
         entry_lines.append(
             {
-                "account": get_or_create_account(pr.company, "5300"),
+                "account": purchased_services_account(pr.company),
                 "debit": Decimal("0"),
                 "credit": service_return_base,
             }

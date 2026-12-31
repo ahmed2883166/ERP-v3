@@ -17,7 +17,12 @@ from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
-from accounting.services import get_or_create_account, post_journal, reverse_journal, work_in_progress_account
+from accounting.services import (
+    post_journal,
+    reverse_journal,
+    services_revenue_account,
+    work_in_progress_account,
+)
 from audit.services import log_action
 from core.clock import today as clock_today
 from core.permissions import branch_scope_q
@@ -880,7 +885,7 @@ def _service_product(company, tax_rate=Decimal("0")) -> Product:
     # منتج الخدمة كان بلا حساب إيراد صريح فيرث افتراضي الشركة (4000)،
     # فتختلط إيرادات الخدمات بإيرادات المبيعات في قائمة الدخل وفي
     # تقارير الإيراد — والمحاسب لا يستطيع فصل نشاط الخدمة عن التجارة.
-    services_revenue = get_or_create_account(company, "4100")
+    services_revenue = services_revenue_account(company)
     if product.revenue_account_id != services_revenue.pk:
         product.revenue_account = services_revenue
         product.save(update_fields=["revenue_account"])

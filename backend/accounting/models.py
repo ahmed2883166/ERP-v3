@@ -714,6 +714,58 @@ class AccountingSettings(models.Model):
         verbose_name="حساب محجوز ضمان مقاولي الباطن",
         related_name="settings_retention_payable",
     )
+    # أدوار متفرقة: خصم منبع مدين (1140)، أرباح مرحلة (3200)، إيراد
+    # خدمات (4100)، خدمات مشتراة (5300)، زكاة مستحقة (2220)، وفروق تسوية
+    # ضريبية (5990). كلها كانت أكوادًا محفورة في مساراتها. الربط هنا،
+    # وغيابه يرجع للكود القياسي فقط.
+    wht_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب ضريبة خصم منبع مدينة",
+        related_name="settings_wht_receivable",
+    )
+    retained_earnings_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب أرباح مرحلة",
+        related_name="settings_retained_earnings",
+    )
+    services_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيرادات الخدمات",
+        related_name="settings_services_revenue",
+    )
+    purchased_services_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب خدمات مشتراة",
+        related_name="settings_purchased_services",
+    )
+    zakat_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب زكاة مستحقة",
+        related_name="settings_zakat_payable",
+    )
+    tax_settlement_difference_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب فروقات تسوية ضريبية",
+        related_name="settings_tax_settlement_difference",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

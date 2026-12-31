@@ -30,6 +30,7 @@ from accounting.services import (
     reverse_journal,
     treasury_journal_is_effective,
     vat_account,
+    wht_receivable_account,
 )
 from audit.services import log_action, log_model_change
 from core.confirmations import negative_treasury_confirmed
@@ -3420,7 +3421,7 @@ def post_sales_invoice(
         if invoice.wht_amount > 0:
             journal_lines.append(
                 {
-                    "account": get_account(company, "1140"),
+                    "account": wht_receivable_account(company),
                     "debit": invoice.wht_amount,
                     "credit": Decimal("0"),
                     "debit_fc": invoice.wht_amount_fc,
@@ -5891,7 +5892,7 @@ def post_sales_return(
     if wht_return != 0:
         journal_lines.append(
             {
-                "account": get_account(company, "1140"),
+                "account": wht_receivable_account(company),
                 "debit": -wht_return if wht_return < 0 else Decimal("0"),
                 "credit": wht_return if wht_return > 0 else Decimal("0"),
             }

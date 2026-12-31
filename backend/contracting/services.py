@@ -24,6 +24,7 @@ from accounting.services import (
     retention_receivable_account,
     reverse_journal,
     supplier_control_account,
+    wht_receivable_account,
 )
 from audit.decorators import audited
 from audit.services import log_action
@@ -224,7 +225,7 @@ def _accounts(company):
         "tax": input_vat_account(company),
         # دفعات العملاء المقدمة: تُقبض على 2140 وتُسترد داخل قيد المستخلص.
         "advance": get_or_create_account(company, "2140"),
-        "wht_receivable": get_or_create_account(company, "1140"),
+        "wht_receivable": wht_receivable_account(company),
     }
 
 

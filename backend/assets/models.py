@@ -358,6 +358,35 @@ class Asset(models.Model):
     def __str__(self):
         return f"{self.code} — {self.name_ar}"
 
+    def __init__(self, *args, **kwargs):
+        # هل مرّر المنشئ «الجزء الأساسي» صراحةً؟ يحدّد `save()` هل يشتقه.
+        # Django لا يقبل وسائط موضعية في النموذج، و`from_db` يمرّر كل
+        # الحقول، فالقراءة من القاعدة تُعدّ تمريرًا صريحًا (لا اشتقاق على
+        # التعديل) — الاشتقاق للإنشاء البرمجي الذي لم يذكر الحقل فقط.
+        self._base_cost_given = "base_cost" in kwargs
+        super().__init__(*args, **kwargs)
+
+    def save(self, *args, **kwargs):
+        """يشتق `base_cost` عند الإنشاء إن لم يمرّره المنشئ.
+
+        `AssetSerializer` كان المسار الوحيد الذي يحسب
+        `base_cost = original_cost − المكونات`، فأصل يُنشأ من غيره (ORM،
+        استيراد، admin، سكربت) يبقى `base_cost = صفر`، و`units()` لا
+        تولّد له وحدة أساسية، فيُتخطّى إهلاكه بصمت («لا قسط مستحق»)
+        بلا خطأ ولا أثر. الاشتقاق هنا مرة واحدة لكل مسارات الإنشاء.
+
+        القاعدة: أصل بلا مكونات ولا جزء أساسي مذكور، تكلفته كلها جزؤه
+        الأساسي. من يوزّع التكلفة على مكونات يمرّر `base_cost` صراحةً
+        (المسلسل يمرّره دائمًا — للتفصيل على مكونات `0`، وللأصل العادي
+        بالباقي)، فيبقى سلوكه كما هو ولا يُمسّ.
+
+        لا اشتقاق على التعديل: قراءة النموذج من القاعدة تمرّر الحقل،
+        والحفظ بعد الإنشاء لا يغيّر توزيعًا اختاره المستخدم.
+        """
+        if self._state.adding and not self._base_cost_given and not self.base_cost and self.original_cost:
+            self.base_cost = self.original_cost
+        super().save(*args, **kwargs)
+
     def clean(self):
         super().clean()
         if self.branch_id and self.branch.company_id != self.company_id:

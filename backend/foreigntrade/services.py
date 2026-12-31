@@ -1269,6 +1269,11 @@ def shipment_profitability(shipment: Shipment, *, as_of=None) -> dict:
     stock_sold_quantity = sum(
         (sold for _received, sold in shipment_stock_sold_by_product(shipment).values()), Decimal("0")
     )
+    # المرتجع ليس بيعًا: مرتجع مسجَّل مستندًا قد لا يرجع للمخزن كطبقة (أو يرجع
+    # بطبقة جديدة)، فحركة المخزون تفضل تقول إن البضاعة خرجت. تُخصم الكمية
+    # المرتجعة من رقم الحركة قبل المقارنة، وإلا صار max() يعدّ الراجع مباعًا
+    # بينما الفواتير نفسها تقول إنه رجع.
+    stock_sold_quantity = max(stock_sold_quantity - returned_quantity, Decimal("0"))
     sold_quantity = max(document_sold_quantity, stock_sold_quantity)
     reserved_quantity = sum(
         (
@@ -2232,7 +2237,10 @@ def reverse_shipment_receipt(
         recorded_received = {line.pk: line.received_quantity or Decimal("0") for line in lines}
         # شحنة قديمة استُلمت قبل تتبع المستلَم لكل بند: كل بنودها صفر وقيد
         # استلامها قائم — تُعكس بكامل كمياتها كما كانت (توافق للخلف).
-        legacy_receipt = bool(lines) and not any(quantity > 0 for quantity in recorded_received.values())
+        # «قديمة» تعني كل البنود مسجّلة صفرًا بالضبط. أي كمية سالبة ليست
+        # شحنة قديمة بل بيانات غير متسقة، ولازم تمرّ على حارس السالب أدناه
+        # بدل ما تُستبدل بكمية البند وتتفلّت من الحارس.
+        legacy_receipt = bool(lines) and all(quantity == 0 for quantity in recorded_received.values())
         for line in lines:
             # المستلَم فعلًا من البند: شحنة استُلمت جزئيًا لا يُرجع منها إلا
             # ما دخل المخزون فعلًا (بند ٣٨). السقوط على كمية البند عند صفر

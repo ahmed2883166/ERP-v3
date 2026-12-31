@@ -9170,11 +9170,16 @@ def due_leave_provision(company, as_of):
     return rows
 
 
+@transaction.atomic
 def post_leave_provision(company, as_of=None, actor=None):
     """ترحيل فرق مخصص الإجازات: مدين مصروف / دائن مخصص، أو العكس عند النقص.
 
     الفرق لكل موظف = الهدف − الرصيد المرحَّل، فلا يتضاعف المخصص ولا يبقى
     قديمًا. إعادة التشغيل لنفس التاريخ لا تُنشئ قيدًا (الفرق صفر).
+
+    صفوف الموظفين تُقفل قبل حساب الفرق: تشغيلان متزامنان كانا يقرآن رصيدًا
+    مرحَّلًا صفرًا معًا فيُرحّلان المخصص مرتين، والثاني يحسب فرقًا على رصيد
+    لم يرَه. بالقفل ينتظر الثاني حتى يُثبَّت الأول فيرى الفرق صفرًا.
     """
     as_of = as_of or clock_today()
     # الربط أولًا: بلا حسابين مربوطين لا ترحيل (ولا إنشاء تلقائي في الشجرة).
@@ -9182,7 +9187,8 @@ def post_leave_provision(company, as_of=None, actor=None):
     lines = []
     rows = []
     employees = (
-        Employee.objects.filter(company=company, hire_date__lte=as_of)
+        Employee.objects.select_for_update()
+        .filter(company=company, hire_date__lte=as_of)
         .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=as_of))
         .order_by("code")
     )

@@ -69,9 +69,7 @@ class AdjustmentGainReversalTwoLinesTests(TestCase):
         return sum(
             (
                 row.quantity
-                for row in StockCostLayer.objects.filter(
-                    company=self.company, branch=self.branch, product=self.product
-                )
+                for row in StockCostLayer.objects.filter(company=self.company, branch=self.branch, product=self.product)
             ),
             Decimal("0"),
         )

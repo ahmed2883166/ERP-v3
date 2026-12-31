@@ -12633,9 +12633,7 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_se
             # الطبقات جزء من الزيادة بينما الرصيد نزل بالزيادة كلها.
             locked_layers = {
                 row.pk: row
-                for row in StockCostLayer.objects.select_for_update().filter(
-                    pk__in=[layer.pk for layer in layers]
-                )
+                for row in StockCostLayer.objects.select_for_update().filter(pk__in=[layer.pk for layer in layers])
             }
             layers = [locked_layers[layer.pk] for layer in layers if layer.pk in locked_layers]
             for layer in layers:

@@ -245,7 +245,7 @@ def _validate_partner_row(entity_key, company, parsed, mapping, columns, seen_na
 
 def _excluded_account_reason(company, account, treasury_links):
     """سبب منع الحساب من القيد الافتتاحي العام — نفس قواعد شاشة القيد."""
-    from accounting.opening import CONTROL_SUBLEDGER_CODES, EXCLUDED_OPENING_CODES
+    from accounting.opening import CONTROL_SUBLEDGER_CODES
 
     if account.pk in treasury_links:
         return (
@@ -257,7 +257,9 @@ def _excluded_account_reason(company, account, treasury_links):
             f"الحساب {account.code} ({account.name_ar}) حساب رقابي له دفتر فرعي — "
             "رصيده الافتتاحي يُدخل من مستنده (صندوق النثرية/العهدة)."
         )
-    if account.code in EXCLUDED_OPENING_CODES:
+    from accounting.opening import excluded_opening_codes
+
+    if account.code in excluded_opening_codes(company):
         return (
             f"الحساب {account.code} ({account.name_ar}) مغطى بتدفق افتتاحي آخر "
             "(عميل/مورّد/خزينة/ذمم تأمين) — لا يُدخل هنا حتى لا يُرحَّل مرتين."
@@ -495,11 +497,14 @@ def validate_opening_rows(entity_key, company, mapping, rows, columns, branch=No
     if kind == "account":
         diff = (totals["debit"] - totals["credit"]).quantize(Decimal("0.01"))
         if diff != ZERO:
+            from accounting.services import linked_account_code
+
+            equity_code = linked_account_code(company, "opening_equity_account", "3100")
             balancing = {
-                "code": "3100",
+                "code": equity_code,
                 "amount": str(abs(diff)),
                 "side": "credit" if diff > 0 else "debit",
-                "note_ar": "سطر موازنة تلقائي على حساب 3100 «رصيد افتتاحي».",
+                "note_ar": f"سطر موازنة تلقائي على حساب {equity_code} «رصيد افتتاحي».",
             }
     return {
         "rows": out,

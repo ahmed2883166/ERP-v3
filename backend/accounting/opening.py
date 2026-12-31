@@ -43,6 +43,28 @@ from .services import post_journal
 # بلا مستند فرعي، ورصيده الافتتاحي يُدخل من «ذمم التأمين الافتتاحية»
 # مربوطًا بمريض وشركة تأمين، وإلا صارت الذمة يتيمة لا تُحصَّل.
 EXCLUDED_OPENING_CODES = {"1100", "2000", "1000", "1010", "1120"}
+
+
+def excluded_opening_codes(company):
+    """الأكواد الممنوعة في القيد العام: القياسية + الحسابات المربوطة لها.
+
+    القوائم القياسية تبقى أساسًا (شركة على الدليل الافتراضي لا يتغيّر
+    سلوكها)، ويُضاف كل حساب مربوط لدور منها — وإلا دخل رصيد ذمة أو خزينة
+    إلى القيد العام من حساب مسمّى بكود مختلف فتُرحَّل مرتين. حساب الرصيد
+    الافتتاحي (3100) **ليس** منها: هو سطر الموازنة المطلوب في القيد نفسه.
+    """
+    from .services import linked_account_code
+
+    codes = set(EXCLUDED_OPENING_CODES)
+    for field, fallback in (
+        ("customer_control_account", "1100"),
+        ("supplier_control_account", "2000"),
+        ("insurance_receivable_account", "1120"),
+    ):
+        codes.add(linked_account_code(company, field, fallback))
+    return codes
+
+
 # حسابات رقابية لها دفتر فرعي بمستنداته (صندوق النثريات ١٠٢٠، العهد
 # ١١٦٠): رصيدها الافتتاحي يُدخل من صندوقه/عهدته، وإدخاله هنا يترك
 # الفرق معلقًا في حساب الرقابة بلا مستند يبرره كل السنوات.
@@ -184,7 +206,7 @@ def opening_entry_status(company, branch=None, entry_date=None) -> dict:
         "period_open": period_open,
         "period_name": period_name,
         "excluded_codes": sorted(
-            EXCLUDED_OPENING_CODES | CONTROL_SUBLEDGER_CODES | linked_codes | control_codes(company)
+            excluded_opening_codes(company) | CONTROL_SUBLEDGER_CODES | linked_codes | control_codes(company)
         ),
         "covered": {
             "customers_opening": str(customers_total),
@@ -223,7 +245,7 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
     treasury_links = treasury_linked_accounts(company)
     # الأكواد الممنوعة في القيد العام تُحسب مرة واحدة قبل الطابور: قراءة
     # ربط المراقبة داخل الحلقة كانت تعيد استعلاماتها لكل سطر.
-    blocked_codes = EXCLUDED_OPENING_CODES | control_codes(company)
+    blocked_codes = excluded_opening_codes(company) | control_codes(company)
     for index, raw in enumerate(lines, start=1):
         account = raw.get("account")
         if isinstance(account, str):

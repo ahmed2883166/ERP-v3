@@ -713,6 +713,75 @@ class AccountingSettings(models.Model):
         verbose_name="حساب ذمم شركات التأمين (مطالبات)",
         related_name="settings_insurance_receivable",
     )
+    # حسابات المرتبات الأساسية: مصروف المرتبات (6200)، صافي المستحق
+    # للموظفين (2200)، ضريبة كسب العمل المستحقة (2110)، وسلف الموظفين
+    # (1150). كانت محفورة في ترحيل المرتب وسداده وفي تسوية العهدة،
+    # وget_or_create_account كان يُنشئها في دليل الشركة إن غابت. الربط
+    # هنا، وغيابه يرجع للكود القياسي فقط.
+    payroll_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف المرتبات",
+        related_name="settings_payroll_expense",
+    )
+    payroll_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب صافي المرتبات المستحقة",
+        related_name="settings_payroll_payable",
+    )
+    payroll_tax_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب ضريبة كسب العمل المستحقة",
+        related_name="settings_payroll_tax_payable",
+    )
+    employee_loan_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب سلف الموظفين",
+        related_name="settings_employee_loan",
+    )
+    # رصيد افتتاحي (حقوق ملكية): الطرف المقابل لأرصدة العملاء والموردين
+    # والخزائن الافتتاحية، وللرصيد الافتتاحي في قيد الافتتاح العام. كان
+    # الكود 3100 محفورًا في مسارات الأطراف والخزينة والافتتاحي. الربط هنا،
+    # وغيابه يرجع للكود القياسي فقط.
+    opening_equity_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الرصيد الافتتاحي (حقوق ملكية)",
+        related_name="settings_opening_equity",
+    )
+    # فروق الجرد: عجز/زيادة النقدية في إقفال الخزينة والعهدة (5790)، وفروق
+    # جرد/تلف المخزون وإهلاك الأصول (5200). حركات يومية، وكان الكود محفورًا
+    # وget_or_create_account يُنشئه في دليل الشركة إن غاب. الربط هنا، وغيابه
+    # يرجع للكود القياسي فقط.
+    cash_count_variance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب فروق جرد النقدية",
+        related_name="settings_cash_count_variance",
+    )
+    stock_count_variance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب فروق جرد المخزون",
+        related_name="settings_stock_count_variance",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

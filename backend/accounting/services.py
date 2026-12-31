@@ -788,6 +788,13 @@ ACCRUED_EXPENSE_CODE = "2120"
 CUSTOMER_ADVANCE_CODE = "2140"
 INSURANCE_PAYABLE_CODE = "2210"
 INSURANCE_RECEIVABLE_CODE = "1120"
+PAYROLL_EXPENSE_CODE = "6200"
+PAYROLL_PAYABLE_CODE = "2200"
+PAYROLL_TAX_PAYABLE_CODE = "2110"
+EMPLOYEE_LOAN_CODE = "1150"
+OPENING_EQUITY_CODE = "3100"
+CASH_COUNT_VARIANCE_CODE = "5790"
+STOCK_COUNT_VARIANCE_CODE = "5200"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -812,6 +819,13 @@ ACCOUNT_SETTING_LABELS = {
     "customer_advance_account": "الدفعات المقدمة من العملاء",
     "insurance_payable_account": "اشتراكات التأمينات الاجتماعية المستحقة",
     "insurance_receivable_account": "ذمم شركات التأمين (مطالبات)",
+    "payroll_expense_account": "مصروف المرتبات",
+    "payroll_payable_account": "صافي المرتبات المستحقة",
+    "payroll_tax_payable_account": "ضريبة كسب العمل المستحقة",
+    "employee_loan_receivable_account": "سلف الموظفين",
+    "opening_equity_account": "الرصيد الافتتاحي (حقوق ملكية)",
+    "cash_count_variance_account": "فروق جرد النقدية",
+    "stock_count_variance_account": "فروق جرد المخزون",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -979,6 +993,50 @@ def insurance_receivable_account(company: Company) -> ChartOfAccount:
     لظهر المستحق صفرًا ورفض التحصيل.
     """
     return _control_account(company, "insurance_receivable_account", INSURANCE_RECEIVABLE_CODE)
+
+
+def payroll_expense_account(company: Company) -> ChartOfAccount:
+    """مصروف المرتبات: الربط إن وُجد، وإلا الكود القياسي 6200."""
+    return _control_account(company, "payroll_expense_account", PAYROLL_EXPENSE_CODE)
+
+
+def payroll_payable_account(company: Company) -> ChartOfAccount:
+    """صافي المرتبات المستحقة للموظفين: الربط إن وُجد، وإلا 2200.
+
+    الترحيل يقيّد الالتزام عليه، والسداد يقفل منه، وتسوية العهدة تحوّل
+    الزيادة إليه — كلهم من نفس الحساب وإلا بقي الالتزام مقسومًا.
+    """
+    return _control_account(company, "payroll_payable_account", PAYROLL_PAYABLE_CODE)
+
+
+def payroll_tax_payable_account(company: Company) -> ChartOfAccount:
+    """ضريبة كسب العمل المستحقة: الربط إن وُجد، وإلا الكود القياسي 2110."""
+    return _control_account(company, "payroll_tax_payable_account", PAYROLL_TAX_PAYABLE_CODE)
+
+
+def employee_loan_receivable_account(company: Company) -> ChartOfAccount:
+    """سلف الموظفين (أصل): الربط إن وُجد، وإلا الكود القياسي 1150."""
+    return _control_account(company, "employee_loan_receivable_account", EMPLOYEE_LOAN_CODE)
+
+
+def opening_equity_account(company: Company) -> ChartOfAccount:
+    """الرصيد الافتتاحي (حقوق ملكية): الربط إن وُجد، وإلا الكود القياسي 3100.
+
+    الطرف المقابل لكل رصيد افتتاحي لعميل أو مورّد أو خزينة. كود محفور
+    هنا يجعل الافتتاحي يقع على حساب في شجرة لا تعرفه، أو على حساب آخر
+    يحمل الرقم نفسه، فتظهر حقوق الملكية في غير موضعها.
+    """
+    return _control_account(company, "opening_equity_account", OPENING_EQUITY_CODE)
+
+
+def cash_count_variance_account(company: Company) -> ChartOfAccount:
+    """فروق جرد النقدية (عجز/زيادة): الربط إن وُجد، وإلا الكود 5790."""
+    return _control_account(company, "cash_count_variance_account", CASH_COUNT_VARIANCE_CODE)
+
+
+def stock_count_variance_account(company: Company) -> ChartOfAccount:
+    """فروق جرد/تلف المخزون: الربط إن وُجد، وإلا الكود 5200."""
+    return _control_account(company, "stock_count_variance_account", STOCK_COUNT_VARIANCE_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

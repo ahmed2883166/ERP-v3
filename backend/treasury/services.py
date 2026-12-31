@@ -12,9 +12,10 @@ from accounting.services import (
     NegativeTreasuryConfirmationRequired,
     control_account_reason,
     entry_active_as_of,
-    journal_reversal_flips,
     get_account,
     get_or_create_account,
+    journal_reversal_flips,
+    opening_equity_account,
     post_journal,
     reverse_journal,
     treasury_journal_is_effective,
@@ -519,7 +520,7 @@ def post_treasury_opening(account, *, user=None, entry_date=None):
         reversal_of__isnull=True,
     ).exists():
         return None
-    equity = get_account(locked.company, "3100")
+    equity = opening_equity_account(locked.company)
     amount = abs(opening)
     cash_line = {
         "account": locked.account,

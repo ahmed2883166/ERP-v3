@@ -34,8 +34,8 @@ from django.db.models import Q
 from django.utils import timezone
 
 from accounting.services import (
+    cash_count_variance_account,
     entry_active_as_of,
-    get_or_create_account,
     journal_reversal_flips,
     post_journal,
     reverse_journal,
@@ -299,7 +299,7 @@ def close_treasury_day(
                 f"عجز الإقفال ({shortage}) أكبر من رصيد الخزينة الحالي ({account.current_balance}) — "
                 "صحّح حركات ما بعد تاريخ الإقفال أو اردد النقد ثم أعد الإقفال."
             )
-        variance_account = get_or_create_account(company, "5790")
+        variance_account = cash_count_variance_account(company)
         if difference < ZERO:
             lines = [
                 {"account": variance_account, "debit": shortage, "credit": ZERO},

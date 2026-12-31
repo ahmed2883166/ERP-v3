@@ -36,7 +36,7 @@ from django.db import transaction
 from core.models import Period
 
 from .models import ChartOfAccount, JournalEntry
-from .services import post_journal
+from .services import opening_equity_account, post_journal
 
 # حسابات مغطاة بتدفقات أخرى — ممنوعة في القيد الافتتاحي العام.
 # 1120 (ذمم شركات التأمين) مستبعد كذلك (MED-M5): حساب رقابي لا يُقيَّد
@@ -83,7 +83,6 @@ def control_codes(company):
     return {customer_control_account(company).code, supplier_control_account(company).code}
 
 
-OPENING_EQUITY_CODE = "3100"
 CENT = Decimal("0.01")
 
 
@@ -281,7 +280,7 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
                 "إيراد/مصروف — الأرصدة الافتتاحية للميزانية فقط، "
                 "ولا تُدخل حسابات قائمة الدخل في القيد الافتتاحي العام."
             )
-        if account.code == OPENING_EQUITY_CODE:
+        if account.pk == opening_equity_account(company).pk:
             has_equity = True
         # التقريب للقرش قبل جمع التوازن: جمع أرقام بأكثر من منزلتين ثم
         # تقريبها عند الحفظ كان يرحّل افتتاحيًا غير متوازن بقرش.

@@ -16,6 +16,7 @@ from django.db.models import Sum as models_Sum
 from django.utils import timezone
 
 from accounting.services import (
+    customer_advance_account,
     EFFECTIVE_STATUSES,
     REVERSAL_BEFORE_ORIGINAL_CLAMP,
     NegativeTreasuryConfirmationRequired,
@@ -5899,7 +5900,7 @@ def post_sales_return(
             if ar_portion:
                 journal_lines.append({"account": customer_control_account(company), "credit": ar_portion})
             if advance_portion:
-                journal_lines.append({"account": get_account(company, "2140"), "credit": advance_portion})
+                journal_lines.append({"account": customer_advance_account(company), "credit": advance_portion})
         elif ar_decrease > 0:
             # المرتجع إشعار دائن على الذمة: 1100 يُخفَّض بقيمته كاملة، ثم
             # الكاش الخارج يقفل منه ما حُصّل فعلًا فقط. الزيادة رصيد للعميل
@@ -5914,7 +5915,7 @@ def post_sales_return(
             if settle_ar:
                 journal_lines.append({"account": customer_control_account(company), "debit": settle_ar})
             if overpaid:
-                journal_lines.append({"account": get_account(company, "2140"), "debit": overpaid})
+                journal_lines.append({"account": customer_advance_account(company), "debit": overpaid})
             if cash_part:
                 journal_lines.append({"account": refund_account, "credit": cash_part})
         else:

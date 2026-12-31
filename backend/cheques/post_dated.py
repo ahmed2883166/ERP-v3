@@ -389,9 +389,9 @@ def _is_advance_cheque(cheque) -> bool:
 
 
 def _advance_ledger_account(company):
-    from accounting.services import get_or_create_account
+    from accounting.services import customer_advance_account
 
-    return get_or_create_account(company, "2140")
+    return customer_advance_account(company)
 
 
 def _record_advance_from_cheque(cheque, entry, *, user=None):

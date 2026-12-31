@@ -677,6 +677,18 @@ class AccountingSettings(models.Model):
         verbose_name="حساب مصروفات التصدير",
         related_name="settings_export_cost",
     )
+    # دفعات العملاء المقدمة (2140): رصيد العميل الدائن عندنا بعد مرتجع أو
+    # شيك مؤجل أو سلفة مقاولات. كانت الخدمات تطلب الكود 2140 مباشرة أو
+    # تُنشئه في دليل الشركة إن غاب — فشركة بأكواد مختلفة تلقى حسابًا
+    # مزروعًا في شجرتها. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    customer_advance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الدفعات المقدمة من العملاء",
+        related_name="settings_customer_advance",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

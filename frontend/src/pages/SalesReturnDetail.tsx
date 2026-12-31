@@ -149,6 +149,13 @@ export default function SalesReturnDetailPage() {
               { label: "العميل", value: doc.customer_name ?? "—" },
               { label: "الفرع", value: doc.branch_name ?? "—" },
               {
+                // القائمة التي سعّرت المرتجع (موروثة من فاتورة البيع): أثر
+                // يوضّح من أين جاء السعر — تُخفى حين لا قائمة.
+                label: "قائمة الأسعار",
+                value: doc.price_list_name ?? "",
+                hideWhenEmpty: true,
+              },
+              {
                 label: "فاتورة البيع",
                 value: doc.sales_invoice ? (
                   <Link to={`/retail/invoices/${doc.sales_invoice}`}>فاتورة #{doc.sales_invoice}</Link>

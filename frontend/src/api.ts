@@ -2345,6 +2345,9 @@ export interface SalesReturn {
   customer?: number | null;
   customer_name?: string;
   sales_invoice?: number | null;
+  /** القائمة التي سعّرت المرتجع — موروثة من فاتورة البيع. */
+  price_list?: number | null;
+  price_list_name?: string | null;
   treasury_account?: number | null;
   branch_name?: string;
   subtotal?: number;

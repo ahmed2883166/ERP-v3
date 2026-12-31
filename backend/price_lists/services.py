@@ -303,6 +303,7 @@ PRICE_LIST_LINKS = (
     ("partners", "Customer", "عميل"),
     ("partners", "Supplier", "مورّد"),
     ("retail", "SalesInvoice", "فاتورة بيع"),
+    ("retail", "SalesReturn", "مرتجع بيع"),
     ("retail", "SalesQuotation", "عرض سعر"),
     ("retail", "SalesOrder", "أمر بيع"),
     ("purchasing", "PurchaseOrder", "أمر شراء"),

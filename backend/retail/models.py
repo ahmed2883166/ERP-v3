@@ -1511,6 +1511,17 @@ class SalesReturn(NumberedDocumentMixin, models.Model):
         verbose_name="فاتورة البيع",
         related_name="returns",
     )
+    # قائمة الأسعار التي سعّرت المرتجع — تُورّث من فاتورة البيع التي بُني
+    # عليها (أسعار بنودها حلّت من قائمتها)، وتبقى فارغة للمرتجع المستقل
+    # بأسعار مُدخلة يدويًا. الحفظ أثر فقط: لا يغيّر حلّ السعر.
+    price_list = models.ForeignKey(
+        "price_lists.PriceList",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="قائمة الأسعار",
+        related_name="sales_returns",
+    )
     treasury_account = models.ForeignKey(
         "treasury.TreasuryAccount",
         on_delete=models.SET_NULL,

@@ -593,6 +593,10 @@ NOT_SENT = {
     },
     ("SalesReturns.tsx", "SalesReturnSerializer"): {
         "discount_total": "محسوب من خصومات البنود في الخادم.",
+        "price_list": (
+            "قائمة الأسعار أثر يُورَّث من فاتورة البيع التي بُني عليها المرتجع "
+            "(الخادم يعيّنها من sales_invoice عند غيابها)؛ الشاشة لا ترسلها ولا تعرض إلا اسمها."
+        ),
     },
     ("Quotations.tsx", "SalesQuotationSerializer"): {
         "discount_total": "محسوب من خصومات البنود في الخادم.",

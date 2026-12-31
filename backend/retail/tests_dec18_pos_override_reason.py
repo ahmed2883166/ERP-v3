@@ -219,7 +219,7 @@ class PosManualPriceAndDiscountGuardTests(TestCase):
         )
         invoice = self._sale(customer=self.customer, price_overrides=overrides, override_reason="عرض خاص")
 
-        resolved, used = _resolve_pos_lines(
+        resolved, used, _applied_list = _resolve_pos_lines(
             company=self.company,
             items=items,
             customer=self.customer,

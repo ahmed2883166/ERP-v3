@@ -44,6 +44,16 @@ def money(value) -> Decimal:
     return Decimal(value or 0).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def qty(value) -> Decimal:
+    """كمية بثلاث خانات — الكميات تُخزَّن ٣ خانات، فلا تُقرَّب للقرش.
+
+    تمرير الكمية على ``money`` كان يقرأ ٠٫٠٠٤ صفرًا و٠٫٠٠٥ قرشًا: بند
+    بكمية دون القرش إما يُرفض «لا كمية متبقية» أو يُستلم بكمية أكبر من
+    المتبقي (٠٫٠٠٦ من ٠٫٠٠٥ يمرّ لأن ٠٫٠١ ليس أكبر من ٠٫٠١).
+    """
+    return Decimal(value or 0).quantize(QTY_STEP, rounding=ROUND_HALF_UP)
+
+
 class Shipment(NumberedDocumentMixin, models.Model):
     """شحنة استيراد/تصدير: من المورّد الخارجي إلى المخزن."""
 

@@ -23,7 +23,13 @@ from accounting.services import (
 from audit.services import log_action
 from core.numbering import assign_number
 from retail.accounts import resolve_product_accounts
-from retail.costing import consume_stock, fifo_cost_for_quantity, receive_stock
+from retail.costing import (
+    consume_stock,
+    consume_stock_at_cost,
+    fifo_cost_for_quantity,
+    receive_stock,
+    resolve_cost_method,
+)
 from retail.models import Product, SalesInvoice, SalesReturn, StockMovement
 from retail.serializers import SalesInvoiceSerializer
 
@@ -39,6 +45,7 @@ from .models import (
     ShipmentSaleLine,
     ShipmentSupplierPayment,
     money,
+    qty,
 )
 from core.clock import today as clock_today
 from core.posting_dates import assert_not_future
@@ -255,12 +262,12 @@ def _receipt_quantities(shipment, quantities=None) -> dict:
     """
     requested = {}
     for line in shipment.lines.select_related("product").order_by("id"):
-        remaining = money(line.quantity - (line.received_quantity or Decimal("0")))
+        remaining = qty(line.quantity - (line.received_quantity or Decimal("0")))
         if quantities is None or str(line.pk) not in quantities:
             take = remaining
         else:
             try:
-                take = money(Decimal(str(quantities[str(line.pk)])))
+                take = qty(Decimal(str(quantities[str(line.pk)])))
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"كمية غير صحيحة لبند «{line.product.name}».") from exc
             if take <= 0:
@@ -496,9 +503,9 @@ def receive_shipment(
             branch=shipment.branch,
         )
         for line in shipment.lines.select_related("product"):
-            line.received_quantity = money((line.received_quantity or Decimal("0")) + requested[line.pk])
+            line.received_quantity = qty((line.received_quantity or Decimal("0")) + requested[line.pk])
             line.save(update_fields=["received_quantity"])
-        complete = all(money(line.received_quantity) >= money(line.quantity) for line in shipment.lines.all())
+        complete = all(qty(line.received_quantity) >= qty(line.quantity) for line in shipment.lines.all())
         if not complete:
             # استلام جزئي: الشحنة تبقى «وصلت» حتى يكتمل استلام كل بنودها،
             # والقيد المرحّل يخص ما استُلم فقط (بند ٣٨).
@@ -598,7 +605,7 @@ def _record_partial_baseline(shipment: Shipment) -> None:
         if quantity <= 0:
             line.posted_landed_total = money(line.landed_total)
         else:
-            line_share = money(line.received_quantity or 0) / quantity
+            line_share = qty(line.received_quantity or 0) / quantity
             line.posted_landed_total = money(line.landed_total * line_share)
         line.save(update_fields=["posted_landed_total"])
     share = shipment_received_share(shipment)
@@ -648,17 +655,35 @@ def post_value_delta(
 
         inventory_by_account: dict = {}
         cogs_by_account: dict = {}
-        for line in shipment.lines.select_related("product").order_by("id"):
+        lines_in_shipment = list(shipment.lines.select_related("product").order_by("id"))
+        # المستلَم المسجَّل لكل بند بالكمية كما هي (ثلاث خانات)، لا مقرَّبًا
+        # للقرش: بند مستلَمه ٠٫٠٠٤ كان يُقرأ صفرًا فيُعطى حكمًا غلط.
+        recorded_received = {line.pk: line.received_quantity or Decimal("0") for line in lines_in_shipment}
+        # شحنة قديمة استُلمت قبل تتبع المستلَم لكل بند: كل بنودها صفر وقيد
+        # استلامها قائم — نسبتها ١ كما كانت (توافق للخلف).
+        legacy_receipt = bool(lines_in_shipment) and not any(quantity > 0 for quantity in recorded_received.values())
+        for line in lines_in_shipment:
             # ب42: في الشحنة المستلمة جزئيًا، الفرق يُحسب لما دخل المخزن
             # فعلًا: قيمة البند × نسبة المستلم − الأساس المرحّل. للشحنة
             # المكتملة النسبة ١ فيساوي الفرق القديم بالحرف.
             quantity = Decimal(str(line.quantity or 0))
-            received_quantity = money(line.received_quantity or 0) or quantity
+            # المستلَم المسجَّل لا كمية البند: السقوط على الكمية كان يعطي
+            # بندًا لم تدخل منه وحدة نصيبًا كاملًا من فرق تكلفة الشحن، فيرفع
+            # المخزون/تكلفة المبيعات بقيمة بضاعة لم تدخل المخزن (نفس عيب
+            # عكس الاستلام).
+            if legacy_receipt:
+                received_quantity = quantity
+            else:
+                received_quantity = recorded_received[line.pk]
+                if received_quantity <= 0:
+                    # بند لم يُستلم: لا نصيب له في فرق التكلفة. لا يُصحَّح
+                    # هنا أساس بند غير متسق — تُصحَّح الشحنة أولًا.
+                    continue
             line_share = (received_quantity / quantity) if quantity else Decimal("1")
             delta = money(line.landed_total * line_share - line.posted_landed_total)
             if not delta:
                 continue
-            sold = line.sold_quantity
+            sold = shipment_line_sold_quantity(shipment, line)
             if sold < 0:
                 sold = Decimal("0")
             if received_quantity and sold > received_quantity:
@@ -1236,9 +1261,20 @@ def shipment_profitability(shipment: Shipment, *, as_of=None) -> dict:
             Decimal("0"),
         )
     )
-    sold_quantity = (
+    document_sold_quantity = (
         sum((line.quantity for sale in posted for line in sale.lines.all()), Decimal("0")) - returned_quantity
     )
+    # المباع الفعلي: أقصى (مستندات الشحنة، حركة المخزون). فاتورة بيع عادية من
+    # مخزون الشحنة كانت لا تُحتسب هنا، فتظهر الشحنة وكأن بضاعتها كلها باقية.
+    stock_sold_quantity = sum(
+        (sold for _received, sold in shipment_stock_sold_by_product(shipment).values()), Decimal("0")
+    )
+    # المرتجع ليس بيعًا: مرتجع مسجَّل مستندًا قد لا يرجع للمخزن كطبقة (أو يرجع
+    # بطبقة جديدة)، فحركة المخزون تفضل تقول إن البضاعة خرجت. تُخصم الكمية
+    # المرتجعة من رقم الحركة قبل المقارنة، وإلا صار max() يعدّ الراجع مباعًا
+    # بينما الفواتير نفسها تقول إنه رجع.
+    stock_sold_quantity = max(stock_sold_quantity - returned_quantity, Decimal("0"))
+    sold_quantity = max(document_sold_quantity, stock_sold_quantity)
     reserved_quantity = sum(
         (
             line.quantity
@@ -1369,6 +1405,80 @@ def cancel_shipment(shipment_id, *, company, actor=None, branch_scope=None) -> S
         return shipment
 
 
+ZERO = Decimal("0")
+
+
+def shipment_stock_sold_by_product(shipment: Shipment) -> dict:
+    """المباع الفعلي من كل صنف في الشحنة، من حركة المخزون لا من مستنداتها وحدها.
+
+    الشحنة المستلمة تُرحّل طبقات تكلفة موسومة بها (`source_type` =
+    `foreigntrade_shipment` و`source_id` = رقم الشحنة). أي خروج للبضاعة —
+    بيع من داخل الشحنة أو فاتورة بيع عادية أو صرف — يستهلك الطبقة، فالباقي
+    في الطبقات هو البضاعة اللي لسه في المخزن، والفرق عن المستلَم هو المباع.
+
+    قبل كده كان المباع يُقرأ من `ShipmentLine.sold_quantity` وحدها، وهي
+    بتتحرك بمستندات الشحنة فقط: بيع عادي من مخزون الشحنة كان يخلّي الشحنة
+    شايفة بضاعتها كاملة (متبقي ١٠ من ١٠ بعد بيع ٤)، وتقرير الربحية يقول
+    مفيش مبيعات، وفرق التكلفة اللاحق (M-043) يتحمّل كله على مخزون مش
+    موجود بدل ما يتقسم بين المخزون وتكلفة المبيعات.
+
+    يرجع {product_id: (المستلَم, المباع)}.
+    """
+    from retail.models import StockCostLayer
+
+    received_by_product: dict = {}
+    document_sold_by_product: dict = {}
+    for line in shipment.lines.all():
+        quantity = Decimal(str(line.received_quantity or line.quantity or 0))
+        received_by_product[line.product_id] = received_by_product.get(line.product_id, ZERO) + quantity
+        document_sold_by_product[line.product_id] = document_sold_by_product.get(line.product_id, ZERO) + Decimal(
+            str(line.sold_quantity or 0)
+        )
+
+    result: dict = {}
+    for product_id, received in received_by_product.items():
+        if not shipment_has_receipt(shipment) or received <= 0:
+            result[product_id] = (received, document_sold_by_product.get(product_id, ZERO))
+            continue
+        remaining = sum(
+            (
+                row.quantity
+                for row in StockCostLayer.objects.filter(
+                    company=shipment.company,
+                    branch=shipment.branch,
+                    product_id=product_id,
+                    source_type="foreigntrade_shipment",
+                    source_id=str(shipment.pk),
+                    quantity__gt=0,
+                )
+            ),
+            ZERO,
+        )
+        stock_sold = received - remaining
+        if stock_sold < 0:
+            stock_sold = ZERO
+        if stock_sold > received:
+            stock_sold = received
+        # أقصى الرقمين: مستند الشحنة قد يسبق حركة المخزون (بيع مسجّل على
+        # الشحنة قبل الصرف)، وحركة المخزون قد تسبق المستند (بيع عادي).
+        sold = max(document_sold_by_product.get(product_id, ZERO), stock_sold)
+        result[product_id] = (received, sold)
+    return result
+
+
+def shipment_line_sold_quantity(shipment: Shipment, line) -> Decimal:
+    """المباع الفعلي لبند واحد، موزَّعًا على بنود الصنف الواحد بنسبة المستلَم."""
+    by_product = shipment_stock_sold_by_product(shipment)
+    received, sold = by_product.get(line.product_id, (ZERO, ZERO))
+    line_received = Decimal(str(line.received_quantity or line.quantity or 0))
+    if received <= 0 or line_received <= 0:
+        return Decimal(str(line.sold_quantity or 0))
+    if received == line_received:
+        return sold
+    share = sold * line_received / received
+    return share.quantize(Decimal("0.001"))
+
+
 def shipment_goods_value_fc(shipment: Shipment) -> Decimal:
     """قيمة بضاعة الشحنة بالعملة الأجنبية — أساس ذمة المورد الأجنبي."""
     return money(sum((line.line_total_fc for line in shipment.lines.all()), Decimal("0")))
@@ -1392,9 +1502,16 @@ def shipment_received_share(shipment: Shipment) -> Decimal:
         line_total = money(line.line_total_egp)
         ordered += line_total
         if line_quantity > 0:
-            received += money(line_total * (money(line.received_quantity or 0) / line_quantity))
+            # الكمية بثلاث خانات كما هي: تقريبها للقرش كان يجعل ٠٫٠٠٤ صفرًا.
+            received_quantity = line.received_quantity or Decimal("0")
+            received += money(line_total * (received_quantity / line_quantity))
     if ordered <= 0:
         return Decimal("1") if shipment.received_at is not None else Decimal("0")
+    if received == 0 and shipment.received_at is not None:
+        # شحنة قديمة استُلمت قبل تتبع المستلَم لكل بند: خُتم استلامها وقيدها
+        # قائم وكل بنودها صفر — نسبتها ١. بلا هذا يُحسب فرق قيمتها صفرًا
+        # بينما بنودها تُرحّل نصيبها كاملًا، فيُرفض القيد «غير متوازن».
+        return Decimal("1")
     share = received / ordered
     if share >= 1:
         return Decimal("1")
@@ -2114,10 +2231,38 @@ def reverse_shipment_receipt(
             )
         movement_date = entry_date or clock_today()
         reversed_quantities = []
-        for line in shipment.lines.select_related("product").order_by("id"):
+        unreceived_lines = []
+        lines = list(shipment.lines.select_related("product").order_by("id"))
+        # مرجع العكس هو المستلَم المسجَّل لكل بند، لا كمية البند في الشحنة.
+        recorded_received = {line.pk: line.received_quantity or Decimal("0") for line in lines}
+        # شحنة قديمة استُلمت قبل تتبع المستلَم لكل بند: كل بنودها صفر وقيد
+        # استلامها قائم — تُعكس بكامل كمياتها كما كانت (توافق للخلف).
+        # «قديمة» تعني كل البنود مسجّلة صفرًا بالضبط. أي كمية سالبة ليست
+        # شحنة قديمة بل بيانات غير متسقة، ولازم تمرّ على حارس السالب أدناه
+        # بدل ما تُستبدل بكمية البند وتتفلّت من الحارس.
+        legacy_receipt = bool(lines) and all(quantity == 0 for quantity in recorded_received.values())
+        for line in lines:
             # المستلَم فعلًا من البند: شحنة استُلمت جزئيًا لا يُرجع منها إلا
-            # ما دخل المخزون فعلًا (بند ٣٨).
-            line_received = money(line.received_quantity or Decimal("0")) or money(line.quantity)
+            # ما دخل المخزون فعلًا (بند ٣٨). السقوط على كمية البند عند صفر
+            # مستلَم كان يعكس بندًا لم تدخل بضاعته المخزن: يصرف من رصيد
+            # الصنف كله (طريقة STD بلا حارس طبقات) أو يفشل العكس برسالة
+            # طبقات مضللة. لا صرف إلا بقدر ما سُجّل استلامه.
+            line_received = line.quantity if legacy_receipt else recorded_received[line.pk]
+            if line_received < 0:
+                raise ValueError(
+                    f"المستلَم المسجَّل من بند «{line.product.name}» سالب ({line_received}) — "
+                    "بيانات الشحنة غير متسقة؛ صحّح البند قبل عكس الاستلام."
+                )
+            if line_received > line.quantity:
+                raise ValueError(
+                    f"المستلَم المسجَّل من بند «{line.product.name}» ({line_received}) أكبر من كميته "
+                    f"في الشحنة ({line.quantity}) — بيانات غير متسقة؛ صحّح البند قبل عكس الاستلام."
+                )
+            if line_received == 0:
+                # بند لم تدخل منه وحدة واحدة: لا شيء يُرجع منه، ولا يُصرف
+                # بدلًا منه من رصيد الصنف الداخل من شحنة أو استلام آخر.
+                unreceived_lines.append(line.product_id)
+                continue
             # تشغيلة البند تُخفَّض مع المخزون: عكس الاستلام كان يرجع الكمية
             # والطبقات ويترك رصيد التشغيلة قائمًا، فيظهر مخزون تشغيلة لم يعد
             # موجودًا ويُباع منه لاحقًا. الطبقات تُصرف من طبقات هذه التشغيلة
@@ -2147,21 +2292,44 @@ def reverse_shipment_receipt(
             # يعيد قيمة الاستلام بينما المخزون يفقد قيمة أخرى: شحنات عكس
             # صغيرة بـ2,310 خرجت بـ3,562.70 فصار رصيد المخزون أقل من 1200
             # بـ1,252.70 (بند ٦). strict: لا سقوط على سعر الشراء.
-            consume_stock(
-                company=company,
-                branch=shipment.branch,
-                product=line.product,
-                quantity=line_received,
-                kind=StockMovement.Kind.PURCHASE_RETURN,
-                source_type="foreigntrade_shipment_reversal",
-                source_id=str(shipment.pk),
-                created_by=actor,
-                warehouse=shipment.warehouse,
-                batch=batch,
-                layer_source=("foreigntrade_shipment", shipment.pk),
-                strict_layers=True,
-                movement_date=movement_date,
-            )
+            if resolve_cost_method(company, line.product) == "AVG":
+                # متوسط مرجح: الاستلام أضاف للمخزون قيمة محددة (الكمية ×
+                # تكلفة الاستلام المسجلة على البند)، والعكس يشيل نفس القيمة
+                # بالضبط فيرجع متوسط الرصيد الباقي كما كان. والاستلام المتوسط
+                # لا ينشئ طبقات تكلفة أصلًا، فمسار consume_stock بطبقات
+                # المستند كان يرفض كل عكس لصنف متوسط («طبقات المستند الأصلي
+                # لم تعد تكفي»). السحب بمتوسط المخزون الحالي كان يغيّر
+                # متوسط الباقي الذي لم يتغير أصلًا — فتُسحب بتكلفة الاستلام.
+                consume_stock_at_cost(
+                    company=company,
+                    branch=shipment.branch,
+                    product=line.product,
+                    quantity=line_received,
+                    unit_cost=line.landed_unit_cost,
+                    kind=StockMovement.Kind.PURCHASE_RETURN,
+                    source_type="foreigntrade_shipment_reversal",
+                    source_id=str(shipment.pk),
+                    created_by=actor,
+                    warehouse=shipment.warehouse,
+                    batch=batch,
+                    movement_date=movement_date,
+                )
+            else:
+                consume_stock(
+                    company=company,
+                    branch=shipment.branch,
+                    product=line.product,
+                    quantity=line_received,
+                    kind=StockMovement.Kind.PURCHASE_RETURN,
+                    source_type="foreigntrade_shipment_reversal",
+                    source_id=str(shipment.pk),
+                    created_by=actor,
+                    warehouse=shipment.warehouse,
+                    batch=batch,
+                    layer_source=("foreigntrade_shipment", shipment.pk),
+                    strict_layers=True,
+                    movement_date=movement_date,
+                )
             if batch is not None:
                 batch.quantity -= line_received
                 batch.save(update_fields=["quantity"])
@@ -2215,6 +2383,9 @@ def reverse_shipment_receipt(
                 "original_journal_entry": original_entry_id,
                 "reversal_journal_entry": reversal_entry.pk,
                 "lines": reversed_quantities,
+                # بنود لم تُستلم: عُدّت بلا صرف حتى يظهر في سجل التدقيق أن
+                # الشحنة كانت ببيانات غير متسقة لا أن العكس نسيها.
+                "unreceived_lines": unreceived_lines,
             },
         )
         return shipment

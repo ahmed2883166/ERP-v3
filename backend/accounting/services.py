@@ -788,6 +788,7 @@ ACCRUED_EXPENSE_CODE = "2120"
 CUSTOMER_ADVANCE_CODE = "2140"
 INSURANCE_PAYABLE_CODE = "2210"
 INSURANCE_RECEIVABLE_CODE = "1120"
+INVENTORY_CODE = "1200"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -812,6 +813,7 @@ ACCOUNT_SETTING_LABELS = {
     "customer_advance_account": "الدفعات المقدمة من العملاء",
     "insurance_payable_account": "اشتراكات التأمينات الاجتماعية المستحقة",
     "insurance_receivable_account": "ذمم شركات التأمين (مطالبات)",
+    "inventory_account": "المخزون الافتراضي",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -979,6 +981,16 @@ def insurance_receivable_account(company: Company) -> ChartOfAccount:
     لظهر المستحق صفرًا ورفض التحصيل.
     """
     return _control_account(company, "insurance_receivable_account", INSURANCE_RECEIVABLE_CODE)
+
+
+def inventory_account(company: Company) -> ChartOfAccount:
+    """حساب المخزون الافتراضي: الربط إن وُجد، وإلا الكود القياسي 1200.
+
+    حل حساب الصنف يسبقه دائمًا (منتج > فئة)، فهو سقوط أخير لبند بلا صنف
+    أو تحويل بلا بنود مسعّرة. ولو كان محفورًا لذهب بند كهذا إلى 1200 في
+    شجرة لا تعرف 1200، أو إلى حساب آخر يحمل الكود نفسه بمعنى مختلف.
+    """
+    return _control_account(company, "inventory_account", INVENTORY_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

@@ -15,13 +15,14 @@ from accounting.services import (
     get_account,
     get_or_create_account,
     input_vat_account,
-    withholding_tax_account,
+    inventory_account,
     journal_reversal_flips,
     post_journal,
     resolve_tree_account,
     reverse_journal,
     supplier_control_account,
     treasury_journal_is_effective,
+    withholding_tax_account,
 )
 from audit.services import log_action, log_model_change
 from core.dates_ar import fmt_date_ar
@@ -102,7 +103,7 @@ def _inventory_entries_lines(company, entries, amount, *, side):
         # حساب المخزون الافتراضي كما كان، فلا يختل توازن القيد.
         return [
             {
-                "account": get_account(company, "1200"),
+                "account": inventory_account(company),
                 "debit": amount if side == "debit" else Decimal("0"),
                 "credit": amount if side == "credit" else Decimal("0"),
             }

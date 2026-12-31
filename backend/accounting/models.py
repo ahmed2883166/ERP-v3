@@ -713,6 +713,18 @@ class AccountingSettings(models.Model):
         verbose_name="حساب ذمم شركات التأمين (مطالبات)",
         related_name="settings_insurance_receivable",
     )
+    # المخزون الافتراضي: حساب الصنف أو فئته يسبقه دائمًا، وهذا سقوط أخير
+    # لبند بلا حساب (خدمة بلا صنف، تحويل مخزني بلا بنود مسعّرة). كان الكود
+    # 1200 محفورًا في مسارات التحويل والمشتريات وفي حل حساب المنتج. الربط
+    # هنا، وغيابه يرجع للكود القياسي فقط — والرفض يسمّي الربط الناقص.
+    inventory_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب المخزون الافتراضي",
+        related_name="settings_inventory",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

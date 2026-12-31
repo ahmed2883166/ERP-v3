@@ -21,6 +21,7 @@ from accounting.services import (
     effective_journal_lines,
     effective_linked_journal_q,
     journal_reversal_flips,
+    linked_account_code,
     trial_balance,
     vat_account,
 )
@@ -7833,11 +7834,19 @@ def fx_reclass_review(company, date_from, date_to, branch=None):
     for entry in qs.prefetch_related("lines__account").order_by("entry_date", "id"):
         unrealized = Decimal("0")
         realized = Decimal("0")
+        unrealized_codes = {
+            linked_account_code(company, "unrealized_fx_gain_account", "4720"),
+            linked_account_code(company, "unrealized_fx_loss_account", "5720"),
+        }
+        realized_codes = {
+            linked_account_code(company, "realized_fx_gain_account", "4710"),
+            linked_account_code(company, "realized_fx_loss_account", "5710"),
+        }
         for line in entry.lines.all():
             code = line.account.code
-            if code in ("4720", "5720"):
+            if code in unrealized_codes:
                 unrealized += line.debit - line.credit
-            elif code in ("4710", "5710"):
+            elif code in realized_codes:
                 realized += line.debit - line.credit
         rows.append(
             {
@@ -9382,7 +9391,9 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
     from countries.services import insurance_report_label
 
     system = insurance_report_label(company.country)
-    ledger_insurance = _payroll_ledger_movement(company, "2210", date_from, date_to)
+    ledger_insurance = _payroll_ledger_movement(
+        company, linked_account_code(company, "insurance_payable_account", "2210"), date_from, date_to
+    )
     posted_total = totals["employee_share_posted"] + totals["employer_share_posted"] + totals["receivable_posted"]
     return {
         "company": company.id,
@@ -13220,8 +13231,9 @@ def inventory_book_value_reconciliation(company, branch_id=None) -> dict:
     for row in stocks.values("branch_id").annotate(total=Sum("book_value")):
         totals[row["branch_id"]] = row["total"] or Decimal("0")
 
-    inventory_account_ids = account_tree_ids(company, ("1200",))
-    linked_codes = _product_account_codes(company)["inventory"] - {"1200"}
+    inventory_root = linked_account_code(company, "inventory_account", "1200")
+    inventory_account_ids = account_tree_ids(company, (inventory_root,))
+    linked_codes = _product_account_codes(company)["inventory"] - {inventory_root}
     if linked_codes:
         inventory_account_ids |= set(
             ChartOfAccount.objects.filter(company=company, code__in=linked_codes).values_list("pk", flat=True)

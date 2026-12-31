@@ -548,6 +548,9 @@ def post_warehouse_transfer(
     # قيمة الطبقات بدل أن يبقى المخزون أعلى من الأصل بفرق غير معكوس.
     if transfer.reverses_id:
         from accounting.models import JournalEntry
+        from accounting.services import linked_account_code
+
+        variance_code = linked_account_code(transfer.company, "price_variance_account", "5100")
 
         prefix = f"warehouse_transfer:{transfer.reverses.number}:"
         for entry in JournalEntry.objects.filter(
@@ -560,7 +563,7 @@ def post_warehouse_transfer(
             except (TypeError, ValueError):
                 continue
             net = sum(
-                (line.credit - line.debit for line in entry.lines.filter(account__code="5100")),
+                (line.credit - line.debit for line in entry.lines.filter(account__code=variance_code)),
                 Decimal("0"),
             )
             reversal_variance[product_id] = reversal_variance.get(product_id, Decimal("0")) + net

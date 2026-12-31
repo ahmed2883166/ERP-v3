@@ -75,7 +75,9 @@ class InstallmentPlanDateAndHeaderTests(HrTestBase):
             format="json",
         )
         self.assertEqual(resp.status_code, 400, resp.content)
-        self.assertIn("الشهر التالي", str(resp.content))
+        # نص الرسالة عربي: يُقرأ من الجسم **بعد فك الترميز** — `str(bytes)`
+        # يعطي تمثيلًا مثل b'["\xd8..."]' فلا يطابق العربية أبدًا.
+        self.assertIn("الشهر التالي", resp.content.decode())
 
     # ————— ٢) رأس السلفة يتبع الخطة —————
     def test_plan_updates_the_loan_header_amount(self):

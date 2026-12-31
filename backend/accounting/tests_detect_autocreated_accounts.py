@@ -1,0 +1,56 @@
+"""كشف الحسابات المزروعة بالكود الافتراضي — قراءة فقط، بلا إصلاح."""
+
+import datetime
+import io
+import json
+
+from django.core.management import call_command
+from django.test import TestCase
+
+from accounting.models import ChartOfAccount, JournalEntry, JournalLine
+from accounting.services import accounting_settings, get_or_create_account, seed_default_chart
+from core.services import create_company_with_setup
+from core.testing import unique_company_name
+
+
+class DetectAutocreatedAccountsTests(TestCase):
+    def _run(self, company):
+        out = io.StringIO()
+        call_command("detect_autocreated_accounts", "--company", str(company.pk), "--json", stdout=out)
+        return json.loads(out.getvalue())[0]
+
+    def test_flags_standard_account_created_by_code_path_when_link_points_elsewhere(self):
+        company = create_company_with_setup(name=unique_company_name())
+        seed_default_chart(company)
+        # شركة بدليل مختلف: 2140 غير موجود، ومسار قديم أنشأه في شجرتها.
+        accounting_settings(company).__class__.objects.filter(company=company).update(accrued_expense_account=None)
+        ChartOfAccount.objects.filter(company=company, code="2120").delete()
+        planted = get_or_create_account(company, "2120")
+        branch = company.branches.filter(is_main=True).first()
+        entry = JournalEntry.objects.create(
+            company=company, branch=branch, entry_date=datetime.date.today(), description="حركة قديمة"
+        )
+        JournalLine.objects.create(entry=entry, account=planted, debit=0, credit=500)
+        # والربط الآن يشير إلى حساب آخر للدور نفسه.
+        custom = ChartOfAccount.objects.create(
+            company=company,
+            code="9350",
+            name_ar="مصروفات مستحقة (شجرة الشركة)",
+            kind=ChartOfAccount.Kind.LIABILITY,
+        )
+        row = accounting_settings(company)
+        row.accrued_expense_account = custom
+        row.save(update_fields=["accrued_expense_account"])
+
+        report = self._run(company)
+        codes = {r["code"]: r for r in report["rows"]}
+        self.assertIn("2120", codes)
+        self.assertEqual(codes["2120"]["linked_code"], "9350")
+        self.assertTrue(codes["2120"]["split"])
+        self.assertEqual(codes["2120"]["lines"], 1)
+
+    def test_clean_chart_reports_nothing(self):
+        company = create_company_with_setup(name=unique_company_name())
+        seed_default_chart(company)
+        report = self._run(company)
+        self.assertEqual(report["total"], 0)

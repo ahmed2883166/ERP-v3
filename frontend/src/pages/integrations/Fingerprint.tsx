@@ -8,6 +8,7 @@ import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { fmtDateTimeDMY } from "../../dates";
 import { TableEmpty } from "../../components/TableEmpty";
+import { TimeInput } from "../../components/TimeInput";
 
 interface Preview {
   total: number;
@@ -166,13 +167,13 @@ export function FingerprintPage() {
           <div className="row g-3 align-items-end">
             <div className="col-md-3">
               <label className="form-label">بداية الوردية</label>
-              <input className="form-control" type="time" value={(current.shift_start ?? "").slice(0, 5)} disabled={!canEdit}
-                onChange={(e) => setSettingsForm({ ...settingsForm, shift_start: e.target.value })} />
+              <TimeInput value={(current.shift_start ?? "").slice(0, 5)} disabled={!canEdit}
+                onChange={(v) => setSettingsForm({ ...settingsForm, shift_start: v })} ariaLabel="بداية الوردية" />
             </div>
             <div className="col-md-3">
               <label className="form-label">نهاية الوردية</label>
-              <input className="form-control" type="time" value={(current.shift_end ?? "").slice(0, 5)} disabled={!canEdit}
-                onChange={(e) => setSettingsForm({ ...settingsForm, shift_end: e.target.value })} />
+              <TimeInput value={(current.shift_end ?? "").slice(0, 5)} disabled={!canEdit}
+                onChange={(v) => setSettingsForm({ ...settingsForm, shift_end: v })} ariaLabel="نهاية الوردية" />
             </div>
             <div className="col-md-3">
               <label className="form-label">سماح التأخير (دقائق)</label>

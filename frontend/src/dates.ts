@@ -77,6 +77,71 @@ export function fmtDateTimeDMY(value: string | null | undefined): string {
   return `${match[3]}/${match[2]}/${match[1]} ${match[4]}:${match[5]}`;
 }
 
+/** ساعة:دقيقة بصيغة 24 ساعة من نص كتبه المستخدم، أو null لو مش وقتًا صحيحًا. */
+export function parseTimeInput(raw: string | null | undefined): string | null {
+  const text = toLatinDigits(String(raw ?? ""))
+    .replace(/[\u200c-\u200f\u061c]/g, "")
+    .replace(/\s+/g, "")
+    .trim();
+  if (!text) return null;
+  let hour: number;
+  let minute: number;
+  let match = /^(\d{1,2}):(\d{1,2})$/.exec(text);
+  if (match) {
+    hour = Number(match[1]);
+    minute = Number(match[2]);
+  } else if ((match = /^(\d{3,4})$/.exec(text))) {
+    hour = Number(text.slice(0, text.length - 2));
+    minute = Number(text.slice(-2));
+  } else {
+    return null;
+  }
+  if (hour > 23 || minute > 59) return null;
+  return `${pad2(hour)}:${pad2(minute)}`;
+}
+
+/** وقت (HH:MM) بصيغة العرض نفسها، والفارغ يبقى "". */
+export function isoToTimeInput(value: string | null | undefined): string {
+  const parsed = parseTimeInput(value);
+  return parsed ?? "";
+}
+
+/**
+ * تاريخ ووقت ISO (YYYY-MM-DDTHH:MM كما يرسله الـAPI) بصيغة العرض
+ * DD/MM/YYYY HH:MM — وهي صيغة خانة الإدخال نفسها. الفارغ يبقى "".
+ */
+export function isoToDMYTimeInput(value: string | null | undefined): string {
+  const parsed = parseDateTimeInput(value);
+  if (!parsed) return "";
+  const date = fmtDateDMY(parsed.slice(0, 10));
+  return `${date} ${parsed.slice(11, 16)}`;
+}
+
+/**
+ * يقرأ ما كُتب في خانة التاريخ والوقت ويرجع YYYY-MM-DDTHH:MM، أو null لما
+ * ليس تاريخًا ووقتًا صحيحين. يقبل: «29/12/2026 14:30» · «29-12-2026 2:30» ·
+ * «29/12/2026 1430» · «29/12/2026» (منتصف الليل) · ولصق ISO مباشرة.
+ */
+export function parseDateTimeInput(raw: string | null | undefined): string | null {
+  const text = toLatinDigits(String(raw ?? ""))
+    .replace(/[\u200c-\u200f\u061c]/g, "")
+    .trim();
+  if (!text) return null;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{1,2}):(\d{1,2})/.exec(text);
+  if (iso) {
+    const time = parseTimeInput(`${iso[4]}:${iso[5]}`);
+    if (!time) return null;
+    return `${iso[1]}-${iso[2]}-${iso[3]}T${time}`;
+  }
+  const parts = text.split(/\s+/);
+  const date = parseDateInput(parts[0]);
+  if (!date) return null;
+  if (parts.length === 1) return `${date}T00:00`;
+  const time = parseTimeInput(parts[1]);
+  if (!time) return null;
+  return `${date}T${time}`;
+}
+
 /** الأرقام الهندية/الفارسية → لاتينية. المستخدم قد يكتب ١٥/١٢/٢٠٢٦ بلوحة عربية. */
 export function toLatinDigits(value: string): string {
   return String(value ?? "").replace(/[٠-٩۰-۹]/g, (digit) => {

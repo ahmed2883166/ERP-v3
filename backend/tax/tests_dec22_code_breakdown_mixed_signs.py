@@ -13,12 +13,12 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, seed_default_chart
 from core.models import User
-from core.services import create_company_with_setup
+from core.services import create_company_with_setup, create_fiscal_year
 from core.testing import unique_company_name
 from modules.services import activate_activity, activate_core_modules
 from partners.services import create_customer_with_opening
@@ -34,9 +34,16 @@ CUR_INVOICE_DATE = datetime.date(2026, 12, 5)
 REVERSAL_DATE = datetime.date(2026, 12, 6)
 
 
+# الساعة مثبتة على آخر ديسمبر ٢٠٢٦: التست بيعكس فاتورة نوفمبر داخل ديسمبر
+# ويقارن تفصيلة ديسمبر. يوم أول يناير ٢٠٢٧ يقع العكس في يناير فلا يظهر في
+# تفصيلة ديسمبر، والفشل سببه يوم التشغيل لا سلوك التفصيلة.
+@override_settings(TEST_TODAY=datetime.date(2026, 12, 31))
 class CodeBreakdownMixedSignsTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name())
+        # السيناريو مؤرَّخ في نوفمبر/ديسمبر ٢٠٢٦، والشركة تُنشأ اليوم فتحصل على
+        # سنة اليوم وحدها — تُفتح ٢٠٢٦ صريحًا كما كانت تُفتح قبل عبور السنة.
+        create_fiscal_year(self.company, 2026)
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         activate_activity(self.company, "retail")

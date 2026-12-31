@@ -259,6 +259,24 @@ FINANCING_CODES = {"3000", "3100", "3200"}
 FINANCING_LIABILITY_CODES = {"2400", "2500"}
 
 
+def _linked_tree_codes(company, *pairs):
+    """أكواد أشجار الحسابات المربوطة لأدوار محددة (الحساب وذرّيته).
+
+    للتصنيف في القوائم: الحساب المربوط لدور يدخل مجموعة الدور هو وذرّيته،
+    ولو كان كوده مختلفًا عن الكود القياسي.
+    """
+    from accounting.models import ChartOfAccount
+    from accounting.services import linked_account_code
+    from retail.accounts import account_tree_ids
+
+    codes_by_id = dict(ChartOfAccount.objects.filter(company=company).values_list("id", "code"))
+    codes = set()
+    for field, fallback in pairs:
+        root = linked_account_code(company, field, fallback)
+        codes |= {codes_by_id[pk] for pk in account_tree_ids(company, (root,)) if pk in codes_by_id}
+    return codes
+
+
 def _account_section_map(company):
     """خريطة كود الحساب ← قسم التدفقات (investing/financing/operating).
 
@@ -274,6 +292,10 @@ def _account_section_map(company):
         )
     )
     parent_of = {a["code"]: a["parent__code"] for a in accounts}
+    # شجرة حساب الرصيد الافتتاحي المربوط تدخل التمويل ولو كودها مختلف:
+    # حساب حقوق ملكية بكود غير 3000/3100/3200 كان يسقط في «تشغيلي»
+    # فتظهر مساهمة المالك تدفقًا تشغيليًا.
+    financing_codes = FINANCING_CODES | _linked_tree_codes(company, ("opening_equity_account", "3100"))
     section_of = {}
     for a in accounts:
         code = a["code"]
@@ -295,7 +317,7 @@ def _account_section_map(company):
             continue
         if chain & INVESTING_CODES:
             section_of[code] = "investing"
-        elif chain & FINANCING_CODES or chain & FINANCING_LIABILITY_CODES:
+        elif chain & financing_codes or chain & FINANCING_LIABILITY_CODES:
             section_of[code] = "financing"
         elif a["kind"] == "liability" and "قرض" in (a["name_ar"] or ""):
             section_of[code] = "financing"

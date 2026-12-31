@@ -3143,6 +3143,10 @@ def register_report(company, branch=None, as_of=None):
                 "net_book_value": str(nbv),
                 "status": asset.status,
                 "is_acquired": asset.is_acquired,
+                # أصل بتكلفة وبلا أساس إهلاك ولا مكونات: إهلاكه لن يُحسب.
+                # التنبيه في السجل نفسه حتى يُرى قبل نهاية السنة لا بعدها.
+                "base_cost": str(asset.base_cost),
+                "base_cost_warning": asset.base_cost_warning,
             }
         )
         # غير المقتنى خارج الإجماليات أيضًا: لا قيد 1400 له بعد، فإدخاله
@@ -3153,7 +3157,17 @@ def register_report(company, branch=None, as_of=None):
             totals["cost"] += asset.original_cost
             totals["accumulated"] += accumulated
             totals["net_book_value"] += nbv
-    return {"rows": rows, "totals": {k: str(v) for k, v in totals.items()}, "as_of": str(day)}
+    warnings = [
+        {"asset_id": row["id"], "code": row["code"], "message": row["base_cost_warning"]}
+        for row in rows
+        if row["base_cost_warning"]
+    ]
+    return {
+        "rows": rows,
+        "totals": {k: str(v) for k, v in totals.items()},
+        "as_of": str(day),
+        "warnings": warnings,
+    }
 
 
 def register_reconciliation(company, branch=None, as_of=None):

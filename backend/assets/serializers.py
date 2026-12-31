@@ -296,6 +296,9 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
     # مكونات تُنشأ مع الأصل (كتابة فقط عند الإنشاء — قواميس عادية لأن
     # مسلسل المكوّن يتطلب حقل asset الذي لا يُرسل داخل الأصل).
     components_data = serializers.ListField(child=serializers.DictField(), write_only=True, required=False)
+    # تنبيه ظاهر على الأصل نفسه: تكلفة بلا أساس إهلاك ولا مكونات — الإهلاك
+    # لن يُحسب. يُقرأ من النموذج حتى يظهر في الشاشة والسجل معًا.
+    base_cost_warning = serializers.ReadOnlyField()
 
     class Meta:
         model = Asset
@@ -337,6 +340,7 @@ class AssetSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializ
             "disposed_at",
             "disposal_proceeds",
             "is_acquired",
+            "base_cost_warning",
             "accumulated_depreciation",
             "net_book_value",
             "monthly_amount",

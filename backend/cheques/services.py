@@ -1222,8 +1222,17 @@ def clear_cheque(
     # بند ٣٢: الشيك الوارد المؤجل ليس له إيصال عميل، فالتوزيع الذي عدّله
     # المستخدم في شاشة التحصيل يعيش على خطة الشيك ويُحسب منه في الأعمار.
     # بلا هذا الفحص كان التوزيع يُحفظ في الخطة ويُتجاهل في القيد بلا رسالة.
+    #
+    # الفحص للتوزيع **الجديد** الذي يرسله المستخدم مع التحصيل وحده: الخطة
+    # المحفوظة على الشيك سُدِّدت فعلًا عند الاستلام/الإيداع (قيد ١١٢٠/١١٠٠
+    # أو ١١٣٠/١١٠٠)، والتحصيل هنا حركة نقد على ١١٣٠ لا تخصيص جديد — فمقارنة
+    # الخطة بالجزء المحصَّل الآن كانت ترفض أي تحصيل جزئي لشيك موزَّع
+    # («مجموع التوزيع ١٠٠٠ أكبر من مبلغ الشيك ٤٠٠»)، وهو الحال العادي لكل
+    # شيك مخصص على فاتورة. والحد الأعلى للتوزيع الجديد هو المتبقي على
+    # الورقة كلها (المبلغ − المحصَّل سابقًا) لا الجزء المحصَّل في هذه الحركة.
     if (
         cheque.kind == Cheque.Kind.RECEIVED
+        and allocations_given
         and (cheque.post_dated_receipt_entry_id or under_collection.live_entry(cheque))
         and allocations
     ):
@@ -1242,7 +1251,7 @@ def clear_cheque(
                 }
                 for row in allocations
             ],
-            amount=portion,
+            amount=outstanding,
         )
     if cheque.kind == Cheque.Kind.RECEIVED and (
         cheque.post_dated_receipt_entry_id or under_collection.live_entry(cheque)

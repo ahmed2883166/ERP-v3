@@ -1264,7 +1264,9 @@ def stock_sales_from_shipment(shipment: Shipment, *, as_of=None) -> dict:
         )
         .exclude(source_id__in=own_invoice_numbers)
         .values("source_id", "layer__product_id")
-        .annotate(consumed_qty=Sum("quantity"), consumed_cost=Sum(F("quantity") * F("unit_cost"), output_field=amount_field))
+        .annotate(
+            consumed_qty=Sum("quantity"), consumed_cost=Sum(F("quantity") * F("unit_cost"), output_field=amount_field)
+        )
     )
 
     revenue = Decimal("0")

@@ -16,6 +16,7 @@ from django.db.models import Sum as models_Sum
 from django.utils import timezone
 
 from accounting.services import (
+    bank_income_account,
     EFFECTIVE_STATUSES,
     NegativeTreasuryConfirmationRequired,
     customer_control_account,
@@ -8551,7 +8552,7 @@ def post_stock_adjustment(
         # ومجموع الحصص = قيمة الزيادة بالضبط.
         journal_lines.extend(resolver.lines(gain_entries, field="inventory_account", side="debit"))
         journal_lines.append(
-            {"account": get_account(adjustment.company, "4200"), "debit": Decimal("0"), "credit": gain_value}
+            {"account": bank_income_account(adjustment.company), "debit": Decimal("0"), "credit": gain_value}
         )
     if loss_value > 0:
         journal_lines.append(

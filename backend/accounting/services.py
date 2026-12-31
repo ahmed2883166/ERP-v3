@@ -800,6 +800,9 @@ EMPLOYER_INSURANCE_EXPENSE_CODE = "6210"
 EMPLOYEE_INSURANCE_RECEIVABLE_CODE = "1156"
 MEDICINE_WRITEOFF_CODE = "5700"
 DEFERRED_TRANSPORT_COST_CODE = "1220"
+BANK_INCOME_CODE = "4200"
+OWNER_INSURANCE_CODE = "2320"
+OWNER_SAVINGS_CODE = "2321"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -1051,6 +1054,19 @@ def medicine_writeoff_account(company: Company) -> ChartOfAccount:
 def deferred_transport_cost_account(company: Company) -> ChartOfAccount:
     """تكلفة نقل مؤجلة: الربط إن وُجد، وإلا الكود القياسي 1220."""
     return _control_account_or_create(company, "deferred_transport_cost_account", DEFERRED_TRANSPORT_COST_CODE)
+def bank_income_account(company: Company) -> ChartOfAccount:
+    """إيرادات وفروق بنكية / إيراد آخر: الربط إن وُجد، وإلا الكود 4200."""
+    return _control_account(company, "bank_income_account", BANK_INCOME_CODE)
+
+
+def owner_insurance_account(company: Company) -> ChartOfAccount:
+    """تأمين أصحاب العربيات المحتجَز: الربط إن وُجد، وإلا الكود 2320."""
+    return _control_account(company, "owner_insurance_account", OWNER_INSURANCE_CODE)
+
+
+def owner_savings_account(company: Company) -> ChartOfAccount:
+    """ادخار أصحاب العربيات المحتجَز: الربط إن وُجد، وإلا الكود 2321."""
+    return _control_account(company, "owner_savings_account", OWNER_SAVINGS_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

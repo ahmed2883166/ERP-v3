@@ -49,9 +49,12 @@ class OpeningBalanceParsingTests(PartnersLowsBase):
     def test_adjust_reads_accounts_from_the_chart(self):
         customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=Decimal("1000"))
         # بند ٤: حساب الذمم صار يمر بـcustomer_control_account (الربط ثم 1100)،
-        # وحساب رأس المال 3100 من الدليل — لا كود محفور في أي المسارين.
+        # وحساب رأس المال عبر opening_equity_account (الربط ثم 3100) —
+        # لا كود محفور في أي المسارين.
         with (
-            mock.patch("partners.services.get_account", wraps=partner_services.get_account) as chart_spy,
+            mock.patch(
+                "partners.services.opening_equity_account", wraps=partner_services.opening_equity_account
+            ) as chart_spy,
             mock.patch(
                 "partners.services.customer_control_account", wraps=partner_services.customer_control_account
             ) as control_spy,

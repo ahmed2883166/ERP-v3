@@ -714,6 +714,18 @@ class AccountingSettings(models.Model):
         verbose_name="حساب سلف الموظفين",
         related_name="settings_employee_loan",
     )
+    # رصيد افتتاحي (حقوق ملكية): الطرف المقابل لأرصدة العملاء والموردين
+    # والخزائن الافتتاحية، وللرصيد الافتتاحي في قيد الافتتاح العام. كان
+    # الكود 3100 محفورًا في مسارات الأطراف والخزينة والافتتاحي. الربط هنا،
+    # وغيابه يرجع للكود القياسي فقط.
+    opening_equity_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الرصيد الافتتاحي (حقوق ملكية)",
+        related_name="settings_opening_equity",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

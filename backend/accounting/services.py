@@ -788,6 +788,7 @@ PAYROLL_EXPENSE_CODE = "6200"
 PAYROLL_PAYABLE_CODE = "2200"
 PAYROLL_TAX_PAYABLE_CODE = "2110"
 EMPLOYEE_LOAN_CODE = "1150"
+OPENING_EQUITY_CODE = "3100"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -813,6 +814,7 @@ ACCOUNT_SETTING_LABELS = {
     "payroll_payable_account": "صافي المرتبات المستحقة",
     "payroll_tax_payable_account": "ضريبة كسب العمل المستحقة",
     "employee_loan_receivable_account": "سلف الموظفين",
+    "opening_equity_account": "الرصيد الافتتاحي (حقوق ملكية)",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -937,6 +939,14 @@ def payroll_tax_payable_account(company: Company) -> ChartOfAccount:
 def employee_loan_receivable_account(company: Company) -> ChartOfAccount:
     """سلف الموظفين (أصل): الربط إن وُجد، وإلا الكود القياسي 1150."""
     return _control_account(company, "employee_loan_receivable_account", EMPLOYEE_LOAN_CODE)
+def opening_equity_account(company: Company) -> ChartOfAccount:
+    """الرصيد الافتتاحي (حقوق ملكية): الربط إن وُجد، وإلا الكود القياسي 3100.
+
+    الطرف المقابل لكل رصيد افتتاحي لعميل أو مورّد أو خزينة. كود محفور
+    هنا يجعل الافتتاحي يقع على حساب في شجرة لا تعرفه، أو على حساب آخر
+    يحمل الرقم نفسه، فتظهر حقوق الملكية في غير موضعها.
+    """
+    return _control_account(company, "opening_equity_account", OPENING_EQUITY_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

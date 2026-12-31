@@ -784,6 +784,10 @@ WHT_PAYABLE_CODE = "2130"
 # أكواد قياسية لأدوار لها ربط في إعدادات المحاسبة — تُستخدم كسقوط أخير
 # فقط، وفي بذر الربط الافتراضي عند تفعيل النشاط.
 ACCRUED_EXPENSE_CODE = "2120"
+PAYROLL_EXPENSE_CODE = "6200"
+PAYROLL_PAYABLE_CODE = "2200"
+PAYROLL_TAX_PAYABLE_CODE = "2110"
+EMPLOYEE_LOAN_CODE = "1150"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -805,6 +809,10 @@ ACCOUNT_SETTING_LABELS = {
     "realized_fx_loss_account": "خسائر فروق عملة محققة",
     "bank_income_account": "إيرادات/فروق بنكية",
     "input_vat_account": "ضريبة القيمة المضافة على المدخلات",
+    "payroll_expense_account": "مصروف المرتبات",
+    "payroll_payable_account": "صافي المرتبات المستحقة",
+    "payroll_tax_payable_account": "ضريبة كسب العمل المستحقة",
+    "employee_loan_receivable_account": "سلف الموظفين",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -905,6 +913,30 @@ def accrued_expense_account(company: Company) -> ChartOfAccount:
     على حساب فرعي من شجرتها لا تُقيَّد التزاماتها على 2120 الجذر.
     """
     return _control_account(company, "accrued_expense_account", ACCRUED_EXPENSE_CODE)
+
+
+def payroll_expense_account(company: Company) -> ChartOfAccount:
+    """مصروف المرتبات: الربط إن وُجد، وإلا الكود القياسي 6200."""
+    return _control_account(company, "payroll_expense_account", PAYROLL_EXPENSE_CODE)
+
+
+def payroll_payable_account(company: Company) -> ChartOfAccount:
+    """صافي المرتبات المستحقة للموظفين: الربط إن وُجد، وإلا 2200.
+
+    الترحيل يقيّد الالتزام عليه، والسداد يقفل منه، وتسوية العهدة تحوّل
+    الزيادة إليه — كلهم من نفس الحساب وإلا بقي الالتزام مقسومًا.
+    """
+    return _control_account(company, "payroll_payable_account", PAYROLL_PAYABLE_CODE)
+
+
+def payroll_tax_payable_account(company: Company) -> ChartOfAccount:
+    """ضريبة كسب العمل المستحقة: الربط إن وُجد، وإلا الكود القياسي 2110."""
+    return _control_account(company, "payroll_tax_payable_account", PAYROLL_TAX_PAYABLE_CODE)
+
+
+def employee_loan_receivable_account(company: Company) -> ChartOfAccount:
+    """سلف الموظفين (أصل): الربط إن وُجد، وإلا الكود القياسي 1150."""
+    return _control_account(company, "employee_loan_receivable_account", EMPLOYEE_LOAN_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

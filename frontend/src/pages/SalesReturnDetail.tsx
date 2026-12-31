@@ -41,6 +41,9 @@ export default function SalesReturnDetailPage() {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // معالجة الزائد عن رصيد العميل: الافتراضي عُرف الشركات — إشعار دائن فوق
+  // المستحق التزام مقدمة للعميل (2140) بمستنده، لا رصيد سالب على 1100.
+  const [excessToAdvance, setExcessToAdvance] = useState(true);
 
   const record = useLoad<SalesReturn>(
     () => apiGet<SalesReturn>(`/retail/returns/${id}/?company=${companyId}`),
@@ -49,6 +52,10 @@ export default function SalesReturnDetailPage() {
 
   const doc = record.data;
   const status = doc?.status ?? "";
+  // الزائد الذي يحسبه الخادم (نفس حساب الترحيل): لا يُعرض الخيار إلا حين
+  // يوجد زائد فعلًا على فاتورة أصل، وبلا رد نقدي من خزينة.
+  const excessToAdvanceAmount = Number(doc?.excess_to_advance_amount ?? 0);
+  const canChooseExcess = status === "DRAFT" && excessToAdvanceAmount > 0;
 
   const run = async (work: () => Promise<unknown>, fallback: string) => {
     setBusy(true);
@@ -64,14 +71,26 @@ export default function SalesReturnDetailPage() {
   };
 
   const post = () => {
+    const excessNote = canChooseExcess
+      ? excessToAdvance
+        ? ` الزائد ${fmtMoney(excessToAdvanceAmount)} سيُقيَّد دفعة مقدمة للعميل (2140) بمستند في شاشة الدفعات المقدمة.`
+        : ` الزائد ${fmtMoney(excessToAdvanceAmount)} سيبقى رصيدًا دائنًا على حساب العميل (1100).`
+      : "";
     if (
       !window.confirm(
         `ترحيل المرتجع ${doc?.number ?? id} بمبلغ ${fmtMoney(doc?.total ?? 0)}؟ ` +
-          "سيُعاد المخزون ويُنشأ القيد.",
+          `سيُعاد المخزون ويُنشأ القيد.${excessNote}`,
       )
     )
       return;
-    void run(() => apiPost(`/retail/returns/${id}/post/`, {}), "تعذّر ترحيل المرتجع");
+    void run(
+      () =>
+        apiPost(
+          `/retail/returns/${id}/post/`,
+          canChooseExcess ? { excess_to_customer_advance: excessToAdvance } : {},
+        ),
+      "تعذّر ترحيل المرتجع",
+    );
   };
 
   const reverse = () => {
@@ -173,6 +192,31 @@ export default function SalesReturnDetailPage() {
               },
             ]}
           />
+
+          {canChooseExcess && (
+            <DocSection title="الزائد عن رصيد العميل">
+              <p className="muted">
+                إجمالي المرتجع يتجاوز المستحق على الفاتورة بمبلغ{" "}
+                <strong>{fmtMoney(excessToAdvanceAmount)}</strong>. العُرف المحاسبي: هذا الزائد التزام
+                مقدمة للعميل (2140) بمستند يُخصَّص على فواتير لاحقة أو يُردّ بردّ مقدمة — لا رصيد
+                سالب على حساب العميل (1100).
+              </p>
+              <label className="checkbox-field">
+                <input
+                  type="checkbox"
+                  checked={excessToAdvance}
+                  disabled={busy}
+                  onChange={(event) => setExcessToAdvance(event.target.checked)}
+                />
+                <span>ترحيل الزائد دفعة مقدمة للعميل (2140) بمستند ظاهر في شاشة الدفعات المقدمة</span>
+              </label>
+              {!excessToAdvance && (
+                <p className="muted">
+                  بدون التحديد يبقى الزائد رصيدًا دائنًا على حساب العميل (1100) — السلوك القائم.
+                </p>
+              )}
+            </DocSection>
+          )}
 
           <DocSection title="البنود">
             <DataTable

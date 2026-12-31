@@ -5260,6 +5260,80 @@ def _restore_layer_warehouse(restore_warehouse, breakdown):
     return restore_warehouse
 
 
+def sales_return_ar_decrease(company, sales_return, refund_total) -> tuple[Decimal, Decimal]:
+    """ما ينقص من ذمة 1100 بهذا المرتجع، ونصيب فروق إعادة التقييم منه.
+
+    مرتجع فاتورة أجنبية آجلة: 1100 يتحرك بالقيمة الدفترية لا بالصافي
+    الأصلي. القيمة الدفترية للمتبقي = المتبقي الأصلي + فروق إعادة
+    التقييم المتراكمة − نصيب التسويات − نصيب المرتجعات السابقة، ومنها
+    نصيب هذا المرتجع: نصيبه = (ما ينقص من القيمة الدفترية) − (صافي
+    المرتجع بسعر الفاتورة). النصيب يُردّ من 4720/5720 معه، وإلا بقي
+    ربح/خسارة غير محققة معلّقة في 1100 بعد خروج الذمة.
+
+    دالة واحدة للترحيل ومعاينة الشاشة معًا، فلا يظهر في الشاشة رقم يخالف
+    ما يُرحَّل فعلاً.
+    """
+    if not return_is_foreign_currency(sales_return):
+        return refund_total, Decimal("0")
+    from currency.services import sales_invoice_carrying
+
+    invoice = sales_return.sales_invoice
+    net_sales_fc = (sales_return.subtotal_fc or Decimal("0")) - (sales_return.discount_total_fc or Decimal("0"))
+    wht_fc = Decimal("0")
+    if (invoice.wht_rate or Decimal("0")) > 0:
+        wht_fc = (net_sales_fc * invoice.wht_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
+    return_net_fc = ((sales_return.total_fc or Decimal("0")) - wht_fc).quantize(CENT, rounding=ROUND_HALF_UP)
+    remaining_fc, carrying_before = sales_invoice_carrying(company, invoice, sales_return.return_date)
+    ar_decrease = refund_total
+    fx_reval_share = Decimal("0")
+    if remaining_fc > 0 and return_net_fc > 0:
+        if return_net_fc >= remaining_fc:
+            carrying_after = Decimal("0")
+        else:
+            carrying_after = (carrying_before * (remaining_fc - return_net_fc) / remaining_fc).quantize(
+                CENT, rounding=ROUND_HALF_UP
+            )
+        ar_decrease = (carrying_before - carrying_after).quantize(CENT, rounding=ROUND_HALF_UP)
+        fx_reval_share = (ar_decrease - refund_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    return ar_decrease, fx_reval_share
+
+
+def _sales_return_outstanding_for_excess(company, sales_return) -> Decimal:
+    """المستحق فعلًا على فاتورة المرتجع قبل هذا المرتجع (بالقيمة الدفترية للأجنبية)."""
+    if return_is_foreign_currency(sales_return):
+        from currency.services import sales_invoice_carrying
+
+        _remaining_fc, outstanding = sales_invoice_carrying(
+            company,
+            sales_return.sales_invoice,
+            max(sales_return.return_date, clock_today()),
+        )
+        return outstanding
+    return invoice_remaining_for_allocation(company, sales_return.sales_invoice)
+
+
+def sales_return_excess_to_advance_preview(sales_return) -> Decimal | None:
+    """الزائد فوق المستحق الذي سيُقيَّد دفعة مقدمة (2140) إن اختاره المحاسب.
+
+    للعرض في شاشة الترحيل قبل التنفيذ — بنفس حساب post_sales_return (نفس
+    دالة نصيب الذمة ونفس دالة المستحق). None = لا زائد: المرتجع لا يتجاوز
+    المستحق، أو بلا فاتورة أصل، أو برد نقدي من خزينة (الرد النقدي مسار آخر).
+    """
+    if sales_return.status != SalesReturn.Status.DRAFT:
+        return None
+    if sales_return.sales_invoice_id is None or sales_return.treasury_account_id is not None:
+        return None
+    company = sales_return.company
+    try:
+        outstanding = _sales_return_outstanding_for_excess(company, sales_return)
+        ar_decrease, _fx_share = sales_return_ar_decrease(company, sales_return, sales_return_net_amount(sales_return))
+    except ValueError:
+        # فاتورة غير مرحّلة أو بلا مستند: الترحيل نفسه سيرفضها، فلا معاينة.
+        return None
+    excess = (ar_decrease - min(ar_decrease, max(outstanding, Decimal("0")))).quantize(CENT, rounding=ROUND_HALF_UP)
+    return excess if excess > 0 else None
+
+
 @transaction.atomic
 def post_sales_return(
     sales_return: SalesReturn,
@@ -5751,27 +5825,7 @@ def post_sales_return(
     # نصيب هذا المرتجع: نصيبه = (ما ينقص من القيمة الدفترية) − (صافي
     # المرتجع بسعر الفاتورة). النصيب يُردّ من 4720/5720 معه، وإلا بقي
     # ربح/خسارة غير محققة معلّقة في 1100 بعد خروج الذمة.
-    ar_decrease = refund_total
-    fx_reval_share = Decimal("0")
-    if return_is_foreign_currency(sales_return):
-        from currency.services import sales_invoice_carrying
-
-        invoice = sales_return.sales_invoice
-        net_sales_fc = (sales_return.subtotal_fc or Decimal("0")) - (sales_return.discount_total_fc or Decimal("0"))
-        wht_fc = Decimal("0")
-        if (invoice.wht_rate or Decimal("0")) > 0:
-            wht_fc = (net_sales_fc * invoice.wht_rate / Decimal("100")).quantize(CENT, rounding=ROUND_HALF_UP)
-        return_net_fc = ((sales_return.total_fc or Decimal("0")) - wht_fc).quantize(CENT, rounding=ROUND_HALF_UP)
-        remaining_fc, carrying_before = sales_invoice_carrying(company, invoice, sales_return.return_date)
-        if remaining_fc > 0 and return_net_fc > 0:
-            if return_net_fc >= remaining_fc:
-                carrying_after = Decimal("0")
-            else:
-                carrying_after = (carrying_before * (remaining_fc - return_net_fc) / remaining_fc).quantize(
-                    CENT, rounding=ROUND_HALF_UP
-                )
-            ar_decrease = (carrying_before - carrying_after).quantize(CENT, rounding=ROUND_HALF_UP)
-            fx_reval_share = (ar_decrease - refund_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    ar_decrease, fx_reval_share = sales_return_ar_decrease(company, sales_return, refund_total)
     journal_lines = []
     if product_net != 0:
         # الإيراد المعكوس على حساب إيراد كل صنف (منتج > فئة > 4000)،
@@ -5871,6 +5925,10 @@ def post_sales_return(
         require_independent_approver=True,
         document_created_by_id=sales_return.created_by_id or getattr(created_by, "pk", None),
     )
+    # زائد المرتجع الذي يُقيَّد 2140: قيمته وحسابه هنا، ومستنده (CustomerAdvance)
+    # يُنشأ بعد ترحيل القيد ليحمل رقم المرتجع ورقم قيده.
+    advance_portion_to_post = Decimal("0")
+    advance_ledger_account = None
     if ar_decrease != 0:
         if (
             ar_decrease > 0
@@ -5884,23 +5942,18 @@ def post_sales_return(
             # نقد يخرج بلا مستند رد. المستحق بالقيمة الدفترية للفاتورة
             # الأجنبية، وبمتبقي التخصيص للأساسية (دفعات مباشرة +
             # تخصيصات إيصالات + تخصيصات مقدمات − مرتجعات سابقة).
-            if return_is_foreign_currency(sales_return):
-                from currency.services import sales_invoice_carrying
-
-                _remaining_fc, outstanding = sales_invoice_carrying(
-                    company,
-                    sales_return.sales_invoice,
-                    max(sales_return.return_date, clock_today()),
-                )
-            else:
-                outstanding = invoice_remaining_for_allocation(company, sales_return.sales_invoice)
+            outstanding = _sales_return_outstanding_for_excess(company, sales_return)
             ar_portion = min(ar_decrease, max(outstanding, Decimal("0"))).quantize(CENT, rounding=ROUND_HALF_UP)
             advance_portion = (ar_decrease - ar_portion).quantize(CENT, rounding=ROUND_HALF_UP)
             sales_return.refund_ar_amount = ar_portion
             if ar_portion:
                 journal_lines.append({"account": customer_control_account(company), "credit": ar_portion})
             if advance_portion:
-                journal_lines.append({"account": customer_advance_account(company), "credit": advance_portion})
+                # الربط المربوط أولًا (fields-a)، والكود القياسي 2140 سقوطًا
+                # أخيرًا — نفس قاعدة `customer_advance_account`.
+                advance_ledger_account = customer_advance_account(company)
+                advance_portion_to_post = advance_portion
+                journal_lines.append({"account": advance_ledger_account, "credit": advance_portion})
         elif ar_decrease > 0:
             # المرتجع إشعار دائن على الذمة: 1100 يُخفَّض بقيمته كاملة، ثم
             # الكاش الخارج يقفل منه ما حُصّل فعلًا فقط. الزيادة رصيد للعميل
@@ -5998,6 +6051,39 @@ def post_sales_return(
         ]
     )
     # NCAR-1: سجل السيارة يتبع المرتجع (متاحة + فك ربط البيع).
+    if advance_portion_to_post > 0:
+        # مستند الالتزام: القيد وحده يُظهر دائن 2140 بلا مستند تشغيلي، فلا
+        # يظهر في شاشة الدفعات المقدمة ولا يُخصَّص ولا يُردّ، ويبقى التزامًا
+        # بلا أثر تشغيلي. المستند هنا بنفس مبلغ سطر القيد وحسابه (2140)
+        # وتاريخه وفرعه، ومصدره هذا المرتجع.
+        advance = CustomerAdvance.objects.create(
+            company=company,
+            branch=sales_return.branch,
+            customer=sales_return.customer,
+            ledger_account=advance_ledger_account,
+            source_sales_return=sales_return,
+            number=_next_number(company, "customer_advance_counter", "ADV"),
+            advance_date=sales_return.return_date,
+            amount=advance_portion_to_post,
+            tax_rate=Decimal("0"),
+            tax_amount=Decimal("0"),
+            notes=(
+                f"زائد مرتجع البيع {display_number(sales_return)} عن رصيد العميل — "
+                f"التزام مقدمة (2140) في قيد المرتجع {entry.number}"
+            ),
+            created_by=created_by,
+            idempotency_key=f"sales_return:{sales_return.pk}",
+        )
+        log_action(
+            user=created_by,
+            company=company,
+            action="create",
+            resource_type="customer_advance",
+            object_id=advance.pk,
+            branch=sales_return.branch,
+            label=advance.number,
+            details={"amount": str(advance_portion_to_post), "source_sales_return_id": sales_return.pk},
+        )
     from cartrade.services import release_vehicles_on_sales_return
 
     release_vehicles_on_sales_return(sales_return)
@@ -6035,6 +6121,23 @@ def reverse_sales_return(
         raise ValueError("لا يمكن عكس مرتجع غير مرحّل.")
     if sales_return.journal_entry is None:
         raise ValueError("المرتجع بلا قيد لعكسه.")
+    # الدفعة المقدمة التي وُلدت من زائد هذا المرتجع: عكس المرتجع يعكس سطر
+    # 2140 في القيد، فتبقى السلفة OPEN بلا التزام تحتها فيُخصَّص أو يُردّ
+    # مبلغ ليس في 2140. المستهلكة تمنع العكس (مستند تالٍ لا يُلغى صامتًا)،
+    # وغير المستهلكة تُعكس معه.
+    linked_advances = list(
+        CustomerAdvance.objects.select_for_update()
+        .filter(source_sales_return=sales_return)
+        .exclude(status=CustomerAdvance.Status.REVERSED)
+    )
+    for advance in linked_advances:
+        consumed = (advance.allocated_amount or Decimal("0")) + (advance.refunded_amount or Decimal("0"))
+        consumed += advance.recognized_amount or Decimal("0")
+        if consumed:
+            raise ValueError(
+                f"الدفعة المقدمة {advance.number} الناتجة عن زائد هذا المرتجع استُهلك منها {consumed} — "
+                "اعكس تخصيصها أو ردها أولاً ثم اعكس المرتجع."
+            )
     from retail.costing import reverse_cost_variance_journals
 
     # تاريخ العكس: الصريح، وإلا اليوم. تاريخ المرتجع الأصلي كان يُستخدم في
@@ -6145,6 +6248,9 @@ def reverse_sales_return(
     reverse_journal(
         sales_return.journal_entry, created_by=created_by, entry_date=_postable_reversal_date(reversal_date)
     )
+    for advance in linked_advances:
+        advance.status = CustomerAdvance.Status.REVERSED
+        advance.save(update_fields=["status"])
     sales_return.status = SalesReturn.Status.REVERSED
     sales_return.save(update_fields=["status"])
     from cartrade.services import restore_vehicles_on_return_reversal

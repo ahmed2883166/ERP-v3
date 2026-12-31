@@ -551,6 +551,32 @@ class Asset(models.Model):
         ).aggregate(total=Sum("original_cost"))["total"] or Decimal("0")
         return self.base_cost + active_sum
 
+    @property
+    def has_depreciable_base(self):
+        """هل لهذا الأصل أساس إهلاك يُحسب عليه؟
+
+        «لا» تعني أصلًا له تكلفة مرسملة (original_cost > 0) وجزؤه الأساسي
+        صفر وله مكونات نشطة تحمل التكلفة — حالة سليمة. أما الأصل بتكلفة
+        وبلا مكونات وبلا أساس تكلفة فإهلاكه لا يُحسب أبدًا بصمت، وهو ما
+        يرفعه `base_cost_warning` للتقرير والسجل.
+        """
+        if self.original_cost is None or self.original_cost <= 0:
+            return False
+        if self.base_cost and self.base_cost > 0:
+            return True
+        # من الـprefetch لو موجود: `.filter().exists()` بيضرب استعلام لكل صف
+        # في قوائم الأصول (اختبار عدّ الاستعلامات كشفه: ٤٦ بدل ١٨).
+        return any(component.status == AssetComponent.Status.ACTIVE for component in self.components.all())
+
+    @property
+    def base_cost_warning(self):
+        """رسالة تنبيه ظاهرة لمن له تكلفة ولا أساس إهلاك ولا مكونات — أو None."""
+        if self.has_depreciable_base:
+            return None
+        if self.original_cost is None or self.original_cost <= 0:
+            return None
+        return "أصل بلا أساس تكلفة — الإهلاك لن يُحسب"
+
     def check_cost_consistent(self):
         """تحقق أن التكلفة الإجمالية تطابق المكونات — يرفع إن اختلّت.
 

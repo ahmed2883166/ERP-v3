@@ -1562,6 +1562,18 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
 
     periods = tax_due_periods(vat_return.company)["periods"]
     period = next((p for p in periods if p["period_key"] == vat_return.period_key), None)
+
+    def _as_date(value):
+        """`tax_due_periods` تُرجع تواريخ ISO كنصوص.
+
+        تمرير النص إلى `DateField` يُنشئ الكائن في الذاكرة نصًّا (Django لا
+        يحوّله قبل الحفظ)، فيسقط حساب أيام التأخير `today - due_date`
+        بـTypeError — 500 على تقديم الإقرار في أول تقديم لكل فترة.
+        """
+        if isinstance(value, str):
+            return datetime.date.fromisoformat(value)
+        return value
+
     # الفترة غير موجودة في قائمة المستحق إما لأن سجل تقديمها موجود
     # بالفعل أو لأنها خارج نطاق التقويم (شركة جديدة قبل إنشائها
     # مثلًا). في الحالتين get_or_create: create() وحدها كانت تصطدم
@@ -1571,9 +1583,9 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
         company=vat_return.company,
         period_key=vat_return.period_key,
         defaults={
-            "period_start": period["period_start"] if period else vat_return.period_start,
-            "period_end": period["period_end"] if period else vat_return.period_end,
-            "due_date": period["due_date"] if period else vat_return.period_end + datetime.timedelta(days=15),
+            "period_start": _as_date(period["period_start"] if period else vat_return.period_start),
+            "period_end": _as_date(period["period_end"] if period else vat_return.period_end),
+            "due_date": _as_date(period["due_date"] if period else vat_return.period_end + datetime.timedelta(days=15)),
             "filed_by": user,
             "notes": "إقرار قيمة مضافة",
         },
@@ -1581,7 +1593,9 @@ def submit_vat_return(vat_return: VatReturn, user=None) -> VatReturn:
     # غرامة التأخير: تُقيَّم قبل تثبيت التقديم، فإقرار متأخر بلا ربط حسابات
     # يُرفض كاملًا ولا يُعلن على المصلحة.
     _assess_late_filing_penalty(
-        vat_return, record.due_date or (vat_return.period_end + datetime.timedelta(days=15)), user=user
+        vat_return,
+        _as_date(record.due_date) or (vat_return.period_end + datetime.timedelta(days=15)),
+        user=user,
     )
     vat_return.status = VatReturn.Status.SUBMITTED
     vat_return.submitted_by = user

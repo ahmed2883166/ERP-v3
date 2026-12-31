@@ -787,6 +787,7 @@ WHT_PAYABLE_CODE = "2130"
 ACCRUED_EXPENSE_CODE = "2120"
 CUSTOMER_ADVANCE_CODE = "2140"
 INSURANCE_PAYABLE_CODE = "2210"
+INSURANCE_RECEIVABLE_CODE = "1120"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -810,6 +811,7 @@ ACCOUNT_SETTING_LABELS = {
     "input_vat_account": "ضريبة القيمة المضافة على المدخلات",
     "customer_advance_account": "الدفعات المقدمة من العملاء",
     "insurance_payable_account": "اشتراكات التأمينات الاجتماعية المستحقة",
+    "insurance_receivable_account": "ذمم شركات التأمين (مطالبات)",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -941,6 +943,14 @@ def insurance_payable_account(company: Company) -> ChartOfAccount:
     لو قيّد الترحيل على حساب مربوط وقرأت التسوية 2210 لظهر المستحق صفرًا.
     """
     return _control_account(company, "insurance_payable_account", INSURANCE_PAYABLE_CODE)
+def insurance_receivable_account(company: Company) -> ChartOfAccount:
+    """ذمم شركات التأمين (مطالبات): الربط إن وُجد، وإلا الكود القياسي 1120.
+
+    الفاتورة الطبية تقيّد حصة التأمين هنا، والتحصيل يقفلها، ورصيدها أساس
+    مخصص المطالبات. لو قيّدت الفاتورة على حساب مربوط وقرأ التحصيل 1120
+    لظهر المستحق صفرًا ورفض التحصيل.
+    """
+    return _control_account(company, "insurance_receivable_account", INSURANCE_RECEIVABLE_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

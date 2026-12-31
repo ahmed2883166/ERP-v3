@@ -1771,7 +1771,12 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         receipt = CustomerReceipt.objects.filter(pk=cheque.clearance_receipt_id, company=cheque.company).first()
         if receipt is None:
             raise ValueError("إيصال التحصيل المرتبط بالشيك غير موجود — راجع سجل التدقيق.")
-        reversal = reverse_customer_receipt(receipt, created_by=user, entry_date=bounce_date).reversal_entry
+        # مسار الشيك: ارتداد الشيك يعكس إيصال تحصيله — نفس استثناء مسار
+        # الشيك في الطرف الآخر (الدفعة تحت، سطر ١٧٨٤). بدونه صار كل ارتداد
+        # يرفضه حارس شاشة الإيصالات.
+        reversal = reverse_customer_receipt(
+            receipt, created_by=user, entry_date=bounce_date, allow_cheque_clearance=True
+        ).reversal_entry
     elif cheque.kind == Cheque.Kind.ISSUED and cheque.clearance_payment_id:
         from purchasing.models import SupplierPayment
         from purchasing.services import reverse_supplier_payment

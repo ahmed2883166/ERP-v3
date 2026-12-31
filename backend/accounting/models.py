@@ -689,6 +689,18 @@ class AccountingSettings(models.Model):
         verbose_name="حساب الدفعات المقدمة من العملاء",
         related_name="settings_customer_advance",
     )
+    # اشتراكات التأمينات الاجتماعية المستحقة (2210): التزام شهري متكرر
+    # يُقيَّد عند ترحيل المرتب ويُسدَّد للجهة لاحقًا. كان الكود 2210 محفورًا
+    # في مسارات المرتبات والتسوية، وget_or_create_account كان يُنشئه في
+    # دليل الشركة إن غاب. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    insurance_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب اشتراكات التأمينات الاجتماعية المستحقة",
+        related_name="settings_insurance_payable",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

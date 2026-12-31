@@ -29,6 +29,7 @@ from accounting.services import (
     accrued_expense_account,
     branch_line_q,
     get_or_create_account,
+    insurance_payable_account,
     post_journal,
     reverse_journal,
     reversal_document_date,
@@ -2332,7 +2333,7 @@ def _payroll_accounts(company):
         "expense": get_or_create_account(company, "6200"),
         "payable": get_or_create_account(company, "2200"),
         "tax_payable": get_or_create_account(company, "2110"),
-        "insurance_payable": get_or_create_account(company, "2210"),
+        "insurance_payable": insurance_payable_account(company),
         "employer_insurance_expense": get_or_create_account(company, "6210"),
         "loan_receivable": get_or_create_account(company, "1150"),
         "insurance_receivable": get_or_create_account(company, "1156"),
@@ -3568,6 +3569,18 @@ def _require_past_or_today(value):
     return value
 
 
+def _entity_liability_account(company, liability):
+    """حساب التزام الجهة: التأمينات من ربط إعدادات المحاسبة، والضريبة بكودها.
+
+    الحساب واحد في الترحيل والسداد والتقرير — وإلا قيّد الترحيل على حساب
+    مربوط وقرأ السداد 2210 فظهر المستحق صفرًا ورفض السداد.
+    """
+    if liability == "insurance":
+        return insurance_payable_account(company)
+    code, _label = ENTITY_LIABILITY_ACCOUNTS[liability]
+    return get_or_create_account(company, code)
+
+
 def payroll_entity_dues(company, branch=None, as_of=None):
     """المستحق للجهة لكل حساب على حدة (2110/2210) — من القيود الفعّالة.
 
@@ -3580,7 +3593,7 @@ def payroll_entity_dues(company, branch=None, as_of=None):
         as_of = date.fromisoformat(as_of)
     dues = {}
     for key, (code, label) in ENTITY_LIABILITY_ACCOUNTS.items():
-        account = get_or_create_account(company, code)
+        account = _entity_liability_account(company, key)
         lines = JournalLine.objects.filter(
             entry__company=company,
             entry__status__in=EFFECTIVE_STATUSES,
@@ -3592,7 +3605,7 @@ def payroll_entity_dues(company, branch=None, as_of=None):
             lines = lines.filter(branch_line_q(branch))
         totals = lines.aggregate(credit=Sum("credit"), debit=Sum("debit"))
         dues[key] = {
-            "account_code": code,
+            "account_code": account.code,
             "label_ar": label,
             "due": str(money((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))),
         }
@@ -3632,7 +3645,7 @@ def settle_entity_liability(
         raise ValidationError("مبلغ السداد يجب أن يكون أكبر من صفر.")
     settlement_date = _require_past_or_today(settlement_date)
     code, label = ENTITY_LIABILITY_ACCOUNTS[liability]
-    account = get_or_create_account(company, code)
+    account = _entity_liability_account(company, liability)
     ChartOfAccount.objects.select_for_update().get(pk=account.pk)
     # السقف حتى تاريخ التسوية لا رصيد اليوم: سداد بأثر رجعي يُقاس على
     # المستحق القائم في تاريخه. والحكم على مستوى الشركة/الفرع لكل حساب،

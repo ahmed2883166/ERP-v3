@@ -786,6 +786,7 @@ WHT_PAYABLE_CODE = "2130"
 # فقط، وفي بذر الربط الافتراضي عند تفعيل النشاط.
 ACCRUED_EXPENSE_CODE = "2120"
 CUSTOMER_ADVANCE_CODE = "2140"
+INSURANCE_PAYABLE_CODE = "2210"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -808,6 +809,7 @@ ACCOUNT_SETTING_LABELS = {
     "bank_income_account": "إيرادات/فروق بنكية",
     "input_vat_account": "ضريبة القيمة المضافة على المدخلات",
     "customer_advance_account": "الدفعات المقدمة من العملاء",
+    "insurance_payable_account": "اشتراكات التأمينات الاجتماعية المستحقة",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -931,6 +933,14 @@ def customer_advance_account(company: Company) -> ChartOfAccount:
     تلقى 2140 مزروعًا في شجرتها بلا أن تطلبه.
     """
     return _control_account(company, "customer_advance_account", CUSTOMER_ADVANCE_CODE)
+def insurance_payable_account(company: Company) -> ChartOfAccount:
+    """اشتراكات التأمينات المستحقة: الربط إن وُجد، وإلا الكود القياسي 2210.
+
+    مسار واحد للحساب في الترحيل والتسوية والتقارير: ترحيل المرتب يقيّد
+    الالتزام عليه، والسداد يقيس سقفه من حركته، وإقرار الجهة يقرأ رصيده.
+    لو قيّد الترحيل على حساب مربوط وقرأت التسوية 2210 لظهر المستحق صفرًا.
+    """
+    return _control_account(company, "insurance_payable_account", INSURANCE_PAYABLE_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

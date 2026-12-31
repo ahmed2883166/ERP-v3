@@ -935,6 +935,8 @@ def customer_advance_account(company: Company) -> ChartOfAccount:
     تلقى 2140 مزروعًا في شجرتها بلا أن تطلبه.
     """
     return _control_account(company, "customer_advance_account", CUSTOMER_ADVANCE_CODE)
+
+
 def insurance_payable_account(company: Company) -> ChartOfAccount:
     """اشتراكات التأمينات المستحقة: الربط إن وُجد، وإلا الكود القياسي 2210.
 
@@ -943,6 +945,8 @@ def insurance_payable_account(company: Company) -> ChartOfAccount:
     لو قيّد الترحيل على حساب مربوط وقرأت التسوية 2210 لظهر المستحق صفرًا.
     """
     return _control_account(company, "insurance_payable_account", INSURANCE_PAYABLE_CODE)
+
+
 def insurance_receivable_account(company: Company) -> ChartOfAccount:
     """ذمم شركات التأمين (مطالبات): الربط إن وُجد، وإلا الكود القياسي 1120.
 

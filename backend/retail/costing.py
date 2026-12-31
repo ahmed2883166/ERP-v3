@@ -2716,6 +2716,23 @@ def apply_nrv_write_down(
     for batch in batch_qs:
         if batch.unit_cost <= nrv:
             continue
+        if resolved is not None:
+            # تقييم مخزن بعينه لا يعيد تسعير بضاعة مخزن آخر: التشغيلة التي
+            # لها رصيد في مخزن غير المُقيَّم (أو موزّعة بين مخزنين) تبقى
+            # بتكلفتها. تخفيضها كانت تُنزل تكلفة مخزون لم يُقيَّم، فتظهر
+            # قيمته أقل من حقيقتها وتُقيَّم تسويات الزيادة عليه بالتكلفة
+            # المخفَّضة، ويختلف تقييم المخزون عن حساب 1200.
+            batch_warehouses = set(
+                StockCostLayer.objects.filter(
+                    company=company,
+                    branch=branch,
+                    product=product,
+                    batch=batch,
+                    quantity__gt=0,
+                ).values_list("warehouse_id", flat=True)
+            )
+            if batch_warehouses - {resolved.pk}:
+                continue
         snapshot["batches"].append({"batch_id": batch.pk, "old_unit_cost": str(batch.unit_cost)})
         batch.unit_cost = nrv
         batch.save(update_fields=["unit_cost"])

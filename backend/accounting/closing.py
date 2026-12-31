@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.db import transaction
-from django.db.models import F, Q, Sum
+from django.db.models import F, Max, Q, Sum
 from django.db.models.functions import Coalesce
 
 from audit.services import log_action
@@ -744,6 +744,39 @@ def pre_close_check(
     # كل وحدة نشطة مقتناة بدأت خدمتها ومستحقها موجب — أو تعذّر حسابه
     # لإعداد مكسور فلا يُفترض أنه صفر. المُهلَك بالكامل والمستبعد
     # والذي لم يدخل الخدمة بعد لا يمنع (انظر assets.due_depreciation).
+    # الشهر بالاسم: «إهلاك مستحق» بلا شهر تترك المستخدم يجرّب شهورًا حتى
+    # يقفل. آخر شهر مُرحَّل لكل أصل يُقرأ مرة واحدة (استعلام واحد لكل
+    # الأصول المستحقة، لا استعلام لكل صف)، والشهور الناقصة على مستوى
+    # الشركة تُشتق من آخر شهر مُرحَّل فيها إلى نهاية السنة.
+    from assets.models import AssetDepreciation
+
+    due_depreciation_rows = due_depreciation(company, end)
+    last_posted_by_asset = {}
+    last_posted_company = None
+    if due_depreciation_rows:
+        posted = (
+            AssetDepreciation.objects.filter(asset__company=company, period_date__lte=end)
+            .values("asset__code")
+            .annotate(last=Max("period_date"))
+        )
+        last_posted_by_asset = {row["asset__code"]: row["last"] for row in posted}
+        last_posted_company = max(last_posted_by_asset.values(), default=None)
+
+    def _missing_months(from_month, to_day):
+        """الشهور من الشهر التالي لآخر شهر مُرحَّل حتى شهر الإقفال."""
+        if from_month is None:
+            first = date(to_day.year, 1, 1)
+        else:
+            first = date(from_month.year + (from_month.month == 12), from_month.month % 12 + 1, 1)
+        months = []
+        cursor = first
+        while cursor <= to_day:
+            months.append(f"{cursor.year}-{cursor.month:02d}")
+            cursor = date(cursor.year + (cursor.month == 12), cursor.month % 12 + 1, 1)
+        return months
+
+    missing_months = _missing_months(last_posted_company, end)
+
     def _depreciation_label(r):
         label = r["asset_code"]
         if r["component_code"]:
@@ -751,18 +784,30 @@ def pre_close_check(
         name = r["asset_name"]
         if r["component_name"]:
             name = f"{name} — {r['component_name']}"
+        last = last_posted_by_asset.get(r["asset_code"])
+        since = f"آخر شهر مُرحَّل: {last.year}-{last.month:02d}" if last else "لم يُرحَّل له إهلاك بعد"
         if r["error"]:
-            detail = f"{name} — تعذّر حساب الإهلاك المستحق: {r['error']}"
+            detail = f"{name} — تعذّر حساب الإهلاك المستحق: {r['error']} ({since})"
         else:
-            detail = f"{name} — إهلاك مستحق غير مرحّل: {r['amount']}"
+            detail = f"{name} — إهلاك مستحق غير مرحّل: {r['amount']} ({since})"
         return {"label": label, "date": str(end), "detail": detail}
 
     _block(
         "depreciation_due",
-        "إهلاك مستحق لم يُرحَّل حتى نهاية السنة — شغّل الإهلاك الشهري أولًا",
+        (
+            "إهلاك مستحق لم يُرحَّل حتى نهاية السنة — الشهور الناقصة: " + "، ".join(missing_months)
+            if missing_months
+            else "إهلاك مستحق لم يُرحَّل حتى نهاية السنة"
+        ),
         "/assets/depreciation",
-        due_depreciation(company, end),
+        due_depreciation_rows,
         _depreciation_label,
+        hint=(
+            f"شغّل الإهلاك الشهري لشهور {'، '.join(missing_months)} ثم اقفل السنة — "
+            "الإهلاك المرحَّل بعد الإقفال يقيّد في سنة مقفلة."
+            if missing_months
+            else "شغّل الإهلاك الشهري حتى آخر شهر في السنة ثم اقفل — الإهلاك المرحَّل بعد الإقفال يقيّد في سنة مقفلة."
+        ),
     )
 
     # مخصص الإجازات: سنة تُقفل والمخصص غير مرحَّل تظهر بربح أعلى من

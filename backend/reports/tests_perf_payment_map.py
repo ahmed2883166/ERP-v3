@@ -196,7 +196,11 @@ class PaymentMapPrefetchEquivalenceTests(TestCase):
         # لكل عميل — وAgingQueryCountTests يحمي بقاءه ثابتًا.
         # 33 = 32 + استعلام واحد لحسابي المراقبة (بند ٤): الربط يُقرأ مرة
         # واحدة لكل تقرير (control_account_codes) لا لكل عميل.
-        self.assertLessEqual(len(ctx.captured_queries), 33, len(ctx.captured_queries))
+        # 34 = 33 + استعلام واحد ثابت لخريطة الإيصالات الفعّالة حتى تاريخ
+        # (٣١ ديسمبر): الإيصال المعكوس بعد التاريخ كان قائمًا فيه، فيُقرأ
+        # بقلبات سلسلة العكس مرة لكل الشركة — لا يتبع عدد العملاء ولا
+        # الفواتير، وAgingQueryCountTests يحمي بقاءه ثابتًا.
+        self.assertLessEqual(len(ctx.captured_queries), 34, len(ctx.captured_queries))
         self.assertIn("buckets", report)
         self.assertEqual(len(report["customers"]), 3)
 

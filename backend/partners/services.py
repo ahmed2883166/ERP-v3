@@ -185,6 +185,13 @@ def create_customer_with_opening(*, company: Company, name, opening_balance=Deci
     from .models import Customer
 
     _validate_payment_term_company(company, fields)
+    # الرقم القومي عمود NOT NULL بلا default في القاعدة (blank=True يعني
+    # «الشاشة تقبل فراغًا» لا «القاعدة تقبل NULL»). مسار الشاشة يمرّر ""
+    # دائمًا، لكن مستوردًا أو سكربتًا يمرّر None صراحةً كان يرمي
+    # `null value in column "national_id"` بلا رسالة مفهومة. نُطبّع هنا
+    # مرة واحدة بدل ما نترك كل مستدعٍ يتذكّرها.
+    if "national_id" in fields and fields["national_id"] is None:
+        fields["national_id"] = ""
     opening = Decimal(str(opening_balance or "0"))
     opening_day = explicit = None
     if opening != 0:

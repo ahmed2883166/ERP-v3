@@ -4,7 +4,8 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
+from core.clock import today as clock_today
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry, JournalLine
@@ -57,7 +58,7 @@ class ExchangeRateTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        self.today = clock_today()
 
     def test_create_rate_and_lookup(self):
         resp = self.client.post(
@@ -104,7 +105,7 @@ class ForeignJournalTests(TestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        self.today = clock_today()
         self.bank = get_account(self.company, "1010")
         self.revenue = get_account(self.company, "4000")
 
@@ -147,13 +148,14 @@ class ForeignJournalTests(TestCase):
         self.assertEqual(row["debit"], Decimal("4850.00"))
 
 
+@override_settings(TEST_TODAY=datetime.date(2026, 6, 30))
 class RevaluationTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        self.today = clock_today()
         self.bank = get_account(self.company, "1010")
         self.revenue = get_account(self.company, "4000")
         ExchangeRate.objects.create(

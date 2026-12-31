@@ -25,6 +25,7 @@ from core.permissions import (
     report_branch_from_request,
 )
 
+from .account_links import account_link_sections, set_account_link
 from .journal_sources import (
     GROUP_TYPES,
     KNOWN_TYPES,
@@ -287,6 +288,61 @@ class AccountingSettingsView(APIView):
                 },
             )
         return Response(serializer.data)
+
+
+class AccountLinksView(APIView):
+    """شاشة ربط الحسابات المحاسبية: كل روابط الشركة في مكان واحد.
+
+    القراءة تعرض كل ربط بحسابه الحالي، والتعديل يخصّ ربطًا واحدًا في كل
+    طلب (مصدر + حقل) بعد فحص الشركة والنشاط والنوع. الربط إعداد للشركة
+    كلها، فلا تكفيه صلاحية تعديل فرع واحد.
+    """
+
+    permission_map = {"get": ("accounting", "view"), "patch": ("accounting", "edit")}
+
+    def get(self, request):
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"sections": account_link_sections(company)})
+
+    def patch(self, request):
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        assert_company_wide_admin(request.user, company, action="تعديل روابط الحسابات المحاسبية")
+        source_key = request.data.get("source")
+        field_name = request.data.get("field")
+        if not source_key or not field_name:
+            return Response(
+                {"detail": "حدّد الربط المطلوب تعديله (source و field)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            row = set_account_link(
+                company,
+                source_key=source_key,
+                field_name=field_name,
+                account_id=request.data.get("account"),
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        log_action(
+            user=request.user,
+            company=company,
+            action="update",
+            resource_type="account_link",
+            object_id=company.pk,
+            label=f"ربط حساب {field_name}",
+            details={
+                "event": "account_link_updated",
+                "source": source_key,
+                "field": field_name,
+                "account": row.get("account"),
+                "actor_id": request.user.pk,
+            },
+        )
+        return Response(row)
 
 
 class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

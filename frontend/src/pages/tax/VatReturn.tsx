@@ -38,6 +38,7 @@ import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { FilingPenaltyPolicyCard } from "./FilingPenaltyPolicy";
 import { VatAmendmentPanel } from "./VatAmendmentPanel";
+import { EtaFilesPanel } from "./EtaFiles";
 
 interface VatPayment {
   id: number;
@@ -596,6 +597,10 @@ export function VatReturnPage() {
             >
               طباعة الإقرار
             </Button>
+          </div>
+          {/* ملفات مصلحة الضرائب: شيت المبيعات وشيت المشتريات جاهزين للرفع. */}
+          <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+            <EtaFilesPanel vatReturnId={selected.id} />
           </div>
           {selected.status !== "DRAFT" && (
             <VatAmendmentPanel

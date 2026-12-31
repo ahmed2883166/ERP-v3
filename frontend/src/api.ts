@@ -1458,6 +1458,8 @@ export interface Partner {
   phone?: string;
   email?: string;
   tax_number?: string;
+  /** الرقم القومي/الجواز — عمود «ID» في شيت إقرار القيمة المضافة. */
+  national_id?: string;
   address?: string;
   opening_balance?: number;
   credit_limit?: number;
@@ -1624,6 +1626,8 @@ export interface Product {
   base_unit?: number | null;
   base_unit_name?: string;
   is_service?: boolean;
+  /** نوع سلع الجدول (0 لا يوجد / 1 أول / 2 ثاني) لشيت إقرار الضريبة. */
+  schedule_goods_type?: number;
   barcode?: string;
   sale_price: number;
   cost_price?: number;
@@ -2156,6 +2160,8 @@ export interface PurchaseInvoiceLine {
 export interface PurchaseInvoice {
   id: number;
   number?: string;
+  /** رقم فاتورة المورّد كما كتبه هو — عمود «رقم الفاتورة» في شيت مشتريات إقرار الضريبة. */
+  supplier_invoice_number?: string;
   invoice_date: string;
   due_date?: string | null;
   payment_method?: "CREDIT" | "CASH";

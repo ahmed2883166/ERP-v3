@@ -48,6 +48,32 @@ const draft = {
 };
 const submitted = { ...draft, id: 6, period_key: "2026-10", status: "SUBMITTED" };
 
+/** رد /eta-check/: ملفا مصلحة الضرائب مطابقان لضريبة الإقرار. */
+const etaCheck = {
+  period_key: "2026-11",
+  matched: true,
+  sales: {
+    rows: 2,
+    file_tax: "14000.00",
+    file_net: "100000.00",
+    return_tax: "14000.00",
+    difference: "0.00",
+    components: [],
+    notes: [],
+    file_name: "ETA-VAT-Sales-2026-11.xlsx",
+  },
+  purchases: {
+    rows: 1,
+    file_tax: "9000.00",
+    file_net: "64285.71",
+    return_tax: "9000.00",
+    difference: "0.00",
+    components: [],
+    notes: [],
+    file_name: "ETA-VAT-Purchases-2026-11.xlsx",
+  },
+};
+
 /**
  * قائمة «حساب الخزينة» وحدها: الشاشة بقت فيها أكتر من combobox بعد إضافة لوحة
  * التعديل وحقل سياسة الغرامة، فالبحث بالدور وحده يطابق أكتر من عنصر.
@@ -67,6 +93,7 @@ describe("VatReturnPage — تأكيد التقديم والتسوية", () => {
       if (path.includes("/tax/vat-returns/preview/")) {
         return Promise.resolve({ output_tax: "0", input_tax: "0", net_payable: "0", source: {} });
       }
+      if (path.includes("/eta-check/")) return Promise.resolve(etaCheck);
       if (path.includes("/tax/vat-returns/")) return Promise.resolve([draft, submitted]);
       if (path.includes("/treasury/accounts/")) {
         return Promise.resolve([{ id: 2, name: "خزينة الضريبة", current_balance: "100000.00" }]);
@@ -90,6 +117,26 @@ describe("VatReturnPage — تأكيد التقديم والتسوية", () => {
     const row = cells[0].closest("tr")!;
     fireEvent.click(row.querySelector("button")!);
   };
+
+  it("لو endpoint المطابقة وقع، الشاشة ما تقعش وأزرار التنزيل تفضل موجودة", async () => {
+    // عيب حقيقي كان بيوقّع الصفحة كلها: استجابة ناقصة أو فاشلة من /eta-check/
+    // كانت تخلي لوحة المطابقة ترمي، فتختفي أزرار التنزيل معها.
+    vi.mocked(apiGet).mockImplementation(async (path: string) => {
+      if (path.includes("/eta-check/")) throw new Error("تعذّر حساب المطابقة");
+      if (path.includes("/tax/vat-returns/preview/")) {
+        return { output_tax: "0", input_tax: "0", net_payable: "0", source: {} } as never;
+      }
+      if (path.includes("/tax/vat-returns/")) return [draft, submitted] as never;
+      if (path.includes("/treasury/accounts/")) {
+        return [{ id: 2, name: "خزينة الضريبة", current_balance: "100000.00" }] as never;
+      }
+      return [] as never;
+    });
+    await openReturn("2026-11");
+    expect(await screen.findByRole("button", { name: "تنزيل شيت المبيعات" })).toBeInTheDocument();
+    // الرسالة تمرّ على humanizeError، فنفحص صندوق الخطأ نفسه لا نصه.
+    expect(document.querySelector(".error-box")).not.toBeNull();
+  }, 30000);
 
   it("لا تقدّم الإقرار عند إلغاء التأكيد", async () => {
     vi.mocked(window.confirm).mockReturnValue(false);

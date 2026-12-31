@@ -382,7 +382,7 @@ SCREENS = [
         "Partners.tsx",
         ("const", "payload"),
         SupplierSerializer,
-        frozenset({"credit_limit", "discount_percent", "discount_fixed"}),
+        frozenset({"credit_limit", "discount_percent", "discount_fixed", "national_id"}),
     ),
     ("Products.tsx", ("const", "payload"), ProductSerializer, frozenset()),
     ("Invoices.tsx", ("apiPost", "/retail/invoices/"), SalesInvoiceSerializer, frozenset()),

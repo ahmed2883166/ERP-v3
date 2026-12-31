@@ -447,6 +447,8 @@ class PurchaseInvoiceSerializer(DocumentNumberMixin, CompanyScopedRelatedFieldsM
             "warehouse",
             "warehouse_name",
             "number",
+            # رقم فاتورة المورّد — عمود «رقم الفاتورة» في شيت المشتريات.
+            "supplier_invoice_number",
             "invoice_date",
             "due_date",
             "status",

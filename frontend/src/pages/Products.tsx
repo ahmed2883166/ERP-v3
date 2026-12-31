@@ -39,6 +39,8 @@ export default function ProductsPage() {
   // كود الصنف إلزامي في الخادم (فريد داخل الشركة) — الشاشة كانت لا
   // ترسله فيرفض الحفظ.
   const [sku, setSku] = useState("");
+  // نوع سلع الجدول في شيت إقرار القيمة المضافة (0 لا يوجد / 1 جدول أول / 2 جدول ثاني).
+  const [scheduleGoodsType, setScheduleGoodsType] = useState("0");
   // الوحدة: افتراضي «قطعة» كما في الموديل.
   const [unit, setUnit] = useState("قطعة");
   // الوحدة الأساسية المسجّلة (شاشة وحدات القياس) — فارغة = الوحدة النصية.
@@ -140,6 +142,7 @@ export default function ProductsPage() {
       )
       .catch(() => setAltUnits([]));
     setSku(p.sku ?? "");
+    setScheduleGoodsType(String(p.schedule_goods_type ?? 0));
     setUnit(p.unit || "قطعة");
     setIsService(Boolean(p.is_service));
     setBarcode(p.barcode ?? "");
@@ -203,6 +206,7 @@ export default function ProductsPage() {
         unit: (baseUnitName || unit).trim() || "قطعة",
         base_unit: baseUnit ? Number(baseUnit) : null,
         is_service: isService,
+        schedule_goods_type: Number(scheduleGoodsType) || 0,
         barcode: barcode || null,
         category: category ? Number(category) : null,
         sale_price: Number(salePrice),
@@ -339,6 +343,14 @@ export default function ProductsPage() {
               />{" "}
               منتج خدمة (بلا مخزون)
             </span>
+          </label>
+          <label className="field">
+            <span>نوع سلع الجدول (إقرار الضريبة)</span>
+            <select value={scheduleGoodsType} onChange={(e) => setScheduleGoodsType(e.target.value)}>
+              <option value="0">لا يوجد</option>
+              <option value="1">جدول أول</option>
+              <option value="2">جدول ثاني</option>
+            </select>
           </label>
           <label className="field">
             <span>الفئة</span>

@@ -58,6 +58,11 @@ class Customer(models.Model):
     email = models.EmailField("البريد الإلكتروني", blank=True)
     address = models.TextField("العنوان", blank=True)
     tax_number = models.CharField("الرقم الضريبي", max_length=64, blank=True)
+    # الرقم القومي / رقم جواز السفر — عمود «ID» في شيت إقرار القيمة المضافة
+    # الذي ترفعه مصلحة الضرائب (إلزامي لفاتورة المستهلك النهائي المحلي حتى
+    # ٥٠٬٠٠٠ جم، وللمستهلك الأجنبي الطبيعي حتى ٥٬٠٠٠ جم). فارغ = لا يُكتب
+    # في الملف، والبوابة ترد بالنقص إن كان لازمًا لهذه الفاتورة.
+    national_id = models.CharField("الرقم القومي / رقم جواز السفر", max_length=32, blank=True)
     credit_limit = models.DecimalField("حد الائتمان", max_digits=15, decimal_places=2, default=Decimal("0"))
     opening_balance = models.DecimalField(
         "الرصيد الافتتاحي (مدين)", max_digits=15, decimal_places=2, default=Decimal("0")

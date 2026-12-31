@@ -231,6 +231,10 @@ class PurchaseInvoice(NumberedDocumentMixin, models.Model):
         related_name="purchase_invoices",
     )
     number = models.CharField("رقم الفاتورة", max_length=32, blank=True, default="")
+    # رقم فاتورة المورّد كما كتبه هو (عمود «رقم الفاتورة» في شيت مشتريات
+    # إقرار القيمة المضافة). رقم البرنامج (PI-…) رقمنا الداخلي، والبوابة
+    # تطابق برقم المورّد، فبدونه يُرفع رقم لا يعرفه المورّد ولا المصلحة.
+    supplier_invoice_number = models.CharField("رقم فاتورة المورّد", max_length=64, blank=True)
     invoice_date = models.DateField("التاريخ")
     price_list = models.ForeignKey(
         "price_lists.PriceList",

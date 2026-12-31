@@ -6,7 +6,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("accounting", "0048_accountingsettings_employee_loan_receivable_account_and_more"),
+        ("accounting", "0051_accountingsettings_employee_loan_receivable_account_and_more"),
     ]
 
     operations = [

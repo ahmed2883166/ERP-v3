@@ -785,6 +785,9 @@ WHT_PAYABLE_CODE = "2130"
 # أكواد قياسية لأدوار لها ربط في إعدادات المحاسبة — تُستخدم كسقوط أخير
 # فقط، وفي بذر الربط الافتراضي عند تفعيل النشاط.
 ACCRUED_EXPENSE_CODE = "2120"
+CUSTOMER_ADVANCE_CODE = "2140"
+INSURANCE_PAYABLE_CODE = "2210"
+INSURANCE_RECEIVABLE_CODE = "1120"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -806,6 +809,9 @@ ACCOUNT_SETTING_LABELS = {
     "realized_fx_loss_account": "خسائر فروق عملة محققة",
     "bank_income_account": "إيرادات/فروق بنكية",
     "input_vat_account": "ضريبة القيمة المضافة على المدخلات",
+    "customer_advance_account": "الدفعات المقدمة من العملاء",
+    "insurance_payable_account": "اشتراكات التأمينات الاجتماعية المستحقة",
+    "insurance_receivable_account": "ذمم شركات التأمين (مطالبات)",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -881,6 +887,25 @@ def _control_account(company: Company, field: str, fallback_code: str) -> ChartO
     return account
 
 
+def _control_account_or_create(company: Company, field: str, fallback_code: str) -> ChartOfAccount:
+    """حساب المراقبة من الربط، وإلا الكود القياسي **يُنشأ إن غاب عن الدليل**.
+
+    لمسارات الإنشاء والتجهيز فقط (تجهيز الشركة، حسابات المرتبات): كانت
+    تُنشئ الحساب عند الحاجة قبل إضافة الربط، والرفض هنا يوقف إنشاء شركة على
+    دليل قديم لم يعرف الحساب. الترحيل يبقى على `_control_account` الصارم:
+    الربط غير الصالح مرفوض في الحالتين.
+    """
+    label = ACCOUNT_SETTING_LABELS.get(field, field)
+    account = getattr(accounting_settings(company), field, None)
+    if account is None:
+        return get_or_create_account(company, fallback_code)
+    if account.company_id != company.pk:
+        raise ValueError(f"حساب «{label}» مربوط بحساب يتبع شركة أخرى — صحّح الربط من إعدادات المحاسبة.")
+    if not account.is_active:
+        raise ValueError(f"حساب «{label}» المربوط ({account.code}) غير نشط — فعّله أو اربط حسابًا آخر.")
+    return account
+
+
 def customer_control_account(company: Company) -> ChartOfAccount:
     """حساب العملاء الرقابي: الربط إن وُجد، وإلا 1100."""
     return _control_account(company, "customer_control_account", CUSTOMER_CONTROL_CODE)
@@ -919,6 +944,41 @@ def accrued_expense_account(company: Company) -> ChartOfAccount:
     على حساب فرعي من شجرتها لا تُقيَّد التزاماتها على 2120 الجذر.
     """
     return _control_account(company, "accrued_expense_account", ACCRUED_EXPENSE_CODE)
+
+
+def customer_advance_account(company: Company) -> ChartOfAccount:
+    """حساب الدفعات المقدمة من العملاء: الربط إن وُجد، وإلا الكود القياسي 2140.
+
+    مرتجع المبيعات وسلف المقاولات والشيك المؤجل تقبض رصيد العميل هنا.
+    كان الطلب بالكود مباشرة (أو بإنشائه إن غاب) — وشركة بدليل مختلف كانت
+    تلقى 2140 مزروعًا في شجرتها بلا أن تطلبه.
+    """
+    return _control_account(company, "customer_advance_account", CUSTOMER_ADVANCE_CODE)
+
+
+def insurance_payable_account(company: Company) -> ChartOfAccount:
+    """اشتراكات التأمينات المستحقة: الربط إن وُجد، وإلا الكود القياسي 2210.
+
+    مسار واحد للحساب في الترحيل والتسوية والتقارير: ترحيل المرتب يقيّد
+    الالتزام عليه، والسداد يقيس سقفه من حركته، وإقرار الجهة يقرأ رصيده.
+    لو قيّد الترحيل على حساب مربوط وقرأت التسوية 2210 لظهر المستحق صفرًا.
+    """
+    return _control_account(company, "insurance_payable_account", INSURANCE_PAYABLE_CODE)
+
+
+def insurance_payable_account_for_seeding(company: Company) -> ChartOfAccount:
+    """تأمينات مستحقة لمسار التجهيز: الربط إن وُجد، وإلا 2210 يُنشأ إن غاب."""
+    return _control_account_or_create(company, "insurance_payable_account", INSURANCE_PAYABLE_CODE)
+
+
+def insurance_receivable_account(company: Company) -> ChartOfAccount:
+    """ذمم شركات التأمين (مطالبات): الربط إن وُجد، وإلا الكود القياسي 1120.
+
+    الفاتورة الطبية تقيّد حصة التأمين هنا، والتحصيل يقفلها، ورصيدها أساس
+    مخصص المطالبات. لو قيّدت الفاتورة على حساب مربوط وقرأ التحصيل 1120
+    لظهر المستحق صفرًا ورفض التحصيل.
+    """
+    return _control_account(company, "insurance_receivable_account", INSURANCE_RECEIVABLE_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

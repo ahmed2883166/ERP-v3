@@ -24,6 +24,7 @@ from django.db.models import Max, Sum
 from accounting.models import ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import (
     customer_control_account,
+    insurance_receivable_account,
     get_or_create_account,
     input_vat_account,
     period_open_for,
@@ -108,7 +109,7 @@ def _accounts(company):
     """
     return {
         "receivable": customer_control_account(company),
-        "insurance_receivable": get_or_create_account(company, "1120"),
+        "insurance_receivable": insurance_receivable_account(company),
         "revenue": get_or_create_account(company, "4310"),
         "tax": input_vat_account(company),
         # شطب دواء صُرف ثم أُلغيت فاتورته (MD-01) — خسارة مسماة،
@@ -1704,7 +1705,7 @@ def collect_visit_payment(
         ):
             raise ValueError("لا يمكن تحصيل التأمين بلا مطالبة معتمَدة (كليًا أو جزئيًا).")
         outstanding = insurance_outstanding(invoice)
-        counterpart = get_or_create_account(company, "1120")
+        counterpart = insurance_receivable_account(company)
     else:
         raise ValueError("نوع التحصيل غير صحيح.")
     if amount > outstanding:
@@ -2063,7 +2064,7 @@ def collect_insurance_opening_receivable(row_id, *, company, treasury_account, a
         amount=amount,
         transaction_date=payment_date,
         description=f"تحصيل ذمة تأمين افتتاحية — {row.insurance_company} / {row.patient.name}",
-        counterpart_account=get_or_create_account(company, "1120"),
+        counterpart_account=insurance_receivable_account(company),
         created_by=actor,
         branch=row.branch,
         # بند ٢٤: ربط التحصيل بالوثيقة بتاريخه — تقرير أعمار التأمين
@@ -3402,7 +3403,7 @@ def insurance_receivable_open(company, as_of_date) -> Decimal:
     """
     if isinstance(as_of_date, str):
         as_of_date = datetime.date.fromisoformat(as_of_date)
-    account = get_or_create_account(company, "1120")
+    account = insurance_receivable_account(company)
     totals = JournalLine.objects.filter(
         entry__company=company,
         account=account,

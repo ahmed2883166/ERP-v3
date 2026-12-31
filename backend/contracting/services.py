@@ -13,7 +13,9 @@ from django.db.models import F, Q, Sum
 
 from accounting.models import ChartOfAccount, JournalLine
 from accounting.services import (
+    _check_period_open,
     account_in_tree,
+    customer_advance_account,
     customer_control_account,
     get_or_create_account,
     input_vat_account,
@@ -21,7 +23,6 @@ from accounting.services import (
     post_journal,
     reverse_journal,
     supplier_control_account,
-    _check_period_open,
 )
 from audit.decorators import audited
 from audit.services import log_action
@@ -221,7 +222,7 @@ def _accounts(company):
         "project_cost": get_or_create_account(company, "6300"),
         "tax": input_vat_account(company),
         # دفعات العملاء المقدمة: تُقبض على 2140 وتُسترد داخل قيد المستخلص.
-        "advance": get_or_create_account(company, "2140"),
+        "advance": customer_advance_account(company),
         "wht_receivable": get_or_create_account(company, "1140"),
     }
 
@@ -3841,7 +3842,7 @@ def create_contract_advance(
         amount=amount,
         transaction_date=advance_date,
         description=f"دفعة مقدمة على عقد {document_label(contract)} — {contract.title}",
-        counterpart_account=get_or_create_account(company, "2140"),
+        counterpart_account=customer_advance_account(company),
         created_by=user,
         branch=branch,
     )

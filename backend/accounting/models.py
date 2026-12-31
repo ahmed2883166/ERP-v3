@@ -677,6 +677,42 @@ class AccountingSettings(models.Model):
         verbose_name="حساب مصروفات التصدير",
         related_name="settings_export_cost",
     )
+    # دفعات العملاء المقدمة (2140): رصيد العميل الدائن عندنا بعد مرتجع أو
+    # شيك مؤجل أو سلفة مقاولات. كانت الخدمات تطلب الكود 2140 مباشرة أو
+    # تُنشئه في دليل الشركة إن غاب — فشركة بأكواد مختلفة تلقى حسابًا
+    # مزروعًا في شجرتها. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    customer_advance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الدفعات المقدمة من العملاء",
+        related_name="settings_customer_advance",
+    )
+    # اشتراكات التأمينات الاجتماعية المستحقة (2210): التزام شهري متكرر
+    # يُقيَّد عند ترحيل المرتب ويُسدَّد للجهة لاحقًا. كان الكود 2210 محفورًا
+    # في مسارات المرتبات والتسوية، وget_or_create_account كان يُنشئه في
+    # دليل الشركة إن غاب. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    insurance_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب اشتراكات التأمينات الاجتماعية المستحقة",
+        related_name="settings_insurance_payable",
+    )
+    # ذمم شركات التأمين (مطالبات): أصل يحمل الجزء الذي تتحمله شركة التأمين
+    # في فاتورة طبية حتى التحصيل. كان الكود 1120 محفورًا في المسارات الطبية
+    # وفي شيكات التأمين، وget_or_create_account كان يُنشئه في دليل الشركة
+    # إن غاب. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    insurance_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب ذمم شركات التأمين (مطالبات)",
+        related_name="settings_insurance_receivable",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

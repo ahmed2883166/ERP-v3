@@ -46,7 +46,6 @@ INTERIM_ACCOUNT_NAME = "شيكات صادرة مستحقة"
 
 # حساب ذمة شركات التأمين في الشجرة المبذورة — الطرف المدين في ذمة التأمين
 # وفي قيد استلام شيك التأمين (بند ٣).
-INSURANCE_RECEIVABLE_CODE = "1120"
 # أوراق القبض البديلة: تُستخدم حين يكون الحساب المربوط أوراقَ قبض هو نفسه
 # 1120 (شركة ربطته قبل وجود الحساب المستقل) — وإلا صار قيد الاستلام مدينًا
 # دائنًا على الحساب نفسه بلا أثر.
@@ -280,7 +279,9 @@ def settlement_account(cheque):
     مطالبة/تحصيل ثانٍ لأن الذمة لم تُسدد.
     """
     if cheque.party_type == Cheque.PartyType.INSURANCE:
-        return get_or_create_account(cheque.company, INSURANCE_RECEIVABLE_CODE)
+        from accounting.services import insurance_receivable_account
+
+        return insurance_receivable_account(cheque.company)
     return customer_control_account(cheque.company)
 
 
@@ -389,9 +390,9 @@ def _is_advance_cheque(cheque) -> bool:
 
 
 def _advance_ledger_account(company):
-    from accounting.services import get_or_create_account
+    from accounting.services import customer_advance_account
 
-    return get_or_create_account(company, "2140")
+    return customer_advance_account(company)
 
 
 def _record_advance_from_cheque(cheque, entry, *, user=None):

@@ -20,7 +20,7 @@ from django.db.models import Sum
 from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalLine
-from accounting.services import EFFECTIVE_STATUSES, get_or_create_account
+from accounting.services import EFFECTIVE_STATUSES
 from audit.services import log_action
 from core.clock import today as clock_today
 from hr.models import (
@@ -31,10 +31,9 @@ from hr.models import (
     PayrollPosting,
     PayrollResultLine,
 )
-from hr.services import reverse_liability_settlement, settle_entity_liability
+from hr.services import insurance_payable_account, reverse_liability_settlement, settle_entity_liability
 
 LIABILITY = "insurance"
-INSURANCE_ACCOUNT_CODE = "2210"
 DEFAULT_AUTHORITY_NAME = "مصلحة التأمينات الاجتماعية"
 PERIOD_KEY_FORMAT = "%Y-%m"
 
@@ -99,7 +98,7 @@ def month_insurance_totals(company, period_start: date, period_end: date) -> dic
         period_end__lte=period_end,
         status__in=(PayrollCycle.Status.POSTED, PayrollCycle.Status.PAID),
     )
-    account = get_or_create_account(company, INSURANCE_ACCOUNT_CODE)
+    account = insurance_payable_account(company)
     entry_ids = set(PayrollPosting.objects.filter(cycle__in=cycles).values_list("journal_entry_id", flat=True))
     entry_ids.update(cycles.exclude(journal_entry__isnull=True).values_list("journal_entry_id", flat=True))
     entry_ids.discard(None)
@@ -428,7 +427,7 @@ def insurance_settlement_dues(company, branch=None) -> dict:
             {"period_key": document.period_key, "remaining": str(remaining), "status": document.status}
         )
     return {
-        "account_code": INSURANCE_ACCOUNT_CODE,
+        "account_code": insurance_payable_account(company).code,
         "ledger_due": str(ledger),
         "documented_due": str(money(documented)),
         "undocumented_due": str(money(ledger - documented)),
@@ -446,7 +445,7 @@ def insurance_settlement_dues(company, branch=None) -> dict:
 
 def insurance_account_balance(company) -> Decimal:
     """رصيد ٢٢١٠ القائم (دائن − مدين) — لسقف العرض في الشاشة."""
-    account = get_or_create_account(company, INSURANCE_ACCOUNT_CODE)
+    account = insurance_payable_account(company)
     totals = JournalLine.objects.filter(
         entry__company=company,
         entry__status__in=EFFECTIVE_STATUSES,
@@ -457,5 +456,5 @@ def insurance_account_balance(company) -> Decimal:
 
 def lock_insurance_account(company) -> ChartOfAccount:
     """قفل صف ٢٢١٠ قبل حساب السقف: سدادان متزامنان يتسلسلان."""
-    account = get_or_create_account(company, INSURANCE_ACCOUNT_CODE)
+    account = insurance_payable_account(company)
     return ChartOfAccount.objects.select_for_update().get(pk=account.pk)

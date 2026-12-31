@@ -301,8 +301,10 @@ class RealizedFxSettlementTests(TestCase):
 
         # بيع 100$ @40 = 4000، إعادة تقييم @42 = 4200 (فرق 200)،
         # تحصيل 50$ @43 بقيمة دفترية 2100 ثم عكس قيد الإيصال من
-        # دفتر اليومية: الرصيد يرجع 4200 كاملة، فلا يُخصم نصيب
-        # التسوية الملغاة (100) من الفرق عند إعادة التقييم التالية.
+        # دفتر اليومية **بتاريخ التقرير نفسه**: الرصيد يرجع 4200
+        # كاملة، فلا يُخصم نصيب التسوية الملغاة (100) من الفرق عند
+        # إعادة التقييم التالية. تاريخ العكس مقصود: تقرير بتاريخ قبل
+        # العكس يرى التحصيل قائمًا (قاعدة الخريطة الواعية بالتاريخ).
         invoice = SalesInvoice.objects.create(
             company=self.company,
             branch=self.branch,
@@ -330,7 +332,7 @@ class RealizedFxSettlementTests(TestCase):
             allocations=[{"invoice": invoice.pk, "amount": "2150"}],
             created_by=self.user,
         )
-        reverse_journal(receipt.treasury_transaction.journal_entry, created_by=self.user)
+        reverse_journal(receipt.treasury_transaction.journal_entry, created_by=self.user, entry_date=self.day3)
         preview = invoice_revaluation_preview(self.company, self.usd, self.day3)
         detail = next(d for d in preview["details"] if d["invoice_id"] == invoice.pk)
         # دفتري 4200 لا 4100، والفرق المستحق @43 هو 100 فقط لا 200.

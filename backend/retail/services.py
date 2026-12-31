@@ -2714,7 +2714,7 @@ def _allocatable_advances_total(invoice, *, limit):
         .filter(lock_auto_allocation=False)
     )
     for advance in advances:
-        remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+        remaining = advance_gross_remaining(advance)
         if remaining <= 0:
             continue
         total += remaining
@@ -10771,7 +10771,7 @@ def _advance_status(advance) -> str:
     # الاستهلاك يقاس على الصافي: الاعتراف يستهلك الصافي وحده، فطرحه من
     # الإجمالي كان يُبقي ضريبة الدفعة «متبقيًا» فتبقى الدفعة جزئية بعد
     # إطفاء جدولها كاملًا. الحالة عرض فقط، ولا تُقرأ في أي مسار ضريبي.
-    remaining = advance.net_amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+    remaining = advance_net_remaining(advance)
     if remaining <= 0:
         if advance.refunded_amount >= advance.amount:
             return CustomerAdvance.Status.REFUNDED
@@ -10938,6 +10938,44 @@ def _advance_tax_remaining(advance) -> Decimal:
     return (total_tax - _advance_tax_moved(advance)).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
+def advance_net_remaining(advance) -> Decimal:
+    """المتبقي من التزام الدفعة في 2140 — صافيًا، وأساس السقوف كلها.
+
+    مستندات الدفعة تحمل أساسين مختلفين: `recognized_amount` صافٍ (الإيراد
+    لا ضريبة له)، و`allocated_amount`/`refunded_amount` إجماليان (المبلغ
+    المسدَّد أو المردود نقدًا شاملًا الضريبة). طرح الإجمالي من الصافي كان
+    يخصم ضريبة الدفعة مرتين (سقف الرد ينقص)، وطرح الصافي من الإجمالي كان
+    لا يخصمها أصلًا (سقف التخصيص يزيد).
+
+    الصافي المستهلك = الإجمالي المستهلك − حصة الضريبة التي خرجت معه إلى 2100
+    (`_advance_tax_moved`، بنفس تفقيط قيود التخصيص والرد). فالمتبقي هنا هو
+    رصيد 2140 الدفتري بالضبط.
+    """
+    net_total = advance.net_amount
+    if net_total <= 0:
+        return Decimal("0.00")
+    consumed_net = (advance.allocated_amount + advance.refunded_amount) - _advance_tax_moved(advance)
+    return (net_total - advance.recognized_amount - consumed_net).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def advance_gross_remaining(advance) -> Decimal:
+    """المتبقي الإجمالي من الدفعة (صافي الالتزام + ضريبته) — سقف التخصيص والرد.
+
+    يُشتق من رصيد 2140 الصافي بنسبة الدفعة نفسها، فلا يزيد على ما قبضته
+    الخزينة ولم يُرد. قبل أي استهلاك يعطي الإجمالي كاملًا (فردّ الدفعة كاملة
+    يرد الضريبة معها)، وبعد استهلاك الصافي كله يعطي صفرًا.
+    """
+    net_total = advance.net_amount
+    if net_total <= 0:
+        return Decimal("0.00")
+    net_remaining = advance_net_remaining(advance)
+    if net_remaining <= 0:
+        return Decimal("0.00")
+    gross_remaining = (net_remaining * advance.amount / net_total).quantize(CENT, rounding=ROUND_HALF_UP)
+    cash_remaining = (advance.amount - advance.refunded_amount).quantize(CENT, rounding=ROUND_HALF_UP)
+    return min(gross_remaining, cash_remaining)
+
+
 def advance_refundable(advance) -> Decimal:
     """السقف النقدي للرد من دفعة مقدمة — بلا مسّ `remaining_amount`.
 
@@ -10945,19 +10983,14 @@ def advance_refundable(advance) -> Decimal:
     والاعتراف يستهلك الصافي وحده، فيبقى بعد إطفاء الجدول كاملًا «متبقٍّ»
     يساوي ضريبة الدفعة وهي ليست في 2140 أصلًا (قُيِّدت في 2100 يوم القبض).
 
-    السقف هنا = المتبقي الصافي مُعادًا إلى إجماليه بنسبة الدفعة نفسها:
-    قبل أي اعتراف يعطي الإجمالي كاملًا (فردّ الدفعة كاملة يرد الضريبة معها)،
-    وبعد الاعتراف الكامل يعطي صفرًا، وفي المنتصف بنسبة ما لم يُستهلك.
+    السقف = المتبقي الصافي مُعادًا إلى إجماليه بنسبة الدفعة نفسها: قبل أي
+    اعتراف يعطي الإجمالي كاملًا (فردّ الدفعة كاملة يرد الضريبة معها)، وبعد
+    الاعتراف الكامل يعطي صفرًا، وفي المنتصف بنسبة ما لم يُستهلك.
+
+    الأساس صافٍ في الطرفين: التخصيص والرد إجماليان لكن حصة ضريبتهما تخرج
+    إلى 2100 معهما، فما يستهلكانه من 2140 هو صافيهما لا إجماليهما.
     """
-    net_total = advance.net_amount
-    if net_total <= 0:
-        return Decimal("0.00")
-    net_remaining = net_total - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
-    if net_remaining <= 0:
-        return Decimal("0.00")
-    gross_remaining = (net_remaining * advance.amount / net_total).quantize(CENT, rounding=ROUND_HALF_UP)
-    paid_remaining = (advance.amount - advance.refunded_amount).quantize(CENT, rounding=ROUND_HALF_UP)
-    return min(gross_remaining, paid_remaining)
+    return advance_gross_remaining(advance)
 
 
 def _advance_tax_for(advance, gross) -> Decimal:
@@ -11132,18 +11165,16 @@ def recognize_customer_advance(
     advance = CustomerAdvance.objects.select_for_update().get(pk=advance.pk)
     if advance.status == CustomerAdvance.Status.REVERSED:
         raise ValueError("الدفعة المقدمة معكوسة — لا يمكن الاعتراف بإيراد منها.")
-    remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
-    if amount > remaining:
-        raise ValueError(f"مبلغ الاعتراف ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining}).")
+    # السقف صافٍ — نفس أساس `advance_net_remaining` المستخدم في التخصيص والرد:
     # ضريبة الدفعة سبق استحقاقها يوم القبض في 2100، فالالتزام المتبقي في 2140
-    # صافٍ: الاعتراف يقابله بالصافي وحده، لا بالإجمالي.
-    if Decimal(str(advance.tax_amount or 0)) > 0:
-        net_remaining = remaining - _advance_tax_remaining(advance)
-        if amount > net_remaining:
-            raise ValueError(
-                f"مبلغ الاعتراف ({amount}) أكبر من الالتزام الصافي المتبقي ({net_remaining}) — "
-                "ضريبة هذه الدفعة مستحقة أصلًا في 2100 يوم القبض ولا تُعترف إيرادًا."
-            )
+    # صافٍ، والاعتراف يقابله بالصافي وحده. طرح الضريبة ثانيةً من سقف صافٍ كان
+    # يرفض سطور إطفاء مشروعة ويترك الالتزام عالقًا.
+    remaining = advance_net_remaining(advance)
+    if amount > remaining:
+        raise ValueError(
+            f"مبلغ الاعتراف ({amount}) أكبر من الالتزام الصافي المتبقي ({remaining}) — "
+            "ضريبة هذه الدفعة مستحقة أصلًا في 2100 يوم القبض ولا تُعترف إيرادًا."
+        )
     # بند ٢٢: مقدمة لها جدول إطفاء لا يُعترف بإيرادها دفعة واحدة — وإلا
     # صُفِّر 2140 يوم القبض قبل أداء الخدمة. المسار الوحيد ترحيل سطر الشهر.
     if schedule_line is None and advance.schedule_lines.exists():
@@ -11785,7 +11816,7 @@ def allocate_customer_advance(advance, *, invoice, amount, allocation_date=None,
         raise ValueError("الدفعة المقدمة تُخصَّص على فاتورة آجلة فقط — فاتورة النقدي/البنك محصّلة أصلًا.")
     if invoice.status != SalesInvoice.Status.POSTED:
         raise ValueError("الفاتورة غير مرحّلة — التخصيص بعد ترحيلها.")
-    remaining_advance = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+    remaining_advance = advance_gross_remaining(advance)
     if amount > remaining_advance:
         raise ValueError(f"مبلغ التخصيص ({amount}) أكبر من المتبقي من الدفعة المقدمة ({remaining_advance}).")
     allocation_date = allocation_date or clock_today()
@@ -11927,7 +11958,7 @@ def consume_customer_advances_on_invoice(invoice, user=None):
     for advance in advances:
         if owed <= 0:
             break
-        remaining = advance.amount - advance.recognized_amount - advance.allocated_amount - advance.refunded_amount
+        remaining = advance_gross_remaining(advance)
         if remaining <= 0:
             continue
         take = min(remaining, owed)

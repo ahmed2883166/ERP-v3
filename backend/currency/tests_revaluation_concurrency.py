@@ -13,7 +13,8 @@ from decimal import Decimal
 
 from django.db import connection
 from django.db.models import Sum
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
+from core.clock import today as clock_today
 
 from accounting.models import JournalEntry
 from accounting.services import effective_journal_lines, get_account, post_journal
@@ -25,13 +26,14 @@ from .services import revalue_currency
 from .tests import make_company
 
 
+@override_settings(TEST_TODAY=datetime.date(2026, 6, 30))
 class RevaluationConcurrencyTests(TransactionTestCase):
     serialized_rollback = True
 
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        self.today = clock_today()
         self.tomorrow = self.today + datetime.timedelta(days=1)
         self.bank = get_account(self.company, "1010")
         revenue = get_account(self.company, "4000")
@@ -91,6 +93,7 @@ class RevaluationConcurrencyTests(TransactionTestCase):
         self.assertEqual(bank_base, Decimal("5000.00"))
 
 
+@override_settings(TEST_TODAY=datetime.date(2026, 6, 30))
 class InvoiceRevaluationConcurrencyTests(TransactionTestCase):
     """فاتورة بيع متبقيها 50$، السعر 40 ← 50: الفرق 500 مرة واحدة."""
 
@@ -103,7 +106,7 @@ class InvoiceRevaluationConcurrencyTests(TransactionTestCase):
 
         self.company, self.branch, self.user = make_company()
         self.usd = get_or_create_currency("USD")
-        self.today = datetime.date.today()
+        self.today = clock_today()
         self.tomorrow = self.today + datetime.timedelta(days=1)
         customer = create_customer_with_opening(company=self.company, name="عميل", opening_balance=0)
         cash = TreasuryAccount.objects.create(

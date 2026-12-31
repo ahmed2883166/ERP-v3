@@ -10,7 +10,8 @@ import datetime
 from decimal import Decimal
 
 from django.db.models import Sum
-from django.test import TestCase
+from django.test import TestCase, override_settings
+from core.clock import today as clock_today
 
 from accounting.services import effective_journal_lines, get_account, post_journal
 from core.services import create_fiscal_year, get_or_create_currency
@@ -20,12 +21,13 @@ from .services import revaluation_preview, revalue_currency
 from .tests import make_company
 
 
+@override_settings(TEST_TODAY=datetime.date(2026, 6, 30))
 class MultiCurrencyRevaluationTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.usd = get_or_create_currency("USD")
         self.eur = get_or_create_currency("EUR")
-        self.today = datetime.date.today()
+        self.today = clock_today()
         self.bank = get_account(self.company, "1010")
         self.revenue = get_account(self.company, "4000")
         # أسعار الإيداع: دولار 40، يورو 50.

@@ -38,6 +38,7 @@ from accounting.services import (
     get_or_create_account,
     inter_branch_clearing_account,
     post_journal,
+    retained_earnings_account,
     reverse_journal,
 )
 from audit.services import log_action
@@ -2071,7 +2072,7 @@ def _disposal_lines(asset: Asset, *, accumulated, cost, gain, loss, label, surpl
         )
         lines.append(
             {
-                "account": get_or_create_account(asset.company, "3200"),
+                "account": retained_earnings_account(asset.company),
                 "debit": ZERO,
                 "credit": surplus,
                 "description": f"احتياطي إعادة تقييم محوّل {label}",
@@ -2534,7 +2535,7 @@ def replace_component(
         )
         retirement_lines.append(
             {
-                "account": get_or_create_account(asset.company, "3200"),
+                "account": retained_earnings_account(asset.company),
                 "debit": ZERO,
                 "credit": old_surplus,
                 "description": f"احتياطي إعادة تقييم محوّل {old.name_ar}",

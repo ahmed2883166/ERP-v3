@@ -30,6 +30,8 @@ from accounting.services import (
     branch_line_q,
     employee_loan_receivable_account,
     employee_custody_account,
+    employee_insurance_receivable_account,
+    employer_insurance_expense_account,
     get_or_create_account,
     insurance_payable_account,
     insurance_payable_account_for_seeding,
@@ -2341,9 +2343,9 @@ def _payroll_accounts(company):
         "tax_payable": payroll_tax_payable_account(company),
         # بذر الحساب عند غيابه يبقى كما في fields-a (insurance_payable_account_for_seeding).
         "insurance_payable": insurance_payable_account_for_seeding(company),
-        "employer_insurance_expense": get_or_create_account(company, "6210"),
+        "employer_insurance_expense": employer_insurance_expense_account(company),
         "loan_receivable": employee_loan_receivable_account(company),
-        "insurance_receivable": get_or_create_account(company, "1156"),
+        "insurance_receivable": employee_insurance_receivable_account(company),
         # HR-17: صافي المرتب السالب مديونية على الموظف، لا التزام سالب على الشركة.
         "employee_debt": get_or_create_account(company, PAYROLL_DEBT_ACCOUNT),
     }

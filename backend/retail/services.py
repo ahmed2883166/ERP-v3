@@ -17,10 +17,12 @@ from django.utils import timezone
 
 from accounting.services import (
     customer_advance_account,
+    bank_income_account,
     EFFECTIVE_STATUSES,
     REVERSAL_BEFORE_ORIGINAL_CLAMP,
     NegativeTreasuryConfirmationRequired,
     customer_control_account,
+    delivered_not_invoiced_account,
     effective_linked_journal_q,
     entry_active_as_of,
     get_account,
@@ -34,6 +36,7 @@ from accounting.services import (
     stock_count_variance_account,
     treasury_journal_is_effective,
     vat_account,
+    wht_receivable_account,
 )
 from audit.services import log_action, log_model_change
 from core.confirmations import negative_treasury_confirmed
@@ -3434,7 +3437,7 @@ def post_sales_invoice(
         if invoice.wht_amount > 0:
             journal_lines.append(
                 {
-                    "account": get_account(company, "1140"),
+                    "account": wht_receivable_account(company),
                     "debit": invoice.wht_amount,
                     "credit": Decimal("0"),
                     "debit_fc": invoice.wht_amount_fc,
@@ -3569,7 +3572,11 @@ def post_sales_invoice(
         journal_lines.extend(resolver.lines(consumed_entries, field="inventory_account", side="credit"))
         if delivered_cogs_total > 0:
             journal_lines.append(
-                {"account": get_account(company, "1210"), "debit": Decimal("0"), "credit": delivered_cogs_total}
+                {
+                    "account": delivered_not_invoiced_account(company),
+                    "debit": Decimal("0"),
+                    "credit": delivered_cogs_total,
+                }
             )
 
     entry = post_journal(
@@ -5938,7 +5945,7 @@ def post_sales_return(
     if wht_return != 0:
         journal_lines.append(
             {
-                "account": get_account(company, "1140"),
+                "account": wht_receivable_account(company),
                 "debit": -wht_return if wht_return < 0 else Decimal("0"),
                 "credit": wht_return if wht_return > 0 else Decimal("0"),
             }
@@ -8605,7 +8612,7 @@ def post_stock_adjustment(
         # ومجموع الحصص = قيمة الزيادة بالضبط.
         journal_lines.extend(resolver.lines(gain_entries, field="inventory_account", side="debit"))
         journal_lines.append(
-            {"account": get_account(adjustment.company, "4200"), "debit": Decimal("0"), "credit": gain_value}
+            {"account": bank_income_account(adjustment.company), "debit": Decimal("0"), "credit": gain_value}
         )
     if loss_value > 0:
         journal_lines.append(
@@ -9172,7 +9179,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
         entry_date=note.delivery_date,
         description=f"إذن تسليم {note.number} — أمر {note.sales_order.number}",
         lines=[
-            {"account": get_account(note.company, "1210"), "debit": delivered_value, "credit": Decimal("0")},
+            {"account": delivered_not_invoiced_account(note.company), "debit": delivered_value, "credit": Decimal("0")},
             *ProductAccountResolver(note.company).lines(delivered_entries, field="inventory_account", side="credit"),
         ],
         source_type="delivery_note",

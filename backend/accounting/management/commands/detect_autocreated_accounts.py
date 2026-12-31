@@ -7,6 +7,11 @@
 يشير إلى حساب آخر للدور نفسه، تُعلَّم الحالة «مقسوم»: الحركة القديمة على
 الكود القياسي والجديدة على الحساب المربوط — فالرصيد مبعثر بين حسابين.
 
+الحركة تُقرأ بقاعدة الدفتر نفسها (`effective_journal_lines`): القيود
+المرحّلة والمعكوسة فقط — المسودة والملغى بلا أثر، وقيد العكس يلغي أصله
+فيتجمعان صفرًا. والرصيد يُعرض بالطبيعة: موجب على جهة الحساب (مدين للأصول
+والمصروفات، دائن للخصوم وحقوق الملكية والإيرادات) مع ذكر الجهة.
+
     manage.py detect_autocreated_accounts            # كل الشركات
     manage.py detect_autocreated_accounts --company 3
     manage.py detect_autocreated_accounts --json
@@ -15,8 +20,8 @@
 from django.core.management.base import BaseCommand
 from django.db.models import Count, Sum
 
-from accounting.models import AccountingSettings, ChartOfAccount, JournalLine
-from accounting.services import _KNOWN_ACCOUNTS
+from accounting.models import AccountingSettings, ChartOfAccount
+from accounting.services import _KNOWN_ACCOUNTS, effective_journal_lines
 from core.models import Company
 
 # الدور في إعدادات المحاسبة -> الكود القياسي الذي كان يُستخدم بدلًا منه.
@@ -32,6 +37,38 @@ ROLE_CODES = {
     "transport_cost_account": "6100",
     "export_cost_account": "6110",
 }
+
+
+# طبيعة الحساب: الأصول والمصروفات مدينة، والخصوم وحقوق الملكية والإيرادات دائنة.
+DEBIT_NATURE = (ChartOfAccount.Kind.ASSET, ChartOfAccount.Kind.EXPENSE)
+SIDE_LABELS = {"debit": "مدين", "credit": "دائن"}
+
+
+def natural_side(kind: str) -> str:
+    """الجهة التي يُقرأ عليها رصيد الحساب من نوعه."""
+    return "debit" if kind in DEBIT_NATURE else "credit"
+
+
+def natural_balance(kind: str, debit, credit):
+    """الرصيد بالطبيعة: موجب على جهته، سالب إن جلس على الجهة المقابلة.
+
+    مدين − دائن صحيح للأصول والمصروفات فقط؛ لحساب خصم أو إيراد يعني
+    أن الالتزام يظهر برصيد سالب، فيقرأه المراجع مقلوبًا.
+    """
+    debit = debit or 0
+    credit = credit or 0
+    if natural_side(kind) == "debit":
+        return debit - credit
+    return credit - debit
+
+
+def side_of(kind: str, debit, credit) -> str:
+    """الجهة التي يستقر عليها الرصيد فعلًا (لا طبيعة الحساب)."""
+    debit = debit or 0
+    credit = credit or 0
+    if natural_side(kind) == "debit":
+        return "debit" if debit >= credit else "credit"
+    return "credit" if credit >= debit else "debit"
 
 
 class Command(BaseCommand):
@@ -64,7 +101,8 @@ class Command(BaseCommand):
                 mark = " [مقسوم]" if row["split"] else ""
                 self.stdout.write(
                     f"  {row['code']}  {row['name']}  سطور={row['lines']} "
-                    f"مدين={row['debit']} دائن={row['credit']} رصيد={row['balance']}"
+                    f"مدين={row['debit']} دائن={row['credit']} "
+                    f"رصيد={row['balance']} ({row['side_label']})"
                     f"{mark}  ← {row['linked_code'] or '—'}"
                 )
         if not any(report["rows"] for report in payload):
@@ -78,9 +116,12 @@ class Command(BaseCommand):
                 account = getattr(row, field, None)
                 if account is not None:
                     linked_by_code[code] = account.code
+        # نفس قاعدة الدفتر: القيود الفعّالة فقط (مرحّلة + معكوسة؛ قيد العكس
+        # المرحّل يلغي أصله فيتجمعان صفرًا). المسودة والملغى لا حركة لهما في
+        # الأرصدة، فاحتسابهما كان يُظهر «حركة» على حساب لم يمسّه الدفتر.
         aggregates = {
             entry["account_id"]: entry
-            for entry in JournalLine.objects.filter(account__company=company)
+            for entry in effective_journal_lines(company)
             .values("account_id")
             .annotate(lines=Count("id"), debit=Sum("debit"), credit=Sum("credit"))
         }
@@ -93,14 +134,18 @@ class Command(BaseCommand):
             if not movement:
                 continue
             linked_code = linked_by_code.get(account.code)
+            side = side_of(account.kind, movement["debit"], movement["credit"])
             rows.append(
                 {
                     "code": account.code,
                     "name": account.name_ar,
+                    "kind": account.kind,
                     "lines": movement["lines"],
                     "debit": str(movement["debit"] or 0),
                     "credit": str(movement["credit"] or 0),
-                    "balance": str((movement["debit"] or 0) - (movement["credit"] or 0)),
+                    "balance": str(natural_balance(account.kind, movement["debit"], movement["credit"])),
+                    "side": side,
+                    "side_label": SIDE_LABELS[side],
                     "linked_code": linked_code,
                     "split": bool(linked_code and linked_code != account.code),
                 }

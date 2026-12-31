@@ -9781,12 +9781,18 @@ def reverse_eos_settlement(settlement_id, actor=None, branch=None, entry_date=No
     if settlement.status == EndOfServiceSettlement.Status.PAID:
         txn = settlement.payment_transaction
         if txn is not None:
+            # تاريخ عكس الصرف = تاريخ العكس المطلوب لا تاريخ اليوم دائمًا:
+            # البارامتر كان يُتجاهل في هذا الفرع، فيقع عكس الصرف اليوم وعكس
+            # الترحيل في تاريخ آخر — عملية واحدة بتاريخين في الدفتر.
+            payment_reversal_date = _reversal_document_date(
+                entry_date, txn.transaction_date, label="عكس صرف نهاية الخدمة", original_label="الصرف"
+            )
             counter = post_treasury_transaction(
                 company=settlement.company,
                 treasury_account=txn.treasury_account,
                 kind=TreasuryTransaction.Kind.RECEIPT,
                 amount=txn.amount,
-                transaction_date=clock_today(),
+                transaction_date=payment_reversal_date,
                 description=f"عكس صرف نهاية خدمة {settlement.employee.full_name_ar}",
                 counterpart_account=accounts["payable"],
                 created_by=actor,
@@ -10218,13 +10224,11 @@ def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
     return trip
 
 
-def _trip_reversal_date(requested, original_date):
-    """تاريخ عكس مرحلة مهمة: يوم العكس لا تاريخ المستند، ولا يسبق الأصل.
+def _reversal_document_date(requested, original_date, *, label="العكس", original_label="المستند"):
+    """تاريخ عكس مستند مرتبات: يوم العكس لا تاريخ المستند، ولا يسبق الأصل.
 
-    تأريخ عكس السلفة بتاريخ صرفها كان يجعل شهر الصرف صافيًا صفرًا كأن
-    الحركة لم تقع، ويحبس العكس بعد إقفال الشهر (لا يمرّ الترحيل في فترة
-    مقفلة)، بينما عكس التسوية في نفس الدالة يقع في فترة العكس — فتصير
-    المرحلة الواحدة بتاريخين.
+    تأريخ العكس بتاريخ المستند كان يجعل شهر المستند صافيًا صفرًا كأن الحركة
+    لم تقع، ويحبس العكس بعد إقفال الشهر (لا يمرّ الترحيل في فترة مقفلة).
     """
     if requested in (None, ""):
         return max(clock_today(), original_date)
@@ -10236,8 +10240,19 @@ def _trip_reversal_date(requested, original_date):
         except ValueError as exc:
             raise ValidationError("تاريخ العكس غير صحيح — استخدم YYYY-MM-DD.") from exc
     if resolved < original_date:
-        raise ValidationError(f"تاريخ عكس السلفة ({resolved}) لا يسبق تاريخ صرفها ({original_date}).")
+        raise ValidationError(f"تاريخ {label} ({resolved}) لا يسبق تاريخ {original_label} ({original_date}).")
     return resolved
+
+
+def _trip_reversal_date(requested, original_date):
+    """تاريخ عكس مرحلة مهمة: يوم العكس لا تاريخ المستند، ولا يسبق الأصل.
+
+    تأريخ عكس السلفة بتاريخ صرفها كان يجعل شهر الصرف صافيًا صفرًا كأن
+    الحركة لم تقع، ويحبس العكس بعد إقفال الشهر (لا يمرّ الترحيل في فترة
+    مقفلة)، بينما عكس التسوية في نفس الدالة يقع في فترة العكس — فتصير
+    المرحلة الواحدة بتاريخين.
+    """
+    return _reversal_document_date(requested, original_date, label="عكس السلفة", original_label="صرفها")
 
 
 @transaction.atomic

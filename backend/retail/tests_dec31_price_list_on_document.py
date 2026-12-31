@@ -147,6 +147,38 @@ class PriceListReferenceOnDocumentTests(TestCase):
         self.assertIsNone(sales_return.price_list_id)
         self.assertIsNone(resp.data["price_list"])
 
+    def test_return_built_from_invoice_line_only_carries_the_list(self):
+        """مرتجع يُبنى ببند الفاتورة وحده (بلا `sales_invoice`) يحمل قائمتها.
+
+        الشاشة قد ترسل بند الفاتورة الأصلي وحده، والخدمة تحلّ الفاتورة منه
+        عند الترحيل — فكان المرتجع يخرج بلا مرجع قائمة رغم أن سعره من قائمة
+        العميل نفسها. المرتجع يحمل قائمة الفاتورة المحلولة كما في المسار
+        الصريح.
+        """
+        invoice_resp = self._invoice(self.customer)
+        self.assertEqual(invoice_resp.status_code, 201, invoice_resp.content)
+        invoice = SalesInvoice.objects.get(pk=invoice_resp.data["id"])
+
+        resp = self._return(customer=self.customer, unit_price="80", invoice_line=invoice.lines.first())
+        self.assertEqual(resp.status_code, 201, resp.content)
+        sales_return = SalesReturn.objects.get(pk=resp.data["id"])
+        self.assertIsNone(sales_return.sales_invoice_id)
+        self.assertEqual(sales_return.price_list_id, self.partner_list.pk)
+        self.assertEqual(resp.data["price_list"], self.partner_list.pk)
+
+    def test_return_from_invoice_line_of_unpriced_invoice_stores_nothing(self):
+        """بند فاتورة بلا قائمة: المرتجع لا يخترع مرجعًا."""
+        invoice_resp = self._invoice(self.other_customer)
+        self.assertEqual(invoice_resp.status_code, 201, invoice_resp.content)
+        invoice = SalesInvoice.objects.get(pk=invoice_resp.data["id"])
+        self.assertIsNone(invoice.price_list_id)
+
+        resp = self._return(customer=self.other_customer, unit_price="100", invoice_line=invoice.lines.first())
+        self.assertEqual(resp.status_code, 201, resp.content)
+        sales_return = SalesReturn.objects.get(pk=resp.data["id"])
+        self.assertIsNone(sales_return.price_list_id)
+        self.assertIsNone(resp.data["price_list"])
+
 
 POS_SESSIONS_URL = "/api/retail/pos-sessions/"
 

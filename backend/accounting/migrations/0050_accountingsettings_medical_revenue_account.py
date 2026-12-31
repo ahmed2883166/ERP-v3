@@ -5,15 +5,21 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0049_accountingsettings_driver_custody_account_and_more'),
+        ("accounting", "0049_accountingsettings_driver_custody_account_and_more"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='accountingsettings',
-            name='medical_revenue_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_medical_revenue', to='accounting.chartofaccount', verbose_name='حساب إيرادات الخدمات الطبية'),
+            model_name="accountingsettings",
+            name="medical_revenue_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_medical_revenue",
+                to="accounting.chartofaccount",
+                verbose_name="حساب إيرادات الخدمات الطبية",
+            ),
         ),
     ]

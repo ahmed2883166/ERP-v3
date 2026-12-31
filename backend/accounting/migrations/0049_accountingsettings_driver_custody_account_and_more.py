@@ -5,25 +5,45 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0048_accountingsettings_project_cost_account'),
+        ("accounting", "0048_accountingsettings_project_cost_account"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='accountingsettings',
-            name='driver_custody_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_driver_custody', to='accounting.chartofaccount', verbose_name='حساب عهد السائقين'),
+            model_name="accountingsettings",
+            name="driver_custody_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_driver_custody",
+                to="accounting.chartofaccount",
+                verbose_name="حساب عهد السائقين",
+            ),
         ),
         migrations.AddField(
-            model_name='accountingsettings',
-            name='employee_custody_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_employee_custody', to='accounting.chartofaccount', verbose_name='حساب عهد الموظفين'),
+            model_name="accountingsettings",
+            name="employee_custody_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_employee_custody",
+                to="accounting.chartofaccount",
+                verbose_name="حساب عهد الموظفين",
+            ),
         ),
         migrations.AddField(
-            model_name='accountingsettings',
-            name='owner_advance_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_owner_advance', to='accounting.chartofaccount', verbose_name='حساب دفعات ومطالبات أصحاب العربيات'),
+            model_name="accountingsettings",
+            name="owner_advance_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_owner_advance",
+                to="accounting.chartofaccount",
+                verbose_name="حساب دفعات ومطالبات أصحاب العربيات",
+            ),
         ),
     ]

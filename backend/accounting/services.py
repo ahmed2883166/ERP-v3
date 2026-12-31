@@ -929,6 +929,8 @@ def project_cost_account(company: Company) -> ChartOfAccount:
     التكلفة، وعكسها يعكس الطرف نفسه.
     """
     return _control_account(company, "project_cost_account", PROJECT_COST_CODE)
+
+
 def employee_custody_account(company: Company) -> ChartOfAccount:
     """عهد الموظفين: الربط إن وُجد، وإلا الكود 1160."""
     return _control_account(company, "employee_custody_account", EMPLOYEE_CUSTODY_CODE)
@@ -942,6 +944,8 @@ def driver_custody_account(company: Company) -> ChartOfAccount:
 def owner_advance_account(company: Company) -> ChartOfAccount:
     """دفعات ومطالبات أصحاب العربيات: الربط إن وُجد، وإلا الكود 1180."""
     return _control_account(company, "owner_advance_account", OWNER_ADVANCE_CODE)
+
+
 def medical_revenue_account(company: Company) -> ChartOfAccount:
     """إيراد الخدمات الطبية: الربط إن وُجد، وإلا الكود القياسي 4310."""
     return _control_account(company, "medical_revenue_account", MEDICAL_REVENUE_CODE)
@@ -964,6 +968,8 @@ def expired_package_revenue_account(company: Company) -> ChartOfAccount:
             raise ValueError(f"حساب «إيرادات باقات منتهية» المربوط ({account.code}) غير نشط — فعّله أو اربط آخر.")
         return account
     return get_or_create_account(company, EXPIRED_PACKAGE_REVENUE_CODE)
+
+
 def unclassified_receipt_account(company: Company) -> ChartOfAccount:
     """القبض غير المصنّف: الربط إن وُجد، وإلا الكود القياسي 2190.
 

@@ -12539,9 +12539,11 @@ def purchase_by_supplier(company, date_from, date_to, branch=None) -> dict:
     تحمل فرعًا إلزاميًا، فلا صفوف بلا فرع هنا).
     """
     rows = {}
+    reversed_invoice_ids = _reversed_doc_ids(PurchaseInvoice, company, date_from, date_to, branch)
+    reversed_return_ids = _reversed_doc_ids(PurchaseReturn, company, date_from, date_to, branch)
     invoices = PurchaseInvoice.objects.filter(
         company=company,
-        status=PurchaseInvoice.Status.POSTED,
+        status__in=(PurchaseInvoice.Status.POSTED, PurchaseInvoice.Status.REVERSED),
         invoice_date__gte=date_from,
         invoice_date__lte=date_to,
     ).select_related("supplier")
@@ -12561,7 +12563,7 @@ def purchase_by_supplier(company, date_from, date_to, branch=None) -> dict:
         row["total"] += inv.total
     returns = PurchaseReturn.objects.filter(
         company=company,
-        status=PurchaseReturn.Status.POSTED,
+        status__in=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED),
         return_date__gte=date_from,
         return_date__lte=date_to,
     ).select_related("supplier")
@@ -12578,6 +12580,32 @@ def purchase_by_supplier(company, date_from, date_to, branch=None) -> dict:
             },
         )
         row["total"] -= ret.total
+    # المستند المعكوس يبقى في فترته الأصلية، وأثر العكس سالبًا في فترة قيد
+    # العكس — نفس قاعدة تقارير البيع. فلترة POSTED وحدها كانت تمحو فاتورة
+    # يناير المعكوسة في مارس من التقريرين معًا.
+    for inv in PurchaseInvoice.objects.filter(pk__in=reversed_invoice_ids or []).select_related("supplier"):
+        row = rows.setdefault(
+            inv.supplier_id,
+            {
+                "supplier_id": inv.supplier_id,
+                "supplier_name": inv.supplier.name,
+                "invoice_count": 0,
+                "total": Decimal("0"),
+            },
+        )
+        row["invoice_count"] -= 1
+        row["total"] -= inv.total
+    for ret in PurchaseReturn.objects.filter(pk__in=reversed_return_ids or []).select_related("supplier"):
+        row = rows.setdefault(
+            ret.supplier_id,
+            {
+                "supplier_id": ret.supplier_id,
+                "supplier_name": ret.supplier.name,
+                "invoice_count": 0,
+                "total": Decimal("0"),
+            },
+        )
+        row["total"] += ret.total
     out = [
         {
             "supplier_id": r["supplier_id"],
@@ -12611,10 +12639,12 @@ def purchase_by_product(company, date_from, date_to, branch=None) -> dict:
     from purchasing.models import PurchaseInvoiceLine, PurchaseReturnLine
 
     fields = ("product__id", "product__name", "product__sku", "product__category__name")
+    reversed_invoice_ids = _reversed_doc_ids(PurchaseInvoice, company, date_from, date_to, branch)
+    reversed_return_ids = _reversed_doc_ids(PurchaseReturn, company, date_from, date_to, branch)
     lines = (
         PurchaseInvoiceLine.objects.filter(
             invoice__company=company,
-            invoice__status=PurchaseInvoice.Status.POSTED,
+            invoice__status__in=(PurchaseInvoice.Status.POSTED, PurchaseInvoice.Status.REVERSED),
             invoice__invoice_date__gte=date_from,
             invoice__invoice_date__lte=date_to,
         )
@@ -12626,7 +12656,7 @@ def purchase_by_product(company, date_from, date_to, branch=None) -> dict:
     ret_lines = (
         PurchaseReturnLine.objects.filter(
             purchase_return__company=company,
-            purchase_return__status=PurchaseReturn.Status.POSTED,
+            purchase_return__status__in=(PurchaseReturn.Status.POSTED, PurchaseReturn.Status.REVERSED),
             purchase_return__return_date__gte=date_from,
             purchase_return__return_date__lte=date_to,
         )
@@ -12660,6 +12690,39 @@ def purchase_by_product(company, date_from, date_to, branch=None) -> dict:
         )
         entry["quantity"] -= Decimal(row["quantity"] or "0")
         entry["total"] -= Decimal(row["total"] or "0")
+
+    # نفس قاعدة البيع: المستند المعكوس يبقى في فترته، وأثر العكس سالبًا في
+    # فترة العكس — الفاتورة المعكوسة تُخصم، والمرتجع المعكوس يُضاف ثانية.
+    def _apply(rows_qs, sign):
+        for row in rows_qs:
+            entry = by_product.setdefault(
+                row["product__id"],
+                {
+                    "product_id": row["product__id"],
+                    "product_name": row["product__name"],
+                    "sku": row["product__sku"],
+                    "category": row["product__category__name"],
+                    "quantity": Decimal("0"),
+                    "total": Decimal("0"),
+                },
+            )
+            entry["quantity"] += sign * Decimal(row["quantity"] or "0")
+            entry["total"] += sign * Decimal(row["total"] or "0")
+
+    if reversed_invoice_ids:
+        _apply(
+            PurchaseInvoiceLine.objects.filter(invoice_id__in=reversed_invoice_ids)
+            .values(*fields)
+            .annotate(quantity=Sum("quantity"), total=Sum("line_total")),
+            -1,
+        )
+    if reversed_return_ids:
+        _apply(
+            PurchaseReturnLine.objects.filter(purchase_return_id__in=reversed_return_ids)
+            .values(*fields)
+            .annotate(quantity=Sum("quantity"), total=Sum("line_total")),
+            +1,
+        )
     rows = [
         {
             "product_id": entry["product_id"],
@@ -12703,11 +12766,20 @@ def purchase_price_variance(company, date_from, date_to, branch=None) -> dict:
     if branch is not None:
         po_lines = po_lines.filter(order__branch=branch)
     for line in po_lines:
+        # السعر المرجعي كما كان معروفًا يوم الأمر: فاتورة عُكست بعد تاريخ
+        # الأمر كانت سارية وقته فتظل مرجعًا، وفاتورة عُكست قبله لا تكون
+        # مرجعًا. حصرها في POSTED كان يُسقط بند الأمر من تقرير فبراير بعد
+        # عكس فاتورة يناير في مارس — رقم فترة قديمة يتغيّر بأثر رجعي.
         prior_qs = PurchaseInvoiceLine.objects.filter(
             invoice__company=company,
             product=line.product,
-            invoice__status=PurchaseInvoice.Status.POSTED,
             invoice__invoice_date__lt=line.order.order_date,
+        ).filter(
+            Q(invoice__status=PurchaseInvoice.Status.POSTED)
+            | Q(
+                invoice__status=PurchaseInvoice.Status.REVERSED,
+                invoice__journal_entry__reversals__entry_date__gt=line.order.order_date,
+            )
         )
         if branch is not None:
             prior_qs = prior_qs.filter(invoice__branch=branch)

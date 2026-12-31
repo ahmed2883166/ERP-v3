@@ -10,6 +10,8 @@ import calendar
 import datetime
 from decimal import Decimal
 
+from django.test import override_settings
+
 from tax.services import create_vat_return, settle_vat_return, submit_vat_return, vat_preview
 from tax.tests import VatReturnTests
 
@@ -22,6 +24,12 @@ def _next_month(day):
     return start, end
 
 
+# الساعة مثبتة بعد شهرين من اليوم: التست بيسدّد إقرار ديسمبر في يناير
+# التالي، ويوم أول يناير يُرفض تاريخ السداد كتاريخ مستقبلي.
+LATE_CLOCK = datetime.date.today() + datetime.timedelta(days=70)
+
+
+@override_settings(TEST_TODAY=LATE_CLOCK)
 class VatSettlementInsidePeriodTests(VatReturnTests):
     def setUp(self):
         VatReturnTests.setUp(self)

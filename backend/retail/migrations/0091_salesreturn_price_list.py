@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
     dependencies = [
         ("price_lists", "0004_pricelist_discounts_tiers"),
-        ("retail", "0089_salesmancommissionsettlement"),
+        ("retail", "0090_product_schedule_goods_type"),
     ]
 
     operations = [

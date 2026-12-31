@@ -5997,7 +5997,10 @@ def reverse_supplier_exchange(exchange: SupplierExchange, *, created_by=None, re
     if exchange.replacement_invoice_id and exchange.replacement_invoice.status == PurchaseInvoice.Status.POSTED:
         reverse_purchase_invoice(exchange.replacement_invoice, user=created_by, entry_date=entry_date)
     if exchange.purchase_return_id and exchange.purchase_return.status == PurchaseReturn.Status.POSTED:
-        reverse_purchase_return(exchange.purchase_return, user=created_by)
+        # نفس تاريخ العكس للطرفين: تمرير التاريخ لفاتورة البديل وحده كان
+        # يضع قيد الفاتورة في تاريخ والمرتجع في تاريخ آخر، فيقع طرفا
+        # التبديل في فترتين ويختلف التقرير بينهما.
+        reverse_purchase_return(exchange.purchase_return, user=created_by, entry_date=entry_date)
     exchange.status = SupplierExchange.Status.REVERSED
     exchange.save(update_fields=["status"])
     log_action(

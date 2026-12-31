@@ -12892,30 +12892,62 @@ def _role_tree_codes(company, field, fallback):
     return account_tree_ids(company, (linked_account_code(company, field, fallback),))
 
 
-def _working_capital_groups(company):
-    """مجموعات التدفق النقدي التشغيلي: القوائم القياسية + أشجار الحسابات المربوطة.
+def _role_tree_and_code(company, field, fallback):
+    """(كود جذر الدور, أكواد شجرته): الربط إن وُجد، والكود القياسي سقوطًا أخيرًا."""
+    from retail.accounts import account_tree_ids
 
-    القائمة القياسية تبقى أساسًا (شركة على الدليل الافتراضي لا يتغيّر رقمها)،
-    ويُضاف إليها كل حساب تحت جذر مربوط لدور في المجموعة نفسها — فحساب
-    المخزون/العملاء/الموردين/المستحقات المربوط بكود مختلف يدخل مجموعته.
+    code = linked_account_code(company, field, fallback)
+    return code, account_tree_ids(company, (code,))
+
+
+# أدوار كل مجموعة: (حقل الربط, الكود القياسي). الدور المربوط يُسقط كوده
+# القياسي من المجموعة — الربط أساس والكود القياسي سقوط أخير فقط (قرار
+# ٣١ ديسمبر، نفس قاعدة ٩ ديسمبر: الحساب يأتي من ربط الشركة).
+_WORKING_CAPITAL_ROLES = {
+    "receivables": (("customer_control_account", "1100"),),
+    "inventory": (("inventory_account", "1200"),),
+    "payables": (("supplier_control_account", "2000"),),
+    "accruals": (
+        ("input_vat_account", "2100"),
+        ("accrued_expense_account", "2120"),
+        ("payroll_tax_payable_account", "2110"),
+        ("payroll_payable_account", "2200"),
+        ("insurance_payable_account", "2210"),
+    ),
+    "advances": (("customer_advance_account", "2140"),),
+}
+
+
+def _working_capital_groups(company):
+    """مجموعات التدفق النقدي التشغيلي من ربط الشركة لا من أكواد مكتوبة.
+
+    الدور المربوط: مجموعته شجرة الحساب المربوط وحدها، وكوده القياسي
+    يُسقط من المجموعة (شركة بأكواد مختلفة كان حسابها يدخل مجموعته
+    مرتين أو يظهر كود غير موجود في شجرتها). الدور غير المربوط: يبقى
+    على قائمته القياسية كما كان — فالشركة على الدليل الافتراضي لا
+    يتغيّر رقمها.
     """
     from accounting.models import ChartOfAccount
 
-    extra = {
-        "receivables": _role_tree_codes(company, "customer_control_account", "1100"),
-        "inventory": _role_tree_codes(company, "inventory_account", "1200"),
-        "payables": _role_tree_codes(company, "supplier_control_account", "2000"),
-        "accruals": set()
-        | _role_tree_codes(company, "input_vat_account", "2100")
-        | _role_tree_codes(company, "accrued_expense_account", "2120")
-        | _role_tree_codes(company, "payroll_tax_payable_account", "2110")
-        | _role_tree_codes(company, "payroll_payable_account", "2200")
-        | _role_tree_codes(company, "insurance_payable_account", "2210"),
-        "advances": _role_tree_codes(company, "customer_advance_account", "2140"),
-    }
+    extra = {}
+    linked_standard_codes = {}
+    for key, roles in _WORKING_CAPITAL_ROLES.items():
+        tree_ids = set()
+        dropped = set()
+        for field, fallback in roles:
+            code, tree = _role_tree_and_code(company, field, fallback)
+            tree_ids |= tree
+            if code != fallback:
+                dropped.add(fallback)
+        extra[key] = tree_ids
+        linked_standard_codes[key] = dropped
     codes_by_id = dict(ChartOfAccount.objects.filter(company=company).values_list("id", "code"))
     groups = []
     for key, label, asset_codes, liability_codes in _CFI_WORKING_CAPITAL_GROUPS:
+        dropped = linked_standard_codes.get(key, set())
+        if dropped:
+            asset_codes = tuple(code for code in asset_codes if code not in dropped)
+            liability_codes = tuple(code for code in liability_codes if code not in dropped)
         extra_codes = {codes_by_id[pk] for pk in extra.get(key, set()) if pk in codes_by_id}
         if key in ("receivables", "inventory"):
             asset_codes = tuple(sorted(set(asset_codes) | extra_codes))

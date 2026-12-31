@@ -785,6 +785,9 @@ WHT_PAYABLE_CODE = "2130"
 # فقط، وفي بذر الربط الافتراضي عند تفعيل النشاط.
 ACCRUED_EXPENSE_CODE = "2120"
 PROJECT_COST_CODE = "6300"
+EMPLOYEE_CUSTODY_CODE = "1160"
+DRIVER_CUSTODY_CODE = "1170"
+OWNER_ADVANCE_CODE = "1180"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -807,6 +810,9 @@ ACCOUNT_SETTING_LABELS = {
     "bank_income_account": "إيرادات/فروق بنكية",
     "input_vat_account": "ضريبة القيمة المضافة على المدخلات",
     "project_cost_account": "تكاليف المشاريع",
+    "employee_custody_account": "عهد الموظفين",
+    "driver_custody_account": "عهد السائقين",
+    "owner_advance_account": "دفعات ومطالبات أصحاب العربيات",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -916,6 +922,19 @@ def project_cost_account(company: Company) -> ChartOfAccount:
     التكلفة، وعكسها يعكس الطرف نفسه.
     """
     return _control_account(company, "project_cost_account", PROJECT_COST_CODE)
+def employee_custody_account(company: Company) -> ChartOfAccount:
+    """عهد الموظفين: الربط إن وُجد، وإلا الكود 1160."""
+    return _control_account(company, "employee_custody_account", EMPLOYEE_CUSTODY_CODE)
+
+
+def driver_custody_account(company: Company) -> ChartOfAccount:
+    """عهد السائقين: الربط إن وُجد، وإلا الكود 1170."""
+    return _control_account(company, "driver_custody_account", DRIVER_CUSTODY_CODE)
+
+
+def owner_advance_account(company: Company) -> ChartOfAccount:
+    """دفعات ومطالبات أصحاب العربيات: الربط إن وُجد، وإلا الكود 1180."""
+    return _control_account(company, "owner_advance_account", OWNER_ADVANCE_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

@@ -28,6 +28,7 @@ from accounting.services import (
     EFFECTIVE_STATUSES,
     accrued_expense_account,
     branch_line_q,
+    employee_custody_account,
     get_or_create_account,
     post_journal,
     reverse_journal,
@@ -10007,7 +10008,7 @@ def pay_trip_advance(trip_id, treasury_account, actor=None, branch=None):
         raise ValidationError("لا سلفة مسجلة لهذه المهمة؛ سوِّها مباشرة بعد التنفيذ.")
     if treasury_account.company_id != trip.company_id or not treasury_account.is_active:
         raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
-    custody = get_or_create_account(trip.company, "1160")
+    custody = employee_custody_account(trip.company)
     txn = post_treasury_transaction(
         company=trip.company,
         treasury_account=treasury_account,
@@ -10067,7 +10068,7 @@ def settle_business_trip(trip_id, actual_amount=None, actor=None, branch=None):
     advance = Decimal("0") if trip.advance_reversal_transaction_id else money(trip.advance_amount)
     difference = money(actual_base - advance)
     expense = trip.expense_account or get_or_create_account(trip.company, "6000")
-    custody = get_or_create_account(trip.company, "1160")
+    custody = employee_custody_account(trip.company)
     payable = trip.payable_account or accrued_expense_account(trip.company)
     lines = []
     if actual_base > 0:
@@ -10184,7 +10185,7 @@ def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
             branch=trip.employee.branch or treasury_account.branch,
         )
     else:
-        custody = get_or_create_account(trip.company, "1160")
+        custody = employee_custody_account(trip.company)
         txn = post_treasury_transaction(
             company=trip.company,
             treasury_account=treasury_account,
@@ -10277,7 +10278,7 @@ def reverse_business_trip(trip_id, actor=None, branch=None, entry_date=None):
         _log_trip_reversal(trip, actor, "settlement_reversed")
         return trip
     if trip.status == BusinessTrip.Status.ADVANCE_PAID and trip.advance_transaction_id:
-        custody = get_or_create_account(trip.company, "1160")
+        custody = employee_custody_account(trip.company)
         # تاريخ العكس نفسه المستخدم في فرع التسوية أعلاه: يوم العكس، لا
         # تاريخ صرف السلفة.
         advance_reversal_date = _trip_reversal_date(entry_date, trip.advance_transaction.transaction_date)

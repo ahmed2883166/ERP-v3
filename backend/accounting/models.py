@@ -689,6 +689,36 @@ class AccountingSettings(models.Model):
         verbose_name="حساب تكاليف المشاريع",
         related_name="settings_project_cost",
     )
+    # العهد والدفعات: عهد الموظفين (1160) ومصروف الرحلة عليها، عهد
+    # السائقين (1170)، ودفعات ومطالبات أصحاب العربيات (1180). أصول
+    # تشغيلية يومية كانت أكوادها محفورة في الموارد البشرية واللوجستيك،
+    # وget_or_create_account كان يُنشئها في دليل الشركة. الربط هنا،
+    # وغيابه يرجع للكود القياسي فقط.
+    employee_custody_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب عهد الموظفين",
+        related_name="settings_employee_custody",
+    )
+    driver_custody_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب عهد السائقين",
+        related_name="settings_driver_custody",
+    )
+    owner_advance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب دفعات ومطالبات أصحاب العربيات",
+        related_name="settings_owner_advance",
+    )
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

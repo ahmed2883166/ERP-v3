@@ -2625,10 +2625,20 @@ class SalesReturnSerializer(
         validated_data.setdefault("return_date", clock_today())
         # مرجع القائمة على المرتجع: مرتجع فاتورة مسعّرة بقائمة يحمل قائمتها
         # (أسعار بنوده هي أسعار بنود الفاتورة نفسها)، فلا يُترك المستند بلا
-        # أثر يوضّح من أي قائمة جاء السعر. المرتجع المستقل بلا فاتورة يبقى
-        # بلا قائمة كما هو.
-        if validated_data.get("price_list") is None and validated_data.get("sales_invoice") is not None:
-            validated_data["price_list"] = validated_data["sales_invoice"].price_list
+        # أثر يوضّح من أي قائمة جاء السعر. الفاتورة الأصلية تأتي على الرأس
+        # صراحةً، أو تُحلّ من بند الفاتورة المرتبط حين يُبنى المرتجع ببند
+        # `invoice_line` وحده بلا `sales_invoice` — وقائمة الفاتورة المحلولة
+        # هي قائمة المرتجع في الحالتين. المرتجع المستقل بلا فاتورة يبقى
+        # بلا قائمة كما هو، وبنود من فواتير مختلفة لا قائمة واحدة تحكمها
+        # فلا تخمين.
+        if validated_data.get("price_list") is None:
+            invoice = validated_data.get("sales_invoice")
+            if invoice is None:
+                line_invoice_ids = {line["invoice_line"].invoice_id for line in lines_data if line.get("invoice_line")}
+                if len(line_invoice_ids) == 1:
+                    invoice = next(line["invoice_line"].invoice for line in lines_data if line.get("invoice_line"))
+            if invoice is not None:
+                validated_data["price_list"] = invoice.price_list
         with transaction.atomic():
             sales_return = SalesReturn.objects.create(**validated_data)
             for line_data in lines_data:

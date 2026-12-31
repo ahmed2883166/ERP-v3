@@ -19,6 +19,7 @@ import {
 } from "./shared";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { DateTimeInput } from "../../components/DateTimeInput";
 
 interface AppointmentForm {
   patient: string;
@@ -193,7 +194,7 @@ export default function AppointmentsPage() {
             </label>
             <label className="field">
               <span>تاريخ ووقت الموعد *</span>
-              <input type="datetime-local" value={form.appointment_date} onChange={(e) => setF("appointment_date", e.target.value)} required />
+              <DateTimeInput value={form.appointment_date} onChange={(v) => setF("appointment_date", v)} ariaLabel="تاريخ ووقت الموعد" required />
             </label>
             <label className="field">
               <span>المدة (دقيقة)</span>

@@ -38,6 +38,7 @@ import {
 import { fmtDateTimeDMY } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
+import { TimeInput } from "../../components/TimeInput";
 
 export function fmtSize(bytes: number | null | undefined): string {
   if (bytes == null) return "—";
@@ -744,7 +745,7 @@ export default function BackupPage() {
                 )}
                 <label>
                   الوقت
-                  <input type="time" value={schedTime} onChange={(e) => setSchedTime(e.target.value)} />
+                  <TimeInput value={schedTime} onChange={setSchedTime} ariaLabel="الوقت" />
                 </label>
                 <label>
                   الاحتفاظ بآخر N نسخة

@@ -11,6 +11,7 @@ import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 import { labelOfStatus } from "../../labels";
+import { DateTimeInput } from "../../components/DateTimeInput";
 
 // التوظيف: طلب ← مرشح ← مقابلة ← عرض ← تعيين (فجوة HR 5).
 
@@ -305,7 +306,7 @@ export default function RecruitmentPage() {
                 setInterviewAt(""); setInterviewer("");
               });
             }}>
-              <label className="field"><span>موعد المقابلة *</span><input type="datetime-local" value={interviewAt} onChange={(e) => setInterviewAt(e.target.value)} required /></label>
+              <label className="field"><span>موعد المقابلة *</span><DateTimeInput value={interviewAt} onChange={setInterviewAt} ariaLabel="موعد المقابلة" required /></label>
               <label className="field"><span>المقابِل</span><input value={interviewer} onChange={(e) => setInterviewer(e.target.value)} /></label>
               <div className="form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>جدولة مقابلة</button></div>
             </form>

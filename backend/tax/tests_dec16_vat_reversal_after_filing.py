@@ -103,7 +103,7 @@ class VatReversalAndConsecutiveReturnsTests(VatReturnTests):
         self.assertEqual(january.net_payable, Decimal("140.00"))
         submit_vat_return(january, user=self.user)
 
-        # العكس يقع اليوم (ديسمبر ٢٠٢٦) لا في يناير.
+        # العكس يقع اليوم (شهر اليوم) لا في يناير.
         self._reverse(invoice["id"])
         self.assertEqual(vat_account_balance(self.company), Decimal("0.00"), "٢١٠٠ صفر بعد العكس")
 
@@ -119,8 +119,8 @@ class VatReversalAndConsecutiveReturnsTests(VatReturnTests):
             self.assertEqual(Decimal(preview["output_tax"]), Decimal("0.00"), f"مخرجات {month}/2026")
             self.assertEqual(Decimal(preview["net_payable"]), Decimal("0.00"), f"صافي {month}/2026")
 
-        # ديسمبر (شهر العكس): ١٤٠ رصيد دائن يُخصم من مخرجات الشهر.
-        dec_start, dec_end = _month(2026, 12)
+        # شهر العكس (شهر اليوم): ١٤٠ رصيد دائن يُخصم من مخرجات الشهر.
+        dec_start, dec_end = _month(datetime.date.today().year, datetime.date.today().month)
         december = self._preview(dec_start, dec_end)
         self.assertEqual(Decimal(december["opening_balance"]), Decimal("0.00"))
         self.assertEqual(Decimal(december["output_tax"]), Decimal("-140.00"))
@@ -142,13 +142,13 @@ class VatReversalAndConsecutiveReturnsTests(VatReturnTests):
         self._reverse(invoice["id"])
         # بعد السداد، العكس يترك ٢١٠٠ مدينًا ١٤٠: رصيد لنا.
         self.assertEqual(vat_account_balance(self.company), Decimal("-140.00"))
-        dec_start, dec_end = _month(2026, 12)
+        dec_start, dec_end = _month(datetime.date.today().year, datetime.date.today().month)
         december = self._preview(dec_start, dec_end)
         self.assertEqual(Decimal(december["output_tax"]), Decimal("-140.00"))
         self.assertEqual(Decimal(december["net_payable"]), Decimal("-140.00"))
 
     def test_reversal_inside_the_same_month_nets_to_zero(self):
-        # العكس يقع اليوم (ديسمبر ٢٠٢٦)، فالفترة التي تجمعه بالمستند هي ديسمبر.
+        # العكس يقع اليوم (شهر اليوم)، فالفترة التي تجمعه بالمستند هي شهر العكس.
         today = datetime.date.today()
         start, end = _month(today.year, today.month)
         invoice = self._sales_invoice(today, "1000.00")

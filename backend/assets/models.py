@@ -564,7 +564,9 @@ class Asset(models.Model):
             return False
         if self.base_cost and self.base_cost > 0:
             return True
-        return self.components.filter(status=AssetComponent.Status.ACTIVE).exists()
+        # من الـprefetch لو موجود: `.filter().exists()` بيضرب استعلام لكل صف
+        # في قوائم الأصول (اختبار عدّ الاستعلامات كشفه: ٤٦ بدل ١٨).
+        return any(component.status == AssetComponent.Status.ACTIVE for component in self.components.all())
 
     @property
     def base_cost_warning(self):

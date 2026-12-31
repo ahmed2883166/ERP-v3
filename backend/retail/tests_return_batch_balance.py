@@ -26,6 +26,10 @@ from treasury.services import post_treasury_transaction
 
 def make_company():
     company = create_company_with_setup(name="شركة مرتجع التشغيلة")
+    # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
+    from core.test_support import open_rollover_periods
+
+    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "retail")

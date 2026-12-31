@@ -37,6 +37,10 @@ TEMPLATE_CODES = ("senior_accountant", "cashier", "storekeeper", "medical_staff"
 
 def make_company(*, activities=("retail", "medical", "restaurant")):
     company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
+    # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
+    from core.test_support import open_rollover_periods
+
+    open_rollover_periods(company)
     activate_core_modules(company)
     for code in activities:
         activate_activity(company, code)

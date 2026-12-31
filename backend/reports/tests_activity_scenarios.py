@@ -66,6 +66,10 @@ class ActivityScenarioBase(TestCase):
 
     def make_company(self, *, activities=(), opening="100000", name="شركة سيناريو"):
         company = create_company_with_setup(name=name)
+        # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
+        from core.test_support import open_rollover_periods
+
+        open_rollover_periods(company)
         seed_default_chart(company)
         # ربط حسابات استحقاق إيراد النقل والتكلفة (إعدادات المحاسبة) —
         # سيناريو النقل يسلم بوالص، والتسليم يرفض بلا ربط. إعداد فقط.

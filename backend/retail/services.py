@@ -22,6 +22,7 @@ from accounting.services import (
     REVERSAL_BEFORE_ORIGINAL_CLAMP,
     NegativeTreasuryConfirmationRequired,
     customer_control_account,
+    default_revenue_account,
     effective_linked_journal_q,
     documents_active_as_of,
     entry_active_as_of,
@@ -3533,8 +3534,8 @@ def post_sales_invoice(
         group["base"] += net_base
         group["fc"] += net_fc
     if not revenue_groups:
-        revenue_groups[get_account(company, "4000").pk] = {
-            "account": get_account(company, "4000"),
+        revenue_groups[default_revenue_account(company).pk] = {
+            "account": default_revenue_account(company),
             "base": Decimal("0"),
             "fc": Decimal("0"),
         }

@@ -21,7 +21,8 @@ from django.utils import timezone
 
 from accounting.services import (
     NegativeTreasuryConfirmationRequired,
-    get_account,
+    bank_fees_account,
+    default_revenue_account,
     period_open_for,
     vat_account,
 )
@@ -172,7 +173,7 @@ def post_restaurant_order(order: RestaurantOrder, user=None) -> RestaurantOrder:
     except ValueError as exc:
         raise RestaurantPostingError(str(exc)) from exc
     treasury = _branch_treasury(order)
-    revenue = get_account(order.company, "4000")
+    revenue = default_revenue_account(order.company)
     vat = vat_account(order.company)
     counterpart_lines = [
         {
@@ -194,7 +195,7 @@ def post_restaurant_order(order: RestaurantOrder, user=None) -> RestaurantOrder:
     if commission > 0:
         counterpart_lines.append(
             {
-                "account": get_account(order.company, "6010"),
+                "account": bank_fees_account(order.company),
                 "debit": commission,
                 "credit": ZERO,
                 "description": f"عمولة دفع طلب مطعم — طاولة {order.table_number}",
@@ -327,7 +328,7 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
         raise RestaurantPostingError("المرتجع بصفر — لا قيد بلا مبلغ.")
 
     treasury = order.treasury_transaction.treasury_account
-    revenue = get_account(order.company, "4000")
+    revenue = default_revenue_account(order.company)
     vat = vat_account(order.company)
     # نصيب المرتجع من العمولة بنسبة قيمته من إجمالي الطلب، والمرتجع
     # المكمل يأخذ باقي العمولة الفعلي فلا يضيع قرش.
@@ -363,7 +364,7 @@ def return_restaurant_order(order: RestaurantOrder, items=None, *, reason="", us
     if commission_refund > 0:
         counterpart_lines.append(
             {
-                "account": get_account(order.company, "6010"),
+                "account": bank_fees_account(order.company),
                 "debit": ZERO,
                 "credit": commission_refund,
                 "description": f"عكس عمولة مرتجع طلب مطعم — طاولة {order.table_number}",
@@ -459,7 +460,7 @@ def cancel_paid_order(order: RestaurantOrder, *, reason, user=None, confirm_nega
     total = _money(subtotal + tax)
     if total <= 0:
         raise RestaurantPostingError("إجمالي الطلب صفر — لا قيد عكس.")
-    revenue = get_account(order.company, "4000")
+    revenue = default_revenue_account(order.company)
     vat = vat_account(order.company)
     counterpart_lines = []
     if subtotal > 0:
@@ -484,7 +485,7 @@ def cancel_paid_order(order: RestaurantOrder, *, reason, user=None, confirm_nega
     if commission > 0:
         counterpart_lines.append(
             {
-                "account": get_account(order.company, "6010"),
+                "account": bank_fees_account(order.company),
                 "debit": ZERO,
                 "credit": commission,
                 "description": f"عكس عمولة إلغاء طلب مطعم — طاولة {order.table_number}",

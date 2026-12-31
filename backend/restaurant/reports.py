@@ -15,7 +15,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.db import models
 
-from accounting.services import effective_journal_lines, vat_account
+from accounting.services import default_revenue_account, effective_journal_lines, vat_account
 
 from .models import RestaurantOrder, RestaurantOrderLine, RestaurantOrderReturn, RestaurantOrderReturnLine
 
@@ -223,9 +223,9 @@ def restaurant_activity_report(company, *, branch=None, date_from=None, date_to=
             entry_ids.add(document.treasury_transaction.journal_entry_id)
     journal_lines = effective_journal_lines(company).filter(entry_id__in=list(entry_ids))
     ledger_revenue = _money(
-        journal_lines.filter(account__code="4000").aggregate(total=models.Sum(models.F("credit") - models.F("debit")))[
-            "total"
-        ]
+        journal_lines.filter(account=default_revenue_account(company)).aggregate(
+            total=models.Sum(models.F("credit") - models.F("debit"))
+        )["total"]
         or ZERO
     )
     # حساب الضريبة من ربط الشركة (الربط ثم ٢١٠٠): تقرير يقرأ ٢١٠٠ وحده

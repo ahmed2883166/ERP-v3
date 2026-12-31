@@ -3216,6 +3216,12 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
 
     @action(detail=True, methods=["post"])
     def recognize(self, request, pk=None):
+        # كود حساب الإيراد الافتراضي من الربط (4000 إن لم يُربط) — لا محفورًا.
+        def _resolved_revenue_code(company):
+            from accounting.services import linked_account_code
+
+            return linked_account_code(company, "default_revenue_account", "4000")
+
         from .services import recognize_customer_advance
 
         advance = self.get_object()
@@ -3229,7 +3235,7 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
                 advance,
                 amount=payload["amount"],
                 recognition_date=payload.get("recognition_date") or None,
-                revenue_account_code=payload.get("revenue_account_code") or "4000",
+                revenue_account_code=payload.get("revenue_account_code") or _resolved_revenue_code(advance.company),
                 notes=payload.get("notes") or "",
                 created_by=request.user,
                 sales_invoice=invoice,

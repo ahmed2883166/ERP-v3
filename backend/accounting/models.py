@@ -737,6 +737,35 @@ class AccountingSettings(models.Model):
         verbose_name="حساب فروق سعر/تكلفة الشراء",
         related_name="settings_price_variance",
     )
+    # حسابات افتراضية لمسارات لا يختار فيها المستخدم الحساب: مصروف عام
+    # (6000) للدفعة الخزينة غير المصنّفة ومصروف الرحلة، عمولات بنكية
+    # (6010) للرسوم، وإيراد المبيعات الافتراضي (4000) لصنف بلا حساب إيراد.
+    # كانت أكوادًا محفورة في الخزينة والبنوك والمطاعم والمبيعات. الربط هنا،
+    # وغيابه يرجع للكود القياسي فقط.
+    general_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب المصروفات العمومية والإدارية",
+        related_name="settings_general_expense",
+    )
+    bank_fees_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب المصروفات البنكية والعمولات",
+        related_name="settings_bank_fees",
+    )
+    default_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيراد المبيعات الافتراضي",
+        related_name="settings_default_revenue",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

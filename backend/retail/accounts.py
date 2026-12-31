@@ -16,7 +16,7 @@
 from decimal import Decimal
 
 from accounting.models import ChartOfAccount
-from accounting.services import get_account, inventory_account
+from accounting.services import default_revenue_account, get_account, inventory_account
 
 CENT = Decimal("0.01")
 
@@ -70,11 +70,16 @@ def resolve_product_accounts(company, *, product=None, category=None, explicit=N
                 account = defaults[code]
             else:
                 try:
-                    account = inventory_account(company) if field == "inventory_account" else get_account(company, code)
+                    if field == "revenue_account":
+                        account = default_revenue_account(company)
+                    elif field == "inventory_account":
+                        account = inventory_account(company)
+                    else:
+                        account = get_account(company, code)
                 except ValueError:
                     raise ValueError(
-                        f"{label} غير محدد: اضبطه على فئة المنتج أو على الصنف، أو اربط حساب المخزون في "
-                        f"إعدادات المحاسبة، أو أضف الحساب {code} إلى دليل الحسابات."
+                        f"{label} غير محدد: اضبطه على فئة المنتج أو على الصنف، أو اربط "
+                        f"«{label}» في إعدادات المحاسبة، أو أضف الحساب {code} إلى دليل الحسابات."
                     ) from None
                 if defaults is not None:
                     defaults[code] = account

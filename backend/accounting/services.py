@@ -789,6 +789,8 @@ PAYROLL_PAYABLE_CODE = "2200"
 PAYROLL_TAX_PAYABLE_CODE = "2110"
 EMPLOYEE_LOAN_CODE = "1150"
 OPENING_EQUITY_CODE = "3100"
+CASH_COUNT_VARIANCE_CODE = "5790"
+STOCK_COUNT_VARIANCE_CODE = "5200"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -815,6 +817,8 @@ ACCOUNT_SETTING_LABELS = {
     "payroll_tax_payable_account": "ضريبة كسب العمل المستحقة",
     "employee_loan_receivable_account": "سلف الموظفين",
     "opening_equity_account": "الرصيد الافتتاحي (حقوق ملكية)",
+    "cash_count_variance_account": "فروق جرد النقدية",
+    "stock_count_variance_account": "فروق جرد المخزون",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -947,6 +951,14 @@ def opening_equity_account(company: Company) -> ChartOfAccount:
     يحمل الرقم نفسه، فتظهر حقوق الملكية في غير موضعها.
     """
     return _control_account(company, "opening_equity_account", OPENING_EQUITY_CODE)
+def cash_count_variance_account(company: Company) -> ChartOfAccount:
+    """فروق جرد النقدية (عجز/زيادة): الربط إن وُجد، وإلا الكود 5790."""
+    return _control_account(company, "cash_count_variance_account", CASH_COUNT_VARIANCE_CODE)
+
+
+def stock_count_variance_account(company: Company) -> ChartOfAccount:
+    """فروق جرد/تلف المخزون: الربط إن وُجد، وإلا الكود 5200."""
+    return _control_account(company, "stock_count_variance_account", STOCK_COUNT_VARIANCE_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

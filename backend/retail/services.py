@@ -27,6 +27,7 @@ from accounting.services import (
     post_journal,
     resolve_tree_account,
     reverse_journal,
+    stock_count_variance_account,
     treasury_journal_is_effective,
     vat_account,
 )
@@ -8549,7 +8550,7 @@ def post_stock_adjustment(
         )
     if loss_value > 0:
         journal_lines.append(
-            {"account": get_or_create_account(adjustment.company, "5200"), "debit": loss_value, "credit": Decimal("0")}
+            {"account": stock_count_variance_account(adjustment.company), "debit": loss_value, "credit": Decimal("0")}
         )
         journal_lines.extend(resolver.lines(loss_entries, field="inventory_account", side="credit"))
     if journal_lines:
@@ -10656,7 +10657,7 @@ def post_nrv_assessment(
         description=f"تخفيض مخزون {assessment.product.name} لصافي القيمة البيعية {assessment.number}",
         lines=[
             {
-                "account": get_or_create_account(assessment.company, "5200"),
+                "account": stock_count_variance_account(assessment.company),
                 "debit": result["adjustment_amount"],
                 "credit": Decimal("0"),
             },

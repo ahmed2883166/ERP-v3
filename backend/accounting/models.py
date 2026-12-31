@@ -726,6 +726,26 @@ class AccountingSettings(models.Model):
         verbose_name="حساب الرصيد الافتتاحي (حقوق ملكية)",
         related_name="settings_opening_equity",
     )
+    # فروق الجرد: عجز/زيادة النقدية في إقفال الخزينة والعهدة (5790)، وفروق
+    # جرد/تلف المخزون وإهلاك الأصول (5200). حركات يومية، وكان الكود محفورًا
+    # وget_or_create_account يُنشئه في دليل الشركة إن غاب. الربط هنا، وغيابه
+    # يرجع للكود القياسي فقط.
+    cash_count_variance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب فروق جرد النقدية",
+        related_name="settings_cash_count_variance",
+    )
+    stock_count_variance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب فروق جرد المخزون",
+        related_name="settings_stock_count_variance",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

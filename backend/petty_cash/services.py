@@ -24,7 +24,7 @@ from django.db import transaction
 
 from accounting.models import JournalEntry
 from cost_centers.services import assert_expense_cost_center
-from accounting.services import get_or_create_account, post_journal, reverse_journal
+from accounting.services import cash_count_variance_account, post_journal, reverse_journal
 from core.clock import today as clock_today, local_date
 from audit.services import log_action
 from treasury.models import TreasuryTransaction
@@ -721,7 +721,7 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
             entry_date=count_date,
             description=f"عجز جرد صندوق {locked.name} — {shortage}",
             lines=[
-                {"account": get_or_create_account(locked.company, "5790"), "debit": shortage, "credit": ZERO},
+                {"account": cash_count_variance_account(locked.company), "debit": shortage, "credit": ZERO},
                 {"account": _petty_cash_account(locked.company), "debit": ZERO, "credit": shortage},
             ],
             source_type="petty_cash_count",
@@ -736,7 +736,7 @@ def count_fund(fund, *, counted_amount, count_date=None, notes="", created_by=No
             description=f"زيادة جرد صندوق {locked.name} — {difference}",
             lines=[
                 {"account": _petty_cash_account(locked.company), "debit": difference, "credit": ZERO},
-                {"account": get_or_create_account(locked.company, "5790"), "debit": ZERO, "credit": difference},
+                {"account": cash_count_variance_account(locked.company), "debit": ZERO, "credit": difference},
             ],
             source_type="petty_cash_count",
             source_id=str(count.pk),
@@ -823,13 +823,13 @@ def handover_fund(
             ),
             lines=(
                 [
-                    {"account": get_or_create_account(locked.company, "5790"), "debit": shortage, "credit": ZERO},
+                    {"account": cash_count_variance_account(locked.company), "debit": shortage, "credit": ZERO},
                     {"account": _petty_cash_account(locked.company), "debit": ZERO, "credit": shortage},
                 ]
                 if shortage > 0
                 else [
                     {"account": _petty_cash_account(locked.company), "debit": -shortage, "credit": ZERO},
-                    {"account": get_or_create_account(locked.company, "5790"), "debit": ZERO, "credit": -shortage},
+                    {"account": cash_count_variance_account(locked.company), "debit": ZERO, "credit": -shortage},
                 ]
             ),
             source_type="petty_cash_handover",

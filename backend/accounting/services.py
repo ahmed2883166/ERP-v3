@@ -795,6 +795,14 @@ EMPLOYEE_LOAN_CODE = "1150"
 OPENING_EQUITY_CODE = "3100"
 CASH_COUNT_VARIANCE_CODE = "5790"
 STOCK_COUNT_VARIANCE_CODE = "5200"
+PROJECT_COST_CODE = "6300"
+EMPLOYEE_CUSTODY_CODE = "1160"
+DRIVER_CUSTODY_CODE = "1170"
+OWNER_ADVANCE_CODE = "1180"
+MEDICAL_REVENUE_CODE = "4310"
+EXPIRED_PACKAGE_REVENUE_CODE = "4315"
+UNCLASSIFIED_RECEIPT_CODE = "2190"
+INTER_BRANCH_CLEARING_CODE = "1900"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -826,6 +834,13 @@ ACCOUNT_SETTING_LABELS = {
     "opening_equity_account": "الرصيد الافتتاحي (حقوق ملكية)",
     "cash_count_variance_account": "فروق جرد النقدية",
     "stock_count_variance_account": "فروق جرد المخزون",
+    "project_cost_account": "تكاليف المشاريع",
+    "employee_custody_account": "عهد الموظفين",
+    "driver_custody_account": "عهد السائقين",
+    "owner_advance_account": "دفعات ومطالبات أصحاب العربيات",
+    "medical_revenue_account": "إيرادات الخدمات الطبية",
+    "unclassified_receipt_account": "القبض غير المصنّف",
+    "inter_branch_clearing_account": "جارٍ بين الفروع",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -1037,6 +1052,81 @@ def cash_count_variance_account(company: Company) -> ChartOfAccount:
 def stock_count_variance_account(company: Company) -> ChartOfAccount:
     """فروق جرد/تلف المخزون: الربط إن وُجد، وإلا الكود 5200."""
     return _control_account(company, "stock_count_variance_account", STOCK_COUNT_VARIANCE_CODE)
+
+
+def project_cost_account(company: Company) -> ChartOfAccount:
+    """تكاليف المشاريع: الربط إن وُجد، وإلا الكود القياسي 6300.
+
+    مصروف مباشر على مشروع مقاولات؛ ودفعة مقاول باطن بلا شهادة تفتح به
+    التكلفة، وعكسها يعكس الطرف نفسه.
+    """
+    return _control_account(company, "project_cost_account", PROJECT_COST_CODE)
+
+
+def employee_custody_account(company: Company) -> ChartOfAccount:
+    """عهد الموظفين: الربط إن وُجد، وإلا الكود 1160."""
+    return _control_account(company, "employee_custody_account", EMPLOYEE_CUSTODY_CODE)
+
+
+def driver_custody_account(company: Company) -> ChartOfAccount:
+    """عهد السائقين: الربط إن وُجد، وإلا الكود 1170."""
+    return _control_account(company, "driver_custody_account", DRIVER_CUSTODY_CODE)
+
+
+def owner_advance_account(company: Company) -> ChartOfAccount:
+    """دفعات ومطالبات أصحاب العربيات: الربط إن وُجد، وإلا الكود 1180."""
+    return _control_account(company, "owner_advance_account", OWNER_ADVANCE_CODE)
+
+
+def medical_revenue_account(company: Company) -> ChartOfAccount:
+    """إيراد الخدمات الطبية: الربط إن وُجد، وإلا الكود القياسي 4310."""
+    return _control_account(company, "medical_revenue_account", MEDICAL_REVENUE_CODE)
+
+
+def expired_package_revenue_account(company: Company) -> ChartOfAccount:
+    """إيراد الباقات المنتهية: الربط إن وُجد، وإلا 4315 من الدليل أو إنشاؤه.
+
+    بند مستقل في قائمة الدخل، لا يُخلط بإيراد الخدمة العادي. وهذا الحساب
+    **ليس** في دليل كل بلد: يُنشأ عند أول باقة تنتهي في شركة طبية، ولهذا
+    يبقى الإنشاء مسموحًا له وحده (حساب معروف في ``_KNOWN_ACCOUNTS``) بدل
+    رفض الاعتراف بمتبقي باقة على شركة دليلها لا يعرفه.
+    """
+    row = accounting_settings(company)
+    account = getattr(row, "expired_package_revenue_account", None)
+    if account is not None:
+        if account.company_id != company.pk:
+            raise ValueError("حساب «إيرادات باقات منتهية» مربوط بحساب يتبع شركة أخرى — صحّح الربط.")
+        if not account.is_active:
+            raise ValueError(f"حساب «إيرادات باقات منتهية» المربوط ({account.code}) غير نشط — فعّله أو اربط آخر.")
+        return account
+    return get_or_create_account(company, EXPIRED_PACKAGE_REVENUE_CODE)
+
+
+def unclassified_receipt_account(company: Company) -> ChartOfAccount:
+    """القبض غير المصنّف: الربط إن وُجد، وإلا الكود القياسي 2190.
+
+    التزام حتى يُصنَّف القبض — لا أصل، وإلا ظهرت أصول سالبة.
+    """
+    return _control_account(company, "unclassified_receipt_account", UNCLASSIFIED_RECEIPT_CODE)
+
+
+def inter_branch_clearing_account(company: Company) -> ChartOfAccount:
+    """جارٍ بين الفروع: الربط إن وُجد، وإلا 1900 من الدليل أو إنشاؤه.
+
+    الطرف المقابل لنقل المخزون/الأصل بين فرعين: على مستوى الشركة صفر،
+    وعلى مستوى كل فرع ميزانيته متوازنة. وهذا الحساب **ليس** في دليل كل
+    بلد (يُنشأ عند أول تحويل بين فرعين)، فيبقى الإنشاء مسموحًا له وحده
+    بدل رفض تحويل مشروع على شركة دليلها لا يعرفه.
+    """
+    row = accounting_settings(company)
+    account = getattr(row, "inter_branch_clearing_account", None)
+    if account is not None:
+        if account.company_id != company.pk:
+            raise ValueError("حساب «جارٍ بين الفروع» مربوط بحساب يتبع شركة أخرى — صحّح الربط.")
+        if not account.is_active:
+            raise ValueError(f"حساب «جارٍ بين الفروع» المربوط ({account.code}) غير نشط — فعّله أو اربط آخر.")
+        return account
+    return get_or_create_account(company, INTER_BRANCH_CLEARING_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

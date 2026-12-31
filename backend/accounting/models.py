@@ -782,6 +782,78 @@ class AccountingSettings(models.Model):
         verbose_name="حساب فروق جرد المخزون",
         related_name="settings_stock_count_variance",
     )
+    # تكاليف المشاريع (6300): مصروف مباشر على مشروع مقاولات — صرفية،
+    # مصروف مباشر، إتلاف مواد على مشروع، ودفعة مقاول باطن بلا شهادة.
+    # كان الكود محفورًا في مسارات المقاولات وget_or_create_account كان
+    # يُنشئه في دليل الشركة. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    project_cost_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب تكاليف المشاريع",
+        related_name="settings_project_cost",
+    )
+    # العهد والدفعات: عهد الموظفين (1160) ومصروف الرحلة عليها، عهد
+    # السائقين (1170)، ودفعات ومطالبات أصحاب العربيات (1180). أصول
+    # تشغيلية يومية كانت أكوادها محفورة في الموارد البشرية واللوجستيك،
+    # وget_or_create_account كان يُنشئها في دليل الشركة. الربط هنا،
+    # وغيابه يرجع للكود القياسي فقط.
+    employee_custody_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب عهد الموظفين",
+        related_name="settings_employee_custody",
+    )
+    driver_custody_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب عهد السائقين",
+        related_name="settings_driver_custody",
+    )
+    owner_advance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب دفعات ومطالبات أصحاب العربيات",
+        related_name="settings_owner_advance",
+    )
+    # حسابات وسيطة: قبض غير مصنّف (2190) التزامًا حتى يُصنَّف، وحساب
+    # جارٍ بين الفروع (1900) الطرف المقابل لنقل المخزون والأصول بين
+    # فرعين. كانا محفورين في الخزينة والتحويل المخزني. الربط هنا، وغيابه
+    # يرجع للكود القياسي فقط.
+    unclassified_receipt_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب القبض غير المصنّف",
+        related_name="settings_unclassified_receipt",
+    )
+    inter_branch_clearing_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب جارٍ بين الفروع",
+        related_name="settings_inter_branch_clearing",
+    )
+    # إيراد الخدمات الطبية (4310): إيراد الزيارة والباقة العادية. كان
+    # الكود محفورًا في مسارات القطاع الطبي وget_or_create_account كان
+    # يُنشئه في دليل الشركة. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    medical_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيرادات الخدمات الطبية",
+        related_name="settings_medical_revenue",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

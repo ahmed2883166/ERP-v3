@@ -27,6 +27,7 @@ from accounting.services import (
     insurance_receivable_account,
     get_or_create_account,
     input_vat_account,
+    medical_revenue_account,
     period_open_for,
     post_journal,
     resolve_tree_account,
@@ -110,7 +111,7 @@ def _accounts(company):
     return {
         "receivable": customer_control_account(company),
         "insurance_receivable": insurance_receivable_account(company),
-        "revenue": get_or_create_account(company, "4310"),
+        "revenue": medical_revenue_account(company),
         "tax": input_vat_account(company),
         # شطب دواء صُرف ثم أُلغيت فاتورته (MD-01) — خسارة مسماة،
         # لا تبقى تكلفة الدواء داخل 5000 بلا تفسير.
@@ -2464,16 +2465,10 @@ def _expired_package_revenue_account(company):
     (4310) حتى يظهر بندًا مستقلًا في قائمة الدخل. الربط يُنشأ تلقائيًا
     ويبقى قابلًا للتغيير من ربط الحسابات المحاسبية.
     """
-    from accounting.services import accounting_settings, get_or_create_account
+    from accounting.services import expired_package_revenue_account as resolver
 
-    settings_row = accounting_settings(company)
-    account = settings_row.expired_package_revenue_account
-    if account is not None:
-        return account
-    account = get_or_create_account(company, "4315")
-    settings_row.expired_package_revenue_account = account
-    settings_row.save(update_fields=["expired_package_revenue_account", "updated_at"])
-    return account
+    # الربط أو الكود القياسي — بلا إنشاء حساب ولا كتابة ربط صامت في شجرة العميل.
+    return resolver(company)
 
 
 def _package_revenue_account(company, package):
@@ -2483,7 +2478,7 @@ def _package_revenue_account(company, package):
         if account.company_id != company.pk:
             raise ValueError("حساب إيراد الباقة يتبع شركة أخرى.")
         return account
-    return get_or_create_account(company, "4310")
+    return medical_revenue_account(company)
 
 
 def _package_unit_amount(sale, sequence) -> Decimal:

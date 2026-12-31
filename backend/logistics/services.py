@@ -55,11 +55,13 @@ from accounting.services import (
     accrued_expense_account,
     branch_line_q,
     customer_control_account,
+    driver_custody_account,
     effective_journal_lines,
     first_open_entry_date,
     get_or_create_account,
     journal_entry_is_effective,
     linked_account,
+    owner_advance_account,
     period_open_for,
     post_journal,
     reverse_journal,
@@ -2482,7 +2484,7 @@ def issue_driver_custody(
         transaction_date=custody.custody_date,
         description=f"عهدة سائق {driver.name} — صاحب العربية {owner.name}"
         + (f" — بوليصة {waybill.number}" if waybill else ""),
-        counterpart_account=get_or_create_account(company, "1170"),
+        counterpart_account=driver_custody_account(company),
         created_by=actor,
     )
     custody.save(update_fields=["treasury_transaction", "updated_at"])
@@ -2592,7 +2594,7 @@ def _post_owner_advance_atomic(advance_id, *, company, actor=None, checked_amoun
         amount=advance.amount,
         transaction_date=advance.advance_date,
         description=f"دفعة مقدمة لصاحب العربية {advance.owner.name}",
-        counterpart_account=get_or_create_account(company, "1180"),
+        counterpart_account=owner_advance_account(company),
         created_by=actor,
     )
     advance.status = OwnerAdvance.Status.OPEN
@@ -2975,9 +2977,9 @@ def create_owner_settlement(
             )
             journal_lines.append({"account": claim_account, "credit": amount})
         if custody_total > 0:
-            journal_lines.append({"account": get_or_create_account(company, "1170"), "credit": custody_total})
+            journal_lines.append({"account": driver_custody_account(company), "credit": custody_total})
         if advances_total > 0:
-            journal_lines.append({"account": get_or_create_account(company, "1180"), "credit": advances_total})
+            journal_lines.append({"account": owner_advance_account(company), "credit": advances_total})
         settlement.journal_entry = post_journal(
             company=company,
             entry_date=settlement_date,
@@ -3088,7 +3090,7 @@ def create_custody_advance_refund(
         if amount > remaining:
             raise ValueError(f"مبلغ الرد ({amount}) يتجاوز المتبقي من العهدة ({remaining}).")
         branch = custody.branch
-        account_code = "1170"
+        custody_account = driver_custody_account(company)
         label = f"رد عهدة السائق {custody.driver.name}"
         document = custody
     elif kind == CustodyAdvanceRefund.Kind.ADVANCE:
@@ -3105,7 +3107,7 @@ def create_custody_advance_refund(
         if amount > remaining:
             raise ValueError(f"مبلغ الرد ({amount}) يتجاوز المتبقي من الدفعة المقدمة ({remaining}).")
         branch = advance.branch
-        account_code = "1180"
+        custody_account = owner_advance_account(company)
         label = f"رد دفعة مقدمة لصاحب العربية {advance.owner.name}"
         document = advance
     else:
@@ -3131,7 +3133,7 @@ def create_custody_advance_refund(
         amount=amount,
         transaction_date=refund_date,
         description=label[:255],
-        counterpart_account=get_or_create_account(company, account_code),
+        counterpart_account=custody_account,
         created_by=actor,
         branch=branch,
     )

@@ -17,7 +17,10 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from accounting.services import get_account, seed_default_chart
+from django.db.models import Sum
+
+from accounting.models import JournalLine
+from accounting.services import EFFECTIVE_STATUSES, get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from core.testing import unique_company_name
@@ -28,6 +31,7 @@ from procurement.models import SupplierRefund
 from procurement.services import post_supplier_refund, reverse_supplier_refund
 from purchasing.models import PurchaseInvoice, PurchaseReturn
 from purchasing.services import purchase_invoice_payment_map, supplier_outstanding
+from reports.services import ap_aging
 from retail.models import Product
 from treasury.models import TreasuryAccount
 from treasury.services import post_treasury_transaction
@@ -182,3 +186,35 @@ class RefundReversedAsOfTests(TestCase):
         self.assertEqual(self._excess(AFTER_REVERSAL), Decimal("200.00"), "بعد العكس يعود الرصيد المدين للمورّد")
         # المستحق الحالي يطابق الدفتر بعد العكس (المرتجع مدين 200 بلا استرداد).
         self.assertEqual(supplier_outstanding(self.company, self.supplier), Decimal("-200.00"))
+
+    def _ledger_2000(self, as_of_date):
+        """رصيد 2000 في الدفتر حتى تاريخ (دائن − مدين = المستحق للمورّد)."""
+        agg = JournalLine.objects.filter(
+            account=get_account(self.company, "2000"),
+            entry__status__in=EFFECTIVE_STATUSES,
+            entry__entry_date__lte=as_of_date,
+        ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
+        return (agg["credit"] or Decimal("0")) - (agg["debit"] or Decimal("0"))
+
+    def test_aging_before_the_reversal_matches_the_ledger_for_that_date(self):
+        self.invoice = self._posted_invoice()
+        self._pay(self.invoice, "200")
+        purchase_return = self._posted_return(self.invoice)
+        refund = self._refund(purchase_return, "200")
+
+        # يناير/نوفمبر: الاسترداد قائم — 2000 صفر والمستحق صفر.
+        self.assertEqual(self._ledger_2000(BEFORE_REVERSAL), Decimal("0.00"))
+        before = ap_aging(self.company, BEFORE_REVERSAL)
+        self.assertEqual(Decimal(str(before["net_total"])), Decimal("0.00"), "المستحق الصافي = الدفتر")
+        self.assertEqual(Decimal(str(before["advances"])), Decimal("0.00"), "لا مقدمات/فائض وهمي")
+
+        reverse_supplier_refund(refund, user=self.user)
+
+        # بعد العكس: الدفتر مدين 200 (رصيد لنا عند المورّد) — والتقرير يتابعه.
+        self.assertEqual(self._ledger_2000(AFTER_REVERSAL), Decimal("-200.00"))
+        after = ap_aging(self.company, AFTER_REVERSAL)
+        self.assertEqual(Decimal(str(after["net_total"])), Decimal("-200.00"))
+        # وتقرير التاريخ السابق للعكس لا يتغيّر بعد العكس.
+        again = ap_aging(self.company, BEFORE_REVERSAL)
+        self.assertEqual(Decimal(str(again["net_total"])), Decimal("0.00"))
+        self.assertEqual(Decimal(str(again["net_total"])), self._ledger_2000(BEFORE_REVERSAL))

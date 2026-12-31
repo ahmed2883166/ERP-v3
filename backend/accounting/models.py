@@ -677,6 +677,18 @@ class AccountingSettings(models.Model):
         verbose_name="حساب مصروفات التصدير",
         related_name="settings_export_cost",
     )
+    # تكاليف المشاريع (6300): مصروف مباشر على مشروع مقاولات — صرفية،
+    # مصروف مباشر، إتلاف مواد على مشروع، ودفعة مقاول باطن بلا شهادة.
+    # كان الكود محفورًا في مسارات المقاولات وget_or_create_account كان
+    # يُنشئه في دليل الشركة. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    project_cost_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب تكاليف المشاريع",
+        related_name="settings_project_cost",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

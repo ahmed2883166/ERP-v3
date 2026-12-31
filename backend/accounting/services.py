@@ -784,6 +784,7 @@ WHT_PAYABLE_CODE = "2130"
 # أكواد قياسية لأدوار لها ربط في إعدادات المحاسبة — تُستخدم كسقوط أخير
 # فقط، وفي بذر الربط الافتراضي عند تفعيل النشاط.
 ACCRUED_EXPENSE_CODE = "2120"
+PROJECT_COST_CODE = "6300"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -805,6 +806,7 @@ ACCOUNT_SETTING_LABELS = {
     "realized_fx_loss_account": "خسائر فروق عملة محققة",
     "bank_income_account": "إيرادات/فروق بنكية",
     "input_vat_account": "ضريبة القيمة المضافة على المدخلات",
+    "project_cost_account": "تكاليف المشاريع",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -905,6 +907,15 @@ def accrued_expense_account(company: Company) -> ChartOfAccount:
     على حساب فرعي من شجرتها لا تُقيَّد التزاماتها على 2120 الجذر.
     """
     return _control_account(company, "accrued_expense_account", ACCRUED_EXPENSE_CODE)
+
+
+def project_cost_account(company: Company) -> ChartOfAccount:
+    """تكاليف المشاريع: الربط إن وُجد، وإلا الكود القياسي 6300.
+
+    مصروف مباشر على مشروع مقاولات؛ ودفعة مقاول باطن بلا شهادة تفتح به
+    التكلفة، وعكسها يعكس الطرف نفسه.
+    """
+    return _control_account(company, "project_cost_account", PROJECT_COST_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

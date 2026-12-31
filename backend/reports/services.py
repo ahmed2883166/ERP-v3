@@ -10,7 +10,7 @@ from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
-from django.db.models import Count, DecimalField, F, Q, Sum
+from django.db.models import Count, DecimalField, F, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce
 
 from accounting.models import AccountingSettings, ChartOfAccount, JournalEntry, JournalLine
@@ -3037,6 +3037,10 @@ def _petty_cash_aging_rows(company, as_of_date, branch):
     + فروق جرد وتسليم) بتاريخ حركتها لا بعدها — نفس تعريف
     `PettyCashFund.balance_as_of` تمامًا، والاختبار يثبت التطابق.
 
+    المستند المعكوس يبقى داخلًا حتى تاريخ عكسه: تسوية أو مصروف ديسمبر
+    عُكس في يناير لا يغيّر رصيد ٣١ ديسمبر، وإلا اختلف التقرير عن دفتر
+    1020 في ذلك التاريخ.
+
     العمر من **آخر تمويل أو إعادة تعبئة**: النقد القائم في الصندوق دخل
     فيه بتاريخه، وصندوق لم يُعَد تعبئته منذ سنة مبلغه قائم منذ سنة ولو
     صُرف منه أمس. الأقدم أولًا لا يُستهلك هنا لأن النقد لا يُعرف بالعين.
@@ -3051,7 +3055,7 @@ def _petty_cash_aging_rows(company, as_of_date, branch):
         PettyCashFund,
         PettyCashSettlement,
     )
-    from petty_cash.services import _fund_branch_id
+    from petty_cash.services import _fund_branch_id, expense_active_as_of, settlement_active_as_of
 
     funds = (
         PettyCashFund.objects.filter(company=company)
@@ -3061,15 +3065,17 @@ def _petty_cash_aging_rows(company, as_of_date, branch):
             Prefetch(
                 "settlements",
                 queryset=PettyCashSettlement.objects.filter(
-                    status=PettyCashSettlement.Status.POSTED, settlement_date__lte=as_of_date
-                ),
+                    status__in=(PettyCashSettlement.Status.POSTED, PettyCashSettlement.Status.REVERSED),
+                    settlement_date__lte=as_of_date,
+                ).select_related("reversal_transaction"),
                 to_attr="settlements_as_of",
             ),
             Prefetch(
                 "expenses",
                 queryset=PettyCashExpense.objects.filter(
-                    status=PettyCashExpense.Status.POSTED, expense_date__lte=as_of_date
-                ),
+                    status__in=(PettyCashExpense.Status.POSTED, PettyCashExpense.Status.REVERSED),
+                    expense_date__lte=as_of_date,
+                ).select_related("journal"),
                 to_attr="expenses_as_of",
             ),
             Prefetch(
@@ -3085,6 +3091,17 @@ def _petty_cash_aging_rows(company, as_of_date, branch):
         )
         .order_by("code", "pk")
     )
+    funds = list(funds)
+    # قلبات قيود المصروفات المعكوسة مرة واحدة: العكس في يناير لا يُسقط
+    # مصروف ديسمبر من رصيد ٣١ ديسمبر، والفعّالية تُقرأ من تاريخ العكس.
+    expense_flips = journal_reversal_flips(
+        [
+            expense.journal_id
+            for fund in funds
+            for expense in fund.expenses_as_of
+            if expense.status == PettyCashExpense.Status.REVERSED and expense.journal_id
+        ]
+    )
     rows = []
     for fund in funds:
         if branch is not None and _fund_branch_id(fund) != branch:
@@ -3095,8 +3112,10 @@ def _petty_cash_aging_rows(company, as_of_date, branch):
             else local_date(fund.created_at)
         )
         balance = fund.initial_funding_amount if funding_date <= as_of_date else ZERO
-        balance += sum((row.replenishment_amount for row in fund.settlements_as_of), ZERO)
-        balance -= sum((row.amount for row in fund.expenses_as_of), ZERO)
+        settlements = [row for row in fund.settlements_as_of if settlement_active_as_of(row, as_of_date)]
+        expenses = [row for row in fund.expenses_as_of if expense_active_as_of(row, as_of_date, expense_flips)]
+        balance += sum((row.replenishment_amount for row in settlements), ZERO)
+        balance -= sum((row.amount for row in expenses), ZERO)
         balance += sum((row.difference for row in fund.counts_as_of), ZERO)
         balance += sum((row.difference for row in fund.handovers_as_of), ZERO)
         balance = Decimal(balance)
@@ -3104,7 +3123,7 @@ def _petty_cash_aging_rows(company, as_of_date, branch):
         if balance <= 0:
             continue
         last_funding = funding_date
-        for settlement in fund.settlements_as_of:
+        for settlement in settlements:
             if settlement.settlement_date > last_funding:
                 last_funding = settlement.settlement_date
         days = (as_of_date - last_funding).days
@@ -5179,37 +5198,52 @@ def sales_by_invoice(company, date_from, date_to, branch=None, *, with_cost=True
     الإيراد والضريبة، والتكلفة والربح والهامش تبقى None — تُخفى ولا
     تُصفَّر، لأن صفرًا يعني «بلا تكلفة» وهو رقم كاذب. نفس قاعدة تقرير
     المخزون.
+
+    العكس يقع في شهره: الفاتورة تبقى في شهر تاريخها كما أُعلنت، وأثر
+    عكسها يظهر سطرًا سالبًا بتاريخ قيد العكس — نفس قاعدة
+    `_reversed_doc_ids` في sales_by_period وتقارير الضريبة. فلترة POSTED
+    وحدها كانت تمحو فاتورة ديسمبر المعكوسة في يناير من الشهرين معًا:
+    إيراد الشهر وتكلفته صفرًا وهما في دفتره، ومجموع الشهور لا يساوي
+    الدفتر السنوي.
     """
     scope = {"branch": branch} if branch is not None else {}
-    invoices = (
+    # تاريخ قيد العكس داخل الفترة كعمود محسوب: استعلام واحد للفواتير
+    # (فاتورة الفترة + فاتورة سابقة عُكس قيدها داخلها) بدل استعلام ثالث
+    # لقراءة تواريخ العكس — سقف استعلامات التقرير لا يزيد.
+    reversal_day = Subquery(
+        JournalEntry.objects.filter(
+            reversal_of=OuterRef("journal_entry"),
+            entry_date__gte=date_from,
+            entry_date__lte=date_to,
+        )
+        .order_by("entry_date")
+        .values("entry_date")[:1]
+    )
+    documents = list(
         SalesInvoice.objects.filter(
             company=company,
-            status=SalesInvoice.Status.POSTED,
-            invoice_date__gte=date_from,
-            invoice_date__lte=date_to,
+            status__in=(SalesInvoice.Status.POSTED, SalesInvoice.Status.REVERSED),
             **scope,
         )
+        .annotate(reversal_day=reversal_day)
+        .filter(Q(invoice_date__gte=date_from, invoice_date__lte=date_to) | Q(reversal_day__isnull=False))
         .select_related("customer")
         .order_by("invoice_date", "id")
     )
     cogs_by_invoice = {
         row["invoice_id"]: row["cogs"] or Decimal("0")
-        for row in SalesInvoiceLine.objects.filter(
-            invoice__company=company,
-            invoice__status=SalesInvoice.Status.POSTED,
-            invoice__invoice_date__gte=date_from,
-            invoice__invoice_date__lte=date_to,
-            **{f"invoice__{key}": value for key, value in scope.items()},
-        )
+        for row in SalesInvoiceLine.objects.filter(invoice_id__in=[inv.pk for inv in documents])
         .values("invoice_id")
         .annotate(cogs=Sum("cogs_amount"))
     }
     rows = []
     total_net = Decimal("0")
     total_cogs = Decimal("0")
-    for inv in invoices:
-        net_sales = Decimal(inv.total or "0") - Decimal(inv.tax_total or "0")
-        cogs = cogs_by_invoice.get(inv.pk, Decimal("0"))
+
+    def _add_row(inv, sign, day, is_reversal):
+        nonlocal total_net, total_cogs
+        net_sales = (Decimal(inv.total or "0") - Decimal(inv.tax_total or "0")) * sign
+        cogs = cogs_by_invoice.get(inv.pk, Decimal("0")) * sign
         gross_profit = net_sales - cogs
         total_net += net_sales
         total_cogs += cogs
@@ -5217,11 +5251,11 @@ def sales_by_invoice(company, date_from, date_to, branch=None, *, with_cost=True
             {
                 "invoice_id": inv.pk,
                 "number": inv.number,
-                "invoice_date": str(inv.invoice_date),
+                "invoice_date": str(day),
                 "customer_id": inv.customer_id,
                 "customer_name": inv.customer.name if inv.customer_id else "",
                 "net_sales": _money(net_sales),
-                "tax": _money(inv.tax_total),
+                "tax": _money(Decimal(inv.tax_total or "0") * sign),
                 "cogs": _money(cogs) if with_cost else None,
                 "gross_profit": _money(gross_profit) if with_cost else None,
                 "gross_margin_pct": (
@@ -5229,8 +5263,16 @@ def sales_by_invoice(company, date_from, date_to, branch=None, *, with_cost=True
                     if with_cost and net_sales > 0
                     else None
                 ),
+                "reversal": is_reversal,
             }
         )
+
+    for inv in documents:
+        if date_from <= inv.invoice_date <= date_to:
+            _add_row(inv, 1, inv.invoice_date, False)
+    for inv in documents:
+        if inv.reversal_day is not None:
+            _add_row(inv, -1, inv.reversal_day, True)
     return {
         "company": company.id,
         "branch_id": branch.id if branch is not None else None,

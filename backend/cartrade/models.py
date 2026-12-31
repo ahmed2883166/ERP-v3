@@ -292,6 +292,11 @@ class VehicleInstallmentPlan(NumberedDocumentMixin, models.Model):
     frequency_months = models.PositiveSmallIntegerField("كل كم شهر", default=1)
     first_due_date = models.DateField("استحقاق أول قسط")
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.ACTIVE)
+    # تاريخ الإلغاء: تقرير الأعمار بتاريخ سابق يحتاج أن يعرف متى خرج
+    # الجدول من الخدمة، لا حالته اليوم — جدول أُلغي في يناير كان قائمًا
+    # في ٣١ ديسمبر. الحقل فارغ للجداول السابقة للإلغاء (ولا مسار إلغاء
+    # في الكود بعد: الحالة تُضبط من الإدارة)، فتُعامل كملغاة من البداية.
+    cancelled_at = models.DateField("تاريخ الإلغاء", null=True, blank=True)
     # قيد إثبات الفائدة كاملة عند إنشاء الجدول: مدين 1100 / دائن 4230.
     # التحصيل بعدها يقفل الأصل بالتخصيص والفائدة بحركة خزينة على 1100،
     # فلا يبقى أي جزء من الفائدة دفعة مقدمة عند العميل.

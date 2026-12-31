@@ -334,6 +334,10 @@ class Cheque(models.Model):
     bounce_reason = models.CharField("سبب الارتداد", max_length=255, blank=True, default="")
     cancel_reason = models.CharField("سبب الإلغاء", max_length=255, blank=True, default="")
     action_date = models.DateField("تاريخ إجراء الارتداد/الإلغاء", null=True, blank=True)
+    # تاريخ الإلغاء وحده (action_date يحمل الارتداد أيضًا، فيُكتب فوقه عند
+    # الإلغاء التالي). التقارير بتاريخ التقرير تقرأ هذا الحقل: شيك أُلغي في
+    # نوفمبر كان يسقط من تقرير سبتمبر بمجرد فلتر الحالة.
+    cancelled_at = models.DateField("تاريخ الإلغاء", null=True, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

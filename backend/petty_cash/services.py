@@ -344,7 +344,8 @@ def cancel_fund_funding(fund, *, created_by=None, branch=None) -> PettyCashFund:
         )
     reverse_treasury_transaction(locked.funding_transaction, created_by=created_by, from_document=True)
     locked.status = PettyCashFund.Status.CANCELLED
-    locked.save(update_fields=["status"])
+    locked.cancelled_at = clock_today()
+    locked.save(update_fields=["status", "cancelled_at"])
     log_action(
         user=created_by,
         company=locked.company,

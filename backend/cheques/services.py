@@ -2203,7 +2203,8 @@ def cancel_cheque(cheque, *, user=None, active_branch=None, reason="", cancel_da
     cheque.status = Cheque.Status.CANCELLED
     cheque.cancel_reason = reason[:255]
     cheque.action_date = cancel_date
-    cheque.save(update_fields=["status", "cancel_reason", "action_date"])
+    cheque.cancelled_at = cancel_date
+    cheque.save(update_fields=["status", "cancel_reason", "action_date", "cancelled_at"])
     log_action(
         user=user,
         company=cheque.company,

@@ -2957,6 +2957,40 @@ def _invoice_active_as_of_q(model, as_of_date):
     )
 
 
+def _payment_entry(payment):
+    """قيد حركة سداد المورّد (None إن كانت بلا حركة أو بلا قيد)."""
+    txn = payment.treasury_transaction if payment.treasury_transaction_id else None
+    return txn.journal_entry if txn is not None and txn.journal_entry_id else None
+
+
+def _documents_active_as_of(rows, as_of_date, entry_of, reversed_status):
+    """مستندات سداد فعّالة حتى تاريخ — بالحركة المؤرخة لا بالحالة الجارية.
+
+    خدمة العكس تنقل حالة المستند إلى REVERSED وتعكس قيده بتاريخ. تقرير
+    تاريخ يسبق ذلك التاريخ يجب أن يظل يرى السداد: فلتر `status=POSTED`
+    كان يُسقطه فيظهر مستحق المورّد أكبر من حقيقته في ذلك اليوم، والفائض
+    (السداد الزائد) صفرًا. نفس قاعدة `_invoice_active_as_of_q`، لكن
+    بالتاريخ نفسه لأن الحالة وحدها لا تحمل متى وقع العكس.
+    """
+    if as_of_date is None:
+        return [row for row in rows if row.status != reversed_status]
+    flips = journal_reversal_flips([getattr(entry_of(row), "pk", None) for row in rows])
+    active = []
+    for row in rows:
+        entry = entry_of(row)
+        if row.status == reversed_status and entry is None:
+            # عكس بلا قيد مرتبط: لا تاريخ له، فيُعامل كملغًى (سلوك الفلتر القديم).
+            continue
+        if entry_active_as_of(
+            getattr(entry, "pk", None),
+            flips,
+            as_of_date,
+            entry_status=getattr(entry, "status", None),
+        ):
+            active.append(row)
+    return active
+
+
 def landed_docs_as_of(company, *, supplier=None, branch=None, as_of_date=None):
     """مستندات التكاليف الإضافية الفعّالة حتى تاريخ — قائمة مرتبة.
 
@@ -3578,11 +3612,11 @@ def _purchase_payment_map_parts(company, supplier_id, as_of_date=None, branch=No
 
     from django.db.models import Sum
 
-    posted_qs = PurchaseInvoice.objects.filter(
-        company=company,
-        supplier_id=supplier_id,
-        status=PurchaseInvoice.Status.POSTED,
-    ).order_by("invoice_date", "id")
+    posted_qs = (
+        PurchaseInvoice.objects.filter(company=company, supplier_id=supplier_id)
+        .filter(_invoice_active_as_of_q(PurchaseInvoice, as_of_date))
+        .order_by("invoice_date", "id")
+    )
     if as_of_date is not None:
         posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
     if branch is not None:
@@ -3615,43 +3649,71 @@ def _purchase_payment_map_parts(company, supplier_id, as_of_date=None, branch=No
         allocated_qs = allocated_qs.filter(payment__branch=branch)
     allocated_payment_ids = set(allocated_qs.values_list("payment_id", flat=True))
     pool_qs = (
-        SupplierPayment.objects.filter(
-            company=company,
-            supplier_id=supplier_id,
-            status=SupplierPayment.Status.POSTED,
-        )
+        SupplierPayment.objects.filter(company=company, supplier_id=supplier_id)
         .exclude(pk__in=allocated_payment_ids)
         .select_related("treasury_transaction__journal_entry")
     )
-    if as_of_date is not None:
-        pool_qs = pool_qs.filter(payment_date__lte=as_of_date)
+    if as_of_date is None:
+        pool_qs = pool_qs.filter(status=SupplierPayment.Status.POSTED)
+    else:
+        # المعكوسة بعد تاريخ التقرير كانت سدادًا قائمًا فيه.
+        pool_qs = pool_qs.filter(
+            status__in=(SupplierPayment.Status.POSTED, SupplierPayment.Status.REVERSED),
+            payment_date__lte=as_of_date,
+        )
     if branch is not None:
         pool_qs = pool_qs.filter(branch=branch)
+    pool_candidates = list(pool_qs)
+    if as_of_date is None:
+        active_pool = [p for p in pool_candidates if treasury_journal_is_effective(p.treasury_transaction)]
+    else:
+        active_pool = _documents_active_as_of(
+            pool_candidates, as_of_date, _payment_entry, SupplierPayment.Status.REVERSED
+        )
     pool = sum(
-        (
-            (p.settled_base if p.settled_base is not None else p.amount)
-            for p in pool_qs
-            if treasury_journal_is_effective(p.treasury_transaction)
-        ),
+        ((p.settled_base if p.settled_base is not None else p.amount) for p in active_pool),
         Decimal("0"),
     )
     # التخصيصات المخزَّنة على فواتير محددة.
     from django.db.models import F
     from django.db.models.functions import Coalesce
 
-    stored_qs = PaymentAllocation.objects.filter(
-        payment__status=SupplierPayment.Status.POSTED,
+    stored_base_qs = PaymentAllocation.objects.filter(
         invoice__supplier_id=supplier_id,
         invoice__company=company,
-    ).filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
-    if as_of_date is not None:
-        stored_qs = stored_qs.filter(payment__payment_date__lte=as_of_date)
+    ).select_related("payment__treasury_transaction__journal_entry")
+    if as_of_date is None:
+        stored_qs = stored_base_qs.filter(payment__status=SupplierPayment.Status.POSTED).filter(
+            effective_linked_journal_q("payment__treasury_transaction__journal_entry")
+        )
+    else:
+        stored_qs = stored_base_qs.filter(
+            payment__status__in=(SupplierPayment.Status.POSTED, SupplierPayment.Status.REVERSED),
+            payment__payment_date__lte=as_of_date,
+        )
     if branch is not None:
         stored_qs = stored_qs.filter(invoice__branch=branch)
-    stored = {
-        row["invoice_id"]: row["total"] or Decimal("0")
-        for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
-    }
+    if as_of_date is None:
+        stored = {
+            row["invoice_id"]: row["total"] or Decimal("0")
+            for row in stored_qs.values("invoice_id").annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
+        }
+    else:
+        # تخصيص دفعة عُكست بعد التقرير كان قائمًا فيه: التصفية بتاريخ العكس.
+        stored_rows = list(stored_qs)
+        active_payment_ids = {
+            p.pk
+            for p in _documents_active_as_of(
+                list({row.payment for row in stored_rows}), as_of_date, _payment_entry, SupplierPayment.Status.REVERSED
+            )
+        }
+        stored = {}
+        for row in stored_rows:
+            if row.payment_id not in active_payment_ids:
+                continue
+            amount = row.settled_base if row.settled_base is not None else row.amount
+            stored[row.invoice_id] = stored.get(row.invoice_id, Decimal("0")) + (amount or Decimal("0"))
+
     # التسويات الصريحة على فاتورة بعينها (تخصيصات مخزَّنة +
     # استهلاك دفعات مقدمة) — منها يُحسب الفائض إن خفّض مرتجع
     # لاحق المستحق تحت المسدد. مجمع FIFO مسقَّف بالمستحق فلا فائض منه.
@@ -3742,9 +3804,11 @@ def _purchase_payment_map_prefetch(company, supplier_ids, as_of_date=None, branc
 
     supplier_ids = [sid for sid in supplier_ids if sid is not None]
     posted = defaultdict(list)
-    posted_qs = PurchaseInvoice.objects.filter(
-        company=company, supplier_id__in=supplier_ids, status=PurchaseInvoice.Status.POSTED
-    ).order_by("invoice_date", "id")
+    posted_qs = (
+        PurchaseInvoice.objects.filter(company=company, supplier_id__in=supplier_ids)
+        .filter(_invoice_active_as_of_q(PurchaseInvoice, as_of_date))
+        .order_by("invoice_date", "id")
+    )
     if as_of_date is not None:
         posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
     if branch is not None:
@@ -3776,22 +3840,41 @@ def _purchase_payment_map_prefetch(company, supplier_ids, as_of_date=None, branc
 
     # التخصيصات المخزَّنة على فواتير محددة.
     stored = defaultdict(dict)
-    stored_qs = (
-        PaymentAllocation.objects.filter(
-            payment__status=SupplierPayment.Status.POSTED,
-            invoice__company=company,
-            invoice__supplier_id__in=supplier_ids,
+    stored_base_qs = PaymentAllocation.objects.filter(
+        invoice__company=company,
+        invoice__supplier_id__in=supplier_ids,
+    ).select_related("invoice", "payment__treasury_transaction__journal_entry")
+    if as_of_date is None:
+        stored_qs = stored_base_qs.filter(payment__status=SupplierPayment.Status.POSTED).filter(
+            effective_linked_journal_q("payment__treasury_transaction__journal_entry")
         )
-        .filter(effective_linked_journal_q("payment__treasury_transaction__journal_entry"))
-        .values("invoice__supplier_id", "invoice_id")
-        .annotate(total=Sum(Coalesce(F("settled_base"), F("amount"))))
-    )
-    if as_of_date is not None:
-        stored_qs = stored_qs.filter(payment__payment_date__lte=as_of_date)
+    else:
+        # دفعة عُكست بعد تاريخ التقرير كانت قائمة فيه: التصفية بتاريخ العكس.
+        stored_qs = stored_base_qs.filter(
+            payment__status__in=(SupplierPayment.Status.POSTED, SupplierPayment.Status.REVERSED),
+            payment__payment_date__lte=as_of_date,
+        )
     if branch is not None:
         stored_qs = stored_qs.filter(invoice__branch=branch)
-    for row in stored_qs:
-        stored[row["invoice__supplier_id"]][row["invoice_id"]] = row["total"] or Decimal("0")
+    if as_of_date is None:
+        for row in stored_qs.values("invoice__supplier_id", "invoice_id").annotate(
+            total=Sum(Coalesce(F("settled_base"), F("amount")))
+        ):
+            stored[row["invoice__supplier_id"]][row["invoice_id"]] = row["total"] or Decimal("0")
+    else:
+        stored_rows = list(stored_qs)
+        active_payment_ids = {
+            p.pk
+            for p in _documents_active_as_of(
+                list({row.payment for row in stored_rows}), as_of_date, _payment_entry, SupplierPayment.Status.REVERSED
+            )
+        }
+        for row in stored_rows:
+            if row.payment_id not in active_payment_ids:
+                continue
+            amount = row.settled_base if row.settled_base is not None else row.amount
+            per_supplier = stored[row.invoice.supplier_id]
+            per_supplier[row.invoice_id] = per_supplier.get(row.invoice_id, Decimal("0")) + (amount or Decimal("0"))
 
     # التسويات الصريحة = التخصيصات المخزَّنة + استهلاك الدفعات المقدمة.
     explicit = defaultdict(dict)
@@ -3886,16 +3969,24 @@ def _supplier_refunds_by_invoice(company, as_of_date=None, branch=None):
 
     qs = SupplierRefund.objects.filter(
         company=company,
-        status=SupplierRefund.Status.POSTED,
         purchase_return__purchase_invoice__isnull=False,
-    ).filter(effective_linked_journal_q("treasury_transaction__journal_entry"))
-    if as_of_date is not None:
-        qs = qs.filter(refund_date__lte=as_of_date)
+    ).select_related("purchase_return", "treasury_transaction__journal_entry")
+    if as_of_date is None:
+        qs = qs.filter(status=SupplierRefund.Status.POSTED).filter(
+            effective_linked_journal_q("treasury_transaction__journal_entry")
+        )
+    else:
+        # الاسترداد المعكوس لاحقًا كان نقدًا قائمًا قبل عكسه: يُقرأ بتاريخ
+        # حركته، لا بحالته الحالية.
+        qs = qs.filter(
+            status__in=(SupplierRefund.Status.POSTED, SupplierRefund.Status.REVERSED),
+            refund_date__lte=as_of_date,
+        )
     if branch is not None:
         qs = qs.filter(branch=branch)
     totals = defaultdict(Decimal)
-    for invoice_id, amount in qs.values_list("purchase_return__purchase_invoice_id", "amount"):
-        totals[invoice_id] += amount or Decimal("0")
+    for refund in _documents_active_as_of(qs, as_of_date, _payment_entry, SupplierRefund.Status.REVERSED):
+        totals[refund.purchase_return.purchase_invoice_id] += refund.amount or Decimal("0")
     return dict(totals)
 
 

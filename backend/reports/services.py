@@ -2110,6 +2110,89 @@ def _ledger_balance_as_of(company, code, as_of_date, branch=None, account=None) 
     return (totals["debit"] or Decimal("0")) - (totals["credit"] or Decimal("0"))
 
 
+def _customer_advances_unconsumed_as_of(company, as_of_date, branch=None) -> dict:
+    """مقدمات العملاء غير المستهلكة على 2140 حتى التاريخ — {customer_id: صافي}.
+
+    الاستهلاك يُقاس بالحركات المؤرخة (اعتراف إيراد / تخصيص على فاتورة /
+    رد للعميل) التي تاريخها حتى `as_of_date`، لا بأرصدة الدفعة الجارية
+    (`recognized_amount` وأخواتها): تلك ترصيد تراكمي يقرأ «الآن»، فتخصيص
+    يناير كان يُخصم من تقرير ديسمبر فيظهر 60,000 بدل 100,000، وأي اعتراف
+    أو رد لاحق يتسرّب إلى الفترة السابقة.
+
+    العكس أيضًا يُحتسب بتاريخه: حركة عُكست في يناير تظل مستهلكة في تقرير
+    ديسمبر، وحركة عُكست ثم أُعيدت تعود من تاريخ الإعادة — نفس ما يفعله
+    الدفتر في `_ledger_balance_as_of` (قلبات سلسلة العكس المؤرخة).
+    والدفعة نفسها تُعامل بالطريقة ذاتها: معكوسة بقيد تاريخه بعد التقرير
+    تظل ظاهرة فيه.
+    """
+    from accounting.services import entry_active_as_of
+    from retail.models import (
+        CustomerAdvance,
+        CustomerAdvanceAllocation,
+        CustomerAdvanceRecognition,
+        CustomerAdvanceRefund,
+    )
+
+    advance_queryset = CustomerAdvance.objects.filter(company=company, advance_date__lte=as_of_date)
+    if branch is not None:
+        advance_queryset = advance_queryset.filter(branch=branch)
+    advances = list(advance_queryset.select_related("treasury_transaction__journal_entry"))
+    if not advances:
+        return {}
+    advance_ids = [adv.pk for adv in advances]
+    # الحركات المؤرخة حتى التقرير، بأي حالة عكس: التصفية بالتاريخ لا بالعلم،
+    # والعلم يُترجم إلى تاريخ عبر قيد العكس.
+    movements = []
+    # مسار القيد يختلف: الاعتراف والتخصيص لهما قيد مباشر، والرد قيده على
+    # حركة الخزينة (وقد تكون فارغة لرد قديم بلا حركة).
+    for model, date_field, entry_attr in (
+        (CustomerAdvanceRecognition, "recognition_date", "journal_entry"),
+        (CustomerAdvanceAllocation, "allocation_date", "journal_entry"),
+        (CustomerAdvanceRefund, "refund_date", "treasury_transaction"),
+    ):
+        rows = model.objects.filter(advance_id__in=advance_ids, **{f"{date_field}__lte": as_of_date}).select_related(
+            entry_attr
+        )
+        for row in rows:
+            source = getattr(row, entry_attr)
+            entry = getattr(source, "journal_entry", None) if entry_attr == "treasury_transaction" else source
+            movements.append((row.advance_id, row.amount, entry, row.reversed))
+    advance_entries = {
+        adv.pk: adv.treasury_transaction.journal_entry
+        for adv in advances
+        if adv.treasury_transaction_id and adv.treasury_transaction.journal_entry_id
+    }
+    flips = journal_reversal_flips(
+        [entry.pk for entry in advance_entries.values()] + [m[2].pk for m in movements if m[2] is not None]
+    )
+    consumed = {}
+    for advance_id, amount, entry, reversed_flag in movements:
+        # عكس بلا قيد مرتبط لا تاريخ له، فيُعامل كملغًى من تاريخ حركته
+        # (نفس سلوك `entry_active_as_of` مع قيد حالته REVERSED بلا قيد عكس).
+        if reversed_flag and entry is None:
+            continue
+        if not entry_active_as_of(
+            entry.pk if entry is not None else None, flips, as_of_date, entry_status=entry.status if entry else None
+        ):
+            continue
+        consumed[advance_id] = consumed.get(advance_id, Decimal("0")) + (amount or Decimal("0"))
+    unconsumed = {}
+    for adv in advances:
+        entry = advance_entries.get(adv.pk)
+        if entry is not None:
+            if not entry_active_as_of(entry.pk, flips, as_of_date, entry_status=entry.status):
+                continue
+        elif adv.status == CustomerAdvance.Status.REVERSED:
+            # بلا حركة خزينة/قيد (دفعة مصدرها شيك وارد): لا تاريخ للعكس.
+            continue
+        # الصافي بعد الضريبة: الضريبة استحقت يوم القبض وخرجت من 2140.
+        remaining = (adv.amount or Decimal("0")) - (adv.tax_amount or Decimal("0"))
+        remaining -= consumed.get(adv.pk, Decimal("0"))
+        if remaining > 0:
+            unconsumed[adv.customer_id] = unconsumed.get(adv.customer_id, Decimal("0")) + remaining
+    return unconsumed
+
+
 def ar_aging(company, as_of_date, branch=None) -> dict:
     """أعمار الذمم المدينة: تحصيلات ومرتجعات تُوزَّع على أقدم الفواتير أولًا (FIFO).
 
@@ -2447,22 +2530,7 @@ def ar_aging(company, as_of_date, branch=None) -> dict:
     )
     # مقدمات 2140 القائمة لكل عميل (غير المستهلكة): عمود مستقل لا يخصم من
     # الذمم — المقدمة التزام لا ذمة، لكن العميل يجب أن يظل ظاهرًا برصيده.
-    from retail.models import CustomerAdvance
-
-    advance_2140 = {}
-    advance_queryset = CustomerAdvance.objects.filter(company=company, advance_date__lte=as_of_date).exclude(
-        status=CustomerAdvance.Status.REVERSED
-    )
-    if branch is not None:
-        advance_queryset = advance_queryset.filter(branch=branch)
-    for cust_id, gross, tax, recognized, allocated, refunded in advance_queryset.values_list(
-        "customer_id", "amount", "tax_amount", "recognized_amount", "allocated_amount", "refunded_amount"
-    ):
-        # الصافي بعد الضريبة: الضريبة استحقت يوم القبض وخرجت من 2140.
-        remaining = (gross or Decimal("0")) - (tax or Decimal("0"))
-        remaining -= (recognized or Decimal("0")) + (allocated or Decimal("0")) + (refunded or Decimal("0"))
-        if remaining > 0:
-            advance_2140[cust_id] = advance_2140.get(cust_id, Decimal("0")) + remaining
+    advance_2140 = _customer_advances_unconsumed_as_of(company, as_of_date, branch=branch)
 
     per_customer_advances = {}
     for inv in invoices:
@@ -3055,7 +3123,12 @@ def _petty_cash_aging_rows(company, as_of_date, branch):
 
     funds = (
         PettyCashFund.objects.filter(company=company)
-        .exclude(status=PettyCashFund.Status.CANCELLED)
+        # صندوق أُلغي بعد تاريخ التقرير كان قائمًا فيه: الحالة «الآن» لا تحكم
+        # ماضي التقرير. بلا تاريخ إلغاء (سجل قبل إضافة العمود) يُعامل كملغًى
+        # من أوله — لا تاريخ يُخترع له.
+        .exclude(
+            Q(status=PettyCashFund.Status.CANCELLED) & (Q(cancelled_at__isnull=True) | Q(cancelled_at__lte=as_of_date))
+        )
         .select_related("custodian", "funding_transaction", "branch")
         .prefetch_related(
             Prefetch(
@@ -3271,7 +3344,9 @@ def _medical_cheques_as_of(company, invoices, as_of_date, branch=None):
             party_type__in=(Cheque.PartyType.PATIENT, Cheque.PartyType.INSURANCE),
             **({"branch": branch} if branch is not None else {}),
         )
-        .exclude(status=Cheque.Status.CANCELLED)
+        # شيك أُلغي بعد تاريخ التقرير كان سدادًا قائمًا فيه: تاريخ الإلغاء
+        # يحكم، لا الحالة الحالية. بلا تاريخ (سجل قديم) يُعامل كملغًى من أوله.
+        .exclude(Q(status=Cheque.Status.CANCELLED) & (Q(cancelled_at__isnull=True) | Q(cancelled_at__lte=as_of_date)))
         .select_related("post_dated_receipt_entry", "journal_entry")
     )
     if not rows:

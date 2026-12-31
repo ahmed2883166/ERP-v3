@@ -719,6 +719,18 @@ class AccountingSettings(models.Model):
         related_name="settings_owner_advance",
     )
     )
+    # إيراد الخدمات الطبية (4310): إيراد الزيارة والباقة العادية. كان
+    # الكود محفورًا في مسارات القطاع الطبي وget_or_create_account كان
+    # يُنشئه في دليل الشركة. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    medical_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيرادات الخدمات الطبية",
+        related_name="settings_medical_revenue",
+    )
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

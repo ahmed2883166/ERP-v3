@@ -788,6 +788,8 @@ PROJECT_COST_CODE = "6300"
 EMPLOYEE_CUSTODY_CODE = "1160"
 DRIVER_CUSTODY_CODE = "1170"
 OWNER_ADVANCE_CODE = "1180"
+MEDICAL_REVENUE_CODE = "4310"
+EXPIRED_PACKAGE_REVENUE_CODE = "4315"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -813,6 +815,7 @@ ACCOUNT_SETTING_LABELS = {
     "employee_custody_account": "عهد الموظفين",
     "driver_custody_account": "عهد السائقين",
     "owner_advance_account": "دفعات ومطالبات أصحاب العربيات",
+    "medical_revenue_account": "إيرادات الخدمات الطبية",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -935,6 +938,28 @@ def driver_custody_account(company: Company) -> ChartOfAccount:
 def owner_advance_account(company: Company) -> ChartOfAccount:
     """دفعات ومطالبات أصحاب العربيات: الربط إن وُجد، وإلا الكود 1180."""
     return _control_account(company, "owner_advance_account", OWNER_ADVANCE_CODE)
+def medical_revenue_account(company: Company) -> ChartOfAccount:
+    """إيراد الخدمات الطبية: الربط إن وُجد، وإلا الكود القياسي 4310."""
+    return _control_account(company, "medical_revenue_account", MEDICAL_REVENUE_CODE)
+
+
+def expired_package_revenue_account(company: Company) -> ChartOfAccount:
+    """إيراد الباقات المنتهية: الربط إن وُجد، وإلا 4315 من الدليل أو إنشاؤه.
+
+    بند مستقل في قائمة الدخل، لا يُخلط بإيراد الخدمة العادي. وهذا الحساب
+    **ليس** في دليل كل بلد: يُنشأ عند أول باقة تنتهي في شركة طبية، ولهذا
+    يبقى الإنشاء مسموحًا له وحده (حساب معروف في ``_KNOWN_ACCOUNTS``) بدل
+    رفض الاعتراف بمتبقي باقة على شركة دليلها لا يعرفه.
+    """
+    row = accounting_settings(company)
+    account = getattr(row, "expired_package_revenue_account", None)
+    if account is not None:
+        if account.company_id != company.pk:
+            raise ValueError("حساب «إيرادات باقات منتهية» مربوط بحساب يتبع شركة أخرى — صحّح الربط.")
+        if not account.is_active:
+            raise ValueError(f"حساب «إيرادات باقات منتهية» المربوط ({account.code}) غير نشط — فعّله أو اربط آخر.")
+        return account
+    return get_or_create_account(company, EXPIRED_PACKAGE_REVENUE_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

@@ -12448,6 +12448,32 @@ def _reverse_receipt_advance(advance, *, created_by=None):
 
 
 @transaction.atomic
+def _cheque_with_live_clearance_of_receipt(receipt):
+    """الشيك الذي ما زال تحصيله القائم يخص هذا الإيصال (سلسلة تحصيل كاملة).
+
+    الفحص المباشر على `clearance_receipt_id` يرى آخر مستند وحده؛ هنا يُمرّ
+    على كل تحصيل قائم لكل شيكات الشركة ويُستدل على مستند كل تحصيل من قيده.
+    يرجع الشيك الحاجز أو None.
+    """
+    from cheques.models import Cheque
+    from cheques.services import _clearance_document_ids, _live_clearances
+
+    candidates = (
+        Cheque.objects.filter(
+            company=receipt.company,
+            status__in=(Cheque.Status.CLEARED, Cheque.Status.PARTIAL),
+        )
+        .exclude(clearances=None)
+        .order_by("id")
+    )
+    for cheque in candidates:
+        for clearance in _live_clearances(cheque):
+            receipt_id, _payment_id = _clearance_document_ids(cheque, clearance)
+            if receipt_id == receipt.pk:
+                return cheque
+    return None
+
+
 def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None, entry_date=None) -> CustomerReceipt:
     """عكس إيصال تحصيل: القيد وحركة الخزينة والمستند معًا.
 
@@ -12473,6 +12499,21 @@ def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None, entry
 
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("قيد الإيصال غير مرحّل أو معكوس بالفعل — لا يمكن عكس الإيصال.")
+    # حماية الشيك على سلسلة التحصيل كاملة: الإيصال قد يكون مستند شيك قائم،
+    # أو أحد مستندات سلسلة تحصيل جزئي — والشيك يحمل آخر مستند فقط. عكس
+    # الإيصال مباشرة كان يمر ويترك الشيك ومبلغ تحصيله على غير الواقع.
+    from cheques.models import Cheque
+
+    if Cheque.objects.filter(
+        clearance_receipt_id=receipt.pk, status__in=(Cheque.Status.CLEARED, Cheque.Status.PARTIAL)
+    ).exists():
+        raise ValueError("الإيصال تحصيل شيك محصَّل — اعكس تحصيل الشيك أولًا بدل عكس الإيصال مباشرة.")
+    blocking_cheque = _cheque_with_live_clearance_of_receipt(receipt)
+    if blocking_cheque is not None:
+        raise ValueError(
+            f"الإيصال جزء من تحصيل الشيك {blocking_cheque.cheque_number} — "
+            "اعكس تحصيل الشيك أولًا بدل عكس الإيصال مباشرة."
+        )
     bad_alloc = (
         receipt.allocations.select_related("invoice").exclude(invoice__status=SalesInvoice.Status.POSTED).first()
     )

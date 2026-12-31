@@ -943,6 +943,8 @@ def payroll_tax_payable_account(company: Company) -> ChartOfAccount:
 def employee_loan_receivable_account(company: Company) -> ChartOfAccount:
     """سلف الموظفين (أصل): الربط إن وُجد، وإلا الكود القياسي 1150."""
     return _control_account(company, "employee_loan_receivable_account", EMPLOYEE_LOAN_CODE)
+
+
 def opening_equity_account(company: Company) -> ChartOfAccount:
     """الرصيد الافتتاحي (حقوق ملكية): الربط إن وُجد، وإلا الكود القياسي 3100.
 
@@ -951,6 +953,8 @@ def opening_equity_account(company: Company) -> ChartOfAccount:
     يحمل الرقم نفسه، فتظهر حقوق الملكية في غير موضعها.
     """
     return _control_account(company, "opening_equity_account", OPENING_EQUITY_CODE)
+
+
 def cash_count_variance_account(company: Company) -> ChartOfAccount:
     """فروق جرد النقدية (عجز/زيادة): الربط إن وُجد، وإلا الكود 5790."""
     return _control_account(company, "cash_count_variance_account", CASH_COUNT_VARIANCE_CODE)

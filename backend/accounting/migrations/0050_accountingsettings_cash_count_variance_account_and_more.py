@@ -5,20 +5,33 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0049_accountingsettings_opening_equity_account'),
+        ("accounting", "0049_accountingsettings_opening_equity_account"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='accountingsettings',
-            name='cash_count_variance_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_cash_count_variance', to='accounting.chartofaccount', verbose_name='حساب فروق جرد النقدية'),
+            model_name="accountingsettings",
+            name="cash_count_variance_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_cash_count_variance",
+                to="accounting.chartofaccount",
+                verbose_name="حساب فروق جرد النقدية",
+            ),
         ),
         migrations.AddField(
-            model_name='accountingsettings',
-            name='stock_count_variance_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_stock_count_variance', to='accounting.chartofaccount', verbose_name='حساب فروق جرد المخزون'),
+            model_name="accountingsettings",
+            name="stock_count_variance_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_stock_count_variance",
+                to="accounting.chartofaccount",
+                verbose_name="حساب فروق جرد المخزون",
+            ),
         ),
     ]

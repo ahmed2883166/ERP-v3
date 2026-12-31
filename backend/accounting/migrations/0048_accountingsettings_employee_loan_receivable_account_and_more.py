@@ -5,30 +5,57 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('accounting', '0047_accountingsettings_customer_control_account_and_more'),
+        ("accounting", "0047_accountingsettings_customer_control_account_and_more"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='accountingsettings',
-            name='employee_loan_receivable_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_employee_loan', to='accounting.chartofaccount', verbose_name='حساب سلف الموظفين'),
+            model_name="accountingsettings",
+            name="employee_loan_receivable_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_employee_loan",
+                to="accounting.chartofaccount",
+                verbose_name="حساب سلف الموظفين",
+            ),
         ),
         migrations.AddField(
-            model_name='accountingsettings',
-            name='payroll_expense_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_payroll_expense', to='accounting.chartofaccount', verbose_name='حساب مصروف المرتبات'),
+            model_name="accountingsettings",
+            name="payroll_expense_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_payroll_expense",
+                to="accounting.chartofaccount",
+                verbose_name="حساب مصروف المرتبات",
+            ),
         ),
         migrations.AddField(
-            model_name='accountingsettings',
-            name='payroll_payable_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_payroll_payable', to='accounting.chartofaccount', verbose_name='حساب صافي المرتبات المستحقة'),
+            model_name="accountingsettings",
+            name="payroll_payable_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_payroll_payable",
+                to="accounting.chartofaccount",
+                verbose_name="حساب صافي المرتبات المستحقة",
+            ),
         ),
         migrations.AddField(
-            model_name='accountingsettings',
-            name='payroll_tax_payable_account',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='settings_payroll_tax_payable', to='accounting.chartofaccount', verbose_name='حساب ضريبة كسب العمل المستحقة'),
+            model_name="accountingsettings",
+            name="payroll_tax_payable_account",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.PROTECT,
+                related_name="settings_payroll_tax_payable",
+                to="accounting.chartofaccount",
+                verbose_name="حساب ضريبة كسب العمل المستحقة",
+            ),
         ),
     ]

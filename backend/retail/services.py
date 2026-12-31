@@ -22,6 +22,7 @@ from accounting.services import (
     NegativeTreasuryConfirmationRequired,
     customer_control_account,
     effective_linked_journal_q,
+    documents_active_as_of,
     entry_active_as_of,
     get_account,
     get_or_create_account,
@@ -30,6 +31,7 @@ from accounting.services import (
     resolve_tree_account,
     reverse_journal,
     reversal_document_date,
+    treasury_entry,
     treasury_journal_is_effective,
     vat_account,
 )
@@ -742,10 +744,10 @@ def _customer_refunds_by_receipt(company, *, customer=None, customer_ids=None, a
 def _active_receipt_ids_as_of(company, *, as_of_date, customer_id=None, customer_ids=None, branch=None):
     """معرّفات إيصالات التحصيل الفعّالة حتى تاريخ — بالحركة المؤرخة لا بالحالة.
 
-    خدمة عكس الإيصال تنقل حالته إلى REVERSED وتعكس قيده بتاريخ. فلتر
-    `status=POSTED` كان يُسقط إيصالًا عُكس لاحقًا من خريطة تاريخ يسبقه،
-    فيظهر فائض سداد وهمي بمبلغ الإيصال. نفس قاعدة الكشف والاستردادات
-    (`journal_reversal_flips` + `entry_active_as_of`).
+    القاعدة نفسها في `accounting.services.documents_active_as_of` (تُستعمل
+    هنا وفي خريطة المشتريات): عكس الإيصال ينقل حالته إلى REVERSED ويعكس
+    قيده بتاريخ، فتقرير تاريخ يسبق العكس يجب أن يظل يرى الإيصال — وإلا ظهر
+    فائض سداد وهمي بمبلغه. هذا الغلاف للاستعلام فقط.
     """
     qs = CustomerReceipt.objects.filter(company=company).select_related("treasury_transaction__journal_entry")
     if customer_id is not None:
@@ -760,23 +762,10 @@ def _active_receipt_ids_as_of(company, *, as_of_date, customer_id=None, customer
             receipt_date__lte=as_of_date,
         )
     )
-    flips = journal_reversal_flips(
-        [row.treasury_transaction.journal_entry_id if row.treasury_transaction_id else None for row in candidates]
-    )
-    active = set()
-    for receipt in candidates:
-        entry = receipt.treasury_transaction.journal_entry if receipt.treasury_transaction_id else None
-        if receipt.status == CustomerReceipt.Status.REVERSED and entry is None:
-            # عكس بلا قيد مرتبط: لا تاريخ له، فيُعامل كملغًى (سلوك الفلتر القديم).
-            continue
-        if entry_active_as_of(
-            entry.pk if entry is not None else None,
-            flips,
-            as_of_date,
-            entry_status=entry.status if entry is not None else None,
-        ):
-            active.add(receipt.pk)
-    return active
+    return {
+        receipt.pk
+        for receipt in documents_active_as_of(candidates, as_of_date, treasury_entry, CustomerReceipt.Status.REVERSED)
+    }
 
 
 def _net_allocations_by_refunds(rows, refunds, customer_id):

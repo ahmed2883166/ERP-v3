@@ -3100,7 +3100,12 @@ def _petty_cash_aging_rows(company, as_of_date, branch):
 
     funds = (
         PettyCashFund.objects.filter(company=company)
-        .exclude(status=PettyCashFund.Status.CANCELLED)
+        # صندوق أُلغي بعد تاريخ التقرير كان قائمًا فيه: الحالة «الآن» لا تحكم
+        # ماضي التقرير. بلا تاريخ إلغاء (سجل قبل إضافة العمود) يُعامل كملغًى
+        # من أوله — لا تاريخ يُخترع له.
+        .exclude(
+            Q(status=PettyCashFund.Status.CANCELLED) & (Q(cancelled_at__isnull=True) | Q(cancelled_at__lte=as_of_date))
+        )
         .select_related("custodian", "funding_transaction", "branch")
         .prefetch_related(
             Prefetch(
@@ -3316,7 +3321,9 @@ def _medical_cheques_as_of(company, invoices, as_of_date, branch=None):
             party_type__in=(Cheque.PartyType.PATIENT, Cheque.PartyType.INSURANCE),
             **({"branch": branch} if branch is not None else {}),
         )
-        .exclude(status=Cheque.Status.CANCELLED)
+        # شيك أُلغي بعد تاريخ التقرير كان سدادًا قائمًا فيه: تاريخ الإلغاء
+        # يحكم، لا الحالة الحالية. بلا تاريخ (سجل قديم) يُعامل كملغًى من أوله.
+        .exclude(Q(status=Cheque.Status.CANCELLED) & (Q(cancelled_at__isnull=True) | Q(cancelled_at__lte=as_of_date)))
         .select_related("post_dated_receipt_entry", "journal_entry")
     )
     if not rows:

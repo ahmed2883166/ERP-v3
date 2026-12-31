@@ -71,6 +71,10 @@ class PettyCashFund(models.Model):
         related_name="petty_cash_funds",
     )
     status = models.CharField("الحالة", max_length=12, choices=Status.choices, default=Status.ACTIVE)
+    # تاريخ الإلغاء: الحالة وحدها «الآن»، فتقرير بتاريخ سابق كان يُسقط صندوقًا
+    # أُلغي بعد تاريخه (صندوق أُلغي في نوفمبر يختفي من تقرير سبتمبر). التاريخ
+    # يُكتب لحظة الإلغاء، والحالة تبقى للعرض والمنع.
+    cancelled_at = models.DateField("تاريخ الإلغاء", null=True, blank=True)
     funding_transaction = models.OneToOneField(
         "treasury.TreasuryTransaction",
         on_delete=models.PROTECT,

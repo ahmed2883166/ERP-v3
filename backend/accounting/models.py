@@ -677,6 +677,43 @@ class AccountingSettings(models.Model):
         verbose_name="حساب مصروفات التصدير",
         related_name="settings_export_cost",
     )
+    # أعمال تحت التنفيذ (1240)، وبضاعة مسلّمة لم تُفوتر (1210)، ومحجوزات
+    # المستخلصات (1310 مدين للمقاول / 2300 التزام لمقاولي الباطن). أصول
+    # والتزامات تشغيلية كانت أكوادها محفورة في الخدمات والمقاولات والمبيعات،
+    # وget_or_create_account كان يُنشئها في دليل الشركة. الربط هنا، وغيابه
+    # يرجع للكود القياسي فقط.
+    work_in_progress_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب أعمال تحت التنفيذ",
+        related_name="settings_work_in_progress",
+    )
+    delivered_not_invoiced_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب بضاعة مسلّمة لم تُفوتر",
+        related_name="settings_delivered_not_invoiced",
+    )
+    retention_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب محجوز ضمان مستخلصات — مدين",
+        related_name="settings_retention_receivable",
+    )
+    retention_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب محجوز ضمان مقاولي الباطن",
+        related_name="settings_retention_payable",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

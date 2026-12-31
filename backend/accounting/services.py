@@ -784,6 +784,10 @@ WHT_PAYABLE_CODE = "2130"
 # أكواد قياسية لأدوار لها ربط في إعدادات المحاسبة — تُستخدم كسقوط أخير
 # فقط، وفي بذر الربط الافتراضي عند تفعيل النشاط.
 ACCRUED_EXPENSE_CODE = "2120"
+WIP_CODE = "1240"
+DELIVERED_NOT_INVOICED_CODE = "1210"
+RETENTION_RECEIVABLE_CODE = "1310"
+RETENTION_PAYABLE_CODE = "2300"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -805,6 +809,10 @@ ACCOUNT_SETTING_LABELS = {
     "realized_fx_loss_account": "خسائر فروق عملة محققة",
     "bank_income_account": "إيرادات/فروق بنكية",
     "input_vat_account": "ضريبة القيمة المضافة على المدخلات",
+    "work_in_progress_account": "أعمال تحت التنفيذ",
+    "delivered_not_invoiced_account": "بضاعة مسلّمة لم تُفوتر",
+    "retention_receivable_account": "محجوز ضمان مستخلصات — مدين",
+    "retention_payable_account": "محجوز ضمان مقاولي الباطن",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -905,6 +913,26 @@ def accrued_expense_account(company: Company) -> ChartOfAccount:
     على حساب فرعي من شجرتها لا تُقيَّد التزاماتها على 2120 الجذر.
     """
     return _control_account(company, "accrued_expense_account", ACCRUED_EXPENSE_CODE)
+
+
+def work_in_progress_account(company: Company) -> ChartOfAccount:
+    """أعمال تحت التنفيذ: الربط إن وُجد، وإلا الكود القياسي 1240."""
+    return _control_account(company, "work_in_progress_account", WIP_CODE)
+
+
+def delivered_not_invoiced_account(company: Company) -> ChartOfAccount:
+    """بضاعة مسلّمة لم تُفوتر: الربط إن وُجد، وإلا الكود القياسي 1210."""
+    return _control_account(company, "delivered_not_invoiced_account", DELIVERED_NOT_INVOICED_CODE)
+
+
+def retention_receivable_account(company: Company) -> ChartOfAccount:
+    """محجوز ضمان مستخلصات (مدين): الربط إن وُجد، وإلا الكود 1310."""
+    return _control_account(company, "retention_receivable_account", RETENTION_RECEIVABLE_CODE)
+
+
+def retention_payable_account(company: Company) -> ChartOfAccount:
+    """محجوز ضمان مقاولي الباطن (التزام): الربط إن وُجد، وإلا الكود 2300."""
+    return _control_account(company, "retention_payable_account", RETENTION_PAYABLE_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

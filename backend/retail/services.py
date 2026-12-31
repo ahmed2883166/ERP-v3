@@ -19,6 +19,7 @@ from accounting.services import (
     EFFECTIVE_STATUSES,
     NegativeTreasuryConfirmationRequired,
     customer_control_account,
+    delivered_not_invoiced_account,
     effective_linked_journal_q,
     entry_active_as_of,
     get_account,
@@ -3554,7 +3555,11 @@ def post_sales_invoice(
         journal_lines.extend(resolver.lines(consumed_entries, field="inventory_account", side="credit"))
         if delivered_cogs_total > 0:
             journal_lines.append(
-                {"account": get_account(company, "1210"), "debit": Decimal("0"), "credit": delivered_cogs_total}
+                {
+                    "account": delivered_not_invoiced_account(company),
+                    "debit": Decimal("0"),
+                    "credit": delivered_cogs_total,
+                }
             )
 
     entry = post_journal(
@@ -9112,7 +9117,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
         entry_date=note.delivery_date,
         description=f"إذن تسليم {note.number} — أمر {note.sales_order.number}",
         lines=[
-            {"account": get_account(note.company, "1210"), "debit": delivered_value, "credit": Decimal("0")},
+            {"account": delivered_not_invoiced_account(note.company), "debit": delivered_value, "credit": Decimal("0")},
             *ProductAccountResolver(note.company).lines(delivered_entries, field="inventory_account", side="credit"),
         ],
         source_type="delivery_note",

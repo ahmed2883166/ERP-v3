@@ -13,15 +13,17 @@ from django.db.models import F, Q, Sum
 
 from accounting.models import ChartOfAccount, JournalLine
 from accounting.services import (
+    _check_period_open,
     account_in_tree,
     customer_control_account,
     get_or_create_account,
     input_vat_account,
     linked_account,
     post_journal,
+    retention_payable_account,
+    retention_receivable_account,
     reverse_journal,
     supplier_control_account,
-    _check_period_open,
 )
 from audit.decorators import audited
 from audit.services import log_action
@@ -214,9 +216,9 @@ def _accounts(company):
     """
     return {
         "receivable": customer_control_account(company),
-        "retention_receivable": get_or_create_account(company, "1310"),
+        "retention_receivable": retention_receivable_account(company),
         "payable": supplier_control_account(company),
-        "retention_payable": get_or_create_account(company, "2300"),
+        "retention_payable": retention_payable_account(company),
         "revenue": get_or_create_account(company, "4300"),
         "project_cost": get_or_create_account(company, "6300"),
         "tax": input_vat_account(company),

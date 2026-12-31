@@ -17,7 +17,7 @@ from django.db import transaction
 from django.db.models import Count, Q, Sum
 from django.utils import timezone
 
-from accounting.services import get_or_create_account, post_journal, reverse_journal
+from accounting.services import get_or_create_account, post_journal, reverse_journal, work_in_progress_account
 from audit.services import log_action
 from core.clock import today as clock_today
 from core.permissions import branch_scope_q
@@ -473,7 +473,7 @@ def consume_order_materials(order_id, actor=None, material_ids=None, issue_date=
             cost_account = (
                 ProductAccountResolver(order.company).account(material.product, "cogs_account")
                 if order.status == ServiceOrder.Status.DONE
-                else get_or_create_account(order.company, "1240")
+                else work_in_progress_account(order.company)
             )
             journal = post_journal(
                 company=order.company,
@@ -615,7 +615,7 @@ def _transfer_order_wip(order, *, actor=None, to_wip=False):
     total = _money(sum((material.total_cost or Decimal("0")) for material in materials))
     if total <= 0:
         return None
-    wip = get_or_create_account(order.company, "1240")
+    wip = work_in_progress_account(order.company)
     # تكلفة الخامات تُنقل إلى حساب تكلفة كل صنف (منتج ← فئة ← ٥٠٠٠) لا إلى
     # ٥٠٠٠ الجذر: أمر فيه خامة لها حساب تكلفة مخصص كان يجمّع تكلفتها في
     # الجذر، فيظهر ٥٠٠٠ أعلى وحساب الصنف صفرًا.
@@ -687,7 +687,7 @@ def _material_cost_account(order, material, *, resolver=None):
     resolver = resolver or ProductAccountResolver(order.company)
     if order.status == ServiceOrder.Status.DONE:
         return resolver.account(material.product, "cogs_account")
-    return get_or_create_account(order.company, "1240")
+    return work_in_progress_account(order.company)
 
 
 @transaction.atomic

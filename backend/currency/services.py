@@ -11,10 +11,13 @@ from django.db.models import Q, Sum
 
 from accounting.services import (
     customer_control_account,
+    unrealized_fx_gain_account,
+    unrealized_fx_loss_account,
     effective_journal_lines,
     effective_linked_journal_q,
     get_account,
     get_or_create_account,
+    linked_account,
     post_journal,
     supplier_control_account,
 )
@@ -511,7 +514,7 @@ def _revaluation_entry_lines(company: Company, preview, *, branch=None):
             if diff > 0:
                 entry_lines.append(
                     {
-                        "account": get_or_create_account(company, "5720"),
+                        "account": unrealized_fx_loss_account(company),
                         "debit": diff,
                         "credit": Decimal("0"),
                         "branch": branch,
@@ -522,7 +525,7 @@ def _revaluation_entry_lines(company: Company, preview, *, branch=None):
                 entry_lines.append({"account": account, "debit": -diff, "credit": Decimal("0"), "branch": branch})
                 entry_lines.append(
                     {
-                        "account": get_or_create_account(company, "4720"),
+                        "account": unrealized_fx_gain_account(company),
                         "debit": Decimal("0"),
                         "credit": -diff,
                         "branch": branch,
@@ -534,7 +537,7 @@ def _revaluation_entry_lines(company: Company, preview, *, branch=None):
                 entry_lines.append({"account": account, "debit": diff, "credit": Decimal("0"), "branch": branch})
                 entry_lines.append(
                     {
-                        "account": get_or_create_account(company, "4720"),
+                        "account": unrealized_fx_gain_account(company),
                         "debit": Decimal("0"),
                         "credit": diff,
                         "branch": branch,
@@ -543,7 +546,7 @@ def _revaluation_entry_lines(company: Company, preview, *, branch=None):
             else:
                 entry_lines.append(
                     {
-                        "account": get_or_create_account(company, "5720"),
+                        "account": unrealized_fx_loss_account(company),
                         "debit": -diff,
                         "credit": Decimal("0"),
                         "branch": branch,
@@ -699,12 +702,12 @@ def reclassify_settled_unrealized_fx(
     amount = _to_cents(Decimal(unrealized or 0))
     if amount == 0:
         return None
-    from accounting.services import get_or_create_account, post_journal
+    from accounting.services import post_journal
 
-    unrealized_gain = get_or_create_account(company, "4720")
-    unrealized_loss = get_or_create_account(company, "5720")
-    realized_gain = get_or_create_account(company, "4710")
-    realized_loss = get_or_create_account(company, "5710")
+    unrealized_gain = unrealized_fx_gain_account(company)
+    unrealized_loss = unrealized_fx_loss_account(company)
+    realized_gain = linked_account(company, "realized_fx_gain_account")
+    realized_loss = linked_account(company, "realized_fx_loss_account")
     if amount > 0:
         lines = [
             {"account": unrealized_gain, "debit": amount, "credit": Decimal("0")},
@@ -1067,8 +1070,8 @@ def revalue_open_invoices(company: Company, currency: Currency, as_of_date, user
             account = get_or_create_account(company, d["account_code"])
             # غير محقق: رصيد قائم لم يُسدد بعد. يُنقل إلى 4710/5710
             # عند السداد (reclassify_settled_unrealized_fx).
-            gain = get_or_create_account(company, "4720")
-            loss = get_or_create_account(company, "5720")
+            gain = unrealized_fx_gain_account(company)
+            loss = unrealized_fx_loss_account(company)
             amount = abs(diff)
             if kind == "SALES":
                 lines = (

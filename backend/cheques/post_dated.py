@@ -361,10 +361,20 @@ def _receipt_counterpart_lines(cheque, entry_date):
         }
     ]
     if gains > 0:
-        lines.append({"account": get_or_create_account(cheque.company, "4710"), "debit": Decimal("0"), "credit": gains})
+        lines.append(
+            {
+                "account": linked_account(cheque.company, "realized_fx_gain_account"),
+                "debit": Decimal("0"),
+                "credit": gains,
+            }
+        )
     if losses > 0:
         lines.append(
-            {"account": get_or_create_account(cheque.company, "5710"), "debit": losses, "credit": Decimal("0")}
+            {
+                "account": linked_account(cheque.company, "realized_fx_loss_account"),
+                "debit": losses,
+                "credit": Decimal("0"),
+            }
         )
     return lines, unrealized
 

@@ -26,11 +26,14 @@ from accounting.services import (
     get_account,
     get_or_create_account,
     journal_reversal_flips,
+    linked_account,
     post_journal,
     resolve_tree_account,
     reverse_journal,
     reversal_document_date,
     treasury_journal_is_effective,
+    unrealized_fx_gain_account,
+    unrealized_fx_loss_account,
     vat_account,
 )
 from audit.services import log_action, log_model_change
@@ -5923,9 +5926,9 @@ def post_sales_return(
             if refund_account is not None:
                 journal_lines.append({"account": refund_account, "debit": -ar_decrease})
     if fx_reval_share != 0:
-        from accounting.services import get_or_create_account
-
-        share_account = get_or_create_account(company, "4720" if fx_reval_share > 0 else "5720")
+        share_account = (
+            unrealized_fx_gain_account(company) if fx_reval_share > 0 else unrealized_fx_loss_account(company)
+        )
         journal_lines.append(
             {
                 "account": share_account,
@@ -7102,7 +7105,6 @@ def create_customer_receipt(
     للعميل (دفعة مقدمة) ولا يُوزَّع FIFO تلقائيًا. وحارس «المبلغ أكبر من
     المستحق» لا يُطبَّق هنا؛ قبض عميل بلا فاتورة مفتوحة يمرّ.
     """
-    from accounting.services import get_or_create_account
     from treasury.services import post_treasury_transaction
 
     if amount in (None, "") and amount_fc in (None, ""):
@@ -7269,11 +7271,15 @@ def create_customer_receipt(
         ]
         if gains > 0:
             counterpart_lines.append(
-                {"account": get_or_create_account(company, "4710"), "debit": Decimal("0"), "credit": gains}
+                {"account": linked_account(company, "realized_fx_gain_account"), "debit": Decimal("0"), "credit": gains}
             )
         if losses > 0:
             counterpart_lines.append(
-                {"account": get_or_create_account(company, "5710"), "debit": losses, "credit": Decimal("0")}
+                {
+                    "account": linked_account(company, "realized_fx_loss_account"),
+                    "debit": losses,
+                    "credit": Decimal("0"),
+                }
             )
     # سند القبض مستند إصدار: تاريخه لا يسبق آخر سند مُرقَّم.
     # الجزء غير المحقق الذي خرج مع هذا التحصيل يُنقل إلى المحقق (ذمة مدينة:
@@ -11776,7 +11782,7 @@ def _post_customer_advance_allocation(
             realized_lines = (
                 [
                     {
-                        "account": get_or_create_account(advance.company, "5710"),
+                        "account": linked_account(advance.company, "realized_fx_loss_account"),
                         "debit": -realized,
                         "credit": Decimal("0"),
                     },
@@ -11786,7 +11792,7 @@ def _post_customer_advance_allocation(
                 else [
                     {"account": customer_control_account(advance.company), "debit": realized, "credit": Decimal("0")},
                     {
-                        "account": get_or_create_account(advance.company, "4710"),
+                        "account": linked_account(advance.company, "realized_fx_gain_account"),
                         "debit": Decimal("0"),
                         "credit": realized,
                     },

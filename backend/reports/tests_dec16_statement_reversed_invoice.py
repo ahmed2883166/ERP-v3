@@ -10,7 +10,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.services import get_account
 from core.services import create_fiscal_year
@@ -31,6 +31,10 @@ DEC_1 = datetime.date(2026, 12, 1)
 DEC_31 = datetime.date(2026, 12, 31)
 
 
+# الساعة مثبتة على آخر ٢٠٢٦: التست بيقارن كشف ديسمبر ٢٠٢٦ بعد عكس فاتورة
+# يناير. يوم أول يناير ٢٠٢٧ يقع العكس في يناير ٢٠٢٧ فلا يظهر في كشف ديسمبر،
+# والتست يفشل بسبب يوم التشغيل لا بسبب سلوك الكشف.
+@override_settings(TEST_TODAY=datetime.date(2026, 12, 31))
 class ReversedInvoiceInHistoricalStatementTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()

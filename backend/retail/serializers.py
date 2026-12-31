@@ -98,6 +98,28 @@ def _price_from_list(company, customer, price_list, product, on_date, quantity=N
     return price if price is not None else product.sale_price
 
 
+def _applied_price_list(pricings, effective_list, document_discount_applied):
+    """القائمة التي سعّرت المستند فعلًا — لتُحفظ على المستند كأثر (قوائم الأسعار #2).
+
+    الحلّ يمرّ بالقوائم بالترتيب (صريحة → قوائم الشريك → الافتراضية) وقد
+    يسعّر بندًا من قائمة وبند آخر من التي بعدها. وجود قائمة «سارية» لا
+    يعني أنها سعّرت شيئًا، فلا تُحفظ قائمة لم تلمس سعرًا ولا خصمًا: تُحفظ
+    القائمة الوحيدة التي وردت في حلّ البنود، أو قائمة المستند عند تعدّدها،
+    أو قائمة الخصم على الإجمالي حين لم يسعّر أي بند منها.
+    """
+    used = {}
+    for pricing in pricings:
+        if pricing.price_list is not None:
+            used[pricing.price_list.pk] = pricing.price_list
+    if len(used) == 1:
+        return next(iter(used.values()))
+    if len(used) > 1:
+        if effective_list is not None and effective_list.pk in used:
+            return effective_list
+        return next(iter(used.values()))
+    return effective_list if document_discount_applied else None
+
+
 class DocumentNumberMixin:
     """رقم المستند في الواجهة: الرقم الفعلي، وللمسودة «مسودة #<المعرّف>».
 
@@ -1634,6 +1656,7 @@ class SalesInvoiceSerializer(
                 invoice.discount_total_fc = Decimal(str(discount_input))
             price_list_discount_fc = Decimal("0")
             manual_price_gap_fc = Decimal("0")
+            line_pricings = []
             for line_data in lines_data:
                 product = line_data["product"]
                 serial_numbers = line_data.pop("serial_numbers", None)
@@ -1653,6 +1676,7 @@ class SalesInvoiceSerializer(
                     raise serializers.ValidationError({"lines": pricing.conflict})
                 if pricing.currency_mismatch:
                     raise serializers.ValidationError({"lines": pricing.currency_mismatch})
+                line_pricings.append(pricing)
                 resolved_price = (
                     line_data["unit_price"]
                     if line_data.get("unit_price") is not None
@@ -1713,6 +1737,13 @@ class SalesInvoiceSerializer(
                 explicit=invoice.price_list,
             )
             list_document_discount = document_discount(effective_list, subtotal)
+            # القائمة التي سعّرت الفاتورة تُحفظ عليها: بلاها لا أثر يوضّح أي
+            # قائمة طبّقت (فاتورة عميل له قائمة كانت تُحفظ بلا قائمة أبدًا،
+            # فيضيع الأثر ويُعاد الحلّ من جديد عند كل تعديل).
+            if invoice.price_list_id is None:
+                applied_list = _applied_price_list(line_pricings, effective_list, list_document_discount > 0)
+                if applied_list is not None:
+                    invoice.price_list = applied_list
             if discount_input is not None:
                 # خصم صريح من الشاشة: نصيبه من القائمة سياسة، والزائد عليها يدوي.
                 price_list_discount_fc += min(Decimal(str(discount_input)), list_document_discount)
@@ -1762,6 +1793,7 @@ class SalesInvoiceSerializer(
                     "price_list_discount_fc",
                     "price_list_discount",
                     "manual_price_discount",
+                    "price_list",
                 ]
             )
         return invoice
@@ -1893,6 +1925,7 @@ class SalesInvoiceSerializer(
                 instance.lines.all().delete()
                 price_list_discount_fc = Decimal("0")
                 manual_price_gap_fc = Decimal("0")
+                line_pricings = []
                 for line_data in lines_data:
                     product = line_data["product"]
                     serial_numbers = line_data.pop("serial_numbers", None)
@@ -1909,6 +1942,7 @@ class SalesInvoiceSerializer(
                         raise serializers.ValidationError({"lines": pricing.conflict})
                     if pricing.currency_mismatch:
                         raise serializers.ValidationError({"lines": pricing.currency_mismatch})
+                    line_pricings.append(pricing)
                     unit_price = (
                         line_data["unit_price"]
                         if line_data.get("unit_price") is not None
@@ -1966,6 +2000,12 @@ class SalesInvoiceSerializer(
                     explicit=instance.price_list,
                 )
                 list_document_discount = document_discount(effective_list, subtotal)
+                # نفس حفظ مرجع القائمة عند التعديل: فاتورة قديمة بلا مرجع
+                # تُعاد بنودها فتُلتقط القائمة التي سعّرتها الآن.
+                if instance.price_list_id is None:
+                    applied_list = _applied_price_list(line_pricings, effective_list, list_document_discount > 0)
+                    if applied_list is not None:
+                        instance.price_list = applied_list
                 if discount_input is not None:
                     price_list_discount_fc += min(Decimal(str(discount_input)), list_document_discount)
                 elif list_document_discount > 0:
@@ -2449,6 +2489,9 @@ class SalesReturnSerializer(
     lines = SalesReturnLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    # اسم القائمة كما يُقرأ في شاشة المرتجع — المرتجع الموروث من فاتورة
+    # مسعّرة بقائمة يعرض القائمة نفسها بدل رقم داخلي.
+    price_list_name = serializers.CharField(source="price_list.name", read_only=True, default=None)
     # رقم القيد كما يقرأه المحاسب — صفحة عرض المرتجع تفتح به قيد اليومية.
     journal_number = serializers.CharField(source="journal_entry.number", read_only=True, default=None)
 
@@ -2462,6 +2505,8 @@ class SalesReturnSerializer(
             "customer",
             "customer_name",
             "sales_invoice",
+            "price_list",
+            "price_list_name",
             "treasury_account",
             "number",
             "return_date",
@@ -2578,6 +2623,12 @@ class SalesReturnSerializer(
         if not lines_data:
             raise serializers.ValidationError("المرتجع يحتاج بندًا واحدًا على الأقل.")
         validated_data.setdefault("return_date", clock_today())
+        # مرجع القائمة على المرتجع: مرتجع فاتورة مسعّرة بقائمة يحمل قائمتها
+        # (أسعار بنوده هي أسعار بنود الفاتورة نفسها)، فلا يُترك المستند بلا
+        # أثر يوضّح من أي قائمة جاء السعر. المرتجع المستقل بلا فاتورة يبقى
+        # بلا قائمة كما هو.
+        if validated_data.get("price_list") is None and validated_data.get("sales_invoice") is not None:
+            validated_data["price_list"] = validated_data["sales_invoice"].price_list
         with transaction.atomic():
             sales_return = SalesReturn.objects.create(**validated_data)
             for line_data in lines_data:

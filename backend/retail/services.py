@@ -6333,6 +6333,9 @@ def convert_order_to_invoice(
         sales_order=order,
         invoice_date=invoice_date or order.order_date,
         payment_method=SalesInvoice.PaymentMethod.CREDIT,
+        # قائمة الأمر تُورّث للفاتورة: أسعار بنودها منه، وتركها فارغة
+        # يُفقد أثر القائمة على المستند التالي في السلسلة.
+        price_list=order.price_list,
         # أمر البيع بلا عملة أجنبية، فالفاتورة بالعملة الأساسية وحصة
         # الخصم هي نفسها في discount_total_fc الذي يقرأه
         # compute_invoice_totals — وإلا أُعيد حساب الخصم بصفر.
@@ -12692,6 +12695,7 @@ def post_product_exchange(exchange: ProductExchange, *, created_by=None, branch=
         branch=exchange.branch,
         customer=exchange.customer,
         sales_invoice=invoice,
+        price_list=invoice.price_list,
         return_date=exchange.exchange_date,
         notes=f"استبدال منتج {exchange.number}",
         created_by=created_by,

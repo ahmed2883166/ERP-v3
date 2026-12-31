@@ -112,7 +112,10 @@ class JournalTests(TestCase):
         self.assertEqual(resp.status_code, 400)
 
     def test_reversal_defaults_to_reversal_day_and_needs_that_period_open(self):
-        original_date = datetime.date(self.today.year, 5, 15)
+        # تاريخ في الماضي دائمًا: `date(self.today.year, 5, 15)` يصبح تاريخًا
+        # مستقبليًا في أول يناير، و`reverse_journal` يأخذ max(اليوم، تاريخ
+        # القيد) فيقع العكس في مايو التي أقفلها التست نفسه.
+        original_date = datetime.date(self.today.year - 1, 5, 15)
         entry = post_journal(
             company=self.company,
             entry_date=original_date,

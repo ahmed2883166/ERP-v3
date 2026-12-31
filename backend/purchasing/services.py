@@ -9,6 +9,8 @@ from django.db import transaction
 from django.db.models import Q
 
 from accounting.services import (
+    unrealized_fx_gain_account,
+    unrealized_fx_loss_account,
     EFFECTIVE_STATUSES,
     effective_linked_journal_q,
     entry_active_as_of,
@@ -17,6 +19,7 @@ from accounting.services import (
     input_vat_account,
     inventory_account,
     journal_reversal_flips,
+    linked_account,
     post_journal,
     price_variance_account,
     resolve_tree_account,
@@ -2662,16 +2665,32 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             # وخسارة غير محققة (5720 مدين) تُردّ دائنة.
             entry_lines.append(
                 {
-                    "account": get_or_create_account(pr.company, "4720" if fx_reval_share < 0 else "5720"),
+                    "account": (
+                        unrealized_fx_gain_account(pr.company)
+                        if fx_reval_share < 0
+                        else unrealized_fx_loss_account(pr.company)
+                    ),
                     "debit": -fx_reval_share if fx_reval_share < 0 else Decimal("0"),
                     "credit": fx_reval_share if fx_reval_share > 0 else Decimal("0"),
                 }
             )
         fx_diff = (fx_diff - fx_reval_share).quantize(CENT)
         if fx_diff > 0:
-            entry_lines.append({"account": get_account(pr.company, "4710"), "debit": Decimal("0"), "credit": fx_diff})
+            entry_lines.append(
+                {
+                    "account": linked_account(pr.company, "realized_fx_gain_account"),
+                    "debit": Decimal("0"),
+                    "credit": fx_diff,
+                }
+            )
         elif fx_diff < 0:
-            entry_lines.append({"account": get_account(pr.company, "5710"), "debit": -fx_diff, "credit": Decimal("0")})
+            entry_lines.append(
+                {
+                    "account": linked_account(pr.company, "realized_fx_loss_account"),
+                    "debit": -fx_diff,
+                    "credit": Decimal("0"),
+                }
+            )
     std_diff = std_diff.quantize(CENT, rounding=ROUND_HALF_UP)
     if std_diff > 0:
         entry_lines.append({"account": price_variance_account(pr.company), "debit": Decimal("0"), "credit": std_diff})
@@ -4673,11 +4692,19 @@ def post_supplier_payment(
         ]
         if losses > 0:
             counterpart_lines.append(
-                {"account": get_or_create_account(payment.company, "5710"), "debit": losses, "credit": Decimal("0")}
+                {
+                    "account": linked_account(payment.company, "realized_fx_loss_account"),
+                    "debit": losses,
+                    "credit": Decimal("0"),
+                }
             )
         if gains > 0:
             counterpart_lines.append(
-                {"account": get_or_create_account(payment.company, "4710"), "debit": Decimal("0"), "credit": gains}
+                {
+                    "account": linked_account(payment.company, "realized_fx_gain_account"),
+                    "debit": Decimal("0"),
+                    "credit": gains,
+                }
             )
     txn = post_treasury_transaction(
         company=payment.company,
@@ -5690,7 +5717,7 @@ def consume_supplier_advances(invoice, user=None):
                 if realized > 0:
                     realized_lines = [
                         {
-                            "account": get_or_create_account(invoice.company, "5710"),
+                            "account": linked_account(invoice.company, "realized_fx_loss_account"),
                             "debit": realized,
                             "credit": Decimal("0"),
                         },
@@ -5708,7 +5735,7 @@ def consume_supplier_advances(invoice, user=None):
                             "credit": Decimal("0"),
                         },
                         {
-                            "account": get_or_create_account(invoice.company, "4710"),
+                            "account": linked_account(invoice.company, "realized_fx_gain_account"),
                             "debit": Decimal("0"),
                             "credit": -realized,
                         },

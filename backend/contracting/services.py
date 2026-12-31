@@ -2569,8 +2569,8 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None, 
             source_type="material_issue_reverse",
             source_id=issue.pk,
             created_by=actor,
-            # يوم العكس لا تاريخ الترحيل.
-            movement_date=clock_today(),
+            # يوم العكس المقرَّر للمستند كله — لا تاريخ اليوم ولا تاريخ الصرفية.
+            movement_date=reversal_date,
         )
     else:
         restore_stock(
@@ -2583,7 +2583,7 @@ def reverse_material_issue(issue_id, *, company, actor=None, branch_scope=None, 
             source_type="material_issue_reverse",
             source_id=issue.pk,
             created_by=actor,
-            movement_date=clock_today(),
+            movement_date=reversal_date,
         )
     # التشغيلات التي خرجت عند الصرف تعود برصيدها: المخزون العام كان
     # يرجع وحده فتبقى التشغيلات ناقصة ويختلف الرصيدان.

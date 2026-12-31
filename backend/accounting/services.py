@@ -9,6 +9,7 @@ import logging
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
@@ -2521,6 +2522,49 @@ logger = logging.getLogger(__name__)
 # ماذا يقع حين يقع تاريخ العكس داخل فترة مقفلة (reverse_journal).
 CLOSED_PERIOD_REJECT = "reject"
 CLOSED_PERIOD_NEXT_OPEN = "next_open"
+
+# ماذا يقع حين يقع تاريخ العكس المطلوب قبل تاريخ المستند الأصلي
+# (reversal_document_date).
+REVERSAL_BEFORE_ORIGINAL_REJECT = "reject"
+REVERSAL_BEFORE_ORIGINAL_CLAMP = "clamp"
+
+
+def reversal_document_date(
+    requested,
+    original_date,
+    *,
+    label="العكس",
+    original_label="المستند",
+    on_earlier=REVERSAL_BEFORE_ORIGINAL_REJECT,
+):
+    """تاريخ العكس الواحد للمستند — يُحسب مرة واحدة ويُستخدم في القيد والحركة والتكلفة.
+
+    العيب الذي يمنعه: دالة عكس تحسب تاريخًا معدّلًا (ترفعه إلى تاريخ المستند
+    الأصلي مثلًا) ثم تستخدم في القيد تاريخ الطلب غير المعدّل — فترفض
+    ``reverse_journal`` القيد بينما حركة المخزون وفروق التكلفة سُجّلت
+    بالتاريخ المعدّل، أو تنقسم العملية الواحدة بين تاريخين.
+
+    requested: التاريخ المطلوب (date أو نص ISO أو None — وNone يبقى None
+    ليقرر المستدعي افتراضه).
+    original_date: تاريخ المستند/القيد الأصلي، أو None إن لم يكن له تاريخ.
+    on_earlier: ``REVERSAL_BEFORE_ORIGINAL_REJECT`` (افتراضي) يرفض تاريخًا
+    يسبق الأصل برسالة عربية تسمّي التاريخين؛ ``REVERSAL_BEFORE_ORIGINAL_CLAMP``
+    يرفعه إلى تاريخ الأصل — سياسة مسارات البيع التي تمنع أن يسبق العكس أصله
+    بدل أن تفشل العملية بعد أن قررت تاريخها.
+    """
+    if on_earlier not in (REVERSAL_BEFORE_ORIGINAL_REJECT, REVERSAL_BEFORE_ORIGINAL_CLAMP):
+        raise ValueError(
+            f"قيمة on_earlier غير معروفة: {on_earlier!r} — المسموح "
+            f"{REVERSAL_BEFORE_ORIGINAL_REJECT!r} (رفض) أو {REVERSAL_BEFORE_ORIGINAL_CLAMP!r} (رفع لتاريخ الأصل)."
+        )
+    if requested in (None, ""):
+        return None
+    resolved = requested if isinstance(requested, date) else date.fromisoformat(str(requested).strip()[:10])
+    if original_date is None or resolved >= original_date:
+        return resolved
+    if on_earlier == REVERSAL_BEFORE_ORIGINAL_CLAMP:
+        return original_date
+    raise ValidationError(f"تاريخ {label} ({resolved}) لا يسبق تاريخ {original_label} ({original_date}).")
 
 
 @transaction.atomic

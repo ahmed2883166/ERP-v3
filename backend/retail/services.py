@@ -17,6 +17,7 @@ from django.utils import timezone
 
 from accounting.services import (
     EFFECTIVE_STATUSES,
+    REVERSAL_BEFORE_ORIGINAL_CLAMP,
     NegativeTreasuryConfirmationRequired,
     customer_control_account,
     effective_linked_journal_q,
@@ -27,6 +28,7 @@ from accounting.services import (
     post_journal,
     resolve_tree_account,
     reverse_journal,
+    reversal_document_date,
     treasury_journal_is_effective,
     vat_account,
 )
@@ -4004,6 +4006,20 @@ def _invoice_advance_policy(invoice):
     return allocations
 
 
+def _postable_reversal_date(reversal_date):
+    """تاريخ العكس كما يصل ``reverse_journal``: التاريخ المقرَّر، أو None إن كان مستقبلًا.
+
+    ``reverse_journal`` يرفض تاريخًا مستقبليًا صريحًا، وحين يكون تاريخ العكس
+    في المستقبل فهو تاريخ القيد الأصلي نفسه (لا يسبق العكس أصله)، و
+    ``reverse_journal`` بلا تاريخ صريح يأخذ ``max(اليوم، تاريخ القيد الأصلي)``
+    — أي التاريخ نفسه. فالتمرير الصريح محفوظ لما يُرحَّل فعلًا، والنتيجة
+    تاريخ واحد في القيد والحركة في الحالتين.
+    """
+    if reversal_date is None:
+        return None
+    return reversal_date if reversal_date <= clock_today() else None
+
+
 @transaction.atomic
 def reverse_sales_invoice(
     invoice: SalesInvoice, *, created_by=None, reason="", unit_cost_override=None, entry_date=None
@@ -4046,12 +4062,15 @@ def reverse_sales_invoice(
     # الترحيل، وإلا ظهر أثر العكس في فترة غلط في دفتر الحركة والتقارير.
     # `entry_date` الصريح (عكس بتاريخ سابق أو لاحق) يسبق «اليوم»، وإلا صار
     # القيد في فبراير وحركة المخزون وفروق التكلفة في تاريخ آخر.
-    reversal_date = entry_date or clock_today()
-    # عكس لا يسبق أصله: فاتورة مؤرخة في المستقبل عكسها اليوم يقع قبل القيد
-    # نفسه فيقلب ترتيب الأثر في الأستاذ (reverse_journal يرفضه افتراضيًا)،
-    # فالحركة والقيد يأخذان تاريخ القيد الأصلي حين يكون لاحقًا ليوم العكس.
-    if invoice.journal_entry is not None and reversal_date < invoice.journal_entry.entry_date:
-        reversal_date = invoice.journal_entry.entry_date
+    # تاريخ واحد للمستند كله: يُقرَّر هنا مرة واحدة ويصل القيد وحركة المخزون
+    # معًا (نفس قاعدة المرتجع — reversal_document_date).
+    reversal_date = reversal_document_date(
+        entry_date or clock_today(),
+        invoice.journal_entry.entry_date if invoice.journal_entry is not None else None,
+        label="عكس الفاتورة",
+        original_label="قيد الفاتورة",
+        on_earlier=REVERSAL_BEFORE_ORIGINAL_CLAMP,
+    )
     # حارس مستوى المستند: مرة واحدة قبل الأسطر (كل سطر يعيد شرائحه).
     assert_stock_not_restored(
         company=invoice.company,
@@ -4172,10 +4191,10 @@ def reverse_sales_invoice(
                 return_serials(
                     company=invoice.company, branch=invoice.branch, product=line.product, serial_numbers=numbers
                 )
-    # بلا تاريخ صريح لا نمرّر شيئًا: reverse_journal نفسه يأخذ max(اليوم، تاريخ
-    # القيد الأصلي) ويتخطى حارس «تاريخ مستقبلي» — تمرير تاريخ القيد الأصلي
-    # صراحةً كان يُرفض كتاريخ مستقبلي في فاتورة مؤرخة لقدام.
-    reversal_entry = reverse_journal(invoice.journal_entry, created_by=created_by, entry_date=entry_date)
+    # القيد بتاريخ العكس نفسه الذي أخذته الحركة — لا بتاريخ الطلب غير المعدّل.
+    reversal_entry = reverse_journal(
+        invoice.journal_entry, created_by=created_by, entry_date=_postable_reversal_date(reversal_date)
+    )
     # بيع عربية: عكس الفاتورة يُرجع الحجز فعّالًا والعربية محجوزة ويُلغي قيد
     # تطبيق العربون — وإلا بقيت العربية مباعة والحجز محوّلًا والـ2140/1100
     # تحمل أثر بيع ملغى.
@@ -6020,10 +6039,16 @@ def reverse_sales_return(
     # تاريخ العكس: الصريح، وإلا اليوم. تاريخ المرتجع الأصلي كان يُستخدم في
     # حركة المخزون وفروق التكلفة بينما القيد بتاريخ العكس — فيظهر أثر
     # العكس في فترتين مختلفتين وتتغير تقارير الفترة القديمة بعد العكس.
-    reversal_date = entry_date or clock_today()
-    # نفس قاعدة الفاتورة: عكس المرتجع لا يسبق قيده الأصلي.
-    if sales_return.journal_entry is not None and reversal_date < sales_return.journal_entry.entry_date:
-        reversal_date = sales_return.journal_entry.entry_date
+    # تاريخ واحد للمستند كله: يُقرَّر هنا مرة واحدة ويصل القيد وحركة المخزون
+    # وفروق التكلفة معًا. كان القيد يأخذ التاريخ المطلوب غير المعدّل بينما
+    # المخزون يأخذ المعدّل، فيُرفض القيد وتفشل العملية بعد أن قررت تاريخها.
+    reversal_date = reversal_document_date(
+        entry_date or clock_today(),
+        sales_return.journal_entry.entry_date,
+        label="عكس المرتجع",
+        original_label="قيد المرتجع",
+        on_earlier=REVERSAL_BEFORE_ORIGINAL_CLAMP,
+    )
     reverse_cost_variance_journals(
         company=sales_return.company,
         source_type="sales_return",
@@ -6116,7 +6141,9 @@ def reverse_sales_return(
             else sales_return_net_amount(sales_return)
         )
         locked.save(update_fields=["current_balance"])
-    reverse_journal(sales_return.journal_entry, created_by=created_by, entry_date=entry_date)
+    reverse_journal(
+        sales_return.journal_entry, created_by=created_by, entry_date=_postable_reversal_date(reversal_date)
+    )
     sales_return.status = SalesReturn.Status.REVERSED
     sales_return.save(update_fields=["status"])
     from cartrade.services import restore_vehicles_on_return_reversal

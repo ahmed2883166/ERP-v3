@@ -31,6 +31,7 @@ from accounting.services import (
     get_or_create_account,
     post_journal,
     reverse_journal,
+    reversal_document_date,
 )
 from audit.services import log_action
 from core.clock import today as clock_today
@@ -10266,30 +10267,21 @@ def _reversal_document_date(requested, original_date, *, label="العكس", ori
     """تاريخ عكس مستند مرتبات: يوم العكس لا تاريخ المستند، ولا يسبق الأصل.
 
     تأريخ العكس بتاريخ المستند كان يجعل شهر المستند صافيًا صفرًا كأن الحركة
-    لم تقع، ويحبس العكس بعد إقفال الشهر (لا يمرّ الترحيل في فترة مقفلة).
+    لم تقع، ويحبس العكس بعد إقفال الشهر (لا يمرّ الترحيل في فترة مقفلة)،
+    بينما عكس التسوية في نفس الدالة يقع في فترة العكس — فتصير المرحلة
+    الواحدة بتاريخين. قاعدة «لا يسبق الأصل» واحدة في النظام كله:
+    ``accounting.services.reversal_document_date``.
     """
     if requested in (None, ""):
         return max(clock_today(), original_date)
-    if isinstance(requested, date):
-        resolved = requested
-    else:
-        try:
-            resolved = date.fromisoformat(str(requested).strip()[:10])
-        except ValueError as exc:
-            raise ValidationError("تاريخ العكس غير صحيح — استخدم YYYY-MM-DD.") from exc
-    if resolved < original_date:
-        raise ValidationError(f"تاريخ {label} ({resolved}) لا يسبق تاريخ {original_label} ({original_date}).")
-    return resolved
+    try:
+        return reversal_document_date(requested, original_date, label=label, original_label=original_label)
+    except ValueError as exc:
+        raise ValidationError("تاريخ العكس غير صحيح — استخدم YYYY-MM-DD.") from exc
 
 
 def _trip_reversal_date(requested, original_date):
-    """تاريخ عكس مرحلة مهمة: يوم العكس لا تاريخ المستند، ولا يسبق الأصل.
-
-    تأريخ عكس السلفة بتاريخ صرفها كان يجعل شهر الصرف صافيًا صفرًا كأن
-    الحركة لم تقع، ويحبس العكس بعد إقفال الشهر (لا يمرّ الترحيل في فترة
-    مقفلة)، بينما عكس التسوية في نفس الدالة يقع في فترة العكس — فتصير
-    المرحلة الواحدة بتاريخين.
-    """
+    """تاريخ عكس مرحلة مهمة (سلفة/تسوية): نفس القاعدة المشتركة."""
     return _reversal_document_date(requested, original_date, label="عكس السلفة", original_label="صرفها")
 
 

@@ -52,6 +52,9 @@ def _net(rows, code):
     return Decimal("0")
 
 
+# الساعة مثبتة على آخر السنة: التستات بتحرّك العكس إلى يونيو من السنة
+# الحالية، ويوم أول يناير يُرفض كتاريخ مستقبلي.
+@override_settings(TEST_TODAY=datetime.date(Y, 12, 31))
 class BranchCashFlowTests(TestCase):
     def setUp(self):
         self.company, self.main, self.second, self.user = _setup("cf1")

@@ -8265,6 +8265,17 @@ def _ratio_components(company, date_from, date_to, branch=None, codes=None):
     customer_code, supplier_code = codes or _control_codes_pair(company)
     receivable_roots = set(TRADE_RECEIVABLE_ROOTS) | {customer_code}
     payable_roots = set(TRADE_PAYABLE_ROOTS) | {supplier_code}
+    # وأشجار الحسابين المربوطين: ذمة فرعية تحت حساب العملاء المربوط (كود
+    # مختلف) تبقى ذمة تجارية، وإلا خرجت من نسب الدوران والعائد.
+    from retail.accounts import account_tree_ids
+
+    _coa_codes = dict(
+        __import__("accounting.models", fromlist=["ChartOfAccount"])
+        .ChartOfAccount.objects.filter(company=company)
+        .values_list("id", "code")
+    )
+    receivable_roots |= {_coa_codes[pk] for pk in account_tree_ids(company, (customer_code,)) if pk in _coa_codes}
+    payable_roots |= {_coa_codes[pk] for pk in account_tree_ids(company, (supplier_code,)) if pk in _coa_codes}
     opening_bal = _opening_balance_map(company, date_from, branch=branch)
     # الأصول المتداولة: كل حساب أصل (kind) ليس تحت 1400/1410 — أي
     # حساب مخصص تحت 1100 (مثل 1101) يدخل، وحساب مخصص تحت 1400
@@ -12730,6 +12741,51 @@ _CFI_WORKING_CAPITAL_GROUPS = (
 )
 
 
+def _role_tree_codes(company, field, fallback):
+    """أكواد شجرة الحساب المربوط لدور (الحساب وذرّيته)، أو الكود القياسي.
+
+    التصنيف في التقارير يبنى على الشجرة لا على الأكواد المكتوبة: حساب
+    «مخزون مواد طبية» تحت جذر المخزون المربوط ينتمي للمجموعة ولو كان كوده
+    مختلفًا، وشركة بأكواد مختلفة تبقى مجموعاتها صحيحة.
+    """
+    from retail.accounts import account_tree_ids
+
+    return account_tree_ids(company, (linked_account_code(company, field, fallback),))
+
+
+def _working_capital_groups(company):
+    """مجموعات التدفق النقدي التشغيلي: القوائم القياسية + أشجار الحسابات المربوطة.
+
+    القائمة القياسية تبقى أساسًا (شركة على الدليل الافتراضي لا يتغيّر رقمها)،
+    ويُضاف إليها كل حساب تحت جذر مربوط لدور في المجموعة نفسها — فحساب
+    المخزون/العملاء/الموردين/المستحقات المربوط بكود مختلف يدخل مجموعته.
+    """
+    from accounting.models import ChartOfAccount
+
+    extra = {
+        "receivables": _role_tree_codes(company, "customer_control_account", "1100"),
+        "inventory": _role_tree_codes(company, "inventory_account", "1200"),
+        "payables": _role_tree_codes(company, "supplier_control_account", "2000"),
+        "accruals": set()
+        | _role_tree_codes(company, "input_vat_account", "2100")
+        | _role_tree_codes(company, "accrued_expense_account", "2120")
+        | _role_tree_codes(company, "payroll_tax_payable_account", "2110")
+        | _role_tree_codes(company, "payroll_payable_account", "2200")
+        | _role_tree_codes(company, "insurance_payable_account", "2210"),
+        "advances": _role_tree_codes(company, "customer_advance_account", "2140"),
+    }
+    codes_by_id = dict(ChartOfAccount.objects.filter(company=company).values_list("id", "code"))
+    groups = []
+    for key, label, asset_codes, liability_codes in _CFI_WORKING_CAPITAL_GROUPS:
+        extra_codes = {codes_by_id[pk] for pk in extra.get(key, set()) if pk in codes_by_id}
+        if key in ("receivables", "inventory"):
+            asset_codes = tuple(sorted(set(asset_codes) | extra_codes))
+        elif key in ("payables", "accruals", "advances"):
+            liability_codes = tuple(sorted(set(liability_codes) | extra_codes))
+        groups.append((key, label, asset_codes, liability_codes))
+    return groups
+
+
 def _cfi_rows(company, date_to, branch=None):
     """أرصدة الحسابات حتى تاريخ — خريطة كود ← سطر ميزان المراجعة."""
     from accounting.services import trial_balance as _trial_balance
@@ -13096,7 +13152,7 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
     working_capital = []
     working_capital_total = ZERO
     product_accounts = _product_account_codes(company)
-    for key, label, asset_codes, liability_codes in _CFI_WORKING_CAPITAL_GROUPS:
+    for key, label, asset_codes, liability_codes in _working_capital_groups(company):
         if key == "inventory":
             # حسابات المخزون المخصصة لفئات/أصناف تدخل مجموعة المخزون.
             asset_codes = tuple(asset_codes) + tuple(sorted(product_accounts["inventory"]))

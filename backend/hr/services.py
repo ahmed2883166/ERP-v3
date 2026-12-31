@@ -258,6 +258,24 @@ def bonus_marginal_tax(monthly_base, prior_one_off, new_one_off, rule_configurat
     return money(annual_income_tax(with_new, tax) - annual_income_tax(without_new, tax))
 
 
+def clip_to_band(value, minimum, maximum=None):
+    """قصّ قيمة على حد أدنى وأقصى — القاعدة الواحدة لكل أجور التأمينات.
+
+    كانت مكتوبة يدويًا في أكثر من موضع (حصة صاحب العمل، الأساس التأميني
+    للبند)، فأي تعديل على القاعدة كان لازم يتكرر في كل موضع. `maximum`
+    صفر أو None = بلا حد أقصى. لو الأقصى أقل من الأدنى (إعداد خاطئ) تُعاد
+    القيمة كما هي بدل قلب النتيجة.
+    """
+    value = Decimal(str(value or 0))
+    minimum = Decimal(str(minimum or 0))
+    if maximum in (None, "", 0, "0"):
+        return max(value, minimum)
+    maximum = Decimal(str(maximum))
+    if maximum < minimum:
+        return value
+    return min(max(value, minimum), maximum)
+
+
 def employer_insurance_amount(insurance, insurance_base, base_is_final=False):
     """حصة صاحب العمل مع فصل الأخطار المهنية عن المعاش/ساند.
 
@@ -277,10 +295,10 @@ def employer_insurance_amount(insurance, insurance_base, base_is_final=False):
         base = insurance_base
         hazard_base = insurance_base
     else:
-        base = min(max(insurance_base, minimum), maximum)
+        base = clip_to_band(insurance_base, minimum, maximum)
         hazard_min = Decimal(str(insurance.get("hazard_min_base") or 0))
         hazard_max = Decimal(str(insurance.get("hazard_max_base") or 0)) or maximum
-        hazard_base = min(max(insurance_base, hazard_min), hazard_max)
+        hazard_base = clip_to_band(insurance_base, hazard_min, hazard_max)
     if hazard_rate <= 0:
         return base * rate / Decimal("100")
     return base * (rate - hazard_rate) / Decimal("100") + hazard_base * hazard_rate / Decimal("100")
@@ -302,7 +320,7 @@ def component_base_amount(component, *, basic_salary, earnings, insurance_wage, 
         wage = insurance_wage or Decimal("0")
         if wage <= 0:
             return Decimal("0")
-        return min(max(wage, minimum), maximum) if maximum >= minimum else wage
+        return clip_to_band(wage, minimum, maximum)
     if base == "basic_plus_allowances":
         return basic_salary + max(Decimal("0"), earnings - basic_salary)
     if base == "gross":
@@ -6101,6 +6119,25 @@ def annual_entitlement_days(employee, policy, period_start, period_end):
     return (base * Decimal(before_days) + higher * Decimal(after_days)) / Decimal(total_days)
 
 
+def available_annual_leave_after_cap(employee, as_of=None):
+    """الرصيد السنوي المتراكم بعد سقف الترحيل — للاستخدام في التسوية فقط.
+
+    سقف الترحيل يُطبَّق على **المُرحَّل** من السنوات السابقة، لا على استحقاق
+    السنة الجارية: الموظف الذي له عشر سنوات و٢٠٠ يوم بسقف ٣٠ لا يخسر ١٧٠
+    يومًا، بل يخسر الفايض عن (استحقاق سنته + ٣٠). الحساب القديم كان يقارن
+    بالمتبقي في **سنة واحدة** فيقصّ الرصيد المتراكم إلى رصيد سنة.
+    """
+    as_of = as_of or clock_today()
+    if isinstance(as_of, str):
+        as_of = date.fromisoformat(as_of)
+    accumulated = Decimal(str(accumulated_annual_leave(employee, end_date=as_of) or 0))
+    policy = leave_policy_for(employee.company, on_date=as_of)
+    cap = Decimal(str(getattr(policy, "carryover_max_days", 0) or 0))
+    this_year = leave_balance(employee, as_of.year, as_of_date=as_of)["balances"]["annual"]
+    entitlement = Decimal(str(this_year["entitlement"]))
+    return min(accumulated, max(entitlement + cap, Decimal("0")))
+
+
 def accumulated_annual_leave(employee, end_date=None) -> Decimal:
     """رصيد الإجازة السنوية المتراكم عبر سنوات الخدمة (BUG-013):
     استحقاق كل سنة خدمة كاملة/جزئية تناسبيًا − المعتمد بأيام العمل
@@ -8225,7 +8262,7 @@ def cancel_component_application_payment(application_id, *, actor=None, confirm_
     المستندات، فلا تُعكس مرتين.
     """
     from accounting.services import reverse_journal
-    from treasury.services import reverse_treasury_transaction
+    from treasury.services import post_treasury_transaction
 
     application = (
         ComponentApplication.objects.select_for_update(of=("self",))
@@ -8235,14 +8272,29 @@ def cancel_component_application_payment(application_id, *, actor=None, confirm_
     if application.status != "paid":
         raise ValidationError("الكشف ليس مصروفًا؛ لا شيء يُعكس.")
     transaction = application.payment_transaction
-    if transaction is not None:
-        reversal = reverse_treasury_transaction(
-            transaction,
+    if transaction is not None and transaction.journal_entry_id is not None:
+        # نفس نمط عكس السداد: حركة خزينة مقابلة بالنوع المعاكس هي التي
+        # ترحّل القيد وتعدّل الرصيد مرة واحدة، وتُحفظ كحركة عكس حقيقية في
+        # `payment_reversal_transaction` بدل الإشارة إلى الحركة الأصلية.
+        application.payment_reversal_transaction = post_treasury_transaction(
+            company=application.company,
+            treasury_account=transaction.treasury_account,
+            kind=(
+                TreasuryTransaction.Kind.PAYMENT
+                if transaction.kind == TreasuryTransaction.Kind.RECEIPT
+                else TreasuryTransaction.Kind.RECEIPT
+            ),
+            amount=transaction.amount,
+            transaction_date=clock_today(),
+            description=f"عكس صرف كشف مكون {application.component.name_ar} — {application.period_label}",
+            counterpart_account=transaction.counterpart_account,
+            cost_center=transaction.cost_center,
             created_by=actor,
             confirm_negative_treasury=confirm_negative_treasury,
-            from_document=True,
+            branch=transaction.treasury_account.branch,
+            journal_source_type="treasury_reversal",
+            journal_source_id=str(transaction.pk),
         )
-        application.payment_reversal_transaction = reversal
     # قيد الضريبة يُعكس هو الآخر: إرجاع الكشف «بانتظار الصرف» يعني إرجاع
     # الالتزام على 2110 كما كان، وإلا بقي التزام ضريبة على كشف غير مصروف.
     tax_reversal = None
@@ -8354,6 +8406,7 @@ def cancel_loan_disbursement(loan, *, actor=None, confirm_negative_treasury=None
             "treasury_reversal": "already_reversed" if already_reversed else "reversed",
         },
     )
+    assert_loan_consistent(loan)
     return loan
 
 
@@ -8398,17 +8451,38 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
         raise ValidationError(
             f"لا أقساط غير مسددة تستحق من {effective_from}؛ لا شيء يُعاد جدولته. سدّد السلفة مباشرة بدل تعديل القسط."
         )
+    # الأساس هو رصيد السلفة نفسه لا مجموع الأقساط: الحارس يضمن تطابقهما،
+    # ولو اختلفا (بيانات قديمة) نرفض بدل ما نوزّع رقمًا مخالفًا للرصيد.
+    assert_loan_consistent(loan)
     remaining = money(sum((money(item.effective_amount - item.paid_amount) for item in unpaid), Decimal("0")))
     if remaining <= 0:
         raise ValidationError("لا رصيد متبقٍ على الأقساط القادمة.")
+    if remaining > money(loan.outstanding_balance):
+        raise ValidationError(
+            f"مجموع الأقساط القادمة ({remaining}) أكبر من رصيد السلفة ({money(loan.outstanding_balance)}) — "
+            "راجع تعديلات الأقساط قبل إعادة الجدولة."
+        )
     if money(new_amount * (len(unpaid) - 1)) >= remaining:
         raise ValidationError(
             f"قيمة القسط الجديدة ({new_amount}) تُنهي السلفة قبل آخر قسط — الرصيد الباقي على {len(unpaid)} قسطًا {remaining}. "
             "اخفض القسط أو سدّد الباقي بسداد مباشر."
         )
     changes = []
+    cleared_overrides = []
     for index, installment in enumerate(unpaid):
         target = remaining - money(new_amount * (len(unpaid) - 1)) if index == len(unpaid) - 1 else new_amount
+        if installment.override_amount is not None:
+            # مسح استثناء دورة قديم حدث فعلي: يُسجَّل بقيمته ومن فعله ومتى،
+            # لا يُمحى بصمت.
+            cleared_overrides.append(
+                {
+                    "installment": installment.pk,
+                    "override_amount": str(installment.override_amount),
+                    "override_reason": installment.override_reason,
+                    "override_by": installment.override_by_id,
+                    "override_at": str(installment.override_at) if installment.override_at else None,
+                }
+            )
         if money(installment.amount) != target:
             changes.append({"installment": installment.pk, "from": str(installment.amount), "to": str(target)})
             installment.amount = target
@@ -8434,8 +8508,11 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
             "reason": (reason or "").strip(),
             "remaining_balance": str(remaining),
             "changes": changes,
+            "cleared_overrides": cleared_overrides,
+            "actor": getattr(actor, "pk", None),
         },
     )
+    assert_loan_consistent(loan)
     return loan
 
 
@@ -8443,10 +8520,18 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
 def set_installment_override(loan, *, installment, amount, reason=None, actor=None):
     """تعديل قسط **دورة واحدة** فقط («هدفع الشهر دا كذا»).
 
-    لا يغيّر جدول السلفة: القسط المستهدف يأخذ المبلغ لهذه الدورة وحدها،
-    والرصيد ينقص بالمدفوع فعلًا والباقي يبقى على الأقساط التالية. السقف هو
-    الرصيد الباقي — أي مبلغ أكبر يُرفض ويُعرض الباقي، فلا رصيد سالب ولا
-    مبلغ زيادة يُرحَّل.
+    «الدورة الواحدة» تعني أن الأقساط الوسطى لا تتغيّر، **لا** أن الفرق
+    يضيع: الفرق بين المبلغ المجدول والمبلغ الجديد يُنقل إلى آخر قسط غير
+    مسدد في الجدول (وإن كان المستهدف هو الأخير، فالذي قبله)، حتى يبقى
+    مجموع (المسدد + المتبقي على كل الأقساط) = أصل السلفة في أي لحظة.
+    بلا هذا كان override ٤٬٠٠٠ على قسطين ١٠٬٠٠٠+١٠٬٠٠٠ يترك ٦٬٠٠٠ بلا
+    قسط يحملها، فيسدّد الموظف ١٦٬٠٠٠ وتُقفل السلفة وسجل الأقساط لا يفسّر
+    التحصيل.
+
+    النقل على القسط الأخير تحديدًا لأن توليد الجدول نفسه يضع الفروق عليه
+    (`last_installment = principal − amount×(count−1)`)، فلا قاعدة جديدة.
+    السقف هو الرصيد الباقي — أي مبلغ أكبر يُرفض ويُعرض الباقي، فلا رصيد
+    سالب ولا مبلغ زيادة يُرحَّل.
     """
     loan = _locked_loan(loan)
     if loan.status == EmployeeLoan.Status.CANCELLED:
@@ -8469,11 +8554,36 @@ def set_installment_override(loan, *, installment, amount, reason=None, actor=No
             f"مبلغ القسط ({amount}) أكبر من الرصيد الباقي من السلفة ({outstanding}). أدخل مبلغًا لا يزيد عن الباقي."
         )
     previous = target.override_amount
+    baseline = money(previous if previous is not None else target.amount)
     target.override_amount = amount
     target.override_reason = (reason or "").strip()[:255]
     target.override_by = actor
     target.override_at = timezone.now()
     target.save(update_fields=("override_amount", "override_reason", "override_by", "override_at"))
+    # نقل الفرق لآخر قسط غير مسدد (غير المستهدف) — القاعدة في الـdocstring.
+    delta = money(baseline - amount)
+    if delta:
+        receivers = list(
+            loan.installments.select_for_update()
+            .exclude(pk=target.pk)
+            .exclude(status__in=(LoanInstallment.Status.PAID, LoanInstallment.Status.CANCELLED))
+            .order_by("-due_date", "-id")
+        )
+        for receiver in receivers:
+            if not delta:
+                break
+            room = money(Decimal(str(receiver.amount)) - Decimal("0.01"))
+            moved = min(abs(delta), room) if delta > 0 else abs(delta)
+            if moved <= 0:
+                continue
+            receiver.amount = money(Decimal(str(receiver.amount)) + (moved if delta > 0 else -moved))
+            receiver.save(update_fields=("amount",))
+            delta = money(delta - moved) if delta > 0 else money(delta + moved)
+        if delta:
+            raise ValidationError(
+                "لا يوجد قسط غير مسدد يستوعب الفرق بين المبلغ المجدول والمبلغ الجديد؛ "
+                "عدّل المبلغ بما يحفظ مجموع الأقساط = أصل السلفة."
+            )
     log_action(
         user=actor,
         company=loan.company,
@@ -8492,7 +8602,31 @@ def set_installment_override(loan, *, installment, amount, reason=None, actor=No
             "reason": target.override_reason,
         },
     )
+    assert_loan_consistent(target.loan)
     return target
+
+
+def assert_loan_consistent(loan):
+    """حارس التطابق: مجموع ما تبقى على الأقساط = رصيد السلفة.
+
+    كل عملية على السلفة (صرف، سداد، خصم مرتب، تسوية نهاية خدمة، عكس أي
+    منها، تعديل قسط أو override، إلغاء) لازم تنتهي والقاعدة دي محققة:
+    `Σ(effective_amount − paid_amount) == outstanding_balance`. أي فرق يعني
+    أن جزءًا من أصل السلفة بلا قسط يحمله (أو العكس) — وهو النوع اللي كان
+    بيخلي الموظف يسدد السلفة وتفضل الأقساط غير مفسِّرة للتحصيل.
+    """
+    from decimal import Decimal as _Decimal
+
+    total = _Decimal("0")
+    for installment in loan.installments.exclude(status=LoanInstallment.Status.CANCELLED):
+        total += _Decimal(str(installment.effective_amount or 0)) - _Decimal(str(installment.paid_amount or 0))
+    outstanding = _Decimal(str(loan.outstanding_balance or 0))
+    if money(total) != money(outstanding):
+        raise ValidationError(
+            f"سلفة {loan.reference}: رصيد السلفة {money(outstanding)} ومجموع الأقساط {money(total)}، "
+            f"الفرق {money(outstanding - total)} — راجع تعديلات الأقساط (override أو تغيير المبلغ) "
+            "قبل أي عملية جديدة."
+        )
 
 
 def _locked_loan(loan):
@@ -8555,6 +8689,7 @@ def freeze_loan(loan, *, reason=None, frozen_at=None, actor=None):
             "outstanding_balance": str(loan.outstanding_balance),
         },
     )
+    assert_loan_consistent(loan)
     return loan
 
 
@@ -8608,6 +8743,7 @@ def unfreeze_loan(loan, *, unfrozen_at=None, actor=None):
             "rescheduled": rescheduled,
         },
     )
+    assert_loan_consistent(loan)
     return loan
 
 
@@ -8684,6 +8820,15 @@ def record_loan_repayment(
         installment.save(update_fields=("paid_amount", "status", "paid_date"))
         allocation.append({"installment_id": installment.pk, "amount": str(take)})
         remaining = money(remaining - take)
+    # حارس التخصيص: كل جنيه دخل الخزينة لازم يقابل قسطًا. بلا هذا كان
+    # المبلغ الزائد عن الأقساط المتبقية يُخصم من الرصيد ويُرحَّل كقبض بلا
+    # قسط يحمله، فيظهر رصيد سلفة أقل من مجموع أقساطها بلا خطأ ولا تحذير.
+    allocated = money(sum((Decimal(str(item["amount"])) for item in allocation), Decimal("0")))
+    if allocated != money(amount):
+        raise ValidationError(
+            f"المبلغ المخصص للأقساط ({allocated}) لا يساوي مبلغ السداد ({money(amount)}) — "
+            "راجع الأقساط المتبقية على السلفة قبل تسجيل السداد."
+        )
     repayment = LoanRepayment.objects.create(
         loan=loan,
         amount=amount,
@@ -8714,13 +8859,14 @@ def record_loan_repayment(
             "allocation": allocation,
         },
     )
+    assert_loan_consistent(loan)
     return repayment
 
 
 @transaction.atomic
 def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=None):
     """عكس سداد مباشر: الحركة والقيد والأقساط والرصيد معًا."""
-    from treasury.services import reverse_treasury_transaction
+    from treasury.services import post_treasury_transaction
 
     repayment = (
         LoanRepayment.objects.select_for_update(of=("self",))
@@ -8733,20 +8879,34 @@ def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=N
     txn = repayment.treasury_transaction
     reversal = None
     if txn is not None and txn.journal_entry_id is not None:
-        entry = txn.journal_entry
-        already_reversed = (
-            entry.status != JournalEntry.Status.POSTED
-            or JournalEntry.objects.filter(
-                company=loan.company, source_type="treasury_reversal", source_id=str(txn.pk)
-            ).exists()
+        # عكس السداد = **حركة خزينة مقابلة** بالنوع المعاكس، بنفس نمط
+        # contracting/accruals: هي التي ترحّل قيدها وتعدّل الرصيد مرة واحدة،
+        # وتُحفظ في `reversal_transaction` كحركة عكس حقيقية (قبلها كان
+        # الحقل يحمل الحركة الأصلية، فلم يكن للسداد المعكوس أي صف في سجل
+        # الخزينة وتقارير الأنواع تفقده). مسار `reverse_journal` يعدّل
+        # الرصيد أيضًا، فالخلط بين المسارين يخصم المبلغ مرتين.
+        reversal = post_treasury_transaction(
+            company=loan.company,
+            treasury_account=txn.treasury_account,
+            kind=(
+                TreasuryTransaction.Kind.PAYMENT
+                if txn.kind == TreasuryTransaction.Kind.RECEIPT
+                else TreasuryTransaction.Kind.RECEIPT
+            ),
+            amount=txn.amount,
+            transaction_date=clock_today(),
+            description=f"عكس سداد سلفة {loan.reference} — {loan.employee.full_name_ar}",
+            counterpart_account=txn.counterpart_account,
+            cost_center=txn.cost_center,
+            created_by=actor,
+            confirm_negative_treasury=confirm_negative_treasury,
+            branch=loan.employee.branch_id and loan.employee.branch or txn.treasury_account.branch,
+            # وسم قيد الحركة المقابلة كمصدر عكس للحركة الأصلية: كل الحُرّاس
+            # في النظام (بما فيها منع العكس المكرر في مسارات hr وخزينة)
+            # بيدوّروا على قيد بهذا الوسم، فبدونه يظنون الحركة غير معكوسة.
+            journal_source_type="treasury_reversal",
+            journal_source_id=str(txn.pk),
         )
-        if not already_reversed:
-            reversal = reverse_treasury_transaction(
-                txn,
-                created_by=actor,
-                confirm_negative_treasury=confirm_negative_treasury,
-                from_document=True,
-            )
     for item in repayment.allocation or []:
         installment = loan.installments.select_for_update().filter(pk=item.get("installment_id")).first()
         if installment is None:
@@ -8785,6 +8945,7 @@ def reverse_loan_repayment(repayment, *, actor=None, confirm_negative_treasury=N
             "outstanding_balance": str(loan.outstanding_balance),
         },
     )
+    assert_loan_consistent(loan)
     return repayment
 
 
@@ -8897,7 +9058,7 @@ def leave_provision_target(employee, as_of=None):
     # أكبر من المدفوع (فرق دائم على 2125 لا يُغلق).
     policy = leave_policy_for(employee.company, on_date=as_of)
     if getattr(policy, "cap_applies_to_settlement", False) and days > 0:
-        available = Decimal(str(leave_balance(employee, as_of.year)["balances"]["annual"]["remaining"]))
+        available = available_annual_leave_after_cap(employee, as_of)
         days = min(days, max(available, Decimal("0")))
     if days <= 0:
         return money(Decimal("0"))
@@ -9069,13 +9230,20 @@ def eos_settlement_snapshot(employee, *, termination_date, reason, unused_leave_
     # المفاجأة عند التسوية. والحقل الاختياري على السياسة يسمح لعميل في
     # بلد يسمح بذلك بتطبيق السقف على المستحق — افتراضيًا مقفول.
     policy = leave_policy_for(employee.company, on_date=termination_date)
+    # as_of_date إجباري: بلا تمريره كان period_end يفضل ٣١ ديسمبر فيخصم
+    # إجازات معتمدة بعد تاريخ نهاية الخدمة.
     available_leave_days = Decimal(
-        str(leave_balance(employee, termination_date.year)["balances"]["annual"]["remaining"])
+        str(
+            leave_balance(employee, termination_date.year, as_of_date=termination_date)["balances"]["annual"][
+                "remaining"
+            ]
+        )
     )
     if available_leave_days < 0:
         available_leave_days = Decimal("0.00")
     if getattr(policy, "cap_applies_to_settlement", False):
-        capped = min(unused_leave_days, available_leave_days)
+        # السقف يُقارن بالمتراكم بعد سقف الترحيل لا برصيد سنة واحدة.
+        capped = min(unused_leave_days, max(available_annual_leave_after_cap(employee, termination_date), Decimal("0")))
         if capped < unused_leave_days:
             unused_leave_days = capped
             unused_leave_amount = money(salary / Decimal("30") * unused_leave_days)
@@ -9359,12 +9527,16 @@ def post_eos_settlement(settlement_id, actor=None, branch=None):
         ):
             if inst_remaining <= 0:
                 break
-            due = money(installment.amount - installment.paid_amount)
+            # المستحق على القسط = effective_amount (تعديل الدورة إن وُجد)
+            # لا المبلغ الأصلي: التسوية كانت تخصم ١٠٠٠ من قسط عدّلته الدورة
+            # إلى ٦٠٠، فتوزّع الزيادة على أقساط أخرى وتترك حالة قسط لا تطابق
+            # المبلغ المستحق. السداد المباشر يمشي على effective_amount.
+            due = money(installment.effective_amount - installment.paid_amount)
             paid_now = min(due, inst_remaining)
             installment.paid_amount = money(installment.paid_amount + paid_now)
             installment.status = (
                 LoanInstallment.Status.PAID
-                if installment.paid_amount >= installment.amount
+                if installment.paid_amount >= installment.effective_amount
                 else LoanInstallment.Status.PARTIAL
             )
             installment.paid_date = (
@@ -9635,7 +9807,7 @@ def reverse_eos_settlement(settlement_id, actor=None, branch=None, entry_date=No
             installment.paid_amount = money(installment.paid_amount - Decimal(inst["amount"]))
             installment.status = (
                 LoanInstallment.Status.PAID
-                if installment.paid_amount >= installment.amount
+                if installment.paid_amount >= installment.effective_amount
                 else (LoanInstallment.Status.PARTIAL if installment.paid_amount > 0 else LoanInstallment.Status.DUE)
             )
             if installment.status != LoanInstallment.Status.PAID:

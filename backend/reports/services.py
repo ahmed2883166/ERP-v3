@@ -11844,10 +11844,44 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
             for pay in payments
             if pay.pk in cheque_by_payment
         }
+        # شحنات الاستيراد: قيود استلامها هي مصدر الالتزام على 2000. كانت
+        # غايبة من الكشف تمامًا، فكشف مورّد ذمته كلها شحنات يقرأ صفرًا ولا
+        # يطابق رصيد 2000 (ولا يعرف من أين جاء الالتزام).
+        from accounting.services import supplier_control_account
+        from foreigntrade.models import Shipment
+
+        shipments = list(
+            Shipment.objects.filter(
+                company=company,
+                supplier=partner,
+                **({"branch": branch} if branch is not None else {}),
+            )
+            .exclude(status=Shipment.Status.CANCELLED)
+            .order_by("id")
+        )
+        receipt_entry_ids = [pk for shipment in shipments for pk in (shipment.receipt_entry_ids or []) if pk]
+        receipt_rows = []
+        if receipt_entry_ids:
+            from accounting.models import JournalLine
+
+            control = supplier_control_account(company)
+            by_entry = {}
+            for line in JournalLine.objects.filter(entry_id__in=receipt_entry_ids, account=control).select_related(
+                "entry"
+            ):
+                amount = money((line.credit or Decimal("0")) - (line.debit or Decimal("0")))
+                if amount > 0:
+                    by_entry[line.entry_id] = (line.entry, amount)
+            for shipment in shipments:
+                for entry_id in shipment.receipt_entry_ids or []:
+                    if entry_id in by_entry:
+                        receipt_rows.append((shipment, by_entry[entry_id][0], by_entry[entry_id][1]))
+
         doc_flips = journal_reversal_flips(
             [inv.journal_entry_id for inv in invoices]
             + [ret.journal_entry_id for ret in returns]
             + [pay.treasury_transaction.journal_entry_id if pay.treasury_transaction_id else None for pay in payments]
+            + [entry.id for _shipment, entry, _amount in receipt_rows]
         )
         opening = opening_base if branch is None else Decimal("0")
         opening += sum(
@@ -11897,6 +11931,22 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                         if pay.pk in cheque_by_payment
                         else "عكس دفعة لمورّد"
                     ),
+                )
+                if move_date < date_from
+            ),
+            Decimal("0"),
+        )
+        opening += sum(
+            (
+                delta
+                for _shipment, entry, amount in receipt_rows
+                for move_date, delta, _label in _moves(
+                    doc_flips,
+                    entry.id,
+                    entry.entry_date,
+                    amount,
+                    "استلام شحنة استيراد",
+                    "عكس استلام شحنة استيراد",
                 )
                 if move_date < date_from
             ),
@@ -12197,6 +12247,30 @@ def partner_statement(company, partner_type, partner, date_from, date_to, branch
                             getattr(getattr(pay, "treasury_transaction", None), "journal_entry_id", None),
                             "payment",
                             getattr(pay, "pk", None),
+                        )
+                    )
+        for shipment, entry, amount in receipt_rows:
+            for move_date, delta, label in _moves(
+                doc_flips,
+                entry.id,
+                entry.entry_date,
+                amount,
+                "استلام شحنة استيراد",
+                "عكس استلام شحنة استيراد",
+            ):
+                if date_from <= move_date <= date_to:
+                    events.append(
+                        (
+                            move_date,
+                            1,
+                            label,
+                            shipment.display_number,
+                            Decimal("0") if delta >= 0 else -delta,
+                            delta if delta >= 0 else Decimal("0"),
+                            delta,
+                            entry.id,
+                            "trade_shipment_receipt",
+                            shipment.pk,
                         )
                     )
         # صاحب العربية: استحقاقه يُقيَّد عند التسليم (دائن 2000)، والتسوية

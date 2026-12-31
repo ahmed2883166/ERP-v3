@@ -92,9 +92,13 @@ class ChequePartialPaymentReversalBase(TestCase):
         self.assertEqual(cheque.status, status)
         self.assertEqual(self._gl("1010"), Decimal(bank))
         self.assertEqual(self._gl("2000"), Decimal(payable))
+        # نفس ترتيب الإنتاج (`_live_clearances`): الأحدث تاريخًا ثم الأحدث صفًا،
+        # فـ`live[-1]` هو آخر تحصيل سارٍ بعينه لا صفًا بترتيب غير محدد.
         live = [
             row
-            for row in ChequeClearance.objects.filter(cheque=cheque).select_related("journal_entry")
+            for row in ChequeClearance.objects.filter(cheque=cheque)
+            .select_related("journal_entry")
+            .order_by("journal_entry__entry_date", "id")
             if row.journal_entry.status == JournalEntry.Status.POSTED and not row.journal_entry.reversals.exists()
         ]
         self.assertEqual(

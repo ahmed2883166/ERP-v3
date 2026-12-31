@@ -18,10 +18,13 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from accounting.services import get_account
 from partners.services import create_customer_with_opening
 from price_lists.models import PriceList, PriceListLine
-from retail.models import Product, SalesInvoice, SalesReturn
+from retail.models import Product, SalesInvoice, SalesReturn, Stock
+from retail.services import pos_sale
 from retail.tests import make_company
+from treasury.models import TreasuryAccount
 
 INVOICES_URL = "/api/retail/invoices/"
 RETURNS_URL = "/api/retail/returns/"
@@ -143,3 +146,72 @@ class PriceListReferenceOnDocumentTests(TestCase):
         sales_return = SalesReturn.objects.get(pk=resp.data["id"])
         self.assertIsNone(sales_return.price_list_id)
         self.assertIsNone(resp.data["price_list"])
+
+
+POS_SESSIONS_URL = "/api/retail/pos-sessions/"
+
+
+class PosInvoicePriceListReferenceTests(TestCase):
+    """نقطة البيع تسعّر من قائمة الأسعار أيضًا — فاتورتها تحمل المرجع نفسه."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.user = make_company()
+        cls.customer = create_customer_with_opening(company=cls.company, name="عميل نقطة بيع بقائمة", opening_balance=0)
+        cls.other_customer = create_customer_with_opening(
+            company=cls.company, name="عميل نقطة بيع بلا قائمة", opening_balance=0
+        )
+        cls.cash = TreasuryAccount.objects.create(
+            company=cls.company,
+            name="درج الفرع",
+            kind=TreasuryAccount.Kind.CASH,
+            account=get_account(cls.company, "1000"),
+            current_balance=Decimal("500"),
+            branch=cls.branch,
+        )
+        cls.product = Product.objects.create(
+            company=cls.company,
+            name="صنف نقطة بيع",
+            sku="PL-DOC-POS",
+            purchase_price=Decimal("50"),
+            sale_price=Decimal("100"),
+            cost_method="FIFO",
+        )
+        Stock.objects.create(company=cls.company, branch=cls.branch, product=cls.product, quantity=Decimal("50"))
+        cls.partner_list = PriceList.objects.create(
+            company=cls.company, name="قائمة نقطة البيع", kind="SALE", customer=cls.customer
+        )
+        PriceListLine.objects.create(
+            price_list=cls.partner_list, product=cls.product, min_quantity=Decimal("1"), price=Decimal("80")
+        )
+
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.user)
+        resp = self.client.post(
+            POS_SESSIONS_URL,
+            {"branch": self.branch.pk, "treasury_account": self.cash.pk, "opening_balance": "500"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+
+    def _pos_sale(self, customer):
+        return pos_sale(
+            company=self.company,
+            branch=self.branch,
+            payment_method="CASH",
+            treasury_account=self.cash,
+            items=[{"product": self.product, "quantity": Decimal("2")}],
+            customer=customer,
+            created_by=self.user,
+        )
+
+    def test_pos_sale_saves_the_list_that_priced_the_basket(self):
+        invoice = self._pos_sale(self.customer)
+        self.assertEqual(Decimal(str(invoice.lines.first().unit_price)), Decimal("80.00"))
+        self.assertEqual(invoice.price_list_id, self.partner_list.pk)
+
+    def test_pos_sale_without_a_list_stores_nothing(self):
+        invoice = self._pos_sale(self.other_customer)
+        self.assertEqual(Decimal(str(invoice.lines.first().unit_price)), Decimal("100.00"))
+        self.assertIsNone(invoice.price_list_id)

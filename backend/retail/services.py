@@ -4277,11 +4277,12 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
     صريح منفصل (price_overrides) محمي بصلاحية retail:approve، ويُسجَّل
     في التدقيق مع بقية التفاصيل.
 
-    يعيد (بنود محسوبة، خريطة التعديلات المستخدمة).
+    يعيد (بنود محسوبة، خريطة التعديلات المستخدمة، قائمة الأسعار التي
+    سعّرت السلة أو None إن لم تُسعّرها قائمة واحدة).
     """
     from decimal import InvalidOperation
 
-    from price_lists.services import resolve_price
+    from price_lists.services import resolve_line_pricing
 
     def _decimal(value, label):
         try:
@@ -4297,6 +4298,7 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
         raise ValueError("تعديل سعر الوحدة في نقطة البيع يحتاج صلاحية الاعتماد (retail:approve).")
     resolved = []
     used_overrides = {}
+    applied_lists = {}
     seen = set()
     seen_products = set()
     for item in items:
@@ -4325,8 +4327,15 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
         quantity = _decimal(item.get("quantity"), "الكمية")
         if quantity <= 0:
             raise ValueError("الكمية يجب أن تكون أكبر من صفر.")
-        list_price = resolve_price(company=company, kind="SALE", product=product, partner=customer, quantity=quantity)
+        pricing = resolve_line_pricing(
+            company=company, kind="SALE", product=product, partner=customer, quantity=quantity
+        )
+        list_price = pricing.unit_price
         catalog_price = list_price if list_price is not None else product.sale_price
+        # القائمة التي سعّرت البند فعلًا — تُحفظ على فاتورة نقطة البيع، فلا
+        # أثر يوضّح أي قائمة طبّقت سعر الكاشير (نفس عيب فاتورة البيع).
+        if pricing.price_list is not None:
+            applied_lists[pricing.price_list.pk] = pricing.price_list
         unit_price = catalog_price
         tax_rate = product.tax_rate
         if product.pk in overrides:
@@ -4387,7 +4396,10 @@ def _resolve_pos_lines(*, company, items, customer, price_overrides=None, can_ov
         seen_products.add(product.pk)
     if set(overrides) - seen_products:
         raise ValueError("تعديل سعر لصنف ليس في السلة.")
-    return resolved, used_overrides
+    # قائمة واحدة فقط تُحفظ كمرجع: سلة سعّرت بندودها من قائمتين لا مرجع
+    # واحد صادق لها، فتبقى بلا قائمة بدل مرجع مضلّل.
+    applied_list = next(iter(applied_lists.values())) if len(applied_lists) == 1 else None
+    return resolved, used_overrides, applied_list
 
 
 def _pos_default_adjustment_discount(company, customer, net_before_adjustments):
@@ -4502,7 +4514,7 @@ def preview_pos_sale(
     invoice_discount = _decimal(invoice_discount or "0", "خصم الفاتورة")
     if invoice_discount < 0:
         raise ValueError("خصم الفاتورة لا يمكن أن يكون سالبًا.")
-    resolved, used_overrides = _resolve_pos_lines(
+    resolved, used_overrides, _applied_list = _resolve_pos_lines(
         company=company,
         items=items,
         customer=customer,
@@ -4671,7 +4683,7 @@ def pos_sale(
         raise ValueError("خصم الفاتورة لا يمكن أن يكون سالبًا.")
     # IS-01: السعر والضريبة من الكتالوج، ولا قيمة من العميل إلا عبر
     # مسار التعديل المعتمد (price_overrides) بصلاحية retail:approve.
-    resolved_items, used_overrides = _resolve_pos_lines(
+    resolved_items, used_overrides, applied_list = _resolve_pos_lines(
         company=company,
         items=items,
         customer=customer,
@@ -4702,6 +4714,8 @@ def pos_sale(
         treasury_account=treasury_account,
         discount_total=Decimal(str(invoice_discount or "0")),
         discount_total_fc=Decimal(str(invoice_discount or "0")),
+        # القائمة التي سعّرت السلة — أثر على المستند كفاتورة البيع العادية.
+        price_list=applied_list,
         created_by=created_by,
     )
     from .tracking import validate_serials_for_sale

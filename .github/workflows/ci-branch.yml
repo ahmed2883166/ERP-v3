@@ -50,6 +50,9 @@ jobs:
       # شظايا الباك إند المطلوبة لهذا الرن: عدد الشظايا، أو `applist:a,b,c`
       # لتشغيل شظايا التطبيقات اللي اتغيّرت بس.
       shards: ${{ steps.diff.outputs.shards }}
+      # سيناريوهات الأدلة (tools/scenario-matrix) — بتشتغل لما الباك إند أو
+      # السيناريوهات نفسها تتغيّر.
+      scenarios: ${{ steps.diff.outputs.scenarios }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,6 +65,7 @@ jobs:
             # dispatch/دفعة بلا قاعدة: نعتبر كل حاجة متغيّرة — الأمان أولًا.
             echo "backend=true" >> "$GITHUB_OUTPUT"
             echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "scenarios=true" >> "$GITHUB_OUTPUT"
             echo "shards=16" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -71,6 +75,7 @@ jobs:
           echo "$changed"
           backend=false
           frontend=false
+          scenarios=false
           # التطبيقات المتغيّرة تحت backend/ — أساس اختيار الشظايا.
           apps=""
           # مسار مشترك (تأثيره على كل التطبيقات) = كل الشظايا.
@@ -79,6 +84,9 @@ jobs:
             [ -z "$path" ] && continue
             case "$path" in
               backend/*|requirements*.txt|pyproject.toml|.github/workflows/*) backend=true ;;
+            esac
+            case "$path" in
+              backend/*|tools/scenario-matrix/*) scenarios=true ;;
             esac
             case "$path" in
               frontend/*|.github/workflows/*) frontend=true ;;
@@ -111,7 +119,63 @@ jobs:
           fi
           echo "backend=$backend" >> "$GITHUB_OUTPUT"
           echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
+          echo "scenarios=$scenarios" >> "$GITHUB_OUTPUT"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
+
+  # ————— سيناريوهات الأدلة: مسارات مالية كاملة على قاعدة حقيقية —————
+  #
+  # لماذا جوب منفصل: السيناريوهات في `tools/scenario-matrix/` مكانها خارج
+  # `backend/`، فمفيش أي خطوة في الـworkflow كانت بتشغّلها — ١١٧ فحصًا
+  # (سلسلة سنة كاملة، زكاة شركة سعودية، تصفية نهاية الخدمة) كانت تعفن بلا
+  # ما حد يشغّلها. الجوب ده بيشغّلها كما هي، مش جوه شظايا الباك إند.
+  #
+  # قاعدة فاضية + migrate فقط: السيناريوهات بتعمل شركتها بنفسها وبتلفّ كل
+  # سيناريو في معاملة تترجع في الآخر، فمحتاجة سكيما كاملة ومش محتاجة بذر.
+  scenarios:
+    name: Scenario matrix (year chain + zakat + end of service)
+    needs: changes
+    if: needs.changes.outputs.scenarios == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # السيناريوهات بتفتح نشاطًا، والنشاط محتاج ترخيص جهاز في التشغيل
+      # العادي — بيئة اختبار بلا ترخيص.
+      LICENSE_ENFORCEMENT: "off"
+    services:
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_USER: erp
+          POSTGRES_PASSWORD: erp_dev_local
+          POSTGRES_DB: erp_v3
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U erp -d erp_v3"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+      - name: Migrate
+        working-directory: backend
+        run: python manage.py migrate --noinput
+      - name: Run scenarios
+        run: |
+          set -eu
+          python tools/scenario-matrix/run_extra.py
+          python tools/scenario-matrix/run_snake.py
 
   # ————— فحص ساكن: لا يحتاج قاعدة بيانات —————
   lint:

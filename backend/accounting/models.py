@@ -695,6 +695,21 @@ class AccountingSettings(models.Model):
     # وget_or_create_account كان يُنشئها في دليل الشركة. الربط هنا،
     # وغيابه يرجع للكود القياسي فقط.
     employee_custody_account = models.ForeignKey(
+    )
+    # حسابات وسيطة: قبض غير مصنّف (2190) التزامًا حتى يُصنَّف، وحساب
+    # جارٍ بين الفروع (1900) الطرف المقابل لنقل المخزون والأصول بين
+    # فرعين. كانا محفورين في الخزينة والتحويل المخزني. الربط هنا، وغيابه
+    # يرجع للكود القياسي فقط.
+    unclassified_receipt_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب القبض غير المصنّف",
+        related_name="settings_unclassified_receipt",
+    )
+    inter_branch_clearing_account = models.ForeignKey(
+    )
         ChartOfAccount,
         on_delete=models.PROTECT,
         null=True,
@@ -730,6 +745,8 @@ class AccountingSettings(models.Model):
         verbose_name="حساب إيرادات الخدمات الطبية",
         related_name="settings_medical_revenue",
     )
+        verbose_name="حساب جارٍ بين الفروع",
+        related_name="settings_inter_branch_clearing",
     )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,

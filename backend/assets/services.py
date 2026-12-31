@@ -36,6 +36,7 @@ from accounting.services import (
     first_open_entry_date,
     get_account,
     get_or_create_account,
+    inter_branch_clearing_account,
     post_journal,
     reverse_journal,
 )
@@ -4426,14 +4427,14 @@ def _post_asset_branch_transfer(asset, from_branch, to_branch, movement, user):
     تحويل المخازن بين الفروع (A10): بلا هذا الحساب يفقد الفرع المرسل أصلًا
     بلا مقابل ويكتسبه المستلم بلا مقابل، فتختل ميزانية الفرعين.
     """
-    from accounting.services import get_or_create_account, post_journal
+    from accounting.services import post_journal
 
     cost = _q(Decimal(str(asset.original_cost)))
     accumulated = _q(Decimal(str(asset.accumulated_as_of(movement.movement_date))))
     if cost <= 0:
         return None
     net = _q(cost - accumulated)
-    clearing = get_or_create_account(asset.company, "1900")
+    clearing = inter_branch_clearing_account(asset.company)
     lines = [
         # التكلفة تنتقل: مدين الفرع الجديد، دائن الفرع القديم.
         {"account": asset.asset_account, "branch": to_branch, "debit": cost, "credit": ZERO},

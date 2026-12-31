@@ -12,12 +12,13 @@ from accounting.services import (
     NegativeTreasuryConfirmationRequired,
     control_account_reason,
     entry_active_as_of,
-    journal_reversal_flips,
     get_account,
     get_or_create_account,
+    journal_reversal_flips,
     post_journal,
     reverse_journal,
     treasury_journal_is_effective,
+    unclassified_receipt_account,
 )
 from audit.services import log_action
 from core.confirmations import coerce_confirm_flag, negative_treasury_confirmed
@@ -671,7 +672,7 @@ def post_treasury_transaction(
     # الطريق» أصل، وكان القبض غير المصنّف يُقيَّد عليه دائنًا فيظهر
     # أصولًا سالبة بدل التزام (M-015).
     counterpart = counterpart_account or (
-        get_or_create_account(company, "2190")
+        unclassified_receipt_account(company)
         if kind == TreasuryTransaction.Kind.RECEIPT
         else get_account(company, "6000")
     )
@@ -827,7 +828,7 @@ def _execute_treasury_posting(
 
         assert_approval_gate(txn, FinancialApprovalRequest.DocType.TREASURY_MOVEMENT)
     counterpart = txn.counterpart_account or (
-        get_or_create_account(company, "2190")
+        unclassified_receipt_account(company)
         if kind == TreasuryTransaction.Kind.RECEIPT
         else get_account(company, "6000")
     )

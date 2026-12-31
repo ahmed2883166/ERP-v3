@@ -23,6 +23,7 @@ from accounting.services import (
     entry_active_as_of,
     get_account,
     get_or_create_account,
+    inter_branch_clearing_account,
     journal_reversal_flips,
     post_journal,
     resolve_tree_account,
@@ -7389,7 +7390,7 @@ def _post_transfer_journal(
     # (خرج المخزون) / مدين 1900 (مستحق على الفرع المستلم)؛ والمستلم:
     # مدين مخزون / دائن 1900. على مستوى الشركة 1900 = صفر، وعلى مستوى
     # كل فرع ميزانيته متوازنة.
-    clearing = get_or_create_account(transfer.company, "1900")
+    clearing = inter_branch_clearing_account(transfer.company)
     return post_journal(
         company=transfer.company,
         entry_date=entry_date,

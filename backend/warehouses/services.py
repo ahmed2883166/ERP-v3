@@ -19,6 +19,7 @@ from audit.services import log_action, log_model_change
 from core.numbering import assert_not_before_last_numbered, assign_number, display_number
 
 from .models import StorageLocation, Warehouse, WarehouseTransfer
+from accounting.services import inter_branch_clearing_account
 from core.clock import today as clock_today
 
 CENT = Decimal("0.01")
@@ -699,7 +700,7 @@ def post_warehouse_transfer(
         line_totals.append((line.product, total))
         total_all += total
     if cross_branch and total_all > 0:
-        from accounting.services import get_or_create_account, post_journal
+        from accounting.services import post_journal
         from retail.accounts import ProductAccountResolver
 
         amount = total_all.quantize(CENT, rounding=ROUND_HALF_UP)
@@ -731,7 +732,7 @@ def post_warehouse_transfer(
         # جاري بين الفروع (1900): بلا هذا الحساب كان الفرع المرسل يفقد
         # أصلًا بلا مقابل (ميزانيته غير متوازنة) والمستلم يكتسب أصلًا
         # بلا مقابل — نفس قيد تحويل المخزون بين الفرعين (A10).
-        clearing = get_or_create_account(transfer.company, "1900")
+        clearing = inter_branch_clearing_account(transfer.company)
         post_journal(
             company=transfer.company,
             entry_date=transfer.transfer_date,

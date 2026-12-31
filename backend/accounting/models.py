@@ -766,6 +766,58 @@ class AccountingSettings(models.Model):
         verbose_name="حساب فروقات تسوية ضريبية",
         related_name="settings_tax_settlement_difference",
     )
+    # آخر أدوار الترحيل: إيراد عقود المقاولات (4300)، مصروف الزكاة (6220)،
+    # حصة صاحب العمل في التأمينات (6210)، مديونية تأمينات الموظف (1156)،
+    # شطب الأدوية (5700)، وتكلفة النقل المؤجلة (1220). الربط هنا، وغيابه
+    # يرجع للكود القياسي فقط.
+    contract_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيرادات عقود المقاولات",
+        related_name="settings_contract_revenue",
+    )
+    zakat_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف الزكاة",
+        related_name="settings_zakat_expense",
+    )
+    employer_insurance_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب حصة صاحب العمل في التأمينات",
+        related_name="settings_employer_insurance_expense",
+    )
+    employee_insurance_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مديونية تأمينات الموظف",
+        related_name="settings_employee_insurance_receivable",
+    )
+    medicine_writeoff_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب شطب أدوية مصروفة",
+        related_name="settings_medicine_writeoff",
+    )
+    deferred_transport_cost_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب تكلفة نقل مؤجلة",
+        related_name="settings_deferred_transport_cost",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

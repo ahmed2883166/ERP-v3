@@ -26,6 +26,7 @@ from accounting.services import (
     customer_control_account,
     get_or_create_account,
     input_vat_account,
+    medicine_writeoff_account,
     period_open_for,
     post_journal,
     resolve_tree_account,
@@ -113,7 +114,7 @@ def _accounts(company):
         "tax": input_vat_account(company),
         # شطب دواء صُرف ثم أُلغيت فاتورته (MD-01) — خسارة مسماة،
         # لا تبقى تكلفة الدواء داخل 5000 بلا تفسير.
-        "medicine_writeoff": get_or_create_account(company, "5700"),
+        "medicine_writeoff": medicine_writeoff_account(company),
     }
 
 

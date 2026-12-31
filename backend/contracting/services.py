@@ -15,6 +15,7 @@ from accounting.models import ChartOfAccount, JournalLine
 from accounting.services import (
     _check_period_open,
     account_in_tree,
+    contract_revenue_account,
     customer_control_account,
     get_or_create_account,
     input_vat_account,
@@ -220,7 +221,7 @@ def _accounts(company):
         "retention_receivable": retention_receivable_account(company),
         "payable": supplier_control_account(company),
         "retention_payable": retention_payable_account(company),
-        "revenue": get_or_create_account(company, "4300"),
+        "revenue": contract_revenue_account(company),
         "project_cost": get_or_create_account(company, "6300"),
         "tax": input_vat_account(company),
         # دفعات العملاء المقدمة: تُقبض على 2140 وتُسترد داخل قيد المستخلص.

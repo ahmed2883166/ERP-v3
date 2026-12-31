@@ -794,6 +794,12 @@ SERVICES_REVENUE_CODE = "4100"
 PURCHASED_SERVICES_CODE = "5300"
 ZAKAT_PAYABLE_CODE = "2220"
 TAX_SETTLEMENT_DIFFERENCE_CODE = "5990"
+CONTRACT_REVENUE_CODE = "4300"
+ZAKAT_EXPENSE_CODE = "6220"
+EMPLOYER_INSURANCE_EXPENSE_CODE = "6210"
+EMPLOYEE_INSURANCE_RECEIVABLE_CODE = "1156"
+MEDICINE_WRITEOFF_CODE = "5700"
+DEFERRED_TRANSPORT_COST_CODE = "1220"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -825,6 +831,12 @@ ACCOUNT_SETTING_LABELS = {
     "purchased_services_account": "خدمات مشتراة",
     "zakat_payable_account": "زكاة مستحقة",
     "tax_settlement_difference_account": "فروقات تسوية ضريبية",
+    "contract_revenue_account": "إيرادات عقود المقاولات",
+    "zakat_expense_account": "مصروف الزكاة",
+    "employer_insurance_expense_account": "حصة صاحب العمل في التأمينات",
+    "employee_insurance_receivable_account": "مديونية تأمينات الموظف",
+    "medicine_writeoff_account": "شطب أدوية مصروفة",
+    "deferred_transport_cost_account": "تكلفة نقل مؤجلة",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -880,6 +892,25 @@ def _control_account(company: Company, field: str, fallback_code: str) -> ChartO
     account = getattr(accounting_settings(company), field, None)
     if account is None:
         return get_account(company, fallback_code)
+    if account.company_id != company.pk:
+        raise ValueError(f"حساب «{label}» مربوط بحساب يتبع شركة أخرى — صحّح الربط من إعدادات المحاسبة.")
+    if not account.is_active:
+        raise ValueError(f"حساب «{label}» المربوط ({account.code}) غير نشط — فعّله أو اربط حسابًا آخر.")
+    return account
+
+
+def _control_account_or_create(company: Company, field: str, fallback_code: str) -> ChartOfAccount:
+    """حساب من الربط، وإلا الكود القياسي **يُنشأ إن لم يوجد**.
+
+    للحسابات التي لم تكن في كل الأدلة القياسية (6210/1156 مثلًا) وكانت
+    مواقعها القديمة تُنشئها عند الحاجة: الرفض هنا يوقف إنشاء الشركة وترحيل
+    المرتبات على دليل لا يحتويها، وهو أسوأ من إنشاء الحساب القياسي.
+    الربط غير الصالح يبقى مرفوضًا كما في _control_account.
+    """
+    label = ACCOUNT_SETTING_LABELS.get(field, field)
+    account = getattr(accounting_settings(company), field, None)
+    if account is None:
+        return get_or_create_account(company, fallback_code)
     if account.company_id != company.pk:
         raise ValueError(f"حساب «{label}» مربوط بحساب يتبع شركة أخرى — صحّح الربط من إعدادات المحاسبة.")
     if not account.is_active:
@@ -988,6 +1019,38 @@ def tax_settlement_difference_account(company: Company) -> ChartOfAccount:
             raise ValueError(f"حساب «فروقات تسوية ضريبية» المربوط ({account.code}) غير نشط — فعّله أو اربط آخر.")
         return account
     return get_or_create_account(company, TAX_SETTLEMENT_DIFFERENCE_CODE)
+
+
+def contract_revenue_account(company: Company) -> ChartOfAccount:
+    """إيرادات عقود المقاولات: الربط إن وُجد، وإلا الكود القياسي 4300."""
+    return _control_account_or_create(company, "contract_revenue_account", CONTRACT_REVENUE_CODE)
+
+
+def zakat_expense_account(company: Company) -> ChartOfAccount:
+    """مصروف الزكاة: الربط إن وُجد، وإلا الكود القياسي 6220."""
+    return _control_account_or_create(company, "zakat_expense_account", ZAKAT_EXPENSE_CODE)
+
+
+def employer_insurance_expense_account(company: Company) -> ChartOfAccount:
+    """حصة صاحب العمل في التأمينات: الربط إن وُجد، وإلا الكود القياسي 6210."""
+    return _control_account_or_create(company, "employer_insurance_expense_account", EMPLOYER_INSURANCE_EXPENSE_CODE)
+
+
+def employee_insurance_receivable_account(company: Company) -> ChartOfAccount:
+    """مديونية تأمينات الموظف: الربط إن وُجد، وإلا الكود القياسي 1156."""
+    return _control_account_or_create(
+        company, "employee_insurance_receivable_account", EMPLOYEE_INSURANCE_RECEIVABLE_CODE
+    )
+
+
+def medicine_writeoff_account(company: Company) -> ChartOfAccount:
+    """شطب أدوية مصروفة: الربط إن وُجد، وإلا الكود القياسي 5700."""
+    return _control_account_or_create(company, "medicine_writeoff_account", MEDICINE_WRITEOFF_CODE)
+
+
+def deferred_transport_cost_account(company: Company) -> ChartOfAccount:
+    """تكلفة نقل مؤجلة: الربط إن وُجد، وإلا الكود القياسي 1220."""
+    return _control_account_or_create(company, "deferred_transport_cost_account", DEFERRED_TRANSPORT_COST_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

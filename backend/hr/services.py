@@ -28,6 +28,8 @@ from accounting.services import (
     EFFECTIVE_STATUSES,
     accrued_expense_account,
     branch_line_q,
+    employee_insurance_receivable_account,
+    employer_insurance_expense_account,
     get_or_create_account,
     post_journal,
     reverse_journal,
@@ -2332,9 +2334,9 @@ def _payroll_accounts(company):
         "payable": get_or_create_account(company, "2200"),
         "tax_payable": get_or_create_account(company, "2110"),
         "insurance_payable": get_or_create_account(company, "2210"),
-        "employer_insurance_expense": get_or_create_account(company, "6210"),
+        "employer_insurance_expense": employer_insurance_expense_account(company),
         "loan_receivable": get_or_create_account(company, "1150"),
-        "insurance_receivable": get_or_create_account(company, "1156"),
+        "insurance_receivable": employee_insurance_receivable_account(company),
         # HR-17: صافي المرتب السالب مديونية على الموظف، لا التزام سالب على الشركة.
         "employee_debt": get_or_create_account(company, PAYROLL_DEBT_ACCOUNT),
     }

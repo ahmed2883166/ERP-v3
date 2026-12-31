@@ -1288,14 +1288,14 @@ def approve_zakat(obj: ZakatReturn, user=None):
     # (المادة 27/3: لا وعاء يُحاسب عليه)، ولا يُسدَّد. الرفض كان يترك
     # الإقرار مسودة للأبد، فلا توجد في السجل حالة «مستحق صفر» أصلًا.
     if obj.amount > 0:
-        from accounting.services import get_or_create_account, post_journal, zakat_payable_account
+        from accounting.services import post_journal, zakat_expense_account, zakat_payable_account
 
         obj.journal_entry = post_journal(
             company=obj.company,
             entry_date=obj.period_end,
             description=f"استحقاق زكاة عن الفترة {obj.period_start} إلى {obj.period_end}",
             lines=[
-                {"account": get_or_create_account(obj.company, "6220"), "debit": obj.amount, "credit": Decimal("0")},
+                {"account": zakat_expense_account(obj.company), "debit": obj.amount, "credit": Decimal("0")},
                 {"account": zakat_payable_account(obj.company), "debit": Decimal("0"), "credit": obj.amount},
             ],
             source_type="zakat_return",

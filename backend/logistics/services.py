@@ -55,6 +55,7 @@ from accounting.services import (
     accrued_expense_account,
     branch_line_q,
     customer_control_account,
+    deferred_transport_cost_account,
     effective_journal_lines,
     first_open_entry_date,
     get_or_create_account,
@@ -745,7 +746,7 @@ def recognize_waybill_costs_for_invoice(invoice, *, actor=None):
             description=f"إثبات تكلفة نقل بوليصة {waybill.number} عند فوترة {waybill.shipper.name}",
             lines=[
                 {"account": transport_cost_account(waybill.company), "debit": deferred},
-                {"account": get_or_create_account(waybill.company, "1220"), "credit": deferred},
+                {"account": deferred_transport_cost_account(waybill.company), "credit": deferred},
             ],
             source_type="waybill_cost_recognition",
             source_id=str(waybill.pk),

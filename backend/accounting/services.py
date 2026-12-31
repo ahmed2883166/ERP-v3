@@ -887,6 +887,25 @@ def _control_account(company: Company, field: str, fallback_code: str) -> ChartO
     return account
 
 
+def _control_account_or_create(company: Company, field: str, fallback_code: str) -> ChartOfAccount:
+    """حساب المراقبة من الربط، وإلا الكود القياسي **يُنشأ إن غاب عن الدليل**.
+
+    لمسارات الإنشاء والتجهيز فقط (تجهيز الشركة، حسابات المرتبات): كانت
+    تُنشئ الحساب عند الحاجة قبل إضافة الربط، والرفض هنا يوقف إنشاء شركة على
+    دليل قديم لم يعرف الحساب. الترحيل يبقى على `_control_account` الصارم:
+    الربط غير الصالح مرفوض في الحالتين.
+    """
+    label = ACCOUNT_SETTING_LABELS.get(field, field)
+    account = getattr(accounting_settings(company), field, None)
+    if account is None:
+        return get_or_create_account(company, fallback_code)
+    if account.company_id != company.pk:
+        raise ValueError(f"حساب «{label}» مربوط بحساب يتبع شركة أخرى — صحّح الربط من إعدادات المحاسبة.")
+    if not account.is_active:
+        raise ValueError(f"حساب «{label}» المربوط ({account.code}) غير نشط — فعّله أو اربط حسابًا آخر.")
+    return account
+
+
 def customer_control_account(company: Company) -> ChartOfAccount:
     """حساب العملاء الرقابي: الربط إن وُجد، وإلا 1100."""
     return _control_account(company, "customer_control_account", CUSTOMER_CONTROL_CODE)
@@ -945,6 +964,11 @@ def insurance_payable_account(company: Company) -> ChartOfAccount:
     لو قيّد الترحيل على حساب مربوط وقرأت التسوية 2210 لظهر المستحق صفرًا.
     """
     return _control_account(company, "insurance_payable_account", INSURANCE_PAYABLE_CODE)
+
+
+def insurance_payable_account_for_seeding(company: Company) -> ChartOfAccount:
+    """تأمينات مستحقة لمسار التجهيز: الربط إن وُجد، وإلا 2210 يُنشأ إن غاب."""
+    return _control_account_or_create(company, "insurance_payable_account", INSURANCE_PAYABLE_CODE)
 
 
 def insurance_receivable_account(company: Company) -> ChartOfAccount:

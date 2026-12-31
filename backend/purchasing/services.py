@@ -18,6 +18,7 @@ from accounting.services import (
     inventory_account,
     journal_reversal_flips,
     post_journal,
+    price_variance_account,
     resolve_tree_account,
     reverse_journal,
     supplier_control_account,
@@ -1128,11 +1129,11 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
             _biggest.save(update_fields=["price_variance"])
         if price_variance > 0:
             entry_lines.append(
-                {"account": get_account(invoice.company, "5100"), "debit": price_variance, "credit": Decimal("0")}
+                {"account": price_variance_account(invoice.company), "debit": price_variance, "credit": Decimal("0")}
             )
         elif price_variance < 0:
             entry_lines.append(
-                {"account": get_account(invoice.company, "5100"), "debit": Decimal("0"), "credit": -price_variance}
+                {"account": price_variance_account(invoice.company), "debit": Decimal("0"), "credit": -price_variance}
             )
     else:
         entry_lines = list(
@@ -1194,15 +1195,15 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
         unapplied = (nonrec_base - applied).quantize(CENT, rounding=ROUND_HALF_UP)
         if unapplied > 0:
             entry_lines.append(
-                {"account": get_account(invoice.company, "5100"), "debit": unapplied, "credit": Decimal("0")}
+                {"account": price_variance_account(invoice.company), "debit": unapplied, "credit": Decimal("0")}
             )
     if variance_total > 0:
         entry_lines.append(
-            {"account": get_account(invoice.company, "5100"), "debit": variance_total, "credit": Decimal("0")}
+            {"account": price_variance_account(invoice.company), "debit": variance_total, "credit": Decimal("0")}
         )
     elif variance_total < 0:
         entry_lines.append(
-            {"account": get_account(invoice.company, "5100"), "debit": Decimal("0"), "credit": -variance_total}
+            {"account": price_variance_account(invoice.company), "debit": Decimal("0"), "credit": -variance_total}
         )
     if service_cost_base > 0:
         entry_lines.append(
@@ -2673,24 +2674,28 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             entry_lines.append({"account": get_account(pr.company, "5710"), "debit": -fx_diff, "credit": Decimal("0")})
     std_diff = std_diff.quantize(CENT, rounding=ROUND_HALF_UP)
     if std_diff > 0:
-        entry_lines.append({"account": get_account(pr.company, "5100"), "debit": Decimal("0"), "credit": std_diff})
+        entry_lines.append({"account": price_variance_account(pr.company), "debit": Decimal("0"), "credit": std_diff})
     elif std_diff < 0:
-        entry_lines.append({"account": get_account(pr.company, "5100"), "debit": -std_diff, "credit": Decimal("0")})
+        entry_lines.append({"account": price_variance_account(pr.company), "debit": -std_diff, "credit": Decimal("0")})
     variance_diff = variance_diff.quantize(CENT, rounding=ROUND_HALF_UP)
     if variance_diff > 0:
-        entry_lines.append({"account": get_account(pr.company, "5100"), "debit": Decimal("0"), "credit": variance_diff})
+        entry_lines.append(
+            {"account": price_variance_account(pr.company), "debit": Decimal("0"), "credit": variance_diff}
+        )
     elif variance_diff < 0:
         entry_lines.append(
-            {"account": get_account(pr.company, "5100"), "debit": -variance_diff, "credit": Decimal("0")}
+            {"account": price_variance_account(pr.company), "debit": -variance_diff, "credit": Decimal("0")}
         )
     # فرق سعر المرتجع المستقل عن تكلفته الدفترية فرق تكلفة (5100) —
     # لا إيراد مرتجعات (4200) ولا مصروف مرتجعات (5200): إرجاع بضاعة
     # بتكلفتها لا يولّد إيرادًا، والفرق الصغير فرق شراء يُسوّى على 5100.
     other_diff = other_diff.quantize(CENT, rounding=ROUND_HALF_UP)
     if other_diff > 0:
-        entry_lines.append({"account": get_account(pr.company, "5100"), "debit": Decimal("0"), "credit": other_diff})
+        entry_lines.append({"account": price_variance_account(pr.company), "debit": Decimal("0"), "credit": other_diff})
     elif other_diff < 0:
-        entry_lines.append({"account": get_account(pr.company, "5100"), "debit": -other_diff, "credit": Decimal("0")})
+        entry_lines.append(
+            {"account": price_variance_account(pr.company), "debit": -other_diff, "credit": Decimal("0")}
+        )
 
     entry = post_journal(
         company=pr.company,
@@ -5214,11 +5219,11 @@ def post_goods_receipt(grn: GoodsReceiptNote, user=None) -> GoodsReceiptNote:
     )
     if variance_total > 0:
         entry_lines.append(
-            {"account": get_account(grn.company, "5100"), "debit": variance_total, "credit": Decimal("0")}
+            {"account": price_variance_account(grn.company), "debit": variance_total, "credit": Decimal("0")}
         )
     elif variance_total < 0:
         entry_lines.append(
-            {"account": get_account(grn.company, "5100"), "debit": Decimal("0"), "credit": -variance_total}
+            {"account": price_variance_account(grn.company), "debit": Decimal("0"), "credit": -variance_total}
         )
     # الدائن 2020 لا 2000: لا ذمم مورّد قبل الفاتورة.
     grni_value = (inventory_value + variance_total).quantize(CENT, rounding=ROUND_HALF_UP)

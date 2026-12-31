@@ -725,6 +725,18 @@ class AccountingSettings(models.Model):
         verbose_name="حساب المخزون الافتراضي",
         related_name="settings_inventory",
     )
+    # فروق سعر/تكلفة الشراء (5100): فرق سعر الفاتورة عن تكلفة الاستلام،
+    # والفرق المعياري في طريقة STD، والضريبة غير القابلة للاسترداد التي لم
+    # تجد مخزونًا تُطبَّق عليه. كانت كلها بكود محفور في المشتريات والتوريد
+    # والتصدير وتكلفة البيع. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    price_variance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب فروق سعر/تكلفة الشراء",
+        related_name="settings_price_variance",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

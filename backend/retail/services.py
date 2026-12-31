@@ -29,6 +29,7 @@ from accounting.services import (
     get_or_create_account,
     journal_reversal_flips,
     post_journal,
+    price_variance_account,
     resolve_tree_account,
     reverse_journal,
     reversal_document_date,
@@ -7648,7 +7649,7 @@ def _transfer_journal_lines(transfer, inventory_lines, clearing, total, rounding
     ]
     if rounding_difference != 0:
         account = rounding_account or inventory_account(transfer.company)
-        variance = get_or_create_account(transfer.company, "5100")
+        variance = price_variance_account(transfer.company)
         if rounding_difference > 0:
             lines.append(
                 {

@@ -789,6 +789,7 @@ CUSTOMER_ADVANCE_CODE = "2140"
 INSURANCE_PAYABLE_CODE = "2210"
 INSURANCE_RECEIVABLE_CODE = "1120"
 INVENTORY_CODE = "1200"
+PRICE_VARIANCE_CODE = "5100"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -814,6 +815,7 @@ ACCOUNT_SETTING_LABELS = {
     "insurance_payable_account": "اشتراكات التأمينات الاجتماعية المستحقة",
     "insurance_receivable_account": "ذمم شركات التأمين (مطالبات)",
     "inventory_account": "المخزون الافتراضي",
+    "price_variance_account": "فروق سعر/تكلفة الشراء",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -991,6 +993,15 @@ def inventory_account(company: Company) -> ChartOfAccount:
     شجرة لا تعرف 1200، أو إلى حساب آخر يحمل الكود نفسه بمعنى مختلف.
     """
     return _control_account(company, "inventory_account", INVENTORY_CODE)
+def price_variance_account(company: Company) -> ChartOfAccount:
+    """فروق سعر/تكلفة الشراء: الربط إن وُجد، وإلا الكود القياسي 5100.
+
+    يُستخدم في فرق سعر الفاتورة عن تكلفة الاستلام، والفرق المعياري في
+    طريقة STD، والضريبة غير القابلة للاسترداد التي لم تجد مخزونًا تُطبَّق
+    عليه. كود محفور هنا يضع الفرق على حساب في شجرة لا تعرفه أو على حساب
+    آخر يحمل الرقم نفسه بمعنى مختلف.
+    """
+    return _control_account(company, "price_variance_account", PRICE_VARIANCE_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

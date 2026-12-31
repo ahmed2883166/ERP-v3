@@ -4235,6 +4235,15 @@ def ap_aging(company, as_of_date, branch=None, include_zero=False) -> dict:
             per_supplier_overdue[row["supplier_id"]] = (
                 per_supplier_overdue.get(row["supplier_id"], Decimal("0")) + row["remaining"]
             )
+    # شحنات الاستيراد المستحقة: صفوفها تدخل الشرائح وإجمالي رصيد المورد،
+    # فإغفالها هنا كان يعطي «متأخرات = ٠» لمورّد ذمته كلها شحنة قديمة،
+    # بينما شريحة ٩٠+ تحمل مبلغها — تناقض داخل التقرير نفسه.
+    for row in shipment_rows:
+        if row["remaining"] > 0 and row["document_date"] < as_of_date:
+            overdue_total += row["remaining"]
+            per_supplier_overdue[row["supplier_id"]] = (
+                per_supplier_overdue.get(row["supplier_id"], Decimal("0")) + row["remaining"]
+            )
     suppliers = [
         {
             **s,

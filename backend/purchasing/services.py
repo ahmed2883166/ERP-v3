@@ -4768,6 +4768,32 @@ def _reverse_payment_advance(advance, *, user=None):
     return advance
 
 
+def _cheque_with_live_clearance_of_payment(payment):
+    """الشيك الذي ما زال تحصيله القائم يخص هذه الدفعة (سلسلة تحصيل كاملة).
+
+    الفحص المباشر على `clearance_payment_id` يرى آخر مستند وحده؛ هنا يُمرّ
+    على كل تحصيل قائم لكل شيكات الشركة ويُستدل على مستند كل تحصيل من قيده
+    (``_clearance_document_ids``). يرجع الشيك الحاجز أو None.
+    """
+    from cheques.models import Cheque
+    from cheques.services import _clearance_document_ids, _live_clearances
+
+    candidates = (
+        Cheque.objects.filter(
+            company=payment.company,
+            status__in=(Cheque.Status.CLEARED, Cheque.Status.PARTIAL),
+        )
+        .exclude(clearances=None)
+        .order_by("id")
+    )
+    for cheque in candidates:
+        for clearance in _live_clearances(cheque):
+            _receipt_id, clearance_payment_id = _clearance_document_ids(cheque, clearance)
+            if clearance_payment_id == payment.pk:
+                return cheque
+    return None
+
+
 def reverse_supplier_payment(payment: SupplierPayment, user=None, entry_date=None) -> SupplierPayment:
     """عكس مترابط لدفعة مورّد: الأصل محفوظ، وقيد العكس يلغي القيد
     وحركة الخزينة (reverse_journal يردّ رصيد الخزينة التشغيلي)،
@@ -4793,8 +4819,19 @@ def reverse_supplier_payment(payment: SupplierPayment, user=None, entry_date=Non
         raise ValueError("قيد دفعة المورّد غير مرحّل أو معكوس بالفعل — لا يمكن عكس الدفعة.")
     from cheques.models import Cheque
 
-    if Cheque.objects.filter(clearance_payment_id=payment.pk, status=Cheque.Status.CLEARED).exists():
+    # حماية الشيك على **سلسلة التحصيل** لا على آخر مستند وحده: الشيك الذي
+    # حصّل أكثر من دفعة يحمل `clearance_payment_id` لآخر مستند فقط، فعكس
+    # دفعة سابقة كان يمر من الفحص ويترك مبلغ التحصيل وحالة الشيك على غير
+    # الواقع (شيك «محصَّل» بمبلغ لم يعد له مستند قائم).
+    if Cheque.objects.filter(
+        clearance_payment_id=payment.pk, status__in=(Cheque.Status.CLEARED, Cheque.Status.PARTIAL)
+    ).exists():
         raise ValueError("الدفعة صرف شيك محصَّل — ارتدّ الشيك أولًا بدل عكس الدفعة مباشرة.")
+    blocking_cheque = _cheque_with_live_clearance_of_payment(payment)
+    if blocking_cheque is not None:
+        raise ValueError(
+            f"الدفعة جزء من تحصيل الشيك {blocking_cheque.cheque_number} — اعكس تحصيل الشيك أولًا بدل عكس الدفعة مباشرة."
+        )
     reversed_alloc = (
         payment.allocations.select_related("invoice").exclude(invoice__status=PurchaseInvoice.Status.POSTED).first()
     )

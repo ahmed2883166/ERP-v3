@@ -520,6 +520,7 @@ class ChequeViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet
             reason=data["reason"],
             restore_status=data.get("restore_status") or None,
             action_date=data.get("action_date"),
+            clearance=data.get("clearance"),
         )
         return Response(ChequeSerializer(cheque).data)
 

@@ -1779,7 +1779,9 @@ def bounce_cheque(cheque, *, user=None, active_branch=None, reason="", bounce_da
         payment = SupplierPayment.objects.filter(pk=cheque.clearance_payment_id, company=cheque.company).first()
         if payment is None:
             raise ValueError("دفعة المورّد المرتبطة بالشيك غير موجودة — راجع سجل التدقيق.")
-        reversal = reverse_supplier_payment(payment, user=user, entry_date=bounce_date).reversal_entry
+        reversal = reverse_supplier_payment(
+            payment, user=user, entry_date=bounce_date, allow_cheque_clearance=True
+        ).reversal_entry
     else:
         # شيك محصَّل قديم بلا معرّف المستند (قبل ربط الشيك بالمستند):
         # العكس على القيد وحده، والمستند غير معروف فلا يُمسّ. هذا ارتداد
@@ -1956,6 +1958,7 @@ def reverse_cheque_clearance(
     reason="",
     restore_status=None,
     action_date=None,
+    clearance=None,
 ):
     """عكس تحصيل/صرف شيك محصَّل لتصحيح خطأ — بلا تسجيل ارتداد.
 
@@ -1970,6 +1973,11 @@ def reverse_cheque_clearance(
       وأعمارها كما كانت، ويبقى المستند محفوظًا بحالة REVERSED.
     - الحالة بعدها: ``restore_status`` (PENDING/DUE/CANCELLED)؛ وإن لم تُمرَّر
       تُحسب من تاريخ الاستحقاق.
+
+    ``clearance``: صف `ChequeClearance` بعينه أو معرّفه — يُعكس هو وحده بدل
+    آخر تحصيل سارٍ. بلا تمريره يبقى السلوك القديم (آخر تحصيل سارٍ، أي سلسلة
+    عكس من الآخر إلى الأول). تمريره يجعل عكس أي جزء صحيحًا في أي ترتيب:
+    الشيك يُعاد حسابه من التحصيلات السارية الباقية، لا بطرح جزء.
     """
     Cheque.objects.select_for_update().get(pk=cheque.pk)
     cheque.refresh_from_db()
@@ -2006,14 +2014,28 @@ def reverse_cheque_clearance(
     # العكس التالي يأخذ آخر تحصيل **سارٍ**، لا آخر صف في السجل (المعكوس يبقى
     # صفًا دائمًا للتقارير التاريخية).
     live_clearances = _live_clearances(cheque)
-    latest_clearance = live_clearances[0] if live_clearances else None
-    previous_clearance = live_clearances[1] if len(live_clearances) > 1 else None
+    target_clearance = live_clearances[0] if live_clearances else None
+    if clearance not in (None, ""):
+        requested_id = clearance.pk if isinstance(clearance, ChequeClearance) else int(clearance)
+        target_clearance = next((row for row in live_clearances if row.pk == requested_id), None)
+        if target_clearance is None:
+            raise ValueError(
+                "التحصيل المطلوب عكسه غير سارٍ على هذا الشيك — إما عُكس من قبل أو لا يخصّه. "
+                "اختر تحصيلًا من تحصيلات الشيك السارية."
+            )
+    remaining_live = [row for row in live_clearances if target_clearance is None or row.pk != target_clearance.pk]
+    previous_clearance = remaining_live[0] if remaining_live else None
     portion = (
-        Decimal(latest_clearance.amount)
-        if latest_clearance is not None and latest_clearance.amount
+        Decimal(target_clearance.amount)
+        if target_clearance is not None and target_clearance.amount
         else Decimal(cheque.amount)
     )
     remaining_after = Decimal(cheque.collected_amount or 0) - portion
+    # قيد العكس هو قيد التحصيل المطلوب نفسه — لا القيد الساري على الشيك.
+    if target_clearance is not None and target_clearance.journal_entry_id != entry.pk:
+        entry = target_clearance.journal_entry
+        if entry is None:
+            raise ValueError("التحصيل المطلوب عكسه بلا قيد — راجع سجل التدقيق.")
     if remaining_after > 0 and restore == Cheque.Status.CANCELLED:
         raise ValueError("لا يمكن إلغاء شيك عليه تحصيل جزئي — اعكس بقية التحصيلات أولًا.")
     if action_date is None:
@@ -2063,23 +2085,38 @@ def reverse_cheque_clearance(
     )
     reversal = None
     # فرق الصرف المرحّل مع التحصيل يُعكس معه: البنك يرجع لرصيده قبل الفرق.
-    _reverse_clearance_fx(cheque, user=user)
-    if cheque.kind == Cheque.Kind.RECEIVED and cheque.clearance_receipt_id:
+    # لا يُعكس إلا حين لا يبقى تحصيل سارٍ: الفرق يخص الورقة كلها لا جزءًا.
+    if not remaining_live:
+        _reverse_clearance_fx(cheque, user=user)
+    # مستند التحصيل المعكوس هو مستند التحصيل المطلوب نفسه، لا آخر مستند محفوظ
+    # على الشيك: عكس جزء أقدم كان يعكس آخر دفعة ويترك المطلوب قائمًا.
+    target_receipt_id, target_payment_id = (
+        _clearance_document_ids(cheque, target_clearance) if target_clearance is not None else (None, None)
+    )
+    if cheque.kind == Cheque.Kind.RECEIVED and (target_receipt_id or cheque.clearance_receipt_id):
         from retail.models import CustomerReceipt
         from retail.services import reverse_customer_receipt
 
-        receipt = CustomerReceipt.objects.filter(pk=cheque.clearance_receipt_id, company=cheque.company).first()
+        receipt = CustomerReceipt.objects.filter(
+            pk=target_receipt_id or cheque.clearance_receipt_id, company=cheque.company
+        ).first()
         if receipt is None:
             raise ValueError("إيصال التحصيل المرتبط بالشيك غير موجود — راجع سجل التدقيق.")
-        reversal = reverse_customer_receipt(receipt, created_by=user, entry_date=action_date).reversal_entry
-    elif cheque.kind == Cheque.Kind.ISSUED and cheque.clearance_payment_id:
+        reversal = reverse_customer_receipt(
+            receipt, created_by=user, entry_date=action_date, allow_cheque_clearance=True
+        ).reversal_entry
+    elif cheque.kind == Cheque.Kind.ISSUED and (target_payment_id or cheque.clearance_payment_id):
         from purchasing.models import SupplierPayment
         from purchasing.services import reverse_supplier_payment
 
-        payment = SupplierPayment.objects.filter(pk=cheque.clearance_payment_id, company=cheque.company).first()
+        payment = SupplierPayment.objects.filter(
+            pk=target_payment_id or cheque.clearance_payment_id, company=cheque.company
+        ).first()
         if payment is None:
             raise ValueError("دفعة المورّد المرتبطة بالشيك غير موجودة — راجع سجل التدقيق.")
-        reversal = reverse_supplier_payment(payment, user=user, entry_date=action_date).reversal_entry
+        reversal = reverse_supplier_payment(
+            payment, user=user, entry_date=action_date, allow_cheque_clearance=True
+        ).reversal_entry
     else:
         # شيك محصَّل قديم بلا معرّف المستند: العكس على القيد وحده.
         reversal = reverse_journal(entry, created_by=user, entry_date=action_date)

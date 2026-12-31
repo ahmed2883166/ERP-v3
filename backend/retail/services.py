@@ -12513,7 +12513,9 @@ def _reverse_receipt_advance(advance, *, created_by=None):
 
 
 @transaction.atomic
-def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None, entry_date=None) -> CustomerReceipt:
+def reverse_customer_receipt(
+    receipt: CustomerReceipt, *, created_by=None, entry_date=None, allow_cheque_clearance: bool = False
+) -> CustomerReceipt:
     """عكس إيصال تحصيل: القيد وحركة الخزينة والمستند معًا.
 
     الأصل يبقى محفوظًا، وقيد العكس يلغي القيد (reverse_journal يردّ رصيد
@@ -12538,6 +12540,23 @@ def reverse_customer_receipt(receipt: CustomerReceipt, *, created_by=None, entry
 
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("قيد الإيصال غير مرحّل أو معكوس بالفعل — لا يمكن عكس الإيصال.")
+    # الإيصال الذي حصّل شيكًا لا يُعكس من شاشة إيصالات العملاء: الورقة
+    # ومبلغها المحصَّل وحالتها يملكها مسار الشيك، وعكسه من هنا كان يردّ
+    # البنك و١١٠٠ ويترك الشيك يقول إنه حصّل ما لم يُحصّل.
+    if not allow_cheque_clearance:
+        from cheques.models import Cheque, ChequeClearance
+
+        cheque = Cheque.objects.filter(clearance_receipt_id=receipt.pk).first()
+        if cheque is None and ChequeClearance.objects.filter(journal_entry=entry).exists():
+            cheque = ChequeClearance.objects.filter(journal_entry=entry).select_related("cheque").first().cheque
+        if cheque is not None:
+            portion = receipt.amount
+            raise ValueError(
+                f"هذا الإيصال تحصيلٌ للشيك رقم {cheque.cheque_number} — عكسه من شاشة الشيك "
+                f"(عكس التحصيل) لا من شاشة إيصالات العملاء. عكس الجزء المؤرخ "
+                f"{cheque.cleared_date or cheque.issue_date} بمبلغ {portion} هناك يردّه على الورقة "
+                "ويصحّح حالتها ومبلغها المحصَّل مع القيد والبنك."
+            )
     bad_alloc = (
         receipt.allocations.select_related("invoice").exclude(invoice__status=SalesInvoice.Status.POSTED).first()
     )

@@ -398,6 +398,10 @@ class ChequeReverseClearanceSerializer(CompanyScopedRelatedFieldsMixin, serializ
         choices=("PENDING", "DUE", "CANCELLED"), required=False, allow_blank=True, default=""
     )
     action_date = serializers.DateField(required=False, allow_null=True)
+    # التحصيل المطلوب عكسه بعينه (معرّف صف تحصيل). فارغ = آخر تحصيل سارٍ
+    # (سلسلة العكس من الآخر إلى الأول). يُمرَّر ليعكس المستخدم أي جزء من
+    # تحصيلات الشيك في أي ترتيب، فيُعاد حساب المحصَّل والحالة من الباقي.
+    clearance = serializers.IntegerField(required=False, allow_null=True)
 
 
 class ChequeCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):

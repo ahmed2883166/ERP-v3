@@ -2485,6 +2485,12 @@ class SalesReturnLineSerializer(CompanyScopedRelatedFieldsMixin, serializers.Mod
 class SalesReturnSerializer(
     LineDiscountTotalMixin, DocumentNumberMixin, CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer
 ):
+    # حقول رأس المرتجع التي لها أثر محاسبي أو مستندي: تُقفل بعد الترحيل
+    # (الملاحظات ليست منها — تُكتب على المستند المرحّل بحرية).
+    POSTED_LOCKED_FIELDS = frozenset(
+        {"branch", "customer", "sales_invoice", "price_list", "treasury_account", "return_date", "lines"}
+    )
+
     number = serializers.SerializerMethodField()
     lines = SalesReturnLineSerializer(many=True)
     customer_name = serializers.CharField(source="customer.name", read_only=True)
@@ -2608,6 +2614,23 @@ class SalesReturnSerializer(
         return attrs
 
     def update(self, instance, validated_data):
+        # المرتجع المرحّل: كل حقل له أثر محاسبي أو مستندي مقفل. ترحيله أثّر في
+        # الدفاتر والمخزون (عكس إيراد الفاتورة وضريبتها، خصم ذمة العميل، ورد
+        # النقد من الخزينة)، فكان تغيير عميله أو فاتورته الأصلية أو حساب رد
+        # المبلغ أو تاريخه أو قائمته بعده يحرّك ورقة المستند وحدها ويترك القيد
+        # والحركة على حالهما — كشف العميل لا يطابق مستنده ولا يعرف أحد من أي
+        # قيد جاء الفرق. التصحيح: عكس المرتجع وإنشاء غيره.
+        #
+        # الملاحظات وحدها تبقى مفتوحة: لا تدخل في قيد ولا في حركة مخزون،
+        # والمستخدم يحتاج أن يكتب على المستند المرحّل سببه أو مرجعه (قاعدة
+        # أحمد: المستند المرحّل يُفتح ويُكتب عليه في غير ما يمسّ الحسابات).
+        if instance.status != SalesReturn.Status.DRAFT:
+            locked = self.POSTED_LOCKED_FIELDS.intersection(validated_data)
+            if locked:
+                raise serializers.ValidationError(
+                    "لا يمكن تعديل بيانات مرتجع بيع بعد ترحيله — اعكسه وأنشئ مرتجعًا جديدًا."
+                    " التعديل المتاح بعد الترحيل هو الملاحظات."
+                )
         # واجهة المرتجع لا تعدّل البنود (تعديلها يعيد حساب الإجماليات والتتبّع):
         # رفض واضح بدل خطأ 500، والتعديل المتاح رأس المستند فقط.
         if "lines" in validated_data:

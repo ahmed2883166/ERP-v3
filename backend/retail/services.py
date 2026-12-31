@@ -2954,15 +2954,21 @@ def _assert_unreserved_stock_available(*, invoice, line, quantity, exclude_order
 
 
 @transaction.atomic
+@transaction.atomic
 def reserve_sales_order(order, *, actor=None):
     """يحجز كميات بنود أمر بيع مؤكد (مرة واحدة لكل بند).
 
     الحجز لا يمسّ الرصيد الدفتري: يزيد «المحجوز» الذي يُخصم من المتاح في
     `product_availability` وفي فحص كفاية المخزون عند البيع، فلا يبيع
     مستخدم آخر كمية موعودة لعميل.
+
+    الأمر يُقفل هنا ويُعاد فحص حالته: تأكيدان متزامنان كانا يقرآن الحجوزات
+    القائمة معًا ثم يُنشئان — فتتضاعف الكمية المحجوزة ويقل المتاح بلا بيع.
+    القفل يجعل الثاني ينتظر الأول ثم يرى حجوزاته فيتخطاها.
     """
     from retail.models import SalesOrderReservation
 
+    order = SalesOrder.objects.select_for_update().get(pk=order.pk)
     if order.status != SalesOrder.Status.CONFIRMED:
         return []
     # المخزن الافتراضي للفرع هو ما يُحجز منه: بلا مخزن على الحجز لا تعرفه

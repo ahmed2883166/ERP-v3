@@ -203,12 +203,32 @@ class PettyCashFund(models.Model):
         if funding_date is None:
             funding_date = local_date(self.created_at)
         total = self.initial_funding_amount if funding_date <= as_of_date else Decimal("0")
-        total += self.settlements.filter(
-            status=PettyCashSettlement.Status.POSTED, settlement_date__lte=as_of_date
-        ).aggregate(total=Sum("replenishment_amount"))["total"] or Decimal("0")
-        total -= self.expenses.filter(status=PettyCashExpense.Status.POSTED, expense_date__lte=as_of_date).aggregate(
-            total=Sum("amount")
-        )["total"] or Decimal("0")
+        # المستند المعكوس يبقى داخلًا حتى تاريخ عكسه: تسوية أو مصروف ديسمبر
+        # عُكس في يناير لا يغيّر رصيد ٣١ ديسمبر، وإلا اختلف الرصيد عن دفتر
+        # 1020 في ذلك التاريخ. نفس دالتَي الفعّالية المستخدمتين في تقرير
+        # أعمار العهد والنثريات، فلا يتفرّق التعريفان.
+        from accounting.services import journal_reversal_flips
+        from petty_cash.services import expense_active_as_of, settlement_active_as_of
+
+        settlements = list(
+            self.settlements.filter(settlement_date__lte=as_of_date).select_related("reversal_transaction")
+        )
+        expenses = list(self.expenses.filter(expense_date__lte=as_of_date).select_related("journal"))
+        flips = journal_reversal_flips(
+            [
+                expense.journal_id
+                for expense in expenses
+                if expense.status == PettyCashExpense.Status.REVERSED and expense.journal_id
+            ]
+        )
+        total += sum(
+            (row.replenishment_amount for row in settlements if settlement_active_as_of(row, as_of_date)),
+            Decimal("0"),
+        )
+        total -= sum(
+            (row.amount for row in expenses if expense_active_as_of(row, as_of_date, flips)),
+            Decimal("0"),
+        )
         total += self.counts.filter(count_date__lte=as_of_date).aggregate(total=Sum("difference"))["total"] or Decimal(
             "0"
         )

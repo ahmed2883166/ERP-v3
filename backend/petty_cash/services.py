@@ -42,6 +42,39 @@ from .models import (
 ZERO = Decimal("0")
 
 
+def settlement_active_as_of(settlement, as_of_date) -> bool:
+    """تسوية نثريات فعّالة في تاريخ معيّن.
+
+    عكس التسوية حركة خزينة مقابلة بتاريخها (لا قيد عكس مرتبط بها)، فتاريخ
+    الفعّالية هو تاريخ حركة العكس: تسوية ٢٠ ديسمبر عُكست في يناير تبقى في
+    رصيد ٣١ ديسمبر. تسوية معكوسة بلا حركة عكس مسجّلة لا يُعرف تاريخ عكسها،
+    فتُعامل كملغاة من تاريخها — سلوك فلتر POSTED القديم نفسه.
+    """
+    if settlement.status == PettyCashSettlement.Status.POSTED:
+        return True
+    reversal = settlement.reversal_transaction
+    if reversal is None:
+        return False
+    return reversal.transaction_date > as_of_date
+
+
+def expense_active_as_of(expense, as_of_date, flips=None) -> bool:
+    """مصروف نثريات فعّال في تاريخ معيّن: قيده العكسي المؤرخ هو الحكم.
+
+    المصروف المعكوس كان فعّالًا حتى تاريخ عكس قيده، لا من تاريخ المصروف؛
+    وإلا خرج مصروف ديسمبر من رصيد ٣١ ديسمبر حين يُعكس في يناير.
+    """
+    if expense.status == PettyCashExpense.Status.POSTED:
+        return True
+    if expense.journal_id is None:
+        return False
+    from accounting.services import entry_active_as_of, journal_reversal_flips
+
+    if flips is None:
+        flips = journal_reversal_flips([expense.journal_id])
+    return entry_active_as_of(expense.journal_id, flips, as_of_date, entry_status=JournalEntry.Status.REVERSED)
+
+
 def _money(value) -> Decimal:
     """مبلغ من إدخال المستخدم — بمنزلتين عشريتين، وبلا NaN/Infinity.
 

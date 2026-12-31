@@ -1785,21 +1785,40 @@ def pay_installment(installment, *, treasury_account, payment_date, amount=None,
 
 
 def installment_aging(company, as_of_date, branch=None):
-    """أعمار الأقساط: أرصدة الأقساط غير المسددة في شرائح التأخير (بند ٥٣)."""
-    from django.db.models import F, Q
-    from .models import VehicleInstallment, VehicleInstallmentPlan
+    """أعمار الأقساط: أرصدة الأقساط غير المسددة في شرائح التأخير (بند ٥٣).
 
-    rows = (
+    المسدد يُقرأ من سدادات تاريخها <= تاريخ التقرير، لا من الحقل الجاري:
+    سداد ٥ يناير كان يخفض تقرير ٣١ ديسمبر. والجدول الذي أُغلق بسداد لاحق
+    يبقى في التقرير القديم برصيده كما كان — وإلا اختفى جملةً من تاريخ لا
+    يعرفه.
+    """
+    from django.db.models import Sum
+
+    from .models import VehicleInstallment, VehicleInstallmentPayment, VehicleInstallmentPlan
+
+    rows = list(
         VehicleInstallment.objects.filter(
             plan__company=company,
-            plan__status=VehicleInstallmentPlan.Status.ACTIVE,
+            plan__status__in=(
+                VehicleInstallmentPlan.Status.ACTIVE,
+                VehicleInstallmentPlan.Status.CLOSED,
+                VehicleInstallmentPlan.Status.CANCELLED,
+            ),
             plan__plan_date__lte=as_of_date,
             **({"plan__branch": branch} if branch is not None else {}),
         )
-        .filter(Q(principal_amount__gt=F("paid_principal")) | Q(interest_amount__gt=F("paid_interest")))
         .select_related("plan__customer", "plan__invoice")
         .order_by("due_date", "plan_id", "sequence")
     )
+    paid_as_of = {
+        row["installment_id"]: (row["principal"] or Decimal("0"), row["interest"] or Decimal("0"))
+        for row in VehicleInstallmentPayment.objects.filter(
+            installment_id__in=[inst.pk for inst in rows],
+            payment_date__lte=as_of_date,
+        )
+        .values("installment_id")
+        .annotate(principal=Sum("principal_amount"), interest=Sum("interest_amount"))
+    }
     buckets = {
         "current": Decimal("0"),
         "1_30": Decimal("0"),
@@ -1810,7 +1829,14 @@ def installment_aging(company, as_of_date, branch=None):
     out_rows = []
     per_customer = {}
     for inst in rows:
-        remaining = money(inst.remaining_amount)
+        # جدول أُلغي بعد تاريخ التقرير كان قائمًا فيه؛ والملغى بلا تاريخ
+        # إلغاء (بيانات قديمة) يُعامل كملغى من بدايته.
+        if inst.plan.status == VehicleInstallmentPlan.Status.CANCELLED:
+            cancelled_at = inst.plan.cancelled_at
+            if cancelled_at is None or cancelled_at <= as_of_date:
+                continue
+        paid_principal, paid_interest = paid_as_of.get(inst.pk, (Decimal("0"), Decimal("0")))
+        remaining = money((inst.principal_amount - paid_principal) + (inst.interest_amount - paid_interest))
         if remaining <= 0:
             continue
         late = max(0, (as_of_date - inst.due_date).days)

@@ -739,6 +739,46 @@ def _customer_refunds_by_receipt(company, *, customer=None, customer_ids=None, a
     return out
 
 
+def _active_receipt_ids_as_of(company, *, as_of_date, customer_id=None, customer_ids=None, branch=None):
+    """معرّفات إيصالات التحصيل الفعّالة حتى تاريخ — بالحركة المؤرخة لا بالحالة.
+
+    خدمة عكس الإيصال تنقل حالته إلى REVERSED وتعكس قيده بتاريخ. فلتر
+    `status=POSTED` كان يُسقط إيصالًا عُكس لاحقًا من خريطة تاريخ يسبقه،
+    فيظهر فائض سداد وهمي بمبلغ الإيصال. نفس قاعدة الكشف والاستردادات
+    (`journal_reversal_flips` + `entry_active_as_of`).
+    """
+    qs = CustomerReceipt.objects.filter(company=company).select_related("treasury_transaction__journal_entry")
+    if customer_id is not None:
+        qs = qs.filter(customer_id=customer_id)
+    if customer_ids is not None:
+        qs = qs.filter(customer_id__in=customer_ids)
+    if branch is not None:
+        qs = qs.filter(branch=branch)
+    candidates = list(
+        qs.filter(
+            status__in=(CustomerReceipt.Status.POSTED, CustomerReceipt.Status.REVERSED),
+            receipt_date__lte=as_of_date,
+        )
+    )
+    flips = journal_reversal_flips(
+        [row.treasury_transaction.journal_entry_id if row.treasury_transaction_id else None for row in candidates]
+    )
+    active = set()
+    for receipt in candidates:
+        entry = receipt.treasury_transaction.journal_entry if receipt.treasury_transaction_id else None
+        if receipt.status == CustomerReceipt.Status.REVERSED and entry is None:
+            # عكس بلا قيد مرتبط: لا تاريخ له، فيُعامل كملغًى (سلوك الفلتر القديم).
+            continue
+        if entry_active_as_of(
+            entry.pk if entry is not None else None,
+            flips,
+            as_of_date,
+            entry_status=entry.status if entry is not None else None,
+        ):
+            active.add(receipt.pk)
+    return active
+
+
 def _net_allocations_by_refunds(rows, refunds, customer_id):
     """تخصيصات الإيصالات ناقص استرداداتها — الاسترداد يقلّل السداد تناسبيًا.
 
@@ -1769,9 +1809,11 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
 
     customer_ids = [cid for cid in customer_ids if cid is not None]
     posted = defaultdict(list)
-    posted_qs = SalesInvoice.objects.filter(
-        company=company, customer_id__in=customer_ids, status=SalesInvoice.Status.POSTED
-    ).order_by("invoice_date", "id")
+    posted_qs = (
+        SalesInvoice.objects.filter(company=company, customer_id__in=customer_ids)
+        .filter(_invoice_active_as_of_q(SalesInvoice, as_of_date))
+        .order_by("invoice_date", "id")
+    )
     if as_of_date is not None:
         posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
     if branch is not None:
@@ -1786,9 +1828,9 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
         SalesReturn.objects.filter(
             company=company,
             customer_id__in=customer_ids,
-            status=SalesReturn.Status.POSTED,
             sales_invoice__isnull=False,
         )
+        .filter(_invoice_active_as_of_q(SalesReturn, as_of_date))
         .filter(effective_linked_journal_q("journal_entry"))
         .select_related("sales_invoice", "company")
     )
@@ -1811,11 +1853,17 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
         .annotate(total=Sum("amount"))
     }
 
-    stored_qs = ReceiptAllocation.objects.filter(invoice_id__in=posted_ids).filter(
-        effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
-    )
-    if as_of_date is not None:
-        stored_qs = stored_qs.filter(receipt__receipt_date__lte=as_of_date)
+    active_receipt_ids = None
+    if as_of_date is None:
+        stored_qs = ReceiptAllocation.objects.filter(invoice_id__in=posted_ids).filter(
+            effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
+        )
+    else:
+        # إيصال عُكس بعد التقرير كان قائمًا فيه: التصفية بتاريخ العكس.
+        active_receipt_ids = _active_receipt_ids_as_of(
+            company, as_of_date=as_of_date, customer_ids=customer_ids, branch=branch
+        )
+        stored_qs = ReceiptAllocation.objects.filter(invoice_id__in=posted_ids, receipt_id__in=active_receipt_ids)
     if branch is not None:
         stored_qs = stored_qs.filter(invoice__branch=branch)
     # استرداد نقدي على إيصال يعيد فتح ما سدده (A4) — يُخصم تناسبيًا من
@@ -1872,6 +1920,10 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
             allocated_by_receipt[(customer_id, row["receipt_id"])] += row["total"] or Decimal("0")
 
     pool = defaultdict(Decimal)
+    if active_receipt_ids is None and as_of_date is not None:
+        active_receipt_ids = _active_receipt_ids_as_of(
+            company, as_of_date=as_of_date, customer_ids=customer_ids, branch=branch
+        )
     pool_qs = CustomerReceipt.objects.filter(company=company, customer_id__in=customer_ids).select_related(
         "treasury_transaction__journal_entry"
     )
@@ -1882,7 +1934,10 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
     for receipt in pool_qs:
         if receipt.pk in allocated.get(receipt.customer_id, ()):
             continue
-        if not treasury_journal_is_effective(receipt.treasury_transaction):
+        if active_receipt_ids is not None:
+            if receipt.pk not in active_receipt_ids:
+                continue
+        elif not treasury_journal_is_effective(receipt.treasury_transaction):
             continue
         # النقد المحصَّل = مبلغ الإيصال، ناقص استرداداته، ناقص ما سدده من
         # فواتير — والمتبقي يدخل المجمع (A13).
@@ -1986,11 +2041,11 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             pool_returns = prefetched["pool_returns"].get(customer_id, Decimal("0"))
         else:
             # كل الفواتير المرحّلة للعميل (للتخصيص الصحيح مهما كانت الصفحة).
-            posted_qs = SalesInvoice.objects.filter(
-                company=company,
-                customer_id=customer_id,
-                status=SalesInvoice.Status.POSTED,
-            ).order_by("invoice_date", "id")
+            posted_qs = (
+                SalesInvoice.objects.filter(company=company, customer_id=customer_id)
+                .filter(_invoice_active_as_of_q(SalesInvoice, as_of_date))
+                .order_by("invoice_date", "id")
+            )
             if as_of_date is not None:
                 posted_qs = posted_qs.filter(invoice_date__lte=as_of_date)
             if branch is not None:
@@ -1999,12 +2054,15 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             posted_ids = [i.pk for i in posted]
             # المرتجعات المرحّلة المرتبطة بفاتورة — أي مرتجع (آجل أو نقدي)
             # يخفّض المستحق على الفاتورة.
-            returns_qs = SalesReturn.objects.filter(
-                company=company,
-                customer_id=customer_id,
-                status=SalesReturn.Status.POSTED,
-                sales_invoice__isnull=False,
-            ).filter(effective_linked_journal_q("journal_entry"))
+            returns_qs = (
+                SalesReturn.objects.filter(
+                    company=company,
+                    customer_id=customer_id,
+                    sales_invoice__isnull=False,
+                )
+                .filter(_invoice_active_as_of_q(SalesReturn, as_of_date))
+                .filter(effective_linked_journal_q("journal_entry"))
+            )
             if as_of_date is not None:
                 returns_qs = returns_qs.filter(return_date__lte=as_of_date)
             if branch is not None:
@@ -2034,11 +2092,19 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             from django.db.models import F
             from django.db.models.functions import Coalesce
 
-            stored_qs = ReceiptAllocation.objects.filter(invoice_id__in=posted_ids).filter(
-                effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
-            )
-            if as_of_date is not None:
-                stored_qs = stored_qs.filter(receipt__receipt_date__lte=as_of_date)
+            active_receipt_ids = None
+            if as_of_date is None:
+                stored_qs = ReceiptAllocation.objects.filter(invoice_id__in=posted_ids).filter(
+                    effective_linked_journal_q("receipt__treasury_transaction__journal_entry")
+                )
+            else:
+                # إيصال عُكس بعد التقرير كان قائمًا فيه: التصفية بتاريخ العكس.
+                active_receipt_ids = _active_receipt_ids_as_of(
+                    company, as_of_date=as_of_date, customer_id=customer_id, branch=branch
+                )
+                stored_qs = ReceiptAllocation.objects.filter(
+                    invoice_id__in=posted_ids, receipt_id__in=active_receipt_ids
+                )
             if branch is not None:
                 stored_qs = stored_qs.filter(invoice__branch=branch)
             # استرداد نقدي على إيصال يعيد فتح ما سدده (A4).
@@ -2105,8 +2171,15 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             if branch is not None:
                 pool_qs = pool_qs.filter(branch=branch)
             pool = Decimal("0")
+            if active_receipt_ids is None and as_of_date is not None:
+                active_receipt_ids = _active_receipt_ids_as_of(
+                    company, as_of_date=as_of_date, customer_id=customer_id, branch=branch
+                )
             for receipt in pool_qs:
-                if not treasury_journal_is_effective(receipt.treasury_transaction):
+                if active_receipt_ids is not None:
+                    if receipt.pk not in active_receipt_ids:
+                        continue
+                elif not treasury_journal_is_effective(receipt.treasury_transaction):
                     continue
                 amount = receipt.settled_base if receipt.settled_base is not None else receipt.amount
                 refund = refunds.get((customer_id, receipt.pk), Decimal("0"))

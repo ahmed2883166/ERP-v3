@@ -3248,9 +3248,15 @@ def post_sales_invoice(
     delivered_cogs_total = Decimal("0")  # من بضاعة مسلَّمة (1210)
     cogs_entries = []
     consumed_entries = []
+    # بند أمر البيع لكل رابط: بند الفاتورة يحمل `sales_order_line`، وتكلفة
+    # الجزء المسلَّم تُقرأ من بند الأمر نفسه لا من أول بند بنفس الصنف — أمر
+    # فيه الصنف على سطرين بتكلفتين مختلفتين كان يُقيَّد بتكلفة السطر الخطأ
+    # فتقع تكلفة البضاعة المباعة وحركة 1210 على بند غير بندها.
+    order_lines_by_link = {}
     order_lines_by_product = {}
     if invoice.sales_order_id:
         for ol in invoice.sales_order.lines.select_related("product").all():
+            order_lines_by_link[ol.pk] = ol
             order_lines_by_product.setdefault(ol.product_id, []).append(ol)
     for line in lines:
         if line.product.is_service:
@@ -3268,7 +3274,11 @@ def post_sales_invoice(
         line_delivered_cogs = Decimal("0")
         line_delivered_qty = Decimal("0")
         if invoice.sales_order_id:
-            for ol in order_lines_by_product.get(line.product_id, []):
+            # الرابط أولًا: المطابقة بالمنتج للسطور بلا رابط فقط (بيانات ما قبل
+            # الهجرة، أو سطر أُضيف يدويًا لفاتورة رأسها مربوط بالأمر).
+            linked = order_lines_by_link.get(line.sales_order_line_id) if line.sales_order_line_id else None
+            candidates = [linked] if linked is not None else order_lines_by_product.get(line.product_id, [])
+            for ol in candidates:
                 if qty_to_consume <= 0:
                     break
                 remaining_delivered = ol.delivered_quantity - ol.delivered_invoiced_quantity
@@ -4049,6 +4059,16 @@ def reverse_sales_invoice(
         source_id=invoice.number,
         kind=StockMovement.Kind.SALES_RETURN,
     )
+    # بند أمر البيع لكل رابط: تحرير «المسلَّم المُفوتر» يمشي على رابط بند
+    # الفاتورة لا على مطابقة المنتج — أمر فيه الصنف على سطرين كان العكس يخصم
+    # من السطر الأول ويترك سطر الفاتورة محمّلًا، فتقع الفاتورة التالية على
+    # حالة مسلَّم/مفوتر خطأ وتُكلَّف من بند غير بندها.
+    order_lines_by_link = {}
+    order_lines_by_product = {}
+    if invoice.sales_order_id:
+        for ol in invoice.sales_order.lines.select_related("product").all():
+            order_lines_by_link[ol.pk] = ol
+            order_lines_by_product.setdefault(ol.product_id, []).append(ol)
     for line in invoice.lines.select_related("product").all():
         if line.product.is_service:
             continue
@@ -4056,10 +4076,20 @@ def reverse_sales_invoice(
         # الكميات هنا كلها بالوحدة الأساسية (المسلَّمة والمُصروفة).
         restore_qty = line.base_quantity() - delivered_qty
         if delivered_qty > 0 and invoice.sales_order_id:
-            for ol in invoice.sales_order.lines.filter(product=line.product).all():
+            linked = order_lines_by_link.get(line.sales_order_line_id) if line.sales_order_line_id else None
+            candidates = order_lines_by_product.get(line.product_id, [])
+            if linked is not None:
+                # البند المرتبط أولًا وحده. سطور الصنف الأخرى تُقرأ بعده
+                # **لفواتير رُحِّلت قبل هذا الإصلاح فقط**: النسخة القديمة كانت
+                # تحمّل «المسلَّم المُفوتر» على بند آخر لنفس الصنف، فالتحرير
+                # بالرابط وحده يترك ذلك المبلغ محمّلًا على البند الخطأ أبدًا
+                # ويُقفل إعادة فوترة مسلَّمه. الفاتورة المُرحَّلة بعد الإصلاح
+                # تُطابق كميتها كمية بندها بالضبط، فلا يبقى متبقٍّ يصل لسطر آخر.
+                candidates = [linked] + [ol for ol in candidates if ol.pk != linked.pk]
+            for ol in candidates:
                 if delivered_qty <= 0:
                     break
-                take = min(delivered_qty, ol.delivered_invoiced_quantity)
+                take = min(delivered_qty, ol.delivered_invoiced_quantity or Decimal("0"))
                 if take > 0:
                     ol.delivered_invoiced_quantity -= take
                     ol.save(update_fields=["delivered_invoiced_quantity"])

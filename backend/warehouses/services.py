@@ -878,6 +878,51 @@ def _partial_trace(trace, wanted):
     return plan
 
 
+def _reversal_serials(*, company, line, quantity, source_branch):
+    """سيريالات بند العكس — الكمية المطلوبة فقط، من المنقول فعلًا في الأصل.
+
+    كان البند العكسي ينسخ قائمة سيريالات البند الأصلي كاملة ولو كان
+    الإرجاع جزئيًا، فيرفض الترحيل المستند (عدد السيريال ≠ كمية البند)
+    رغم أن الطلب سليم. الاختيار هنا: سيريالات البند الأصلي بترتيبها،
+    بلا سيريال سبق إرجاعه في بند عكسي مرحّل (لا يُختار مرتين)، ومن
+    المتاح فعلًا في فرع الوجهة (سيريال مباع/مرتجع/تالف لا يُعكس)،
+    بعدد الكمية المطلوبة. الباقي يظل مسجّلًا على البند الأصلي فلا يُفقد
+    الأثر، وعكس الباقي لاحقًا يعمل على نفس البند.
+    """
+    from retail.models import Product, ProductSerial
+
+    from .models import WarehouseTransferLine
+
+    if line.product.tracking_mode != Product.TrackingMode.SERIAL:
+        return []
+    delivered = [str(number).strip() for number in (line.serial_numbers or []) if str(number).strip()]
+    if not delivered:
+        return []
+    already_reversed = set()
+    for row in WarehouseTransferLine.objects.filter(reverses_line=line, transfer__status="POSTED"):
+        already_reversed.update(str(number).strip() for number in (row.serial_numbers or []) if str(number).strip())
+    candidates = [number for number in delivered if number not in already_reversed]
+    rows = {
+        row.serial_number: row for row in ProductSerial.objects.filter(company=company, serial_number__in=candidates)
+    }
+    eligible = [
+        number
+        for number in candidates
+        if number in rows
+        and rows[number].status == ProductSerial.Status.AVAILABLE
+        and rows[number].branch_id == source_branch.pk
+    ]
+    wanted = Decimal(str(quantity))
+    if wanted != wanted.to_integral_value():
+        raise ValueError(f"كمية عكس {line.product.name} المتتبع بالسيريال لازم تكون عددًا صحيحًا ({wanted}).")
+    if len(eligible) < wanted:
+        raise ValueError(
+            f"سيريالات {line.product.name} المتاحة للعكس {len(eligible)} والمطلوب {wanted} — "
+            "سيريال مباع أو مرتجع أو سبق إرجاعه لا يُعكس."
+        )
+    return eligible[: int(wanted)]
+
+
 @transaction.atomic
 def reverse_warehouse_transfer(
     transfer: WarehouseTransfer, *, created_by=None, reason="", quantities=None
@@ -968,7 +1013,12 @@ def reverse_warehouse_transfer(
             product=line.product,
             quantity=wanted[line.pk],
             batch=line.batch,
-            serial_numbers=list(line.serial_numbers or []),
+            serial_numbers=_reversal_serials(
+                company=locked.company,
+                line=line,
+                quantity=wanted[line.pk],
+                source_branch=locked.to_warehouse.branch,
+            ),
             reverses_line=line,
         )
         reversal_lines[reversal_line.pk] = line

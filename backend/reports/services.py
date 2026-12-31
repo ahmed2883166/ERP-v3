@@ -13798,13 +13798,19 @@ def service_contract_profitability(company, date_from, date_to, branch=None, con
             contract_id = invoice_to_contract[invoice.pk]
             revenue_by_contract[contract_id] = revenue_by_contract.get(contract_id, Decimal("0")) + net
         # المرتجع بعملة فاتورته — لا سعر صرف خاص به في النموذج.
+        # المرتجع يتبع **دورته** هو: يُقرأ بفواتير العقد كلها (لا فواتير
+        # الفترة وحدها) ويُرشَّح بتاريخ المرتجع. حصره في فواتير الفترة كان
+        # يُخفي مرتجعًا على فاتورة خارجها من تقرير دورته تمامًا (تقرير
+        # فبراير يقرأ صفرًا)، وحذف الحد الأدنى وحده كان يخصم مرتجع فبراير
+        # من إيراد يناير.
         returns = SalesReturn.objects.filter(
-            sales_invoice_id__in=list(invoice_rates),
+            sales_invoice_id__in=list(invoice_to_contract),
             status=SalesReturn.Status.POSTED,
+            return_date__gte=date_from,
             return_date__lte=date_to,
-        )
+        ).select_related("sales_invoice")
         for sales_return in returns:
-            rate = invoice_rates.get(sales_return.sales_invoice_id, Decimal("1"))
+            rate = Decimal(str(getattr(sales_return.sales_invoice, "exchange_rate", None) or "1"))
             net = ((sales_return.subtotal or Decimal("0")) - (sales_return.discount_total or Decimal("0"))) * rate
             contract_id = invoice_to_contract.get(sales_return.sales_invoice_id)
             if contract_id is not None:

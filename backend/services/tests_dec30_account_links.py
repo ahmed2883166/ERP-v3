@@ -87,8 +87,11 @@ class ServiceOrderAccountLinkTests(ServicesBase):
         self.assertEqual(resp.status_code, 200, resp.content)
 
         lines = self._lines("service_material_return", material["id"])
+        # الردّ قبل الإنجاز يخرج من الحساب الذي يحمل التكلفة فعلًا (١٢٤٠)، لا
+        # من حساب تكلفة الصنف: الإنجاز لم يقع بعد فلم تصل التكلفة إلى ٥٠٠٧،
+        # وكان ردّها منه يترك ١٢٤٠ محمّلًا بتكلفة خامة رجعت للمخزن.
         self.assertEqual(lines.get("1292"), (Decimal("50.00"), Decimal("0.00")))
-        self.assertEqual(lines.get("5007"), (Decimal("0.00"), Decimal("50.00")))
+        self.assertEqual(lines.get("1240"), (Decimal("0.00"), Decimal("50.00")))
         self.assertNotIn("1200", lines)
         self.assertNotIn("5000", lines)
 

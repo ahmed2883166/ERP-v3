@@ -9,8 +9,13 @@ class Migration(migrations.Migration):
     dependencies = [
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
         ("hr", "0062_salary_increase_employee_values"),
-        ("treasury", "__latest__"),
-        ("accounting", "__latest__"),
+        # ربط محدد لا __latest__: هذا الترحيل ينشئ موديلًا بمفاتيح إلى
+        # journalentry (accounting) وtreasuryaccount/treasurytransaction
+        # (treasury)، وكلها منشأة في 0001_initial. الاعتماد على __latest__
+        # يجعل أي ترحيل محاسبة جديد يُفشل `migrate` على نسخة عميل طبّقت
+        # هذا الترحيل بالفعل (InconsistentMigrationHistory).
+        ("treasury", "0001_initial"),
+        ("accounting", "0001_initial"),
     ]
 
     operations = [

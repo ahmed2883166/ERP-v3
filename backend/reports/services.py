@@ -21,6 +21,7 @@ from accounting.services import (
     effective_journal_lines,
     effective_linked_journal_q,
     journal_reversal_flips,
+    linked_account_code,
     trial_balance,
     vat_account,
 )
@@ -258,6 +259,24 @@ FINANCING_CODES = {"3000", "3100", "3200"}
 FINANCING_LIABILITY_CODES = {"2400", "2500"}
 
 
+def _linked_tree_codes(company, *pairs):
+    """أكواد أشجار الحسابات المربوطة لأدوار محددة (الحساب وذرّيته).
+
+    للتصنيف في القوائم: الحساب المربوط لدور يدخل مجموعة الدور هو وذرّيته،
+    ولو كان كوده مختلفًا عن الكود القياسي.
+    """
+    from accounting.models import ChartOfAccount
+    from accounting.services import linked_account_code
+    from retail.accounts import account_tree_ids
+
+    codes_by_id = dict(ChartOfAccount.objects.filter(company=company).values_list("id", "code"))
+    codes = set()
+    for field, fallback in pairs:
+        root = linked_account_code(company, field, fallback)
+        codes |= {codes_by_id[pk] for pk in account_tree_ids(company, (root,)) if pk in codes_by_id}
+    return codes
+
+
 def _account_section_map(company):
     """خريطة كود الحساب ← قسم التدفقات (investing/financing/operating).
 
@@ -273,6 +292,10 @@ def _account_section_map(company):
         )
     )
     parent_of = {a["code"]: a["parent__code"] for a in accounts}
+    # شجرة حساب الرصيد الافتتاحي المربوط تدخل التمويل ولو كودها مختلف:
+    # حساب حقوق ملكية بكود غير 3000/3100/3200 كان يسقط في «تشغيلي»
+    # فتظهر مساهمة المالك تدفقًا تشغيليًا.
+    financing_codes = FINANCING_CODES | _linked_tree_codes(company, ("opening_equity_account", "3100"))
     section_of = {}
     for a in accounts:
         code = a["code"]
@@ -294,7 +317,7 @@ def _account_section_map(company):
             continue
         if chain & INVESTING_CODES:
             section_of[code] = "investing"
-        elif chain & FINANCING_CODES or chain & FINANCING_LIABILITY_CODES:
+        elif chain & financing_codes or chain & FINANCING_LIABILITY_CODES:
             section_of[code] = "financing"
         elif a["kind"] == "liability" and "قرض" in (a["name_ar"] or ""):
             section_of[code] = "financing"
@@ -7833,11 +7856,19 @@ def fx_reclass_review(company, date_from, date_to, branch=None):
     for entry in qs.prefetch_related("lines__account").order_by("entry_date", "id"):
         unrealized = Decimal("0")
         realized = Decimal("0")
+        unrealized_codes = {
+            linked_account_code(company, "unrealized_fx_gain_account", "4720"),
+            linked_account_code(company, "unrealized_fx_loss_account", "5720"),
+        }
+        realized_codes = {
+            linked_account_code(company, "realized_fx_gain_account", "4710"),
+            linked_account_code(company, "realized_fx_loss_account", "5710"),
+        }
         for line in entry.lines.all():
             code = line.account.code
-            if code in ("4720", "5720"):
+            if code in unrealized_codes:
                 unrealized += line.debit - line.credit
-            elif code in ("4710", "5710"):
+            elif code in realized_codes:
                 realized += line.debit - line.credit
         rows.append(
             {
@@ -8256,6 +8287,17 @@ def _ratio_components(company, date_from, date_to, branch=None, codes=None):
     customer_code, supplier_code = codes or _control_codes_pair(company)
     receivable_roots = set(TRADE_RECEIVABLE_ROOTS) | {customer_code}
     payable_roots = set(TRADE_PAYABLE_ROOTS) | {supplier_code}
+    # وأشجار الحسابين المربوطين: ذمة فرعية تحت حساب العملاء المربوط (كود
+    # مختلف) تبقى ذمة تجارية، وإلا خرجت من نسب الدوران والعائد.
+    from retail.accounts import account_tree_ids
+
+    _coa_codes = dict(
+        __import__("accounting.models", fromlist=["ChartOfAccount"])
+        .ChartOfAccount.objects.filter(company=company)
+        .values_list("id", "code")
+    )
+    receivable_roots |= {_coa_codes[pk] for pk in account_tree_ids(company, (customer_code,)) if pk in _coa_codes}
+    payable_roots |= {_coa_codes[pk] for pk in account_tree_ids(company, (supplier_code,)) if pk in _coa_codes}
     opening_bal = _opening_balance_map(company, date_from, branch=branch)
     # الأصول المتداولة: كل حساب أصل (kind) ليس تحت 1400/1410 — أي
     # حساب مخصص تحت 1100 (مثل 1101) يدخل، وحساب مخصص تحت 1400
@@ -9382,7 +9424,9 @@ def social_insurance(company, date_from, date_to, branch=None) -> dict:
     from countries.services import insurance_report_label
 
     system = insurance_report_label(company.country)
-    ledger_insurance = _payroll_ledger_movement(company, "2210", date_from, date_to)
+    ledger_insurance = _payroll_ledger_movement(
+        company, linked_account_code(company, "insurance_payable_account", "2210"), date_from, date_to
+    )
     posted_total = totals["employee_share_posted"] + totals["employer_share_posted"] + totals["receivable_posted"]
     return {
         "company": company.id,
@@ -12719,6 +12763,51 @@ _CFI_WORKING_CAPITAL_GROUPS = (
 )
 
 
+def _role_tree_codes(company, field, fallback):
+    """أكواد شجرة الحساب المربوط لدور (الحساب وذرّيته)، أو الكود القياسي.
+
+    التصنيف في التقارير يبنى على الشجرة لا على الأكواد المكتوبة: حساب
+    «مخزون مواد طبية» تحت جذر المخزون المربوط ينتمي للمجموعة ولو كان كوده
+    مختلفًا، وشركة بأكواد مختلفة تبقى مجموعاتها صحيحة.
+    """
+    from retail.accounts import account_tree_ids
+
+    return account_tree_ids(company, (linked_account_code(company, field, fallback),))
+
+
+def _working_capital_groups(company):
+    """مجموعات التدفق النقدي التشغيلي: القوائم القياسية + أشجار الحسابات المربوطة.
+
+    القائمة القياسية تبقى أساسًا (شركة على الدليل الافتراضي لا يتغيّر رقمها)،
+    ويُضاف إليها كل حساب تحت جذر مربوط لدور في المجموعة نفسها — فحساب
+    المخزون/العملاء/الموردين/المستحقات المربوط بكود مختلف يدخل مجموعته.
+    """
+    from accounting.models import ChartOfAccount
+
+    extra = {
+        "receivables": _role_tree_codes(company, "customer_control_account", "1100"),
+        "inventory": _role_tree_codes(company, "inventory_account", "1200"),
+        "payables": _role_tree_codes(company, "supplier_control_account", "2000"),
+        "accruals": set()
+        | _role_tree_codes(company, "input_vat_account", "2100")
+        | _role_tree_codes(company, "accrued_expense_account", "2120")
+        | _role_tree_codes(company, "payroll_tax_payable_account", "2110")
+        | _role_tree_codes(company, "payroll_payable_account", "2200")
+        | _role_tree_codes(company, "insurance_payable_account", "2210"),
+        "advances": _role_tree_codes(company, "customer_advance_account", "2140"),
+    }
+    codes_by_id = dict(ChartOfAccount.objects.filter(company=company).values_list("id", "code"))
+    groups = []
+    for key, label, asset_codes, liability_codes in _CFI_WORKING_CAPITAL_GROUPS:
+        extra_codes = {codes_by_id[pk] for pk in extra.get(key, set()) if pk in codes_by_id}
+        if key in ("receivables", "inventory"):
+            asset_codes = tuple(sorted(set(asset_codes) | extra_codes))
+        elif key in ("payables", "accruals", "advances"):
+            liability_codes = tuple(sorted(set(liability_codes) | extra_codes))
+        groups.append((key, label, asset_codes, liability_codes))
+    return groups
+
+
 def _cfi_rows(company, date_to, branch=None):
     """أرصدة الحسابات حتى تاريخ — خريطة كود ← سطر ميزان المراجعة."""
     from accounting.services import trial_balance as _trial_balance
@@ -13085,7 +13174,7 @@ def cash_flow_indirect(company, date_from, date_to, branch=None):
     working_capital = []
     working_capital_total = ZERO
     product_accounts = _product_account_codes(company)
-    for key, label, asset_codes, liability_codes in _CFI_WORKING_CAPITAL_GROUPS:
+    for key, label, asset_codes, liability_codes in _working_capital_groups(company):
         if key == "inventory":
             # حسابات المخزون المخصصة لفئات/أصناف تدخل مجموعة المخزون.
             asset_codes = tuple(asset_codes) + tuple(sorted(product_accounts["inventory"]))
@@ -13220,8 +13309,9 @@ def inventory_book_value_reconciliation(company, branch_id=None) -> dict:
     for row in stocks.values("branch_id").annotate(total=Sum("book_value")):
         totals[row["branch_id"]] = row["total"] or Decimal("0")
 
-    inventory_account_ids = account_tree_ids(company, ("1200",))
-    linked_codes = _product_account_codes(company)["inventory"] - {"1200"}
+    inventory_root = linked_account_code(company, "inventory_account", "1200")
+    inventory_account_ids = account_tree_ids(company, (inventory_root,))
+    linked_codes = _product_account_codes(company)["inventory"] - {inventory_root}
     if linked_codes:
         inventory_account_ids |= set(
             ChartOfAccount.objects.filter(company=company, code__in=linked_codes).values_list("pk", flat=True)

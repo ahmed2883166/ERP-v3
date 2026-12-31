@@ -830,6 +830,19 @@ def accounting_settings(company: Company):
     return settings_row
 
 
+def linked_account_code(company: Company, field: str, fallback: str) -> str:
+    """كود الحساب المربوط لدور، أو الكود القياسي إن لم يُربط.
+
+    للقراءات فقط (تقارير وحركات): الترحيل يرفض عند غياب الربط، أما التقرير
+    فلا يُسقط نفسه — يقرأ الكود القياسي كما كان. والحقل الغائب (شركة على
+    نسخة أقدم) يرجع الكود القياسي بدل استثناء.
+    """
+    account = getattr(accounting_settings(company), field, None)
+    if account is not None and account.company_id == company.pk and account.is_active:
+        return account.code
+    return fallback
+
+
 def linked_account(company: Company, field: str) -> ChartOfAccount:
     """الحساب المربوط لهذه الشركة، أو خطأ يسمّي الربط الناقص وطريق إصلاحه.
 

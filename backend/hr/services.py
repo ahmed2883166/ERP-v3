@@ -6596,6 +6596,23 @@ def end_of_service_amount(employee, end_date=None, salary=None, reason=None, art
         hire = date.fromisoformat(hire)
     if end_date < hire:
         raise ValueError("تاريخ نهاية الخدمة يسبق تاريخ التعيين.")
+    if end_date <= hire:
+        # يوم التعيين نفسه ليس خدمة بعد. عدّ تاريخ النهاية شاملًا يحتسب
+        # يومًا واحدًا (١/٣٦٥ سنة) فيظهر «مكافأة» ٢٧٫٤٠ على سجل أُعيد
+        # تعيينه اليوم بينما السنوات والأشهر المعروضة ٠٫٠٠ — رقم غريب على
+        # الشاشة بلا معنى. الصفر الصريح هو الصحيح: لا خدمة مكتملة بعد.
+        return {
+            "employee": employee.pk,
+            "hire_date": str(hire),
+            "end_date": str(end_date),
+            "country": employee.company.country,
+            "reason": reason or "",
+            "rule": "لا خدمة مكتملة بعد — تاريخ الحساب هو يوم التعيين نفسه",
+            "years_of_service": "0.00",
+            "months_due": "0.00",
+            "basic_salary": str(Decimal(str(salary if salary is not None else last_wage_for_eos(employee, end_date)))),
+            "amount": "0.00",
+        }
     # سنوات المكافأة = مجموع فترات الخدمة المسجَّلة لا من التعيين إلى اليوم:
     # الفجوة بين فترتين لا تُدفع عنها مكافأة.
     years = service_years_total(employee, as_of=end_date)
@@ -8438,7 +8455,9 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
     if effective_from in (None, ""):
         effective_from = first_next
     else:
-        effective_from = _loan_date(effective_from, "تاريخ سريان التعديل")
+        # تاريخ السريان حدث مجدول لا واقع: المقترح من البرنامج نفسه (أول
+        # الشهر القادم) في المستقبل دائمًا، فيُقبل كما يُقترح.
+        effective_from = _loan_date(effective_from, "تاريخ سريان التعديل", allow_future=True)
         if effective_from < first_next:
             raise ValidationError(f"التعديل يسري من الشهر التالي ({first_next}) لا بأثر رجعي؛ لا يُعاد حساب أقساط مضت.")
     unpaid = list(
@@ -8494,6 +8513,15 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
             installment.save(
                 update_fields=("amount", "override_amount", "override_reason", "override_by", "override_at")
             )
+    # رأس السلفة يتبع الخطة: قيمة القسط في بطاقة السلفة هي نفسها قيمة
+    # الجدول. بلا هذا كان التعديل يغيّر الأقساط (١٠٠٠ ← ٩٠٠) ويترك
+    # `installment_amount` على ١٠٠٠، فتظهر البطاقة رقمًا والجدول رقمًا آخر.
+    # قسط واحد متبقٍّ لا يُجدول (يأخذ الباقي كله)، فرأس السلفة يبقى قيمته.
+    header_amount = new_amount if len(unpaid) > 1 else money(unpaid[0].amount)
+    previous_header_amount = money(loan.installment_amount)
+    if previous_header_amount != header_amount:
+        loan.installment_amount = header_amount
+        loan.save(update_fields=("installment_amount",))
     log_action(
         user=actor,
         company=loan.company,
@@ -8504,6 +8532,8 @@ def change_installment_amount(loan, *, new_amount, effective_from=None, reason=N
         details={
             "event": "loan_installment_amount_changed",
             "new_amount": str(new_amount),
+            "header_amount": str(header_amount),
+            "previous_header_amount": str(previous_header_amount),
             "effective_from": str(effective_from),
             "reason": (reason or "").strip(),
             "remaining_balance": str(remaining),
@@ -8637,7 +8667,15 @@ def _locked_loan(loan):
     return EmployeeLoan.objects.select_for_update(of=("self",)).select_related("company", "employee").get(pk=loan.pk)
 
 
-def _loan_date(value, label):
+def _loan_date(value, label, *, allow_future=False):
+    """تاريخ حدث على السلفة: اليوم إن غاب، ويُرفض المستقبل افتراضيًا.
+
+    ``allow_future`` لحقول **السريان** وحدها (تاريخ سريان تعديل القسط):
+    قيمتها الصحيحة بطبيعتها الشهر القادم — أي تاريخ في المستقبل — وليست
+    حدثًا وقع. بحارس المستقبل كان التاريخ الذي يقترحه البرنامج نفسه
+    (أول الشهر القادم) يُرفض لو أرسله العميل، فيفشل أي شاشة تعرض المقترح
+    وتُرسله، بينما الإرسال بلا تاريخ يمرّ (كان يضع نفس القيمة داخليًا).
+    """
     if value in (None, ""):
         return clock_today()
     if isinstance(value, str):
@@ -8647,7 +8685,7 @@ def _loan_date(value, label):
             raise ValidationError(f"{label} غير صحيح.") from None
     elif hasattr(value, "date") and not isinstance(value, date):
         value = value.date()
-    if value > clock_today():
+    if not allow_future and value > clock_today():
         raise ValidationError(f"{label} ({value}) في المستقبل — لا يُسجَّل حدث لم يقع بعد.")
     return value
 

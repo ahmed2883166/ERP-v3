@@ -90,6 +90,14 @@ def complete_contract(contract_id, actor=None) -> ServiceContract:
         raise ValueError("لا يمكن إكمال عقد ليس نشطًا.")
     if contract.orders.filter(status__in=OPEN_ORDER_STATUSES).exists():
         raise ValueError("العقد له أوامر شغل مفتوحة — أنهِها أو ألغِها أولًا.")
+    # SVC: الإكمال كان يمرّ بأمر «منفذ» غير مفوتر — لا مفتوح فيُمنع، ولا
+    # مفوتر فيُحسب. وبعد الإكمال لا دورة جديدة تُولَّد (الدورة القائمة
+    # تُرجَع كما هي، والفوترة المنفردة ترفض «مغطى باشتراك شهري»)، فيبقى
+    # إيراد أمر الشغل ضائعًا بلا مسار. نفس حارس الإلغاء والإنهاء.
+    if contract.orders.filter(status=ServiceOrder.Status.DONE, sales_invoice__isnull=True).exists():
+        raise ValueError(
+            "العقد له أوامر منفذة غير مفوترة — فوترها (أو ألغِها) قبل إكمال العقد، وإلا بقي إيرادها بلا مسار فوترة."
+        )
     if is_subscription(contract) and contract.end_date is None:
         raise ValueError("عقد الاشتراك يحتاج تاريخ انتهاء قبل الإكمال حتى لا تُولَّد فواتير بعده.")
     contract.status = ServiceContract.Status.COMPLETED

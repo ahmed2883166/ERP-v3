@@ -4,7 +4,6 @@ import datetime
 from decimal import Decimal
 
 from django.test import TestCase
-from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounting.models import ChartOfAccount, JournalEntry
@@ -21,15 +20,6 @@ from treasury.models import TreasuryAccount
 
 def make_company():
     company = create_company_with_setup(name=unique_company_name())
-    # الفترة المحاسبية: إنشاء الشركة يفتح سنة اليوم وحدها، وتستات كثيرة
-    # تُرحّل مستندات مؤرخة بالسنة السابقة — بمجرد عبور رأس السنة تصير
-    # «لا توجد فترة محاسبية مفتوحة تغطي هذا التاريخ». فتح السنة السابقة
-    # والقادمة هنا إعداد اختبارات فقط: لا سلوك منتج يتغير، ولا تست يُخفَّف.
-    from core.services import create_fiscal_year
-
-    _current_year = timezone.localdate().year
-    for _year in (_current_year - 1, _current_year, _current_year + 1):
-        create_fiscal_year(company, _year)
     seed_default_chart(company)
     # بند ٣٢: استلام الشيك الوارد المؤجل يُرحّل «مدين أوراق قبض (1120) /
     # دائن العميل» — تربط الشركة الاختبارية الحساب كأن دليل حساباتها اتظبط.

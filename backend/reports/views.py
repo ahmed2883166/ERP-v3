@@ -7,7 +7,6 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from core.api_guards import assert_company_activity, assert_screen_module_active
 from core.permissions import company_from_request, report_branch_from_request
 
 # ملاحظة: ModulePermission كلاس افتراضي في REST_FRAMEWORK — يكفي تعريف
@@ -54,21 +53,6 @@ def _parse_date(value, default):
 
 class _ReportView(APIView):
     permission_map = {"get": ("reports", "view")}
-    # شاشة تقرير تخص نشاطًا (طبي/مقاولات/تجارة): الوصول مرفوض إن لم يكن
-    # النشاط مفعّلًا للشركة — التصفية في القوائم وحدها ليست حماية.
-    required_activity = None
-
-    def initial(self, request, *args, **kwargs):
-        super().initial(request, *args, **kwargs)
-        company = company_from_request(request)
-        assert_company_activity(company, getattr(self, "required_activity", None))
-        # شاشة تقرير لموديولها: تعطيل الموديول يرفض تقريره (403) لا يعرضه
-        # بالبيانات. الموديول من نشاط الشاشة أو من بند قائمتها — تعريف واحد.
-        assert_screen_module_active(
-            company,
-            request.path,
-            module_code=getattr(self, "required_activity", None),
-        )
 
     def _respond(self, request, key, payload):
         """التقرير كما تعرضه الشاشة، أو ملف تصديره إن طُلب ?export=xlsx|csv.
@@ -150,6 +134,18 @@ class _ReportView(APIView):
                 {"detail": "compare_year يجب أن تكون بين 1900 و 2100."}, status=status.HTTP_400_BAD_REQUEST
             )
         return year, None
+
+
+class _FinancialStatementView(_ReportView):
+    """قائمة مالية: أرقام الشركة كاملة — صلاحية مستقلة عن «عرض التقارير».
+
+    `reports:view` تعني «يفتح التقارير»، ولا تعني «يقرأ الميزانية وقائمة
+    الدخل». الميزانية العمومية وقائمة الدخل وحقوق الملكية والتدفقات
+    النقدية وميزان المراجعة المقارن تُقرأ بـ`reports:view_financials`،
+    وهي لا تأتي مع حزمة العرض العامة (دور «مشاهدة فقط» لا يملكها).
+    """
+
+    permission_map = {"get": ("reports", "view_financials")}
 
 
 class SubcontractorPayablesView(_ReportView):
@@ -325,7 +321,7 @@ class StockLedgerView(_ReportView):
         return self._respond(request, "stock-ledger", payload)
 
 
-class IncomeStatementView(_ReportView):
+class IncomeStatementView(_FinancialStatementView):
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -348,7 +344,7 @@ class IncomeStatementView(_ReportView):
         return self._respond(request, "income-statement", payload)
 
 
-class BalanceSheetView(_ReportView):
+class BalanceSheetView(_FinancialStatementView):
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -371,7 +367,7 @@ class BalanceSheetView(_ReportView):
         return self._respond(request, "balance-sheet", payload)
 
 
-class EquityStatementView(_ReportView):
+class EquityStatementView(_FinancialStatementView):
     """قائمة التغيرات في حقوق الملكية — مكوّناتها وحركات الفترة."""
 
     def get(self, request):
@@ -385,7 +381,7 @@ class EquityStatementView(_ReportView):
         return self._respond(request, "equity-statement", payload)
 
 
-class TrialBalanceComparisonView(_ReportView):
+class TrialBalanceComparisonView(_FinancialStatementView):
     """ميزان المراجعة مع سنة المقارنة — بدون compare_year يرجع الميزان العادي."""
 
     def get(self, request):
@@ -417,7 +413,7 @@ class TrialBalanceComparisonView(_ReportView):
         return self._respond(request, "trial-balance", payload)
 
 
-class CashFlowView(_ReportView):
+class CashFlowView(_FinancialStatementView):
     """قائمة التدفقات النقدية (الطريقة المباشرة) — مع سنة المقارنة اختياريًا."""
 
     def get(self, request):
@@ -442,7 +438,7 @@ class CashFlowView(_ReportView):
         return self._respond(request, "cash-flow", payload)
 
 
-class CashFlowIndirectView(_ReportView):
+class CashFlowIndirectView(_FinancialStatementView):
     """قائمة التدفقات النقدية بالطريقة غير المباشرة — ومطابقتها مع المباشرة."""
 
     def get(self, request):

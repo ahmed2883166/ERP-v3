@@ -46,6 +46,8 @@ from .models import (
     UnitOfMeasure,
     ReceiptAllocation,
     SalesInvoice,
+    SalesmanCommission,
+    SalesmanCommissionSettlement,
     SalesInvoiceAdjustment,
     SalesInvoiceAdjustmentItem,
     SalesInvoiceLine,
@@ -4622,3 +4624,47 @@ class StockCountApproveSerializer(CompanyScopedRelatedFieldsMixin, serializers.S
     """اعتماد جلسة جرد: سبب مكتوب اختياري."""
 
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+
+class SalesmanCommissionSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """نسبة عمولة مندوب + رصيده المستحق (ه٢)."""
+
+    salesman_name = serializers.CharField(source="salesman.get_full_name", read_only=True)
+    outstanding = serializers.SerializerMethodField()
+
+    class Meta:
+        model = SalesmanCommission
+        fields = ["id", "company", "salesman", "salesman_name", "rate", "is_active", "outstanding"]
+
+    def get_outstanding(self, obj):
+        from .services import salesman_commission_outstanding
+
+        return str(salesman_commission_outstanding(obj.company, obj.salesman))
+
+
+class SalesmanCommissionSettlementSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """سداد عمولة مندوب (ه٢) — يُرحّل عند الإنشاء عبر الخزينة."""
+
+    salesman_name = serializers.CharField(source="salesman.get_full_name", read_only=True)
+    treasury_account_name = serializers.CharField(source="treasury_account.name", read_only=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+
+    class Meta:
+        model = SalesmanCommissionSettlement
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "salesman",
+            "salesman_name",
+            "number",
+            "settlement_date",
+            "treasury_account",
+            "treasury_account_name",
+            "amount",
+            "status",
+            "notes",
+            "journal_entry",
+        ]
+        read_only_fields = ["number", "status", "journal_entry"]

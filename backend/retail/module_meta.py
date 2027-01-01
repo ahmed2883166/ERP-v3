@@ -26,6 +26,8 @@ MODULE_META = {
         # فبلا بند قائمة كانت تختفي من القائمة الجانبية.
         {"key": "exchanges", "label_ar": "مبادلات المنتجات", "path": "/retail/exchanges", "icon": "return"},
         {"key": "pos", "label_ar": "نقطة البيع", "path": "/retail/pos", "icon": "pos"},
+        # عمولات المندوبين (ه٢): النسب والسداد — شاشة واحدة بتابين.
+        {"key": "salesman-commissions", "label_ar": "عمولات المندوبين", "path": "/retail/salesman-commissions", "icon": "receipt"},
         # «المخزون» اتشال (٢٧/١٢): كل أعمدته (الفرع/المخزن/كمية المخزن/
         # إجمالي الفرع/التكلفة/القيمة/حد الطلب/الحالة/الراكد) موجودة في
         # «تقرير المخزون» /reports/stock، وفلتر «الراكد فقط» انتقل معه.

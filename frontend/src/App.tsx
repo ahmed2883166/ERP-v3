@@ -74,6 +74,7 @@ const SalesReturnsPage = lazy(() => import("./pages/SalesReturns"));
 const ProductExchangesPage = lazy(() => import("./pages/ProductExchanges"));
 const SupplierExchangesPage = lazy(() => import("./pages/SupplierExchanges"));
 const CustomerReceiptsPage = lazy(() => import("./pages/CustomerReceipts"));
+const SalesmanCommissionsPage = lazy(() => import("./pages/SalesmanCommissions"));
 const CustomerAdvancesPage = lazy(() => import("./pages/CustomerAdvances"));
 const SupplierAdvancesPage = lazy(() => import("./pages/SupplierAdvances"));
 const SupplierPaymentsPage = lazy(() => import("./pages/SupplierPayments"));
@@ -1274,6 +1275,7 @@ export default function App() {
                   <Route path="/purchasing/exchanges" element={<SupplierExchangesPage />} />
                   <Route path="/purchasing/exchanges/new" element={<SupplierExchangesPage />} />
                   <Route path="/retail/receipts" element={<CustomerReceiptsPage />} />
+                  <Route path="/retail/salesman-commissions" element={<SalesmanCommissionsPage />} />
                   <Route path="/retail/receipts/new" element={<CustomerReceiptsPage />} />
                   <Route path="/retail/receipts/:id" element={<CustomerReceiptDetailPage />} />
                   <Route path="/retail/customer-advances" element={<CustomerAdvancesPage />} />

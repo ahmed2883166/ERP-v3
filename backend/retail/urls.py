@@ -2,6 +2,8 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    SalesmanCommissionViewSet,
+    SalesmanCommissionSettlementViewSet,
     CategoryViewSet,
     CustomerAdvanceViewSet,
     CustomerReceiptViewSet,
@@ -58,6 +60,8 @@ router.register("serials", ProductSerialViewSet)
 router.register("delivery-notes", DeliveryNoteViewSet)
 router.register("stock-counts", StockCountSessionViewSet)
 router.register("nrv-assessments", InventoryValuationAssessmentViewSet)
+router.register("salesman-commissions", SalesmanCommissionViewSet)
+router.register("salesman-commission-settlements", SalesmanCommissionSettlementViewSet)
 
 urlpatterns = [
     path("", include(router.urls)),

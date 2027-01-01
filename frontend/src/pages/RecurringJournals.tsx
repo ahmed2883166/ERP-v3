@@ -4,6 +4,7 @@ import { useState } from "react";
 import { apiGet, apiPost, companyIdOf } from "../api";
 import { Button } from "../components/Button";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { DateInput } from "../components/DateInput";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
 
@@ -190,11 +191,11 @@ export default function RecurringJournalsPage() {
             </label>
             <label className="field">
               <span>تاريخ البداية</span>
-              <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required />
+              <DateInput value={startDate} onChange={setStartDate} required withPicker />
             </label>
             <label className="field">
               <span>تاريخ النهاية</span>
-              <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+              <DateInput value={endDate} onChange={setEndDate} withPicker />
             </label>
             {frequency === "monthly" && (
               <label className="field">

@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import { apiGet, apiPost, companyIdOf } from "../api";
 import { Button } from "../components/Button";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../components/ui";
+import { DateInput } from "../components/DateInput";
 import { SectionTabPanel, SectionTabs } from "../components/SectionTabs";
 import { useAuth } from "../auth";
 import { usePermissions } from "../permissions";
@@ -271,7 +272,7 @@ export default function SalesmanCommissionsPage() {
               </label>
               <label className="field">
                 <span>التاريخ</span>
-                <input type="date" value={settleDate} onChange={(e) => setSettleDate(e.target.value)} required />
+                <DateInput value={settleDate} onChange={setSettleDate} required withPicker />
               </label>
               <div>
                 <Button type="submit" size="sm" disabled={busy}>

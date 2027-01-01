@@ -98,6 +98,17 @@ export default function PayrollComponentsPage() {
     components.setData(await hrApi.payrollComponents.list(companyId ?? 0));
   };
 
+  /** بند ينتمي للتاب المفتوح: حصة صاحب العمل تظهر في الاثنين. */
+  const inTab = (component: PayrollComponent) =>
+    tab === "earning"
+      ? component.kind === "earning" || component.kind === "employer_share"
+      : component.kind === "deduction" || component.kind === "employer_share";
+
+  const tabRows = useMemo(
+    () => (components.data ?? []).filter(inTab),
+    [components.data, tab],
+  );
+
   const rows = useMemo(() => {
     const needle = normalize(search);
     return (components.data ?? []).filter((component) => {
@@ -105,11 +116,7 @@ export default function PayrollComponentsPage() {
         const haystack = normalize(`${component.code} ${component.name_ar}`);
         if (!haystack.includes(needle)) return false;
       }
-      const inTab =
-        tab === "earning"
-          ? component.kind === "earning" || component.kind === "employer_share"
-          : component.kind === "deduction" || component.kind === "employer_share";
-      if (!inTab) return false;
+      if (!inTab(component)) return false;
       if (method && component.method !== method) return false;
       const system = isSystemComponent(component);
       if (link === "system" && !system) return false;
@@ -120,7 +127,8 @@ export default function PayrollComponentsPage() {
     });
   }, [components.data, search, tab, method, link, status]);
 
-  const total = (components.data ?? []).length;
+  // العدد المعروض يخص التاب المفتوح، لا كل البنود.
+  const total = tabRows.length;
 
   /** الحساب المحاسبي لكل بند: حساب المصروف للاستحقاق، وحساب الالتزام
    *  للاستقطاع، والاثنان لحصة صاحب العمل. */

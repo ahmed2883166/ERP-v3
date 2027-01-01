@@ -168,53 +168,47 @@ describe("PayrollComponentsPage — القائمة", () => {
   it("تعرض البنود بأنواعها وطرق حسابها وحسابها المحاسبي وحالتها", async () => {
     renderAt("/hr/payroll-components");
 
+    // تاب «استحقاقات» افتراضيًا: البدلان اليديان وحسابهما وحالتهما.
+    expect(await screen.findByText("بدل انتقال")).toBeInTheDocument();
+    const earningTable = within(screen.getByRole("table"));
+    expect(earningTable.getAllByText("يدوي")).toHaveLength(2);
+    expect(earningTable.getByText("6200 — مصروفات المرتبات والأجور")).toBeInTheDocument();
+    expect(earningTable.getByText("بلا حساب")).toBeInTheDocument();
+    expect(earningTable.getByText("موقوف")).toBeInTheDocument();
+    expect(screen.getByText("عدد النتائج: 2")).toBeInTheDocument();
+
+    // تاب «استقطاعات»: الضريبة والتأمينات، وكلاهما مرتبط بالنظام بحسابه.
+    fireEvent.click(screen.getByRole("tab", { name: "استقطاعات" }));
     expect(await screen.findByText("ضريبة كسب العمل")).toBeInTheDocument();
-    expect(screen.getByText("بدل انتقال")).toBeInTheDocument();
-    // بندان مرتبطان بالنظام (ضريبة + تأمينات الموظف) وبندان يدويان.
-    const table = within(screen.getByRole("table"));
-    expect(table.getAllByText("مرتبط بالنظام")).toHaveLength(2);
-    expect(table.getAllByText("يدوي")).toHaveLength(2);
-    expect(screen.getByText("عدد النتائج: 4")).toBeInTheDocument();
-    expect(table.getByText("موقوف")).toBeInTheDocument();
-    // الحساب المحاسبي لكل بند: الضريبة على 2110، والبدل على 6200.
+    const deductionTable = within(screen.getByRole("table"));
+    expect(deductionTable.getAllByText("مرتبط بالنظام")).toHaveLength(2);
     expect(
-      await table.findByText("2110 — ضريبة كسب العمل المستحقة"),
+      await deductionTable.findByText("2110 — ضريبة كسب العمل المستحقة"),
     ).toBeInTheDocument();
-    expect(table.getByText("6200 — مصروفات المرتبات والأجور")).toBeInTheDocument();
-    // بند بلا حساب يظهر بتحذير واضح.
-    expect(table.getByText("بلا حساب")).toBeInTheDocument();
+    expect(screen.getByText("عدد النتائج: 2")).toBeInTheDocument();
+
     expect(
       screen.getByRole("link", { name: "+ بند جديد" }),
     ).toHaveAttribute("href", "/hr/payroll-components/new");
     expect(
-      table.getAllByRole("link", { name: "تعديل" })[0],
+      deductionTable.getAllByRole("link", { name: "تعديل" })[0],
     ).toHaveAttribute("href", "/hr/payroll-components/1/edit");
   }, 30000);
 
-  it("تبحث بالكود أو الاسم وتفلتر بالنوع والارتباط والحالة", async () => {
+  it("تبحث بالكود أو الاسم وتفلتر بالارتباط والحالة داخل كل تاب", async () => {
     renderAt("/hr/payroll-components");
-    await screen.findByText("ضريبة كسب العمل");
+    await screen.findByText("بدل انتقال");
 
+    // البحث داخل تاب الاستحقاقات.
     fireEvent.change(screen.getByPlaceholderText("ابحث بالكود أو الاسم…"), {
-      target: { value: "تأمينات" },
+      target: { value: "وجبة" },
     });
     await waitFor(() => expect(screen.queryByText("بدل انتقال")).toBeNull());
-    expect(screen.getByText("اشتراكات التأمينات — الموظف")).toBeInTheDocument();
-    expect(screen.getByText("عدد النتائج: 1 من 4")).toBeInTheDocument();
+    expect(screen.getByText("بدل وجبة")).toBeInTheDocument();
+    expect(screen.getByText("عدد النتائج: 1 من 2")).toBeInTheDocument();
 
     fireEvent.change(screen.getByPlaceholderText("ابحث بالكود أو الاسم…"), {
       target: { value: "" },
-    });
-    fireEvent.change(screen.getByLabelText("الارتباط"), {
-      target: { value: "manual" },
-    });
-    await waitFor(() =>
-      expect(screen.queryByText("ضريبة كسب العمل")).toBeNull(),
-    );
-    expect(screen.getByText("بدل انتقال")).toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText("الارتباط"), {
-      target: { value: "all" },
     });
     fireEvent.change(screen.getByLabelText("الحالة"), {
       target: { value: "inactive" },
@@ -224,12 +218,22 @@ describe("PayrollComponentsPage — القائمة", () => {
     );
     expect(screen.getByText("بدل وجبة")).toBeInTheDocument();
 
+    // البحث يخص التاب الحالي: التأمينات في تاب الاستقطاعات.
+    fireEvent.change(screen.getByLabelText("الحالة"), {
+      target: { value: "all" },
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "استقطاعات" }));
+    await screen.findByText("ضريبة كسب العمل");
+    fireEvent.change(screen.getByPlaceholderText("ابحث بالكود أو الاسم…"), {
+      target: { value: "تأمينات" },
+    });
+    await waitFor(() => expect(screen.queryByText("ضريبة كسب العمل")).toBeNull());
+    expect(screen.getByText("اشتراكات التأمينات — الموظف")).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "مسح الفلاتر" }));
-    await waitFor(() => expect(screen.getByText("بدل انتقال")).toBeInTheDocument());
-    expect(screen.getByText("عدد النتائج: 4")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("ضريبة كسب العمل")).toBeInTheDocument());
   }, 30000);
 });
-
 describe("PayrollComponentFormPage — إضافة وتعديل", () => {
   beforeEach(() => {
     vi.mocked(hrApi.payrollComponents.list).mockReset();

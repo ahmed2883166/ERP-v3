@@ -154,6 +154,9 @@ class PayrollPathsClosedTests(HrTestBase):
             value=Decimal("10"),
             effective_year=2027,
             effective_month=2,
+            # نطاق غير «كل الموظفين»: get_queryset يستبعد قرارات ALL عن
+            # المستخدم المقيّد بفرع، فيصير 404 ويضيع إثبات منع الصلاحية.
+            scope=SalaryIncreaseDecision.Scope.LIST,
         )
         self._as(self.viewer)
         preview = self.client.post(

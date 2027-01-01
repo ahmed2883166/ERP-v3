@@ -194,6 +194,10 @@ def pay01_eos_settlement(ctx, ck):
         username=f"eos{ctx.tag}", password="x", role=User.Role.ADMIN, company=company, branch=branch
     )
     assign_role(user, roles["admin"], company, branch)
+    # السنة السابقة مفتوحة كمان: صرف السلفة مؤرَّخ قبل اليوم بتسعين يومًا،
+    # فبعد عبور رأس السنة يقع في سنة مالية سابقة بلا فترة مفتوحة فيتوقف
+    # الترحيل بـ«لا توجد فترة محاسبية مفتوحة».
+    create_fiscal_year(company, TODAY().year - 1)
     create_fiscal_year(company, TODAY().year)
     ctx.company, ctx.branch, ctx.user = company, branch, user
 

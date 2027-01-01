@@ -13,6 +13,7 @@ from django.test import TestCase
 
 from accounting.models import ChartOfAccount
 from accounting.services import post_journal, seed_default_chart
+from core.test_support import open_rollover_periods
 from core.models import User
 from core.services import create_company_with_setup
 from core.testing import unique_company_name
@@ -24,6 +25,8 @@ from reports.services import balance_sheet
 class CurrentLoanPortionTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name())
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         activate_activity(self.company, "retail")

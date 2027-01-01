@@ -12,6 +12,7 @@ from accounting.models import JournalEntry, JournalLine
 from accounting.services import seed_default_chart
 from core.models import Branch, User
 from core.services import create_company_with_setup
+from core.test_support import open_rollover_periods
 from hr.models import Employee
 from modules.services import activate_activity, activate_core_modules
 from partners.models import Customer
@@ -26,6 +27,8 @@ from warehouses.models import Warehouse
 class ServicesBase(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name="شركة خدمات الاختبار")
+        # عبور رأس السنة: قيود/مدفوعات ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         activate_activity(self.company, "services")

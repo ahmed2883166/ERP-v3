@@ -12,6 +12,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, seed_default_chart, trial_balance
+from core.test_support import open_rollover_periods
 from core.models import User
 from core.services import create_company_with_setup
 from core.testing import unique_company_name
@@ -40,6 +41,8 @@ def _gl(company, code, as_of):
 class PartnerAgingReversalTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name())
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         activate_activity(self.company, "retail")

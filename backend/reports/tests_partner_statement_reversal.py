@@ -8,10 +8,11 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, seed_default_chart, trial_balance
+from core.test_support import open_rollover_periods
 from core.models import User
 from core.services import create_company_with_setup
 from core.testing import unique_company_name
@@ -37,6 +38,8 @@ def _gl_2000(company, as_of):
 class PartnerStatementReversalTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name())
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         activate_activity(self.company, "retail")
@@ -103,6 +106,9 @@ class PartnerStatementReversalTests(TestCase):
         self.assertEqual(resp.status_code, 201, resp.content)
         return SupplierPayment.objects.get(pk=resp.data["id"])
 
+    # «النهاردة» مثبتة ٢٠٢٦-١٢-٢٠: تاريخ العكس هو يوم التشغيل، وبلا تثبيت
+    # يصبح بعد نهاية نافذة الكشف (٣١ ديسمبر ٢٠٢٦) فلا يظهر سطر العكس.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
     def test_reversed_payment_stays_in_history_and_reversal_appears_later(self):
         self._invoice()
         payment = self._payment()

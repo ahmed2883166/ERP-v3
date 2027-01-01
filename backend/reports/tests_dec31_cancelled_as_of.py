@@ -19,6 +19,7 @@ from django.test import TestCase
 from accounting.services import get_account, seed_default_chart
 from cheques.models import Cheque
 from cheques.services import cancel_cheque, create_cheque
+from core.test_support import open_rollover_periods
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from core.testing import unique_company_name
@@ -43,6 +44,8 @@ DECEMBER_CANCEL = datetime.date(2026, 12, 20)
 
 def _company(name, **kwargs):
     company = create_company_with_setup(name=unique_company_name(name), currency_code="EGP", country="EG", **kwargs)
+    # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)

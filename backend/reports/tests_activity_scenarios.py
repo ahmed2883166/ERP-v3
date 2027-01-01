@@ -30,6 +30,7 @@ from assets.models import Asset, AssetCategory
 from assets.services import seed_asset_categories
 from contracting.models import Project
 from contracting.services import project_cost_report
+from core.test_support import drop_older_fiscal_years
 from core.models import FiscalYear, User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee, PayrollRuleSet
@@ -286,6 +287,7 @@ class ActivityScenarioBase(TestCase):
         self.assertEqual(
             pre_close_check(ctx.company, fiscal_year, confirmed_no_payroll_months=confirm_no_payroll_months), []
         )
+        drop_older_fiscal_years(self.company, fiscal_year)
         closed_year, closing_entry = close_fiscal_year(
             ctx.company, fiscal_year, user=ctx.admin, confirm_no_payroll_months=confirm_no_payroll_months
         )

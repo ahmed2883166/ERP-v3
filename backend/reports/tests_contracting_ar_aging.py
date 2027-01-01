@@ -12,6 +12,7 @@ from django.test import TestCase
 from accounting.services import effective_journal_lines, get_account, seed_default_chart
 from contracting.models import BillingLine, BOQItem, Contract, ProgressBilling, Project
 from contracting.services import approve_billing, collect_billing, release_retention, submit_billing
+from core.test_support import open_rollover_periods
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from modules.services import activate_core_modules
@@ -34,6 +35,8 @@ class ContractingArAgingTests(TestCase):
         company = create_company_with_setup(
             name="شركة مقاولات", currency_code="EGP", country="EG", prevent_self_approval=False
         )
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(company)
         seed_default_chart(company)
         activate_core_modules(company)
         roles = seed_default_roles(company)

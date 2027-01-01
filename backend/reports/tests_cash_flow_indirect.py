@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from accounting.services import post_journal, seed_default_chart
 from assets.tests import AssetsTestBase
+from core.test_support import open_rollover_periods
 from core.services import create_company_with_setup
 
 from .services import cash_flow, cash_flow_indirect
@@ -16,6 +17,8 @@ from .services import cash_flow, cash_flow_indirect
 class CashFlowIndirectTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name="شركة التدفقات غير المباشرة")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.today = timezone.localdate()

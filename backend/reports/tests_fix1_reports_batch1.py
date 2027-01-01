@@ -21,6 +21,7 @@ from cheques.models import Cheque
 from cheques.services import bounce_cheque, create_cheque
 from contracting.models import BillingCollection, BillingLine, BOQItem, Contract, ProgressBilling, Project
 from contracting.services import approve_billing, collect_billing, reverse_billing, reverse_collection, submit_billing
+from core.test_support import open_rollover_periods
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee
@@ -215,6 +216,8 @@ class ContractingAgingAndTaxTests(TestCase):
         company = create_company_with_setup(
             name="شركة مقاولات دفعة ١", currency_code="EGP", country="EG", prevent_self_approval=False
         )
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(company)
         seed_default_chart(company)
         activate_core_modules(company)
         roles = seed_default_roles(company)

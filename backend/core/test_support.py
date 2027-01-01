@@ -32,3 +32,15 @@ def open_rollover_periods(company):
             continue
         create_fiscal_year(company, year)
     return company
+
+
+def drop_older_fiscal_years(company, fiscal_year):
+    """يحذف السنوات المالية الأقدم من السنة المعنية (إعداد اختبارات فقط).
+
+    `close_fiscal_year` يرفض إقفال سنة قبل إقفال ما هو أقدم منها. إعداد
+    الشركة وعبور رأس السنة صارا يفتحان سنوات أقدم، فالاختبارات التي تقيس
+    إقفال سنة بعينها تحدد شرطها صراحةً بدل الاعتماد على ألا توجد أقدم.
+    """
+    from core.models import FiscalYear
+
+    FiscalYear.objects.filter(company=company, start_date__lt=fiscal_year.start_date).delete()

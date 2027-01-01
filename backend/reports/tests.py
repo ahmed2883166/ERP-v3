@@ -7,6 +7,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, trial_balance
+from core.test_support import drop_older_fiscal_years
 from core.services import create_fiscal_year
 from partners.services import create_customer_with_opening
 from purchasing.tests import make_company
@@ -292,6 +293,7 @@ class BalanceSheetCompletenessTests(TestCase):
         self.assertEqual(Decimal(income["revenue"]), Decimal("1080.00"))
         self.assertEqual(Decimal(income["other_expenses"]), Decimal("680.00"))
         self.assertEqual(Decimal(income["net_income"]), Decimal("400.00"))
+        drop_older_fiscal_years(self.company, fy)
         close_fiscal_year(self.company, fy, user=self.user)
         result = balance_sheet(self.company, datetime.date(2024, 12, 31))
         self.assertTrue(result["balanced"], result)
@@ -401,6 +403,7 @@ class IncomeStatementAfterClosingTests(TestCase):
         before = income_statement(self.company, self.start, self.end)
         self.assertEqual(Decimal(before["revenue"]), Decimal("250000.00"))
         self.assertEqual(Decimal(before["net_income"]), Decimal("200000.00"))
+        drop_older_fiscal_years(self.company, self.fy24)
         close_fiscal_year(self.company, self.fy24, user=self.user)
         after = income_statement(self.company, self.start, self.end)
         self.assertEqual(Decimal(after["revenue"]), Decimal("250000.00"))

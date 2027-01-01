@@ -6,6 +6,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from core.test_support import open_rollover_periods
 from core.models import User
 from core.services import create_company_with_setup
 from hr.models import Employee
@@ -17,6 +18,8 @@ from permissions.services import assign_role, seed_default_roles
 class DoctorRevenueTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name="عيادة إيراد الأطباء", currency_code="EGP", country="EG")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         activate_core_modules(self.company)
         activate_activity(self.company, "medical")
         roles = seed_default_roles(self.company)

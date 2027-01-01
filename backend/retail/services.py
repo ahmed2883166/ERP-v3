@@ -17,17 +17,19 @@ from django.utils import timezone
 
 from accounting.services import (
     customer_advance_account,
+    bank_income_account,
     inventory_account,
     EFFECTIVE_STATUSES,
     REVERSAL_BEFORE_ORIGINAL_CLAMP,
     NegativeTreasuryConfirmationRequired,
     customer_control_account,
     default_revenue_account,
+    delivered_not_invoiced_account,
     effective_linked_journal_q,
     documents_active_as_of,
     entry_active_as_of,
-    get_account,
     get_or_create_account,
+    inter_branch_clearing_account,
     journal_reversal_flips,
     linked_account,
     post_journal,
@@ -35,11 +37,13 @@ from accounting.services import (
     resolve_tree_account,
     reverse_journal,
     reversal_document_date,
+    stock_count_variance_account,
     treasury_entry,
     treasury_journal_is_effective,
     unrealized_fx_gain_account,
     unrealized_fx_loss_account,
     vat_account,
+    wht_receivable_account,
 )
 from audit.services import log_action, log_model_change
 from core.confirmations import negative_treasury_confirmed
@@ -3531,7 +3535,7 @@ def post_sales_invoice(
         if invoice.wht_amount > 0:
             journal_lines.append(
                 {
-                    "account": get_account(company, "1140"),
+                    "account": wht_receivable_account(company),
                     "debit": invoice.wht_amount,
                     "credit": Decimal("0"),
                     "debit_fc": invoice.wht_amount_fc,
@@ -3666,7 +3670,11 @@ def post_sales_invoice(
         journal_lines.extend(resolver.lines(consumed_entries, field="inventory_account", side="credit"))
         if delivered_cogs_total > 0:
             journal_lines.append(
-                {"account": get_account(company, "1210"), "debit": Decimal("0"), "credit": delivered_cogs_total}
+                {
+                    "account": delivered_not_invoiced_account(company),
+                    "debit": Decimal("0"),
+                    "credit": delivered_cogs_total,
+                }
             )
 
     entry = post_journal(
@@ -6088,7 +6096,7 @@ def post_sales_return(
     if wht_return != 0:
         journal_lines.append(
             {
-                "account": get_account(company, "1140"),
+                "account": wht_receivable_account(company),
                 "debit": -wht_return if wht_return < 0 else Decimal("0"),
                 "credit": wht_return if wht_return > 0 else Decimal("0"),
             }
@@ -7655,7 +7663,7 @@ def _post_transfer_journal(
     # (خرج المخزون) / مدين 1900 (مستحق على الفرع المستلم)؛ والمستلم:
     # مدين مخزون / دائن 1900. على مستوى الشركة 1900 = صفر، وعلى مستوى
     # كل فرع ميزانيته متوازنة.
-    clearing = get_or_create_account(transfer.company, "1900")
+    clearing = inter_branch_clearing_account(transfer.company)
     return post_journal(
         company=transfer.company,
         entry_date=entry_date,
@@ -8811,11 +8819,11 @@ def post_stock_adjustment(
         # ومجموع الحصص = قيمة الزيادة بالضبط.
         journal_lines.extend(resolver.lines(gain_entries, field="inventory_account", side="debit"))
         journal_lines.append(
-            {"account": get_account(adjustment.company, "4200"), "debit": Decimal("0"), "credit": gain_value}
+            {"account": bank_income_account(adjustment.company), "debit": Decimal("0"), "credit": gain_value}
         )
     if loss_value > 0:
         journal_lines.append(
-            {"account": get_or_create_account(adjustment.company, "5200"), "debit": loss_value, "credit": Decimal("0")}
+            {"account": stock_count_variance_account(adjustment.company), "debit": loss_value, "credit": Decimal("0")}
         )
         journal_lines.extend(resolver.lines(loss_entries, field="inventory_account", side="credit"))
     if journal_lines:
@@ -9378,7 +9386,7 @@ def post_delivery_note(note: DeliveryNote, *, created_by=None, warehouse=None, l
         entry_date=note.delivery_date,
         description=f"إذن تسليم {note.number} — أمر {note.sales_order.number}",
         lines=[
-            {"account": get_account(note.company, "1210"), "debit": delivered_value, "credit": Decimal("0")},
+            {"account": delivered_not_invoiced_account(note.company), "debit": delivered_value, "credit": Decimal("0")},
             *ProductAccountResolver(note.company).lines(delivered_entries, field="inventory_account", side="credit"),
         ],
         source_type="delivery_note",
@@ -10922,7 +10930,7 @@ def post_nrv_assessment(
         description=f"تخفيض مخزون {assessment.product.name} لصافي القيمة البيعية {assessment.number}",
         lines=[
             {
-                "account": get_or_create_account(assessment.company, "5200"),
+                "account": stock_count_variance_account(assessment.company),
                 "debit": result["adjustment_amount"],
                 "credit": Decimal("0"),
             },

@@ -17,7 +17,7 @@ from django.db import models as dj_models
 from django.db import transaction
 from django.utils import timezone
 
-from accounting.services import post_journal, vat_account, withholding_tax_account
+from accounting.services import post_journal, tax_settlement_difference_account, vat_account, withholding_tax_account
 from audit.services import log_action
 from core.country_features import is_feature_available
 from core.dates_ar import fmt_date_ar
@@ -1313,14 +1313,14 @@ def _post_manual_adjustment(vat_return: VatReturn, user=None):
     if adjustment == 0:
         return None
     from accounting.models import JournalEntry
-    from accounting.services import get_or_create_account, post_journal
+    from accounting.services import post_journal
 
     if JournalEntry.objects.filter(
         company=vat_return.company, source_type="vat_adjustment", source_id=str(vat_return.pk)
     ).exists():
         return None
     tax_account = vat_account(vat_return.company)
-    difference_account = get_or_create_account(vat_return.company, "5990")
+    difference_account = tax_settlement_difference_account(vat_return.company)
     # 2100 حساب صافٍ: مدين بضريبة المدخلات القابلة للاسترداد ودائن
     # بضريبة المخرجات، وصافي الإقرار = دائن − مدين + التسوية. فالتسوية
     # الموجبة (مستحق أكثر علينا) تُضاف إلى الجانب الدائن: دائن 2100 /

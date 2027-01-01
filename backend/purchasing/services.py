@@ -14,13 +14,13 @@ from accounting.services import (
     EFFECTIVE_STATUSES,
     effective_linked_journal_q,
     entry_active_as_of,
-    get_or_create_account,
     input_vat_account,
     inventory_account,
     journal_reversal_flips,
     linked_account,
     post_journal,
     price_variance_account,
+    purchased_services_account,
     resolve_tree_account,
     reverse_journal,
     supplier_control_account,
@@ -1210,7 +1210,7 @@ def post_purchase_invoice(invoice: PurchaseInvoice, user=None, *, asset_replacem
     if service_cost_base > 0:
         entry_lines.append(
             {
-                "account": get_or_create_account(invoice.company, "5300"),
+                "account": purchased_services_account(invoice.company),
                 "debit": service_cost_base,
                 "credit": Decimal("0"),
             }
@@ -2604,7 +2604,7 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
         # السطر يبقى القيد غير متوازن أو يُحمَّل الفرق على المخزون.
         entry_lines.append(
             {
-                "account": get_or_create_account(pr.company, "5300"),
+                "account": purchased_services_account(pr.company),
                 "debit": Decimal("0"),
                 "credit": service_return_base,
             }

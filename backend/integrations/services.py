@@ -1288,15 +1288,15 @@ def approve_zakat(obj: ZakatReturn, user=None):
     # (المادة 27/3: لا وعاء يُحاسب عليه)، ولا يُسدَّد. الرفض كان يترك
     # الإقرار مسودة للأبد، فلا توجد في السجل حالة «مستحق صفر» أصلًا.
     if obj.amount > 0:
-        from accounting.services import get_or_create_account, post_journal
+        from accounting.services import post_journal, zakat_expense_account, zakat_payable_account
 
         obj.journal_entry = post_journal(
             company=obj.company,
             entry_date=obj.period_end,
             description=f"استحقاق زكاة عن الفترة {obj.period_start} إلى {obj.period_end}",
             lines=[
-                {"account": get_or_create_account(obj.company, "6220"), "debit": obj.amount, "credit": Decimal("0")},
-                {"account": get_or_create_account(obj.company, "2220"), "debit": Decimal("0"), "credit": obj.amount},
+                {"account": zakat_expense_account(obj.company), "debit": obj.amount, "credit": Decimal("0")},
+                {"account": zakat_payable_account(obj.company), "debit": Decimal("0"), "credit": obj.amount},
             ],
             source_type="zakat_return",
             source_id=str(obj.pk),
@@ -1455,7 +1455,7 @@ def pay_zakat(
     if pay_amount > outstanding:
         raise ValueError(f"مبلغ السداد {pay_amount} أكبر من المتبقي على الإقرار ({outstanding}).")
     if obj.amount > 0:
-        from accounting.services import get_or_create_account
+        from accounting.services import zakat_payable_account
         from treasury.models import TreasuryTransaction
         from treasury.services import post_treasury_transaction
 
@@ -1466,7 +1466,7 @@ def pay_zakat(
             amount=pay_amount,
             transaction_date=payment_date,
             description=f"سداد زكاة عن الفترة {obj.period_start} إلى {obj.period_end}",
-            counterpart_account=get_or_create_account(obj.company, "2220"),
+            counterpart_account=zakat_payable_account(obj.company),
             created_by=user,
             confirm_negative_treasury=confirm_negative_treasury,
             branch=treasury_account.branch,

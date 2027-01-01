@@ -1785,6 +1785,45 @@ def _cheque_settlement_maps(company, *, as_of_date=None, branch=None, posted_for
     return stored, pool, pending
 
 
+def _advance_allocations_effective_by_invoice(company, *, as_of_date=None, branch=None, invoice_ids=None):
+    """مبلغ كل تخصيص مقدم فعّال حتى تاريخ القطع — واعي بتاريخ العكس وإعادة التفعيل.
+
+    القاعدة (قرار أحمد ١ يناير): التخصيص يُخصم قبل تاريخ عكس قيده، ولا يُخصم
+    من تاريخ العكس ورايحًا، ويعود يُخصم من تاريخ إعادة تفعيل العكس (عكس
+    العكس). الفحص القديم (`effective_linked_journal_q`) كان يمسح التخصيص من
+    كل التواريخ بمجرد وجود عكس، فتقرير تاريخي يسبق العكس يخالف الأستاذ.
+
+    بلا `as_of_date` (الحالة الراهنة) تُطبَّق كل القلبات: المعكوس الآن لا يُخصم.
+    """
+    from accounting.services import entry_active_as_of, journal_reversal_flips
+
+    qs = CustomerAdvanceAllocation.objects.filter(invoice__company=company)
+    if invoice_ids is not None:
+        qs = qs.filter(invoice_id__in=invoice_ids)
+    if branch is not None:
+        qs = qs.filter(invoice__branch=branch)
+    rows = list(
+        qs.values(
+            "invoice_id", "allocation_date", "amount", "settled_base", "journal_entry_id", "journal_entry__status"
+        )
+    )
+    flips = journal_reversal_flips([row["journal_entry_id"] for row in rows])
+    totals = {}
+    for row in rows:
+        if as_of_date is not None and row["allocation_date"] > as_of_date:
+            continue
+        if not entry_active_as_of(
+            row["journal_entry_id"],
+            flips,
+            as_of_date or datetime.date.today(),
+            row["journal_entry__status"],
+        ):
+            continue
+        amount = row["settled_base"] if row["settled_base"] is not None else row["amount"]
+        totals[row["invoice_id"]] = totals.get(row["invoice_id"], Decimal("0")) + amount
+    return totals
+
+
 def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, customers=None):
     """بيانات خريطة السداد لكل العملاء — استعلامات مجمّعة بدل ٥ لكل عميل.
 
@@ -1874,16 +1913,9 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
             stored[invoice_id] += amount
         refund_leftover[customer_id] += leftover
     # تخصيصات الدفعات المقدمة (مدين 2140 / دائن 1100) تخفض متبقي فاتورتها.
-    advance_qs = CustomerAdvanceAllocation.objects.filter(invoice__company=company).filter(
-        effective_linked_journal_q("journal_entry")
-    )
-    if as_of_date is not None:
-        advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
-    if branch is not None:
-        advance_qs = advance_qs.filter(invoice__branch=branch)
-    for invoice_id, amount in advance_qs.annotate(net=Coalesce(F("settled_base"), F("amount"))).values_list(
-        "invoice_id", "net"
-    ):
+    for invoice_id, amount in _advance_allocations_effective_by_invoice(
+        company, as_of_date=as_of_date, branch=branch
+    ).items():
         stored[invoice_id] += amount
 
     # خصومات مطالبات الشركة المرحّلة على فواتير (مدين ٢١٢٠ / دائن ١١٠٠):
@@ -2115,16 +2147,9 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             # تخصيصات الدفعات المقدمة على هذه الفواتير: سداد حقيقي (مدين
             # 2140 / دائن 1100) يُحسب مدفوعًا مثل تخصيص الإيصال، وإلا
             # ظهرت فاتورة مسدَّدة بالمقدم «غير مسددة».
-            advance_qs = CustomerAdvanceAllocation.objects.filter(invoice_id__in=posted_ids).filter(
-                effective_linked_journal_q("journal_entry")
-            )
-            if as_of_date is not None:
-                advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
-            if branch is not None:
-                advance_qs = advance_qs.filter(invoice__branch=branch)
-            for invoice_id, amount in advance_qs.annotate(net=Coalesce(F("settled_base"), F("amount"))).values_list(
-                "invoice_id", "net"
-            ):
+            for invoice_id, amount in _advance_allocations_effective_by_invoice(
+                company, as_of_date=as_of_date, branch=branch, invoice_ids=posted_ids
+            ).items():
                 stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
             # خصومات مطالبات الشركة المرحّلة على فواتير (مدين ٢١٢٠ / دائن
             # ١١٠٠): سداد غير نقدي، من مستند التسوية القائم بلا نقد.

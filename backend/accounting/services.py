@@ -1277,8 +1277,14 @@ def purchased_services_account(company: Company) -> ChartOfAccount:
 
 
 def zakat_payable_account(company: Company) -> ChartOfAccount:
-    """زكاة مستحقة: الربط إن وُجد، وإلا الكود القياسي 2220"""
-    return _control_account(company, "zakat_payable_account", ZAKAT_PAYABLE_CODE)
+    """زكاة مستحقة: الربط إن وُجد، وإلا الكود القياسي 2220 **يُنشأ إن غاب**.
+
+    2220 ليس في دليل أي حزمة بلد (الحزم فيها 2200/2210/2110)، وهو في
+    `DEFAULT_CHART` و`_KNOWN_ACCOUNTS`، ومساره القديم كان
+    `get_or_create_account` — فالرفض هنا يوقف اعتماد إقرار الزكاة وسداده
+    على كل شركة حزمة بلدها لا تحمله. الإنشاء هو نفس سلوك توأمه 6220.
+    """
+    return _control_account_or_create(company, "zakat_payable_account", ZAKAT_PAYABLE_CODE)
 
 
 def tax_settlement_difference_account(company: Company) -> ChartOfAccount:

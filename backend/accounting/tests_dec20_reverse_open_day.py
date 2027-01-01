@@ -65,6 +65,9 @@ class ReverseIntoFirstOpenDayTests(TestCase):
         self.entry.refresh_from_db()
         self.assertEqual(self.entry.status, "REVERSED")
 
+    # «النهاردة» مثبتة داخل ٢٠٢٦ المقفلة: بلا تثبيت يصبح يوم التشغيل في
+    # سنة تالية مفتوحة، فيقع العكس فيها بدل أن يُرفض.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
     def test_reversal_does_not_move_when_the_caller_does_not_ask(self):
         """بلا طلب صريح: رفض، ومفيش قيد عكس في أي فترة تانية."""
         Period.objects.filter(fiscal_year__company=self.company, fiscal_year__start_date__year=2026).update(

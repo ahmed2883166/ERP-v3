@@ -18,7 +18,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q, Sum
 from django.db.models.functions import Least
 from django.utils import timezone
@@ -9171,11 +9171,16 @@ def due_leave_provision(company, as_of):
     return rows
 
 
+@transaction.atomic
 def post_leave_provision(company, as_of=None, actor=None):
     """ترحيل فرق مخصص الإجازات: مدين مصروف / دائن مخصص، أو العكس عند النقص.
 
     الفرق لكل موظف = الهدف − الرصيد المرحَّل، فلا يتضاعف المخصص ولا يبقى
     قديمًا. إعادة التشغيل لنفس التاريخ لا تُنشئ قيدًا (الفرق صفر).
+
+    صفوف الموظفين تُقفل قبل حساب الفرق: تشغيلان متزامنان كانا يقرآن رصيدًا
+    مرحَّلًا صفرًا معًا فيُرحّلان المخصص مرتين، والثاني يحسب فرقًا على رصيد
+    لم يرَه. بالقفل ينتظر الثاني حتى يُثبَّت الأول فيرى الفرق صفرًا.
     """
     as_of = as_of or clock_today()
     # الربط أولًا: بلا حسابين مربوطين لا ترحيل (ولا إنشاء تلقائي في الشجرة).
@@ -9183,7 +9188,8 @@ def post_leave_provision(company, as_of=None, actor=None):
     lines = []
     rows = []
     employees = (
-        Employee.objects.filter(company=company, hire_date__lte=as_of)
+        Employee.objects.select_for_update()
+        .filter(company=company, hire_date__lte=as_of)
         .filter(Q(termination_date__isnull=True) | Q(termination_date__gte=as_of))
         .order_by("code")
     )
@@ -9466,8 +9472,15 @@ def create_eos_settlement(
         created_by=actor,
         **snapshot,
     )
-    settlement.full_clean()
-    settlement.save()
+    # القيد الفريد `uq_hr_eos_employee_active` هو الحارس الأخير: طلبان
+    # متزامنان يعدّيان فحص «توجد تسوية» معًا فيرفض القيد الثاني. نُعيد
+    # الرسالة العربية نفسها بدل نص القيد الخام. savepoint حتى لا يُفسد
+    # الخطأ المعاملة الأم.
+    try:
+        with transaction.atomic():
+            settlement.save()
+    except IntegrityError:
+        raise ValidationError("توجد تسوية نهاية خدمة مسجلة لهذا الموظف من قبل.") from None
     log_action(
         user=actor,
         company=settlement.company,

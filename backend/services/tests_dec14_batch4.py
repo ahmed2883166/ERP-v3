@@ -11,6 +11,10 @@ from services.tests import ServicesBase
 
 class BillingCyclePerMonthTests(ServicesBase):
     def test_editing_contract_dates_does_not_duplicate_month_cycle(self):
+        # «النهاردة» تُثبت على يوم ٢٠: في أول الشهر يصبح تاريخ التعديل
+        # (day=min(15, today.day)) هو نفسه تاريخ البدء فلا يتغيّر شيء ويقبل
+        # الحفظ، والتست يقيس رفض التعديل لا قبول لا-تغيير.
+        self.today = self.today.replace(day=20)
         contract = self.make_contract(
             billing_mode="MONTHLY",
             price="3100",

@@ -14,6 +14,7 @@ from django.test import TestCase
 from accounting.services import get_account, post_journal, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup, get_or_create_currency
+from core.test_support import open_rollover_periods
 from core.testing import unique_company_name
 from currency.models import ExchangeRate
 from currency.services import exchange_rate_usage
@@ -24,6 +25,8 @@ from permissions.services import assign_role, seed_default_roles
 class ExchangeRateUsageSeesAccountRevaluationTests(TestCase):
     def setUp(self):
         company = create_company_with_setup(name=unique_company_name())
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(company)
         seed_default_chart(company)
         activate_core_modules(company)
         activate_activity(company, "retail")

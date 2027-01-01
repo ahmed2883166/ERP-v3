@@ -15,7 +15,7 @@ import datetime
 from decimal import Decimal
 
 from django.db.models import Sum
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.models import JournalLine
 from accounting.services import EFFECTIVE_STATUSES, get_account, seed_default_chart
@@ -120,6 +120,9 @@ class ReceiptReversedAsOfTests(TestCase):
         ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
         return (agg["debit"] or Decimal("0")) - (agg["credit"] or Decimal("0"))
 
+    # «النهاردة» مثبتة ٢٠٢٦-١٢-٢٠: تاريخ العكس هو يوم التشغيل، وبلا تثبيت
+    # يقع في ٢٠٢٧ فلا يظهر العكس في خريطة ٣١ ديسمبر ٢٠٢٦.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
     def test_receipt_reversed_in_december_still_settles_the_november_map(self):
         receipt = self._receipt("200")
         self.assertEqual(Decimal(str(self._map_row(BEFORE_REVERSAL)["remaining_amount"])), Decimal("0.00"))
@@ -142,6 +145,9 @@ class ReceiptReversedAsOfTests(TestCase):
             "بعد العكس تعود الفاتورة مفتوحة",
         )
 
+    # «النهاردة» مثبتة ٢٠٢٦-١٢-٢٠: تاريخ العكس هو يوم التشغيل، وبلا تثبيت
+    # يقع في ٢٠٢٧ فلا يظهر العكس في خريطة ٣١ ديسمبر ٢٠٢٦.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
     def test_november_aging_matches_the_ledger_for_that_date(self):
         """حارس تطابق: صافي أعمار نوفمبر = رصيد 1100 حتى ذلك التاريخ، قبل
         عكس الإيصال وبعده. (الفرق الذي يظهره العيب في خريطة السداد يغطيه

@@ -151,7 +151,19 @@ class ClosingAndPartnersFix2Tests(TestCase):
         entry = JournalEntry.objects.get(
             company=self.company, source_type="customer_opening", source_id=str(customer.pk)
         )
-        self.assertEqual(entry.entry_date, datetime.date(YEAR, 1, 1))
+        # بداية السنة المالية للشركة (كانت ٢٠٢٦ ثابتة، وصارت تتبع ساعة التشغيل).
+        from core.models import FiscalYear
+
+        from core.clock import today as clock_today
+
+        today = clock_today()
+        fy_start = (
+            FiscalYear.objects.filter(company=self.company, start_date__lte=today, end_date__gte=today)
+            .order_by("start_date")
+            .first()
+            .start_date
+        )
+        self.assertEqual(entry.entry_date, fy_start)
 
     def test_closing_blockers_medical_restaurant_cars(self):
         from cartrade.models import Vehicle, VehicleExpense

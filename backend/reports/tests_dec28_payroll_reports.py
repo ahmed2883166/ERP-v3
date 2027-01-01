@@ -26,11 +26,12 @@ from permissions.models import Permission, Role, RolePermission
 from permissions.services import assign_role
 from reports.services import bonus_report, payroll_cycle_report, salary_increase_report
 
-# الشهر المستهدف والشهر التالي له — مُزاحان للخلف شهرًا: تاريخ إنشاء الدورة
-# الحقيقي (يوم التشغيل) كان يقع على أول يناير فيختلط بسطور الشهر المستهدف
-# في تقرير يوم الإنشاء. الأرقام والتوقعات كما هي.
-JAN = (datetime.date(2026, 12, 1), datetime.date(2026, 12, 31))
-FEB = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
+JAN = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
+FEB = (datetime.date(2027, 2, 1), datetime.date(2027, 2, 28))
+# شهر تقرير المكافآت وحده مُزاح للخلف: تاريخ إنشاء الدورة الحقيقي (يوم
+# التشغيل) يقع على أول يناير فيختلط بسطور الشهر المستهدف في تقرير يوم
+# الإنشاء. تقرير الزيادات يبقى على يناير لأن قراره ساري في يناير ٢٠٢٧.
+BONUS_PERIOD = (datetime.date(2026, 12, 1), datetime.date(2026, 12, 31))
 
 
 class PayrollReportsBase(HrTestBase):
@@ -80,7 +81,7 @@ class BonusReportTests(PayrollReportsBase):
         BonusLine.objects.create(run=self.run, employee=self.first, amount=Decimal("1500"))
         BonusLine.objects.create(run=self.run, employee=self.second, amount=Decimal("500"))
 
-    def _bonus_run(self, target=JAN, calculation=BonusRun.Calculation.FIXED, status=BonusRun.Status.APPROVED):
+    def _bonus_run(self, target=BONUS_PERIOD, calculation=BonusRun.Calculation.FIXED, status=BonusRun.Status.APPROVED):
         return BonusRun.objects.create(
             company=self.company,
             title="مكافأة يناير",
@@ -93,7 +94,7 @@ class BonusReportTests(PayrollReportsBase):
             target_period_end=target[1] if target else None,
         )
 
-    def _report(self, date_from=JAN[0], date_to=JAN[1], **kwargs):
+    def _report(self, date_from=BONUS_PERIOD[0], date_to=BONUS_PERIOD[1], **kwargs):
         return bonus_report(self.company, date_from, date_to, **kwargs)
 
     def test_rows_and_total_match_bonus_lines(self):

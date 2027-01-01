@@ -1382,6 +1382,9 @@ class ServicesScenarioTests(ActivityScenarioBase):
 
 
 class GeneralClosingScenarioTests(ActivityScenarioBase):
+    # «النهاردة» مثبتة في ٢٠٢٧-٠١-٢٠: حركة السنة الجديدة مؤرَّخة ١٠ يناير،
+    # وفي أول يناير تكون مستقبلية فيرفضها الحارس.
+    @override_settings(TEST_TODAY=datetime.date(2027, 1, 20))
     def test_close_reopen_guard_reclose_and_new_year_carry(self):
         ctx = self.make_company(opening="100000")
         post_treasury_transaction(

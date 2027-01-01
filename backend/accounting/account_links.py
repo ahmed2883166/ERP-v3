@@ -100,6 +100,24 @@ REQUIRED_KIND = {
 
 DEFAULT_SECTION = ("general", "عام")
 
+# نشاط الشركة يقفل أقسام الشاشة: شركة تجارية متشوفش حقول النقل ولا العربيات
+# ولا المقاولات ولا الطبي. الأقسام المشتركة (عام · المراقبة · الضرائب ·
+# الخزينة · الرواتب · الشيكات · فروق العملة · الفوترة) تفضل ظاهرة للجميع.
+# «المخزون والفروقات» لا يُقفل بنشاط: فيه عجز العهدة وهو من النواة.
+SECTION_ACTIVITY = {
+    "owner": "logistics",
+    "transport": "logistics",
+    "medical": "medical",
+    "foreigntrade": "foreigntrade",
+    "cartrade": "cartrade",
+}
+
+# مصدر إعدادات يخص نشاطًا بعينه — يُخفى كله لغير أهله.
+SOURCE_ACTIVITY = {
+    "salesman_commission": "retail",
+    "early_settlement": "cartrade",
+}
+
 # حقول لها شاشتها الخاصة: تظهر هنا للعرض فقط مع لينك للشاشة التي تُعدَّل
 # منها (قرار أحمد ٢٩/١٢/٢٠٢٦ — مكان تعديل واحد لكل حقل، والشاشة الموحّدة
 # تعرضه ولا تكرّر التعديل). المصدر داخل المفتاح لأن اسم الحقل يتكرر بين
@@ -151,15 +169,28 @@ def _section_for(field_name):
     return DEFAULT_SECTION
 
 
+def _active_activities(company):
+    from core.activity_scope import company_activities
+
+    return company_activities(company)
+
+
 def account_link_sections(company):
     """أقسام الشاشة: كل ربط بحالته وحسابه الحالي ونوعه المطلوب."""
+    activities = _active_activities(company)
     sections = {}
     for source in LINK_SOURCES:
+        source_activity = SOURCE_ACTIVITY.get(source["key"])
+        if source_activity and source_activity not in activities:
+            continue
         instance = _row_instance(company, source)
         for field_name in _account_fields(source):
             field = _model(source)._meta.get_field(field_name)
             account = getattr(instance, field_name, None) if instance is not None else None
             section_key, section_label = _section_for(field_name)
+            section_activity = SECTION_ACTIVITY.get(section_key)
+            if section_activity and section_activity not in activities:
+                continue
             section = sections.setdefault(
                 section_key,
                 {"key": section_key, "label_ar": section_label, "rows": []},

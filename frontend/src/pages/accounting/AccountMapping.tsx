@@ -109,6 +109,11 @@ export default function AccountMappingPage() {
   const [termsDays, setTermsDays] = useState<string | null>(null);
   const [discountLimit, setDiscountLimit] = useState<string | null>(null);
   const [payoutThreshold, setPayoutThreshold] = useState<string | null>(null);
+  // شريط التصفية: بحث بالاسم أو الكود أو اسم الحقل، وعرض غير المربوط وحده.
+  const [query, setQuery] = useState("");
+  const [onlyUnlinked, setOnlyUnlinked] = useState(false);
+  // الأقسام قابلة للفتح والقفل — الشاشة طويلة و«عام» وحده يشغل معظمها.
+  const [closedSections, setClosedSections] = useState<Record<string, boolean>>({});
   const [saved, setSaved] = useState("");
   const [saveError, setSaveError] = useState("");
   const loadLinks = async () => {
@@ -129,6 +134,28 @@ export default function AccountMappingPage() {
   // «حسابات غير مربوطة» من نفس بيانات الروابط الموحّدة — لا من قائمة مكتوبة
   // بالإيد، وإلا ناقض الصندوقُ الجدولَ تحته.
   const missingLinks = allRows.filter((row) => !row.configured);
+  const linkedCount = allRows.length - missingLinks.length;
+  const needle = query.trim().toLowerCase();
+  const rowMatches = (row: LinkRow) => {
+    if (onlyUnlinked && row.configured) return false;
+    if (!needle) return true;
+    const haystack = [
+      row.label_ar,
+      row.field,
+      row.source_label,
+      row.account?.code ?? "",
+      row.account?.name_ar ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(needle);
+  };
+  // قسم بلا صفوف مطابقة يختفي أثناء البحث/الفلترة، ويبقى ظاهرًا في العرض
+  // الكامل حتى لا يبدو أنه حُذف.
+  const filtering = Boolean(needle) || onlyUnlinked;
+  const visibleSections = sections
+    .map((section) => ({ ...section, rows: section.rows.filter(rowMatches) }))
+    .filter((section) => section.rows.length > 0 || !filtering);
   const rowKey = (row: LinkRow) => `${row.source}:${row.field}`;
   const rowValue = (row: LinkRow) =>
     links[rowKey(row)] ?? (row.account ? String(row.account.id) : "");
@@ -205,12 +232,61 @@ export default function AccountMappingPage() {
                 <ErrorBox message={rowError} />
               </div>
             ) : null}
-            {sections.map((section) => (
+            <div className="col-12">
+              <div className="d-flex flex-wrap gap-2 align-items-end" style={{ marginBottom: "0.5rem" }}>
+                <label className="field" style={{ minWidth: "18rem", flex: "1 1 18rem" }}>
+                  <span>بحث في الربط</span>
+                  <input
+                    type="search"
+                    className="form-control"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="اسم الحقل أو كود الحساب أو اسمه…"
+                    aria-label="بحث في ربط الحسابات"
+                  />
+                </label>
+                <Button
+                  variant={onlyUnlinked ? "primary" : "outline-secondary"}
+                  type="button"
+                  aria-pressed={onlyUnlinked}
+                  onClick={() => setOnlyUnlinked((prev) => !prev)}
+                >
+                  {onlyUnlinked ? "عرض الكل" : "وريني غير المربوط بس"}
+                </Button>
+                <span className="muted" aria-live="polite">
+                  مربوط <strong>{linkedCount}</strong> من <strong>{allRows.length}</strong>
+                  {missingLinks.length > 0 ? ` — فاضل ${missingLinks.length}` : " — كله مربوط"}
+                </span>
+              </div>
+              {filtering && visibleSections.every((section) => section.rows.length === 0) ? (
+                <p className="muted">مفيش صف مطابق للبحث/الفلتر الحالي.</p>
+              ) : null}
+            </div>
+            {visibleSections.map((section) => (
               <div className="col-12" key={section.key}>
-                <h3 className="section-title" style={{ marginTop: "0.75rem" }}>
-                  {section.label_ar}
-                </h3>
-                {section.rows.length === 0 ? (
+                <div
+                  className="d-flex flex-wrap align-items-center gap-2"
+                  style={{ marginTop: "0.75rem" }}
+                >
+                  <h3 className="section-title" style={{ margin: 0 }}>
+                    {section.label_ar}
+                  </h3>
+                  <span className="muted small">
+                    {section.rows.filter((row) => row.configured).length}/{section.rows.length}
+                  </span>
+                  <Button
+                    plain
+                    type="button"
+                    className="btn btn-link p-0 text-decoration-none small"
+                    aria-expanded={filtering || !closedSections[section.key]}
+                    onClick={() =>
+                      setClosedSections((prev) => ({ ...prev, [section.key]: !prev[section.key] }))
+                    }
+                  >
+                    {filtering || !closedSections[section.key] ? "إخفاء ▾" : "إظهار ▸"}
+                  </Button>
+                </div>
+                {!filtering && closedSections[section.key] ? null : section.rows.length === 0 ? (
                   <p className="muted small">
                     لا روابط في هذا القسم بعد — تظهر هنا تلقائيًا أول ما تُضاف إلى إعدادات الشركة.
                   </p>

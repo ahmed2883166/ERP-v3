@@ -51,10 +51,6 @@ def make_company(country="EG", currency="EGP", username="admin"):
         currency_code=currency,
         country=country,
     )
-    # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
-    from core.test_support import open_rollover_periods
-
-    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)

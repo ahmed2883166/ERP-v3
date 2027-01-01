@@ -16,10 +16,6 @@ from printing.services import set_template, template_for
 
 def make_company():
     company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
-    # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
-    from core.test_support import open_rollover_periods
-
-    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)

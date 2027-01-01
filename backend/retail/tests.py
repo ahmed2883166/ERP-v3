@@ -21,10 +21,6 @@ from treasury.models import TreasuryAccount
 
 def make_company():
     company = create_company_with_setup(name=unique_company_name())
-    # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
-    from core.test_support import open_rollover_periods
-
-    open_rollover_periods(company)
     # الفترة المحاسبية: إنشاء الشركة يفتح سنة اليوم وحدها، وتستات كثيرة
     # تُرحّل مستندات مؤرخة بالسنة السابقة — بمجرد عبور رأس السنة تصير
     # «لا توجد فترة محاسبية مفتوحة تغطي هذا التاريخ». فتح السنة السابقة

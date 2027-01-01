@@ -67,5 +67,9 @@ class FirstOpenEntryDateTests(TestCase):
         period = self._year_and_period(self.month_start, self.month_end)
         period.is_closed = True
         period.save(update_fields=["is_closed"])
+        # شرط التست صريح: الشركة بلا أي فترة مفتوحة على الإطلاق (كانت
+        # الفترات المفتوحة تأتي ضمنيًا من إعداد الشركة، وقد تتغيّر).
+        Period.objects.filter(fiscal_year__company=self.company).update(is_closed=True)
+        self.assertFalse(Period.objects.filter(fiscal_year__company=self.company, is_closed=False).exists())
         with self.assertRaisesMessage(ValueError, "لا توجد فترة محاسبية مفتوحة"):
             first_open_entry_date(self.company, self.today)

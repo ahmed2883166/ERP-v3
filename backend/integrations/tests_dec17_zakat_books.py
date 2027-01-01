@@ -14,6 +14,7 @@ from django.test import TestCase
 from accounting.services import get_account, post_journal, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
+from core.test_support import open_rollover_periods
 from core.testing import unique_company_name
 from integrations.models import ZakatReturn
 from integrations.services import approve_zakat, compute_zakat, pay_zakat, zakat_components_from_books, zakat_paid_total
@@ -25,6 +26,8 @@ TODAY = datetime.date.today()
 class ZakatBooksAndPartialPaymentTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name(), currency_code="SAR", country="SA")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(

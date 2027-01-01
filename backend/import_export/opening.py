@@ -564,7 +564,7 @@ def _create_partner_row(entity_key, company, values, actor):
 def _create_account_rows(company, rows, branch, actor):
     """قيد افتتاحي عام واحد من كل السطور الصالحة — عبر خدمة القيد نفسها."""
     from accounting.opening import post_opening_entry
-    from accounting.services import OPENING_EQUITY_CODE
+    from accounting.services import OPENING_EQUITY_CODE, linked_account_code
 
     lines = [
         {"account": r["values"]["account"], "debit": r["values"]["debit"], "credit": r["values"]["credit"]}
@@ -577,7 +577,9 @@ def _create_account_rows(company, rows, branch, actor):
     if diff != ZERO:
         lines.append(
             {
-                "account": OPENING_EQUITY_CODE,
+                # حساب حقوق الملكية من ربط الشركة، لا الكود 3100 المحفور:
+                # شركة بدليل مخصص قد لا تعرف 3100 أصلًا.
+                "account": linked_account_code(company, "opening_equity_account", OPENING_EQUITY_CODE),
                 "debit": ZERO if diff > 0 else abs(diff),
                 "credit": diff if diff > 0 else ZERO,
             }

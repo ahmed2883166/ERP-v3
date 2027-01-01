@@ -1181,6 +1181,16 @@ def stock_count_variance_account(company: Company) -> ChartOfAccount:
     return _control_account(company, "stock_count_variance_account", STOCK_COUNT_VARIANCE_CODE)
 
 
+def stock_count_variance_account_for_seeding(company: Company) -> ChartOfAccount:
+    """فروق جرد/تلف المخزون لمسارات الإنشاء والتجهيز: الربط إن وُجد، وإلا 5200 يُنشأ.
+
+    اتلاف/فاقد مواد المقاولات كان يستدعي ``get_or_create_account(company, "5200")``
+    مباشرة، فتذهب الخسارة على 5200 في شركة ربطت الفروق على كود آخر. المسار
+    ينشئ الحساب عند الحاجة (زي سلوكه القديم) لكنه يحترم الربط أولًا.
+    """
+    return _control_account_or_create(company, "stock_count_variance_account", STOCK_COUNT_VARIANCE_CODE)
+
+
 def project_cost_account(company: Company) -> ChartOfAccount:
     """تكاليف المشاريع: الربط إن وُجد، وإلا الكود القياسي 6300.
 

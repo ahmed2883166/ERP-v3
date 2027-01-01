@@ -5,6 +5,8 @@ import { useAuth } from "../auth";
 import { oneOfParam, searchParam } from "../deepLink";
 import { usePermissions } from "../permissions";
 import { DataTable, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
+import { SectionTabPanel, SectionTabs } from "../components/SectionTabs";
+import { PartnerContacts } from "./partnerContacts";
 import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
@@ -34,6 +36,8 @@ function PartnerSection({
   const canCreate = hasPerm("partners:create");
   const canEdit = hasPerm("partners:edit");
   const canDelete = hasPerm("partners:edit");
+  // تاب لكل صف مفتوح: «بيانات» أو «جهات الاتصال» (هـ١٥) — بلا صفحة تفاصيل جديدة.
+  const [rowTab, setRowTab] = useState<Record<number, "data" | "contacts">>({});
   const [name, setName] = useState("");
   // كارت قيد الرصيد الافتتاحي: القيد يُقرأ بمصدره (نوع الافتتاح + معرّف الطرف)
   // فلا حاجة لحقل جديد فى مسلسل الطرف ولا استعلام لكل صف.
@@ -557,6 +561,18 @@ function PartnerSection({
             rowKey={(p) => p.id}
             renderDetailRow={(p) =>
               openRows.has(p.id) ? (
+                <div>
+                  <SectionTabs
+                    tabs={[
+                      { key: "data", label: "بيانات" },
+                      { key: "contacts", label: "جهات الاتصال" },
+                    ]}
+                    active={rowTab[p.id] ?? "data"}
+                    onChange={(tab) => setRowTab((prev) => ({ ...prev, [p.id]: tab }))}
+                    idPrefix={`partner-${p.id}`}
+                    ariaLabel={`أقسام الطرف ${p.name}`}
+                  />
+                  <SectionTabPanel tab="data" active={(rowTab[p.id] ?? "data") === "data"} idPrefix={`partner-${p.id}`}>
                 <div
                   style={{
                     display: "grid",
@@ -580,6 +596,16 @@ function PartnerSection({
                       </strong>
                     </span>
                   )}
+                </div>
+                  </SectionTabPanel>
+                  <SectionTabPanel tab="contacts" active={rowTab[p.id] === "contacts"} idPrefix={`partner-${p.id}`}>
+                    <PartnerContacts
+                      partnerId={p.id}
+                      isCustomer={isCustomer}
+                      companyId={companyId}
+                      canEdit={canEdit}
+                    />
+                  </SectionTabPanel>
                 </div>
               ) : null
             }

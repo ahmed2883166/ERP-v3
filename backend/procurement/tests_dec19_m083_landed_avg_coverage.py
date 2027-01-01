@@ -33,6 +33,10 @@ DAY = datetime.date(2027, 1, 10)
 
 def make_company():
     company = create_company_with_setup(name="شركة تكلفة محملة AVG")
+    # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
+    from core.test_support import open_rollover_periods
+
+    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "retail")

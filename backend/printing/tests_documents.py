@@ -28,6 +28,10 @@ URL = "/api/printing/documents/{doc_type}/{pk}/"
 
 def make_company(name="شركة الطباعة"):
     company = create_company_with_setup(name=name, currency_code="EGP", country="EG")
+    # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
+    from core.test_support import open_rollover_periods
+
+    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     for code in ("retail", "purchasing", "cheques", "contracting", "logistics"):

@@ -67,10 +67,6 @@ ACQUISITION_DATE = _months_before(FROZEN_NOW.date(), 2)
 
 def make_company(username="admin"):
     company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
-    # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
-    from core.test_support import open_rollover_periods
-
-    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     # عكس فاتورة اقتناء الأصل يمر بمسار purchasing، وبوابة الوحدة

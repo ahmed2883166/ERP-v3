@@ -7,11 +7,7 @@
 اختبارات فقط، بلا أي تغيير في سلوك المنتج.
 """
 
-import datetime
-
 from django.utils import timezone
-
-date = datetime.date
 
 
 def open_rollover_periods(company):
@@ -24,7 +20,7 @@ def open_rollover_periods(company):
     في اختبارات يناير ٢٠٢٧.
     """
     from core.models import FiscalYear
-    from core.services import build_periods
+    from core.services import create_fiscal_year
 
     # شركة سنتها المالية لا تبدأ في يناير: سنة ميلادية إضافية تتداخل مع
     # سنتها الحالية فتصطدم بقيد عدم التداخل — لا نضيف لها شيئًا.
@@ -34,15 +30,5 @@ def open_rollover_periods(company):
     for year in (current - 1, current):
         if FiscalYear.objects.filter(company=company, name=str(year)).exists():
             continue
-        # بناء السنة والفترات مباشرةً بدل `create_fiscal_year`: تلك الدالة
-        # تستدعي `backdate_payroll_rulesets` فتُحرّك سريان حزمة قواعد
-        # المرتبات إلى تاريخ السنة السابقة — أثر جانبي على اختبارات
-        # المرتبات لا علاقة له بعبور السنة.
-        fy, _created = FiscalYear.objects.get_or_create(
-            company=company,
-            name=str(year),
-            defaults={"start_date": date(year, 1, 1), "end_date": date(year, 12, 31)},
-        )
-        if fy.periods.count() == 0:
-            build_periods(fy)
+        create_fiscal_year(company, year)
     return company

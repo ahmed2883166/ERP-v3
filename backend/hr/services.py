@@ -25,6 +25,8 @@ from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
+    PAYROLL_EXPENSE_CODE,
+    PAYROLL_PAYABLE_CODE,
     EFFECTIVE_STATUSES,
     accrued_expense_account,
     branch_line_q,
@@ -2420,8 +2422,8 @@ def payroll_type_accounts(company, account_type):
     if expense is not None and payable is not None:
         return expense, payable, False
     # القياسيان: مصروف الرواتب المجمّع والمستحق المجمّع.
-    expense = expense or payroll_expense_account(company)
-    payable = payable or payroll_payable_account(company)
+    expense = expense or get_or_create_account(company, PAYROLL_EXPENSE_CODE)
+    payable = payable or get_or_create_account(company, PAYROLL_PAYABLE_CODE)
     if expense is None or payable is None:
         raise ValidationError(
             f"حسابات {label} غير مربوطة، والحسابان القياسيان (6200/2200) غير موجودين — "

@@ -12741,6 +12741,16 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_se
         if diff > 0:
             needed, layers = gain_layers[line.pk]
             remaining = needed
+            # طبقات البند تُقرأ مقفولةً **لحظة الاستخدام** لا من قائمة
+            # التحقق: بندان لنفس الصنف والمخزن يتقاسمان الطبقات نفسها،
+            # فقائمة التحقق للبند الثاني قُرئت قبل خصم الأول، والكتابة
+            # منها كانت تكتب كمية قديمة فوق نتيجة البند السابق — فيبقى في
+            # الطبقات جزء من الزيادة بينما الرصيد نزل بالزيادة كلها.
+            locked_layers = {
+                row.pk: row
+                for row in StockCostLayer.objects.select_for_update().filter(pk__in=[layer.pk for layer in layers])
+            }
+            layers = [locked_layers[layer.pk] for layer in layers if layer.pk in locked_layers]
             for layer in layers:
                 if remaining <= 0:
                     break

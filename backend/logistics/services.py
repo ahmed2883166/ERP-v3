@@ -62,6 +62,7 @@ from accounting.services import (
     first_open_entry_date,
     journal_entry_is_effective,
     linked_account,
+    linked_account_code,
     owner_advance_account,
     owner_insurance_account,
     owner_savings_account,
@@ -723,8 +724,10 @@ def _deferred_waybill_cost(waybill) -> Decimal:
     # بنود القيد تُقرأ من الكاش المجمّع إن وُجد (prefetch)، وإلا استعلام واحد.
     prefetched = getattr(entry, "_prefetched_objects_cache", {}).get("lines")
     lines = prefetched if prefetched is not None else entry.lines.select_related("account").all()
+    # كود «تكلفة نقل مؤجلة» من ربط الشركة، لا 1220 المحفور.
+    deferred_code = linked_account_code(waybill.company, "deferred_transport_cost_account", "1220")
     for line in lines:
-        if line.account.code == "1220":
+        if line.account.code == deferred_code:
             total += money(line.debit - line.credit)
     return money(total)
 

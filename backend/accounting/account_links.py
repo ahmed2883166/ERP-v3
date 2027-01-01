@@ -100,6 +100,22 @@ REQUIRED_KIND = {
 
 DEFAULT_SECTION = ("general", "عام")
 
+# نشاط الشركة يقفل أقسام الشاشة: شركة تجارية متشوفش حقول النقل ولا العربيات
+# ولا المقاولات ولا الطبي. الأقسام المشتركة (عام · المراقبة · الضرائب ·
+# الخزينة · الرواتب · الشيكات · فروق العملة · الفوترة) تفضل ظاهرة للجميع.
+# «المخزون والفروقات» لا يُقفل بنشاط: فيه عجز العهدة وهو من النواة.
+SECTION_ACTIVITY = {
+    "owner": "logistics",
+    "transport": "logistics",
+    "medical": "medical",
+    "foreigntrade": "foreigntrade",
+}
+
+# مصدر إعدادات يخص نشاطًا بعينه — يُخفى كله لغير أهله.
+SOURCE_ACTIVITY = {
+    "salesman_commission": "retail",
+}
+
 # حقول لها شاشتها الخاصة: تظهر هنا للعرض فقط مع لينك للشاشة التي تُعدَّل
 # منها (قرار أحمد ٢٩/١٢/٢٠٢٦ — مكان تعديل واحد لكل حقل، والشاشة الموحّدة
 # تعرضه ولا تكرّر التعديل). المصدر داخل المفتاح لأن اسم الحقل يتكرر بين
@@ -151,15 +167,28 @@ def _section_for(field_name):
     return DEFAULT_SECTION
 
 
+def _active_activities(company):
+    from core.activity_scope import company_activities
+
+    return company_activities(company)
+
+
 def account_link_sections(company):
     """أقسام الشاشة: كل ربط بحالته وحسابه الحالي ونوعه المطلوب."""
+    activities = _active_activities(company)
     sections = {}
     for source in LINK_SOURCES:
+        source_activity = SOURCE_ACTIVITY.get(source["key"])
+        if source_activity and source_activity not in activities:
+            continue
         instance = _row_instance(company, source)
         for field_name in _account_fields(source):
             field = _model(source)._meta.get_field(field_name)
             account = getattr(instance, field_name, None) if instance is not None else None
             section_key, section_label = _section_for(field_name)
+            section_activity = SECTION_ACTIVITY.get(section_key)
+            if section_activity and section_activity not in activities:
+                continue
             section = sections.setdefault(
                 section_key,
                 {"key": section_key, "label_ar": section_label, "rows": []},
@@ -247,3 +276,128 @@ def set_account_link(company, *, source_key, field_name, account_id):
             {"id": account.pk, "code": account.code, "name_ar": account.name_ar} if account is not None else None
         ),
     }
+
+
+# الكود القياسي لكل دور — **للاقتراح فقط، لا للترحيل**. مصدره سقوط
+# `_control_account` و`linked_account_code` في services.py نفسه (مستخرَج
+# منها لا مكتوب بالإيد)، فاقتراح «كود مطابق» لا يخترع كودًا غير معتمد.
+ROLE_DEFAULT_CODES = {
+    "accrued_expense_account": "2120",
+    "bank_fees_account": "6010",
+    "bank_income_account": "4200",
+    "cash_count_variance_account": "5790",
+    "contract_revenue_account": "4300",
+    "customer_advance_account": "2140",
+    "customer_control_account": "1100",
+    "default_revenue_account": "4000",
+    "deferred_transport_cost_account": "1220",
+    "delivered_not_invoiced_account": "1210",
+    "deposits_in_transit_account": "1990",
+    "driver_custody_account": "1170",
+    "employee_custody_account": "1160",
+    "employee_insurance_receivable_account": "1156",
+    "employee_loan_receivable_account": "1150",
+    "employer_insurance_expense_account": "6210",
+    "export_cost_account": "6110",
+    "general_expense_account": "6000",
+    "input_vat_account": "2100",
+    "insurance_payable_account": "2210",
+    "insurance_receivable_account": "1120",
+    "inventory_account": "1200",
+    "medical_revenue_account": "4310",
+    "medicine_writeoff_account": "5700",
+    "opening_equity_account": "3100",
+    "owner_advance_account": "1180",
+    "owner_insurance_account": "2320",
+    "owner_savings_account": "2321",
+    "payroll_expense_account": "6200",
+    "payroll_payable_account": "2200",
+    "payroll_tax_payable_account": "2110",
+    "petty_cash_account": "1020",
+    "price_variance_account": "5100",
+    "project_cost_account": "6300",
+    "purchased_services_account": "5300",
+    "retained_earnings_account": "3200",
+    "retention_payable_account": "2300",
+    "retention_receivable_account": "1310",
+    "services_revenue_account": "4100",
+    "stock_count_variance_account": "5200",
+    "supplier_control_account": "2000",
+    "transport_cost_account": "6100",
+    "unclassified_receipt_account": "2190",
+    "unrealized_fx_gain_account": "4720",
+    "unrealized_fx_loss_account": "5720",
+    "wht_receivable_account": "1140",
+    "withholding_tax_account": "2130",
+    "work_in_progress_account": "1240",
+    "zakat_expense_account": "6220",
+    "zakat_payable_account": "2220",
+}
+
+# حد الثقة: أقل منه يُعرض في «محتاج مراجعة» ولا يُحدَّد تلقائيًا.
+SUGGESTION_MIN_CONFIDENCE = 0.85
+NAME_MATCH_MIN = 0.55
+
+
+def _name_score(role_label, account):
+    """تشابه اسم الدور باسم الحساب (عربي/إنجليزي) — 0..1."""
+    import difflib
+
+    best = 0.0
+    for other in (account.name_ar or "", getattr(account, "name_en", "") or ""):
+        if not other:
+            continue
+        best = max(best, difflib.SequenceMatcher(None, role_label, other).ratio())
+    return round(best, 3)
+
+
+def link_suggestions(company):
+    """اقتراح ربط لكل دور غير مربوط — **بلا أي حفظ**: العرض والموافقة في الواجهة.
+
+    الترتيب: مطابقة الكود القياسي للدور أولًا (ثقة 1.0، سبب «كود مطابق»)،
+    وبعدها تشابه الاسم (سبب «اسم مطابق» بدرجة الثقة). ما دون
+    SUGGESTION_MIN_CONFIDENCE يذهب إلى «محتاج مراجعة» ولا يُحدَّد تلقائيًا.
+    """
+    rows = [row for section in account_link_sections(company) for row in section["rows"]]
+    chart = [account for account in ChartOfAccount.objects.filter(company=company, is_active=True).order_by("code")]
+    by_code = {account.code: account for account in chart}
+    suggestions = []
+    for row in rows:
+        if row["configured"]:
+            continue
+        suggestion = None
+        reason = ""
+        confidence = 0.0
+        default_code = ROLE_DEFAULT_CODES.get(row["field"])
+        if default_code and default_code in by_code:
+            suggestion = by_code[default_code]
+            reason = "كود مطابق"
+            confidence = 1.0
+        else:
+            best = None
+            best_score = 0.0
+            for account in chart:
+                score = _name_score(row["label_ar"], account)
+                if score > best_score:
+                    best, best_score = account, score
+            if best is not None and best_score >= NAME_MATCH_MIN:
+                suggestion = best
+                reason = "اسم مطابق"
+                confidence = best_score
+        suggestions.append(
+            {
+                "source": row["source"],
+                "source_label": row["source_label"],
+                "field": row["field"],
+                "label_ar": row["label_ar"],
+                "account": (
+                    {"id": suggestion.pk, "code": suggestion.code, "name_ar": suggestion.name_ar}
+                    if suggestion is not None
+                    else None
+                ),
+                "reason": reason,
+                "confidence": confidence,
+                "needs_review": suggestion is None or confidence < SUGGESTION_MIN_CONFIDENCE,
+            }
+        )
+    return suggestions

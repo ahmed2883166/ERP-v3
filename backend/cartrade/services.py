@@ -1278,13 +1278,17 @@ def vehicle_profitability(company, branch=None, date_from=None, date_to=None):
     # شطب التالف: خسارة 5200 من قيد الشطب نفسه، بتاريخه — سيارة مشطوبة
     # كانت تظهر بتكلفة كاملة وربح صفر فلا تدخل خسارتها مجموع الربح.
     from accounting.models import JournalEntry
+    from accounting.services import linked_account_code
 
     writeoffs = {}
     for entry in JournalEntry.objects.filter(
         company=company, source_type="cartrade_vehicle_writeoff", status__in=("POSTED", "REVERSED")
     ).prefetch_related("lines__account"):
+        # كود فروق الجرد من ربط الشركة، لا 5200 المحفور: شركة بدليل مخصص
+        # قد ترحّل الفروق على كود آخر، فيقرأ التقرير صفرًا بلا سبب ظاهر.
+        variance_code = linked_account_code(company, "stock_count_variance_account", "5200")
         amount = sum(
-            (line.debit - line.credit for line in entry.lines.all() if line.account.code == "5200"),
+            (line.debit - line.credit for line in entry.lines.all() if line.account.code == variance_code),
             Decimal("0"),
         )
         if entry.source_id and str(entry.source_id).isdigit():

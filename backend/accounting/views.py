@@ -25,7 +25,7 @@ from core.permissions import (
     report_branch_from_request,
 )
 
-from .account_links import account_link_sections, set_account_link
+from .account_links import account_link_sections, link_suggestions, set_account_link
 from .journal_sources import (
     GROUP_TYPES,
     KNOWN_TYPES,
@@ -343,6 +343,22 @@ class AccountLinksView(APIView):
             },
         )
         return Response(row)
+
+
+class AccountLinkSuggestionsView(APIView):
+    """اقتراحات ربط للأدوار غير المربوطة — **قراءة فقط، بلا أي حفظ**.
+
+    الواجهة تعرض الاقتراحات، والمستخدم يوافق على الكل أو صفًا صفًا، والحفظ
+    بعدها يمرّ على `AccountLinksView.patch` نفسه (فحص الشركة والنشاط والنوع).
+    """
+
+    permission_map = {"get": ("accounting", "view")}
+
+    def get(self, request):
+        company = company_from_request(request)
+        if company is None:
+            return Response({"detail": "لا توجد شركة نشطة."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"suggestions": link_suggestions(company)})
 
 
 class JournalEntryViewSet(DocumentHistoryMixin, BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):

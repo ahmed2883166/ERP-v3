@@ -221,8 +221,9 @@ export default function CompanyBackups() {
                     )}
                   </td>
                   <td className="row-actions">
-                    {/* الإجراءات الثلاثة في الصف بأزرار جداول صغيرة: تنزيل · استرجاع ·
-                        حذف (آخرها بلون تحذيري) — الحجم الصغير يمنع قص العمود عند 1400px. */}
+                    {/* ثلاثة إجراءات في الصف = إجراءان ظاهران + «حذف» داخل زر «…»
+                        (معيار الجداول §8). الأزرار الثلاثة كانت ظاهرة كلها فينضغط
+                        العمود عند 1400px فآخرها يُقصّ. */}
                     <RowActions
                       primary={
                         <>
@@ -243,12 +244,13 @@ export default function CompanyBackups() {
                           >
                             استرجاع
                           </Button>
-                          <Button variant="outline-danger" size="sm" type="button" onClick={() => deleteRow(row)} disabled={busy}>
-                            حذف
-                          </Button>
                         </>
                       }
-                    />
+                    >
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => deleteRow(row)} disabled={busy}>
+                        حذف
+                      </Button>
+                    </RowActions>
                   </td>
                 </tr>
               ))}

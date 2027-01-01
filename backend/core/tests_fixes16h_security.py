@@ -50,9 +50,27 @@ class ModulePermissionDenyByDefaultTests(TestCase):
         self.assertTrue(ModulePermission().has_permission(request, exempt))
 
     def test_unmapped_action_denied(self):
-        # destroy غير مربوط في AssetCountViewSet — كان مسموحًا قبلًا
+        # إجراء غير مربوط في ViewSet يُرفض افتراضيًا (رفض لا سماح).
+        # ملاحظة: destroy في AssetCountViewSet صار مربوطًا بـassets:delete،
+        # فلم يبق صالحًا كدليل على «إجراء غير مربوط»؛ والمسار التفصيلي منذ
+        # م١٠ يرد 404 لرقم غير موجود، و404 لا يثبت رفض الصلاحية.
+        from rest_framework import viewsets
+        from rest_framework.test import APIRequestFactory
+
+        from permissions.permissions import ModulePermission
+
+        class _ViewSetWithoutMap(viewsets.ViewSet):
+            pass
+
+        view = _ViewSetWithoutMap()
+        view.action = "destroy"
+        request = APIRequestFactory().delete("/api/anything/1/")
+        request.user = self.user
+        self.assertFalse(ModulePermission().has_permission(request, view))
+
+        # وعلى مستوى الـHTTP: الحذف على المورد لا ينجح (لا 2xx).
         resp = self.client.delete("/api/assets/counts/1/")
-        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertGreaterEqual(resp.status_code, 400, resp.content)
 
 
 class CorsSettingsTests(TestCase):

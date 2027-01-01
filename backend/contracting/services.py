@@ -18,7 +18,6 @@ from accounting.services import (
     customer_advance_account,
     contract_revenue_account,
     customer_control_account,
-    get_or_create_account,
     input_vat_account,
     linked_account,
     post_journal,
@@ -26,6 +25,7 @@ from accounting.services import (
     retention_payable_account,
     retention_receivable_account,
     reverse_journal,
+    stock_count_variance_account_for_seeding,
     supplier_control_account,
     wht_receivable_account,
 )
@@ -3187,7 +3187,7 @@ def post_material_loss(loss_id, *, company, actor=None, branch_scope=None) -> Ma
     loss_account = (
         project_cost_account(loss.company)
         if loss.project_id is not None
-        else get_or_create_account(loss.company, "5200")
+        else stock_count_variance_account_for_seeding(loss.company)
     )
     entry = post_journal(
         company=loss.company,

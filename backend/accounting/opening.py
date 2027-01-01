@@ -71,6 +71,20 @@ def excluded_opening_codes(company):
 CONTROL_SUBLEDGER_CODES = {"1020", "1160"}
 
 
+def control_subledger_codes(company):
+    """حسابات الرقابة ذات الدفتر الفرعي كما هي مربوطة لهذه الشركة.
+
+    الأكواد القياسية تبقى أساسًا، ويُضاف الحساب المربوط لكل دور — وإلا دخل
+    رصيد صندوق النثريات أو العهد إلى القيد العام من حساب مسمّى بكود مختلف.
+    """
+    from .services import linked_account_code
+
+    codes = set(CONTROL_SUBLEDGER_CODES)
+    codes.add(linked_account_code(company, "petty_cash_account", "1020"))
+    codes.add(linked_account_code(company, "employee_custody_account", "1160"))
+    return codes
+
+
 def control_codes(company):
     """كودا حسابي المراقبة كما هما مربوطان لهذه الشركة (1100/2000 افتراضيًا).
 
@@ -205,7 +219,7 @@ def opening_entry_status(company, branch=None, entry_date=None) -> dict:
         "period_open": period_open,
         "period_name": period_name,
         "excluded_codes": sorted(
-            excluded_opening_codes(company) | CONTROL_SUBLEDGER_CODES | linked_codes | control_codes(company)
+            excluded_opening_codes(company) | control_subledger_codes(company) | linked_codes | control_codes(company)
         ),
         "covered": {
             "customers_opening": str(customers_total),
@@ -262,7 +276,7 @@ def post_opening_entry(company, lines, entry_date, user=None, branch=None) -> Jo
                 "رصيده الافتتاحي يُدخل من شاشة الخزينة (رصيد افتتاحي لحساب الخزينة) لا من هنا، "
                 "وإلا رُحّل الرصيد مرتين."
             )
-        if account.code in CONTROL_SUBLEDGER_CODES:
+        if account.code in control_subledger_codes(company):
             raise ValueError(
                 f"الحساب {account.code} ({account.name_ar}) حساب رقابي له دفتر فرعي "
                 "(صندوق نثريات / عهد) — رصيده الافتتاحي يُدخل من مستند الصندوق أو العهدة "

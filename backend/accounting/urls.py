@@ -3,6 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     AccountLinksView,
+    AccountLinkSuggestionsView,
     AccountingSettingsView,
     ChartOfAccountViewSet,
     JournalEntryViewSet,
@@ -19,5 +20,10 @@ urlpatterns = [
     path("trial-balance/", TrialBalanceView.as_view(), name="trial-balance"),
     path("account-settings/", AccountingSettingsView.as_view(), name="account-settings"),
     path("account-links/", AccountLinksView.as_view(), name="account-links"),
+    path(
+        "account-links/suggestions/",
+        AccountLinkSuggestionsView.as_view(),
+        name="account-links-suggestions",
+    ),
     path("opening-entry/", OpeningEntryView.as_view(), name="opening-entry"),
 ]

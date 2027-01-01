@@ -12,6 +12,7 @@ from rest_framework.test import APIClient
 
 from accounting.account_links import account_link_sections
 from accounting.models import AccountingSettings, ChartOfAccount
+from modules.services import activate_activity
 from purchasing.tests import make_company
 
 URL = "/api/accounting/account-links/"
@@ -28,6 +29,10 @@ def _account(company, code, name, kind, *, active=True):
 class AccountLinksTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        # الشاشة بقت تعرض حقول نشاط الشركة وحده؛ التست بيقارن قائمة الحقول
+        # الكاملة، فبيفعّل الأنشطة اللي بتملكها (النقل والطبي والاستيراد).
+        for activity in ("logistics", "medical", "foreigntrade"):
+            activate_activity(self.company, activity)
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
         self.client = APIClient()
@@ -125,6 +130,11 @@ class SingleEditorTests(TestCase):
 
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        # الشاشة بقت تعرض حقول نشاط الشركة وحده؛ ربط تقسيط العربيات مصدره
+        # نشاط cartrade، فالتست بيفعّله عشان يفحص صفوفه (الفحص نفسه ما اتغيرش).
+        # الشاشة بقت تعرض حقول نشاط الشركة وحده؛ حساب الرسوم الجمركية قسم
+        # foreigntrade، فالتست بيفعّل النشاط عشان يفحص صفه (الفحص نفسه ما اتغيرش).
+        activate_activity(self.company, "foreigntrade")
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
         self.client = APIClient()

@@ -55,6 +55,18 @@ type LinkRow = {
 
 type LinkSection = { key: string; label_ar: string; rows: LinkRow[] };
 
+/** اقتراح ربط من الخادم — عرض فقط، ولا يُحفظ إلا بموافقة صريحة. */
+type LinkSuggestion = {
+  source: string;
+  source_label: string;
+  field: string;
+  label_ar: string;
+  account: { id: number; code: string; name_ar: string } | null;
+  reason: string;
+  confidence: number;
+  needs_review: boolean;
+};
+
 /** الربطات التي تعتمدها عمليات النقل — الحساب يأتي من الدليل لا من الكود. */
 const LINK_FIELDS: { key: keyof AccountSettings & string; label: string; kind: string }[] = [
   { key: "unbilled_revenue_account", label: "الإيراد غير المفوتر", kind: "revenue" },
@@ -109,6 +121,17 @@ export default function AccountMappingPage() {
   const [termsDays, setTermsDays] = useState<string | null>(null);
   const [discountLimit, setDiscountLimit] = useState<string | null>(null);
   const [payoutThreshold, setPayoutThreshold] = useState<string | null>(null);
+  // شريط التصفية: بحث بالاسم أو الكود أو اسم الحقل، وعرض غير المربوط وحده.
+  const [query, setQuery] = useState("");
+  const [onlyUnlinked, setOnlyUnlinked] = useState(false);
+  // الأقسام قابلة للفتح والقفل — الشاشة طويلة و«عام» وحده يشغل معظمها.
+  const [closedSections, setClosedSections] = useState<Record<string, boolean>>({});
+  // اقتراحات الربط التلقائي: تُعرض فقط، ولا تتحول إلى ربط إلا بموافقة
+  // صريحة (صفًا صفًا أو الكل)، والحفظ يبقى بزرار «حفظ الربط».
+  const [suggestions, setSuggestions] = useState<LinkSuggestion[] | null>(null);
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const [suggestError, setSuggestError] = useState("");
+  const [suggestLoading, setSuggestLoading] = useState(false);
   const [saved, setSaved] = useState("");
   const [saveError, setSaveError] = useState("");
   const loadLinks = async () => {
@@ -129,12 +152,72 @@ export default function AccountMappingPage() {
   // «حسابات غير مربوطة» من نفس بيانات الروابط الموحّدة — لا من قائمة مكتوبة
   // بالإيد، وإلا ناقض الصندوقُ الجدولَ تحته.
   const missingLinks = allRows.filter((row) => !row.configured);
+  const linkedCount = allRows.length - missingLinks.length;
+  const needle = query.trim().toLowerCase();
+  const rowMatches = (row: LinkRow) => {
+    if (onlyUnlinked && row.configured) return false;
+    if (!needle) return true;
+    const haystack = [
+      row.label_ar,
+      row.field,
+      row.source_label,
+      row.account?.code ?? "",
+      row.account?.name_ar ?? "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(needle);
+  };
+  // قسم بلا صفوف مطابقة يختفي أثناء البحث/الفلترة، ويبقى ظاهرًا في العرض
+  // الكامل حتى لا يبدو أنه حُذف.
+  const filtering = Boolean(needle) || onlyUnlinked;
+  const visibleSections = sections
+    .map((section) => ({ ...section, rows: section.rows.filter(rowMatches) }))
+    .filter((section) => section.rows.length > 0 || !filtering);
   const rowKey = (row: LinkRow) => `${row.source}:${row.field}`;
   const rowValue = (row: LinkRow) =>
     links[rowKey(row)] ?? (row.account ? String(row.account.id) : "");
   // ربط الحسابات إعداد على مستوى الشركة كلها: الخادم يطلبه بـaccounting:edit
   // (+ مدير على مستوى الشركة)، فلا تعرض الشاشة حقولًا يرفضها.
   const canEditSettings = hasPerm("accounting:edit") && hasPerm("core:branch_all");
+
+  const loadSuggestions = async () => {
+    setSuggestError("");
+    setSuggestLoading(true);
+    try {
+      const payload = await apiGet<{ suggestions: LinkSuggestion[] }>(
+        `/accounting/account-links/suggestions/?company=${companyId}`,
+      );
+      const rows = payload.suggestions ?? [];
+      setSuggestions(rows);
+      // الاقتراح القوي فقط يبدأ محدَّدًا؛ «محتاج مراجعة» يبدأ فاضيًا دائمًا.
+      setPicked(
+        Object.fromEntries(
+          rows
+            .filter((row) => row.account && !row.needs_review)
+            .map((row) => [`${row.source}:${row.field}`, true]),
+        ),
+      );
+    } catch (e) {
+      setSuggestError(e instanceof Error ? e.message : "تعذّر جلب اقتراحات الربط");
+    } finally {
+      setSuggestLoading(false);
+    }
+  };
+
+  const applySuggestions = () => {
+    const next = { ...links };
+    for (const row of suggestions ?? []) {
+      if (!row.account) continue;
+      const key = `${row.source}:${row.field}`;
+      if (!picked[key]) continue;
+      next[key] = String(row.account.id);
+    }
+    setLinks(next);
+    setSuggestions(null);
+    setPicked({});
+    setSaved("");
+  };
 
   const saveLinks = async () => {
     setSaved("");
@@ -205,12 +288,147 @@ export default function AccountMappingPage() {
                 <ErrorBox message={rowError} />
               </div>
             ) : null}
-            {sections.map((section) => (
+            <div className="col-12">
+              <div className="d-flex flex-wrap gap-2 align-items-end" style={{ marginBottom: "0.5rem" }}>
+                <label className="field" style={{ minWidth: "18rem", flex: "1 1 18rem" }}>
+                  <span>بحث في الربط</span>
+                  <input
+                    type="search"
+                    className="form-control"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="اسم الحقل أو كود الحساب أو اسمه…"
+                    aria-label="بحث في ربط الحسابات"
+                  />
+                </label>
+                <Button
+                  variant={onlyUnlinked ? "primary" : "outline-secondary"}
+                  type="button"
+                  aria-pressed={onlyUnlinked}
+                  onClick={() => setOnlyUnlinked((prev) => !prev)}
+                >
+                  {onlyUnlinked ? "عرض الكل" : "وريني غير المربوط بس"}
+                </Button>
+                <Button variant="outline-primary" type="button" disabled={suggestLoading} onClick={() => void loadSuggestions()}>
+                  {suggestLoading ? "جارٍ الاقتراح…" : "ربط تلقائي (اقتراحات)"}
+                </Button>
+                <span className="muted" aria-live="polite">
+                  مربوط <strong>{linkedCount}</strong> من <strong>{allRows.length}</strong>
+                  {missingLinks.length > 0 ? ` — فاضل ${missingLinks.length}` : " — كله مربوط"}
+                </span>
+              </div>
+              {filtering && visibleSections.every((section) => section.rows.length === 0) ? (
+                <p className="muted">مفيش صف مطابق للبحث/الفلتر الحالي.</p>
+              ) : null}
+              {suggestError ? <ErrorBox message={suggestError} /> : null}
+              {suggestions ? (
+                <div className="border rounded p-2" style={{ marginTop: "0.5rem" }}>
+                  <div className="d-flex flex-wrap align-items-center gap-2">
+                    <strong>اقتراحات الربط</strong>
+                    <span className="muted small">
+                      مفيش حفظ لحد ما توافق — الموافقة تحط القيم في الشاشة، والحفظ بزرار «حفظ الربط».
+                    </span>
+                    <Button variant="primary" size="sm" type="button" onClick={applySuggestions}>
+                      موافقة على المحدد
+                    </Button>
+                    <Button variant="outline-secondary" size="sm" type="button" onClick={() => { setSuggestions(null); setPicked({}); }}>
+                      إلغاء
+                    </Button>
+                  </div>
+                  {(() => {
+                    const strong = suggestions.filter((row) => row.account && !row.needs_review);
+                    const weak = suggestions.filter((row) => !row.account || row.needs_review);
+                    const renderRow = (row: LinkSuggestion) => {
+                      const key = `${row.source}:${row.field}`;
+                      return (
+                        <tr key={key}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              aria-label={`اختيار اقتراح ${row.label_ar}`}
+                              checked={Boolean(picked[key])}
+                              disabled={!row.account}
+                              onChange={(e) => setPicked({ ...picked, [key]: e.target.checked })}
+                            />
+                          </td>
+                          <td>{row.label_ar}</td>
+                          <td>{row.account ? `${row.account.code} — ${row.account.name_ar}` : "— لا اقتراح —"}</td>
+                          <td className="muted">{row.reason || "—"}</td>
+                          <td>{row.account ? `${Math.round(row.confidence * 100)}%` : "—"}</td>
+                        </tr>
+                      );
+                    };
+                    return (
+                      <>
+                        <p className="muted small" style={{ margin: "0.5rem 0 0.25rem" }}>
+                          مقترحات واضحة ({strong.length})
+                        </p>
+                        {strong.length === 0 ? (
+                          <p className="muted small">مفيش اقتراح واضح للأدوار غير المربوطة.</p>
+                        ) : (
+                          <table className="table table-sm">
+                            <thead>
+                              <tr>
+                                <th>اختيار</th>
+                                <th>الدور</th>
+                                <th>الحساب المقترح</th>
+                                <th>السبب</th>
+                                <th>الثقة</th>
+                              </tr>
+                            </thead>
+                            <tbody>{strong.map(renderRow)}</tbody>
+                          </table>
+                        )}
+                        <p className="muted small" style={{ margin: "0.5rem 0 0.25rem" }}>
+                          محتاج مراجعة ({weak.length}) — مش محدَّد تلقائيًا
+                        </p>
+                        {weak.length === 0 ? (
+                          <p className="muted small">مفيش صفوف محتاجة مراجعة.</p>
+                        ) : (
+                          <table className="table table-sm">
+                            <thead>
+                              <tr>
+                                <th>اختيار</th>
+                                <th>الدور</th>
+                                <th>الحساب المقترح</th>
+                                <th>السبب</th>
+                                <th>الثقة</th>
+                              </tr>
+                            </thead>
+                            <tbody>{weak.map(renderRow)}</tbody>
+                          </table>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              ) : null}
+            </div>
+            {visibleSections.map((section) => (
               <div className="col-12" key={section.key}>
-                <h3 className="section-title" style={{ marginTop: "0.75rem" }}>
-                  {section.label_ar}
-                </h3>
-                {section.rows.length === 0 ? (
+                <div
+                  className="d-flex flex-wrap align-items-center gap-2"
+                  style={{ marginTop: "0.75rem" }}
+                >
+                  <h3 className="section-title" style={{ margin: 0 }}>
+                    {section.label_ar}
+                  </h3>
+                  <span className="muted small">
+                    {section.rows.filter((row) => row.configured).length}/{section.rows.length}
+                  </span>
+                  <Button
+                    plain
+                    type="button"
+                    className="btn btn-link p-0 text-decoration-none small"
+                    aria-expanded={filtering || !closedSections[section.key]}
+                    onClick={() =>
+                      setClosedSections((prev) => ({ ...prev, [section.key]: !prev[section.key] }))
+                    }
+                  >
+                    {filtering || !closedSections[section.key] ? "إخفاء ▾" : "إظهار ▸"}
+                  </Button>
+                </div>
+                {!filtering && closedSections[section.key] ? null : section.rows.length === 0 ? (
                   <p className="muted small">
                     لا روابط في هذا القسم بعد — تظهر هنا تلقائيًا أول ما تُضاف إلى إعدادات الشركة.
                   </p>

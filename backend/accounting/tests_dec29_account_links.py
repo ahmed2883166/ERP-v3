@@ -31,7 +31,7 @@ class AccountLinksTests(TestCase):
         self.company, self.branch, self.user = make_company()
         # الشاشة بقت تعرض حقول نشاط الشركة وحده؛ التست بيقارن قائمة الحقول
         # الكاملة، فبيفعّل الأنشطة اللي بتملكها (النقل والطبي والاستيراد).
-        for activity in ("logistics", "medical", "foreigntrade", "cartrade"):
+        for activity in ("logistics", "medical", "foreigntrade"):
             activate_activity(self.company, activity)
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
@@ -132,11 +132,9 @@ class SingleEditorTests(TestCase):
         self.company, self.branch, self.user = make_company()
         # الشاشة بقت تعرض حقول نشاط الشركة وحده؛ ربط تقسيط العربيات مصدره
         # نشاط cartrade، فالتست بيفعّله عشان يفحص صفوفه (الفحص نفسه ما اتغيرش).
-        # الشاشة بقت تعرض حقول نشاط الشركة وحده؛ ربط تقسيط العربيات مصدره
-        # نشاط cartrade وحساب الرسوم الجمركية قسم foreigntrade، فالتست بيفعّل
-        # النشاطين عشان يفحص صفوفهم (الفحص نفسه ما اتغيرش).
-        for activity in ("cartrade", "foreigntrade"):
-            activate_activity(self.company, activity)
+        # الشاشة بقت تعرض حقول نشاط الشركة وحده؛ حساب الرسوم الجمركية قسم
+        # foreigntrade، فالتست بيفعّل النشاط عشان يفحص صفه (الفحص نفسه ما اتغيرش).
+        activate_activity(self.company, "foreigntrade")
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
         self.client = APIClient()

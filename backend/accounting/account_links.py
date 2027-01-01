@@ -109,13 +109,11 @@ SECTION_ACTIVITY = {
     "transport": "logistics",
     "medical": "medical",
     "foreigntrade": "foreigntrade",
-    "cartrade": "cartrade",
 }
 
 # مصدر إعدادات يخص نشاطًا بعينه — يُخفى كله لغير أهله.
 SOURCE_ACTIVITY = {
     "salesman_commission": "retail",
-    "early_settlement": "cartrade",
 }
 
 # حقول لها شاشتها الخاصة: تظهر هنا للعرض فقط مع لينك للشاشة التي تُعدَّل

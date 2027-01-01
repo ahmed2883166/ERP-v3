@@ -410,8 +410,12 @@ def receive_shipment(
                 from retail.tracking import create_serials
 
                 numbers = [str(number).strip() for number in (line.serial_numbers or []) if str(number).strip()]
-                # استلام جزئي لبند سيريالي: أول `take` سيريال بالترتيب.
-                numbers = numbers[: int(take)]
+                # استلام جزئي متتابع لبند سيريالي: تُستلم السيريالات من حيث
+                # انتهى الاستلام السابق، لا من أول القائمة في كل مرة. القطع
+                # من أولها كان يعيد نفس السيريالات في الاستلام الثاني فتُرفض
+                # كمكررة، ويبقى باقي الشحنة بلا استلام — فجوة في التتبع.
+                already_received = int(line.received_quantity or 0)
+                numbers = numbers[already_received : already_received + int(take)]
                 create_serials(
                     company=shipment.company,
                     branch=shipment.branch,

@@ -6005,6 +6005,10 @@ def post_supplier_exchange(exchange: SupplierExchange, *, created_by=None) -> Su
         invoice_date=exchange.exchange_date,
         payment_method=PurchaseInvoice.PaymentMethod.CREDIT,
         notes=f"بديل تبديل مورّد {exchange.number}",
+        # البديل يقوم مقام الأصل بنفس شروطه: فاتورة أصلية خاضعة لخصم
+        # المنبع بديلها خاضع بالنسبة نفسها. البدء بصفر كان يعطي التزامًا
+        # أكبر من الحقيقي على حساب المورّد بفرق الخصم.
+        wht_rate=invoice.wht_rate or Decimal("0"),
         created_by=created_by,
     )
     for line in replacement:
@@ -6028,7 +6032,26 @@ def post_supplier_exchange(exchange: SupplierExchange, *, created_by=None) -> Su
     )
     exchange.replacement_tax_total = replacement_invoice.tax_total
     exchange.replacement_total = replacement_invoice.total
-    exchange.difference = (replacement_invoice.total - purchase_return.total).quantize(CENT, rounding=ROUND_HALF_UP)
+    # الفرق = التغيّر الفعلي في حساب المورّد لا فرق الإجماليين: المرتجع
+    # يخفّض 2000 بصافيه بعد خصم المنبع، وفاتورة البديل تزيده بصافيها.
+    # فرق الإجماليين كان يضيف خصم المنبع مرة في الطرفين فيخرج الرقم المحفوظ
+    # عن حركة الحساب (مرتجع ١٠٠٠ بخصم ٣٠ وبديل ٨٠٠ بخصم ٢٤: الفرق الحقيقي
+    # −١٩٤ لا −٢٠٠).
+    from accounting.services import supplier_control_account
+
+    control = supplier_control_account(company)
+
+    def _supplier_effect(entry):
+        if entry is None:
+            return Decimal("0")
+        return sum(
+            (line.credit - line.debit for line in entry.lines.filter(account=control)),
+            Decimal("0"),
+        )
+
+    exchange.difference = (
+        _supplier_effect(replacement_invoice.journal_entry) + _supplier_effect(purchase_return.journal_entry)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
     exchange.status = SupplierExchange.Status.POSTED
     exchange.save(
         update_fields=[
@@ -6074,7 +6097,10 @@ def reverse_supplier_exchange(exchange: SupplierExchange, *, created_by=None, re
     if exchange.replacement_invoice_id and exchange.replacement_invoice.status == PurchaseInvoice.Status.POSTED:
         reverse_purchase_invoice(exchange.replacement_invoice, user=created_by, entry_date=entry_date)
     if exchange.purchase_return_id and exchange.purchase_return.status == PurchaseReturn.Status.POSTED:
-        reverse_purchase_return(exchange.purchase_return, user=created_by)
+        # نفس تاريخ العكس للطرفين: تمرير التاريخ لفاتورة البديل وحده كان
+        # يضع قيد الفاتورة في تاريخ والمرتجع في تاريخ آخر، فيقع طرفا
+        # التبديل في فترتين ويختلف التقرير بينهما.
+        reverse_purchase_return(exchange.purchase_return, user=created_by, entry_date=entry_date)
     exchange.status = SupplierExchange.Status.REVERSED
     exchange.save(update_fields=["status"])
     log_action(

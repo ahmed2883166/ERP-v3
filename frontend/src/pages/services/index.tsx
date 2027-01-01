@@ -235,6 +235,20 @@ const CONTRACT_TABS = [
 
 type ContractTab = (typeof CONTRACT_TABS)[number]["key"];
 
+/**
+ * أقسام شاشة أمر الشغل بالشكل الموحّد: رئيسية · بنود (خامات الأمر) · قيود · سجل.
+ * أمر الشغل هو اللي بيعمل قيود فعلية (قيد الأمر + قيود صرف/ردّ الخامات)،
+ * فتاب «قيود» هنا له بيانات حقيقية، بخلاف شاشة العقد.
+ */
+const ORDER_TABS = [
+  { key: "main", label: "رئيسية" },
+  { key: "lines", label: "بنود" },
+  { key: "entries", label: "قيود" },
+  { key: "log", label: "سجل" },
+] as const;
+
+type OrderTab = (typeof ORDER_TABS)[number]["key"];
+
 function today(): string {
   const d = new Date();
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
@@ -979,6 +993,8 @@ export function ServiceOrdersPage() {
   const [assignTechnician, setAssignTechnician] = useState("");
   const [actualHours, setActualHours] = useState("0");
   const [completionNotes, setCompletionNotes] = useState("");
+  // تاب الشاشة: السجل مفتوح افتراضيًا، والبنود/القيود تُفتح عند اختيار أمر.
+  const [orderTab, setOrderTab] = useState<OrderTab>("log");
   const [materialForm, setMaterialForm] = useState({
     product: "",
     warehouse: "",
@@ -1039,6 +1055,7 @@ export function ServiceOrdersPage() {
 
   const selectOrder = (order: ServiceOrder) => {
     setSelected(order);
+    setOrderTab("main");
     setAssignTechnician(order.technician ? String(order.technician) : "");
     setActualHours(order.actual_hours || "0");
     setCompletionNotes(order.completion_notes || "");
@@ -1390,6 +1407,14 @@ export function ServiceOrdersPage() {
 
       {!isNew && (
         <>
+      <SectionTabs
+        tabs={ORDER_TABS}
+        active={orderTab}
+        onChange={setOrderTab}
+        idPrefix="service-orders"
+        ariaLabel="أقسام أوامر الشغل"
+      />
+      <SectionTabPanel tab="log" active={orderTab === "log"} idPrefix="service-orders">
       <Card title="أوامر الشغل">
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/services/orders/new" onClick={resetForm}>+ أمر شغل جديد</CreateLink>
@@ -1540,9 +1565,24 @@ export function ServiceOrdersPage() {
           />
         )}
       </Card>
+      </SectionTabPanel>
 
+      <SectionTabPanel tab="main" active={orderTab === "main"} idPrefix="service-orders">
+      {!selected && (
+        <Card title="أوامر الشغل">
+          <p className="muted" style={{ margin: 0 }}>
+            اختر أمر شغل من تاب «السجل» لعرض بياناته وخاماته وقيوده.
+          </p>
+          <div className="form-actions" style={{ marginTop: "0.75rem" }}>
+            {canCreate && (
+              <CreateLink className="btn btn-primary" to="/services/orders/new" onClick={resetForm}>
+                + أمر شغل جديد
+              </CreateLink>
+            )}
+          </div>
+        </Card>
+      )}
       {selected && (
-        <>
           <Card title={`تنفيذ: ${selected.title}`}>
             <div className="row g-3">
               <div className="col-md-4">
@@ -1664,7 +1704,12 @@ export function ServiceOrdersPage() {
               )}
             </div>
           </Card>
+      )}
+      </SectionTabPanel>
 
+      <SectionTabPanel tab="lines" active={orderTab === "lines"} idPrefix="service-orders">
+      {selected && (
+        <>
           <Card title="خامات أمر الشغل">
             {canCreate && !["DONE", "INVOICED", "CANCELLED"].includes(selected.status) && (
               <form className="form-grid" onSubmit={addMaterial}>
@@ -1826,6 +1871,62 @@ export function ServiceOrdersPage() {
           <AttachmentsCard model="services.serviceorder" objectId={selected.id} />
         </>
       )}
+      </SectionTabPanel>
+
+      <SectionTabPanel tab="entries" active={orderTab === "entries"} idPrefix="service-orders">
+      {selected && (
+          <Card title="قيود أمر الشغل">
+            <div className="d-flex flex-column gap-2">
+              <div>
+                <span className="muted">قيد أمر الشغل: </span>
+                {selected.journal_entry ? (
+                  <JournalInlineLink
+                    number={selected.journal_number}
+                    onClick={() => {
+                      setJournalTitle("قيد أمر شغل");
+                      setJournalFor(selected.journal_entry ?? null);
+                    }}
+                  />
+                ) : (
+                  <span className="muted">لا يوجد — القيد يتولد عند إنجاز الأمر بصرف خامات.</span>
+                )}
+              </div>
+              {selected.materials.map((material) => (
+                <div key={`j-${material.id}`} className="d-flex flex-wrap gap-2 align-items-center">
+                  <span>{material.product_name || material.product_sku || `خامة #${material.id}`}</span>
+                  <span className="muted">صرف:</span>
+                  {material.journal_entry ? (
+                    <JournalInlineLink
+                      number={material.journal_number}
+                      onClick={() => {
+                        setJournalTitle("قيد صرف خامة");
+                        setJournalFor(material.journal_entry ?? null);
+                      }}
+                    />
+                  ) : (
+                    <span className="muted">—</span>
+                  )}
+                  {material.return_journal_entry ? (
+                    <>
+                      <span className="muted">ردّ:</span>
+                      <JournalInlineLink
+                        number={material.return_journal_number}
+                        onClick={() => {
+                          setJournalTitle("قيد ردّ خامة");
+                          setJournalFor(material.return_journal_entry ?? null);
+                        }}
+                      />
+                    </>
+                  ) : null}
+                </div>
+              ))}
+              {selected.materials.length === 0 && (
+                <span className="muted">مفيش خامات مصروفة على الأمر — فمفيش قيود صرف.</span>
+              )}
+            </div>
+          </Card>
+      )}
+      </SectionTabPanel>
         </>
       )}
       {journalFor && (

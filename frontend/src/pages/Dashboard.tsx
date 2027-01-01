@@ -237,8 +237,8 @@ function MonthlyChart({ months }: { months: MonthPoint[] }) {
               const y = PAD_T + plotH * (1 - f);
               return (
                 <g key={f}>
-                  <line x1={10} x2={W - 10} y1={y} y2={y} stroke="#eef1f6" />
-                  <text x={W - 12} y={y - 4} fontSize={11} fill="#64748b" textAnchor="end">
+                  <line x1={10} x2={W - 10} y1={y} y2={y} stroke="var(--chart-grid, #eef1f6)" />
+                  <text x={W - 12} y={y - 4} fontSize={11} fill="var(--chart-label, #64748b)" textAnchor="end">
                     {axis(f)}
                   </text>
                 </g>
@@ -264,7 +264,7 @@ function MonthlyChart({ months }: { months: MonthPoint[] }) {
                     width={barW}
                     height={Math.max(revH, 0)}
                     rx={4}
-                    fill="#4f46e5"
+                    fill="var(--chart-bar, #4f46e5)"
                   >
                     <title>
                       {m.label} — الإيراد: {fmtMoney(m.revenue)}
@@ -276,7 +276,7 @@ function MonthlyChart({ months }: { months: MonthPoint[] }) {
                     width={barW}
                     height={Math.max(expH, 0)}
                     rx={4}
-                    fill="#dc2626"
+                    fill="var(--chart-bar-alt, #dc2626)"
                   >
                     <title>
                       {m.label} — المصروفات: {fmtMoney(m.expenses)}
@@ -288,7 +288,7 @@ function MonthlyChart({ months }: { months: MonthPoint[] }) {
                       x={revX + barW / 2}
                       y={PAD_T + plotH - revH - 7}
                       fontSize={11}
-                      fill="#475569"
+                      fill="var(--chart-value, #475569)"
                       textAnchor="middle"
                     >
                       {compact(m.revenue)}
@@ -298,7 +298,7 @@ function MonthlyChart({ months }: { months: MonthPoint[] }) {
                     x={cx}
                     y={H - 8}
                     fontSize={12}
-                    fill="#1e293b"
+                    fill="var(--chart-text, #1e293b)"
                     textAnchor="middle"
                   >
                     {m.label}

@@ -121,6 +121,44 @@
   --sidebar-bg-1: #123044;
   --sidebar-bg-2: #0b2233;
 }
+/* ثيم الأوراكل: ألوان شاشات Forms القديمة — تركواز #40c0c0 على حقول،
+   أزرق صلب #0000e0 للعناوين، وإطار ستيل #4078a0. التركواز الفاتح مش مقروء
+   كنص على أبيض، فالنص/الأزرار على تدرّج أغمق منه (#1f8c8c) والتركواز
+   نفسه بيظهر في الخلفيات الناعمة والشريط الجانبي والحدود. */
+:root[data-theme="oracle"] {
+  --chart-bar: #40c0c0;
+  --chart-bar-alt: #0000e0;
+  --chart-grid: #dcecec;
+  --chart-label: #5b7a82;
+  --chart-value: #123c3c;
+  --chart-text: #14262b;
+  --bs-primary: #1f8c8c;
+  --bs-primary-rgb: 31, 140, 140;
+  --bs-link-color: #1f8c8c;
+  --bs-link-color-rgb: 31, 140, 140;
+  --bs-link-hover-color: #16706f;
+  --bs-link-hover-color-rgb: 22, 112, 111;
+  --bs-focus-ring-color: rgba(64, 192, 192, 0.3);
+  --bg: #e9f1f1;
+  --surface-muted: #f1f7f7;
+  --surface-hover: #f7fbfb;
+  --text: #14262b;
+  --muted: #5b7a82;
+  --border: #cfe0e0;
+  --border-strong: #a9c9c9;
+  --accent: #1f8c8c;
+  --accent-hover: #16706f;
+  --accent-strong: #10585a;
+  --accent-soft: #e6f6f6;
+  --accent-rgb: 31, 140, 140;
+  --sidebar-bg: #2a5170;
+  --sidebar-bg-1: #2f5a78;
+  --sidebar-bg-2: #24475f;
+  --sidebar-text: #d7e7ef;
+  --sidebar-dim: #a8c4d4;
+  --sidebar-hover: rgba(64, 192, 192, 0.18);
+  --oracle-teal: #40c0c0;
+}
 .theme-picker {
   display: flex;
   flex-wrap: wrap;
@@ -3255,4 +3293,31 @@ kbd {
   gap: 1rem;
   padding: 0.4rem 1rem;
   border-top: 1px solid var(--border, #e2e8f0);
+}
+
+/* ثيم الأوراكل: كثافة جدول Forms — صف قصير، شبكة رفيعة بين الصفوف والأعمدة،
+   وعنوان العمود ملزوق بالصفوف بدل ما يكون شريطًا عاليًا منفصلًا. */
+:root[data-theme="oracle"] {
+  --row-h: 26px;
+}
+:root[data-theme="oracle"] .card,
+:root[data-theme="oracle"] .table-wrap {
+  border-radius: 6px;
+}
+:root[data-theme="oracle"] .table thead th {
+  background: #d3e9e9;
+  color: #123c3c;
+  padding: 0.28rem 0.5rem;
+  font-size: 0.75rem;
+  border-bottom: 1px solid #8fb9b9;
+  border-inline-end: 1px solid #b3d2d2;
+}
+:root[data-theme="oracle"] .table tbody td {
+  padding: 0 0.5rem;
+  font-size: 0.8rem;
+  border-bottom: 1px solid #cfe0e0;
+  border-inline-end: 1px solid #e6f1f1;
+}
+:root[data-theme="oracle"] .table tbody tr:hover td {
+  background: #e6f6f6;
 }

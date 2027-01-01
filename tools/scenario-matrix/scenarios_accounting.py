@@ -157,7 +157,7 @@ def acc02_closed_year_refuses_backdated_entry(ctx, ck):
             branch=ctx.branch,
         )
 
-    ck.raises("قيد في سنة مقفلة يُرفض", _late)
+    ck.raises("قيد في سنة مقفلة يُرفض", _late, "مقفلة — لا يمكن الترحيل بتاريخ")
     report = _balanced(ck, ctx, "بعد محاولة القيد المتأخر", date_to=fy.end_date)
     ck.eq("الرصيد لم يتغيّر بالقيد المرفوض", _balance_of(report, AR), D("1000"))
 

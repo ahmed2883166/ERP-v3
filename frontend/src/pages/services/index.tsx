@@ -26,6 +26,7 @@ import {
   useLoad,
   type BadgeTone,
   type DataTableColumn, CreateLink } from "../../components/ui";
+import { SectionTabPanel, SectionTabs } from "../../components/SectionTabs";
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
 import { ReportToolbar } from "../../components/ReportToolbar";
@@ -221,6 +222,33 @@ const ORDER_STATUSES = [
   { value: "CANCELLED", label: "ملغي" },
 ];
 
+/**
+ * أقسام شاشة عقد الخدمة بالشكل الموحّد: رئيسية · بنود (دورات الفوترة) · سجل.
+ * فواتير الاشتراكات شاشة مستقلة (/services/dues) وليست تابًا هنا.
+ * لا تاب «قيود»: العقد نفسه لا يُنشئ قيدًا، القيود على الفواتير وأوامر الشغل.
+ */
+const CONTRACT_TABS = [
+  { key: "main", label: "رئيسية" },
+  { key: "lines", label: "بنود" },
+  { key: "log", label: "سجل" },
+] as const;
+
+type ContractTab = (typeof CONTRACT_TABS)[number]["key"];
+
+/**
+ * أقسام شاشة أمر الشغل بالشكل الموحّد: رئيسية · بنود (خامات الأمر) · قيود · سجل.
+ * أمر الشغل هو اللي بيعمل قيود فعلية (قيد الأمر + قيود صرف/ردّ الخامات)،
+ * فتاب «قيود» هنا له بيانات حقيقية، بخلاف شاشة العقد.
+ */
+const ORDER_TABS = [
+  { key: "main", label: "رئيسية" },
+  { key: "lines", label: "بنود" },
+  { key: "entries", label: "قيود" },
+  { key: "log", label: "سجل" },
+] as const;
+
+type OrderTab = (typeof ORDER_TABS)[number]["key"];
+
 function today(): string {
   const d = new Date();
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
@@ -265,6 +293,8 @@ function queryString(values: Record<string, string | number | null | undefined>)
 
 export function ServiceContractsPage() {
   const companyId = useCompanyId();
+  // تاب الشاشة: القائمة مفتوحة افتراضيًا، ودورات الفوترة تُفتح عند اختيار عقد.
+  const [contractTab, setContractTab] = useState<ContractTab>("log");
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("services:create");
   const canEdit = hasPerm("services:edit");
@@ -302,7 +332,6 @@ export function ServiceContractsPage() {
   const [selected, setSelected] = useState<ServiceContract | null>(null);
   const [cyclePeriod, setCyclePeriod] = useState(today());
   const [cycleThrough, setCycleThrough] = useState("");
-  const [dueDate, setDueDate] = useState(today());
   // شاشتان: قائمة العقود ومسار إنشاء عقد.
   const isNew = Boolean(useMatch("/services/contracts/new"));
   const navigate = useNavigate();
@@ -526,27 +555,6 @@ export function ServiceContractsPage() {
     }
   };
 
-  const generateDue = async () => {
-    setError(null);
-    setMessage(null);
-    try {
-      const result = await apiPost<{
-        created: unknown[];
-        existing: number;
-        errors: { contract_title: string; error: string }[];
-      }>("/services/contracts/generate-due-invoices/", { as_of: dueDate });
-      await refresh();
-      setMessage(
-        `تم توليد ${result.created.length} فاتورة مسودة جديدة، و${result.existing} دورة موجودة من قبل` +
-          (result.errors.length
-            ? `، مع ${result.errors.length} خطأ: ${result.errors.map((e) => `${e.contract_title}: ${e.error}`).join(" | ")}`
-            : "."),
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "تعذّر توليد الفواتير المستحقة");
-    }
-  };
-
   return (
     <div>
       <PageHeader
@@ -701,21 +709,57 @@ export function ServiceContractsPage() {
 
       {!isNew && (
         <>
-      {canPost && (
-        <Card title="فواتير الاشتراكات المستحقة">
-          <div className="d-flex flex-wrap gap-2 align-items-end">
-            <label className="field">
-              <span>حتى تاريخ</span>
-              <DateInput value={dueDate} onChange={(v) => setDueDate(v)} />
-            </label>
-            <Button variant="primary" type="button" onClick={() => void generateDue()}>
-              توليد الفواتير المستحقة
-            </Button>
-            <span className="muted">تتولد كمسودات فقط، وتكرار التوليد لنفس الفترة لا يكرر الفاتورة.</span>
+      <SectionTabs
+        tabs={CONTRACT_TABS}
+        active={contractTab}
+        onChange={setContractTab}
+        idPrefix="service-contracts"
+        ariaLabel="أقسام عقود الخدمات"
+      />
+      <SectionTabPanel tab="main" active={contractTab === "main"} idPrefix="service-contracts">
+      {!selected && (
+        <Card title="عقود الخدمات">
+          <p className="muted" style={{ margin: 0 }}>
+            اختر عقدًا من تاب «السجل» لعرض بياناته ودورات فوترته، أو أنشئ عقدًا جديدًا.
+          </p>
+          <div className="form-actions" style={{ marginTop: "0.75rem" }}>
+            {canCreate && (
+              <CreateLink className="btn btn-primary" to="/services/contracts/new" onClick={resetForm}>
+                + عقد جديد
+              </CreateLink>
+            )}
+            {canPost && (
+              <Link className="btn btn-outline-secondary" to="/services/dues">
+                فواتير الاشتراكات المستحقة
+              </Link>
+            )}
           </div>
         </Card>
       )}
-
+      {selected && (
+        <Card title={`بيانات العقد: ${selected.title}`}>
+          <div className="form-grid">
+            <div><span className="muted">العميل</span><div>{selected.customer_name || "—"}</div></div>
+            <div><span className="muted">نوع الخدمة</span><div>{selected.service_type || "—"}</div></div>
+            <div><span className="muted">من</span><div>{fmtDateDMY(selected.start_date)}</div></div>
+            <div><span className="muted">إلى</span><div>{selected.end_date ? fmtDateDMY(selected.end_date) : "—"}</div></div>
+            <div><span className="muted">قيمة العقد</span><div>{money(selected.price)}</div></div>
+            <div><span className="muted">الحالة</span><div><ServiceStatus status={selected.status} label={selected.status_display} /></div></div>
+            <div><span className="muted">دورات الفوترة</span><div>{selected.cycles_count}</div></div>
+            <div><span className="muted">أوامر شغل مفتوحة</span><div>{selected.open_orders_count}</div></div>
+          </div>
+          <div className="form-actions" style={{ marginTop: "0.75rem" }}>
+            <Button variant="primary" type="button" onClick={() => setContractTab("lines")}>
+              دورات الفوترة
+            </Button>
+            <Button variant="outline-secondary" type="button" onClick={() => setContractTab("log")}>
+              السجل
+            </Button>
+          </div>
+        </Card>
+      )}
+      </SectionTabPanel>
+      <SectionTabPanel tab="log" active={contractTab === "log"} idPrefix="service-contracts">
       <Card title="عقود الخدمات">
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/services/contracts/new" onClick={resetForm}>+ عقد جديد</CreateLink>
@@ -780,7 +824,11 @@ export function ServiceContractsPage() {
                   header: "إجراءات",
                   render: (contract) => (
                     <div className="d-flex flex-wrap gap-1">
-                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(contract)}>
+                      <Button variant="outline-primary" size="sm" type="button" onClick={() => {
+                          setSelected(contract);
+                          setContractTab("lines");
+                        }}
+                      >
                         التفاصيل
                       </Button>
                       {canEdit && !["COMPLETED", "CANCELLED"].includes(contract.status) && (
@@ -820,6 +868,9 @@ export function ServiceContractsPage() {
         )}
       </Card>
 
+      </SectionTabPanel>
+      <SectionTabPanel tab="lines" active={contractTab === "lines"} idPrefix="service-contracts">
+      {!selected && <EmptyState title="اختر عقدًا من القائمة (زر «الدورات») لعرض دورات فوترته." />}
       {selected && (
         <>
           <Card title={`دورات فوترة: ${selected.title}`}>
@@ -898,6 +949,7 @@ export function ServiceContractsPage() {
           <AttachmentsCard model="services.servicecontract" objectId={selected.id} />
         </>
       )}
+      </SectionTabPanel>
         </>
       )}
     </div>
@@ -941,6 +993,8 @@ export function ServiceOrdersPage() {
   const [assignTechnician, setAssignTechnician] = useState("");
   const [actualHours, setActualHours] = useState("0");
   const [completionNotes, setCompletionNotes] = useState("");
+  // تاب الشاشة: السجل مفتوح افتراضيًا، والبنود/القيود تُفتح عند اختيار أمر.
+  const [orderTab, setOrderTab] = useState<OrderTab>("log");
   const [materialForm, setMaterialForm] = useState({
     product: "",
     warehouse: "",
@@ -1001,6 +1055,7 @@ export function ServiceOrdersPage() {
 
   const selectOrder = (order: ServiceOrder) => {
     setSelected(order);
+    setOrderTab("main");
     setAssignTechnician(order.technician ? String(order.technician) : "");
     setActualHours(order.actual_hours || "0");
     setCompletionNotes(order.completion_notes || "");
@@ -1352,6 +1407,14 @@ export function ServiceOrdersPage() {
 
       {!isNew && (
         <>
+      <SectionTabs
+        tabs={ORDER_TABS}
+        active={orderTab}
+        onChange={setOrderTab}
+        idPrefix="service-orders"
+        ariaLabel="أقسام أوامر الشغل"
+      />
+      <SectionTabPanel tab="log" active={orderTab === "log"} idPrefix="service-orders">
       <Card title="أوامر الشغل">
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/services/orders/new" onClick={resetForm}>+ أمر شغل جديد</CreateLink>
@@ -1502,9 +1565,24 @@ export function ServiceOrdersPage() {
           />
         )}
       </Card>
+      </SectionTabPanel>
 
+      <SectionTabPanel tab="main" active={orderTab === "main"} idPrefix="service-orders">
+      {!selected && (
+        <Card title="أوامر الشغل">
+          <p className="muted" style={{ margin: 0 }}>
+            اختر أمر شغل من تاب «السجل» لعرض بياناته وخاماته وقيوده.
+          </p>
+          <div className="form-actions" style={{ marginTop: "0.75rem" }}>
+            {canCreate && (
+              <CreateLink className="btn btn-primary" to="/services/orders/new" onClick={resetForm}>
+                + أمر شغل جديد
+              </CreateLink>
+            )}
+          </div>
+        </Card>
+      )}
       {selected && (
-        <>
           <Card title={`تنفيذ: ${selected.title}`}>
             <div className="row g-3">
               <div className="col-md-4">
@@ -1626,7 +1704,12 @@ export function ServiceOrdersPage() {
               )}
             </div>
           </Card>
+      )}
+      </SectionTabPanel>
 
+      <SectionTabPanel tab="lines" active={orderTab === "lines"} idPrefix="service-orders">
+      {selected && (
+        <>
           <Card title="خامات أمر الشغل">
             {canCreate && !["DONE", "INVOICED", "CANCELLED"].includes(selected.status) && (
               <form className="form-grid" onSubmit={addMaterial}>
@@ -1788,6 +1871,62 @@ export function ServiceOrdersPage() {
           <AttachmentsCard model="services.serviceorder" objectId={selected.id} />
         </>
       )}
+      </SectionTabPanel>
+
+      <SectionTabPanel tab="entries" active={orderTab === "entries"} idPrefix="service-orders">
+      {selected && (
+          <Card title="قيود أمر الشغل">
+            <div className="d-flex flex-column gap-2">
+              <div>
+                <span className="muted">قيد أمر الشغل: </span>
+                {selected.journal_entry ? (
+                  <JournalInlineLink
+                    number={selected.journal_number}
+                    onClick={() => {
+                      setJournalTitle("قيد أمر شغل");
+                      setJournalFor(selected.journal_entry ?? null);
+                    }}
+                  />
+                ) : (
+                  <span className="muted">لا يوجد — القيد يتولد عند إنجاز الأمر بصرف خامات.</span>
+                )}
+              </div>
+              {selected.materials.map((material) => (
+                <div key={`j-${material.id}`} className="d-flex flex-wrap gap-2 align-items-center">
+                  <span>{material.product_name || material.product_sku || `خامة #${material.id}`}</span>
+                  <span className="muted">صرف:</span>
+                  {material.journal_entry ? (
+                    <JournalInlineLink
+                      number={material.journal_number}
+                      onClick={() => {
+                        setJournalTitle("قيد صرف خامة");
+                        setJournalFor(material.journal_entry ?? null);
+                      }}
+                    />
+                  ) : (
+                    <span className="muted">—</span>
+                  )}
+                  {material.return_journal_entry ? (
+                    <>
+                      <span className="muted">ردّ:</span>
+                      <JournalInlineLink
+                        number={material.return_journal_number}
+                        onClick={() => {
+                          setJournalTitle("قيد ردّ خامة");
+                          setJournalFor(material.return_journal_entry ?? null);
+                        }}
+                      />
+                    </>
+                  ) : null}
+                </div>
+              ))}
+              {selected.materials.length === 0 && (
+                <span className="muted">مفيش خامات مصروفة على الأمر — فمفيش قيود صرف.</span>
+              )}
+            </div>
+          </Card>
+      )}
+      </SectionTabPanel>
         </>
       )}
       {journalFor && (

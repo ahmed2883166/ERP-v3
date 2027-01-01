@@ -121,3 +121,27 @@ class AdjustmentGainReversalTwoLinesTests(TestCase):
 
         line = invoice.lines.get()
         self.assertEqual(line.cogs_amount, Decimal("600.00"), "التكلفة من الطبقات الحقيقية وحدها")
+
+
+class AdjustmentPostsABalancedEntryTests(AdjustmentGainReversalTwoLinesTests):
+    """كل تسوية مخزون مرحلة تطلع قيد يومية متوازن بتاريخها ومبلغها.
+
+    الفحص كان في السيناريو يتخطى غياب القيد (`if balanced is not None`)،
+    وبعد التشديد ظهر إن مفتاح البحث كان pk بينما الكود يقيّد برقم المستند.
+    الاختبار ده يقفل الأمرين: القيد موجود ومتوازن، ومفتاحه رقم المستند.
+    """
+
+    def test_gain_adjustment_has_a_balanced_entry_on_its_date(self):
+        from accounting.models import JournalEntry
+
+        adjustment = self._two_line_gain()
+
+        entry = JournalEntry.objects.get(
+            company=self.company, source_type="stock_adjustment", source_id=adjustment.number
+        )
+        self.assertEqual(entry.entry_date, adjustment.adjustment_date)
+        debit = sum((line.debit for line in entry.lines.all()), Decimal("0"))
+        credit = sum((line.credit for line in entry.lines.all()), Decimal("0"))
+        self.assertEqual(debit, credit, "القيد غير متوازن")
+        # زيادة ٦ وحدات × ١٠٠ = ٦٠٠ على المخزون (1200).
+        self.assertEqual(debit, Decimal("600.00"))

@@ -34,8 +34,18 @@ import { EmptyState } from "../../components/EmptyState";
 import { AttachmentsCard } from "../../components/Attachments";
 import { TablePrintPreview } from "../../components/TablePrint";
 import { SearchSelect } from "../../components/SearchSelect";
+import { SectionTabPanel, SectionTabs } from "../../components/SectionTabs";
 import { AssetsReportsTabs } from "./AssetsReportsTabs";
 import { labelOfStatus } from "../../labels";
+
+/** أقسام سجل الأصول: السجل · الفئات · بطاقة الأصل — بدل شاشة واحدة طويلة. */
+const ASSET_TABS = [
+  { key: "list", label: "الأصول" },
+  { key: "categories", label: "فئات الأصول" },
+  { key: "detail", label: "بطاقة الأصل" },
+] as const;
+
+type AssetTab = (typeof ASSET_TABS)[number]["key"];
 
 function today(): string {
   return todayISO();
@@ -82,6 +92,8 @@ export default function RegisterPage() {
   const [showPrint, setShowPrint] = useState(false);
   const [saving, setSaving] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  // تاب السجل: القائمة مفتوحة افتراضيًا، وبطاقة الأصل تفتح عند طلب التفاصيل.
+  const [assetTab, setAssetTab] = useState<AssetTab>("list");
   const [search, setSearch] = useState("");
   const debouncedSearch = useDebouncedValue(search);
   const [filterStatus, setFilterStatus] = useState("");
@@ -502,7 +514,15 @@ export default function RegisterPage() {
       />
 
       <div className="no-print" style={{ marginBottom: "0.75rem" }}>
-        <button type="button" className="btn btn-outline-secondary" onClick={() => setShowPrint(true)}>
+        <button
+          type="button"
+          className="btn btn-outline-secondary"
+          onClick={() => {
+            // الورقة تُنسخ من الشاشة: نفتح تاب السجل أولًا فلا تُطبع شاشة فارغة.
+            setAssetTab("list");
+            setShowPrint(true);
+          }}
+        >
           طباعة / PDF
         </button>
       </div>
@@ -752,6 +772,14 @@ export default function RegisterPage() {
 
       {!isNew && (
         <>
+      <SectionTabs
+        tabs={ASSET_TABS}
+        active={assetTab}
+        onChange={setAssetTab}
+        idPrefix="asset-register"
+        ariaLabel="أقسام سجل الأصول"
+      />
+      <SectionTabPanel tab="categories" active={assetTab === "categories"} idPrefix="asset-register">
       <Card title="فئات الأصول">
         <p style={{ marginBottom: "0.5rem" }}>
           فئة الأصل تحدّد حسابات الأصل والإهلاك. الفئات الحالية:{" "}
@@ -786,6 +814,8 @@ export default function RegisterPage() {
         {/* الربط على مستوى الفئة: الأصل الجديد يرث حسابات فئته، وتغييرها يُزامن أصولها. */}
         <AssetCategoryAccounts companyId={companyId} canEdit={canEdit} />
       </Card>
+      </SectionTabPanel>
+      <SectionTabPanel tab="list" active={assetTab === "list"} idPrefix="asset-register">
       <Card title="الأصول">
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/assets/register/new">+ أصل جديد</CreateLink>
@@ -828,7 +858,11 @@ export default function RegisterPage() {
                 // زرّان ظاهران كانا يخرجان الجدول عن الحاوية عند 1024؛ بقوا في «…»
                 render: (a) => (
                   <RowActions compact menuOnly>
-                    <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelectedId(a.id)}>
+                    <Button variant="outline-primary" size="sm" type="button" onClick={() => {
+                        setSelectedId(a.id);
+                        setAssetTab("detail");
+                      }}
+                    >
                       التفاصيل
                     </Button>
                     {canEdit && (
@@ -927,6 +961,9 @@ export default function RegisterPage() {
         </Card>
       )}
 
+      </SectionTabPanel>
+      <SectionTabPanel tab="detail" active={assetTab === "detail"} idPrefix="asset-register">
+      {!selected && <EmptyState title="اختر أصلًا من السجل (زر «التفاصيل») لعرض بطاقته ومرفقاته." />}
       {selected && (
         <AttachmentsCard model="assets.asset" objectId={selected.id} title="مرفقات الأصل (فاتورة الشراء، مستندات)" />
       )}
@@ -1682,12 +1719,18 @@ export default function RegisterPage() {
         </Card>
       )}
 
+      </SectionTabPanel>
         </>
       )}
       </div>
       {/* تقارير الأصول (٢٧/١٢): سجل الأصول · الاستبعادات · استبدالات
           المكونات — كانت شاشة /assets/reports منفصلة، وبقت تابّات هنا. */}
-      <AssetsReportsTabs onShowSchedule={(assetId) => setSelectedId(assetId)} />
+      <AssetsReportsTabs
+        onShowSchedule={(assetId) => {
+          setSelectedId(assetId);
+          setAssetTab("detail");
+        }}
+      />
       {showPrint && (
         <TablePrintPreview
           source={printRef}

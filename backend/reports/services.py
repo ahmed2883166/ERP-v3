@@ -10,9 +10,10 @@ from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
-from django.db.models import Count, DecimalField, F, OuterRef, Q, Subquery, Sum
+from django.db.models import Count, DecimalField, F, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 
+from accounting.journal_sources import document_type as journal_document_type
 from accounting.models import AccountingSettings, ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import (
     EFFECTIVE_STATUSES,
@@ -5371,6 +5372,175 @@ def sales_by_invoice(company, date_from, date_to, branch=None, *, with_cost=True
     }
 
 
+def sales_analysis(company, date_from, date_to, group_by="customer", branch=None, customer=None, product=None) -> dict:
+    """تحليل المبيعات: شاشة واحدة بدل «حسب الفترة/المنتج/العميل».
+
+    نفس أساس التقارير الثلاثة: بنود الفواتير **المرحّلة** مطروحًا منها بنود
+    المرتجعات المرحّلة، كلٌّ بتاريخ مستنده (المرتجع في تاريخه لا تاريخ فاتورته).
+    الأعمدة: الكمية، القيمة قبل الضريبة، الخصم، الضريبة، الصافي.
+
+    group_by: ``customer`` أو ``product`` أو ``both`` (عميل × منتج).
+    customer/product: معرّف للفلترة قبل التجميع.
+    """
+    from decimal import Decimal as _D
+
+    from retail.models import SalesInvoice as _SI
+    from retail.models import SalesInvoiceLine as _SIL
+    from retail.models import SalesReturn as _SR
+    from retail.models import SalesReturnLine as _SRL
+
+    group_by = (group_by or "customer").strip().lower()
+    if group_by not in ("customer", "product", "both"):
+        group_by = "customer"
+
+    def _accumulate(rows, sign):
+        for row in rows:
+            key = (
+                (row["customer_id"] if group_by in ("customer", "both") else None),
+                (row["product_id"] if group_by in ("product", "both") else None),
+            )
+            slot = bucket.setdefault(
+                key,
+                {
+                    "customer_id": key[0],
+                    "customer_name": row["customer_name"] or "",
+                    "product_id": key[1],
+                    "product_name": row["product__name"] or "",
+                    "product_sku": row["product__sku"] or "",
+                    "quantity": _D("0"),
+                    "net_before_tax": _D("0"),
+                    "discount": _D("0"),
+                    "tax": _D("0"),
+                    "net": _D("0"),
+                    # التكلفة ومجمل الربح: أعمدة اختيارية في الشاشة،
+                    # وموجودة دائمًا في التصدير فلا يضيع رقم.
+                    "cogs": _D("0"),
+                },
+            )
+            qty = row["quantity"] or _D("0")
+            net_before_tax = row["net_before_tax"] or _D("0")
+            discount = row["discount"] or _D("0")
+            tax = row["tax"] or _D("0")
+            slot["quantity"] += sign * qty
+            slot["net_before_tax"] += sign * net_before_tax
+            slot["discount"] += sign * discount
+            slot["tax"] += sign * tax
+            slot["net"] += sign * (net_before_tax + tax)
+            slot["cogs"] += sign * (row["cogs"] or _D("0"))
+
+    bucket: dict = {}
+    invoice_lines = _SIL.objects.filter(
+        invoice__company=company,
+        invoice__status=_SI.Status.POSTED,
+        invoice__invoice_date__gte=date_from,
+        invoice__invoice_date__lte=date_to,
+    )
+    return_lines = _SRL.objects.filter(
+        sales_return__company=company,
+        sales_return__status=_SR.Status.POSTED,
+        sales_return__return_date__gte=date_from,
+        sales_return__return_date__lte=date_to,
+    )
+    if branch is not None:
+        invoice_lines = invoice_lines.filter(invoice__branch=branch)
+        return_lines = return_lines.filter(sales_return__branch=branch)
+    if customer is not None:
+        invoice_lines = invoice_lines.filter(invoice__customer_id=customer)
+        return_lines = return_lines.filter(sales_return__customer_id=customer)
+    if product is not None:
+        invoice_lines = invoice_lines.filter(product_id=product)
+        return_lines = return_lines.filter(product_id=product)
+
+    def _aggregate(qs, header):
+        return qs.values(
+            "product_id",
+            "product__name",
+            "product__sku",
+            customer_id=F(f"{header}__customer_id"),
+            customer_name=F(f"{header}__customer__name"),
+        ).annotate(
+            quantity=Sum("quantity"),
+            net_before_tax=Sum("line_total"),
+            discount=Sum("discount_amount"),
+            # الضريبة بسعر السطر نفسه — نفس ما يقيّده ترحيل الفاتورة.
+            tax=Sum(F("line_total") * F("tax_rate") / Value(_D("100"))),
+            cogs=Sum("cogs_amount"),
+        )
+
+    _accumulate(_aggregate(invoice_lines, "invoice"), _D("1"))
+    _accumulate(_aggregate(return_lines, "sales_return"), _D("-1"))
+
+    # عدد المستندات: عدّ المستندات المميّزة على مستوى مفتاح التجميع نفسه.
+    # حسابه من تجميع السطور بيعدّ الفاتورة مرة لكل منتج فيها.
+    def _document_counts(qs, header):
+        key_fields = []
+        if group_by in ("customer", "both"):
+            key_fields.append(f"{header}__customer_id")
+        if group_by in ("product", "both"):
+            key_fields.append("product_id")
+        return qs.values(*key_fields).annotate(n=Count(f"{header}_id", distinct=True))
+
+    def _document_key(row, header):
+        return (
+            row[f"{header}__customer_id"] if group_by in ("customer", "both") else None,
+            row["product_id"] if group_by in ("product", "both") else None,
+        )
+
+    documents: dict = {}
+    for sign, qs, header in ((1, invoice_lines, "invoice"), (-1, return_lines, "sales_return")):
+        for doc_row in _document_counts(qs, header):
+            doc_key = _document_key(doc_row, header)
+            documents[doc_key] = documents.get(doc_key, 0) + sign * doc_row["n"]
+
+    rows = []
+    for key, slot in bucket.items():
+        if slot["quantity"] == 0 and slot["net"] == 0 and slot["net_before_tax"] == 0:
+            continue
+        rows.append(
+            {
+                "customer_id": slot["customer_id"],
+                "customer_name": slot["customer_name"],
+                "product_id": slot["product_id"],
+                "product_name": slot["product_name"],
+                "product_sku": slot["product_sku"],
+                "quantity": _money(slot["quantity"]),
+                "net_before_tax": _money(slot["net_before_tax"]),
+                "discount": _money(slot["discount"]),
+                "tax": _money(slot["tax"]),
+                "net": _money(slot["net"]),
+                "cogs": _money(slot["cogs"]),
+                "gross_profit": _money(slot["net_before_tax"] - slot["cogs"]),
+                "documents_count": documents.get(key, 0),
+            }
+        )
+    label_key = {"customer": "customer_name", "product": "product_name"}.get(group_by)
+    if label_key:
+        rows.sort(key=lambda r: _D(str(r["net"])), reverse=True)
+    else:
+        rows.sort(key=lambda r: (r["customer_name"], _D(str(r["net"]))), reverse=True)
+
+    totals = {
+        key: _money(sum((_D(str(r[key])) for r in rows), _D("0")))
+        for key in ("quantity", "net_before_tax", "discount", "tax", "net", "cogs", "gross_profit")
+    }
+    # إجمالي المستندات: المستندات المميّزة على مستوى الفترة كلها، مش مجموع
+    # الصفوف — مستند واحد بيظهر في أكتر من صف لما التجميع بالمنتج.
+    totals["documents_count"] = invoice_lines.values("invoice_id").distinct().count() - (
+        return_lines.values("sales_return_id").distinct().count()
+    )
+    return {
+        "company": company.id,
+        "branch_id": branch.pk if branch else None,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "group_by": group_by,
+        "customer": customer,
+        "product": product,
+        "rows": rows,
+        "totals": totals,
+    }
+
+
 def sales_by_period(company, date_from, date_to, group="month", branch=None) -> dict:
     """المبيعات حسب الفترة (يوم/شهر): فواتير مرحّلة مطروحًا منها المرتجعات.
 
@@ -10357,6 +10527,10 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
         "debit",
         "credit",
         "id",
+        # مصدر القيد: بيان السطر يفتح المستند الأصلي مباشرة (فاتورة/سند)
+        # بدل ما يعدّي على شاشة القيود. القيد اليدوي بلا مصدر يبقى نصًا.
+        "entry__source_type",
+        "entry__source_id",
     )
     ordered = period.order_by("entry__entry_date", "entry__id", "id")
     pagination = None
@@ -10371,7 +10545,7 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
         offset = (page - 1) * page_size
         rows = list(ordered.values_list(*cols)[offset : offset + page_size])
         if rows:
-            f_date, _n, f_eid, _s, _d, _ed, _dr, _cr, f_lid = rows[0]
+            f_date, _n, f_eid, _s, _d, _ed, _dr, _cr, f_lid, _st, _sid = rows[0]
             _pre = period.filter(
                 Q(entry__entry_date__lt=f_date)
                 | Q(entry__entry_date=f_date, entry__id__lt=f_eid)
@@ -10393,7 +10567,7 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
         rows = ordered.values_list(*cols).iterator(chunk_size=5000)
         running = opening
     lines = []
-    for e_date, e_number, e_id, e_status, l_desc, e_desc, debit, credit, _lid in rows:
+    for e_date, e_number, e_id, e_status, l_desc, e_desc, debit, credit, _lid, e_src_type, e_src_id in rows:
         running += _signed_balance(account.kind, debit, credit)
         lines.append(
             {
@@ -10405,6 +10579,10 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
                 "debit": _money(debit),
                 "credit": _money(credit),
                 "balance": _money(running),
+                # نوع ورقة المستند الأصلي ("" لقيد بلا مستند) ورقمه — الواجهة
+                # تبني منهما رابط «فتح المستند» على بيان السطر.
+                "source_document_type": journal_document_type(e_src_type or ""),
+                "source_id": str(e_src_id or ""),
             }
         )
     result = {

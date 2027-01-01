@@ -639,6 +639,42 @@ class SalesByProductView(_ReportView):
         return self._respond(request, "sales-by-product", payload)
 
 
+class SalesAnalysisView(_ReportView):
+    """تحليل المبيعات: شاشة واحدة تجمّع بالعميل أو المنتج أو الاثنين."""
+
+    required_activity = "retail"
+
+    def get(self, request):
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        group_by = (request.query_params.get("group_by") or "customer").strip().lower()
+        if group_by not in ("customer", "product", "both"):
+            return Response(
+                {"detail": "group_by يقبل customer أو product أو both."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        customer = request.query_params.get("customer") or None
+        product = request.query_params.get("product") or None
+        try:
+            customer_id = int(customer) if customer else None
+            product_id = int(product) if product else None
+        except ValueError:
+            return Response({"detail": "customer/product معرّف رقمي."}, status=status.HTTP_400_BAD_REQUEST)
+        payload = services.sales_analysis(
+            company,
+            date_from,
+            date_to,
+            group_by=group_by,
+            branch=self._branch(request),
+            customer=customer_id,
+            product=product_id,
+        )
+        return self._respond(request, "sales-analysis", payload)
+
+
 class SalesByCustomerView(_ReportView):
     required_activity = "retail"
 

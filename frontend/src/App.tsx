@@ -85,6 +85,7 @@ const BalanceSheetPage = lazy(() => import("./pages/Reports").then((m) => ({ def
 const IncomeStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.IncomeStatementPage })));
 const SalesByCustomerPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByCustomerPage })));
 const SalesByPeriodPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByPeriodPage })));
+const SalesAnalysisPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesAnalysisPage })));
 const SalesByProductPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByProductPage })));
 const StockReportPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.StockReportPage })));
 const BatchReconciliationPage = lazy(() =>
@@ -195,6 +196,7 @@ const GoodsReceiptsPage = lazy(() => import("./pages/procurement/GoodsReceipts")
 const BranchPurchasePoliciesPage = lazy(() => import("./pages/procurement/BranchPurchasePolicies"));
 const RFQsPage = lazy(() => import("./pages/RFQs"));
 const ServiceContractsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceContractsPage })));
+const ServiceDuesPage = lazy(() => import("./pages/services/dues").then((m) => ({ default: m.ServiceDuesPage })));
 const MenuItemsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.MenuItemsPage })));
 const RestaurantOrdersPage = lazy(() =>
   import("./pages/restaurant/RestaurantOrders").then((m) => ({ default: m.RestaurantOrdersPage })),
@@ -1319,6 +1321,7 @@ export default function App() {
                   />
                   <Route path="/alerts" element={<AlertsPage />} />
                   <Route path="/alerts/tax-settings" element={<AlertsPage />} />
+                  <Route path="/reports/sales-analysis" element={<SalesAnalysisPage />} />
                   <Route path="/reports/sales-by-product" element={<SalesByProductPage />} />
                   <Route path="/reports/sales-by-customer" element={<SalesByCustomerPage />} />
                   <Route path="/reports/sales-by-period" element={<SalesByPeriodPage />} />
@@ -1555,6 +1558,7 @@ export default function App() {
                   <Route path="/parties" element={<PartiesPage />} />
                   <Route path="/services/contracts" element={<ServiceContractsPage />} />
                   <Route path="/services/contracts/new" element={<ServiceContractsPage />} />
+                  <Route path="/services/dues" element={<ServiceDuesPage />} />
                   <Route path="/services/orders" element={<ServiceOrdersPage />} />
                   <Route path="/services/orders/new" element={<ServiceOrdersPage />} />
                   <Route path="/services/reports" element={<ServiceReportsPage />} />

@@ -38,6 +38,7 @@ from .models import (
     JobPosition,
 )
 from .payslips import fmt_date, fmt_money
+from printing.documents import logo_data_uri
 
 # حقول ملف الموظف التي تُقرأ من سجل التدقيق: تغييرها حدث في دورة الحياة.
 EMPLOYEE_FIELD_LABELS = {
@@ -364,6 +365,7 @@ def employee_lifecycle_sheet(employee) -> dict:
             "tax_number": company.tax_number,
             "phone": company.phone,
             "address": company.address,
+            "logo": logo_data_uri(company),
             "currency": company.currency.code,
             "currency_symbol": company.currency.symbol or company.currency.code,
         },

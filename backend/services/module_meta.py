@@ -10,6 +10,7 @@ MODULE_META = {
     "description_ar": "عقود خدمة واشتراكات شهرية وأوامر شغل وتنفيذ بالخامات وفوترة وتقارير.",
     "menus": [
         {"key": "contracts", "label_ar": "عقود الخدمة", "path": "/services/contracts", "icon": "contract"},
+        {"key": "subscription-invoices", "label_ar": "فواتير الاشتراكات", "path": "/services/dues", "icon": "receipt"},
         {"key": "service-orders", "label_ar": "أوامر الشغل", "path": "/services/orders", "icon": "wrench"},
         {"key": "service-reports", "label_ar": "تقارير الخدمات", "path": "/services/reports", "icon": "chart"},
     ],

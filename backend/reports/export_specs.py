@@ -488,6 +488,46 @@ def _ap_aging(payload):
 # ---------------------------------------------------------------------------
 
 
+def _sales_analysis(payload):
+    group_by = payload.get("group_by") or "customer"
+    columns = []
+    if group_by in ("customer", "both"):
+        columns.append(_text("customer_name", "العميل"))
+    if group_by in ("product", "both"):
+        columns.append(_text("product_name", "الصنف"))
+        columns.append(_text("product_sku", "الكود"))
+    columns.extend(
+        [
+            _number("quantity", "الكمية"),
+            _money("net_before_tax", "قبل الضريبة"),
+            _money("discount", "الخصم"),
+            _money("tax", "الضريبة"),
+            _money("net", "الصافي"),
+            # أعمدة اختيارية في الشاشة، لكن التصدير يحملها دائمًا فلا يضيع رقم.
+            _money("cogs", "التكلفة"),
+            _money("gross_profit", "مجمل الربح"),
+            _int("documents_count", "عدد المستندات"),
+        ]
+    )
+    totals = payload.get("totals") or {}
+    table = Section(
+        title="تحليل المبيعات",
+        columns=columns,
+        rows=list(payload.get("rows") or []),
+        totals={
+            "quantity": totals.get("quantity"),
+            "net_before_tax": totals.get("net_before_tax"),
+            "discount": totals.get("discount"),
+            "tax": totals.get("tax"),
+            "net": totals.get("net"),
+            "cogs": totals.get("cogs"),
+            "gross_profit": totals.get("gross_profit"),
+            "documents_count": totals.get("documents_count"),
+        },
+    )
+    return Document(title="تحليل المبيعات", sections=[table])
+
+
 def _sales_by_product(payload):
     table = Section(
         title="المبيعات حسب الصنف",
@@ -2083,6 +2123,7 @@ REPORT_SPECS = {
     "period-depreciation": ("إهلاك الفترة ومطابقة 1400/1410", _period_depreciation),
     "activity-profitability": ("ربحية النشاط الموحدة", _activity_profitability),
     "as-of-snapshot": ("لقطة بتاريخ", _as_of_snapshot),
+    "sales-analysis": ("تحليل المبيعات", _sales_analysis),
     "sales-by-product": ("المبيعات حسب الصنف", _sales_by_product),
     "sales-by-customer": ("المبيعات حسب العميل", _sales_by_customer),
     "sales-by-period": ("المبيعات حسب الفترة", _sales_by_period),

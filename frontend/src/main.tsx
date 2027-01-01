@@ -14,6 +14,8 @@ import './tables.css'
 import './shape.css'
 // ورقة القوائم المالية: تُحمَّل بعد معيار الجداول فتغلب قواعده.
 import './statements.css'
+// ثيم الأوراكل: بيتحمّل آخر ملف عشان كثافة الجداول تغلب أي قاعدة سابقة.
+import './oracle-theme.css'
 import App from './App.tsx'
 import { AuthProvider } from './auth.tsx'
 import { PermissionsProvider } from './permissions.tsx'

@@ -287,6 +287,8 @@ class User(AbstractUser):
         EMERALD = "emerald", "زمردي"
         EMERALD_DARK = "emerald-dark", "زمردي داكن"
         OCEAN = "ocean", "محيطي"
+        # ثيم شاشات الأوراكل القديمة: تركواز #40c0c0 وإطار أزرق صلب.
+        ORACLE = "oracle", "أوراكل (تركواز)"
 
     role = models.CharField("الدور", max_length=20, choices=Role.choices, default=Role.VIEWER)
     company = models.ForeignKey(

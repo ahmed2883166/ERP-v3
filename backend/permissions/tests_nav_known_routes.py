@@ -53,6 +53,11 @@ SUBPAGES = {
     "/reports/ap-aging",  # ← «أعمار موحدة» (/reports/unified-aging)
     "/retail/stock",  # ← «تقرير المخزون» (/reports/stock) في تاب تقارير المخازن
     "/retail/stock-movements",  # ← «دفتر حركة المخزون» (/reports/stock-ledger)
+    # «المبيعات حسب المنتج/العميل/الفترة» ما بقوش بنود قائمة (١ يناير): الأرقام
+    # كلها في «تحليل المبيعات» (/reports/sales-analysis) بنفس الأعمدة وزيادة.
+    "/reports/sales-by-product",
+    "/reports/sales-by-customer",
+    "/reports/sales-by-period",
     "/contracting/cost-report",  # ← «ربحية المشاريع» بفلتر المشروع
     "/hr/annual-ledger",  # ← «كشف حساب» بنوع الطرف: موظف
     # شاشات إعدادات المرتبات الخمس بقت تابات داخل «إعدادات المرتبات»

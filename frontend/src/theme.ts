@@ -1,4 +1,4 @@
-export type ThemeName = "light" | "dark" | "emerald" | "emerald-dark" | "ocean";
+export type ThemeName = "light" | "dark" | "emerald" | "emerald-dark" | "ocean" | "oracle";
 
 export const THEMES: { value: ThemeName; label: string; swatch: string }[] = [
   { value: "light", label: "فاتح", swatch: "#4f46e5" },
@@ -6,6 +6,7 @@ export const THEMES: { value: ThemeName; label: string; swatch: string }[] = [
   { value: "emerald", label: "زمردي", swatch: "#0f9d63" },
   { value: "emerald-dark", label: "زمردي داكن", swatch: "#0d1512" },
   { value: "ocean", label: "محيطي", swatch: "#0284c7" },
+  { value: "oracle", label: "أوراكل (تركواز)", swatch: "#40c0c0" },
 ];
 
 const STORAGE_KEY = "erp_theme";
@@ -16,7 +17,8 @@ export function isThemeName(value: unknown): value is ThemeName {
     value === "dark" ||
     value === "emerald" ||
     value === "emerald-dark" ||
-    value === "ocean"
+    value === "ocean" ||
+    value === "oracle"
   );
 }
 

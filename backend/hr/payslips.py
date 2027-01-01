@@ -21,6 +21,7 @@ from django.db.models import Q, Sum
 from django.utils import timezone
 
 from .models import EmployeeLoan, PayrollCycle, PayrollResult
+from printing.documents import logo_data_uri
 
 # أطوال الآيبان المعتمدة (ISO 13616) — الدول التي يتعامل معها النظام
 # وجيرانها التجاريون؛ بلد غير معروف في الجدول يُرفض برسالة صريحة بدل
@@ -500,6 +501,7 @@ def payslips_payload(
             "tax_number": company.tax_number,
             "phone": company.phone,
             "address": company.address,
+            "logo": logo_data_uri(company),
             "country": company.get_country_display(),
             "currency": company.currency.code,
             "currency_symbol": company.currency.symbol or company.currency.code,
@@ -1280,6 +1282,7 @@ def bonus_run_sheet(run) -> dict:
             "tax_number": company.tax_number,
             "phone": company.phone,
             "address": company.address,
+            "logo": logo_data_uri(company),
             "currency": company.currency.code,
             "currency_symbol": company.currency.symbol or company.currency.code,
         },

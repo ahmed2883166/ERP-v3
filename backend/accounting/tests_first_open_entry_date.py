@@ -26,12 +26,20 @@ class FirstOpenEntryDateTests(TestCase):
         self.month_end = (self.month_start + datetime.timedelta(days=31)).replace(day=1) - datetime.timedelta(days=1)
 
     def _year_and_period(self, start, end):
-        year = FiscalYear.objects.create(
-            company=self.company,
-            name=f"سنة {start.year}",
-            start_date=start,
-            end_date=end,
+        # سنة مالية تغطي المدى: تُعاد السنة القائمة إن وُجدت (إعداد الشركة
+        # ينشئ سنة «النهاردة»)، وإنشاء سنة متداخلة يخالف قيد عدم التداخل.
+        year = (
+            FiscalYear.objects.filter(company=self.company, start_date__lte=start, end_date__gte=end)
+            .order_by("start_date")
+            .first()
         )
+        if year is None:
+            year = FiscalYear.objects.create(
+                company=self.company,
+                name=f"سنة {start.year}",
+                start_date=start,
+                end_date=end,
+            )
         return Period.objects.create(
             fiscal_year=year,
             name=f"فترة {start.month}",

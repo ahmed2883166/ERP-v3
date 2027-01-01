@@ -26,6 +26,7 @@ import {
   useLoad,
   type BadgeTone,
   type DataTableColumn, CreateLink } from "../../components/ui";
+import { SectionTabPanel, SectionTabs } from "../../components/SectionTabs";
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
 import { ReportToolbar } from "../../components/ReportToolbar";
@@ -221,6 +222,15 @@ const ORDER_STATUSES = [
   { value: "CANCELLED", label: "ملغي" },
 ];
 
+/** أقسام شاشة عقود الخدمات: العقود · فواتير الاشتراكات · دورات الفوترة. */
+const CONTRACT_TABS = [
+  { key: "list", label: "العقود" },
+  { key: "dues", label: "فواتير الاشتراكات" },
+  { key: "cycles", label: "دورات الفوترة" },
+] as const;
+
+type ContractTab = (typeof CONTRACT_TABS)[number]["key"];
+
 function today(): string {
   const d = new Date();
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
@@ -265,6 +275,8 @@ function queryString(values: Record<string, string | number | null | undefined>)
 
 export function ServiceContractsPage() {
   const companyId = useCompanyId();
+  // تاب الشاشة: القائمة مفتوحة افتراضيًا، ودورات الفوترة تُفتح عند اختيار عقد.
+  const [contractTab, setContractTab] = useState<ContractTab>("list");
   const { hasPerm } = usePermissions();
   const canCreate = hasPerm("services:create");
   const canEdit = hasPerm("services:edit");
@@ -701,6 +713,14 @@ export function ServiceContractsPage() {
 
       {!isNew && (
         <>
+      <SectionTabs
+        tabs={CONTRACT_TABS}
+        active={contractTab}
+        onChange={setContractTab}
+        idPrefix="service-contracts"
+        ariaLabel="أقسام عقود الخدمات"
+      />
+      <SectionTabPanel tab="dues" active={contractTab === "dues"} idPrefix="service-contracts">
       {canPost && (
         <Card title="فواتير الاشتراكات المستحقة">
           <div className="d-flex flex-wrap gap-2 align-items-end">
@@ -716,6 +736,8 @@ export function ServiceContractsPage() {
         </Card>
       )}
 
+      </SectionTabPanel>
+      <SectionTabPanel tab="list" active={contractTab === "list"} idPrefix="service-contracts">
       <Card title="عقود الخدمات">
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/services/contracts/new" onClick={resetForm}>+ عقد جديد</CreateLink>
@@ -780,7 +802,11 @@ export function ServiceContractsPage() {
                   header: "إجراءات",
                   render: (contract) => (
                     <div className="d-flex flex-wrap gap-1">
-                      <Button variant="outline-primary" size="sm" type="button" onClick={() => setSelected(contract)}>
+                      <Button variant="outline-primary" size="sm" type="button" onClick={() => {
+                          setSelected(contract);
+                          setContractTab("cycles");
+                        }}
+                      >
                         التفاصيل
                       </Button>
                       {canEdit && !["COMPLETED", "CANCELLED"].includes(contract.status) && (
@@ -820,6 +846,9 @@ export function ServiceContractsPage() {
         )}
       </Card>
 
+      </SectionTabPanel>
+      <SectionTabPanel tab="cycles" active={contractTab === "cycles"} idPrefix="service-contracts">
+      {!selected && <EmptyState title="اختر عقدًا من القائمة (زر «الدورات») لعرض دورات فوترته." />}
       {selected && (
         <>
           <Card title={`دورات فوترة: ${selected.title}`}>
@@ -898,6 +927,7 @@ export function ServiceContractsPage() {
           <AttachmentsCard model="services.servicecontract" objectId={selected.id} />
         </>
       )}
+      </SectionTabPanel>
         </>
       )}
     </div>

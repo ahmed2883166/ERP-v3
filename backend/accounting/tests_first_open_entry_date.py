@@ -57,7 +57,9 @@ class FirstOpenEntryDateTests(TestCase):
         period = self._year_and_period(self.month_start, self.month_end)
         period.is_closed = True
         period.save(update_fields=["is_closed"])
-        future = self.month_end + datetime.timedelta(days=40)
+        # تاريخ خارج أي سنة مالية للشركة (لا فترة تغطيه): `month_end + 40`
+        # يقع داخل السنة الحالية في أول يناير فتصبح له فترة ويُعاد بدل رفضه.
+        future = datetime.date(self.today.year + 2, 1, 1)
         with self.assertRaisesMessage(ValueError, "لا توجد فترة محاسبية مفتوحة"):
             first_open_entry_date(self.company, future)
 

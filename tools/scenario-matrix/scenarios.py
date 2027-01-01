@@ -163,9 +163,10 @@ def s08_adjustment_gain_with_explicit_cost(ctx, ck):
     ck.eq("الرصيد بعد الزيادة", stock_qty(ctx, product), D("12"))
     ck.eq("قيمة الطبقات بعد الزيادة", layer_value(ctx, product), D("600"))
     layers_cover_stock(ck, ctx, product, "تسوية زيادة")
-    balanced, detail = journal_balanced(ctx, "stock_adjustment", adjustment.number)
-    if balanced is not None:
-        ck.true("قيد التسوية متوازن", balanced, detail)
+    # القيد يُطلب بمفتاح المستند نفسه (pk)، وغيابه فشل لا تخطّي: كان
+    # `if balanced is not None` يمرّر تسوية بلا قيد كأنها متوازنة.
+    balanced, detail = journal_balanced(ctx, "stock_adjustment", adjustment.pk)
+    ck.true("قيد التسوية متوازن", balanced, detail)
     del line
 
 

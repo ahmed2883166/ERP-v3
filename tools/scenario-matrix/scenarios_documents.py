@@ -85,9 +85,10 @@ def sal01_credit_invoice_batch(ctx, ck):
     ck.eq("رصيد المخزون بعد البيع", stock_qty(ctx, product), D("6"))
     stock_equals_batches(ck, ctx, product, "بيع بفاتورة")
     layers_cover_stock(ck, ctx, product, "بيع بفاتورة")
-    balanced, detail = journal_balanced(ctx, "sales_invoice", invoice.number)
-    if balanced is not None:
-        ck.true("قيد الفاتورة متوازن", balanced, detail)
+    # مفتاح القيد هو رقم الصف (pk) لا رقم المستند المعروض، وغياب القيد
+    # فشل لا تخطّي (كان الفحص يمرّ أخضر بلا قيد أصلًا).
+    balanced, detail = journal_balanced(ctx, "sales_invoice", invoice.pk)
+    ck.true("قيد الفاتورة متوازن", balanced, detail)
 
 
 def sal02_full_return_restores_stock(ctx, ck):

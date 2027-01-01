@@ -1726,6 +1726,18 @@ class SalesReturnLine(UnitFactorMixin, models.Model):
         verbose_name_plural = "بنود مرتجعات المبيعات"
 
     def save(self, *args, **kwargs):
+        # بند بلا سعر: يرث سعر بند الفاتورة الأصلية (المرتجع يعكس البيع
+        # بالسعر نفسه)، وبلا بند أصلي يُرفض برسالة صريحة. الضرب في None
+        # كان يُسقط الحفظ بـTypeError بدل رفض مفهوم.
+        if self.unit_price is None:
+            invoice_line = self.invoice_line
+            if invoice_line is not None and invoice_line.unit_price is not None:
+                self.unit_price = invoice_line.unit_price
+            else:
+                raise ValueError(
+                    "بند المرتجع بلا سعر — أدخل سعر الوحدة، أو اربط البند ببند الفاتورة الأصلية "
+                    "ليرث سعره؛ لا يُرحَّل مرتجع بسعر مجهول."
+                )
         gross = self.quantity * self.unit_price
         self.line_total = (gross - (self.discount_amount or Decimal("0"))).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP

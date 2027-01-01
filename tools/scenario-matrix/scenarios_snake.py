@@ -287,12 +287,12 @@ def year01_snake(ctx, ck):
     # ————— حراسة: مسارات مرفوضة لا تُرحّل شيئًا —————
     from retail.services import post_sales_invoice as _post_sale
 
-    ck.raises("ترحيل نفس فاتورة البيع مرتين يُرفض", lambda: _post_sale(sale, created_by=ctx.user))
+    ck.raises("ترحيل نفس فاتورة البيع مرتين يُرفض", lambda: _post_sale(sale, created_by=ctx.user), "الفاتورة تحتاج اعتماد المدير قبل الترحيل")
 
     def _negative_sale():
         _sell(ctx, customer, product, day=day + datetime.timedelta(days=40), quantity="100000", unit_price="150")
 
-    ck.raises("بيع أكبر من المخزون يُرفض", _negative_sale)
+    ck.raises("بيع أكبر من المخزون يُرفض", _negative_sale, "الكمية المتاحة من صنف")
 
     def _over_return():
         over = SalesReturn.objects.create(
@@ -307,7 +307,7 @@ def year01_snake(ctx, ck):
         )
         post_sales_return(over, created_by=ctx.user)
 
-    ck.raises("مرتجع أكبر من كمية الفاتورة يُرفض", _over_return)
+    ck.raises("مرتجع أكبر من كمية الفاتورة يُرفض", _over_return, "تتجاوز الكمية المباعة")
 
     # ————— ٧. أصل ثابت: شراء، إهلاك شهري، استبعاد —————
     _step(ck, "أصل ثابت: اقتناء نقدي ثم إهلاك شهري ثم استبعاد")
@@ -353,10 +353,21 @@ def year01_snake(ctx, ck):
     from accounting.models import JournalEntry
 
     # الإهلاك يبدأ من الشهر التالي للاقتناء في بعض السياسات — نشغّل شهرين ونتحقق.
-    run_monthly_depreciation(ctx.company, day.year, 1, user=ctx.user)
+    dep_run = run_monthly_depreciation(ctx.company, day.year, 1, user=ctx.user)
     run_monthly_depreciation(ctx.company, day.year, 2, user=ctx.user)
-    dep = JournalEntry.objects.filter(company=ctx.company, source_type__icontains="depreci").order_by("-pk").first()
-    ck.true("الإهلاك الشهري رحّل قيدًا", dep is not None, "لا قيد إهلاك")
+    # أخطاء الأصول تُجمَّع في errors والتشغيل يكمل: تشغيل «ناجح» وفيه أخطاء
+    # يعني أصولًا لم تُهلَّك بصمت، فالفحص يرفضه.
+    ck.eq("تشغيل الإهلاك بلا أخطاء أصول", dep_run.get("errors", []), [])
+    # القيد يُطلب بالأصل نفسه لا بآخر قيد إهلاك للشركة: «آخر قيد» كان يعطي
+    # قيد أصل آخر (أو أصلًا سابقًا) فيمرّ الفحص على غير المستهدف.
+    dep = (
+        JournalEntry.objects.filter(
+            company=ctx.company, source_type="asset_depreciation", source_id=str(asset.pk)
+        )
+        .order_by("-pk")
+        .first()
+    )
+    ck.true("الإهلاك الشهري رحّل قيدًا للأصل", dep is not None, "لا قيد إهلاك لهذا الأصل")
     if dep is not None:
         debit = sum((D(str(line.debit)) for line in dep.lines.all()), D("0"))
         credit = sum((D(str(line.credit)) for line in dep.lines.all()), D("0"))
@@ -393,8 +404,15 @@ def year01_snake(ctx, ck):
     acquire_asset_cash(asset2, cash.pk, ctx.user)
     from accounting.models import JournalEntry as _JE
 
-    run_monthly_depreciation(ctx.company, day.year, 3, user=ctx.user)
-    dep2 = _JE.objects.filter(company=ctx.company, source_type__icontains="depreci").order_by("-pk").first()
+    dep_run2 = run_monthly_depreciation(ctx.company, day.year, 3, user=ctx.user)
+    ck.eq("تشغيل إهلاك الشهر الثالث بلا أخطاء أصول", dep_run2.get("errors", []), [])
+    dep2 = (
+        _JE.objects.filter(
+            company=ctx.company, source_type="asset_depreciation", source_id=str(asset2.pk)
+        )
+        .order_by("-pk")
+        .first()
+    )
     ck.true("الأصل التاني رحّل إهلاكًا", dep2 is not None, "لا قيد إهلاك للأصل التاني")
     if dep2 is not None:
         dep2_amount = sum((D(str(line.debit)) for line in dep2.lines.all()), D("0"))
@@ -732,7 +750,7 @@ def _medical_advance_chain(ctx, ck, state, cash, day):
     def _over_refund():
         refund_patient_advance(advance, amount=D("300"), refund_date=day, treasury_account=cash, created_by=ctx.user)
 
-    ck.raises("رد أكبر من المتبقي يُرفض", _over_refund)
+    ck.raises("رد أكبر من المتبقي يُرفض", _over_refund, "أكبر من الرصيد غير المستهلك من السلفة")
     ck.eq("الرصيد لم يتغيّر بالرد المرفوض", _bal(ctx, "2145"), D("-250"))
 
 
@@ -808,6 +826,7 @@ def _medical_visit_states_chain(ctx, ck, state, day):
     ck.raises(
         "إلغاء زيارة صدرت نتيجة تحليلها يُرفض",
         lambda: cancel_visit(lab_visit.pk, company=ctx.company, actor=ctx.user),
+        "لا يمكن إلغاء زيارة بها فحص صدرت نتيجته",
     )
     from medical.services import create_visit_invoice as _mk_invoice, post_visit_invoice as _post_invoice
 

@@ -33,20 +33,39 @@ class Checker:
         return self._add(label, actual != unexpected, actual, f"≠ {unexpected}")
 
     def true(self, label, cond, detail=""):
-        return self._add(label, cond, detail or cond, "شرط يتحقق")
+        """شرط يتحقق. `detail` نص الفشل — لا يُكتب «actual» عند النجاح.
+
+        كان يُسجَّل نص الفشل في عمود «actual» حتى عند النجاح، فتقارير
+        السيناريوهات تعرض «لا قيد إهلاك للأصل التاني» أمام فحص ناجح.
+        """
+        ok = bool(cond)
+        return self._add(label, ok, "تحقق" if ok else (detail or "لم يتحقق"), "شرط يتحقق")
 
     def approx(self, label, actual, expected, tol=D("0.01")):
         return self._add(label, abs(D(str(actual)) - D(str(expected))) <= tol, actual, expected)
 
-    def raises(self, label, fn, needle=None):
-        """يتحقق أن الاستدعاء يُرفض برسالة تحتوي النص المطلوب."""
+    def raises(self, label, fn, needle, exc_type=None):
+        """يتحقق أن الاستدعاء يُرفض **برسالة التحقق المحددة** لا بأي استثناء.
+
+        `needle` إجباري: «أي استثناء = رفض صحيح» كان يمرّر انهيارًا داخليًا
+        (TypeError/AttributeError من None) على أنه تحقق ناجح، فيظهر السيناريو
+        أخضر والبرنامج بيقع. `exc_type` اختياري لتضييق النوع كذلك.
+        """
+        if not needle:
+            return self._add(label, False, "الفحص بلا نص رسالة متوقع", "نص رسالة الرفض مطلوب")
         try:
             fn()
-        except Exception as exc:  # noqa: BLE001 - أي رفض مقصود
+        except Exception as exc:  # noqa: BLE001 - يُصنَّف أدناه
             msg = str(exc)
-            ok = needle is None or needle in msg
-            return self._add(label, ok, msg[:300], f"رفض يحتوي «{needle}»" if needle else "رفض")
-        return self._add(label, False, "لم يُرفض", f"رفض يحتوي «{needle}»" if needle else "رفض")
+            type_ok = exc_type is None or isinstance(exc, exc_type)
+            # انهيار داخلي ليس رفضًا: النوع لازم يكون تحققًا لا خطأ برمجي.
+            crash = isinstance(exc, (TypeError, AttributeError, KeyError, IndexError, ZeroDivisionError))
+            ok = type_ok and not crash and needle in msg
+            detail = msg[:300]
+            if crash:
+                detail = f"انهيار داخلي ({type(exc).__name__}) لا رفض: {msg[:260]}"
+            return self._add(label, ok, detail, f"رفض يحتوي «{needle}»")
+        return self._add(label, False, "لم يُرفض", f"رفض يحتوي «{needle}»")
 
     @property
     def ok(self):
@@ -220,8 +239,13 @@ def layers_cover_stock(ck, ctx, product, label):
     return ck.eq(f"{label}: طبقات التكلفة = كمية المخزون", layer_qty(ctx, product), stock_qty(ctx, product))
 
 
-def journal_balanced(ctx, source_type, source_id):
-    """(توازن القيد إن وجد، وصف). None يعني لا قيد أو حقول غير معروفة."""
+def journal_balanced(ctx, source_type, source_id, *, expect_entry=True):
+    """(توازن القيد، وصف). `expect_entry=True`: غياب القيد فشل لا تخطّي.
+
+    غياب القيد كان يُعاد None، ومن يفحص بـ`is not False` كان يمرّره أخضر —
+    فيظهر «لا قيد إهلاك للأصل التاني» نتيجةً ناجحة. غياب القيد الآن False
+    صريح إلا لو السيناريو أعلن `expect_entry=False` (مستند لا يُقيَّد).
+    """
     from django.apps import apps
 
     try:
@@ -231,7 +255,9 @@ def journal_balanced(ctx, source_type, source_id):
         return None, "موديل القيود غير متاح"
     entries = entry_model.objects.filter(company=ctx.company, source_type=source_type, source_id=str(source_id))
     if not entries.exists():
-        return None, "لا قيد لهذا المستند"
+        if expect_entry:
+            return False, "لا قيد لهذا المستند — القيد متوقع"
+        return None, "لا قيد لهذا المستند (غير متوقع عمدًا)"
     debit = credit = D("0")
     for entry in entries:
         for line in line_model.objects.filter(entry=entry):

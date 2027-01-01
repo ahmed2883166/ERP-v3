@@ -275,7 +275,7 @@ def pay01_eos_settlement(ctx, ck):
     ck.eq("التسوية مرحّلة", str(settlement.status), EndOfServiceSettlement.Status.POSTED)
     ck.eq("التزام التسوية 2200 = -الصافي", _bal(ctx, "2200"), -net)
     ck.eq("ذمة السلفة اتقفلت بالخصم", _bal(ctx, "1150"), D("0"))
-    ck.true("قيد التسوية متوازن", journal_balanced(ctx, "eos_settlement", settlement.pk)[0] is not False)
+    ck.true("قيد التسوية متوازن", journal_balanced(ctx, "eos_settlement", settlement.pk)[0] is True)
     _balanced(ck, ctx, "ترحيل التسوية")
 
     _step(ck, "الصرف من الخزينة")
@@ -299,6 +299,7 @@ def pay01_eos_settlement(ctx, ck):
     ck.raises(
         "تسوية تانية لنفس الموظف مرفوضة",
         lambda: create_eos_settlement(employee, termination_date=TODAY(), reason="resignation", actor=user, branch=branch),
+        "توجد تسوية نهاية خدمة مسجلة لهذا الموظف من قبل",
     )
 
 

@@ -1037,6 +1037,8 @@ def default_revenue_account(company: Company) -> ChartOfAccount:
     سقوط أخير لصنف/خدمة بلا حساب إيراد — حساب الصنف أو فئته يسبقه دائمًا.
     """
     return _control_account(company, "default_revenue_account", DEFAULT_REVENUE_CODE)
+
+
 def unrealized_fx_gain_account(company: Company) -> ChartOfAccount:
     """أرباح فروق العملة غير المحققة: الربط إن وُجد، وإلا الكود 4720."""
     return _control_account(company, "unrealized_fx_gain_account", UNREALIZED_FX_GAIN_CODE)

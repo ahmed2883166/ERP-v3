@@ -14,7 +14,6 @@ from accounting.services import (
     EFFECTIVE_STATUSES,
     effective_linked_journal_q,
     entry_active_as_of,
-    get_account,
     get_or_create_account,
     input_vat_account,
     inventory_account,

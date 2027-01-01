@@ -28,7 +28,7 @@ from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import bank_fees_account, customer_control_account, get_or_create_account, reverse_journal
+from accounting.services import bank_fees_account, customer_control_account, reverse_journal
 from audit.services import log_action
 from core.dates_ar import fmt_date_ar
 from core.permissions import assert_treasury_in_branch

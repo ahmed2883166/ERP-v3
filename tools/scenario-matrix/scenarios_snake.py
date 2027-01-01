@@ -21,6 +21,11 @@ import datetime
 
 from harness import D, TODAY, journal_balanced
 
+# سنة السلسلة: آخر سنة مالية **اكتملت** فعلًا. السلسلة تفتح سنة كاملة وتمشي
+# فيها شهرًا بشهر وتقفلها، فلا تصلح سنة جارية (اليوم ١ يناير كان يوم ٥ يناير
+# في المستقبل فيرفض البرنامج المستند). تقرير الزكاة يبقى على السنة الأقدم.
+CHAIN_YEAR = TODAY().year - 1
+
 CENT = D("0.01")
 
 
@@ -115,10 +120,10 @@ def _open_company(ctx):
 
         if not CompanyModule.objects.filter(company=ctx.company, module__code=activity).exists():
             activate_activity(ctx.company, activity)
-    # السنة السابقة مفتوحة كمان: السلسلة تفتح سنة كاملة وتقرير الزكاة فيها
-    # يُحسب على سنة سابقة (day.year - 1)، فبلا فترات مفتوحة لها يرفض الترحيل.
-    create_fiscal_year(ctx.company, TODAY().year - 1)
-    create_fiscal_year(ctx.company, TODAY().year)
+    # السنة الأقدم مفتوحة كمان: تقرير الزكاة في السلسلة على سنة سابقة
+    # (day.year - 1)، فبلا فترات مفتوحة لها يرفض الترحيل.
+    create_fiscal_year(ctx.company, CHAIN_YEAR - 1)
+    create_fiscal_year(ctx.company, CHAIN_YEAR)
     cash = TreasuryAccount.objects.create(
         company=ctx.company,
         branch=ctx.branch,
@@ -178,7 +183,7 @@ def year01_snake(ctx, ck):
     from accounting.closing import close_fiscal_year
     from core.models import FiscalYear
 
-    day = datetime.date(TODAY().year, 1, 5)
+    day = datetime.date(CHAIN_YEAR, 1, 5)
 
     # ————— ١. فتح الشركة —————
     _step(ck, "فتح الشركة ودليل الحسابات")
@@ -492,7 +497,9 @@ def year01_snake(ctx, ck):
 
     # إهلاك باقي الأشهر المستحقة قبل الإقفال (الإقفال يرفض إهلاكًا مستحقًا لم يُرحَّل).
     def _depreciate_year():
-        for month in range(1, 12):
+        # سنة السلسلة سنة **اكتملت**، فالشهر ١٢ كذلك مستحق: الإقفال يرفض
+        # إهلاكًا مستحقًا لم يُرحَّل حتى نهاية السنة.
+        for month in range(1, 13):
             run_monthly_depreciation(ctx.company, day.year, month, user=ctx.user)
 
     _guard(ck, "إهلاك أشهر السنة", _depreciate_year)
@@ -506,6 +513,26 @@ def year01_snake(ctx, ck):
 
     ctx.user.is_superuser = True
     ctx.user.save(update_fields=["is_superuser"])
+
+    # إقفال السنة الأقدم أولًا: البرنامج يمنع إقفال سنة ما دامت سنة أقدم منها
+    # مفتوحة. السنة الأقدم في السلسلة فيها قيد استحقاق الزكاة وحده، فتُقفل
+    # بنفس التجاوزات الموثّقة المستخدمة في إقفال سنة السلسلة.
+    prior_fy = FiscalYear.objects.filter(company=ctx.company, name=str(day.year - 1)).first()
+    if prior_fy:
+
+        def _close_prior():
+            close_fiscal_year(
+                ctx.company,
+                prior_fy,
+                user=ctx.user,
+                allow_early_close=True,
+                confirm_no_payroll_months=[f"{day.year - 1}-{m:02d}" for m in range(1, 13)],
+                confirm_leave_provision_unposted=True,
+                confirm_logistics_waybills_open=True,
+            )
+
+        _guard(ck, "إقفال السنة الأقدم", _close_prior)
+
     if fy:
 
         def _close():
@@ -553,7 +580,7 @@ def _doctor(ctx):
         branch=ctx.branch,
         code=f"DOC-{ctx.tag}",
         full_name_ar="د. السلسلة",
-        hire_date=datetime.date(TODAY().year, 1, 1),
+        hire_date=datetime.date(CHAIN_YEAR, 1, 1),
     )
     # عقد براتب: بدونه لا نتائج احتساب للمرتبات ولا دورة تُرحَّل.
     from hr.models import EmployeeContract
@@ -561,7 +588,7 @@ def _doctor(ctx):
     EmployeeContract.objects.create(
         employee=employee,
         contract_type=Employee.ContractType.PERMANENT,
-        start_date=datetime.date(TODAY().year, 1, 1),
+        start_date=datetime.date(CHAIN_YEAR, 1, 1),
         salary=D("8000"),
     )
     return employee

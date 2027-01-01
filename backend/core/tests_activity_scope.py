@@ -62,13 +62,13 @@ class ActivityMenuScopeTests(TestCase):
         self.assertNotIn("/reports/medical-receivables-aging", paths)
         self.assertNotIn("/reports/subcontractor-payables", paths)
         # بنود التجارة موجودة.
-        self.assertIn("/reports/sales-by-product", paths)
+        self.assertIn("/reports/sales-analysis", paths)
         self.assertIn("/warehouses/warehouses", paths)
 
     def test_medical_company_has_medical_item_and_no_retail_items(self):
         paths = self._paths(self.medical_company)
         self.assertIn("/reports/medical-receivables-aging", paths)
-        self.assertNotIn("/reports/sales-by-product", paths)
+        self.assertNotIn("/reports/sales-analysis", paths)
         self.assertNotIn("/warehouses/warehouses", paths)
         self.assertNotIn("/procurement/landed-costs", paths)
 
